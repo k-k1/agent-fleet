@@ -63,7 +63,7 @@ An open SSH connection keeps the workspace from idle auto-stop, but only for a f
 |---|---|---|
 | `tenant.ssh` | You turn the setting on or off. | Detail `enabled=true` or `enabled=false`. |
 | `ssh.device.register` | The helper redeems the approval, a moment after the member presses "Allow". | The device; the key fingerprint. |
-| `ssh.device.revoke` | A device is revoked: a member signs out, you turn SSH off, a member is removed, or an approval code is presented again after it was used. | The device; the reason. The actor is the member for a sign-out, and the system for the other cases. |
+| `ssh.device.revoke` | A device is revoked: a member signs out, you turn SSH off, a member is removed, or a used approval code is presented again with a valid signature by the approved key. | The device; the reason. The actor is the member for a sign-out, and the system for the other cases. |
 | `ssh.stream.open` | A connection is admitted. | The device; the workspace and the address it came from. |
 | `ssh.stream.close` | A connection ends. | The device; the workspace, how long it lasted and why it ended. |
 | `ssh.stream.deny` | A connection is refused because the tenant switch, the membership or the network rule says no, or because the workspace's host key changed and is held. | The device; the reason. |

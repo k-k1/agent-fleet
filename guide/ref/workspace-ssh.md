@@ -32,7 +32,7 @@ No other credential is accepted on the stream: not a personal access token, an M
 3. The helper checks the `state`, then calls `POST /ssh/login/exchange` with a JSON body `{"code","public_key","signature"}`. The signature is the base64 (standard) ed25519 signature over `af-ssh-signin/v1`, the code and the origin, joined by line feeds. Redeeming the code and registering the device are one transaction.
 4. `200 {"device_id","name","fingerprint"}`; `400 {"error":"invalid_request"}` for a malformed body or signature; `400 {"error":"invalid_code"}` for a code that is unknown, used, expired or for another key; `403 {"error":"forbidden"}` when the tenant switch, the membership or the network rule refuses; `426 helper_too_old` (the body of [Helper version policy](#helper-version-policy)); `429 {"error":"rate_limited"}`; `500 {"error":"unavailable"}`. Which request checks which part of the tenant's rule: the candidate list, the approval and the code exchange check the sign-in provider and the address; the stream and the host-key lookup check the address only; logout checks neither.
 
-   A code that was already used is not simply refused: presenting it again, even with a correct signature, revokes the device that the first redemption made.
+   A code that was already used is not simply refused. The exchange first checks the signature and that the key is the one that was approved. Only when a used code is presented again with a valid signature by that approved key does it revoke the device the first redemption made, and answer `400 invalid_code`. A used code alone, or with another key, revokes nothing.
 
 A device belongs to one membership and so to one tenant. It ends 30 days after its last use and 90 days after sign-in. A new key needs a new approval.
 
@@ -118,13 +118,13 @@ The Control Plane's own refusals have the body `{"error":"<code>"}`. The excepti
 
 ## Audit actions
 
-The device is the target of every action except `tenant.ssh`. The actor is the member, except that revocations caused by the tenant switch, a member's removal or a replayed code are written by the system. Not every refusal is audited: only the ones in the table are. No credential and no stream content is recorded.
+The device is the target of every action except `tenant.ssh`. The actor is the member, except that revocations caused by the tenant switch, a member's removal or a used code presented again by the approved key are written by the system. Not every refusal is audited: only the ones in the table are. No credential and no stream content is recorded.
 
 | Action | Written when | Detail |
 |---|---|---|
 | `tenant.ssh` | The tenant switch is saved | `enabled=true` or `enabled=false` |
 | `ssh.device.register` | The helper redeems the approval code (not when "Allow" is pressed) | The key fingerprint |
-| `ssh.device.revoke` | A device is revoked by logout, tenant switch-off, member removal or a replayed code | The reason and the membership |
+| `ssh.device.revoke` | A device is revoked by logout, tenant switch-off, member removal or a used code presented again by the approved key | The reason and the membership |
 | `ssh.stream.open` | A stream is admitted | `workspace <id> from <address>` (the workspace appears on open and close only) |
 | `ssh.stream.close` | A stream ends | `workspace <id> after <duration>: <reason>` |
 | `ssh.stream.deny` | A stream is refused for the switch, the membership, the rule or a held host key | `refused: <reason>`, or `host key changed: held until approved` |
