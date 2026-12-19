@@ -44,10 +44,14 @@ Then each tenant turns its own switch on. No member can connect before that, and
 ## What the proxy in front must do
 
 - **Pass WebSocket upgrades** for `GET /ssh/stream`, and keep a connection open for hours. The Control Plane pings every 20 seconds, so any idle timeout longer than that is enough.
-- **Pass the real client address, and set `AF_TRUSTED_PROXY_HOPS` to the number of proxies in front of the Control Plane.** The "last address" of each device in the Console and the tenant's allowed-networks rule both use the address the Control Plane sees, and that address comes from `X-Forwarded-For` only when the count is declared ([Restrict tenant access by network](../../admin/access/networks.md)). The default is `0`, which takes the address of the connection itself.
-  - **Symptom of a count that is too low:** every device shows the proxy's address, usually `127.0.0.1` when the proxy runs on the same host, and a network rule matches the proxy instead of the member. The Control Plane writes one line to its log, once per process, when an SSH request carries `X-Forwarded-For` while the count is `0`.
-  - **Symptom of a count that is too high:** the address is unknown, and a rule refuses everyone.
-  - The right value for a Tailscale route is `1` ([Reach a one-person deployment over Tailscale](../compose/remote-access.md#2-prepare-the-deployment)); for other routes, see [Install with Docker Compose](../compose/install.md).
+- **Pass the real client address, and set `AF_TRUSTED_PROXY_HOPS` to the number of trusted proxies in front of the Control Plane.** The "last address" of each device in the Console and the tenant's allowed-networks rule both use the address the Control Plane works out ([Restrict tenant access by network](../../admin/access/networks.md)).
+  - **How it is worked out:** with `0`, the default, it is the address of the connection itself and `X-Forwarded-For` is ignored. With a positive N it is the Nth entry of `X-Forwarded-For` counted from the right.
+  - **When a positive N is safe:** every path to the Control Plane crosses N trusted proxies, the outermost one sets or rewrites `X-Forwarded-For`, and nothing can reach the Control Plane directly.
+  - **Example:** with two proxies and a value of `1`, the address is the one the outer proxy appended: the outer proxy, not the client.
+  - **Too low:** with a proxy on the same host and the value left at `0`, every device shows `127.0.0.1`, and a network rule matches the proxy.
+  - **Log:** when an SSH request carries `X-Forwarded-For` while the value is `0`, one line is logged per process. It says only that the header was ignored: a direct client may send it too.
+  - **Too high is not a safe failure.** With fewer valid entries than the value, the address is unknown, and a network rule refuses. With enough, the entry at that position is used, even if it came from outside the trusted path.
+  - A single proxy, such as the Tailscale route, needs `1` ([Reach a one-person deployment over Tailscale](../compose/remote-access.md#2-prepare-the-deployment)). For other routes, see [Install with Docker Compose](../compose/install.md).
 - Serve HTTPS. The helper refuses any other address, except a loopback one.
 
 ## What is logged

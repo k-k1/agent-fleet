@@ -53,27 +53,16 @@ func (e *sshEnv) requestAt(xff, method, target, body string, hdr map[string]stri
 	return rec
 }
 
-// signIn runs the page, the approval and the code exchange from one address and says how far it got.
-func (e *sshEnv) signIn(t *testing.T, xff string) (approved bool, exchange int) {
+// ticket opens the approval page from xff and returns what the Allow button posts, and the page's
+// status.
+func (e *sshEnv) ticket(t *testing.T, xff string) (form string, page int) {
 	t.Helper()
-	k := newSSHKey(t)
-	page := e.requestAt(xff, http.MethodGet, sshLoginQuery(k, nil), "", nil)
-	ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String()), sshMembershipRE.FindStringSubmatch(page.Body.String())
+	rec := e.requestAt(xff, http.MethodGet, sshLoginQuery(newSSHKey(t), nil), "", nil)
+	ticket, mem := sshTicketRE.FindStringSubmatch(rec.Body.String()), sshMembershipRE.FindStringSubmatch(rec.Body.String())
 	if ticket == nil || mem == nil {
-		return false, 0
+		return "", rec.Code
 	}
-	rec := e.requestAt(xff, http.MethodPost, sshLoginAllow, url.Values{"ticket": {ticket[1]}, "membership": {mem[1]}}.Encode(), sameSite)
-	if rec.Code != http.StatusFound {
-		return false, 0
-	}
-	loc, err := url.Parse(rec.Header().Get("Location"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	code := loc.Query().Get("code")
-	body, _ := json.Marshal(sshExchangeRequest{Code: code, PublicKey: k.line,
-		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k.priv, sshExchangeMessage(code, testBase)))})
-	return true, e.requestAt(xff, http.MethodPost, sshLoginExchange, string(body), map[string]string{"Content-Type": "application/json"}).Code
+	return url.Values{"ticket": {ticket[1]}, "membership": {mem[1]}}.Encode(), rec.Code
 }
 
 // The "last address" column and the audit line carry the client the deployment's hop count names,
@@ -134,24 +123,38 @@ func TestSSHStreamRecordsTheClientAddressTheHopCountNames(t *testing.T) {
 func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 	const inside, outside = "198.51.100.7", "203.0.113.5"
 
-	t.Run("sign-in approval and code exchange", func(t *testing.T) {
+	t.Run("approval page and approval", func(t *testing.T) {
 		e := newSSHEnv(t, true, true)
 		e.setRule("allowed_cidrs", "198.51.100.0/24")
 		for _, c := range []struct {
-			name     string
-			hops     int
-			xff      string
-			approved bool
-			exchange int
+			name string
+			hops int
+			xff  string
+			ok   bool
 		}{
-			{"inside, one proxy declared", 1, "192.0.2.66, " + inside, true, http.StatusOK},
-			{"outside, one proxy declared", 1, inside + ", " + outside, false, 0},
-			{"inside by header, no proxy declared", 0, inside, false, 0},
+			{"inside, one proxy declared", 1, "192.0.2.66, " + inside, true},
+			{"outside, one proxy declared", 1, inside + ", " + outside, false},
+			{"inside by header, no proxy declared", 0, inside, false},
+			{"a chain shorter than declared", 2, inside, false},
+			{"no header behind a declared proxy", 1, "", false},
 		} {
+			// The ticket comes from the allowed path, so the approval below is judged on its own.
+			setTrustedProxyHops(t, 1)
+			form, _ := e.ticket(t, "192.0.2.66, "+inside)
+			if form == "" {
+				t.Fatalf("%s: no ticket from an allowed address", c.name)
+			}
 			setTrustedProxyHops(t, c.hops)
-			approved, exchange := e.signIn(t, c.xff)
-			if approved != c.approved || exchange != c.exchange {
-				t.Errorf("%s: approved=%v exchange=%d, want approved=%v exchange=%d", c.name, approved, exchange, c.approved, c.exchange)
+			want := http.StatusForbidden
+			if c.ok {
+				want = http.StatusFound
+			}
+			if got := e.requestAt(c.xff, http.MethodPost, sshLoginAllow, form, sameSite).Code; got != want {
+				t.Errorf("%s: approval %d, want %d", c.name, got, want)
+			}
+			// The page that offers the approval is judged the same way.
+			if pageForm, page := e.ticket(t, c.xff); (pageForm != "") != c.ok {
+				t.Errorf("%s: the page offered an approval=%v (status %d), want %v", c.name, pageForm != "", page, c.ok)
 			}
 		}
 	})
@@ -171,7 +174,7 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 			hops int
 			xff  string
 			want int
-		}{{0, inside, http.StatusForbidden}, {1, outside, http.StatusForbidden}, {1, outside + ", " + inside, http.StatusOK}} {
+		}{{0, inside, http.StatusForbidden}, {1, outside, http.StatusForbidden}, {2, inside, http.StatusForbidden}, {1, outside + ", " + inside, http.StatusOK}} {
 			setTrustedProxyHops(t, c.hops)
 			if got := e.requestAt(c.xff, http.MethodPost, sshLoginExchange, string(body), hdr).Code; got != c.want {
 				t.Errorf("hops=%d xff=%q: exchange %d, want %d", c.hops, c.xff, got, c.want)
@@ -187,14 +190,18 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 			hops int
 			xff  string
 			ok   bool
-		}{{1, "192.0.2.66, " + inside, true}, {1, outside, false}, {0, inside, false}} {
+		}{{1, "192.0.2.66, " + inside, true}, {1, outside, false}, {0, inside, false}, {2, inside, false}} {
 			setTrustedProxyHops(t, c.hops)
 			req := httptest.NewRequest(http.MethodGet, testBase+sshHostKeyPath, nil)
 			req.Header = r.trustReq().header()
 			rec := httptest.NewRecorder()
 			withClientIP(r.mux).ServeHTTP(rec, behindProxy(req, c.xff))
-			if (rec.Code == http.StatusOK) != c.ok {
-				t.Errorf("hops=%d xff=%q: host-key read %d, want ok=%v", c.hops, c.xff, rec.Code, c.ok)
+			want := http.StatusForbidden // the rule's refusal, not a 409 or a 5xx
+			if c.ok {
+				want = http.StatusOK
+			}
+			if rec.Code != want {
+				t.Errorf("hops=%d xff=%q: host-key read %d, want %d", c.hops, c.xff, rec.Code, want)
 			}
 		}
 	})
@@ -208,13 +215,16 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 			hops int
 			xff  string
 			ok   bool
-		}{{1, "192.0.2.66, " + inside, true}, {1, outside, false}, {0, inside, false}} {
+		}{{1, "192.0.2.66, " + inside, true}, {1, outside, false}, {0, inside, false}, {2, inside, false}} {
 			setTrustedProxyHops(t, c.hops)
 			h := r.signed().header()
 			h.Set("X-Forwarded-For", c.xff)
 			conn, resp, err := (&websocket.Dialer{}).Dial("ws"+strings.TrimPrefix(edge.URL, "http")+sshStreamPath, h)
-			if c.ok != (err == nil) {
-				t.Errorf("hops=%d xff=%q: stream dial err=%v resp=%v, want ok=%v", c.hops, c.xff, err, resp, c.ok)
+			switch {
+			case c.ok && err != nil:
+				t.Errorf("hops=%d xff=%q: stream dial: %v %v, want it admitted", c.hops, c.xff, err, resp)
+			case !c.ok && (err == nil || resp == nil || resp.StatusCode != http.StatusForbidden):
+				t.Errorf("hops=%d xff=%q: stream dial err=%v resp=%v, want 403 from the rule", c.hops, c.xff, err, resp)
 			}
 			if conn != nil {
 				conn.Close()
