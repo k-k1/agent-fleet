@@ -60,7 +60,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.6.0` | [Vendor terms](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor's coding agent | `2026.12.15-99da7c2` | [Vendor terms](https://cursor.com/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.11.0` | [Vendor terms](https://kiro.dev/license/) |
-| [Muse Code (`muse`)](https://dev.meta.ai/) | Meta's coding agent | `1.4.28-R10562.1` | [Vendor terms](https://dev.meta.ai/legal) |
+| [Muse Code (`muse`)](https://dev.meta.ai/) | Meta's coding agent | `1.5.1-R11278.1` | [Vendor terms](https://dev.meta.ai/legal) |
 
 ## Utilities
 

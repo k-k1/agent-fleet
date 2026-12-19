@@ -3297,5 +3297,5 @@ now passes the pointer it already held. The client never branches on `SessionClo
 the epoch is not read. Setting a session's effort back to "host default" over the wire is now
 possible but is not wired up: `ClearEffort` still forgets the value locally, as before. Measured
 with `AF_MUSE_BIN` on the new binary. The manifest's `fingerprint` comes from the release
-manifest, since the export omits it. The Dockerfile pin is left to cli-pin-bump, so the PR-time
-drift job (which tests the pinned binary against the bundle) stays red until that PR lands.
+manifest, since the export omits it. The Dockerfile pin moves in the same change: the PR-time
+drift job tests the pinned binary against the bundle, so a bundle ahead of the pin goes red.

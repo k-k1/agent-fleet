@@ -2992,5 +2992,5 @@ nullable になり（`null` でセッションの既定を解除する。生成�
 0 から 2 に変わった。クライアントで動くのは `session/setReasoningEffort` を呼ぶ 1 か所だけで、すでに持っていたポインタを
 そのまま渡す。クライアントは `SessionClosedReason` で分岐せず、epoch も読まない。「ホスト既定に戻す」ことがワイヤ上で
 できるようになったが、今回は配線しない（`ClearEffort` は従来どおり手元の値を忘れるだけ）。新しいバイナリを `AF_MUSE_BIN` に指定して実測した。
-manifest の `fingerprint` は export に含まれないため、リリース manifest の値を使った。Dockerfile の pin は cli-pin-bump に任せるので、
-pin のバイナリをバンドルと突き合わせる PR 時の drift ジョブは、その PR が入るまで赤いままになる。
+manifest の `fingerprint` は export に含まれないため、リリース manifest の値を使った。Dockerfile の pin も同じ変更で上げる: PR 時の drift ジョブは
+pin のバイナリをバンドルと突き合わせるので、バンドルが pin より先に進むと赤くなる。

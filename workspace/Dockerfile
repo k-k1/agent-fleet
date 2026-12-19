@@ -723,9 +723,9 @@ ARG KIRO_SHA256_ARM64=4d2357c51f96bb5813e28e871b455beb9b450337d380dd437916217c2a
 # The version string is `Muse Code 1.3.0 (1.3.0-R3401.1)`: the build id in parentheses is what
 # is matched against the pin. agy's `tr -dc '0-9.'` approach would drop `-R3401.1` and never
 # match (agents/muse/install.go).
-ARG MUSE_VERSION=1.4.28-R10562.1
-ARG MUSE_SHA256_X64=987080744b3928c3dd9b6ad1165632991b089c044609af7daec1efcd303d4202
-ARG MUSE_SHA256_ARM64=393b3b966506ea0d6576ac3e7dc0327873d1c1fb2845561033061a631b708246
+ARG MUSE_VERSION=1.5.1-R11278.1
+ARG MUSE_SHA256_X64=2b1058e2aff3ed9e5d80c07a9e293ba90f27409efae0b1d9dff728c32197fbec
+ARG MUSE_SHA256_ARM64=132420aa4fc4fc53adfea24443274bc62fe5648a44987854096803fc47e9f0de
 # Postgres supply pin (ADR 0086 P0 supply lane): hash of the Zonky embedded-postgres 17.11.0 jar,
 # checked with `curl -sfL <jar-url> | sha256sum`.
 # For the other majors (16/17/18) install-postgres fetches Maven Central's .sha256 sidecar at run time.
