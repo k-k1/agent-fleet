@@ -239,7 +239,8 @@ jobs:
           if ($r) { exit 1 }
 
   # The only job that runs on Windows: install.ps1 has to work in Windows PowerShell 5.1 and
-  # PowerShell 7, and the Windows certificate store is what both trust.
+  # PowerShell 7, and the Windows certificate store is what both trust. It also runs the helper's
+  # key-file tests against the OpenSSH that ships with Windows.
   ssh-helper-install-windows:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -253,6 +254,14 @@ jobs:
       - name: go test (install.ps1 in powershell and pwsh)
         working-directory: ssh-helper/release
         run: go test -count=1 -v -run 'InstallPS|SSHKeygen' ./...
+      # The device key file has to be one the OpenSSH that ships with Windows can load (issue
+      # #6597). The selected tests need no fake server; AF_REQUIRE_SSH_KEYGEN makes a missing
+      # ssh-keygen a failure here instead of a skip.
+      - name: go test (device key file read by Windows ssh-keygen)
+        working-directory: ssh-helper
+        env:
+          AF_REQUIRE_SSH_KEYGEN: "1"
+        run: go test -count=1 -v -run 'TestKeyFormat' .
 
   control-plane:
     needs: changes

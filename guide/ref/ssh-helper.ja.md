@@ -80,7 +80,7 @@ Host *
 | パス | 内容 |
 |---|---|
 | `known_hosts` | 固定したホストキーです。 |
-| `origins/<host>-<hash>/key` | 端末の ed25519 秘密鍵（PKCS #8）で、ユーザーだけが読めます（Windows ではアクセス制御リスト）。それより広い権限の鍵は、ヘルパーが拒否します。 |
+| `origins/<host>-<hash>/key` | 端末の ed25519 秘密鍵で、暗号化していない OpenSSH 形式です（`ssh` が `IdentityFile` として読むファイル）。ユーザーだけが読めます（Windows ではアクセス制御リスト）。それより広い権限の鍵は、ヘルパーが拒否します。ヘルパー 0.1.0 が書いた PKCS #8 のファイルも読め、最初に使うときにこの形式へ書き直します。 |
 | `origins/<host>-<hash>/device.json` | 端末 ID、名前、指紋、`HostKeyAlias` です。 |
 
 1 つのオリジンに、端末と固定が 1 つずつあります。`HostKeyAlias` は `af-ssh-<host>-<オリジンのハッシュ>` です。ロックファイルは、意図的に `uninstall` の後も残ります。

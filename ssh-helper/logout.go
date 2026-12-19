@@ -17,7 +17,7 @@ import (
 // {"revoked":true}; every other result is an *exitError whose code says why, so a failure is never
 // reported as a revocation.
 func (a *app) revoke(ctx context.Context, d device) error {
-	key, err := a.store.loadKey(d)
+	key, err := a.store.loadKeyLocked(d)
 	if err != nil {
 		return failf(exitNotReady, "the device key cannot be used: %v", err)
 	}

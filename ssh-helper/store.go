@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -24,12 +22,14 @@ import (
 // The helper keeps everything in one per-user directory:
 //
 //	<root>/known_hosts                 the helper's own known_hosts (one line per pinned Workspace)
-//	<root>/origins/<slug>/key          the device's ed25519 private key (PKCS #8 PEM), user-only
+//	<root>/origins/<slug>/key          the device's ed25519 private key (OpenSSH PEM), user-only
 //	<root>/origins/<slug>/device.json  what the sign-in returned
 //
 // Nothing is written anywhere else except ~/.ssh/config by `config --write`, which is explicit.
 type store struct {
 	root string
+	// warn reports a problem that does not stop the command (stderr in the real helper); nil drops it.
+	warn func(string)
 }
 
 var errNotSignedIn = errors.New("not signed in")
@@ -84,12 +84,15 @@ func writeSecret(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := renameFile(name, path); err != nil {
 		return err
 	}
 	ok = true
 	return nil
 }
+
+// renameFile is os.Rename; tests replace it to make the final step of writeSecret fail.
+var renameFile = os.Rename
 
 const maxPrivateFile = 1 << 20
 
@@ -220,7 +223,7 @@ func (s *store) lockOrigin(dir string, wait time.Duration, create bool) (func(),
 }
 
 func (s *store) saveDevice(d device, priv ed25519.PrivateKey) error {
-	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	keyPEM, err := encodeKey(priv)
 	if err != nil {
 		return err
 	}
@@ -228,7 +231,7 @@ func (s *store) saveDevice(d device, priv ed25519.PrivateKey) error {
 		return err
 	}
 	dir := s.originDir(d.Origin)
-	if err := writeSecret(filepath.Join(dir, "key"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})); err != nil {
+	if err := writeSecret(filepath.Join(dir, "key"), keyPEM); err != nil {
 		return err
 	}
 	meta, err := json.MarshalIndent(d, "", "  ")
@@ -256,23 +259,28 @@ func (s *store) loadDevice(origin string) (device, error) {
 	return d, nil
 }
 
-// loadKey reads the private key, refusing one that other users could read.
-func (s *store) loadKey(d device) (ed25519.PrivateKey, error) {
+// loadKey reads the private key, refusing one that other users could read. A key file in the
+// PKCS #8 form (helper 0.1.0) is accepted and rewritten as an OpenSSH key (see upgradeKey), so the
+// member's next ssh can read it without signing in again.
+func (s *store) loadKey(d device) (ed25519.PrivateKey, error) { return s.loadKeyHeld(d, false) }
+
+// loadKeyLocked is loadKey for a caller that holds the origin's login lock.
+func (s *store) loadKeyLocked(d device) (ed25519.PrivateKey, error) { return s.loadKeyHeld(d, true) }
+
+func (s *store) loadKeyHeld(d device, held bool) (ed25519.PrivateKey, error) {
 	data, err := s.readPrivate(filepath.Join(s.originDir(d.Origin), "key"))
 	if err != nil {
 		return nil, err
 	}
-	blk, _ := pem.Decode(data)
-	if blk == nil || blk.Type != "PRIVATE KEY" {
-		return nil, errors.New("the private key file is damaged")
-	}
-	k, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
-	priv, ok := k.(ed25519.PrivateKey)
-	if err != nil || !ok {
-		return nil, errors.New("the private key file is not an ed25519 key")
+	priv, legacy, err := parseKeyFile(data)
+	if err != nil {
+		return nil, err
 	}
 	if fp := fingerprintOf(sshKeyBlob("ssh-ed25519", priv.Public().(ed25519.PublicKey))); fp != d.Fingerprint {
 		return nil, errors.New("the private key does not match the registered device")
+	}
+	if legacy {
+		s.upgradeKey(d, held)
 	}
 	return priv, nil
 }

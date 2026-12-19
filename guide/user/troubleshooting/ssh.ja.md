@@ -50,6 +50,8 @@ source_of_truth: "`af-ssh-helper` と `ssh` が表示するメッセージ、お
 | `connect: too many requests; wait a moment and try again` | 端末の接続が、同じ Control Plane のインスタンスにすでに 8 本開いているか、短時間にリクエストを送りすぎました。 | 使っていない接続を閉じ、少し待ってからもう一度試します。 |
 | `this helper (…) is older than the server accepts (minimum …, latest …); run: af-ssh-helper update` | ヘルパーが、Agent Fleet が求める最低バージョンより古いです。 | `af-ssh-helper update` を実行します。 |
 | `refusing to use the device key: …` | 鍵ファイルが壊れているか、ほかのユーザーが読める状態です。 | `af-ssh-helper logout --local` を実行して、サインインし直します。 |
+| Windows での、`ssh` の `Load key "…": invalid format` と、それに続く `Permission denied (publickey)` の表示 | ヘルパー 0.1.0 は、端末の鍵を、Windows 標準の OpenSSH が読めない形式（PKCS #8）で保存していました。ヘルパー 0.1.1 は OpenSSH 自身の形式で保存し、0.1.0 が作った鍵ファイルも、最初に使うときに同じ鍵のまま変換します。端末の登録はそのまま残ります。 | `af-ssh-helper update` を実行してから、もう一度 `ssh` を実行します。新しいヘルパーでの最初の接続でファイルが変換されるので、サインインし直す必要はありません。`connect`、`trust`、`logout`、`uninstall` でも変換されます。 |
+| `af-ssh-helper: could not convert the device key to the OpenSSH format: …` | ヘルパーが古い鍵ファイルを置き換えられませんでした。ほかのプログラムがファイルを開いたままか、フォルダーに書き込めない可能性があります。古いファイルはそのまま残り、ヘルパー自身は引き続き使えます。 | ファイルを開いているプログラムを閉じて、もう一度試します。それでも失敗するときは、`af-ssh-helper logout --local` を実行して、サインインし直します。 |
 | `ssh` の `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` または `Host key verification failed.` の表示 | ワークスペースが、固定した鍵と違う鍵を示しました。 | [ホストキーが変わったとき](../workspace/ssh-devices.ja.md#ホストキーが変わったとき)に従います。`known_hosts` を編集して受け入れてはいけません。 |
 | `af-workspace` のブロックに対する、`ssh` の `Bad configuration option: knownhostscommand` の表示 | OpenSSH が 8.5 より古いです。 | OpenSSH 8.5 以降を入れます。それまでは、そのファイルを読むすべてのホストで ssh が失敗します。 |
 | `connection lost: nothing received from the server for too long` | ネットワークが 90 秒間途切れたか、止まりました。 | もう一度接続します。 |

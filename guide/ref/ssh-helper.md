@@ -80,7 +80,7 @@ All of it is under the user configuration directory (`~/.config` on Linux, `~/Li
 | Path | Content |
 |---|---|
 | `known_hosts` | The pinned host keys. |
-| `origins/<host>-<hash>/key` | The device's ed25519 private key (PKCS #8), readable by the user only (an access list on Windows). The helper refuses a key that is wider. |
+| `origins/<host>-<hash>/key` | The device's ed25519 private key as an unencrypted OpenSSH private key (the file `ssh` reads as `IdentityFile`), readable by the user only (an access list on Windows). The helper refuses a key that is wider. A PKCS #8 file written by helper 0.1.0 is read, and rewritten in this form on first use. |
 | `origins/<host>-<hash>/device.json` | The device id, name, fingerprint and the `HostKeyAlias`. |
 
 An origin has one device and one pin. `HostKeyAlias` is `af-ssh-<host>-<hash of the origin>`. Lock files stay after `uninstall` on purpose.
