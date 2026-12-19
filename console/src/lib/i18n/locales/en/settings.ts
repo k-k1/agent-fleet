@@ -481,6 +481,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "agents.oc_account_connected": "Account connected",
   "agents.oc_account_only": "Account",
   "agents.oc_account_failed": "Couldn't start the sign-in{msg}",
+  "agents.oc_account_poll_error": "Can't reach the sign-in status right now. Still retrying — reopen Settings if it doesn't clear.",
   "agents.oc_account_denied": "The sign-in wasn't approved{msg}",
   "agents.oc_account_note":
     "After signing in, the models available to that organization show up in the launch list (running sessions pick them up on their next turn; Terminal (CLI) sessions after a restart).",

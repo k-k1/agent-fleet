@@ -344,6 +344,8 @@ function OpencodeWorkspaceRow({ st, reload }: { st: ProviderConn | undefined; re
   );
 }
 
+const OAUTH_DEADLINE_MS = 10 * 60 * 1000;
+
 export function OpencodeCard({
   running,
   st,
@@ -373,6 +375,29 @@ export function OpencodeCard({
   const [busy, setBusy] = useState(false);
   const [flow, setFlow] = useState<DeviceFlow | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
+  const checkLogin = useRef<(() => Promise<boolean>) | null>(null);
+  const activeAttempt = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      activeAttempt.current = null;
+    },
+    [],
+  );
+  // Coming back from the approval tab: look at the attempt at once rather than at the next timer
+  // tick (a background tab throttles timers, so the tick can be a minute late).
+  const waiting = !!flow?.flow_id;
+  useEffect(() => {
+    if (!waiting) return;
+    const onBack = () => {
+      if (document.visibilityState === "visible") void checkLogin.current?.();
+    };
+    document.addEventListener("visibilitychange", onBack);
+    window.addEventListener("focus", onBack);
+    return () => {
+      document.removeEventListener("visibilitychange", onBack);
+      window.removeEventListener("focus", onBack);
+    };
+  }, [waiting]);
   // Only the opencode.ai key is this card's: the provider API keys have their providers' cards
   // (ProviderKeyCard, ADR 0138 D16). A stored key whose route the policy forbids is kept but not
   // listed (D14a).
@@ -430,30 +455,77 @@ export function OpencodeCard({
         instructions: res.instructions || "",
         status: tr("git.oauth_waiting"),
       });
+      // One look at the attempt, shared by the timer and the focus handler below. Returns true when
+      // the flow ended (connected / failed / expired).
+      // The attempt is live until it ends, is cancelled or replaced, expires, or the card unmounts.
+      // Every await re-checks it, so a response that lands late never touches a newer attempt.
+      const deadline = Date.now() + OAUTH_DEADLINE_MS;
+      activeAttempt.current = res.flow_id;
+      const current = () => activeAttempt.current === res.flow_id;
+      // The one place an attempt expires: timer, focus and a response that lands past the deadline
+      // all end here, and only the attempt that is still current may show it.
+      const expire = () => {
+        if (!current()) return;
+        activeAttempt.current = null;
+        setFlow((f) => (f ? { ...f, status: tr("git.oauth_expired") } : f));
+      };
+      // true = this attempt must not act any more (replaced, cancelled, ended, or expired now).
+      const over = () => {
+        if (!current()) return true;
+        if (Date.now() >= deadline) {
+          expire();
+          return true;
+        }
+        return false;
+      };
+      let errs = 0;
+      let inflight: Promise<boolean> | null = null;
+      const run = async (): Promise<boolean> => {
+        if (over()) return true;
+        let p;
+        try {
+          p = await pollOpencodeOauth(res.flow_id);
+        } catch {
+          p = null;
+        }
+        if (over()) return true;
+        if (p && p.connected) {
+          activeAttempt.current = null;
+          setFlow(null);
+          reload();
+          return true;
+        }
+        // failed / expired are terminal states decided by opencode — waiting changes nothing.
+        if (p && (p.status === "failed" || p.status === "expired")) {
+          activeAttempt.current = null;
+          setFlow(null);
+          toast(tr("agents.oc_account_denied", { msg: p.message ? `: ${p.message}` : "" }));
+          return true;
+        }
+        // A poll that fails is not "still pending": after a few in a row say so, instead of
+        // waiting silently on a sign-in whose outcome this card can no longer see.
+        if (!p || p.error) {
+          errs += 1;
+          if (errs === 4) setFlow((f) => (f ? { ...f, status: tr("agents.oc_account_poll_error") } : f));
+        } else if (errs > 0) {
+          errs = 0;
+          setFlow((f) => (f ? { ...f, status: tr("git.oauth_waiting") } : f));
+        }
+        return false;
+      };
+      // The timer and both focus events share one request in flight, so a stale failure cannot
+      // arrive after a newer success and count as "in a row".
+      const check = (): Promise<boolean> => {
+        // Past the deadline an in-flight request must not keep "waiting" on screen.
+        if (over()) return Promise.resolve(true);
+        return (inflight ??= run().finally(() => (inflight = null)));
+      };
+      checkLogin.current = check;
       poll({
-        deadlineMs: 10 * 60 * 1000,
+        deadlineMs: OAUTH_DEADLINE_MS,
         firstDelayMs: 3000,
-        onExpire: () => setFlow((f) => (f ? { ...f, status: tr("git.oauth_expired") } : f)),
-        step: async () => {
-          let p;
-          try {
-            p = await pollOpencodeOauth(res.flow_id);
-          } catch {
-            p = null;
-          }
-          if (p && p.connected) {
-            setFlow(null);
-            reload();
-            return { stop: true };
-          }
-          // failed / expired are terminal states decided by opencode — waiting changes nothing.
-          if (p && (p.status === "failed" || p.status === "expired")) {
-            setFlow(null);
-            toast(tr("agents.oc_account_denied", { msg: p.message ? `: ${p.message}` : "" }));
-            return { stop: true };
-          }
-          return { stop: false, nextMs: 2500 };
-        },
+        onExpire: expire,
+        step: async () => ((await check()) ? { stop: true } : { stop: false, nextMs: 2500 }),
       });
     } finally {
       setOauthBusy(false);
@@ -461,11 +533,13 @@ export function OpencodeCard({
   };
   const cancelAccountLogin = async () => {
     const id = flow?.flow_id;
+    activeAttempt.current = null;
     setFlow(null);
     if (id) await cancelOpencodeOauth(id).catch(() => {});
   };
   const disconnectAccount = async () => {
     await raw("api/connections/opencode/oauth", { method: "DELETE" });
+    activeAttempt.current = null;
     setFlow(null);
     reload();
   };

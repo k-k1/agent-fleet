@@ -481,6 +481,7 @@ export const settings = {
   "agents.oc_account_connected": "アカウント接続済み",
   "agents.oc_account_only": "アカウント",
   "agents.oc_account_failed": "ログインを開始できませんでした{msg}",
+  "agents.oc_account_poll_error": "承認の状況を取得できていません。再試行中です（変わらなければ設定を開き直してください）。",
   "agents.oc_account_denied": "承認されませんでした{msg}",
   "agents.oc_account_note":
     "ログインすると、その組織で使えるモデルが起動時の一覧に反映されます（稼働中のセッションは次のターンから／ターミナル（CLI）のセッションは再起動後）。",
