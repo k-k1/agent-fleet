@@ -99,6 +99,13 @@ func runInstallPS(t *testing.T, shell string, f *fixture, mode, channel string, 
 			line = strings.ReplaceAll(line, "curl.exe", "curl")
 		}
 		args = append(args, "-Command", line)
+	case "execbit":
+		// PowerShell on Linux writes the downloaded file without the execute bit, so nothing it
+		// installs can start. A copy that sets the bit stands in for the Windows rule that any
+		// file with an .exe name can be started; the script itself is the committed one.
+		args = append(args, "-Command", "function Copy-Item { param([string]$Path, [string]$Destination, [switch]$Force) "+
+			"Microsoft.PowerShell.Management\\Copy-Item -Path $Path -Destination $Destination -Force:$Force; chmod 755 $Destination }; "+
+			"& ([scriptblock]::Create([IO.File]::ReadAllText('"+file+"')))")
 	default:
 		args = append(args, "-Command", "& ([scriptblock]::Create([IO.File]::ReadAllText('"+file+"')))")
 	}
@@ -147,7 +154,7 @@ func TestInstallPSInstallsAndUpgrades(t *testing.T) {
 			if es, _ := os.ReadDir(r.dir); len(es) != 1 {
 				t.Errorf("expected only the helper in %s, got %v", r.dir, es)
 			}
-			for _, want := range []string{"installing for windows/", "checking the signature", "af-ssh-helper login"} {
+			for _, want := range []string{"installing for windows/", "checking the signature", "login <URL of your Agent Fleet>"} {
 				if !strings.Contains(r.out, want) {
 					t.Errorf("output lacks %q:\n%s", want, r.out)
 				}

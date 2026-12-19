@@ -54,6 +54,7 @@ type app struct {
 	version        string
 	exe            string // absolute path of this binary
 	openBrowser    func(url string) error
+	getenv         func(string) string // nil = os.Getenv; tests set the environment the helper sees
 	hostname       func() string
 	interactive    bool
 	loginTimeout   time.Duration

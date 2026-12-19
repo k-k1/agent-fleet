@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -100,6 +101,9 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	// this login fail. That is denial only (the exchange is signed by the private key, so no
 	// device can be registered or taken over), but the output is as sensitive as the page address.
 	fmt.Fprintf(a.stdout, "If no page appears, open this address in a browser on this computer, within a few minutes:\n%s\n", page)
+	if a.inRemoteShell() {
+		a.printRemoteShellHint(port)
+	}
 	fmt.Fprintf(a.stdout, "It must be this computer: the approval comes back to 127.0.0.1:%d. In a remote shell, run login on the computer you sit at instead.\n", port)
 	fmt.Fprintln(a.stdout, "Press \"Allow\" only if you just ran this command. Waiting...")
 
@@ -124,6 +128,31 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	fmt.Fprintf(a.stdout, "Signed in: device %q (%s).\n", d.Name, d.Fingerprint)
 	a.afterLogin(ctx, d, priv)
 	return nil
+}
+
+// inRemoteShell reports whether this process was started from an SSH session: sshd sets
+// SSH_CONNECTION (and SSH_TTY when it gave the session a terminal). Only a hint rests on it, so
+// a false answer (a container or cloud desktop that sets neither) costs a missing line, and a
+// stale variable inherited into a local shell costs one extra line; nothing else changes.
+func (a *app) inRemoteShell() bool {
+	getenv := a.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	return getenv("SSH_CONNECTION") != "" || getenv("SSH_TTY") != ""
+}
+
+// printRemoteShellHint says what a member in a remote shell cannot guess from the browser's
+// "Unable to connect": the approval returns to 127.0.0.1 of this machine, and the one supported
+// way to complete it from another computer is a tunnel to that port. The member's login name and
+// the name they use for this host are not known here, hence the placeholders. The tunnel must
+// listen on the member's own loopback only: the bind address is written out because a bare
+// -L follows GatewayPorts, and a GatewayPorts yes in the member's ssh_config would open the
+// callback port to the network. The guide says so too.
+func (a *app) printRemoteShellHint(port int) {
+	fmt.Fprintf(a.stdout, "This looks like a remote shell (SSH_CONNECTION or SSH_TTY is set). The approval comes back to 127.0.0.1:%d on THIS machine, so a browser on another computer cannot finish it unless that port is forwarded.\n", port)
+	fmt.Fprintf(a.stdout, "From your own computer, run: ssh -L 127.0.0.1:%d:127.0.0.1:%d <user>@<this host>\n", port, port)
+	fmt.Fprintln(a.stdout, "Then open the address above in the browser on your own computer and press \"Allow\". End that tunnel afterwards, and never add -g to it. Use this only on a machine that nobody else logs in to.")
 }
 
 // afterLogin pins the host key when the server already knows it and nothing is pinned, and prints

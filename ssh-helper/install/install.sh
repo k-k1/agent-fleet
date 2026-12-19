@@ -31,6 +31,22 @@
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'af-ssh-helper install: %s\n' "$*" >&2; exit 1; }
+# $1 as one shell word that reads back as exactly $1: single quotes, each ' written as '\''. A
+# line printed for the member to copy must not expand a $ or a backtick in a directory name.
+# Parameter expansion only: a command substitution would drop a newline that ends the name, and
+# sed differs between systems in whether it adds one.
+shquote() {
+  q_rest=$1
+  q_acc=
+  while :; do
+    case $q_rest in
+      *\'*) q_acc=$q_acc${q_rest%%\'*}"'\\''"
+            q_rest=${q_rest#*\'} ;;
+      *) q_acc=$q_acc$q_rest; break ;;
+    esac
+  done
+  printf "'%s'" "$q_acc"
+}
 
 # Downloads $1 into $2 and leaves the number of attempts in $attempts. A transport failure
 # (reset, timeout, no route) or an HTTP 408, 429 or 5xx is tried again, up to 4 attempts in all,
@@ -271,14 +287,23 @@ main() {
   new=
   say "  installed $DIR/af-ssh-helper"
 
+  # Only printed, never run: the caller's shell is not changed from here. Off the PATH, the next
+  # step names the file in full, so it works in this very shell.
   case ":$PATH:" in
-    *":$DIR:"*) ;;
-    *) say ""
-       say "$DIR is not on your PATH. Add it (for example in ~/.profile or ~/.zshrc):"
-       say "  export PATH=\"$DIR:\$PATH\"" ;;
+    *":$DIR:"*) on_path=1 ;;
+    *) on_path=0
+       say ""
+       say "$DIR is not on your PATH."
+       say "For this shell only:"
+       say "  export PATH=$(shquote "$DIR"):\"\$PATH\""
+       say "To keep it, add that same line to ~/.profile or ~/.zshrc, then open a new terminal." ;;
   esac
   say ""
-  say "Next: af-ssh-helper login <URL of your Agent Fleet>"
+  if [ "$on_path" = 1 ]; then
+    say "Next: af-ssh-helper login <URL of your Agent Fleet>"
+  else
+    say "Next: $(shquote "$DIR/af-ssh-helper") login <URL of your Agent Fleet>"
+  fi
 }
 
 { main "$@" </dev/null; }

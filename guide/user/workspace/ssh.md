@@ -28,13 +28,17 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 
 ## Step by step
 
-1. **Install the helper.** Copy the install command from the Console (Settings → Outside access → MCP tokens & apps → "**Install the helper**"; it picks the macOS / Linux or the Windows tab for the computer you are on, and you can switch), and run it in a terminal on macOS or Linux, or in PowerShell on Windows. Run it on the computer you sit at, not in a remote shell. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`). If the installer says that folder is not on your `PATH`, add it as it tells you, then open a new terminal.
+1. **Install the helper.** Copy the install command from the Console (Settings → Outside access → MCP tokens & apps → "**Install the helper**"; it picks the macOS / Linux or the Windows tab for the computer you are on, and you can switch), and run it in a terminal on macOS or Linux, or in PowerShell on Windows. Run it on the computer you sit at, not in a remote shell. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`).
+
+   If the installer says the install folder is not on your `PATH`, it prints how to use the helper in the current window right away (`$env:Path += …` in PowerShell, `export PATH=…` in a shell) and how to add the folder for good, and its `Next:` line then names the helper by its full path. To add it for good, follow what it prints, then open a new terminal.
 
    ```
    af-ssh-helper version
    ```
 
    This prints a line like `af-ssh-helper <version> (linux/amd64)`. Running the install command again upgrades the helper.
+
+   **On Windows,** Microsoft Defender may block the helper from starting: `af-ssh-helper version` fails with `Access is denied`, and the installer says the file "was installed but could not be started". The helper is not yet signed with a Windows code-signing certificate, and an attack surface reduction rule blocks programs that have no established reputation. Add the install folder to the rule's exclusions as described in [Fix a Workspace SSH connection that fails](../troubleshooting/ssh.md#installing-on-windows). On a PC that your organization manages, ask your administrator to do it.
 
 2. **Start your workspace** in the Console and wait until it is running. A workspace that has never been started has no SSH host key yet, so step 4 needs it to have run once.
 
@@ -55,7 +59,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
    `login` waits at most 5 minutes for the browser to send the approval back to a port that the helper opened on this computer. The code that follows works for 30 seconds only. Two things follow from that:
 
    - `login` prints `Opening your browser to approve this device on https://af.example.com.`, and then, on every run, the address of the approval page. Only if starting the browser failed, a line `Could not open a browser (…).` comes between the two; when it started, nothing is printed about it. If no page appeared (for example on a Linux computer without a desktop, where the program that opens browsers starts and shows nothing), open that address in a browser on this same computer. It works only there: the page sends the approval back to a port on this computer.
-   - If you run `login` in a remote shell (SSH, a container, a cloud desktop), a browser on your own computer cannot finish the sign-in, and after 5 minutes `login` ends with `timed out waiting for the approval`. Run `login` on the computer you are sitting at instead, in a terminal of its desktop session.
+   - If you run `login` in a remote shell (SSH, a container, a cloud desktop), the browser on your own computer ends on "Unable to connect" at `http://127.0.0.1:<port>/callback?code=…`, because the helper that waits for that address runs on the other machine. After 5 minutes `login` ends with `timed out waiting for the approval`. This is by design: the approval returns only to `127.0.0.1` of the machine that runs `login`, so that someone else's approval link cannot hand out your account. The supported way is to run `login` on the computer you are sitting at, in a terminal of its desktop session. If you have only a remote shell, use [the tunnel described below](#sign-in-from-a-remote-shell).
 
 4. **Pin the workspace's host key.** If `login` printed `Pinned the Workspace's host key SHA256:…`, you are done with this step. If it printed `Next: start your Workspace once if it has never run, then run: af-ssh-helper trust …`, the key could not be pinned yet. The workspace may have never started, its key may be held for approval, or the lookup may have failed for a moment. Run:
 
@@ -84,6 +88,27 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
    You are in your workspace. There is no password or host-key question: the helper's registered key and the pinned host key answer both.
 
 If a step ends in a message you do not understand, look it up in [Fix a Workspace SSH connection that fails](../troubleshooting/ssh.md).
+
+## Sign in from a remote shell
+
+Use this only when you cannot run `login` on the computer you are sitting at, and only on a remote machine that you alone log in to, such as your own server or a container only you can reach. On a machine that other people have accounts on, another account can connect to the port that `login` listens on, which the sign-in does not defend against: shared machines are not supported, as in [Before you start](#before-you-start). The approval has to come back to the machine where `login` runs, so you forward that machine's port to your own computer for the length of one sign-in. The tunnel is an ordinary `ssh` connection from your computer to the remote machine. It does not go through Workspace SSH, which refuses port forwarding.
+
+1. In the remote shell, run `af-ssh-helper login https://af.example.com`. Read the port from the line `It must be this computer: the approval comes back to 127.0.0.1:<port>.` (A helper newer than 0.1.1 also says so in a line of its own, with the tunnel command, when `SSH_CONNECTION` or `SSH_TTY` is set.) Leave `login` running.
+2. In a terminal on your own computer, run:
+
+   ```
+   ssh -L 127.0.0.1:<port>:127.0.0.1:<port> <user>@<remote host>
+   ```
+
+   Replace `<port>` with the number from step 1 and `<user>@<remote host>` with what you use to reach the remote machine. Write the bind address `127.0.0.1:` in front, as shown: without it, `ssh` follows the `GatewayPorts` setting, and a `GatewayPorts yes` in your `ssh_config` would make the tunnel listen on every address of your computer. With it, the tunnel listens on your computer's loopback address only. Keep this session open.
+3. Right after the tunnel is up, open the approval page in the browser on your own computer (the address `login` printed) and press "Allow". The browser is sent to `127.0.0.1:<port>` on your computer, and the tunnel carries the code to the waiting helper. The code works for 30 seconds only.
+4. When the remote shell prints `Signed in: …`, end the tunnel by leaving the `ssh -L` session.
+
+Things to know:
+
+- `login` waits at most 5 minutes. A new `login` gets a new port, so make a new tunnel for it.
+- Never add `-g` to the tunnel, and never set `GatewayPorts yes` or a bind address other than `127.0.0.1` for it. A tunnel that other people on your network can reach lets them send a callback to the helper. Do not leave the tunnel open after the sign-in either.
+- If the approval's callback never arrives (no tunnel, a wrong port, the 30 seconds were over), no device is registered. Run `login` again.
 
 ## What happens when you connect
 

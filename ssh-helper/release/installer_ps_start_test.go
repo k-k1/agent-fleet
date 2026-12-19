@@ -1,0 +1,242 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// What the installer says when the file it just installed cannot be started: Defender's attack
+// surface reduction rule "Use advanced protection against ransomware" refuses an unsigned
+// executable with no reputation, and `af-ssh-helper version` then fails with "Access is denied".
+// The fixture's default build is a shell script, which PowerShell on Linux starts anyway and
+// Windows cannot, so these tests give the installer a build of their own: bytes that no
+// operating system can start (the start throws, as it does for "Access is denied"), and a real
+// program that starts and ends with a failing status.
+
+// startFailureWords are what the one line has to say: that the file is there, the rule, and
+// where to read more.
+var startFailureWords = []string{
+	"installed but could not be started",
+	"Use advanced protection against ransomware",
+	"https://agent-fleet.org/docs/user/troubleshooting/ssh/",
+}
+
+func TestInstallPSSaysWhenTheInstalledHelperCannotStart(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		f.winBuild = []byte("\x00\x01 not a program that any system can start\n")
+		f.publish(f.priv)
+		r := runInstallPS(t, shell, f, execMode(), f.Channel)
+		if r.err != nil {
+			t.Fatalf("a helper that cannot start failed the install: %v\n%s", r.err, r.out)
+		}
+		for _, want := range startFailureWords {
+			if !strings.Contains(r.out, want) {
+				t.Errorf("output lacks %q:\n%s", want, r.out)
+			}
+		}
+		// The install stays whole: the verified file is in place, and the usual next step is shown.
+		got, err := os.ReadFile(filepath.Join(r.dir, "af-ssh-helper.exe"))
+		if err != nil || !bytes.Equal(got, f.files["/ch/"+f.winName()]) {
+			t.Errorf("the installed file was rolled back or changed (%v)", err)
+		}
+		if es, _ := os.ReadDir(r.dir); len(es) != 1 {
+			t.Errorf("expected only the helper in %s, got %v", r.dir, es)
+		}
+		if !strings.Contains(r.out, "login <URL of your Agent Fleet>") {
+			t.Errorf("the next step is missing:\n%s", r.out)
+		}
+	})
+}
+
+// A helper that starts gets no warning, whatever status it ends with.
+func TestInstallPSSaysNothingWhenTheInstalledHelperStarts(t *testing.T) {
+	bin := buildRunnableHelper(t)
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		f.winBuild = bin
+		f.publish(f.priv)
+		r := runInstallPS(t, shell, f, execMode(), f.Channel)
+		if r.err != nil {
+			t.Fatalf("install failed: %v\n%s", r.err, r.out)
+		}
+		for _, banned := range append([]string{"could not be started"}, startFailureWords...) {
+			if strings.Contains(r.out, banned) {
+				t.Errorf("a helper that starts was reported as blocked (%q):\n%s", banned, r.out)
+			}
+		}
+		if !strings.Contains(r.out, "login <URL of your Agent Fleet>") {
+			t.Errorf("the next step is missing:\n%s", r.out)
+		}
+	})
+}
+
+// buildRunnableHelper compiles a stand-in that starts on this machine, prints a version line and
+// ends with a failing status: starting is what the installer asks about, not succeeding.
+func buildRunnableHelper(t *testing.T) []byte {
+	t.Helper()
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("no go tool to build a stand-in helper: %v", err)
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "main.go")
+	const prog = "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {\n\tfmt.Println(\"af-ssh-helper 9.9.9 (stand-in)\")\n\tos.Exit(3)\n}\n"
+	if err := os.WriteFile(src, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "helper.bin")
+	c := exec.Command(goTool, "build", "-o", out, src)
+	c.Dir = dir
+	c.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod")
+	if b, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("building the stand-in helper: %v\n%s", err, b)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// execMode is the way to run the installer so that a file it installs can be started where the
+// OS needs a mode bit for it: PowerShell on Linux writes the downloaded file without one.
+func execMode() string {
+	if runtime.GOOS == "windows" {
+		return "file"
+	}
+	return "execbit"
+}
+
+// A directory that is not on the PATH: the member is told how to go on in this very window, and
+// the next step names the file in full, because `af-ssh-helper login` would fail right there.
+// The text is only printed; the session is not changed (the iex tests prove that).
+func TestInstallPSOffThePathNextStepWorksInThisWindow(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		for name, dir := range map[string]string{
+			"plain": filepath.Join(t.TempDir(), "bin"),
+			"quote": filepath.Join(t.TempDir(), "o'brien", "bin"),
+		} {
+			r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir)
+			if r.err != nil {
+				t.Fatalf("%s: install failed: %v\n%s", name, r.err, r.out)
+			}
+			q := strings.ReplaceAll(dir, "'", "''")
+			exe := strings.ReplaceAll(filepath.Join(dir, "af-ssh-helper.exe"), "'", "''")
+			for _, want := range []string{
+				dir + " is not on your PATH.",
+				"For this PowerShell window only:",
+				"  $env:Path += ';" + q + "'",
+				"To add it for your user for good (then open a new window):",
+				"[Environment]::GetEnvironmentVariable('Path','User') + ';" + q + "', 'User')",
+				"$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm " + f.Channel + "/install.ps1 | iex)",
+				"Next: & '" + exe + "' login <URL of your Agent Fleet>",
+			} {
+				if !strings.Contains(r.out, want) {
+					t.Errorf("%s: output lacks %q:\n%s", name, want, r.out)
+				}
+			}
+			for _, banned := range []string{"-AddToPath", "Next: af-ssh-helper login"} {
+				if strings.Contains(r.out, banned) {
+					t.Errorf("%s: output has %q, which does not work here:\n%s", name, banned, r.out)
+				}
+			}
+		}
+	})
+}
+
+// Just added to the user PATH: this window still has the old one, so the plain command waits for
+// a new window and the full path works now.
+func TestInstallPSAddedToThePathNextStepSaysNewWindow(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		dir := filepath.Join(t.TempDir(), "bin")
+		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ADD_TO_PATH=1")
+		if r.err != nil {
+			t.Fatalf("install failed: %v\n%s", r.err, r.out)
+		}
+		exe := filepath.Join(dir, "af-ssh-helper.exe")
+		for _, want := range []string{
+			"in a new PowerShell window (this one does not have the PATH change yet), run: af-ssh-helper login <URL of your Agent Fleet>",
+			"Or in this window: & '" + exe + "' login <URL of your Agent Fleet>",
+		} {
+			if !strings.Contains(r.out, want) {
+				t.Errorf("output lacks %q:\n%s", want, r.out)
+			}
+		}
+	})
+}
+
+// The PATH of this window decides whether `af-ssh-helper` can be typed here; the user's stored
+// PATH does not. With the folder on this window's PATH nothing is said about it, and the next
+// step is the plain command.
+func TestInstallPSOnThisWindowsPathKeepsThePlainNextStep(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		dir := filepath.Join(t.TempDir(), "bin")
+		sep := string(os.PathListSeparator)
+		// The folder goes in front of the real PATH: the installer needs ssh-keygen from it.
+		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "PATH="+dir+sep+os.Getenv("PATH"))
+		if r.err != nil {
+			t.Fatalf("install failed: %v\n%s", r.err, r.out)
+		}
+		if !strings.Contains(r.out, "Next: af-ssh-helper login <URL of your Agent Fleet>") {
+			t.Errorf("the plain next step is missing:\n%s", r.out)
+		}
+		for _, banned := range []string{"is not on your PATH", "user PATH", "$env:Path +=", "Next: & "} {
+			if strings.Contains(r.out, banned) {
+				t.Errorf("output has %q although the folder is on this window's PATH:\n%s", banned, r.out)
+			}
+		}
+	})
+}
+
+// On the user's stored PATH since an earlier install, but not on the PATH of a window opened
+// before that: `af-ssh-helper` fails there, so the next step names the file in full. The user
+// PATH is the Windows registry, so this runs on Windows only, and puts the registry back.
+func TestInstallPSOnTheUserPathButNotThisWindowsNamesTheFile(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the user PATH is a Windows registry value")
+	}
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		get := func() string {
+			out, err := exec.Command(shell, "-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('Path','User')").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.TrimRight(string(out), "\r\n")
+		}
+		saved := get()
+		t.Cleanup(func() {
+			quoted := strings.ReplaceAll(saved, "'", "''")
+			if out, err := exec.Command(shell, "-NoProfile", "-Command", "[Environment]::SetEnvironmentVariable('Path','"+quoted+"','User')").CombinedOutput(); err != nil {
+				t.Errorf("could not put the user PATH back: %v\n%s", err, out)
+			}
+		})
+		dir := filepath.Join(t.TempDir(), "bin")
+		if r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ADD_TO_PATH=1"); r.err != nil {
+			t.Fatalf("first install failed: %v\n%s", r.err, r.out)
+		}
+		// A second install from a window that started without the folder.
+		// The stand-in helper of the first run is a shell script that Windows cannot start, so its
+		// version is unknown and replacing it is opt-in (as in TestInstallPSInstallsAndUpgrades).
+		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_DOWNGRADE=1")
+		if r.err != nil {
+			t.Fatalf("second install failed: %v\n%s", r.err, r.out)
+		}
+		exe := filepath.Join(dir, "af-ssh-helper.exe")
+		for _, want := range []string{
+			dir + " is on your user PATH, but this PowerShell window was opened before that",
+			"$env:Path += ';" + dir + "'",
+			"Next: & '" + exe + "' login <URL of your Agent Fleet>",
+		} {
+			if !strings.Contains(r.out, want) {
+				t.Errorf("output lacks %q:\n%s", want, r.out)
+			}
+		}
+		if strings.Contains(r.out, "Next: af-ssh-helper login") {
+			t.Errorf("the plain next step fails in this window:\n%s", r.out)
+		}
+	})
+}

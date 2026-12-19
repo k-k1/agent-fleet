@@ -206,6 +206,16 @@ Add the install directory to the user PATH.
         return $null
     }
 
+    # True when the installed file can be started at all; its exit status and output do not
+    # matter. Windows can refuse to start a file that was written without trouble: Defender's
+    # attack surface reduction rule "Use advanced protection against ransomware" blocks an
+    # executable with no reputation, which every new unsigned release is, and the start then fails
+    # with "Access is denied" (a thrown error under $ErrorActionPreference = 'Stop').
+    function Test-HelperStart([string]$Exe) {
+        try { $null = & $Exe version 2>$null; return $true }
+        catch { return $false }
+    }
+
     # True when pre-release $A sorts before pre-release $B (semver 2.0.0 section 11: identifiers one
     # by one, numbers numerically and below names, a shorter list below a longer one).
     function Test-PreOlder([string]$A, [string]$B) {
@@ -397,27 +407,64 @@ Add the install directory to the user PATH.
 
             $target = Install-Build $bin $dir $m.version
             Write-Step "  installed $target"
+            # Only said, never undone: the file is the verified one, and the install's status is
+            # that of the install, not of what this machine lets run.
+            if (-not (Test-HelperStart $target)) {
+                Write-Step '  the file was installed but could not be started. On Windows this usually means the Defender rule "Use advanced protection against ransomware" (or another security product) blocked it; see https://agent-fleet.org/docs/user/troubleshooting/ssh/'
+            }
         }
         finally {
             Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
 
+        # A path inside a single-quoted PowerShell string: a quote in it is doubled.
+        $quotedDir = $dir -replace "'", "''"
+        $quotedTarget = $target -replace "'", "''"
+        # Two different questions. Whether a command named without a path works is answered by the
+        # PATH this window has now; the user's stored PATH only says what a window opened from now
+        # on will have, and a window that was open before the folder was added lacks it.
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        $onPath = @($userPath -split ';' | Where-Object { $_ }) -contains $dir.TrimEnd('\')
+        $windowPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')
+        $wanted = $dir.TrimEnd('\', '/')
+        $onUserPath = @($userPath -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') }) -contains $wanted
+        $onPath = @($windowPath -split [IO.Path]::PathSeparator | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') }) -contains $wanted
+        $added = $false
         if (-not $onPath) {
-            if ($AddToPath -or $env:AF_SSH_HELPER_ADD_TO_PATH -eq '1') {
+            Write-Step ''
+            if ($onUserPath) {
+                Write-Step "$dir is on your user PATH, but this PowerShell window was opened before that and does not have it."
+                Write-Step 'For this window only:'
+                Write-Step "  `$env:Path += ';$quotedDir'"
+                Write-Step '(or open a new window)'
+            }
+            elseif ($AddToPath -or $env:AF_SSH_HELPER_ADD_TO_PATH -eq '1') {
                 [Environment]::SetEnvironmentVariable('Path', (($userPath, $dir | Where-Object { $_ }) -join ';'), 'User')
                 Write-Step "  added $dir to your user PATH; open a new terminal to pick it up"
+                $added = $true
             }
             else {
-                Write-Step ''
-                Write-Step "$dir is not on your PATH. To add it for your user:"
-                Write-Step "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$dir', 'User')"
-                Write-Step '  (or run this installer again with -AddToPath)'
+                # Only printed, never run: the caller's session is not changed from here. -AddToPath
+                # cannot be passed under `irm | iex`, so the hint names the variable that can.
+                Write-Step "$dir is not on your PATH."
+                Write-Step 'For this PowerShell window only:'
+                Write-Step "  `$env:Path += ';$quotedDir'"
+                Write-Step 'To add it for your user for good (then open a new window):'
+                Write-Step "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$quotedDir', 'User')"
+                Write-Step "(or run the installer again with AF_SSH_HELPER_ADD_TO_PATH=1 set: `$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm $channel/install.ps1 | iex)"
             }
         }
         Write-Step ''
-        Write-Step 'Next: af-ssh-helper login <URL of your Agent Fleet>'
+        if ($onPath) {
+            Write-Step 'Next: af-ssh-helper login <URL of your Agent Fleet>'
+        }
+        elseif ($added) {
+            # The user PATH was written, but this window keeps the PATH it started with.
+            Write-Step 'Next: in a new PowerShell window (this one does not have the PATH change yet), run: af-ssh-helper login <URL of your Agent Fleet>'
+            Write-Step "Or in this window: & '$quotedTarget' login <URL of your Agent Fleet>"
+        }
+        else {
+            Write-Step "Next: & '$quotedTarget' login <URL of your Agent Fleet>"
+        }
         $state.Installed = $true
     }
 
