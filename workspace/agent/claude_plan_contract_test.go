@@ -122,7 +122,7 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		t.Fatalf("BuildLaunch: %v", err)
 	}
 	tn := session.TmuxName(name)
-	// The chat button resolves the launch pane by this marker even if another pane is selected.
+	// The chat button's screen-checked path uses this marker to find the launch pane.
 	program := launch.Program + " # " + session.ExitRecorder(name)
 	if out, err := tmuxx.Cmd("new-session", "-d", "-s", tn, "-x", "200", "-y", "50", "-c", launch.Cwd,
 		"-e", "AF_SESSION_NAME="+name, program).CombinedOutput(); err != nil {
@@ -402,7 +402,7 @@ func requireLivePlanRejection(t *testing.T, tn, sid, id string, sentAt time.Time
 			}
 		}
 		if time.Since(sentAt) >= planApproveWait {
-			t.Fatalf("Escape did not resolve the first dialog as rejected: %s\npane:\n%s", snapshot, frame)
+			t.Fatalf("the chat rejection did not resolve the first dialog as rejected: %s\npane:\n%s", snapshot, frame)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
