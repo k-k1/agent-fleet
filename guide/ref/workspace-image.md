@@ -69,6 +69,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [Git](https://git-scm.com/) | Version control with sign-in from the Git hosting connection | Debian 13 (trixie) package | [GPL-2.0-only](https://github.com/git/git/blob/master/COPYING) |
 | [Git LFS](https://git-lfs.com/) | Large files in Git repositories | Debian 13 (trixie) package | [MIT](https://github.com/git-lfs/git-lfs/blob/main/LICENSE.md) |
 | [delta](https://github.com/dandavison/delta) | Pager for readable diffs | Debian 13 (trixie) package | [MIT](https://github.com/dandavison/delta/blob/main/LICENSE) |
+| [OpenSSH](https://www.openssh.com/) | SSH client, and the server and SFTP server for Workspace SSH (started only when the deployment turns it on) | Debian 13 (trixie) package | [BSD](https://github.com/openssh/openssh-portable/blob/master/LICENCE) |
 | [tmux](https://github.com/tmux/tmux) | Terminal multiplexer | Debian 13 (trixie) package | [ISC](https://github.com/tmux/tmux/blob/master/COPYING) |
 | [Vim](https://www.vim.org/) | Text editor | Debian 13 (trixie) package | [Vim](https://github.com/vim/vim/blob/master/LICENSE) |
 | [ripgrep (`rg`)](https://github.com/BurntSushi/ripgrep) | Fast file content search | Debian 13 (trixie) package | [Unlicense OR MIT](https://github.com/BurntSushi/ripgrep/blob/master/COPYING) |

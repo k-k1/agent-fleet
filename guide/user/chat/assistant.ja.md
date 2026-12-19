@@ -98,7 +98,7 @@ source_of_truth: "Console の左ペインの「アシスタント」ビューと
 | claude | Sonnet 5 を使用します。デプロイメント全体のデフォルトは管理者が変更できます。 |
 | codex | 一覧に含まれる最新の Luna を使用します。 |
 | opencode | 一覧に `opencode-go/glm-5.2` があればそれを使用し、なければ `opencode/nemotron-3-ultra-free` を使用します。 |
-| agy | Gemini 3.5 Flash を使用します。 |
+| agy | Gemini Hydrogen (Medium)（`gemini-4-hydrogen-medium`）か、モデル一覧にあるその最新版を使用します。どちらもなければ agy 自身のデフォルトを使います。 |
 | cursor | Cursor 自身のデフォルト（Auto）を使用します。 |
 | muse | contributor 版以外の最新モデルを使用します。 |
 

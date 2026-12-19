@@ -69,6 +69,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | [Git](https://git-scm.com/) | バージョン管理（Git ホスティング接続によるサインイン） | Debian 13 (trixie) のパッケージ | [GPL-2.0-only](https://github.com/git/git/blob/master/COPYING) |
 | [Git LFS](https://git-lfs.com/) | Git リポジトリ内の大容量ファイルの管理 | Debian 13 (trixie) のパッケージ | [MIT](https://github.com/git-lfs/git-lfs/blob/main/LICENSE.md) |
 | [delta](https://github.com/dandavison/delta) | 差分を見やすく表示するページャー | Debian 13 (trixie) のパッケージ | [MIT](https://github.com/dandavison/delta/blob/main/LICENSE) |
+| [OpenSSH](https://www.openssh.com/) | SSH クライアントと、Workspace SSH 用のサーバー・SFTP サーバー（デプロイメントが有効にしたときだけ起動） | Debian 13 (trixie) のパッケージ | [BSD](https://github.com/openssh/openssh-portable/blob/master/LICENCE) |
 | [tmux](https://github.com/tmux/tmux) | ターミナルマルチプレクサー | Debian 13 (trixie) のパッケージ | [ISC](https://github.com/tmux/tmux/blob/master/COPYING) |
 | [Vim](https://www.vim.org/) | テキストエディター | Debian 13 (trixie) のパッケージ | [Vim](https://github.com/vim/vim/blob/master/LICENSE) |
 | [ripgrep (`rg`)](https://github.com/BurntSushi/ripgrep) | ファイルの内容の高速検索 | Debian 13 (trixie) のパッケージ | [Unlicense OR MIT](https://github.com/BurntSushi/ripgrep/blob/master/COPYING) |

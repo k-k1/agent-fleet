@@ -43,7 +43,7 @@ A device that was revoked already, because the tenant turned Workspace SSH off o
 
 Your workspace has an SSH host key, and the helper pins it on your computer. `ssh` checks it on every connection, so a connection to a different server fails instead of reaching it.
 
-When the key legitimately changes, Agent Fleet holds the new key until it is approved. While it is held, new connections are refused with `the Workspace's host key changed and is held; an administrator has to approve it in the Console`, and `trust` answers that it cannot pin. The Console has no action to approve a changed key, so ask your administrator.
+When the key legitimately changes, Agent Fleet holds the new key until it is approved. While it is held, new connections are refused with `the Workspace's host key changed and is held; an administrator has to approve it in the Console`, and `trust` answers that it cannot pin. This version has no way to approve a changed key, for your administrator either, so tell them: until a later version adds one, you cannot connect to that workspace over SSH. The key survives **Recreate** and **Clean home**, so this is rare.
 
 When `ssh` itself stops with `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!`, the key your workspace presented is not the pinned one. Do not remove the entry from a `known_hosts` file to make it go away. Run:
 

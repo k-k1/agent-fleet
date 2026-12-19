@@ -119,6 +119,8 @@ Session mode, reuse target, rotation, overlap policy and the like cannot be chan
 
 If the schedule changes after you open the details, for example in another tab or by the operator, saving is refused and the newer version stays as it is. Your entries remain in the form so that you can copy them. Close the details, open them again, and make the change on the new version. **Retarget to** *session* is also refused when the schedule changes while you are confirming it. Nothing is written, the list is read again, and the details close if you retargeted from there.
 
+When only the schedule's next run moved while you were saving, the message says so ("The schedule's next run changed while this was being saved"): nothing was changed, and you can simply save again. A Console tab loaded before an upgrade cannot save edits at all and asks you to reload it.
+
 ## Report destinations
 
 With **Report to assistant** on, combine the targets under **Deliver to**.

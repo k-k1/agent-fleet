@@ -43,7 +43,7 @@ af-ssh-helper logout
 
 ワークスペースには SSH ホストキーがあり、ヘルパーがパソコンに固定しています。`ssh` は接続のたびにそれを確認するため、別のサーバーへは接続されず、失敗します。
 
-鍵が正当に変わったときは、承認されるまで Agent Fleet が新しい鍵を保留します。保留中は、新しい接続が `the Workspace's host key changed and is held; an administrator has to approve it in the Console` で拒否され、`trust` も固定できないと答えます。Console には、変わった鍵を承認する操作がありません。管理者に連絡してください。
+鍵が正当に変わったときは、承認されるまで Agent Fleet が新しい鍵を保留します。保留中は、新しい接続が `the Workspace's host key changed and is held; an administrator has to approve it in the Console` で拒否され、`trust` も固定できないと答えます。このバージョンには、変わった鍵を承認する方法が管理者にもありません。管理者に知らせてください。承認の方法が加わる後のバージョンまで、そのワークスペースには SSH で接続できません。鍵は「作り直す」や「ホームをクリーンアップする」でも残るので、これはまれです。
 
 `ssh` 自身が `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` で止まったときは、ワークスペースが示した鍵が、固定した鍵と一致していません。警告を消すために `known_hosts` からエントリを消さないでください。次を実行します。
 

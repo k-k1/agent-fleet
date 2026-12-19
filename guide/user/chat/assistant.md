@@ -98,7 +98,7 @@ When set to "**Recommended**", each agent defaults to a fast, low-cost conversat
 | claude | Uses Sonnet 5. Administrators can override the deployment-wide default. |
 | codex | Uses the newest Luna in the model list. |
 | opencode | Uses `opencode-go/glm-5.2` if available, otherwise `opencode/nemotron-3-ultra-free`. |
-| agy | Uses Gemini 3.5 Flash. |
+| agy | Uses Gemini Hydrogen (Medium) (`gemini-4-hydrogen-medium`), or its newest version in the model list; without one, agy's own default. |
 | cursor | Uses Cursor's own default (`Auto`). |
 | muse | Uses the newest non-contributor model. |
 
