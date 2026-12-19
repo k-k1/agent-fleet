@@ -33,7 +33,20 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'af-ssh-helper install: %s\n' "$*" >&2; exit 1; }
 # $1 as one shell word that reads back as exactly $1: single quotes, each ' written as '\''. A
 # line printed for the member to copy must not expand a $ or a backtick in a directory name.
-shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# Parameter expansion only: a command substitution would drop a newline that ends the name, and
+# sed differs between systems in whether it adds one.
+shquote() {
+  q_rest=$1
+  q_acc=
+  while :; do
+    case $q_rest in
+      *\'*) q_acc=$q_acc${q_rest%%\'*}"'\\''"
+            q_rest=${q_rest#*\'} ;;
+      *) q_acc=$q_acc$q_rest; break ;;
+    esac
+  done
+  printf "'%s'" "$q_acc"
+}
 
 # Downloads $1 into $2 and leaves the number of attempts in $attempts. A transport failure
 # (reset, timeout, no route) or an HTTP 408, 429 or 5xx is tried again, up to 4 attempts in all,

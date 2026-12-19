@@ -586,46 +586,52 @@ func TestInstallShRequiresAStrictVersionAnswer(t *testing.T) {
 
 // The two lines the installer prints for a directory off the PATH are meant to be copied into a
 // shell, so a directory name with shell syntax in it must come back as that name: nothing
-// expands, nothing runs, and the file is found. The name holds a space, both kinds of quote, a
-// dollar sign, a command substitution, a backtick and a backslash.
+// expands, nothing runs, and the file is found. One name holds a space, both kinds of quote, a
+// dollar sign, a command substitution, a backtick and a backslash; the other ends in a newline,
+// which a command substitution in the quoting would silently drop.
 func TestInstallShPathLinesSurviveAHostileDirectoryName(t *testing.T) {
-	f := newFixture(t)
-	work := t.TempDir()
-	dir := filepath.Join(work, "a b 'q' \"d\" $HOME $(touch pwned) `touch pwned2` back\\slash", "bin")
-	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
-	if r.err != nil {
-		t.Fatalf("install failed: %v\n%s", r.err, r.out)
-	}
-	var export, next string
-	for _, line := range strings.Split(r.out, "\n") {
-		switch {
-		case strings.HasPrefix(line, "  export PATH="):
-			export = strings.TrimSpace(line)
-		case strings.HasPrefix(line, "Next: "):
-			next = strings.TrimPrefix(line, "Next: ")
-		}
-	}
-	if export == "" || next == "" {
-		t.Fatalf("no export line or Next line:\n%s", r.out)
-	}
-	// Run what a member would paste, in an empty directory where a command that ran would leave
-	// a file, and say what each line did.
-	script := export + "\nprintf '%s\\n' \"$PATH\" | cut -d: -f1\n" + strings.Replace(next, " login <URL of your Agent Fleet>", " version", 1) + "\n"
-	cwd := t.TempDir()
-	c := exec.Command("sh", "-c", script)
-	c.Dir = cwd
-	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
-	out, err := c.CombinedOutput()
-	if err != nil {
-		t.Fatalf("the printed lines did not run: %v\n%s\nscript:\n%s", err, out, script)
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) < 2 || lines[0] != dir || !strings.HasPrefix(lines[len(lines)-1], "af-ssh-helper ") {
-		t.Errorf("the lines did not give back the directory and a helper that runs:\n%s\nscript:\n%s", out, script)
-	}
-	for _, marker := range []string{"pwned", "pwned2"} {
-		if _, err := os.Stat(filepath.Join(cwd, marker)); err == nil {
-			t.Errorf("a command in the directory name ran (%s)", marker)
-		}
+	for name, leaf := range map[string]string{
+		"syntax":  "a b 'q' \"d\" $HOME $(touch pwned) `touch pwned2` back\\slash",
+		"newline": "ends in a newline\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := filepath.Join(t.TempDir(), leaf, "bin")
+			if name == "newline" {
+				dir = filepath.Join(t.TempDir(), "bin\n")
+			}
+			r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
+			if r.err != nil {
+				t.Fatalf("install failed: %v\n%s", r.err, r.out)
+			}
+			// A name can hold a newline, so the lines are cut out by their markers.
+			_, rest, ok := strings.Cut(r.out, "  export PATH=")
+			export, _, ok2 := strings.Cut(rest, ":\"$PATH\"")
+			_, nextRest, ok3 := strings.Cut(r.out, "Next: ")
+			next, _, ok4 := strings.Cut(nextRest, " login <URL of your Agent Fleet>")
+			if !ok || !ok2 || !ok3 || !ok4 {
+				t.Fatalf("no export line or Next line:\n%s", r.out)
+			}
+			// What a member would paste, run in an empty directory where a command that ran
+			// would leave a file.
+			script := "export PATH=" + export + ":\"$PATH\"\np=$PATH\nprintf '[%s]\\n' \"${p%%:*}\"\n" + next + " version\n"
+			cwd := t.TempDir()
+			c := exec.Command("sh", "-c", script)
+			c.Dir = cwd
+			c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+			out, err := c.CombinedOutput()
+			if err != nil {
+				t.Fatalf("the printed lines did not run: %v\n%s\nscript:\n%s", err, out, script)
+			}
+			want := "[" + dir + "]\naf-ssh-helper "
+			if !strings.HasPrefix(string(out), want) {
+				t.Errorf("the lines did not give back the directory and a helper that runs:\n%q\nwant prefix %q\nscript:\n%s", out, want, script)
+			}
+			for _, marker := range []string{"pwned", "pwned2"} {
+				if _, err := os.Stat(filepath.Join(cwd, marker)); err == nil {
+					t.Errorf("a command in the directory name ran (%s)", marker)
+				}
+			}
+		})
 	}
 }
