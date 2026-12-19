@@ -645,7 +645,7 @@ func TestClearModelSetsTheSafeDefault(t *testing.T) {
 	}
 }
 
-// ClearEffort has no wire call to make — setReasoningEffort has no "unset" — so the test that
+// ClearEffort makes no wire call (it only forgets the value locally), so the test that
 // it worked is the NEXT turn: it must carry no reasoningEffort at all, which is what lets the
 // host apply its own.
 func TestClearEffortLeavesTheNextTurnWithoutOne(t *testing.T) {

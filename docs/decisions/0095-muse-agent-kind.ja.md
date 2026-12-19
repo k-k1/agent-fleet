@@ -2986,7 +2986,7 @@ Dockerfile の pin も同じ変更で上げる: PR 時の drift ジョブは pin
 ### 注記 2026-12-19 — バンドルを 1.5.1-R11278.1 に更新（#6574）
 
 `muse-contract.yml` が 1.5.1-R11278.1 で「バイナリのスキーマが生成型と互換であること」のステップで赤くなった。
-追加が 10 件（optional プロパティと型 `SessionListSort`）、break と報告されたのが 5 件: `SessionClosedReason` に
+追加が 10 件（optional プロパティと型 `SessionListSort`）、break と報告されたのが 6 件（nullable 化は 1 か所につき 2 行に数えられる）: `SessionClosedReason` に
 `"journalError"` が増え、`session/reasoningEffortChanged` と `session/setReasoningEffort` の `reasoningEffort` が
 nullable になり（`null` でセッションの既定を解除する。生成されるフィールドは `*ReasoningEffort`）、`compatibilityEpoch` が
 0 から 2 に変わった。クライアントで動くのは `session/setReasoningEffort` を呼ぶ 1 か所だけで、すでに持っていたポインタを
