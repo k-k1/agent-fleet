@@ -67,6 +67,24 @@ func TestAgyChatModelFollowsAVersionBump(t *testing.T) {
 
 // The family fallback never lands on a model the member hid, while a pin on a listed model is
 // still honoured as it stands.
+func TestAgyChatModelMatchesGenerationLessLabel(t *testing.T) {
+	catalog := []agents.ModelChoice{
+		{ID: "gemini-4-argon-medium", Label: "Gemini Argon (Medium)"},
+		{ID: "gemini-4-hydrogen-medium", Label: "Gemini Hydrogen (Medium)"},
+		{ID: "gemini-hydrogen-low", Label: "Gemini Hydrogen (Low)"},
+	}
+	for pin, want := range map[string]string{
+		"Gemini 4 Hydrogen (Medium)": "gemini-4-hydrogen-medium",
+		"Gemini 4 Hydrogen (Low)":    "gemini-hydrogen-low",
+		"Gemini 4 Argon (Medium)":    "gemini-4-argon-medium",
+		"Gemini 4 Nonexistent":       "",
+	} {
+		if got := agyChatModel(pin, catalog); got != want {
+			t.Errorf("agyChatModel(%q) = %q, want %q", pin, got, want)
+		}
+	}
+}
+
 func TestAgyChatModelFallbackSkipsHiddenModels(t *testing.T) {
 	d := testDeps()
 	d.FilterVisibleModels = func(_ string, list []agents.ModelChoice) []agents.ModelChoice {
