@@ -13,9 +13,20 @@ func TestPlanVerdict(t *testing.T) {
 		"Your plan has been saved to: /var/lib/af/claude/plans/immutable-dazzling-babbage.md\n" +
 		"You can refer back to it if needed during implementation.\n\n" +
 		"## Approved Plan:\n# フロービルダー UI の移植\n\n- 前回の案は却下。途中で中止はしない。\n"
+	// 2.1.352 and later (captured from 2.1.353): only a plan the user edited in the dialog is
+	// appended, under a header the plain `approved plan:` pattern does not reach.
+	edited := "User has approved your plan. You can now start coding. Start with updating your todo list if applicable\n\n" +
+		"Your plan has been saved to: /var/lib/af/claude/plans/plan-only-propose-creating-goofy-hollerith.md\n" +
+		"You can refer back to it if needed during implementation.\n\n" +
+		"## Approved Plan (edited by user):\n# Plan: create notes.txt\n\n- Edited by the reviewer: do not reject this; refine nothing.\n"
+	plain := "User has approved your plan. You can now start coding. Start with updating your todo list if applicable\n\n" +
+		"Your plan has been saved to: /var/lib/af/claude/plans/plan-only-propose-creating-graceful-walrus.md\n" +
+		"You can refer back to it if needed during implementation."
 	for _, c := range []struct{ name, in, want string }{
 		// The 2026-08-31 symptom itself: an approval result whose plan body carries a rejection word.
 		{"approval carrying a plan that says 却下", approval, PlanApproved},
+		{"approval of an edited plan that says reject", edited, PlanApproved},
+		{"approval without a plan body", plain, PlanApproved},
 		{"plain approval", "User approved the plan", PlanApproved},
 		{"interrupt = reject", "[Request interrupted by user for tool use]", PlanRejected},
 		{"keep planning", "not approved, keep planning", PlanRejected},
