@@ -215,11 +215,35 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		return ""
 	}
 	first := openCall("first", "")
+	rejectedAt := time.Now()
 	if out, err := tmuxx.Cmd("send-keys", "-t", tn, "Escape").CombinedOutput(); err != nil {
 		t.Fatalf("reject: %v: %s", err, out)
 	}
-	if !waitPlanMenuGone(tn, planApproveWait) {
-		t.Fatalf("Escape did not close the dialog\npane:\n%s", tmuxx.CapturePane(tn))
+	var last string
+	for {
+		frame := tmuxx.CapturePane(tn)
+		up := planMenuUp(frame)
+		pending := status.PendingPlanID(sid)
+		lines := claude.TranscriptLines(sid)
+		var call claude.PlanCall
+		for _, ln := range lines {
+			call.Add(ln)
+		}
+		_, answered := claude.PlanCallState(sid, first)
+		answer := claude.CollectInteractionAnswers(lines)[first].Text
+		snapshot := fmt.Sprintf("dialog=%t pending=%q latest=%q answered=%t outcome=%q", up, pending, call.Latest, answered, answer)
+		elapsed := time.Since(rejectedAt)
+		if snapshot != last {
+			t.Logf("%s after Escape: %s\npane:\n%s", elapsed, snapshot, frame)
+			last = snapshot
+		}
+		if !up || answered || pending != "call:"+first || elapsed >= planApproveWait {
+			if up {
+				t.Fatalf("Escape did not dismiss the first dialog: %s", snapshot)
+			}
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	closed := time.Now()
 	for {
