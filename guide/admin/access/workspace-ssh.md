@@ -33,7 +33,7 @@ Uncheck the same box and press "**Save**". The Console asks "**Turn off Workspac
 - Every registered device of the tenant is revoked, and so is every sign-in still waiting for approval. Revocation is permanent.
 - Open SSH connections of the tenant close. The Control Plane instance that handled your change closes its own at once, and any other instance within 60 seconds.
 - Turning it on again does not restore anything. Each member signs in again on each computer, which makes new devices.
-- Processes a client already started in a workspace keep running. A desktop app leaves its own server behind when its connection ends, as a detached `tmux` session survives the Console terminal. Stop the workspace to end them ([Stop workspaces left idle](../resources/idle-stop.md)).
+- Closing a connection does not guarantee that a process which detached itself ends. A desktop app leaves its own server behind, as a detached `tmux` session survives the Console terminal. Ordinary commands running in the connection end with it. Stopping the workspace ends everything ([Stop workspaces left idle](../resources/idle-stop.md)).
 
 Removing a member revokes that member's devices the same way and closes their connections.
 
@@ -41,7 +41,12 @@ A member's lost computer: until the Console lists devices, the way to end its ke
 
 ## Network rules
 
-Connections follow the tenant's rules for sign-in providers and allowed networks ([Restrict tenant access by network](networks.md)). The rule is read from the database at four moments: when a member approves a device, when it exchanges the approval, when a connection opens, and about every 20 seconds while it stays open. The address it checks is the one the deployment sees for the member's computer. A rule that cannot be read or parsed refuses the connection, and no role is exempt, a deployment administrator included. A member whose computer is outside the allowed networks gets `not allowed` and the approval page says `Cannot allow this`.
+Connections follow the tenant's rules for sign-in providers and allowed networks ([Restrict tenant access by network](networks.md)). The rule is read from the database at four moments, and not every moment checks everything:
+
+- **Choosing a tenant on the approval page, approving, and exchanging the approval:** the sign-in provider the member used and the address.
+- **Opening a signed connection, and its re-check about every 20 seconds:** the address only. A connection does not look at the sign-in provider, so changing the allowed providers does not cut a connection that is already open. Turning the switch off, removing the member or changing the networks does.
+
+The address it checks is the one the deployment sees for the member's computer. A rule that cannot be read or parsed refuses, and no role is exempt, a deployment administrator included. A member whose computer is outside the allowed networks gets `not allowed`, and the approval page says `Cannot allow this`. That page says the same when the sign-in provider or the switch is the reason.
 
 ## The idle-stop hold
 
@@ -54,14 +59,14 @@ An open SSH connection keeps the workspace from idle auto-stop, but only for a f
 | Action | When | Target and detail |
 |---|---|---|
 | `tenant.ssh` | You turn the setting on or off. | Detail `enabled=true` or `enabled=false`. |
-| `ssh.device.register` | A member approves a device. | The device; the key fingerprint. |
-| `ssh.device.revoke` | A device is revoked: a member signs out, you turn SSH off or a member is removed. | The device; the reason and the membership. |
+| `ssh.device.register` | The helper redeems the approval, a moment after the member presses "Allow". | The device; the key fingerprint. |
+| `ssh.device.revoke` | A device is revoked: a member signs out, you turn SSH off, a member is removed, or an approval code is presented again after it was used. | The device; the reason. The actor is the member for a sign-out, and the system for the other cases. |
 | `ssh.stream.open` | A connection is admitted. | The device; the workspace and the address it came from. |
 | `ssh.stream.close` | A connection ends. | The device; the workspace, how long it lasted and why it ended. |
 | `ssh.stream.deny` | A connection is refused because the tenant switch, the membership or the network rule says no, or because the workspace's host key changed. | The device; the reason. |
 | `ssh.hostkey.deny` | A member's `af-ssh-helper trust` is refused for the same reasons. | The device; the reason. |
 
-Refusals of an unknown device, a bad signature, a replayed request and a workspace that is not running are not recorded.
+Not every refusal is recorded. An unknown device, a bad signature, a replayed request, a workspace that is not running and a helper that is too old leave no entry. Only the workspace on an open or close entry is named; a refusal names the reason, not the workspace.
 
 ## What this release does not do
 

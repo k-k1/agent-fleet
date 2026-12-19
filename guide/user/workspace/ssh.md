@@ -24,7 +24,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 - Your own computer has the OpenSSH client, version 8.5 or newer. Check with `ssh -V`. Windows 10 and 11 ship it as the optional feature "OpenSSH Client".
 - Your computer has a web browser, and you run the commands on that same computer. A computer that other people share, and one without a browser, are not supported.
 - You know the address of your Agent Fleet, the one you open the Console on. The examples use `https://af.example.com`.
-- You have the install command for the helper from your administrator. It contains the address of the helper's release channel, which is different for every deployment that mirrors the files.
+- You have the install command for the helper from your administrator. It contains the address of the helper's release channel, which is different for every deployment that mirrors the files. The helper has its own releases, and the install command works only once the first stable one has been published. If your administrator has none to give you yet, Workspace SSH is not ready for members.
 
 ## Step by step
 
@@ -52,23 +52,28 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
    Signed in: device "my-laptop" (SHA256:…).
    ```
 
-   If the helper cannot open a browser, it prints an address instead. Open it in a browser on this computer within a few minutes. The approval expires after 5 minutes without an answer, and the code that follows it works for 30 seconds only.
+   `login` waits at most 5 minutes for the browser to send the approval back to a port that the helper opened on this computer. The code that follows works for 30 seconds only. Two things follow from that:
 
-4. **Pin the workspace's host key.** If `login` printed `Pinned the Workspace's host key SHA256:…`, you are done with this step. If it printed `Next: start your Workspace once if it has never run, then run: af-ssh-helper trust …`, start the workspace and run:
+   - If the helper could not start a browser, it prints an address. Open it in a browser on this same computer.
+   - If it printed no address and no browser appeared, nothing can complete the sign-in, and after 5 minutes `login` ends with `timed out waiting for the approval`. That happens, for example, on a Linux computer without a desktop, where the program that opens browsers starts and then fails. Run `login` again from a terminal on the computer that has the browser, in its desktop session.
+
+4. **Pin the workspace's host key.** If `login` printed `Pinned the Workspace's host key SHA256:…`, you are done with this step. If it printed `Next: start your Workspace once if it has never run, then run: af-ssh-helper trust …`, the key could not be pinned yet. The workspace may have never started, its key may be held for approval, or the lookup may have failed for a moment. Run:
 
    ```
-   af-ssh-helper trust
+   af-ssh-helper trust https://af.example.com
    ```
 
-   Pinning stores the workspace's key on your computer once, so that later connections can tell your workspace from an impostor.
+   and read the answer. `the Workspace has never started …`: start the workspace once and run it again. `… has changed and is held …`: ask your administrator ([Host key changed](ssh-devices.md#host-key-changed)). A network error: run it again.
+
+   Pinning stores the workspace's key on your computer once, so that later connections can tell your workspace from an impostor. The helper takes that first key from Agent Fleet's HTTPS answer, so it is only as trustworthy as that connection. Once a key is pinned, `login` never changes it. Only `trust --replace` does.
 
 5. **Add the SSH entry.** Run:
 
    ```
-   af-ssh-helper config --write
+   af-ssh-helper config https://af.example.com --write
    ```
 
-   It shows the block it would add to `~/.ssh/config`, asks `Write it? [y/N]`, and on `y` writes it at the top of the file. It touches no other line. The block names the host `af-workspace` and sets `User dev`. To use another name, add `--name <alias>`. `af-ssh-helper config` without `--write` only prints the block.
+   It shows the block it would add to `~/.ssh/config`, asks `Write it? [y/N]`, and on `y` writes it at the top of the file. It touches no other line. The block names the host `af-workspace` and sets `User dev`. To use another name, add `--name <alias>`. Without `--write` the command only prints the block. Naming the address in `trust` and `config`, as here, keeps the steps working even if this computer is also signed in to another Agent Fleet. `login` and `connect` always need the address. The other commands may leave it out while only one is signed in.
 
 6. **Connect.**
 

@@ -12,9 +12,9 @@ Workspace SSH lets a member reach their own workspace with `ssh`, `sftp`, Claude
 ## What the preview is and is not
 
 - **An SSH session has the same trust as the Console terminal.** It is a login shell as the Agent's own user, with the same reach into working copies, the credentials sessions hold and the processes of the member's other sessions. There is no operating-system boundary between one member's sessions. Nothing reaches another member's workspace.
-- **Stage 1 clients:** `ssh`, `sftp`, Claude Code Desktop and Codex Desktop. The workspace's `sshd` refuses every kind of forwarding (TCP, Unix socket, agent, X11), so `ssh -L` does not work. VS Code Remote - SSH needs forwarding and is not supported.
+- **Stage 1 clients:** `ssh`, `sftp`, Claude Code Desktop and Codex Desktop. The two desktop apps were run on one operating system against a reference host. They have not been run through a production-like HTTPS relay, so treat them as the least proven of the four. The workspace's `sshd` refuses every kind of forwarding (TCP, Unix socket, agent, X11), so `ssh -L` does not work. VS Code Remote - SSH needs forwarding and is not supported.
 - **No SSH port is opened.** Members' computers run `af-ssh-helper`, which signs a request with the device key and opens a WebSocket to the Control Plane's `/ssh/stream` over HTTPS. The Control Plane relays it to the Agent in the member's own running workspace, which runs one `sshd -i` for it.
-- **Processes outlive connections.** Closing a stream does not end processes a desktop app detached. Only a workspace stop does.
+- **Detached processes can outlive connections.** Closing a stream, signing out or revoking a device ends the connection but does not guarantee that a process which detached itself ends, as a desktop app's server does. A workspace stop does end them.
 
 ## Turn it on
 
@@ -47,7 +47,7 @@ Then each tenant turns its own switch on. No member can connect before that, and
 
 ## What is logged
 
-- **The audit log** records every device registration and revocation, and every stream open, close and denial, with the member, the device and the workspace ([Read the audit log](../../admin/audit.md)). The actions are listed in [Workspace SSH reference](../../ref/workspace-ssh.md#audit-actions).
+- **The audit log** records every device registration and revocation, and every stream open, close and denial that reaches the entitlement check, with the member and the device, and the workspace on open and close entries ([Read the audit log](../../admin/audit.md)). The actions are listed in [Workspace SSH reference](../../ref/workspace-ssh.md#audit-actions).
 - **No secrets and no stream contents.** The log holds no keys and no bytes the connection carried.
 - **The Control Plane's own log** names a failed hand-off or database read with the `ssh relay:` prefix and the workspace id.
 

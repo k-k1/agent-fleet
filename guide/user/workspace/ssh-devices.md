@@ -13,9 +13,9 @@ Each computer you sign in with `af-ssh-helper login` is a device. It has its own
 
 - Every computer has its own device. Signing in on a second computer does not affect the first.
 - A device belongs to your membership in one tenant, and so to one Agent Fleet address. A second `login` to an address that is already signed in is refused until you sign out of it.
-- A device ends by itself after 30 days without use, and in any case 90 days after it signed in. Run `af-ssh-helper login` again to get a new one.
+- A device ends by itself after 30 days without use, and in any case 90 days after it signed in. The record on your computer stays, so `af-ssh-helper login` alone says `already signed in`. Sign out first with `af-ssh-helper logout https://af.example.com` (and `logout --local` if the server no longer accepts the device), then run `login https://af.example.com` again.
 - The device key stays on the computer, readable only by your user, and has no passphrase. Anyone who copies it can act as that device until it is revoked.
-- The Console does not list your devices. To end one, sign out on that computer. For a computer you no longer control, ask your tenant administrator to turn Workspace SSH off for the tenant, which revokes every device of the tenant ([Allow Workspace SSH for a tenant](../../admin/access/workspace-ssh.md)), and sign in again on your other computers.
+- The Console does not list your devices. To end one, sign out on that computer. For a computer you no longer control or whose key may have been copied, ask your tenant administrator to turn Workspace SSH off for the tenant, which revokes every device of the tenant ([Allow Workspace SSH for a tenant](../../admin/access/workspace-ssh.md)), and sign in again on your other computers.
 
 ## Sign out
 
@@ -25,7 +25,7 @@ af-ssh-helper logout
 
 The helper asks Agent Fleet to revoke this device, and deletes the key only when Agent Fleet confirmed. Connections the device has open close. Revocation is permanent: signing in again makes a new device with a new key. The pinned host key is kept.
 
-If the computer is offline, the helper says `The device was NOT confirmed revoked` and keeps the key. The device stays valid until it is revoked another way. To delete the key from this computer anyway, run `af-ssh-helper logout --local`. That does not tell Agent Fleet, so the device still counts as valid there.
+If the computer is offline, the helper says `The device was NOT confirmed revoked` and keeps the key. Its message points to a Devices screen in the Console. The Console has no such screen, so the device stays valid until it is revoked another way: for a lost computer, the steps in the list above. To delete the key from this computer anyway, run `af-ssh-helper logout --local`. That does not tell Agent Fleet, so the device still counts as valid there.
 
 A device that was revoked already, because the tenant turned Workspace SSH off or you were removed from the tenant, still signs out normally: `logout` deletes the key. If it answers that the server does not accept this device, run `af-ssh-helper logout --local`. Sign in again once Workspace SSH is on again.
 
@@ -70,7 +70,7 @@ Running the install command again also upgrades the helper.
 af-ssh-helper uninstall
 ```
 
-It revokes the device and removes the helper's keys, device records, pinned host keys and the `af-workspace` block that `config --write` added to `~/.ssh/config`. `--keep-known-hosts` keeps the pinned keys. It deletes the program too; on Windows it tells you which file to delete, because a running program cannot delete itself. A revocation it could not confirm is reported, and the files are removed anyway.
+It revokes the device and removes the helper's keys, device records, pinned host keys and the `af-workspace` block that `config --write` added to `~/.ssh/config`. `--keep-known-hosts` keeps the pinned keys. It deletes the program too; on Windows it tells you which file to delete, because a running program cannot delete itself. A revocation it could not confirm is reported, and the files are removed anyway. If a `login` or `logout` is running at the same moment, `uninstall` stops partway and tells you to finish that first and run it again. If it cannot clean `~/.ssh/config` or delete the program, it says so and the rest is still removed.
 
 ## Where the helper keeps its files
 

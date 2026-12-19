@@ -11,17 +11,17 @@ English | [日本語](ssh-helper.ja.md)
 
 ## Commands
 
-`origin` is the address of your Agent Fleet, such as `https://af.example.com`, an origin with no path. Only `https` is accepted, and `http` only for this machine's loopback address. It may be left out of a command that takes it, while the computer is signed in to exactly one.
+`origin` is the address of your Agent Fleet, such as `https://af.example.com`, an origin with no path. Only `https` is accepted, and `http` only for a loopback IP address such as `127.0.0.1` (the name `localhost` is refused). `login` and `connect` always need it. `trust`, `config` and `logout` may leave it out while the computer is signed in to exactly one; name it whenever the computer may be signed in to more than one deployment.
 
 | Command | What it does |
 |---|---|
-| `login <origin>` | Makes a key, opens the browser on the approval page, receives the one-time code on a loopback port, registers the device, and pins the host key when Agent Fleet already has one. Waits 5 minutes at most. Refused while the computer is signed in to that origin. |
+| `login <origin>` | Makes a key, opens the browser on the approval page, receives the one-time code on a loopback port, registers the device, and pins the host key when Agent Fleet already has one. The first key it pins is taken from Agent Fleet's HTTPS answer, and an existing pin is never changed by `login`. Waits 5 minutes at most for the browser to send the approval back, whether or not "Allow" was pressed. Refused while a record of a device for that origin exists on the computer, even one that has expired on the server. |
 | `trust [origin] [--replace <fingerprint>]` | Asks Agent Fleet for the workspace's host key and pins it when nothing is pinned. With a different key pinned it shows both fingerprints and changes nothing. `--replace` takes the offered fingerprint and replaces the pin only while it is still the one shown. |
 | `config [origin] [--name <alias>] [--write [--yes]]` | Prints the OpenSSH `Host` block. `--write` shows it, asks for confirmation in a terminal (`--yes` skips) and puts it at the top of `~/.ssh/config`, replacing a block of the same name. The alias defaults to `af-workspace`. |
 | `connect <origin>` | The `ProxyCommand`. OpenSSH runs it; you do not. Prints nothing on stderr when it works. Reads local state and never writes any, and refuses when no host key is pinned. |
 | `logout [origin] [--local]` | Revokes this device on the server, then deletes the key. Without the server's confirmation it keeps the key and offers `--local`. `--local` deletes the key without asking the server. |
 | `update [--check]` | Replaces the program with the newest release of its channel. `--check` only says whether there is one. |
-| `uninstall [--keep-known-hosts]` | Revokes every device it can reach, then removes the helper's files, the blocks `config --write` added, and the program. A revocation it cannot confirm is reported, and the removal goes on. |
+| `uninstall [--keep-known-hosts]` | Revokes every device it can reach, then removes the helper's files, the blocks `config --write` added, and the program. A revocation it cannot confirm is reported, and the removal goes on. It stops partway when a `login` or `logout` is running, and warns when it cannot clean the ssh configuration or delete the program. |
 | `version [--json]` | Prints `af-ssh-helper <version> (<os>/<arch>)`. `--json` prints one line `{"version","releaseKey","updateURL"}` with the values compiled in. |
 
 A `--flag` may come before or after the origin.
@@ -41,7 +41,8 @@ A `--flag` may come before or after the origin.
 ## Output
 
 - A command prints a one-line hint when Agent Fleet announced a newer helper: `af-ssh-helper <version> is available (this is <version>); run: af-ssh-helper update`. `connect` never prints it when the connection works, because some clients merge its stderr into the transport.
-- A refusal prints the HTTP status and a known error code, never the body of the answer.
+- A refusal of a signed request prints a sentence for 401, 403, 404 and 429, and otherwise the HTTP status with a known error code if the body had one. It never prints the body.
+- The `Could not confirm the revocation` message points to a Devices screen in the Console. That screen is not built; for a lost computer follow [Allow Workspace SSH for a tenant](../admin/access/workspace-ssh.md#turn-it-off).
 - The messages and what to do about each are in [Fix a Workspace SSH connection that fails](../user/troubleshooting/ssh.md).
 
 ## The `~/.ssh/config` block

@@ -21,7 +21,7 @@ Every route answers 404 (and a wrong method 405) when the deployment does not se
 | `GET /ssh/stream` | The helper's `connect` | The signed request headers |
 | `POST /ssh/logout` | The helper's `logout` | The signed request headers |
 | `GET /ssh/hostkey` | The helper's `trust` | The signed request headers |
-| `GET /api/ssh/devices`, `DELETE /api/ssh/devices/{id}` | The Console | The Console session |
+| `GET /api/ssh/devices`, `DELETE /api/ssh/devices/{id}` | The Console (no screen uses them yet) | The Console session |
 
 No other credential is accepted on the stream: not a personal access token, an MCP token or a Console cookie.
 
@@ -30,7 +30,9 @@ No other credential is accepted on the stream: not a personal access token, an M
 1. The helper makes an ed25519 key, listens on `127.0.0.1` on an unprivileged port, and opens `GET /ssh/login` with the query `pubkey` (`ssh-ed25519 <base64>`), `state` (random, one attempt), `callback` (exactly `http://127.0.0.1:<port>/callback`, port 1024 to 65535), `name`, `os` and `version`. `name`, `os` and `version` are self-declared and only label the device.
 2. The page shows the account, the tenant, the device and the key fingerprint. A member of several opted-in tenants chooses one. Pressing Allow posts `POST /ssh/login/allow`, which sends the browser to the callback with a one-time `code` and the `state`. The code lives 30 seconds and works once. The approval ticket lives 5 minutes.
 3. The helper checks the `state`, then calls `POST /ssh/login/exchange` with a JSON body `{"code","public_key","signature"}`. The signature is the base64 (standard) ed25519 signature over `af-ssh-signin/v1`, the code and the origin, joined by line feeds. Redeeming the code and registering the device are one transaction.
-4. `200 {"device_id","name","fingerprint"}`; `400 {"error":"invalid_request"}` for a malformed body or signature; `400 {"error":"invalid_code"}` for a code that is unknown, used, expired or for another key; `403 {"error":"forbidden"}` when the tenant switch, the membership or the network rule refuses; `429 {"error":"rate_limited"}`; `500 {"error":"unavailable"}`.
+4. `200 {"device_id","name","fingerprint"}`; `400 {"error":"invalid_request"}` for a malformed body or signature; `400 {"error":"invalid_code"}` for a code that is unknown, used, expired or for another key; `403 {"error":"forbidden"}` when the tenant switch, the membership or the network rule refuses; `426 helper_too_old` (the body of [Helper version policy](#helper-version-policy)); `429 {"error":"rate_limited"}`; `500 {"error":"unavailable"}`. The sign-in pages check the sign-in provider and the address; the signed routes check the address only.
+
+   A code that was already used is not simply refused: presenting it again, even with a correct signature, revokes the device that the first redemption made.
 
 A device belongs to one membership and so to one tenant. It ends 30 days after its last use and 90 days after sign-in. A new key needs a new approval.
 
@@ -53,13 +55,13 @@ The signed message is these six lines, joined by `\n` with no trailing one: the 
 | Logout | `af-ssh-logout/v1` | `POST /ssh/logout` |
 | Host key | `af-ssh-trust/v1` | `GET /ssh/hostkey` |
 
-A request is accepted when its expiry is after the server's now and at most 60 seconds ahead of it. There is no allowance on the past side. The helper sets the expiry 20 seconds ahead. Each answer of these routes that reaches the handler carries `X-AF-Server-Time` (Unix seconds), and the helper corrects its clock by it and retries once. The nonce is recorded under a unique constraint with the device, so a request works once, on any replica.
+A request is accepted when its expiry is after the server's now and at most 60 seconds ahead of it. There is no allowance on the past side. The helper sets the expiry 20 seconds ahead. Each refusal of these routes that reaches the handler carries `X-AF-Server-Time` (Unix seconds). A successful `101` does not. The helper acts on it only for a `401` whose time differs from its own by 2 seconds or more, corrects its clock and retries once. The nonce is recorded under a unique constraint with the device, so a request works once, on any replica.
 
 The helper sends `X-AF-SSH-Helper: af-ssh-helper/<semver> (<os>/<arch>)` on every request. An unknown device, a wrong signature, a replay and a malformed request all answer `401 {"error":"invalid_request"}` alike.
 
 ## The stream
 
-`GET /ssh/stream` with `Upgrade: websocket`. Frames are binary and carry the SSH bytes. Each side pings every 20 seconds, and the read limit is 1 MiB per frame. A device may hold 8 streams at once.
+`GET /ssh/stream` with `Upgrade: websocket`. Frames are binary and carry the SSH bytes. Each side pings every 20 seconds, and the read limit is 1 MiB per WebSocket message. A device may hold 8 streams at once, counted by each Control Plane instance on its own: streams of the same device that reach different instances are not added up.
 
 | Status and code | Cause |
 |---|---|
@@ -69,12 +71,12 @@ The helper sends `X-AF-SSH-Helper: af-ssh-helper/<semver> (<os>/<arch>)` on ever
 | `409 workspace_not_running` | The member has no Workspace open for SSH: it is stopped, was started before SSH was on, or a stop closed admission. |
 | `426 helper_too_old` | The helper is below `AF_SSH_HELPER_MIN`. The body is `{"error":"helper_too_old","min":"…","latest":"…"}`. |
 | `429 too_many_streams`, `429 rate_limited` | Eight streams are open for the device, or a request budget is spent. |
-| `502 workspace_unavailable`, `503 workspace_unavailable` | The Agent did not answer, or reported another incarnation than the one issued. |
+| `502 workspace_unavailable`, `503 workspace_unavailable` | The Control Plane could not use the Workspace's address, or the Agent reported another incarnation than the one issued. |
 | `503 host_key_changed` | The host key changed without approval and is held. Audited as `ssh.stream.deny`. |
 | `503 unavailable` | The database did not answer, or the stream could not be signed. |
-| Another status | A refusal by the Workspace's Agent is passed on as it is (for example `404 ssh_disabled` when the Workspace runs without SSH). |
+| Another status | The Agent's own refusal is passed on with its status and body as they are (for example `404 ssh_disabled` when the Workspace runs without SSH). When the Control Plane cannot connect to the Agent at all, the answer is a plain-text `502`, not JSON. |
 
-Every error body is `{"error":"<code>"}`.
+The Control Plane's own refusals have the body `{"error":"<code>"}`. The exceptions are the `426` (which adds `min`, and `latest` when set), the Agent's own answers and the plain-text `502`.
 
 **Admission** is one decision: device, membership, tenant switch, network rule and incarnation are checked and the nonce is recorded, serialised against stops and revocations across replicas. A request that was admitted is one of the streams a stop or a revocation has to close. **Re-check:** the replica that holds a stream reads device, membership, tenant switch, network rule and incarnation again every 20 seconds. A read that refuses closes the stream at once. Otherwise the stream ends 60 seconds after the start of the last read that allowed it. The Agent ends a stream 60 seconds after its last frame from the Control Plane.
 
@@ -111,19 +113,19 @@ Every error body is `{"error":"<code>"}`.
 | Sign-in code | 30 s, single use |
 | Approval ticket | 5 min |
 | Device | 30 days idle, 90 days absolute; ended devices are kept 7 days |
-| Request budgets | Streams: 120 per hour per source address before the signature, 600 per hour per device after it. Logout and host-key lookups: 60 per hour per source, 30 per hour per device, apart from the stream's. A `429 rate_limited` spends no nonce. |
+| Request limits | Streams: 120 per hour per source address before the signature, 600 per hour per device after it. Logout and host-key lookups share one limit of 60 per hour per source and 30 per hour per device, apart from the stream's. Each Control Plane instance keeps its own counts. A `429 rate_limited` spends no nonce. |
 | Workspace SSH settings | All forwarding refused (TCP, Unix socket, agent, X11); public keys only, for the Agent's own user; 10 sessions per connection |
 
 ## Audit actions
 
-Every action carries the member as actor and the device as target, except `tenant.ssh`. No credential and no stream content is recorded.
+The device is the target of every action except `tenant.ssh`. The actor is the member, except that revocations caused by the tenant switch, a member's removal or a replayed code are written by the system. Not every refusal is audited: only the ones in the table are. No credential and no stream content is recorded.
 
 | Action | Written when | Detail |
 |---|---|---|
 | `tenant.ssh` | The tenant switch is saved | `enabled=true` or `enabled=false` |
-| `ssh.device.register` | A device is approved and redeemed | The key fingerprint |
-| `ssh.device.revoke` | A device is revoked by logout, tenant switch-off or member removal | The reason and the membership |
-| `ssh.stream.open` | A stream is admitted | `workspace <id> from <address>` |
+| `ssh.device.register` | The helper redeems the approval code (not when "Allow" is pressed) | The key fingerprint |
+| `ssh.device.revoke` | A device is revoked by logout, tenant switch-off, member removal or a replayed code | The reason and the membership |
+| `ssh.stream.open` | A stream is admitted | `workspace <id> from <address>` (the workspace appears on open and close only) |
 | `ssh.stream.close` | A stream ends | `workspace <id> after <duration>: <reason>` |
 | `ssh.stream.deny` | A stream is refused for the switch, the membership, the rule or a held host key | `refused: <reason>`, or `host key changed: held until approved` |
 | `ssh.hostkey.deny` | A host-key lookup is refused | `refused: <reason>` |
@@ -145,7 +147,7 @@ Every action carries the member as actor and the device as target, except `tenan
 
 ## Not built
 
-- The Console lists no devices and revokes none individually (the routes under `/api/ssh/devices` exist). Tracked in #6546.
-- There is no Console action to approve or rotate a held workspace host key.
+- The Console lists no devices and revokes none individually. The routes exist: `GET /api/ssh/devices` answers `{"devices":[…]}` for the signed-in member's own devices (id, name, OS, helper version, fingerprint, creation, last use, last address, the two expiries and a `revoked` flag), and `DELETE /api/ssh/devices/{id}` answers `204`, also for a device of the member's that is already revoked, and `404` for one that is unknown or belongs to someone else. The Console screen is tracked in #6546 and #6578.
+- There is no Console action to approve or rotate a held workspace host key, and none for the idle-stop hold label (#6579).
 - Helper releases depend on the first tagged release of the helper (#6561).
 - Port forwarding and VS Code Remote - SSH are stage 2.
