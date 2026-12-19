@@ -1,0 +1,137 @@
+import { useCallback, useEffect, useState } from "react";
+import { errText } from "../../../core/api/client.ts";
+import { isOk } from "../api.ts";
+import { listSshDevices, revokeSshDevice, type SshDevice } from "./connectApi.ts";
+import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
+import { useToast } from "../../../ui/ToastProvider.tsx";
+import { useT } from "../../../lib/i18n/index.ts";
+import { fmtDateTime } from "../../../lib/intl.ts";
+
+// The member's own Workspace SSH devices (ADR 0152, "Device" and "Revocation"): the computers
+// that signed in with `af-ssh-helper login`, and the way to cut off a lost one.
+//
+// A deployment that does not serve SSH answers the whole route with a plain-text 404, before any
+// session is looked at. That is "nothing to show", not a fault, so the section is absent there
+// (the same as the tenant switch panel). Any other failure is reported, and a list already on
+// screen stays: an older good answer is better than a blank after a failed reload.
+
+// api() stamps `status` on a parsed error body and synthesizes `http_<status>` for a body that is
+// not JSON, which is what Go's http.NotFound writes.
+function isNotServed(res: unknown): boolean {
+  const err = (res as { error?: { code?: string; status?: number } } | null | undefined)?.error;
+  return !!err && (err.status === 404 || err.code === "http_404");
+}
+
+type Status = "active" | "expired" | "revoked";
+
+const STATUS_KEY = {
+  active: "tokens.ssh_status_active",
+  expired: "tokens.ssh_status_expired",
+  revoked: "tokens.ssh_status_revoked",
+} as const;
+
+function statusOf(d: SshDevice, nowSec: number): Status {
+  if (d.revoked) return "revoked";
+  // A deadline of 0 is "not set", never "already past".
+  if ((d.idle_expires_at && d.idle_expires_at <= nowSec) || (d.abs_expires_at && d.abs_expires_at <= nowSec)) return "expired";
+  return "active";
+}
+
+export function SshDevices() {
+  const tr = useT();
+  const confirm = useConfirm();
+  const toast = useToast();
+  const [devices, setDevices] = useState<SshDevice[] | null>(null);
+  // True once the deployment has answered 404: the section is not rendered at all.
+  const [notServed, setNotServed] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      const res = await listSshDevices();
+      if (isNotServed(res)) {
+        setNotServed(true);
+        return;
+      }
+      if (res && !isOk(res)) {
+        setError(errText(res.error));
+        return;
+      }
+      // A reply with no list is a failed load: it must not read as "no devices".
+      if (!res || !Array.isArray(res.devices)) {
+        setError(tr("tokens.ssh_load_failed"));
+        return;
+      }
+      setDevices(res.devices);
+      setError("");
+    } catch {
+      setError(tr("tokens.ssh_load_failed"));
+    }
+  }, [tr]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const revoke = async (d: SshDevice) => {
+    const ok = await confirm({
+      title: tr("tokens.ssh_revoke_title"),
+      body: tr("tokens.ssh_revoke_body", { name: d.name || tr("tokens.unnamed") }),
+      confirmLabel: tr("tokens.revoke"),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(d.id);
+    try {
+      const res = await revokeSshDevice(d.id);
+      // 404 is the answer for a device that is not (or no longer) the member's: reload shows the truth.
+      if (!res.ok && res.status !== 404) {
+        toast(tr("tokens.ssh_revoke_failed"));
+        return;
+      }
+      if (res.ok) toast(tr("tokens.ssh_revoked"));
+      await load();
+    } catch {
+      toast(tr("tokens.ssh_revoke_failed"));
+    } finally {
+      setBusy(null);
+    }
+  };
+  if (notServed) return null;
+  if (!devices) return error ? <p role="alert" className="muted">{error}</p> : null;
+  const nowSec = Date.now() / 1000;
+  const when = (ts: number) => (ts ? fmtDateTime(ts * 1000) : tr("tokens.ssh_never_used"));
+  return (
+    <section>
+      <h3>{tr("tokens.ssh_title")}</h3>
+      <p className="muted ds-note">{tr("tokens.ssh_intro")}</p>
+      {error && <p role="alert">{error}</p>}
+      {devices.length === 0 ? <p className="muted">{tr("tokens.ssh_empty")}</p> : (
+        <div style={{ overflowX: "auto" }}>
+          <table className="pat-table">
+            <thead><tr>
+              <th>{tr("tokens.ssh_device")}</th><th>{tr("tokens.ssh_os")}</th><th>{tr("tokens.ssh_helper")}</th>
+              <th>{tr("tokens.th_last_used")}</th><th>{tr("tokens.ssh_addr")}</th><th>{tr("tokens.ssh_status")}</th><th />
+            </tr></thead>
+            <tbody>
+              {devices.map((d) => {
+                const st = statusOf(d, nowSec);
+                return (
+                  <tr key={d.id} data-device={d.id} className={st === "active" ? undefined : "muted"}>
+                    <td>{d.name || tr("tokens.unnamed")}{d.fingerprint && <small className="muted" style={{ display: "block" }}>{d.fingerprint}</small>}</td>
+                    <td>{d.os}</td><td>{d.helper_version}</td>
+                    <td>{when(d.last_used_at)}</td><td>{d.last_addr}</td>
+                    <td>{tr(STATUS_KEY[st])}</td>
+                    <td>
+                      {st !== "revoked" && (
+                        <button type="button" className="btn-ghost" disabled={busy !== null} onClick={() => revoke(d)}>{tr("tokens.revoke")}</button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}

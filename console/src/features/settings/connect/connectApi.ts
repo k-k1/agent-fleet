@@ -361,6 +361,27 @@ export const listMcpOAuthGrants = (): Promise<Reply<McpOAuthGrants> | null> => a
 export const revokeMcpOAuthGrant = (id: string): Promise<Response> =>
   raw(`api/mcp-oauth/grants/${encodeURIComponent(id)}`, { method: "DELETE" });
 
+/** One of the member's Workspace SSH devices, from GET /api/ssh/devices (sshDeviceWire in
+ *  control-plane/ssh_helper.go). Times are Unix seconds, 0 for "never"; no key material. */
+export type SshDevice = {
+  id: string;
+  name: string;
+  os: string;
+  helper_version: string;
+  fingerprint: string;
+  created_at: number;
+  last_used_at: number;
+  last_addr: string;
+  idle_expires_at: number;
+  abs_expires_at: number;
+  revoked: boolean;
+};
+export type SshDevices = { devices: SshDevice[] };
+
+export const listSshDevices = (): Promise<Reply<SshDevices> | null> => api("api/ssh/devices");
+export const revokeSshDevice = (id: string): Promise<Response> =>
+  raw(`api/ssh/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+
 /** Mirrors mcpsrv.CallRecord (control-plane/internal/mcpsrv/mcp_calls.go). */
 export type McpCallItem = {
   method: string;
