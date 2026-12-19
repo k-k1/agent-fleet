@@ -32,15 +32,28 @@ type hostKeyAnswer struct {
 var errNeverStarted = errors.New("the Workspace has never started, so it has no host key yet")
 
 // fetchHostKey asks the Control Plane for the Workspace's recorded host key, signed by the device.
-// While the server says the key is not checked yet, it waits and asks again (see above); after the
-// budget it ends with exitNotReady.
+// While the server says the key is not checked yet, it waits and asks again (see above). One
+// deadline covers every request and every wait, so a slow answer cannot stretch the bound; once
+// an unverified answer has been seen, running out of it ends with exitNotReady. Ctrl-C ends the
+// call at any point, as one kind of interruption.
 func (a *app) fetchHostKey(ctx context.Context, d device, key ed25519.PrivateKey) (hostKeyAnswer, error) {
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, a.hostKeyBudget())
+	defer cancel()
 	var waited time.Duration
+	unverified := false
 	for {
 		ans, retryAfter, err := a.fetchHostKeyOnce(ctx, d, key)
+		if err != nil && errors.Is(parent.Err(), context.Canceled) {
+			return hostKeyAnswer{}, errHostKeyInterrupted
+		}
+		if err != nil && unverified && ctx.Err() != nil {
+			return hostKeyAnswer{}, hostKeyNotReady(d.Origin)
+		}
 		if retryAfter == 0 {
 			return ans, err
 		}
+		unverified = true
 		if waited+retryAfter > a.hostKeyBudget() {
 			return hostKeyAnswer{}, hostKeyNotReady(d.Origin)
 		}
@@ -48,11 +61,18 @@ func (a *app) fetchHostKey(ctx context.Context, d device, key ed25519.PrivateKey
 			fmt.Fprintf(a.stdout, "The Workspace is still starting and its host key is being checked; waiting up to %d seconds.\n", int(a.hostKeyBudget()/time.Second))
 		}
 		if err := a.pause(ctx, retryAfter); err != nil {
-			return hostKeyAnswer{}, failf(exitFailed, "interrupted while waiting for the Workspace's host key to be checked")
+			if errors.Is(parent.Err(), context.Canceled) {
+				return hostKeyAnswer{}, errHostKeyInterrupted
+			}
+			return hostKeyAnswer{}, hostKeyNotReady(d.Origin)
 		}
 		waited += retryAfter
 	}
 }
+
+// errHostKeyInterrupted is what Ctrl-C during the host key lookup ends with, whether it came
+// while waiting or while a request was in flight. login tells it apart by identity.
+var errHostKeyInterrupted = failf(exitFailed, "interrupted while asking for the Workspace's host key")
 
 // hostKeyNotReady is what ends the wait: the same explanation as while waiting, and the code for
 // "not ready".
@@ -82,14 +102,25 @@ func (a *app) pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// retryAfterOf reads the interval of a Retry-After header in seconds, bounded; an HTTP date or
-// anything else gives the default.
+// retryAfterOf reads the interval of a Retry-After header in seconds, bounded. The bounds are
+// applied to the integer before it becomes a Duration, since a huge count of seconds would
+// overflow it. A number too large for an integer is a long wait; an HTTP date or anything else
+// that is not a number gives the default.
 func retryAfterOf(h http.Header) time.Duration {
-	n, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After")))
-	if err != nil {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	n, err := strconv.ParseInt(v, 10, 64)
+	switch {
+	case errors.Is(err, strconv.ErrRange):
+		if strings.HasPrefix(v, "-") {
+			n = 0
+		} else {
+			n = int64(hostKeyWaitMax / time.Second)
+		}
+	case err != nil:
 		return hostKeyWaitSpare
 	}
-	return min(max(time.Duration(n)*time.Second, hostKeyWaitMin), hostKeyWaitMax)
+	n = min(max(n, int64(hostKeyWaitMin/time.Second)), int64(hostKeyWaitMax/time.Second))
+	return time.Duration(n) * time.Second
 }
 
 // fetchHostKeyOnce makes one signed request. A non-zero second result means "not checked yet:

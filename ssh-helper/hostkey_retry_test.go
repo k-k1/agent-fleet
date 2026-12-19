@@ -89,17 +89,95 @@ func TestTrustGivesUpAfterTheBoundWithNotReady(t *testing.T) {
 	}
 }
 
-func TestTrustStopsWaitingOnInterrupt(t *testing.T) {
+// stallUntilGone blocks a request until the client gives up on it, with a cap so a missing
+// deadline fails the test instead of hanging it.
+func stallUntilGone(r *http.Request) {
+	select {
+	case <-r.Context().Done():
+	case <-time.After(10 * time.Second):
+	}
+}
+
+// Ctrl-C is one kind of interruption wherever it lands: in the wait or while a request is out.
+func TestTrustInterruptIsTheSameWhereverItLands(t *testing.T) {
+	for _, where := range []string{"in the wait", "in a request"} {
+		t.Run(where, func(t *testing.T) {
+			f, a, _ := signedInUnpinned(t)
+			skip := len(f.requests("/ssh/hostkey"))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.unverified = -1
+			if where == "in the wait" {
+				a.sleep = func(ctx context.Context, _ time.Duration) error { cancel(); return ctx.Err() }
+			} else {
+				noWait(t, a)
+				f.hostHook = func(r *http.Request) {
+					if len(f.requests("/ssh/hostkey")) > skip+1 {
+						cancel()
+						stallUntilGone(r)
+					}
+				}
+			}
+			rc := a.run(ctx, []string{"trust", f.origin})
+			if rc != exitFailed || !strings.Contains(a.stderr.(fmt.Stringer).String(), "interrupted") || strings.Contains(a.stderr.(fmt.Stringer).String(), "cannot reach") {
+				t.Fatalf("rc=%d stderr=%s", rc, a.stderr)
+			}
+		})
+	}
+}
+
+// The deadline covers the requests too: a request that stalls after an unverified answer ends
+// the wait with "not ready" when the budget is spent, not when the server finally answers.
+func TestTrustDeadlineCoversASlowRequest(t *testing.T) {
 	f, a, _ := signedInUnpinned(t)
 	skip := len(f.requests("/ssh/hostkey"))
-	ctx, cancel := context.WithCancel(context.Background())
-	a.sleep = func(ctx context.Context, _ time.Duration) error { cancel(); return ctx.Err() }
+	noWait(t, a)
+	a.hostKeyWait = 1500 * time.Millisecond
 	f.unverified = -1
-	if rc := a.run(ctx, []string{"trust", f.origin}); rc == 0 {
-		t.Fatal("rc=0 after an interrupt")
+	f.retryAfter = "1"
+	f.hostHook = func(r *http.Request) {
+		if len(f.requests("/ssh/hostkey")) > skip+1 {
+			stallUntilGone(r)
+		}
 	}
-	if n := len(hostKeyReqs(f, skip)); n != 1 {
-		t.Fatalf("%d requests after the interrupt, want 1", n)
+	start := time.Now()
+	rc := a.runArgs("trust", f.origin)
+	if rc != exitNotReady || !strings.Contains(a.stderr.(fmt.Stringer).String(), "still starting") {
+		t.Fatalf("rc=%d stderr=%s", rc, a.stderr)
+	}
+	if el := time.Since(start); el > 5*time.Second {
+		t.Fatalf("took %v: the stalled request outlived the budget", el)
+	}
+}
+
+// A first request that gets no answer at all is still a network problem, not "not ready".
+func TestTrustFirstRequestWithNoAnswerIsStillANetworkError(t *testing.T) {
+	f, a, _ := signedInUnpinned(t)
+	a.hostKeyWait = 300 * time.Millisecond
+	f.hostHook = stallUntilGone
+	if rc := a.runArgs("trust", f.origin); rc != exitNetwork {
+		t.Fatalf("rc=%d, want %d (stderr=%s)", rc, exitNetwork, a.stderr)
+	}
+}
+
+func TestLoginKeepsTheDeviceWhenInterruptedWhilePinning(t *testing.T) {
+	f := newFake(t, false)
+	a, out, _ := testApp(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.hostHook = func(r *http.Request) { cancel(); stallUntilGone(r) }
+	if rc := a.run(ctx, []string{"login", f.origin}); rc != 0 {
+		t.Fatalf("rc=%d stderr=%s", rc, a.stderr)
+	}
+	d, err := a.store.loadDevice(f.origin)
+	if err != nil {
+		t.Fatalf("the device was not kept: %v", err)
+	}
+	if _, has, _ := a.store.pinned(d.Alias); has {
+		t.Fatal("something was pinned")
+	}
+	if !strings.Contains(out.String(), "interrupted") || !strings.Contains(out.String(), "Next: ") {
+		t.Errorf("stdout:\n%s", out)
 	}
 }
 
@@ -136,6 +214,7 @@ func TestOtherUnavailableAnswersAreNotRetried(t *testing.T) {
 func TestRetryAfterIsReadInSecondsAndBounded(t *testing.T) {
 	for in, want := range map[string]time.Duration{
 		"5": 5 * time.Second, "1": time.Second, "0": time.Second, "-3": time.Second, "999": 10 * time.Second,
+		"10000000000": 10 * time.Second, "99999999999999999999999": 10 * time.Second, "-99999999999999999999": time.Second,
 		"": 5 * time.Second, "soon": 5 * time.Second, "Wed, 21 Oct 2026 07:28:00 GMT": 5 * time.Second,
 	} {
 		h := http.Header{}

@@ -133,7 +133,7 @@ func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey)
 	}
 	// The sign-in itself worked, so login still ends 0; only the reason it did not pin is added.
 	var ee *exitError
-	if errors.As(err, &ee) && ee.code == exitNotReady {
+	if errors.As(err, &ee) && (ee.code == exitNotReady || errors.Is(err, errHostKeyInterrupted)) {
 		fmt.Fprintln(a.stdout, ee.msg)
 	}
 	if !pinned {

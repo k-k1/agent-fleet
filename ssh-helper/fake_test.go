@@ -52,9 +52,10 @@ type fakeServer struct {
 	streamSt   int    // 0 = normal, else a forced refusal status with code streamCode
 	streamCode string
 
-	unverified int    // GET /ssh/hostkey answers 503 host_key_unverified this many times first; -1 = always
-	retryAfter string // the Retry-After it sends with that answer; "" = "5"
-	hostFail   int    // when set, GET /ssh/hostkey answers this status with "unavailable"
+	unverified int                   // GET /ssh/hostkey answers 503 host_key_unverified this many times first; -1 = always
+	retryAfter string                // the Retry-After it sends with that answer; "" = "5"
+	hostFail   int                   // when set, GET /ssh/hostkey answers this status with "unavailable"
+	hostHook   func(r *http.Request) // runs on each verified GET /ssh/hostkey, before it answers
 }
 
 // srvFail makes every GET /ssh/hostkey answer with status and the code "unavailable".
@@ -286,11 +287,14 @@ func (f *fakeServer) hostkey(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	st, key := f.hostSt, f.hostKey
-	unverified, ra, fail := f.unverified, f.retryAfter, f.hostFail
+	unverified, ra, fail, hook := f.unverified, f.retryAfter, f.hostFail, f.hostHook
 	if f.unverified > 0 {
 		f.unverified--
 	}
 	f.mu.Unlock()
+	if hook != nil {
+		hook(r)
+	}
 	if fail != 0 {
 		writeJSON(w, fail, map[string]string{"error": "unavailable"})
 		return
