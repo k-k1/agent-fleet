@@ -112,8 +112,13 @@ type relayEnv struct {
 
 func newRelayEnv(t *testing.T) *relayEnv {
 	t.Helper()
+	return newRelayEnvOn(t, newSSHEnv(t, true, true))
+}
+
+// newRelayEnvOn is newRelayEnv on a sign-in environment the caller built, on any database.
+func newRelayEnvOn(t *testing.T, e *sshEnv) *relayEnv {
+	t.Helper()
 	t.Setenv(memberOriginKeyVersionEnv, "1")
-	e := newSSHEnv(t, true, true)
 	r := &relayEnv{sshEnv: e, base: e.mgr.store.(*store.SQL)}
 	r.relay = newSSHRelayAPI(e.mgr, e.api.origin, true, func() time.Time { return e.clock })
 	r.relay.mount(e.mux)
