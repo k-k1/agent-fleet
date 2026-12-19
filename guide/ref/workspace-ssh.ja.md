@@ -143,7 +143,7 @@ Control Plane 自身の拒否の本文は `{"error":"<code>"}` です。例外�
 | `AF_SSH_HELPER_UPDATE_URL` | メンバーのパソコン | 組み込みのチャンネルの代わりに `update` が読む `manifest.json` の HTTPS アドレスです。 |
 | `AF_SSH_HELPER_CHANNEL`、`AF_SSH_HELPER_FILES`、`AF_SSH_HELPER_DIR`、`AF_SSH_HELPER_ALLOW_PRERELEASE`、`AF_SSH_HELPER_ALLOW_DOWNGRADE`、`AF_SSH_HELPER_ADD_TO_PATH` | メンバーのパソコン | インストーラーが読みます。マニフェストとファイルの場所、インストール先、リリース候補や古いバージョンを受け入れるか、Windows で `PATH` に追加するかを指定します。 |
 
-`AF_SSH_HELPER_MIN` と `AF_SSH_HELPER_LATEST` は、ECS スタックやネイティブランチャーのパラメーターではありません。当面は Control Plane の通常の変数で、Compose の `.env` と Kubernetes の `cp.env` が Control Plane に渡します（#6564 で追跡）。
+`AF_SSH_HELPER_MIN` と `AF_SSH_HELPER_LATEST` は任意で、デフォルトは空です。どのデプロイメントも、代わりに設定してはくれません。ECS スタックには `SshHelperMin` と `SshHelperLatest` というパラメーターがあり（空ならタスクには何も加わりません）、Compose の `.env.example` と Kubernetes の `cp.env` にはコメントアウトした行があります。ネイティブランチャーは、設定されていればそのまま渡します。AWS EC2 single のテンプレートには渡す仕組みがないため、インスタンス上の `.env` に書きます。セマンティックバージョンの厳密な書式でない値は、Control Plane がログに出して無視するため、誰も拒否せず、何も案内しません。書式を確認して、スタックの操作を拒否するのは ECS のパラメーターだけです。設定する場所と、最低バージョンを上げるときの注意は、[Agent Fleet が受け付けるヘルパーのバージョンを伝える](../operate/run/ssh-helper.ja.md#agent-fleet-が受け付けるヘルパーのバージョンを伝える)にあります。
 
 ## Console の端末の一覧
 

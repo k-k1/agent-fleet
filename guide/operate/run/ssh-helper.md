@@ -78,4 +78,14 @@ Leave `AF_SSH_HELPER_MIN` unset. Nothing is refused then, which is the normal st
 
 Wire changes are additive. A change that is not keeps the old form accepted for one release at least, so that an old helper is refused with `helper_too_old` and not with a signature error.
 
-Where to set them: the two variables are not parameters of the ECS stack or the native launcher yet, so for now they are plain environment variables of the Control Plane. In Docker Compose put them in `.env`, which reaches the Control Plane. In Kubernetes put them in the overlay's `cp.env`. Recreate or roll the Control Plane afterwards. The ECS stack and the native package have no place for them yet ([Workspace SSH reference](../../ref/workspace-ssh.md#environment-variables)).
+Where to set them depends on the deployment. Both are empty unless you set them, and a deployment that sets neither behaves as before.
+
+| Deployment | How |
+|---|---|
+| ECS | The `SshHelperMin` and `SshHelperLatest` parameters of the `30-ingress` stack ([Turn on Workspace SSH](../aws-ecs/options.md#turn-on-workspace-ssh)). Empty adds nothing to the task. |
+| Docker Compose | Remove the comment from `AF_SSH_HELPER_MIN` or `AF_SSH_HELPER_LATEST` in `.env` and give it a value, then recreate the Control Plane with `docker compose up -d`. |
+| AWS EC2 single | Add them to the `.env` on the instance (`/srv/agent-fleet/current/.env`) as for Docker Compose; the template has no parameter for them. |
+| Kubernetes | Remove the comment from the line in the overlay's `cp.env` and give it a value, then roll the Control Plane. |
+| Native package | Export them in the environment of the `af` launcher; it passes them to the Control Plane when they are set. |
+
+A value that is not a semantic version is handled differently by each: the Control Plane logs a warning and ignores it (`AF_SSH_HELPER_MIN` then enforces no minimum, `AF_SSH_HELPER_LATEST` announces nothing), so a typo never refuses members, but it does nothing either. Only the ECS stack checks the format for you, and refuses the stack operation; elsewhere, read the Control Plane's log after the restart if the setting seems to have no effect. A well-formed `AF_SSH_HELPER_MIN` that is too high is not detected anywhere and refuses every member below it ([Workspace SSH reference](../../ref/workspace-ssh.md#environment-variables)).

@@ -78,4 +78,14 @@ Control Plane の任意の設定が 2 つあります。どちらも `1.4.0` の
 
 ワイヤの変更は追加だけで行います。追加でない変更では、古い形式を少なくとも 1 リリースは受け付け続けるため、古いヘルパーは署名エラーではなく `helper_too_old` で拒否されます。
 
-設定する場所について。この 2 つの変数は、ECS スタックやネイティブランチャーのパラメーターにはまだなく、当面は Control Plane の通常の環境変数として設定します。Docker Compose では `.env` に書くと Control Plane に渡されます。Kubernetes ではオーバーレイの `cp.env` に書きます。そのあと Control Plane を再作成するか、ロールアウトします。ECS スタックとネイティブパッケージには、まだ設定する場所がありません（[Workspace SSH リファレンス](../../ref/workspace-ssh.ja.md#環境変数)）。
+設定する場所は、デプロイメントによって違います。どちらも、設定しない限り空で、どちらも設定しないデプロイメントは、これまでと同じように動きます。
+
+| デプロイメント | 方法 |
+|---|---|
+| ECS | `30-ingress` スタックの `SshHelperMin` と `SshHelperLatest` パラメーターです（[Workspace SSH を有効にする](../aws-ecs/options.ja.md#workspace-ssh-を有効にする)）。空なら、タスクには何も加わりません。 |
+| Docker Compose | `.env` の `AF_SSH_HELPER_MIN` または `AF_SSH_HELPER_LATEST` のコメントを外して値を入れ、`docker compose up -d` で Control Plane を再作成します。 |
+| AWS EC2 single | インスタンス上の `.env`（`/srv/agent-fleet/current/.env`）に、Docker Compose と同様に書きます。テンプレートには、このためのパラメーターがありません。 |
+| Kubernetes | オーバーレイの `cp.env` の該当行のコメントを外して値を入れ、Control Plane をロールアウトします。 |
+| ネイティブパッケージ | `af` ランチャーの環境にエクスポートします。設定されていれば、ランチャーが Control Plane に渡します。 |
+
+セマンティックバージョンでない値の扱いは、場所によって違います。Control Plane は警告をログに出して値を無視します（`AF_SSH_HELPER_MIN` なら最低バージョンを設けず、`AF_SSH_HELPER_LATEST` なら何も案内しません）。そのため、打ち間違えてもメンバーが拒否されることはありませんが、設定の効果もありません。書式を確認して、スタックの操作を拒否するのは ECS スタックだけです。ほかの場所では、設定したのに効果がないように見えるときは、再起動したあとの Control Plane のログを確認してください。書式が正しいだけで高すぎる `AF_SSH_HELPER_MIN` は、どこでも検出されず、それより古いメンバーをすべて拒否します（[Workspace SSH リファレンス](../../ref/workspace-ssh.ja.md#環境変数)）。

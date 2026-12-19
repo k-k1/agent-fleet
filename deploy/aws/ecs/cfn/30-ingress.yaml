@@ -312,6 +312,20 @@ Parameters:
     Default: "off"
     AllowedValues: ["off", "on"]
     Description: on = AF_SSH=1, Workspace SSH sign-in and relay; each tenant also opts in. PARAMETERS.md.
+  SshHelperMin:
+    Type: String
+    Default: ""
+    # The CP's own strict semver (control-plane/ssh_helper.go sshSemverRE). The CP only logs and
+    # ignores a value that is not one, so a typo here would silently mean "no minimum".
+    AllowedPattern: '^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?$'
+    ConstraintDescription: must be empty or a semantic version such as 1.4.0
+    Description: AF_SSH_HELPER_MIN, semver. Empty (normal) = no helper is refused. Refuses older helpers; read PARAMETERS.md first.
+  SshHelperLatest:
+    Type: String
+    Default: ""
+    AllowedPattern: '^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?$'
+    ConstraintDescription: must be empty or a semantic version such as 1.4.0
+    Description: AF_SSH_HELPER_LATEST, semver. Empty = nothing announced. A hint to helpers only, never a refusal. PARAMETERS.md.
   McpCatalog:
     Type: String
     Default: "on"
@@ -503,6 +517,8 @@ Conditions:
   McpOn: !Equals [!Ref McpEnabled, "on"]
   McpOAuthOn: !Equals [!Ref McpOAuth, "on"]
   SshOn: !Equals [!Ref Ssh, "on"]
+  HasSshHelperMin: !Not [!Equals [!Ref SshHelperMin, ""]]
+  HasSshHelperLatest: !Not [!Equals [!Ref SshHelperLatest, ""]]
   HasMcpTrustedHosts: !Not [!Equals [!Ref McpOAuthTrustedHosts, ""]]
   McpCatalogOff: !Equals [!Ref McpCatalog, "off"]
   McpCatalogFeaturedOff: !Equals [!Ref McpCatalogFeatured, "off"]
@@ -973,6 +989,8 @@ Resources:
             - !If [HasMcpTrustedHosts, {Name: AF_MCP_OAUTH_TRUSTED_HOSTS, Value: !Ref McpOAuthTrustedHosts}, !Ref "AWS::NoValue"]
             # Workspace SSH (ADR 0152): the CP accepts exactly "1"; PUBLIC_BASE_URL is always https here.
             - !If [SshOn, {Name: AF_SSH, Value: "1"}, !Ref "AWS::NoValue"]
+            - !If [HasSshHelperMin, {Name: AF_SSH_HELPER_MIN, Value: !Ref SshHelperMin}, !Ref "AWS::NoValue"]
+            - !If [HasSshHelperLatest, {Name: AF_SSH_HELPER_LATEST, Value: !Ref SshHelperLatest}, !Ref "AWS::NoValue"]
             # The CP's catalog is on unless told off (ADR 0150); the parameter keeps "off" across updates.
             - !If [McpCatalogOff, {Name: AF_MCP_CATALOG, Value: "off"}, !Ref "AWS::NoValue"]
             - !If [McpCatalogFeaturedOff, {Name: AF_MCP_CATALOG_FEATURED, Value: "off"}, !Ref "AWS::NoValue"]

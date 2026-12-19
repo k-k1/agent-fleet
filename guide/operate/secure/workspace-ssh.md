@@ -33,6 +33,8 @@ When either is missing, the Control Plane serves no SSH route: every SSH address
 | Kubernetes | Remove the comment from `AF_SSH=1` in the overlay's `cp.env` and roll the Control Plane. |
 | Native package | Export `AF_SSH=1` in the environment of the `af` launcher. |
 
+Two optional Control Plane settings, `AF_SSH_HELPER_MIN` and `AF_SSH_HELPER_LATEST`, are empty unless you set them, and normally you set neither. Where each deployment takes them (on ECS, the `SshHelperMin` and `SshHelperLatest` parameters) and when to raise the minimum is in [Serve and update the SSH helper](../run/ssh-helper.md#tell-agent-fleet-which-helper-versions-to-accept).
+
 The workspace side needs nothing from you. The Control Plane sets `AF_WS_SSH=1` and a fresh incarnation id on each workspace it starts, on every runtime, and the image ships OpenSSH but never starts it on its own. Do not set `AF_WS_SSH`, `AF_WS_SSHD` or `AF_WS_SSH_DIR`. A workspace gets SSH when it starts, so a workspace that was already running needs one stop and start before its owner can connect.
 
 SSH also needs member-origin signing, which is on by default: the Control Plane signs each stream for the Agent with a key derived from the deployment key. `AF_MEMBER_ORIGIN_KEY_VERSION=0` switches that signing off, and with it SSH refuses every stream.

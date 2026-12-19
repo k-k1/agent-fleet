@@ -1048,9 +1048,51 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides Ssh=on
 ```
 
-Parameters not named in `--parameter-overrides` keep the stack's previous value. The helper-version
-variables (`AF_SSH_HELPER_MIN`, `AF_SSH_HELPER_LATEST`, #6562) are not parameters yet; they join this
-section as optional, empty-by-default parameters when #6562 lands.
+Parameters not named in `--parameter-overrides` keep the stack's previous value.
+
+### `SshHelperMin` / `SshHelperLatest`
+
+| Parameter | Values | CP variable it sets |
+|---|---|---|
+| `SshHelperMin` | empty (default) or a semantic version such as `1.4.0` | `AF_SSH_HELPER_MIN` |
+| `SshHelperLatest` | empty (default) or a semantic version such as `1.4.0` | `AF_SSH_HELPER_LATEST` |
+
+Both are optional. Empty emits **no** environment entry, so a stack that predates them gains two
+parameters and nothing else; a set value reaches the CP verbatim and changes nothing else. Neither
+needs `Ssh=on` to be accepted, and neither does anything while `Ssh` is `off` (the CP serves no
+SSH route then).
+
+- **`SshHelperMin` is normally empty.** Empty refuses nothing. A value makes the CP answer every
+  helper below it with `426 helper_too_old` before anything else happens, which cuts off each member
+  who has not run `af-ssh-helper update`. Raise it only for a vulnerability in older helpers or when
+  an old wire format is dropped, after announcing it to members and while `update` works for them. It
+  is **not** tied to the Control Plane version: a new `ImageTag` never calls for a new minimum, and
+  the stack does not set one for you. It is a way to make members update, not a security boundary
+  (a client can report any version).
+- **`SshHelperLatest` is advisory.** The CP sends it as a hint header on every helper answer and the
+  helper prints a one-line "update available" message from its commands. It never refuses anything.
+
+The pattern: `AllowedPattern` is the CP's own strict semantic-version expression
+(`control-plane/ssh_helper.go`, `sshSemverRE`) with the empty string allowed, so `1.4.0`,
+`1.4.0-rc.1` and `1.4.0+build.5` pass and `v1.4.0`, `1.4`, `01.4.0` and a value with a space do not.
+CloudFormation refuses the stack operation for a value that fails it. That is the point: the CP
+itself logs a warning and **ignores** a value that is not a semantic version (no minimum is
+enforced, nothing is announced), so without the pattern a typo would be accepted by the stack and
+then do nothing. The test `deploy/local/cfn-ssh-env-test.py` fails when the pattern drifts from the
+Go expression.
+
+What the pattern cannot catch: a well-formed but wrong value. A `SshHelperMin` above the newest
+published helper refuses every member, and a `SshHelperMin` above `SshHelperLatest` is not checked
+either. Read the version off the helper release before setting it.
+
+```
+aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
+  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides SshHelperLatest=1.4.0
+```
+
+To drop a value again, deploy with the parameter set back to empty (`SshHelperMin=`); the entry
+disappears from the task. `deploy/aws/ec2-single/cfn.yaml` has no pass-through for Control Plane
+settings, so there the two variables go into the instance's `.env` like `AF_SSH`.
 
 ### `McpCatalog`
 
