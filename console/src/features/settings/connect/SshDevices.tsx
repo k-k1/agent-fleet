@@ -15,11 +15,12 @@ import { fmtDateTime } from "../../../lib/intl.ts";
 // (the same as the tenant switch panel). Any other failure is reported, and a list already on
 // screen stays: an older good answer is better than a blank after a failed reload.
 
-// api() stamps `status` on a parsed error body and synthesizes `http_<status>` for a body that is
-// not JSON, which is what Go's http.NotFound writes.
+// api() synthesizes `http_<status>` for a body that is not JSON, which is what Go's
+// http.NotFound writes. Only that code means "not served": a JSON 404 (an unknown tenant, a
+// missing membership) is a real fault and must reach the alert.
 function isNotServed(res: unknown): boolean {
-  const err = (res as { error?: { code?: string; status?: number } } | null | undefined)?.error;
-  return !!err && (err.status === 404 || err.code === "http_404");
+  const err = (res as { error?: { code?: string } } | null | undefined)?.error;
+  return err?.code === "http_404";
 }
 
 type Status = "active" | "expired" | "revoked";
@@ -87,7 +88,12 @@ export function SshDevices() {
         toast(tr("tokens.ssh_revoke_failed"));
         return;
       }
-      if (res.ok) toast(tr("tokens.ssh_revoked"));
+      if (res.ok) {
+        toast(tr("tokens.ssh_revoked"));
+        // The revoke is a confirmed fact: show it even if the reload below fails, so the row never
+        // reads Active (with a Revoke button) for a device that is already revoked.
+        setDevices((cur) => cur && cur.map((x) => (x.id === d.id ? { ...x, revoked: true } : x)));
+      }
       await load();
     } catch {
       toast(tr("tokens.ssh_revoke_failed"));

@@ -49,10 +49,11 @@ describe("SSH devices", () => {
     expect(host.textContent).toBe("");
     expect(host.querySelector("[role=alert]")).toBeNull();
   });
-  it("is absent for a 404 the client stamped with its status as well", async () => {
-    api.mockResolvedValue({ error: { code: "not_found", message: "gone", status: 404 } });
+  // A JSON 404 (unknown tenant, missing membership) is a fault, not "SSH is not served".
+  it("reports a JSON 404 as an alert instead of hiding the section", async () => {
+    api.mockResolvedValue({ error: { code: "not_found", message: "no such tenant", status: 404 } });
     await mount();
-    expect(host.textContent).toBe("");
+    expect(host.querySelector("[role=alert]")!.textContent).toBe("no such tenant");
   });
   it("lists the devices with what each one reported and last did", async () => {
     api.mockResolvedValue({ devices: [laptop, old, gone] });
@@ -135,12 +136,24 @@ describe("SSH devices", () => {
     expect(toast).not.toHaveBeenCalled();
     expect(host.textContent).toContain("No computers have signed in.");
   });
-  it("keeps the list on screen when the reload after a revoke fails", async () => {
-    api.mockResolvedValueOnce({ devices: [laptop] }).mockResolvedValueOnce({ error: { code: "internal", message: "database down", status: 500 } });
+  it("keeps the list, with the device shown as revoked, when the reload after a revoke fails", async () => {
+    api.mockResolvedValueOnce({ devices: [laptop, old] }).mockResolvedValueOnce({ error: { code: "internal", message: "database down", status: 500 } });
     await mount();
     await click(revokeButtons()[0]!);
-    expect(host.textContent).toContain("work-laptop");
+    expect(toast).toHaveBeenCalledWith("Device revoked.");
     expect(host.querySelector("[role=alert]")!.textContent).toBe("database down");
+    // The confirmed revoke is not undone by the failed reload; the other row is untouched.
+    expect(host.querySelector("tr[data-device='dev/1']")!.textContent).toContain("Revoked");
+    expect(host.querySelector("tr[data-device='dev/1'] button")).toBeNull();
+    expect(host.querySelector("tr[data-device='dev-2']")!.textContent).toContain("Expired");
+    expect(revokeButtons()).toHaveLength(1);
+  });
+  it("keeps the device shown as revoked when the reload after a revoke throws", async () => {
+    api.mockResolvedValueOnce({ devices: [laptop] }).mockRejectedValueOnce(new Error("offline"));
+    await mount();
+    await click(revokeButtons()[0]!);
+    expect(host.querySelector("tr[data-device='dev/1']")!.textContent).toContain("Revoked");
+    expect(revokeButtons()).toHaveLength(0);
   });
   it("speaks Japanese, including the revoke warning", async () => {
     setLocale("ja");
