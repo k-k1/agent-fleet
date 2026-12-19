@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,6 +19,11 @@ import (
 // "answered" is there it waits for the token, printing more than a pipe holds; then it saves, lets
 // the lock go in the real one's order, and a while later reaches the model. With a file "probe"
 // there it answers one deny-all probe first.
+//
+// The removals repeat until the file is gone. They are external commands, children of this shell,
+// and a stop that holds the run ends its children on sight, so one that is caught leaves the lock
+// in place and the run held to the cap. The real claude removes the lock in its own process and
+// never meets that.
 const refreshingClaude = `#!/bin/sh
 cd "$CLAUDE_CONFIG_DIR"
 if [ -e probe ]; then cat probe; rm probe; exit 0; fi
@@ -35,12 +41,39 @@ while [ $n -lt 2000 ]; do
 done
 while [ ! -e answered ]; do sleep 0.02; done
 echo rotated > saved
-rm .oauth_refresh.lock.owner
-rmdir .oauth_refresh.lock
+while [ -e .oauth_refresh.lock.owner ]; do rm -f .oauth_refresh.lock.owner; done
+while [ -e .oauth_refresh.lock ]; do rmdir .oauth_refresh.lock; done
 sleep 5
 touch called
 exec sleep 60
 `
+
+// slowFirstRelease puts an rm and an rmdir in bin whose first removal of the refresh lock or its
+// owner record takes longer than a sweep of the held process's children. The real claude removes
+// the lock inside its own process, but the fake does it with these external commands, which are
+// children the stop's sweep may end while they are still starting. Without the wrappers that
+// happens only when a sweep lands in the few milliseconds the command lives, so the fake's retry
+// would go untested on all but a loaded host. Call it before bin goes on PATH.
+func slowFirstRelease(t *testing.T, bin string) {
+	t.Helper()
+	for _, name := range []string{"rm", "rmdir"} {
+		real, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\n" +
+			"case \"$*\" in *oauth_refresh*)\n" +
+			"  if [ ! -e \"$CLAUDE_CONFIG_DIR/slow-" + name + "\" ]; then\n" +
+			"    : > \"$CLAUDE_CONFIG_DIR/slow-" + name + "\"\n" +
+			"    sleep 0.5\n" +
+			"  fi;;\n" +
+			"esac\n" +
+			"exec " + real + " \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestAStopDuringTheRunsOwnTokenRefresh(t *testing.T) {
 	for name, run := range map[string]func(ctx context.Context, emit func(string)) (string, error){
@@ -81,6 +114,7 @@ func TestAStopDuringTheRunsOwnTokenRefresh(t *testing.T) {
 				}
 			}
 			write(filepath.Join(bin, "claude"), refreshingClaude, 0o755)
+			slowFirstRelease(t, bin)
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			denyAll := strings.HasPrefix(name, "deny-all")
 			if denyAll {
@@ -117,6 +151,19 @@ func TestAStopDuringTheRunsOwnTokenRefresh(t *testing.T) {
 			write(in("stopped"), "", 0o644)
 			time.Sleep(300 * time.Millisecond) // what it prints now must neither block nor end it
 			write(in("answered"), "", 0o644)
+			t.Cleanup(func() { // told apart: left running, or ended and not yet reaped
+				if !t.Failed() {
+					return
+				}
+				var state []string
+				st, _ := os.ReadFile(proc + "/status")
+				for _, l := range strings.Split(string(st), "\n") {
+					if strings.HasPrefix(l, "Name:") || strings.HasPrefix(l, "State:") {
+						state = append(state, l)
+					}
+				}
+				t.Logf("%s: %q; lock present: %v, owner record present: %v", proc, state, exists(".oauth_refresh.lock"), exists(".oauth_refresh.lock.owner"))
+			})
 			until("the process was not killed after the refresh", func() bool {
 				_, err := os.Stat(proc)
 				return errors.Is(err, os.ErrNotExist)
