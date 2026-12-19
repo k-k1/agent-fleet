@@ -64,7 +64,7 @@ func (e *netFailure) what() string {
 		return fmt.Sprintf("the release host answered %d", e.status)
 	case isTimeout(e.cause):
 		return "the release host did not answer in time"
-	case connectionClosed(e.cause) || isHTTP2Reset(e.cause):
+	case connectionClosed(e.cause) || isHTTP2Reset(e.cause) || isTrailerCut(e.cause):
 		return "the release host closed the connection"
 	}
 	return "the connection to the release host failed"
@@ -116,7 +116,7 @@ func classifyTransport(ctx context.Context, err error) error {
 
 // isTransportError is true for the failures that mean the connection, not the answer: the stream
 // ended early, a reset or an abort, a timeout, a failed dial or lookup, an HTTP/2 stream or
-// connection the server cut (see isHTTP2Reset).
+// connection the server cut (see isHTTP2Reset), a chunked body cut before its end (isTrailerCut).
 func isTransportError(err error) bool {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || connectionClosed(err) || isTimeout(err) ||
 		errors.Is(err, os.ErrDeadlineExceeded) {
@@ -127,7 +127,25 @@ func isTransportError(err error) bool {
 	if errors.As(err, &op) || errors.As(err, &dns) {
 		return true
 	}
-	return isHTTP2Reset(err)
+	return isHTTP2Reset(err) || isTrailerCut(err)
+}
+
+// errTrailerCut is net/http's text for a chunked body whose last chunk arrived but whose closing
+// blank line did not: the connection ended inside the body's own framing. net/http returns it as
+// an untyped, unexported error (transfer.go, errTrailerEOF; observed on Go 1.27.5), so the text
+// is all there is to match, and only this exact text: the other errors of the chunked reader
+// ("malformed chunked encoding", an invalid chunk length, "suspiciously long trailer") say the
+// bytes are wrong, not that the connection broke, and stay final. A cut anywhere else in a
+// chunked body is a plain io.ErrUnexpectedEOF and needs no help.
+const errTrailerCut = "http: unexpected EOF reading trailer"
+
+func isTrailerCut(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if err.Error() == errTrailerCut {
+			return true
+		}
+	}
+	return false
 }
 
 // http2Reset matches the texts of the HTTP/2 errors that mean "the server dropped this stream or

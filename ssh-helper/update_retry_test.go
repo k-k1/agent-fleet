@@ -813,3 +813,63 @@ func TestUpdateFinalErrorsDropWhatThePeerWrote(t *testing.T) {
 		}
 	}
 }
+
+// rawChunked answers by hand, so that the framing can be wrong in ways net/http's server would
+// never produce: head is written after the status line, then the raw chunked bytes, then the
+// connection is dropped.
+func rawChunked(raw string) fault {
+	return func(w http.ResponseWriter, req *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + raw))
+		conn.Close()
+	}
+}
+
+// A chunked body whose last chunk arrived but not the closing blank line was cut by the
+// connection: net/http reports that without a type, and the update asks again.
+func TestUpdateRetriesAChunkedBodyCutBeforeItsFinalBlankLine(t *testing.T) {
+	body := "new binary"
+	whole := fmt.Sprintf("%x\r\n%s\r\n", len(body), body)
+	for _, path := range []string{pathManifest, pathBinary} {
+		t.Run(path, func(t *testing.T) {
+			r := newReleaseServer(t, "1.2.0", []byte(body))
+			served := whole + "0\r\n" // the final "\r\n" never comes
+			if path == pathManifest {
+				m := string(r.manifestBytes())
+				served = fmt.Sprintf("%x\r\n%s\r\n0\r\n", len(m), m)
+			}
+			c := withChaos(r, map[string][]fault{path: times(1, rawChunked(served))})
+			a, exe, _ := retryApp(t, r)
+			if rc := a.runArgs("update"); rc != 0 || readFile(t, exe) != body || c.count(path) != 2 {
+				t.Fatalf("rc=%d requests=%d stderr=%s", rc, c.count(path), a.errText())
+			}
+			if !strings.Contains(a.errText(), "the release host closed the connection; trying again") {
+				t.Errorf("stderr = %q", a.errText())
+			}
+		})
+	}
+}
+
+// The other ways a chunked body can be wrong are about the bytes and are final.
+func TestUpdateDoesNotRetryAMalformedChunkedBody(t *testing.T) {
+	for name, raw := range map[string]string{
+		"bad chunk size":    "zz\r\nnew binary\r\n0\r\n\r\n",
+		"missing chunk end": "a\r\nnew binaryXX0\r\n\r\n",
+		"trailer too long":  "a\r\nnew binary\r\n0\r\nX-Pad: " + strings.Repeat("a", 1<<16) + "\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+			c := withChaos(r, map[string][]fault{pathBinary: times(9, rawChunked(raw))})
+			a, exe, waits := retryApp(t, r)
+			if rc := a.runArgs("update"); rc == 0 || c.count(pathBinary) != 1 || len(*waits) != 0 || strings.Contains(a.errText(), "usually works") {
+				t.Fatalf("rc=%d requests=%d waits=%v stderr=%s", rc, c.count(pathBinary), *waits, a.errText())
+			}
+			if readFile(t, exe) != "old binary" || len(updateTemps(exe)) != 0 {
+				t.Error("the binary changed or a temporary file was left")
+			}
+		})
+	}
+}
