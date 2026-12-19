@@ -3,10 +3,16 @@
 // a flag changed in the doc would leave the Console handing out the old command.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CHANNEL_PLACEHOLDER, INSTALL_TEMPLATES, detectInstallOs, installCommand } from "./sshInstall.ts";
+import { CHANNEL_PLACEHOLDER, INSTALL_TEMPLATES, detectInstallOs, installCommand, isSafeChannelUrl, isSafeHost, safeLoginOrigin } from "./sshInstall.ts";
 
 // src/features/settings/connect/ -> the repository root is five levels up.
 const doc = readFileSync(new URL("../../../../../ssh-helper/install/oneliners.md", import.meta.url), "utf8");
+
+// The table the Control Plane's test reads too (TestSSHChannelURLCases): the Console re-checks the
+// channel URL the Control Plane served, so the two checks must agree.
+const cases = JSON.parse(
+  readFileSync(new URL("../../../../../control-plane/testdata/ssh_channel_url_cases.json", import.meta.url), "utf8"),
+) as { accept: string[]; reject: string[] };
 
 /** The first fenced block of `lang` under the `## heading` section: that is the short one-liner;
  *  the "download, read, then run" form comes after it. */
@@ -52,9 +58,44 @@ describe("the OS the browser reports", () => {
     expect(detectInstallOs({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" })).toBe("windows");
   });
   it("falls back to macOS/Linux for everything else, and for no answer", () => {
-    for (const platform of ["MacIntel", "Linux x86_64", "iPhone", "Darwin", ""]) expect(detectInstallOs({ platform })).toBe("unix");
+    for (const platform of ["MacIntel", "Linux x86_64", "Linux armv8l", "iPhone", "iPad", "Darwin", "CrOS", "Android", "Chrome OS", ""]) {
+      expect(detectInstallOs({ platform })).toBe("unix");
+    }
+    expect(detectInstallOs({ userAgentData: { platform: "Android" }, userAgent: "Mozilla/5.0 (Linux; Android 14)" })).toBe("unix");
+    expect(detectInstallOs({ userAgent: "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36" })).toBe("unix");
+    // A Linux browser that runs under WSL says Linux: the macOS/Linux tab, and the other tab is a click away.
+    expect(detectInstallOs({ platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64) Microsoft-WSL" })).toBe("unix");
     expect(detectInstallOs({ userAgentData: { platform: "macOS" }, platform: "Win32" })).toBe("unix");
     expect(detectInstallOs({})).toBe("unix");
     expect(detectInstallOs(undefined)).toBe("unix");
+  });
+});
+
+describe("what the Console writes into a shell command", () => {
+  it("accepts the channel URLs the Control Plane's table accepts, and only those", () => {
+    for (const u of cases.accept) expect(isSafeChannelUrl(u), u).toBe(true);
+    for (const u of cases.reject) expect(isSafeChannelUrl(u), JSON.stringify(u)).toBe(false);
+    // The Control Plane trims what an operator typed; the Console takes no whitespace at all.
+    for (const u of ["https://mirror.example/x\n", "https://mirror.example/x\r", "https://mirror.example/x\t", " https://mirror.example/x", "https://mirror.example/x/"]) {
+      expect(isSafeChannelUrl(u), JSON.stringify(u)).toBe(false);
+    }
+    expect(isSafeChannelUrl("https://mirror.example/" + "a".repeat(512))).toBe(false);
+    expect(isSafeChannelUrl("https://" + "a".repeat(64) + ".example/x")).toBe(false);
+    for (const v of [undefined, null, 5, {}, ["https://mirror.example"]]) expect(isSafeChannelUrl(v)).toBe(false);
+  });
+  it("accepts a login origin only as https with a DNS name or a canonical IPv4 address", () => {
+    for (const o of ["https://af.example.com", "https://af.example.com:8443", "https://10.0.0.5", "https://localhost"]) {
+      expect(safeLoginOrigin(o)).toBe(o);
+    }
+    for (const o of ["http://af.example.com", "http://localhost:3000", "https://[::1]", "https://[::1]:8443", "https://127.1", "https://af.example.com:0",
+      "https://af.example.com:99999", "https://af.example.com/", "https://af.example.com/x", "https://us er.example", "https://a;b.example", "https://a'b.example",
+      "https://af.example.com\n", "https://xn--\u3042.example", "https://-a.example", "https://a..example", ""]) {
+      expect(safeLoginOrigin(o), JSON.stringify(o)).toBeNull();
+    }
+  });
+  it("reads a numeric last label as an address, which must then be canonical", () => {
+    expect(isSafeHost("1.2.3.4")).toBe(true);
+    for (const h of ["1.2.3", "01.2.3.4", "1.2.3.256", "1.2.3.4.5", "0x7f.0.0.1", "123", "host.1"]) expect(isSafeHost(h), h).toBe(false);
+    expect(isSafeHost("host.example1")).toBe(true);
   });
 });

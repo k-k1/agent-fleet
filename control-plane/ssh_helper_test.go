@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -1634,63 +1635,54 @@ func TestMainStartsTheHostKeyRecoveryLoop(t *testing.T) {
 
 // --- the install command's channel URL ---------------------------------------------------
 
-func TestSSHChannelURLNormalizesAndRefuses(t *testing.T) {
+// sshChannelCases is the table the Console's test reads too (console/.../sshInstall.test.ts): the
+// two checks must agree, because the Console re-checks what this one served.
+func sshChannelCases(t *testing.T) (accept, reject []string) {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/ssh_channel_url_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct{ Accept, Reject []string }
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Accept) < 5 || len(c.Reject) < 30 {
+		t.Fatalf("the shared table is nearly empty (%d accepted, %d refused)", len(c.Accept), len(c.Reject))
+	}
+	return c.Accept, c.Reject
+}
+
+func TestSSHChannelURLCases(t *testing.T) {
+	accept, reject := sshChannelCases(t)
+	reject = append(reject, "https://mirror.example/"+strings.Repeat("a", sshChannelMaxLen), "https://"+strings.Repeat("a", 64)+".example/x")
+	for _, in := range accept {
+		if got, err := normalizeSSHChannelURL(in); err != nil || got != in {
+			t.Errorf("normalize(%q) = %q, %v; want it unchanged", in, got, err)
+		}
+	}
+	for _, in := range reject {
+		if got, err := normalizeSSHChannelURL(in); err == nil {
+			t.Errorf("normalize(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
+func TestSSHChannelURLNormalizes(t *testing.T) {
 	for in, want := range map[string]string{
-		sshHelperDefaultChannel:                         sshHelperDefaultChannel,
-		"  https://mirror.example/ssh-helper  ":         "https://mirror.example/ssh-helper",
-		"https://mirror.example/ssh-helper/":            "https://mirror.example/ssh-helper",
-		"https://mirror.example/a/b.c_d~e-f///":         "https://mirror.example/a/b.c_d~e-f",
-		"https://mirror.example":                        "https://mirror.example",
-		"https://mirror.example:8443/x":                 "https://mirror.example:8443/x",
-		"https://10.0.0.5:65535":                        "https://10.0.0.5:65535",
-		"https://xn--mirror-9d0e.example/ssh-helper-v1": "https://xn--mirror-9d0e.example/ssh-helper-v1",
+		"  https://mirror.example/ssh-helper  ": "https://mirror.example/ssh-helper",
+		"https://mirror.example/ssh-helper/":    "https://mirror.example/ssh-helper",
+		"https://mirror.example/a/b.c_d~e-f///": "https://mirror.example/a/b.c_d~e-f",
+		"https://mirror.example/":               "https://mirror.example",
+		"https://mirror.example/x\n":            "https://mirror.example/x", // an env file's line end is trimmed
 	} {
 		if got, err := normalizeSSHChannelURL(in); err != nil || got != want {
 			t.Errorf("normalize(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for name, in := range map[string]string{
-		"http":              "http://mirror.example/x",
-		"no scheme":         "mirror.example/x",
-		"upper-case scheme": "HTTPS://mirror.example/x",
-		"empty host":        "https:///x",
-		"only the scheme":   "https://",
-		"userinfo":          "https://user:pw@mirror.example/x",
-		"query":             "https://mirror.example/x?a=b",
-		"fragment":          "https://mirror.example/x#f",
-		"empty segment":     "https://mirror.example/a//b",
-		"dot segment":       "https://mirror.example/a/../b",
-		"single dot":        "https://mirror.example/./b",
-		"port zero":         "https://mirror.example:0/x",
-		"port too big":      "https://mirror.example:65536/x",
-		"empty port":        "https://mirror.example:/x",
-		"ipv6 literal":      "https://[::1]/x",
-		"space inside":      "https://mirror.example/a b",
-		"newline inside":    "https://mirror.example/a\nb",
-		"single quote":      "https://mirror.example/a'b",
-		"double quote":      `https://mirror.example/a"b`,
-		"dollar":            "https://mirror.example/$HOME",
-		"backtick":          "https://mirror.example/`id`",
-		"semicolon":         "https://mirror.example/a;b",
-		"ampersand":         "https://mirror.example/a&b",
-		"pipe":              "https://mirror.example/a|b",
-		"redirect":          "https://mirror.example/a>b",
-		"comma":             "https://mirror.example/a,b",
-		"paren":             "https://mirror.example/(a)",
-		"backslash":         `https://mirror.example/a\b`,
-		"percent":           "https://mirror.example/%0a",
-		"non-ascii host":    "https://mirror.example\u3002com/x",
-		"too long":          "https://mirror.example/" + strings.Repeat("a", sshChannelMaxLen),
-		"empty":             "",
-		"only slashes":      "///",
-	} {
-		if got, err := normalizeSSHChannelURL(in); err == nil {
-			t.Errorf("%s: normalize(%q) = %q, want an error", name, in, got)
-		}
-	}
 }
 
-func TestSSHHelperChannelFallsBackAndLogsOnce(t *testing.T) {
+func TestSSHHelperChannelFallsBackAndLogsOnceWithoutTheValue(t *testing.T) {
 	var buf strings.Builder
 	prev := log.Writer()
 	log.SetOutput(&buf)
@@ -1701,30 +1693,31 @@ func TestSSHHelperChannelFallsBackAndLogsOnce(t *testing.T) {
 		{"spaces only", "   ", sshHelperDefaultChannel},
 		{"a mirror", "https://mirror.example/ssh-helper/", "https://mirror.example/ssh-helper"},
 	} {
-		t.Setenv(sshHelperChannelEnv, c.set)
-		if got := sshHelperChannelFromEnv(); got != c.want {
+		if got := resolveSSHHelperChannel(c.set); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 	if buf.Len() != 0 {
 		t.Errorf("a usable or unset value logged: %s", buf.String())
 	}
-	// A bad value is logged by the one reading of the environment, and the default is served: never
-	// the bad value, and never an http one.
-	t.Setenv(sshHelperChannelEnv, "http://mirror.example/x")
-	if got := sshHelperChannelFromEnv(); got != sshHelperDefaultChannel {
-		t.Errorf("a non-https value: %q, want the default", got)
-	}
-	if n := strings.Count(buf.String(), sshHelperChannelEnv); n != 1 || !strings.Contains(buf.String(), "http://mirror.example/x") {
-		t.Errorf("log = %q, want one warning naming the setting and the value", buf.String())
-	}
-	// The setting is read once, at construction: asking for the route does not read it again.
+	// A bad value, through the route's own constructor, is logged once and the default is served:
+	// never the bad value, never an http one. The log carries no part of the value, which may hold
+	// credentials or a token.
 	r := newRelayEnv(t)
-	r.mgr.sshSigninServed.Store(true)
+	r.mux = http.NewServeMux()
+	const secret = "s3cr3t-token"
+	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, time.Now, "https://user:"+secret+"@mirror.example/x?token="+secret)
+	if rec := r.console(http.MethodGet, sshHelperInstallPath); !strings.Contains(rec.Body.String(), sshHelperDefaultChannel) || strings.Contains(rec.Body.String(), secret) {
+		t.Errorf("a bad value: %s, want the default", rec.Body)
+	}
+	if n := strings.Count(buf.String(), sshHelperChannelEnv); n != 1 || strings.Contains(buf.String(), secret) || strings.Contains(buf.String(), "mirror.example") ||
+		!strings.Contains(buf.String(), "the project's own channel is shown") {
+		t.Errorf("log = %q, want one warning that names the setting and not the value", buf.String())
+	}
+	// The route serves what its constructor resolved, whatever the environment says later.
 	t.Setenv(sshHelperChannelEnv, "https://mirror.example/early")
 	r.mux = http.NewServeMux()
-	sw := sshSigninSwitchesFromEnv()
-	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, time.Now, sw.channel)
+	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, time.Now, sshSigninSwitchesFromEnv().channel)
 	t.Setenv(sshHelperChannelEnv, "https://mirror.example/late")
 	if got := r.console(http.MethodGet, sshHelperInstallPath); !strings.Contains(got.Body.String(), "https://mirror.example/early") {
 		t.Errorf("the route re-read the environment: %s", got.Body)

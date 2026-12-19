@@ -14,6 +14,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -87,6 +88,9 @@ func normalizeSSHChannelURL(raw string) (string, error) {
 			return "", errors.New("the port is out of range")
 		}
 	}
+	if !sshChannelHostOK(u.Hostname()) {
+		return "", errors.New("the host is not a DNS name or a dotted-decimal IPv4 address")
+	}
 	for _, seg := range strings.Split(u.Path, "/") {
 		if seg == "." || seg == ".." {
 			return "", errors.New("the path has a dot segment")
@@ -95,22 +99,44 @@ func normalizeSSHChannelURL(raw string) (string, error) {
 	return v, nil
 }
 
+var sshDNSLabelRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
+
+// sshChannelHostOK holds a host to what every client reads the same way: DNS labels of 1 to 63
+// letters, digits and inner hyphens (so no empty label and no label edged by a hyphen), or an IPv4
+// address in its canonical dotted-decimal form. A host whose last label starts with a digit is read
+// as a number by curl and by browsers (`127.1`, `2130706433`, `0x7f.1` all mean 127.x), so it must
+// be the canonical form or it is refused; no real top-level domain starts with a digit.
+func sshChannelHostOK(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, l := range labels {
+		if len(l) > 63 || !sshDNSLabelRE.MatchString(l) {
+			return false
+		}
+	}
+	if last := labels[len(labels)-1]; last[0] >= '0' && last[0] <= '9' {
+		a, err := netip.ParseAddr(host)
+		return err == nil && a.Is4() && a.String() == host
+	}
+	return true
+}
+
 // resolveSSHHelperChannel is the channel URL for an operator's raw setting: the project's own when
-// it is unset, and also when it is malformed, which is logged. Never a URL that is not https.
+// it is unset, and also when it is malformed. Never a URL that is not https. The warning names the
+// setting and a fixed reason and never the value: a mirror URL mistyped with credentials or a token
+// in it must not reach the log.
 func resolveSSHHelperChannel(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return sshHelperDefaultChannel
 	}
 	v, err := normalizeSSHChannelURL(raw)
 	if err != nil {
-		log.Printf("WARNING: %s %q is not usable (%v): the project's own channel is shown instead", sshHelperChannelEnv, raw, err)
+		log.Printf("WARNING: %s is not usable (%v): the project's own channel is shown instead", sshHelperChannelEnv, err)
 		return sshHelperDefaultChannel
 	}
 	return v
-}
-
-func sshHelperChannelFromEnv() string {
-	return resolveSSHHelperChannel(envx.Or(sshHelperChannelEnv, ""))
 }
 
 func sshLogoutMessage(origin, device, nonce string, expires int64) []byte {
@@ -497,16 +523,14 @@ type sshDevicesAPI struct {
 	mgr     *manager
 	now     func() time.Time
 	served  func() bool
-	channel string // the channel URL the Console's install command uses, already validated
+	channel string // the channel URL the Console's install command uses, validated by the constructor
 }
 
-// registerSSHDeviceRoutes mounts the Console's SSH routes. channel is the validated channel URL;
-// empty means the project's own.
+// registerSSHDeviceRoutes mounts the Console's SSH routes. channel is the operator's raw
+// AF_SSH_HELPER_INSTALL_URL (empty is unset): it is resolved and validated here, once, so whatever
+// a caller passes, the route can only serve the project's channel or a value that passed the check.
 func registerSSHDeviceRoutes(mux *http.ServeMux, cfg config, now func() time.Time, channel string) {
-	if channel == "" {
-		channel = sshHelperDefaultChannel
-	}
-	d := &sshDevicesAPI{mgr: cfg.mgr, now: now, served: cfg.mgr.sshRelayServed, channel: channel}
+	d := &sshDevicesAPI{mgr: cfg.mgr, now: now, served: cfg.mgr.sshRelayServed, channel: resolveSSHHelperChannel(channel)}
 	d.mount(mux)
 }
 

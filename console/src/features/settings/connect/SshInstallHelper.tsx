@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { getSshHelperInstall } from "./connectApi.ts";
-import { detectInstallOs, installCommand, type InstallOs } from "./sshInstall.ts";
+import { detectInstallOs, installCommand, isSafeChannelUrl, safeLoginOrigin, type InstallOs } from "./sshInstall.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { Trans } from "../../../lib/i18n/Trans.tsx";
@@ -28,8 +28,8 @@ export function SshInstallHelper() {
     getSshHelperInstall().then(
       (res) => {
         const url = (res as { channel_url?: unknown } | null)?.channel_url;
-        // Not https is refused here as well: the command is pasted into a shell.
-        if (alive) setChannel(typeof url === "string" && url.startsWith("https://") ? url : "");
+        // Checked again here, with the Control Plane's whitelist: the command is pasted into a shell.
+        if (alive) setChannel(isSafeChannelUrl(url) ? url : "");
       },
       () => { if (alive) setChannel(""); },
     );
@@ -38,6 +38,7 @@ export function SshInstallHelper() {
   if (channel === null) return null;
   if (channel === "") return <p className="muted">{tr("tokens.ssh_install_failed")}</p>;
   const command = installCommand(os, channel);
+  const origin = safeLoginOrigin(window.location.origin);
   const copy = () => {
     if (!navigator.clipboard?.writeText) return toast(tr("common.copy_failed"));
     navigator.clipboard.writeText(command).then(
@@ -78,7 +79,9 @@ export function SshInstallHelper() {
         <a {...guideLinkProps("user/workspace/ssh")}>{tr("tokens.ssh_install_guide")}</a>
       </div>
       <p className="muted ds-note">
-        <Trans k="tokens.ssh_install_where" vars={{ url: window.location.origin }} components={[<code />]} />
+        {origin
+          ? <Trans k="tokens.ssh_install_where" vars={{ url: origin }} components={[<code className="ssh-install-login" />]} />
+          : tr("tokens.ssh_install_where_other")}
       </p>
     </div>
   );

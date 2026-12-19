@@ -138,7 +138,7 @@ Control Plane 自身の拒否の本文は `{"error":"<code>"}` です。例外�
 | `AF_SSH` | Control Plane | ちょうど `1` で、サインイン、端末、中継、テナントのスイッチを提供します。`https` の `PUBLIC_BASE_URL` が必要で、満たさないと何も提供せず、Control Plane が理由をログに出します。ECS では `30-ingress` スタックの `Ssh` パラメーターです（`Ssh=on`、[Workspace SSH を有効にする](../operate/aws-ecs/options.ja.md#workspace-ssh-を有効にする)）。Compose と Kubernetes では `.env.example` と `cp.env` にコメントアウトされた行があり、ネイティブランチャーは値をそのまま渡します。 |
 | `AF_SSH_HELPER_MIN` | Control Plane | 受け付けるヘルパーの最低バージョンで、セマンティックバージョンです。通常は未設定で、何も拒否されません。Control Plane のバージョンとは連動しません。ECS では `SshHelperMin` パラメーターです。 |
 | `AF_SSH_HELPER_LATEST` | Control Plane | 最新のヘルパーのバージョンで、セマンティックバージョンです。案内として伝えるだけで、拒否はしません。ECS では `SshHelperLatest` パラメーターです。 |
-| `AF_SSH_HELPER_INSTALL_URL` | Control Plane | Console がインストールコマンドに書き込む `https` のチャンネルアドレスです。未設定ならプロジェクト自身のチャンネルで、使えない値は 1 回だけログに出力して無視します。ECS のパラメーターも、テンプレートの行もありません（[ヘルパーのインストール](../operate/run/ssh-helper.ja.md#ファイルを自社でミラーするデプロイメント)）。メンバーのパソコンでインストーラーが読む `AF_SSH_HELPER_CHANNEL` とは別の変数です。 |
+| `AF_SSH_HELPER_INSTALL_URL` | Control Plane | Console がインストールコマンドに書き込む `https` のチャンネルアドレスです。未設定ならプロジェクト自身のチャンネルで、使えない値は 1 回だけ（設定名と理由だけで、値は書かずに）ログに出力して無視します。ECS のパラメーターも、テンプレートの行もありません（[ヘルパーのインストール](../operate/run/ssh-helper.ja.md#ファイルを自社でミラーするデプロイメント)）。メンバーのパソコンでインストーラーが読む `AF_SSH_HELPER_CHANNEL` とは別の変数です。 |
 | `AF_MEMBER_ORIGIN_KEY_VERSION` | Control Plane | メンバー発信の署名鍵のバージョンです。`0` で署名が無効になり、SSH はすべてのストリームを拒否します。未設定なら `1` です。 |
 | `AF_WS_SSH`、`AF_WS_INCARNATION` | ワークスペース | Control Plane が、起動する各ワークスペースに、どのランタイムでも設定します。`AF_WS_SSH=1` で Agent が SSH エンドポイントを提供します。設定しないでください。 |
 | `AF_WS_SSHD`、`AF_WS_SSH_DIR` | ワークスペース | `sshd` のバイナリと状態フォルダーの Agent のデフォルトです。設定しないでください。 |

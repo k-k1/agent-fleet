@@ -78,11 +78,11 @@ const (
 type sshSigninSwitches struct {
 	on      bool            // AF_SSH == "1"
 	helper  sshHelperPolicy // AF_SSH_HELPER_MIN, AF_SSH_HELPER_LATEST
-	channel string          // AF_SSH_HELPER_INSTALL_URL, validated; empty is the project's own
+	channel string          // AF_SSH_HELPER_INSTALL_URL as set; the device routes validate it
 }
 
 func sshSigninSwitchesFromEnv() sshSigninSwitches {
-	return sshSigninSwitches{on: envx.Or("AF_SSH", "") == "1", helper: sshHelperPolicyFromEnv(), channel: sshHelperChannelFromEnv()}
+	return sshSigninSwitches{on: envx.Or("AF_SSH", "") == "1", helper: sshHelperPolicyFromEnv(), channel: envx.Or(sshHelperChannelEnv, "")}
 }
 
 type sshSigninAPI struct {

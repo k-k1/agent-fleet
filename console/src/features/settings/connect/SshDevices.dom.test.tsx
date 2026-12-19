@@ -182,7 +182,10 @@ describe("Install the helper", () => {
     writeText.mockReset().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   });
-  afterEach(() => { vi.restoreAllMocks(); });
+  const ORIGIN = "https://af.example.com";
+  const stubOrigin = (origin: string) => vi.stubGlobal("location", { ...window.location, origin });
+  beforeEach(() => stubOrigin(ORIGIN));
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
   const UNIX = `curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL ${PROJECT_CHANNEL}/install.sh | sh`;
   const WINDOWS = `irm ${PROJECT_CHANNEL}/install.ps1 | iex`;
@@ -239,17 +242,30 @@ describe("Install the helper", () => {
   it("tells where to run it and what comes next, with this Console's own address, and links the guide", async () => {
     await mount();
     expect(host.textContent).toContain("on the computer you are sitting at");
-    expect(host.querySelector("code")!.textContent).toBe(`af-ssh-helper login ${window.location.origin}`);
+    expect(host.querySelector("code")!.textContent).toBe(`af-ssh-helper login '${ORIGIN}'`);
     const link = host.querySelector<HTMLAnchorElement>("a[href*='user/workspace/ssh']")!;
     expect(link.getAttribute("href")).toBe("https://agent-fleet.org/docs/user/workspace/ssh/");
     expect(link.target).toBe("_blank");
+  });
+  it("names no login command, only the guide, for an origin a shell cannot take as it is", async () => {
+    for (const origin of ["http://localhost:3000", "https://[::1]:8443", "https://127.1", "https://af.example.com:99999"]) {
+      stubOrigin(origin);
+      await mount();
+      expect(host.querySelector("code")).toBeNull();
+      expect(host.textContent).toContain("followed by the address of this Console");
+      expect(host.textContent).not.toContain(origin);
+      expect(host.querySelector("a[href*='user/workspace/ssh']")).not.toBeNull();
+      expect(box().value).toBe(`curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL ${PROJECT_CHANNEL}/install.sh | sh`);
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
   });
   it("is Japanese in the Japanese Console", async () => {
     setLocale("ja");
     await mount();
     expect(host.textContent).toContain("ヘルパーのインストール");
     expect(host.textContent).toContain("コマンドをコピー");
-    expect(host.querySelector("code")!.textContent).toBe(`af-ssh-helper login ${window.location.origin}`);
+    expect(host.querySelector("code")!.textContent).toBe(`af-ssh-helper login '${ORIGIN}'`);
     expect(host.querySelector<HTMLAnchorElement>("a[href*='user/workspace/ssh']")!.getAttribute("href")).toBe(
       "https://agent-fleet.org/docs/ja/user/workspace/ssh/");
   });
@@ -258,6 +274,28 @@ describe("Install the helper", () => {
     await mount();
     expect(host.textContent).toBe("");
     expect(helperApi).not.toHaveBeenCalled();
+  });
+  it("writes a good mirror and refuses a malformed one that merely starts with https://", async () => {
+    platform("MacIntel");
+    for (const good of ["https://mirror.example:8443/ssh-helper", "https://10.0.0.5/x"]) {
+      helperApi.mockResolvedValue({ channel_url: good });
+      await mount();
+      expect(box().value).toBe(`curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL ${good}/install.sh | sh`);
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+    const bad = ["https://mirror.example/a b", "https://user:pw@mirror.example/x", "https://mirror.example/x\n", "https://mirror.example/x;id",
+      "https://mirror.example/$(id)", "https://a'b.example", "https://mirror..example/x", "https://127.1/x", "https://mirror.example:99999/x",
+      "https://mirror.example/../a", "https://mirror.example/" + "a".repeat(512), "https://mirror.example/x\" | sh #"];
+    for (const channel_url of bad) {
+      helperApi.mockResolvedValue({ channel_url });
+      await mount();
+      expect(host.querySelector("textarea"), channel_url).toBeNull();
+      expect(Array.from(host.querySelectorAll("button")).some((b) => b.textContent === "Copy command"), channel_url).toBe(false);
+      expect(host.textContent).toContain("Could not load the install command.");
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
   });
   it("shows no command, only a note, when the channel cannot be read or is not https", async () => {
     for (const reply of [{ channel_url: "http://mirror.example/x" }, {}, { error: { code: "http_404", message: "404 page not found" } }]) {

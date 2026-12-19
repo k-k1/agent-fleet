@@ -21,6 +21,47 @@ export function installCommand(os: InstallOs, channelUrl: string): string {
   return INSTALL_TEMPLATES[os].split(CHANNEL_PLACEHOLDER).join(channelUrl);
 }
 
+// What a channel URL may be, the same whitelist the Control Plane applies (sshChannelRE and
+// sshChannelHostOK in control-plane/ssh_helper.go): the value goes unquoted into a shell, so the
+// Console checks it again where the command is built instead of trusting the answer it was given.
+// `$` without the m flag ends at the very end of the string, a trailing newline included.
+const CHANNEL_RE = /^https:\/\/([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::([0-9]{1,5}))?((?:\/[A-Za-z0-9._~-]+)*)$/;
+const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
+const IPV4_OCTET_RE = /^(?:0|[1-9][0-9]{0,2})$/;
+const MAX_CHANNEL_LEN = 512;
+
+/** A DNS name (labels of 1 to 63 letters, digits and inner hyphens) or an IPv4 address in its
+ *  canonical dotted-decimal form. A host whose last label starts with a digit is read as a number by
+ *  curl and by browsers (`127.1`, `2130706433`, `0x7f.1`), so it must be the canonical form. */
+export function isSafeHost(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  const labels = host.split(".");
+  if (!labels.every((l) => l.length <= 63 && DNS_LABEL_RE.test(l))) return false;
+  if (/^[0-9]/.test(labels[labels.length - 1]!)) {
+    return labels.length === 4 && labels.every((l) => IPV4_OCTET_RE.test(l) && Number(l) <= 255);
+  }
+  return true;
+}
+
+const portOk = (port: string | undefined) => port === undefined || (Number(port) >= 1 && Number(port) <= 65535);
+
+/** Whether the reported channel URL may be written into a command: https, a safe host, a port in
+ *  range, a path of unreserved characters without dot segments, 512 bytes at most. */
+export function isSafeChannelUrl(v: unknown): v is string {
+  if (typeof v !== "string" || v.length > MAX_CHANNEL_LEN || v.endsWith("/")) return false;
+  const m = CHANNEL_RE.exec(v);
+  if (!m || !isSafeHost(m[1]!) || !portOk(m[2])) return false;
+  return !m[3]!.split("/").some((seg) => seg === "." || seg === "..");
+}
+
+/** The Console's own origin in a form that may be written into a shell command, or null: https and
+ *  a DNS name or IPv4 address (an IPv6 literal's brackets are glob characters to a POSIX shell, and
+ *  the WHATWG host syntax allows more than a shell leaves alone), with an optional port. */
+export function safeLoginOrigin(origin: string): string | null {
+  const m = /^https:\/\/([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$/.exec(origin);
+  return m && isSafeHost(m[1]!) && portOk(m[2]) ? origin : null;
+}
+
 /** The OS family of the computer the browser runs on. Anything that is not Windows, or that the
  *  browser does not say, gets the macOS/Linux command; the member can switch tabs. `\bwin` and not
  *  `win`: "Darwin" must not read as Windows. */
