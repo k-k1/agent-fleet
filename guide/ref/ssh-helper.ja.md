@@ -1,0 +1,98 @@
+---
+audience: "ワークスペースへの SSH 接続に使うプログラム `af-ssh-helper` を使うメンバー、管理者、スクリプト"
+source_of_truth: "`af-ssh-helper` 自体（`ssh-helper/`）。引数なしで実行すると使い方が表示されます"
+---
+
+# SSH ヘルパーリファレンス
+
+[English](ssh-helper.md) | 日本語
+
+`af-ssh-helper` は、メンバー自身のパソコンで動きます。メンバーをサインインさせ、端末の鍵とワークスペースのホストキーを保管し、SSH のバイト列を Control Plane 経由で運ぶ OpenSSH の `ProxyCommand` になります。SSH そのものは実装しません。使い方は[SSH でワークスペースに接続する](../user/workspace/ssh.ja.md)に、ワイヤの契約は [Workspace SSH リファレンス](workspace-ssh.ja.md)にあります。
+
+## コマンド
+
+`origin` は、`https://af.example.com` のような Agent Fleet のアドレスで、パスのないオリジンです。受け付けるのは `https` だけで、`http` は `127.0.0.1` のようなループバックの IP アドレスに限ります（`localhost` という名前は拒否されます）。`login` と `connect` には、いつも必要です。`trust`、`config`、`logout` は、パソコンがちょうど 1 つにサインインしているあいだは省略できます。複数のデプロイメントにサインインしているおそれがあるときは、明示してください。
+
+| コマンド | 動作 |
+|---|---|
+| `login <origin>` | 鍵を作り、ブラウザーで承認ページを開き、ループバックのポートで 1 回限りのコードを受け取って端末を登録します。Agent Fleet がすでにホストキーを記録していれば、それも固定します。最初に固定する鍵は Agent Fleet の HTTPS の応答から受け取り、すでにある固定を `login` が変えることはありません。ブラウザーが承認を送り返すのを、「許可する」を押したかどうかにかかわらず、最大 5 分待ちます。そのオリジンの端末の記録がパソコンに残っているあいだは、サーバー側で期限が切れていても拒否されます。 |
+| `trust [origin] [--replace <fingerprint>]` | Agent Fleet にワークスペースのホストキーを尋ね、何も固定されていなければ固定します。別の鍵が固定されている場合は、両方の指紋を表示して何も変更しません。`--replace` は、提示された指紋を指定し、固定が表示されたときのままである場合に限り、固定を置き換えます。 |
+| `config [origin] [--name <alias>] [--write [--yes]]` | OpenSSH の `Host` ブロックを表示します。`--write` は、ブロックを表示し、ターミナルで確認を求め（`--yes` で省略）、`~/.ssh/config` の先頭に書き込みます。同じ名前のブロックは置き換えます。名前のデフォルトは `af-workspace` です。 |
+| `connect <origin>` | `ProxyCommand` です。実行するのは OpenSSH で、手で入力するものではありません。正常に動いているときは、stderr に何も出しません。ローカルの状態を読むだけで書き込まず、ホストキーが固定されていなければ拒否します。 |
+| `logout [origin] [--local]` | サーバーでこの端末を失効させてから、鍵を削除します。サーバーの確認が取れないときは、鍵を残して `--local` を案内します。`--local` は、サーバーに尋ねずに鍵を削除します。 |
+| `update [--check]` | プログラムを、チャンネルの最新リリースに置き換えます。`--check` は、新しいリリースがあるかを知らせるだけです。 |
+| `uninstall [--keep-known-hosts]` | 到達できるすべての端末を失効させ、ヘルパーのファイル、`config --write` が追加したブロック、プログラムを削除します。確認できなかった失効は報告され、削除は続行されます。`login` や `logout` が動いているときは途中で止まり、ssh の設定の削除やプログラムの削除に失敗したときは警告します。 |
+| `version [--json]` | `af-ssh-helper <version> (<os>/<arch>)` を表示します。`--json` は、組み込まれた値を `{"version","releaseKey","updateURL"}` の 1 行で表示します。 |
+
+`--flag` は、origin の前にも後にも置けます。
+
+## 終了コード
+
+| コード | 意味 |
+|---|---|
+| 0 | 完了しました。 |
+| 1 | 上記以外の理由で失敗しました。 |
+| 2 | 使い方が正しくありません。 |
+| 3 | サインインしていない、何も固定されていない、または端末の鍵を使えません。 |
+| 4 | サーバーが応答し、拒否しました。 |
+| 5 | ヘルパーが、サーバーの受け付ける最低バージョンより古いです。 |
+| 6 | サーバーに接続できませんでした。 |
+
+## 出力
+
+- Agent Fleet が新しいヘルパーを案内しているとき、コマンドは 1 行の案内を表示します。`af-ssh-helper <version> is available (this is <version>); run: af-ssh-helper update` です。`connect` は、接続が正常に動いているときは表示しません。一部のクライアントが stderr を転送路に混ぜるためです。
+- 署名付きリクエストの拒否では、401、403、404、429 は文で表示し、それ以外は HTTP ステータスと、本文に既知のエラーコードがあればそれを表示します。応答の本文は表示しません。
+- `Could not confirm the revocation` のメッセージは、Console の端末の一覧を案内しています。パソコンを紛失したときは、そこで端末を失効させます（[Console で端末を失効させる](../user/workspace/ssh-devices.ja.md#console-で端末を失効させる)）。
+- メッセージごとの対処は、[失敗する Workspace SSH の接続を直す](../user/troubleshooting/ssh.ja.md)にあります。
+
+## `~/.ssh/config` のブロック
+
+`config --write` は、次のブロックを、マーカーのコメントではさんで、ファイルの先頭に追加します。先にある `Host *` の後ろに置くと、`ssh` は最初に見つけた値を使うため、そちらが優先されてしまいます。パスはパソコンごとに異なり、この例は Linux のものです。
+
+```
+# >>> af-ssh-helper af-workspace >>>
+Host af-workspace
+  User dev
+  ProxyCommand '/home/me/.local/bin/af-ssh-helper' connect 'https://af.example.com'
+  IdentityFile "/home/me/.config/af-ssh-helper/origins/<host>-<hash>/key"
+  IdentitiesOnly yes
+  HostKeyAlias af-ssh-af.example.com-<hash>
+  UserKnownHostsFile "/home/me/.config/af-ssh-helper/known_hosts"
+  GlobalKnownHostsFile "/home/me/.config/af-ssh-helper/known_hosts"
+  StrictHostKeyChecking yes
+  UpdateHostKeys no
+  VerifyHostKeyDNS no
+  CheckHostIP no
+  KnownHostsCommand none
+Host *
+# <<< af-ssh-helper af-workspace <<<
+```
+
+- ヘルパー専用の `known_hosts` を、ユーザー用とグローバル用の両方に指定するため、ほかのホストキーの取得元は参照されません。最後の `Host *` はブロックを閉じる役目で、最初の `Host` より前にあった行が、すべてのホストに適用され続けます。
+- `KnownHostsCommand none` を使うには、パソコンの OpenSSH が 8.5 以降である必要があります。古い `ssh` はこのオプションを拒否し、そのファイルを読むすべてのホストで失敗します。
+- ヘルパーの `known_hosts` に置けるのは、`<name> ssh-ed25519 <key>` 形式の行（とコメント）だけです。それ以外の行がある、またはファイルが 1 MiB を超えると、ヘルパーは固定を拒否します。
+- `config --write` は、`~/.ssh/config` のほかの行には触れません。`uninstall` は、追加したブロックを削除します。
+
+## 保存されるファイル
+
+すべて、ユーザー設定ディレクトリ（Linux は `~/.config`、macOS は `~/Library/Application Support`、Windows は `%AppData%`）の `af-ssh-helper/` にあります。
+
+| パス | 内容 |
+|---|---|
+| `known_hosts` | 固定したホストキーです。 |
+| `origins/<host>-<hash>/key` | 端末の ed25519 秘密鍵（PKCS #8）で、ユーザーだけが読めます（Windows ではアクセス制御リスト）。それより広い権限の鍵は、ヘルパーが拒否します。 |
+| `origins/<host>-<hash>/device.json` | 端末 ID、名前、指紋、`HostKeyAlias` です。 |
+
+1 つのオリジンに、端末と固定が 1 つずつあります。`HostKeyAlias` は `af-ssh-<host>-<オリジンのハッシュ>` です。ロックファイルは、意図的に `uninstall` の後も残ります。
+
+## 更新
+
+リリース版は、ビルド時にリリース用の公開鍵とチャンネルのアドレスを組み込んでいます。`update` は `manifest.json` と `manifest.json.sig` を取得し、`af-ssh-helper-release/v1`、改行、マニフェストのバイト列そのものに対する ed25519 署名を検証します。新しくないバージョンは拒否し、OS とアーキテクチャに合うファイルをダウンロードして、サイズと SHA-256 を確認し、プログラムを置き換えます。Unix では新しいファイルを名前変更して置き、Windows では実行中のファイルを `.old` に名前変更して、次の起動時に削除します。
+
+`AF_SSH_HELPER_UPDATE_URL` は、チャンネル（`manifest.json` の `https` アドレス）を上書きします。リリース鍵のないビルドと開発用ビルドは更新しません。`update` は、プロセスの開始時と比べてインストール済みのファイルが変わっていれば、拒否します。
+
+リリースのマニフェストは `{"version","released","files":[{"os","arch","name","url","sha256","size"}]}` です。`os` は `linux`、`darwin`、`windows` のいずれか、`arch` は `amd64`、`arm64` のいずれかで、Windows のファイル名の末尾には `.exe` が付きます。
+
+## インストール
+
+インストールコマンド、チャンネル、ファイルのミラーの方法は、[SSH ヘルパーを配布して更新する](../operate/run/ssh-helper.ja.md)にあります。インストーラーは、プログラムを `~/.local/bin`（Windows では `%LOCALAPPDATA%\af-ssh-helper\bin`）に置き、署名の検証に OpenSSH 8.1 以降を必要とし、管理者権限なしでインストールします。ソースからビルドしたヘルパー（`ssh-helper/` で `go build`）は、サインインと `connect` には使えますが、更新はしません。

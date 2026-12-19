@@ -27,6 +27,7 @@ By default, users can access the tenant from any address that can reach the depl
 
 ## Scope and enforcement
 
+- Workspace SSH connections follow this rule too, at every sign-in and every connection ([Allow Workspace SSH for a tenant](workspace-ssh.md#network-rules)).
 - MCP and built-in Git requests originate in a member's workspace and are outside the restriction. To revoke access to them, [remove the member](../members/remove.md).
 - Each tenant applies its own rules to users who belong to multiple tenants.
 - For each request, the Control Plane validates the session and checks the detected source address against the list before granting access to tenant content. To block traffic before it reaches the Control Plane, ask a deployment administrator to configure the load balancer.

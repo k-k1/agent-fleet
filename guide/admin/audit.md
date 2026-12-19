@@ -49,6 +49,7 @@ Only operations that change state are recorded.
 | `membership.*`, `member.*` | Members added and removed, roles, limits |
 | `tenant.*`, `limit_board.set` | Tenant settings changes (`tenant.external_memory`, `tenant.watch_sources` and so on) |
 | `pat.*` | Tokens issued in this tenant, created and revoked |
+| `ssh.*`, `tenant.ssh` | Workspace SSH devices registered and revoked, connections opened, closed and refused, and the tenant switch ([Allow Workspace SSH for a tenant](access/workspace-ssh.md#read-the-audit-log)) |
 | `workspace.*` | Workspace stop, cleanup, and destruction, Agent unresponsiveness, recovery and auto-stop, and queue-triggered startup requests |
 
 ### Queue-triggered startup requests

@@ -27,6 +27,7 @@ Use this guide to deploy, maintain, secure, and troubleshoot a self-hosted Agent
 - [Install into a closed network](run/air-gapped.md): Provide images, TLS, CLIs and diagram icons on a host that cannot reach the outside.
 - [Give every agent instructions](run/fleet-policy.md): Have every agent read operating rules through the fleet policy.
 - [Run opencode's shared server](run/opencode-server.md): Manage the server behind Terminal sessions and the opencode release.
+- [Serve and update the SSH helper](run/ssh-helper.md): Give members the install command, set the helper versions Agent Fleet accepts, and mirror the files.
 - [Expose it to the internet](run/public-internet.md): Identify publicly reachable endpoints and restrict access.
 - [Tell deployments apart](run/deployment-label.md): Give each deployment a colour and a label.
 - [Use idle stop and force-stop](run/idle-stop.md): Set the auto-stop times, stop workspaces that will not stop, pause the deployment.
@@ -51,6 +52,7 @@ Use this guide to deploy, maintain, secure, and troubleshoot a self-hosted Agent
 - [Understand the threat model and residual risks](secure/threat-model.md): Learn where the isolation boundary is, prepare for the remaining risks, report a vulnerability.
 - [Handle the deployment keys](secure/deployment-keys.md): Meet what `AF_MASTER_KEY` and `AF_COOKIE_SECRET` must be, add a key to a deployment without one, seal old values.
 - [Control outbound traffic](secure/egress.md): Observe workspaces' outbound traffic and narrow it with an allowlist.
+- [Turn on Workspace SSH](secure/workspace-ssh.md): Turn on the preview for the deployment, know what an SSH session is allowed to reach, and how connections stop and roll back.
 - [Operate MCP and external-connection sign-in](secure/mcp.md): Open `/mcp` with OAuth, decide which client hosts to trust, read what arrived in the log.
 - [Use development sign-in](secure/dev-signin.md): Know where `AUTH=dev` may be used, turn the development OIDC IdP on or off.
 - [Other operational controls](secure/controls.md): Keep the preview domain, the sign-in allowlist, the audit log and the host's cloud identity right.

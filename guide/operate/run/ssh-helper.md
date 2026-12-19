@@ -1,0 +1,81 @@
+---
+audience: "the deployment administrator handing the SSH helper to members and deciding which helper versions Agent Fleet accepts"
+source_of_truth: "the helper's release workflow and installers (`ssh-helper/`, `.github/workflows/ssh-helper-release.yml`) and the Control Plane's version policy (`control-plane/ssh_helper.go`)"
+---
+
+# Serve and update the SSH helper
+
+English | [日本語](ssh-helper.ja.md)
+
+Members reach their workspace over SSH with a small program, `af-ssh-helper`, on their own computers. It is released on its own schedule, apart from the Control Plane. This page covers how members get it, how it updates, and the two settings with which you tell Agent Fleet which versions to accept. The deployment side of Workspace SSH is in [Turn on Workspace SSH](../secure/workspace-ssh.md).
+
+## Where the helper comes from
+
+- **The project's release channel.** The project publishes the helper in its GitHub releases. A tag `ssh-helper-v<semver>` builds Linux, macOS and Windows binaries for amd64 and arm64, and a signed manifest. The newest stable version is also copied into one fixed release, `ssh-helper-channel`, whose address is the **channel address** (`<CHANNEL_URL>` below). The installers and the helper's own `update` read it, so the address never changes between versions. A release candidate never moves it.
+- **The channel address.** On GitHub it has the form `https://github.com/<owner>/<repo>/releases/download/ssh-helper-channel`, where `<owner>/<repo>` is the repository whose release workflow built the helper. The helper's built-in update address is the same release's `manifest.json`.
+- **No release, no install.** The channel exists only after the first stable helper release is published with such a tag. Until then the install commands below have nothing to fetch. To try the feature before that, build the helper from source ([SSH helper reference](../../ref/ssh-helper.md#install)); a source build does not update itself.
+- **What the installer trusts.** One signing key, built into the installer script a member runs. The installer refuses any manifest that key did not sign, and any file whose size or checksum differs from the signed manifest. The only thing outside that check is the first download of the script: the HTTPS host that serves it is the root of trust of a first install.
+
+## Give members the install command
+
+Members run one command on their own computer. It needs no administrator rights, and it installs into `~/.local/bin` (on Windows `%LOCALAPPDATA%\af-ssh-helper\bin`). The installer needs OpenSSH 8.1 or newer on the member's computer, because it verifies the signature with `ssh-keygen`; it stops with a message when that is missing. Replace `<CHANNEL_URL>` with the channel address, without a trailing slash.
+
+macOS and Linux:
+
+```sh
+( t=$(mktemp) && trap 'rm -f "$t"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$t" <CHANNEL_URL>/install.sh && [ -s "$t" ] && sh "$t" )
+```
+
+Windows (Windows PowerShell 5.1 and PowerShell 7):
+
+```powershell
+& { $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) }
+```
+
+To also put the install folder on the member's user `PATH` on Windows, use this form instead:
+
+```powershell
+& { param([switch]$AddToPath) $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) -AddToPath:$AddToPath } -AddToPath
+```
+
+Both commands fetch over HTTPS only, redirects included. Running a command again upgrades the helper. If it reports that the signature does not match, a release may be being published right then: run it again after a minute.
+
+The Console does not show these commands, so give them to members yourself, with the address of your Agent Fleet: members run `af-ssh-helper login https://af.example.com` next ([Connect to your workspace over SSH](../../user/workspace/ssh.md)).
+
+## A deployment that mirrors the files
+
+A deployment behind a proxy can copy a release's files, unchanged, to a server of its own. The installer takes two settings in the member's environment:
+
+| Variable | Meaning |
+|---|---|
+| `AF_SSH_HELPER_CHANNEL` | Where `manifest.json` and `manifest.json.sshsig` are. |
+| `AF_SSH_HELPER_FILES` | Where the binaries are. Needed because the signed manifest names the original download addresses. |
+
+The signature and the checksums still bind everything to the project's key.
+
+This mirrors the installer only. A helper that is already installed updates through `AF_SSH_HELPER_UPDATE_URL`, the HTTPS address of `manifest.json`, and reads `manifest.json.sig` next to it. It then downloads the binary from the address written in the signed manifest, which is the original one. Setting `AF_SSH_HELPER_UPDATE_URL` alone therefore does not make updates work without reaching the original download host. A closed network needs a deployment's own signed builds, whose manifest names its own server (next paragraph).
+
+A deployment that signs its own builds runs the release workflow in its own fork, or the `ssh-helper/release` tool by hand, and gives members the installer stamped with its own key and channel (`release stamp`). It rotates its key the same way as the project does.
+
+## How the helper updates
+
+`af-ssh-helper update` is a command a member runs. It reads the channel's manifest and its signature, refuses a version that is not newer, downloads the file for its OS and architecture, checks size and SHA-256, and replaces the program. It never runs during a connection. A helper built from source has no release key and does not update.
+
+A new signing key is published as a new installer. The installers and helpers already installed pin the old key, so they refuse a manifest signed by the new one, and members re-run the install command, which carries the new key.
+
+If the signing key leaks, anyone holding it can sign a manifest that an installer or helper with the old key accepts. `AF_SSH_HELPER_MIN` does not defend against that: Agent Fleet only reads the version the helper reports about itself, and does not check the signing key or where a build came from. The remedy is to replace the installers and binaries that trust the old key, publish the new key, and have members reinstall from a source they trust. A minimum version may then be raised as an operational condition to push members to update, nothing more.
+
+## Tell Agent Fleet which helper versions to accept
+
+Two optional settings of the Control Plane. Both are semantic versions such as `1.4.0`, and a value that is not one is logged and ignored.
+
+| Setting | Effect |
+|---|---|
+| `AF_SSH_HELPER_LATEST` | **Advisory only.** Agent Fleet sends it on every answer to a helper, and the helper prints a one-line hint (`af-ssh-helper <version> is available (this is <version>); run: af-ssh-helper update`) from its commands, never from a connection that works. It is never a refusal. |
+| `AF_SSH_HELPER_MIN` | A helper below this version is refused before anything else happens, with `426 helper_too_old` (the helper tells the member to run `update`). On the sign-in page the member sees "af-ssh-helper is too old". |
+
+Leave `AF_SSH_HELPER_MIN` unset. Nothing is refused then, which is the normal state. Raise it only for a vulnerability in older helpers, or when an old wire format is dropped, and only after announcing it to members and with `af-ssh-helper update` working for them. It is a way to make members update, not a security boundary: a client can report any version. Raising it cuts off every member who has not updated.
+
+Wire changes are additive. A change that is not keeps the old form accepted for one release at least, so that an old helper is refused with `helper_too_old` and not with a signature error.
+
+Where to set them: the two variables are not parameters of the ECS stack or the native launcher yet, so for now they are plain environment variables of the Control Plane. In Docker Compose put them in `.env`, which reaches the Control Plane. In Kubernetes put them in the overlay's `cp.env`. Recreate or roll the Control Plane afterwards. The ECS stack and the native package have no place for them yet ([Workspace SSH reference](../../ref/workspace-ssh.md#environment-variables)).

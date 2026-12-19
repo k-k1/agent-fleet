@@ -21,6 +21,9 @@ Issue an API token to monitor workspace sessions and send follow-up instructions
 The workspace serves MCP at `https://<your Console address>/mcp`. Every call is authorized against your current role at the time of the request.
 
 > [!NOTE]
+> A token drives Agent Fleet sessions. To work on the files and compute of your workspace from Claude Code Desktop or Codex Desktop on your own computer, use [SSH to your workspace](../workspace/ssh.md) instead.
+
+> [!NOTE]
 > You can also connect without issuing a token by signing in and approving access on the consent page. This is recommended for `claude.ai` and ChatGPT ([Connect a remote MCP client by signing in](oauth-client.md)).
 
 ## Issue a token

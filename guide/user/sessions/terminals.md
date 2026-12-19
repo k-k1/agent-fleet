@@ -15,6 +15,9 @@ The **Terminals** view lists all shells and SSM sessions in one place. Because t
 
 Opening a shell opens it in the main area without switching away from your current left-pane view.
 
+> [!NOTE]
+> These shells run in the Console. To reach your workspace from a terminal or a desktop coding app on your own computer, use [SSH to your workspace](../workspace/ssh.md) where your tenant allows it.
+
 ![The "Start a terminal" dialog: a Shell part with Home, the repositories and the space Trip planning, and an SSM part that says no host is registered yet and links to Settings, with a profile picker and a Search AWS button for the online instances](../../assets/terminals-new-en-light.webp)
 
 ## Shells: grouped by place
