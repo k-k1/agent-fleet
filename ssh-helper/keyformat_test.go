@@ -378,6 +378,7 @@ func TestKeyFormatOnlyASingleBlockIsRewritten(t *testing.T) {
 		"a block before":        append(append([]byte(nil), otherPEM...), good...),
 		"a damaged block first": append([]byte("-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----\n"), good...),
 		"a PEM header":          bytes.Replace(good, []byte("-----\n"), []byte("-----\nX-Note: 1\n\n"), 1),
+		"data after the DER":    pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: append(mustDER(t, priv), []byte("extra")...)}),
 	} {
 		t.Run("kept: "+name, func(t *testing.T) {
 			s, d, _, warns := keyFixtureFor(t, priv)
@@ -523,4 +524,13 @@ func TestUninstallIgnoresARecordThatBelongsToAnotherFolder(t *testing.T) {
 	if !fileExists(filepath.Join(dirA, "key")) {
 		t.Fatal("the busy origin's key was deleted")
 	}
+}
+
+func mustDER(t *testing.T, priv ed25519.PrivateKey) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
 }

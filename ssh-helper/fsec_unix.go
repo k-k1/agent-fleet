@@ -14,13 +14,24 @@ import (
 
 // createPrivate makes a new, empty file that only the user can open, in one step: O_EXCL so an
 // existing name (or a planted link) is never reused, and 0600 so there is no window in which it is
-// wider.
+// wider. The mode is then set again on the open handle: the umask can only narrow what open(2)
+// creates, and a umask that clears the owner's read bit would give a file its owner cannot read,
+// which a key that replaces a readable one must never be. A failure removes the empty file.
 func createPrivate(dir string) (*os.File, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, err
 	}
-	return os.OpenFile(filepath.Join(dir, ".tmp-"+hex.EncodeToString(b[:])), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, ".tmp-"+hex.EncodeToString(b[:])), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		_ = os.Remove(f.Name())
+		return nil, err
+	}
+	return f, nil
 }
 
 // openPrivate opens a secret for reading and judges the file it actually opened: not a link, a
