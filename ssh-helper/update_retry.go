@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // What `update` retries mirrors the installers (install/install.sh, install/install.ps1), so the
@@ -63,7 +64,7 @@ func (e *netFailure) what() string {
 		return fmt.Sprintf("the release host answered %d", e.status)
 	case isTimeout(e.cause):
 		return "the release host did not answer in time"
-	case connectionClosed(e.cause):
+	case connectionClosed(e.cause) || isHTTP2Reset(e.cause):
 		return "the release host closed the connection"
 	}
 	return "the connection to the release host failed"
@@ -114,9 +115,8 @@ func classifyTransport(ctx context.Context, err error) error {
 }
 
 // isTransportError is true for the failures that mean the connection, not the answer: the stream
-// ended early, a reset or an abort, a timeout, a failed dial or lookup. Go's HTTP/2 client has no
-// exported error types, so its connection errors are recognised by the "http2: " prefix they all
-// carry.
+// ended early, a reset or an abort, a timeout, a failed dial or lookup, an HTTP/2 stream or
+// connection the server cut (see isHTTP2Reset).
 func isTransportError(err error) bool {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || connectionClosed(err) || isTimeout(err) ||
 		errors.Is(err, os.ErrDeadlineExceeded) {
@@ -127,7 +127,30 @@ func isTransportError(err error) bool {
 	if errors.As(err, &op) || errors.As(err, &dns) {
 		return true
 	}
-	return strings.HasPrefix(err.Error(), "http2: ")
+	return isHTTP2Reset(err)
+}
+
+// http2Reset matches the texts of the HTTP/2 errors that mean "the server dropped this stream or
+// connection": the peer reset the stream with INTERNAL_ERROR, CANCEL or REFUSED_STREAM, or sent a
+// GOAWAY with one of those codes or NO_ERROR (a graceful shutdown), or the client connection was
+// lost. Go's HTTP/2 client keeps its error types to itself, so the text is all there is; it is
+// anchored, and a protocol violation (PROTOCOL_ERROR, a malformed header and the like) is not
+// matched, because asking again would get the same answer.
+var http2Reset = regexp.MustCompile(`^(?:` +
+	`stream error: stream ID \d+; (?:INTERNAL_ERROR|CANCEL|REFUSED_STREAM); received from peer` +
+	`|connection error: (?:INTERNAL_ERROR|CANCEL|REFUSED_STREAM)` +
+	`|http2: server sent GOAWAY and closed the connection; LastStreamID=\d+, ErrCode=(?:NO_ERROR|INTERNAL_ERROR|CANCEL|REFUSED_STREAM)(?:, debug=.*)?` +
+	`|http2: Transport received GOAWAY from server ErrCode:(?:NO_ERROR|INTERNAL_ERROR|CANCEL|REFUSED_STREAM)` +
+	`|http2: (?:client connection lost|Transport received Server's graceful shutdown GOAWAY|client conn is closed|client conn not usable|client conn could not be established)` +
+	`)$`)
+
+func isHTTP2Reset(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if http2Reset.MatchString(err.Error()) {
+			return true
+		}
+	}
+	return false
 }
 
 var urlText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S*`)
@@ -218,7 +241,7 @@ var (
 // ("read tcp 10.0.0.2:51234->140.82.0.1:443: wsarecv: ..."), a lookup carries the name asked for
 // and the resolver's address, and a redirect carries its target. The known types are taken
 // apart and only their operation and reason are kept; whatever text is left is cleaned of IPv4
-// and IPv6 addresses and of host:port pairs.
+// and IPv6 addresses, of host:port pairs, of a GOAWAY's debug text and of control characters.
 func plainCause(err error) string {
 	return scrubAddresses(causeText(err))
 }
@@ -239,7 +262,19 @@ func causeText(err error) string {
 	return err.Error()
 }
 
+// goAwayDebug is the free text a server may put into a GOAWAY frame; it is the peer's to write.
+var goAwayDebug = regexp.MustCompile(`, debug=.*$`)
+
+// scrubAddresses also drops what the peer wrote itself and keeps the line a single line: a
+// GOAWAY's debug text, and any control character, never reach the terminal.
 func scrubAddresses(text string) string {
+	text = goAwayDebug.ReplaceAllString(text, "")
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, text)
 	for _, re := range []*regexp.Regexp{ipv6Port, ipv4Port, ipv6Bare, hostPort} {
 		text = re.ReplaceAllString(text, "<address>")
 	}

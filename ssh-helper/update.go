@@ -119,6 +119,13 @@ func (a *app) updateHTTP() *http.Client {
 	}
 }
 
+// identity asks for the bytes as they are. Without it Go requests gzip itself and decodes the
+// answer on the way, and then a decoder that stops on a damaged stream and a connection that
+// ended early both read as "unexpected EOF", though only the second is the network's. The signed
+// manifest and the checksum are over the plain bytes anyway: an answer that comes back compressed
+// anyway fails them, and that is final.
+func identity(req *http.Request) { req.Header.Set("Accept-Encoding", "identity") }
+
 // errRefusedRedirect is what the client's redirect policy returns. It is final: a redirect away
 // from https is not a flaky network.
 var errRefusedRedirect = errors.New("refusing a redirect that is not https")
@@ -148,6 +155,7 @@ func (a *app) fetchOnce(ctx context.Context, rawURL string, max int64, timeout t
 	if err != nil {
 		return nil, err
 	}
+	identity(req)
 	resp, err := a.updateHTTP().Do(req)
 	if err != nil {
 		return nil, classifyTransport(ctx, stripURL(err))
@@ -288,6 +296,7 @@ func (a *app) downloadOnce(ctx context.Context, f releaseFile, dir, like string)
 	if err != nil {
 		return "", err
 	}
+	identity(req)
 	resp, err := a.updateHTTP().Do(req)
 	if err != nil {
 		return "", downloadFailure(classifyTransport(ctx, stripURL(err)))

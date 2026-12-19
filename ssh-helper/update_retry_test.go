@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -616,30 +617,43 @@ func gzipped(t *testing.T, body []byte) []byte {
 	return buf.Bytes()
 }
 
-func gzipFault(body []byte) fault {
+// gzipFault answers with body and a Content-Encoding of gzip, and notes what the client asked for.
+func gzipFault(body []byte, asked *string) fault {
 	return func(w http.ResponseWriter, req *http.Request) {
+		*asked = req.Header.Get("Accept-Encoding")
 		w.Header().Set("Content-Encoding", "gzip")
 		_, _ = w.Write(body)
 	}
 }
 
-// A body that arrives whole but does not decode is the answer's fault, not the network's.
-func TestUpdateDoesNotRetryABodyThatDoesNotDecode(t *testing.T) {
-	good := gzipped(t, []byte("new binary"))
+// The client asks for the bytes as they are, so a damaged or cut compressed body is never taken
+// for the network's doing: it arrives whole, fails the checks and is final. Go's own decoder would
+// have reported a gzip footer cut off inside a complete HTTP body as "unexpected EOF", the same
+// as a connection that ended early.
+func TestUpdateDoesNotRetryAnAnswerThatCameBackCompressed(t *testing.T) {
+	plain := bytes.Repeat([]byte("0123456789"), 100)
+	good := gzipped(t, plain)
 	badCRC := append([]byte(nil), good...)
 	badCRC[len(badCRC)-6] ^= 0xff
 	badDeflate := append([]byte(nil), good[:10]...)
 	badDeflate = append(badDeflate, bytes.Repeat([]byte{0xff}, 16)...)
-	cases := map[string][]byte{"header": []byte("not gzip at all"), "checksum": badCRC, "deflate": badDeflate}
+	cases := map[string][]byte{
+		"header": []byte("not gzip at all"), "checksum": badCRC, "deflate": badDeflate,
+		"footer cut, length right": good[:len(good)-4], "whole": good,
+	}
 	for name, body := range cases {
 		for _, path := range []string{pathManifest, pathBinary} {
 			t.Run(name+path, func(t *testing.T) {
-				r := newReleaseServer(t, "1.2.0", []byte("new binary"))
-				c := withChaos(r, map[string][]fault{path: times(9, gzipFault(body))})
+				r := newReleaseServer(t, "1.2.0", plain)
+				var asked string
+				c := withChaos(r, map[string][]fault{path: times(9, gzipFault(body, &asked))})
 				a, exe, waits := retryApp(t, r)
 				rc := a.runArgs("update")
 				if rc == 0 || c.count(path) != 1 || len(*waits) != 0 || strings.Contains(a.errText(), "usually works") {
 					t.Fatalf("rc=%d requests=%d waits=%v stderr=%s", rc, c.count(path), *waits, a.errText())
+				}
+				if asked != "identity" {
+					t.Errorf("Accept-Encoding = %q, want identity", asked)
 				}
 				if readFile(t, exe) != "old binary" || len(updateTemps(exe)) != 0 {
 					t.Error("the binary changed or a temporary file was left")
@@ -649,15 +663,14 @@ func TestUpdateDoesNotRetryABodyThatDoesNotDecode(t *testing.T) {
 	}
 }
 
-// A compressed body cut in transit is the network's: the stream ends early, and the next try
-// gets the whole file.
-func TestUpdateRetriesACompressedBodyCutInTransit(t *testing.T) {
-	r := newReleaseServer(t, "1.2.0", []byte("new binary"))
-	gz := gzipped(t, r.binary)
+// A body that stops short of its Content-Length is the network's, whatever Content-Encoding the
+// server declared.
+func TestUpdateRetriesABodyCutInTransitThatClaimedToBeCompressed(t *testing.T) {
+	r := newReleaseServer(t, "1.2.0", bytes.Repeat([]byte("0123456789"), 100))
 	cut := func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Set("Content-Length", fmt.Sprint(len(gz)))
-		_, _ = w.Write(gz[:len(gz)-4])
+		w.Header().Set("Content-Length", fmt.Sprint(len(r.binary)))
+		_, _ = w.Write(r.binary[:len(r.binary)-4])
 		w.(http.Flusher).Flush()
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 			conn.Close()
@@ -665,7 +678,7 @@ func TestUpdateRetriesACompressedBodyCutInTransit(t *testing.T) {
 	}
 	c := withChaos(r, map[string][]fault{pathBinary: times(2, cut)})
 	a, exe, _ := retryApp(t, r)
-	if rc := a.runArgs("update"); rc != 0 || readFile(t, exe) != "new binary" || c.count(pathBinary) != 3 {
+	if rc := a.runArgs("update"); rc != 0 || readFile(t, exe) != string(r.binary) || c.count(pathBinary) != 3 {
 		t.Fatalf("rc=%d requests=%d stderr=%s", rc, c.count(pathBinary), a.errText())
 	}
 }
@@ -681,5 +694,99 @@ func TestUpdateRetriesOnlyStatusesInTheServerErrorRange(t *testing.T) {
 		if rc := a.runArgs("update"); rc != exitNetwork || c.count(pathManifest) != want {
 			t.Errorf("status %d: rc=%d requests=%d, want %d", code, rc, c.count(pathManifest), want)
 		}
+	}
+}
+
+// h2ReleaseServer is releaseServer behind a TLS server that speaks HTTP/2.
+func h2ReleaseServer(t *testing.T, version string, binary []byte) *releaseServer {
+	t.Helper()
+	r := newReleaseServer(t, version, binary)
+	h2 := httptest.NewUnstartedServer(r.srv.Config.Handler)
+	h2.EnableHTTP2 = true
+	h2.StartTLS()
+	t.Cleanup(h2.Close)
+	r.srv.Close()
+	r.srv = h2
+	return r
+}
+
+// abortAfterHalf sends half the promised body, then ends the handler abnormally: over HTTP/2 that
+// is a RST_STREAM with INTERNAL_ERROR in the middle of the body.
+func abortAfterHalf(body []byte) fault {
+	return func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		_, _ = w.Write(body[:len(body)/2])
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func TestUpdateRetriesAnHTTP2StreamTheServerCutInTheBody(t *testing.T) {
+	for _, path := range []string{pathManifest, pathSig, pathBinary} {
+		t.Run(path, func(t *testing.T) {
+			r := h2ReleaseServer(t, "1.2.0", []byte("new binary"))
+			body := map[string][]byte{pathManifest: r.manifestBytes(), pathSig: make([]byte, 88), pathBinary: r.binary}[path]
+			c := withChaos(r, map[string][]fault{path: times(2, abortAfterHalf(body))})
+			a, exe, _ := retryApp(t, r)
+			if rc := a.runArgs("update"); rc != 0 || readFile(t, exe) != "new binary" || c.count(path) != 3 {
+				t.Fatalf("rc=%d requests=%d stderr=%s", rc, c.count(path), a.errText())
+			}
+			if !strings.Contains(a.errText(), "the release host closed the connection; trying again") {
+				t.Errorf("stderr = %q", a.errText())
+			}
+		})
+	}
+}
+
+func TestUpdateGivesUpOnAnHTTP2StreamThatKeepsBeingCut(t *testing.T) {
+	r := h2ReleaseServer(t, "1.2.0", []byte("new binary"))
+	c := withChaos(r, map[string][]fault{pathBinary: times(4, abortAfterHalf(r.binary))})
+	a, exe, _ := retryApp(t, r)
+	if rc := a.runArgs("update"); rc != exitNetwork || c.count(pathBinary) != 4 || readFile(t, exe) != "old binary" {
+		t.Fatalf("rc=%d requests=%d stderr=%s", rc, c.count(pathBinary), a.errText())
+	}
+	msg := finalError(a.errText())
+	first, rest, _ := strings.Cut(msg, "\n")
+	if !strings.Contains(first, "the release host closed the connection (4 attempts)") || !strings.HasPrefix(rest, "  details: stream error: stream ID") ||
+		!strings.Contains(rest, "INTERNAL_ERROR") {
+		t.Errorf("message = %q", msg)
+	}
+	if len(updateTemps(exe)) != 0 {
+		t.Error("a temporary file was left")
+	}
+}
+
+// Which HTTP/2 failures are the server dropping a stream, and which are a broken answer.
+func TestHTTP2ResetRecognition(t *testing.T) {
+	for text, want := range map[string]bool{
+		"stream error: stream ID 1; INTERNAL_ERROR; received from peer":                                                   true,
+		"stream error: stream ID 3; CANCEL; received from peer":                                                           true,
+		"stream error: stream ID 5; REFUSED_STREAM; received from peer":                                                   true,
+		"connection error: INTERNAL_ERROR":                                                                                true,
+		"http2: server sent GOAWAY and closed the connection; LastStreamID=7, ErrCode=NO_ERROR, debug=\"\"":               true,
+		"http2: server sent GOAWAY and closed the connection; LastStreamID=7, ErrCode=INTERNAL_ERROR, debug=\"x\\x01 y\"": true,
+		"http2: client connection lost":                                                                                   true,
+		"stream error: stream ID 1; PROTOCOL_ERROR; received from peer":                                                   false,
+		"stream error: stream ID 1; INTERNAL_ERROR":                                                                       false, // not sent by the peer
+		"connection error: PROTOCOL_ERROR":                                                                                false,
+		"http2: server sent GOAWAY and closed the connection; LastStreamID=7, ErrCode=PROTOCOL_ERROR, debug=\"\"":         false,
+		"http2: response header list larger than advertised limit":                                                        false,
+		"http2: invalid header field name":                                                                                false,
+	} {
+		if got := isHTTP2Reset(errors.New(text)); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
+	}
+}
+
+// What the peer wrote into a GOAWAY is its own text: the details line keeps the code and drops it.
+func TestPlainCauseDropsWhatThePeerWrote(t *testing.T) {
+	err := errors.New("http2: server sent GOAWAY and closed the connection; LastStreamID=7, ErrCode=NO_ERROR, debug=\"\\x1b[31mgo to 10.9.8.7:443\"")
+	got := plainCause(err)
+	if got != "http2: server sent GOAWAY and closed the connection; LastStreamID=7, ErrCode=NO_ERROR" {
+		t.Errorf("got %q", got)
+	}
+	if got := plainCause(errors.New("odd\x1b[31m text\nnext line")); strings.ContainsAny(got, "\x1b\n") {
+		t.Errorf("control characters survive: %q", got)
 	}
 }
