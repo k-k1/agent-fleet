@@ -438,7 +438,8 @@ func TestInstallShNewestWinsWhenInstallsRace(t *testing.T) {
 	}
 }
 
-// The documented command must stop when the download fails, and never run what it did get.
+// The documented command must run nothing when the download fails. The pipeline's exit status
+// is sh's, which got an empty script, so the proof is what was installed and what curl said.
 func TestInstallShOneLinerStopsOnAFailedDownload(t *testing.T) {
 	needTool(t, "sh", "curl", "ssh-keygen")
 	f := newFixture(t)
@@ -446,9 +447,9 @@ func TestInstallShOneLinerStopsOnAFailedDownload(t *testing.T) {
 	home := t.TempDir()
 	c := exec.Command("sh", "-c", oneliner(t, "sh", f.Channel))
 	c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home, "CURL_CA_BUNDLE=" + f.caFile}
-	out, err := c.CombinedOutput()
-	if err == nil {
-		t.Fatalf("the one-liner succeeded through a redirect to http:\n%s", out)
+	out, _ := c.CombinedOutput()
+	if !strings.Contains(string(out), "curl: (") || strings.Contains(string(out), "installing for") {
+		t.Fatalf("the one-liner went through a redirect to http:\n%s", out)
 	}
 	if n.Load() != 0 {
 		t.Errorf("the http side was requested %d times", n.Load())
@@ -461,8 +462,12 @@ func TestInstallShOneLinerStopsOnAFailedDownload(t *testing.T) {
 	delete(f.files, "/ch/install.sh")
 	c = exec.Command("sh", "-c", oneliner(t, "sh", f.Channel))
 	c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home, "CURL_CA_BUNDLE=" + f.caFile}
-	if out, err := c.CombinedOutput(); err == nil {
-		t.Fatalf("a 404 for the installer read as success:\n%s", out)
+	out, _ = c.CombinedOutput()
+	if !strings.Contains(string(out), "curl: (22)") || strings.Contains(string(out), "installing for") {
+		t.Fatalf("a 404 for the installer did not stop at curl:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local")); err == nil {
+		t.Error("the one-liner wrote into HOME")
 	}
 	if es, _ := filepath.Glob(filepath.Join(home, "tmp.*")); len(es) > 0 {
 		t.Errorf("the one-liner left its temp file: %v", es)
