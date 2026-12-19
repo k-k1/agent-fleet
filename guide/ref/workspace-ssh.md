@@ -27,10 +27,10 @@ No other credential is accepted on the stream: not a personal access token, an M
 
 ## Sign-in
 
-1. The helper makes an ed25519 key, listens on `127.0.0.1` on an unprivileged port, and opens `GET /ssh/login` with the query `pubkey` (`ssh-ed25519 <base64>`), `state` (random, one attempt), `callback` (exactly `http://127.0.0.1:<port>/callback`, port 1024 to 65535), `name`, `os` and `version`. `name`, `os` and `version` are self-declared and only label the device.
+1. The helper makes an ed25519 key, listens on `127.0.0.1` on an unprivileged port, and opens `GET /ssh/login` with the query `pubkey` (`ssh-ed25519 <base64>`), `state` (random, one attempt), `callback` (exactly `http://127.0.0.1:<port>/callback`, port 1024 to 65535), `name`, `os` and `version`. `name`, `os` and `version` are self-declared. `name` and `os` only label the device. `version` is also what the minimum-version check reads on this page.
 2. The page shows the account, the tenant, the device and the key fingerprint. A member of several opted-in tenants chooses one. Pressing Allow posts `POST /ssh/login/allow`, which sends the browser to the callback with a one-time `code` and the `state`. The code lives 30 seconds and works once. The approval ticket lives 5 minutes.
 3. The helper checks the `state`, then calls `POST /ssh/login/exchange` with a JSON body `{"code","public_key","signature"}`. The signature is the base64 (standard) ed25519 signature over `af-ssh-signin/v1`, the code and the origin, joined by line feeds. Redeeming the code and registering the device are one transaction.
-4. `200 {"device_id","name","fingerprint"}`; `400 {"error":"invalid_request"}` for a malformed body or signature; `400 {"error":"invalid_code"}` for a code that is unknown, used, expired or for another key; `403 {"error":"forbidden"}` when the tenant switch, the membership or the network rule refuses; `426 helper_too_old` (the body of [Helper version policy](#helper-version-policy)); `429 {"error":"rate_limited"}`; `500 {"error":"unavailable"}`. The sign-in pages check the sign-in provider and the address; the signed routes check the address only.
+4. `200 {"device_id","name","fingerprint"}`; `400 {"error":"invalid_request"}` for a malformed body or signature; `400 {"error":"invalid_code"}` for a code that is unknown, used, expired or for another key; `403 {"error":"forbidden"}` when the tenant switch, the membership or the network rule refuses; `426 helper_too_old` (the body of [Helper version policy](#helper-version-policy)); `429 {"error":"rate_limited"}`; `500 {"error":"unavailable"}`. Which request checks which part of the tenant's rule: the candidate list, the approval and the code exchange check the sign-in provider and the address; the stream and the host-key lookup check the address only; logout checks neither.
 
    A code that was already used is not simply refused: presenting it again, even with a correct signature, revokes the device that the first redemption made.
 
@@ -71,14 +71,14 @@ The helper sends `X-AF-SSH-Helper: af-ssh-helper/<semver> (<os>/<arch>)` on ever
 | `409 workspace_not_running` | The member has no Workspace open for SSH: it is stopped, was started before SSH was on, or a stop closed admission. |
 | `426 helper_too_old` | The helper is below `AF_SSH_HELPER_MIN`. The body is `{"error":"helper_too_old","min":"…","latest":"…"}`. |
 | `429 too_many_streams`, `429 rate_limited` | Eight streams are open for the device, or a request budget is spent. |
-| `502 workspace_unavailable`, `503 workspace_unavailable` | The Control Plane could not use the Workspace's address, or the Agent reported another incarnation than the one issued. |
+| `502 workspace_unavailable`, `503 workspace_unavailable` | Examples: the Control Plane could not use the Workspace's address (502); the Agent's identity could not be read; the Agent reported another incarnation than the one issued; the hand-off was cancelled, or ran past its deadline, because of a stop or revocation (503). Other causes of the same answers are possible. |
 | `503 host_key_changed` | The host key changed without approval and is held. Audited as `ssh.stream.deny`. |
 | `503 unavailable` | The database did not answer, or the stream could not be signed. |
 | Another status | The Agent's own refusal is passed on with its status and body as they are (for example `404 ssh_disabled` when the Workspace runs without SSH). When the Control Plane cannot connect to the Agent at all, the answer is a plain-text `502`, not JSON. |
 
 The Control Plane's own refusals have the body `{"error":"<code>"}`. The exceptions are the `426` (which adds `min`, and `latest` when set), the Agent's own answers and the plain-text `502`.
 
-**Admission** is one decision: device, membership, tenant switch, network rule and incarnation are checked and the nonce is recorded, serialised against stops and revocations across replicas. A request that was admitted is one of the streams a stop or a revocation has to close. **Re-check:** the replica that holds a stream reads device, membership, tenant switch, network rule and incarnation again every 20 seconds. A read that refuses closes the stream at once. Otherwise the stream ends 60 seconds after the start of the last read that allowed it. The Agent ends a stream 60 seconds after its last frame from the Control Plane.
+**Admission** is one decision: device, membership, tenant switch, network rule and incarnation are checked and the nonce is recorded, serialised against stops and revocations across replicas. A request that was admitted is one of the streams a stop or a revocation has to close. **Re-check:** the replica that holds a stream reads device, membership, tenant switch, network rule and incarnation again every 20 seconds. A clear refusal (device gone, rule refused, switch off, membership inactive) closes the stream at once. A read that fails with a database error, or hangs, decides nothing and extends nothing. The deadline is 60 seconds after the *start* of the last read that allowed the stream. Each read that succeeds moves the deadline to 60 seconds after its own start, and a stream that has had no successful read for 60 seconds closes as `not re-authorised in time`. The Agent ends a stream 60 seconds after its last frame from the Control Plane.
 
 ## Logout
 
@@ -93,7 +93,7 @@ The Control Plane's own refusals have the body `{"error":"<code>"}`. The excepti
 | `200 {"state":"trusted","host_key":"ssh-ed25519 AAAA…"}` | The recorded key. |
 | `200 {"state":"held"}` | A changed key waits for approval. There is no key in the answer. |
 | `409 {"error":"workspace_never_started"}` | No key has been recorded yet. |
-| `503 {"error":"host_key_unverified"}` with `Retry-After` | The Workspace runs and the Control Plane has not yet checked the key it carried over. The same request works afterwards. No nonce is spent. |
+| `503 {"error":"host_key_unverified"}` with `Retry-After: 5` | The Workspace runs and the Control Plane has not yet checked the key it carried over. No nonce is spent. After the `Retry-After` the request can be sent again, signed afresh with a new nonce and expiry; the original request can be resent only while its own expiry has not passed. |
 | `403 {"error":"forbidden"}` | The tenant switch is off, the member was removed, or the network rule refuses. Audited as `ssh.hostkey.deny`. |
 
 ## Helper version policy

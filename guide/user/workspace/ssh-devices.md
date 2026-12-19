@@ -25,9 +25,9 @@ af-ssh-helper logout
 
 The helper asks Agent Fleet to revoke this device, and deletes the key only when Agent Fleet confirmed. Connections the device has open close. Revocation is permanent: signing in again makes a new device with a new key. The pinned host key is kept.
 
-If the computer is offline, the helper says `The device was NOT confirmed revoked` and keeps the key. Its message points to a Devices screen in the Console. The Console has no such screen, so the device stays valid until it is revoked another way: for a lost computer, the steps in the list above. To delete the key from this computer anyway, run `af-ssh-helper logout --local`. That does not tell Agent Fleet, so the device still counts as valid there.
+If the server cannot confirm the revocation (the computer is offline, the server answers an error or `too many requests`, or the helper is too old), the helper says `The device was NOT confirmed revoked` and keeps the key. Its message points to a Devices screen in the Console. The Console has no such screen, so the device stays valid until it is revoked another way: for a lost computer, the steps in the list above. Fix the cause the message names (go online, wait, or run `af-ssh-helper update`) and run `logout` again. To delete the key from this computer anyway, run `af-ssh-helper logout --local`. That does not tell Agent Fleet, so the device still counts as valid there.
 
-A device that was revoked already, because the tenant turned Workspace SSH off or you were removed from the tenant, still signs out normally: `logout` deletes the key. If it answers that the server does not accept this device, run `af-ssh-helper logout --local`. Sign in again once Workspace SSH is on again.
+A device that was revoked already, because the tenant turned Workspace SSH off or you were removed from the tenant, still signs out normally: `logout` deletes the key. If it answers that the server does not accept this device, the server no longer knows the device, and `af-ssh-helper logout --local` is the right next step. Sign in again once Workspace SSH is on again.
 
 ## Host key changed
 

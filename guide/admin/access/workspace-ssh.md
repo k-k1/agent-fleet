@@ -41,10 +41,13 @@ A member's lost computer: until the Console lists devices, the way to end its ke
 
 ## Network rules
 
-Connections follow the tenant's rules for sign-in providers and allowed networks ([Restrict tenant access by network](networks.md)). The rule is read from the database at four moments, and not every moment checks everything:
+Connections follow the tenant's rules for sign-in providers and allowed networks ([Restrict tenant access by network](networks.md)). The rule is read from the database when a member picks a tenant, approves, exchanges the approval, opens a connection and, about every 20 seconds, while one is open. Not every request checks everything:
 
 - **Choosing a tenant on the approval page, approving, and exchanging the approval:** the sign-in provider the member used and the address.
-- **Opening a signed connection, and its re-check about every 20 seconds:** the address only. A connection does not look at the sign-in provider, so changing the allowed providers does not cut a connection that is already open. Turning the switch off, removing the member or changing the networks does.
+- **Opening a signed connection, its re-check, and a member's `af-ssh-helper trust`:** the address only. A connection does not look at the sign-in provider, so changing the allowed providers does not cut a connection that is already open.
+- **`af-ssh-helper logout`:** neither, so a device can always sign out.
+
+Turning the switch off or removing the member closes open connections. Changing the allowed networks closes a connection only when its address is no longer allowed by the rule after the change.
 
 The address it checks is the one the deployment sees for the member's computer. A rule that cannot be read or parsed refuses, and no role is exempt, a deployment administrator included. A member whose computer is outside the allowed networks gets `not allowed`, and the approval page says `Cannot allow this`. That page says the same when the sign-in provider or the switch is the reason.
 
@@ -63,8 +66,8 @@ An open SSH connection keeps the workspace from idle auto-stop, but only for a f
 | `ssh.device.revoke` | A device is revoked: a member signs out, you turn SSH off, a member is removed, or an approval code is presented again after it was used. | The device; the reason. The actor is the member for a sign-out, and the system for the other cases. |
 | `ssh.stream.open` | A connection is admitted. | The device; the workspace and the address it came from. |
 | `ssh.stream.close` | A connection ends. | The device; the workspace, how long it lasted and why it ended. |
-| `ssh.stream.deny` | A connection is refused because the tenant switch, the membership or the network rule says no, or because the workspace's host key changed. | The device; the reason. |
-| `ssh.hostkey.deny` | A member's `af-ssh-helper trust` is refused for the same reasons. | The device; the reason. |
+| `ssh.stream.deny` | A connection is refused because the tenant switch, the membership or the network rule says no, or because the workspace's host key changed and is held. | The device; the reason. |
+| `ssh.hostkey.deny` | A member's `af-ssh-helper trust` is refused for the switch, the membership or the network rule. A held key is not a refusal there: `trust` is answered and says it is held. | The device; the reason. |
 
 Not every refusal is recorded. An unknown device, a bad signature, a replayed request, a workspace that is not running and a helper that is too old leave no entry. Only the workspace on an open or close entry is named; a refusal names the reason, not the workspace.
 

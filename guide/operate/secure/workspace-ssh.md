@@ -47,7 +47,7 @@ Then each tenant turns its own switch on. No member can connect before that, and
 
 ## What is logged
 
-- **The audit log** records every device registration and revocation, and every stream open, close and denial that reaches the entitlement check, with the member and the device, and the workspace on open and close entries ([Read the audit log](../../admin/audit.md)). The actions are listed in [Workspace SSH reference](../../ref/workspace-ssh.md#audit-actions).
+- **The audit log** records every device registration and revocation, and every stream open and close, every stream denial for a switch that is off, a removed member, an address the rule refuses or a held host key (with the member and the device, and the workspace on open and close entries). The system, not the member, is the actor of a revocation caused by the tenant switch, a member's removal or a replayed code. A workspace that is not running, one that cannot be reached, and a helper that is too old leave no entry ([Read the audit log](../../admin/audit.md)). The actions are listed in [Workspace SSH reference](../../ref/workspace-ssh.md#audit-actions).
 - **No secrets and no stream contents.** The log holds no keys and no bytes the connection carried.
 - **The Control Plane's own log** names a failed hand-off or database read with the `ssh relay:` prefix and the workspace id.
 
