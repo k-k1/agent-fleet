@@ -211,7 +211,7 @@ Add the install directory to the user PATH.
     # attack surface reduction rule "Use advanced protection against ransomware" blocks an
     # executable with no reputation, which every new unsigned release is, and the start then fails
     # with "Access is denied" (a thrown error under $ErrorActionPreference = 'Stop').
-    function Test-HelperStarts([string]$Exe) {
+    function Test-HelperStart([string]$Exe) {
         try { $null = & $Exe version 2>$null; return $true }
         catch { return $false }
     }
@@ -409,7 +409,7 @@ Add the install directory to the user PATH.
             Write-Step "  installed $target"
             # Only said, never undone: the file is the verified one, and the install's status is
             # that of the install, not of what this machine lets run.
-            if (-not (Test-HelperStarts $target)) {
+            if (-not (Test-HelperStart $target)) {
                 Write-Step '  the file was installed but could not be started. On Windows this usually means the Defender rule "Use advanced protection against ransomware" (or another security product) blocked it; see https://agent-fleet.org/docs/user/troubleshooting/ssh/'
             }
         }
