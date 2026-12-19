@@ -159,15 +159,14 @@ type envelope[T any] struct {
 
 // attemptCall reaches an attempt of the device flow. The connect-scoped route is current; a daemon
 // that answers 404 there is retried on the older attempt-scoped route. A 404 from both means the
-// attempt is gone.
+// attempt is unknown to the daemon.
 func attemptCall[T any](method, addr, attemptID string, out *envelope[T]) error {
 	id := url.PathEscape(attemptID)
 	err := daemonJSON(method, addr, "/api/integration/"+oauthIntegrationID+"/connect/oauth/"+id, nil, out)
 	var se *daemonStatusError
 	if errors.As(err, &se) && se.Code == http.StatusNotFound {
-		if err2 := daemonJSON(method, addr, "/api/integration/attempt/"+id, nil, out); err2 == nil {
-			return nil
-		}
+		// The answer of the route that was actually served wins: a legacy 500 must not read as 404.
+		return daemonJSON(method, addr, "/api/integration/attempt/"+id, nil, out)
 	}
 	return err
 }
@@ -402,11 +401,6 @@ func HandleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadGateway, "no_url", "opencode did not return an auth URL")
 		return
 	}
-	// Remember which credential existed before this attempt, so a poll that finds the attempt
-	// gone can tell "this sign-in stored a new credential" from "an older one was already there".
-	if id, err := credentialID(addr); err == nil {
-		noteOAuthBaseline(at.AttemptID, id)
-	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"flow_id":      at.AttemptID,
 		"url":          at.URL,
@@ -460,13 +454,8 @@ func HandleOAuthPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	var env envelope[attemptStatus]
 	if err := attemptCall("GET", addr, req.FlowID, &env); err != nil {
-		// The daemon may forget an attempt once its token is stored. Without this fallback the
-		// Console would see a 502 for every poll and wait out the deadline on a finished login.
-		if !attemptGoneButSignedIn(addr, req.FlowID, err) {
-			httpx.WriteErr(w, http.StatusBadGateway, "oauth_poll_failed", err.Error())
-			return
-		}
-		env.Data.Status = "complete"
+		httpx.WriteErr(w, http.StatusBadGateway, "oauth_poll_failed", err.Error())
+		return
 	}
 	st := env.Data
 	out := map[string]any{"status": st.Status, "connected": st.Status == "complete"}
@@ -574,38 +563,6 @@ func credentialID(addr string) (string, error) {
 		}
 	}
 	return "", nil
-}
-
-var (
-	oauthBaselineMu sync.Mutex
-	oauthBaseline   = map[string]string{} // attempt id → credential id before the attempt ("" = none)
-)
-
-func noteOAuthBaseline(attemptID, credID string) {
-	oauthBaselineMu.Lock()
-	defer oauthBaselineMu.Unlock()
-	if len(oauthBaseline) >= 256 {
-		oauthBaseline = map[string]string{}
-	}
-	oauthBaseline[attemptID] = credID
-}
-
-// attemptGoneButSignedIn reports whether a failed attempt lookup means "the daemon dropped the
-// finished attempt": the daemon answered 404 and a credential now exists that was not there when
-// the attempt started. Anything else (no baseline, same credential, other errors) stays an error.
-func attemptGoneButSignedIn(addr, attemptID string, err error) bool {
-	var se *daemonStatusError
-	if !errors.As(err, &se) || se.Code != http.StatusNotFound {
-		return false
-	}
-	oauthBaselineMu.Lock()
-	before, ok := oauthBaseline[attemptID]
-	oauthBaselineMu.Unlock()
-	if !ok {
-		return false
-	}
-	now, cerr := credentialID(addr)
-	return cerr == nil && now != "" && now != before
 }
 
 var (

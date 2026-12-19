@@ -344,6 +344,8 @@ function OpencodeWorkspaceRow({ st, reload }: { st: ProviderConn | undefined; re
   );
 }
 
+const OAUTH_DEADLINE_MS = 10 * 60 * 1000;
+
 export function OpencodeCard({
   running,
   st,
@@ -374,6 +376,13 @@ export function OpencodeCard({
   const [flow, setFlow] = useState<DeviceFlow | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
   const checkLogin = useRef<(() => Promise<boolean>) | null>(null);
+  const activeAttempt = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      activeAttempt.current = null;
+    },
+    [],
+  );
   // Coming back from the approval tab: look at the attempt at once rather than at the next timer
   // tick (a background tab throttles timers, so the tick can be a minute late).
   const waiting = !!flow?.flow_id;
@@ -448,26 +457,31 @@ export function OpencodeCard({
       });
       // One look at the attempt, shared by the timer and the focus handler below. Returns true when
       // the flow ended (connected / failed / expired).
-      let done = false;
+      // The attempt is live until it ends, is cancelled or replaced, expires, or the card unmounts.
+      // Every await re-checks it, so a response that lands late never touches a newer attempt.
+      const deadline = Date.now() + OAUTH_DEADLINE_MS;
+      activeAttempt.current = res.flow_id;
+      const live = () => activeAttempt.current === res.flow_id && Date.now() < deadline;
       let errs = 0;
-      const check = async (): Promise<boolean> => {
-        if (done) return true;
+      let inflight: Promise<boolean> | null = null;
+      const run = async (): Promise<boolean> => {
+        if (!live()) return true;
         let p;
         try {
           p = await pollOpencodeOauth(res.flow_id);
         } catch {
           p = null;
         }
-        if (done) return true;
+        if (!live()) return true;
         if (p && p.connected) {
-          done = true;
+          activeAttempt.current = null;
           setFlow(null);
           reload();
           return true;
         }
         // failed / expired are terminal states decided by opencode — waiting changes nothing.
         if (p && (p.status === "failed" || p.status === "expired")) {
-          done = true;
+          activeAttempt.current = null;
           setFlow(null);
           toast(tr("agents.oc_account_denied", { msg: p.message ? `: ${p.message}` : "" }));
           return true;
@@ -483,11 +497,17 @@ export function OpencodeCard({
         }
         return false;
       };
+      // The timer and both focus events share one request in flight, so a stale failure cannot
+      // arrive after a newer success and count as "in a row".
+      const check = (): Promise<boolean> => (inflight ??= run().finally(() => (inflight = null)));
       checkLogin.current = check;
       poll({
-        deadlineMs: 10 * 60 * 1000,
+        deadlineMs: OAUTH_DEADLINE_MS,
         firstDelayMs: 3000,
-        onExpire: () => setFlow((f) => (f ? { ...f, status: tr("git.oauth_expired") } : f)),
+        onExpire: () => {
+          activeAttempt.current = null;
+          setFlow((f) => (f ? { ...f, status: tr("git.oauth_expired") } : f));
+        },
         step: async () => ((await check()) ? { stop: true } : { stop: false, nextMs: 2500 }),
       });
     } finally {
@@ -496,11 +516,13 @@ export function OpencodeCard({
   };
   const cancelAccountLogin = async () => {
     const id = flow?.flow_id;
+    activeAttempt.current = null;
     setFlow(null);
     if (id) await cancelOpencodeOauth(id).catch(() => {});
   };
   const disconnectAccount = async () => {
     await raw("api/connections/opencode/oauth", { method: "DELETE" });
+    activeAttempt.current = null;
     setFlow(null);
     reload();
   };

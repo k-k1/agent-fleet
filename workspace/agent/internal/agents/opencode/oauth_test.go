@@ -8,6 +8,7 @@ package opencode
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -31,8 +32,8 @@ type fakeDaemon struct {
 	// startup.
 	nullData bool
 	startErr int // non-zero => connect/oauth replies with this status
-	// attemptGone makes the attempt lookup answer 404, as a daemon that dropped the attempt would.
-	attemptGone bool
+	// legacyStatus, when non-zero, is what the legacy attempt route answers (to test the fallback's errors).
+	legacyStatus int
 	// legacyRoute makes the daemon serve attempts only on the older /api/integration/attempt/{id}.
 	legacyRoute bool
 }
@@ -74,8 +75,10 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 				return
 			}
 			_, _ = w.Write([]byte(`{"location":{"directory":"/home/dev"},"data":{"attemptID":"att_1","url":"https://console.opencode.ai/auth/device?user_code=ABCD-EFGH","instructions":"Enter code: ABCD-EFGH","mode":"auto","time":{"created":1,"expires":600000}}}`))
-		case r.Method == "GET" && (r.URL.Path == attemptPath || r.URL.Path == legacyAttemptPath) && (d.attemptGone || r.URL.Path != d.servedAttemptPath()):
+		case r.Method == "GET" && (r.URL.Path == attemptPath || r.URL.Path == legacyAttemptPath) && r.URL.Path != d.servedAttemptPath():
 			w.WriteHeader(http.StatusNotFound)
+		case r.Method == "GET" && r.URL.Path == legacyAttemptPath && d.legacyStatus != 0:
+			w.WriteHeader(d.legacyStatus)
 		case r.Method == "GET" && r.URL.Path == d.servedAttemptPath():
 			msg := ""
 			if d.status == "failed" {
@@ -327,32 +330,6 @@ func TestOAuthPollCompleteInvalidatesModelsCache(t *testing.T) {
 	}
 }
 
-// The daemon may drop the attempt once the token is stored (404). A credential that appeared
-// since the attempt started then counts as success; an unchanged one does not.
-func TestOAuthPollAttemptGoneAfterNewCredential(t *testing.T) {
-	d := newFakeDaemon(t)
-	d.attemptGone = true
-	oauthCompletedMu.Lock()
-	oauthCompleted = map[string]bool{} // the attempt id is shared across tests
-	oauthCompletedMu.Unlock()
-	if code, _ := doJSON(t, HandleOAuthStart, "POST", "/connections/opencode/oauth/start", ``); code != http.StatusOK {
-		t.Fatalf("start: %d", code)
-	}
-	poll := func() (int, map[string]any) {
-		return doJSON(t, HandleOAuthPoll, "POST", "/connections/opencode/oauth/poll", `{"flow_id":"att_1"}`)
-	}
-	if code, _ := poll(); code != http.StatusBadGateway {
-		t.Errorf("attempt gone and no new credential should stay an error: %d", code)
-	}
-	d.mu.Lock()
-	d.conns = []map[string]any{{"type": "credential", "id": "cred_new", "label": "acme-inc"}}
-	d.mu.Unlock()
-	code, out := poll()
-	if code != http.StatusOK || out["connected"] != true || out["stored"] != true {
-		t.Errorf("a new credential after the attempt vanished should read as connected: %d %v", code, out)
-	}
-}
-
 // A daemon that predates the connect-scoped attempt route still answers on the old one.
 func TestOAuthPollFallsBackToLegacyAttemptRoute(t *testing.T) {
 	d := newFakeDaemon(t)
@@ -361,6 +338,27 @@ func TestOAuthPollFallsBackToLegacyAttemptRoute(t *testing.T) {
 	code, out := doJSON(t, HandleOAuthPoll, "POST", "/connections/opencode/oauth/poll", `{"flow_id":"att_1"}`)
 	if code != http.StatusOK || out["status"] != "pending" {
 		t.Errorf("legacy route not used: %d %v", code, out)
+	}
+}
+
+// The fallback reports what the legacy route said: a transient legacy failure must not read as
+// "attempt not found", and a 404 on both stays a 404 (never a success).
+func TestOAuthPollFallbackKeepsTheLegacyError(t *testing.T) {
+	d := newFakeDaemon(t)
+	d.legacyStatus = http.StatusInternalServerError
+	d.set("pending")
+	// The fake serves only the new route, so the new route answers 200 here; force a 404 on it.
+	d.mu.Lock()
+	d.legacyRoute = true // new route 404, legacy route answers legacyStatus
+	d.mu.Unlock()
+	code, out := doJSON(t, HandleOAuthPoll, "POST", "/connections/opencode/oauth/poll", `{"flow_id":"att_1"}`)
+	if code != http.StatusBadGateway || !strings.Contains(fmt.Sprint(out["error"]), "500") {
+		t.Errorf("legacy 500 was lost: %d %v", code, out)
+	}
+	d.legacyStatus = http.StatusNotFound
+	code, out = doJSON(t, HandleOAuthPoll, "POST", "/connections/opencode/oauth/poll", `{"flow_id":"att_1"}`)
+	if code != http.StatusBadGateway || out["connected"] == true {
+		t.Errorf("404 on both routes must stay an error: %d %v", code, out)
 	}
 }
 

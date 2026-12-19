@@ -450,4 +450,31 @@ describe("OpencodeCard account sign-in wait", () => {
     }
     expect(host!.textContent).toContain(t("agents.oc_account_poll_error"));
   });
+
+  it("shares one request between overlapping focus events", async () => {
+    let release: (v: unknown) => void = () => {};
+    apiJSON.mockImplementation(() => new Promise((r) => (release = r)));
+    await startFlow(() => {});
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(polls()).toBe(1);
+    await act(async () => release({ status: "pending" }));
+  });
+
+  it("ignores a response that lands after the attempt was cancelled", async () => {
+    const reload = vi.fn();
+    let release: (v: unknown) => void = () => {};
+    apiJSON.mockImplementation(() => new Promise((r) => (release = r)));
+    await startFlow(reload);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    const cancel = [...host!.querySelectorAll("button")].find((b) => b.textContent === t("common.cancel"))!;
+    await act(async () => cancel.click());
+    await act(async () => release({ status: "complete", connected: true }));
+    expect(reload).not.toHaveBeenCalled();
+  });
 });
