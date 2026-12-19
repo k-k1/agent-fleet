@@ -16,11 +16,13 @@ package main
 
 import (
 	"context"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -212,6 +214,27 @@ func withClientIP(next http.Handler) http.Handler {
 func clientIPFrom(ctx context.Context) clientIPInfo {
 	info, _ := ctx.Value(clientIPKey{}).(clientIPInfo)
 	return info
+}
+
+// sshForwardedWarned is set by the first SSH request that carried X-Forwarded-For while no
+// proxy was declared.
+var sshForwardedWarned atomic.Bool
+
+// warnSSHForwardedWithoutHops logs, once per process, that an SSH route was reached with
+// X-Forwarded-For while AF_TRUSTED_PROXY_HOPS is 0. That is correct for a direct client, which can
+// send the header too, and wrong for a deployment behind a trusted proxy: there every caller is
+// recorded as the proxy, so the devices list shows one address and the tenant's allowed-networks
+// rule matches the proxy. The line states what was observed and what was done, and only points at
+// the setting; it changes no decision and names neither the address nor the header value, which a
+// client chooses.
+func warnSSHForwardedWithoutHops(r *http.Request) {
+	if trustedProxyHops > 0 || !clientIPFrom(r.Context()).Forwarded || !sshForwardedWarned.CompareAndSwap(false, true) {
+		return
+	}
+	log.Printf("ssh: a request carried X-Forwarded-For while AF_TRUSTED_PROXY_HOPS is 0, so it was ignored and " +
+		"the address of the connection is used as the client (last address, allowed networks); if a trusted " +
+		"proxy sits in front of the Control Plane, check that AF_TRUSTED_PROXY_HOPS matches its depth " +
+		"(guide: operate/secure/workspace-ssh)")
 }
 
 // parseCIDRList normalizes an operator-entered list into prefixes. A bare address
