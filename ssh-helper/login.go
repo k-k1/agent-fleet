@@ -94,8 +94,11 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.stdout, "Could not open a browser (%v).\n", err)
 	}
 	// Printed on success too: a started opener proves nothing (xdg-open exits 0 in a headless
-	// shell and shows nothing), and without the address the member only sees a silent wait. It adds
-	// no exposure over the browser's own copy; the one-time code arrives only after Allow.
+	// shell and shows nothing), and without the address the member only sees a silent wait.
+	// The address holds state, the only value guarding the loopback callback: whoever reads this
+	// output and can reach 127.0.0.1 here can send the first callback with a junk code and make
+	// this login fail. That is denial only (the exchange is signed by the private key, so no
+	// device can be registered or taken over), but the output is as sensitive as the page address.
 	fmt.Fprintf(a.stdout, "If no page appears, open this address in a browser on this computer, within a few minutes:\n%s\n", page)
 	fmt.Fprintf(a.stdout, "It must be this computer: the approval comes back to 127.0.0.1:%d. In a remote shell, run login on the computer you sit at instead.\n", port)
 	fmt.Fprintln(a.stdout, "Press \"Allow\" only if you just ran this command. Waiting...")

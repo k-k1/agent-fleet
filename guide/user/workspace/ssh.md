@@ -46,7 +46,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 
    Your browser opens an approval page of Agent Fleet. Sign in to the Console there if it asks you to. The page shows your account, the tenant, this device's name and the fingerprint of its new key. If more than one of your tenants has Workspace SSH on, it first asks which tenant to add the device to.
 
-   Press "Allow" only right after you ran `login` yourself, and never give the address of that page to anyone. The browser tab then says it is signed in and can be closed, and the terminal prints a line like:
+   Press "Allow" only right after you ran `login` yourself, and never give the address of that page to anyone. `login` prints that address in the terminal too, so do not run it where other people can read its output, such as a shared CI log. The browser tab then says it is signed in and can be closed, and the terminal prints a line like:
 
    ```
    Signed in: device "my-laptop" (SHA256:…).
