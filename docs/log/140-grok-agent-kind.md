@@ -220,4 +220,4 @@ Live-model coverage did not include tool execution, permission UI or responses, 
 - **Authentication and egress.** Trace the live sign-in and inference destinations and test them under workspace egress enforcement, with x.ai as the distribution source. Verify non-interactive connection status, URL and device-code flows, staging HOME promotion, credential storage and browser denial for all relevant paths, Cursor coexistence, and API-key policy. Verify Free-plan model and route limits.
 - **Install and first start.** Verify the environment-variable updater control and the collision-free binary-only layout. Measure arm64 execution and a root-owned image's first Terminal and ACP start, including runtime-disk cost, cold-start latency, and writes near the executable.
 
-Follow-ups: #6110, #6130
+Follow-ups: #6110, #6130. Continued in [141](141-grok-agent-kind-preadr.md), the pre-ADR checklist results.
