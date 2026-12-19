@@ -598,7 +598,7 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 		h.mu.Unlock()
 
 	case msp.NotificationSessionClosed:
-		// An orderly unload: nothing of the session runs any more. It is broadcast to every
+		// An unload: nothing of the session runs any more. It is broadcast to every
 		// connection, so it is checked against this handle's own session.
 		var p msp.SessionClosedParams
 		if json.Unmarshal(params, &p) != nil {
@@ -1770,9 +1770,10 @@ func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
 		h.mu.Unlock()
 	}
 	if s.ClearEffort {
-		// No wire call: `session/setReasoningEffort` sets a value and has no "unset", and the
-		// effort a turn runs at is `turn/start.reasoningEffort`, which AF omits when it holds
-		// none. Forgetting it here is therefore exactly "let the host decide from now on".
+		// No wire call: the effort a turn runs at is `turn/start.reasoningEffort`, which AF omits
+		// when it holds none, so forgetting it here is exactly "let the host decide from now on".
+		// `session/setReasoningEffort` can unset the session default with an explicit null, but
+		// that is not wired up: the generated field is omitempty and could not send it.
 		h.mu.Lock()
 		h.settings.Effort = ""
 		h.mu.Unlock()
@@ -1785,7 +1786,7 @@ func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
 		err := cl.CallInto(msp.MethodSessionSetReasoningEffort, msp.SessionSetReasoningEffortParams{
 			CommandID:       msp.NewCommandID(),
 			SessionID:       sid,
-			ReasoningEffort: *e,
+			ReasoningEffort: e,
 		}, callTimeout, nil)
 		if err != nil {
 			return err
