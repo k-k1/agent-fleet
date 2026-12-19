@@ -63,7 +63,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
    af-ssh-helper trust https://af.example.com
    ```
 
-   and read the answer. `the Workspace has never started …`: start the workspace once and run it again. `… has changed and is held …`: ask your administrator ([Host key changed](ssh-devices.md#host-key-changed)). A network error: run it again.
+   and read the answer. `the Workspace has never started …`: start the workspace once and run it again. `the Workspace is still starting and its host key is being checked …`: the workspace has just started; after waiting up to 30 seconds itself, wait a minute and run it again. `… has changed and is held …`: ask your administrator ([Host key changed](ssh-devices.md#host-key-changed)). A network error: run it again.
 
    Pinning stores the workspace's key on your computer once, so that later connections can tell your workspace from an impostor. The helper takes that first key from Agent Fleet's HTTPS answer, so it is only as trustworthy as that connection. Once a key is pinned, `login` never changes it. Only `trust --replace` does.
 

@@ -122,13 +122,19 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 // what to do next. It never changes an existing pin: only `trust --replace` does.
 func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey) {
 	pinned := false
-	if ans, err := a.fetchHostKey(ctx, d, priv); err == nil && ans.state == "trusted" {
+	ans, err := a.fetchHostKey(ctx, d, priv)
+	if err == nil && ans.state == "trusted" {
 		if err := a.store.pin(d.Alias, ans.key, nil); err == nil {
 			fmt.Fprintf(a.stdout, "Pinned the Workspace's host key %s.\n", ans.fingerprint)
 			pinned = true
 		} else if errors.Is(err, errAlreadyPinned) {
 			pinned = true
 		}
+	}
+	// The sign-in itself worked, so login still ends 0; only the reason it did not pin is added.
+	var ee *exitError
+	if errors.As(err, &ee) && ee.code == exitNotReady {
+		fmt.Fprintln(a.stdout, ee.msg)
 	}
 	if !pinned {
 		fmt.Fprintf(a.stdout, "Next: start your Workspace once if it has never run, then run: af-ssh-helper trust %s\n", d.Origin)

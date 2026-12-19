@@ -51,6 +51,17 @@ type fakeServer struct {
 	logoutBody string // when set, logout answers 200 with this body instead
 	streamSt   int    // 0 = normal, else a forced refusal status with code streamCode
 	streamCode string
+
+	unverified int    // GET /ssh/hostkey answers 503 host_key_unverified this many times first; -1 = always
+	retryAfter string // the Retry-After it sends with that answer; "" = "5"
+	hostFail   int    // when set, GET /ssh/hostkey answers this status with "unavailable"
+}
+
+// srvFail makes every GET /ssh/hostkey answer with status and the code "unavailable".
+func (f *fakeServer) srvFail(status int) {
+	f.mu.Lock()
+	f.hostFail = status
+	f.mu.Unlock()
 }
 
 type seenRequest struct {
@@ -275,7 +286,23 @@ func (f *fakeServer) hostkey(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	st, key := f.hostSt, f.hostKey
+	unverified, ra, fail := f.unverified, f.retryAfter, f.hostFail
+	if f.unverified > 0 {
+		f.unverified--
+	}
 	f.mu.Unlock()
+	if fail != 0 {
+		writeJSON(w, fail, map[string]string{"error": "unavailable"})
+		return
+	}
+	if unverified != 0 {
+		if ra == "" {
+			ra = "5"
+		}
+		w.Header().Set("Retry-After", ra)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "host_key_unverified"})
+		return
+	}
 	switch st {
 	case "trusted":
 		writeJSON(w, 200, map[string]string{"state": "trusted", "host_key": key})
