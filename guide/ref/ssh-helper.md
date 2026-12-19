@@ -42,7 +42,7 @@ A `--flag` may come before or after the origin.
 
 - A command prints a one-line hint when Agent Fleet announced a newer helper: `af-ssh-helper <version> is available (this is <version>); run: af-ssh-helper update`. `connect` never prints it when the connection works, because some clients merge its stderr into the transport.
 - A refusal of a signed request prints a sentence for 401, 403, 404 and 429, and otherwise the HTTP status with a known error code if the body had one. It never prints the body.
-- The `Could not confirm the revocation` message points to a Devices screen in the Console. That screen is not built; for a lost computer follow [Allow Workspace SSH for a tenant](../admin/access/workspace-ssh.md#turn-it-off).
+- The `Could not confirm the revocation` message points to the Console's device list. For a lost computer revoke the device there ([Revoke a device in the Console](../user/workspace/ssh-devices.md#revoke-a-device-in-the-console)).
 - The messages and what to do about each are in [Fix a Workspace SSH connection that fails](../user/troubleshooting/ssh.md).
 
 ## The `~/.ssh/config` block

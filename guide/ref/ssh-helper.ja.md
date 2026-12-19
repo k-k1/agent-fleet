@@ -42,7 +42,7 @@ source_of_truth: "`af-ssh-helper` 自体（`ssh-helper/`）。引数なしで実
 
 - Agent Fleet が新しいヘルパーを案内しているとき、コマンドは 1 行の案内を表示します。`af-ssh-helper <version> is available (this is <version>); run: af-ssh-helper update` です。`connect` は、接続が正常に動いているときは表示しません。一部のクライアントが stderr を転送路に混ぜるためです。
 - 署名付きリクエストの拒否では、401、403、404、429 は文で表示し、それ以外は HTTP ステータスと、本文に既知のエラーコードがあればそれを表示します。応答の本文は表示しません。
-- `Could not confirm the revocation` のメッセージは、Console の Devices 画面を案内します。その画面はありません。パソコンを紛失したときは、[テナントで Workspace SSH を許可する](../admin/access/workspace-ssh.ja.md#無効にする)に従ってください。
+- `Could not confirm the revocation` のメッセージは、Console の端末の一覧を案内しています。パソコンを紛失したときは、そこで端末を失効させます（[Console で端末を失効させる](../user/workspace/ssh-devices.ja.md#console-で端末を失効させる)）。
 - メッセージごとの対処は、[失敗する Workspace SSH の接続を直す](../user/troubleshooting/ssh.ja.md)にあります。
 
 ## `~/.ssh/config` のブロック

@@ -145,9 +145,12 @@ The device is the target of every action except `tenant.ssh`. The actor is the m
 
 `AF_SSH_HELPER_MIN` and `AF_SSH_HELPER_LATEST` are not parameters of the ECS stack or the native launcher. They are plain Control Plane variables for now; Compose's `.env` and Kubernetes' `cp.env` carry them to the Control Plane (tracked in #6564).
 
+## The Console's device list
+
+The member's own devices are listed and revoked in the Console, under Settings → Outside access → MCP tokens & apps, "**SSH devices**". The section is absent when the deployment does not serve SSH. It uses `GET /api/ssh/devices`, which answers `{"devices":[…]}` for the signed-in member's own devices (id, name, OS, helper version, fingerprint, creation, last use, last address, the two expiries and a `revoked` flag), and `DELETE /api/ssh/devices/{id}`, which answers `204`, also for a device of the member's that is already revoked, and `404` for one that is unknown or belongs to someone else. The Console shows each device as "Active", "Expired" (a deadline has passed) or "Revoked". An administrator cannot revoke another member's device through it.
+
 ## Not built
 
-- The Console lists no devices and revokes none individually. The routes exist: `GET /api/ssh/devices` answers `{"devices":[…]}` for the signed-in member's own devices (id, name, OS, helper version, fingerprint, creation, last use, last address, the two expiries and a `revoked` flag), and `DELETE /api/ssh/devices/{id}` answers `204`, also for a device of the member's that is already revoked, and `404` for one that is unknown or belongs to someone else. The Console screen is tracked in #6546 and #6578.
 - There is no Console action to approve or rotate a held workspace host key, and none for the idle-stop hold label (#6579).
 - Helper releases depend on the first tagged release of the helper (#6561).
 - Port forwarding and VS Code Remote - SSH are stage 2.

@@ -15,7 +15,17 @@ Each computer you sign in with `af-ssh-helper login` is a device. It has its own
 - A device belongs to your membership in one tenant, and so to one Agent Fleet address. A second `login` to an address that is already signed in is refused until you sign out of it.
 - A device ends by itself after 30 days without use, and in any case 90 days after it signed in. The record on your computer stays, so `af-ssh-helper login` alone says `already signed in`. Sign out first with `af-ssh-helper logout https://af.example.com` (and `logout --local` if the server no longer accepts the device), then run `login https://af.example.com` again.
 - The device key stays on the computer, readable only by your user, and has no passphrase. Anyone who copies it can act as that device until it is revoked.
-- The Console does not list your devices. To end one, sign out on that computer. For a computer you no longer control or whose key may have been copied, ask your tenant administrator to turn Workspace SSH off for the tenant, which revokes every device of the tenant ([Allow Workspace SSH for a tenant](../../admin/access/workspace-ssh.md)), and sign in again on your other computers.
+- The Console lists your devices (see [Revoke a device in the Console](#revoke-a-device-in-the-console)). For a computer you no longer control or whose key may have been copied, revoke its device there. Your other computers keep working.
+
+## Revoke a device in the Console
+
+Open Settings → Outside access → MCP tokens & apps. Below the tokens, the section "**SSH devices**" lists the computers you signed in with `af-ssh-helper login`. The section is absent when this deployment does not offer Workspace SSH. It says "Computers you signed in with af-ssh-helper so they can connect to your Workspace over SSH. If you lose one, revoke it here." and, with none, "No computers have signed in."
+
+Each row shows the device's name and key fingerprint, "**OS**", "**Helper**" (the helper's version), "**Last used**" (or "Never used"), "**Last address**" and "**Status**": "**Active**", "**Expired**" or "**Revoked**". Expired and revoked rows are shown dimmed. An expired device has passed its idle or absolute deadline and cannot connect. Expired and revoked devices stay in the list for 7 days after they end, and then disappear.
+
+To end a device, press "**Revoke**" on its row. The Console asks "**Revoke this device?**": its open connections close within about 60 seconds, it cannot connect again, and to use that computer again you sign in on it and approve it anew. Processes it already started in your workspace keep running. Confirm with "**Revoke**". Revocation is permanent.
+
+Revoking in the Console does not touch the computer. On a computer you still hold, run `af-ssh-helper logout` to delete its key; it still works for a device that is already revoked.
 
 ## Sign out
 
@@ -25,7 +35,7 @@ af-ssh-helper logout
 
 The helper asks Agent Fleet to revoke this device, and deletes the key only when Agent Fleet confirmed. Connections the device has open close. Revocation is permanent: signing in again makes a new device with a new key. The pinned host key is kept.
 
-If the server cannot confirm the revocation (the computer is offline, the server answers an error or `too many requests`, or the helper is too old), the helper says `The device was NOT confirmed revoked` and keeps the key. Its message points to a Devices screen in the Console. The Console has no such screen, so the device stays valid until it is revoked another way: for a lost computer, the steps in the list above. Fix the cause the message names (go online, wait, or run `af-ssh-helper update`) and run `logout` again. To delete the key from this computer anyway, run `af-ssh-helper logout --local`. That does not tell Agent Fleet, so the device still counts as valid there.
+If the server cannot confirm the revocation (the computer is offline, the server answers an error or `too many requests`, or the helper is too old), the helper says `The device was NOT confirmed revoked` and keeps the key. The device stays valid until it is revoked another way: for a computer you cannot reach, revoke it in the Console as described above. Fix the cause the message names (go online, wait, or run `af-ssh-helper update`) and run `logout` again. To delete the key from this computer anyway, run `af-ssh-helper logout --local`. That does not tell Agent Fleet, so the device still counts as valid there.
 
 A device that was revoked already, because the tenant turned Workspace SSH off or you were removed from the tenant, still signs out normally: `logout` deletes the key. If it answers that the server does not accept this device, first check the computer's time and that the address is the right one, and try again. The same answer comes when the server cannot verify the request, so it does not prove the device is gone. If it is still refused and you are going to sign in again, run `af-ssh-helper logout --local`. A device the server did not confirm may stay valid there. Sign in again once Workspace SSH is on again.
 

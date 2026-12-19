@@ -37,7 +37,7 @@ Uncheck the same box and press "**Save**". The Console asks "**Turn off Workspac
 
 Removing a member revokes that member's devices the same way and closes their connections.
 
-A member's lost computer: until the Console lists devices, the way to end its key is to turn Workspace SSH off and on again, which revokes every device of the tenant. The member can also run `af-ssh-helper logout` on a computer they still hold.
+A member's lost computer: the member revokes its device in the Console, under Settings → Outside access → MCP tokens & apps, "**SSH devices**" ([Revoke a device in the Console](../../user/workspace/ssh-devices.md#revoke-a-device-in-the-console)). The open connections of that device close within about 60 seconds. Processes it already started in the workspace keep running; stop the workspace to end them. You cannot revoke a single member's device for them; to end every device of the tenant at once, turn the switch off. The member can also run `af-ssh-helper logout` on a computer they still hold.
 
 ## Network rules
 
@@ -73,7 +73,7 @@ Not every refusal is recorded. An unknown device, a bad signature, a replayed re
 
 ## What this release does not do
 
-- The Console lists no devices and has no action to revoke one device. Revocation is by the member (`af-ssh-helper logout`), by turning the switch off, or by removing the member.
+- The Console does not show the idle-stop hold in the idle-stop outlook, and an administrator cannot revoke one member's device. A member revokes their own in the Console or with `af-ssh-helper logout`; you can turn the switch off or remove the member.
 - The Console has no action to approve a changed workspace host key. While a changed key is held, that member's new connections are refused.
 - The Console does not show the helper's install command, so you pass it to members yourself.
 - It does not end processes a client started.
