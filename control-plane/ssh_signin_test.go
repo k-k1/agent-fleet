@@ -42,12 +42,18 @@ type sshEnv struct {
 
 func newSSHEnv(t *testing.T, served, optIn bool) *sshEnv {
 	t.Helper()
-	ctx := context.Background()
 	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	return newSSHEnvOn(t, st, served, optIn)
+}
+
+// newSSHEnvOn is newSSHEnv on a database the caller opened, SQLite or Postgres, and closes.
+func newSSHEnvOn(t *testing.T, st *store.SQL, served, optIn bool) *sshEnv {
+	t.Helper()
+	ctx := context.Background()
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

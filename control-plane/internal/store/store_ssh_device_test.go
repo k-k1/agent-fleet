@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -654,6 +655,10 @@ func TestSSHPruneKeepsTheCodeOfALiveDevice(t *testing.T) {
 // have (one connection): they run on Postgres only.
 func pgOnlySSH(t *testing.T) *SQL {
 	t.Helper()
+	// Before homeOpStores migrates a SQLite database that would only be thrown away.
+	if os.Getenv("AF_TEST_DATABASE_URL") == "" {
+		t.Skip("needs AF_TEST_DATABASE_URL")
+	}
 	st, ok := homeOpStores(t)["postgres"]
 	if !ok {
 		t.Skip("needs AF_TEST_DATABASE_URL")
