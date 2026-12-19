@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,7 +39,59 @@ type fixture struct {
 	caFile   string
 	certHash string // SHA-1 thumbprint of the test certificate
 	redirect string // when set, every /ch/ request is answered with a redirect there
+	// hook, when set, sees every request first; returning true means it answered.
+	hook     func(w http.ResponseWriter, r *http.Request) bool
+	mu       sync.Mutex
+	pathHits map[string]int
 	Channel  string
+}
+
+// hitsFor is how many requests the server has seen for a path (the query is not part of it).
+func (f *fixture) hitsFor(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pathHits[path]
+}
+
+// resetFirst makes the server drop the connection of the first n requests (of all paths, or of
+// each path when perPath is set) with a TCP reset after the TLS handshake, which is how GitHub's
+// release-asset hop was failing (curl error 35, .NET "connection was closed"). Later requests
+// are served normally.
+func (f *fixture) resetFirst(n int, perPath bool) {
+	var left atomic.Int32
+	left.Store(int32(n))
+	f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		if perPath {
+			if f.hitsFor(r.URL.Path) > n {
+				return false
+			}
+		} else if left.Add(-1) < 0 {
+			return false
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			f.t.Errorf("hijack: %v", err)
+			return true
+		}
+		if tc, ok := conn.(*tls.Conn); ok {
+			if raw, ok := tc.NetConn().(*net.TCPConn); ok {
+				raw.SetLinger(0)
+			}
+		}
+		conn.Close()
+		return true
+	}
+}
+
+// failFirst answers the first n requests of each path with the given status.
+func (f *fixture) failFirst(status, n int) {
+	f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		if f.hitsFor(r.URL.Path) > n {
+			return false
+		}
+		http.Error(w, "try later", status)
+		return true
+	}
 }
 
 func (f *fixture) platformName() string { return FileName(f.version, runtime.GOOS, runtime.GOARCH) }
@@ -75,11 +128,17 @@ func testCertificate(t *testing.T) (tls.Certificate, *x509.Certificate) {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{t: t, files: map[string][]byte{}, version: testVersion}
+	f := &fixture{t: t, files: map[string][]byte{}, version: testVersion, pathHits: map[string]int{}}
 	f.priv, f.pub = newKey(t)
 	tlsCert, cert := testCertificate(t)
 	f.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.hits.Add(1)
+		f.mu.Lock()
+		f.pathHits[r.URL.Path]++
+		f.mu.Unlock()
+		if f.hook != nil && f.hook(w, r) {
+			return
+		}
 		if f.redirect != "" {
 			http.Redirect(w, r, f.redirect+r.URL.Path, http.StatusFound)
 			return

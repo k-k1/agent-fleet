@@ -16,31 +16,43 @@ Optional environment: AF_SSH_HELPER_DIR (install directory), AF_SSH_HELPER_CHANN
 holding manifest.json and manifest.json.sshsig, for a mirror with the same signing key),
 AF_SSH_HELPER_FILES (https URL to fetch the binary from instead of the manifest's url),
 AF_SSH_HELPER_ALLOW_PRERELEASE=1 (accept a release candidate; the channel only has stable ones),
-AF_SSH_HELPER_ALLOW_DOWNGRADE=1 (install over a newer helper).
+AF_SSH_HELPER_ALLOW_DOWNGRADE=1 (install over a newer helper),
+AF_SSH_HELPER_RETRY_DELAY (seconds before the first retry of a download, default 2; each further
+retry waits that much longer).
+
+Run it as `irm <channel>/install.ps1 | iex`, or, to pass -AddToPath, as
+`& ([scriptblock]::Create((irm <channel>/install.ps1))) -AddToPath`, or from a saved file. It is
+written to run in the caller's session: it never calls exit, and leaves no variable, function,
+preference or strict mode behind. A failure is a thrown error, not the end of the session.
 
 .PARAMETER AddToPath
 Add the install directory to the user PATH.
 #>
-[CmdletBinding()]
-param([switch]$AddToPath)
 
-Set-StrictMode -Version 2.0
+& {
+    param([switch]$AddToPath)
 
-# Filled in when the release is published. The key is the only thing this script trusts.
-$Key = '@@AF_SSH_HELPER_PUBKEY@@'
-$DefaultChannel = '@@AF_SSH_HELPER_CHANNEL@@'
+    Set-StrictMode -Version 2.0
 
-function Write-Step([string]$Message) { Write-Output $Message }
-function Exit-Install([string]$Message) { throw "af-ssh-helper install: $Message" }
+    # State the functions below share. A $script: variable would land in the caller's global
+    # scope when this runs through iex.
+    $state = @{ Installed = $false; SignatureDetail = '' }
 
-# PowerShell ends a statement whose command is missing or failed and carries on, which would
-# turn a check that could not run into one that passed. So every check below is a function
-# that returns $true only when it positively succeeded and answers $false for any error.
+    # Filled in when the release is published. The key is the only thing this script trusts.
+    $Key = '@@AF_SSH_HELPER_PUBKEY@@'
+    $DefaultChannel = '@@AF_SSH_HELPER_CHANNEL@@'
 
-# Every hop is https. Windows PowerShell 5.1 follows a redirect to http without a word, and
-# PowerShell 7 only refuses from 7.4, so redirects are followed here, one request at a time.
-function Invoke-Download([string]$Url, [string]$OutFile) {
-    try {
+    function Write-Step([string]$Message) { Write-Output $Message }
+    function Exit-Install([string]$Message) { throw "af-ssh-helper install: $Message" }
+
+    # PowerShell ends a statement whose command is missing or failed and carries on, which would
+    # turn a check that could not run into one that passed. So every check below is a function
+    # that returns $true only when it positively succeeded and answers $false for any error.
+
+    # One download, no retry. Every hop is https. Windows PowerShell 5.1 follows a redirect to
+    # http without a word, and PowerShell 7 only refuses from 7.4, so redirects are followed
+    # here, one request at a time. Throws on any failure.
+    function Invoke-DownloadOnce([string]$Url, [string]$OutFile) {
         for ($hop = 0; $hop -lt 10; $hop++) {
             if ($Url -notlike 'https://*') { throw "refusing a URL that is not https: $Url" }
             $req = [Net.HttpWebRequest]::Create($Url)
@@ -65,260 +77,321 @@ function Invoke-Download([string]$Url, [string]$OutFile) {
         }
         throw 'too many redirects'
     }
-    catch { Exit-Install "could not download ${Url}: $($_.Exception.Message)" }
-}
 
-function Get-Sha256([string]$Path) {
-    $stream = [IO.File]::OpenRead($Path)
-    try {
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
-        finally { $sha.Dispose() }
+    # The message of the exception at the bottom of the chain. GetResponse() reaches here wrapped
+    # in a MethodInvocationException whose own text ("Exception calling GetResponse with 0
+    # argument(s)") says nothing about what went wrong.
+    function Get-InnermostMessage($Err) {
+        while ($Err.InnerException) { $Err = $Err.InnerException }
+        return $Err.Message
     }
-    finally { $stream.Dispose() }
-}
 
-function Test-FileMatch([string]$Path, [int64]$Size, [string]$Sha256) {
-    try { return (([IO.FileInfo]$Path).Length -eq $Size) -and ((Get-Sha256 $Path) -eq $Sha256) }
-    catch { return $false }
-}
-
-# The version the installed helper reports, or $null when it cannot be told: the call has to
-# succeed and its first line has to be "af-ssh-helper <semver>".
-function Get-InstalledVersion([string]$Exe) {
-    try {
-        $lines = @(& $Exe version 2>$null)
-        if ($LASTEXITCODE -ne 0 -or $lines.Count -eq 0) { return $null }
-        if ("$($lines[0])" -match '^af-ssh-helper ([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)( .*)?$') { return $Matches[1] }
-    }
-    catch { return $null }
-    return $null
-}
-
-# True when pre-release $A sorts before pre-release $B (semver 2.0.0 section 11: identifiers one
-# by one, numbers numerically and below names, a shorter list below a longer one).
-function Test-PreOlder([string]$A, [string]$B) {
-    $x = $A -split '\.'
-    $y = $B -split '\.'
-    for ($i = 0; $i -lt [Math]::Min($x.Count, $y.Count); $i++) {
-        if ($x[$i] -ceq $y[$i]) { continue }
-        $xNumber = $x[$i] -match '^[0-9]+$'
-        $yNumber = $y[$i] -match '^[0-9]+$'
-        if ($xNumber -and $yNumber) { return ([decimal]$x[$i] -lt [decimal]$y[$i]) }
-        if ($xNumber) { return $true }
-        if ($yNumber) { return $false }
-        return ([string]::CompareOrdinal($x[$i], $y[$i]) -lt 0)
-    }
-    return ($x.Count -lt $y.Count)
-}
-
-# True when version $A is older than $B.
-function Test-Older([string]$A, [string]$B) {
-    $ca = [version]($A -replace '-.*$', '')
-    $cb = [version]($B -replace '-.*$', '')
-    if ($ca -ne $cb) { return ($ca -lt $cb) }
-    $preA = if ($A -like '*-*') { $A.Substring($A.IndexOf('-') + 1) } else { $null }
-    $preB = if ($B -like '*-*') { $B.Substring($B.IndexOf('-') + 1) } else { $null }
-    if ($preA -and $preB) { return (Test-PreOlder $preA $preB) }
-    return ([bool]$preA -and -not $preB)
-}
-
-# Puts the verified build in place, one install at a time per directory: the version check and
-# the replacement are one step, or a slower older install that compared first would overwrite a
-# newer one that finished meanwhile. Returns the path of the installed file.
-function Install-Build([string]$Bin, [string]$Dir, [string]$Version) {
-    $sha = [Security.Cryptography.SHA256]::Create()
-    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir).TrimEnd('\', '/')
-    $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($full.ToLowerInvariant()))) -replace '-', ''
-    $sha.Dispose()
-    $mutex = New-Object System.Threading.Mutex($false, "af-ssh-helper-install-$key")
-    $held = $false
-    try {
-        try { $held = $mutex.WaitOne([TimeSpan]::FromSeconds(60)) }
-        catch [System.Threading.AbandonedMutexException] { $held = $true }
-        if (-not $held) { Exit-Install "another install into $Dir has been running for a minute" }
-
-        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
-        $target = Join-Path $Dir 'af-ssh-helper.exe'
-        # A run that stopped between moving the current file aside and moving the new one in
-        # leaves only the .old file: put it back first, so the version check below sees it.
-        if (-not (Test-Path $target) -and (Test-Path "$target.old")) { Move-Item "$target.old" $target -Force }
-        # An install must not go backwards, and an unknown installed version is not assumed to
-        # be old: a replayed old manifest still verifies, so this is the only check against it.
-        if ((Test-Path $target) -and $env:AF_SSH_HELPER_ALLOW_DOWNGRADE -ne '1') {
-            $have = Get-InstalledVersion $target
-            if (-not $have) { Exit-Install "cannot tell which version $target is; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to replace it anyway" }
-            if (Test-Older $Version $have) { Exit-Install "$target is version $have, newer than $Version; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back" }
-        }
-        # A file of this run's own next to the target, finished before anything is touched. A
-        # running exe cannot be overwritten but can be renamed; the helper removes the .old file
-        # on its next start, and so does the next run of this script. If the last rename fails,
-        # the old one is put back: a failed upgrade never leaves the helper off the path.
-        $staged = "$target.new." + [Guid]::NewGuid().ToString('N')
-        Copy-Item $Bin $staged -Force
-        try {
-            $old = "$target.old"
-            $moved = $false
-            if (Test-Path $target) {
-                Remove-Item $old -Force -ErrorAction SilentlyContinue
-                Move-Item $target $old -Force
-                $moved = $true
+    # True when a failed download is worth another attempt: the connection broke, timed out or
+    # could not be made, or the server answered 408, 429 or 5xx. A 404 or any other answer, a
+    # certificate that .NET reports as untrusted, a URL this script refused, a redirect without a
+    # place to go and a failure to write the file are final. The exceptions are looked at down
+    # the whole chain, because the .NET one is wrapped by the call that raised it; an IOException
+    # counts only when a socket error is under it, since the same type reports a full disk. A
+    # failed response is closed here: Windows PowerShell lets two connections per host be open,
+    # and an unclosed one would stall the next attempt.
+    function Test-TransientDownloadError($Err) {
+        for ($e = $Err; $e; $e = $e.InnerException) {
+            if ($e -is [Net.WebException]) {
+                if ($e.Response) {
+                    $status = [int]$e.Response.StatusCode
+                    $e.Response.Close()
+                    return ($status -eq 408 -or $status -eq 429 -or $status -ge 500)
+                }
+                return ($e.Status -ne [Net.WebExceptionStatus]::TrustFailure)
             }
-            try { Move-Item $staged $target -Force }
-            catch {
-                if ($moved) { Move-Item $old $target -Force }
-                throw
-            }
+            if ($e -is [Net.Sockets.SocketException]) { return $true }
         }
-        finally { Remove-Item $staged -Force -ErrorAction SilentlyContinue }
-        Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
-        return $target
-    }
-    finally {
-        if ($held) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
-    }
-}
-
-# True only when ssh-keygen says the manifest's signature is good. The manifest must reach its
-# stdin byte for byte. Windows PowerShell's Process.StandardInput is a text writer that puts a
-# UTF-8 byte order mark in front of the data (measured on a Windows runner: the signature then
-# fails), so there the file is attached to the process; elsewhere the raw stream is written.
-function Test-ManifestSignature([string]$SshKeygen, [string]$Allowed, [string]$Sig, [string]$Manifest, [string]$Tmp) {
-    $script:SignatureDetail = ''
-    try {
-        $argLine = "-Y verify -f `"$Allowed`" -I af-ssh-helper-release -n af-ssh-helper-release@v1 -s `"$Sig`""
-        if ($PSVersionTable.PSEdition -eq 'Desktop') {
-            $out = Join-Path $Tmp 'out'
-            $err = Join-Path $Tmp 'err'
-            $p = Start-Process -FilePath $SshKeygen -ArgumentList $argLine -RedirectStandardInput $Manifest `
-                -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -Wait -PassThru
-            $p.WaitForExit()
-            $why = [IO.File]::ReadAllText($err) + [IO.File]::ReadAllText($out)
-        }
-        else {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = $SshKeygen
-            $psi.Arguments = $argLine
-            $psi.UseShellExecute = $false
-            $psi.RedirectStandardInput = $true
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $p = [System.Diagnostics.Process]::Start($psi)
-            $bytes = [IO.File]::ReadAllBytes($Manifest)
-            $stdin = $p.StandardInput.BaseStream
-            $stdin.Write($bytes, 0, $bytes.Length)
-            $stdin.Close()
-            $why = $p.StandardError.ReadToEnd() + $p.StandardOutput.ReadToEnd()
-            $p.WaitForExit()
-        }
-        $script:SignatureDetail = ("$why").Trim()
-        return ($p.ExitCode -eq 0)
-    }
-    catch {
-        $script:SignatureDetail = $_.Exception.Message
         return $false
     }
-}
 
-function Install-AfSshHelper([switch]$AddToPath) {
-    $channel = if ($env:AF_SSH_HELPER_CHANNEL) { $env:AF_SSH_HELPER_CHANNEL } else { $DefaultChannel }
-    $files = $env:AF_SSH_HELPER_FILES
-    $dir = if ($env:AF_SSH_HELPER_DIR) { $env:AF_SSH_HELPER_DIR } else { Join-Path $env:LOCALAPPDATA 'af-ssh-helper\bin' }
-
-    if ("$Key$channel" -like '*@@*') { Exit-Install 'this copy has no release key or channel filled in; use the installer published with a release' }
-    foreach ($u in @($channel, $files)) {
-        if ($u -and $u -notlike 'https://*') { Exit-Install "refusing a URL that is not https: $u" }
+    # Downloads $Url into $OutFile, up to 4 attempts in all with a longer wait before each retry
+    # (AF_SSH_HELPER_RETRY_DELAY seconds, default 2, times the number of attempts so far). The
+    # failure names the URL that was asked for, not where a redirect led: that is a signed
+    # temporary address a kilobyte long, and no help to the person reading the error.
+    function Invoke-Download([string]$Url, [string]$OutFile) {
+        $delay = 2
+        if ($env:AF_SSH_HELPER_RETRY_DELAY -match '^[0-9]+$') { $delay = [int]$env:AF_SSH_HELPER_RETRY_DELAY }
+        $attempt = 0
+        while ($true) {
+            $attempt++
+            try { Invoke-DownloadOnce $Url $OutFile; return }
+            catch {
+                $err = $_.Exception
+                $why = Get-InnermostMessage $err
+                if ($attempt -lt 4 -and (Test-TransientDownloadError $err)) {
+                    $wait = $delay * $attempt
+                    Write-Step "  could not download ${Url} ($why); trying again in ${wait}s"
+                    Start-Sleep -Seconds $wait
+                    continue
+                }
+                $tries = if ($attempt -eq 1) { '1 attempt' } else { "$attempt attempts" }
+                Exit-Install "could not download ${Url}: $why ($tries)"
+            }
+        }
     }
-    $channel = $channel.TrimEnd('/')
 
-    # Windows PowerShell 5.1 offers TLS 1.0 by default, which GitHub and most mirrors refuse.
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    function Get-Sha256([string]$Path) {
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+            finally { $sha.Dispose() }
+        }
+        finally { $stream.Dispose() }
+    }
 
-    # The OS's own answer where there is one (a 32-bit or emulated PowerShell is told otherwise by
-    # PROCESSOR_ARCHITECTURE); Windows PowerShell on an older .NET Framework only has the variable.
-    $cpu = $null
-    try { $cpu = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { $cpu = $null }
-    if (-not $cpu) { $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE } }
-    if ($cpu -in 'X64', 'AMD64') { $arch = 'amd64' }
-    elseif ($cpu -in 'Arm64', 'ARM64') { $arch = 'arm64' }
-    else { Exit-Install "unsupported CPU '$cpu'" }
-    $sshKeygen = Get-Command ssh-keygen -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $sshKeygen) { Exit-Install 'needs ssh-keygen (Settings > Apps > Optional features > OpenSSH Client) to check the signature; not installing without it' }
+    function Test-FileMatch([string]$Path, [int64]$Size, [string]$Sha256) {
+        try { return (([IO.FileInfo]$Path).Length -eq $Size) -and ((Get-Sha256 $Path) -eq $Sha256) }
+        catch { return $false }
+    }
 
-    Write-Step "af-ssh-helper: installing for windows/$arch into $dir"
-    Write-Step "  channel: $channel"
+    # The version the installed helper reports, or $null when it cannot be told: the call has to
+    # succeed and its first line has to be "af-ssh-helper <semver>".
+    function Get-InstalledVersion([string]$Exe) {
+        try {
+            $lines = @(& $Exe version 2>$null)
+            if ($LASTEXITCODE -ne 0 -or $lines.Count -eq 0) { return $null }
+            if ("$($lines[0])" -match '^af-ssh-helper ([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)( .*)?$') { return $Matches[1] }
+        }
+        catch { return $null }
+        return $null
+    }
 
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('af-ssh-helper.' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $tmp | Out-Null
-    try {
-        $manifest = Join-Path $tmp 'manifest.json'
-        $sig = Join-Path $tmp 'manifest.json.sshsig'
-        Write-Step '  downloading the manifest and its signature'
-        Invoke-Download "$channel/manifest.json" $manifest
-        Invoke-Download "$channel/manifest.json.sshsig" $sig
+    # True when pre-release $A sorts before pre-release $B (semver 2.0.0 section 11: identifiers one
+    # by one, numbers numerically and below names, a shorter list below a longer one).
+    function Test-PreOlder([string]$A, [string]$B) {
+        $x = $A -split '\.'
+        $y = $B -split '\.'
+        for ($i = 0; $i -lt [Math]::Min($x.Count, $y.Count); $i++) {
+            if ($x[$i] -ceq $y[$i]) { continue }
+            $xNumber = $x[$i] -match '^[0-9]+$'
+            $yNumber = $y[$i] -match '^[0-9]+$'
+            if ($xNumber -and $yNumber) { return ([decimal]$x[$i] -lt [decimal]$y[$i]) }
+            if ($xNumber) { return $true }
+            if ($yNumber) { return $false }
+            return ([string]::CompareOrdinal($x[$i], $y[$i]) -lt 0)
+        }
+        return ($x.Count -lt $y.Count)
+    }
 
-        Write-Step '  checking the signature'
-        $allowed = Join-Path $tmp 'allowed'
-        [IO.File]::WriteAllText($allowed, "af-ssh-helper-release namespaces=`"af-ssh-helper-release@v1`" ssh-ed25519 $Key`n")
-        if (-not (Test-ManifestSignature $sshKeygen.Source $allowed $sig $manifest $tmp)) {
-            Exit-Install "the manifest is not signed by the release key (or ssh-keygen is older than 8.1); nothing was installed. ssh-keygen said: $script:SignatureDetail"
+    # True when version $A is older than $B.
+    function Test-Older([string]$A, [string]$B) {
+        $ca = [version]($A -replace '-.*$', '')
+        $cb = [version]($B -replace '-.*$', '')
+        if ($ca -ne $cb) { return ($ca -lt $cb) }
+        $preA = if ($A -like '*-*') { $A.Substring($A.IndexOf('-') + 1) } else { $null }
+        $preB = if ($B -like '*-*') { $B.Substring($B.IndexOf('-') + 1) } else { $null }
+        if ($preA -and $preB) { return (Test-PreOlder $preA $preB) }
+        return ([bool]$preA -and -not $preB)
+    }
+
+    # Puts the verified build in place, one install at a time per directory: the version check and
+    # the replacement are one step, or a slower older install that compared first would overwrite a
+    # newer one that finished meanwhile. Returns the path of the installed file.
+    function Install-Build([string]$Bin, [string]$Dir, [string]$Version) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir).TrimEnd('\', '/')
+        $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($full.ToLowerInvariant()))) -replace '-', ''
+        $sha.Dispose()
+        $mutex = New-Object System.Threading.Mutex($false, "af-ssh-helper-install-$key")
+        $held = $false
+        try {
+            try { $held = $mutex.WaitOne([TimeSpan]::FromSeconds(60)) }
+            catch [System.Threading.AbandonedMutexException] { $held = $true }
+            if (-not $held) { Exit-Install "another install into $Dir has been running for a minute" }
+
+            New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+            $target = Join-Path $Dir 'af-ssh-helper.exe'
+            # A run that stopped between moving the current file aside and moving the new one in
+            # leaves only the .old file: put it back first, so the version check below sees it.
+            if (-not (Test-Path $target) -and (Test-Path "$target.old")) { Move-Item "$target.old" $target -Force }
+            # An install must not go backwards, and an unknown installed version is not assumed to
+            # be old: a replayed old manifest still verifies, so this is the only check against it.
+            if ((Test-Path $target) -and $env:AF_SSH_HELPER_ALLOW_DOWNGRADE -ne '1') {
+                $have = Get-InstalledVersion $target
+                if (-not $have) { Exit-Install "cannot tell which version $target is; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to replace it anyway" }
+                if (Test-Older $Version $have) { Exit-Install "$target is version $have, newer than $Version; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back" }
+            }
+            # A file of this run's own next to the target, finished before anything is touched. A
+            # running exe cannot be overwritten but can be renamed; the helper removes the .old file
+            # on its next start, and so does the next run of this script. If the last rename fails,
+            # the old one is put back: a failed upgrade never leaves the helper off the path.
+            $staged = "$target.new." + [Guid]::NewGuid().ToString('N')
+            Copy-Item $Bin $staged -Force
+            try {
+                $old = "$target.old"
+                $moved = $false
+                if (Test-Path $target) {
+                    Remove-Item $old -Force -ErrorAction SilentlyContinue
+                    Move-Item $target $old -Force
+                    $moved = $true
+                }
+                try { Move-Item $staged $target -Force }
+                catch {
+                    if ($moved) { Move-Item $old $target -Force }
+                    throw
+                }
+            }
+            finally { Remove-Item $staged -Force -ErrorAction SilentlyContinue }
+            Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
+            return $target
+        }
+        finally {
+            if ($held) { $mutex.ReleaseMutex() }
+            $mutex.Dispose()
+        }
+    }
+
+    # True only when ssh-keygen says the manifest's signature is good. The manifest must reach its
+    # stdin byte for byte. Windows PowerShell's Process.StandardInput is a text writer that puts a
+    # UTF-8 byte order mark in front of the data (measured on a Windows runner: the signature then
+    # fails), so there the file is attached to the process; elsewhere the raw stream is written.
+    function Test-ManifestSignature([string]$SshKeygen, [string]$Allowed, [string]$Sig, [string]$Manifest, [string]$Tmp) {
+        $state.SignatureDetail = ''
+        try {
+            $argLine = "-Y verify -f `"$Allowed`" -I af-ssh-helper-release -n af-ssh-helper-release@v1 -s `"$Sig`""
+            if ($PSVersionTable.PSEdition -eq 'Desktop') {
+                $out = Join-Path $Tmp 'out'
+                $err = Join-Path $Tmp 'err'
+                $p = Start-Process -FilePath $SshKeygen -ArgumentList $argLine -RedirectStandardInput $Manifest `
+                    -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -Wait -PassThru
+                $p.WaitForExit()
+                $why = [IO.File]::ReadAllText($err) + [IO.File]::ReadAllText($out)
+            }
+            else {
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $SshKeygen
+                $psi.Arguments = $argLine
+                $psi.UseShellExecute = $false
+                $psi.RedirectStandardInput = $true
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $p = [System.Diagnostics.Process]::Start($psi)
+                $bytes = [IO.File]::ReadAllBytes($Manifest)
+                $stdin = $p.StandardInput.BaseStream
+                $stdin.Write($bytes, 0, $bytes.Length)
+                $stdin.Close()
+                $why = $p.StandardError.ReadToEnd() + $p.StandardOutput.ReadToEnd()
+                $p.WaitForExit()
+            }
+            $state.SignatureDetail = ("$why").Trim()
+            return ($p.ExitCode -eq 0)
+        }
+        catch {
+            $state.SignatureDetail = $_.Exception.Message
+            return $false
+        }
+    }
+
+    function Install-AfSshHelper([switch]$AddToPath) {
+        $channel = if ($env:AF_SSH_HELPER_CHANNEL) { $env:AF_SSH_HELPER_CHANNEL } else { $DefaultChannel }
+        $files = $env:AF_SSH_HELPER_FILES
+        $dir = if ($env:AF_SSH_HELPER_DIR) { $env:AF_SSH_HELPER_DIR } else { Join-Path $env:LOCALAPPDATA 'af-ssh-helper\bin' }
+
+        if ("$Key$channel" -like '*@@*') { Exit-Install 'this copy has no release key or channel filled in; use the installer published with a release' }
+        foreach ($u in @($channel, $files)) {
+            if ($u -and $u -notlike 'https://*') { Exit-Install "refusing a URL that is not https: $u" }
+        }
+        $channel = $channel.TrimEnd('/')
+
+        # Windows PowerShell 5.1 offers TLS 1.0 by default, which GitHub and most mirrors refuse.
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+        # The OS's own answer where there is one (a 32-bit or emulated PowerShell is told otherwise by
+        # PROCESSOR_ARCHITECTURE); Windows PowerShell on an older .NET Framework only has the variable.
+        $cpu = $null
+        try { $cpu = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { $cpu = $null }
+        if (-not $cpu) { $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE } }
+        if ($cpu -in 'X64', 'AMD64') { $arch = 'amd64' }
+        elseif ($cpu -in 'Arm64', 'ARM64') { $arch = 'arm64' }
+        else { Exit-Install "unsupported CPU '$cpu'" }
+        $sshKeygen = Get-Command ssh-keygen -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $sshKeygen) { Exit-Install 'needs ssh-keygen (Settings > Apps > Optional features > OpenSSH Client) to check the signature; not installing without it' }
+
+        Write-Step "af-ssh-helper: installing for windows/$arch into $dir"
+        Write-Step "  channel: $channel"
+
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) ('af-ssh-helper.' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp | Out-Null
+        try {
+            $manifest = Join-Path $tmp 'manifest.json'
+            $sig = Join-Path $tmp 'manifest.json.sshsig'
+            Write-Step '  downloading the manifest and its signature'
+            Invoke-Download "$channel/manifest.json" $manifest
+            Invoke-Download "$channel/manifest.json.sshsig" $sig
+
+            Write-Step '  checking the signature'
+            $allowed = Join-Path $tmp 'allowed'
+            [IO.File]::WriteAllText($allowed, "af-ssh-helper-release namespaces=`"af-ssh-helper-release@v1`" ssh-ed25519 $Key`n")
+            if (-not (Test-ManifestSignature $sshKeygen.Source $allowed $sig $manifest $tmp)) {
+                Exit-Install "the manifest is not signed by the release key (or ssh-keygen is older than 8.1); nothing was installed. ssh-keygen said: $($state.SignatureDetail)"
+            }
+
+            # Signed, so now it may be read.
+            $m = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json
+            $f = @($m.files | Where-Object { $_.os -eq 'windows' -and $_.arch -eq $arch }) | Select-Object -First 1
+            if (-not $f) { Exit-Install "the release has no build for windows/$arch" }
+            if ($f.name -notmatch '^af-ssh-helper_[A-Za-z0-9._-]+$') { Exit-Install "unexpected file name in the manifest: $($f.name)" }
+            if ($m.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { Exit-Install "the manifest's version is not a semantic version: $($m.version)" }
+            if ($f.sha256 -notmatch '^[0-9a-f]{64}$') { Exit-Install "the manifest's checksum for $($f.name) is not a sha256" }
+            # The channel carries stable releases only (the signed version says which this is).
+            if ($m.version -like '*-*' -and $env:AF_SSH_HELPER_ALLOW_PRERELEASE -ne '1') {
+                Exit-Install "$($m.version) is a pre-release; set AF_SSH_HELPER_ALLOW_PRERELEASE=1 to install it"
+            }
+            $url = if ($files) { $files.TrimEnd('/') + '/' + $f.name } else { $f.url }
+            if ($url -notlike 'https://*') { Exit-Install "refusing a download URL that is not https: $url" }
+
+            Write-Step "  downloading $($f.name) (version $($m.version))"
+            $bin = Join-Path $tmp $f.name
+            Invoke-Download $url $bin
+            if (-not (Test-FileMatch $bin ([int64]$f.size) $f.sha256)) { Exit-Install "$($f.name) does not match the signed size and checksum; nothing was installed" }
+
+            $target = Install-Build $bin $dir $m.version
+            Write-Step "  installed $target"
+        }
+        finally {
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
 
-        # Signed, so now it may be read.
-        $m = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json
-        $f = @($m.files | Where-Object { $_.os -eq 'windows' -and $_.arch -eq $arch }) | Select-Object -First 1
-        if (-not $f) { Exit-Install "the release has no build for windows/$arch" }
-        if ($f.name -notmatch '^af-ssh-helper_[A-Za-z0-9._-]+$') { Exit-Install "unexpected file name in the manifest: $($f.name)" }
-        if ($m.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { Exit-Install "the manifest's version is not a semantic version: $($m.version)" }
-        if ($f.sha256 -notmatch '^[0-9a-f]{64}$') { Exit-Install "the manifest's checksum for $($f.name) is not a sha256" }
-        # The channel carries stable releases only (the signed version says which this is).
-        if ($m.version -like '*-*' -and $env:AF_SSH_HELPER_ALLOW_PRERELEASE -ne '1') {
-            Exit-Install "$($m.version) is a pre-release; set AF_SSH_HELPER_ALLOW_PRERELEASE=1 to install it"
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        $onPath = @($userPath -split ';' | Where-Object { $_ }) -contains $dir.TrimEnd('\')
+        if (-not $onPath) {
+            if ($AddToPath -or $env:AF_SSH_HELPER_ADD_TO_PATH -eq '1') {
+                [Environment]::SetEnvironmentVariable('Path', (($userPath, $dir | Where-Object { $_ }) -join ';'), 'User')
+                Write-Step "  added $dir to your user PATH; open a new terminal to pick it up"
+            }
+            else {
+                Write-Step ''
+                Write-Step "$dir is not on your PATH. To add it for your user:"
+                Write-Step "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$dir', 'User')"
+                Write-Step '  (or run this installer again with -AddToPath)'
+            }
         }
-        $url = if ($files) { $files.TrimEnd('/') + '/' + $f.name } else { $f.url }
-        if ($url -notlike 'https://*') { Exit-Install "refusing a download URL that is not https: $url" }
-
-        Write-Step "  downloading $($f.name) (version $($m.version))"
-        $bin = Join-Path $tmp $f.name
-        Invoke-Download $url $bin
-        if (-not (Test-FileMatch $bin ([int64]$f.size) $f.sha256)) { Exit-Install "$($f.name) does not match the signed size and checksum; nothing was installed" }
-
-        $target = Install-Build $bin $dir $m.version
-        Write-Step "  installed $target"
+        Write-Step ''
+        Write-Step 'Next: af-ssh-helper login <URL of your Agent Fleet>'
+        $state.Installed = $true
     }
+
+    # What this run changes outside its own scope, put back whatever happens: the process-wide
+    # TLS setting, and $LASTEXITCODE (running the installed helper to read its version sets it
+    # in the global scope). Variables, functions, preferences and strict mode are all local to
+    # this script block.
+    $savedProtocol = [Net.ServicePointManager]::SecurityProtocol
+    $hadExitCode = [bool](Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue)
+    $savedExitCode = if ($hadExitCode) { $global:LASTEXITCODE } else { $null }
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue' # 5.1 draws the progress bar slowly enough to dominate a download
+    try { Install-AfSshHelper -AddToPath:$AddToPath }
     finally {
-        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        [Net.ServicePointManager]::SecurityProtocol = $savedProtocol
+        if ($hadExitCode) { $global:LASTEXITCODE = $savedExitCode }
+        else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue }
     }
-
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $onPath = @($userPath -split ';' | Where-Object { $_ }) -contains $dir.TrimEnd('\')
-    if (-not $onPath) {
-        if ($AddToPath -or $env:AF_SSH_HELPER_ADD_TO_PATH -eq '1') {
-            [Environment]::SetEnvironmentVariable('Path', (($userPath, $dir | Where-Object { $_ }) -join ';'), 'User')
-            Write-Step "  added $dir to your user PATH; open a new terminal to pick it up"
-        }
-        else {
-            Write-Step ''
-            Write-Step "$dir is not on your PATH. To add it for your user:"
-            Write-Step "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$dir', 'User')"
-            Write-Step '  (or run this installer again with -AddToPath)'
-        }
-    }
-    Write-Step ''
-    Write-Step 'Next: af-ssh-helper login <URL of your Agent Fleet>'
-    $script:Installed = $true
-}
-
-$savedEap = $ErrorActionPreference
-$savedProgress = $ProgressPreference
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue' # 5.1 draws the progress bar slowly enough to dominate a download
-$script:Installed = $false
-try { Install-AfSshHelper -AddToPath:$AddToPath }
-finally {
-    $ErrorActionPreference = $savedEap
-    $ProgressPreference = $savedProgress
-}
-# An error that ended the function without a throw must not read as success.
-if (-not $script:Installed) { throw 'af-ssh-helper install: stopped before finishing; see the messages above' }
+    # An error that ended the function without a throw must not read as success.
+    if (-not $state.Installed) { throw 'af-ssh-helper install: stopped before finishing; see the messages above' }
+} @args

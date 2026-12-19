@@ -89,9 +89,15 @@ Members install a released build with one command (the exact lines, with the cha
 filled in, are in `install/oneliners.md`):
 
 ```
-( t=$(mktemp) && trap 'rm -f "$t"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$t" <CHANNEL_URL>/install.sh && [ -s "$t" ] && sh "$t" )   # macOS, Linux
-& { $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) }   # Windows
+curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL <CHANNEL_URL>/install.sh | sh   # macOS, Linux
+irm <CHANNEL_URL>/install.ps1 | iex   # Windows PowerShell 5.1 and 7
 ```
+
+`install.sh` does nothing until its last line, so piping it into `sh` is safe even when the
+transfer is cut short; `install.ps1` is written to run in the caller's own session (no `exit`,
+nothing left behind, `AF_SSH_HELPER_ADD_TO_PATH=1` instead of `-AddToPath`). Both retry a
+download that fails for a transport reason (up to four attempts) and never one that was refused.
+`oneliners.md` also has the "download, read, then run" forms.
 
 The installers check the release manifest against a pinned ed25519 key (with `ssh-keygen -Y
 verify`, so OpenSSH 8.1 or newer is needed), then the file's size and sha256, and install into

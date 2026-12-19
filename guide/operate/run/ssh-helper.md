@@ -23,22 +23,26 @@ Members run one command on their own computer. It needs no administrator rights,
 macOS and Linux:
 
 ```sh
-( t=$(mktemp) && trap 'rm -f "$t"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$t" <CHANNEL_URL>/install.sh && [ -s "$t" ] && sh "$t" )
+curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL <CHANNEL_URL>/install.sh | sh
 ```
 
 Windows (Windows PowerShell 5.1 and PowerShell 7):
 
 ```powershell
-& { $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) }
+irm <CHANNEL_URL>/install.ps1 | iex
 ```
 
-To also put the install folder on the member's user `PATH` on Windows, use this form instead:
+To also put the install folder on the member's user `PATH` on Windows, set a variable for that one command (an option cannot be passed through `iex`):
 
 ```powershell
-& { param([switch]$AddToPath) $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) -AddToPath:$AddToPath } -AddToPath
+$env:AF_SSH_HELPER_ADD_TO_PATH = '1'; irm <CHANNEL_URL>/install.ps1 | iex; Remove-Item Env:AF_SSH_HELPER_ADD_TO_PATH
 ```
 
-Both commands fetch over HTTPS only, redirects included. Running a command again upgrades the helper. If it reports that the signature does not match, a release may be being published right then: run it again after a minute.
+Both commands fetch over HTTPS only. A redirect on the first download can only come from the host that serves the script, which is already what a first install trusts. It is safe to pipe the installer into the shell: the script does nothing until its last line, so a download that is cut short runs nothing. On Windows the installer runs in the member's own PowerShell window, leaves nothing behind in it, and reports a failure as an error message without closing the window.
+
+The installers try each download up to four times when the connection breaks or the server is briefly unavailable, and say how many attempts they made when they give up. The `curl` command's own `--retry` covers the first download only for timeouts and server errors, not for a connection that was reset, so if it fails to connect, run the same command again; running a command again is always safe and upgrades the helper. If it reports that the signature does not match, a release may be being published right then: run it again after a minute.
+
+A member who wants to read the installer before running it can save it first, view it and confirm; `ssh-helper/install/oneliners.md` in the repository has those commands, with the same address filled in.
 
 The Console does not show these commands, so give them to members yourself, with the address of your Agent Fleet: members run `af-ssh-helper login https://af.example.com` next ([Connect to your workspace over SSH](../../user/workspace/ssh.md)).
 

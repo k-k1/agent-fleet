@@ -23,22 +23,26 @@ source_of_truth: "ヘルパーのリリースワークフローとインスト�
 macOS と Linux:
 
 ```sh
-( t=$(mktemp) && trap 'rm -f "$t"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$t" <CHANNEL_URL>/install.sh && [ -s "$t" ] && sh "$t" )
+curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL <CHANNEL_URL>/install.sh | sh
 ```
 
 Windows（Windows PowerShell 5.1 と PowerShell 7）:
 
 ```powershell
-& { $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) }
+irm <CHANNEL_URL>/install.ps1 | iex
 ```
 
-Windows でインストール先をメンバーのユーザーの `PATH` にも追加するには、代わりに次の形式を使います。
+Windows でインストール先をメンバーのユーザーの `PATH` にも追加するには、そのコマンドだけ変数を設定します（`iex` 経由ではオプションを渡せません）。
 
 ```powershell
-& { param([switch]$AddToPath) $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) -AddToPath:$AddToPath } -AddToPath
+$env:AF_SSH_HELPER_ADD_TO_PATH = '1'; irm <CHANNEL_URL>/install.ps1 | iex; Remove-Item Env:AF_SSH_HELPER_ADD_TO_PATH
 ```
 
-どちらのコマンドも、リダイレクトを含めて HTTPS だけで取得します。コマンドをもう一度実行すると、ヘルパーが更新されます。署名が一致しないと表示された場合は、ちょうどリリースが公開されている最中かもしれません。1 分ほど待ってから、もう一度実行してください。
+どちらのコマンドも HTTPS だけで取得します。最初のダウンロードでリダイレクトを送れるのは、スクリプトを配信するホストだけで、初回のインストールではそのホストをすでに信頼しています。インストーラーをシェルにパイプしても安全です。スクリプトは最後の 1 行まで何も実行しないため、ダウンロードが途中で切れても何も実行されません。Windows では、インストーラーはメンバー自身の PowerShell ウィンドウで動き、ウィンドウには何も残さず、失敗してもウィンドウを閉じずにエラーメッセージを表示します。
+
+インストーラーは、ダウンロードのたびに、接続が切れたときやサーバーが一時的に使えないときに、最大 4 回まで試します。あきらめるときは、試した回数を表示します。`curl` コマンド自身の `--retry` が最初のダウンロードで再試行するのは、タイムアウトとサーバーのエラーだけで、リセットされた接続は再試行しません。接続に失敗したら、同じコマンドをもう一度実行してください。コマンドは何度実行しても安全で、実行するとヘルパーが更新されます。署名が一致しないと表示された場合は、ちょうどリリースが公開されている最中かもしれません。1 分ほど待ってから、もう一度実行してください。
+
+インストーラーの中身を読んでから実行したいメンバーは、先に保存して内容を表示し、確認してから実行できます。そのコマンドは、同じアドレスを埋め込んだ形で、リポジトリの `ssh-helper/install/oneliners.md` にあります。
 
 Console にはこれらのコマンドが表示されないため、管理者からメンバーに渡します。メンバーは、そのあと Agent Fleet のアドレスで `af-ssh-helper login https://af.example.com` を実行します（[SSH でワークスペースに接続する](../../user/workspace/ssh.ja.md)）。
 
