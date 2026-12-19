@@ -247,6 +247,22 @@ func agyFamily(s string) (family string, ver []int, ok bool) {
 	return family, agyVersion(s[loc[4]:loc[5]]), true
 }
 
+// agyStripVersion removes the standalone generation/version token from an agy model id or display
+// name so a stored pre-1.6.1 display name ("Gemini 4 Hydrogen (Medium)") still matches a
+// generation-less catalog label ("Gemini Hydrogen (Medium)").
+func agyStripVersion(s string) string {
+	loc := agyVersionRe.FindStringSubmatchIndex(s)
+	if loc == nil {
+		return strings.ToLower(strings.TrimSpace(s))
+	}
+	before := s[:loc[4]]
+	after := s[loc[5]:]
+	if before != "" && after != "" && before[len(before)-1] == after[0] && (after[0] == ' ' || after[0] == '-' || after[0] == '_') {
+		after = after[1:]
+	}
+	return strings.ToLower(strings.TrimSpace(before + after))
+}
+
 // newestAgyFamilyModel answers the newest catalog row that is name with only its version
 // number changed — "Gemini 3.5 Flash (Medium)" finds "Gemini 3.8 Flash (Medium)", and the id
 // "gemini-3.5-flash-medium" finds "gemini-3.8-flash-medium" — and "" when there is none.
@@ -256,19 +272,39 @@ func agyFamily(s string) (family string, ver []int, ok bool) {
 // 2026-11-09, agy 1.5.3 listed 3.8 Flash only, its default was Gemini 4 Argon, whose separate
 // small quota ran out after a day of mirror translations while Flash still had most of its own.
 func newestAgyFamilyModel(catalog []agents.ModelChoice, name string) string {
-	want, _, ok := agyFamily(name)
-	if !ok {
+	if want, _, ok := agyFamily(name); ok {
+		best, bestVer := "", []int(nil)
+		for _, m := range catalog {
+			var ver []int
+			if f, v, ok := agyFamily(m.Label); ok && f == want {
+				ver = v
+			} else if f, v, ok := agyFamily(m.ID); ok && f == want {
+				ver = v
+			} else {
+				continue
+			}
+			if best == "" || slices.Compare(ver, bestVer) > 0 {
+				best, bestVer = m.ID, ver
+			}
+		}
+		if best != "" {
+			return best
+		}
+	}
+	wantStripped := agyStripVersion(name)
+	if wantStripped == "" {
 		return ""
 	}
 	best, bestVer := "", []int(nil)
 	for _, m := range catalog {
-		var ver []int
-		if f, v, ok := agyFamily(m.Label); ok && f == want {
-			ver = v
-		} else if f, v, ok := agyFamily(m.ID); ok && f == want {
-			ver = v
-		} else {
+		if agyStripVersion(m.Label) != wantStripped && agyStripVersion(m.ID) != wantStripped {
 			continue
+		}
+		var ver []int
+		if _, v, ok := agyFamily(m.ID); ok {
+			ver = v
+		} else if _, v, ok := agyFamily(m.Label); ok {
+			ver = v
 		}
 		if best == "" || slices.Compare(ver, bestVer) > 0 {
 			best, bestVer = m.ID, ver
