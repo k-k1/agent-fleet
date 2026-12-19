@@ -1,0 +1,93 @@
+---
+audience: "members who want to reach their workspace with ssh, sftp or a desktop coding app on their own computer"
+source_of_truth: "the `af-ssh-helper` command on the member's computer and the Console's approval page; if they disagree with this guide, they are right"
+---
+
+# Connect to your workspace over SSH
+
+English | [日本語](ssh.ja.md)
+
+Connect from your own computer to your workspace with `ssh` or `sftp`, or point Claude Code Desktop or Codex Desktop at it. The apps then work on the files, dependencies and compute of the workspace, including changes that exist only in a working copy.
+
+Workspace SSH is a preview. It is off until the deployment administrator turns it on for the deployment and your tenant administrator turns it on for your tenant. There is no SSH port to open: a small helper program on your computer signs you in through Agent Fleet and carries the connection over HTTPS.
+
+## What you get, and what you do not
+
+- **Same trust as the Console terminal.** An SSH session is a login shell in your workspace as the same user the Console terminal gives you. It reaches the same working copies, the same credentials that your sessions hold, and the processes of your other sessions. There is no boundary between your own sessions. SSH is a second way in for you, not more authority.
+- **What works:** `ssh`, `sftp`, Claude Code Desktop and Codex Desktop. See [Use ssh, sftp and the desktop apps](ssh-clients.md).
+- **What does not:** port forwarding (`ssh -L`, `-R`, `-D`), agent forwarding and X11 are refused. VS Code Remote - SSH is not supported.
+- **Only your own running workspace.** A connection never starts a workspace. Start it in the Console first.
+
+## Before you start
+
+- Your tenant administrator has turned on Workspace SSH for the tenant ([Allow Workspace SSH for a tenant](../../admin/access/workspace-ssh.md)). If the approval page in step 3 says SSH is not enabled, this is why.
+- Your own computer has the OpenSSH client, version 8.5 or newer. Check with `ssh -V`. Windows 10 and 11 ship it as the optional feature "OpenSSH Client".
+- Your computer has a web browser, and you run the commands on that same computer. A computer that other people share, and one without a browser, are not supported.
+- You know the address of your Agent Fleet, the one you open the Console on. The examples use `https://af.example.com`.
+- You have the install command for the helper from your administrator. It contains the address of the helper's release channel, which is different for every deployment that mirrors the files.
+
+## Step by step
+
+1. **Install the helper.** Run the install command your administrator gave you, in a terminal on macOS or Linux, or in PowerShell on Windows. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`). If the installer says that folder is not on your `PATH`, add it as it tells you, then open a new terminal.
+
+   ```
+   af-ssh-helper version
+   ```
+
+   This prints a line like `af-ssh-helper <version> (linux/amd64)`. Running the install command again upgrades the helper.
+
+2. **Start your workspace** in the Console and wait until it is running. A workspace that has never been started has no SSH host key yet, so step 4 needs it to have run once.
+
+3. **Sign in this computer.** Run:
+
+   ```
+   af-ssh-helper login https://af.example.com
+   ```
+
+   Your browser opens an approval page of Agent Fleet. Sign in to the Console there if it asks you to. The page shows your account, the tenant, this device's name and the fingerprint of its new key. If more than one of your tenants has Workspace SSH on, it first asks which tenant to add the device to.
+
+   Press "Allow" only right after you ran `login` yourself, and never give the address of that page to anyone. The browser tab then says it is signed in and can be closed, and the terminal prints a line like:
+
+   ```
+   Signed in: device "my-laptop" (SHA256:…).
+   ```
+
+   If the helper cannot open a browser, it prints an address instead. Open it in a browser on this computer within a few minutes. The approval expires after 5 minutes without an answer, and the code that follows it works for 30 seconds only.
+
+4. **Pin the workspace's host key.** If `login` printed `Pinned the Workspace's host key SHA256:…`, you are done with this step. If it printed `Next: start your Workspace once if it has never run, then run: af-ssh-helper trust …`, start the workspace and run:
+
+   ```
+   af-ssh-helper trust
+   ```
+
+   Pinning stores the workspace's key on your computer once, so that later connections can tell your workspace from an impostor.
+
+5. **Add the SSH entry.** Run:
+
+   ```
+   af-ssh-helper config --write
+   ```
+
+   It shows the block it would add to `~/.ssh/config`, asks `Write it? [y/N]`, and on `y` writes it at the top of the file. It touches no other line. The block names the host `af-workspace` and sets `User dev`. To use another name, add `--name <alias>`. `af-ssh-helper config` without `--write` only prints the block.
+
+6. **Connect.**
+
+   ```
+   ssh af-workspace
+   ```
+
+   You are in your workspace. There is no password or host-key question: the helper's registered key and the pinned host key answer both.
+
+If a step ends in a message you do not understand, look it up in [Fix a Workspace SSH connection that fails](../troubleshooting/ssh.md).
+
+## What happens when you connect
+
+`ssh` runs `af-ssh-helper connect` as its `ProxyCommand`. The helper signs a request with this device's key and opens a WebSocket over HTTPS to Agent Fleet, which carries the bytes to your workspace. Every new connection is checked again against your membership, the tenant switch and the tenant's network rule. A connection that cannot be checked is closed within 60 seconds.
+
+You can have up to 8 connections open at once from one device. One connection holds your workspace awake against idle auto-stop for at most 8 hours after the first connection since the workspace started. Keepalives and reconnects do not extend that, and afterwards the workspace stops like any idle workspace.
+
+## Next
+
+- [Use ssh, sftp and the desktop apps](ssh-clients.md)
+- [Update, sign out and manage your SSH devices](ssh-devices.md)
+- [Fix a Workspace SSH connection that fails](../troubleshooting/ssh.md)

@@ -49,6 +49,7 @@ Console には概要が表示されます。削除対象やエラー内容など
 | `membership.*`・`member.*` | メンバーの追加と削除、ロールと上限の変更 |
 | `tenant.*`・`limit_board.set` | テナント設定の変更（`tenant.external_memory`、`tenant.watch_sources` など） |
 | `pat.*` | このテナントで発行したトークンの作成と失効 |
+| `ssh.*`、`tenant.ssh` | Workspace SSH の端末の登録と失効、接続の開始・終了・拒否、テナントのスイッチ（[テナントで Workspace SSH を許可する](access/workspace-ssh.ja.md#監査ログを読む)） |
 | `workspace.*` | ワークスペースの停止、クリーンアップ、破棄、Agent の応答停止、回復、自動停止、キューによる起動要求 |
 
 ### キューによる起動要求

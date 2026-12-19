@@ -21,6 +21,9 @@ source_of_truth: "Console の設定 >「MCP トークン・接続アプリ」の
 ワークスペースは `https://<Console のアドレス>/mcp` で MCP リクエストを受け付けます。すべての呼び出しは、実行時点のユーザーのロールで認可されます。
 
 > [!NOTE]
+> トークンで操作するのは Agent Fleet のセッションです。自分のコンピューターの Claude Code Desktop や Codex Desktop で、ワークスペースのファイルや計算資源を使って作業したいときは、代わりに[ワークスペースへの SSH](../workspace/ssh.ja.md)を使います。
+
+> [!NOTE]
 > トークンを発行せず、サインインして認可するだけで接続する方法もあります。claude.ai や ChatGPT から接続する場合は、[リモートの MCP クライアントをサインインでつなぐ](oauth-client.ja.md)を参照してください。
 
 ## トークンを発行する

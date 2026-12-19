@@ -21,6 +21,8 @@ Look up supported features, settings, and limits. Capability tables are organize
 | [Limits and defaults](limits.md) | Limits and defaults by feature |
 | [CLI commands](cli/README.md) | Purpose and options of each `af-` command |
 | [Workspace image](workspace-image.md) | Bundled tools, versions, and licenses |
+| [Workspace SSH](workspace-ssh.md) | Routes, signed requests, status codes, audit actions, limits and variables of Workspace SSH |
+| [SSH helper](ssh-helper.md) | `af-ssh-helper` commands, exit codes, the `~/.ssh/config` block and the files it keeps |
 | [MCP tools](mcp/README.md) | Tool purpose and availability to sessions, assistants, and external clients |
 | [AWS profiles](aws-profiles.md) | Profile imports, shared sign-in, and roles |
 | [SSM](aws-ssm.md) | Region resolution, AWS discovery, and `~/.ssh/config` imports |

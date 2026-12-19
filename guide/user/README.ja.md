@@ -146,6 +146,9 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | [ツールチェーンを選ぶ](workspace/toolchains.ja.md) | Node.js・Java・Go のバージョンとタイムゾーンを選ぶ |
 | [データベースを使うテストを動かす](workspace/databases.ja.md) | ワークスペースの中の PostgreSQL と MySQL でテストを動かす |
 | [AWS のコードを手元のエミュレーターで試す](workspace/aws-emulator.ja.md) | 本物のアカウントに触らずに、AWS のコードを試す |
+| [SSH でワークスペースに接続する](workspace/ssh.ja.md) | ヘルパーを入れ、このコンピューターをサインインさせて、`ssh` でワークスペースに入る |
+| [ssh・sftp・デスクトップアプリで使う](workspace/ssh-clients.ja.md) | `ssh`、`sftp`、Claude Code Desktop、Codex Desktop での使い方と、ワークスペースが拒否するもの |
+| [SSH ヘルパーの更新と端末の管理](workspace/ssh-devices.ja.md) | ヘルパーを最新に保ち、変わったホストキーに対応し、コンピューターをサインアウトする |
 | [設定を書き出す・取り込む](workspace/export-import.ja.md) | 自分の設定を、別の環境やアカウントへ持っていく |
 | [稼働時間とクラウド費用を見る](workspace/cost.ja.md) | ワークスペースがいつ動いていて、いくらかかっているかを見る |
 
@@ -214,6 +217,7 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | [クローンや認証に失敗する](troubleshooting/git.ja.md) | クローン、private リポジトリの認証、submodule の失敗を直す |
 | [プレビューやブラウザが表示されない](troubleshooting/preview.ja.md) | ブラウザペインやプレビューの URL に出るエラーから直し方を探す |
 | [MCP・クラウド・Jira が動かない](troubleshooting/integrations.ja.md) | MCP サーバー、AWS・Google Cloud のコマンド、`jira`、外から接続するアプリの不調を直す |
+| [失敗する Workspace SSH の接続を直す](troubleshooting/ssh.ja.md) | ヘルパーや `ssh` が表示するメッセージから対処を探す |
 | [ターミナルやスマートフォンで操作できない](troubleshooting/terminal-phone.ja.md) | キー操作、コピー＆ペースト、スマートフォンでの操作、出ないメニューを直す |
 | [よくある質問](troubleshooting/faq.ja.md) | 最初に試すことと、よく聞かれる質問の答えを読む |
 | [不具合を報告する・要望を出す](troubleshooting/report.ja.md) | Agent Fleet そのものの不具合や、ほしい機能を Issue で伝える |

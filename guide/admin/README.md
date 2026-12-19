@@ -31,6 +31,7 @@ For member workflows, see [Find what you want to do](../user/README.md).
 |---|---|
 | [Configure sign-in methods](access/signin-methods.md) | IdP or GitHub organization registration and sign-in rules |
 | [Restrict tenant access by network](access/networks.md) | Allowed source address ranges |
+| [Allow Workspace SSH for a tenant](access/workspace-ssh.md) | The tenant switch, what turning it off does, network rules, audit entries and the idle-stop hold |
 | [Choose the OAuth apps for integrations](access/oauth-apps.md) | OAuth app selection for GitHub, Bitbucket, and Jira |
 | [Choose which models members may use](access/model-access.md) | Model availability and policy owners, credential and prompt destination restrictions, self-hosted server approval, and provided-model budgets |
 

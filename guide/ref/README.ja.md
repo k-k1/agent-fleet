@@ -21,6 +21,8 @@ Agent Fleet の機能、設定、上限を確認できます。機能の対応�
 | [上限とデフォルト値](limits.ja.md) | 機能ごとの上限とデフォルト値 |
 | [CLI コマンド](cli/README.ja.md) | `af-` コマンドの用途とオプション |
 | [ワークスペースイメージ](workspace-image.ja.md) | 同梱ツール、バージョン、ライセンス |
+| [Workspace SSH](workspace-ssh.ja.md) | Workspace SSH のルート、署名付きリクエスト、ステータスコード、監査アクション、上限、変数 |
+| [SSH ヘルパー](ssh-helper.ja.md) | `af-ssh-helper` のコマンド、終了コード、`~/.ssh/config` のブロック、保存されるファイル |
 | [MCP ツール](mcp/README.ja.md) | 各ツールの用途と利用元（セッション、アシスタント、外部クライアント） |
 | [AWS プロファイル](aws-profiles.ja.md) | プロファイルの取り込み、共有サインイン、ロール |
 | [SSM](aws-ssm.ja.md) | リージョンの解決、AWS からの検索、`~/.ssh/config` の取り込み |
