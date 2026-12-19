@@ -48,7 +48,9 @@ describe("settings rail", () => {
     expect(groupOf("tokens")).toBe("outside");
     expect(groupOf("mcp")).toBe("connections");
     const outside = GROUPS.find((g) => g.key === "outside")!;
-    expect(outside.items).toEqual([["tokens", "set.tab_tokens"]]);
+    // Workspace SSH is inbound too but is not MCP (#6624): its own entry right after the tokens.
+    expect(outside.items).toEqual([["tokens", "set.tab_tokens"], ["ssh", "set.tab_ssh"]]);
+    expect(t("set.tab_ssh")).toBe("Workspace SSH");
     expect(GROUPS.map((g) => g.key)).toEqual(["personal", "connections", "outside", "workspace"]);
     expect(t("set.group_outside")).toBe("Outside access");
     expect(t("set.tab_mcp")).toContain("used by sessions");

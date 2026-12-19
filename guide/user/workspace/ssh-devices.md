@@ -19,7 +19,7 @@ Each computer you sign in with `af-ssh-helper login` is a device. It has its own
 
 ## Revoke a device in the Console
 
-Open Settings → Outside access → MCP tokens & apps. Below the tokens, the section "**SSH devices**" lists the computers you signed in with `af-ssh-helper login`. The section is absent when this deployment does not offer Workspace SSH. It says "Computers you signed in with af-ssh-helper so they can connect to your Workspace over SSH. If you lose one, revoke it here." and, with none, "No computers have signed in."
+Open Settings → Outside access → Workspace SSH. The "**SSH devices**" list shows the computers you signed in with `af-ssh-helper login`. The tab is absent when this deployment does not offer Workspace SSH. It says "Computers you signed in with af-ssh-helper so they can connect to your Workspace over SSH. If you lose one, revoke it here." and, with none, "No computers have signed in."
 
 Each row shows the device's name and key fingerprint, "**OS**", "**Helper**" (the helper's version), "**Last used**" (or "Never used"), "**Last address**" and "**Status**": "**Active**", "**Expired**" or "**Revoked**". Expired and revoked rows are shown dimmed. An expired device has passed its idle or absolute deadline and cannot connect. Expired and revoked devices stay in the list for 7 days after they end, and then disappear.
 

@@ -37,6 +37,11 @@ describe("TokensTab what-this-token-can-do section", () => {
     await act(async () => root!.render(<TokensTab />));
 
     const text = host.textContent ?? "";
+    // Workspace SSH has its own tab (#6624): this one neither asks for the devices nor draws them.
+    expect(api).not.toHaveBeenCalledWith("api/ssh/devices");
+    expect(api).not.toHaveBeenCalledWith("api/ssh/helper");
+    expect(text).not.toContain(t("tokens.ssh_title"));
+    expect(text).not.toContain(t("tokens.ssh_install_title"));
     for (const tool of ["memory_projects", "memory_index", "memory_search", "memory_read", "memory_save", "memory_forget"]) {
       expect(text).toContain(tool);
     }

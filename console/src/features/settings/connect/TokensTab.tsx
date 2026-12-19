@@ -11,7 +11,6 @@ import { Row } from "../parts/controls.tsx";
 import { fmtDate } from "./tokenDate.ts";
 import { endpointLabel } from "./tokenEndpoint.ts";
 import { ConnectedApps } from "./ConnectedApps.tsx";
-import { SshDevices } from "./SshDevices.tsx";
 import { createPat, deletePat, listPats, type PatIssued, type PatToken } from "./connectApi.ts";
 import { RecentCalls } from "./RecentCalls.tsx";
 import { TokenCapabilities } from "./TokenCapabilities.tsx";
@@ -267,7 +266,6 @@ export function TokensTab() {
         </table>
       )}
       <ConnectedApps />
-      <SshDevices />
     </div>
   );
 }

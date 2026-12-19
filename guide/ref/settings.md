@@ -25,7 +25,7 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 |---|---|
 | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots |
 | Connections | Model credentials, Agents, Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
-| Outside access | MCP tokens & apps |
+| Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
 | Workspace | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts, Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
 
 - It remembers the tab you opened last and reopens there.
@@ -59,6 +59,7 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 | AWS profiles/SSM | AWS profiles and remote login targets | [Use AWS SSO](../user/integrations/aws-sso.md), [Log in to EC2 with SSM](../user/integrations/aws-ssm.md) |
 | Google Cloud | Google Cloud profiles that `af-gcloud-exec` runs commands with | [Use Google Cloud](../user/integrations/gcloud.md) |
 | MCP tokens & apps | tokens for driving your sessions from outside and, with the Agent memory setting, for using your Agent Fleet memory from an outside agent | [Drive your workspace from an external Claude](../user/outside/external-claude.md), [Connect a remote MCP client by signing in](../user/outside/oauth-client.md) |
+| Workspace SSH | the install command for `af-ssh-helper`, and the computers you signed in with it, each with a revoke button; absent where the deployment does not serve Workspace SSH | [Connect to your workspace over SSH](../user/workspace/ssh.md), [Update, sign out and manage your SSH devices](../user/workspace/ssh-devices.md) |
 | Agent usage | your token spend, by feature, agent and model | [Check prices and usage](../user/agents/usage.md#token-usage-breakdown) |
 | Subscription usage | how much of each subscription window you had left over time, per agent | [See how your own limits moved over time](../user/team/usage-limits.md#see-how-your-own-limits-moved-over-time) |
 | Cloud cost | your share of the deployment's cloud spend | [See running time and cloud cost](../user/workspace/cost.md#see-the-cloud-cost) |
@@ -111,6 +112,7 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 | Follow progress while away from the desk | Chat |
 | Let the AI use an in-house tool | MCP servers (used by sessions) |
 | Drive it from the Claude on my laptop | Outside access → MCP tokens & apps |
+| Connect to my workspace over SSH, or sign a lost computer out | Outside access → Workspace SSH |
 | Find out what the tokens went on | Agent usage |
 | Find out what my workspace costs to run | Cloud cost |
 | I want to know when my workspace was actually running | Running time |
