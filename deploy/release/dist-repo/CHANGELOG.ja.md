@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.59.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.59.0) — 2026-12-19
+
+デプロイメントとテナントでプレビュー機能を有効にすると、メンバーは自分のパソコンから `ssh`・`sftp`・Claude Code Desktop・Codex Desktop で自分のワークスペースに SSH で接続できるようになりました。Discord と Slack の計画のボタンは一緒に届いた計画にだけ効くようになり、ターミナル（CLI）で失われることがあった送信は、届けるか、理由を添えて拒否するようになりました。
+
 ## [0.58.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.58.0) — 2026-12-16
 
 GitLab と Gitea／Forgejo を、Console で GitHub とほぼ同じように使えるようになりました。セッション行でのマージリクエストの状態表示、「課題管理」への一覧表示、コメント、マージ、Issue やマージリクエストからのセッション開始に対応します。デプロイ提供の Bedrock ルートではモデルを選んで残り予算を確認でき、起動中の OpenCode のターミナルに送ったプロンプトが失われる問題も直りました。

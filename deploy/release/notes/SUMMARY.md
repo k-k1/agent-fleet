@@ -13,6 +13,33 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.59.0](0.59.0.md) — 2026-12-19
+
+**CLI pins** — Claude Code 2.1.353 / OpenCode 2.6.5 / Codex 0.179.0 / Copilot 1.0.129 / Antigravity 1.6.1 / Kiro 3.13.0 / Muse 1.5.1-R11278.1
+
+**New / Improved**
+
+- **[ssh]** Workspace SSH (preview): `ssh`, `sftp` and desktop agent apps reach a member's workspace through `af-ssh-helper` over HTTPS, behind a deployment and a tenant switch ([#6183](https://github.com/k-k1/agent-fleet/issues/6183), [#6543](https://github.com/k-k1/agent-fleet/issues/6543), [#6544](https://github.com/k-k1/agent-fleet/issues/6544), [#6545](https://github.com/k-k1/agent-fleet/issues/6545), [#6551](https://github.com/k-k1/agent-fleet/issues/6551), [#6564](https://github.com/k-k1/agent-fleet/issues/6564))
+- **[ssh]** Settings tab with the helper's install command and the member's signed-in devices, and the helper's own releases ([#6546](https://github.com/k-k1/agent-fleet/issues/6546), [#6624](https://github.com/k-k1/agent-fleet/issues/6624), [#6561](https://github.com/k-k1/agent-fleet/issues/6561), [#6562](https://github.com/k-k1/agent-fleet/issues/6562), [#6593](https://github.com/k-k1/agent-fleet/issues/6593))
+- **[watch]** A server error from GitHub, Bitbucket Cloud or Jira Cloud names the `status` watch that waits for recovery ([#5209](https://github.com/k-k1/agent-fleet/issues/5209), [#6532](https://github.com/k-k1/agent-fleet/issues/6532))
+- **[model access]** Say why a used-up provided route made an agent unavailable, everywhere it can be picked ([#6333](https://github.com/k-k1/agent-fleet/issues/6333), [#6428](https://github.com/k-k1/agent-fleet/issues/6428), [#6436](https://github.com/k-k1/agent-fleet/issues/6436))
+- **[overview]** Ready to merge cards leave the lane when the pull request is updated after the verdict ([#6078](https://github.com/k-k1/agent-fleet/issues/6078))
+- **[worktree]** Create a worktree with LFS pointers when some LFS objects cannot be downloaded ([#6041](https://github.com/k-k1/agent-fleet/issues/6041))
+
+**Fixed**
+
+- **[chat bridge]** Plan buttons decide only their own plan, Reject never approves, and a reply right after a rejection is delivered ([#6454](https://github.com/k-k1/agent-fleet/issues/6454), [#6462](https://github.com/k-k1/agent-fleet/issues/6462), [#6483](https://github.com/k-k1/agent-fleet/issues/6483))
+- **[claude]** Stopping a session during a login refresh no longer signs the workspace out ([#6442](https://github.com/k-k1/agent-fleet/issues/6442), [#6447](https://github.com/k-k1/agent-fleet/issues/6447))
+- **[terminal]** OpenCode, Copilot and Kiro sends that could be lost are delivered or refused with the reason ([#6398](https://github.com/k-k1/agent-fleet/issues/6398), [#6432](https://github.com/k-k1/agent-fleet/issues/6432), [#6412](https://github.com/k-k1/agent-fleet/issues/6412), [#6455](https://github.com/k-k1/agent-fleet/issues/6455), [#6456](https://github.com/k-k1/agent-fleet/issues/6456), [#6408](https://github.com/k-k1/agent-fleet/issues/6408), [#6400](https://github.com/k-k1/agent-fleet/issues/6400), [#6431](https://github.com/k-k1/agent-fleet/issues/6431), [#6409](https://github.com/k-k1/agent-fleet/issues/6409))
+- **[opencode]** Late subagent turns are counted once ([#6413](https://github.com/k-k1/agent-fleet/issues/6413), [#6438](https://github.com/k-k1/agent-fleet/issues/6438))
+- **[model access]** Agent pickers under a route restriction offer only runnable agents and flag broken saved defaults ([#6436](https://github.com/k-k1/agent-fleet/issues/6436), [#6449](https://github.com/k-k1/agent-fleet/issues/6449), [#6510](https://github.com/k-k1/agent-fleet/issues/6510))
+- **[issue tracker]** Workflows awaiting approval are not failing, running checks are counted, and GitLab / Gitea reviews list unfetched branches ([#6460](https://github.com/k-k1/agent-fleet/issues/6460), [#6401](https://github.com/k-k1/agent-fleet/issues/6401), [#6402](https://github.com/k-k1/agent-fleet/issues/6402), [#6394](https://github.com/k-k1/agent-fleet/issues/6394))
+- **[schedules]** Saves from an out-of-date view are refused, and slow refreshes no longer undo row actions ([#5492](https://github.com/k-k1/agent-fleet/issues/5492), [#4920](https://github.com/k-k1/agent-fleet/issues/4920))
+- **[memo]** Composer images survive cleanups elsewhere and are kept per tenant ([#5013](https://github.com/k-k1/agent-fleet/issues/5013), [#6468](https://github.com/k-k1/agent-fleet/issues/6468), [#6470](https://github.com/k-k1/agent-fleet/issues/6470), [#6503](https://github.com/k-k1/agent-fleet/issues/6503))
+- **[cleanup]** A copy whose Git or SVN status could not be read is not graded safe; SVN works with `@` in folder names ([#4874](https://github.com/k-k1/agent-fleet/issues/4874), [#6469](https://github.com/k-k1/agent-fleet/issues/6469), [#6481](https://github.com/k-k1/agent-fleet/issues/6481))
+- **[sessions]** No archive before a booked resume, no unrelated runs ticked through a filter, moved auto-runs stay visible ([#5483](https://github.com/k-k1/agent-fleet/issues/5483), [#5729](https://github.com/k-k1/agent-fleet/issues/5729), [#5433](https://github.com/k-k1/agent-fleet/issues/5433))
+- **[console]** Bitbucket closes are not missed, and keyboard focus stays in busy dialogs and moves past reply chips ([#5977](https://github.com/k-k1/agent-fleet/issues/5977), [#5582](https://github.com/k-k1/agent-fleet/issues/5582), [#6323](https://github.com/k-k1/agent-fleet/issues/6323))
+
 ## [0.58.0](0.58.0.md) — 2026-12-16
 
 **CLI pins** — Claude Code 2.1.348 / Codex 0.178.0 / Copilot 1.0.127 / Antigravity 1.5.32 / Cursor 2026.12.15-99da7c2 / Kiro 3.11.0 / rtk 1.4.0
