@@ -418,7 +418,7 @@ const defaultOpencodeChatModel = modelfallback.ChatOpencode
 // assistants: chat is latency-sensitive, agy's distinctive value here is Gemini
 // (its Claude models duplicate the claude backend and are Thinking-only), and
 // Flash is the quota-cheapest choice on the scarce Starter/free plan (docs/log/32
-// Track D). The value is `agy models` display-name syntax; a name the live
+// Track D). The value is a catalog id (`agy models` first column); an id the live
 // catalog no longer lists is dropped at send time (agyChatModel) so a rename
 // upstream degrades to agy's own default instead of a hard error.
 const defaultAgyChatModel = modelfallback.ChatAgy

@@ -486,17 +486,24 @@ func TestCollectFileEdits(t *testing.T) {
 }
 
 // TestPlanAnswerDropsEmbeddedPlan pins the reported "the plan was approved, yet it got a
-// declined badge" (2026-08-31). The CLI now appends the whole approved plan to the
+// declined badge" (2026-08-31). The CLI appends the whole approved plan to the
 // ExitPlanMode tool_result ("## Approved Plan:" + Markdown, 9 KB+ in the wild). The
 // Console badges the card by keyword-matching that text, so a plan whose own prose says
 // 却下 (declined) / やり直し (redo) / "reject" flipped its APPROVAL to declined — and every
 // poll carried a second copy of a plan the Console already holds. Only the verdict header
 // survives.
 func TestPlanAnswerDropsEmbeddedPlan(t *testing.T) {
+	// The second header is what 2.1.352 and later write over a plan the user edited before approving.
+	for _, header := range []string{"## Approved Plan:", "## Approved Plan (edited by user):"} {
+		t.Run(header, func(t *testing.T) { testPlanAnswerDropsEmbeddedPlan(t, header) })
+	}
+}
+
+func testPlanAnswerDropsEmbeddedPlan(t *testing.T, header string) {
 	result := "User has approved your plan. You can now start coding. Start with updating your todo list if applicable\\n\\n" +
 		"Your plan has been saved to: /var/lib/af/claude/plans/immutable-dazzling-babbage.md\\n" +
 		"You can refer back to it if needed during implementation.\\n\\n" +
-		"## Approved Plan:\\n# フロービルダー UI の移植\\n\\n## 非目標\\n- 前回の案は却下。途中で中止はしない。\\n"
+		header + "\\n# フロービルダー UI の移植\\n\\n## 非目標\\n- 前回の案は却下。途中で中止はしない。\\n"
 	lines := [][]byte{
 		[]byte(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p1","name":"ExitPlanMode","input":{"plan":"# フロービルダー UI の移植"}}]}}`),
 		[]byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p1","content":"` + result + `"}]}}`),

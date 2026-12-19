@@ -202,8 +202,8 @@ func agyRecommendIDs(v visibility) []string {
 	return v.ids(session.KindAgy, modelChoiceIDs(agyModels()))
 }
 
-// agyNamedModel resolves a fixed agy model NAME (defaultAgyChatModel, a display name) to the id
-// the live catalog lists it under. agy ≥1.1.19 lists "<id>\t<display name>"
+// agyNamedModel resolves a fixed agy model NAME (defaultAgyChatModel, a catalog id; an override may
+// be a display name) to the id the live catalog lists it under. agy ≥1.1.19 lists "<id>\t<display name>"
 // (gemini-3.5-flash-medium / "Gemini 3.5 Flash (Medium)"), and the run path passes only
 // catalog ids as --model (agyChatModel) — so answering with the display name showed "Gemini 3.5
 // Flash (Medium)" while the CLI default ran (#972 review, round 2). A readable catalog without
