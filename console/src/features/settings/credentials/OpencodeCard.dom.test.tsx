@@ -17,6 +17,7 @@ const toast = vi.fn();
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 const { OpencodeCard } = await import("./OpencodeCard.tsx");
+const { t } = await import("../../../lib/i18n/index.ts");
 const { setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
 
 // An unrestricted policy: every route opencode can run on is allowed.
@@ -407,5 +408,74 @@ describe("OpencodeCard pill on the own route", () => {
   it("does not read connected when the Agent does not send custom_servable", async () => {
     await mountOwn({});
     expect(pillOn()).toBe(false);
+  });
+});
+
+// The sign-in finishes in another tab; the card must notice without a modal reopen.
+describe("OpencodeCard account sign-in wait", () => {
+  const startFlow = async (reload: () => void) => {
+    api.mockImplementation((path: string) =>
+      Promise.resolve(path.endsWith("/oauth/start") ? { url: "https://x.test/device?user_code=AAAA-BBBB", flow_id: "f1", user_code: "AAAA-BBBB" } : {}),
+    );
+    setSettings({ ...settingsDefaults, opencodeCatalog: "zen" });
+    await mount({}, reload);
+    const signIn = [...host!.querySelectorAll<HTMLButtonElement>("button.p-opt")].find((b) =>
+      b.textContent?.includes(t("agents.oc_account_connect")),
+    )!;
+    await act(async () => signIn.click());
+  };
+  const polls = () => apiJSON.mock.calls.filter((c) => c[0] === "api/connections/opencode/oauth/poll").length;
+
+  it("polls at once when the window regains focus, and ends the wait on connected", async () => {
+    const reload = vi.fn();
+    apiJSON.mockImplementation(() => Promise.resolve({ status: "pending", connected: false }));
+    await startFlow(reload);
+    expect(host!.textContent).toContain(t("git.oauth_waiting"));
+    apiJSON.mockImplementation(() => Promise.resolve({ status: "complete", connected: true }));
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(polls()).toBe(1);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(host!.textContent).not.toContain(t("git.oauth_waiting"));
+  });
+
+  it("says so after repeated poll failures instead of waiting silently", async () => {
+    apiJSON.mockImplementation(() => Promise.resolve({ error: { code: "oauth_poll_failed", message: "x" } }));
+    await startFlow(() => {});
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+    }
+    expect(host!.textContent).toContain(t("agents.oc_account_poll_error"));
+  });
+
+  it("shares one request between overlapping focus events", async () => {
+    let release: (v: unknown) => void = () => {};
+    apiJSON.mockImplementation(() => new Promise((r) => (release = r)));
+    await startFlow(() => {});
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(polls()).toBe(1);
+    await act(async () => release({ status: "pending" }));
+  });
+
+  it("ignores a response that lands after the attempt was cancelled", async () => {
+    const reload = vi.fn();
+    // Only the poll hangs; the cancel call that follows must not replace its resolver.
+    let release: (v: unknown) => void = () => {};
+    apiJSON.mockImplementationOnce(() => new Promise((r) => (release = r)));
+    await startFlow(reload);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    const cancel = [...host!.querySelectorAll("button")].find((b) => b.textContent === t("common.cancel"))!;
+    await act(async () => cancel.click());
+    await act(async () => release({ status: "complete", connected: true }));
+    expect(reload).not.toHaveBeenCalled();
   });
 });
