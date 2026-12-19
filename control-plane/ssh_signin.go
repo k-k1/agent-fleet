@@ -182,6 +182,7 @@ func (a *sshSigninAPI) gate(method string, h http.HandlerFunc) http.HandlerFunc 
 			http.NotFound(w, r)
 			return
 		}
+		warnSSHForwardedWithoutHops(r)
 		if r.Method != method {
 			w.Header().Set("Allow", method)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

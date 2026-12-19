@@ -49,7 +49,7 @@ Connections follow the tenant's rules for sign-in providers and allowed networks
 
 Turning the switch off or removing the member closes open connections. Changing the allowed networks closes a connection only when its address is no longer allowed by the rule after the change.
 
-The address it checks is the one the deployment sees for the member's computer. A rule that cannot be read or parsed refuses, and no role is exempt, a deployment administrator included. A member whose computer is outside the allowed networks gets `not allowed`, and the approval page says `Cannot allow this`. That page says the same when the sign-in provider or the switch is the reason.
+The address it checks is the one the deployment sees for the member's computer. That address, and the "last address" of each device in the Console, are right only when the deployment's `AF_TRUSTED_PROXY_HOPS` equals the number of proxies in front of the Control Plane. If it is too low, every device shows the proxy's address (usually `127.0.0.1`) and a network rule matches the proxy, not the member. Ask the deployment administrator to check it ([Pass the real client address](../../operate/secure/workspace-ssh.md#what-the-proxy-in-front-must-do)). A rule that cannot be read or parsed refuses, and no role is exempt, a deployment administrator included. A member whose computer is outside the allowed networks gets `not allowed`, and the approval page says `Cannot allow this`. That page says the same when the sign-in provider or the switch is the reason.
 
 ## The idle-stop hold
 

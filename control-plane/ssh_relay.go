@@ -194,6 +194,7 @@ func (a *sshRelayAPI) mount(mux *http.ServeMux) {
 				http.NotFound(w, r)
 				return
 			}
+			warnSSHForwardedWithoutHops(r)
 			if r.Method != route.method {
 				w.Header().Set("Allow", route.method)
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

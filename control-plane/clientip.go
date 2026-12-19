@@ -16,11 +16,13 @@ package main
 
 import (
 	"context"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -212,6 +214,24 @@ func withClientIP(next http.Handler) http.Handler {
 func clientIPFrom(ctx context.Context) clientIPInfo {
 	info, _ := ctx.Value(clientIPKey{}).(clientIPInfo)
 	return info
+}
+
+// sshForwardedWarned is set by the first SSH request that carried X-Forwarded-For while no
+// proxy was declared.
+var sshForwardedWarned atomic.Bool
+
+// warnSSHForwardedWithoutHops logs, once per process, that an SSH route was reached through a
+// proxy the deployment has not declared. With hops=0 every caller is recorded as the proxy, so the
+// devices list shows one address for everybody and the tenant's allowed-networks rule matches the
+// proxy. It is a log line and not a refusal: a direct client may send the header too. The line
+// names neither the address nor the header, which a client chooses.
+func warnSSHForwardedWithoutHops(r *http.Request) {
+	if trustedProxyHops > 0 || !clientIPFrom(r.Context()).Forwarded || !sshForwardedWarned.CompareAndSwap(false, true) {
+		return
+	}
+	log.Printf("ssh: a request carried X-Forwarded-For while AF_TRUSTED_PROXY_HOPS is 0, so Workspace SSH " +
+		"records the proxy's address as the client (last address, allowed networks); set " +
+		"AF_TRUSTED_PROXY_HOPS to the number of proxies in front of the Control Plane (guide: operate/secure/workspace-ssh)")
 }
 
 // parseCIDRList normalizes an operator-entered list into prefixes. A bare address
