@@ -43,8 +43,10 @@ var planResultLiterals = []string{
 	"User has approved your plan",
 	// Start of the plan body embedded in an approval result (planAnswerHead /
 	// PLAN_BODY_MARKER). Lose track of it and the plan body flows into the badge decision,
-	// reproducing the wrong-badge failure.
-	"## Approved Plan:",
+	// reproducing the wrong-badge failure. From 2.1.352 only an edited plan is embedded, and
+	// the binary holds this header without its "## " and colon (measured in 2.1.352 and
+	// 2.1.353), so the literal is the words alone.
+	"Approved Plan (edited by user)",
 	// The rejection side. The Console's reject button is an interrupt (Escape), so the
 	// verdict is left in this shape.
 	"Request interrupted by user for tool use",

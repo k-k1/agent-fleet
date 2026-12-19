@@ -179,8 +179,13 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 				}
 			}
 		}
+		// Seen once on CI (2.1.353) and not in four local runs of the same version: say what the
+		// transcript held, so the next red run tells a slow write from a changed record.
+		lines, path, matched := claude.TranscriptRead(sid)
 		t.Fatalf("the %s plan's call (%q) does not read as open while its dialog is up: the chat's plan buttons "+
-			"type nothing once the permission prompt is recorded", which, id)
+			"type nothing once the permission prompt is recorded\nsid=%s\ntranscripts=%q\nread=%s (%d records)\n"+
+			"records mentioning ExitPlanMode:\n%s\npane:\n%s",
+			which, id, sid, matched, path, len(lines), planRecordDump(lines), tmuxx.CapturePane(tn))
 		return ""
 	}
 	first := openCall("first")
@@ -336,9 +341,10 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 			"live text (this is the 2026-08-31 regression again):\n  %q",
 			v, outcome)
 	}
-	// If the form that appends the plan body to the approval result (`## Approved Plan:`)
-	// switches to a different marker, the body flows into the verdict and the badge goes
-	// wrong. Watch for it by requiring no plan to remain after the head is cut off.
+	// If the form that appends the plan body to the approval result (`## Approved Plan:`, from
+	// 2.1.352 only for an edited plan, as `## Approved Plan (edited by user):`) switches to a
+	// different marker, the body flows into the verdict and the badge goes wrong. Watch for it
+	// by requiring no plan to remain after the head is cut off.
 	if body := strings.TrimSpace(part.Plan); body != "" && strings.Contains(outcome, body) {
 		t.Errorf("the outcome text still carries the whole plan body = the embedded marker changed. "+
 			"Realign planAnswerHead / PLAN_BODY_MARKER with the live text:\n  %q", outcome)

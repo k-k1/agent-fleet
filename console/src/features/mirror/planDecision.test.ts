@@ -51,6 +51,19 @@ describe("isApproved / isRejected", () => {
     expect(planOutcome(approvalWith(plan), true)).toBe("approved");
   });
 
+  // 2.1.352 and later (captured from 2.1.353) append the plan only when the user edited it, under
+  // a header with "(edited by user)" between "Approved Plan" and the colon.
+  it("ignores an edited plan the CLI embeds in the result", () => {
+    const edited =
+      "User has approved your plan. You can now start coding. Start with updating your todo list if applicable\n\n" +
+      "Your plan has been saved to: /var/lib/af/claude/plans/p.md\n" +
+      "You can refer back to it if needed during implementation.\n\n" +
+      "## Approved Plan (edited by user):\n# Plan\n\n- Edited by the reviewer: do not reject this; refine nothing.\n";
+    expect(outcomeHead(edited)).not.toContain("Edited by the reviewer");
+    expect(isRejected(edited)).toBe(false);
+    expect(planOutcome(edited, false)).toBe("approved");
+  });
+
   it("still reads a rejection whose feedback mentions approval words", () => {
     // The reject side carries the user's feedback; the verdict is the header, as always.
     expect(planOutcome("[Request interrupted by user for tool use]\nyes, but split it first", false)).toBe("rejected");
