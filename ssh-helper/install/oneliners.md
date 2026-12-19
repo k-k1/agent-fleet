@@ -40,7 +40,7 @@ downloaded, written or run. A failed download (a 404, a refused redirect, a drop
 leaves `sh` with nothing to run; `curl` prints the error, but the pipeline's own exit status is
 `sh`'s, so read the message rather than `$?`.
 
-`--retry 3 --retry-delay 2` makes `curl` try again after an HTTP 408, 429 or 5xx, and after a
+`--retry 3 --retry-delay 2` makes `curl` try again after an HTTP 408, 429, 500, 502, 503 or 504 (not every 5xx, and the list differs a little between curl versions; the installer's own loop below retries all of them), and after a
 DNS or connect timeout. It does not retry a connection that was reset; run the command again (it
 is safe to run as often as you like), or use the download-first form below. **Do not add
 `--max-time`, `--retry-all-errors` or other options that can end a transfer halfway to this
@@ -108,8 +108,8 @@ install forever. A 404, a refused redirect to http, a certificate that is not tr
 failed check (signature, size, sha256) are final and never retried. A failed run says how many
 attempts were made and names the URL it asked for, not where a redirect led.
 `AF_SSH_HELPER_RETRY_DELAY` changes the first wait and `AF_SSH_HELPER_DOWNLOAD_TIMEOUT` the time
-limit of an attempt (both in seconds, plain numbers of at most 3 and 4 digits; anything else is
-ignored).
+limit of an attempt (both in seconds, plain decimal numbers of at most 3 and 4 digits, a leading
+zero is ignored: `08` is 8; anything else is ignored).
 
 If the command says the signature does not match, a release may be being published at that
 moment (the channel's files are replaced one after another); run it again after a minute.

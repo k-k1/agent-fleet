@@ -328,10 +328,9 @@ func TestInstallDoesNotRetryAnUntrustedCertificate(t *testing.T) {
 	needShellTools(t)
 	other := newFixture(t) // its CA is not the one that signed f's certificate
 	eachInstaller(t, func(t *testing.T, f *fixture, in installer) {
-		if runtime.GOOS == "windows" && in.name == "install.ps1" {
-			t.Skip("Windows trusts the certificate through its store, which the test adds it to")
-		}
-		r := in.run(t, f, "SSL_CERT_FILE="+other.caFile, "CURL_CA_BUNDLE="+other.caFile)
+		// f's certificate is the one the test trusts (in Windows' store, or by the CA file);
+		// the channel is moved to the other server, whose certificate nothing trusts.
+		r := in.run(t, f, "AF_SSH_HELPER_CHANNEL="+other.Channel)
 		r.refused(t)
 		if !strings.Contains(r.out, "1 attempt)") || strings.Contains(r.out, "trying again") {
 			t.Errorf("a certificate refusal was retried:\n%s", r.out)
@@ -366,7 +365,7 @@ func TestInstallRefusalOfAnHTTPRedirectDoesNotShowTheTarget(t *testing.T) {
 func TestInstallIgnoresUnusableRetrySettings(t *testing.T) {
 	needShellTools(t)
 	eachInstaller(t, func(t *testing.T, f *fixture, in installer) {
-		for _, v := range []string{"99999999999999999999", "abc", "-5"} {
+		for _, v := range []string{"99999999999999999999", "abc", "-5", "09999", "0"} {
 			f.clearHits()
 			f.resetFirst(1, false)
 			r := in.run(t, f, "AF_SSH_HELPER_RETRY_DELAY="+v, "AF_SSH_HELPER_DOWNLOAD_TIMEOUT="+v)
@@ -427,6 +426,30 @@ func TestInstallPSOneLinerThroughAReleaseAssetRedirect(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(r.dir, "af-ssh-helper.exe")); err != nil {
 			t.Errorf("not installed: %v", err)
+		}
+	})
+}
+
+// A leading zero is not octal: "08" is eight seconds (dash's arithmetic reads it as an illegal
+// octal number and stopped the install after the first failure, without a word), and "000" is no
+// wait at all. The time limit takes the same spelling.
+func TestInstallReadsALeadingZeroAsDecimal(t *testing.T) {
+	needShellTools(t)
+	eachInstaller(t, func(t *testing.T, f *fixture, in installer) {
+		for _, c := range []struct{ delay, timeout, want string }{
+			{"08", "0030", "trying again in 8s"},
+			{"000", "0300", "trying again in 0s"},
+		} {
+			f.clearHits()
+			// One refusal by the server, announced the same way by both installers, costs one wait.
+			f.firstOnly("/ch/manifest.json", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) })
+			r := in.run(t, f, "AF_SSH_HELPER_RETRY_DELAY="+c.delay, "AF_SSH_HELPER_DOWNLOAD_TIMEOUT="+c.timeout)
+			if r.err != nil {
+				t.Errorf("delay %q, timeout %q broke the install: %v\n%s", c.delay, c.timeout, r.err, r.out)
+			}
+			if !strings.Contains(r.out, c.want) {
+				t.Errorf("delay %q: want %q in the output:\n%s", c.delay, c.want, r.out)
+			}
 		}
 	})
 }

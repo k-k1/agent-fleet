@@ -68,6 +68,13 @@ is_hex64() { [ "${#1}" -eq 64 ] && case $1 in *[!0-9a-f]*) return 1 ;; esac; }
 is_number() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
 # A number of at most $2 digits: what a setting that is multiplied or put into a command may be.
 is_short_number() { is_number "$1" && [ "${#1}" -le "$2" ]; }
+# Drops the leading zeros of a plain number, so that "08" is eight and not an illegal octal number
+# in the arithmetic of a shell that reads a leading zero as octal ("010" is ten here, too).
+decimal() {
+  d=$1
+  while [ "${#d}" -gt 1 ] && [ "${d#0}" != "$d" ]; do d=${d#0}; done
+  printf '%s\n' "$d"
+}
 is_semver() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; }
 
 # True when pre-release $1 sorts before pre-release $2 (semver 2.0.0 section 11: identifiers
@@ -126,8 +133,11 @@ main() {
   DIR="${AF_SSH_HELPER_DIR:-$HOME/.local/bin}"
   retry_delay=${AF_SSH_HELPER_RETRY_DELAY:-2}
   is_short_number "$retry_delay" 3 || retry_delay=2
+  retry_delay=$(decimal "$retry_delay")
   max_time=${AF_SSH_HELPER_DOWNLOAD_TIMEOUT:-300}
-  is_short_number "$max_time" 4 && [ "$max_time" -gt 0 ] || max_time=300
+  is_short_number "$max_time" 4 || max_time=300
+  max_time=$(decimal "$max_time")
+  [ "$max_time" -gt 0 ] || max_time=300
 
   case "$KEY$CHANNEL" in
     *@@*) die "this copy has no release key or channel filled in; use the installer published with a release" ;;
