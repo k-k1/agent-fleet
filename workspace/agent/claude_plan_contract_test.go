@@ -24,6 +24,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"os"
@@ -179,13 +180,27 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 				}
 			}
 		}
-		// Seen once on CI (2.1.353) and not in four local runs of the same version: say what the
-		// transcript held, so the next red run tells a slow write from a changed record.
+		// Red twice on CI with 2.1.353 and never in local runs of the same version. The first
+		// diagnosis showed 50 records, short of the second API round that makes the call, so the
+		// outline below and a longer wait tell a late transcript write from one that never comes.
 		lines, path, matched := claude.TranscriptRead(sid)
+		pane := tmuxx.CapturePane(tn)
+		late := "still absent"
+		for ; time.Since(up) < 70*time.Second; time.Sleep(500 * time.Millisecond) {
+			var c claude.PlanCall
+			for _, ln := range claude.TranscriptLines(sid) {
+				c.Add(ln)
+			}
+			if c.Latest != "" {
+				late = fmt.Sprintf("call %s appeared", c.Latest)
+				break
+			}
+		}
+		late = fmt.Sprintf("%s %s after the dialog was seen", late, time.Since(up).Round(100*time.Millisecond))
 		t.Fatalf("the %s plan's call (%q) does not read as open while its dialog is up: the chat's plan buttons "+
-			"type nothing once the permission prompt is recorded\nsid=%s\ntranscripts=%q\nread=%s (%d records)\n"+
-			"records mentioning ExitPlanMode:\n%s\npane:\n%s",
-			which, id, sid, matched, path, len(lines), planRecordDump(lines), tmuxx.CapturePane(tn))
+			"type nothing once the permission prompt is recorded\n%s\nsid=%s\ntranscripts=%q\nread=%s (%d records)\n"+
+			"records at the 10s mark:\n%s\nrecords mentioning ExitPlanMode:\n%s\npane:\n%s",
+			which, id, late, sid, matched, path, len(lines), transcriptOutline(lines), planRecordDump(lines), pane)
 		return ""
 	}
 	first := openCall("first")
@@ -423,6 +438,37 @@ func waitPlanMenuGone(tn string, d time.Duration) bool {
 // help - the new shape is the half that does. The prompt this test sends is synthetic (notes.txt
 // containing "tmux"), so the records carry nothing worth withholding from the run log; they are
 // cut to a readable size instead.
+// transcriptOutline lists each record by type, time and size, with the tools an assistant record
+// calls: enough to see where a transcript stopped without printing the prompts it carries.
+func transcriptOutline(lines [][]byte) string {
+	var b strings.Builder
+	for i, ln := range lines {
+		var ev struct {
+			Type      string `json:"type"`
+			Timestamp string `json:"timestamp"`
+			Message   struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		_ = json.Unmarshal(ln, &ev)
+		var blocks []struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(ev.Message.Content, &blocks)
+		var parts []string
+		for _, bl := range blocks {
+			if bl.Name != "" {
+				parts = append(parts, bl.Type+":"+bl.Name)
+			} else {
+				parts = append(parts, bl.Type)
+			}
+		}
+		fmt.Fprintf(&b, "  #%d %s %s %dB %s\n", i, ev.Type, ev.Timestamp, len(ln), strings.Join(parts, ","))
+	}
+	return b.String()
+}
+
 func planRecordDump(lines [][]byte) string {
 	const (
 		maxRecords = 5
