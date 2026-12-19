@@ -21,6 +21,7 @@ ECS デプロイメントの任意機能をスタックパラメータで有効�
 | `WorkspaceDekRandom` | `30-ingress` | ホームごとに別のキーを持たせる（KMS のときだけ） |
 | `McpEnabled` / `McpOAuth` | `30-ingress` | `/mcp` を公開し、外のクライアントを OAuth でサインインさせる |
 | `Ssh` | `30-ingress` | デプロイメントで Workspace SSH を有効にする（テナントごとの有効化も必要） |
+| `SshHelperMin` / `SshHelperLatest` | `30-ingress` | ヘルパーのバージョンの任意設定。これより古いヘルパーを拒否する、最新のバージョンを案内する（どちらも通常は空） |
 | `McpCatalog` | `30-ingress` | MCP カタログを無効にする（`off`。デフォルトは有効）。更新のときに `update.sh --mcp-catalog off` で設定する（[MCP カタログ](../secure/mcp.ja.md#mcp-カタログ)） |
 | `ProvidedRoutes` | `30-ingress` | デプロイメントが費用を持つ Bedrock を、予算の中でメンバーに使わせる（受け入れの確認用） |
 | タイマー、GitHub サインイン、外部のエンジン | `30-ingress` | Control Plane の時間の設定、GitHub でのサインインの追加の設定、LAN や別のデプロイメントのエンジン |
@@ -152,6 +153,8 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 ```
 
 `Ssh=on` は Control Plane のタスクに `AF_SSH=1` を足すだけで、ほかは変わりません。オフ（デフォルト）なら何も変わりません。サインイン、デバイス登録、リレーが使えるようになりますが、テナントが Console の自分のスイッチで有効にするまで、誰も接続できません。このスタックの公開 URL は常に `https` で、SSH が必要とする条件を満たすため、ほかの設定は不要です。Workspace 側も設定は不要です。Control Plane が Workspace ごとに設定します。パラメータの詳細は `deploy/aws/ecs/cfn/PARAMETERS.md` にあります。
+
+任意のパラメータが 2 つあり、`1.4.0` のようなセマンティックバージョンを指定します。デフォルトは空で、空ならタスクには何も加わりません。`SshHelperLatest` は、最新のヘルパーのバージョンをメンバーに案内するだけです（ヒントであり、拒否はしません）。`SshHelperMin` は、そのバージョンより古いヘルパーを Control Plane にすべて拒否させます。空のままにしてください。上げるのは、古いヘルパーに脆弱性があるときか、古いワイヤ形式をやめるときだけで、メンバーに告知してから、`af-ssh-helper update` が使える状態で行います。Control Plane のバージョンとは連動しません。構文がセマンティックバージョンでない値は、CloudFormation が拒否します。前後の空白も拒否します（Control Plane は空白を取り除いて受け付けます）。確認するのは構文だけで、書式が正しいだけで高すぎる最低バージョンは見分けられません。また、主・副・パッチのどれかが符号なし 64 ビット整数に収まらない値はスタックを通り、そのあと Control Plane が警告を出して、その変数だけを無視します。詳しくは[Agent Fleet が受け付けるヘルパーのバージョンを伝える](../run/ssh-helper.ja.md#agent-fleet-が受け付けるヘルパーのバージョンを伝える)にあります。
 
 ## 提供ルートを使う
 

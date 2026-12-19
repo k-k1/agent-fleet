@@ -21,6 +21,7 @@ A targeted `30-ingress` deployment replaces the Control Plane service and change
 | `WorkspaceDekRandom` | `30-ingress` | Give each home a key of its own (KMS only) |
 | `McpEnabled` / `McpOAuth` | `30-ingress` | Serve `/mcp` and let outside clients sign in with OAuth |
 | `Ssh` | `30-ingress` | Turn on Workspace SSH for the deployment (each tenant also opts in) |
+| `SshHelperMin` / `SshHelperLatest` | `30-ingress` | Optional helper versions: refuse helpers below one, announce the newest (both empty normally) |
 | `McpCatalog` | `30-ingress` | Turn the MCP catalog off (`off`; on by default), set on the update itself with `update.sh --mcp-catalog off` ([The MCP catalog](../secure/mcp.md#the-mcp-catalog)) |
 | `ProvidedRoutes` | `30-ingress` | Let members use Bedrock the deployment pays for, within budgets (acceptance only) |
 | Timers, GitHub sign-in, outside engines | `30-ingress` | The Control Plane's timers, extra settings for GitHub sign-in, engines on your LAN or in another deployment |
@@ -152,6 +153,8 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 ```
 
 `Ssh=on` adds `AF_SSH=1` to the Control Plane task and changes nothing else; `off` (the default) leaves the task as it is. It switches on the sign-in, device registration and relay, but nobody can connect until a tenant opts in with its own switch in the Console. The stack's public URL is always `https`, which SSH needs, so no other setting is required. Workspaces need nothing: the Control Plane configures each one itself. The parameter details are in `deploy/aws/ecs/cfn/PARAMETERS.md`.
+
+Two optional parameters take a semantic version such as `1.4.0` and are empty by default; empty adds nothing to the task. `SshHelperLatest` only announces the newest helper to members (a hint, never a refusal). `SshHelperMin` makes the Control Plane refuse every helper below that version, so leave it empty: raise it only for a vulnerability in older helpers or when an old wire format is dropped, after you have told members and while `af-ssh-helper update` works for them. It is not tied to the Control Plane version. CloudFormation refuses a value whose syntax is not a semantic version, and it refuses spaces around it, which the Control Plane would strip. It checks syntax only: it cannot tell that a well-formed minimum is too high, and a major, minor or patch number that does not fit in an unsigned 64-bit integer passes the stack and is then ignored by the Control Plane with a warning (that variable only). See [Tell Agent Fleet which helper versions to accept](../run/ssh-helper.md#tell-agent-fleet-which-helper-versions-to-accept).
 
 ## Use provided routes
 

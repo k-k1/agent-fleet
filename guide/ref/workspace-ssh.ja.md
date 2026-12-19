@@ -135,15 +135,15 @@ Control Plane 自身の拒否の本文は `{"error":"<code>"}` です。例外�
 | 変数 | 場所 | 意味 |
 |---|---|---|
 | `AF_SSH` | Control Plane | ちょうど `1` で、サインイン、端末、中継、テナントのスイッチを提供します。`https` の `PUBLIC_BASE_URL` が必要で、満たさないと何も提供せず、Control Plane が理由をログに出します。ECS では `30-ingress` スタックの `Ssh` パラメーターです（`Ssh=on`、[Workspace SSH を有効にする](../operate/aws-ecs/options.ja.md#workspace-ssh-を有効にする)）。Compose と Kubernetes では `.env.example` と `cp.env` にコメントアウトされた行があり、ネイティブランチャーは値をそのまま渡します。 |
-| `AF_SSH_HELPER_MIN` | Control Plane | 受け付けるヘルパーの最低バージョンです。通常は未設定で、何も拒否されません。 |
-| `AF_SSH_HELPER_LATEST` | Control Plane | 最新のヘルパーのバージョンで、案内として伝えます。拒否はしません。 |
+| `AF_SSH_HELPER_MIN` | Control Plane | 受け付けるヘルパーの最低バージョンで、セマンティックバージョンです。通常は未設定で、何も拒否されません。Control Plane のバージョンとは連動しません。ECS では `SshHelperMin` パラメーターです。 |
+| `AF_SSH_HELPER_LATEST` | Control Plane | 最新のヘルパーのバージョンで、セマンティックバージョンです。案内として伝えるだけで、拒否はしません。ECS では `SshHelperLatest` パラメーターです。 |
 | `AF_MEMBER_ORIGIN_KEY_VERSION` | Control Plane | メンバー発信の署名鍵のバージョンです。`0` で署名が無効になり、SSH はすべてのストリームを拒否します。未設定なら `1` です。 |
 | `AF_WS_SSH`、`AF_WS_INCARNATION` | ワークスペース | Control Plane が、起動する各ワークスペースに、どのランタイムでも設定します。`AF_WS_SSH=1` で Agent が SSH エンドポイントを提供します。設定しないでください。 |
 | `AF_WS_SSHD`、`AF_WS_SSH_DIR` | ワークスペース | `sshd` のバイナリと状態フォルダーの Agent のデフォルトです。設定しないでください。 |
 | `AF_SSH_HELPER_UPDATE_URL` | メンバーのパソコン | 組み込みのチャンネルの代わりに `update` が読む `manifest.json` の HTTPS アドレスです。 |
 | `AF_SSH_HELPER_CHANNEL`、`AF_SSH_HELPER_FILES`、`AF_SSH_HELPER_DIR`、`AF_SSH_HELPER_ALLOW_PRERELEASE`、`AF_SSH_HELPER_ALLOW_DOWNGRADE`、`AF_SSH_HELPER_ADD_TO_PATH` | メンバーのパソコン | インストーラーが読みます。マニフェストとファイルの場所、インストール先、リリース候補や古いバージョンを受け入れるか、Windows で `PATH` に追加するかを指定します。 |
 
-`AF_SSH_HELPER_MIN` と `AF_SSH_HELPER_LATEST` は、ECS スタックやネイティブランチャーのパラメーターではありません。当面は Control Plane の通常の変数で、Compose の `.env` と Kubernetes の `cp.env` が Control Plane に渡します（#6564 で追跡）。
+`AF_SSH_HELPER_MIN` と `AF_SSH_HELPER_LATEST` は任意で、デフォルトは空です。どのデプロイメントも、代わりに設定してはくれません。ECS スタックには `SshHelperMin` と `SshHelperLatest` というパラメーターがあり（空ならタスクには何も加わりません）、Compose の `.env.example` と Kubernetes の `cp.env` にはコメントアウトした行があります。ネイティブランチャーは、設定されていればそのまま渡します。AWS EC2 single のテンプレートには渡す仕組みがないため、インスタンス上の `.env` に書きます。Control Plane は、値の前後の空白を取り除いたあと、主・副・パッチの数値がそれぞれ符号なし 64 ビット整数に収まる厳密なセマンティックバージョンだけを受け付けます。それ以外の値は、警告をログに出して、その変数だけを無視します。不正な `AF_SSH_HELPER_MIN` からは最低バージョンを設定せず、不正な `AF_SSH_HELPER_LATEST` は案内しません。隣にある有効な設定は、そのまま効きます（有効な最低バージョンは、古いヘルパーを拒否します）。書式を確認するのは ECS のパラメーターだけで、確認するのは構文だけです。値の前後の空白は拒否します（Control Plane は取り除きます）。64 ビットに収まらない数値は通り、Control Plane が無視します。設定する場所と、最低バージョンを上げるときの注意は、[Agent Fleet が受け付けるヘルパーのバージョンを伝える](../operate/run/ssh-helper.ja.md#agent-fleet-が受け付けるヘルパーのバージョンを伝える)にあります。
 
 ## Console の端末の一覧
 

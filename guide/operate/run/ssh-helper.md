@@ -78,4 +78,16 @@ Leave `AF_SSH_HELPER_MIN` unset. Nothing is refused then, which is the normal st
 
 Wire changes are additive. A change that is not keeps the old form accepted for one release at least, so that an old helper is refused with `helper_too_old` and not with a signature error.
 
-Where to set them: the two variables are not parameters of the ECS stack or the native launcher yet, so for now they are plain environment variables of the Control Plane. In Docker Compose put them in `.env`, which reaches the Control Plane. In Kubernetes put them in the overlay's `cp.env`. Recreate or roll the Control Plane afterwards. The ECS stack and the native package have no place for them yet ([Workspace SSH reference](../../ref/workspace-ssh.md#environment-variables)).
+Where to set them depends on the deployment. Both are empty unless you set them, and a deployment that sets neither behaves as before.
+
+| Deployment | How |
+|---|---|
+| ECS | The `SshHelperMin` and `SshHelperLatest` parameters of the `30-ingress` stack ([Turn on Workspace SSH](../aws-ecs/options.md#turn-on-workspace-ssh)). Empty adds nothing to the task. |
+| Docker Compose | Remove the comment from `AF_SSH_HELPER_MIN` or `AF_SSH_HELPER_LATEST` in `.env` and give it a value, then recreate the Control Plane with `docker compose up -d`. |
+| AWS EC2 single | Add them to the `.env` on the instance (`/srv/agent-fleet/current/.env`) as for Docker Compose; the template has no parameter for them. |
+| Kubernetes | Remove the comment from the line in the overlay's `cp.env` and give it a value, then apply the overlay again with `kubectl apply -k <overlay>` and wait for the Control Plane's rollout to finish. A rollout restart alone is not enough: the overlay generates the ConfigMap with a name that depends on its content, so only a new apply points the Deployment at the changed `cp.env`. |
+| Native package | Export them in the environment of the `af` launcher; it passes them to the Control Plane when they are set. |
+
+What the Control Plane does with each value, one variable at a time (a bad value never affects the other variable): it trims the spaces around the value, then accepts it only as a strict semantic version whose major, minor and patch numbers each fit in an unsigned 64-bit integer. Anything else is logged as a warning and ignored, so `AF_SSH_HELPER_MIN` enforces no minimum and `AF_SSH_HELPER_LATEST` announces nothing. A typo that is not a version therefore refuses nobody and does nothing, and a valid version with spaces around it takes effect without any warning. Only the ECS stack checks the format, and it checks syntax only: it refuses spaces, but it accepts a number that does not fit in 64 bits (a slipped digit, say), which the Control Plane then ignores with a warning. Elsewhere, and for that case, read the Control Plane's log after the restart if a setting seems to have no effect.
+
+A well-formed `AF_SSH_HELPER_MIN` that is too high is not detected anywhere. It refuses every helper below it, and if it is above the newest published helper, `update` cannot get a member past it: the operator has to lower or remove the setting and apply it again (on Kubernetes, `kubectl apply -k` and wait for the rollout). See the [Workspace SSH reference](../../ref/workspace-ssh.md#environment-variables).
