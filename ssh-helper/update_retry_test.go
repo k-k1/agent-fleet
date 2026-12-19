@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -534,9 +536,11 @@ func TestPlainCauseDropsAddresses(t *testing.T) {
 			Err: os.NewSyscallError("wsarecv", syscall.Errno(10054))}, "read: wsarecv: "},
 		"ipv6 dial": {&net.OpError{Op: "dial", Net: "tcp", Addr: v6, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, "dial: connect: "},
 		"dns": {&net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "example.invalid", Server: "10.0.0.53:53"}},
-			"dial: lookup example.invalid: no such host"},
-		"address in plain text": {errors.New("proxy 10.1.2.3:8080 said no, then [2001:db8::1]:443 did"), "proxy <address> said no, then <address> did"},
-		"end of stream":         {errors.New("EOF"), "EOF"},
+			"dial: lookup: no such host"},
+		"bare ipv6 and host:port": {errors.New("tried 2001:db8::1 then mirror.corp.example:8443, then ::1"), "tried <address> then <address>, then <address>"},
+		"lookup keeps no name":    {&net.DNSError{Err: "no such host", Name: "mirror.corp.example", Server: "10.0.0.53:53"}, "lookup: no such host"},
+		"address in plain text":   {errors.New("proxy 10.1.2.3:8080 said no, then [2001:db8::1]:443 did"), "proxy <address> said no, then <address> did"},
+		"end of stream":           {errors.New("EOF"), "EOF"},
 	}
 	for name, tc := range cases {
 		got := plainCause(tc.err)
@@ -565,6 +569,117 @@ func TestNetFailureNamesTheKindOfFailure(t *testing.T) {
 	for name, tc := range cases {
 		if got := tc.nf.what(); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// A redirect the client cannot parse is final, and its target (a CDN's signed address) is never
+// printed.
+func TestUpdateDoesNotRetryOrShowAMalformedRedirect(t *testing.T) {
+	for _, path := range []string{pathManifest, pathSig, pathBinary} {
+		t.Run(path, func(t *testing.T) {
+			r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+			c := withChaos(r, map[string][]fault{path: times(9, func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Location", "https://cdn.example.invalid/%zz/file?sig=SECRET")
+				w.WriteHeader(http.StatusFound)
+			})})
+			a, exe, waits := retryApp(t, r)
+			rc := a.runArgs("update")
+			wantRC := exitNetwork
+			if path == pathBinary {
+				wantRC = exitFailed
+			}
+			out := a.errText()
+			if rc != wantRC || c.count(path) != 1 || len(*waits) != 0 {
+				t.Fatalf("rc=%d requests=%d waits=%v stderr=%s", rc, c.count(path), *waits, out)
+			}
+			for _, leak := range []string{"SECRET", "cdn.example", "%zz", "usually works"} {
+				if strings.Contains(out, leak) {
+					t.Errorf("stderr contains %q: %s", leak, out)
+				}
+			}
+			if !strings.Contains(out, "redirect that cannot be followed") || readFile(t, exe) != "old binary" {
+				t.Errorf("stderr = %q", out)
+			}
+		})
+	}
+}
+
+func gzipped(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write(body)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func gzipFault(body []byte) fault {
+	return func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(body)
+	}
+}
+
+// A body that arrives whole but does not decode is the answer's fault, not the network's.
+func TestUpdateDoesNotRetryABodyThatDoesNotDecode(t *testing.T) {
+	good := gzipped(t, []byte("new binary"))
+	badCRC := append([]byte(nil), good...)
+	badCRC[len(badCRC)-6] ^= 0xff
+	badDeflate := append([]byte(nil), good[:10]...)
+	badDeflate = append(badDeflate, bytes.Repeat([]byte{0xff}, 16)...)
+	cases := map[string][]byte{"header": []byte("not gzip at all"), "checksum": badCRC, "deflate": badDeflate}
+	for name, body := range cases {
+		for _, path := range []string{pathManifest, pathBinary} {
+			t.Run(name+path, func(t *testing.T) {
+				r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+				c := withChaos(r, map[string][]fault{path: times(9, gzipFault(body))})
+				a, exe, waits := retryApp(t, r)
+				rc := a.runArgs("update")
+				if rc == 0 || c.count(path) != 1 || len(*waits) != 0 || strings.Contains(a.errText(), "usually works") {
+					t.Fatalf("rc=%d requests=%d waits=%v stderr=%s", rc, c.count(path), *waits, a.errText())
+				}
+				if readFile(t, exe) != "old binary" || len(updateTemps(exe)) != 0 {
+					t.Error("the binary changed or a temporary file was left")
+				}
+			})
+		}
+	}
+}
+
+// A compressed body cut in transit is the network's: the stream ends early, and the next try
+// gets the whole file.
+func TestUpdateRetriesACompressedBodyCutInTransit(t *testing.T) {
+	r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+	gz := gzipped(t, r.binary)
+	cut := func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", fmt.Sprint(len(gz)))
+		_, _ = w.Write(gz[:len(gz)-4])
+		w.(http.Flusher).Flush()
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	}
+	c := withChaos(r, map[string][]fault{pathBinary: times(2, cut)})
+	a, exe, _ := retryApp(t, r)
+	if rc := a.runArgs("update"); rc != 0 || readFile(t, exe) != "new binary" || c.count(pathBinary) != 3 {
+		t.Fatalf("rc=%d requests=%d stderr=%s", rc, c.count(pathBinary), a.errText())
+	}
+}
+
+// 5xx means 500 to 599: a status outside that range is not the server's way of saying "later".
+func TestUpdateRetriesOnlyStatusesInTheServerErrorRange(t *testing.T) {
+	for code, want := range map[int]int{599: 4, 600: 1, 999: 1} {
+		r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+		c := withChaos(r, map[string][]fault{pathManifest: times(9, func(w http.ResponseWriter, req *http.Request) {
+			w.WriteHeader(code)
+		})})
+		a, _, _ := retryApp(t, r)
+		if rc := a.runArgs("update"); rc != exitNetwork || c.count(pathManifest) != want {
+			t.Errorf("status %d: rc=%d requests=%d, want %d", code, rc, c.count(pathManifest), want)
 		}
 	}
 }

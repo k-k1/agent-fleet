@@ -12,6 +12,7 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -20,10 +21,11 @@ import (
 // failure an installer survives does not end an update:
 //
 //   - a transport failure (reset, timeout, no route, a body that dies mid-transfer) and an answer
-//     of 408, 429 or 5xx are tried again, up to updateAttempts in all, waiting base, 2*base and
+//     of 408, 429 or 500 to 599 are tried again, up to updateAttempts in all, waiting base, 2*base and
 //     3*base in between (base is AF_SSH_HELPER_RETRY_DELAY seconds, default 2);
-//   - every other status, a certificate the platform does not trust, a refused redirect, a
-//     failure to write the file and every failed size, SHA-256 or signature check are final.
+//   - every other status, a certificate the platform does not trust, a refused or malformed
+//     redirect, a body that does not decode, a failure to write the file and every failed size,
+//     SHA-256 or signature check are final.
 //
 // Only the network is retried, never what the bytes turn out to be: a wrong answer would be wrong
 // again, and trying until one looks right is how a verification gets worn down.
@@ -81,7 +83,7 @@ func (e *netFailure) Error() string {
 // statusFailure turns a non-200 answer into an error: retryable for 408, 429 and 5xx, final for
 // the rest, with the wording `update` has always used for those.
 func statusFailure(who string, code int) error {
-	if code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500 {
+	if code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || (code >= 500 && code <= 599) {
 		return &netFailure{status: code}
 	}
 	return fmt.Errorf("%s answered %d", who, code)
@@ -89,7 +91,10 @@ func statusFailure(who string, code int) error {
 
 // classifyTransport decides whether an error from the client, or from reading a body, is the
 // network's. ctx is the caller's: an attempt that ran out of its own time is a timeout and is
-// retried, one the caller cancelled is not.
+// retried, one the caller cancelled is not. The test is for what the error is (see
+// isTransportError), never for what it is not: an error nobody foresaw, such as a redirect the
+// client cannot parse or a body that does not decode, would be asked for again and again, and
+// the same answer is no better the fourth time.
 func classifyTransport(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return errInterrupted
@@ -102,7 +107,40 @@ func classifyTransport(ctx context.Context, err error) error {
 		errors.As(err, &host) || errors.As(err, &invalid) {
 		return err
 	}
-	return &netFailure{cause: err}
+	if isTransportError(err) {
+		return &netFailure{cause: err}
+	}
+	return finalFailure(err)
+}
+
+// isTransportError is true for the failures that mean the connection, not the answer: the stream
+// ended early, a reset or an abort, a timeout, a failed dial or lookup. Go's HTTP/2 client has no
+// exported error types, so its connection errors are recognised by the "http2: " prefix they all
+// carry.
+func isTransportError(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || connectionClosed(err) || isTimeout(err) ||
+		errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var op *net.OpError
+	var dns *net.DNSError
+	if errors.As(err, &op) || errors.As(err, &dns) {
+		return true
+	}
+	return strings.HasPrefix(err.Error(), "http2: ")
+}
+
+var urlText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S*`)
+
+// finalFailure is the error for a failure that is not the network's. Its text is cleaned of
+// addresses first: Go puts the redirect target into the error for a Location header it cannot
+// parse, and a CDN's target carries a signed query that must not reach a terminal or a log.
+func finalFailure(err error) error {
+	msg := err.Error()
+	if strings.Contains(msg, "Location header") {
+		return errors.New("the update server sent a redirect that cannot be followed")
+	}
+	return errors.New(urlText.ReplaceAllString(msg, "<address>"))
 }
 
 // withRetry runs one attempt after another until it succeeds, fails for good, or the attempts are
@@ -171,34 +209,39 @@ func connectionClosed(err error) bool {
 var (
 	ipv4Port = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b`)
 	ipv6Port = regexp.MustCompile(`\[[^\]\s]*:[^\]\s]*\](?::\d+)?`)
+	ipv6Bare = regexp.MustCompile(`(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}`)
+	hostPort = regexp.MustCompile(`\b[A-Za-z0-9][A-Za-z0-9.-]*:\d{2,5}\b`)
 )
 
-// plainCause is a transport error's text without the local and remote address that Go puts in it
-// ("read tcp 10.0.0.2:51234->140.82.0.1:443: wsarecv: ..."): the operation and what the system
-// said are kept. The patterns catch an address that sits anywhere else in the text.
+// plainCause is a transport error's text without any address: what was being done and what the
+// system said, nothing about where. Go's errors carry the local and the remote address
+// ("read tcp 10.0.0.2:51234->140.82.0.1:443: wsarecv: ..."), a lookup carries the name asked for
+// and the resolver's address, and a redirect carries its target. The known types are taken
+// apart and only their operation and reason are kept; whatever text is left is cleaned of IPv4
+// and IPv6 addresses and of host:port pairs.
 func plainCause(err error) string {
-	text := err.Error()
-	var oe *net.OpError
-	if errors.As(err, &oe) && oe.Err != nil {
-		inner := oe.Err
-		var de *net.DNSError
-		if errors.As(inner, &de) {
-			inner = errors.New(dnsReason(de))
-		}
-		text = oe.Op + ": " + inner.Error()
-	} else {
-		var de *net.DNSError
-		if errors.As(err, &de) {
-			text = dnsReason(de)
-		}
-	}
-	return ipv6Port.ReplaceAllString(ipv4Port.ReplaceAllString(text, "<address>"), "<address>")
+	return scrubAddresses(causeText(err))
 }
 
-// dnsReason is a DNS failure without the resolver's address, which DNSError.Error puts in.
-func dnsReason(de *net.DNSError) string {
-	if de.Name == "" {
-		return "lookup: " + de.Err
+func causeText(err error) string {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Err != nil {
+		return op.Op + ": " + causeText(op.Err)
 	}
-	return "lookup " + de.Name + ": " + de.Err
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return "lookup: " + dns.Err
+	}
+	var sys *os.SyscallError
+	if errors.As(err, &sys) {
+		return sys.Syscall + ": " + sys.Err.Error()
+	}
+	return err.Error()
+}
+
+func scrubAddresses(text string) string {
+	for _, re := range []*regexp.Regexp{ipv6Port, ipv4Port, ipv6Bare, hostPort} {
+		text = re.ReplaceAllString(text, "<address>")
+	}
+	return text
 }

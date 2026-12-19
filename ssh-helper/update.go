@@ -290,12 +290,7 @@ func (a *app) downloadOnce(ctx context.Context, f releaseFile, dir, like string)
 	}
 	resp, err := a.updateHTTP().Do(req)
 	if err != nil {
-		err = classifyTransport(ctx, stripURL(err))
-		var nf *netFailure
-		if errors.As(err, &nf) {
-			return "", err
-		}
-		return "", fmt.Errorf("cannot download the update: %w", err)
+		return "", downloadFailure(classifyTransport(ctx, stripURL(err)))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -310,27 +305,27 @@ func (a *app) downloadOnce(ctx context.Context, f releaseFile, dir, like string)
 	}
 	name := tmp.Name()
 	ok := false
+	// Close before Remove: Windows will not delete a file that is still open. A deferred close
+	// also covers a panic while reading.
 	defer func() {
 		if !ok {
+			_ = tmp.Close()
 			_ = os.Remove(name)
 		}
 	}()
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(readTagged{resp.Body}, f.Size+1))
 	if err != nil {
-		tmp.Close()
 		var rf *readFailure
 		if errors.As(err, &rf) {
-			return "", classifyTransport(ctx, rf.err)
+			return "", downloadFailure(classifyTransport(ctx, rf.err))
 		}
 		return "", fmt.Errorf("cannot write the download: %w", err)
 	}
 	if n != f.Size {
-		tmp.Close()
 		return "", fmt.Errorf("the download is %d bytes, the manifest says %d", n, f.Size)
 	}
 	if hex.EncodeToString(h.Sum(nil)) != strings.ToLower(f.SHA256) {
-		tmp.Close()
 		return "", errors.New("the download's checksum does not match the manifest; refusing to install it")
 	}
 	mode := os.FileMode(0o755)
@@ -338,7 +333,6 @@ func (a *app) downloadOnce(ctx context.Context, f releaseFile, dir, like string)
 		mode = fi.Mode().Perm() | 0o111
 	}
 	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
@@ -346,6 +340,16 @@ func (a *app) downloadOnce(ctx context.Context, f releaseFile, dir, like string)
 	}
 	ok = true
 	return name, nil
+}
+
+// downloadFailure names the step for a final failure; a network failure is named once the
+// attempts are used up, in download.
+func downloadFailure(err error) error {
+	var nf *netFailure
+	if errors.As(err, &nf) {
+		return err
+	}
+	return fmt.Errorf("cannot download the update: %w", err)
 }
 
 // sameProgram is true when two stats describe the same installed file, unchanged.
