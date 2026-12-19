@@ -18,6 +18,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -1270,25 +1271,29 @@ func ToolResultWindow(lines [][]byte, toolUseID string) (at, before time.Time, f
 			if json.Unmarshal(ev.Timestamp, &stamp) != nil {
 				return time.Time{}, time.Time{}, true
 			}
-			ts, err := time.Parse(time.RFC3339, stamp)
-			if err != nil {
-				return time.Time{}, time.Time{}, true
-			}
-			// Claude normally records milliseconds. A timestamp cannot order events
-			// within its final printed unit, including when it has no fraction.
-			precision := time.Second
-			if fraction := strings.IndexAny(stamp, ".,"); fraction >= 0 {
-				for i := fraction + 1; i < len(stamp) && precision > time.Nanosecond; i++ {
-					if stamp[i] < '0' || stamp[i] > '9' {
-						break
-					}
-					precision /= 10
-				}
-			}
-			return ts, ts.Add(precision), true
+			at, before := transcriptTimeWindow(stamp)
+			return at, before, true
 		}
 	}
 	return time.Time{}, time.Time{}, false
+}
+
+func transcriptTimeWindow(stamp string) (at, before time.Time) {
+	at, err := time.Parse(time.RFC3339, stamp)
+	if err != nil {
+		return time.Time{}, time.Time{}
+	}
+	// A timestamp cannot order events within its final printed unit.
+	precision := time.Second
+	if fraction := strings.IndexAny(stamp, ".,"); fraction >= 0 {
+		for i := fraction + 1; i < len(stamp) && precision > time.Nanosecond; i++ {
+			if stamp[i] < '0' || stamp[i] > '9' {
+				break
+			}
+			precision /= 10
+		}
+	}
+	return at, at.Add(precision)
 }
 
 // PlanCall is what a conversation shows of the ExitPlanMode call ID. Add takes its lines in order.
@@ -1300,6 +1305,9 @@ type PlanCall struct {
 	Latest string // the id of the last such call, "" without one
 	Closed bool   // the call has a result, or the conversation went on after it
 	seen   bool
+
+	progressBefore  time.Time
+	untimedProgress bool
 }
 
 func (c *PlanCall) Add(ln []byte) {
@@ -1307,14 +1315,20 @@ func (c *PlanCall) Add(ln []byte) {
 		return
 	}
 	var ev struct {
-		Type        string `json:"type"`
-		IsSidechain bool   `json:"isSidechain"`
-		Message     struct {
+		Type             string          `json:"type"`
+		IsSidechain      bool            `json:"isSidechain"`
+		IsMeta           bool            `json:"isMeta"`
+		IsCompactSummary bool            `json:"isCompactSummary"`
+		Timestamp        json.RawMessage `json:"timestamp"`
+		Message          struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
 	if json.Unmarshal(ln, &ev) != nil || ev.IsSidechain || len(ev.Message.Content) == 0 {
 		return
+	}
+	if ev.Type == "user" && !ev.IsMeta && !ev.IsCompactSummary && isUserPrompt(ev.Message.Content) {
+		c.noteProgress(ev.Timestamp)
 	}
 	if ev.Type == "user" && ev.Message.Content[0] == '"' {
 		c.Closed = c.Closed || c.seen
@@ -1335,6 +1349,7 @@ func (c *PlanCall) Add(ln []byte) {
 			c.Latest = b.ID
 			c.Closed = c.Closed || c.seen && b.ID != c.ID
 			c.seen = c.seen || b.ID == c.ID
+			c.noteProgress(ev.Timestamp)
 		case ev.Type == "user" && b.Type == "tool_result":
 			c.Closed = c.Closed || b.ToolUseID == c.ID
 		case ev.Type == "user":
@@ -1343,15 +1358,27 @@ func (c *PlanCall) Add(ln []byte) {
 	}
 }
 
+func (c *PlanCall) noteProgress(raw json.RawMessage) {
+	var stamp string
+	_ = json.Unmarshal(raw, &stamp)
+	_, before := transcriptTimeWindow(stamp)
+	c.untimedProgress = c.untimedProgress || before.IsZero()
+	if before.After(c.progressBefore) {
+		c.progressBefore = before
+	}
+}
+
 // PlanCallState reads what the session's files prove of the ExitPlanMode call id: closed, when any
-// of them shows that; open, when none does, all of them were read whole, and it is the last such call
-// of the live conversation. Both false: nothing is proven.
+// of them shows that; open, when all were read whole and it is the last such call of the live
+// conversation or the current hook supplies a call claude has yet to write. Both false: no proof.
 func PlanCallState(sid, id string) (open, closed bool) {
 	if id == "" {
 		return false, false
 	}
+	hookAt, haveHookTime := status.PendingPlanAt(sid)
 	paths, whole := everyJSONL(sid)
 	live, latest := false, ""
+	seen, progressed := false, false
 	for _, p := range paths {
 		c := PlanCall{ID: id}
 		conversation, read := c.addFile(p)
@@ -1359,11 +1386,21 @@ func PlanCallState(sid, id string) (open, closed bool) {
 			return false, true
 		}
 		whole = whole && read
+		seen = seen || c.seen
+		progressed = progressed || c.untimedProgress || c.progressBefore.After(hookAt)
 		if !live && conversation {
 			live, latest = true, c.Latest
 		}
 	}
-	return whole && latest == id, false
+	if !whole || !live {
+		return false, false
+	}
+	if seen {
+		return latest == id, false
+	}
+	// Some claude runs hold the tool_use back until the dialog closes. The current hook
+	// can supply its ID, provided no intervening prompt or plan could have replaced it.
+	return haveHookTime && !progressed && status.PendingPlanID(sid) == "call:"+id, false
 }
 
 // What PlanCallState reads of one file, and of one line in it, which is held in memory. The read goes
@@ -1421,7 +1458,7 @@ func everyJSONL(sid string) (paths []string, whole bool) {
 	whole = true
 	at := map[string]time.Time{}
 	ids := []string{sid}
-	if live := LiveSID(sid); live != sid {
+	if live := sids.Read(sid); live != "" && live != sid {
 		ids = append(ids, live)
 	}
 	for _, d := range dirs {

@@ -107,7 +107,8 @@ func writePlanTranscript(t *testing.T, sid string, records ...string) (path stri
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"type":"user","message":{"role":"user","content":"plan it"}}` + "\n" + strings.Join(records, "")
+	body := `{"type":"user","timestamp":"` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) +
+		`","message":{"role":"user","content":"plan it"}}` + "\n" + strings.Join(records, "")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -230,6 +231,24 @@ func TestPlanButtonWithTheCursorOnAnotherRow(t *testing.T) {
 	}
 	if out := clickPlan(t, planButton(button, "reject", tok)); out != planSent["reject"] || len(sent()) != 1 {
 		t.Fatalf("reject: %q, keys %q", out, sent())
+	}
+}
+
+func TestPlanButtonWithDelayedCall(t *testing.T) {
+	for choice, key := range map[string]string{"approve": "Enter", "reject": "Escape"} {
+		t.Run(choice, func(t *testing.T) {
+			m, sid := planFileEnv(t, "")
+			writePlanTranscript(t, sid)
+			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+			overwritePlanState(t, sid, "permission")
+			sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+			if out := clickPlan(t, "af|pl|"+choice+"|"+m.Name+"|"+tok); out != planSent[choice] {
+				t.Fatalf("outcome %q", out)
+			}
+			if got := sent(); len(got) != 1 || got[0] != "%3 "+key {
+				t.Fatalf("keys sent: %q", got)
+			}
+		})
 	}
 }
 
@@ -409,9 +428,10 @@ func TestPlanButtonWhenTheKeyCannotBeRecorded(t *testing.T) {
 // TestPlanCallState's.
 func TestPlanButtonOfAPlanNoLongerOpen(t *testing.T) {
 	for name, records := range map[string][]string{
-		"answered":         {planCall("toolu_1"), planResult("toolu_1")},
-		"call not on file": nil,
-		"a later plan":     {planCall("toolu_1"), planCall("toolu_2")},
+		"answered":              {planCall("toolu_1"), planResult("toolu_1")},
+		"answered, call absent": {planResult("toolu_1")},
+		"unfinished transcript": {`{"type"`},
+		"a later plan":          {planCall("toolu_1"), planCall("toolu_2")},
 	} {
 		for _, choice := range []string{"approve", "reject"} {
 			t.Run(name+" "+choice, func(t *testing.T) {
