@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // The TestKeyFormat* tests need no fake server, so the same ones run on the Windows CI job (ci.yml,
@@ -115,13 +120,7 @@ func TestKeyFormatNewDeviceKeyIsReadBySSHKeygen(t *testing.T) {
 	if got := readKey(t, s, d); !isOpenSSHKey(got) {
 		t.Fatalf("the key file is not an OpenSSH private key: starts %q", firstLine(got))
 	}
-	keygen, err := exec.LookPath("ssh-keygen")
-	if err != nil {
-		if os.Getenv("AF_REQUIRE_SSH_KEYGEN") != "" {
-			t.Fatal("no ssh-keygen, and this job requires one")
-		}
-		t.Skip("no ssh-keygen")
-	}
+	keygen := findSSHKeygen(t)
 	out, err := exec.Command(keygen, "-y", "-f", keyPath(s, d)).CombinedOutput()
 	if err != nil {
 		t.Fatalf("ssh-keygen -y: %v: %s", err, out)
@@ -136,6 +135,28 @@ func TestKeyFormatNewDeviceKeyIsReadBySSHKeygen(t *testing.T) {
 	if got, err := s.loadKey(d); err != nil || !got.Equal(priv) {
 		t.Fatalf("loadKey after saveDevice: %v", err)
 	}
+}
+
+// findSSHKeygen returns the ssh-keygen these tests judge the key file by. AF_SSH_KEYGEN names it
+// exactly: the Windows job passes the OS's own OpenSSH, because a PATH lookup can find the build
+// that ships with Git, which reads more forms and checks permissions differently. When it is set
+// the binary is required; when AF_REQUIRE_SSH_KEYGEN is set a missing ssh-keygen fails the test.
+func findSSHKeygen(t *testing.T) string {
+	t.Helper()
+	if p := os.Getenv("AF_SSH_KEYGEN"); p != "" {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("AF_SSH_KEYGEN=%s: %v", p, err)
+		}
+		return p
+	}
+	p, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		if os.Getenv("AF_REQUIRE_SSH_KEYGEN") != "" {
+			t.Fatal("no ssh-keygen, and this job requires one")
+		}
+		t.Skip("no ssh-keygen")
+	}
+	return p
 }
 
 func firstLine(b []byte) string {
@@ -194,11 +215,10 @@ func TestKeyFormatLegacyKeyIsRewrittenOnce(t *testing.T) {
 			if len(warns.list()) != 0 || len(leftovers(t, s, d)) != 0 {
 				t.Errorf("warnings %v, leftovers %v", warns.list(), leftovers(t, s, d))
 			}
-			if keygen, err := exec.LookPath("ssh-keygen"); err == nil {
-				out, err := exec.Command(keygen, "-y", "-f", keyPath(s, d)).CombinedOutput()
-				if err != nil || strings.TrimSpace(string(out)) != sshPublicLine(priv.Public().(ed25519.PublicKey)) {
-					t.Fatalf("ssh-keygen -y after the rewrite: %v: %s", err, out)
-				}
+			keygen := findSSHKeygen(t)
+			out, err := exec.Command(keygen, "-y", "-f", keyPath(s, d)).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != sshPublicLine(priv.Public().(ed25519.PublicKey)) {
+				t.Fatalf("ssh-keygen -y after the rewrite: %v: %s", err, out)
 			}
 		})
 	}
@@ -209,8 +229,9 @@ func TestKeyFormatUpgradeNeverLosesTheKey(t *testing.T) {
 	t.Run("rename fails", func(t *testing.T) {
 		s, d, priv, warns := keyFixture(t)
 		old := writeLegacyKey(t, s, d, priv)
-		renameFile = func(string, string) error { return errors.New("injected") }
-		t.Cleanup(func() { renameFile = os.Rename })
+		saved := replaceKeyFile
+		replaceKeyFile = func(string, string) error { return errors.New("injected") }
+		t.Cleanup(func() { replaceKeyFile = saved })
 		got, err := s.loadKey(d)
 		if err != nil || !got.Equal(priv) {
 			t.Fatalf("the key must still load: %v", err)
@@ -253,6 +274,9 @@ func TestKeyFormatUpgradeNeverLosesTheKey(t *testing.T) {
 	t.Run("a login or logout holds the lock", func(t *testing.T) {
 		s, d, priv, warns := keyFixture(t)
 		old := writeLegacyKey(t, s, d, priv)
+		savedWait := keyLockWait
+		keyLockWait = 50 * time.Millisecond
+		t.Cleanup(func() { keyLockWait = savedWait })
 		release, err := s.lockOrigin(s.originDir(d.Origin), time.Second, true)
 		if err != nil {
 			t.Fatal(err)
@@ -326,5 +350,177 @@ func TestLegacyKeyIsMigratedByCommands(t *testing.T) {
 	}
 	if !isOpenSSHKey(readKey(t, a.store, d)) {
 		t.Fatalf("logout left %s in the old form", path)
+	}
+}
+
+// Only a file that is exactly the helper's one block is rewritten. Anything else in it stays, byte
+// for byte, and is reported; a key the helper cannot use is refused as before.
+func TestKeyFormatOnlyASingleBlockIsRewritten(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	_ = pub
+	s0, d0, _, _ := keyFixture(t)
+	good := writeLegacyKey(t, s0, d0, priv)
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	otherDER, _ := x509.MarshalPKCS8PrivateKey(other)
+	otherPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: otherDER})
+
+	t.Run("white space around the block is fine", func(t *testing.T) {
+		s, d, _, warns := keyFixtureFor(t, priv)
+		writeBytes(t, s, d, append(append([]byte("\n\r\n "), good...), []byte("\n\n\t")...))
+		if _, err := s.loadKey(d); err != nil || !isOpenSSHKey(readKey(t, s, d)) || len(warns.list()) != 0 {
+			t.Fatalf("not rewritten: %v %v", err, warns.list())
+		}
+	})
+	for name, body := range map[string][]byte{
+		"text before":           append([]byte("# my notes\n"), good...),
+		"text after":            append(append([]byte(nil), good...), []byte("trailing\n")...),
+		"a second block":        append(append([]byte(nil), good...), otherPEM...),
+		"a block before":        append(append([]byte(nil), otherPEM...), good...),
+		"a damaged block first": append([]byte("-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----\n"), good...),
+		"a PEM header":          bytes.Replace(good, []byte("-----\n"), []byte("-----\nX-Note: 1\n\n"), 1),
+	} {
+		t.Run("kept: "+name, func(t *testing.T) {
+			s, d, _, warns := keyFixtureFor(t, priv)
+			writeBytes(t, s, d, body)
+			got, err := s.loadKey(d)
+			if err == nil && !got.Equal(priv) {
+				t.Fatal("loaded another key")
+			}
+			if !bytes.Equal(readKey(t, s, d), body) || len(leftovers(t, s, d)) != 0 {
+				t.Fatal("the file was changed")
+			}
+			if err == nil && len(warns.list()) != 1 {
+				t.Errorf("a file that could not be converted must be reported once: %v", warns.list())
+			}
+		})
+	}
+	// Keys the helper does not use: never loaded, never touched.
+	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecDER, _ := x509.MarshalPKCS8PrivateKey(ec)
+	enc, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "", []byte("pw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{
+		"another key type":     pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecDER}),
+		"an encrypted OpenSSH": pem.EncodeToMemory(enc),
+		"an encrypted PKCS #8": pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: []byte("x")}),
+		"no PEM at all":        []byte("hello\n"),
+	} {
+		t.Run("refused: "+name, func(t *testing.T) {
+			s, d, _, _ := keyFixtureFor(t, priv)
+			writeBytes(t, s, d, body)
+			if _, err := s.loadKey(d); err == nil {
+				t.Fatal("loaded")
+			}
+			if !bytes.Equal(readKey(t, s, d), body) || len(leftovers(t, s, d)) != 0 {
+				t.Fatal("the file was changed")
+			}
+		})
+	}
+}
+
+// keyFixtureFor is keyFixture for a key that is already made.
+func keyFixtureFor(t *testing.T, priv ed25519.PrivateKey) (*store, device, ed25519.PrivateKey, *warnLog) {
+	t.Helper()
+	s, d, _, w := keyFixture(t)
+	d.Fingerprint = fingerprintOf(sshKeyBlob("ssh-ed25519", priv.Public().(ed25519.PublicKey)))
+	return s, d, priv, w
+}
+
+func writeBytes(t *testing.T, s *store, d device, b []byte) {
+	t.Helper()
+	if err := s.ensureDirs(d.Origin); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSecret(keyPath(s, d), b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A reader that already has the key file open (an ssh that is reading it, another connect) keeps
+// the old contents, and the next open sees the new ones: the switch leaves no moment without a
+// file. On Windows this is what the POSIX-semantics replace promises; MoveFileEx does not.
+func TestKeyFormatReplaceKeepsOpenReadersOnTheOldFile(t *testing.T) {
+	s, d, priv, warns := keyFixture(t)
+	old := writeLegacyKey(t, s, d, priv)
+	held, err := openPrivate(keyPath(s, d)) // shares delete on Windows, like the helper's own readers
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if _, err := s.loadKey(d); err != nil {
+		t.Fatal(err)
+	}
+	if len(warns.list()) != 0 {
+		t.Fatalf("warnings: %v", warns.list())
+	}
+	got, err := io.ReadAll(held)
+	if err != nil || !bytes.Equal(got, old) {
+		t.Fatalf("the open handle reads %d bytes (%v), want the old file", len(got), err)
+	}
+	if !isOpenSSHKey(readKey(t, s, d)) {
+		t.Fatal("a new open does not see the new contents")
+	}
+}
+
+// The folder is flushed after the switch, and a failure of that is reported as what it is: the key
+// was converted, only its durability is in doubt.
+func TestKeyFormatFlushFailureIsReportedApart(t *testing.T) {
+	s, d, priv, warns := keyFixture(t)
+	writeLegacyKey(t, s, d, priv)
+	var flushed string
+	saved := flushKeyDir
+	flushKeyDir = func(dir string) error { flushed = dir; return errors.New("injected flush") }
+	t.Cleanup(func() { flushKeyDir = saved })
+	if got, err := s.loadKey(d); err != nil || !got.Equal(priv) {
+		t.Fatal(err)
+	}
+	if flushed != s.originDir(d.Origin) {
+		t.Errorf("flushed %q, want the key's folder", flushed)
+	}
+	w := warns.list()
+	if !isOpenSSHKey(readKey(t, s, d)) || len(w) != 1 || !strings.Contains(w[0], "was converted") || !strings.Contains(w[0], "injected flush") {
+		t.Fatalf("warnings = %v", w)
+	}
+}
+
+// uninstall holds the lock of the folder it is working in. A device record whose origin belongs to
+// another folder (a restored backup, a copied folder) must not send it to that other origin's
+// files, which a login there could be writing under its own lock.
+func TestUninstallIgnoresARecordThatBelongsToAnotherFolder(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	d := loginOK(t, a, f)
+	dirA := a.store.originDir(f.origin)
+	dirB := filepath.Join(filepath.Dir(dirA), "restored-from-backup")
+	if err := os.MkdirAll(dirB, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"key", "device.json"} {
+		b, err := os.ReadFile(filepath.Join(dirA, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeSecret(filepath.Join(dirB, n), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A login (or a logout) of the real origin holds its lock while uninstall runs.
+	release, err := a.store.lockOrigin(dirA, time.Second, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	before := len(f.requests("/ssh/logout"))
+	a.runArgs("uninstall")
+	if n := len(f.requests("/ssh/logout")) - before; n != 0 {
+		t.Fatalf("uninstall asked the server to revoke the origin's device %d time(s) while holding another folder's lock", n)
+	}
+	if f.isRevoked(d.DeviceID) {
+		t.Fatal("the device was revoked")
+	}
+	if !fileExists(filepath.Join(dirA, "key")) {
+		t.Fatal("the busy origin's key was deleted")
 	}
 }

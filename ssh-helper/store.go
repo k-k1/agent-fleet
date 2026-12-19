@@ -61,7 +61,11 @@ func (s *store) knownHostsPath() string { return filepath.Join(s.root, "known_ho
 // writeSecret writes a file that nobody else can have read: it is created already private (see
 // createPrivate), filled, and moved into place, so a crash never leaves a half-written file under
 // the real name. The directory is the caller's to have checked.
-func writeSecret(path string, data []byte) error {
+func writeSecret(path string, data []byte) error { return writeSecretVia(path, data, os.Rename) }
+
+// writeSecretVia is writeSecret with the final step chosen by the caller: move puts the finished
+// temporary file in place of path, and a failure of it leaves path as it was.
+func writeSecretVia(path string, data []byte, move func(from, to string) error) error {
 	tmp, err := createPrivate(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -84,15 +88,12 @@ func writeSecret(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := renameFile(name, path); err != nil {
+	if err := move(name, path); err != nil {
 		return err
 	}
 	ok = true
 	return nil
 }
-
-// renameFile is os.Rename; tests replace it to make the final step of writeSecret fail.
-var renameFile = os.Rename
 
 const maxPrivateFile = 1 << 20
 

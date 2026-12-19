@@ -261,6 +261,9 @@ jobs:
         working-directory: ssh-helper
         env:
           AF_REQUIRE_SSH_KEYGEN: "1"
+          # The OS's own OpenSSH, by absolute path: a PATH lookup can find the build that ships
+          # with Git, which reads more forms and checks permissions differently.
+          AF_SSH_KEYGEN: 'C:\Windows\System32\OpenSSH\ssh-keygen.exe'
         run: go test -count=1 -v -run 'TestKeyFormat' .
 
   control-plane:

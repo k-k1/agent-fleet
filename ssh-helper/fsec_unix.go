@@ -101,3 +101,21 @@ func openLockFile(path string, create bool) (*os.File, error) {
 	}
 	return os.OpenFile(path, flags, 0o600)
 }
+
+// replaceFile puts from in place of to. rename(2) is atomic: a reader that has the old file open keeps
+// the old contents, and a later open sees the new ones, never a missing name.
+func replaceFile(from, to string) error { return os.Rename(from, to) }
+
+// syncDir makes a rename in dir durable: without it the name can come back as the old file, or as
+// neither, after a power loss that follows the rename.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}

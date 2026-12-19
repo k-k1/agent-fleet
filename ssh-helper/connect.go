@@ -24,8 +24,10 @@ const (
 // writeWait bounds one write: a peer that stops reading must not leave ssh waiting for ever.
 var writeWait = 30 * time.Second
 
-// cmdConnect is the OpenSSH ProxyCommand. It reads local state and never writes any: a connection
-// that could change known_hosts could be talked into trusting a different host.
+// cmdConnect is the OpenSSH ProxyCommand. It never writes known_hosts: a connection that could
+// change it could be talked into trusting a different host. The one thing it may write is the
+// device key file, once, to convert a key made by helper 0.1.0 (see store.upgradeKey), because ssh
+// reads that file right after this command has connected.
 func (a *app) cmdConnect(ctx context.Context, args []string) error {
 	pos, err := parseFlags(args, nil, nil)
 	if err != nil {

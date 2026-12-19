@@ -228,3 +228,58 @@ func openLockFile(path string, create bool) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(h), path), nil
 }
+
+// replaceFile puts from in place of to with POSIX rename semantics (FileRenameInfoEx with
+// REPLACE_IF_EXISTS | POSIX_SEMANTICS, NTFS on Windows 10 1809 and later): the name is switched in
+// one step, so a reader never finds it missing, and a handle that is already open on the old file
+// keeps reading the old contents. The ordinary rename (MoveFileEx) makes no such promise. There is
+// no fallback to it: a volume or a Windows that does not support this, a read-only target, or a
+// reader that opened the file without FILE_SHARE_DELETE all make this fail with the old file
+// untouched, and the caller reports it.
+func replaceFile(from, to string) error {
+	toAbs, err := filepath.Abs(to)
+	if err != nil {
+		return err
+	}
+	name, err := windows.UTF16FromString(toAbs)
+	if err != nil {
+		return err
+	}
+	name = name[:len(name)-1] // the length is in bytes and excludes the terminator
+	src, err := windows.UTF16PtrFromString(from)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(src, windows.DELETE|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+
+	// FILE_RENAME_INFO: Flags, RootDirectory, FileNameLength, FileName[]. The buffer is made of
+	// uint64s so the handle field is aligned the way the API expects.
+	type renameInfo struct {
+		Flags          uint32
+		RootDirectory  windows.Handle
+		FileNameLength uint32
+		FileName       [1]uint16
+	}
+	size := int(unsafe.Offsetof(renameInfo{}.FileName)) + len(name)*2 + 2
+	buf := make([]uint64, (size+7)/8)
+	info := (*renameInfo)(unsafe.Pointer(&buf[0]))
+	info.Flags = windows.FILE_RENAME_REPLACE_IF_EXISTS | windows.FILE_RENAME_POSIX_SEMANTICS
+	info.FileNameLength = uint32(len(name) * 2)
+	copy(unsafe.Slice(&info.FileName[0], len(name)), name)
+	if err := windows.SetFileInformationByHandle(h, windows.FileRenameInfoEx, (*byte)(unsafe.Pointer(&buf[0])), uint32(size)); err != nil {
+		return fmt.Errorf("replace %s: %w", filepath.Base(to), err)
+	}
+	return nil
+}
+
+// syncDir does nothing on Windows: there is no way to flush a directory. The new file's contents
+// are flushed before the switch (FlushFileBuffers through File.Sync), and NTFS journals the
+// switch itself, so a power loss leaves the old file or the new one. What this API does not
+// promise is which of the two, which is why the helper reads both forms.
+func syncDir(string) error { return nil }
