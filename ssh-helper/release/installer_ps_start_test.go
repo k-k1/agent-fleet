@@ -219,7 +219,9 @@ func TestInstallPSOnTheUserPathButNotThisWindowsNamesTheFile(t *testing.T) {
 			t.Fatalf("first install failed: %v\n%s", r.err, r.out)
 		}
 		// A second install from a window that started without the folder.
-		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir)
+		// The stand-in helper of the first run is a shell script that Windows cannot start, so its
+		// version is unknown and replacing it is opt-in (as in TestInstallPSInstallsAndUpgrades).
+		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_DOWNGRADE=1")
 		if r.err != nil {
 			t.Fatalf("second install failed: %v\n%s", r.err, r.out)
 		}

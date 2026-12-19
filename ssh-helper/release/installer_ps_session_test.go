@@ -252,7 +252,8 @@ func TestInstallPSAddToPathThroughIexAndScriptBlock(t *testing.T) {
 				t.Fatalf("%s: failed: %s\n%s", c.name, v, out)
 			}
 			added := strings.Contains(out, "to your user PATH; open a new terminal")
-			hint := strings.Contains(out, "is not on your PATH.\n")
+			// Not "...PATH.\n": the output lines end in CRLF on Windows.
+			hint := strings.Contains(out, "For this PowerShell window only:")
 			if added != c.added || hint == c.added {
 				t.Errorf("%s: added=%v hint=%v, want added=%v:\n%s", c.name, added, hint, c.added, out)
 			}
