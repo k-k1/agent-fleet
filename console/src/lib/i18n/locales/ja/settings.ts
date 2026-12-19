@@ -782,6 +782,7 @@ export const settings = {
   "set.tab_chat": "チャット連携",
   "set.tab_mcp": "MCP サーバー（セッションで使う）",
   "set.tab_tokens": "MCP トークン・接続アプリ",
+  "set.tab_ssh": "Workspace SSH",
   // 設定ダイアログ左レールのグループ見出し + モバイル drill-down の戻り
   "set.group_personal": "個人設定",
   "set.group_connections": "接続",

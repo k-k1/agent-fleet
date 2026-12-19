@@ -787,6 +787,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.tab_chat": "Chat",
   "set.tab_mcp": "MCP servers (used by sessions)",
   "set.tab_tokens": "MCP tokens & apps",
+  "set.tab_ssh": "Workspace SSH",
   "set.group_personal": "Personal",
   "set.group_connections": "Connections",
   "set.group_outside": "Outside access",

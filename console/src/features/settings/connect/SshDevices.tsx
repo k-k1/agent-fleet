@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { listSshDevices, revokeSshDevice, type SshDevice } from "./connectApi.ts";
+import { fetchSshDevices, isNotServed, noteSshDevicesReply } from "./sshServed.ts";
 import { SshInstallHelper } from "./SshInstallHelper.tsx";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -13,17 +14,10 @@ import { fmtDateTime } from "../../../lib/intl.ts";
 //
 // A deployment that does not serve SSH answers the whole route with a plain-text 404, before any
 // session is looked at. That is "nothing to show", not a fault, so the section is absent there
-// (the same as the tenant switch panel), and so is the install block inside it. Any other failure
+// (the same as the tenant switch panel), and so is the install block inside it. The tab that holds
+// the section is absent there too (sshServed.ts). Any other failure
 // is reported, and a list already on screen stays: an older good answer is better than a blank
 // after a failed reload.
-
-// api() synthesizes `http_<status>` for a body that is not JSON, which is what Go's
-// http.NotFound writes. Only that code means "not served": a JSON 404 (an unknown tenant, a
-// missing membership) is a real fault and must reach the alert.
-function isNotServed(res: unknown): boolean {
-  const err = (res as { error?: { code?: string } } | null | undefined)?.error;
-  return err?.code === "http_404";
-}
 
 type Status = "active" | "expired" | "revoked";
 
@@ -49,9 +43,12 @@ export function SshDevices() {
   const [notServed, setNotServed] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const load = useCallback(async () => {
+  // The first load joins the rail's request for "is SSH served" when the two overlap; a reload after
+  // a revoke asks again, so it never lands on an answer older than the change.
+  const load = useCallback(async (reload = false) => {
     try {
-      const res = await listSshDevices();
+      const res = reload ? await listSshDevices() : await fetchSshDevices();
+      if (reload) noteSshDevicesReply(res);
       if (isNotServed(res)) {
         setNotServed(true);
         return;
@@ -96,7 +93,7 @@ export function SshDevices() {
         // reads Active (with a Revoke button) for a device that is already revoked.
         setDevices((cur) => cur && cur.map((x) => (x.id === d.id ? { ...x, revoked: true } : x)));
       }
-      await load();
+      await load(true);
     } catch {
       toast(tr("tokens.ssh_revoke_failed"));
     } finally {

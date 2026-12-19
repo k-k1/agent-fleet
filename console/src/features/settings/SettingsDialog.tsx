@@ -52,6 +52,10 @@ import { TrackerTab } from "./connect/TrackerTab.tsx";
 import { ChatTab } from "./chat/ChatTab.tsx";
 import { McpTabForMember } from "./mcp/McpTab.tsx";
 import { TokensTab } from "./connect/TokensTab.tsx";
+// Workspace SSH (ADR 0152) is inbound like the tokens but is not MCP, so it is its own tab. The rail
+// shows it only where the deployment serves SSH (useSshServed).
+import { SshDevices } from "./connect/SshDevices.tsx";
+import { useSshServed } from "./connect/sshServed.ts";
 import { DangerTab } from "./workspace/DangerTab.tsx";
 import { InternalReposTab } from "./workspace/InternalReposTab.tsx";
 import { BackupTab } from "./workspace/BackupTab.tsx";
@@ -133,12 +137,17 @@ export const GROUPS: { key: string; label: string; items: [string, string][] }[]
     ],
   },
   {
-    // Inbound: what drives this Workspace from outside (PATs, OAuth-connected apps via /mcp).
-    // Kept out of "connections", whose every other tab is outbound. The section key stays
-    // "tokens" so openSettings("tokens") and the remembered tab keep working.
+    // Inbound: what drives this Workspace from outside (PATs and OAuth-connected apps via /mcp,
+    // and the computers that connect over SSH). Kept out of "connections", whose every other tab
+    // is outbound. The section key stays "tokens" so openSettings("tokens") and the remembered
+    // tab keep working.
     key: "outside",
     label: "set.group_outside",
-    items: [["tokens", "set.tab_tokens"]],
+    items: [
+      ["tokens", "set.tab_tokens"],
+      // SSH is not MCP: its devices and install command used to sit at the bottom of the tokens tab.
+      ["ssh", "set.tab_ssh"],
+    ],
   },
   {
     key: "workspace",
@@ -175,6 +184,8 @@ export function SettingsDialog() {
   const costProfile = useCostProfile();
   // Hidden while null (still deciding), so no rail item appears and then disappears.
   const previewAvail = usePreviewAvailable();
+  // The same for Workspace SSH: null while the probe is out, false where the deployment serves none.
+  const sshServed = useSshServed();
   // The Danger zone holds Recreate and Clean home only, and both need a runtime that can reach
   // the home (whoami.home_wipe). Hidden until whoami says so, since both destroy data.
   const homeWipe = useTenantStore((s) => s.whoami?.home_wipe === true);
@@ -202,6 +213,12 @@ export function SettingsDialog() {
   // is already open) — e.g. a cross-tab pointer like Copilot → Git hosting or
   // CloudWatch → AWS SSM jumps the rail to the target and drills in on mobile. Skip
   // the mount pass so a newly opened phone modal still begins at the list.
+  // A remembered or requested "ssh" on a deployment that serves none has no rail item to stand on
+  // and would leave an empty pane: land on Display instead.
+  useEffect(() => {
+    if (sshServed === false && section === "ssh") setSection("display");
+  }, [sshServed, section]);
+
   const mountedSettingsSection = useRef(false);
   useEffect(() => {
     if (!mountedSettingsSection.current) {
@@ -267,6 +284,7 @@ export function SettingsDialog() {
                 {g.items
                   .filter(([key]) => key !== "cost" || costProfile?.available)
                   .filter(([key]) => key !== "preview" || previewAvail === true)
+                  .filter(([key]) => key !== "ssh" || sshServed === true)
                   .filter(([key]) => key !== "danger" || homeWipe)
                   .map(([key, label]) => (
                     <button
@@ -328,6 +346,7 @@ export function SettingsDialog() {
             {section === "chat" && <ChatTab />}
             {section === "mcp" && <McpTabForMember />}
             {section === "tokens" && <TokensTab />}
+            {section === "ssh" && <SshDevices />}
             {section === "internalrepos" && <InternalReposTab />}
             {section === "backup" && <BackupTab />}
             {section === "danger" && <DangerTab />}
