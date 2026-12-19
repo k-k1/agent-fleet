@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 func TestPlanCallState(t *testing.T) {
@@ -75,6 +76,67 @@ func TestPlanCallState(t *testing.T) {
 	}
 	if open, closed := PlanCallState("sid", ""); open || closed {
 		t.Error("no id")
+	}
+}
+
+func TestPlanCallStateWithDelayedCall(t *testing.T) {
+	const (
+		user       = `{"type":"user","timestamp":"2026-12-18T00:00:00.000Z","message":{"content":"plan it"}}` + "\n"
+		newPrompt  = `{"type":"user","timestamp":"2026-12-18T00:00:02.000Z","message":{"content":"plan again"}}` + "\n"
+		ambiguous  = `{"type":"user","timestamp":"2026-12-18T00:00:01Z","message":{"content":"plan again"}}` + "\n"
+		untimed    = `{"type":"user","message":{"content":"plan again"}}` + "\n"
+		oldCall    = `{"type":"assistant","timestamp":"2026-12-18T00:00:00.500Z","message":{"content":[{"type":"tool_use","id":"old","name":"ExitPlanMode"}]}}` + "\n"
+		newCall    = `{"type":"assistant","timestamp":"2026-12-18T00:00:02.000Z","message":{"content":[{"type":"tool_use","id":"new","name":"ExitPlanMode"}]}}` + "\n"
+		result     = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"A","content":"rejected"}]}}` + "\n"
+		attachment = `{"type":"attachment"}` + "\n"
+	)
+	for name, c := range map[string]struct {
+		hook, original, restarted string
+		open, closed              bool
+	}{
+		"waiting with its hook":          {"A", user + attachment, "", true, false},
+		"after an earlier plan":          {"A", user + oldCall + attachment, "", true, false},
+		"no hook":                        {"", user, "", false, false},
+		"hook for another call":          {"B", user, "", false, false},
+		"result with no call record":     {"A", user + result, "", false, true},
+		"result under the restarted id":  {"A", user, user + result, false, true},
+		"newer prompt after restart":     {"A", user, newPrompt, false, false},
+		"prompt within timestamp window": {"A", user + ambiguous, "", false, false},
+		"untimed prompt":                 {"A", user + untimed, "", false, false},
+		"newer plan":                     {"A", user + newCall, "", false, false},
+		"partial transcript on restart":  {"A", user, `{"type"`, false, false},
+		"no conversation":                {"A", attachment, "", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const sid = "slot"
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", home)
+			if c.hook != "" {
+				status.WritePendingPlanCall(sid, "# Plan", c.hook)
+				at := time.Date(2026, 12, 18, 0, 0, 1, 500_000_000, time.UTC)
+				if err := os.Chtimes(filepath.Join(home, ".local", "state", "agent-fleet", "pending-plan", sid+".md"), at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			project := filepath.Join(home, "projects", "project")
+			if err := os.MkdirAll(project, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for id, body := range map[string]string{sid: c.original, "restarted": c.restarted} {
+				if body != "" {
+					if err := os.WriteFile(filepath.Join(project, id+".jsonl"), []byte(body), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if c.restarted != "" {
+				sids.Write(sid, "restarted")
+			}
+			if open, closed := PlanCallState(sid, "A"); open != c.open || closed != c.closed {
+				t.Errorf("open %v, closed %v; want open %v, closed %v", open, closed, c.open, c.closed)
+			}
+		})
 	}
 }
 

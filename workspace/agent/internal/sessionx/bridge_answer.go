@@ -355,7 +355,7 @@ func planNothingTyped(en bool) string {
 }
 
 // typePlanKey types the decision for the presentation id into the dialog on screen, once the
-// transcript, read after the screen, shows that this plan is still the open one (planCallState).
+// hook and transcript, read after the screen, identify the open call (planCallState).
 // Whether claude took the key is not known when it returns (planKeys), so the message claims no more
 // than the sending, and the session is not marked working: the hook of an approval that took effect
 // does that.

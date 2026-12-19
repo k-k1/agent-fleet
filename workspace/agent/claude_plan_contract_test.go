@@ -25,9 +25,9 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -36,6 +36,8 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
@@ -84,6 +86,20 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 	if v, err := exec.Command("claude", "--version").Output(); err == nil {
 		t.Logf("claude version: %s", strings.TrimSpace(string(v)))
 	}
+	requireTUIContract(t, os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != "" || os.Getenv("ANTHROPIC_API_KEY") != "",
+		"set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY for the isolated plan contract")
+
+	// Install the real hook with a private config and state directory. Running it through the
+	// Agent binary also checks that the CLI sends the tool_use_id on stdin before the dialog.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	hookBin := filepath.Join(home, "workspace-agent")
+	if out, err := exec.Command("go", "build", "-o", hookBin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build hook executable: %v\n%s", err, out)
+	}
+	t.Setenv("AF_AGENT_INSTALLED_BIN", hookBin)
+	claude.EnsureStatusHooks()
 
 	name := fmt.Sprintf("contract-plan-%d", os.Getpid())
 	sock := fmt.Sprintf("af-plan-contract-%d", os.Getpid())
@@ -96,13 +112,17 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 	// Use production's launch plan unchanged: the plan-mode flags and the folder trust both
 	// go through the production path.
 	meta := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude, Mode: "plan"}
+	if err := session.WriteMetaChecked(meta); err != nil {
+		t.Fatal(err)
+	}
 	agent := claude.New()
 	launch, err := agent.BuildLaunch(meta, agents.LaunchOpts{})
 	if err != nil {
 		t.Fatalf("BuildLaunch: %v", err)
 	}
 	tn := session.TmuxName(name)
-	if out, err := tmuxx.Cmd("new-session", "-d", "-s", tn, "-x", "200", "-y", "50", "-c", launch.Cwd, launch.Program).CombinedOutput(); err != nil {
+	if out, err := tmuxx.Cmd("new-session", "-d", "-s", tn, "-x", "200", "-y", "50", "-c", launch.Cwd,
+		"-e", "AF_SESSION_NAME="+name, launch.Program).CombinedOutput(); err != nil {
 		t.Fatalf("tmux new-session: %v: %s", err, out)
 	}
 
@@ -154,9 +174,9 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 	sid := session.UUID(meta.Dir, meta.Name)
 
 	// --- Before A: a rejected plan, for the chat's plan buttons --------------------
-	// They rely on the transcript (claude.PlanCallState): the call is in it while its dialog is
-	// up, and the answer is in it before the next plan's dialog is.
-	openCall := func(which string) (id string) {
+	// The hook identifies the call while its dialog is up. The transcript must rule out the old
+	// call before the second dialog can be answered with its own buttons.
+	openCall := func(which, previous string) (id string) {
 		t.Helper()
 		for end := time.Now().Add(planModalWait); ; time.Sleep(200 * time.Millisecond) {
 			if claude.ReadPlanDialog(tmuxx.CapturePane(tn)).Up {
@@ -168,27 +188,29 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		}
 		up := time.Now()
 		for ; time.Since(up) < 10*time.Second; time.Sleep(100 * time.Millisecond) {
-			var c claude.PlanCall
-			for _, ln := range claude.TranscriptLines(sid) {
-				c.Add(ln)
+			record := status.PendingPlanID(sid)
+			call, ok := strings.CutPrefix(record, "call:")
+			if !ok || call == "" || call == previous {
+				continue
 			}
-			if id = c.Latest; id != "" {
-				if open, _ := claude.PlanCallState(sid, id); open {
-					t.Logf("the %s plan's call %s reads as open %s after its dialog was seen", which, id, time.Since(up))
-					return id
+			id = call
+			if open, _ := claude.PlanCallState(sid, id); open {
+				var c claude.PlanCall
+				for _, ln := range claude.TranscriptLines(sid) {
+					c.Add(ln)
 				}
+				t.Logf("the %s plan's call %s reads as open %s after its dialog was seen (latest transcript call: %q)",
+					which, id, time.Since(up), c.Latest)
+				return id
 			}
 		}
-		// Seen once on CI (2.1.353) and not in four local runs of the same version: say what the
-		// transcript held, so the next red run tells a slow write from a changed record.
 		lines, path, matched := claude.TranscriptRead(sid)
-		t.Fatalf("the %s plan's call (%q) does not read as open while its dialog is up: the chat's plan buttons "+
-			"type nothing once the permission prompt is recorded\nsid=%s\ntranscripts=%q\nread=%s (%d records)\n"+
-			"records mentioning ExitPlanMode:\n%s\npane:\n%s",
-			which, id, sid, matched, path, len(lines), planRecordDump(lines), tmuxx.CapturePane(tn))
+		t.Fatalf("the %s plan's call (%q) does not read as open while its dialog is up\n"+
+			"sid=%s\npending=%q\ntranscripts=%q\nread=%s (%d records)\nrecords mentioning ExitPlanMode:\n%s\npane:\n%s",
+			which, id, sid, status.PendingPlanID(sid), matched, path, len(lines), planRecordDump(lines), tmuxx.CapturePane(tn))
 		return ""
 	}
-	first := openCall("first")
+	first := openCall("first", "")
 	if out, err := tmuxx.Cmd("send-keys", "-t", tn, "Escape").CombinedOutput(); err != nil {
 		t.Fatalf("reject: %v: %s", err, out)
 	}
@@ -207,9 +229,7 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	prompt("Present the same plan for approval again now, unchanged.")
-	if second := openCall("second"); second == first {
-		t.Errorf("the second plan has the first one's call id %s", first)
-	}
+	second := openCall("second", first)
 
 	// --- A: confirm on the live menu that the default is always Yes ----------------
 	var opts []planMenuOption
@@ -308,7 +328,7 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		for i := range turns {
 			for pi := range turns[i].Parts {
 				p := &turns[i].Parts[pi]
-				if p.Kind != "plan" || p.QID == first {
+				if p.Kind != "plan" || p.QID != second {
 					continue
 				}
 				part = p
