@@ -12,8 +12,8 @@ ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # (TestGitleaksPinMatchesCI fails otherwise); bump both together.
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
-ARG BKT_VERSION=0.42.8
-ARG BKT_COMMIT=96d2e83c9db889b73c641c21098eda5797da6365
+ARG BKT_VERSION=0.43.1
+ARG BKT_COMMIT=0dff2773d1e1b88c59c488290201ff730cc639a1
 ARG TEA_VERSION=0.16.0
 ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
 
@@ -109,8 +109,8 @@ RUN set -eux; \
       -o /out/gitleaks .
 
 # --- build bkt from source ---
-# Upstream's latest release (avivsinai/bitbucket-cli v0.42.8, 2026-12-15) is built with go1.26.11,
-# which carries HIGH Go standard library findings in the image scan (#6417). The same tag is rebuilt
+# Upstream's release workflow builds with the floating Go 1.26 line (v0.42.8 was go1.26.11), which
+# carried HIGH Go standard library findings in the image scan (#6417). The same tag is rebuilt
 # with our pinned Go and its own go.mod: no module needs a bump. The -trimpath and ldflags stamps are
 # upstream's .goreleaser.yaml settings, so `bkt --version` still reports the release (the date is the
 # commit's, not the build's). BKT_COMMIT pins the tag's commit: a moved tag, or a version bumped

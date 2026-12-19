@@ -39,7 +39,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | GitHub command-line access with the Git hosting connection | `2.108.0` | [MIT](https://github.com/cli/cli/blob/v2.108.0/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.42.8` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.8/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.43.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.43.1/LICENSE) |
 | [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) | GitLab merge requests and pipelines with the Git hosting connection | `1.140.0` | [MIT](https://gitlab.com/gitlab-org/cli/-/blob/v1.140.0/LICENSE) |
 | [Gitea CLI (`tea`)](https://gitea.com/gitea/tea) | Gitea and Forgejo pull requests and issues with the Git hosting connection | `0.16.0` | [MIT](https://gitea.com/gitea/tea/src/tag/v0.16.0/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | Jira issues with the issue tracker connection | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
