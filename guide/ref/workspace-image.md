@@ -59,7 +59,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub's coding agent | `1.0.129` | [Vendor terms](https://github.com/github/copilot-cli/blob/v1.0.129/LICENSE.md) |
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.6.1` | [Vendor terms](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor's coding agent | `2026.12.15-99da7c2` | [Vendor terms](https://cursor.com/terms-of-service) |
-| [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.11.0` | [Vendor terms](https://kiro.dev/license/) |
+| [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.13.0` | [Vendor terms](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta's coding agent | `1.5.1-R11278.1` | [Vendor terms](https://dev.meta.ai/legal) |
 
 ## Utilities
