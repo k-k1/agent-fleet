@@ -115,10 +115,20 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 	if fi, _ := os.Stat(filepath.Join(r.dir, "af-ssh-helper")); fi.Mode()&0o111 == 0 {
 		t.Error("not executable")
 	}
-	for _, want := range []string{"installing for", "checking the signature", "is not on your PATH", "af-ssh-helper login"} {
+	for _, want := range []string{"installing for", "checking the signature", "is not on your PATH"} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("output lacks %q:\n%s", want, r.out)
 		}
+	}
+	// Off the PATH the member can go on in this very shell: the line to put the directory on the
+	// PATH for it, and a next step that names the file in full.
+	for _, want := range []string{"For this shell only:", `export PATH="` + r.dir + `:$PATH"`, `Next: "` + r.dir + `/af-ssh-helper" login <URL of your Agent Fleet>`} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.out)
+		}
+	}
+	if strings.Contains(r.out, "Next: af-ssh-helper login") {
+		t.Errorf("the next step does not work off the PATH:\n%s", r.out)
 	}
 	if es, _ := os.ReadDir(r.dir); len(es) != 1 {
 		t.Errorf("expected exactly the helper in %s, got %v", r.dir, es)
@@ -139,6 +149,9 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 	}
 	if strings.Contains(r2.out, "is not on your PATH") {
 		t.Error("PATH hint printed although the directory is on PATH")
+	}
+	if !strings.Contains(r2.out, "Next: af-ssh-helper login <URL of your Agent Fleet>") || strings.Contains(r2.out, `" login`) {
+		t.Errorf("the plain next step is gone although the directory is on PATH:\n%s", r2.out)
 	}
 }
 

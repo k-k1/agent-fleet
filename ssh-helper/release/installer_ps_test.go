@@ -154,7 +154,7 @@ func TestInstallPSInstallsAndUpgrades(t *testing.T) {
 			if es, _ := os.ReadDir(r.dir); len(es) != 1 {
 				t.Errorf("expected only the helper in %s, got %v", r.dir, es)
 			}
-			for _, want := range []string{"installing for windows/", "checking the signature", "af-ssh-helper login"} {
+			for _, want := range []string{"installing for windows/", "checking the signature", "login <URL of your Agent Fleet>"} {
 				if !strings.Contains(r.out, want) {
 					t.Errorf("output lacks %q:\n%s", want, r.out)
 				}

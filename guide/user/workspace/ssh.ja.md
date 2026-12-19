@@ -28,7 +28,7 @@ Workspace SSH はプレビュー機能です。デプロイメント管理者が
 
 ## 手順
 
-1. **ヘルパーをインストールします。** 管理者から受け取ったインストールコマンドを、macOS・Linux ではターミナルで、Windows では PowerShell で実行します。管理者権限は不要です。`af-ssh-helper` は `~/.local/bin`（Windows では `%LOCALAPPDATA%\af-ssh-helper\bin`）に入ります。そのフォルダが `PATH` にないとインストーラーが表示したら、表示のとおり追加して、新しいターミナルを開いてください。
+1. **ヘルパーをインストールします。** 管理者から受け取ったインストールコマンドを、macOS・Linux ではターミナルで、Windows では PowerShell で実行します。管理者権限は不要です。`af-ssh-helper` は `~/.local/bin`（Windows では `%LOCALAPPDATA%\af-ssh-helper\bin`）に入ります。そのフォルダが `PATH` にないとインストーラーが表示したら、今のウィンドウですぐ使う方法と、恒久的に追加する方法が表示されます。`Next:` の行には、ヘルパーのフルパスが表示されます。恒久的に追加するときは、表示のとおりにして、新しいターミナルを開いてください。
 
    ```
    af-ssh-helper version

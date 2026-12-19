@@ -28,7 +28,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 
 ## Step by step
 
-1. **Install the helper.** Run the install command your administrator gave you, in a terminal on macOS or Linux, or in PowerShell on Windows. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`). If the installer says that folder is not on your `PATH`, add it as it tells you, then open a new terminal.
+1. **Install the helper.** Run the install command your administrator gave you, in a terminal on macOS or Linux, or in PowerShell on Windows. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`). If the installer says that folder is not on your `PATH`, it prints how to use the helper in the current window right away (`$env:Path += …` in PowerShell, `export PATH=…` in a shell) and how to add the folder for good, and its `Next:` line then names the helper by its full path. To add it for good, follow what it prints, then open a new terminal.
 
    ```
    af-ssh-helper version

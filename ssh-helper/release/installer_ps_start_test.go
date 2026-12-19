@@ -47,7 +47,7 @@ func TestInstallPSSaysWhenTheInstalledHelperCannotStart(t *testing.T) {
 		if es, _ := os.ReadDir(r.dir); len(es) != 1 {
 			t.Errorf("expected only the helper in %s, got %v", r.dir, es)
 		}
-		if !strings.Contains(r.out, "af-ssh-helper login") {
+		if !strings.Contains(r.out, "login <URL of your Agent Fleet>") {
 			t.Errorf("the next step is missing:\n%s", r.out)
 		}
 	})
@@ -68,7 +68,7 @@ func TestInstallPSSaysNothingWhenTheInstalledHelperStarts(t *testing.T) {
 				t.Errorf("a helper that starts was reported as blocked (%q):\n%s", banned, r.out)
 			}
 		}
-		if !strings.Contains(r.out, "af-ssh-helper login") {
+		if !strings.Contains(r.out, "login <URL of your Agent Fleet>") {
 			t.Errorf("the next step is missing:\n%s", r.out)
 		}
 	})
@@ -109,4 +109,62 @@ func execMode() string {
 		return "file"
 	}
 	return "execbit"
+}
+
+// A directory that is not on the PATH: the member is told how to go on in this very window, and
+// the next step names the file in full, because `af-ssh-helper login` would fail right there.
+// The text is only printed; the session is not changed (the iex tests prove that).
+func TestInstallPSOffThePathNextStepWorksInThisWindow(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		for name, dir := range map[string]string{
+			"plain": filepath.Join(t.TempDir(), "bin"),
+			"quote": filepath.Join(t.TempDir(), "o'brien", "bin"),
+		} {
+			r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir)
+			if r.err != nil {
+				t.Fatalf("%s: install failed: %v\n%s", name, r.err, r.out)
+			}
+			q := strings.ReplaceAll(dir, "'", "''")
+			exe := strings.ReplaceAll(filepath.Join(dir, "af-ssh-helper.exe"), "'", "''")
+			for _, want := range []string{
+				dir + " is not on your PATH.",
+				"For this PowerShell window only:",
+				"  $env:Path += ';" + q + "'",
+				"To add it for your user for good (then open a new window):",
+				"[Environment]::GetEnvironmentVariable('Path','User') + ';" + q + "', 'User')",
+				"$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm " + f.Channel + "/install.ps1 | iex)",
+				"Next: & '" + exe + "' login <URL of your Agent Fleet>",
+			} {
+				if !strings.Contains(r.out, want) {
+					t.Errorf("%s: output lacks %q:\n%s", name, want, r.out)
+				}
+			}
+			for _, banned := range []string{"-AddToPath", "Next: af-ssh-helper login"} {
+				if strings.Contains(r.out, banned) {
+					t.Errorf("%s: output has %q, which does not work here:\n%s", name, banned, r.out)
+				}
+			}
+		}
+	})
+}
+
+// Just added to the user PATH: this window still has the old one, so the plain command waits for
+// a new window and the full path works now.
+func TestInstallPSAddedToThePathNextStepSaysNewWindow(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		dir := filepath.Join(t.TempDir(), "bin")
+		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ADD_TO_PATH=1")
+		if r.err != nil {
+			t.Fatalf("install failed: %v\n%s", r.err, r.out)
+		}
+		exe := filepath.Join(dir, "af-ssh-helper.exe")
+		for _, want := range []string{
+			"in a new PowerShell window (this one does not have the PATH change yet), run: af-ssh-helper login <URL of your Agent Fleet>",
+			"Or in this window: & '" + exe + "' login <URL of your Agent Fleet>",
+		} {
+			if !strings.Contains(r.out, want) {
+				t.Errorf("output lacks %q:\n%s", want, r.out)
+			}
+		}
+	})
 }

@@ -271,14 +271,23 @@ main() {
   new=
   say "  installed $DIR/af-ssh-helper"
 
+  # Only printed, never run: the caller's shell is not changed from here. Off the PATH, the next
+  # step names the file in full, so it works in this very shell.
   case ":$PATH:" in
-    *":$DIR:"*) ;;
-    *) say ""
-       say "$DIR is not on your PATH. Add it (for example in ~/.profile or ~/.zshrc):"
-       say "  export PATH=\"$DIR:\$PATH\"" ;;
+    *":$DIR:"*) on_path=1 ;;
+    *) on_path=0
+       say ""
+       say "$DIR is not on your PATH."
+       say "For this shell only:"
+       say "  export PATH=\"$DIR:\$PATH\""
+       say "To keep it, add that same line to ~/.profile or ~/.zshrc, then open a new terminal." ;;
   esac
   say ""
-  say "Next: af-ssh-helper login <URL of your Agent Fleet>"
+  if [ "$on_path" = 1 ]; then
+    say "Next: af-ssh-helper login <URL of your Agent Fleet>"
+  else
+    say "Next: \"$DIR/af-ssh-helper\" login <URL of your Agent Fleet>"
+  fi
 }
 
 { main "$@" </dev/null; }
