@@ -165,7 +165,7 @@ work you could simply do.
   (`role`: working default / reviewing / watching; `remove: true` unlinks). `branch_name` with an
   item and your branch's PR are linked for you.
 - **`watch` instead of polling a PR yourself.** `watch {ref: owner/repo#45 | #45 | PR URL, types:
-  [pr.checks.completed, pr.conflict, pr.ready, pr.merged, …]}` injects a
+  [pr.checks.completed, pr.checks.failing, pr.conflict, pr.ready, pr.merged, …]}` injects a
   `[agent-fleet:notice kind=watch …]` line into *your own* session when it happens (once you are
   idle; a stopped session is started). Do not run `gh pr checks --watch` in the background for
   this. `until: first` (default) ends after one notice; `deadline` keeps it (`expires_in_hours`, ≤ 720).
@@ -175,9 +175,14 @@ work you could simply do.
   one event give one notice, so re-issuing it after a compaction is safe. `pr.checks.failing` is told
   once per head commit as soon as one check fails while others still run (the failures so far as
   data); `pr.checks.failed` / `pr.checks.completed` still wait for every check, and `pr.checks.*`
-  includes `failing`, so the default `until: first` ends on it: to wait for the final result name
-  `pr.checks.completed` / `pr.checks.failed`, and for both the early failure and the final result
-  use `until: deadline`. GitHub and Bitbucket (`source: bitbucket`; no
+  includes `failing`, so the default `until: first` ends on it. **To wait for a PR's CI result use
+  `types: [pr.checks.completed, pr.checks.failing]` with `until: first`**: it ends on the first
+  failure while others still run (`failing`), or once every check finished (`completed`).
+  `completed` carries the result and fires for a failed run too (a failure arrives only that way
+  when the head has a single check, or when every check, the failed one included, had already
+  finished at the first read), so read its result, never take it as a pass. For the final result
+  only name `pr.checks.completed` / `pr.checks.failed`, and use `until: deadline` only when you
+  want both the early failure and the final result. GitHub and Bitbucket (`source: bitbucket`; no
   `pr.review.threads_unresolved` there). A child can pass `notify: parent`
   so its PR's notices go to the session that started it (the watch then belongs to the parent);
   a parent running an issue round can ask its children to do that instead of polling their PRs.
