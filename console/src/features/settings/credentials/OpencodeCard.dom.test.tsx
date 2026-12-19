@@ -466,8 +466,9 @@ describe("OpencodeCard account sign-in wait", () => {
 
   it("ignores a response that lands after the attempt was cancelled", async () => {
     const reload = vi.fn();
+    // Only the poll hangs; the cancel call that follows must not replace its resolver.
     let release: (v: unknown) => void = () => {};
-    apiJSON.mockImplementation(() => new Promise((r) => (release = r)));
+    apiJSON.mockImplementationOnce(() => new Promise((r) => (release = r)));
     await startFlow(reload);
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
