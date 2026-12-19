@@ -98,6 +98,7 @@ func TestSSHStreamRecordsTheClientAddressTheHopCountNames(t *testing.T) {
 			if err != nil {
 				t.Fatalf("dial: %v %v", err, resp)
 			}
+			defer conn.Close() // a Fatal below must not leave the socket open; the explicit Close is the one that is waited for
 			echoes(t, conn, "ping")
 			if got := r.deviceRow(t).LastAddr; got != c.want {
 				t.Errorf("last_addr = %q, want %q", got, c.want)
