@@ -24,11 +24,11 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 - Your own computer has the OpenSSH client, version 8.5 or newer. Check with `ssh -V`. Windows 10 and 11 ship it as the optional feature "OpenSSH Client".
 - Your computer has a web browser, and you run the commands on that same computer. A computer that other people share, and one without a browser, are not supported.
 - You know the address of your Agent Fleet, the one you open the Console on. The examples use `https://af.example.com`.
-- You have the install command for the helper from your administrator. It contains the address of the helper's release channel, which is different for every deployment that mirrors the files. The helper has its own releases, and the install command works only once the first stable one has been published. If your administrator has none to give you yet, Workspace SSH is not ready for members.
+- You have the install command for the helper. The Console shows it for your computer's system, under Settings → Outside access → MCP tokens & apps, "**Install the helper**"; that section is absent when the deployment does not serve Workspace SSH. The command contains the address of the helper's release channel, which is different for every deployment that mirrors the files. The helper has its own releases, and the install command works only once the first stable one has been published. If the Console does not show the section, or your administrator has no release for you yet, Workspace SSH is not ready for members.
 
 ## Step by step
 
-1. **Install the helper.** Run the install command your administrator gave you, in a terminal on macOS or Linux, or in PowerShell on Windows. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`). If the installer says that folder is not on your `PATH`, add it as it tells you, then open a new terminal.
+1. **Install the helper.** Copy the install command from the Console (Settings → Outside access → MCP tokens & apps → "**Install the helper**"; it picks the macOS / Linux or the Windows tab for the computer you are on, and you can switch), and run it in a terminal on macOS or Linux, or in PowerShell on Windows. Run it on the computer you sit at, not in a remote shell. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`). If the installer says that folder is not on your `PATH`, add it as it tells you, then open a new terminal.
 
    ```
    af-ssh-helper version

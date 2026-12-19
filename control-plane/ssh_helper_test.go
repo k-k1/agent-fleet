@@ -11,10 +11,12 @@ import (
 	"go/parser"
 	"go/token"
 	"html"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -819,7 +821,7 @@ func TestSSHHostKeyRefusesWhatAdmissionRefuses(t *testing.T) {
 // --- the Console's devices ----------------------------------------------------------
 
 func (r *relayEnv) withDevices() {
-	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, func() time.Time { return r.clock })
+	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, func() time.Time { return r.clock }, "")
 }
 
 // foreignDevice is a live device of another member of the same tenant.
@@ -1193,7 +1195,7 @@ func TestSSHDevicesAreA404BehindTheAuthGateWhileNotServed(t *testing.T) {
 	cfg.mgr.store = brandTestStore(t)
 	newSSHSigninAPIWith(cfg, sshSigninSwitches{on: false})
 	mux := http.NewServeMux()
-	registerSSHDeviceRoutes(mux, cfg, time.Now)
+	registerSSHDeviceRoutes(mux, cfg, time.Now, "")
 	chain := cfg.authGate(cfg.mgr.sshSigninGate(browserWriteGate(mux))) // the order main.go builds
 	for _, c := range []struct{ method, target string }{{http.MethodGet, sshDevicesPath}, {http.MethodDelete, sshDevicesPath + "/dv-1"}} {
 		for _, hdr := range []map[string]string{{"Accept": "text/html"}, {}, {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}} {
@@ -1628,5 +1630,160 @@ func TestMainStartsTheHostKeyRecoveryLoop(t *testing.T) {
 	})
 	if !found {
 		t.Error("main.go no longer starts `go mgr.runSSHHostKeyRecovery(...)`")
+	}
+}
+
+// --- the install command's channel URL ---------------------------------------------------
+
+// sshChannelCases is the table the Console's test reads too (console/.../sshInstall.test.ts): the
+// two checks must agree, because the Console re-checks what this one served.
+func sshChannelCases(t *testing.T) (accept, reject []string) {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/ssh_channel_url_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct{ Accept, Reject []string }
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Accept) < 5 || len(c.Reject) < 30 {
+		t.Fatalf("the shared table is nearly empty (%d accepted, %d refused)", len(c.Accept), len(c.Reject))
+	}
+	return c.Accept, c.Reject
+}
+
+func TestSSHChannelURLCases(t *testing.T) {
+	accept, reject := sshChannelCases(t)
+	reject = append(reject, "https://mirror.example/"+strings.Repeat("a", sshChannelMaxLen), "https://"+strings.Repeat("a", 64)+".example/x")
+	for _, in := range accept {
+		if got, err := normalizeSSHChannelURL(in); err != nil || got != in {
+			t.Errorf("normalize(%q) = %q, %v; want it unchanged", in, got, err)
+		}
+	}
+	for _, in := range reject {
+		if got, err := normalizeSSHChannelURL(in); err == nil {
+			t.Errorf("normalize(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
+func TestSSHChannelURLNormalizes(t *testing.T) {
+	for in, want := range map[string]string{
+		"  https://mirror.example/ssh-helper  ": "https://mirror.example/ssh-helper",
+		"https://mirror.example/ssh-helper/":    "https://mirror.example/ssh-helper",
+		"https://mirror.example/a/b.c_d~e-f///": "https://mirror.example/a/b.c_d~e-f",
+		"https://mirror.example/":               "https://mirror.example",
+		"https://mirror.example/x\n":            "https://mirror.example/x", // an env file's line end is trimmed
+	} {
+		if got, err := normalizeSSHChannelURL(in); err != nil || got != want {
+			t.Errorf("normalize(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestSSHHelperChannelFallsBackAndLogsOnceWithoutTheValue(t *testing.T) {
+	var buf strings.Builder
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	for _, c := range []struct{ name, set, want string }{
+		{"unset", "", sshHelperDefaultChannel},
+		{"spaces only", "   ", sshHelperDefaultChannel},
+		{"a mirror", "https://mirror.example/ssh-helper/", "https://mirror.example/ssh-helper"},
+	} {
+		if got := resolveSSHHelperChannel(c.set); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	if buf.Len() != 0 {
+		t.Errorf("a usable or unset value logged: %s", buf.String())
+	}
+	// A bad value, through the route's own constructor, is logged once and the default is served:
+	// never the bad value, never an http one. The log carries no part of the value, which may hold
+	// credentials or a token.
+	r := newRelayEnv(t)
+	r.mux = http.NewServeMux()
+	const secret = "s3cr3t-token"
+	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, time.Now, "https://user:"+secret+"@mirror.example/x?token="+secret)
+	if rec := r.console(http.MethodGet, sshHelperInstallPath); !strings.Contains(rec.Body.String(), sshHelperDefaultChannel) || strings.Contains(rec.Body.String(), secret) {
+		t.Errorf("a bad value: %s, want the default", rec.Body)
+	}
+	if n := strings.Count(buf.String(), sshHelperChannelEnv); n != 1 || strings.Contains(buf.String(), secret) || strings.Contains(buf.String(), "mirror.example") ||
+		!strings.Contains(buf.String(), "the project's own channel is shown") {
+		t.Errorf("log = %q, want one warning that names the setting and not the value", buf.String())
+	}
+	// The route serves what its constructor resolved, whatever the environment says later.
+	t.Setenv(sshHelperChannelEnv, "https://mirror.example/early")
+	r.mux = http.NewServeMux()
+	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, time.Now, sshSigninSwitchesFromEnv().channel)
+	t.Setenv(sshHelperChannelEnv, "https://mirror.example/late")
+	if got := r.console(http.MethodGet, sshHelperInstallPath); !strings.Contains(got.Body.String(), "https://mirror.example/early") {
+		t.Errorf("the route re-read the environment: %s", got.Body)
+	}
+}
+
+func TestSSHHelperInstallAnswersTheChannelURL(t *testing.T) {
+	for _, c := range []struct{ name, channel, want string }{
+		{"the project's own by default", "", sshHelperDefaultChannel},
+		{"a mirror", "https://mirror.example/ssh-helper", "https://mirror.example/ssh-helper"},
+	} {
+		r := newRelayEnv(t)
+		r.mux = http.NewServeMux()
+		registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, time.Now, c.channel)
+		rec := r.console(http.MethodGet, sshHelperInstallPath)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", c.name, rec.Code, rec.Body)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got["channel_url"] != c.want {
+			t.Errorf("%s: body = %s, want only channel_url %q", c.name, rec.Body, c.want)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s: Cache-Control = %q", c.name, cc)
+		}
+		if rec := r.console(http.MethodPost, sshHelperInstallPath); rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s: POST = %d, want 405", c.name, rec.Code)
+		}
+	}
+}
+
+func TestSSHHelperInstallIsAPlainText404WhileNotServed(t *testing.T) {
+	cfg := oauthTestConfig(t)
+	cfg.mgr.publicBaseURL = testBase
+	cfg.mgr.store = brandTestStore(t)
+	newSSHSigninAPIWith(cfg, sshSigninSwitches{on: false})
+	mux := http.NewServeMux()
+	registerSSHDeviceRoutes(mux, cfg, time.Now, "")
+	chain := cfg.authGate(cfg.mgr.sshSigninGate(browserWriteGate(mux))) // the order main.go builds
+	// Plain text, not JSON: the Console tells "not served" from a real fault by that.
+	for _, hdr := range []map[string]string{{"Accept": "text/html"}, {}, {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}} {
+		req := httptest.NewRequest(http.MethodGet, testBase+sshHelperInstallPath, nil)
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		chain.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") ||
+			strings.Contains(rec.Body.String(), "channel_url") {
+			t.Errorf("signed-out %v with SSH off: %d %q %q", hdr, rec.Code, rec.Header().Get("Content-Type"), rec.Body)
+		}
+	}
+	// Even handed to the route table directly (the gate in front is missing), the route is a 404.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testBase+sshHelperInstallPath, nil))
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "channel_url") {
+		t.Errorf("route with SSH off: %d %q", rec.Code, rec.Body)
+	}
+	// Served, a signed-out caller meets the login like any other API route: no channel for strangers.
+	newSSHSigninAPIWith(cfg, sshSigninSwitches{on: true})
+	rec = httptest.NewRecorder()
+	chain.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testBase+sshHelperInstallPath, nil))
+	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "channel_url") {
+		t.Errorf("signed-out with SSH on: %d %q, want 401", rec.Code, rec.Body)
 	}
 }

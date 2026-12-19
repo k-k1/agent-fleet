@@ -55,8 +55,12 @@ SSH_PARAMS = {"SshHelperMin": "AF_SSH_HELPER_MIN", "SshHelperLatest": "AF_SSH_HE
 SEMVER_OK = ("1.2.3", "0.0.0", "10.20.30", "1.4.0-rc.1", "1.4.0-alpha-1", "1.4.0+build.5", "1.4.0-rc.1+b-2")
 SEMVER_BAD = ("v1.2.3", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.3-", "1.2.3-01", "1.2.3+", "1.2.x",
               "latest", "1.2.3 ", " 1.2.3", "1.2.3\n", "1,2,3", ">=1.2.3", "off", "1")
-# AF_SSH* names the CP mentions that an operator never sets (none today).
-NOT_OPERATOR = ()
+# AF_SSH* names the CP mentions that no template wires. AF_SSH_HELPER_INSTALL_URL is set by an
+# operator, but only as a plain CP environment variable: the mirror address the Console's install
+# command shows (#6561) is rare, so it has no ECS parameter and no line in the Compose, Kubernetes or
+# native templates. Compose's .env and Kubernetes' cp.env reach the CP; the ECS stack and the native
+# launcher do not pass it through (guide/operate/run/ssh-helper.md).
+NOT_OPERATOR = ("AF_SSH_HELPER_INSTALL_URL",)
 # Never operator-set on the CP: the CP sets them on each Workspace runtime, or the Agent defaults them.
 WORKSPACE_SIDE = ("AF_WS_SSH", "AF_WS_INCARNATION", "AF_WS_SSHD", "AF_WS_SSH_DIR")
 

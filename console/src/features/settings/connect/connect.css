@@ -108,3 +108,41 @@
 .ops-conn-err {
   color: var(--err);
 }
+
+/* "Install the helper" in the SSH devices section. */
+.ssh-install {
+  margin: 12px 0 16px;
+}
+
+.ssh-install-cmd {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: var(--btn);
+  border: 1px solid var(--btn-border);
+  border-radius: 4px;
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: var(--fs-12);
+  line-height: 1.45;
+  resize: none;
+  /* The command is one long line: wrap it where the box ends so none of it is hidden off to the
+     right. field-sizing grows the box to fit where supported; rows is the fallback elsewhere. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  field-sizing: content;
+}
+
+.ssh-install-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+/* A long host name in the sign-in command wraps instead of widening the whole settings pane. */
+.ssh-install-login {
+  overflow-wrap: anywhere;
+}
