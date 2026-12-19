@@ -63,7 +63,7 @@ Workspace SSH はプレビュー機能です。デプロイメント管理者が
    af-ssh-helper trust https://af.example.com
    ```
 
-   そして答えを読みます。`the Workspace has never started …`: ワークスペースを一度起動して、もう一度実行します。`… has changed and is held …`: 管理者に連絡します（[ホストキーが変わったとき](ssh-devices.ja.md#ホストキーが変わったとき)）。ネットワークのエラー: もう一度実行します。
+   そして答えを読みます。`the Workspace has never started …`: ワークスペースを一度起動して、もう一度実行します。`the Workspace is still starting and its host key is being checked …`: ワークスペースが起動したばかりです。`trust` が待ったあとに終了コード 3 で終わったら、1 分ほど待ってからもう一度実行します。`… has changed and is held …`: 管理者に連絡します（[ホストキーが変わったとき](ssh-devices.ja.md#ホストキーが変わったとき)）。ネットワークのエラー: もう一度実行します。
 
    固定とは、ワークスペースの鍵をパソコンに 1 回だけ保存することです。以後の接続で、自分のワークスペースとなりすましを区別できます。最初の鍵は Agent Fleet の HTTPS の応答から受け取るため、その接続を信頼できる範囲までしか信頼できません。一度固定した鍵は、`login` では変わりません。変えられるのは `trust --replace` だけです。
 

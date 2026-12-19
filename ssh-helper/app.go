@@ -57,6 +57,8 @@ type app struct {
 	hostname       func() string
 	interactive    bool
 	loginTimeout   time.Duration
+	hostKeyWait    time.Duration                                    // budget for host_key_unverified; zero = default
+	sleep          func(ctx context.Context, d time.Duration) error // replaces the real wait in tests
 	sshConfigPath  func() (string, error)
 
 	// update channel (see update.go)
@@ -349,7 +351,7 @@ var knownCodes = map[string]bool{
 	"invalid_request": true, "forbidden": true, "rate_limited": true, "unavailable": true,
 	"too_many_streams": true, "workspace_not_running": true, "workspace_unavailable": true,
 	"workspace_never_started": true, "host_key_changed": true, "helper_too_old": true,
-	"invalid_code": true,
+	"invalid_code": true, "host_key_unverified": true,
 }
 
 // explainRefusal turns a non-success answer into the message a member can act on. It prints the
