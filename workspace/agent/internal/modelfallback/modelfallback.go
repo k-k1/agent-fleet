@@ -27,10 +27,13 @@ const (
 	// OneShotOpencodeGo is the opencode pick for one-shot calls (titles, reply chips) when
 	// the account's catalog lists it; otherwise the CLI's own default runs.
 	OneShotOpencodeGo = "opencode-go/deepseek-v4-flash"
-	// ChatAgy is the agy assistant default, in `agy models` display-name syntax. When the
-	// live catalog no longer lists it, the newest row differing only in its version number is
-	// used (chatx.newestAgyFamilyModel), and with none of those agy's own default runs.
-	ChatAgy = "Gemini 4 Hydrogen (Medium)"
+	// ChatAgy is the agy assistant default, as the catalog id `agy models` lists. It is an id
+	// and not a display name because the id is what --model takes and the label is not stable:
+	// agy 1.6.1 dropped the generation from every label ("Gemini 4 Hydrogen (Medium)" became
+	// "Gemini Hydrogen (Medium)") while the id kept it. When the live catalog no longer lists
+	// it, the newest row differing only in its version number is used
+	// (chatx.newestAgyFamilyModel), and with none of those agy's own default runs.
+	ChatAgy = "gemini-4-hydrogen-medium"
 )
 
 // Image generation (internal/imagegen). The agy id is the DRIVER model of the turn, not the

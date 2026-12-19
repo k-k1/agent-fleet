@@ -4,7 +4,8 @@ package claude
 //
 // That string is claude output with no contract and no versioning, and its shape has in fact
 // changed: an "approved yet badged rejected" incident came from the approval result gaining
-// the entire approved plan body (everything under `## Approved Plan:`). The Console reads the
+// the entire approved plan body (everything under `## Approved Plan:`, or
+// `## Approved Plan (edited by user):` for an edited plan). The Console reads the
 // string by keyword to pick the badge, so a plan whose own prose merely mentioned rejecting
 // or redoing turned an approval into a rejection.
 //
@@ -26,15 +27,19 @@ import (
 )
 
 // planBodyMarker is where the plan body embedded in an approval result starts.
-var planBodyMarker = regexp.MustCompile(`(?im)^[ \t]*#{1,6}[ \t]*(approved plan|承認されたプラン)[ \t]*[:：]`)
+// The optional parenthetical is the "(edited by user)" of a plan the user changed before approving.
+var planBodyMarker = regexp.MustCompile(`(?im)^[ \t]*#{1,6}[ \t]*(approved plan|承認されたプラン)([ \t]*[(（][^)）\n]*[)）])?[ \t]*[:：]`)
 
 // planAnswerHead drops the approved plan that claude appends to an ExitPlanMode
-// tool_result. The current CLI writes:
+// tool_result:
 //
 //	User has approved your plan. You can now start coding. …
 //	Your plan has been saved to: …/plans/immutable-dazzling-babbage.md
-//	## Approved Plan:
+//	## Approved Plan (edited by user):
 //	<the entire plan Markdown>
+//
+// From 2.1.352 the body comes only with a plan the user edited in the dialog (ctrl+g); up to
+// 2.1.351 every approval carried it under `## Approved Plan:`. Both headers are cut.
 //
 // The verdict is the header; the body is a verbatim copy of a plan the Console already
 // holds as the plan part. Keeping it would ship every approved plan twice on every poll

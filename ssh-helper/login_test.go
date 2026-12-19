@@ -207,8 +207,65 @@ func TestLoginPrintsTheAddressWhenNoBrowserOpens(t *testing.T) {
 	a.loginTimeout = 300 * time.Millisecond
 	a.openBrowser = func(string) error { return os.ErrNotExist }
 	a.runArgs("login", f.origin)
-	if !strings.Contains(out.String(), f.origin+"/ssh/login?") {
-		t.Fatalf("the sign-in address was not printed:\n%s", out)
+	if !strings.Contains(out.String(), "Could not open a browser") {
+		t.Fatalf("the failure to start a browser was not reported:\n%s", out)
+	}
+	if n := strings.Count(out.String(), f.origin+"/ssh/login?"); n != 1 {
+		t.Fatalf("the sign-in address was printed %d times, want once:\n%s", n, out)
+	}
+}
+
+// A browser opener that starts fine proves nothing: xdg-open exits 0 in a headless shell and
+// shows nothing. The address must be printed anyway, with where it has to be opened.
+func TestLoginPrintsTheAddressWhenTheOpenerSucceeds(t *testing.T) {
+	f := newFake(t, false)
+	a, out, _ := testApp(t, f)
+	a.loginTimeout = 300 * time.Millisecond
+	var page string
+	a.openBrowser = func(p string) error { page = p; return nil }
+	a.runArgs("login", f.origin)
+	if page == "" {
+		t.Fatal("the opener was not called")
+	}
+	if n := strings.Count(out.String(), page); n != 1 {
+		t.Fatalf("the address passed to the opener was printed %d times, want once:\n%s", n, out)
+	}
+	u, err := url.Parse(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := url.Parse(u.Query().Get("callback"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"on this computer", "127.0.0.1:" + cb.Port(), "remote shell"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out.String(), "Could not open") {
+		t.Errorf("a started opener was reported as a failure:\n%s", out)
+	}
+	// The address comes after the "Opening" line and before the wait.
+	o := out.String()
+	i, j, k := strings.Index(o, "Opening your browser"), strings.Index(o, page), strings.Index(o, "Waiting...")
+	if i < 0 || j < i || k < j {
+		t.Errorf("order is wrong (opening %d, address %d, waiting %d):\n%s", i, j, k, o)
+	}
+}
+
+// A normal run prints the address once and still ends signed in with the same lines as before.
+func TestLoginPrintsTheAddressOnceInANormalRun(t *testing.T) {
+	f := newFake(t, false)
+	a, out, errOut := testApp(t, f)
+	if rc := a.runArgs("login", f.origin); rc != 0 {
+		t.Fatalf("rc=%d stderr=%s", rc, errOut)
+	}
+	if n := strings.Count(out.String(), f.origin+"/ssh/login?"); n != 1 {
+		t.Fatalf("the sign-in address was printed %d times, want once:\n%s", n, out)
+	}
+	if !strings.Contains(out.String(), "Signed in: device") {
+		t.Fatalf("no sign-in line:\n%s", out)
 	}
 }
 

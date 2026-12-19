@@ -21,17 +21,20 @@
 export const PLAN_APPROVE_KEYS: readonly string[] = ["Enter"];
 
 // WHY only the header of the outcome is classified:
-//   Newer claude appends the WHOLE approved plan to the ExitPlanMode tool_result:
+//   claude can append the WHOLE approved plan to the ExitPlanMode tool_result:
 //     User has approved your plan. You can now start coding. …
 //     Your plan has been saved to: …/plans/immutable-dazzling-babbage.md
-//     ## Approved Plan:
+//     ## Approved Plan (edited by user):
 //     <the entire plan Markdown>
+//   Up to 2.1.351 every approval carried it under "## Approved Plan:"; from 2.1.352 only a
+//   plan the user edited in the dialog (ctrl+g) does, under the header above.
 //   The verdict is always in that header; the body is the plan's own prose. Matching the
 //   keywords against the whole text lets a plan that merely *mentions* 却下 / 中止 /
 //   やり直し / "reject" / "refine" badge its OWN approval as rejected — measured: an
 //   approved plan, card badged Reject, claude coding on right under it. Every plan long
 //   enough to discuss alternatives is a coin flip. So: cut the embedded plan off first.
-const PLAN_BODY_MARKER = /^[ \t]*#{1,6}[ \t]*(approved plan|承認されたプラン)[ \t]*[:：]/im;
+// The optional parenthetical is the "(edited by user)" of a plan the user changed before approving.
+const PLAN_BODY_MARKER = /^[ \t]*#{1,6}[ \t]*(approved plan|承認されたプラン)([ \t]*[(（][^)）\n]*[)）])?[ \t]*[:：]/im;
 
 // outcomeHead reduces an ExitPlanMode tool_result to the part that states the verdict:
 // everything before the embedded plan, and at most a few lines of it (a cheap guard for

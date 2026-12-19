@@ -12,8 +12,8 @@ ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # (TestGitleaksPinMatchesCI fails otherwise); bump both together.
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
-ARG BKT_VERSION=0.42.8
-ARG BKT_COMMIT=96d2e83c9db889b73c641c21098eda5797da6365
+ARG BKT_VERSION=0.43.1
+ARG BKT_COMMIT=0dff2773d1e1b88c59c488290201ff730cc639a1
 ARG TEA_VERSION=0.16.0
 ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
 
@@ -109,8 +109,8 @@ RUN set -eux; \
       -o /out/gitleaks .
 
 # --- build bkt from source ---
-# Upstream's latest release (avivsinai/bitbucket-cli v0.42.8, 2026-12-15) is built with go1.26.11,
-# which carries HIGH Go standard library findings in the image scan (#6417). The same tag is rebuilt
+# Upstream's release workflow builds with the floating Go 1.26 line (v0.42.8 was go1.26.11), which
+# carried HIGH Go standard library findings in the image scan (#6417). The same tag is rebuilt
 # with our pinned Go and its own go.mod: no module needs a bump. The -trimpath and ldflags stamps are
 # upstream's .goreleaser.yaml settings, so `bkt --version` still reports the release (the date is the
 # commit's, not the build's). BKT_COMMIT pins the tag's commit: a moved tag, or a version bumped
@@ -286,7 +286,7 @@ ARG BAKE_OPTIONAL_TOOLS=1
 # stored URL + service-account token and -disable-write -disable-admin). Works
 # against self-hosted / Grafana Cloud / Amazon Managed Grafana. Bump
 # MCP_GRAFANA_VERSION to upgrade (ARG pin busts the cache; same idiom as GH_VERSION).
-ARG MCP_GRAFANA_VERSION=2.7.0
+ARG MCP_GRAFANA_VERSION=2.10.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64) mgarch=x86_64 ;; arm64) mgarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
@@ -407,7 +407,7 @@ ARG RUST_VERSION=1.100.1
 # volume; the Control Plane only resolves non-secret host bookmarks. arch auto-detected.
 # Versions are pinned by ARG through versioned URLs (docs/log/35 §35.9-7(c)); bump the ARGs
 # below and rebuild.
-ARG AWSCLI_VERSION=2.44.3
+ARG AWSCLI_VERSION=2.44.5
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -580,9 +580,9 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
 ARG CLAUDE_CODE_VERSION=2.1.352
-ARG OPENCODE_VERSION=2.6.3
+ARG OPENCODE_VERSION=2.6.4
 ARG CODEX_VERSION=0.179.0
-ARG COPILOT_VERSION=1.0.128
+ARG COPILOT_VERSION=1.0.129
 # opencode is the npm package @opencode/cli (it also installs an `opencode2` bin). Only opencode 2
 # is supported (ADR 0127): a rollback is an earlier 2.x pin, never a 1.x one (the opencode 1
 # package, opencode-ai, is another package that entrypoint.sh removes from ~/.local).

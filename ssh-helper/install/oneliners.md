@@ -12,9 +12,10 @@ on that. Everything it then downloads is checked against that key.
 
 `<CHANNEL_URL>` is the https URL that serves `install.sh`, `install.ps1`, `manifest.json`,
 `manifest.json.sig` and `manifest.json.sshsig` of the current release, without a trailing
-slash. For this project's own releases the release workflow prints it (it is the
-`ssh-helper-channel` release of the repository); a tenant that mirrors the files uses its own
-(see ADR 0152, "Helper releases").
+slash. For this project's own releases it is
+`https://github.com/k-k1/agent-fleet-dist/releases/download/ssh-helper-channel`, the
+`ssh-helper-channel` release of the public distribution repository (the release workflow prints
+it); a tenant that mirrors the files uses its own (see ADR 0152, "Helper releases").
 
 ## macOS and Linux
 

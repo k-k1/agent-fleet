@@ -16,10 +16,10 @@ source_of_truth: "`af-ssh-helper` と `ssh` が表示するメッセージ、お
 | `not signed in; run: af-ssh-helper login <https://your-agent-fleet>` | このパソコンが端末として登録されていないか、サインアウト済みです。 | 自分のアドレスで `af-ssh-helper login https://af.example.com` を実行します。`login` と `connect` には、いつもアドレスが必要です。 |
 | `already signed in to … ; run: af-ssh-helper logout … (or logout --local) first` | このパソコンに、このアドレスの端末の記録が残っています。サーバー側で終了していても（期限切れや失効）、記録は残ります。 | まだ使えるなら、そのまま使います。そうでなければ `af-ssh-helper logout <アドレス>` でサインアウトします。サーバーがその端末をもう受け付けないときは `logout --local <アドレス>` を使い、そのあと `login <アドレス>` を実行します。 |
 | `"…" is not an Agent Fleet address` または `http:// is only allowed to this machine; use https://` | アドレスが、Agent Fleet の `https://` だけのアドレスではありません。 | `https://af.example.com` のように、パスのないオリジンだけを指定します。 |
-| `Could not open a browser (…). Open this address on this machine, within a few minutes:` | ヘルパーがブラウザーを起動できませんでした。 | 表示されたアドレスを、5 分以内に、同じパソコンのブラウザーで開きます。 |
+| `Could not open a browser (…).` | ヘルパーがブラウザーを起動できませんでした。承認ページのアドレスは、毎回の実行と同じく表示されています。 | 表示されたアドレスを、5 分以内に、同じパソコンのブラウザーで開きます。 |
 | 承認ページの `Cannot allow this`（日本語表示では「許可できません」。SSH がテナントで有効でないか、接続元から使えない）の表示 | テナント管理者が Workspace SSH を有効にしていないか、テナントの接続元の制限またはサインイン方法の規則が、そのアドレスまたはサインインに使った方法を拒否しています。 | テナント管理者に連絡します。 |
 | 承認ページの `This page cannot be used`（日本語表示では「この画面は使えません」）の表示 | ページの期限が切れたか、すでに使われています。 | もう一度 `af-ssh-helper login` を実行します。 |
-| `timed out waiting for the approval; run login again` | ヘルパーが 5 分以内に承認を受け取れませんでした。「Allow」を押さなかった、ブラウザーが開かずアドレスも表示されなかった（たとえばデスクトップのない Linux のパソコン）、ブラウザーが別のパソコンにある、またはローカルのポートが何かに遮られている、のいずれかです。 | ブラウザーのあるパソコンのデスクトップ上のターミナルから `login` をやり直し、すぐに「Allow」を押します。 |
+| `timed out waiting for the approval; run login again` | ヘルパーが 5 分以内に承認を受け取れませんでした。「Allow」を押さなかった、ブラウザーが開かず、表示されたアドレスも開かれなかった（たとえばデスクトップのない Linux のパソコンや、リモートのシェル）、ブラウザーが別のパソコンにある、またはローカルのポートが何かに遮られている、のいずれかです。 | ブラウザーのあるパソコンのデスクトップ上のターミナル（リモートのシェルではないもの）から `login` をやり直します。ページが開かなければ表示されたアドレスをそこで開き、すぐに「Allow」を押します。 |
 | `the approval was not accepted (it lives 30 seconds and works once); run login again` | 承認のあとに発行されるコードが、期限切れか使用済みです。 | `login` をもう一度実行します。 |
 | 承認ページの `af-ssh-helper is too old`（日本語表示では「af-ssh-helper が古すぎます」）、または `this helper (…) is older than the server accepts` の表示 | Agent Fleet が、このバージョンのヘルパーをもう受け付けません。 | `af-ssh-helper update` を実行してから、もう一度試します。 |
 | 「expired or not yet valid」などの証明書のメッセージを伴う `cannot reach https://… : …` | パソコンの時計が大きくずれていて、証明書を検証できません。 | パソコンの日付と時刻を直します。 |
