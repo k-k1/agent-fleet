@@ -122,7 +122,7 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 	}
 	// Off the PATH the member can go on in this very shell: the line to put the directory on the
 	// PATH for it, and a next step that names the file in full.
-	for _, want := range []string{"For this shell only:", `export PATH="` + r.dir + `:$PATH"`, `Next: "` + r.dir + `/af-ssh-helper" login <URL of your Agent Fleet>`} {
+	for _, want := range []string{"For this shell only:", `export PATH='` + r.dir + `':"$PATH"`, `Next: '` + r.dir + `/af-ssh-helper' login <URL of your Agent Fleet>`} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("output lacks %q:\n%s", want, r.out)
 		}
@@ -581,5 +581,51 @@ func TestInstallShRequiresAStrictVersionAnswer(t *testing.T) {
 	os.WriteFile(installed, []byte("#!/bin/sh\necho 'af-ssh-helper 0.1.0 (linux/amd64)'\n"), 0o755)
 	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir); r.err != nil {
 		t.Fatalf("the documented output form was refused: %v\n%s", r.err, r.out)
+	}
+}
+
+// The two lines the installer prints for a directory off the PATH are meant to be copied into a
+// shell, so a directory name with shell syntax in it must come back as that name: nothing
+// expands, nothing runs, and the file is found. The name holds a space, both kinds of quote, a
+// dollar sign, a command substitution, a backtick and a backslash.
+func TestInstallShPathLinesSurviveAHostileDirectoryName(t *testing.T) {
+	f := newFixture(t)
+	work := t.TempDir()
+	dir := filepath.Join(work, "a b 'q' \"d\" $HOME $(touch pwned) `touch pwned2` back\\slash", "bin")
+	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
+	if r.err != nil {
+		t.Fatalf("install failed: %v\n%s", r.err, r.out)
+	}
+	var export, next string
+	for _, line := range strings.Split(r.out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "  export PATH="):
+			export = strings.TrimSpace(line)
+		case strings.HasPrefix(line, "Next: "):
+			next = strings.TrimPrefix(line, "Next: ")
+		}
+	}
+	if export == "" || next == "" {
+		t.Fatalf("no export line or Next line:\n%s", r.out)
+	}
+	// Run what a member would paste, in an empty directory where a command that ran would leave
+	// a file, and say what each line did.
+	script := export + "\nprintf '%s\\n' \"$PATH\" | cut -d: -f1\n" + strings.Replace(next, " login <URL of your Agent Fleet>", " version", 1) + "\n"
+	cwd := t.TempDir()
+	c := exec.Command("sh", "-c", script)
+	c.Dir = cwd
+	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the printed lines did not run: %v\n%s\nscript:\n%s", err, out, script)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) < 2 || lines[0] != dir || !strings.HasPrefix(lines[len(lines)-1], "af-ssh-helper ") {
+		t.Errorf("the lines did not give back the directory and a helper that runs:\n%s\nscript:\n%s", out, script)
+	}
+	for _, marker := range []string{"pwned", "pwned2"} {
+		if _, err := os.Stat(filepath.Join(cwd, marker)); err == nil {
+			t.Errorf("a command in the directory name ran (%s)", marker)
+		}
 	}
 }

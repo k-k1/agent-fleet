@@ -420,11 +420,24 @@ Add the install directory to the user PATH.
         # A path inside a single-quoted PowerShell string: a quote in it is doubled.
         $quotedDir = $dir -replace "'", "''"
         $quotedTarget = $target -replace "'", "''"
+        # Two different questions. Whether a command named without a path works is answered by the
+        # PATH this window has now; the user's stored PATH only says what a window opened from now
+        # on will have, and a window that was open before the folder was added lacks it.
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        $onPath = @($userPath -split ';' | Where-Object { $_ }) -contains $dir.TrimEnd('\')
+        $windowPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')
+        $wanted = $dir.TrimEnd('\', '/')
+        $onUserPath = @($userPath -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') }) -contains $wanted
+        $onPath = @($windowPath -split [IO.Path]::PathSeparator | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') }) -contains $wanted
         $added = $false
         if (-not $onPath) {
-            if ($AddToPath -or $env:AF_SSH_HELPER_ADD_TO_PATH -eq '1') {
+            Write-Step ''
+            if ($onUserPath) {
+                Write-Step "$dir is on your user PATH, but this PowerShell window was opened before that and does not have it."
+                Write-Step 'For this window only:'
+                Write-Step "  `$env:Path += ';$quotedDir'"
+                Write-Step '(or open a new window)'
+            }
+            elseif ($AddToPath -or $env:AF_SSH_HELPER_ADD_TO_PATH -eq '1') {
                 [Environment]::SetEnvironmentVariable('Path', (($userPath, $dir | Where-Object { $_ }) -join ';'), 'User')
                 Write-Step "  added $dir to your user PATH; open a new terminal to pick it up"
                 $added = $true
@@ -432,7 +445,6 @@ Add the install directory to the user PATH.
             else {
                 # Only printed, never run: the caller's session is not changed from here. -AddToPath
                 # cannot be passed under `irm | iex`, so the hint names the variable that can.
-                Write-Step ''
                 Write-Step "$dir is not on your PATH."
                 Write-Step 'For this PowerShell window only:'
                 Write-Step "  `$env:Path += ';$quotedDir'"

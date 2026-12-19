@@ -168,3 +168,73 @@ func TestInstallPSAddedToThePathNextStepSaysNewWindow(t *testing.T) {
 		}
 	})
 }
+
+// The PATH of this window decides whether `af-ssh-helper` can be typed here; the user's stored
+// PATH does not. With the folder on this window's PATH nothing is said about it, and the next
+// step is the plain command.
+func TestInstallPSOnThisWindowsPathKeepsThePlainNextStep(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		dir := filepath.Join(t.TempDir(), "bin")
+		sep := string(os.PathListSeparator)
+		// The folder goes in front of the real PATH: the installer needs ssh-keygen from it.
+		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "PATH="+dir+sep+os.Getenv("PATH"))
+		if r.err != nil {
+			t.Fatalf("install failed: %v\n%s", r.err, r.out)
+		}
+		if !strings.Contains(r.out, "Next: af-ssh-helper login <URL of your Agent Fleet>") {
+			t.Errorf("the plain next step is missing:\n%s", r.out)
+		}
+		for _, banned := range []string{"is not on your PATH", "user PATH", "$env:Path +=", "Next: & "} {
+			if strings.Contains(r.out, banned) {
+				t.Errorf("output has %q although the folder is on this window's PATH:\n%s", banned, r.out)
+			}
+		}
+	})
+}
+
+// On the user's stored PATH since an earlier install, but not on the PATH of a window opened
+// before that: `af-ssh-helper` fails there, so the next step names the file in full. The user
+// PATH is the Windows registry, so this runs on Windows only, and puts the registry back.
+func TestInstallPSOnTheUserPathButNotThisWindowsNamesTheFile(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the user PATH is a Windows registry value")
+	}
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		get := func() string {
+			out, err := exec.Command(shell, "-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('Path','User')").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.TrimRight(string(out), "\r\n")
+		}
+		saved := get()
+		t.Cleanup(func() {
+			quoted := strings.ReplaceAll(saved, "'", "''")
+			if out, err := exec.Command(shell, "-NoProfile", "-Command", "[Environment]::SetEnvironmentVariable('Path','"+quoted+"','User')").CombinedOutput(); err != nil {
+				t.Errorf("could not put the user PATH back: %v\n%s", err, out)
+			}
+		})
+		dir := filepath.Join(t.TempDir(), "bin")
+		if r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ADD_TO_PATH=1"); r.err != nil {
+			t.Fatalf("first install failed: %v\n%s", r.err, r.out)
+		}
+		// A second install from a window that started without the folder.
+		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir)
+		if r.err != nil {
+			t.Fatalf("second install failed: %v\n%s", r.err, r.out)
+		}
+		exe := filepath.Join(dir, "af-ssh-helper.exe")
+		for _, want := range []string{
+			dir + " is on your user PATH, but this PowerShell window was opened before that",
+			"$env:Path += ';" + dir + "'",
+			"Next: & '" + exe + "' login <URL of your Agent Fleet>",
+		} {
+			if !strings.Contains(r.out, want) {
+				t.Errorf("output lacks %q:\n%s", want, r.out)
+			}
+		}
+		if strings.Contains(r.out, "Next: af-ssh-helper login") {
+			t.Errorf("the plain next step fails in this window:\n%s", r.out)
+		}
+	})
+}

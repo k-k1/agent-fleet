@@ -31,6 +31,9 @@
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'af-ssh-helper install: %s\n' "$*" >&2; exit 1; }
+# $1 as one shell word that reads back as exactly $1: single quotes, each ' written as '\''. A
+# line printed for the member to copy must not expand a $ or a backtick in a directory name.
+shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 # Downloads $1 into $2 and leaves the number of attempts in $attempts. A transport failure
 # (reset, timeout, no route) or an HTTP 408, 429 or 5xx is tried again, up to 4 attempts in all,
@@ -279,14 +282,14 @@ main() {
        say ""
        say "$DIR is not on your PATH."
        say "For this shell only:"
-       say "  export PATH=\"$DIR:\$PATH\""
+       say "  export PATH=$(shquote "$DIR"):\"\$PATH\""
        say "To keep it, add that same line to ~/.profile or ~/.zshrc, then open a new terminal." ;;
   esac
   say ""
   if [ "$on_path" = 1 ]; then
     say "Next: af-ssh-helper login <URL of your Agent Fleet>"
   else
-    say "Next: \"$DIR/af-ssh-helper\" login <URL of your Agent Fleet>"
+    say "Next: $(shquote "$DIR/af-ssh-helper") login <URL of your Agent Fleet>"
   fi
 }
 
