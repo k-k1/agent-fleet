@@ -21,7 +21,8 @@ Every route answers 404 (and a wrong method 405) when the deployment does not se
 | `GET /ssh/stream` | The helper's `connect` | The signed request headers |
 | `POST /ssh/logout` | The helper's `logout` | The signed request headers |
 | `GET /ssh/hostkey` | The helper's `trust` | The signed request headers |
-| `GET /api/ssh/devices`, `DELETE /api/ssh/devices/{id}` | The Console (no screen uses them yet) | The Console session |
+| `GET /api/ssh/devices`, `DELETE /api/ssh/devices/{id}` | The Console (SSH devices) | The Console session |
+| `GET /api/ssh/helper` | The Console (Install the helper) | The Console session |
 
 No other credential is accepted on the stream: not a personal access token, an MCP token or a Console cookie.
 
@@ -137,6 +138,7 @@ The device is the target of every action except `tenant.ssh`. The actor is the m
 | `AF_SSH` | Control Plane | Exactly `1` serves the sign-in, devices, relay and tenant switch. Needs an `https` `PUBLIC_BASE_URL`; otherwise nothing is served and the Control Plane logs why. On ECS it is the `Ssh` parameter of the `30-ingress` stack (`Ssh=on`, [Turn on Workspace SSH](../operate/aws-ecs/options.md#turn-on-workspace-ssh)). Compose and Kubernetes have it commented in `.env.example` and `cp.env`; the native launcher passes it through. |
 | `AF_SSH_HELPER_MIN` | Control Plane | The lowest helper version accepted, a semantic version. Normally unset, so nothing is refused. Not tied to the Control Plane version. On ECS it is the `SshHelperMin` parameter. |
 | `AF_SSH_HELPER_LATEST` | Control Plane | The newest helper version, a semantic version, announced as a hint. Never refuses. On ECS it is the `SshHelperLatest` parameter. |
+| `AF_SSH_HELPER_INSTALL_URL` | Control Plane | The `https` channel address the Console writes into its install command. Unset means the project's own channel; an unusable value is logged once and ignored. No ECS parameter and no line in the templates ([Install the helper](../operate/run/ssh-helper.md#a-deployment-that-mirrors-the-files)). Not `AF_SSH_HELPER_CHANNEL`, which the installer reads on the member's computer. |
 | `AF_MEMBER_ORIGIN_KEY_VERSION` | Control Plane | The version of the member-origin signing key. `0` turns signing off, and SSH then refuses every stream. Unset means `1`. |
 | `AF_WS_SSH`, `AF_WS_INCARNATION` | Workspace | Set by the Control Plane on each Workspace it starts, on every runtime. `AF_WS_SSH=1` makes the Agent serve its SSH endpoint. Do not set them. |
 | `AF_WS_SSHD`, `AF_WS_SSH_DIR` | Workspace | Agent defaults for the `sshd` binary and its state folder. Do not set them. |
@@ -148,6 +150,8 @@ The device is the target of every action except `tenant.ssh`. The actor is the m
 ## The Console's device list
 
 The member's own devices are listed and revoked in the Console, under Settings → Outside access → MCP tokens & apps, "**SSH devices**". The section is absent when the deployment does not serve SSH. It uses `GET /api/ssh/devices`, which answers `{"devices":[…]}` for the signed-in member's own devices (id, name, OS, helper version, fingerprint, creation, last use, last address, the two expiries and a `revoked` flag), and `DELETE /api/ssh/devices/{id}`, which answers `204`, also for a device of the member's that is already revoked, and `404` for one that is unknown or belongs to someone else. The Console shows each device as "Active", "Expired" (a deadline has passed) or "Revoked". An administrator cannot revoke another member's device through it.
+
+The same section starts with "**Install the helper**": a tab for macOS / Linux and one for Windows (preselected from the browser's platform, macOS / Linux when it is unknown), the install command in a read-only box with a copy button, a sentence saying to run it on the computer you are sitting at and that the next step is `af-ssh-helper login <the Console's address>`, and a link to [Connect to your workspace over SSH](../user/workspace/ssh.md). The commands are the ones in `ssh-helper/install/oneliners.md` with `<CHANNEL_URL>` replaced, and the address comes from `GET /api/ssh/helper`, which answers `{"channel_url":"https://…"}` for a signed-in member: the project's channel, or the value of `AF_SSH_HELPER_INSTALL_URL`. Like the device list, it answers a plain-text `404` before any session check when the deployment does not serve SSH.
 
 ## Not built
 

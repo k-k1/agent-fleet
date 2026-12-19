@@ -1,0 +1,85 @@
+import { useEffect, useState } from "react";
+import { getSshHelperInstall } from "./connectApi.ts";
+import { detectInstallOs, installCommand, type InstallOs } from "./sshInstall.ts";
+import { useToast } from "../../../ui/ToastProvider.tsx";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+import { Trans } from "../../../lib/i18n/Trans.tsx";
+import { useT } from "../../../lib/i18n/index.ts";
+import { guideLinkProps } from "../../../lib/guideDocs.ts";
+
+// The "Install the helper" block of the SSH devices section (#6546): the one-line command for the
+// member's OS, with the channel URL the Control Plane reports (it alone knows an operator's mirror).
+// It is rendered only inside the section, which is absent where the deployment serves no SSH, so it
+// has no "not served" state of its own.
+
+const OS_TABS: { os: InstallOs; label: "tokens.ssh_install_os_unix" | "tokens.ssh_install_os_windows" }[] = [
+  { os: "unix", label: "tokens.ssh_install_os_unix" },
+  { os: "windows", label: "tokens.ssh_install_os_windows" },
+];
+
+export function SshInstallHelper() {
+  const tr = useT();
+  const toast = useToast();
+  const [os, setOs] = useState<InstallOs>(() => detectInstallOs());
+  // null until the answer is in; "" after a failed load, so a command is never built from nothing.
+  const [channel, setChannel] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    getSshHelperInstall().then(
+      (res) => {
+        const url = (res as { channel_url?: unknown } | null)?.channel_url;
+        // Not https is refused here as well: the command is pasted into a shell.
+        if (alive) setChannel(typeof url === "string" && url.startsWith("https://") ? url : "");
+      },
+      () => { if (alive) setChannel(""); },
+    );
+    return () => { alive = false; };
+  }, []);
+  if (channel === null) return null;
+  if (channel === "") return <p className="muted">{tr("tokens.ssh_install_failed")}</p>;
+  const command = installCommand(os, channel);
+  const copy = () => {
+    if (!navigator.clipboard?.writeText) return toast(tr("common.copy_failed"));
+    navigator.clipboard.writeText(command).then(
+      () => toast(tr("tokens.ssh_install_copied")),
+      () => toast(tr("common.copy_failed")),
+    );
+  };
+  return (
+    <div className="ssh-install">
+      <h4>{tr("tokens.ssh_install_title")}</h4>
+      <p className="muted ds-note">{tr("tokens.ssh_install_intro")}</p>
+      <div className="ui-seg choice-seg" role="tablist" aria-label={tr("tokens.ssh_install_os_tabs")}>
+        {OS_TABS.map((t) => (
+          <button
+            key={t.os}
+            type="button"
+            role="tab"
+            aria-selected={os === t.os}
+            className={"seg-btn" + (os === t.os ? " seg-btn--active" : "")}
+            onClick={() => setOs(t.os)}
+          >
+            {tr(t.label)}
+          </button>
+        ))}
+      </div>
+      <textarea
+        {...NO_AUTOFILL}
+        className="ssh-install-cmd"
+        readOnly
+        rows={3}
+        spellCheck={false}
+        aria-label={tr("tokens.ssh_install_cmd_label")}
+        value={command}
+        onFocus={(e) => e.currentTarget.select()}
+      />
+      <div className="ssh-install-actions">
+        <button type="button" onClick={copy}>{tr("tokens.ssh_install_copy")}</button>
+        <a {...guideLinkProps("user/workspace/ssh")}>{tr("tokens.ssh_install_guide")}</a>
+      </div>
+      <p className="muted ds-note">
+        <Trans k="tokens.ssh_install_where" vars={{ url: window.location.origin }} components={[<code />]} />
+      </p>
+    </div>
+  );
+}

@@ -21,7 +21,8 @@ Workspace SSH は制限付きのプレビュー機能です。このページは
 | `GET /ssh/stream` | ヘルパーの `connect` | 署名付きのリクエストヘッダー |
 | `POST /ssh/logout` | ヘルパーの `logout` | 署名付きのリクエストヘッダー |
 | `GET /ssh/hostkey` | ヘルパーの `trust` | 署名付きのリクエストヘッダー |
-| `GET /api/ssh/devices`、`DELETE /api/ssh/devices/{id}` | Console（これを使う画面はまだありません） | Console のセッション |
+| `GET /api/ssh/devices`、`DELETE /api/ssh/devices/{id}` | Console（SSH 接続用の端末） | Console のセッション |
+| `GET /api/ssh/helper` | Console（ヘルパーのインストール） | Console のセッション |
 
 ストリームでは、ほかの資格情報は受け付けません。パーソナルアクセストークン、MCP トークン、Console の Cookie は使えません。
 
@@ -137,6 +138,7 @@ Control Plane 自身の拒否の本文は `{"error":"<code>"}` です。例外�
 | `AF_SSH` | Control Plane | ちょうど `1` で、サインイン、端末、中継、テナントのスイッチを提供します。`https` の `PUBLIC_BASE_URL` が必要で、満たさないと何も提供せず、Control Plane が理由をログに出します。ECS では `30-ingress` スタックの `Ssh` パラメーターです（`Ssh=on`、[Workspace SSH を有効にする](../operate/aws-ecs/options.ja.md#workspace-ssh-を有効にする)）。Compose と Kubernetes では `.env.example` と `cp.env` にコメントアウトされた行があり、ネイティブランチャーは値をそのまま渡します。 |
 | `AF_SSH_HELPER_MIN` | Control Plane | 受け付けるヘルパーの最低バージョンで、セマンティックバージョンです。通常は未設定で、何も拒否されません。Control Plane のバージョンとは連動しません。ECS では `SshHelperMin` パラメーターです。 |
 | `AF_SSH_HELPER_LATEST` | Control Plane | 最新のヘルパーのバージョンで、セマンティックバージョンです。案内として伝えるだけで、拒否はしません。ECS では `SshHelperLatest` パラメーターです。 |
+| `AF_SSH_HELPER_INSTALL_URL` | Control Plane | Console がインストールコマンドに書き込む `https` のチャンネルアドレスです。未設定ならプロジェクト自身のチャンネルで、使えない値は 1 回だけログに出力して無視します。ECS のパラメーターも、テンプレートの行もありません（[ヘルパーのインストール](../operate/run/ssh-helper.ja.md#ファイルを自社でミラーするデプロイメント)）。メンバーのパソコンでインストーラーが読む `AF_SSH_HELPER_CHANNEL` とは別の変数です。 |
 | `AF_MEMBER_ORIGIN_KEY_VERSION` | Control Plane | メンバー発信の署名鍵のバージョンです。`0` で署名が無効になり、SSH はすべてのストリームを拒否します。未設定なら `1` です。 |
 | `AF_WS_SSH`、`AF_WS_INCARNATION` | ワークスペース | Control Plane が、起動する各ワークスペースに、どのランタイムでも設定します。`AF_WS_SSH=1` で Agent が SSH エンドポイントを提供します。設定しないでください。 |
 | `AF_WS_SSHD`、`AF_WS_SSH_DIR` | ワークスペース | `sshd` のバイナリと状態フォルダーの Agent のデフォルトです。設定しないでください。 |
@@ -148,6 +150,8 @@ Control Plane 自身の拒否の本文は `{"error":"<code>"}` です。例外�
 ## Console の端末の一覧
 
 メンバー自身の端末は、Console の 設定 → 外部からのアクセス → MCP トークン・接続アプリ →「**SSH 接続用の端末**」で一覧表示と失効ができます。デプロイメントが SSH を提供していないときは、この欄は表示されません。`GET /api/ssh/devices` は、サインインしているメンバー自身の端末（ID、名前、OS、ヘルパーのバージョン、指紋、作成、最後の使用、最後のアドレス、2 つの期限、`revoked` フラグ）を `{"devices":[…]}` で返します。`DELETE /api/ssh/devices/{id}` は `204` を返し、メンバー自身の失効済みの端末でも `204` です。不明な端末や他人の端末は `404` です。Console は各端末を「有効」「期限切れ」（期限を過ぎた）「失効済み」として表示します。管理者は、これで別のメンバーの端末を失効させることはできません。
+
+この欄の先頭には「**ヘルパーのインストール**」があります。macOS / Linux 用と Windows 用のタブ（ブラウザーのプラットフォームから最初に選ばれ、不明なときは macOS / Linux）、読み取り専用のボックスに入ったインストールコマンドとコピーボタン、今操作しているパソコンで実行することと次の手順が `af-ssh-helper login <Console のアドレス>` であることを伝える 1 文、[SSH でワークスペースに接続する](../user/workspace/ssh.ja.md)へのリンクです。コマンドは `ssh-helper/install/oneliners.md` のものの `<CHANNEL_URL>` を置き換えたもので、アドレスは `GET /api/ssh/helper` から取得します。サインインしているメンバーには `{"channel_url":"https://…"}` を返します。値は、プロジェクトのチャンネルか、`AF_SSH_HELPER_INSTALL_URL` の値です。端末の一覧と同じく、デプロイメントが SSH を提供していないときは、セッションを確認する前にプレーンテキストの `404` を返します。
 
 ## 未実装
 

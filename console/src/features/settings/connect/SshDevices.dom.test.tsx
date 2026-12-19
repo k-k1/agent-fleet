@@ -8,8 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../../lib/i18n/index.ts";
 
 const api = vi.fn(), raw = vi.fn(), confirm = vi.fn(), toast = vi.fn();
+// The install block asks its own route; keeping it apart leaves `api` for the device list, whose
+// call counts the tests below pin.
+const helperApi = vi.fn();
 vi.mock("../../../core/api/client.ts", () => ({
-  api: (...args: unknown[]) => api(...args),
+  api: (...args: unknown[]) => (args[0] === "api/ssh/helper" ? helperApi(...args) : api(...args)),
   raw: (...args: unknown[]) => raw(...args),
   apiJSON: vi.fn(),
   errText: (e: { message: string }) => e.message,
@@ -18,6 +21,7 @@ vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => confirm })
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 import { SshDevices } from "./SshDevices.tsx";
 
+const PROJECT_CHANNEL = "https://github.com/k-k1/agent-fleet-dist/releases/download/ssh-helper-channel";
 let host: HTMLDivElement, root: Root;
 const NOW = Math.floor(Date.now() / 1000);
 const laptop = {
@@ -31,6 +35,7 @@ const gone = { ...laptop, id: "dev-3", name: "lost-phone", revoked: true };
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
+  helperApi.mockResolvedValue({ channel_url: PROJECT_CHANNEL });
   setLocale("en");
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   confirm.mockResolvedValue(true);
@@ -163,5 +168,110 @@ describe("SSH devices", () => {
     await click(revokeButtons()[0]!);
     expect(confirm.mock.calls[0]![0].body).toContain("約 60 秒以内");
     expect(confirm.mock.calls[0]![0].body).toContain("プロセスは終了しません");
+  });
+});
+
+describe("Install the helper", () => {
+  const tabs = () => Array.from(host.querySelectorAll<HTMLButtonElement>("[role=tab]"));
+  const selected = () => tabs().filter((t) => t.getAttribute("aria-selected") === "true").map((t) => t.textContent);
+  const box = () => host.querySelector<HTMLTextAreaElement>("textarea[readonly]")!;
+  const writeText = vi.fn();
+  const platform = (p: string) => vi.spyOn(navigator, "platform", "get").mockReturnValue(p);
+  beforeEach(() => {
+    api.mockResolvedValue({ devices: [] });
+    writeText.mockReset().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const UNIX = `curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL ${PROJECT_CHANNEL}/install.sh | sh`;
+  const WINDOWS = `irm ${PROJECT_CHANNEL}/install.ps1 | iex`;
+
+  it("offers both OS families and shows the macOS/Linux command first when the platform is unknown", async () => {
+    platform("MacIntel");
+    await mount();
+    expect(helperApi).toHaveBeenCalledWith("api/ssh/helper");
+    expect(tabs().map((t) => t.textContent)).toEqual(["macOS / Linux", "Windows"]);
+    expect(selected()).toEqual(["macOS / Linux"]);
+    expect(box().value).toBe(UNIX);
+    expect(box().readOnly).toBe(true);
+  });
+  it("preselects Windows on a Windows browser, and a click switches the command", async () => {
+    platform("Win32");
+    await mount();
+    expect(selected()).toEqual(["Windows"]);
+    expect(box().value).toBe(WINDOWS);
+    await click(tabs()[0]!);
+    expect(selected()).toEqual(["macOS / Linux"]);
+    expect(box().value).toBe(UNIX);
+  });
+  it("falls back to macOS/Linux when the browser names no platform", async () => {
+    platform("");
+    await mount();
+    expect(selected()).toEqual(["macOS / Linux"]);
+  });
+  it("copies exactly the command on screen, for the tab that is chosen", async () => {
+    platform("MacIntel");
+    await mount();
+    const copy = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Copy command")!;
+    await click(copy());
+    expect(writeText).toHaveBeenLastCalledWith(UNIX);
+    expect(toast).toHaveBeenCalledWith("Command copied.");
+    await click(tabs()[1]!);
+    await click(copy());
+    expect(writeText).toHaveBeenLastCalledWith(WINDOWS);
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+  it("says so when the clipboard refuses", async () => {
+    writeText.mockRejectedValue(new Error("denied"));
+    await mount();
+    await click(Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Copy command")!);
+    expect(toast).toHaveBeenCalledWith("Failed to copy");
+    expect(toast).not.toHaveBeenCalledWith("Command copied.");
+  });
+  it("writes a mirror's URL into the command", async () => {
+    platform("Win32");
+    helperApi.mockResolvedValue({ channel_url: "https://mirror.example/ssh-helper" });
+    await mount();
+    expect(box().value).toBe("irm https://mirror.example/ssh-helper/install.ps1 | iex");
+    expect(host.textContent).not.toContain("agent-fleet-dist");
+  });
+  it("tells where to run it and what comes next, with this Console's own address, and links the guide", async () => {
+    await mount();
+    expect(host.textContent).toContain("on the computer you are sitting at");
+    expect(host.querySelector("code")!.textContent).toBe(`af-ssh-helper login ${window.location.origin}`);
+    const link = host.querySelector<HTMLAnchorElement>("a[href*='user/workspace/ssh']")!;
+    expect(link.getAttribute("href")).toBe("https://agent-fleet.org/docs/user/workspace/ssh/");
+    expect(link.target).toBe("_blank");
+  });
+  it("is Japanese in the Japanese Console", async () => {
+    setLocale("ja");
+    await mount();
+    expect(host.textContent).toContain("ヘルパーのインストール");
+    expect(host.textContent).toContain("コマンドをコピー");
+    expect(host.querySelector("code")!.textContent).toBe(`af-ssh-helper login ${window.location.origin}`);
+    expect(host.querySelector<HTMLAnchorElement>("a[href*='user/workspace/ssh']")!.getAttribute("href")).toBe(
+      "https://agent-fleet.org/docs/ja/user/workspace/ssh/");
+  });
+  it("is absent with the rest of the section, and never asks, where SSH is not served", async () => {
+    api.mockResolvedValue({ error: { code: "http_404", message: "404 page not found" } });
+    await mount();
+    expect(host.textContent).toBe("");
+    expect(helperApi).not.toHaveBeenCalled();
+  });
+  it("shows no command, only a note, when the channel cannot be read or is not https", async () => {
+    for (const reply of [{ channel_url: "http://mirror.example/x" }, {}, { error: { code: "http_404", message: "404 page not found" } }]) {
+      helperApi.mockResolvedValue(reply);
+      await mount();
+      expect(host.querySelector("textarea")).toBeNull();
+      expect(host.textContent).toContain("Could not load the install command.");
+      expect(host.textContent).toContain("SSH devices");
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+    helperApi.mockRejectedValue(new Error("offline"));
+    await mount();
+    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.textContent).toContain("Could not load the install command.");
   });
 });

@@ -382,6 +382,11 @@ export const listSshDevices = (): Promise<Reply<SshDevices> | null> => api("api/
 export const revokeSshDevice = (id: string): Promise<Response> =>
   raw(`api/ssh/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
 
+/** From GET /api/ssh/helper (sshHelperInstallWire in control-plane/ssh_helper.go): the https URL of
+ *  the helper's release channel, which the install command is written with. */
+export type SshHelperInstall = { channel_url: string };
+export const getSshHelperInstall = (): Promise<Reply<SshHelperInstall> | null> => api("api/ssh/helper");
+
 /** Mirrors mcpsrv.CallRecord (control-plane/internal/mcpsrv/mcp_calls.go). */
 export type McpCallItem = {
   method: string;

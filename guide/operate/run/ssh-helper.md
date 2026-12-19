@@ -18,7 +18,7 @@ Members reach their workspace over SSH with a small program, `af-ssh-helper`, on
 
 ## Give members the install command
 
-Members run one command on their own computer. It needs no administrator rights, and it installs into `~/.local/bin` (on Windows `%LOCALAPPDATA%\af-ssh-helper\bin`). The installer needs OpenSSH 8.1 or newer on the member's computer, because it verifies the signature with `ssh-keygen`; it stops with a message when that is missing. Replace `<CHANNEL_URL>` with the channel address, without a trailing slash.
+Members run one command on their own computer. It needs no administrator rights, and it installs into `~/.local/bin` (on Windows `%LOCALAPPDATA%\af-ssh-helper\bin`). The installer needs OpenSSH 8.1 or newer on the member's computer, because it verifies the signature with `ssh-keygen`; it stops with a message when that is missing. Replace `<CHANNEL_URL>` with the channel address, without a trailing slash. Members do not have to be given the commands: the Console shows the first one for their system (below).
 
 macOS and Linux:
 
@@ -44,7 +44,9 @@ It is safe to pipe the installer into the shell: the script does nothing until i
 
 The installers try each download up to four times when the connection breaks, stalls or is cut, or the server is briefly unavailable, and say how many attempts they made when they give up. The `curl` command's own `--retry` retries only what happens before the script starts to arrive (HTTP 408, 429 and some 5xx, such as 500, 502, 503 and 504, which differ a little between curl versions, and DNS or connect timeouts), where the installers retry every 5xx, not a connection that was reset, so if it fails to connect, run the same command again; running a command again is always safe and upgrades the helper. Do not add `--max-time` or `--retry-all-errors` to the piped command: `curl` cannot take back what it already wrote into the pipe, so a retry after a transfer that broke halfway would send the start of the script twice. If it reports that the signature does not match, a release may be being published right then: run it again after a minute.
 
-The Console does not show these commands, so give them to members yourself, with the address of your Agent Fleet: members run `af-ssh-helper login https://af.example.com` next ([Connect to your workspace over SSH](../../user/workspace/ssh.md)).
+The Console shows the two short commands (macOS and Linux, and Windows PowerShell) to every member, in the "**Install the helper**" block of Settings → Outside access → MCP tokens & apps, with `<CHANNEL_URL>` filled in, the tab for the member's system preselected, and the next step, `af-ssh-helper login` followed by the Console's own address ([Connect to your workspace over SSH](../../user/workspace/ssh.md)). The block is absent where the deployment does not serve Workspace SSH. The `-AddToPath` form and the "download, read, then run" forms are not shown there; give those to members yourself, from `ssh-helper/install/oneliners.md`, which also is the one place the Console's commands are written down.
+
+The channel address in the Console's command is the project's own channel unless you set `AF_SSH_HELPER_INSTALL_URL` (next section).
 
 ## A deployment that mirrors the files
 
@@ -56,6 +58,12 @@ A deployment behind a proxy can copy a release's files, unchanged, to a server o
 | `AF_SSH_HELPER_FILES` | Where the binaries are. Needed because the signed manifest names the original download addresses. |
 
 The signature and the checksums still bind everything to the project's key.
+
+To make the Console's install command use your mirror, set `AF_SSH_HELPER_INSTALL_URL` on the Control Plane to the same address that members would give the installer as `AF_SSH_HELPER_CHANNEL`. It is a different variable on purpose: `AF_SSH_HELPER_CHANNEL` is read by the installer on the member's computer and means nothing to the Control Plane, while `AF_SSH_HELPER_INSTALL_URL` is read by the Control Plane, once at start, and only decides which address is written into the command the Console shows.
+
+- It must be an `https` address: a host with an optional port, then an optional path made of letters, digits and `.` `_` `~` `-`. Trailing slashes are removed. The value is pasted into a shell, so spaces, quotes, `$`, `;`, `&`, `|`, a query or fragment, user information and the like are all refused.
+- A value that does not meet this is logged once at start (`AF_SSH_HELPER_INSTALL_URL "…" is not usable`) and the project's own channel is shown instead. The Console never shows an address that is not `https`. Unset or empty means the project's channel.
+- It is a plain environment variable of the Control Plane, with no ECS parameter and no line in the Compose, Kubernetes or native templates, because a mirror is rare. Where the Control Plane reads its environment from a file you edit (Compose's `.env`, Kubernetes' `cp.env`), add the line there and restart it. The ECS stack and the native launcher do not pass it through.
 
 This mirrors the installer only. A helper that is already installed updates through `AF_SSH_HELPER_UPDATE_URL`, the HTTPS address of `manifest.json`, and reads `manifest.json.sig` next to it. It then downloads the binary from the address written in the signed manifest, which is the original one. Setting `AF_SSH_HELPER_UPDATE_URL` alone therefore does not make updates work without reaching the original download host. A closed network needs a deployment's own signed builds, whose manifest names its own server (next paragraph).
 
