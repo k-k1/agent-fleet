@@ -2982,3 +2982,15 @@ break と報告されたのが 3 件: `PluginSource` に `"package"`、`SandboxU
 分岐せず、roster のフィールドも読まない（`types_gen.go` 以外の `git grep` が 0 件）ので、再生成で足りる。
 新しいバイナリを `AF_MUSE_BIN` に指定して実測した。manifest の `fingerprint` は export に含まれないため、リリース manifest の値を使った。
 Dockerfile の pin も同じ変更で上げる: PR 時の drift ジョブは pin のバイナリをバンドルと突き合わせるので、バンドルが pin より先に進むと赤くなる。
+
+### 注記 2026-12-19 — バンドルを 1.5.1-R11278.1 に更新（#6574）
+
+`muse-contract.yml` が 1.5.1-R11278.1 で「バイナリのスキーマが生成型と互換であること」のステップで赤くなった。
+追加が 10 件（optional プロパティと型 `SessionListSort`）、break と報告されたのが 5 件: `SessionClosedReason` に
+`"journalError"` が増え、`session/reasoningEffortChanged` と `session/setReasoningEffort` の `reasoningEffort` が
+nullable になり（`null` でセッションの既定を解除する。生成されるフィールドは `*ReasoningEffort`）、`compatibilityEpoch` が
+0 から 2 に変わった。クライアントで動くのは `session/setReasoningEffort` を呼ぶ 1 か所だけで、すでに持っていたポインタを
+そのまま渡す。クライアントは `SessionClosedReason` で分岐せず、epoch も読まない。「ホスト既定に戻す」ことがワイヤ上で
+できるようになったが、今回は配線しない（`ClearEffort` は従来どおり手元の値を忘れるだけ）。新しいバイナリを `AF_MUSE_BIN` に指定して実測した。
+manifest の `fingerprint` は export に含まれないため、リリース manifest の値を使った。Dockerfile の pin は cli-pin-bump に任せるので、
+pin のバイナリをバンドルと突き合わせる PR 時の drift ジョブは、その PR が入るまで赤いままになる。

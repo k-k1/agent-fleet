@@ -1785,7 +1785,7 @@ func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
 		err := cl.CallInto(msp.MethodSessionSetReasoningEffort, msp.SessionSetReasoningEffortParams{
 			CommandID:       msp.NewCommandID(),
 			SessionID:       sid,
-			ReasoningEffort: *e,
+			ReasoningEffort: e,
 		}, callTimeout, nil)
 		if err != nil {
 			return err

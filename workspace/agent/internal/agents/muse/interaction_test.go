@@ -434,8 +434,8 @@ func TestUpdateSettingsSendsModelAndEffort(t *testing.T) {
 	}
 	var ep msp.SessionSetReasoningEffortParams
 	json.Unmarshal(host.WaitForMethod(msp.MethodSessionSetReasoningEffort).Params, &ep)
-	if ep.ReasoningEffort != msp.ReasoningEffortHigh {
-		t.Errorf("reasoningEffort = %q", ep.ReasoningEffort)
+	if ep.ReasoningEffort == nil || *ep.ReasoningEffort != msp.ReasoningEffortHigh {
+		t.Errorf("reasoningEffort = %v", ep.ReasoningEffort)
 	}
 }
 

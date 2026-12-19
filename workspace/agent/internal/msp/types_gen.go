@@ -8,7 +8,7 @@ import "encoding/json"
 // rendered from. A different fingerprint only says the bundle is behind the host;
 // whether these types can still speak to it is schemagen.Compare's question, asked of
 // the installed binary by fingerprint_test.go.
-const SchemaFingerprint = "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5"
+const SchemaFingerprint = "sha256:33703b4303bfe0605a52bb2b29607a34709f1cc25acc4e429b320079c97759d2"
 
 // SchemaVersion is MSP's own version, carried in `initialize`.
 const SchemaVersion = 1
@@ -638,10 +638,10 @@ type ApprovalRequestParams struct {
 	CurrentRequirementID ApprovalRequirementRef `json:"currentRequirementId"`
 	// The `toolCall` view item waiting on this approval.
 	ItemID string `json:"itemId"`
-	// `true` when the automated LLM judge saw this request first and handed it to a person
-	// without deciding. A display hint only. The host sends it as `false` when it re-issues
-	// the request after a restart or on `session/resume`; a re-send for a later stage keeps
-	// it.
+	// `true` when the automated LLM judge saw this request first and handed it to a person: it
+	// could not decide, or it decided but its decision was not applied (spec 8609
+	// FR-132856-2). A display hint only. The host sends it as `false` when it re-issues the
+	// request after a restart or on `session/resume`; a re-send for a later stage keeps it.
 	JudgeEscalated bool `json:"judgeEscalated"`
 	// `true` when this approval guards a write to a protected file. Only allow-once and reject
 	// choices are offered, and a decision is accepted only while at least one client is
@@ -653,8 +653,9 @@ type ApprovalRequestParams struct {
 	// The judge's escalation reason as one bounded display line (ADR 8609 D3: first sentence,
 	// whitespace controls folded, other control and format scalars stripped, 100 extended
 	// grapheme clusters max). Present only on a request released by a valid structured
-	// `escalate` with a non-blank judge rationale; absent on every other approval. A display
-	// hint only, like `judge_escalated`: it never authorizes anything.
+	// `escalate`, or by a `refuse` whose decision was not applied (spec 8609 FR-132856-2),
+	// with a non-blank judge rationale; absent on every other approval. A display hint only,
+	// like `judge_escalated`: it never authorizes anything.
 	ReviewerReason *string `json:"reviewerReason,omitempty"`
 	// The owning session. For a subagent's approval shown on the parent, this is the parent
 	// session.
@@ -2653,6 +2654,12 @@ type Item struct {
 	// compaction-anchored read anchor, accepted by `session/resume` and `view/page`. Still
 	// opaque — clients relay it, never parse it.
 	SummarizedThrough *string `json:"summarizedThrough,omitempty"`
+	// `compaction`: completed items only — the provider-reported usage of the compaction's
+	// summary call(s), copied from the installed record's `summarizer_usage` in the
+	// `session/tokenUsage` `usage` shape (tdd SS4.6.5), with
+	// `cacheWriteTokens`/`cacheReadTokens` only when the record saved that split. Absent when
+	// no summary call reported usage.
+	SummarizerUsage *TokenUsage `json:"summarizerUsage,omitempty"`
 	// `reasoning`: one entry per summary part; part *n* streams via `item/delta` field
 	// `"summary.n"` (part boundary = index change).
 	Summary []string `json:"summary,omitempty"`
@@ -2949,10 +2956,18 @@ type LastTurn struct {
 	// Copied when the `turn/completed` carried it: runtime `failed` terminals do, host-death
 	// `failed` terminals do not (ADR 36635 D2).
 	Error *TurnError `json:"error,omitempty"`
+	// Copied verbatim when the `turn/completed` carried it (tdd SS2.5.2, ADR 118178 D1): how
+	// the run's last model response stopped, an open string. Absent exactly where that event
+	// carried none; absent means unknown, never `stop`.
+	FinishReason *string `json:"finishReason,omitempty"`
 	// Copied when the `turn/completed` carried it; a synthesized host-death `failed` terminal
 	// carries only this (`crash`, `crash_inferred`, or `incomplete`). Free display text:
 	// clients never branch on it.
 	Reason *string `json:"reason,omitempty"`
+	// Copied verbatim when the `turn/completed` carried it (ADR 118178 D1): the provider
+	// safety filter's refusal details, present exactly when that event's `finishReason` is
+	// `content_filter` and its record carried one.
+	Refusal *TokenUsageRefusal `json:"refusal,omitempty"`
 	// The turn's terminal (tdd SS4.5.1; open enum).
 	Terminal TurnTerminal `json:"terminal"`
 	// The turn's id, as on its `turn/completed`; clients deduplicate a live `turn/completed`
@@ -4680,9 +4695,13 @@ type SessionClearExternalWaitResult struct {
 // from this host, broadcast to every initialized connection. After it, the session is
 // `notLoaded`; the log remains on disk and `session/resume` reloads it. A crash emits
 // nothing — only the orderly unload paths do (idle unload, host shutdown and a released
-// `session/leave`), and each writes the durable `SessionEnd` record first.
+// `session/leave`), and each writes the durable `SessionEnd` record first. The one
+// exception is a journal fail-stop (`journalError`, #107860): the session's writer can no
+// longer write, so that close writes no `SessionEnd`, and the next open infers a crash end
+// from the store. A turn still running or queued when its session closes has ended: no
+// `turn/completed` follows for it.
 type SessionClosedParams struct {
-	// Which orderly unload path fired.
+	// Which unload path fired.
 	Reason SessionClosedReason `json:"reason"`
 	// The unloaded session.
 	SessionID string `json:"sessionId"`
@@ -4706,6 +4725,7 @@ const (
 	SessionClosedReasonIdle         SessionClosedReason = "idle"
 	SessionClosedReasonHostShutdown SessionClosedReason = "hostShutdown"
 	SessionClosedReasonLeave        SessionClosedReason = "leave"
+	SessionClosedReasonJournalError SessionClosedReason = "journalError"
 )
 
 // SessionClosedReasonValues are every SessionClosedReason the bundle declares, in schema order.
@@ -4713,6 +4733,7 @@ var SessionClosedReasonValues = []SessionClosedReason{
 	SessionClosedReasonIdle,
 	SessionClosedReasonHostShutdown,
 	SessionClosedReasonLeave,
+	SessionClosedReasonJournalError,
 }
 
 // SessionCompactParams `session/compact` params (tdd SS3.7): manually compact the session's conversation
@@ -4752,12 +4773,12 @@ type SessionCompactResult struct {
 type SessionConfig struct {
 	// Developer instructions for this session only (ADR 32029 D38, stable from switch piece
 	// F2), on `session/start` and `session/resume`. The text is trimmed. A nonblank value
-	// replaces the settings-derived developer instructions; an omitted member is no override
-	// and keeps the full developer context. Explicit `null` and blank text are the explicit
-	// clear (the Rust value is an empty string): no override, and on a host that serves
-	// developer instructions they also turn off the session's suppressible developer context
-	// (the agent catalog and the memory snapshot). Any other type fails the decode. A host
-	// that does not serve developer instructions ignores a valid member.
+	// replaces the settings-derived developer instructions; an omitted member is no override.
+	// Explicit `null` and blank text are the explicit clear (the Rust value is an empty
+	// string): no override, and nothing else; the session keeps its full developer context. To
+	// turn developer-context blocks off, use the `prompt.surfaces` settings. Any other type
+	// fails the decode. A host that does not serve developer instructions ignores a valid
+	// member.
 	DeveloperPrompt *string `json:"developerPrompt,omitempty"`
 	// Native MCP servers added only to this session runtime.
 	MCPServers map[string]SessionMCPServerConfig `json:"mcpServers,omitempty"`
@@ -5016,6 +5037,10 @@ type SessionListParams struct {
 	Filter *SessionListFilter `json:"filter,omitempty"`
 	// Page size; default 50, max 200 — the schema publishes the cap.
 	Limit *int64 `json:"limit,omitempty"`
+	// The order of the listing (#101957). `updated`, the default, lists sessions by last
+	// activity, newest first. `created` lists them by creation time, newest first. A cursor is
+	// valid only under the sort that minted it.
+	Sort *SessionListSort `json:"sort,omitempty"`
 	// Only sessions with log activity after this RFC3339 instant.
 	UpdatedAfter *string `json:"updatedAfter,omitempty"`
 	// Only sessions whose metadata workspace root equals this path.
@@ -5036,8 +5061,16 @@ type SessionListResult struct {
 	// test — canonicalization trims, lowercases, NFC-normalizes, dedupes and sorts, so the
 	// echoed values often differ from the sent ones on a correctly filtered page.
 	AppliedFilter *SessionListFilter `json:"appliedFilter,omitempty"`
+	// The sort that the host applied (#101957). Present exactly when the request carried
+	// `sort`.
+	AppliedSort *SessionListSort `json:"appliedSort,omitempty"`
 	// The next page's cursor; `null` on the last page.
 	NextCursor *string `json:"nextCursor,omitempty"`
+	// Whether other workspaces have sessions (#101956). Only the first page of a walk
+	// (workspaceRoot, no cursor) carries otherWorkspacesHaveSessions; the client keeps that
+	// answer. `true` when the `workspaceRoot` filter leaves out at least one session that the
+	// same request without `workspaceRoot` would list; `false` when it leaves out none.
+	OtherWorkspacesHaveSessions *bool `json:"otherWorkspacesHaveSessions,omitempty"`
 	// The page of stored sessions.
 	Sessions []Session `json:"sessions"`
 }
@@ -5046,6 +5079,21 @@ type SessionListResult struct {
 type SessionListSessionIDFilter struct {
 	// 1–200 session UUIDs, counted before deduplication.
 	AnyOf []string `json:"anyOf"`
+}
+
+// SessionListSort The order of a `session/list` listing (#101957, ADR 101957 D1). The format names exactly
+// two values, so the set is closed.
+type SessionListSort string
+
+const (
+	SessionListSortUpdated SessionListSort = "updated"
+	SessionListSortCreated SessionListSort = "created"
+)
+
+// SessionListSortValues are every SessionListSort the bundle declares, in schema order.
+var SessionListSortValues = []SessionListSort{
+	SessionListSortUpdated,
+	SessionListSortCreated,
 }
 
 // SessionListTextField A served session field `session/list` text search reads (#42035 FR-42035-3). The client
@@ -5273,11 +5321,13 @@ type SessionReadResult struct {
 }
 
 // SessionReasoningEffortChangedParams `session/reasoningEffortChanged` params (tdd SS4.6.9, ADR 31255 D1): a durable
-// reasoning-effort reconfigure record landed (tdd SS3.21). Replace wholesale, latest wins;
-// the snapshot carries the latest value (SS4.9.1).
+// reasoning-effort reconfigure or clear record landed (tdd SS3.21). Replace wholesale,
+// latest wins; the snapshot carries the latest value (SS4.9.1).
 type SessionReasoningEffortChangedParams struct {
-	// The new session default: the same closed eight-string tier vocabulary as `turn/start`.
-	ReasoningEffort ReasoningEffort `json:"reasoningEffort"`
+	// The new session default: the same closed eight-string tier vocabulary as `turn/start`;
+	// `null` when the default was cleared, so the host's configured default applies again
+	// (#143891, owner D331).
+	ReasoningEffort *ReasoningEffort `json:"reasoningEffort,omitempty"`
 	// The owning session.
 	SessionID string `json:"sessionId"`
 	// What drove the change.
@@ -5457,8 +5507,10 @@ type SessionSetReasoningEffortParams struct {
 	CommandID string `json:"commandId"`
 	// The new session default: the closed eight-string tier vocabulary `turn/start` carries
 	// (SS3.2), spelled identically. Invalid tiers are invalid params. A default of `max` rides
-	// provider requests verbatim, never clamped (ADR 28621 D8, ADR 31131 D1).
-	ReasoningEffort ReasoningEffort `json:"reasoningEffort"`
+	// provider requests verbatim, never clamped (ADR 28621 D8, ADR 31131 D1). Explicit `null`
+	// unsets the session default, so the host's configured default applies again (#143891,
+	// owner D415). The member is required: omitting it is invalid params, as before.
+	ReasoningEffort *ReasoningEffort `json:"reasoningEffort,omitempty"`
 	// The target session.
 	SessionID string `json:"sessionId"`
 }
@@ -5680,6 +5732,13 @@ type SessionTokenUsageParams struct {
 	// this member (since #117500). An older completion serves none: absent means unknown,
 	// never "no output". Additive-optional: absent on every other completion.
 	Refusal *TokenUsageRefusal `json:"refusal,omitempty"`
+	// The serving model ID reported by the HTTP provider on this response (for example
+	// Responses `response.model`, Anthropic `message.model`, or Gemini `modelVersion`),
+	// trimmed; absent when blank. Distinct from `modelId` (the requested/catalog model used
+	// for billing and pricing), so alias routes such as `muse-next` preserve both what was
+	// requested and which underlying model answered. Absent on older records and when the
+	// provider reported no model; never back-filled from `modelId`.
+	ReportedModelID *string `json:"reportedModelId,omitempty"`
 	// The owning session.
 	SessionID string `json:"sessionId"`
 	// The durable records this event folded from.
@@ -6647,8 +6706,9 @@ type TokenUsage struct {
 	ReasoningTokens int64 `json:"reasoningTokens"`
 }
 
-// TokenUsageRefusal `session/tokenUsage.refusal`: what the provider's safety filter said when it stopped
-// this completion, so a client can word the refusal the way the user saw it.
+// TokenUsageRefusal A completion's `refusal`, on `session/tokenUsage` and copied to `turn/completed` and
+// `lastTurn` for the turn's last completion: what the provider's safety filter said when
+// it stopped this completion, so a client can word the refusal the way the user saw it.
 type TokenUsageRefusal struct {
 	// The filter's policy category, verbatim (open vocabulary, for example `bio`); absent when
 	// the provider named none.
@@ -6774,9 +6834,22 @@ type TurnCompletedParams struct {
 	// which carries `reason` instead (tdd SS4.5.1, ADR 36635 D2): mid-turn failures reach the
 	// client here — never as a JSON-RPC error.
 	Error *TurnError `json:"error,omitempty"`
+	// How the run's last model response stopped (tdd SS4.5.1, ADR 118178 D1): an open string,
+	// today `stop`, `length`, `content_filter`, `tool_calls` or `other`, from the last
+	// `ModelCompleted` record for the run that this view folded, on the first `turn/completed`
+	// the fold mints for the run, host-death included, whether or not the completion reported
+	// usage. Absent when the view folded none, the last one reported none, or that record sits
+	// below the fold's origin or in pre-feature saved state; absent means unknown, never
+	// `stop`. An unknown word is inert and the terminal stands. This copy is the
+	// turn-authoritative one; `session/tokenUsage` stays per-completion.
+	FinishReason *string `json:"finishReason,omitempty"`
 	// The runtime's free-text terminal reason, verbatim. Display and diagnostics only; never
 	// branch on it.
 	Reason *string `json:"reason,omitempty"`
+	// The provider safety filter's refusal details (tdd SS4.5.1, ADR 118178 D1): present
+	// exactly when `finishReason` is `content_filter` and that same `ModelCompleted` record
+	// carries one, so a completion recorded before the refusal member serves the reason alone.
+	Refusal *TokenUsageRefusal `json:"refusal,omitempty"`
 	// The owning session.
 	SessionID string `json:"sessionId"`
 	// The durable records this event folded from.

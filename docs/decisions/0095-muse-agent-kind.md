@@ -3284,3 +3284,18 @@ branches on those two enums and never reads the roster field (`git grep` outside
 finds nothing), so regenerating is the whole fix. Measured with `AF_MUSE_BIN` on the new binary.
 The manifest's `fingerprint` comes from the release manifest, since the export omits it.
 The Dockerfile pin moves in the same change: the PR-time drift job tests the pinned binary against the bundle, so a bundle ahead of the pin goes red.
+
+### Note 2026-12-19 — the bundle moves to 1.5.1-R11278.1 (#6574)
+
+`muse-contract.yml` went red on 1.5.1-R11278.1 at "the binary's schema is compatible with the
+generated types": ten additions (new optional properties and the type `SessionListSort`) and five
+reported breaks. `SessionClosedReason` gained `"journalError"`; the `reasoningEffort` member of
+`session/reasoningEffortChanged` and `session/setReasoningEffort` became nullable (`null` clears the
+session default), so the generated field is now `*ReasoningEffort`; and `compatibilityEpoch` moved
+from 0 to 2. The only client code that moves is the one `session/setReasoningEffort` call, which
+now passes the pointer it already held. The client never branches on `SessionClosedReason`, and
+the epoch is not read. Setting a session's effort back to "host default" over the wire is now
+possible but is not wired up: `ClearEffort` still forgets the value locally, as before. Measured
+with `AF_MUSE_BIN` on the new binary. The manifest's `fingerprint` comes from the release
+manifest, since the export omits it. The Dockerfile pin is left to cli-pin-bump, so the PR-time
+drift job (which tests the pinned binary against the bundle) stays red until that PR lands.
