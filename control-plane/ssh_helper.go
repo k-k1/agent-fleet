@@ -48,11 +48,12 @@ const (
 	// sshHelperInstallPath is the Console's lookup of the channel URL its install command needs.
 	sshHelperInstallPath = "/api/ssh/helper"
 
-	// sshHelperChannelEnv is the operator's override of the channel URL the Console shows. It is not
-	// AF_SSH_HELPER_CHANNEL: that one is read by the installer in the member's shell and tells it
-	// where to download from, while this one is read by the Control Plane and only decides which
-	// address is written into the command the member copies. The two rarely hold different values,
-	// but they are set in different places, and one name for both would invite setting the wrong one.
+	// sshHelperChannelEnv is the operator's override of the channel URL the Console shows. It is
+	// deliberately not the installer's own channel variable (see ssh-helper/install/install.sh): that
+	// one is read in the member's shell and tells the installer where to download from, while this
+	// one is read by the Control Plane and only decides which address is written into the command
+	// the member copies. They are set in different places, and one name for both would invite
+	// setting the wrong one.
 	sshHelperChannelEnv = "AF_SSH_HELPER_INSTALL_URL"
 
 	// sshHelperDefaultChannel is the project's own channel, a fixed release of the public
