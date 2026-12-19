@@ -23,22 +23,26 @@ Members run one command on their own computer. It needs no administrator rights,
 macOS and Linux:
 
 ```sh
-( t=$(mktemp) && trap 'rm -f "$t"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$t" <CHANNEL_URL>/install.sh && [ -s "$t" ] && sh "$t" )
+curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL <CHANNEL_URL>/install.sh | sh
 ```
 
 Windows (Windows PowerShell 5.1 and PowerShell 7):
 
 ```powershell
-& { $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) }
+irm <CHANNEL_URL>/install.ps1 | iex
 ```
 
-To also put the install folder on the member's user `PATH` on Windows, use this form instead:
+To also put the install folder on the member's user `PATH` on Windows, use the script block form, which takes the option (an option cannot be passed through `iex`):
 
 ```powershell
-& { param([switch]$AddToPath) $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) -AddToPath:$AddToPath } -AddToPath
+& ([scriptblock]::Create((irm <CHANNEL_URL>/install.ps1))) -AddToPath
 ```
 
-Both commands fetch over HTTPS only, redirects included. Running a command again upgrades the helper. If it reports that the signature does not match, a release may be being published right then: run it again after a minute.
+The macOS and Linux command fetches over HTTPS only: `curl --proto '=https'` refuses a redirect to HTTP. On Windows, PowerShell 7.4 and later refuse it too, but Windows PowerShell 5.1's `irm` follows a redirect to HTTP without a word. A redirect to HTTP sent by the host that serves the script (or by a mirror) would therefore hand the first script over plain HTTP, and nothing in the script can detect that. Where that matters, give members the download-and-read form from `ssh-helper/install/oneliners.md` in the repository: its `curl.exe` refuses the redirect, and the member sees the script before it runs. The same file has the same form for macOS and Linux.
+
+It is safe to pipe the installer into the shell: the script does nothing until its last line, so a download that is cut short runs nothing. On Windows the installer runs in the member's own PowerShell window, leaves nothing behind in it, and reports a failure as an error message without closing the window.
+
+The installers try each download up to four times when the connection breaks, stalls or is cut, or the server is briefly unavailable, and say how many attempts they made when they give up. The `curl` command's own `--retry` retries only what happens before the script starts to arrive (HTTP 408, 429 and some 5xx, such as 500, 502, 503 and 504, which differ a little between curl versions, and DNS or connect timeouts), where the installers retry every 5xx, not a connection that was reset, so if it fails to connect, run the same command again; running a command again is always safe and upgrades the helper. Do not add `--max-time` or `--retry-all-errors` to the piped command: `curl` cannot take back what it already wrote into the pipe, so a retry after a transfer that broke halfway would send the start of the script twice. If it reports that the signature does not match, a release may be being published right then: run it again after a minute.
 
 The Console does not show these commands, so give them to members yourself, with the address of your Agent Fleet: members run `af-ssh-helper login https://af.example.com` next ([Connect to your workspace over SSH](../../user/workspace/ssh.md)).
 

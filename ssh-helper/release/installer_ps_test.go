@@ -20,6 +20,17 @@ import (
 // takes branches that PowerShell 7 never does, so a runner that lost one must fail, not pass.
 func psShells(t *testing.T) []string {
 	t.Helper()
+	shells := findPSShells(t)
+	if len(shells) == 0 {
+		t.Skip("no PowerShell")
+	}
+	needTool(t, "ssh-keygen")
+	return shells
+}
+
+// findPSShells is psShells without the skip, for a test that has other work besides.
+func findPSShells(t *testing.T) []string {
+	t.Helper()
 	want := []string{"pwsh"}
 	if runtime.GOOS == "windows" {
 		want = append(want, "powershell")
@@ -35,10 +46,6 @@ func psShells(t *testing.T) []string {
 		}
 		shells = append(shells, p)
 	}
-	if len(shells) == 0 {
-		t.Skip("no PowerShell")
-	}
-	needTool(t, "ssh-keygen")
 	return shells
 }
 
@@ -278,23 +285,19 @@ func TestInstallPSPrereleaseAndDowngrade(t *testing.T) {
 	})
 }
 
+// A missing installer must not install anything or read as success. The one-liner does not
+// refuse a redirect to http itself (Windows PowerShell 5.1 follows one; only the delivery host
+// can send it); the installer's own downloads do, and TestInstallPSRefusesARedirectToHTTP
+// covers that.
 func TestInstallPSOneLinerStopsOnAFailedDownload(t *testing.T) {
 	eachPS(t, func(t *testing.T, shell string, f *fixture) {
-		n := f.redirectToHTTP() // the plain-http side serves a perfectly good installer
+		delete(f.files, "/ch/install.ps1")
 		r := runInstallPS(t, shell, f, "oneliner", f.Channel)
 		if r.err == nil {
-			t.Fatalf("the one-liner went through a redirect to http:\n%s", r.out)
-		}
-		if n.Load() != 0 {
-			t.Errorf("the http side was requested %d times", n.Load())
+			t.Fatalf("a 404 for the installer read as success:\n%s", r.out)
 		}
 		if _, err := os.Stat(filepath.Join(r.dir, "af-ssh-helper.exe")); err == nil {
 			t.Error("something was installed")
-		}
-		f.redirect = ""
-		delete(f.files, "/ch/install.ps1")
-		if r := runInstallPS(t, shell, f, "oneliner", f.Channel); r.err == nil {
-			t.Fatalf("a 404 for the installer read as success:\n%s", r.out)
 		}
 	})
 }

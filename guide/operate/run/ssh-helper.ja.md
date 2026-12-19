@@ -23,22 +23,26 @@ source_of_truth: "ヘルパーのリリースワークフローとインスト�
 macOS と Linux:
 
 ```sh
-( t=$(mktemp) && trap 'rm -f "$t"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$t" <CHANNEL_URL>/install.sh && [ -s "$t" ] && sh "$t" )
+curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL <CHANNEL_URL>/install.sh | sh
 ```
 
 Windows（Windows PowerShell 5.1 と PowerShell 7）:
 
 ```powershell
-& { $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) }
+irm <CHANNEL_URL>/install.ps1 | iex
 ```
 
-Windows でインストール先をメンバーのユーザーの `PATH` にも追加するには、代わりに次の形式を使います。
+Windows でインストール先をメンバーのユーザーの `PATH` にも追加するには、オプションを受け取れるスクリプトブロックの形を使います（`iex` 経由ではオプションを渡せません）。
 
 ```powershell
-& { param([switch]$AddToPath) $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) -AddToPath:$AddToPath } -AddToPath
+& ([scriptblock]::Create((irm <CHANNEL_URL>/install.ps1))) -AddToPath
 ```
 
-どちらのコマンドも、リダイレクトを含めて HTTPS だけで取得します。コマンドをもう一度実行すると、ヘルパーが更新されます。署名が一致しないと表示された場合は、ちょうどリリースが公開されている最中かもしれません。1 分ほど待ってから、もう一度実行してください。
+macOS と Linux のコマンドは HTTPS だけで取得します。`curl --proto '=https'` は HTTP へのリダイレクトを拒否するためです。Windows では、PowerShell 7.4 以降も拒否しますが、Windows PowerShell 5.1 の `irm` は HTTP へのリダイレクトに黙って従います。スクリプトを配信するホスト（または使っているミラー）が HTTP へのリダイレクトを返すと、最初のスクリプトが平文の HTTP で渡ってしまい、スクリプト自身にはそれを検出する方法がありません。それが問題になる場合は、リポジトリの `ssh-helper/install/oneliners.md` にある「ダウンロードして内容を読む」形をメンバーに渡してください。その `curl.exe` はリダイレクトを拒否し、メンバーは実行前にスクリプトを確認できます。同じファイルに、macOS と Linux 向けの同じ形もあります。
+
+インストーラーをシェルにパイプしても安全です。スクリプトは最後の 1 行まで何も実行しないため、ダウンロードが途中で切れても何も実行されません。Windows では、インストーラーはメンバー自身の PowerShell ウィンドウで動き、ウィンドウには何も残さず、失敗してもウィンドウを閉じずにエラーメッセージを表示します。
+
+インストーラーは、ダウンロードのたびに、接続が切れたり、転送が止まったりしたとき、またサーバーが一時的に使えないときに、最大 4 回まで試します。あきらめるときは、試した回数を表示します。`curl` コマンド自身の `--retry` が再試行するのは、スクリプトの受信が始まる前に起きること（HTTP 408・429 と一部の 5xx、DNS や接続のタイムアウト）だけです。5xx は 500・502・503・504 などで、curl のバージョンによって少し違い、インストーラーはすべての 5xx を再試行します。リセットされた接続は、curl は再試行しません。接続に失敗したら、同じコマンドをもう一度実行してください。コマンドは何度実行しても安全で、実行するとヘルパーが更新されます。パイプするコマンドに `--max-time` や `--retry-all-errors` を付けないでください。`curl` はすでにパイプへ書き出した分を取り消せないため、途中で切れた転送を再試行すると、スクリプトの先頭が 2 回流れます。署名が一致しないと表示された場合は、ちょうどリリースが公開されている最中かもしれません。1 分ほど待ってから、もう一度実行してください。
 
 Console にはこれらのコマンドが表示されないため、管理者からメンバーに渡します。メンバーは、そのあと Agent Fleet のアドレスで `af-ssh-helper login https://af.example.com` を実行します（[SSH でワークスペースに接続する](../../user/workspace/ssh.ja.md)）。
 

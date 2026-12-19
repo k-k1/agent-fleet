@@ -253,7 +253,7 @@ jobs:
           go-version-file: ssh-helper/release/go.mod
       - name: go test (install.ps1 in powershell and pwsh)
         working-directory: ssh-helper/release
-        run: go test -count=1 -v -run 'InstallPS|SSHKeygen' ./...
+        run: go test -count=1 -v -run 'InstallPS|SSHKeygen|InstallRetries|InstallGivesUp|InstallDoesNotRetry|InstallFailureNames|InstallRefusalOf|InstallIgnores|InstallReads|ThroughAReleaseAsset' ./...
       # The device key file has to be one the OpenSSH that ships with Windows can load (issue
       # #6597). The selected tests need no fake server; AF_REQUIRE_SSH_KEYGEN makes a missing
       # ssh-keygen a failure here instead of a skip.
