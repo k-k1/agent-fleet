@@ -21,7 +21,7 @@ source_of_truth: "Console の設定 >「MCP トークン・接続アプリ」の
 ワークスペースは `https://<Console のアドレス>/mcp` で MCP リクエストを受け付けます。すべての呼び出しは、実行時点のユーザーのロールで認可されます。
 
 > [!NOTE]
-> トークンで操作するのは Agent Fleet のセッションです。自分のコンピューターの Claude Code Desktop や Codex Desktop で、ワークスペースのファイルや計算資源を使って作業したいときは、代わりに[ワークスペースへの SSH](../workspace/ssh.ja.md)を使います。
+> トークンで操作するのは Agent Fleet のセッションです。自分のパソコンの Claude Code Desktop や Codex Desktop で、ワークスペースのファイルや計算資源を使って作業したいときは、代わりに[ワークスペースへの SSH](../workspace/ssh.ja.md)を使います。
 
 > [!NOTE]
 > トークンを発行せず、サインインして認可するだけで接続する方法もあります。claude.ai や ChatGPT から接続する場合は、[リモートの MCP クライアントをサインインでつなぐ](oauth-client.ja.md)を参照してください。
@@ -84,7 +84,7 @@ claude mcp add --transport http --scope user agent-fleet https://<Console のア
 ローカルの Claude が `send_to_session` で送信した指示および `create_session` で起動したセッションの初回指示（`initial_prompt`）は、ユーザーが Console で直接入力した指示と区別されます。
 
 - Console 上では独立したメッセージバブルとして表示され、「**MCP 経由: <名前>**」バッジが付きます。名前はトークンの名前（OAuth 接続の場合はアプリ名）です。
-- セッション側には先頭に `[agent-fleet:mcp via=<名前> connection=<ID> … reply=none]` という行が付加されて届きます。
+- セッション側には先頭に `[agent-fleet:mcp via=<名前> connection=<ID> … reply=none]` という行が付加されて渡されます。
 - MCP クライアントはセッション ID を送信しないため、表示されるのは会話名ではなく接続名です。
 
 エージェントはこの指示を他セッションからのメッセージと同様に扱い、自身の権限範囲で実行可能な同僚からの依頼として処理します。ユーザーの承認にはなりません。

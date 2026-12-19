@@ -65,7 +65,7 @@ Other ends:
 - **A Control Plane that stops answering.** The Agent ends the stream itself 60 seconds after the last frame it received from the Control Plane.
 - **Force stop and the idle hold.** The pool's force stop takes precedence over SSH. An open connection holds a workspace against idle auto-stop for at most 8 hours from the first connection of a start, and keepalives and reconnects cannot extend that.
 
-Revocation closes connections and refuses new ones. It does not end processes a client already started.
+Revocation closes connections and refuses new ones. It does not guarantee that a process the client detached ends; stopping the workspace does.
 
 ## Upgrade and roll back
 

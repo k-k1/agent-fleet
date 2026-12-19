@@ -7,29 +7,29 @@ source_of_truth: "`af-ssh-helper` と `ssh` が表示するメッセージ、お
 
 [English](ssh.md) | 日本語
 
-出力の中から該当する行を探し、横に読んで原因と対処を確認してください。`ssh` 自身は、接続が閉じたことしか表示しません。理由は、その直前に出る `af-ssh-helper:` の行にあります。設定の手順は、[SSH でワークスペースに接続する](../workspace/ssh.ja.md)にあります。
+出力の中から該当する行を探し、横に読んで原因と対処を確認してください。`ssh` 自身は、接続が閉じたことしか表示しません。理由は、その直前に出る `af-ssh-helper:` の行にあります。拒否の表示は、よくある状態（401、403、404、429）では文になり、それ以外は HTTP ステータスと、本文にあった既知のエラーコードです。設定の手順は、[SSH でワークスペースに接続する](../workspace/ssh.ja.md)にあります。
 
 ## サインイン
 
 | 表示 | 原因 | 対処 |
 |---|---|---|
-| `not signed in; run: af-ssh-helper login <https://your-agent-fleet>` | このコンピューターに端末がないか、サインアウト済みです。 | 自分のアドレスで `af-ssh-helper login https://af.example.com` を実行します。 |
-| `already signed in to … ; run: af-ssh-helper logout … (or logout --local) first` | このアドレスの端末がすでにあります。 | そのまま使うか、先に `af-ssh-helper logout` でサインアウトします。 |
+| `not signed in; run: af-ssh-helper login <https://your-agent-fleet>` | このパソコンが端末として登録されていないか、サインアウト済みです。 | 自分のアドレスで `af-ssh-helper login https://af.example.com` を実行します。`login` と `connect` には、いつもアドレスが必要です。 |
+| `already signed in to … ; run: af-ssh-helper logout … (or logout --local) first` | このパソコンに、このアドレスの端末の記録が残っています。サーバー側で終了していても（期限切れや失効）、記録は残ります。 | まだ使えるなら、そのまま使います。そうでなければ `af-ssh-helper logout <アドレス>` でサインアウトします。サーバーがその端末をもう受け付けないときは `logout --local <アドレス>` を使い、そのあと `login <アドレス>` を実行します。 |
 | `"…" is not an Agent Fleet address` または `http:// is only allowed to this machine; use https://` | アドレスが、Agent Fleet の `https://` だけのアドレスではありません。 | `https://af.example.com` のように、パスのないオリジンだけを指定します。 |
-| `Could not open a browser (…). Open this address on this machine, within a few minutes:` | ヘルパーが起動できるブラウザーがありません。 | 表示されたアドレスを、同じコンピューターのブラウザーで開きます。 |
-| 承認ページの `Cannot allow this`（SSH がテナントで有効でないか、接続元から使えない）の表示 | テナント管理者が Workspace SSH を有効にしていないか、テナントの接続元やサインイン方法の規則で、いまの場所が拒否されています。 | テナント管理者に確認します（[テナントで Workspace SSH を許可する](../../admin/access/workspace-ssh.ja.md)）。 |
-| 承認ページの `This page cannot be used` の表示 | ページの期限が切れたか、すでに使われています。 | もう一度 `af-ssh-helper login` を実行します。 |
-| `timed out waiting for the approval; run login again` | 5 分以内に「Allow」を押さなかったためです。 | `login` をもう一度実行し、すぐに「Allow」を押します。 |
+| `Could not open a browser (…). Open this address on this machine, within a few minutes:` | ヘルパーがブラウザーを起動できませんでした。 | 表示されたアドレスを、5 分以内に、同じパソコンのブラウザーで開きます。 |
+| 承認ページの `Cannot allow this`（日本語表示では「許可できません」。SSH がテナントで有効でないか、接続元から使えない）の表示 | テナント管理者が Workspace SSH を有効にしていないか、テナントの接続元の制限またはサインイン方法の規則が、そのアドレスまたはサインインに使った方法を拒否しています。 | テナント管理者に連絡します。 |
+| 承認ページの `This page cannot be used`（日本語表示では「この画面は使えません」）の表示 | ページの期限が切れたか、すでに使われています。 | もう一度 `af-ssh-helper login` を実行します。 |
+| `timed out waiting for the approval; run login again` | ヘルパーが 5 分以内に承認を受け取れませんでした。「Allow」を押さなかった、ブラウザーが開かずアドレスも表示されなかった（たとえばデスクトップのない Linux のパソコン）、ブラウザーが別のパソコンにある、またはローカルのポートが何かに遮られている、のいずれかです。 | ブラウザーのあるパソコンのデスクトップ上のターミナルから `login` をやり直し、すぐに「Allow」を押します。 |
 | `the approval was not accepted (it lives 30 seconds and works once); run login again` | 承認のあとに発行されるコードが、期限切れか使用済みです。 | `login` をもう一度実行します。 |
-| 承認ページの `af-ssh-helper is too old`、または `this helper (…) is older than the server accepts` の表示 | Agent Fleet が、このバージョンのヘルパーをもう受け付けません。 | `af-ssh-helper update` を実行してから、もう一度試します。 |
-| 「expired or not yet valid」などの証明書のメッセージを伴う `cannot reach https://… : …` | コンピューターの時計が大きくずれていて、証明書を検証できません。 | コンピューターの日付と時刻を直します。 |
-| それ以外の `cannot reach https://… : …` | ネットワークがないか、プロキシやファイアウォールがアドレスを遮断しています。 | このコンピューターから Console を開けるか確認します。接続自体には、システムのプロキシ設定（`HTTPS_PROXY`）が使われます。 |
+| 承認ページの `af-ssh-helper is too old`（日本語表示では「af-ssh-helper が古すぎます」）、または `this helper (…) is older than the server accepts` の表示 | Agent Fleet が、このバージョンのヘルパーをもう受け付けません。 | `af-ssh-helper update` を実行してから、もう一度試します。 |
+| 「expired or not yet valid」などの証明書のメッセージを伴う `cannot reach https://… : …` | パソコンの時計が大きくずれていて、証明書を検証できません。 | パソコンの日付と時刻を直します。 |
+| それ以外の `cannot reach https://… : …` | ネットワークがないか、プロキシやファイアウォールがアドレスを遮断しています。 | このパソコンから Console を開けるか確認します。接続自体には、システムのプロキシ設定（`HTTPS_PROXY`）が使われます。 |
 
 ## ホストキーの固定
 
 | 表示 | 原因 | 対処 |
 |---|---|---|
-| `Next: start your Workspace once if it has never run, then run: af-ssh-helper trust …` | ワークスペースのホストキーがまだ記録されていません。 | Console でワークスペースを起動して実行中になるまで待ち、`af-ssh-helper trust` を実行します。 |
+| `Next: start your Workspace once if it has never run, then run: af-ssh-helper trust …` | `login` が鍵を固定できませんでした。ワークスペースが一度も起動していない、鍵が承認待ちで保留されている、または一時的に取得に失敗した、のいずれかです。 | `af-ssh-helper trust <アドレス>` を実行し、その答えに従います（ワークスペースを一度起動する、管理者に連絡する、もう一度実行する）。 |
 | `the Workspace has never started, so there is no host key to pin; start it once from the Console, then run: …` | 同じ状態を `trust` が知らせています。 | ワークスペースを 1 回起動してから、もう一度 `trust` を実行します。 |
 | `the Workspace's host key has changed and is held: it has to be approved in the Console … before it can be pinned` | 別の鍵が現れ、まだ承認されていません。 | 管理者に連絡します。[ホストキーが変わったとき](../workspace/ssh-devices.ja.md#ホストキーが変わったとき)を参照してください。 |
 | `A different host key is already pinned.` と、`pinned:`・`offered:` の指紋 | 記録されている鍵が、固定した鍵と違います。 | 提示された指紋を管理者に確認してから、ヘルパーが表示した `trust … --replace <fingerprint>` を実行します。 |
@@ -40,8 +40,8 @@ source_of_truth: "`af-ssh-helper` と `ssh` が表示するメッセージ、お
 | 表示 | 原因 | 対処 |
 |---|---|---|
 | `the Workspace is not running; start it in the Console and try again` | ワークスペースが停止しているか、デプロイメントで SSH が有効になる前から起動していました。 | Console で起動します。すでに動いているなら、いったん停止してから起動し直します。 |
-| `connect: not allowed (Workspace SSH is off for your tenant, or your network or sign-in provider is not permitted)` | テナントのスイッチが無効か、テナントから削除されたか、テナントの接続元の制限が接続元のアドレスを拒否しています。 | テナント管理者に確認します。VPN を使っている場合は、許可されたネットワークから試します。 |
-| `connect: the server does not accept this device (revoked, expired, or the clock is far off); run: af-ssh-helper logout --local, then login again` | 端末が失効した（自分でサインアウトした、管理者が SSH を無効にした、テナントから削除された）か、期限が切れました（30 日間未使用、またはサインインから 90 日）。時計が大きくずれている場合も同じ表示になりますが、ヘルパーは 1 回だけ自動で補正します。 | `af-ssh-helper logout --local` を実行してから、`af-ssh-helper login` を実行します。そこで承認ページに `Cannot allow this` と出たら、テナントで Workspace SSH が無効です。 |
+| `connect: not allowed (Workspace SSH is off for your tenant, or your network or sign-in provider is not permitted)` | テナントのスイッチが無効か、テナントから削除されたか、テナントの接続元の制限がそのアドレスを拒否しています（メッセージにはサインイン方法も出ますが、接続が確認するのはアドレスだけです）。 | テナント管理者に連絡します。VPN を使っているなら、許可されたネットワークから試します。 |
+| `connect: the server does not accept this device (revoked, expired, or the clock is far off); run: af-ssh-helper logout --local, then login again` | 端末が失効した（自分でサインアウトした、管理者が Workspace SSH を無効にした、メンバーから削除された）か、期限が切れました（30 日間未使用、またはサインインから 90 日）。パソコンの時計が大きくずれている場合も同じ表示になりますが、ヘルパーは 1 回だけ自分で補正します。 | まずパソコンの日付と時刻を確認して、もう一度試します。時計の問題で鍵を削除すると、まだ有効な端末を捨てることになります。時計が合っているなら、`af-ssh-helper logout <アドレス>` を実行します。サーバーがそれも拒否するときは `logout --local <アドレス>` を使い、そのあと `af-ssh-helper login <アドレス>` を実行します。承認ページに `Cannot allow this` と出たら、テナントのスイッチ、接続元の制限、またはサインイン方法の規則が自分を拒否しています。 |
 | `connect: this Agent Fleet does not serve Workspace SSH` | アドレスは正しいものの、デプロイメントで SSH が無効です。 | デプロイメント管理者に確認します。 |
 | `the Workspace's host key changed and is held; an administrator has to approve it in the Console` | ワークスペースが、記録されている鍵と違う鍵を示しました。 | 管理者に連絡します。 |
 | `connect: the server answered 503 workspace_unavailable` | ワークスペースが起動中か、その SSH エンドポイントが応答していません。 | 1 分ほど待ってから、もう一度試します。続くようなら、ワークスペースを再起動します。 |
@@ -60,4 +60,4 @@ source_of_truth: "`af-ssh-helper` と `ssh` が表示するメッセージ、お
 |---|---|---|
 | `not writing without confirmation; run it in a terminal, or add --yes` | 確認を尋ねるターミナルがない状態で `config --write` を実行しました。 | ターミナルで実行するか、`--yes` を付けます。 |
 | `--name must be a plain host alias (letters, digits, . _ -)` | 名前に使えない文字が含まれています。 | 文字・数字・`.`・`_`・`-` だけの名前にします。 |
-| `Could not confirm the revocation: …` に続く `The device was NOT confirmed revoked` | `logout` が Agent Fleet に届きませんでした。 | オンラインのときにもう一度試します。それでも鍵を削除するには `af-ssh-helper logout --local` を実行します。鍵がコピーされた可能性があるときは、テナント管理者に Workspace SSH をいったん無効にして有効に戻してもらいます。テナントのすべての端末が失効します。 |
+| `Could not confirm the revocation: …` に続く `The device was NOT confirmed revoked` | `logout` が Agent Fleet に接続できませんでした。メッセージは Console の Devices を案内しますが、Console にその画面はありません。 | オンラインのときにもう一度試します。それでも鍵を削除するなら `af-ssh-helper logout --local` を実行します。鍵がコピーされたおそれがあるなら、テナント管理者に Workspace SSH をいったん無効にして有効に戻してもらいます。テナントのすべての端末が失効します（[テナントで Workspace SSH を許可する](../../admin/access/workspace-ssh.ja.md#無効にする)）。 |

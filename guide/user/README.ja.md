@@ -146,9 +146,9 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | [ツールチェーンを選ぶ](workspace/toolchains.ja.md) | Node.js・Java・Go のバージョンとタイムゾーンを選ぶ |
 | [データベースを使うテストを動かす](workspace/databases.ja.md) | ワークスペースの中の PostgreSQL と MySQL でテストを動かす |
 | [AWS のコードを手元のエミュレーターで試す](workspace/aws-emulator.ja.md) | 本物のアカウントに触らずに、AWS のコードを試す |
-| [SSH でワークスペースに接続する](workspace/ssh.ja.md) | ヘルパーを入れ、このコンピューターをサインインさせて、`ssh` でワークスペースに入る |
+| [SSH でワークスペースに接続する](workspace/ssh.ja.md) | ヘルパーを入れ、このパソコンをサインインさせて、`ssh` でワークスペースに入る |
 | [ssh・sftp・デスクトップアプリで使う](workspace/ssh-clients.ja.md) | `ssh`、`sftp`、Claude Code Desktop、Codex Desktop での使い方と、ワークスペースが拒否するもの |
-| [SSH ヘルパーの更新と端末の管理](workspace/ssh-devices.ja.md) | ヘルパーを最新に保ち、変わったホストキーに対応し、コンピューターをサインアウトする |
+| [SSH ヘルパーの更新と端末の管理](workspace/ssh-devices.ja.md) | ヘルパーを最新に保ち、変わったホストキーに対応し、パソコンをサインアウトする |
 | [設定を書き出す・取り込む](workspace/export-import.ja.md) | 自分の設定を、別の環境やアカウントへ持っていく |
 | [稼働時間とクラウド費用を見る](workspace/cost.ja.md) | ワークスペースがいつ動いていて、いくらかかっているかを見る |
 

@@ -52,7 +52,7 @@ source_of_truth: "コマンドは `deploy/` 配下の runbook、各手順が何�
 - [脅威モデルと残るリスクを知る](secure/threat-model.ja.md)：分離境界と残存リスクを確認し、脆弱性を報告します。
 - [デプロイメントのキーを扱う](secure/deployment-keys.ja.md)：`AF_MASTER_KEY` と `AF_COOKIE_SECRET` の要件を確認し、キーのないデプロイメントにキーを設定して既存の値を暗号化します。
 - [外向きの通信を制御する](secure/egress.ja.md)：ワークスペースの外向き通信を監視し、許可リストで制限します。
-- [Workspace SSH を有効にする](secure/workspace-ssh.ja.md)：デプロイメントでプレビューを有効にし、SSH セッションが届く範囲を知り、接続の終了と元に戻す方法を確認します。
+- [Workspace SSH を有効にする](secure/workspace-ssh.ja.md)：デプロイメントでプレビューを有効にし、SSH セッションが及ぶ範囲を知り、接続の終了と元に戻す方法を確認します。
 - [MCP と外部接続のサインインを運用する](secure/mcp.ja.md)：`/mcp` の OAuth を設定し、信頼するクライアントホストを指定して、アクセスログを確認します。
 - [開発用サインインを使う](secure/dev-signin.ja.md)：`AUTH=dev` を使用できる環境を確認し、開発用 OIDC IdP を有効化または無効化します。
 - [そのほかの運用上の制御](secure/controls.ja.md)：プレビュードメイン、サインイン許可リスト、監査ログ、ホストのクラウド ID を構成します。
