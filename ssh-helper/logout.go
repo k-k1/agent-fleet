@@ -17,7 +17,7 @@ import (
 // {"revoked":true}; every other result is an *exitError whose code says why, so a failure is never
 // reported as a revocation.
 func (a *app) revoke(ctx context.Context, d device) error {
-	key, err := a.store.loadKey(d)
+	key, err := a.store.loadKeyLocked(d)
 	if err != nil {
 		return failf(exitNotReady, "the device key cannot be used: %v", err)
 	}
@@ -137,7 +137,10 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.stdout, "Skipped %s: %v\n", filepath.Base(dir), err)
 			continue
 		}
-		if origin := a.store.originOfDir(dir); origin == "" {
+		// The lock held is this folder's. A record whose origin maps to another folder (a restored
+		// backup, a copied folder) is damaged: acting on it would revoke and read that other
+		// origin's key without its lock.
+		if origin := a.store.originOfDir(dir); origin == "" || !strings.Contains(origin, "://") || a.store.originDir(origin) != dir {
 			unconfirmed = append(unconfirmed, filepath.Base(dir))
 		} else if d, err := a.store.loadDevice(origin); err != nil {
 			unconfirmed = append(unconfirmed, origin)

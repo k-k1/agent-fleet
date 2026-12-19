@@ -108,6 +108,7 @@ func newApp(stdin io.Reader, stdout, stderr io.Writer) (*app, error) {
 	if u := os.Getenv("AF_SSH_HELPER_UPDATE_URL"); u != "" {
 		a.updateURL = u
 	}
+	a.store.warn = func(m string) { fmt.Fprintln(a.stderr, "af-ssh-helper: "+m) }
 	return a, nil
 }
 
