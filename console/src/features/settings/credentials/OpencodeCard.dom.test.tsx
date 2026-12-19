@@ -497,4 +497,23 @@ describe("OpencodeCard account sign-in wait", () => {
       vi.useRealTimers();
     }
   });
+
+  it("expires at once on a focus after the deadline even while a poll is still in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      apiJSON.mockImplementationOnce(() => new Promise(() => {}));
+      await startFlow(() => {});
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await act(async () => {
+        vi.setSystemTime(Date.now() + 10 * 60 * 1000 + 1000);
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(host!.textContent).toContain(t("git.oauth_expired"));
+      expect(polls()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

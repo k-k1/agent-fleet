@@ -515,7 +515,11 @@ export function OpencodeCard({
       };
       // The timer and both focus events share one request in flight, so a stale failure cannot
       // arrive after a newer success and count as "in a row".
-      const check = (): Promise<boolean> => (inflight ??= run().finally(() => (inflight = null)));
+      const check = (): Promise<boolean> => {
+        // Past the deadline an in-flight request must not keep "waiting" on screen.
+        if (over()) return Promise.resolve(true);
+        return (inflight ??= run().finally(() => (inflight = null)));
+      };
       checkLogin.current = check;
       poll({
         deadlineMs: OAUTH_DEADLINE_MS,
