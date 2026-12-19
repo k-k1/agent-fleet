@@ -7,9 +7,9 @@ import { Trans } from "../../../lib/i18n/Trans.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { guideLinkProps } from "../../../lib/guideDocs.ts";
 
-// The "Install the helper" block of the SSH devices section (#6546): the one-line command for the
+// The "Install the helper" block of the Workspace SSH tab (#6546): the one-line command for the
 // member's OS, with the channel URL the Control Plane reports (it alone knows an operator's mirror).
-// It is rendered only inside the section, which is absent where the deployment serves no SSH, so it
+// It is rendered only inside the SSH devices section, whose tab is absent where the deployment serves no SSH, so it
 // has no "not served" state of its own.
 
 const OS_TABS: { os: InstallOs; label: "tokens.ssh_install_os_unix" | "tokens.ssh_install_os_windows" }[] = [

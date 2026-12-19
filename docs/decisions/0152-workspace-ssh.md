@@ -294,3 +294,11 @@ Only the Control Plane knows which channel a deployment's members install from, 
 - **The text of the commands** is written once, in `ssh-helper/install/oneliners.md`. The Console holds templates of its own and a test reads that file and fails when they differ. Only `<CHANNEL_URL>` is substituted.
 - **The address alone does not make a mirror.** The installer's default channel and signing key are stamped into the script, and the signed manifest names the original binary addresses. A plain copy of the public files, installed through the Console's command, still fetches from the original host unless the member's environment sets `AF_SSH_HELPER_CHANNEL` and `AF_SSH_HELPER_FILES`, which the command does not. The setting is for a distribution stamped with its own channel and key, or for members given those two variables too; the operator guide says so.
 - **Not added to the templates.** A mirror is rare, so the setting has no ECS parameter and no line in the Compose, Kubernetes or native templates; an operator sets it as a plain environment variable where the Control Plane's environment can be edited.
+
+## Addendum (2026-12-20) — Workspace SSH has its own settings tab (#6624)
+
+The "Where" decision of the Console devices section (the "SSH devices" section under "MCP tokens & apps") is superseded for the place only; what the section does is unchanged. SSH is not MCP, and a member looking for the install command should not have to open an MCP page.
+
+- **Where now.** A tab "Workspace SSH" in Settings → Outside access, after "MCP tokens & apps". It holds the "SSH devices" list and the "Install the helper" block as they were. The section key is `ssh`; `tokens` keeps its key.
+- **Absent, not empty.** The rail asks `GET /api/ssh/devices` once per page and keeps a definite answer. The plain-text `404` (the deployment does not serve SSH) removes the tab; a request for it lands on Display. Any other failure keeps the tab, which then reports its own error. The tab's first load joins that request when they overlap.
+- **The tenant switch.** Unchanged: the member routes never read it, so a member of a tenant with the switch off still sees the tab, the install command and the device list.
