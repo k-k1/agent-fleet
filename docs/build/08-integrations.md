@@ -212,8 +212,8 @@ for one `exec` of the real binary:
   user-scoped commands (`bkt`'s README only shows bearer with resource access tokens) has not
   been exercised against a real OAuth connection; the API-token path has.
 - **Pin**: `BKT_VERSION` and `BKT_COMMIT` in the Dockerfile. The binary is built from that tag in
-  the `bktbuild` stage with our Go (upstream's latest release, 0.42.8, is built with go1.26.11;
-  #6417), with upstream's ldflags and no module bumps; the stage fails when the tag's commit is not
+  the `bktbuild` stage with our Go (upstream builds with the floating Go 1.26 line; 0.42.8 was
+  go1.26.11; #6417), with upstream's ldflags and no module bumps; the stage fails when the tag's commit is not
   `BKT_COMMIT`. A `pr-gated` manifest row: the pin-bump PR moves both pins. The image smoke
   (`deploy/local/e2e-smoke.sh`) checks the pinned version.
 
