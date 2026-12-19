@@ -98,7 +98,6 @@ func TestSSHStreamRecordsTheClientAddressTheHopCountNames(t *testing.T) {
 			if err != nil {
 				t.Fatalf("dial: %v %v", err, resp)
 			}
-			defer conn.Close()
 			echoes(t, conn, "ping")
 			if got := r.deviceRow(t).LastAddr; got != c.want {
 				t.Errorf("last_addr = %q, want %q", got, c.want)
@@ -113,6 +112,10 @@ func TestSSHStreamRecordsTheClientAddressTheHopCountNames(t *testing.T) {
 					t.Errorf("audit detail = %q, want it to end in %q", a.Detail, " from "+c.want)
 				}
 			}
+			// The closing record is written after the client hangs up; the fixture's database must
+			// outlive it.
+			conn.Close()
+			waitSSH(t, "the closing to be audited", func() bool { return r.auditCount(t, "ssh.stream.close") == 1 })
 		})
 	}
 }
@@ -153,8 +156,12 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 				t.Errorf("%s: approval %d, want %d", c.name, got, want)
 			}
 			// The page that offers the approval is judged the same way.
-			if pageForm, page := e.ticket(t, c.xff); (pageForm != "") != c.ok {
-				t.Errorf("%s: the page offered an approval=%v (status %d), want %v", c.name, pageForm != "", page, c.ok)
+			wantPage := http.StatusForbidden
+			if c.ok {
+				wantPage = http.StatusOK
+			}
+			if pageForm, page := e.ticket(t, c.xff); page != wantPage || (pageForm != "") != c.ok {
+				t.Errorf("%s: the page answered %d with an approval=%v, want %d and %v", c.name, page, pageForm != "", wantPage, c.ok)
 			}
 		}
 	})
@@ -211,6 +218,7 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 		r.setRule("allowed_cidrs", "198.51.100.0/24")
 		edge := httptest.NewServer(withClientIP(r.mux))
 		t.Cleanup(edge.Close)
+		admitted := 0
 		for _, c := range []struct {
 			hops int
 			xff  string
@@ -228,8 +236,12 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 			}
 			if conn != nil {
 				conn.Close()
+				admitted++
 			}
 		}
+		// Every admitted stream writes a closing record once its client hangs up; the fixture's
+		// database must outlive them.
+		waitSSH(t, "the closings to be audited", func() bool { return r.auditCount(t, "ssh.stream.close") == admitted })
 	})
 }
 

@@ -46,11 +46,11 @@ Then each tenant turns its own switch on. No member can connect before that, and
 - **Pass WebSocket upgrades** for `GET /ssh/stream`, and keep a connection open for hours. The Control Plane pings every 20 seconds, so any idle timeout longer than that is enough.
 - **Pass the real client address, and set `AF_TRUSTED_PROXY_HOPS` to the number of trusted proxies in front of the Control Plane.** The "last address" of each device in the Console and the tenant's allowed-networks rule both use the address the Control Plane works out ([Restrict tenant access by network](../../admin/access/networks.md)).
   - **How it is worked out:** with `0`, the default, it is the address of the connection itself and `X-Forwarded-For` is ignored. With a positive N it is the Nth entry of `X-Forwarded-For` counted from the right.
-  - **When a positive N is safe:** every path to the Control Plane crosses N trusted proxies, the outermost one sets or rewrites `X-Forwarded-For`, and nothing can reach the Control Plane directly.
-  - **Example:** with two proxies and a value of `1`, the address is the one the outer proxy appended: the outer proxy, not the client.
-  - **Too low:** with a proxy on the same host and the value left at `0`, every device shows `127.0.0.1`, and a network rule matches the proxy.
+  - **When a positive N is safe:** every path to the Control Plane crosses N trusted proxies, the outermost one sets or rewrites `X-Forwarded-For` to the client's address, each other proxy appends the address it received the connection from, and nothing can reach the Control Plane directly.
+  - **Example:** with an outer and an inner proxy the header reads `client, outer`. `2` selects the client; `1` selects the outer proxy, which the inner one appended.
+  - **Too low:** with the value left at `0` and a proxy on the same host, the connection's peer is loopback, so every device shows `127.0.0.1` and a network rule matches the proxy.
   - **Log:** when an SSH request carries `X-Forwarded-For` while the value is `0`, one line is logged per process. It says only that the header was ignored: a direct client may send it too.
-  - **Too high is not a safe failure.** With fewer valid entries than the value, the address is unknown, and a network rule refuses. With enough, the entry at that position is used, even if it came from outside the trusted path.
+  - **Too high is not a safe failure.** If the Nth entry from the right does not exist or is not a valid IP address, the address is unknown, and a network rule refuses. Otherwise that entry is used, even if it came from outside the trusted path; the others are not read.
   - A single proxy, such as the Tailscale route, needs `1` ([Reach a one-person deployment over Tailscale](../compose/remote-access.md#2-prepare-the-deployment)). For other routes, see [Install with Docker Compose](../compose/install.md).
 - Serve HTTPS. The helper refuses any other address, except a loopback one.
 
