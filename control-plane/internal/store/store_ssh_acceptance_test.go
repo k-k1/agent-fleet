@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -48,22 +49,26 @@ func TestSSHConcurrentExchangesOfOneCodeAreSerialisedBehindTheTenantLock(t *test
 
 	// What a stop of the opt-in or a concurrent registration holds: the tenant row's lock, taken
 	// the way the store takes it. Every redemption reads its code first and then waits here.
-	tx, err := st.db.BeginTx(ctx, nil)
+	// Every database call here has a bound: a failure releases the lock and joins the workers
+	// instead of leaving them parked on it.
+	lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	tx, err := st.db.BeginTx(lctx, nil)
 	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE tenant SET ssh_enabled=ssh_enabled WHERE id=?`, f.tenant); err != nil {
 		t.Fatal(err)
 	}
 	const callers = 6
 	errs := make([]error, callers)
 	var wg sync.WaitGroup
+	defer func() { _ = tx.Rollback(); wg.Wait() }()
+	if _, err := tx.ExecContext(lctx, `UPDATE tenant SET ssh_enabled=ssh_enabled WHERE id=?`, f.tenant); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < callers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[i] = st.RedeemSSHCode(ctx, "c1", "key-1", "dev-"+strconv.Itoa(i), 1000, 500, 5000, nil)
+			_, errs[i] = st.RedeemSSHCode(lctx, "c1", "key-1", "dev-"+strconv.Itoa(i), 1000, 500, 5000, nil)
 		}()
 	}
 	waitBlockedCount(t, st, backendPID(t, tx), callers)
@@ -173,8 +178,8 @@ func TestSSHRemovalAndOptOutRevokeInTheSameTransaction(t *testing.T) {
 			remove := injectFailure(t, st, "ssh_inject_failure", fail.table, fail.event)
 			audits := f.auditCount(t, "tenant.ssh")
 
-			if err := st.SetMembershipStatus(ctx, f.mem.ID, "inactive"); err == nil {
-				t.Errorf("%s / %s: removing the member succeeded although %s failed", name, fail.what, fail.what)
+			if err := st.SetMembershipStatus(ctx, f.mem.ID, "inactive"); err == nil || !strings.Contains(err.Error(), "injected") {
+				t.Errorf("%s / %s: removing the member gave %v, want the injected failure of %s", name, fail.what, err, fail.what)
 			}
 			var status string
 			if err := st.db.QueryRowContext(ctx, `SELECT status FROM membership WHERE id=?`, f.mem.ID).Scan(&status); err != nil || status != "active" {
@@ -182,8 +187,8 @@ func TestSSHRemovalAndOptOutRevokeInTheSameTransaction(t *testing.T) {
 			}
 			untouched("removal")
 
-			if err := st.SetTenantSSH(ctx, f.tenant, false, f.mem.IdentityID, 1002); err == nil {
-				t.Errorf("%s / %s: the opt-out succeeded although %s failed", name, fail.what, fail.what)
+			if err := st.SetTenantSSH(ctx, f.tenant, false, f.mem.IdentityID, 1002); err == nil || !strings.Contains(err.Error(), "injected") {
+				t.Errorf("%s / %s: the opt-out gave %v, want the injected failure of %s", name, fail.what, err, fail.what)
 			}
 			if on, err := st.GetTenantSSH(ctx, f.tenant); err != nil || !on {
 				t.Errorf("%s / %s: the tenant is switched off after a failed opt-out (%v)", name, fail.what, err)
@@ -194,7 +199,21 @@ func TestSSHRemovalAndOptOutRevokeInTheSameTransaction(t *testing.T) {
 			untouched("opt-out")
 			remove()
 
-			// With the fault gone the same two calls do what they are for, in one step each.
+			// With the fault gone the same two calls do what they are for, in one step each: the
+			// removal on this member, and the opt-out on a fresh tenant with its own device.
+			if err := st.SetMembershipStatus(ctx, f.mem.ID, "inactive"); err != nil {
+				t.Fatalf("%s / %s: removal after the fault was taken away: %v", name, fail.what, err)
+			}
+			if _, ok, _ := st.GetLiveSSHDevice(ctx, d.ID, 1004); ok {
+				t.Errorf("%s / %s: the device is live after the removal", name, fail.what)
+			}
+			if n := approvals(); n != 0 {
+				t.Errorf("%s / %s: %d unredeemed approvals after the removal", name, fail.what, n)
+			}
+			f = newSSHFix(t, st, true)
+			suffix = "again-" + suffix
+			d = f.device(t, "c-"+suffix, "key-d-"+suffix)
+			f.code(t, "pending-"+suffix, "key-p-"+suffix, 10_000)
 			if err := st.SetTenantSSH(ctx, f.tenant, false, f.mem.IdentityID, 1003); err != nil {
 				t.Fatalf("%s / %s: opt-out: %v", name, fail.what, err)
 			}

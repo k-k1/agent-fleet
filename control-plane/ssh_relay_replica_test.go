@@ -34,12 +34,14 @@ import (
 type pgProxy struct {
 	ln     net.Listener
 	target func() (net.Conn, error)
+	wg     sync.WaitGroup // the accept loop and every pipe
 
-	mu    sync.Mutex
-	conns []net.Conn
-	cut   bool
-	gate  chan struct{} // closed while bytes flow
-	open  bool          // gate is closed
+	mu     sync.Mutex
+	conns  []net.Conn
+	cut    bool          // new connections are refused
+	closed bool          // the test is over: nothing is registered any more
+	gate   chan struct{} // closed while bytes flow
+	open   bool          // gate is closed
 }
 
 func startPGProxy(t *testing.T, dsn string) (*pgProxy, string) {
@@ -59,9 +61,9 @@ func startPGProxy(t *testing.T, dsn string) (*pgProxy, string) {
 	}
 	target := func() (net.Conn, error) {
 		if strings.HasPrefix(socketDir, "/") {
-			return net.Dial("unix", socketDir+"/.s.PGSQL."+port)
+			return net.DialTimeout("unix", socketDir+"/.s.PGSQL."+port, 3*time.Second)
 		}
-		return net.Dial("tcp", host)
+		return net.DialTimeout("tcp", host, 3*time.Second)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -69,8 +71,23 @@ func startPGProxy(t *testing.T, dsn string) (*pgProxy, string) {
 	}
 	p := &pgProxy{ln: ln, target: target, gate: make(chan struct{}), open: true}
 	close(p.gate)
-	t.Cleanup(func() { p.heal(); ln.Close(); p.closeAll() })
+	p.wg.Add(1)
 	go p.accept()
+	t.Cleanup(func() {
+		p.mu.Lock()
+		p.closed = true
+		p.mu.Unlock()
+		ln.Close()
+		p.heal()
+		p.closeAll()
+		done := make(chan struct{})
+		go func() { p.wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("the proxy's goroutines did not end")
+		}
+	})
 	u.Host = ln.Addr().String()
 	q.Del("host")
 	q.Del("port")
@@ -81,16 +98,20 @@ func startPGProxy(t *testing.T, dsn string) (*pgProxy, string) {
 	return p, u.String()
 }
 
+func (p *pgProxy) refusing() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cut || p.closed
+}
+
 func (p *pgProxy) accept() {
+	defer p.wg.Done()
 	for {
 		c, err := p.ln.Accept()
 		if err != nil {
 			return
 		}
-		p.mu.Lock()
-		refuse := p.cut
-		p.mu.Unlock()
-		if refuse {
+		if p.refusing() {
 			c.Close()
 			continue
 		}
@@ -99,8 +120,18 @@ func (p *pgProxy) accept() {
 			c.Close()
 			continue
 		}
+		// The partition or the end of the test may have come while the upstream was dialled: the
+		// check and the registration are one step, so a connection is either refused here or is
+		// in the list closeAll closes.
 		p.mu.Lock()
+		if p.cut || p.closed {
+			p.mu.Unlock()
+			c.Close()
+			up.Close()
+			continue
+		}
 		p.conns = append(p.conns, c, up)
+		p.wg.Add(2)
 		p.mu.Unlock()
 		go p.pipe(up, c)
 		go p.pipe(c, up)
@@ -110,6 +141,7 @@ func (p *pgProxy) accept() {
 // pipe copies one direction. While the proxy holds bytes back, what was already read waits at the
 // gate: the peer sees silence, not an error.
 func (p *pgProxy) pipe(dst, src net.Conn) {
+	defer p.wg.Done()
 	defer dst.Close()
 	defer src.Close()
 	buf := make([]byte, 32<<10)
@@ -149,19 +181,27 @@ func (p *pgProxy) blackhole() {
 	}
 }
 
-// partition resets every connection and refuses new ones.
+// partition resets every connection and refuses new ones. Bytes that were held back are let go
+// into closed connections, so no pipe stays parked at the gate.
 func (p *pgProxy) partition() {
 	p.mu.Lock()
 	p.cut = true
 	p.mu.Unlock()
 	p.closeAll()
+	p.release()
 }
 
 // heal lets bytes flow again and accepts connections.
 func (p *pgProxy) heal() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.cut = false
+	p.mu.Unlock()
+	p.release()
+}
+
+func (p *pgProxy) release() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if !p.open {
 		close(p.gate)
 		p.open = true
@@ -175,8 +215,25 @@ type replica struct {
 	relay *sshRelayAPI
 	srv   *httptest.Server
 	st    *store.SQL
-	// inflight counts the handlers of the relay routes that have not returned.
+	// inflight counts the handlers of the relay routes that have not returned; traces tells when
+	// the handler of one request (by its nonce) began and returned.
 	inflight *atomic.Int64
+	traces   sync.Map // nonce -> *requestTrace
+}
+
+// requestTrace is the life of one request inside a replica's handler.
+type requestTrace struct {
+	started, finished chan struct{}
+	finishedAt        atomic.Int64 // unix nanoseconds
+}
+
+// trace is what the replica's handler did with the request carrying this nonce; it is only
+// there once the request has reached the handler.
+func (r *replica) trace(nonce string) *requestTrace {
+	if v, ok := r.traces.Load(nonce); ok {
+		return v.(*requestTrace)
+	}
+	return nil
 }
 
 func (r *replica) dial(h http.Header) (*websocket.Conn, *http.Response, error) {
@@ -258,9 +315,9 @@ func newReplicaEnv(t *testing.T) *replicaEnv {
 	// strand them.
 	mux := http.NewServeMux()
 	b.relay.mount(mux)
-	b.srv = httptest.NewServer(countInflight(mux, b.inflight))
+	b.srv = httptest.NewServer(traceRequests(mux, b))
 	t.Cleanup(b.srv.Close)
-	a.srv = httptest.NewServer(countInflight(r.mux, a.inflight))
+	a.srv = httptest.NewServer(traceRequests(r.mux, a))
 	t.Cleanup(a.srv.Close)
 	// Runs before the servers and pools close: the network is back, and every handler has
 	// finished, its closing audit write included.
@@ -271,12 +328,40 @@ func newReplicaEnv(t *testing.T) *replicaEnv {
 	return &replicaEnv{relayEnv: r, a: a, b: b, proxy: proxy}
 }
 
-func countInflight(h http.Handler, n *atomic.Int64) http.Handler {
+// traceRequests counts the replica's handlers in flight and records, per nonce, when each
+// began and returned.
+func traceRequests(h http.Handler, rep *replica) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n.Add(1)
-		defer n.Add(-1)
+		tr := &requestTrace{started: make(chan struct{}), finished: make(chan struct{})}
+		rep.traces.Store(r.Header.Get("X-AF-SSH-Nonce"), tr)
+		rep.inflight.Add(1)
+		close(tr.started)
+		defer func() { rep.inflight.Add(-1); tr.finishedAt.Store(time.Now().UnixNano()); close(tr.finished) }()
 		h.ServeHTTP(w, r)
 	})
+}
+
+// closedWithin reports whether ch is closed within d.
+func closedWithin(ch <-chan struct{}, d time.Duration) bool {
+	select {
+	case <-ch:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+// receiveWithin takes one value from ch or fails the test after d: a worker that never answers
+// must not hold the test, nor the locks it still holds, past its bound.
+func receiveWithin[T any](t *testing.T, ch <-chan T, d time.Duration, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(d):
+		t.Fatalf("%s: no answer within %s", what, d)
+		panic("unreachable")
+	}
 }
 
 // registerDevice signs another device in through replica a's sign-in routes.
@@ -313,14 +398,19 @@ func (r *relayEnv) nonceRowsOf(t *testing.T, device, nonce string) int {
 // until release, which rolls it back. pid is its backend, for waitWaiters.
 func holdLock(t *testing.T, st *store.SQL, stmts ...string) (pid int, release func()) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := st.DB().BeginTx(ctx, nil)
+	// Taking the lock is bounded too: it fails the test instead of hanging it, and the
+	// transaction is rolled back with the test whatever happens.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := st.DB().BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var once sync.Once
 	release = func() { once.Do(func() { _ = tx.Rollback() }) }
 	t.Cleanup(release)
+	// A statement's context ends with the timeout, which cancels it; the transaction stays
+	// open for the caller, and the rollback above ends it.
 	for _, q := range stmts {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -338,9 +428,11 @@ func holdLock(t *testing.T, st *store.SQL, stmts ...string) (pid int, release fu
 func waitWaiters(t *testing.T, st *store.SQL, holder, n int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(time.Second))
+	defer cancel()
 	var got int
 	for {
-		err := st.DB().QueryRowContext(context.Background(),
+		err := st.DB().QueryRowContext(ctx,
 			`WITH RECURSIVE w(pid) AS (
 			   SELECT pid FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))
 			   UNION
@@ -354,6 +446,30 @@ func waitWaiters(t *testing.T, st *store.SQL, holder, n int) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%d statements wait for the lock, want %d", got, n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// waitInsertBlocked returns once an INSERT into table waits for a lock the backend holder holds,
+// and fails after five seconds: the write the test means to block has been reached.
+func waitInsertBlocked(t *testing.T, st *store.SQL, holder int, table string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var n int
+		if err := st.DB().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pg_stat_activity WHERE query ILIKE ? AND ? = ANY(pg_blocking_pids(pid))`,
+			"INSERT INTO "+table+"%", holder).Scan(&n); err != nil {
+			t.Fatalf("looking for a blocked insert: %v", err)
+		}
+		if n > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no INSERT INTO %s waits for the lock: the write was never reached", table)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -418,6 +534,9 @@ func TestSSHRelayTwoReplicasAcceptASignedRequestOnce(t *testing.T) {
 	}
 
 	// Later, and the other way round: a request used on one replica is a replay on the other.
+	// The relays share one injected clock that the test does not move, so the expiry is not what
+	// refuses the repeats: the same nonce signed afresh with a later expiry is refused as well,
+	// which only the spent nonce can do.
 	for _, order := range [][2]*replica{{r.a, r.b}, {r.b, r.a}} {
 		s := r.signed()
 		first, second := order[0], order[1]
@@ -428,6 +547,17 @@ func TestSSHRelayTwoReplicasAcceptASignedRequestOnce(t *testing.T) {
 			if got := rep.status(t, s.header()); got != http.StatusUnauthorized {
 				t.Errorf("%s: the same request again got %d, want 401", rep.name, got)
 			}
+		}
+		later := s
+		later.expires++
+		for _, rep := range []*replica{second, first} {
+			if got := rep.status(t, later.header()); got != http.StatusUnauthorized {
+				t.Errorf("%s: the spent nonce with a later expiry got %d, want 401", rep.name, got)
+			}
+		}
+		fresh := r.signed()
+		if got := second.status(t, fresh.header()); got != http.StatusSwitchingProtocols {
+			t.Errorf("%s: a new nonce got %d, want 101: the refusals are not a blanket", second.name, got)
 		}
 	}
 }
@@ -592,11 +722,30 @@ func TestSSHRelayAHangingDatabaseFailsClosed(t *testing.T) {
 	dials := r.agent.dials.Load()
 	pending := r.signed()
 	// A client that gives up after a second: the handler must let go of the request then.
-	if c, resp, err := r.b.dialWithin(pending.header(), time.Second); err == nil {
+	asked := time.Now()
+	c, resp, err := r.b.dialWithin(pending.header(), time.Second)
+	gaveUp := time.Now()
+	if err == nil {
 		c.Close()
 		t.Fatalf("a request was admitted by a replica whose database does not answer (%v)", resp)
 	}
-	waitSSH(t, "the handler of the abandoned request to return", func() bool { return r.b.inflight.Load() <= 1 })
+	if resp != nil {
+		t.Fatalf("the replica answered %d instead of waiting on its database", resp.StatusCode)
+	}
+	if waited := gaveUp.Sub(asked); waited < 800*time.Millisecond {
+		t.Fatalf("the client was turned away after %s (%v): the request never waited on the quiet database", waited, err)
+	}
+	// The handler of that very request began, and returned while the network was still quiet.
+	tr := r.b.trace(pending.nonce)
+	if tr == nil || !closedWithin(tr.started, time.Second) {
+		t.Fatal("the request never reached the replica's handler")
+	}
+	if !closedWithin(tr.finished, 3*time.Second) {
+		t.Fatal("the handler of an abandoned request is still waiting on the quiet database")
+	}
+	if lag := time.Duration(tr.finishedAt.Load() - gaveUp.UnixNano()); lag > 2*time.Second {
+		t.Errorf("the handler returned %s after its client gave up, want promptly", lag)
+	}
 	if !ends(live, 4*time.Second) {
 		t.Fatal("a stream whose re-check read hangs was kept")
 	}
@@ -677,7 +826,7 @@ func TestSSHRelayBlockedWritesDoNotHoldWhatTheStreamReleases(t *testing.T) {
 		live := r.a.open(t, r.signed().header())
 		echoes(t, live, "x")
 		waitSSH(t, "the stream's open to be audited", func() bool { return len(r.auditActions(t)) >= 1 })
-		_, release := holdLock(t, r.a.st, `LOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE`)
+		pid, release := holdLock(t, r.a.st, `LOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE`)
 		defer release()
 		// Another replica's revocation reaches this one only through the database.
 		if _, err := r.base.DB().ExecContext(context.Background(), `UPDATE ssh_device SET revoked_at=?, revoked_reason='lost' WHERE id=?`, r.clock.Unix(), r.device); err != nil {
@@ -686,8 +835,9 @@ func TestSSHRelayBlockedWritesDoNotHoldWhatTheStreamReleases(t *testing.T) {
 		if !ends(live, 3*time.Second) {
 			t.Fatal("a stream whose audit write is blocked outlived its revocation")
 		}
-		// Well inside the three seconds the blocked audit write is allowed: the place is
-		// given back before anything that waits on the database.
+		// The closing audit write is stuck on the lock, and only then is the place checked: well
+		// inside the three seconds that write is allowed, it is already given back.
+		waitInsertBlocked(t, r.a.st, pid, "audit_log")
 		freedBy := time.Now().Add(1500 * time.Millisecond)
 		for r.a.mgr.sshStreams.countDevice(r.device) != 0 {
 			if time.Now().After(freedBy) {
@@ -695,6 +845,17 @@ func TestSSHRelayBlockedWritesDoNotHoldWhatTheStreamReleases(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+		// Within its own bound the write lets go, or lands once the lock is gone; with the lock
+		// released a closing row is written only if the stream did call for it.
+		release()
+		waitSSH(t, "the closing audit row", func() bool {
+			for _, a := range r.auditActions(t) {
+				if a == "ssh.stream.close" {
+					return true
+				}
+			}
+			return false
+		})
 	})
 
 	t.Run("the presence write", func(t *testing.T) {
@@ -727,58 +888,103 @@ func TestSSHRelayBlockedWritesDoNotHoldWhatTheStreamReleases(t *testing.T) {
 	})
 }
 
+// writeProbe wraps the device's socket and says when a Write has been inside the kernel for a
+// while, and what ended it.
+type writeProbe struct {
+	net.Conn
+	since atomic.Int64 // unix nanoseconds the write in progress began, 0 when none
+	ended chan error   // the first write error
+}
+
+func (w *writeProbe) Write(p []byte) (int, error) {
+	w.since.Store(time.Now().UnixNano())
+	n, err := w.Conn.Write(p)
+	w.since.Store(0)
+	if err != nil {
+		select {
+		case w.ended <- err:
+		default:
+		}
+	}
+	return n, err
+}
+
+// blockedFor is how long the write in progress has been blocked, 0 when none is.
+func (w *writeProbe) blockedFor() time.Duration {
+	if s := w.since.Load(); s != 0 {
+		return time.Since(time.Unix(0, s))
+	}
+	return 0
+}
+
 // The deadline closes both sockets while a write is blocked: the device stops reading, the Agent's
 // echo fills the pipe back, and every hop is stuck in a write. A re-check that never permits
 // again ends the stream by its deadline, and a close frame, which would queue behind the blocked
-// write for the ten seconds a write may take, is not what ends it. No database is needed.
+// write for the ten seconds a write may take, is not what ends it. The test observes both ends
+// close (the Agent's socket and the blocked write on the device's) before it closes anything
+// itself. No database is needed.
 func TestSSHRelayTheDeadlineClosesBothSocketsWhileAWriteIsBlocked(t *testing.T) {
 	r := newRelayEnv(t)
 	r.relay.reauthEvery = 50 * time.Millisecond
 	r.relay.deadline = 2 * time.Second
 	r.mgr.store = relayStore{Store: r.mgr.store, reauth: func(context.Context) error { return errors.New("the database does not answer") }}
+
+	probe := &writeProbe{ended: make(chan error, 1)}
+	d := &websocket.Dialer{HandshakeTimeout: 5 * time.Second, NetDial: func(network, addr string) (net.Conn, error) {
+		c, err := net.DialTimeout(network, addr, 3*time.Second)
+		probe.Conn = c
+		return probe, err
+	}}
 	opened := time.Now()
-	c := r.open(t)
+	c, resp, err := d.Dial("ws"+strings.TrimPrefix(r.srv.URL, "http")+sshStreamPath, r.signed().header())
+	if err != nil {
+		t.Fatalf("dial: %v %v", err, resp)
+	}
+	defer c.Close()
 	echoes(t, c, "x")
 
-	// The device writes and never reads.
-	var sent atomic.Int64
-	stop := make(chan struct{})
+	// The device writes and never reads. The loop is bounded: if the writes never block, the
+	// pipe has room the case needs filled, and the test fails instead of looping.
 	flooded := make(chan struct{})
+	stop := make(chan struct{})
 	go func() {
 		defer close(flooded)
 		frame := make([]byte, 64<<10)
-		for {
+		for i := 0; i < 4096; i++ {
 			select {
 			case <-stop:
 				return
 			default:
 			}
-			_ = c.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			_ = c.SetWriteDeadline(time.Now().Add(20 * time.Second))
 			if c.WriteMessage(websocket.BinaryMessage, frame) != nil {
 				return
 			}
-			sent.Add(1)
 		}
 	}()
 	defer func() { close(stop); c.Close(); <-flooded }()
 
-	// Stuck: nothing more gets through, and the stream is still open, so what stopped the flood
-	// is the blocked write and not the end of the stream.
-	last, still := int64(-1), 0
-	for still < 4 {
-		time.Sleep(100 * time.Millisecond)
-		if n := sent.Load(); n != last {
-			last, still = n, 0
-		} else {
-			still++
+	// A write that has not returned for half a second, while the stream is still up: the
+	// device's socket is stuck in a write, which is what the deadline has to cut through.
+	blockedBy := time.Now().Add(5 * time.Second)
+	for probe.blockedFor() < 500*time.Millisecond {
+		if time.Now().After(blockedBy) {
+			t.Fatal("the device's writes never blocked, so the case was not reached")
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if r.agent.ended.Load() != 0 {
-		t.Fatal("the stream ended before the writes were blocked, so the case was not reached")
+		t.Fatal("the Agent's socket was already closed when the write blocked")
 	}
+
 	waitSSH(t, "the Agent's socket to be closed by the deadline", func() bool { return r.agent.ended.Load() == 1 })
-	if got := time.Since(opened); got > r.relay.deadline+1500*time.Millisecond {
-		t.Errorf("the stream ended %s after it opened, want its %s deadline: a close behind a blocked write waits for the write", got, r.relay.deadline)
+	select {
+	case <-probe.ended:
+	case <-time.After(r.relay.deadline + 3*time.Second - time.Since(opened)):
+		t.Fatal("the device's blocked write was not ended by the relay's close")
+	}
+	if got := time.Since(opened); got < r.relay.deadline-300*time.Millisecond || got > r.relay.deadline+1500*time.Millisecond {
+		t.Errorf("both sockets were closed %s after the stream opened, want its %s deadline: a close behind a blocked write waits for the write", got, r.relay.deadline)
 	}
 	waitSSH(t, "the stream's place to be freed", func() bool { return r.mgr.sshStreams.countDevice(r.device) == 0 })
 }
