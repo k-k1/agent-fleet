@@ -373,6 +373,22 @@ export function OpencodeCard({
   const [busy, setBusy] = useState(false);
   const [flow, setFlow] = useState<DeviceFlow | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
+  const checkLogin = useRef<(() => Promise<boolean>) | null>(null);
+  // Coming back from the approval tab: look at the attempt at once rather than at the next timer
+  // tick (a background tab throttles timers, so the tick can be a minute late).
+  const waiting = !!flow?.flow_id;
+  useEffect(() => {
+    if (!waiting) return;
+    const onBack = () => {
+      if (document.visibilityState === "visible") void checkLogin.current?.();
+    };
+    document.addEventListener("visibilitychange", onBack);
+    window.addEventListener("focus", onBack);
+    return () => {
+      document.removeEventListener("visibilitychange", onBack);
+      window.removeEventListener("focus", onBack);
+    };
+  }, [waiting]);
   // Only the opencode.ai key is this card's: the provider API keys have their providers' cards
   // (ProviderKeyCard, ADR 0138 D16). A stored key whose route the policy forbids is kept but not
   // listed (D14a).
@@ -430,30 +446,49 @@ export function OpencodeCard({
         instructions: res.instructions || "",
         status: tr("git.oauth_waiting"),
       });
+      // One look at the attempt, shared by the timer and the focus handler below. Returns true when
+      // the flow ended (connected / failed / expired).
+      let done = false;
+      let errs = 0;
+      const check = async (): Promise<boolean> => {
+        if (done) return true;
+        let p;
+        try {
+          p = await pollOpencodeOauth(res.flow_id);
+        } catch {
+          p = null;
+        }
+        if (done) return true;
+        if (p && p.connected) {
+          done = true;
+          setFlow(null);
+          reload();
+          return true;
+        }
+        // failed / expired are terminal states decided by opencode — waiting changes nothing.
+        if (p && (p.status === "failed" || p.status === "expired")) {
+          done = true;
+          setFlow(null);
+          toast(tr("agents.oc_account_denied", { msg: p.message ? `: ${p.message}` : "" }));
+          return true;
+        }
+        // A poll that fails is not "still pending": after a few in a row say so, instead of
+        // waiting silently on a sign-in whose outcome this card can no longer see.
+        if (!p || p.error) {
+          errs += 1;
+          if (errs === 4) setFlow((f) => (f ? { ...f, status: tr("agents.oc_account_poll_error") } : f));
+        } else if (errs > 0) {
+          errs = 0;
+          setFlow((f) => (f ? { ...f, status: tr("git.oauth_waiting") } : f));
+        }
+        return false;
+      };
+      checkLogin.current = check;
       poll({
         deadlineMs: 10 * 60 * 1000,
         firstDelayMs: 3000,
         onExpire: () => setFlow((f) => (f ? { ...f, status: tr("git.oauth_expired") } : f)),
-        step: async () => {
-          let p;
-          try {
-            p = await pollOpencodeOauth(res.flow_id);
-          } catch {
-            p = null;
-          }
-          if (p && p.connected) {
-            setFlow(null);
-            reload();
-            return { stop: true };
-          }
-          // failed / expired are terminal states decided by opencode — waiting changes nothing.
-          if (p && (p.status === "failed" || p.status === "expired")) {
-            setFlow(null);
-            toast(tr("agents.oc_account_denied", { msg: p.message ? `: ${p.message}` : "" }));
-            return { stop: true };
-          }
-          return { stop: false, nextMs: 2500 };
-        },
+        step: async () => ((await check()) ? { stop: true } : { stop: false, nextMs: 2500 }),
       });
     } finally {
       setOauthBusy(false);

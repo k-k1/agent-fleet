@@ -31,6 +31,22 @@ type fakeDaemon struct {
 	// startup.
 	nullData bool
 	startErr int // non-zero => connect/oauth replies with this status
+	// attemptGone makes the attempt lookup answer 404, as a daemon that dropped the attempt would.
+	attemptGone bool
+	// legacyRoute makes the daemon serve attempts only on the older /api/integration/attempt/{id}.
+	legacyRoute bool
+}
+
+const (
+	attemptPath       = "/api/integration/opencode/connect/oauth/att_1"
+	legacyAttemptPath = "/api/integration/attempt/att_1"
+)
+
+func (d *fakeDaemon) servedAttemptPath() string {
+	if d.legacyRoute {
+		return legacyAttemptPath
+	}
+	return attemptPath
 }
 
 func newFakeDaemon(t *testing.T) *fakeDaemon {
@@ -58,7 +74,9 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 				return
 			}
 			_, _ = w.Write([]byte(`{"location":{"directory":"/home/dev"},"data":{"attemptID":"att_1","url":"https://console.opencode.ai/auth/device?user_code=ABCD-EFGH","instructions":"Enter code: ABCD-EFGH","mode":"auto","time":{"created":1,"expires":600000}}}`))
-		case r.Method == "GET" && r.URL.Path == "/api/integration/attempt/att_1":
+		case r.Method == "GET" && (r.URL.Path == attemptPath || r.URL.Path == legacyAttemptPath) && (d.attemptGone || r.URL.Path != d.servedAttemptPath()):
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == "GET" && r.URL.Path == d.servedAttemptPath():
 			msg := ""
 			if d.status == "failed" {
 				msg = `,"message":"authorization denied"`
@@ -309,6 +327,43 @@ func TestOAuthPollCompleteInvalidatesModelsCache(t *testing.T) {
 	}
 }
 
+// The daemon may drop the attempt once the token is stored (404). A credential that appeared
+// since the attempt started then counts as success; an unchanged one does not.
+func TestOAuthPollAttemptGoneAfterNewCredential(t *testing.T) {
+	d := newFakeDaemon(t)
+	d.attemptGone = true
+	oauthCompletedMu.Lock()
+	oauthCompleted = map[string]bool{} // the attempt id is shared across tests
+	oauthCompletedMu.Unlock()
+	if code, _ := doJSON(t, HandleOAuthStart, "POST", "/connections/opencode/oauth/start", ``); code != http.StatusOK {
+		t.Fatalf("start: %d", code)
+	}
+	poll := func() (int, map[string]any) {
+		return doJSON(t, HandleOAuthPoll, "POST", "/connections/opencode/oauth/poll", `{"flow_id":"att_1"}`)
+	}
+	if code, _ := poll(); code != http.StatusBadGateway {
+		t.Errorf("attempt gone and no new credential should stay an error: %d", code)
+	}
+	d.mu.Lock()
+	d.conns = []map[string]any{{"type": "credential", "id": "cred_new", "label": "acme-inc"}}
+	d.mu.Unlock()
+	code, out := poll()
+	if code != http.StatusOK || out["connected"] != true || out["stored"] != true {
+		t.Errorf("a new credential after the attempt vanished should read as connected: %d %v", code, out)
+	}
+}
+
+// A daemon that predates the connect-scoped attempt route still answers on the old one.
+func TestOAuthPollFallsBackToLegacyAttemptRoute(t *testing.T) {
+	d := newFakeDaemon(t)
+	d.legacyRoute = true
+	d.set("pending")
+	code, out := doJSON(t, HandleOAuthPoll, "POST", "/connections/opencode/oauth/poll", `{"flow_id":"att_1"}`)
+	if code != http.StatusOK || out["status"] != "pending" {
+		t.Errorf("legacy route not used: %d %v", code, out)
+	}
+}
+
 func TestOAuthPollRequiresFlowID(t *testing.T) {
 	newFakeDaemon(t)
 	if code, _ := doJSON(t, HandleOAuthPoll, "POST", "/connections/opencode/oauth/poll", `{}`); code != http.StatusBadRequest {
@@ -321,7 +376,7 @@ func TestOAuthCancelDeletesAttempt(t *testing.T) {
 	if code, _ := doJSON(t, HandleOAuthCancel, "POST", "/connections/opencode/oauth/cancel", `{"flow_id":"att_1"}`); code != http.StatusOK {
 		t.Fatalf("cancel status=%d", code)
 	}
-	if got := d.deletes(); len(got) != 1 || got[0] != "/api/integration/attempt/att_1" {
+	if got := d.deletes(); len(got) != 1 || got[0] != attemptPath {
 		t.Errorf("the attempt was not deleted: %v", got)
 	}
 }
