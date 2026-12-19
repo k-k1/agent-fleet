@@ -248,7 +248,7 @@ describe("Install the helper", () => {
     expect(link.target).toBe("_blank");
   });
   it("names no login command, only the guide, for an origin a shell cannot take as it is", async () => {
-    for (const origin of ["http://localhost:3000", "https://[::1]:8443", "https://127.1", "https://af.example.com:99999"]) {
+    for (const origin of ["http://localhost:3000", "https://[1:2:3]", "https://127.1", "https://af.example.com:99999"]) {
       stubOrigin(origin);
       await mount();
       expect(host.querySelector("code")).toBeNull();
@@ -259,6 +259,12 @@ describe("Install the helper", () => {
       act(() => root.unmount());
       root = createRoot(host);
     }
+  });
+  it("writes an IPv6 origin, in single quotes, as the login command", async () => {
+    stubOrigin("https://[2001:db8::1]:8443");
+    await mount();
+    expect(host.querySelector("code")!.textContent).toBe("af-ssh-helper login 'https://[2001:db8::1]:8443'");
+    expect(host.textContent).not.toContain("followed by the address of this Console");
   });
   it("is Japanese in the Japanese Console", async () => {
     setLocale("ja");

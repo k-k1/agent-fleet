@@ -83,13 +83,17 @@ describe("what the Console writes into a shell command", () => {
     expect(isSafeChannelUrl("https://" + "a".repeat(64) + ".example/x")).toBe(false);
     for (const v of [undefined, null, 5, {}, ["https://mirror.example"]]) expect(isSafeChannelUrl(v)).toBe(false);
   });
-  it("accepts a login origin only as https with a DNS name or a canonical IPv4 address", () => {
-    for (const o of ["https://af.example.com", "https://af.example.com:8443", "https://10.0.0.5", "https://localhost"]) {
+  it("accepts a login origin only as https with a DNS name, a canonical IPv4 address or an IPv6 literal the URL parser round-trips", () => {
+    for (const o of ["https://af.example.com", "https://af.example.com:8443", "https://10.0.0.5", "https://localhost",
+      "https://[::1]", "https://[::1]:8443", "https://[2001:db8::1]:8443", "https://[fe80::1:2]"]) {
       expect(safeLoginOrigin(o)).toBe(o);
     }
-    for (const o of ["http://af.example.com", "http://localhost:3000", "https://[::1]", "https://[::1]:8443", "https://127.1", "https://af.example.com:0",
+    for (const o of ["http://af.example.com", "http://localhost:3000", "http://[::1]:8443", "https://127.1", "https://af.example.com:0",
       "https://af.example.com:99999", "https://af.example.com/", "https://af.example.com/x", "https://us er.example", "https://a;b.example", "https://a'b.example",
-      "https://af.example.com\n", "https://xn--\u3042.example", "https://-a.example", "https://a..example", ""]) {
+      "https://af.example.com\n", "https://xn--\u3042.example", "https://-a.example", "https://a..example", "",
+      // IPv6 literals the browser would not produce or cannot parse
+      "https://[::1", "https://[1:2:3]", "https://[::1]:0", "https://[::1]:99999", "https://[::1]/", "https://[::1]x", "https://[::FFFF]",
+      "https://[::ffff:1.2.3.4]", "https://[fe80::1%25eth0]", "https://[]", "https://[:::1]", "https://[::1]:443", "https://[2001:0db8::1]"]) {
       expect(safeLoginOrigin(o), JSON.stringify(o)).toBeNull();
     }
   });

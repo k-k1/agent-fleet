@@ -55,9 +55,21 @@ export function isSafeChannelUrl(v: unknown): v is string {
 }
 
 /** The Console's own origin in a form that may be written into a shell command, or null: https and
- *  a DNS name or IPv4 address (an IPv6 literal's brackets are glob characters to a POSIX shell, and
- *  the WHATWG host syntax allows more than a shell leaves alone), with an optional port. */
+ *  a DNS name, a canonical IPv4 address or a bracketed IPv6 literal, with an optional port. The
+ *  WHATWG host syntax allows more than a shell leaves alone, so the host is held to this whitelist;
+ *  the brackets of an IPv6 literal are glob characters to a POSIX shell, which is why the origin is
+ *  always written in single quotes, and the literal must be one the browser's own URL parser
+ *  accepts and serializes back to the same text (lower-case, compressed, default port dropped). */
 export function safeLoginOrigin(origin: string): string | null {
+  const v6 = /^https:\/\/\[([0-9a-f:]+)\](?::([0-9]{1,5}))?$/.exec(origin);
+  if (v6) {
+    try {
+      const u = new URL(origin);
+      return portOk(v6[2]) && u.hostname === `[${v6[1]}]` && u.origin === origin ? origin : null;
+    } catch {
+      return null;
+    }
+  }
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$/.exec(origin);
   return m && isSafeHost(m[1]!) && portOk(m[2]) ? origin : null;
 }
