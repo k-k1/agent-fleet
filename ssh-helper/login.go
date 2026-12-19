@@ -91,8 +91,13 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	page := origin + "/ssh/login?" + q.Encode()
 	fmt.Fprintf(a.stdout, "Opening your browser to approve this device on %s.\n", origin)
 	if err := a.openBrowser(page); err != nil {
-		fmt.Fprintf(a.stdout, "Could not open a browser (%v). Open this address on this machine, within a few minutes:\n%s\n", err, page)
+		fmt.Fprintf(a.stdout, "Could not open a browser (%v).\n", err)
 	}
+	// Printed on success too: a started opener proves nothing (xdg-open exits 0 in a headless
+	// shell and shows nothing), and without the address the member only sees a silent wait. It adds
+	// no exposure over the browser's own copy; the one-time code arrives only after Allow.
+	fmt.Fprintf(a.stdout, "If no page appears, open this address in a browser on this computer, within a few minutes:\n%s\n", page)
+	fmt.Fprintf(a.stdout, "It must be this computer: the approval comes back to 127.0.0.1:%d. In a remote shell, run login on the computer you sit at instead.\n", port)
 	fmt.Fprintln(a.stdout, "Press \"Allow\" only if you just ran this command. Waiting...")
 
 	var code string

@@ -54,8 +54,8 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 
    `login` waits at most 5 minutes for the browser to send the approval back to a port that the helper opened on this computer. The code that follows works for 30 seconds only. Two things follow from that:
 
-   - If starting a browser fails outright (the helper's call to the program that opens browsers returns an error), it prints an address. Open it in a browser on this same computer.
-   - If it printed no address and no browser appeared, nothing can complete the sign-in, and after 5 minutes `login` ends with `timed out waiting for the approval`. That happens, for example, on a Linux computer without a desktop, where the program that opens browsers starts and then fails. Run `login` again from a terminal on the computer that has the browser, in its desktop session.
+   - `login` always prints the address of the approval page, right after the `Opening your browser…` line, and says whether it could start a browser. If no page appeared (for example on a Linux computer without a desktop, where the program that opens browsers starts and shows nothing), open that address in a browser on this same computer. It works only there: the page sends the approval back to a port on this computer.
+   - If you run `login` in a remote shell (SSH, a container, a cloud desktop), a browser on your own computer cannot finish the sign-in, and after 5 minutes `login` ends with `timed out waiting for the approval`. Run `login` on the computer you are sitting at instead, in a terminal of its desktop session.
 
 4. **Pin the workspace's host key.** If `login` printed `Pinned the Workspace's host key SHA256:…`, you are done with this step. If it printed `Next: start your Workspace once if it has never run, then run: af-ssh-helper trust …`, the key could not be pinned yet. The workspace may have never started, its key may be held for approval, or the lookup may have failed for a moment. Run:
 
