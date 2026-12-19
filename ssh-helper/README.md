@@ -89,15 +89,17 @@ Members install a released build with one command (the exact lines, with the cha
 filled in, are in `install/oneliners.md`):
 
 ```
-curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL <CHANNEL_URL>/install.sh | sh   # macOS, Linux
+curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL <CHANNEL_URL>/install.sh | sh   # macOS, Linux
 irm <CHANNEL_URL>/install.ps1 | iex   # Windows PowerShell 5.1 and 7
 ```
 
-`install.sh` does nothing until its last line, so piping it into `sh` is safe even when the
-transfer is cut short; `install.ps1` is written to run in the caller's own session (no `exit`,
-nothing left behind, `AF_SSH_HELPER_ADD_TO_PATH=1` instead of `-AddToPath`). Both retry a
-download that fails for a transport reason (up to four attempts) and never one that was refused.
-`oneliners.md` also has the "download, read, then run" forms.
+`install.sh` does nothing until its last line (a brace group `sh` must read to its end), so
+piping it into `sh` is safe even when the transfer is cut short; `install.ps1` is written to run
+in the caller's own session (no `exit`, nothing left behind; `-AddToPath` through the script
+block form). Windows PowerShell 5.1's `irm` follows a redirect to http, which `curl --proto
+'=https'` does not: `oneliners.md` says when to use its "download, read, then run" forms instead.
+Both installers retry a download that fails for a transport reason (up to four attempts, each
+with a time limit) and never one that was refused.
 
 The installers check the release manifest against a pinned ed25519 key (with `ssh-keygen -Y
 verify`, so OpenSSH 8.1 or newer is needed), then the file's size and sha256, and install into

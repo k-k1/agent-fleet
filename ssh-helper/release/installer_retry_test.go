@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bufio"
+	"fmt"
+	"net"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // GitHub's release-asset hop was resetting connections often enough that most installs failed on
@@ -17,7 +23,7 @@ import (
 type installer struct {
 	name   string
 	binary string // the path under /ch/ of the build this installer downloads
-	run    func(t *testing.T, f *fixture) shRun
+	run    func(t *testing.T, f *fixture, extra ...string) shRun
 	// resets is how many connection resets a download is given and must survive.
 	resets int
 	// exact says that every request the server counted is an attempt of the installer's, so the
@@ -31,8 +37,8 @@ func eachInstaller(t *testing.T, body func(t *testing.T, f *fixture, in installe
 	if runtime.GOOS != "windows" {
 		t.Run("install.sh", func(t *testing.T) {
 			f := newFixture(t)
-			body(t, f, installer{"install.sh", "/ch/" + f.platformName(), func(t *testing.T, f *fixture) shRun {
-				return runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_RETRY_DELAY=0")
+			body(t, f, installer{"install.sh", "/ch/" + f.platformName(), func(t *testing.T, f *fixture, extra ...string) shRun {
+				return runInstallSh(t, f, f.Channel, append([]string{"AF_SSH_HELPER_RETRY_DELAY=0"}, extra...)...)
 			}, 3, true})
 		})
 	}
@@ -40,8 +46,8 @@ func eachInstaller(t *testing.T, body func(t *testing.T, f *fixture, in installe
 		t.Run("install.ps1/"+filepath.Base(shell), func(t *testing.T) {
 			f := newFixture(t)
 			trustCert(t, f)
-			body(t, f, installer{"install.ps1", "/ch/" + f.winName(), func(t *testing.T, f *fixture) shRun {
-				return runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_RETRY_DELAY=0")
+			body(t, f, installer{"install.ps1", "/ch/" + f.winName(), func(t *testing.T, f *fixture, extra ...string) shRun {
+				return runInstallPS(t, shell, f, "file", f.Channel, append([]string{"AF_SSH_HELPER_RETRY_DELAY=0"}, extra...)...)
 			}, 2, false})
 		})
 	}
@@ -220,6 +226,207 @@ func TestInstallFailureNamesTheRequestedURLNotTheRedirectTarget(t *testing.T) {
 		}
 		if !strings.Contains(r.out, "4 attempts") {
 			t.Errorf("expected the attempts in the failure:\n%s", r.out)
+		}
+	})
+}
+
+// firstOnly makes hook act on the first request for path only.
+func (f *fixture) firstOnly(path string, hook func(w http.ResponseWriter, r *http.Request)) {
+	f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != path || f.hitsFor(path) != 1 {
+			return false
+		}
+		hook(w, r)
+		return true
+	}
+}
+
+// promise answers with the headers of a body of a megabyte and returns the raw connection,
+// after writing first bytes of it.
+func promise(w http.ResponseWriter, first int) (net.Conn, *bufio.Writer) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		return nil, nil
+	}
+	bw := bufio.NewWriter(conn)
+	fmt.Fprint(bw, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 1048576\r\n\r\n")
+	bw.Write(make([]byte, first))
+	bw.Flush()
+	return conn, bw
+}
+
+// A body that stops halfway, one that stalls and one that arrives a byte at a time are all
+// transport failures: tried again, and a stalled or trickling one given up on after the
+// attempt's time limit (here 2 s) instead of holding the install forever.
+func TestInstallRetriesABrokenOrStalledBody(t *testing.T) {
+	needShellTools(t)
+	eachInstaller(t, func(t *testing.T, f *fixture, in installer) {
+		stop := make(chan struct{})
+		t.Cleanup(func() { close(stop) })
+		cases := []struct {
+			name  string
+			hook  func(w http.ResponseWriter, r *http.Request)
+			slow  bool
+			extra []string
+		}{
+			{"cut halfway", func(w http.ResponseWriter, r *http.Request) {
+				if conn, _ := promise(w, 100); conn != nil {
+					conn.Close()
+				}
+			}, false, nil},
+			{"stalled after the headers", func(w http.ResponseWriter, r *http.Request) {
+				if conn, _ := promise(w, 100); conn != nil {
+					defer conn.Close()
+					select {
+					case <-stop:
+					case <-time.After(30 * time.Second):
+					}
+				}
+			}, true, nil},
+			{"a byte at a time", func(w http.ResponseWriter, r *http.Request) {
+				if conn, bw := promise(w, 0); conn != nil {
+					defer conn.Close()
+					for i := 0; i < 300; i++ {
+						bw.WriteByte('x')
+						if bw.Flush() != nil {
+							return
+						}
+						select {
+						case <-stop:
+							return
+						case <-time.After(100 * time.Millisecond):
+						}
+					}
+				}
+			}, true, nil},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				f.clearHits()
+				f.firstOnly(in.binary, c.hook)
+				start := time.Now()
+				r := in.run(t, f, append([]string{"AF_SSH_HELPER_DOWNLOAD_TIMEOUT=2"}, c.extra...)...)
+				if r.err != nil {
+					t.Fatalf("an install whose first download of the binary %s failed: %v\n%s", c.name, r.err, r.out)
+				}
+				if !strings.Contains(r.out, "trying again") {
+					t.Errorf("the retry was not announced:\n%s", r.out)
+				}
+				if n := f.hitsFor(in.binary); n != 2 {
+					t.Errorf("the binary was requested %d times, want 2", n)
+				}
+				if c.slow && time.Since(start) > 25*time.Second {
+					t.Errorf("the time limit did not bound the attempt: %v", time.Since(start))
+				}
+			})
+		}
+	})
+}
+
+// A certificate that is not trusted is a refusal, not a flaky network: one attempt.
+func TestInstallDoesNotRetryAnUntrustedCertificate(t *testing.T) {
+	needShellTools(t)
+	other := newFixture(t) // its CA is not the one that signed f's certificate
+	eachInstaller(t, func(t *testing.T, f *fixture, in installer) {
+		if runtime.GOOS == "windows" && in.name == "install.ps1" {
+			t.Skip("Windows trusts the certificate through its store, which the test adds it to")
+		}
+		r := in.run(t, f, "SSL_CERT_FILE="+other.caFile, "CURL_CA_BUNDLE="+other.caFile)
+		r.refused(t)
+		if !strings.Contains(r.out, "1 attempt)") || strings.Contains(r.out, "trying again") {
+			t.Errorf("a certificate refusal was retried:\n%s", r.out)
+		}
+	})
+}
+
+// A redirect to http is refused with the address the installer asked for, never with the target
+// (here with a signed-looking query), and without a second request.
+func TestInstallRefusalOfAnHTTPRedirectDoesNotShowTheTarget(t *testing.T) {
+	needShellTools(t)
+	eachInstaller(t, func(t *testing.T, f *fixture, in installer) {
+		f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+			http.Redirect(w, r, "http://127.0.0.1:1/asset?sp=r&jwt=SECRETTOKEN", http.StatusFound)
+			return true
+		}
+		r := in.run(t, f)
+		r.refused(t)
+		if !strings.Contains(r.out, f.Channel+"/manifest.json") {
+			t.Errorf("the failure does not name the URL that was asked for:\n%s", r.out)
+		}
+		for _, leak := range []string{"jwt", "SECRETTOKEN", "sp=r", "127.0.0.1:1"} {
+			if strings.Contains(r.out, leak) {
+				t.Errorf("the failure shows the redirect target (%q):\n%s", leak, r.out)
+			}
+		}
+	})
+}
+
+// Settings that are not small plain numbers are ignored, not turned into a failure of the very
+// retry they configure.
+func TestInstallIgnoresUnusableRetrySettings(t *testing.T) {
+	needShellTools(t)
+	eachInstaller(t, func(t *testing.T, f *fixture, in installer) {
+		for _, v := range []string{"99999999999999999999", "abc", "-5"} {
+			f.clearHits()
+			f.resetFirst(1, false)
+			r := in.run(t, f, "AF_SSH_HELPER_RETRY_DELAY="+v, "AF_SSH_HELPER_DOWNLOAD_TIMEOUT="+v)
+			if r.err != nil {
+				t.Errorf("settings %q broke the install: %v\n%s", v, r.err, r.out)
+			}
+		}
+	})
+}
+
+// The installer arrives the way a release asset does: GitHub redirects to a signed temporary
+// address and serves it as application/octet-stream. The documented one-liners must run it.
+func releaseAssetRedirect(f *fixture) {
+	f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.URL.Path == "/ch/install.sh" || r.URL.Path == "/ch/install.ps1":
+			http.Redirect(w, r, "/assets"+strings.TrimPrefix(r.URL.Path, "/ch")+"?sp=r&jwt=SECRETTOKEN&sig=abc", http.StatusFound)
+			return true
+		case strings.HasPrefix(r.URL.Path, "/assets/"):
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Write(f.files["/ch"+strings.TrimPrefix(r.URL.Path, "/assets")])
+			return true
+		}
+		return false
+	}
+}
+
+func TestInstallShOneLinerThroughAReleaseAssetRedirect(t *testing.T) {
+	needShellTools(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh is for macOS and Linux")
+	}
+	f := newFixture(t)
+	releaseAssetRedirect(f)
+	home := t.TempDir()
+	c := exec.Command("sh", "-c", oneliner(t, "sh", f.Channel))
+	c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home, "CURL_CA_BUNDLE=" + f.caFile}
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("the one-liner failed through a release-asset redirect: %v\n%s", err, out)
+	}
+	if f.hitsFor("/assets/install.sh") != 1 {
+		t.Error("the installer did not come through the redirect")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "af-ssh-helper")); err != nil {
+		t.Errorf("not installed: %v", err)
+	}
+}
+
+func TestInstallPSOneLinerThroughAReleaseAssetRedirect(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		releaseAssetRedirect(f)
+		r := runInstallPS(t, shell, f, "oneliner", f.Channel)
+		if r.err != nil {
+			t.Fatalf("the one-liner failed through a release-asset redirect: %v\n%s", r.err, r.out)
+		}
+		if f.hitsFor("/assets/install.ps1") != 1 {
+			t.Error("the installer did not come through the redirect")
+		}
+		if _, err := os.Stat(filepath.Join(r.dir, "af-ssh-helper.exe")); err != nil {
+			t.Errorf("not installed: %v", err)
 		}
 	})
 }

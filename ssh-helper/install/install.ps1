@@ -18,7 +18,8 @@ AF_SSH_HELPER_FILES (https URL to fetch the binary from instead of the manifest'
 AF_SSH_HELPER_ALLOW_PRERELEASE=1 (accept a release candidate; the channel only has stable ones),
 AF_SSH_HELPER_ALLOW_DOWNGRADE=1 (install over a newer helper),
 AF_SSH_HELPER_RETRY_DELAY (seconds before the first retry of a download, default 2; each further
-retry waits that much longer).
+retry waits that much longer; up to 3 digits), AF_SSH_HELPER_DOWNLOAD_TIMEOUT (seconds one download
+attempt may take, in all, default 300; up to 4 digits).
 
 Run it as `irm <channel>/install.ps1 | iex`, or, to pass -AddToPath, as
 `& ([scriptblock]::Create((irm <channel>/install.ps1))) -AddToPath`, or from a saved file. It is
@@ -49,28 +50,64 @@ Add the install directory to the user PATH.
     # turn a check that could not run into one that passed. So every check below is a function
     # that returns $true only when it positively succeeded and answers $false for any error.
 
-    # One download, no retry. Every hop is https. Windows PowerShell 5.1 follows a redirect to
-    # http without a word, and PowerShell 7 only refuses from 7.4, so redirects are followed
-    # here, one request at a time. Throws on any failure.
-    function Invoke-DownloadOnce([string]$Url, [string]$OutFile) {
+    # A setting that is a plain number of at most $Digits digits, else $Default: a longer one would
+    # overflow the conversion and break the retry it configures.
+    function Get-SmallNumber([string]$Text, [int]$Digits, [int]$Default) {
+        if ($Text -match ('^[0-9]{1,' + $Digits + '}$')) { return [int]$Text }
+        return $Default
+    }
+
+    # One download attempt, no retry; throws on any failure. Every hop is https. Windows
+    # PowerShell 5.1 follows a redirect to http without a word, and PowerShell 7 only refuses from
+    # 7.4, so redirects are followed here, one request at a time. The whole attempt (every hop and
+    # the body) may take $TimeoutSeconds: a server that sends the headers and then stops, or one
+    # that sends a byte at a time, ends in a timeout. The messages never carry a URL: a redirect
+    # target is a signed temporary address, and Invoke-Download names the one that was asked for.
+    function Invoke-DownloadOnce([string]$Url, [string]$OutFile, [int]$TimeoutSeconds) {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $budget = [int64]$TimeoutSeconds * 1000
         for ($hop = 0; $hop -lt 10; $hop++) {
-            if ($Url -notlike 'https://*') { throw "refusing a URL that is not https: $Url" }
+            if ($Url -notlike 'https://*') { throw 'refusing a URL that is not https' }
+            $left = $budget - $clock.ElapsedMilliseconds
+            if ($left -le 0) { throw (New-Object System.TimeoutException 'the download took too long') }
             $req = [Net.HttpWebRequest]::Create($Url)
             $req.AllowAutoRedirect = $false
             $req.UserAgent = 'af-ssh-helper-install'
+            $req.Timeout = [int][Math]::Min($left, 2000000000)
+            $req.ReadWriteTimeout = [int][Math]::Min($left, 2000000000)
             $resp = $req.GetResponse()
             try {
                 $code = [int]$resp.StatusCode
                 if ($code -ge 300 -and $code -lt 400) {
                     $location = $resp.Headers['Location']
-                    if (-not $location) { throw "redirect without a Location from $Url" }
+                    if (-not $location) { throw 'redirect without a Location' }
                     $Url = (New-Object Uri ((New-Object Uri $Url), $location)).AbsoluteUri
                     continue
                 }
                 $in = $resp.GetResponseStream()
-                $out = [IO.File]::Create($OutFile)
-                try { $in.CopyTo($out) }
-                finally { $out.Dispose(); $in.Dispose() }
+                try {
+                    try { $out = [IO.File]::Create($OutFile) }
+                    catch { throw "could not write ${OutFile}: $($_.Exception.Message)" }
+                    try {
+                        $buffer = New-Object byte[] 81920
+                        while ($true) {
+                            # A read that waits is given up on when the budget is spent; the
+                            # stream's own timeouts are not relied on (.NET ignores some of them).
+                            $task = $in.ReadAsync($buffer, 0, $buffer.Length)
+                            $left = $budget - $clock.ElapsedMilliseconds
+                            if ($left -le 0 -or -not $task.Wait([int][Math]::Min($left, 2000000000))) {
+                                $req.Abort()
+                                throw (New-Object System.TimeoutException 'the download took too long')
+                            }
+                            $n = $task.Result
+                            if ($n -le 0) { break }
+                            try { $out.Write($buffer, 0, $n) }
+                            catch { throw "could not write ${OutFile}: $($_.Exception.Message)" }
+                        }
+                    }
+                    finally { $out.Dispose() }
+                }
+                finally { $in.Dispose() }
                 return
             }
             finally { $resp.Close() }
@@ -86,44 +123,51 @@ Add the install directory to the user PATH.
         return $Err.Message
     }
 
-    # True when a failed download is worth another attempt: the connection broke, timed out or
-    # could not be made, or the server answered 408, 429 or 5xx. A 404 or any other answer, a
-    # certificate that .NET reports as untrusted, a URL this script refused, a redirect without a
-    # place to go and a failure to write the file are final. The exceptions are looked at down
-    # the whole chain, because the .NET one is wrapped by the call that raised it; an IOException
-    # counts only when a socket error is under it, since the same type reports a full disk. A
-    # failed response is closed here: Windows PowerShell lets two connections per host be open,
-    # and an unclosed one would stall the next attempt.
+    # True when a failed download is worth another attempt. Answered by the server: only 408,
+    # 429 and 5xx. Otherwise a broken connection (a socket error or an IOException under the
+    # exception, which is how a reset, a refused connection, a cut body and a read timeout
+    # arrive), a timeout, or a WebException whose status names a transport failure. Final:
+    # every other HTTP status, a certificate or TLS protocol refusal (an AuthenticationException
+    # with no socket error beneath it; .NET does not always report it as TrustFailure), a URL
+    # this script refused and a failure to write the file. The exceptions are looked at down the
+    # whole chain, because the .NET one is wrapped by the call that raised it. A response is
+    # closed here, before the caller counts attempts: Windows PowerShell lets two connections per
+    # host be open, and an unclosed one would stall the next attempt.
     function Test-TransientDownloadError($Err) {
         for ($e = $Err; $e; $e = $e.InnerException) {
-            if ($e -is [Net.WebException]) {
-                if ($e.Response) {
-                    $status = [int]$e.Response.StatusCode
-                    $e.Response.Close()
-                    return ($status -eq 408 -or $status -eq 429 -or $status -ge 500)
-                }
-                return ($e.Status -ne [Net.WebExceptionStatus]::TrustFailure)
+            if ($e -is [Net.WebException] -and $e.Response) {
+                $status = [int]$e.Response.StatusCode
+                $e.Response.Close()
+                return ($status -eq 408 -or $status -eq 429 -or $status -ge 500)
             }
-            if ($e -is [Net.Sockets.SocketException]) { return $true }
+        }
+        $transportStatus = 'ConnectFailure', 'ConnectionClosed', 'KeepAliveFailure', 'NameResolutionFailure',
+            'PipelineFailure', 'ProxyNameResolutionFailure', 'ReceiveFailure', 'SendFailure', 'Timeout'
+        for ($e = $Err; $e; $e = $e.InnerException) {
+            if ($e -is [Net.Sockets.SocketException] -or $e -is [IO.IOException] -or $e -is [TimeoutException]) { return $true }
+            if ($e -is [Net.WebException] -and $transportStatus -contains [string]$e.Status) { return $true }
         }
         return $false
     }
 
     # Downloads $Url into $OutFile, up to 4 attempts in all with a longer wait before each retry
-    # (AF_SSH_HELPER_RETRY_DELAY seconds, default 2, times the number of attempts so far). The
-    # failure names the URL that was asked for, not where a redirect led: that is a signed
-    # temporary address a kilobyte long, and no help to the person reading the error.
+    # (AF_SSH_HELPER_RETRY_DELAY seconds, default 2, times the number of attempts so far; each
+    # attempt may take AF_SSH_HELPER_DOWNLOAD_TIMEOUT seconds, default 300). The failure names the
+    # URL that was asked for, not where a redirect led: that is a signed temporary address a
+    # kilobyte long, and no help to the person reading the error.
     function Invoke-Download([string]$Url, [string]$OutFile) {
-        $delay = 2
-        if ($env:AF_SSH_HELPER_RETRY_DELAY -match '^[0-9]+$') { $delay = [int]$env:AF_SSH_HELPER_RETRY_DELAY }
+        $delay = Get-SmallNumber $env:AF_SSH_HELPER_RETRY_DELAY 3 2
+        $timeout = Get-SmallNumber $env:AF_SSH_HELPER_DOWNLOAD_TIMEOUT 4 300
+        if ($timeout -lt 1) { $timeout = 300 }
         $attempt = 0
         while ($true) {
             $attempt++
-            try { Invoke-DownloadOnce $Url $OutFile; return }
+            try { Invoke-DownloadOnce $Url $OutFile $timeout; return }
             catch {
                 $err = $_.Exception
                 $why = Get-InnermostMessage $err
-                if ($attempt -lt 4 -and (Test-TransientDownloadError $err)) {
+                $transient = Test-TransientDownloadError $err
+                if ($transient -and $attempt -lt 4) {
                     $wait = $delay * $attempt
                     Write-Step "  could not download ${Url} ($why); trying again in ${wait}s"
                     Start-Sleep -Seconds $wait

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs af-ssh-helper for the current user (macOS and Linux). No root needed.
 #
-#   curl --proto '=https' --tlsv1.2 -fsSL <channel>/install.sh | sh
+#   curl -q --proto '=https' --tlsv1.2 -fsSL <channel>/install.sh | sh
 #
 # What it does, in order: downloads the release manifest and its signature from the channel,
 # checks the signature against the release key pinned below, picks the build for this OS and
@@ -10,8 +10,12 @@
 # and a temporary one. Running it again upgrades.
 #
 # Safe to pipe into sh: only definitions come before main, everything that acts is inside it,
-# and the one call to it is the last line. A transfer that is cut anywhere earlier leaves sh
-# with a definition or a syntax error, never with half an install.
+# and the one call to it is the last line, a brace group whose closing brace is its last
+# character. sh reads a compound command to its end before it runs any of it, so a transfer
+# that is cut anywhere short of that brace (including inside the last line) leaves a syntax
+# error, never a half or a whole install. (A bare call on the last line would run when the cut
+# fell right after the word main.) Its stdin is /dev/null: nothing it starts may read the rest
+# of the script from the pipe.
 #
 # Optional environment:
 #   AF_SSH_HELPER_DIR      install directory
@@ -21,8 +25,9 @@
 #   AF_SSH_HELPER_ALLOW_PRERELEASE=1  accept a release candidate (the channel only has stable ones)
 #   AF_SSH_HELPER_ALLOW_DOWNGRADE=1   install over a newer helper, or over one whose version cannot be read
 #   AF_SSH_HELPER_RETRY_DELAY  seconds to wait before the first retry of a download (default 2;
-#                          each further retry waits that much longer)
-set -eu
+#                          each further retry waits that much longer; up to 3 digits)
+#   AF_SSH_HELPER_DOWNLOAD_TIMEOUT  seconds one download attempt may take, in all (default 300;
+#                          up to 4 digits)
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'af-ssh-helper install: %s\n' "$*" >&2; exit 1; }
@@ -31,6 +36,8 @@ die() { printf 'af-ssh-helper install: %s\n' "$*" >&2; exit 1; }
 # (reset, timeout, no route) or an HTTP 408, 429 or 5xx is tried again, up to 4 attempts in all,
 # waiting longer each time; anything else (a 404, a refused redirect, a bad certificate) is
 # final. Not curl's --retry-all-errors: it needs curl 7.71, and the curl of RHEL 8 is older.
+# A server that sends the headers and then stops would otherwise hold the install forever, so
+# an attempt may take $max_time seconds in all (connecting included).
 # Every request is https only, redirects included: a redirect to http would hand the signature
 # check data from anyone on the path (the files are signed, but the point of a pinned key is
 # that nothing before it is trusted). Only curl is used: wget's --https-only is for recursive
@@ -40,7 +47,7 @@ fetch() {
   while :; do
     attempts=$((attempts + 1))
     rc=0
-    code=$(curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$2" -w '%{http_code}' "$1") || rc=$?
+    code=$(curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time "$max_time" -fsSL -o "$2" -w '%{http_code}' "$1") || rc=$?
     [ "$rc" -ne 0 ] || return 0
     case $rc in
       5 | 6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92) ;;
@@ -59,6 +66,8 @@ tries() { if [ "$attempts" -eq 1 ]; then printf '1 attempt'; else printf '%s att
 filesize() { out=$(wc -c <"$1") || return 1; printf '%s\n' "$out" | tr -d ' '; }
 is_hex64() { [ "${#1}" -eq 64 ] && case $1 in *[!0-9a-f]*) return 1 ;; esac; }
 is_number() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
+# A number of at most $2 digits: what a setting that is multiplied or put into a command may be.
+is_short_number() { is_number "$1" && [ "${#1}" -le "$2" ]; }
 is_semver() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; }
 
 # True when pre-release $1 sorts before pre-release $2 (semver 2.0.0 section 11: identifiers
@@ -107,6 +116,8 @@ cleanup() {
 }
 
 main() {
+  set -eu
+
   # Both values are filled in when the release is published. The key is the only thing this
   # script trusts: a manifest that the key did not sign is refused.
   KEY='@@AF_SSH_HELPER_PUBKEY@@'
@@ -114,7 +125,9 @@ main() {
   FILES="${AF_SSH_HELPER_FILES:-}"
   DIR="${AF_SSH_HELPER_DIR:-$HOME/.local/bin}"
   retry_delay=${AF_SSH_HELPER_RETRY_DELAY:-2}
-  is_number "$retry_delay" || retry_delay=2
+  is_short_number "$retry_delay" 3 || retry_delay=2
+  max_time=${AF_SSH_HELPER_DOWNLOAD_TIMEOUT:-300}
+  is_short_number "$max_time" 4 && [ "$max_time" -gt 0 ] || max_time=300
 
   case "$KEY$CHANNEL" in
     *@@*) die "this copy has no release key or channel filled in; use the installer published with a release" ;;
@@ -258,4 +271,4 @@ main() {
   say "Next: af-ssh-helper login <URL of your Agent Fleet>"
 }
 
-main "$@"
+{ main "$@" </dev/null; }

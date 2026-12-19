@@ -71,13 +71,13 @@ func TestInstallShCutAnywhereRunsNothing(t *testing.T) {
 	needTool(t, "sh", "curl", "ssh-keygen")
 	f := newFixture(t)
 	script := installerText(t, "install.sh", f)
-	// A prefix that ends after the word "main" of the last line is the whole script (the call
-	// takes no arguments that matter), so it is the first cut that is allowed to act.
-	call := strings.LastIndex(script, "main \"$@\"")
-	if call < 0 || strings.Count(script, "main \"$@\"") != 1 {
-		t.Fatal("install.sh must end with exactly one call, main \"$@\"")
+	// The call is a brace group, so sh refuses every prefix that stops short of the closing brace
+	// (the final newline is not part of it). Only the whole text, with or without that newline,
+	// is allowed to act; a bare `main "$@"` ran when the cut fell right after the word main.
+	if !strings.HasSuffix(script, "{ main \"$@\" </dev/null; }\n") || strings.Count(script, "main \"$@\"") != 1 {
+		t.Fatal("install.sh must end with exactly one call, { main \"$@\" </dev/null; }")
 	}
-	whole := call + len("main")
+	whole := len(script) - 1 // everything up to and including the closing brace
 	root := t.TempDir()
 	home, tmp, dir := filepath.Join(root, "home"), filepath.Join(root, "tmp"), filepath.Join(root, "bin")
 	os.Mkdir(home, 0o755)
@@ -92,7 +92,7 @@ func TestInstallShCutAnywhereRunsNothing(t *testing.T) {
 
 	// Positive control: the same harness sees an install when the script is whole, so the
 	// silence below means something.
-	run(script[:whole])
+	run(script[:whole]) // the closing brace is the last byte that matters
 	if _, err := os.Stat(filepath.Join(dir, "af-ssh-helper")); err != nil || f.hits.Load() == 0 {
 		t.Fatalf("the whole script did not install (%v, %d requests): the test cannot tell a silent cut from a broken harness", err, f.hits.Load())
 	}
@@ -162,8 +162,10 @@ func TestInstallShOneLinerOnACutDownloadInstallsNothing(t *testing.T) {
 	needTool(t, "sh", "curl", "ssh-keygen")
 	f := newFixture(t)
 	script := f.files["/ch/install.sh"]
-	call := strings.LastIndex(string(script), "main \"$@\"")
-	for _, keep := range []int{1, len(script) / 3, len(script) / 2, call - 1, call, call + 2} {
+	last := strings.LastIndex(string(script), "main")
+	// Including cuts inside the last line: before it, inside the word main, right after it, and
+	// just before the closing brace.
+	for _, keep := range []int{1, len(script) / 3, len(script) / 2, last - 3, last, last + 2, last + len("main"), len(script) - 3, len(script) - 2} {
 		f.hook = nil
 		cutDownload(f, "/ch/install.sh", script, keep)
 		hitsBefore := f.hits.Load()

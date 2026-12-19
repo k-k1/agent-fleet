@@ -148,6 +148,8 @@ func newFixture(t *testing.T) *fixture {
 			http.NotFound(w, r)
 			return
 		}
+		// GitHub serves every release asset, scripts included, as application/octet-stream.
+		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Write(b)
 	}))
 	f.srv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}}

@@ -23,7 +23,7 @@ Members run one command on their own computer. It needs no administrator rights,
 macOS and Linux:
 
 ```sh
-curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL <CHANNEL_URL>/install.sh | sh
+curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL <CHANNEL_URL>/install.sh | sh
 ```
 
 Windows (Windows PowerShell 5.1 and PowerShell 7):
@@ -32,17 +32,17 @@ Windows (Windows PowerShell 5.1 and PowerShell 7):
 irm <CHANNEL_URL>/install.ps1 | iex
 ```
 
-To also put the install folder on the member's user `PATH` on Windows, set a variable for that one command (an option cannot be passed through `iex`):
+To also put the install folder on the member's user `PATH` on Windows, use the script block form, which takes the option (an option cannot be passed through `iex`):
 
 ```powershell
-$env:AF_SSH_HELPER_ADD_TO_PATH = '1'; irm <CHANNEL_URL>/install.ps1 | iex; Remove-Item Env:AF_SSH_HELPER_ADD_TO_PATH
+& ([scriptblock]::Create((irm <CHANNEL_URL>/install.ps1))) -AddToPath
 ```
 
-Both commands fetch over HTTPS only. A redirect on the first download can only come from the host that serves the script, which is already what a first install trusts. It is safe to pipe the installer into the shell: the script does nothing until its last line, so a download that is cut short runs nothing. On Windows the installer runs in the member's own PowerShell window, leaves nothing behind in it, and reports a failure as an error message without closing the window.
+The macOS and Linux command fetches over HTTPS only: `curl --proto '=https'` refuses a redirect to HTTP. On Windows, PowerShell 7.4 and later refuse it too, but Windows PowerShell 5.1's `irm` follows a redirect to HTTP without a word. A redirect to HTTP sent by the host that serves the script (or by a mirror) would therefore hand the first script over plain HTTP, and nothing in the script can detect that. Where that matters, give members the download-and-read form from `ssh-helper/install/oneliners.md` in the repository: its `curl.exe` refuses the redirect, and the member sees the script before it runs. The same file has the same form for macOS and Linux.
 
-The installers try each download up to four times when the connection breaks or the server is briefly unavailable, and say how many attempts they made when they give up. The `curl` command's own `--retry` covers the first download only for timeouts and server errors, not for a connection that was reset, so if it fails to connect, run the same command again; running a command again is always safe and upgrades the helper. If it reports that the signature does not match, a release may be being published right then: run it again after a minute.
+It is safe to pipe the installer into the shell: the script does nothing until its last line, so a download that is cut short runs nothing. On Windows the installer runs in the member's own PowerShell window, leaves nothing behind in it, and reports a failure as an error message without closing the window.
 
-A member who wants to read the installer before running it can save it first, view it and confirm; `ssh-helper/install/oneliners.md` in the repository has those commands, with the same address filled in.
+The installers try each download up to four times when the connection breaks, stalls or is cut, or the server is briefly unavailable, and say how many attempts they made when they give up. The `curl` command's own `--retry` retries only what happens before the script starts to arrive (HTTP 408, 429 and 5xx, and DNS or connect timeouts), not a connection that was reset, so if it fails to connect, run the same command again; running a command again is always safe and upgrades the helper. Do not add `--max-time` or `--retry-all-errors` to the piped command: `curl` cannot take back what it already wrote into the pipe, so a retry after a transfer that broke halfway would send the start of the script twice. If it reports that the signature does not match, a release may be being published right then: run it again after a minute.
 
 The Console does not show these commands, so give them to members yourself, with the address of your Agent Fleet: members run `af-ssh-helper login https://af.example.com` next ([Connect to your workspace over SSH](../../user/workspace/ssh.md)).
 
