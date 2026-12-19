@@ -215,6 +215,8 @@ func TestRetryAfterIsReadInSecondsAndBounded(t *testing.T) {
 	for in, want := range map[string]time.Duration{
 		"5": 5 * time.Second, "1": time.Second, "0": time.Second, "-3": time.Second, "999": 10 * time.Second,
 		"10000000000": 10 * time.Second, "99999999999999999999999": 10 * time.Second, "-99999999999999999999": time.Second,
+		"99999999999999999999999s": 5 * time.Second, "99999999999999999999999 1": 5 * time.Second, "-99999999999999999999x": 5 * time.Second,
+		"--99999999999999999999": 5 * time.Second, "+99999999999999999999999": 10 * time.Second,
 		"": 5 * time.Second, "soon": 5 * time.Second, "Wed, 21 Oct 2026 07:28:00 GMT": 5 * time.Second,
 	} {
 		h := http.Header{}

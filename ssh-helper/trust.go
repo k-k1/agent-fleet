@@ -16,7 +16,7 @@ import (
 // (ADR 0152, "Helper routes"). The helper waits what the server says, within a bound, and asks
 // again; each ask is a new signed request, because the server remembers every nonce it has seen.
 const (
-	hostKeyWaitBudget = 30 * time.Second // total waiting before giving up, not counting the requests
+	hostKeyWaitBudget = 30 * time.Second // one deadline over every request and every wait
 	hostKeyWaitMin    = time.Second
 	hostKeyWaitMax    = 10 * time.Second
 	hostKeyWaitSpare  = 5 * time.Second // when the server names no usable interval
@@ -111,6 +111,12 @@ func retryAfterOf(h http.Header) time.Duration {
 	n, err := strconv.ParseInt(v, 10, 64)
 	switch {
 	case errors.Is(err, strconv.ErrRange):
+		// ParseInt reports a range error before it reaches a trailing non-digit, so the rest
+		// has to be checked: "99999999999999999999999s" is junk, not a long wait.
+		digits := strings.TrimLeft(v, "+-")
+		if len(v)-len(digits) > 1 || digits == "" || strings.Trim(digits, "0123456789") != "" {
+			return hostKeyWaitSpare
+		}
 		if strings.HasPrefix(v, "-") {
 			n = 0
 		} else {
