@@ -146,11 +146,13 @@ func (a *app) inRemoteShell() bool {
 // "Unable to connect": the approval returns to 127.0.0.1 of this machine, and the one supported
 // way to complete it from another computer is a tunnel to that port. The member's login name and
 // the name they use for this host are not known here, hence the placeholders. The tunnel must
-// listen on the member's own loopback only (no -g); the guide says so too.
+// listen on the member's own loopback only: the bind address is written out because a bare
+// -L follows GatewayPorts, and a GatewayPorts yes in the member's ssh_config would open the
+// callback port to the network. The guide says so too.
 func (a *app) printRemoteShellHint(port int) {
 	fmt.Fprintf(a.stdout, "This looks like a remote shell (SSH_CONNECTION or SSH_TTY is set). The approval comes back to 127.0.0.1:%d on THIS machine, so a browser on another computer cannot finish it unless that port is forwarded.\n", port)
-	fmt.Fprintf(a.stdout, "From your own computer, run: ssh -L %d:127.0.0.1:%d <user>@<this host>\n", port, port)
-	fmt.Fprintln(a.stdout, "Then open the address above in the browser on your own computer and press \"Allow\". End that tunnel afterwards, and never add -g to it.")
+	fmt.Fprintf(a.stdout, "From your own computer, run: ssh -L 127.0.0.1:%d:127.0.0.1:%d <user>@<this host>\n", port, port)
+	fmt.Fprintln(a.stdout, "Then open the address above in the browser on your own computer and press \"Allow\". End that tunnel afterwards, and never add -g to it. Use this only on a machine that nobody else logs in to.")
 }
 
 // afterLogin pins the host key when the server already knows it and nothing is pinned, and prints

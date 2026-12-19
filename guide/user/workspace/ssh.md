@@ -89,23 +89,23 @@ If a step ends in a message you do not understand, look it up in [Fix a Workspac
 
 ## Sign in from a remote shell
 
-Use this only when you cannot run `login` on the computer you are sitting at. The approval has to come back to the machine where `login` runs, so you forward that machine's port to your own computer for the length of one sign-in. The tunnel is an ordinary `ssh` connection from your computer to the remote machine. It does not go through Workspace SSH, which refuses port forwarding.
+Use this only when you cannot run `login` on the computer you are sitting at, and only on a remote machine that you alone log in to, such as your own server or a container only you can reach. On a machine that other people have accounts on, another account can connect to the port that `login` listens on, which the sign-in does not defend against: shared machines are not supported, as in [Before you start](#before-you-start). The approval has to come back to the machine where `login` runs, so you forward that machine's port to your own computer for the length of one sign-in. The tunnel is an ordinary `ssh` connection from your computer to the remote machine. It does not go through Workspace SSH, which refuses port forwarding.
 
 1. In the remote shell, run `af-ssh-helper login https://af.example.com`. Read the port from the line `It must be this computer: the approval comes back to 127.0.0.1:<port>.` (A helper newer than 0.1.1 also says so in a line of its own, with the tunnel command, when `SSH_CONNECTION` or `SSH_TTY` is set.) Leave `login` running.
 2. In a terminal on your own computer, run:
 
    ```
-   ssh -L <port>:127.0.0.1:<port> <user>@<remote host>
+   ssh -L 127.0.0.1:<port>:127.0.0.1:<port> <user>@<remote host>
    ```
 
-   Replace `<port>` with the number from step 1 and `<user>@<remote host>` with what you use to reach the remote machine. The tunnel listens on your computer's loopback address only. Keep this session open.
+   Replace `<port>` with the number from step 1 and `<user>@<remote host>` with what you use to reach the remote machine. Write the bind address `127.0.0.1:` in front, as shown: without it, `ssh` follows the `GatewayPorts` setting, and a `GatewayPorts yes` in your `ssh_config` would make the tunnel listen on every address of your computer. With it, the tunnel listens on your computer's loopback address only. Keep this session open.
 3. Right after the tunnel is up, open the approval page in the browser on your own computer (the address `login` printed) and press "Allow". The browser is sent to `127.0.0.1:<port>` on your computer, and the tunnel carries the code to the waiting helper. The code works for 30 seconds only.
 4. When the remote shell prints `Signed in: …`, end the tunnel by leaving the `ssh -L` session.
 
 Things to know:
 
 - `login` waits at most 5 minutes. A new `login` gets a new port, so make a new tunnel for it.
-- Never add `-g` to the tunnel, and do not set `GatewayPorts` for it. A tunnel that other people on your network can reach lets them send a callback to the helper. Do not leave the tunnel open after the sign-in either.
+- Never add `-g` to the tunnel, and never set `GatewayPorts yes` or a bind address other than `127.0.0.1` for it. A tunnel that other people on your network can reach lets them send a callback to the helper. Do not leave the tunnel open after the sign-in either.
 - If the approval's callback never arrives (no tunnel, a wrong port, the 30 seconds were over), no device is registered. Run `login` again.
 
 ## What happens when you connect

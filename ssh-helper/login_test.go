@@ -290,8 +290,8 @@ func TestLoginInARemoteShellPrintsTheTunnelCommand(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, port := loginHintOutput(t, env)
-			tunnel := "ssh -L " + port + ":127.0.0.1:" + port + " <user>@<this host>"
-			for _, want := range []string{"This looks like a remote shell", "127.0.0.1:" + port + " on THIS machine", tunnel, "never add -g"} {
+			tunnel := "ssh -L 127.0.0.1:" + port + ":127.0.0.1:" + port + " <user>@<this host>"
+			for _, want := range []string{"This looks like a remote shell", "127.0.0.1:" + port + " on THIS machine", tunnel, "never add -g", "nobody else logs in to"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("output lacks %q:\n%s", want, out)
 				}
