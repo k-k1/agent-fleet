@@ -42,7 +42,7 @@ func TestAgyChatDefaultSkipsHiddenRows(t *testing.T) {
 	}
 }
 
-// The default itself still wins while it is listed, and an unreadable catalog keeps the name.
+// The default itself still wins while it is listed, and an unreadable catalog keeps the id.
 func TestAgyChatDefaultKeepsAListedPin(t *testing.T) {
 	useCatalogs(t, nil, append([]string{defaultAgyChatModel}, agyCatalogFamilyGone...), nil, map[string]float64{
 		"agy/gemini-9-neon-medium": 0.1,
@@ -120,5 +120,21 @@ func TestAgyChatDefaultResolvesAgainstGenerationlessLabels(t *testing.T) {
 	}
 	if got := recommendedAssistantModel(session.KindAgy); got != "gemini-5-hydrogen-medium" {
 		t.Fatalf("agy chat after a generation bump = %q", got)
+	}
+}
+
+// The one-shot recommendation shares the pin: with no prices it still lands on the pinned row of
+// a generation-less catalog rather than the CLI default.
+func TestAgyOneShotDefaultResolvesAgainstGenerationlessLabels(t *testing.T) {
+	useCatalogs(t, nil, nil, nil, map[string]float64{})
+	agyModels = func() []agents.ModelChoice {
+		return []agents.ModelChoice{
+			{ID: "gemini-4-carbon-medium", Label: "Gemini Carbon (Medium)"},
+			{ID: "gemini-4-hydrogen-medium", Label: "Gemini Hydrogen (Medium)"},
+			{ID: "gemini-4-hydrogen-low", Label: "Gemini Hydrogen (Low)"},
+		}
+	}
+	if got := recommendedUtilityModel(session.KindAgy); got != "gemini-4-hydrogen-medium" {
+		t.Fatalf("agy one-shot = %q, want the pinned Hydrogen Medium row", got)
 	}
 }
