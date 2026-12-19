@@ -388,9 +388,9 @@ func noteUnnamedPlanKey(sid string) {
 
 // planCallState is claude.PlanCallState for a presentation id, with neither known once ctx is done.
 //
-// A rejected plan can stay pending after its dialog closed. claude writes its answer before it can
-// open another dialog, so check the files after looking at the screen, even when the hook supplied
-// the call id before claude wrote it to the transcript.
+// A rejected plan can stay pending if the next plan's hook fails. claude writes the answer before
+// it can open another dialog, so check the files after looking at the screen, even when the hook
+// supplied the call id before claude wrote it to the transcript.
 func planCallState(ctx context.Context, sid, id string) (open, closed bool) {
 	call, ok := strings.CutPrefix(id, "call:")
 	if !ok {

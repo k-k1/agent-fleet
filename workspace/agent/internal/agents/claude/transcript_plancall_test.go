@@ -12,6 +12,7 @@ import (
 )
 
 func TestPlanCallState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	const (
 		user    = `{"type":"user","message":{"content":"plan it"}}` + "\n"
 		callA   = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"A","name":"ExitPlanMode","input":{}}]}}` + "\n"
@@ -178,6 +179,7 @@ func TestPlanCallStateLooksInEveryProject(t *testing.T) {
 
 // A file or a line past the limit is not held in memory, and proves nothing it might have shown.
 func TestPlanCallStateLimits(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	const (
 		call   = `{"type":"user","message":{"content":"plan it"}}` + "\n" + `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"A","name":"ExitPlanMode","input":{}}]}}` + "\n"
 		result = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"A","content":"rejected"}]}}` + "\n"

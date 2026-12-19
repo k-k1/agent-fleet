@@ -199,15 +199,19 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 				for _, ln := range claude.TranscriptLines(sid) {
 					c.Add(ln)
 				}
-				t.Logf("the %s plan's call %s reads as open %s after its dialog was seen (latest transcript call: %q)",
-					which, id, time.Since(up), c.Latest)
+				if c.Latest == id {
+					t.Logf("the %s plan's call %s reads as open and is on file %s after its dialog was seen", which, id, time.Since(up))
+				} else {
+					t.Logf("the %s plan's hook call %s reads as open before its transcript record (latest call: %q)", which, id, c.Latest)
+				}
 				return id
 			}
 		}
 		lines, path, matched := claude.TranscriptRead(sid)
+		hookAt, _ := status.PendingPlanAt(sid)
 		t.Fatalf("the %s plan's call (%q) does not read as open while its dialog is up\n"+
-			"sid=%s\npending=%q\ntranscripts=%q\nread=%s (%d records)\nrecords mentioning ExitPlanMode:\n%s\npane:\n%s",
-			which, id, sid, status.PendingPlanID(sid), matched, path, len(lines), planRecordDump(lines), tmuxx.CapturePane(tn))
+			"sid=%s\npending=%q at %s\ntranscripts=%q\nread=%s (%d records)\nrecords mentioning ExitPlanMode:\n%s\npane:\n%s",
+			which, id, sid, status.PendingPlanID(sid), hookAt.Format(time.RFC3339Nano), matched, path, len(lines), planRecordDump(lines), tmuxx.CapturePane(tn))
 		return ""
 	}
 	first := openCall("first", "")
