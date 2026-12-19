@@ -19,11 +19,18 @@ source_of_truth: "`af-ssh-helper` と `ssh` が表示するメッセージ、お
 | `Could not open a browser (…).` | ヘルパーがブラウザーを起動できませんでした。承認ページのアドレスは、毎回の実行と同じく表示されています。 | 表示されたアドレスを、5 分以内に、同じパソコンのブラウザーで開きます。 |
 | 承認ページの `Cannot allow this`（日本語表示では「許可できません」。SSH がテナントで有効でないか、接続元から使えない）の表示 | テナント管理者が Workspace SSH を有効にしていないか、テナントの接続元の制限またはサインイン方法の規則が、そのアドレスまたはサインインに使った方法を拒否しています。 | テナント管理者に連絡します。 |
 | 承認ページの `This page cannot be used`（日本語表示では「この画面は使えません」）の表示 | ページの期限が切れたか、すでに使われています。 | もう一度 `af-ssh-helper login` を実行します。 |
-| `timed out waiting for the approval; run login again` | ヘルパーが 5 分以内に承認を受け取れませんでした。「Allow」を押さなかった、ブラウザーが開かず、表示されたアドレスも開かれなかった（たとえばデスクトップのない Linux のパソコンや、リモートのシェル）、ブラウザーが別のパソコンにある、またはローカルのポートが何かに遮られている、のいずれかです。 | ブラウザーのあるパソコンのデスクトップ上のターミナル（リモートのシェルではないもの）から `login` をやり直します。ページが開かなければ表示されたアドレスをそこで開き、すぐに「Allow」を押します。 |
+| 「Allow」を押したあとの、`http://127.0.0.1:<port>/callback?code=…` でのブラウザーの「Unable to connect」（接続できません）の表示 | そのアドレスで待っているヘルパーが、リモートのシェル、コンテナー、クラウド上のデスクトップなど、別のマシンで動いています。承認は `login` を実行したマシンの `127.0.0.1` にだけ戻る仕様です。コードがヘルパーに渡っていないので、端末は登録されません。 | 手元のパソコンで `login` を実行します。リモートのシェルしかないときは、手元のパソコンから `ssh -L <port>:127.0.0.1:<port> <user>@<remote host>` でポートを転送し、自分のブラウザーで承認します（[リモートのシェルからサインインする](../workspace/ssh.ja.md#リモートのシェルからサインインする)）。5 分が過ぎていたら、先に `login` をやり直します。やり直すとポートが変わります。 |
+| `timed out waiting for the approval; run login again` | ヘルパーが 5 分以内に承認を受け取れませんでした。「Allow」を押さなかった、ブラウザーが開かず、表示されたアドレスも開かれなかった（たとえばデスクトップのない Linux のパソコンや、リモートのシェル）、ブラウザーが別のパソコンにある、またはローカルのポートが何かに遮られている、のいずれかです。端末は登録されていません。 | ブラウザーのあるパソコンのデスクトップ上のターミナル（リモートのシェルではないもの）から `login` をやり直します。ページが開かなければ表示されたアドレスをそこで開き、すぐに「Allow」を押します。リモートのシェルでは、上の行を見てください。 |
 | `the approval was not accepted (it lives 30 seconds and works once); run login again` | 承認のあとに発行されるコードが、期限切れか使用済みです。 | `login` をもう一度実行します。 |
 | 承認ページの `af-ssh-helper is too old`（日本語表示では「af-ssh-helper が古すぎます」）、または `this helper (…) is older than the server accepts` の表示 | Agent Fleet が、このバージョンのヘルパーをもう受け付けません。 | `af-ssh-helper update` を実行してから、もう一度試します。 |
 | 「expired or not yet valid」などの証明書のメッセージを伴う `cannot reach https://… : …` | パソコンの時計が大きくずれていて、証明書を検証できません。 | パソコンの日付と時刻を直します。 |
 | それ以外の `cannot reach https://… : …` | ネットワークがないか、プロキシやファイアウォールがアドレスを遮断しています。 | このパソコンから Console を開けるか確認します。接続自体には、システムのプロキシ設定（`HTTPS_PROXY`）が使われます。 |
+
+## Windows へのインストール
+
+| 表示 | 原因 | 対処 |
+|---|---|---|
+| `af-ssh-helper version` が `Program 'af-ssh-helper.exe' failed to run: Access is denied` で失敗します。またはインストーラーが `the file was installed but could not be started` と表示して終わります。Windows セキュリティの保護の履歴には、「Use advanced protection against ransomware」ルールによる `powershell.exe` のブロックが記録され、対象の項目は `%LOCALAPPDATA%\af-ssh-helper\bin` の `af-ssh-helper.exe` です（Windows が日本語表示のときは、ルール名も日本語で表示されます）。 | この攻撃面の縮小（ASR）ルールは、実績の確立していない実行ファイルをブロックします。ヘルパーにはまだ Windows のコード署名証明書（Authenticode）による署名がなく、公開したばかりのファイルには利用実績もないため、新しいバージョンは毎回、実績ができるまでブロックされる可能性があります。インストーラーは、検証済みのファイルを書き込み、そのまま残しています。 | 自分で管理しているパソコンでは、インストール先のフォルダ（`%LOCALAPPDATA%\af-ssh-helper\bin`、または自分で指定したフォルダ）を除外に追加します。Windows セキュリティの「ウイルスと脅威の防止」→「設定の管理」→「除外」で、フォルダを追加してください。管理者権限の PowerShell で次を実行する方法もあります。こちらは Windows 11 のパソコンで確認した形です。`Add-MpPreference -AttackSurfaceReductionOnlyExclusions "$env:LOCALAPPDATA\af-ssh-helper\bin"`。そのあと `af-ssh-helper version` をもう一度実行すると、バージョンの行が表示されるはずです。組織が管理しているパソコン（Microsoft Entra、Intune）では、パソコン側で設定した除外が組織のポリシーで上書きされることがあります。ポリシーの ASR の除外にフォルダを追加するよう、管理者に依頼してください（[ヘルパーをブロックする Windows パソコン](../../admin/access/workspace-ssh.ja.md#ヘルパーをブロックする-windows-パソコン)）。Windows 版のヘルパーの署名はまだ行っていないため、除外が唯一の対処です。 |
 
 ## ホストキーの固定
 

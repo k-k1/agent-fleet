@@ -71,6 +71,14 @@ An open SSH connection keeps the workspace from idle auto-stop, but only for a f
 
 Not every refusal is recorded. An unknown device, a bad signature, a replayed request, a workspace that is not running and a helper that is too old leave no entry. Only the workspace on an open or close entry is named; a refusal names the reason, not the workspace.
 
+## Windows PCs that block the helper
+
+On a Windows PC with the attack surface reduction (ASR) rule "Use advanced protection against ransomware" turned on, members cannot start the helper. The rule is part of common security baselines. `af-ssh-helper version` fails with `Access is denied`, the installer says the file "was installed but could not be started", and Windows Security → Protection history shows `powershell.exe` blocked by that rule, with `af-ssh-helper.exe` under `%LOCALAPPDATA%\af-ssh-helper\bin` as the affected item.
+
+The rule blocks executables with no established reputation. The helper's Windows builds are not signed with a code-signing certificate (Authenticode), and a freshly released file has no prevalence, so every new helper version can be blocked until its reputation builds. Signing is not done yet.
+
+On a PC that your organization manages (Microsoft Entra, Intune), add the member's install folder, `%LOCALAPPDATA%\af-ssh-helper\bin`, to the ASR exclusions of the policy that sets the rule. A member can add the folder on the PC, as [Fix a Workspace SSH connection that fails](../../user/troubleshooting/ssh.md#installing-on-windows) describes. In a check on an Entra-joined PC, the PC accepted such an exclusion and the helper then ran, but whether device management later overwrites it was not checked. Until the policy has the exclusion, treat a member's local one as temporary.
+
 ## What this release does not do
 
 - The Console does not show the idle-stop hold in the idle-stop outlook, and an administrator cannot revoke one member's device. A member revokes their own in the Console or with `af-ssh-helper logout`; you can turn the switch off or remove the member.
