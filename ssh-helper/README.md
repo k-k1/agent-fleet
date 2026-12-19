@@ -98,6 +98,9 @@ verify`, so OpenSSH 8.1 or newer is needed), then the file's size and sha256, an
 `~/.local/bin` (`%LOCALAPPDATA%\af-ssh-helper\bin` on Windows) without administrator rights.
 Running the command again upgrades. `release/` is the tool that builds and signs a release
 (a module of its own); `.github/workflows/ssh-helper-release.yml` runs it for a tag
-`ssh-helper-v<semver>`. Where the files live, what is trusted and how a tenant mirrors them:
-ADR 0152, "Helper releases and installers". Tests: `cd release && go test ./...` serves a signed
+`ssh-helper-v<semver>` and publishes the releases in the public distribution repository,
+`k-k1/agent-fleet-dist`: the channel is
+`https://github.com/k-k1/agent-fleet-dist/releases/download/ssh-helper-channel`, and those
+releases are never that repository's "Latest" (which is the product's). Where the files live,
+what is trusted and how a tenant mirrors them: ADR 0152, "Helper releases and installers". Tests: `cd release && go test ./...` serves a signed
 release over local https and runs both installers against it.

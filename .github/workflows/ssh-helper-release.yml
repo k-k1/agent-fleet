@@ -1,7 +1,9 @@
 # Release pipeline of the Workspace SSH helper (ADR 0152, "Helper releases"; issue #6561).
 #
 # A tag `ssh-helper-v<semver>` builds af-ssh-helper for linux, darwin and windows on amd64
-# and arm64, signs a manifest of the files, and publishes a GitHub release. A manual run is
+# and arm64, signs a manifest of the files, and publishes GitHub releases in the public
+# distribution repository (DIST_REPO below), not in this one, so members have one place to
+# install from. The tag, its ruleset and the approval stay here. A manual run is
 # only ever a dry run: it is a separate job that cannot publish and does not reference the
 # release key or the release environment, so a branch (or a tag) dispatched by hand never
 # reaches a production secret.
@@ -13,6 +15,12 @@
 # (required reviewer, deployment limited to the tag pattern ssh-helper-v*) and a tag ruleset
 # that only release maintainers can create, update or delete. Setup: ADR 0152, "Helper
 # releases and installers". Actions are pinned by commit, since the publish job signs.
+#
+# Writing to the distribution repository takes the repository secret DIST_PUBLISH_TOKEN (the
+# one publish-dist.yml uses). Its only reference is the last step of the publish job, which
+# never sees the signing seed, and the signing step never sees the token; the build and dry-run
+# jobs get neither (a test, TestWorkflowKeepsTheTwoSecretsApart, holds that). The distribution
+# repository's "Latest" release is the product's and must never change here: see publish.sh.
 name: ssh-helper-release
 
 on:
@@ -33,10 +41,15 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Where members download from. Versioned files live in the release of their own tag; the
-  # manifest and installers of the newest stable version are also in the fixed
-  # `ssh-helper-channel` release, so the URL baked into the helper never changes.
-  RELEASES_URL: https://github.com/${{ github.repository }}/releases/download
+  # The distribution repository the releases are created in, and where members download from
+  # (ADR 0152, addendum 2026-12-19). The three values below name the same repository; a fork
+  # that publishes under its own key changes all of them together. Versioned files live in the
+  # release of their own tag; the manifest and installers of the newest stable version are
+  # also in the fixed `ssh-helper-channel` release, so the URL baked into the helper never
+  # changes.
+  DIST_REPO: k-k1/agent-fleet-dist
+  RELEASES_URL: https://github.com/k-k1/agent-fleet-dist/releases/download
+  UPDATE_URL: https://github.com/k-k1/agent-fleet-dist/releases/download/ssh-helper-channel/manifest.json
 
 jobs:
   # Manual run: everything except publishing, with a throwaway key whose public half is the one
@@ -139,7 +152,6 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           PUBKEY: ${{ vars.SSH_HELPER_RELEASE_PUBKEY }}
-          UPDATE_URL: https://github.com/${{ github.repository }}/releases/download/ssh-helper-channel/manifest.json
           DIST: dist
         run: |
           [ -n "$PUBKEY" ] || { echo "::error::repository variable SSH_HELPER_RELEASE_PUBKEY is not set"; exit 1; }
@@ -159,13 +171,13 @@ jobs:
     # The only job with the key and with write access. The environment holds the secret and
     # decides who may run this job and from which tags.
     environment: ssh-helper-release
+    # Nothing here writes to this repository: the releases go to DIST_REPO with its own token.
     permissions:
-      contents: write
+      contents: read
     env:
       VERSION: ${{ needs.build.outputs.version }}
       PUBKEY: ${{ vars.SSH_HELPER_RELEASE_PUBKEY }}
       DIST: dist
-      UPDATE_URL: https://github.com/${{ github.repository }}/releases/download/ssh-helper-channel/manifest.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -202,8 +214,11 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
-      - name: publish the release and move the channel
+      - name: publish the releases and move the channel
         env:
-          GH_TOKEN: ${{ github.token }}
+          # This step and no other sees the token: never GITHUB_ENV, a file or an argument.
+          GH_TOKEN: ${{ secrets.DIST_PUBLISH_TOKEN }}
           TAG: ${{ github.ref_name }}
-        run: RELEASE=$RUNNER_TEMP/release WORK=$RUNNER_TEMP sh ssh-helper/release/publish.sh
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::secret DIST_PUBLISH_TOKEN is empty or not set (the token for $DIST_REPO that publish-dist.yml also uses)"; exit 1; }
+          RELEASE=$RUNNER_TEMP/release WORK=$RUNNER_TEMP sh ssh-helper/release/publish.sh

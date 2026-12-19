@@ -12,12 +12,41 @@ import (
 	"testing"
 )
 
-// fakeGH stands in for the gh CLI over a directory of "releases" (one directory per tag).
+// fakeGH stands in for the gh CLI over a directory of "releases" (one directory per tag) of
+// the distribution repository GH_EXPECT_REPO. It models what the publish script has to respect:
+//   - every release command must carry --repo GH_EXPECT_REPO (a bare one would hit the
+//     repository the workflow runs in), and `--verify-tag` fails because no tag exists there;
+//   - `releases/latest` is the file .latest: a stable release created without --latest=false
+//     takes it over, as GitHub does by default. GH_LATEST_MOVES=1 moves it on every create
+//     whatever the flags say (a product release published meanwhile, or a GitHub rule that
+//     changed), which is what the script's own check has to catch;
+//   - what each create was given is kept in .meta/<tag>.
+//
+// GH_LATEST_GONE_AFTER=1 makes every read of the latest release after the first fail.
 // GH_FAIL_VIEW makes every lookup fail like an outage; GH_FAIL_UPLOAD=N makes the Nth upload
 // fail after deleting the files it was about to replace, which is what --clobber does when it
 // is interrupted.
 const fakeGH = `#!/bin/sh
 S=$GH_STATE
+repo=; n=$#
+while [ $n -gt 0 ]; do
+  a=$1; shift; n=$((n-1))
+  if [ "$a" = --repo ]; then repo=$1; shift; n=$((n-1)); else set -- "$@" "$a"; fi
+done
+echo "$repo $*" >>"$S/.calls"
+if [ "$1" = api ]; then
+  case "$2" in
+    "repos/$GH_EXPECT_REPO/releases/latest")
+      [ -f "$S/.latest" ] || { echo "HTTP 404: Not Found" >&2; exit 1; }
+      r=$(cat "$S/.latest-reads" 2>/dev/null || echo 0); r=$((r+1)); echo "$r" >"$S/.latest-reads"
+      if [ -n "${GH_LATEST_GONE_AFTER:-}" ] && [ "$r" -gt 1 ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
+      cat "$S/.latest" ;;
+    "repos/$GH_EXPECT_REPO") echo "${GH_DEFAULT_BRANCH:-main}" ;;
+    *) echo "fake gh: api call outside $GH_EXPECT_REPO: $2" >&2; exit 2 ;;
+  esac
+  exit 0
+fi
+[ "$repo" = "$GH_EXPECT_REPO" ] || { echo "fake gh: '$1 $2' aimed at '$repo', not $GH_EXPECT_REPO" >&2; exit 2; }
 cmd="$1 $2"; shift 2
 case "$cmd" in
   "release view")
@@ -31,8 +60,24 @@ case "$cmd" in
     while [ $# -gt 0 ]; do case $1 in --dir) dir=$2; shift ;; --pattern) pat=$2; shift ;; esac; shift; done
     if [ -n "$pat" ]; then cp "$S/$tag/$pat" "$dir"/; else cp "$S/$tag"/* "$dir"/; fi ;;
   "release create")
-    tag=$1; shift; mkdir -p "$S/$tag"
-    for a in "$@"; do if [ -f "$a" ]; then cp "$a" "$S/$tag/"; fi; done ;;
+    tag=$1; shift; latest=true; pre=false; target=
+    for a in "$@"; do
+      case "$a" in --verify-tag) echo "tag $tag not found in $GH_EXPECT_REPO" >&2; exit 1 ;; esac
+    done
+    mkdir -p "$S/.meta" "$S/$tag"
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --latest=false) latest=false ;;
+        --prerelease) pre=true ;;
+        --target) target=$2; shift ;;
+        --title|--notes) shift ;;
+        -*) ;;
+        *) [ -f "$1" ] && cp "$1" "$S/$tag/" ;;
+      esac
+      shift
+    done
+    printf 'latest=%s\nprerelease=%s\ntarget=%s\n' "$latest" "$pre" "$target" >"$S/.meta/$tag"
+    if [ -n "${GH_LATEST_MOVES:-}" ] || { [ "$latest" = true ] && [ "$pre" = false ]; }; then echo "$tag" >"$S/.latest"; fi ;;
   "release list")
     if [ -n "${GH_LIST_PAD:-}" ]; then i=0; while [ $i -lt "$GH_LIST_PAD" ]; do echo "other-$i"; i=$((i+1)); done; fi
     for d in "$S"/*/; do t=$(basename "$d"); if [ ! -f "$d/.draft" ]; then echo "$t"; fi; done ;;
@@ -45,6 +90,13 @@ case "$cmd" in
   *) echo "fake gh: unexpected $cmd" >&2; exit 2 ;;
 esac
 `
+
+// testDistRepo is the distribution repository the fake gh serves; testProductLatest is the
+// product release that is its "Latest" at the start of every test.
+const (
+	testDistRepo      = "example/dist"
+	testProductLatest = "v0.58.0"
+)
 
 type publishEnv struct {
 	t       *testing.T
@@ -62,7 +114,7 @@ func newPublishEnv(t *testing.T) *publishEnv {
 		t.Skip("publish.sh runs on the Linux runner")
 	}
 	needTool(t, "sh", "go")
-	e := &publishEnv{t: t, baseURL: "https://github.com/example/repo/releases/download"}
+	e := &publishEnv{t: t, baseURL: "https://github.com/" + testDistRepo + "/releases/download"}
 	var pub ed25519.PublicKey
 	e.priv, pub = newKey(t)
 	e.pubB64 = base64.StdEncoding.EncodeToString(pub)
@@ -73,6 +125,12 @@ func newPublishEnv(t *testing.T) *publishEnv {
 	e.state = t.TempDir()
 	e.bin = t.TempDir()
 	os.WriteFile(filepath.Join(e.bin, "gh"), []byte(fakeGH), 0o755)
+	// The distribution repository already holds the product's releases, the way the real one
+	// does: they are in the release list and one of them is the latest.
+	for _, d := range []string{testProductLatest, "v0.57.0", "rootfs-0.50.0"} {
+		os.MkdirAll(filepath.Join(e.state, d), 0o755)
+	}
+	e.setLatest(testProductLatest)
 	return e
 }
 
@@ -106,10 +164,33 @@ func (e *publishEnv) publish(version, dist string, env ...string) (string, error
 	c := exec.Command("sh", "publish.sh")
 	c.Env = append(os.Environ(), "PATH="+e.bin+":"+os.Getenv("PATH"), "GH_STATE="+e.state, "RELEASE="+e.tool,
 		"DIST="+dist, "VERSION="+version, "PUBKEY="+e.pubB64, "TAG=ssh-helper-v"+version,
-		"RELEASES_URL="+e.baseURL, "GITHUB_SHA=abc", "WORK="+e.t.TempDir())
+		"RELEASES_URL="+e.baseURL, "DIST_REPO="+testDistRepo, "GH_TOKEN=dummy", "GH_EXPECT_REPO="+testDistRepo,
+		"WORK="+e.t.TempDir())
 	c.Env = append(c.Env, env...)
 	out, err := c.CombinedOutput()
 	return string(out), err
+}
+
+func (e *publishEnv) setLatest(tag string) {
+	e.t.Helper()
+	if err := os.WriteFile(filepath.Join(e.state, ".latest"), []byte(tag+"\n"), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// latest is what the fake serves as the distribution repository's latest release.
+func (e *publishEnv) latest() string {
+	b, _ := os.ReadFile(filepath.Join(e.state, ".latest"))
+	return strings.TrimSpace(string(b))
+}
+
+// meta is what the create of a release was given: latest=, prerelease=, target=.
+func (e *publishEnv) meta(tag string) string {
+	b, err := os.ReadFile(filepath.Join(e.state, ".meta", tag))
+	if err != nil {
+		e.t.Fatalf("release %s was never created: %v", tag, err)
+	}
+	return string(b)
 }
 
 func (e *publishEnv) channelFile(name string) []byte {
@@ -266,5 +347,146 @@ func TestPublishStopsWhenTheListIsCutOff(t *testing.T) {
 	}
 	if !bytes.Equal(before, e.channelFile("manifest.json")) {
 		t.Error("the channel changed")
+	}
+}
+
+// Both helper releases are created in the distribution repository, on its default branch, and
+// never as its latest release, which stays the product's.
+func TestPublishNeverBecomesTheDistLatest(t *testing.T) {
+	e := newPublishEnv(t)
+	for _, v := range []string{"1.0.0", "1.1.0"} {
+		if out, err := e.publish(v, e.dist(v)); err != nil {
+			t.Fatalf("%s: %v\n%s", v, err, out)
+		}
+		if got := e.latest(); got != testProductLatest {
+			t.Fatalf("after %s the latest release is %q", v, got)
+		}
+	}
+	for _, tag := range []string{"ssh-helper-v1.0.0", "ssh-helper-v1.1.0", "ssh-helper-channel"} {
+		m := e.meta(tag)
+		if !strings.Contains(m, "latest=false\n") || !strings.Contains(m, "target=main\n") {
+			t.Errorf("%s was created with:\n%s", tag, m)
+		}
+	}
+	if m := e.meta("ssh-helper-v1.0.0"); !strings.Contains(m, "prerelease=false") {
+		t.Errorf("a stable version was created as a pre-release:\n%s", m)
+	}
+	if m := e.meta("ssh-helper-channel"); !strings.Contains(m, "prerelease=true") {
+		t.Errorf("the channel was created as a stable release:\n%s", m)
+	}
+}
+
+func TestPublishCreatesTheTagOnTheDistDefaultBranch(t *testing.T) {
+	e := newPublishEnv(t)
+	out, err := e.publish("1.0.0", e.dist("1.0.0"), "GH_DEFAULT_BRANCH=trunk")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, tag := range []string{"ssh-helper-v1.0.0", "ssh-helper-channel"} {
+		if m := e.meta(tag); !strings.Contains(m, "target=trunk\n") {
+			t.Errorf("%s was not created on the default branch:\n%s", tag, m)
+		}
+	}
+}
+
+func TestPublishReleaseCandidateIsAPreReleaseAndLeavesTheLatestAlone(t *testing.T) {
+	e := newPublishEnv(t)
+	if out, err := e.publish("1.1.0-rc.1", e.dist("1.1.0-rc.1")); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if m := e.meta("ssh-helper-v1.1.0-rc.1"); !strings.Contains(m, "prerelease=true") || !strings.Contains(m, "latest=false") {
+		t.Errorf("the candidate was created with:\n%s", m)
+	}
+	if got := e.latest(); got != testProductLatest {
+		t.Errorf("the latest release is %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "ssh-helper-channel")); err == nil {
+		t.Error("a release candidate created the channel")
+	}
+}
+
+// Whatever moves the latest release during a run (a product release published meanwhile, a
+// GitHub rule that changed, a create that forgot --latest=false) fails the run, on every way
+// out of the script, not only on the one that ends with the channel.
+func TestPublishFailsWhenTheDistLatestMoves(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(e *publishEnv)
+		version string
+	}{
+		{"new stable version", func(e *publishEnv) {}, "1.0.0"},
+		{"release candidate", func(e *publishEnv) {}, "1.0.0-rc.1"},
+		{"older tag, channel left alone", func(e *publishEnv) { e.publish("1.1.0", e.dist("1.1.0")) }, "1.0.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPublishEnv(t)
+			tc.prepare(e)
+			out, err := e.publish(tc.version, e.dist(tc.version), "GH_LATEST_MOVES=1")
+			if err == nil {
+				t.Fatalf("the run passed although the latest release moved:\n%s", out)
+			}
+			if !strings.Contains(out, "latest release") || !strings.Contains(out, "changed") {
+				t.Errorf("the failure does not say what happened:\n%s", out)
+			}
+			// Positive control: the fake did move it, so the failure above is the check's.
+			if e.latest() == testProductLatest {
+				t.Error("setup: the latest release never moved")
+			}
+		})
+	}
+}
+
+// Nothing is written while the latest release is not a product release: that is a repository
+// in a state this job did not leave it in, and it cannot tell a change of its own from one that
+// was there.
+func TestPublishRefusesBeforeWritingWhenTheDistLatestIsNotAProductRelease(t *testing.T) {
+	for _, tc := range []struct{ name, latest string }{
+		{"a helper release", "ssh-helper-v0.9.0"},
+		{"a release candidate tag", "v0.59.0-rc.1"},
+		{"no latest release at all", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPublishEnv(t)
+			if tc.latest == "" {
+				os.Remove(filepath.Join(e.state, ".latest"))
+			} else {
+				e.setLatest(tc.latest)
+			}
+			out, err := e.publish("1.0.0", e.dist("1.0.0"))
+			if err == nil {
+				t.Fatalf("published although the latest release is %q:\n%s", tc.latest, out)
+			}
+			for _, tag := range []string{"ssh-helper-v1.0.0", "ssh-helper-channel"} {
+				if _, err := os.Stat(filepath.Join(e.state, tag)); err == nil {
+					t.Errorf("%s was created", tag)
+				}
+			}
+		})
+	}
+}
+
+// A lookup of the latest release that fails is not "unchanged".
+func TestPublishFailsWhenTheDistLatestCannotBeReadAfterwards(t *testing.T) {
+	e := newPublishEnv(t)
+	out, err := e.publish("1.0.0", e.dist("1.0.0"), "GH_LATEST_GONE_AFTER=1")
+	if err == nil {
+		t.Fatalf("the run passed without being able to check the latest release:\n%s", out)
+	}
+}
+
+func TestPublishNeedsATokenAndNeverTouchesAnotherRepository(t *testing.T) {
+	e := newPublishEnv(t)
+	if out, err := e.publish("1.0.0", e.dist("1.0.0"), "GH_TOKEN="); err == nil {
+		t.Fatalf("ran without a token:\n%s", out)
+	}
+	if out, err := e.publish("1.0.0", e.dist("1.0.0")); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	calls, _ := os.ReadFile(filepath.Join(e.state, ".calls"))
+	for _, l := range strings.Split(strings.TrimRight(string(calls), "\n"), "\n") {
+		// A release command names the repository; an api call carries it in its path.
+		if !strings.HasPrefix(l, testDistRepo+" release ") && !strings.HasPrefix(l, " api repos/"+testDistRepo) {
+			t.Errorf("a gh call was not aimed at %s: %q", testDistRepo, l)
+		}
 	}
 }

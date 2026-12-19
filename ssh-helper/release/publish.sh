@@ -1,5 +1,6 @@
 #!/bin/sh
-# Publishes the release in $DIST: the release of its own tag, then the fixed channel release.
+# Publishes the release in $DIST to the distribution repository $DIST_REPO (not to the
+# repository the workflow runs in): the release of its own tag, then the fixed channel release.
 # Safe to re-run after a failure half-way. The tag's release, once published, is the source of
 # truth: a re-run verifies it (signature, files, version and download URLs of THIS tag) and
 # reuses its manifest and signatures. The installers are always this run's own stamped copies
@@ -8,17 +9,79 @@
 # than every other stable one and not older than the version the channel already serves), so a
 # half-replaced channel cannot block a re-run, and a recalled per-version release or a listing
 # that is cut off cannot roll the channel back. Recovery from a stop between two channel uploads is to run this again.
-# Needs: RELEASE, DIST, VERSION, PUBKEY, TAG, RELEASES_URL, GH_TOKEN, GITHUB_SHA, WORK.
+#
+# The distribution repository's "Latest" release belongs to the product: its installers, the
+# update script and the Control Plane's release notice all follow `releases/latest`. Nothing
+# here may ever become it. Both releases are created with --latest=false (a release candidate
+# and the channel are also pre-releases, which GitHub never serves as latest), and on every way
+# out of this script the latest release is read again and compared with what it was at the
+# start; a run that finds it changed, or finds that it is not a product release (v<X.Y.Z>)
+# to begin with, fails. The flag is the mechanism and the comparison is the proof: a GitHub
+# rule that changes, or a product release published meanwhile, shows up as a change.
+#
+# Every release command names the repository (--repo): the checkout this runs in is the
+# private repository, whose releases are the wrong place.
+# Needs: RELEASE, DIST, VERSION, PUBKEY, TAG, RELEASES_URL, DIST_REPO, GH_TOKEN, WORK.
 set -eu
-: "${RELEASE:?}" "${DIST:?}" "${VERSION:?}" "${PUBKEY:?}" "${TAG:?}" "${RELEASES_URL:?}" "${GITHUB_SHA:?}" "${WORK:?}"
+: "${RELEASE:?}" "${DIST:?}" "${VERSION:?}" "${PUBKEY:?}" "${TAG:?}" "${RELEASES_URL:?}" "${DIST_REPO:?}" "${GH_TOKEN:?}" "${WORK:?}"
 CHANNEL=ssh-helper-channel
 pre=
 case "$VERSION" in *-rc.*) pre=--prerelease ;; esac
 
+# ghd <gh command> <subcommand> [args]: the gh command, aimed at the distribution repository.
+ghd() {
+  _c=$1; _s=$2; shift 2
+  gh "$_c" "$_s" --repo "$DIST_REPO" "$@"
+}
+
+# Prints the tag of the distribution repository's latest release. A lookup that fails (an
+# outage, no latest release at all) fails too: when in doubt nothing is written.
+read_latest() {
+  if ! _t=$(gh api "repos/$DIST_REPO/releases/latest" --jq .tag_name 2>&1); then
+    echo "::error::cannot read the latest release of $DIST_REPO: $_t" >&2
+    return 1
+  fi
+  printf '%s\n' "$_t"
+}
+
+# The same, and it must be a product release.
+product_latest() {
+  _t=$(read_latest) || return 1
+  if ! printf '%s\n' "$_t" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "::error::the latest release of $DIST_REPO is '$_t', not a product release (v<X.Y.Z>); fix it first (gh release edit <product tag> --repo $DIST_REPO --latest)" >&2
+    return 1
+  fi
+  printf '%s\n' "$_t"
+}
+
+# The branch a new tag is created on: the distribution repository's own default branch, never
+# a commit of the repository this runs in (it does not exist there).
+default_branch() {
+  _b=$(gh api "repos/$DIST_REPO" --jq .default_branch) && [ -n "$_b" ] \
+    || { echo "::error::cannot read the default branch of $DIST_REPO" >&2; return 1; }
+  printf '%s\n' "$_b"
+}
+
+latest_before=$(product_latest)
+echo "latest release of $DIST_REPO: $latest_before (it must be the same when this run ends)"
+# On every way out, success, early exit and failure alike. A failure keeps its own status; a
+# change of the latest release turns any exit into a failure.
+latest_guard() {
+  _rc=$?
+  trap - EXIT
+  if ! _after=$(read_latest); then exit 1; fi
+  if [ "$_after" != "$latest_before" ]; then
+    echo "::error::the latest release of $DIST_REPO changed from $latest_before to $_after during this run. If this run did it, restore it now: gh release edit $latest_before --repo $DIST_REPO --latest. If a product release was published meanwhile, this is expected: run the job again." >&2
+    exit 1
+  fi
+  exit "$_rc"
+}
+trap latest_guard EXIT
+
 # Prints "exists", "missing" or fails: only gh's own "not found" counts as missing, so an
 # outage cannot read as "no such release".
 release_state() {
-  if err=$(gh release view "$1" --json isDraft --jq '.isDraft' 2>&1); then
+  if err=$(ghd release view "$1" --json isDraft --jq '.isDraft' 2>&1); then
     case $err in true) echo draft ;; *) echo exists ;; esac
   else
     case $err in *"release not found"*) echo missing ;; *) echo "could not look up release $1: $err" >&2; return 1 ;; esac
@@ -32,13 +95,16 @@ case $state in
     echo "release $TAG exists: verifying it and resuming from it"
     existing=$WORK/existing
     rm -rf "$existing"; mkdir -p "$existing"
-    gh release download "$TAG" --dir "$existing"
+    ghd release download "$TAG" --dir "$existing"
     "$RELEASE" verify -dir "$existing" -pub "$PUBKEY" -version "$VERSION" -base-url "$RELEASES_URL/$TAG"
     manifests=$existing
     ;;
   missing)
     # --latest=false: the repository's "latest" release is the product's, not the helper's.
-    gh release create "$TAG" --verify-tag --latest=false $pre \
+    # The tag does not exist in the distribution repository yet: the release creates it on
+    # that repository's default branch (so no --verify-tag).
+    branch=$(default_branch)
+    ghd release create "$TAG" --target "$branch" --latest=false $pre \
       --title "af-ssh-helper $VERSION" \
       --notes "Workspace SSH helper $VERSION. Every file is listed in manifest.json, which is signed (manifest.json.sig, manifest.json.sshsig)." \
       "$DIST"/af-ssh-helper_* "$DIST"/manifest.json "$DIST"/manifest.json.sig "$DIST"/manifest.json.sshsig \
@@ -51,9 +117,10 @@ esac
 # A release candidate never moves the channel members install and update from.
 if [ -n "$pre" ]; then echo "pre-release: the channel is left alone"; exit 0; fi
 
-# The other published (not draft) releases, from the full list. A list that reached its limit
+# The other published (not draft) releases, from the full list. The distribution repository also
+# holds the product's releases; only the ssh-helper-v* tags are read below. A list that reached its limit
 # may be cut off, and then the newest release could be missing from it: stop instead.
-listing=$(gh release list --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName')
+listing=$(ghd release list --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName')
 if [ "$(printf '%s\n' "$listing" | grep -c .)" -ge 1000 ]; then
   echo "::error::the release list reached its 1000-entry limit; cannot tell which version is newest"
   exit 1
@@ -67,11 +134,11 @@ others=$(printf '%s\n' "$listing" | sed -n 's/^ssh-helper-v//p' | grep -vxF "${T
 # cannot be read is an error; one without a manifest yet (an interrupted first release) is not.
 state=$(release_state "$CHANNEL")
 if [ "$state" != missing ]; then
-  assets=$(gh release view "$CHANNEL" --json assets --jq '.assets[].name')
+  assets=$(ghd release view "$CHANNEL" --json assets --jq '.assets[].name')
   if printf '%s\n' "$assets" | grep -qxF manifest.json; then
     cur=$WORK/channel-current
     rm -rf "$cur"; mkdir -p "$cur"
-    gh release download "$CHANNEL" --pattern manifest.json --dir "$cur"
+    ghd release download "$CHANNEL" --pattern manifest.json --dir "$cur"
     floor=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$cur/manifest.json" | sed -n 1p)
     case $floor in
       [0-9]*.[0-9]*.[0-9]*) others=$(printf '%s\n%s\n' "$others" "$floor") ;;
@@ -88,13 +155,14 @@ case $rc in
 esac
 
 if [ "$state" = missing ]; then
-  gh release create "$CHANNEL" --prerelease --latest=false --target "$GITHUB_SHA" \
+  branch=$(default_branch)
+  ghd release create "$CHANNEL" --prerelease --latest=false --target "$branch" \
     --title "af-ssh-helper channel" \
     --notes "Fixed URL of the newest stable af-ssh-helper: manifest and installers, replaced on every release. Versions are in the ssh-helper-v* releases."
 fi
 # The signatures go first, the manifest next: a reader between two uploads fails its signature
 # check and is told to run again; it can never accept something unsigned.
-gh release upload "$CHANNEL" --clobber "$manifests/manifest.json.sig" "$manifests/manifest.json.sshsig"
-gh release upload "$CHANNEL" --clobber "$manifests/manifest.json"
-gh release upload "$CHANNEL" --clobber "$DIST/install.sh" "$DIST/install.ps1"
+ghd release upload "$CHANNEL" --clobber "$manifests/manifest.json.sig" "$manifests/manifest.json.sshsig"
+ghd release upload "$CHANNEL" --clobber "$manifests/manifest.json"
+ghd release upload "$CHANNEL" --clobber "$DIST/install.sh" "$DIST/install.ps1"
 echo "channel: $RELEASES_URL/$CHANNEL"
