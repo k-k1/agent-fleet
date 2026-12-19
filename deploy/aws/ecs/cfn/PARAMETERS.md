@@ -1084,8 +1084,8 @@ Go expression.
 The pattern checks syntax and is stricter than the CP in one place and looser in another. The CP
 trims spaces around a value; the pattern refuses them (so on the other targets, where nothing checks,
 a valid value with spaces takes effect without a warning, and here it never gets that far). The CP
-also accepts only a major, minor and patch that each fit in 64 bits, and the pattern does not
-count digits: a number longer than that passes the stack and the CP then logs a warning and ignores
+also accepts only a major, minor and patch that each fit in an unsigned 64-bit integer, and the
+pattern does not count digits: a number that does not fit passes the stack and the CP then logs a warning and ignores
 that one variable. Either way a bad value affects its own variable only.
 
 What the pattern cannot catch: a well-formed but wrong value. A `SshHelperMin` above the newest
