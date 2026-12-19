@@ -53,7 +53,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
-| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic のコーディングエージェント | `2.1.352` | [提供元の規約](https://www.anthropic.com/legal/commercial-terms) |
+| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic のコーディングエージェント | `2.1.353` | [提供元の規約](https://www.anthropic.com/legal/commercial-terms) |
 | [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI のコーディングエージェント | `0.179.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.179.0/LICENSE) |
 | [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.6.4` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.4/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.129` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.129/LICENSE.md) |
