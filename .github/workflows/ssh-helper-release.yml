@@ -16,14 +16,15 @@
 # that only release maintainers can create, update or delete. Setup: ADR 0152, "Helper
 # releases and installers". Actions are pinned by commit, since the publish job signs.
 #
-# Writing to the distribution repository takes the secret DIST_PUBLISH_TOKEN. Its only
-# reference is the last step of the publish job, which never sees the signing seed, and the
-# signing step never sees the token; the build and dry-run jobs get neither (a test,
-# TestWorkflowKeepsTheTwoSecretsApart, holds that). Before the first tag the helper needs a
-# token of its own, limited to the distribution repository and stored only as a secret of the
-# environment `ssh-helper-release` (ADR 0152, addendum 2026-12-19): a repository secret can be
-# read by a workflow file edited on any ref. The distribution repository's "Latest" release is
-# the product's and must never change here: see publish.sh.
+# Writing to the distribution repository takes the secret SSH_HELPER_DIST_TOKEN: a token of the
+# helper's own, limited to the distribution repository, stored only as a secret of the
+# environment `ssh-helper-release` (ADR 0152, addendum 2026-12-19). The name is deliberately not
+# the product's DIST_PUBLISH_TOKEN, so a missing environment secret fails the job instead of
+# falling back to the repository secret, which a workflow file edited on any ref can read.
+# Its only reference is the last step of the publish job, which never sees the signing seed;
+# the signing step never sees the token and the build and dry-run jobs get neither (a test,
+# TestWorkflowKeepsTheTwoSecretsApart, holds that). The distribution repository's "Latest"
+# release is the product's and must never change here: see publish.sh.
 name: ssh-helper-release
 
 on:
@@ -220,8 +221,8 @@ jobs:
       - name: publish the releases and move the channel
         env:
           # This step and no other sees the token: never GITHUB_ENV, a file or an argument.
-          GH_TOKEN: ${{ secrets.DIST_PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ secrets.SSH_HELPER_DIST_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          [ -n "$GH_TOKEN" ] || { echo "::error::secret DIST_PUBLISH_TOKEN is empty or not set (the token for $DIST_REPO that publish-dist.yml also uses)"; exit 1; }
+          [ -n "$GH_TOKEN" ] || { echo "::error::secret SSH_HELPER_DIST_TOKEN is empty or not set. It must be a secret of the environment ssh-helper-release holding a token limited to $DIST_REPO (contents write), not the product's repository secret (ADR 0152, addendum 2026-12-19)"; exit 1; }
           RELEASE=$RUNNER_TEMP/release WORK=$RUNNER_TEMP sh ssh-helper/release/publish.sh

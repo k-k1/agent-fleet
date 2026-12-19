@@ -16,17 +16,20 @@
 # and the channel are also pre-releases, which GitHub never serves as latest), and on every way
 # out of this script the latest release is read again and compared with what it was at the
 # start; a run that finds it changed, or finds that it is not a product release (v<X.Y.Z>)
-# to begin with, fails. The flag is the mechanism and the comparison is the proof: a GitHub
-# rule that changes, or a product release published meanwhile, shows up as a change.
+# to begin with, fails. The flag is what keeps the helper out of the place; the comparison
+# only reports a change that it happens to see (a GitHub rule that changes, or a product
+# release published meanwhile, shows up as one).
 # What the comparison can see: the latest release at the start and at the end of the run, not
 # in between (a helper release that held it for a moment and gave it back is not seen). A run
 # that is cancelled (SIGINT, SIGTERM, SIGHUP) makes the same comparison on its way out, once
 # the gh call it is waiting for returns. SIGKILL, a lost runner or a cancellation that outlasts
 # its grace period cannot be trapped: nothing is checked then, and the next run's first
 # comparison is against whatever the latest release is by then.
-# A draft is never published by this script or by hand: a draft release made by an
-# interrupted gh create is deleted and the job run again (a release published by hand gets
-# GitHub's default for "latest", which is the helper taking the product's place).
+# A draft is never published by this script or by hand. A stable version's release created with
+# files and interrupted leaves a draft; it is deleted and the job run again (published by hand
+# it would get GitHub's default for "latest": the helper in the product's place). The channel
+# is created without files, as a published pre-release, so a draft channel is not something
+# this script makes: it is refused the same way.
 #
 # Every release command names the repository (--repo): the checkout this runs in is the
 # private repository, whose releases are the wrong place.
@@ -107,11 +110,17 @@ release_state() {
   fi
 }
 
-# A draft is what an interrupted `gh release create` leaves: files uploaded, never published.
-# It is not resumed and not published by hand (GitHub's default would make it the latest
-# release): it is deleted, and the job run again.
+# A stable version's draft is what an interrupted `gh release create` leaves: files uploaded,
+# never published. It is not resumed and not published by hand (GitHub's default would make it
+# the latest release): it is deleted, and the job run again. A draft channel is unexpected
+# (the channel is created as a published pre-release without files): same answer.
 refuse_draft() {
-  echo "::error::$1 is a draft release in $DIST_REPO, left by an interrupted run. Delete it and run the job again: gh release delete $1 --repo $DIST_REPO --yes. Do not publish it by hand." >&2
+  if [ "$1" = "$CHANNEL" ]; then
+    _why="a draft this job never creates (it creates the channel as a published pre-release)"
+  else
+    _why="a draft, left by an interrupted run"
+  fi
+  echo "::error::$1 is $_why in $DIST_REPO. Delete it and run the job again: gh release delete $1 --repo $DIST_REPO --yes. Do not publish it by hand." >&2
   exit 1
 }
 # The channel is checked first, before anything is created: a draft channel would be treated

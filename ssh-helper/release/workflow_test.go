@@ -112,26 +112,31 @@ func TestWorkflowKeepsTheTwoSecretsApart(t *testing.T) {
 		}
 	}
 	mapping(sign, "SSH_HELPER_RELEASE_KEY", "SSH_HELPER_RELEASE_KEY")
-	mapping(pub, "GH_TOKEN", "DIST_PUBLISH_TOKEN")
+	mapping(pub, "GH_TOKEN", "SSH_HELPER_DIST_TOKEN")
 
+	// The product's repository secret is not read at all: a missing environment secret has to
+	// fail the job, not fall back to a token that the whole repository can read.
+	if strings.Contains(d.all, "DIST_PUBLISH_TOKEN") {
+		t.Error("the workflow names DIST_PUBLISH_TOKEN, the product's repository secret")
+	}
 	// Every other use of `secrets.` in the file is one of those two lines.
 	for _, m := range regexp.MustCompile(`secrets\.[A-Za-z_]+`).FindAllString(d.all, -1) {
-		if m != "secrets.SSH_HELPER_RELEASE_KEY" && m != "secrets.DIST_PUBLISH_TOKEN" {
+		if m != "secrets.SSH_HELPER_RELEASE_KEY" && m != "secrets.SSH_HELPER_DIST_TOKEN" {
 			t.Errorf("the workflow references %s", m)
 		}
 	}
-	for _, name := range []string{"secrets.SSH_HELPER_RELEASE_KEY", "secrets.DIST_PUBLISH_TOKEN"} {
+	for _, name := range []string{"secrets.SSH_HELPER_RELEASE_KEY", "secrets.SSH_HELPER_DIST_TOKEN"} {
 		if n := strings.Count(d.all, name); n != 1 {
 			t.Errorf("%s is referenced %d times, want once", name, n)
 		}
 	}
 	for _, s := range d.steps {
-		if strings.Contains(s.text, "secrets.SSH_HELPER_RELEASE_KEY") && strings.Contains(s.text, "secrets.DIST_PUBLISH_TOKEN") {
+		if strings.Contains(s.text, "secrets.SSH_HELPER_RELEASE_KEY") && strings.Contains(s.text, "secrets.SSH_HELPER_DIST_TOKEN") {
 			t.Errorf("%q sees both secrets", s.name)
 		}
 		// Neither goes anywhere later steps read.
 		if strings.Contains(s.text, "GITHUB_ENV") || strings.Contains(s.text, "GITHUB_OUTPUT") {
-			for _, w := range []string{"DIST_PUBLISH_TOKEN", "SSH_HELPER_RELEASE_KEY", "GH_TOKEN"} {
+			for _, w := range []string{"SSH_HELPER_DIST_TOKEN", "SSH_HELPER_RELEASE_KEY", "GH_TOKEN"} {
 				if strings.Contains(s.text, w) {
 					t.Errorf("%q writes near %s to GITHUB_ENV or GITHUB_OUTPUT", s.name, w)
 				}
@@ -143,7 +148,7 @@ func TestWorkflowKeepsTheTwoSecretsApart(t *testing.T) {
 	// all, and none of the names the two steps use.
 	check := func(where, env string) {
 		t.Helper()
-		for _, w := range []string{"secrets.", "SSH_HELPER_RELEASE_KEY", "GH_TOKEN", "DIST_PUBLISH_TOKEN"} {
+		for _, w := range []string{"secrets.", "SSH_HELPER_RELEASE_KEY", "GH_TOKEN", "SSH_HELPER_DIST_TOKEN"} {
 			if strings.Contains(env, w) {
 				t.Errorf("%s env mentions %s:\n%s", where, w, env)
 			}
