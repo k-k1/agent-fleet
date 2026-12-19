@@ -701,9 +701,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 # `app.disableAutoupdates` in ~/.kiro/settings/cli.json, so it is held at runtime (the
 # entrypoint re-pins it on every start, plus the per-kind ensureSettings). Unlike copilot's
 # COPILOT_AUTO_UPDATE, a build ENV cannot stop it.
-ARG KIRO_VERSION=3.11.0
-ARG KIRO_SHA256_X64=b150fa90ac489d9654367bad9eb27f35163265768c51694e338b190ab4ae6d6d
-ARG KIRO_SHA256_ARM64=4d2357c51f96bb5813e28e871b455beb9b450337d380dd437916217c2ab8245d
+ARG KIRO_VERSION=3.13.0
+ARG KIRO_SHA256_X64=19440f0d36c9812a8707687c57f35bce4568d2d4cec5ef7d2e078c89f8b77cd4
+ARG KIRO_SHA256_ARM64=cdb6f2963c436e84bac844c43d84d350d918620f1caf14a31cc3abf5a268ec6e
 # Muse Code (kind="muse", ADR 0095 decision 8). Proprietary, so it is not in the distributed
 # image (BAKE_AGENT_CLIS=0 by default; the reasons are under "Distribution knobs" above and in
 # NOTICE). The default path is the per-user on-demand install (workspace-agent install-muse),
