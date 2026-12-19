@@ -85,7 +85,9 @@ Control Plane の任意の設定が 2 つあります。どちらも `1.4.0` の
 | ECS | `30-ingress` スタックの `SshHelperMin` と `SshHelperLatest` パラメーターです（[Workspace SSH を有効にする](../aws-ecs/options.ja.md#workspace-ssh-を有効にする)）。空なら、タスクには何も加わりません。 |
 | Docker Compose | `.env` の `AF_SSH_HELPER_MIN` または `AF_SSH_HELPER_LATEST` のコメントを外して値を入れ、`docker compose up -d` で Control Plane を再作成します。 |
 | AWS EC2 single | インスタンス上の `.env`（`/srv/agent-fleet/current/.env`）に、Docker Compose と同様に書きます。テンプレートには、このためのパラメーターがありません。 |
-| Kubernetes | オーバーレイの `cp.env` の該当行のコメントを外して値を入れ、Control Plane をロールアウトします。 |
+| Kubernetes | オーバーレイの `cp.env` の該当行のコメントを外して値を入れ、`kubectl apply -k <オーバーレイ>` でオーバーレイをもう一度適用し、Control Plane のロールアウトが終わるまで待ちます。ロールアウトの再起動だけでは足りません。オーバーレイは ConfigMap を内容に応じた名前で生成するため、あらためて適用しないと、Deployment が変更後の `cp.env` を参照しません。 |
 | ネイティブパッケージ | `af` ランチャーの環境にエクスポートします。設定されていれば、ランチャーが Control Plane に渡します。 |
 
-セマンティックバージョンでない値の扱いは、場所によって違います。Control Plane は警告をログに出して値を無視します（`AF_SSH_HELPER_MIN` なら最低バージョンを設けず、`AF_SSH_HELPER_LATEST` なら何も案内しません）。そのため、打ち間違えてもメンバーが拒否されることはありませんが、設定の効果もありません。書式を確認して、スタックの操作を拒否するのは ECS スタックだけです。ほかの場所では、設定したのに効果がないように見えるときは、再起動したあとの Control Plane のログを確認してください。書式が正しいだけで高すぎる `AF_SSH_HELPER_MIN` は、どこでも検出されず、それより古いメンバーをすべて拒否します（[Workspace SSH リファレンス](../../ref/workspace-ssh.ja.md#環境変数)）。
+Control Plane は、値を 1 つの変数ごとに扱います（一方が不正でも、もう一方には影響しません）。前後の空白を取り除いたあと、主・副・パッチの数値がそれぞれ 64 ビットに収まる厳密なセマンティックバージョンだけを受け付けます。それ以外は警告をログに出して無視するため、`AF_SSH_HELPER_MIN` なら最低バージョンを設けず、`AF_SSH_HELPER_LATEST` なら何も案内しません。バージョンではない打ち間違いは、誰も拒否せず、何も起こしません。一方、前後に空白のある正しいバージョンは、警告なしでそのまま有効になります。書式を確認するのは ECS スタックだけで、確認するのは構文だけです。空白は拒否しますが、64 ビットを超える数値（桁を間違えた場合など）は通り、Control Plane が警告を出して無視します。ほかの場所の場合や、この場合は、設定したのに効果がないように見えたら、再起動したあとの Control Plane のログを確認してください。
+
+書式が正しいだけで高すぎる `AF_SSH_HELPER_MIN` は、どこでも検出されません。それより古いヘルパーをすべて拒否し、公開済みの最新のヘルパーより高い場合は、`update` でも先に進めません。運用者が設定を下げるか削除して、もう一度反映する必要があります（Kubernetes では `kubectl apply -k` を実行し、ロールアウトの完了を待ちます）。[Workspace SSH リファレンス](../../ref/workspace-ssh.ja.md#環境変数)も参照してください。

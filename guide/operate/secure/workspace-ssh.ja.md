@@ -30,7 +30,7 @@ Workspace SSH を使うと、メンバーは Control Plane 経由の HTTPS で�
 | ECS | `30-ingress` スタックを `Ssh=on` でデプロイします（[Workspace SSH を有効にする](../aws-ecs/options.ja.md#workspace-ssh-を有効にする)）。公開 URL は常に `https` です。 |
 | Docker Compose | `.env` の `AF_SSH=1` のコメントを外し、`docker compose up -d` で Control Plane を再作成します。公開 URL は `https` のアドレスである必要があるため、Control Plane は TLS プロキシの背後に置きます。 |
 | AWS EC2 single | インスタンス上の `.env`（`/srv/agent-fleet/current/.env`）に、Docker Compose と同様に `AF_SSH=1` を設定します。テンプレートには、このためのパラメーターがありません。公開 URL は `https://<Fqdn>` です。 |
-| Kubernetes | オーバーレイの `cp.env` の `AF_SSH=1` のコメントを外し、Control Plane をロールアウトします。 |
+| Kubernetes | オーバーレイの `cp.env` の `AF_SSH=1` のコメントを外し、`kubectl apply -k <オーバーレイ>` でオーバーレイをもう一度適用し、ロールアウトの完了を待ちます（再起動だけでは、古い `cp.env` のままです）。 |
 | ネイティブパッケージ | `af` ランチャーの環境に `AF_SSH=1` をエクスポートします。 |
 
 Control Plane の任意の設定が 2 つ、`AF_SSH_HELPER_MIN` と `AF_SSH_HELPER_LATEST` があります。設定しない限り空で、通常はどちらも設定しません。デプロイメントごとの設定場所（ECS では `SshHelperMin` と `SshHelperLatest` パラメーター）と、最低バージョンを上げるときの注意は、[SSH ヘルパーを配布して更新する](../run/ssh-helper.ja.md#agent-fleet-が受け付けるヘルパーのバージョンを伝える)にあります。

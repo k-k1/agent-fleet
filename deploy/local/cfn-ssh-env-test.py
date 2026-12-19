@@ -17,6 +17,8 @@ template's Rules, Conditions and the CP task's Environment and fails when
   - SshHelperMin / SshHelperLatest do not default to empty, emit a variable while empty, do not
     deliver a valid semantic version verbatim into AF_SSH_HELPER_MIN / AF_SSH_HELPER_LATEST (each
     into its own variable only), or move any other CP environment entry;
+  - the Control Plane's Go sources mention an AF_SSH* variable that no row below covers (a new
+    operator setting added to the CP alone, so no template would carry it);
   - their AllowedPattern is missing, differs from the CP's own semantic-version expression
     (control-plane/ssh_helper.go sshSemverRE, read from the source here), or lets a malformed
     value through. The CP only logs and ignores such a value, so without the pattern a typo
@@ -53,6 +55,8 @@ SSH_PARAMS = {"SshHelperMin": "AF_SSH_HELPER_MIN", "SshHelperLatest": "AF_SSH_HE
 SEMVER_OK = ("1.2.3", "0.0.0", "10.20.30", "1.4.0-rc.1", "1.4.0-alpha-1", "1.4.0+build.5", "1.4.0-rc.1+b-2")
 SEMVER_BAD = ("v1.2.3", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.3-", "1.2.3-01", "1.2.3+", "1.2.x",
               "latest", "1.2.3 ", " 1.2.3", "1.2.3\n", "1,2,3", ">=1.2.3", "off", "1")
+# AF_SSH* names the CP mentions that an operator never sets (none today).
+NOT_OPERATOR = ()
 # Never operator-set on the CP: the CP sets them on each Workspace runtime, or the Agent defaults them.
 WORKSPACE_SIDE = ("AF_WS_SSH", "AF_WS_INCARNATION", "AF_WS_SSHD", "AF_WS_SSH_DIR")
 
@@ -146,8 +150,23 @@ def check(tpl):
     return fails
 
 
-def check_go():
+def cp_ssh_vars(extra=""):
+    """Every AF_SSH* name the Control Plane's non-test Go sources mention (extra: a source to add)."""
+    names = set(re.findall(r"\bAF_SSH[A-Z0-9_]*\b", extra))
+    for d, _, files in os.walk(os.path.join(ROOT, "control-plane")):
+        for f in files:
+            if f.endswith(".go") and not f.endswith("_test.go"):
+                names |= set(re.findall(r"\bAF_SSH[A-Z0-9_]*\b", open(os.path.join(d, f)).read()))
+    return names
+
+
+def check_go(extra=""):
     fails = []
+    # A variable the CP reads that no row here covers is one the templates forgot.
+    known = {v for v, _ in SWITCHES.values()} | set(SSH_PARAMS.values()) | set(NOT_OPERATOR)
+    for var in sorted(cp_ssh_vars(extra) - known):
+        fails.append("the Control Plane mentions %s, which no template wires: add it to SSH_PARAMS (and to "
+                     "30-ingress.yaml and the other templates), or to NOT_OPERATOR if nobody sets it" % var)
     for fname, needle in (("ssh_signin.go", 'envx.Or("AF_SSH", "") == "1"'),
                           ("ssh_helper.go", 'envx.Or("AF_SSH_HELPER_MIN", "")'),
                           ("ssh_helper.go", 'envx.Or("AF_SSH_HELPER_LATEST", "")')):
@@ -240,7 +259,13 @@ def main():
             "Assertions": [{"Assert": {"!Equals": ["a", "b"]}, "AssertDescription": "x"}]}}),
         "parameter removed": lambda t: t["Parameters"].pop("Ssh"),
     }
+    # A new operator variable added to the CP alone (no row, no template) must fail.
+    if not check_go(extra='x := envx.Or("AF_SSH_HELPER_FOO", "")'):
+        fails.append("positive control 'new AF_SSH* variable in the CP only' was not caught")
+    controls["new AF_SSH* variable in the CP only"] = None
     for name, m in controls.items():
+        if m is None:
+            continue
         t = copy.deepcopy(tpl)
         m(t)
         try:
