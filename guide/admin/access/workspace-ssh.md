@@ -24,7 +24,7 @@ The setting appears only when the deployment administrator has turned Workspace 
 2. Find the "**Workspace SSH**" section below the allowed networks.
 3. Check "**Allow members to connect to their own Workspace over SSH**" and press "**Save**".
 
-Members then install the helper and sign in themselves ([Connect to your workspace over SSH](../../user/workspace/ssh.md)). Nothing changes for a member until they do. Give them the helper's install command, which your deployment administrator provides.
+Members then install the helper and sign in themselves ([Connect to your workspace over SSH](../../user/workspace/ssh.md)). Nothing changes for a member until they do. The Console shows each member the helper's install command, under Settings → Outside access → MCP tokens & apps, "**Install the helper**". There is nothing to hand out.
 
 ## Turn it off
 
@@ -83,5 +83,5 @@ On a PC that your organization manages (Microsoft Entra, Intune), add the member
 
 - The Console does not show the idle-stop hold in the idle-stop outlook, and an administrator cannot revoke one member's device. A member revokes their own in the Console or with `af-ssh-helper logout`; you can turn the switch off or remove the member.
 - The Console has no action to approve a changed workspace host key. While a changed key is held, that member's new connections are refused.
-- The Console does not show the helper's install command, so you pass it to members yourself.
+- The install command the Console shows carries the helper's channel address, which the Control Plane reports. A deployment that mirrors the helper's files sets that address with `AF_SSH_HELPER_INSTALL_URL` ([Install the helper](../../operate/run/ssh-helper.md#a-deployment-that-mirrors-the-files)); otherwise it is the project's own channel.
 - It does not end processes a client started.

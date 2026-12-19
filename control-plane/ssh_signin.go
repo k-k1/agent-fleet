@@ -76,12 +76,13 @@ const (
 
 // sshSigninSwitches is the process environment the sign-in reads at construction.
 type sshSigninSwitches struct {
-	on     bool            // AF_SSH == "1"
-	helper sshHelperPolicy // AF_SSH_HELPER_MIN, AF_SSH_HELPER_LATEST
+	on      bool            // AF_SSH == "1"
+	helper  sshHelperPolicy // AF_SSH_HELPER_MIN, AF_SSH_HELPER_LATEST
+	channel string          // AF_SSH_HELPER_INSTALL_URL as set; the device routes validate it
 }
 
 func sshSigninSwitchesFromEnv() sshSigninSwitches {
-	return sshSigninSwitches{on: envx.Or("AF_SSH", "") == "1", helper: sshHelperPolicyFromEnv()}
+	return sshSigninSwitches{on: envx.Or("AF_SSH", "") == "1", helper: sshHelperPolicyFromEnv(), channel: envx.Or(sshHelperChannelEnv, "")}
 }
 
 type sshSigninAPI struct {
@@ -97,6 +98,7 @@ type sshSigninAPI struct {
 	exch      *rateLimiter
 	lastPrune atomic.Int64
 	helper    sshHelperPolicy
+	channel   string
 }
 
 // sshOrigin normalises the public base URL to the https origin a browser sends: an ASCII host
@@ -141,7 +143,7 @@ func newSSHSigninAPI(cfg config) *sshSigninAPI {
 
 func newSSHSigninAPIWith(cfg config, sw sshSigninSwitches) *sshSigninAPI {
 	m := cfg.mgr
-	a := &sshSigninAPI{mgr: m, now: time.Now, brand: cfg.brand, helper: sw.helper,
+	a := &sshSigninAPI{mgr: m, now: time.Now, brand: cfg.brand, helper: sw.helper, channel: sw.channel,
 		pages:  newRateLimiter(sshPagesPerHour, time.Hour, 10000),
 		allows: newRateLimiter(sshAllowsPerHour, time.Hour, 10000),
 		exch:   newRateLimiter(sshExchangesPerHour, time.Hour, 10000)}
@@ -161,7 +163,7 @@ func registerSSHSigninRoutes(mux *http.ServeMux, cfg config) *sshSigninAPI {
 	rel := newSSHRelayAPI(a.mgr, a.origin, a.served, a.now)
 	rel.helper = a.helper
 	rel.mount(mux)
-	registerSSHDeviceRoutes(mux, cfg, a.now)
+	registerSSHDeviceRoutes(mux, cfg, a.now, a.channel)
 	return a
 }
 
@@ -959,12 +961,12 @@ func sshHelperOldPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-// sshRoutesOff reports whether p is a route of the SSH sign-in or of the member's devices, which
-// answer 404 while the deployment does not serve SSH. Judged on the cleaned path, as the route
-// table would read it.
+// sshRoutesOff reports whether p is a route of the SSH sign-in or of the member's devices and
+// install command, which answer 404 while the deployment does not serve SSH. Judged on the cleaned
+// path, as the route table would read it.
 func sshRoutesOff(p string) bool {
 	p = path.Clean(p)
-	return p == sshLoginPath || p == sshLoginAllow || p == sshDevicesPath || strings.HasPrefix(p, sshDevicesPath+"/")
+	return p == sshLoginPath || p == sshLoginAllow || p == sshDevicesPath || p == sshHelperInstallPath || strings.HasPrefix(p, sshDevicesPath+"/")
 }
 
 // sshLoginTooOld reports whether a GET of the sign-in page comes from a helper the policy refuses.

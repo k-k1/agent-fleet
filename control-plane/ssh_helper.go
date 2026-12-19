@@ -14,6 +14,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -42,7 +44,101 @@ const (
 	sshHelperPerDeviceHour = 30
 
 	sshDevicesPath = "/api/ssh/devices"
+
+	// sshHelperInstallPath is the Console's lookup of the channel URL its install command needs.
+	sshHelperInstallPath = "/api/ssh/helper"
+
+	// sshHelperChannelEnv is the operator's override of the channel URL the Console shows. It is
+	// deliberately not the installer's own channel variable (see ssh-helper/install/install.sh): that
+	// one is read in the member's shell and tells the installer where to download from, while this
+	// one is read by the Control Plane and only decides which address is written into the command
+	// the member copies. They are set in different places, and one name for both would invite
+	// setting the wrong one.
+	sshHelperChannelEnv = "AF_SSH_HELPER_INSTALL_URL"
+
+	// sshHelperDefaultChannel is the project's own channel, a fixed release of the public
+	// distribution repository (ADR 0152, "Helper releases and installers").
+	sshHelperDefaultChannel = "https://github.com/k-k1/agent-fleet-dist/releases/download/ssh-helper-channel"
+
+	sshChannelMaxLen = 512
 )
+
+// sshChannelRE is the whole of what a channel URL may be: https, a plain host with an optional
+// port, and path segments of unreserved characters. The value is pasted unquoted into a shell
+// command, so anything either shell treats specially (quotes, `$`, backtick, `;`, `&`, `|`, `<`,
+// `>`, `,`, brackets, spaces) is refused here rather than escaped there.
+var sshChannelRE = regexp.MustCompile(`^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~-]+)*$`)
+
+// normalizeSSHChannelURL returns raw without surrounding spaces and trailing slashes, or says why
+// it cannot be a channel URL. The installers append "/install.sh" themselves, so a trailing slash
+// would otherwise read as a double one.
+func normalizeSSHChannelURL(raw string) (string, error) {
+	v := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if len(v) > sshChannelMaxLen {
+		return "", errors.New("longer than 512 bytes")
+	}
+	if !sshChannelRE.MatchString(v) {
+		return "", errors.New("not a plain https URL (https, a host, an optional port and a path of letters, digits and . _ ~ - only)")
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Hostname() == "" {
+		return "", errors.New("not a URL")
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("the port is out of range")
+		}
+	}
+	if !sshChannelHostOK(u.Hostname()) {
+		return "", errors.New("the host is not a DNS name or a dotted-decimal IPv4 address")
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return "", errors.New("the path has a dot segment")
+		}
+	}
+	return v, nil
+}
+
+var sshDNSLabelRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
+
+// sshChannelHostOK holds a host to what every client reads the same way: DNS labels of 1 to 63
+// letters, digits and inner hyphens (so no empty label and no label edged by a hyphen), or an IPv4
+// address in its canonical dotted-decimal form. A host whose last label starts with a digit is read
+// as a number by curl and by browsers (`127.1`, `2130706433`, `0x7f.1` all mean 127.x), so it must
+// be the canonical form or it is refused; no real top-level domain starts with a digit.
+func sshChannelHostOK(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, l := range labels {
+		if len(l) > 63 || !sshDNSLabelRE.MatchString(l) {
+			return false
+		}
+	}
+	if last := labels[len(labels)-1]; last[0] >= '0' && last[0] <= '9' {
+		a, err := netip.ParseAddr(host)
+		return err == nil && a.Is4() && a.String() == host
+	}
+	return true
+}
+
+// resolveSSHHelperChannel is the channel URL for an operator's raw setting: the project's own when
+// it is unset, and also when it is malformed. Never a URL that is not https. The warning names the
+// setting and a fixed reason and never the value: a mirror URL mistyped with credentials or a token
+// in it must not reach the log.
+func resolveSSHHelperChannel(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return sshHelperDefaultChannel
+	}
+	v, err := normalizeSSHChannelURL(raw)
+	if err != nil {
+		log.Printf("WARNING: %s is not usable (%v): the project's own channel is shown instead", sshHelperChannelEnv, err)
+		return sshHelperDefaultChannel
+	}
+	return v
+}
 
 func sshLogoutMessage(origin, device, nonce string, expires int64) []byte {
 	return sshSignedMessage(sshLogoutPrefix, origin, "POST "+sshLogoutPath, device, nonce, expires)
@@ -425,13 +521,17 @@ type sshDevicesWire struct {
 // write gate. Every call is scoped to the membership the session resolved: a device of anyone
 // else is a 404, the same answer as for one that does not exist.
 type sshDevicesAPI struct {
-	mgr    *manager
-	now    func() time.Time
-	served func() bool
+	mgr     *manager
+	now     func() time.Time
+	served  func() bool
+	channel string // the channel URL the Console's install command uses, validated by the constructor
 }
 
-func registerSSHDeviceRoutes(mux *http.ServeMux, cfg config, now func() time.Time) {
-	d := &sshDevicesAPI{mgr: cfg.mgr, now: now, served: cfg.mgr.sshRelayServed}
+// registerSSHDeviceRoutes mounts the Console's SSH routes. channel is the operator's raw
+// AF_SSH_HELPER_INSTALL_URL (empty is unset): it is resolved and validated here, once, so whatever
+// a caller passes, the route can only serve the project's channel or a value that passed the check.
+func registerSSHDeviceRoutes(mux *http.ServeMux, cfg config, now func() time.Time, channel string) {
+	d := &sshDevicesAPI{mgr: cfg.mgr, now: now, served: cfg.mgr.sshRelayServed, channel: resolveSSHHelperChannel(channel)}
 	d.mount(mux)
 }
 
@@ -439,6 +539,20 @@ func (d *sshDevicesAPI) mount(mux *http.ServeMux) {
 	a := memberAuth{d.mgr}
 	mux.HandleFunc("GET "+sshDevicesPath, d.gate(a.withMembership(d.list)))
 	mux.HandleFunc("DELETE "+sshDevicesPath+"/{id}", d.gate(a.withMembership(d.revoke)))
+	mux.HandleFunc("GET "+sshHelperInstallPath, d.gate(a.withMembership(d.install)))
+}
+
+// sshHelperInstallWire is what the Console needs to write the install command: the channel URL
+// that serves install.sh and install.ps1. Nothing else rides on it.
+type sshHelperInstallWire struct {
+	ChannelURL string `json:"channel_url"`
+}
+
+// install answers the channel URL to a signed-in member. The value is the deployment's, the same
+// for everyone, and public in effect (the guide prints it), but it sits behind the session like
+// the device list so that an unauthenticated probe cannot tell a mirror from the default.
+func (d *sshDevicesAPI) install(w http.ResponseWriter, _ *http.Request, _ store.Identity, _ store.MembershipView) {
+	writeJSON(w, http.StatusOK, sshHelperInstallWire{ChannelURL: d.channel})
 }
 
 // gate answers 404 for a deployment that does not serve SSH, before the session is looked at.
