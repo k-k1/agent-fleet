@@ -66,7 +66,7 @@ Events it can watch include checks finishing, a merge conflict, the pull request
 | `pr.checks.failing` | Sends one notice per head commit after a failure while other checks are still running. The notice lists the failures detected so far. |
 | `pr.checks.failed` and `pr.checks.completed` | Send the final result after all checks finish. |
 
-The wildcard `pr.checks.*` includes the early failure, so an existing wildcard watch can receive one extra notice per head. With the default `until: first`, it ends on the early failure. For the final result only, use `pr.checks.completed` and `pr.checks.failed` explicitly. Use `until: deadline` for both the early notice and the final result. Automatic PR feedback reports failures after all checks finish.
+The wildcard `pr.checks.*` includes the early failure, so an existing wildcard watch can receive one extra notice per head. With the default `until: first`, it ends on the early failure. To wait for the CI result, name `pr.checks.completed` and `pr.checks.failing` with the default `until: first`: it ends on a pass when every check finishes, or on the first failure without waiting for the rest. For the final result only, use `pr.checks.completed` and `pr.checks.failed` explicitly. Use `until: deadline` only when you want both the early notice and the final result. Automatic PR feedback reports failures after all checks finish.
 
 ### Delivery and deduplication
 
