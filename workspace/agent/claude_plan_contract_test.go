@@ -215,6 +215,9 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		return ""
 	}
 	first := openCall("first", "")
+	// The first rendered frame can precede the dialog's key handler. Leave the
+	// dialog up through a render before testing how a waiting plan takes Escape.
+	time.Sleep(time.Second)
 	rejectedAt := time.Now()
 	if out, err := tmuxx.Cmd("send-keys", "-t", tn, "Escape").CombinedOutput(); err != nil {
 		t.Fatalf("reject: %v: %s", err, out)
