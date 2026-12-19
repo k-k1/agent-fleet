@@ -790,3 +790,26 @@ func TestPlainCauseDropsWhatThePeerWrote(t *testing.T) {
 		t.Errorf("control characters survive: %q", got)
 	}
 }
+
+// A GOAWAY that is not retried is still the peer's text: the code stays, its debug text goes, and
+// a "Location header" inside it does not make the error look like a redirect.
+func TestUpdateFinalErrorsDropWhatThePeerWrote(t *testing.T) {
+	for _, text := range []string{
+		"http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=PROTOCOL_ERROR, debug=\"diagnostic marker\"",
+		"http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=PROTOCOL_ERROR, debug=\"failed to parse Location header\\x1b[31m\"",
+	} {
+		ctx := context.Background()
+		if isHTTP2Reset(errors.New(text)) {
+			t.Fatalf("%q was taken for a reset", text)
+		}
+		err := classifyTransport(ctx, errors.New(text))
+		var nf *netFailure
+		if errors.As(err, &nf) {
+			t.Fatalf("%q was retried", text)
+		}
+		want := "http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=PROTOCOL_ERROR"
+		if err.Error() != want {
+			t.Errorf("final text = %q, want %q", err.Error(), want)
+		}
+	}
+}

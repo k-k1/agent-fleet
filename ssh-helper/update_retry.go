@@ -159,7 +159,7 @@ var urlText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S*`)
 // addresses first: Go puts the redirect target into the error for a Location header it cannot
 // parse, and a CDN's target carries a signed query that must not reach a terminal or a log.
 func finalFailure(err error) error {
-	msg := err.Error()
+	msg := dropPeerText(err.Error())
 	if strings.Contains(msg, "Location header") {
 		return errors.New("the update server sent a redirect that cannot be followed")
 	}
@@ -265,16 +265,21 @@ func causeText(err error) string {
 // goAwayDebug is the free text a server may put into a GOAWAY frame; it is the peer's to write.
 var goAwayDebug = regexp.MustCompile(`, debug=.*$`)
 
-// scrubAddresses also drops what the peer wrote itself and keeps the line a single line: a
-// GOAWAY's debug text, and any control character, never reach the terminal.
-func scrubAddresses(text string) string {
+// dropPeerText removes what the peer wrote itself, whether the error is retried or final: a
+// GOAWAY's debug text, and every control character, so that the text stays one plain line.
+func dropPeerText(text string) string {
 	text = goAwayDebug.ReplaceAllString(text, "")
-	text = strings.Map(func(r rune) rune {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return '?'
 		}
 		return r
 	}, text)
+}
+
+// scrubAddresses removes the peer's own text and then every address form.
+func scrubAddresses(text string) string {
+	text = dropPeerText(text)
 	for _, re := range []*regexp.Regexp{ipv6Port, ipv4Port, ipv6Bare, hostPort} {
 		text = re.ReplaceAllString(text, "<address>")
 	}
