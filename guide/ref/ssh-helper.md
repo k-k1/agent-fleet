@@ -36,7 +36,7 @@ A `--flag` may come before or after the origin.
 | 3 | Not signed in, nothing pinned, the device key cannot be used, or (`trust`) the Workspace's host key is still being checked after the wait. |
 | 4 | The server answered and refused. |
 | 5 | The helper is older than the server accepts. |
-| 6 | The server could not be reached. |
+| 6 | The server could not be reached. `update` also uses 6 when it gives up after its four attempts, even when the server only answered with an error such as 503 (see [Updates](#updates)). |
 
 ## Output
 
@@ -88,6 +88,8 @@ An origin has one device and one pin. `HostKeyAlias` is `af-ssh-<host>-<hash of 
 ## Updates
 
 A release build carries a release public key and a channel address, set when it is built. `update` fetches `manifest.json` and `manifest.json.sig`, verifies the ed25519 signature over `af-ssh-helper-release/v1`, a line feed and the exact manifest bytes, refuses a version that is not newer, downloads the file for its OS and architecture, checks its size and SHA-256, and replaces the program. On Unix it renames the new file into place. On Windows it renames the running file to `.old` and removes it at the next start.
+
+`update` tries each request again (the manifest, its signature and the file) when the connection breaks or times out, when the body stops halfway, or when the server answers 408, 429 or 5xx (500 to 599): up to four attempts in all, waiting 2, 4 and 6 seconds in between, like the installers (`AF_SSH_HELPER_RETRY_DELAY` is the first wait in seconds, a whole number from 0 to 999). Only network failures are retried. Any other answer (a 404 or another 4xx), an untrusted certificate, a redirect that is not `https` or cannot be followed, a body that comes back compressed and every failed check (size, SHA-256, signature, version) are final. The helper asks for plain (uncompressed) answers, so it cannot update from a mirror that compresses them anyway. A download that is tried again starts from the beginning into a new file, so only a complete file that passed the size and SHA-256 checks is ever installed. Every request has its own time limit, 30 seconds for the manifest and its signature and 10 minutes for the file. With the default delays, the downloads and the waits between attempts add up to about 45 minutes at most; a larger `AF_SSH_HELPER_RETRY_DELAY` lengthens only the waits (at 999, the three waits before one request's last attempt take about 100 minutes). Ctrl-C stops a download and the wait between attempts. It does not shorten the wait for another update's lock, which is at most one minute. When the attempts are used up the exit status is 6 and the message says what happened in plain words, for example `cannot fetch the release manifest: the release host closed the connection (4 attempts); running update again usually works`. For a network failure the system's own text follows on a second line (`details: …`), without addresses: IP addresses, host names with a port and the name that was looked up are left out. A failure that is only an HTTP answer, such as `the release host answered 503`, has no second line.
 
 `AF_SSH_HELPER_UPDATE_URL` overrides the channel (an `https` address of `manifest.json`). A build without a release key does not update, and neither does a development build. `update` refuses when the installed file differs from how it was when the process started.
 

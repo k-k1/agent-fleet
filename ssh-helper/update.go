@@ -112,36 +112,61 @@ func (a *app) updateHTTP() *http.Client {
 		Timeout: downloadTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if req.URL.Scheme != "https" || len(via) > 5 {
-				return errors.New("refusing a redirect that is not https")
+				return errRefusedRedirect
 			}
 			return nil
 		},
 	}
 }
 
-// fetchLimited GETs an https URL and reads at most max bytes; one byte more is an error.
+// identity asks for the bytes as they are. Without it Go requests gzip itself and decodes the
+// answer on the way, and then a decoder that stops on a damaged stream and a connection that
+// ended early both read as "unexpected EOF", though only the second is the network's. The signed
+// manifest and the checksum are over the plain bytes anyway: an answer that comes back compressed
+// anyway fails them, and that is final.
+func identity(req *http.Request) { req.Header.Set("Accept-Encoding", "identity") }
+
+// errRefusedRedirect is what the client's redirect policy returns. It is final: a redirect away
+// from https is not a flaky network.
+var errRefusedRedirect = errors.New("refusing a redirect that is not https")
+
+// fetchLimited GETs an https URL and reads at most max bytes; one byte more is an error. A
+// transport failure or a 408, 429 or 5xx answer is tried again (see withRetry); every other
+// failure is final.
 func (a *app) fetchLimited(ctx context.Context, rawURL string, max int64, timeout time.Duration) ([]byte, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != "https" {
 		return nil, errors.New("the update address must be https")
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	var data []byte
+	err = a.withRetry(ctx, func() error {
+		var err error
+		data, err = a.fetchOnce(ctx, rawURL, max, timeout)
+		return err
+	})
+	return data, err
+}
+
+// fetchOnce is one attempt at fetchLimited, with its own timeout.
+func (a *app) fetchOnce(ctx context.Context, rawURL string, max int64, timeout time.Duration) ([]byte, error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
+	identity(req)
 	resp, err := a.updateHTTP().Do(req)
 	if err != nil {
-		return nil, stripURL(err)
+		return nil, classifyTransport(ctx, stripURL(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the update server answered %d", resp.StatusCode)
+		return nil, statusFailure("the update server", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
-		return nil, err
+		return nil, classifyTransport(ctx, err)
 	}
 	if int64(len(data)) > max {
 		return nil, errors.New("the update server's answer is too large")
@@ -216,6 +241,10 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	}
 	tmp, err := a.download(ctx, f, filepath.Dir(a.exe), a.exe)
 	if err != nil {
+		var nf *netFailure
+		if errors.As(err, &nf) {
+			return failf(exitNetwork, "%v", err)
+		}
 		return failf(exitFailed, "%v", err)
 	}
 	// Two updates may run at once, from different channels. Whoever installs second must find the
@@ -239,21 +268,42 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 }
 
 // download fetches a release file next to the binary and returns its path once size and SHA-256
-// match the signed manifest. Nothing that fails either check is left on disk.
+// match the signed manifest. Nothing that fails either check is left on disk. A transport failure
+// is tried again from byte zero into a new temporary file: no attempt resumes another, and only a
+// complete, verified file is ever returned.
 func (a *app) download(ctx context.Context, f releaseFile, dir, like string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
+	var name string
+	err := a.withRetry(ctx, func() error {
+		var err error
+		name, err = a.downloadOnce(ctx, f, dir, like)
+		return err
+	})
+	if err != nil {
+		var nf *netFailure
+		if errors.As(err, &nf) {
+			return "", fmt.Errorf("cannot download the update: %w", err)
+		}
+		return "", err
+	}
+	return name, nil
+}
+
+// downloadOnce is one attempt at download, with its own timeout.
+func (a *app) downloadOnce(ctx context.Context, f releaseFile, dir, like string) (string, error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, f.URL, nil)
 	if err != nil {
 		return "", err
 	}
+	identity(req)
 	resp, err := a.updateHTTP().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("cannot download the update: %w", stripURL(err))
+		return "", downloadFailure(classifyTransport(ctx, stripURL(err)))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("the download server answered %d", resp.StatusCode)
+		return "", statusFailure("the download server", resp.StatusCode)
 	}
 	if resp.ContentLength > f.Size {
 		return "", errors.New("the download is larger than the manifest says")
@@ -264,23 +314,27 @@ func (a *app) download(ctx context.Context, f releaseFile, dir, like string) (st
 	}
 	name := tmp.Name()
 	ok := false
+	// Close before Remove: Windows will not delete a file that is still open. A deferred close
+	// also covers a panic while reading.
 	defer func() {
 		if !ok {
+			_ = tmp.Close()
 			_ = os.Remove(name)
 		}
 	}()
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, f.Size+1))
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(readTagged{resp.Body}, f.Size+1))
 	if err != nil {
-		tmp.Close()
-		return "", fmt.Errorf("the download was interrupted: %w", err)
+		var rf *readFailure
+		if errors.As(err, &rf) {
+			return "", downloadFailure(classifyTransport(ctx, rf.err))
+		}
+		return "", fmt.Errorf("cannot write the download: %w", err)
 	}
 	if n != f.Size {
-		tmp.Close()
 		return "", fmt.Errorf("the download is %d bytes, the manifest says %d", n, f.Size)
 	}
 	if hex.EncodeToString(h.Sum(nil)) != strings.ToLower(f.SHA256) {
-		tmp.Close()
 		return "", errors.New("the download's checksum does not match the manifest; refusing to install it")
 	}
 	mode := os.FileMode(0o755)
@@ -288,7 +342,6 @@ func (a *app) download(ctx context.Context, f releaseFile, dir, like string) (st
 		mode = fi.Mode().Perm() | 0o111
 	}
 	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
@@ -296,6 +349,16 @@ func (a *app) download(ctx context.Context, f releaseFile, dir, like string) (st
 	}
 	ok = true
 	return name, nil
+}
+
+// downloadFailure names the step for a final failure; a network failure is named once the
+// attempts are used up, in download.
+func downloadFailure(err error) error {
+	var nf *netFailure
+	if errors.As(err, &nf) {
+		return err
+	}
+	return fmt.Errorf("cannot download the update: %w", err)
 }
 
 // sameProgram is true when two stats describe the same installed file, unchanged.
