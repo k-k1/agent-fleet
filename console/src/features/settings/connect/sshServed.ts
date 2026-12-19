@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { listSshDevices, type SshDevices } from "./connectApi.ts";
 import { isOk, type Reply } from "../api.ts";
 
@@ -18,14 +18,30 @@ export function isNotServed(res: unknown): boolean {
   return err?.code === "http_404";
 }
 
-// Deployment-wide and fixed for the life of the page, so a definite answer is kept. A failure
-// (CP starting, 5xx, offline) is not an answer and is asked again the next time.
+// Deployment-wide and normally fixed for the life of the page, so a definite answer is kept (and
+// replaced only by a later definite one). A failure (CP starting, 5xx, offline) is not an answer
+// and is asked again the next time.
 let served: boolean | null = null;
+// An answer that was neither the plain-text 404 nor a list: the tab stays, so it can say why.
+let probeFailed = false;
 let inflight: Promise<Reply<SshDevices> | null> | null = null;
 
+// What the rail shows is derived from the two above, and either can change after the first render
+// (a failed probe, then the tab's own load answers 404), so every subscriber is told.
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((l) => l());
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+};
+const snapshot = (): boolean | null => served ?? (probeFailed ? true : null);
+
 function remember(res: Reply<SshDevices> | null): void {
+  const before = snapshot();
   if (isNotServed(res)) served = false;
   else if (isOk(res) && Array.isArray(res.devices)) served = true;
+  else probeFailed = true;
+  if (snapshot() !== before) emit();
 }
 
 /** GET api/ssh/devices, with callers that overlap sharing one request. Use it for a first load;
@@ -40,6 +56,7 @@ export function fetchSshDevices(): Promise<Reply<SshDevices> | null> {
       },
       (e) => {
         inflight = null;
+        remember(null);
         throw e;
       },
     );
@@ -55,22 +72,12 @@ export function noteSshDevicesReply(res: Reply<SshDevices> | null): void {
 
 /** true = serve the tab, false = the deployment does not serve SSH, null = not known yet (the rail
  *  stays without the entry, so it never appears and then disappears). Any answer other than the
- *  plain-text 404 keeps the tab: it then reports its own failure instead of vanishing. */
+ *  plain-text 404 keeps the tab: it then reports its own failure instead of vanishing. The value
+ *  follows later answers too: a tab kept after a failed probe goes when its own load gets the 404. */
 export function useSshServed(): boolean | null {
-  const [ok, setOk] = useState<boolean | null>(served);
+  const v = useSyncExternalStore(subscribe, snapshot);
   useEffect(() => {
-    if (served !== null) {
-      setOk(served);
-      return;
-    }
-    let cancelled = false;
-    fetchSshDevices().then(
-      () => { if (!cancelled) setOk(served ?? true); },
-      () => { if (!cancelled) setOk(true); },
-    );
-    return () => {
-      cancelled = true;
-    };
+    if (served === null) fetchSshDevices().catch(() => {});
   }, []);
-  return ok;
+  return v;
 }

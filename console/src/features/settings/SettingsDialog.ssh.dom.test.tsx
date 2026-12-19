@@ -93,6 +93,23 @@ describe("Workspace SSH tab", () => {
     expect(railItem("ssh")).not.toBeNull();
   });
 
+  // The probe failed, so the tab was kept; its own load then learns the deployment serves no SSH.
+  // The rail follows that answer instead of keeping an item that leads to an empty pane.
+  it("drops the tab and lands on Display when the tab's own load gets the plain-text 404 after a failed probe", async () => {
+    let n = 0;
+    api.mockImplementation((path: string) => {
+      if (path !== "api/ssh/devices") return Promise.resolve({});
+      return Promise.resolve(++n === 1 ? { error: { code: "internal", message: "database down", status: 500 } } : NOT_SERVED);
+    });
+    await open("display");
+    expect(railItem("ssh")).not.toBeNull();
+    await act(async () => railItem("ssh")!.click());
+    expect(deviceCalls()).toBe(2);
+    expect(railItem("ssh")).toBeNull();
+    expect(active()).toBe("display");
+    expect(document.querySelector(".settings-content")!.textContent).not.toContain("SSH devices");
+  });
+
   it("holds the devices and the install block, and the MCP tokens tab holds neither", async () => {
     serve({ devices: [laptop] });
     await open("display");
