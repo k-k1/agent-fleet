@@ -478,4 +478,23 @@ describe("OpencodeCard account sign-in wait", () => {
     await act(async () => release({ status: "complete", connected: true }));
     expect(reload).not.toHaveBeenCalled();
   });
+
+  it("expires an attempt whose poll lands past the deadline,", async () => {
+    vi.useFakeTimers();
+    try {
+      let release: (v: unknown) => void = () => {};
+      apiJSON.mockImplementationOnce(() => new Promise((r) => (release = r)));
+      await startFlow(() => {});
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await act(async () => {
+        vi.setSystemTime(Date.now() + 10 * 60 * 1000 + 1000);
+        release({ status: "pending" });
+      });
+      expect(host!.textContent).toContain(t("git.oauth_expired"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

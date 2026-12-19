@@ -100,6 +100,13 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 				"id": "opencode", "name": "OpenCode", "methods": methods, "connections": d.conns,
 			}})
 			_, _ = w.Write(b)
+		case r.Method == "DELETE" && (r.URL.Path == attemptPath || r.URL.Path == legacyAttemptPath):
+			if r.URL.Path != d.servedAttemptPath() {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			d.deleted = append(d.deleted, r.URL.Path)
+			_, _ = w.Write([]byte(`true`))
 		case r.Method == "DELETE":
 			d.deleted = append(d.deleted, r.URL.Path)
 			// The credential is gone afterwards, as serve's own delete leaves it.
@@ -359,6 +366,16 @@ func TestOAuthPollFallbackKeepsTheLegacyError(t *testing.T) {
 	code, out = doJSON(t, HandleOAuthPoll, "POST", "/connections/opencode/oauth/poll", `{"flow_id":"att_1"}`)
 	if code != http.StatusBadGateway || out["connected"] == true {
 		t.Errorf("404 on both routes must stay an error: %d %v", code, out)
+	}
+}
+
+// Cancelling on a daemon that only has the old route tries the new one first, then deletes there.
+func TestOAuthCancelFallsBackToLegacyAttemptRoute(t *testing.T) {
+	d := newFakeDaemon(t)
+	d.legacyRoute = true
+	doJSON(t, HandleOAuthCancel, "POST", "/connections/opencode/oauth/cancel", `{"flow_id":"att_1"}`)
+	if got := d.deletes(); len(got) != 1 || got[0] != legacyAttemptPath {
+		t.Errorf("the legacy attempt was not deleted: %v", got)
 	}
 }
 

@@ -461,18 +461,34 @@ export function OpencodeCard({
       // Every await re-checks it, so a response that lands late never touches a newer attempt.
       const deadline = Date.now() + OAUTH_DEADLINE_MS;
       activeAttempt.current = res.flow_id;
-      const live = () => activeAttempt.current === res.flow_id && Date.now() < deadline;
+      const current = () => activeAttempt.current === res.flow_id;
+      // The one place an attempt expires: timer, focus and a response that lands past the deadline
+      // all end here, and only the attempt that is still current may show it.
+      const expire = () => {
+        if (!current()) return;
+        activeAttempt.current = null;
+        setFlow((f) => (f ? { ...f, status: tr("git.oauth_expired") } : f));
+      };
+      // true = this attempt must not act any more (replaced, cancelled, ended, or expired now).
+      const over = () => {
+        if (!current()) return true;
+        if (Date.now() >= deadline) {
+          expire();
+          return true;
+        }
+        return false;
+      };
       let errs = 0;
       let inflight: Promise<boolean> | null = null;
       const run = async (): Promise<boolean> => {
-        if (!live()) return true;
+        if (over()) return true;
         let p;
         try {
           p = await pollOpencodeOauth(res.flow_id);
         } catch {
           p = null;
         }
-        if (!live()) return true;
+        if (over()) return true;
         if (p && p.connected) {
           activeAttempt.current = null;
           setFlow(null);
@@ -504,10 +520,7 @@ export function OpencodeCard({
       poll({
         deadlineMs: OAUTH_DEADLINE_MS,
         firstDelayMs: 3000,
-        onExpire: () => {
-          activeAttempt.current = null;
-          setFlow((f) => (f ? { ...f, status: tr("git.oauth_expired") } : f));
-        },
+        onExpire: expire,
         step: async () => ((await check()) ? { stop: true } : { stop: false, nextMs: 2500 }),
       });
     } finally {
