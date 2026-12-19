@@ -402,15 +402,27 @@ func holdLock(t *testing.T, st *store.SQL, stmts ...string) (pid int, release fu
 	// transaction is rolled back with the test whatever happens.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	tx, err := st.DB().BeginTx(context.Background(), nil)
+	// The transaction's own context covers its life: five seconds to begin (a full pool would
+	// otherwise wait for ever), then thirty to be released, after which the database rolls it
+	// back by itself. Releasing or failing cancels it.
+	txCtx, cancelTx := context.WithCancel(context.Background())
+	watchdog := time.AfterFunc(5*time.Second, cancelTx)
+	tx, err := st.DB().BeginTx(txCtx, nil)
 	if err != nil {
+		cancelTx()
 		t.Fatal(err)
 	}
+	watchdog.Reset(30 * time.Second)
 	var once sync.Once
-	release = func() { once.Do(func() { _ = tx.Rollback() }) }
+	release = func() {
+		once.Do(func() {
+			watchdog.Stop()
+			_ = tx.Rollback()
+			cancelTx()
+		})
+	}
 	t.Cleanup(release)
-	// A statement's context ends with the timeout, which cancels it; the transaction stays
-	// open for the caller, and the rollback above ends it.
+	// A statement's context ends with its timeout, which cancels the statement only.
 	for _, q := range stmts {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -781,7 +793,10 @@ func TestSSHRelayABlockedRevocationWriteAdmitsNothingAndTheStreamsEndWhenItLands
 	pid, release := holdLock(t, r.a.st, `LOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE`)
 	revoked := make(chan error, 1)
 	go func() {
-		_, err := r.a.mgr.store.RevokeSSHDeviceOf(ctx, r.device, r.mem.ID, r.ident.ID, "lost", r.clock.Unix())
+		// Bounded: a stuck SQL statement or pool wait ends the write instead of the test run.
+		wctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		_, err := r.a.mgr.store.RevokeSSHDeviceOf(wctx, r.device, r.mem.ID, r.ident.ID, "lost", r.clock.Unix())
 		revoked <- err
 	}()
 	waitWaiters(t, r.a.st, pid, 1)
@@ -805,7 +820,7 @@ func TestSSHRelayABlockedRevocationWriteAdmitsNothingAndTheStreamsEndWhenItLands
 	echoes(t, live, "the revocation has not committed, so the stream stands")
 
 	release()
-	if err := <-revoked; err != nil {
+	if err := receiveWithin(t, revoked, 17*time.Second, "the revocation write"); err != nil {
 		t.Fatalf("revocation: %v", err)
 	}
 	if !ends(live, 3*time.Second) {
@@ -888,100 +903,118 @@ func TestSSHRelayBlockedWritesDoNotHoldWhatTheStreamReleases(t *testing.T) {
 	})
 }
 
-// writeProbe wraps the device's socket and says when a Write has been inside the kernel for a
-// while, and what ended it.
-type writeProbe struct {
+// armConn is the relay's end of the device's socket. Once armed, its next Write does not return
+// until the socket is closed: the peer has stopped reading and the kernel has no room, made exact
+// instead of left to buffer sizes and timing.
+type armConn struct {
 	net.Conn
-	since atomic.Int64 // unix nanoseconds the write in progress began, 0 when none
-	ended chan error   // the first write error
+	armed    atomic.Bool
+	entered  chan struct{} // a Write began while armed
+	released chan struct{} // that Write returned
+	closed   chan struct{}
+	once     sync.Once
 }
 
-func (w *writeProbe) Write(p []byte) (int, error) {
-	w.since.Store(time.Now().UnixNano())
-	n, err := w.Conn.Write(p)
-	w.since.Store(0)
-	if err != nil {
+func (c *armConn) Write(p []byte) (int, error) {
+	if !c.armed.Load() {
+		return c.Conn.Write(p)
+	}
+	select {
+	case c.entered <- struct{}{}:
+	default:
+	}
+	defer func() {
 		select {
-		case w.ended <- err:
+		case c.released <- struct{}{}:
 		default:
 		}
+	}()
+	select {
+	case <-c.closed:
+		return 0, net.ErrClosed
+	case <-time.After(30 * time.Second): // a leak guard; the relay's own write deadline is ignored on purpose
+		return 0, errors.New("blocked write timed out")
 	}
-	return n, err
 }
 
-// blockedFor is how long the write in progress has been blocked, 0 when none is.
-func (w *writeProbe) blockedFor() time.Duration {
-	if s := w.since.Load(); s != 0 {
-		return time.Since(time.Unix(0, s))
-	}
-	return 0
+func (c *armConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
 }
 
-// The deadline closes both sockets while a write is blocked: the device stops reading, the Agent's
-// echo fills the pipe back, and every hop is stuck in a write. A re-check that never permits
-// again ends the stream by its deadline, and a close frame, which would queue behind the blocked
-// write for the ten seconds a write may take, is not what ends it. The test observes both ends
-// close (the Agent's socket and the blocked write on the device's) before it closes anything
-// itself. No database is needed.
+// armListener hands out armConns, and keeps the one the test cares about.
+type armListener struct {
+	net.Listener
+	conns chan *armConn
+}
+
+func (l *armListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	a := &armConn{Conn: c, entered: make(chan struct{}, 1), released: make(chan struct{}, 1), closed: make(chan struct{})}
+	select {
+	case l.conns <- a:
+	default:
+	}
+	return a, nil
+}
+
+// The deadline closes both sockets while a write is blocked: the relay's write to the device
+// cannot return, so the pump holds that socket's write lock, and the re-check that never permits
+// again ends the stream by its deadline anyway. A close frame, which would queue behind the
+// blocked write, is not what ends it. The test sees the write start, then sees the Agent's socket
+// close, the blocked write return and the device's own socket end, all before it closes anything.
+// No database is needed.
 func TestSSHRelayTheDeadlineClosesBothSocketsWhileAWriteIsBlocked(t *testing.T) {
 	r := newRelayEnv(t)
 	r.relay.reauthEvery = 50 * time.Millisecond
-	r.relay.deadline = 2 * time.Second
+	r.relay.deadline = 3 * time.Second
 	r.mgr.store = relayStore{Store: r.mgr.store, reauth: func(context.Context) error { return errors.New("the database does not answer") }}
 
-	probe := &writeProbe{ended: make(chan error, 1)}
-	d := &websocket.Dialer{HandshakeTimeout: 5 * time.Second, NetDial: func(network, addr string) (net.Conn, error) {
-		c, err := net.DialTimeout(network, addr, 3*time.Second)
-		probe.Conn = c
-		return probe, err
-	}}
+	// A server of the test's own, whose accepted sockets can be blocked. Its handlers are
+	// counted: the relay writes its closing audit row after the stream is gone, so the store
+	// must not be closed under it, and this cleanup runs before the fixture's.
+	rep := &replica{inflight: new(atomic.Int64)}
+	srv := httptest.NewUnstartedServer(traceRequests(r.mux, rep))
+	ln := &armListener{Listener: srv.Listener, conns: make(chan *armConn, 8)}
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(func() {
+		waitSSH(t, "the relay handler to return", func() bool { return rep.inflight.Load() == 0 })
+		srv.Close()
+	})
+
 	opened := time.Now()
-	c, resp, err := d.Dial("ws"+strings.TrimPrefix(r.srv.URL, "http")+sshStreamPath, r.signed().header())
+	c, resp, err := (&websocket.Dialer{HandshakeTimeout: 5 * time.Second}).Dial(
+		"ws"+strings.TrimPrefix(srv.URL, "http")+sshStreamPath, r.signed().header())
 	if err != nil {
 		t.Fatalf("dial: %v %v", err, resp)
 	}
 	defer c.Close()
 	echoes(t, c, "x")
+	sock := receiveWithin(t, ln.conns, time.Second, "the relay's socket to the device")
 
-	// The device writes and never reads. The loop is bounded: if the writes never block, the
-	// pipe has room the case needs filled, and the test fails instead of looping.
-	flooded := make(chan struct{})
-	stop := make(chan struct{})
-	go func() {
-		defer close(flooded)
-		frame := make([]byte, 64<<10)
-		for i := 0; i < 4096; i++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			_ = c.SetWriteDeadline(time.Now().Add(20 * time.Second))
-			if c.WriteMessage(websocket.BinaryMessage, frame) != nil {
-				return
-			}
-		}
-	}()
-	defer func() { close(stop); c.Close(); <-flooded }()
-
-	// A write that has not returned for half a second, while the stream is still up: the
-	// device's socket is stuck in a write, which is what the deadline has to cut through.
-	blockedBy := time.Now().Add(5 * time.Second)
-	for probe.blockedFor() < 500*time.Millisecond {
-		if time.Now().After(blockedBy) {
-			t.Fatal("the device's writes never blocked, so the case was not reached")
-		}
-		time.Sleep(20 * time.Millisecond)
+	// From now on the relay's next write to the device blocks. The Agent echoes this frame, so
+	// the pump from the Agent is stuck in that write.
+	sock.armed.Store(true)
+	_ = c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if err := c.WriteMessage(websocket.BinaryMessage, []byte("y")); err != nil {
+		t.Fatalf("write: %v", err)
 	}
+	receiveWithin(t, sock.entered, time.Second, "the relay's write to the device to begin")
 	if r.agent.ended.Load() != 0 {
 		t.Fatal("the Agent's socket was already closed when the write blocked")
 	}
+	if time.Since(opened) > r.relay.deadline-time.Second {
+		t.Fatal("the host was too slow to block the write well before the deadline; the case was not reached")
+	}
 
 	waitSSH(t, "the Agent's socket to be closed by the deadline", func() bool { return r.agent.ended.Load() == 1 })
-	select {
-	case <-probe.ended:
-	case <-time.After(r.relay.deadline + 3*time.Second - time.Since(opened)):
-		t.Fatal("the device's blocked write was not ended by the relay's close")
+	receiveWithin(t, sock.released, 2*time.Second, "the blocked write to the device to end")
+	if !ends(c, 2*time.Second) {
+		t.Error("the device's socket was not ended by the relay")
 	}
 	if got := time.Since(opened); got < r.relay.deadline-300*time.Millisecond || got > r.relay.deadline+1500*time.Millisecond {
 		t.Errorf("both sockets were closed %s after the stream opened, want its %s deadline: a close behind a blocked write waits for the write", got, r.relay.deadline)
