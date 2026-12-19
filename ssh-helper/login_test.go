@@ -254,6 +254,82 @@ func TestLoginPrintsTheAddressWhenTheOpenerSucceeds(t *testing.T) {
 	}
 }
 
+// loginHintOutput runs login against a fake that never answers (the wait ends at the short
+// timeout) with the given environment, and returns what was printed and the callback port.
+func loginHintOutput(t *testing.T, env map[string]string) (out, port string) {
+	t.Helper()
+	f := newFake(t, false)
+	a, buf, _ := testApp(t, f)
+	a.getenv = func(k string) string { return env[k] }
+	a.loginTimeout = 300 * time.Millisecond
+	a.openBrowser = func(p string) error {
+		u, err := url.Parse(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cb, err := url.Parse(u.Query().Get("callback"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		port = cb.Port()
+		return nil
+	}
+	a.runArgs("login", f.origin)
+	if port == "" {
+		t.Fatal("the opener was not called")
+	}
+	return buf.String(), port
+}
+
+// In a remote shell the browser's "Unable to connect" gives no hint of why, so login says it
+// before the member presses Allow, with the tunnel command for the port it really listens on.
+func TestLoginInARemoteShellPrintsTheTunnelCommand(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"SSH_CONNECTION": {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"},
+		"SSH_TTY":        {"SSH_TTY": "/dev/pts/3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, port := loginHintOutput(t, env)
+			tunnel := "ssh -L " + port + ":127.0.0.1:" + port + " <user>@<this host>"
+			for _, want := range []string{"This looks like a remote shell", "127.0.0.1:" + port + " on THIS machine", tunnel, "never add -g"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("output lacks %q:\n%s", want, out)
+				}
+			}
+			// The hint comes right after the address, before the wait, and the old lines stay.
+			i, j, k := strings.Index(out, "/ssh/login?"), strings.Index(out, "This looks like a remote shell"), strings.Index(out, "Waiting...")
+			if i < 0 || j < i || k < j {
+				t.Errorf("order is wrong (address %d, hint %d, waiting %d):\n%s", i, j, k, out)
+			}
+			for _, old := range []string{"It must be this computer: the approval comes back to 127.0.0.1:" + port, "Press \"Allow\" only if you just ran this command."} {
+				if !strings.Contains(out, old) {
+					t.Errorf("the existing line %q is gone:\n%s", old, out)
+				}
+			}
+		})
+	}
+}
+
+// Neither variable set, or both empty: no hint, so a local login prints what it always did.
+func TestLoginOutsideARemoteShellPrintsNoTunnelHint(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"unset": {},
+		"empty": {"SSH_CONNECTION": "", "SSH_TTY": ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, _ := loginHintOutput(t, env)
+			for _, banned := range []string{"ssh -L", "This looks like a remote shell", "<this host>"} {
+				if strings.Contains(out, banned) {
+					t.Errorf("output has %q outside a remote shell:\n%s", banned, out)
+				}
+			}
+			if !strings.Contains(out, "It must be this computer") {
+				t.Errorf("the existing line is gone:\n%s", out)
+			}
+		})
+	}
+}
+
 // A normal run prints the address once and still ends signed in with the same lines as before.
 func TestLoginPrintsTheAddressOnceInANormalRun(t *testing.T) {
 	f := newFake(t, false)

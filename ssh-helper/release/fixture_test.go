@@ -39,6 +39,7 @@ type fixture struct {
 	caFile   string
 	certHash string // SHA-1 thumbprint of the test certificate
 	redirect string // when set, every /ch/ request is answered with a redirect there
+	winBuild []byte // when set, the windows build for this machine's CPU has this content
 	// hook, when set, sees every request first; returning true means it answered.
 	hook     func(w http.ResponseWriter, r *http.Request) bool
 	mu       sync.Mutex
@@ -185,6 +186,11 @@ func (f *fixture) redirectToHTTP() *atomic.Int32 {
 func (f *fixture) publish(key ed25519.PrivateKey) {
 	f.t.Helper()
 	dir := fakeFiles(f.t, f.version)
+	if f.winBuild != nil {
+		if err := os.WriteFile(filepath.Join(dir, f.winName()), f.winBuild, 0o755); err != nil {
+			f.t.Fatal(err)
+		}
+	}
 	m, err := BuildManifest(dir, f.version, f.Channel, testReleased)
 	if err != nil {
 		f.t.Fatal(err)

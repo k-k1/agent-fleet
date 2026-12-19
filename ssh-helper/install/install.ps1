@@ -206,6 +206,16 @@ Add the install directory to the user PATH.
         return $null
     }
 
+    # True when the installed file can be started at all; its exit status and output do not
+    # matter. Windows can refuse to start a file that was written without trouble: Defender's
+    # attack surface reduction rule "Use advanced protection against ransomware" blocks an
+    # executable with no reputation, which every new unsigned release is, and the start then fails
+    # with "Access is denied" (a thrown error under $ErrorActionPreference = 'Stop').
+    function Test-HelperStarts([string]$Exe) {
+        try { $null = & $Exe version 2>$null; return $true }
+        catch { return $false }
+    }
+
     # True when pre-release $A sorts before pre-release $B (semver 2.0.0 section 11: identifiers one
     # by one, numbers numerically and below names, a shorter list below a longer one).
     function Test-PreOlder([string]$A, [string]$B) {
@@ -397,6 +407,11 @@ Add the install directory to the user PATH.
 
             $target = Install-Build $bin $dir $m.version
             Write-Step "  installed $target"
+            # Only said, never undone: the file is the verified one, and the install's status is
+            # that of the install, not of what this machine lets run.
+            if (-not (Test-HelperStarts $target)) {
+                Write-Step '  the file was installed but could not be started. On Windows this usually means the Defender rule "Use advanced protection against ransomware" (or another security product) blocked it; see https://agent-fleet.org/docs/user/troubleshooting/ssh/'
+            }
         }
         finally {
             Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
