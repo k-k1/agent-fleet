@@ -9,8 +9,9 @@
 //   - the approval result grew to carry the whole plan body, and the keyword check picked up
 //     the word "reject" out of that body, badging an approval as rejected.
 //
-// Two parts, neither of which a fixed capture can detect:
+// The live probe covers decisions and their transcript results:
 //
+//	Reject the first plan through the chat button and require a rejection for its call ID.
 //	A. The premise behind the approve key - the default row (❯) of the ExitPlanMode menu is
 //	   always "Yes". Production approves by pressing Enter, i.e. by choosing the default, so
 //	   the day the default stops being Yes the approve button stops approving. Checked
@@ -19,7 +20,7 @@
 //	   production's transcript read returns reads as approved and has not swallowed the plan
 //	   body.
 //
-// Cost: one real turn (one short plan plus one move after approval).
+// Cost: two short plans and one move after approval.
 package main
 
 import (
@@ -121,8 +122,10 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		t.Fatalf("BuildLaunch: %v", err)
 	}
 	tn := session.TmuxName(name)
+	// The chat button's screen-checked path uses this marker to find the launch pane.
+	program := launch.Program + " # " + session.ExitRecorder(name)
 	if out, err := tmuxx.Cmd("new-session", "-d", "-s", tn, "-x", "200", "-y", "50", "-c", launch.Cwd,
-		"-e", "AF_SESSION_NAME="+name, launch.Program).CombinedOutput(); err != nil {
+		"-e", "AF_SESSION_NAME="+name, program).CombinedOutput(); err != nil {
 		t.Fatalf("tmux new-session: %v: %s", err, out)
 	}
 
@@ -215,26 +218,18 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		return ""
 	}
 	first := openCall("first", "")
-	if out, err := tmuxx.Cmd("send-keys", "-t", tn, "Escape").CombinedOutput(); err != nil {
-		t.Fatalf("reject: %v: %s", err, out)
+	// The first rendered frame can precede the dialog's key handler. Leave the
+	// dialog up through a render before testing how a waiting plan takes Escape.
+	time.Sleep(time.Second)
+	rejectedAt := time.Now()
+	feedback, err := sessionx.RejectChatPlanForContract(name, "call:"+first)
+	if err != nil {
+		t.Fatalf("reject from chat: %v", err)
 	}
-	if !waitPlanMenuGone(tn, planApproveWait) {
-		t.Fatalf("Escape did not close the dialog\npane:\n%s", tmuxx.CapturePane(tn))
-	}
-	closed := time.Now()
-	for {
-		if _, answered := claude.PlanCallState(sid, first); answered {
-			t.Logf("the rejection was on file %s after the dialog closed", time.Since(closed))
-			break
-		}
-		if time.Since(closed) > 10*time.Second {
-			t.Fatalf("the rejected plan's call %s has no answer in the transcript", first)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	t.Logf("chat rejection response: %s", feedback)
+	requireLivePlanRejection(t, tn, sid, first, rejectedAt)
 	prompt("Present the same plan for approval again now, unchanged.")
 	second := openCall("second", first)
-
 	// --- A: confirm on the live menu that the default is always Yes ----------------
 	var opts []planMenuOption
 	deadline = time.Now().Add(planModalWait)
@@ -372,6 +367,44 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 	if body := strings.TrimSpace(part.Plan); body != "" && strings.Contains(outcome, body) {
 		t.Errorf("the outcome text still carries the whole plan body = the embedded marker changed. "+
 			"Realign planAnswerHead / PLAN_BODY_MARKER with the live text:\n  %q", outcome)
+	}
+}
+
+// A vanished pane is not proof of rejection: the transcript must resolve the
+// original call before the test submits another prompt to the composer.
+func requireLivePlanRejection(t *testing.T, tn, sid, id string, sentAt time.Time) {
+	t.Helper()
+	var last string
+	for {
+		frame := tmuxx.CapturePane(tn)
+		up := planMenuUp(frame)
+		pending := status.PendingPlanID(sid)
+		lines := claude.TranscriptLines(sid)
+		call := claude.PlanCall{ID: id}
+		for _, ln := range lines {
+			call.Add(ln)
+		}
+		answer := claude.CollectInteractionAnswers(lines)[id].Text
+		snapshot := fmt.Sprintf("dialog=%t pending=%q latest=%q closed=%t outcome=%q", up, pending, call.Latest, call.Closed, answer)
+		if snapshot != last {
+			t.Logf("%s after chat rejection: %s", time.Since(sentAt), snapshot)
+			last = snapshot
+		}
+		if pending != "" && pending != "call:"+id {
+			t.Fatalf("another plan opened while rejecting %q: %s\npane:\n%s", id, snapshot, frame)
+		}
+		if !up && answer != "" {
+			if verdict := claude.PlanVerdict(answer); verdict != claude.PlanRejected {
+				t.Fatalf("the outcome for %q reads as %q after rejection: %q", id, verdict, answer)
+			}
+			if _, closed := claude.PlanCallState(sid, id); closed {
+				return
+			}
+		}
+		if time.Since(sentAt) >= planApproveWait {
+			t.Fatalf("the chat rejection did not resolve the first dialog as rejected: %s\npane:\n%s", snapshot, frame)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
