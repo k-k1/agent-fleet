@@ -16,11 +16,14 @@
 # that only release maintainers can create, update or delete. Setup: ADR 0152, "Helper
 # releases and installers". Actions are pinned by commit, since the publish job signs.
 #
-# Writing to the distribution repository takes the repository secret DIST_PUBLISH_TOKEN (the
-# one publish-dist.yml uses). Its only reference is the last step of the publish job, which
-# never sees the signing seed, and the signing step never sees the token; the build and dry-run
-# jobs get neither (a test, TestWorkflowKeepsTheTwoSecretsApart, holds that). The distribution
-# repository's "Latest" release is the product's and must never change here: see publish.sh.
+# Writing to the distribution repository takes the secret DIST_PUBLISH_TOKEN. Its only
+# reference is the last step of the publish job, which never sees the signing seed, and the
+# signing step never sees the token; the build and dry-run jobs get neither (a test,
+# TestWorkflowKeepsTheTwoSecretsApart, holds that). Before the first tag the helper needs a
+# token of its own, limited to the distribution repository and stored only as a secret of the
+# environment `ssh-helper-release` (ADR 0152, addendum 2026-12-19): a repository secret can be
+# read by a workflow file edited on any ref. The distribution repository's "Latest" release is
+# the product's and must never change here: see publish.sh.
 name: ssh-helper-release
 
 on:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,15 +18,18 @@ import (
 //   - every release command must carry --repo GH_EXPECT_REPO (a bare one would hit the
 //     repository the workflow runs in), and `--verify-tag` fails because no tag exists there;
 //   - `releases/latest` is the file .latest: a stable release created without --latest=false
-//     takes it over, as GitHub does by default. GH_LATEST_MOVES=1 moves it on every create
-//     whatever the flags say (a product release published meanwhile, or a GitHub rule that
-//     changed), which is what the script's own check has to catch;
+//     takes it over, as GitHub does by default. GH_LATEST_MOVES=1 moves it to the new tag on
+//     every create whatever the flags say (a GitHub rule that changed), which is what the
+//     script's own check has to catch;
 //   - what each create was given is kept in .meta/<tag>.
 //
-// GH_LATEST_GONE_AFTER=1 makes every read of the latest release after the first fail.
+// GH_PRODUCT_MEANWHILE=<tag> makes every create also publish that product release as the
+// latest, the way a publish-dist run of the product would meanwhile. GH_SIGNAL_ON_UPLOAD=<sig>
+// has every upload signal the script (its parent) and then linger, the way a cancelled run is
+// stopped. GH_LATEST_GONE_AFTER=1 makes every read of the latest release after the first fail.
 // GH_FAIL_VIEW makes every lookup fail like an outage; GH_FAIL_UPLOAD=N makes the Nth upload
-// fail after deleting the files it was about to replace, which is what --clobber does when it
-// is interrupted.
+// fail (with status 7) after deleting the files it was about to replace, which is what
+// --clobber does when it is interrupted.
 const fakeGH = `#!/bin/sh
 S=$GH_STATE
 repo=; n=$#
@@ -51,7 +55,7 @@ cmd="$1 $2"; shift 2
 case "$cmd" in
   "release view")
     tag=$1
-    case "$*" in *assets*) ls "$S/$tag" | grep -v '^\.'; exit 0 ;; esac
+    case "$*" in *assets*) ls "$S/$tag" | grep -v '^\.' || true; exit 0 ;; esac
     if [ -n "${GH_FAIL_VIEW:-}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
     [ -d "$S/$tag" ] || { echo "release not found" >&2; exit 1; }
     if [ -f "$S/$tag/.draft" ]; then echo true; else echo false; fi ;;
@@ -77,6 +81,7 @@ case "$cmd" in
       shift
     done
     printf 'latest=%s\nprerelease=%s\ntarget=%s\n' "$latest" "$pre" "$target" >"$S/.meta/$tag"
+    if [ -n "${GH_PRODUCT_MEANWHILE:-}" ]; then echo "$GH_PRODUCT_MEANWHILE" >"$S/.latest"; fi
     if [ -n "${GH_LATEST_MOVES:-}" ] || { [ "$latest" = true ] && [ "$pre" = false ]; }; then echo "$tag" >"$S/.latest"; fi ;;
   "release list")
     if [ -n "${GH_LIST_PAD:-}" ]; then i=0; while [ $i -lt "$GH_LIST_PAD" ]; do echo "other-$i"; i=$((i+1)); done; fi
@@ -85,7 +90,8 @@ case "$cmd" in
     tag=$1; shift
     n=$(cat "$S/.uploads" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" >"$S/.uploads"
     for a in "$@"; do if [ -f "$a" ]; then rm -f "$S/$tag/$(basename "$a")"; fi; done
-    if [ "$n" = "${GH_FAIL_UPLOAD:-0}" ]; then echo "upload interrupted" >&2; exit 1; fi
+    if [ "$n" = "${GH_FAIL_UPLOAD:-0}" ]; then echo "upload interrupted" >&2; exit 7; fi
+    if [ -n "${GH_SIGNAL_ON_UPLOAD:-}" ]; then kill -"$GH_SIGNAL_ON_UPLOAD" "$PPID"; sleep 1; fi
     for a in "$@"; do if [ -f "$a" ]; then cp "$a" "$S/$tag/"; fi; done ;;
   *) echo "fake gh: unexpected $cmd" >&2; exit 2 ;;
 esac
@@ -317,8 +323,67 @@ func TestPublishRefusesADraft(t *testing.T) {
 	e := newPublishEnv(t)
 	os.MkdirAll(filepath.Join(e.state, "ssh-helper-v1.0.0"), 0o755)
 	os.WriteFile(filepath.Join(e.state, "ssh-helper-v1.0.0", ".draft"), nil, 0o644)
-	if out, err := e.publish("1.0.0", e.dist("1.0.0")); err == nil || !strings.Contains(out, "draft") {
+	out, err := e.publish("1.0.0", e.dist("1.0.0"))
+	if err == nil || !strings.Contains(out, "draft") {
 		t.Fatalf("a draft was reused:\n%s", out)
+	}
+	// The way out is to delete the draft and run again. Publishing it by hand gets GitHub's
+	// default for "latest", which is the helper taking the product's place.
+	if !strings.Contains(out, "gh release delete ssh-helper-v1.0.0 --repo "+testDistRepo+" --yes") ||
+		!strings.Contains(out, "Do not publish it by hand") || strings.Contains(out, "publish or delete") {
+		t.Errorf("the guidance does not say to delete the draft and run again:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "ssh-helper-channel")); err == nil {
+		t.Error("the channel was created next to a draft")
+	}
+}
+
+// A draft channel would be taken for the existing release and get the files while the install
+// URL stays a 404: refused before anything is created, with the way out.
+func TestPublishRefusesADraftChannel(t *testing.T) {
+	e := newPublishEnv(t)
+	ch := filepath.Join(e.state, "ssh-helper-channel")
+	os.MkdirAll(ch, 0o755)
+	os.WriteFile(filepath.Join(ch, ".draft"), nil, 0o644)
+	os.WriteFile(filepath.Join(ch, "install.sh"), []byte("old\n"), 0o644)
+	out, err := e.publish("1.0.0", e.dist("1.0.0"))
+	if err == nil {
+		t.Fatalf("published next to a draft channel:\n%s", out)
+	}
+	if !strings.Contains(out, "gh release delete ssh-helper-channel --repo "+testDistRepo+" --yes") ||
+		!strings.Contains(out, "Do not publish it by hand") {
+		t.Errorf("the guidance does not say to delete the draft channel:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "ssh-helper-v1.0.0")); err == nil {
+		t.Error("the version's release was created before the draft channel was refused")
+	}
+	if got, _ := os.ReadFile(filepath.Join(ch, "install.sh")); string(got) != "old\n" {
+		t.Error("the draft channel got files")
+	}
+	// A release candidate never touches the channel, so a draft one is not its business.
+	if out, err := e.publish("1.1.0-rc.1", e.dist("1.1.0-rc.1")); err != nil {
+		t.Errorf("a release candidate was refused for a draft channel: %v\n%s", err, out)
+	}
+}
+
+// An empty published channel is what an interrupted first upload leaves; running the job again
+// finishes it.
+func TestPublishResumesAnEmptyChannel(t *testing.T) {
+	e := newPublishEnv(t)
+	if out, err := e.publish("1.0.0", e.dist("1.0.0"), "GH_FAIL_UPLOAD=1"); err == nil {
+		t.Fatalf("expected the interrupted upload to fail:\n%s", out)
+	}
+	if e.channelVerifies() {
+		t.Fatal("setup: the channel should be empty")
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "ssh-helper-channel")); err != nil {
+		t.Fatal("setup: the channel release should exist")
+	}
+	if out, err := e.publish("1.0.0", e.dist("1.0.0")); err != nil {
+		t.Fatalf("re-run failed: %v\n%s", err, out)
+	}
+	if !e.channelVerifies() || !bytes.Contains(e.channelFile("manifest.json"), []byte(`"version":"1.0.0"`)) {
+		t.Fatal("the channel was not completed")
 	}
 }
 
@@ -428,6 +493,10 @@ func TestPublishFailsWhenTheDistLatestMoves(t *testing.T) {
 			if !strings.Contains(out, "latest release") || !strings.Contains(out, "changed") {
 				t.Errorf("the failure does not say what happened:\n%s", out)
 			}
+			// It was a helper release that took the place, so it says how to give it back.
+			if !strings.Contains(out, "gh release edit "+testProductLatest+" --repo "+testDistRepo+" --latest") {
+				t.Errorf("no way back is given:\n%s", out)
+			}
 			// Positive control: the fake did move it, so the failure above is the check's.
 			if e.latest() == testProductLatest {
 				t.Error("setup: the latest release never moved")
@@ -488,5 +557,87 @@ func TestPublishNeedsATokenAndNeverTouchesAnotherRepository(t *testing.T) {
 		if !strings.HasPrefix(l, testDistRepo+" release ") && !strings.HasPrefix(l, " api repos/"+testDistRepo) {
 			t.Errorf("a gh call was not aimed at %s: %q", testDistRepo, l)
 		}
+	}
+}
+
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return -1
+}
+
+// A product release that is published while this job runs (publish-dist of the product, a
+// different group) moves the latest release legitimately. The run still fails, since it cannot
+// tell that from its own doing, but it must not tell anyone to put the old product release
+// back.
+func TestPublishNamesAProductReleaseMeanwhileWithoutAWayBack(t *testing.T) {
+	e := newPublishEnv(t)
+	out, err := e.publish("1.0.0", e.dist("1.0.0"), "GH_PRODUCT_MEANWHILE=v0.59.0")
+	if err == nil {
+		t.Fatalf("the run passed although the latest release moved:\n%s", out)
+	}
+	if !strings.Contains(out, "v0.59.0") || !strings.Contains(out, "another product release") || !strings.Contains(out, "Run the job again") {
+		t.Errorf("the failure does not say a product release did it:\n%s", out)
+	}
+	if strings.Contains(out, "gh release edit") {
+		t.Errorf("a way back to the old product release is offered:\n%s", out)
+	}
+	if e.latest() != "v0.59.0" {
+		t.Error("setup: the product release never became the latest")
+	}
+	// The job is safe to run again, and then finds the new product release as its start.
+	if out, err := e.publish("1.0.0", e.dist("1.0.0")); err != nil {
+		t.Fatalf("re-run failed: %v\n%s", err, out)
+	}
+	if e.latest() != "v0.59.0" {
+		t.Errorf("the re-run moved the latest release to %q", e.latest())
+	}
+}
+
+// What went wrong first is what the job reports, whatever the check finds or fails to find.
+func TestPublishKeepsItsOwnExitStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"the latest release cannot be read afterwards", []string{"GH_LATEST_GONE_AFTER=1"}, ""},
+		{"the latest release moved", []string{"GH_LATEST_MOVES=1"}, "changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPublishEnv(t)
+			out, err := e.publish("1.0.0", e.dist("1.0.0"), append([]string{"GH_FAIL_UPLOAD=1"}, tc.env...)...)
+			if got := exitCode(err); got != 7 {
+				t.Errorf("exit status %d, want the failed upload's 7:\n%s", got, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("output lacks %q:\n%s", tc.want, out)
+			}
+		})
+	}
+	// A run that did nothing wrong but cannot check fails too, with 1.
+	e := newPublishEnv(t)
+	out, err := e.publish("1.0.0", e.dist("1.0.0"), "GH_LATEST_GONE_AFTER=1")
+	if got := exitCode(err); got != 1 {
+		t.Errorf("exit status %d, want 1:\n%s", got, out)
+	}
+}
+
+// A cancelled run (the runner sends SIGINT, then SIGTERM) makes the same comparison on its
+// way out, and keeps the signal's status.
+func TestPublishChecksTheLatestReleaseWhenCancelled(t *testing.T) {
+	for sig, want := range map[string]int{"INT": 130, "TERM": 143, "HUP": 129} {
+		t.Run(sig, func(t *testing.T) {
+			e := newPublishEnv(t)
+			out, err := e.publish("1.0.0", e.dist("1.0.0"), "GH_SIGNAL_ON_UPLOAD="+sig, "GH_LATEST_MOVES=1")
+			if got := exitCode(err); got != want {
+				t.Errorf("exit status %d, want %d:\n%s", got, want, out)
+			}
+			if !strings.Contains(out, "changed from") {
+				t.Errorf("the cancelled run did not compare the latest release:\n%s", out)
+			}
+		})
 	}
 }

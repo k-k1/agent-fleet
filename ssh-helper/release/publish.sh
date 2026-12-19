@@ -18,6 +18,15 @@
 # start; a run that finds it changed, or finds that it is not a product release (v<X.Y.Z>)
 # to begin with, fails. The flag is the mechanism and the comparison is the proof: a GitHub
 # rule that changes, or a product release published meanwhile, shows up as a change.
+# What the comparison can see: the latest release at the start and at the end of the run, not
+# in between (a helper release that held it for a moment and gave it back is not seen). A run
+# that is cancelled (SIGINT, SIGTERM, SIGHUP) makes the same comparison on its way out, once
+# the gh call it is waiting for returns. SIGKILL, a lost runner or a cancellation that outlasts
+# its grace period cannot be trapped: nothing is checked then, and the next run's first
+# comparison is against whatever the latest release is by then.
+# A draft is never published by this script or by hand: a draft release made by an
+# interrupted gh create is deleted and the job run again (a release published by hand gets
+# GitHub's default for "latest", which is the helper taking the product's place).
 #
 # Every release command names the repository (--repo): the checkout this runs in is the
 # private repository, whose releases are the wrong place.
@@ -64,19 +73,29 @@ default_branch() {
 
 latest_before=$(product_latest)
 echo "latest release of $DIST_REPO: $latest_before (it must be the same when this run ends)"
-# On every way out, success, early exit and failure alike. A failure keeps its own status; a
-# change of the latest release turns any exit into a failure.
+# On every way out: success, early exit, failure and a cancelled run. A run that failed keeps
+# its own status whatever this finds; one that did not fails with 1.
 latest_guard() {
   _rc=$?
-  trap - EXIT
-  if ! _after=$(read_latest); then exit 1; fi
+  trap - EXIT INT TERM HUP
+  _fail=$_rc
+  [ "$_fail" -ne 0 ] || _fail=1
+  if ! _after=$(read_latest); then exit "$_fail"; fi
   if [ "$_after" != "$latest_before" ]; then
-    echo "::error::the latest release of $DIST_REPO changed from $latest_before to $_after during this run. If this run did it, restore it now: gh release edit $latest_before --repo $DIST_REPO --latest. If a product release was published meanwhile, this is expected: run the job again." >&2
-    exit 1
+    if printf '%s\n' "$_after" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+      # This job's releases are ssh-helper-*: a product release moved it, and it is not ours to undo.
+      echo "::error::the latest release of $DIST_REPO changed from $latest_before to $_after, another product release; this job only creates ssh-helper-* releases, so it did not do that and there is nothing to restore. Run the job again (it resumes safely)." >&2
+    else
+      echo "::error::the latest release of $DIST_REPO changed from $latest_before to $_after during this run. Restore it now: gh release edit $latest_before --repo $DIST_REPO --latest" >&2
+    fi
+    exit "$_fail"
   fi
   exit "$_rc"
 }
 trap latest_guard EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Prints "exists", "missing" or fails: only gh's own "not found" counts as missing, so an
 # outage cannot read as "no such release".
@@ -88,9 +107,23 @@ release_state() {
   fi
 }
 
+# A draft is what an interrupted `gh release create` leaves: files uploaded, never published.
+# It is not resumed and not published by hand (GitHub's default would make it the latest
+# release): it is deleted, and the job run again.
+refuse_draft() {
+  echo "::error::$1 is a draft release in $DIST_REPO, left by an interrupted run. Delete it and run the job again: gh release delete $1 --repo $DIST_REPO --yes. Do not publish it by hand." >&2
+  exit 1
+}
+# The channel is checked first, before anything is created: a draft channel would be treated
+# as the existing release, get the files, and stay invisible at the install URL.
+if [ -z "$pre" ]; then
+  cstate=$(release_state "$CHANNEL")
+  if [ "$cstate" = draft ]; then refuse_draft "$CHANNEL"; fi
+fi
+
 state=$(release_state "$TAG")
 case $state in
-  draft) echo "::error::$TAG is a draft release; publish or delete it by hand first"; exit 1 ;;
+  draft) refuse_draft "$TAG" ;;
   exists)
     echo "release $TAG exists: verifying it and resuming from it"
     existing=$WORK/existing
@@ -133,6 +166,7 @@ others=$(printf '%s\n' "$listing" | sed -n 's/^ssh-helper-v//p' | grep -vxF "${T
 # can edit the channel's files can do far worse). A channel that exists but whose manifest
 # cannot be read is an error; one without a manifest yet (an interrupted first release) is not.
 state=$(release_state "$CHANNEL")
+if [ "$state" = draft ]; then refuse_draft "$CHANNEL"; fi
 if [ "$state" != missing ]; then
   assets=$(ghd release view "$CHANNEL" --json assets --jq '.assets[].name')
   if printf '%s\n' "$assets" | grep -qxF manifest.json; then
