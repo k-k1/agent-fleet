@@ -176,12 +176,13 @@ work you could simply do.
   once per head commit as soon as one check fails while others still run (the failures so far as
   data); `pr.checks.failed` / `pr.checks.completed` still wait for every check, and `pr.checks.*`
   includes `failing`, so the default `until: first` ends on it. **To wait for a PR's CI result use
-  `types: [pr.checks.completed, pr.checks.failing]` with `until: first`**: it ends on the first failure while
-  others still run (`failing`), or once every check finished (`completed`). `completed` carries the
-  result and fires for a failed run too (a lone failure, or one that lands before the first poll,
-  arrives only that way), so read its result, never take it as a pass. For the final result only name
-  `pr.checks.completed` / `pr.checks.failed`, and use `until: deadline` only when you want both the
-  early failure and the final result. GitHub and Bitbucket (`source: bitbucket`; no
+  `types: [pr.checks.completed, pr.checks.failing]` with `until: first`**: it ends on the first
+  failure while others still run (`failing`), or once every check finished (`completed`).
+  `completed` carries the result and fires for a failed run too (a failure arrives only that way
+  when the head has a single check, or when every check, the failed one included, had already
+  finished at the first read), so read its result, never take it as a pass. For the final result
+  only name `pr.checks.completed` / `pr.checks.failed`, and use `until: deadline` only when you
+  want both the early failure and the final result. GitHub and Bitbucket (`source: bitbucket`; no
   `pr.review.threads_unresolved` there). A child can pass `notify: parent`
   so its PR's notices go to the session that started it (the watch then belongs to the parent);
   a parent running an issue round can ask its children to do that instead of polling their PRs.
