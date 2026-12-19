@@ -65,8 +65,6 @@ func TestAgyChatModelFollowsAVersionBump(t *testing.T) {
 	}
 }
 
-// The family fallback never lands on a model the member hid, while a pin on a listed model is
-// still honoured as it stands.
 func TestAgyChatModelMatchesGenerationLessLabel(t *testing.T) {
 	catalog := []agents.ModelChoice{
 		{ID: "gemini-4-argon-medium", Label: "Gemini Argon (Medium)"},
@@ -85,6 +83,8 @@ func TestAgyChatModelMatchesGenerationLessLabel(t *testing.T) {
 	}
 }
 
+// The family fallback never lands on a model the member hid, while a pin on a listed model is
+// still honoured as it stands.
 func TestAgyChatModelFallbackSkipsHiddenModels(t *testing.T) {
 	d := testDeps()
 	d.FilterVisibleModels = func(_ string, list []agents.ModelChoice) []agents.ModelChoice {

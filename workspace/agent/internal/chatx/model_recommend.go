@@ -247,14 +247,6 @@ func agyFamily(s string) (family string, ver []int, ok bool) {
 	return family, agyVersion(s[loc[4]:loc[5]]), true
 }
 
-// newestAgyFamilyModel answers the newest catalog row that is name with only its version
-// number changed — "Gemini 3.5 Flash (Medium)" finds "Gemini 3.8 Flash (Medium)", and the id
-// "gemini-3.5-flash-medium" finds "gemini-3.8-flash-medium" — and "" when there is none.
-//
-// Without it a version bump upstream silently moved agy one-shots and chats onto the CLI's own
-// default, both for the built-in pick and for a model the member chose in Settings: measured
-// 2026-11-09, agy 1.5.3 listed 3.8 Flash only, its default was Gemini 4 Argon, whose separate
-// small quota ran out after a day of mirror translations while Flash still had most of its own.
 // agyStripVersion removes the standalone generation/version token from an agy model id or display
 // name so a stored pre-1.6.1 display name ("Gemini 4 Hydrogen (Medium)") still matches a
 // generation-less catalog label ("Gemini Hydrogen (Medium)").
@@ -271,6 +263,14 @@ func agyStripVersion(s string) string {
 	return strings.ToLower(strings.TrimSpace(before + after))
 }
 
+// newestAgyFamilyModel answers the newest catalog row that is name with only its version
+// number changed — "Gemini 3.5 Flash (Medium)" finds "Gemini 3.8 Flash (Medium)", and the id
+// "gemini-3.5-flash-medium" finds "gemini-3.8-flash-medium" — and "" when there is none.
+//
+// Without it a version bump upstream silently moved agy one-shots and chats onto the CLI's own
+// default, both for the built-in pick and for a model the member chose in Settings: measured
+// 2026-11-09, agy 1.5.3 listed 3.8 Flash only, its default was Gemini 4 Argon, whose separate
+// small quota ran out after a day of mirror translations while Flash still had most of its own.
 func newestAgyFamilyModel(catalog []agents.ModelChoice, name string) string {
 	if want, _, ok := agyFamily(name); ok {
 		best, bestVer := "", []int(nil)
