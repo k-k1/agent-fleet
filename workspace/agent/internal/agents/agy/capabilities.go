@@ -21,6 +21,9 @@ func (agentImpl) PaneMode(pane string) string { return PaneMode(pane) }
 // text entirely (docs/log/32); the composer footer is persistent once drawn.
 func (agentImpl) SendWaitsForComposer() bool { return true }
 
+// PaneBootScreen is agents.BootScreenProbe: this package's PaneBootScreen.
+func (agentImpl) PaneBootScreen(pane string) bool { return PaneBootScreen(pane) }
+
 // PromptModal is agents.ModalProbe: the conversation DB's last step (pending.go). It reports
 // ONLY the blocking states ("question" / "permission"), so "" means nothing is pending.
 func (agentImpl) PromptModal(m session.Meta) string {

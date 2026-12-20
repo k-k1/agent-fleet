@@ -38,8 +38,10 @@ func newEnterLookFake(t *testing.T) *enterLookFake {
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
 case "$1" in
-  has-session) exit 0 ;;
-  list-panes) printf '1 %%7\n' ;;
+  has-session) printf '%s' "$3" > "$TMUX_TEST_LOG.target"; exit 0 ;;
+  list-panes)
+    # -a is the launch read of a send's boot wait: the session as the last has-session named it.
+    if [ "$2" = -a ]; then printf '%%7 11 1 100 %s\n' "$(/usr/bin/cut -c2- "$TMUX_TEST_LOG.target")"; else printf '1 %%7\n'; fi ;;
   capture-pane) /bin/cat "$TMUX_TEST_FRAME" 2>/dev/null || printf '\n' ;;
   load-buffer) /bin/cat > /dev/null ;;
 esac

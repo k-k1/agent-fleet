@@ -2,6 +2,7 @@ package agy
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 )
@@ -23,4 +24,28 @@ func PaneMode(s string) string {
 		}
 	}
 	return ""
+}
+
+// PaneBootScreen reports agy's "Signing in..." boot screen: a line that is that status alone
+// (a braille or quarter-circle spinner glyph may precede it) among the last six non-blank lines of
+// a pane with no composer footer, and no login chooser among them. Any other prefix is text:
+// "> Signing in..." and "- Signing in..." are a quotation or a list item, not the status. The
+// composer being drawn and the chooser (the sign-in is over and waits for a person) are not a boot.
+func PaneBootScreen(s string) bool {
+	if PaneMode(s) != "" {
+		return false
+	}
+	found := false
+	for _, line := range strings.Split(agents.PaneTail(s, 6), "\n") {
+		if selectorRe.MatchString(line) {
+			return false
+		}
+		found = found || strings.TrimLeftFunc(strings.TrimSpace(line), isSpinner) == "Signing in..."
+	}
+	return found
+}
+
+// isSpinner is a rune that may stand before the status: space, a braille pattern or a quarter circle.
+func isSpinner(r rune) bool {
+	return unicode.IsSpace(r) || (r >= 0x2800 && r <= 0x28FF) || strings.ContainsRune("◐◓◑◒", r)
 }
