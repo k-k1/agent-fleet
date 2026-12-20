@@ -10,8 +10,13 @@ import { build } from "vite";
 import * as lic from "../../scripts/afLicenses.js";
 import { pdfjsLicenseParts } from "../../scripts/pdfjsLicenseParts.js";
 
-const MIT = (who: string) =>
-  `MIT License\n\nCopyright (c) ${who}\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software, to deal in the Software without restriction.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.\n`;
+// The standard MIT text, grant through disclaimer, as a LICENSE file has it.
+const MIT_TERMS = `Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`;
+const MIT = (who: string) => `MIT License\n\nCopyright (c) ${who}\n\n${MIT_TERMS}\n`;
 
 // The standard MIT text as a README quotes it (fastdom's), with straight quotes.
 const FULL_MIT = `(The MIT License)
@@ -60,6 +65,11 @@ describe("licence classification", () => {
     ["(MIT", "review"],
     ["MIT OR )", "review"],
     ["MIT AND", "review"],
+    // A missing operator hides the rest from the parser, not from the check.
+    ["MIT GPL-3.0-only", "forbidden"],
+    ["MIT OR ??? OR GPL-3.0-only", "forbidden"],
+    ["GPL-3.0-only MIT", "forbidden"],
+    ["MIT Apache-2.0", "review"],
     // Not an SPDX id: no reason to pass, and no reason to lower the bar for a forbidden one.
     ["MIT OR ???", "review"],
     ["MIT WITH ???", "review"],
@@ -243,6 +253,33 @@ describe("reading packages from disk", () => {
     const dirs = [make("bsd-three", {}, { LICENSE: bsd3 }), make("bsd-four", {}, { LICENSE: bsd4 }), make("bsd-two", {}, { LICENSE: bsd2 })];
     const ids = Object.fromEntries(lic.readPackages(dirs).map((p: { name: string; files: Array<{ id: string }> }) => [p.name, p.files[0].id]));
     expect(ids).toEqual({ "bsd-three": "BSD-3-Clause", "bsd-four": "BSD-4-Clause", "bsd-two": "BSD-2-Clause" });
+  });
+
+  it("keeps the package's own header notice when a NOTICE file adds another holder's", () => {
+    const apache = "Apache License\nVersion 2.0, January 2004\n\nTERMS AND CONDITIONS\n";
+    const dir = make("own-and-bundled", { license: "Apache-2.0", main: "index.js" }, {
+      LICENSE: apache,
+      "index.js": "/*! Copyright 2024 Package Author A */\n",
+      NOTICE: "Copyright (c) 2020 Bundled Part Author B\n",
+    });
+    expect(lic.readPackages([dir])[0].notice).toEqual(["Copyright 2024 Package Author A", "Copyright (c) 2020 Bundled Part Author B"]);
+  });
+
+  it("infers MIT for a package with no licence field only from the whole standard text", () => {
+    const abridged = "Permission is hereby granted, free of charge, to any person obtaining a copy of this software.\n\nThe above copyright notice and this permission notice shall be included.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND.\n";
+    const modified = MIT("Mod Authors") + "\nAdditionally, you may not use this software for evil.\n";
+    const dirs = [
+      make("infer-full", {}, { LICENSE: MIT("Full Authors") }),
+      make("infer-abridged", {}, { LICENSE: abridged }),
+      // The whole standard text plus a condition of its own is not MIT's terms.
+      make("infer-modified", {}, { LICENSE: modified }),
+    ];
+    const byName = Object.fromEntries(lic.readPackages(dirs).map((p: { name: string }) => [p.name, p]));
+    expect(byName["infer-full"]).toMatchObject({ license: "MIT", class: "permitted" });
+    expect(byName["infer-abridged"]).toMatchObject({ license: "UNKNOWN", class: "review" });
+    expect(byName["infer-modified"]).toMatchObject({ license: "UNKNOWN", class: "review" });
+    // ...but its text is still listed, not hidden.
+    expect(byName["infer-modified"].files[0].body).toContain("evil");
   });
 
   it("falls back to the entry file's header when the licence files carry no copyright line", () => {

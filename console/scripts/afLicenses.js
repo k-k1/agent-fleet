@@ -131,7 +131,11 @@ export function classifyExpression(expr) {
     return cls;
   };
   const out = parseOr();
-  return bad || i < tokens.length ? (sawForbidden ? "forbidden" : "review") : out;
+  if (!bad && i === tokens.length) return out;
+  // The parser stopped or gave up somewhere: a forbidden id anywhere in the text, read or not (a
+  // missing operator hides the rest of it), keeps the expression forbidden.
+  const anyForbidden = sawForbidden || tokens.some((t) => isId(t) && classifyId(t) === "forbidden");
+  return anyForbidden ? "forbidden" : "review";
 }
 
 /** The package's declared licence as one expression string ("" when it declares none). */
@@ -314,9 +318,17 @@ const squashText = (t) => t.replace(/["'`\u2018\u2019\u201c\u201d]/g, "").replac
  */
 export const isFullMit = (text) => squashText(text).includes(squashText(MIT_BODY));
 
+/**
+ * Exactly the standard MIT licence: an optional title, the copyright lines, and nothing else but the
+ * standard terms. This, not isFullMit, is what lets the check name an undeclared package "MIT": a
+ * text with extra conditions contains the standard text too, and is not MIT's terms.
+ */
+export const isExactMit = (text) =>
+  squashText(splitNotice(text).body).replace(/^\(?(?:the )?mit license(?: \(mit\))?\)?\s*/, "") === squashText(MIT_BODY);
+
 /** The id a licence text unmistakably is, for labelling a package's second file; "" when unsure. */
 function detectId(text) {
-  if (looksLikeMit(text)) return "MIT";
+  if (isExactMit(text)) return "MIT";
   if (/Apache License\s+Version 2\.0/i.test(text)) return "Apache-2.0";
   if (/Attribution 4\.0 International/i.test(text)) return "CC-BY-4.0";
   if (/Mozilla Public License,? (Version|v\.) ?2\.0/i.test(text)) return "MPL-2.0";
@@ -380,11 +392,14 @@ export function readPackages(dirs, components = []) {
     // for the code, and a single "package licence" would hide one of them.
     const entries = files.map((f) => fileEntry(f.label, f.text));
     const noticeFiles = readLicenseFiles(dir, true).map((f) => fileEntry(f.label, f.text, true));
-    let notice = [...new Set([...entries, ...noticeFiles].flatMap((e) => e.notice))];
+    // The package's own notice first (licence files, else the entry file's header), then what its
+    // NOTICE file adds for bundled parts: one must not stand in for the other.
+    let notice = [...new Set(entries.flatMap((e) => e.notice))];
     if (notice.length === 0) notice = headerNotices(dir, pkg);
+    notice = [...new Set([...notice, ...noticeFiles.flatMap((e) => e.notice)])];
     // A package with no `license` field but an unmistakable MIT file: say MIT rather than make a
     // person re-derive it. Anything less clear stays UNKNOWN and is listed for review.
-    if (!license && files.some((f) => looksLikeMit(f.text))) license = "MIT";
+    if (!license && files.some((f) => isExactMit(f.text))) license = "MIT";
     if (notice.length === 0 && authorOf(pkg)) notice = [`by ${authorOf(pkg)} (as named in package.json)`];
     out.set(`${pkg.name}@${pkg.version}`, {
       name: pkg.name,
