@@ -229,7 +229,8 @@ run_deploy "$test_ecs/dev-deploy.sh" --tag 9.9.9-dev-cccccccc --skip-bake
 has 'update.sh VERSION=9.9.9-dev-cccccccc'
 hasnt 'workflow run dev-image.yml'
 says '==> dev deploy: af.example.test deployed ImageTag=9.9.9-dev-cccccccc'
-says 'origin/main at start: bbbbbbbb'
+says 'origin/main at start: bbbbbbbb (reused control-plane image)'
+saysnt 'baked from origin/'
 saysnt 'is running origin/'
 
 echo "== case 9: a custom tag already in GHCR has no verified bake commit =="
@@ -237,14 +238,17 @@ run_deploy "$test_ecs/dev-deploy.sh" --tag 9.9.9-dev-custom
 has 'update.sh VERSION=9.9.9-dev-custom'
 hasnt 'workflow run dev-image.yml'
 says '==> dev deploy: af.example.test deployed ImageTag=9.9.9-dev-custom'
-says 'origin/main at start: bbbbbbbb'
+says 'origin/main at start: bbbbbbbb (reused control-plane image)'
 saysnt 'baked from origin/'
+saysnt 'is running origin/'
 
 echo "== case 10: a fresh bake has a verified workflow commit =="
 run_deploy "$test_ecs/dev-deploy.sh" --rebake
 has 'workflow run dev-image.yml'
+has 'run view 1234 --json headSha'
 has 'update.sh VERSION=9.9.9-dev-bbbbbbbb'
 says '==> dev deploy: af.example.test deployed ImageTag=9.9.9-dev-bbbbbbbb'
 says 'Control-plane image baked from origin/main (bbbbbbbb)'
+saysnt 'reused control-plane image'
 
 echo "OK: dev-deploy's engine-tools step and completion summary"
