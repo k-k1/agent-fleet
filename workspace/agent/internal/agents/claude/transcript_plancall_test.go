@@ -24,6 +24,11 @@ func TestPlanCallState(t *testing.T) {
 		otherR  = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"C","content":"ok"}]}}` + "\n"
 		other   = `{"type":"api-request-blob","message":{"content":[{"type":"tool_use","id":"Z","name":"ExitPlanMode","input":{}}]}}` + "\n"
 		stub    = `{"type":"summary"}` + "\n"
+		// Records claude writes itself, which can land while the dialog is up.
+		meta    = `{"type":"user","isMeta":true,"message":{"content":"Caveat: the messages below were generated"}}` + "\n"
+		summary = `{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued"}}` + "\n"
+		notice  = `{"type":"user","message":{"content":"<task-notification>done</task-notification>"}}` + "\n"
+		noticeB = `{"type":"user","message":{"content":[{"type":"text","text":"<task-notification>done</task-notification>"}]}}` + "\n"
 	)
 	for name, c := range map[string]struct {
 		files        []string // newest first
@@ -36,6 +41,12 @@ func TestPlanCallState(t *testing.T) {
 		"another plan after it":        {[]string{user + callA + callB}, false, true},
 		"a prompt after it":            {[]string{user + callA + user}, false, true},
 		"a prompt block after it":      {[]string{user + callA + prompt}, false, true},
+		"a meta record after it":       {[]string{user + callA + meta}, true, false},
+		"a summary record after it":    {[]string{user + callA + summary}, true, false},
+		"a notification after it":      {[]string{user + callA + notice}, true, false},
+		"a notification block":         {[]string{user + callA + noticeB}, true, false},
+		"a notification, then answer":  {[]string{user + callA + notice + resultA}, false, true},
+		"a notification, then prompt":  {[]string{user + callA + notice + user}, false, true},
 		"a plan before it":             {[]string{user + callB + user + callA}, true, false},
 		"no such call":                 {[]string{user}, false, false},
 		"no file":                      {nil, false, false},

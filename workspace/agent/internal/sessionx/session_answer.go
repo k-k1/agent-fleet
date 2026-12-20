@@ -249,6 +249,9 @@ type planKeyState struct {
 // planNoteWait bounds what recording a key may add to a stop, which holds the terminal meanwhile.
 var planNoteWait = time.Second
 
+// writePlanKeys is status.WritePlanKeys, which a test holds back to make a write outlast a deadline.
+var writePlanKeys = status.WritePlanKeys
+
 // planIOSlots lets one file access at a time run for a session's plan keys.
 var planIOSlots sync.Map // sid -> chan struct{}
 
@@ -323,14 +326,18 @@ func setPlanKeys(ctx context.Context, sid string, change func(*status.PlanKeys))
 	planKeys[sid] = s
 	planKeysMu.Unlock()
 	if s.loaded {
-		planIO(ctx, sid, func() error {
-			// What is current when its turn comes, so that a late write does not bring back an old one.
-			planKeysMu.Lock()
-			k := planKeys[sid].PlanKeys
-			planKeysMu.Unlock()
-			return status.WritePlanKeys(sid, k)
-		})
+		// What is current when its turn comes, so that a late write does not bring back an old one.
+		planIO(ctx, sid, func() error { return writePlanKeysFromMemory(sid) })
 	}
+}
+
+// writePlanKeysFromMemory writes the keys the memory holds for the session. Call it from inside a
+// planIO slot: that is what orders it against the other writes.
+func writePlanKeysFromMemory(sid string) error {
+	planKeysMu.Lock()
+	k := planKeys[sid].PlanKeys
+	planKeysMu.Unlock()
+	return writePlanKeys(sid, k)
 }
 
 // claimChatPlanKey reserves the presentation id for one chat key. When it fails, sent tells whether a
@@ -345,13 +352,38 @@ func claimChatPlanKey(ctx context.Context, sid, id string) (ok, sent bool) {
 	planKeysMu.Lock()
 	unnamedAt := planKeys[sid].unnamedAt
 	planKeysMu.Unlock()
+	// A write that outlasts the deadline can still complete, and then a restarted Agent would read
+	// the plan as answered from the chat. gaveUp is what the write and the caller settle between them
+	// under mu: whichever comes second takes the reservation back.
+	var mu sync.Mutex
+	var gaveUp, written bool
 	err, ok := planIO(ctx, sid, func() error {
 		if at, ok := status.PendingPlanAt(sid); !ok || !at.After(unnamedAt) {
 			return errors.New("a key from elsewhere may have gone to this plan")
 		}
-		return status.WritePlanKeys(sid, k)
+		err := writePlanKeys(sid, k)
+		mu.Lock()
+		defer mu.Unlock()
+		written = true
+		if gaveUp {
+			// Still in this session's I/O slot, so no newer write has started: what the memory
+			// holds is what the file should say, and a newer reservation is not in it yet.
+			_ = writePlanKeysFromMemory(sid)
+		}
+		return err
 	})
 	if !ok || err != nil {
+		mu.Lock()
+		gaveUp = true
+		landed := written && !ok
+		mu.Unlock()
+		if landed {
+			// The write finished as the deadline passed, so no slot is held for it: take it back
+			// in a slot of its own.
+			undoCtx, cancel := context.WithTimeout(context.Background(), planNoteWait)
+			planIO(undoCtx, sid, func() error { return writePlanKeysFromMemory(sid) })
+			cancel()
+		}
 		log.Printf("chat plan button: %s: no key is sent, because none could be reserved (in time: %v): %v", sid, ok, err)
 		return false, false
 	}
@@ -500,12 +532,7 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (re
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
 	defer cancel()
-	elsewhere := sync.OnceValue(func() bool { // known to be another pane than the launched one
-		ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
-		defer cancel()
-		launched, ok := tmuxx.FindLaunchPane(ctx, name)
-		return ok && launched.ID != pane
-	})
+	elsewhere := paneElsewhere(name, pane, planKeyTimeout)
 	sid := session.UUID(meta.Dir, meta.Name)
 	id, may := waitingPlan(ctx, sid)
 	if may && decides && chatKeyStillOut(ctx, sid, id, elsewhere) {
@@ -522,6 +549,18 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (re
 		noteWaitingPlanKey(meta, elsewhere)
 		gate.RUnlock()
 	}, true
+}
+
+// paneElsewhere answers, once and within wait, whether pane is known to be another than the one the
+// session was launched in. A launched pane that cannot be found in time is not "elsewhere": the keys
+// then count for the plan, which only ever stops a chat key.
+func paneElsewhere(name, pane string, wait time.Duration) func() bool {
+	return sync.OnceValue(func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		launched, ok := tmuxx.FindLaunchPane(ctx, name)
+		return ok && launched.ID != pane
+	})
 }
 
 // chatKeyStillOut reports whether a deciding key from the Console could meet the one a chat click

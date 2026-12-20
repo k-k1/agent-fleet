@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"context"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -922,5 +923,93 @@ func TestPlanButtonInASplitWindow(t *testing.T) {
 	sent := tmuxScreen{screen: livePlanDialog(t), split: true}.install(t)
 	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] || len(sent()) != 1 || sent()[0] != "%3 Enter" {
 		t.Fatalf("%q, keys %q", out, sent())
+	}
+}
+
+// A stop goes to the active pane. One for a pane beside the launched one says nothing about the plan
+// in the launched pane, so the chat can still decide it; a stop for the launched pane itself counts.
+func TestPlanButtonAfterAStopForAnotherPane(t *testing.T) {
+	for name, c := range map[string]struct {
+		split   bool
+		stopped string // where the stop went
+		out     string
+		keys    int
+	}{
+		"another pane":  {true, "%9 Escape", planSent["approve"], 2},
+		"launched pane": {false, "%3 Escape", planNothingSent, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, button, tok := overwrittenPlan(t, "permission")
+			sent := tmuxScreen{screen: livePlanDialog(t), split: c.split}.install(t)
+			if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 || sent()[0] != c.stopped {
+				t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+			}
+			if out := clickPlan(t, planButton(button, "approve", tok)); out != c.out || len(sent()) != c.keys {
+				t.Errorf("the click: %q, keys %q", out, sent())
+			}
+		})
+	}
+}
+
+// A reservation whose write finished after the click gave up on it is taken back, in the write's own
+// slot: a restarted Agent must not read the plan as answered from the chat, and a newer reservation,
+// which waits for that slot, is not undone.
+func TestChatPlanKeyWrittenAfterTheClaimGaveUp(t *testing.T) {
+	sid, _, _ := overwrittenPlan(t, "permission")
+	real := writePlanKeys
+	t.Cleanup(func() { writePlanKeys = real })
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	writePlanKeys = func(sid string, k status.PlanKeys) error {
+		held := false
+		once.Do(func() { held = true })
+		if held { // the claim's own write
+			close(entered)
+			<-release
+		}
+		return real(sid, k)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if ok, sent := claimChatPlanKey(ctx, sid, "call:toolu_1"); ok || sent {
+		t.Fatalf("a claim that outlasted its deadline: ok %v, sent %v", ok, sent)
+	}
+	<-entered
+	newer := make(chan bool, 1)
+	go func() { // waits for the slot that the late write holds
+		ok, _ := claimChatPlanKey(t.Context(), sid, "call:toolu_2")
+		newer <- ok
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if !<-newer {
+		t.Fatal("the newer claim failed")
+	}
+	k, err := status.LoadPlanKeys(sid)
+	if err != nil || k.Chat != "call:toolu_2" {
+		t.Errorf("on disk after both: %+v, %v", k, err)
+	}
+
+	// Alone: the late write leaves nothing behind.
+	planKeysMu.Lock()
+	clear(planKeys)
+	planKeysMu.Unlock()
+	if err := status.WritePlanKeys(sid, status.PlanKeys{}); err != nil {
+		t.Fatal(err)
+	}
+	once, entered, release = sync.Once{}, make(chan struct{}), make(chan struct{})
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel2()
+	if ok, _ := claimChatPlanKey(ctx2, sid, "call:toolu_1"); ok {
+		t.Fatal("a claim that outlasted its deadline")
+	}
+	<-entered
+	close(release)
+	if _, ok := planIO(t.Context(), sid, func() struct{} { return struct{}{} }); !ok { // the slot is free again
+		t.Fatal("the slot stayed taken")
+	}
+	if k, err := status.LoadPlanKeys(sid); err != nil || k.Chat != "" {
+		t.Errorf("on disk after a late write: %+v, %v", k, err)
 	}
 }

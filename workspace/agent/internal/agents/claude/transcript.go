@@ -1525,6 +1525,7 @@ func transcriptTimeWindow(stamp string) (at, before time.Time) {
 //
 // While a plan's dialog is up claude adds neither another plan nor a prompt to the conversation, so
 // either one after the call closes it: a claude that ended with the dialog open never wrote a result.
+// A prompt is a record promptShapedUserLine accepts; the call's own tool_result closes it as well.
 type PlanCall struct {
 	ID     string
 	Latest string // the id of the last such call, "" without one
@@ -1555,9 +1556,10 @@ func (c *PlanCall) Add(ln []byte) {
 	if ev.Type == "user" && !ev.IsMeta && !ev.IsCompactSummary && isUserPrompt(ev.Message.Content) {
 		c.noteProgress(ev.Timestamp)
 	}
-	if ev.Type == "user" && ev.Message.Content[0] == '"' {
-		c.Closed = c.Closed || c.seen
-		return
+	// The next prompt is what something typed into the composer could have written. A record claude
+	// writes itself (isMeta, a task notification) can land while the dialog is up and proves nothing.
+	if ev.Type == "user" && c.seen && promptShapedUserLine(ln) {
+		c.Closed = true
 	}
 	var blocks []struct {
 		Type      string `json:"type"`
@@ -1577,8 +1579,6 @@ func (c *PlanCall) Add(ln []byte) {
 			c.noteProgress(ev.Timestamp)
 		case ev.Type == "user" && b.Type == "tool_result":
 			c.Closed = c.Closed || b.ToolUseID == c.ID
-		case ev.Type == "user":
-			c.Closed = c.Closed || c.seen
 		}
 	}
 }
