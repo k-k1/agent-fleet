@@ -564,6 +564,18 @@ describe("unconfirmed chat delivery", () => {
     expect(composer()!.value).toBe("another draft");
   });
 
+  it("holds a prompt the CLI left in its input box instead of restoring the draft", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => ({ status: 409, body: { error: { code: "prompt_left_in_box" } } });
+    await mount();
+    await typeDraft("typed but not submitted");
+    await click($(".mirror-send"));
+    expect(composer()!.value).toBe("");
+    expect($(".mt-unconfirmed")).toBeTruthy();
+    expect($(".mirror-turn.user")?.textContent).toContain("typed but not submitted");
+    expect(resend()).toBeTruthy();
+  });
+
   it("settles against the matching user turn while an unrelated error leaves the warning visible", async () => {
     messages = { status: "idle", messages: [{ role: "user", text: "same text", idx: 1 }] };
     turn = async () => unconfirmed;

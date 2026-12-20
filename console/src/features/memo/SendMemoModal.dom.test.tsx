@@ -298,10 +298,11 @@ describe("SendMemoModal retry keeps the first attempt's plan", () => {
     }
   });
 
-  it("treats tmux_failed and delivery_unconfirmed as unknown, a refusal as not", async () => {
+  it("treats tmux_failed, delivery_unconfirmed and prompt_left_in_box as unknown, a refusal as not", async () => {
     const cases: [FlushResult["error"], boolean][] = [
       [{ code: "tmux_failed", status: 500 }, true],
       [{ code: "delivery_unconfirmed", status: 502 }, true],
+      [{ code: "prompt_left_in_box", status: 409 }, true],
       [{ code: "http_504", status: 504 }, true],
       [{ code: "runtime_failed", status: 502 }, false],
       [{ code: "internal", status: 500 }, false],

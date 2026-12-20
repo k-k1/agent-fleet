@@ -76,7 +76,8 @@ type BatchOutcome = { sent: string[] } | { error?: ApiError; unknown: boolean };
 
 /** Whether a failed flush may still have reached the session. The CP could not tell
  *  (flush_failed); the Agent typed the text but its Enter failed (tmux_failed) or could not
- *  confirm the delivery (delivery_unconfirmed), both passed through by the CP; a proxy answered a
+ *  confirm the delivery (delivery_unconfirmed), or left the text in the CLI's input box
+ *  (prompt_left_in_box), all passed through by the CP; a proxy answered a
  *  5xx without the CP's body; or the request itself was lost. Any other code is a refusal that
  *  sent nothing, as the CP's own settle reads it (memoSendUnknown): runtime_failed in particular
  *  is mostly a runtime that could not be resumed before the send, and calling it unknown would
