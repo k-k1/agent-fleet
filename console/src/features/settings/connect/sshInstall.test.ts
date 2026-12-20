@@ -3,7 +3,7 @@
 // a flag changed in the doc would leave the Console handing out the old command.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CHANNEL_PLACEHOLDER, INSTALL_TEMPLATES, detectInstallOs, installCommand, isSafeChannelUrl, isSafeHost, safeLoginOrigin } from "./sshInstall.ts";
+import { CHANNEL_PLACEHOLDER, INSTALL_TEMPLATES, LOGIN_TEMPLATES, ORIGIN_PLACEHOLDER, detectInstallOs, installCommand, isSafeChannelUrl, isSafeHost, loginCommand, safeLoginOrigin } from "./sshInstall.ts";
 
 // src/features/settings/connect/ -> the repository root is five levels up.
 const doc = readFileSync(new URL("../../../../../ssh-helper/install/oneliners.md", import.meta.url), "utf8");
@@ -48,6 +48,25 @@ describe("install commands follow ssh-helper/install/oneliners.md", () => {
     expect(installCommand("windows", url)).toBe("irm https://mirror.example/ssh-helper/install.ps1 | iex");
     // A `$&` or `$1` in the URL is text, not a replacement pattern.
     expect(installCommand("windows", "https://x.example/$&")).toBe("irm https://x.example/$&/install.ps1 | iex");
+  });
+});
+
+describe("sign-in commands follow ssh-helper/install/oneliners.md", () => {
+  it("macOS and Linux: the template is the documented command", () => {
+    expect(LOGIN_TEMPLATES.unix).toBe(firstBlock("After the install", "sh"));
+  });
+  it("Windows: the template is the documented command", () => {
+    expect(LOGIN_TEMPLATES.windows).toBe(firstBlock("After the install", "powershell"));
+  });
+  it("names the origin placeholder and no other", () => {
+    for (const t of Object.values(LOGIN_TEMPLATES)) expect(t.match(/<[A-Z_]+>/g)).toEqual([ORIGIN_PLACEHOLDER]);
+  });
+  it("writes the origin in single quotes and nothing else changes", () => {
+    const origin = "https://af.example.com:8443";
+    expect(loginCommand("unix", origin)).toBe(`"$HOME/.local/bin/af-ssh-helper" login '${origin}'`);
+    expect(loginCommand("windows", origin)).toBe(`& "$env:LOCALAPPDATA\\af-ssh-helper\\bin\\af-ssh-helper.exe" login '${origin}'`);
+    // A `$&` in the origin is text, not a replacement pattern.
+    expect(loginCommand("unix", "https://x.example/$&")).toContain("login 'https://x.example/$&'");
   });
 });
 

@@ -15,6 +15,24 @@ export const INSTALL_TEMPLATES: Record<InstallOs, string> = {
   windows: "irm <CHANNEL_URL>/install.ps1 | iex",
 };
 
+export const ORIGIN_PLACEHOLDER = "<ORIGIN>";
+
+// The sign-in step, as the installers print it when the install directory is not on PATH
+// (ssh-helper/install/oneliners.md, "After the install"). The Console cannot read the member's
+// PATH, so it always names the helper by its path in the default install directory: the command
+// then works in the very terminal that ran the installer. The origin is in single quotes on both
+// tabs, which a POSIX shell and PowerShell both take literally; safeLoginOrigin() has already
+// refused every origin that holds a quote.
+export const LOGIN_TEMPLATES: Record<InstallOs, string> = {
+  unix: `"$HOME/.local/bin/af-ssh-helper" login '${ORIGIN_PLACEHOLDER}'`,
+  windows: `& "$env:LOCALAPPDATA\\af-ssh-helper\\bin\\af-ssh-helper.exe" login '${ORIGIN_PLACEHOLDER}'`,
+};
+
+/** The sign-in command for one OS family with the Console's origin written in (see safeLoginOrigin). */
+export function loginCommand(os: InstallOs, origin: string): string {
+  return LOGIN_TEMPLATES[os].split(ORIGIN_PLACEHOLDER).join(origin);
+}
+
 /** The command for one OS family with the channel URL written in. split/join, not replace: a `$`
  *  in the URL is then never read as a replacement pattern. */
 export function installCommand(os: InstallOs, channelUrl: string): string {

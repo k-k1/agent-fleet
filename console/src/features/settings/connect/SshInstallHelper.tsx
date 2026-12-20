@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import { getSshHelperInstall } from "./connectApi.ts";
-import { detectInstallOs, installCommand, isSafeChannelUrl, safeLoginOrigin, type InstallOs } from "./sshInstall.ts";
+import { detectInstallOs, installCommand, isSafeChannelUrl, loginCommand, safeLoginOrigin, type InstallOs } from "./sshInstall.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { Trans } from "../../../lib/i18n/Trans.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { guideLinkProps } from "../../../lib/guideDocs.ts";
 
 // The "Install the helper" block of the Workspace SSH tab (#6546): the one-line command for the
-// member's OS, with the channel URL the Control Plane reports (it alone knows an operator's mirror).
+// member's OS, with the channel URL the Control Plane reports (it alone knows an operator's mirror),
+// and under it the sign-in command with the Console's own address. The OS tab drives both boxes, and
+// each copy button reads only the text of its own box.
 // It is rendered only inside the SSH devices section, whose tab is absent where the deployment serves no SSH, so it
 // has no "not served" state of its own.
 
@@ -39,10 +40,11 @@ export function SshInstallHelper() {
   if (channel === "") return <p className="muted">{tr("tokens.ssh_install_failed")}</p>;
   const command = installCommand(os, channel);
   const origin = safeLoginOrigin(window.location.origin);
-  const copy = () => {
+  const login = origin ? loginCommand(os, origin) : null;
+  const copy = (text: string, done: string) => {
     if (!navigator.clipboard?.writeText) return toast(tr("common.copy_failed"));
-    navigator.clipboard.writeText(command).then(
-      () => toast(tr("tokens.ssh_install_copied")),
+    navigator.clipboard.writeText(text).then(
+      () => toast(done),
       () => toast(tr("common.copy_failed")),
     );
   };
@@ -75,14 +77,28 @@ export function SshInstallHelper() {
         onFocus={(e) => e.currentTarget.select()}
       />
       <div className="ssh-install-actions">
-        <button type="button" onClick={copy}>{tr("tokens.ssh_install_copy")}</button>
+        <button type="button" onClick={() => copy(command, tr("tokens.ssh_install_copied"))}>{tr("tokens.ssh_install_copy")}</button>
         <a {...guideLinkProps("user/workspace/ssh")}>{tr("tokens.ssh_install_guide")}</a>
       </div>
-      <p className="muted ds-note">
-        {origin
-          ? <Trans k="tokens.ssh_install_where" vars={{ url: origin }} components={[<code className="ssh-install-login" />]} />
-          : tr("tokens.ssh_install_where_other")}
-      </p>
+      <p className="muted ds-note">{tr(login ? "tokens.ssh_install_where" : "tokens.ssh_install_where_other")}</p>
+      {login && (
+        <>
+          <p className="muted ds-note">{tr("tokens.ssh_install_login_intro")}</p>
+          <textarea
+            {...NO_AUTOFILL}
+            className="ssh-install-cmd"
+            readOnly
+            rows={2}
+            spellCheck={false}
+            aria-label={tr("tokens.ssh_install_login_cmd_label")}
+            value={login}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <div className="ssh-install-actions">
+            <button type="button" onClick={() => copy(login, tr("tokens.ssh_install_login_copied"))}>{tr("tokens.ssh_install_login_copy")}</button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -141,8 +141,3 @@
   gap: 12px;
   margin-top: 8px;
 }
-
-/* A long host name in the sign-in command wraps instead of widening the whole settings pane. */
-.ssh-install-login {
-  overflow-wrap: anywhere;
-}

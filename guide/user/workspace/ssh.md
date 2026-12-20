@@ -42,7 +42,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 
 2. **Start your workspace** in the Console and wait until it is running. A workspace that has never been started has no SSH host key yet, so step 4 needs it to have run once.
 
-3. **Sign in this computer.** Run:
+3. **Sign in this computer.** The Console shows this command too, in its own box under the install command, with its own copy button (the same macOS / Linux or Windows tab drives both boxes). It names the helper by its path in the install folder, so it works even when that folder is not on your `PATH`, and it has your Console's address in it. In a shell where `af-ssh-helper` is on your `PATH`, this is the same command:
 
    ```
    af-ssh-helper login https://af.example.com
