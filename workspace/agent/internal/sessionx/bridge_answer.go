@@ -253,8 +253,8 @@ func planButtonToken(id string) string {
 // only the presentation its button was posted for (pi.Token): a button stays in the chat after
 // its plan was handled elsewhere, and by then the session can be waiting on another plan.
 //
-// It takes the lock and honours the planDecided record of HandleSessionPlanRespond, so a plan the
-// Console answered takes no second decision here. In the state "plan" it does not add to that record:
+// It takes the lock and honours the planDecided record of HandleSessionPlanRespond and the Console's
+// planKeys, so a plan the Console answered takes no second decision here. In the state "plan" it does not add to that record:
 // the state is set before claude draws the dialog, so a quick click can type into nothing, and the
 // Console must then still be able to answer. planClicked refuses a second chat click instead.
 //
@@ -274,15 +274,21 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
 	defer cancel()
 	before, _ := status.Read(sid)
-	if before.State == "plan" {
-		pane, paneErr = claudePane(meta.Name)
-	} else if unlock, ok := lockTerminal(meta.Name, planLockWait); ok {
-		// Until the key is out: a stop or a Console key typed in between would change what it decides.
+	// Until the key is out: a stop or a Console key typed in between would change what it decides,
+	// or decide the same plan a second time.
+	held := false
+	if unlock, ok := lockTerminal(meta.Name, planLockWait); ok {
 		defer unlock()
 		if gate := planKeyGate(meta.Name); gate.TryLock() {
 			defer gate.Unlock()
-			dialog = readPlanDialog(ctx, meta.Name)
+			held = true
+			if before.State != "plan" {
+				dialog = readPlanDialog(ctx, meta.Name)
+			}
 		}
+	}
+	if before.State == "plan" && held {
+		pane, paneErr = claudePane(meta.Name)
 	}
 	type onFile struct{ state, modal, id string }
 	read := func() onFile {
@@ -309,6 +315,17 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	}
 	if before.State != "plan" || now.state != "plan" {
 		return typePlanKey(ctx, sid, id, pi.Choice, dialog, en), nil
+	}
+	if !held {
+		return planNothingTyped(en), nil
+	}
+	// A key the Console or /plan-respond typed for this plan: the dialog may still be on screen only
+	// because claude has not read it yet.
+	if k, known := loadPlanKeys(ctx, sid); !known {
+		return planNothingTyped(en), nil
+	} else if samePlan(k.Console, id) {
+		return Fb(en, "この計画への回答は、Console からすでに送信されています。計画がまだ承認待ちのときは、Console のターミナルで回答してください",
+			"A decision for this plan was already sent from the Console. If the plan is still waiting, answer it in the Console terminal."), nil
 	}
 	if paneErr != nil {
 		return "", paneErr

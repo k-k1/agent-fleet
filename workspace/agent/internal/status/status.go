@@ -1003,25 +1003,40 @@ func PendingPlanID(sid string) string {
 // LoadPendingPlanID is PendingPlanID for a caller that must tell "none pending" (no error) from a
 // record that cannot be read.
 func LoadPendingPlanID(sid string) (string, error) {
+	_, id, _, err := loadPendingPlanCall(sid)
+	return id, err
+}
+
+// ReadPendingPlanCall is ReadPendingPlan and PendingPlanID from one read of the record, so the id
+// cannot name another presentation than the text: what the Console shows on its plan card and the
+// id its decision names. id is "" when it cannot be read.
+func ReadPendingPlanCall(sid string) (plan, id string, ok bool) {
+	plan, id, ok, _ = loadPendingPlanCall(sid)
+	return plan, id, ok
+}
+
+func loadPendingPlanCall(sid string) (plan, id string, found bool, err error) {
 	v, ok, err := pendingPlans.Load(sid)
 	if !ok {
-		return "", err
+		return "", "", false, err
 	}
-	if _, id := splitPlan(v); id != "" {
-		return id, nil
+	if plan, id = splitPlan(v); id != "" {
+		return plan, id, true, nil
 	}
 	at, ok := pendingPlans.ModTime(sid)
 	if !ok {
-		return "", errors.New("the pending plan has no readable time")
+		return plan, "", true, errors.New("the pending plan has no readable time")
 	}
-	return "at:" + strconv.FormatInt(at.UnixNano(), 36), nil
+	return plan, "at:" + strconv.FormatInt(at.UnixNano(), 36), true, nil
 }
 
-// PlanKeys names the presentation (PendingPlanID) a key was last typed for by a chat button, and the
-// one by the Console (sessionx's planKeys).
+// PlanKeys names the presentation (PendingPlanID) a key was last typed for by a chat button, the one
+// by the Console (sessionx's planKeys), and the one a key that closes the dialog (Enter, a text step,
+// Escape, a stop, /plan-respond) was last typed for from anywhere but the chat.
 type PlanKeys struct {
 	Chat    string `json:"chat,omitempty"`
 	Console string `json:"console,omitempty"`
+	Decided string `json:"decided,omitempty"`
 }
 
 func WritePlanKeys(sid string, k PlanKeys) error { return planKeyFiles.Write(sid, k) }

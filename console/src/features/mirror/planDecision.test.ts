@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { PLAN_APPROVE_KEYS, isApproved, isRejected, outcomeHead, planOutcome } from "./planDecision.ts";
+import { isApproved, isRejected, outcomeHead, planOutcome } from "./planDecision.ts";
 
 // A real approval tool_result from the current CLI (captured from a live transcript):
 // header, saved-plan path, then the WHOLE plan Markdown under "## Approved Plan:".
@@ -16,15 +16,6 @@ const approvalWith = (plan: string) =>
 //      which wraps onto a "Yes" row on shorter CLI menus. Reject is now interrupt-based;
 //      approve is the layout-independent "Enter = accept the highlighted default".
 //   2. the badge never reconciled the optimistic reject mark against the real outcome.
-
-describe("plan approve/reject strategy", () => {
-  it("approves with Enter only — never a positional Down offset", () => {
-    // The whole bug was navigating a version-variable menu by position. Approve must
-    // select the highlighted default (always a Yes), which is layout-independent.
-    expect([...PLAN_APPROVE_KEYS]).toEqual(["Enter"]);
-    expect(PLAN_APPROVE_KEYS).not.toContain("Down");
-  });
-});
 
 describe("isApproved / isRejected", () => {
   it("classifies real ExitPlanMode outcome texts", () => {

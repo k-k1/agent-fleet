@@ -17,6 +17,7 @@ import {
 import { reviewPrompt, reviewTitle } from "../planReview.ts";
 import { planTitle } from "../transcript/blocks.tsx";
 import type { Part } from "../transcript/types.ts";
+import { useSendQueueStore } from "../sendQueue/store.ts";
 import { nextEchoId } from "./sendEcho.ts";
 import { findDiffPane, findPane, findPlanPane } from "./panes.ts";
 import type { MirrorActions } from "./useMirrorActions.ts";
@@ -53,10 +54,56 @@ export function usePlanActions({
   setActivePane: LayoutState["setActive"];
 }) {
   const {
-    applyEchoes, setFinalizing, finalizingRef, wasWorkingRef, alive, pendingPlan, markRejected, sending, carried, setCarried,
-    setSending, tickRef,
+    applyEchoes, setFinalizing, finalizingRef, wasWorkingRef, alive, pendingPlan, pendingPlanToken, markRejected, sending, carried,
+    setCarried, setSending, tickRef, statusRef, setStatus,
   } = st;
-  const { wsDown, sendInterrupt, sendPrompt, newestIdx } = actions;
+  const { wsDown, sendPrompt, newestIdx } = actions;
+
+  // decidePlan approves or rejects the pending plan through /plan-respond, naming the
+  // presentation the card shows (pendingPlanToken). The Agent then refuses a decision for a plan
+  // that was replaced, or that a key from elsewhere already decided, instead of typing a second key:
+  // an Escape after an Enter interrupts the work the approval just started. Reject is Escape there
+  // too, never a row picked by position (planDecision.ts). Failures speak, and take the optimistic
+  // "rejected" badge back. A second press while one is in flight sends nothing: the Agent would refuse
+  // it as answered and the refusal would read as a failure of the first.
+  const deciding = useRef(false);
+  const decidePlan = async (plan: string, decision: "approve" | "reject"): Promise<boolean> => {
+    if (sending || deciding.current || wsDown()) return false;
+    deciding.current = true;
+    const reject = decision === "reject";
+    // A rejected plan may be refined and re-presented with identical Markdown. The optimistic
+    // marker is keyed by that Markdown, so it belongs only until the next decision.
+    markRejected(plan, reject);
+    if (reject) {
+      // As with a stop: the held follow-ups must not fire into the plan mode the reject returns to,
+      // and no reply is being waited for.
+      useSendQueueStore.getState().pauseIfHolding(session);
+      wasWorkingRef.current = false;
+      finalizingRef.current = false;
+      setFinalizing(false);
+    }
+    // An approval starts the work at once: the chip says so until the poll confirms, as for keys.
+    const prev = statusRef.current;
+    if (!reject) {
+      statusRef.current = "working";
+      setStatus("working");
+    }
+    setSending(true);
+    const res = await sessionPlanRespond(session, decision, undefined, pendingPlanToken || undefined).finally(() => {
+      deciding.current = false;
+      setSending(false);
+    });
+    if (!res.ok) {
+      if (reject) markRejected(plan, false);
+      else if (statusRef.current === "working") {
+        statusRef.current = prev;
+        setStatus(prev);
+      }
+      toast(res.message || tr("mirror.send_failed"));
+    }
+    setTimeout(() => tickRef.current?.(), 400);
+    return res.ok;
+  };
 
   // Open a plan's Markdown in its own pane (manual — via a button, not automatic).
   // The pane carries docSession so it becomes a REVIEW surface (select → comment);
@@ -168,9 +215,8 @@ export function usePlanActions({
       toast(tr("plan.review_launch_failed", { err: res.message || "" }));
       return;
     }
-    markRejected(plan, true); // optimistic "rejected" badge; planOutcome reconciles it
-    wasWorkingRef.current = false; // as with an interrupt: no reply is being waited for
-    await sendInterrupt();
+    // A plan that could not be rejected is not reviewed: the planner would carry on meanwhile.
+    if (!(await decidePlan(plan, "reject"))) return;
     // Only the prompt and the title: the lineage fields belong to a handoff PROPOSAL, and
     // StartHost would try to badge one that does not exist.
     useLaunchSeed.getState().set(
@@ -259,13 +305,7 @@ export function usePlanActions({
         reviewer: hit.reviewer,
         lock: { held: false },
         stillCurrent: () => latest.current.pending.trim() === plan.trim(),
-        beforeSend: async () => {
-          markRejected(plan, true); // optimistic "rejected" badge; planOutcome reconciles it
-          wasWorkingRef.current = false; // as with an interrupt: no reply is being waited for
-          const ok = await sendInterrupt();
-          if (!ok) markRejected(plan, false);
-          return ok;
-        },
+        beforeSend: () => decidePlan(plan, "reject"),
         onFail: (err, retry) => rereviewFailed(hit.reviewer, err, retry),
         retryValid: ((epoch) => () => retryEpoch.current === epoch && !latest.current.pending)(retryEpoch.current),
         onRetryDone: () => dismissToast(retryKey),
@@ -379,12 +419,14 @@ export function usePlanActions({
     }
     const res = await deliverPlanComments(planKey(session, plan), {
       pending: isPending,
-      respond: (feedback) => sessionPlanRespond(session, "reject", feedback),
+      respond: (feedback) => sessionPlanRespond(session, "reject", feedback, pendingPlanToken || undefined),
       say: async (feedback) => (await sendPrompt(feedback)) === "sent",
     });
     if (isPending) setSending(false);
     if (!res) return; // nothing to send
     if (!res.ok) {
+      // A refused rejection rejected nothing (undelivered: the rejection went through, the text did not).
+      if (isPending && res.reason === "respond") markRejected(plan, false);
       // Undelivered means the comments were not folded away, so state the reason and make it
       // clear they can be re-sent (undelivered = the rejection went through but the text did
       // not). A failure on the say route is not re-toasted: sendPrompt has already given the
@@ -425,5 +467,5 @@ export function usePlanActions({
     openTargetInNew(target, true);
   };
 
-  return { openPlan, reviewPlanElsewhere, reviewCarriedPlan, reviewPlanAgain, reviewCarriedPlanAgain, rereview, reviewAuto, rereviewing, planSendBlocked, sendPlanComments, openFile, openDiff };
+  return { openPlan, decidePlan, reviewPlanElsewhere, reviewCarriedPlan, reviewPlanAgain, reviewCarriedPlanAgain, rereview, reviewAuto, rereviewing, planSendBlocked, sendPlanComments, openFile, openDiff };
 }

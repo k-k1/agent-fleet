@@ -186,6 +186,8 @@ const BILINGUAL_MESSAGE_CODES = new Set([
   "busy_switch",
   "stop_in_progress",
   "plan_key_sent",
+  "plan_answered",
+  "plan_busy",
   "session_starting",
   "copilot_sign_in",
   "prompt_left_in_box",
@@ -878,14 +880,18 @@ export interface PlanRespondResult {
   code?: string;
   delivered?: boolean;
 }
+// planToken names the presentation the caller shows (the poll's pendingPlanToken): the Agent
+// refuses the decision when another plan waits by then, instead of deciding that one unseen.
 export async function sessionPlanRespond(
   session: string,
   decision: "approve" | "reject",
   feedback?: string,
+  planToken?: string,
 ): Promise<PlanRespondResult> {
   const r = await apiJSON(`api/sessions/${encodeURIComponent(session)}/plan-respond`, "POST", {
     decision,
     ...(feedback ? { feedback } : {}),
+    ...(planToken ? { plan_token: planToken } : {}),
   }).catch(() => ({ error: { message: t("err.network") } }));
   const err = r?.error as ApiError | undefined;
   if (err) return { ok: false, message: errText(err) || t("err.send_failed"), code: String(err.code || "") };
