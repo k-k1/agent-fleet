@@ -48,6 +48,7 @@ awscli.amazonaws.com
 s3.amazonaws.com                    # session-manager-plugin
 cursor.com                          # Cursor install script (agent CLI update)
 downloads.cursor.com                # Cursor CLI tarball (boot install, and the install script's)
+x.ai                                # Grok Build unified binary and release metadata
 antigravity.google                  # Antigravity install script (agent CLI update)
 antigravity-cli-auto-updater-974169037036.us-central1.run.app # Antigravity version manifest
 !storage.googleapis.com             # Antigravity CLI tarball (boot install and updates, both arches); x64 Chrome for Testing, which cdn.playwright.dev redirects to as well

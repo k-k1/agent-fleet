@@ -170,6 +170,41 @@ func TestDeviceApprovalContract(t *testing.T) {
 	flow.Close()
 }
 
+func TestHostedManagedContract(t *testing.T) {
+	auth := os.Getenv("AF_GROK_CONTRACT_AUTH_FILE")
+	if auth == "" || os.Getenv("AGENT_GROK_BIN") == "" {
+		t.Skip("set AGENT_GROK_BIN and AF_GROK_CONTRACT_AUTH_FILE to run a hosted Grok turn")
+	}
+	isolateGrokHome(t)
+	t.Setenv("AF_USAGE_RECORD", "0")
+	if err := agents.InstallFile(auth, filepath.Join(Home(), "auth.json"), 0o600); err != nil {
+		t.Fatal("could not stage the dedicated Grok credential")
+	}
+	if st, ok := probeSignIn(""); !ok || !st.Authenticated {
+		t.Fatal("the dedicated Grok credential was refused")
+	}
+	m := session.Meta{Kind: Kind, Driver: session.DriverManaged, Name: "s-grok-hosted", Dir: t.TempDir()}
+	t.Cleanup(func() { detachForTest(t, m.Name) })
+	h, err := NewDriver().Resume(m)
+	if err != nil {
+		t.Fatal("could not start a hosted Grok ACP conversation")
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "What is 2 + 2? Please answer briefly.", ClientMessageID: "hosted-contract"}); err != nil {
+		t.Fatal("the hosted Grok turn could not be submitted")
+	}
+	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); {
+		data, _ := New().Transcript(m)
+		if rec, _ := status.Read(session.UUID(m.Dir, m.Name)); rec.TurnEnd {
+			if rec.TurnEndReason != "" || len(data.Turns) < 2 {
+				t.Fatal("the hosted Grok turn ended without an answer")
+			}
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatal("the hosted Grok turn did not end")
+}
+
 func detachForTest(t *testing.T, name string) {
 	t.Helper()
 	if h, ok := lifecycle.Take(name); ok {
@@ -196,14 +231,7 @@ func waitManaged(t *testing.T, m session.Meta, count int) {
 
 func setupFixtureHome(t *testing.T, modelURL string) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
-		t.Setenv(key, filepath.Join(home, key))
-	}
-	t.Setenv("CURSOR_CONFIG_DIR", filepath.Join(home, "cursor-config"))
-	t.Setenv("XAI_API_KEY", "")
-	t.Setenv("CURSOR_API_KEY", "")
+	isolateGrokHome(t)
 	if err := os.MkdirAll(Home(), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -219,6 +247,18 @@ max_retries = 0
 	if err := os.WriteFile(filepath.Join(Home(), "config.toml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func isolateGrokHome(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
+		t.Setenv(key, filepath.Join(home, key))
+	}
+	t.Setenv("CURSOR_CONFIG_DIR", filepath.Join(home, "cursor-config"))
+	t.Setenv("XAI_API_KEY", "")
+	t.Setenv("CURSOR_API_KEY", "")
 }
 
 func serveFixtureModel(w http.ResponseWriter, r *http.Request) {

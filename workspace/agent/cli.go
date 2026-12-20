@@ -168,6 +168,11 @@ var subcommands = []subcommand{
 		run:     kiro.RunInstall,
 	},
 	{
+		name:    "install-grok",
+		summary: "download the pinned Grok Build binary into the home volume",
+		run:     grok.RunInstall,
+	},
+	{
 		// Muse Code is proprietary (never in the distributed image) and ~299MB, so it takes
 		// kiro's on-demand shape. Unlike kiro there is no launch guard behind it: muse is
 		// managed-only, so there is no pane program to prepend one to — the driver's Resume

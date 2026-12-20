@@ -24,6 +24,7 @@ opencode	agent		opencode	https://github.com/anomalyco/opencode	MIT	https://githu
 copilot	agent		GitHub Copilot CLI (`copilot`)	https://github.com/github/copilot-cli	vendor	https://github.com/github/copilot-cli/blob/v{version}/LICENSE.md	arg:COPILOT_VERSION	GitHub's coding agent	GitHub のコーディングエージェント
 agy	agent	agy	Antigravity CLI (`agy`)	https://antigravity.google/	vendor	https://antigravity.google/terms	arg:AGY_VERSION	Google's coding agent	Google のコーディングエージェント
 cursor-agent	agent	cursor-agent	Cursor CLI (`cursor-agent`)	https://cursor.com/	vendor	https://cursor.com/terms-of-service	arg:CURSOR_VERSION	Cursor's coding agent	Cursor のコーディングエージェント
+grok	agent	grok	Grok Build (`grok`)	https://grok.com/	vendor	https://x.ai/legal/terms-of-service	arg:GROK_VERSION	Grok Build's coding agent	Grok Build のコーディングエージェント
 kiro-cli	agent	kiro-cli kiro-cli-chat kiro-cli-term	Kiro CLI (`kiro-cli`)	https://kiro.dev/cli/	vendor	https://kiro.dev/license/	arg:KIRO_VERSION	Kiro's coding agent, from AWS	AWS の Kiro のコーディングエージェント
 muse	agent	muse	Muse Code (`muse`)	https://dev.meta.ai/	vendor	https://dev.meta.ai/legal	arg:MUSE_VERSION	Meta's coding agent	Meta のコーディングエージェント
 git	util		Git	https://git-scm.com/	GPL-2.0-only	https://github.com/git/git/blob/master/COPYING	apt:git	Version control with sign-in from the Git hosting connection	バージョン管理（Git ホスティング接続によるサインイン）

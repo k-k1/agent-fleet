@@ -1,0 +1,118 @@
+package grok
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudlogin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/installx"
+)
+
+var (
+	versionLine   = regexp.MustCompile(`^grok ([0-9]+\.[0-9]+\.[0-9]+) [^\n]*\[unified\]`)
+	pinnedVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	pinnedDigest  = regexp.MustCompile(`^[a-f0-9]{64}$`)
+)
+
+// RunInstall is the explicit installation entry point for lean Workspaces.
+func RunInstall(args []string) {
+	if len(args) != 0 {
+		fmt.Fprintln(os.Stderr, "usage: workspace-agent install-grok")
+		os.Exit(2)
+	}
+	if err := Install(); err != nil {
+		fmt.Fprintln(os.Stderr, "[install-grok]", err)
+		os.Exit(1)
+	}
+}
+
+// Install writes only ~/.local/bin/grok. The vendor installer creates additional
+// aliases that can shadow the separate Cursor CLI.
+func Install() error {
+	pins := installx.ReadBuildPins()
+	version, digest := pins["grok"], pins["grok_sha256"]
+	if !pinnedVersion.MatchString(version) || !pinnedDigest.MatchString(digest) {
+		return fmt.Errorf("Grok Build のバージョンまたはチェックサムが versions.json にありません")
+	}
+	var asset string
+	switch runtime.GOARCH {
+	case "amd64":
+		asset = "linux-x86_64"
+	case "arm64":
+		asset = "linux-aarch64"
+	default:
+		return fmt.Errorf("unsupported Grok architecture: %s", runtime.GOARCH)
+	}
+	dir := installx.LocalBin()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, ".grok-install.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := cloudlogin.FlockEx(lock, nil, time.Now().Add(12*time.Minute)); err != nil {
+		return err
+	}
+	local := filepath.Join(dir, "grok")
+	if installx.FileExecutable(local) && installedVersion(local) == version {
+		return nil
+	}
+	if current, err := exec.LookPath("grok"); err == nil && current != local && installedVersion(current) == version {
+		return nil
+	}
+	stage := filepath.Join(dir, ".grok-install")
+	if err := os.RemoveAll(stage); err != nil {
+		return err
+	}
+	if err := os.Mkdir(stage, 0o700); err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+
+	fmt.Fprintf(os.Stderr, "[install-grok] downloading Grok Build %s (%s) ...\n", version, asset)
+	return installBinary(stage, local, version, digest, func(dst string) error {
+		url := "https://x.ai/cli/unified/agent-host-" + version + "-" + asset
+		return installx.RunCmd("curl", "-fsSL", "--retry", "3", "--retry-delay", "2",
+			"--retry-all-errors", "--connect-timeout", "15", "--max-time", "180", "-o", dst, url)
+	})
+}
+
+func installBinary(stage, local, version, digest string, fetch func(string) error) error {
+	binary := filepath.Join(stage, "grok")
+	if err := fetch(binary); err != nil {
+		return err
+	}
+	if err := installx.VerifySha256(binary, digest); err != nil {
+		return err
+	}
+	if err := os.Chmod(binary, 0o755); err != nil {
+		return err
+	}
+	if got := installedVersion(binary); got != version {
+		return fmt.Errorf("Grok version = %q, expected %q", got, version)
+	}
+	return os.Rename(binary, local)
+}
+
+func installedVersion(binary string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, disableAutoUpdate, "--version")
+	cmd.Env = cliEnv(Home())
+	output, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	if match := versionLine.FindSubmatch(output); match != nil {
+		return string(match[1])
+	}
+	return ""
+}

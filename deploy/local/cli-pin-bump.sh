@@ -311,6 +311,25 @@ resolve_cursor() {
   NEW[CURSOR_VERSION]="$v"
 }
 
+resolve_grok() {
+  local v="$1" arch key url sum
+  for arch in x86_64 aarch64; do
+    case "$arch" in x86_64) key=GROK_SHA256_X64 ;; aarch64) key=GROK_SHA256_ARM64 ;; esac
+    url="https://x.ai/cli/unified/agent-host-$v-linux-$arch"
+    fetch "$url.sha256" "$WORK/grok-$arch.sha256" ||
+      { echo "the Grok $arch checksum could not be downloaded"; return 2; }
+    sum="$(awk 'NR==1 {print $1}' "$WORK/grok-$arch.sha256")"
+    [[ "$sum" =~ ^[a-f0-9]{64}$ ]] ||
+      { echo "the Grok $arch checksum has an unexpected format"; return 1; }
+    fetch "$url" "$WORK/grok-$arch" ||
+      { echo "the Grok $arch binary could not be downloaded"; return 2; }
+    [ "$(sha256_of "$WORK/grok-$arch")" = "$sum" ] ||
+      { echo "the Grok $arch binary did not match its published checksum"; return 1; }
+    NEW[$key]="$sum"
+  done
+  NEW[GROK_VERSION]="$v"
+}
+
 resolve_kiro() {
   local v="$1" x64 arm64 got
   fetch "https://prod.download.cli.kiro.dev/stable/latest/manifest.json" "$WORK/kiro.json" ||
