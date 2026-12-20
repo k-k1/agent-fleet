@@ -4,7 +4,6 @@ import { agentOf } from "../../../agents/registry.ts";
 import { toastSendFailure } from "../../../lib/authExpiredToast.tsx";
 import type { useToast } from "../../../ui/ToastProvider.tsx";
 import { CarriedBlock } from "../CarriedBlock.tsx";
-import { PLAN_APPROVE_KEYS } from "../planDecision.ts";
 import { answersByRespond } from "../questionKeys.ts";
 import { stopRowVisible } from "../stopQueue.ts";
 import type { useTranslate } from "../useTranslate.ts";
@@ -47,11 +46,11 @@ export function MirrorPendingCards({
 }) {
   const {
     turnBusy, queuedCount, pending, liveMode, liveText, pendingPlan, pendingPerm, pendingApproval,
-    carried, setCarried, markRejected, sending, alive,
+    carried, setCarried, sending, alive,
   } = st;
   const pendingText = questionInline ? "" : st.pendingText;
   const { sendKeys, sendSeq, sendInterrupt, cancelQuestion, sendApproval, sendRespond } = actions;
-  const { openPlan, openFile, planSendBlocked, sendPlanComments, reviewPlanElsewhere, reviewCarriedPlan, reviewPlanAgain, reviewCarriedPlanAgain, rereview, reviewAuto, rereviewing } = plan;
+  const { openPlan, decidePlan, openFile, planSendBlocked, sendPlanComments, reviewPlanElsewhere, reviewCarriedPlan, reviewPlanAgain, reviewCarriedPlanAgain, rereview, reviewAuto, rereviewing } = plan;
   const byId = answersByRespond(managed, pending);
   // A kind answered only by id (opencode) gets no Cancel on a card without one: the Terminal Cancel
   // is an Escape, a key into a modal whose keys are unmeasured (registry questionByIdOnly).
@@ -89,27 +88,11 @@ export function MirrorPendingCards({
           sendDisabled={planSendBlocked}
           onOpen={() => openPlan(pendingPlan)}
           onSendComments={() => void sendPlanComments(pendingPlan)}
-          onApprove={() => {
-            // A rejected plan may be refined and re-presented with identical Markdown.
-            // The optimistic marker is keyed by that Markdown (the pending payload has
-            // no tool-use id), so it belongs only until the next decision. Clear it
-            // before approving the new presentation; its real tool_result still keeps
-            // the older historical card correctly badged as rejected.
-            markRejected(pendingPlan, false);
-            void sendKeys([...PLAN_APPROVE_KEYS]);
-          }}
-          // Reject = interrupt (Escape), which falls back to keep-planning. The number and
-          // order of the ExitPlanMode menu's options depend on the claude version, so a
-          // position-fixed key sequence (aiming at "4. Tell Claude what to change" with
-          // Down×3) wraps around to the leading "Yes" row on a shorter menu and approves the
-          // plan the user meant to reject — a real incident. An interrupt closes the modal
-          // independently of layout, returns to plan mode and releases the composer; the
-          // tool_result becomes an interrupt, which planDecision.isRejected picks up. See
-          // planDecision.ts.
-          onReject={() => {
-            markRejected(pendingPlan, true); // optimistic "rejected" badge; planOutcome reconciles it
-            void sendInterrupt();
-          }}
+          // Both go through /plan-respond, which names the presentation they decide
+          // (usePlanActions.decidePlan): Enter takes the default (approving) row, and reject is
+          // Escape, never a row picked by position (planDecision.ts).
+          onApprove={() => void decidePlan(pendingPlan, "approve")}
+          onReject={() => void decidePlan(pendingPlan, "reject")}
           onReview={() => void reviewPlanElsewhere(pendingPlan)}
           onReviewAgain={() => void reviewPlanAgain(pendingPlan)}
           reviewAgainName={rereview?.label}

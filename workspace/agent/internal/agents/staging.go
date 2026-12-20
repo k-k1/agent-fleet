@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
@@ -85,39 +86,9 @@ func WriteFileAtomic(dst string, b []byte, perm os.FileMode) error {
 	return WriteFileAtomicChecked(dst, b, perm, nil)
 }
 
-// WriteFileAtomicChecked runs check after staging the replacement and, if the
-// check succeeds, renames it immediately. It does not lock external writers.
+// WriteFileAtomicChecked publishes only when the staged replacement passes check.
 func WriteFileAtomicChecked(dst string, b []byte, perm os.FileMode, check func() error) error {
-	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".af-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op once renamed
-	if err := tmp.Chmod(perm); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if check != nil {
-		if err := check(); err != nil {
-			return err
-		}
-	}
-	return os.Rename(tmp.Name(), dst)
+	return fstore.WriteFileAtomicChecked(dst, b, perm, check)
 }
 
 // StagedPoll is the poll of a device-style sign-in (start → poll) that runs under a staging

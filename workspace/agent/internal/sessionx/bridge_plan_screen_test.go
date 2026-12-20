@@ -166,7 +166,7 @@ func TestPlanButtonDecidesTheDialogOnScreen(t *testing.T) {
 					if out := clickPlan(t, planButton(button, c, tok)); out != planChatSent {
 						t.Errorf("a second %s click: %q", c, out)
 					}
-					if code, body := postPlanRespond(t, "planner", `{"decision":"`+c+`"}`, nil); code != 409 || !strings.Contains(body, "no_plan") {
+					if code, body := postPlanRespond(t, "planner", `{"decision":"`+c+`"}`, nil); code != 409 || !strings.Contains(body, "plan_key_sent") {
 						t.Errorf("/plan-respond %s: %d %s", c, code, body)
 					}
 				}
@@ -530,7 +530,7 @@ func testPlanButtonWithAHangingRecord(t *testing.T, ext string) {
 	go func() { out <- clickPlanAsync(planButton(button, "approve", tok)) }()
 	time.Sleep(300 * time.Millisecond) // the click has the terminal
 	start := time.Now()
-	notePlanKey(t.Context(), "another session", "call:x")
+	notePlanKey(t.Context(), "another session", "call:x", false)
 	if took := time.Since(start); took > 200*time.Millisecond {
 		t.Errorf("another session waited %v", took)
 	}
@@ -860,10 +860,10 @@ func TestHoldForPlanKeysWithAnUnreadableMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	if _, ok := holdForPlanKeys(rec, "planner", "%3", true); ok || rec.Code != 503 {
+	if _, ok := holdForPlanKeys(rec, "planner", "%3", true, true); ok || rec.Code != 503 {
 		t.Errorf("a deciding key: %v, %d", ok, rec.Code)
 	}
-	release, ok := holdForPlanKeys(httptest.NewRecorder(), "planner", "%3", false)
+	release, ok := holdForPlanKeys(httptest.NewRecorder(), "planner", "%3", false, false)
 	if !ok {
 		t.Fatal("another key was refused")
 	}
@@ -1124,11 +1124,11 @@ func TestNoteDeadlinesReachTheLookup(t *testing.T) {
 		}
 	}
 	const slack = 50 * time.Millisecond
-	noteWaitingPlanKey(meta, look, true, false)
+	noteWaitingPlanKey(meta, look, true, true, false)
 	if s := next("the note"); s.deadline.Sub(s.entered) > planNoteWait+slack {
 		t.Errorf("the note gave its lookup %v, more than %v", s.deadline.Sub(s.entered), planNoteWait)
 	}
-	noteWaitingPlanKey(meta, boundedLookup(look), true, false)
+	noteWaitingPlanKey(meta, boundedLookup(look), true, true, false)
 	if s := next("the stop"); s.deadline.Sub(s.entered) > planNoteWait/4+slack {
 		t.Errorf("the stop gave its lookup %v, more than %v", s.deadline.Sub(s.entered), planNoteWait/4)
 	}

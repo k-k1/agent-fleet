@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/acp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/grokconfig"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -110,8 +111,8 @@ var managedKind = &acp.Kind{
 	PermissionDetail: func(raw json.RawMessage) (string, bool) { return toolInfo(raw), true },
 	BeforeSpawn: func(_ session.Meta, _ string) error {
 		home := Home()
-		return withConfigLock(home, func() error {
-			return editTOML(filepath.Join(home, "config.toml"), disableUpdater)
+		return grokconfig.WithLock(home, func() error {
+			return grokconfig.EditTOML(filepath.Join(home, "config.toml"), disableUpdater)
 		})
 	},
 }

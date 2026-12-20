@@ -56,7 +56,7 @@ export function useTranscriptPoll({
     setTurns, setStateSession, echoKey, applyEchoes, setLoaded, setTermState,
     setCompactProg, setRetry, setStatus, setBgBusy, setBgBusyReason, setBgShells, setWatches, setFinalizing, finalizingRef, wasWorkingRef,
     setTasks, setFiles, setQueuedPrompts, setQueuedItems, setDiscards, setDiscardNotices, setPendingPeers, setCloudRuns,
-    queueOpsRef, setAlive, setPending, setPendingText, liveOnRef, setLiveText, setPendingPlan, setPendingPerm,
+    queueOpsRef, setAlive, setPending, setPendingText, liveOnRef, setLiveText, setPendingPlan, setPendingPlanToken, setPendingPerm,
     setPendingApproval, setCarried, setRestoredAt, setLogId, rejectedPlansRef, setMode, lastNonPlanMode, setAgentCtx,
     setSuggestedTitle, setTitleActing, setManagedSettingsOpen, setManagedSettings, setPasting, setLightbox,
     setHistIdx, cursorRef, firstLineRef, setHasMore, setLoadingOlder, loadingOlderRef, diagRef, statusRef,
@@ -108,6 +108,7 @@ export function useTranscriptPoll({
     setPending(null);
     setLiveText(""); // the reply being written belongs to the session being left
     setPendingPlan(null);
+    setPendingPlanToken("");
     setPendingPerm(null);
     // The cards below answer by session name: one left over from the session being left would
     // be drawn — and offered for an answer — in the new one until its first poll lands.
@@ -307,6 +308,7 @@ export function useTranscriptPoll({
             setPendingText(typeof d.pendingText === "string" ? d.pendingText : "");
             setLiveText(liveOnRef.current && typeof d.liveText === "string" ? d.liveText : "");
             setPendingPlan(typeof d.pendingPlan === "string" && d.pendingPlan ? d.pendingPlan : null);
+            setPendingPlanToken(typeof d.pendingPlanToken === "string" ? d.pendingPlanToken : "");
             setPendingPerm(typeof d.pendingPermission === "string" && d.pendingPermission ? d.pendingPermission : null);
             setPendingApproval(isPendingApproval(d.pendingApproval) ? d.pendingApproval : null);
             setCarried(d.carried && typeof d.carried === "object" ? (d.carried as CarriedInteraction) : null);

@@ -17,8 +17,8 @@
 //   on any layout and records an interrupt tool_result that isRejected() recognises.
 //
 // Approve stays "Enter" = accept the highlighted default. The default (❯) is always an
-// approval ("Yes, …"); the tmuxx plan-approval contract test guards that invariant.
-export const PLAN_APPROVE_KEYS: readonly string[] = ["Enter"];
+// approval ("Yes, …"); the tmuxx plan-approval contract test guards that invariant. The card
+// sends neither key itself: the Agent's /plan-respond types them (planDecisionKey).
 
 // WHY only the header of the outcome is classified:
 //   claude can append the WHOLE approved plan to the ExitPlanMode tool_result:

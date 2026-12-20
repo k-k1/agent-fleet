@@ -418,7 +418,8 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			writeViewNavErr(w)
 			return
 		}
-		release, ok := holdForPlanKeys(w, name, pane, slices.Contains(keys, "Enter"))
+		release, ok := holdForPlanKeys(w, name, pane, slices.Contains(keys, "Enter"),
+			slices.Contains(keys, "Enter") || slices.Contains(keys, "Escape"))
 		if !ok {
 			return
 		}
@@ -462,7 +463,8 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		}
 		// A literal text step can pick a row by its number.
 		release, ok := holdForPlanKeys(w, name, pane,
-			slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" }))
+			slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" }),
+			slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" || k == "Escape" }))
 		if !ok {
 			return
 		}

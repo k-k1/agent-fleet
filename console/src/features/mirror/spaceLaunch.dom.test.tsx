@@ -20,6 +20,7 @@ const apiGet = vi.fn(async (path: string): Promise<unknown> =>
 const apiJSON = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({}));
 const sessionCarriedAnswer = vi.fn(async (..._a: unknown[]) => ({ ok: true }));
 const sessionPlanFile = vi.fn(async (_s: string) => ({ ok: true, path: "/home/dev/.claude/plans/p.md", source: "claude" }));
+const sessionPlanRespond = vi.fn(async (..._a: unknown[]) => ({ ok: true, delivered: true }));
 vi.mock("../../core/api/client.ts", async (orig) => {
   const real = (await orig()) as Record<string, unknown>;
   return {
@@ -31,6 +32,7 @@ vi.mock("../../core/api/client.ts", async (orig) => {
     apiJSON: (...a: unknown[]) => apiJSON(...a),
     sessionCarriedAnswer: (...a: unknown[]) => sessionCarriedAnswer(...a),
     sessionPlanFile: (s: string) => sessionPlanFile(s),
+    sessionPlanRespond: (...a: unknown[]) => sessionPlanRespond(...a),
   };
 });
 
@@ -41,6 +43,8 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { useHandoffStore } = await import("../sharing/handoffStore.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useSendQueueStore } = await import("./sendQueue/store.ts");
+const { addPlanComment, planKey, resetPlanCommentsForTest } = await import("./planComments.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
 const inSpace = { name: "src", kind: "claude", space: "research-aaa", dir: "/home/dev/spaces/research-aaa" } as Session;
@@ -286,9 +290,9 @@ describe("plan review launched from a space session", () => {
   type Actions = ReturnType<typeof usePlanActions>;
   let plan: Actions;
   const markRejected = vi.fn();
-  const sendInterrupt = vi.fn(async () => {});
   const toast = vi.fn();
   const setCarried = vi.fn();
+  const setStatus = vi.fn();
   function Probe({ meta, pending = "# Plan\n\nDo it.", carried = null }: { meta: Session; pending?: string; carried?: { kind: "plan"; plan: string } | null }) {
     plan = usePlanActions({
       session: "src",
@@ -296,8 +300,12 @@ describe("plan review launched from a space session", () => {
       running: true,
       readOnly: false,
       toast: toast as never,
-      st: { pendingPlan: pending, carried, alive: true, markRejected, wasWorkingRef: { current: false }, setCarried } as never,
-      actions: { wsDown: () => false, sendInterrupt } as never,
+      st: {
+        pendingPlan: pending, pendingPlanToken: "tok-1", carried, alive: true, markRejected, wasWorkingRef: { current: false },
+        finalizingRef: { current: false }, setFinalizing: vi.fn(), tickRef: { current: null }, setCarried,
+        setSending: vi.fn(), statusRef: { current: "plan" }, setStatus, applyEchoes: vi.fn(),
+      } as never,
+      actions: { wsDown: () => false, sendPrompt: vi.fn(async () => "sent"), newestIdx: () => 0 } as never,
       openTargetInNew: vi.fn() as never,
       setPaneTarget: vi.fn() as never,
       setActivePane: vi.fn() as never,
@@ -306,7 +314,7 @@ describe("plan review launched from a space session", () => {
   }
   const mount = async () => {
     markRejected.mockClear();
-    sendInterrupt.mockClear();
+    sessionPlanRespond.mockClear();
     toast.mockClear();
     setCarried.mockClear();
     await act(async () => root!.render(<Probe meta={inSpace} />));
@@ -318,7 +326,7 @@ describe("plan review launched from a space session", () => {
     await act(async () => plan.reviewPlanElsewhere("# Plan\n\nDo it."));
     await settle();
     expect(markRejected).toHaveBeenCalled();
-    expect(sendInterrupt).toHaveBeenCalled();
+    expect(sessionPlanRespond).toHaveBeenCalledWith("src", "reject", undefined, "tok-1");
     expect(useLaunchTarget.getState().target).toBeNull();
     expect(opened()).toBe(1);
     const seed = useLaunchSeed.getState();
@@ -334,7 +342,7 @@ describe("plan review launched from a space session", () => {
     await settle();
     expect(toast).toHaveBeenCalledWith(t("mirror.launch_space_gone"));
     expect(markRejected).not.toHaveBeenCalled();
-    expect(sendInterrupt).not.toHaveBeenCalled();
+    expect(sessionPlanRespond).not.toHaveBeenCalled();
     expect(opened()).toBe(0);
     expect(useLaunchTarget.getState().target).toBeNull();
   });
@@ -372,7 +380,7 @@ describe("plan review launched from a space session", () => {
     await run;
     await settle();
     expect(markRejected).not.toHaveBeenCalled();
-    expect(sendInterrupt).not.toHaveBeenCalled();
+    expect(sessionPlanRespond).not.toHaveBeenCalled();
     expect(opened()).toBe(0);
   });
 
@@ -392,8 +400,77 @@ describe("plan review launched from a space session", () => {
     expect(toast).toHaveBeenCalledWith(t("start.space_unsupported"));
     expect(sessionPlanFile).not.toHaveBeenCalled();
     expect(markRejected).not.toHaveBeenCalled();
-    expect(sendInterrupt).not.toHaveBeenCalled();
+    expect(sessionPlanRespond).not.toHaveBeenCalled();
     expect(opened()).toBe(0);
+  });
+
+  it("review elsewhere: a reject the Agent refuses takes the badge back and launches nothing", async () => {
+    sessionPlanRespond.mockResolvedValueOnce({ ok: false, code: "plan_answered", message: "already sent" } as never);
+    await mount();
+    await act(async () => plan.reviewPlanElsewhere("# Plan\n\nDo it."));
+    await settle();
+    expect(sessionPlanRespond).toHaveBeenCalledWith("src", "reject", undefined, "tok-1");
+    expect(markRejected).toHaveBeenLastCalledWith("# Plan\n\nDo it.", false);
+    expect(toast).toHaveBeenCalledWith("already sent");
+    expect(opened()).toBe(0);
+    expect(useLaunchSeed.getState().prompt).toBe("");
+  });
+
+  it("the card's approve names the plan it decides and clears an optimistic reject", async () => {
+    await mount();
+    setStatus.mockClear();
+    await act(async () => void (await plan.decidePlan("# Plan\n\nDo it.", "approve")));
+    expect(sessionPlanRespond).toHaveBeenCalledWith("src", "approve", undefined, "tok-1");
+    expect(markRejected).toHaveBeenCalledWith("# Plan\n\nDo it.", false);
+    expect(setStatus).toHaveBeenCalledWith("working");
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("a refused approve says why and takes the optimistic working back", async () => {
+    sessionPlanRespond.mockResolvedValueOnce({ ok: false, code: "plan_changed", message: "replaced" } as never);
+    await mount();
+    setStatus.mockClear();
+    await act(async () => void (await plan.decidePlan("# Plan\n\nDo it.", "approve")));
+    expect(setStatus.mock.calls).toEqual([["working"], ["plan"]]);
+    expect(toast).toHaveBeenCalledWith("replaced");
+  });
+
+  it("a second press while a decision is in flight sends nothing", async () => {
+    let answer!: (v: unknown) => void;
+    sessionPlanRespond.mockImplementationOnce(() => new Promise((r) => (answer = r)) as never);
+    await mount();
+    let first!: Promise<boolean>;
+    await act(async () => {
+      first = plan.decidePlan("# Plan\n\nDo it.", "approve");
+    });
+    let second = true;
+    await act(async () => {
+      second = await plan.decidePlan("# Plan\n\nDo it.", "reject");
+    });
+    await act(async () => answer({ ok: true, delivered: true }));
+    expect(await first).toBe(true);
+    expect(second).toBe(false);
+    expect(sessionPlanRespond).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reject holds the queued follow-ups, as a stop did", async () => {
+    await mount();
+    const pause = vi.spyOn(useSendQueueStore.getState(), "pauseIfHolding");
+    await act(async () => void (await plan.decidePlan("# Plan\n\nDo it.", "reject")));
+    expect(pause).toHaveBeenCalledWith("src");
+    pause.mockRestore();
+  });
+
+  it("comments on the pending plan go with its token, and a refusal takes the badge back", async () => {
+    resetPlanCommentsForTest();
+    addPlanComment(planKey("src", "# Plan\n\nDo it."), { quote: "Do it.", nth: 0, body: "more detail" });
+    sessionPlanRespond.mockResolvedValueOnce({ ok: false, code: "plan_answered", message: "already sent" } as never);
+    await mount();
+    await act(async () => plan.sendPlanComments("# Plan\n\nDo it."));
+    expect(sessionPlanRespond).toHaveBeenCalledWith("src", "reject", expect.stringContaining("more detail"), "tok-1");
+    expect(markRejected.mock.calls).toEqual([["# Plan\n\nDo it.", true], ["# Plan\n\nDo it.", false]]);
+    expect(toast).toHaveBeenCalledWith("already sent");
+    resetPlanCommentsForTest();
   });
 
   it("review elsewhere goes on when the list could not be read", async () => {

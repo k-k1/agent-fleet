@@ -144,6 +144,8 @@ export function useMirrorState({
   // previous session's leftover state (stateSession lags a pane's session switch) is held.
   const liveText = useLiveHold(liveRaw, turns, session, liveOn && stateSession === session);
   const [pendingPlan, setPendingPlan] = useState<string | null>(null); // ExitPlanMode plan awaiting approval
+  // The Agent's name for that presentation: the card's decisions carry it to /plan-respond.
+  const [pendingPlanToken, setPendingPlanToken] = useState("");
   const [pendingPerm, setPendingPerm] = useState<string | null>(null); // tool-permission prompt awaiting allow/deny
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   // Free text followed by Enter can select the terminal's highlighted answer or approval
@@ -257,7 +259,7 @@ export function useMirrorState({
     queuedPrompts, setQueuedPrompts, queuedItems, setQueuedItems, discards, setDiscards, discardNotices,
     setDiscardNotices, pendingPeers, setPendingPeers, cloudRuns, setCloudRuns, queueOpsRef, queueShown, queuedCount, discardView,
     alive, setAlive, dirGone, pending, setPending, pendingText, setPendingText, liveMode, liveOn, liveOnRef,
-    liveText, setLiveText, pendingPlan, setPendingPlan, pendingPerm, setPendingPerm, pendingApproval,
+    liveText, setLiveText, pendingPlan, setPendingPlan, pendingPlanToken, setPendingPlanToken, pendingPerm, setPendingPerm, pendingApproval,
     setPendingApproval, auqLocksComposer, decisionPending, composerLocked,
     carried, setCarried, restoredAt, setRestoredAt, logId, setLogId, rejectedPlansRef, rejectedGen, setRejectedGen, markRejected,
     mode, setMode, lastNonPlanMode, agentCtx, setAgentCtx, suggestedTitle, setSuggestedTitle, titleActing,

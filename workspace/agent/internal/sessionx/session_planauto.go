@@ -483,7 +483,10 @@ func rejectPlannerPlan(planner, expect string, guard func() bool) error {
 	switch {
 	case rec.status >= 200 && rec.status < 300:
 		return nil
-	case rec.status == http.StatusConflict && strings.Contains(rec.body.String(), "no_plan"):
+	case rec.status == http.StatusConflict && strings.Contains(rec.body.String(), "no_plan"),
+		rec.status == http.StatusConflict && strings.Contains(rec.body.String(), "plan_answered"),
+		rec.status == http.StatusConflict && strings.Contains(rec.body.String(), "plan_key_sent"):
+		// A member decided the plan first, from the Console, its card or the chat.
 		return errPlanGone
 	case rec.status == http.StatusConflict && strings.Contains(rec.body.String(), "dialog_not_shown"):
 		return errDialogNotShown
