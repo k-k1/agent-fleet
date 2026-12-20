@@ -346,11 +346,30 @@ func dropArchivedEpisode(name string) []string {
 	return ids
 }
 
+// removeEpisode deletes a session's episode file; a variable so a test can fail the unlink.
+var removeEpisode = func(name string) error { return RateLimitStates.Delete(name) }
+
+// closedEpisode is what an episode that cannot be deleted is rewritten to: stale at once (no
+// opening instant), naming no booking and no resume time, and past its booking attempts so the
+// follow-up books nothing on a restored session. The row and the sweep both treat it as over,
+// and the sweep deletes it when the unlink works again.
+var closedEpisode = rateLimitState{ScheduleTries: maxRateLimitScheduleTries}
+
 // forgetEpisodeBookings takes the bookings, recorded for cancellation already, off st, the
-// episode as read: a spend episode stays without them, any other goes.
+// episode as read: a spend episode stays without them, any other goes. An episode whose unlink
+// fails is closed in place instead: a restore that comes before the sweep's next retry would
+// otherwise show the resume time of a booking that is cancelled. When the rewrite fails as well
+// the episode stays as it was, which is no worse than leaving the unlink unchecked.
 func forgetEpisodeBookings(name string, st rateLimitState) {
 	if !st.Spend {
-		RateLimitStates.Remove(name)
+		err := removeEpisode(name)
+		if err == nil || st == closedEpisode {
+			return // gone, or closed already and left for the sweep's next try
+		}
+		log.Printf("rate-limit: could not remove the usage-limit episode of %s, closing it in place: %v", name, err)
+		if werr := RateLimitStates.Write(name, closedEpisode); werr != nil {
+			log.Printf("rate-limit: could not close the usage-limit episode of %s either: %v", name, werr)
+		}
 		return
 	}
 	if st.ScheduleID != "" || st.MovedFrom != "" {
