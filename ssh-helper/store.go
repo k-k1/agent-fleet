@@ -496,16 +496,16 @@ func plainKnownHostName(n string) bool {
 	return n != "" && len(n) <= 120 && strings.Trim(n, "abcdefghijklmnopqrstuvwxyz0123456789.-") == ""
 }
 
-// originOfDir reads which origin an origin folder belongs to, for deleting a folder whose device
-// record may be damaged ("" when it cannot be told).
-func (s *store) originOfDir(dir string) string {
+// originOfDir preserves fs.ErrNotExist so uninstall can distinguish an absent device record
+// from one whose origin cannot be read.
+func (s *store) originOfDir(dir string) (string, error) {
 	data, err := s.readPrivate(filepath.Join(dir, "device.json"))
 	if err != nil {
-		return ""
+		return "", err
 	}
 	var dev device
-	if json.Unmarshal(data, &dev) != nil {
-		return ""
+	if err := json.Unmarshal(data, &dev); err != nil {
+		return "", err
 	}
-	return dev.Origin
+	return dev.Origin, nil
 }
