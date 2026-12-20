@@ -1027,27 +1027,40 @@ func TestStopDoesNotWaitForAPaneLookupPastTheDeadline(t *testing.T) {
 func TestNoteDeadlinesReachTheLookup(t *testing.T) {
 	_, _, _ = overwrittenPlan(t, "permission")
 	meta, _ := session.ReadMeta("planner")
-	var seen time.Time
+	type seen struct{ entered, deadline time.Time } // what one call of the lookup was given
+	got := make(chan seen, 4)
 	look := func(ctx context.Context) bool {
-		seen, _ = ctx.Deadline()
+		d, _ := ctx.Deadline()
+		select {
+		case got <- seen{time.Now(), d}:
+		default:
+		}
 		return false
 	}
-	start := time.Now()
-	noteWaitingPlanKey(meta, look, true)
-	if seen.IsZero() || seen.After(start.Add(planNoteWait+50*time.Millisecond)) {
-		t.Errorf("the note gave its lookup the deadline %v after %v, more than %v", seen.Sub(start), time.Since(start), planNoteWait)
+	next := func(what string) seen {
+		t.Helper()
+		select {
+		case s := <-got:
+			return s
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the lookup was not reached", what)
+			return seen{}
+		}
 	}
-	seen = time.Time{}
-	start = time.Now()
+	const slack = 50 * time.Millisecond
+	noteWaitingPlanKey(meta, look, true)
+	if s := next("the note"); s.deadline.Sub(s.entered) > planNoteWait+slack {
+		t.Errorf("the note gave its lookup %v, more than %v", s.deadline.Sub(s.entered), planNoteWait)
+	}
 	noteWaitingPlanKey(meta, boundedLookup(look), true)
-	if seen.IsZero() || seen.After(start.Add(planNoteWait/4+50*time.Millisecond)) {
-		t.Errorf("the stop gave the lookup the deadline %v after, more than %v", seen.Sub(start), planNoteWait/4)
+	if s := next("the stop"); s.deadline.Sub(s.entered) > planNoteWait/4+slack {
+		t.Errorf("the stop gave its lookup %v, more than %v", s.deadline.Sub(s.entered), planNoteWait/4)
 	}
 	outer, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	od, _ := outer.Deadline()
 	boundedLookup(look)(outer)
-	if seen.After(od) {
+	if s := next("a short context"); s.deadline.After(od) {
 		t.Errorf("the lookup was given more time than the context it came from")
 	}
 }
