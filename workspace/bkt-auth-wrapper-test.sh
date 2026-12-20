@@ -300,7 +300,11 @@ printf 'username=x-token-auth\npassword=fake-oauth-tok\n' >"$T/git.out"
 cat >"$T/bin/python3" <<'STUB'
 #!/bin/sh
 echo $$ >"$STUB_DIR/filter.pid"
-exec /usr/bin/python3 "$@"
+case "$STUB_SIGNAL_CASE" in
+  INT) exec env --ignore-signal=INT /usr/bin/python3 "$@" ;;
+  filter-INT) exec env --default-signal=INT /usr/bin/python3 "$@" ;;
+  *) exec /usr/bin/python3 "$@" ;;
+esac
 STUB
 cat >"$T/bin/bkt-orphan" <<'STUB'
 #!/bin/sh
@@ -310,29 +314,33 @@ echo 'orphan ready' >&2
 exit 0
 STUB
 chmod +x "$T/bin/python3" "$T/bin/bkt-orphan"
-for sig in TERM INT; do
+for signal_case in TERM INT filter-INT; do
   rm -f "$T/filter.pid" "$T/sleep.pid"
   : >"$T/err"
   # A Bash background job can inherit SIGINT ignored, unlike a foreground call interrupted by Ctrl-C.
   env -i --default-signal=INT PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" \
-    AF_BKT_REAL="$T/bin/bkt-orphan" bash "$WRAPPER" pr list >/dev/null 2>"$T/err" &
+    STUB_SIGNAL_CASE="$signal_case" AF_BKT_REAL="$T/bin/bkt-orphan" \
+    bash "$WRAPPER" pr list >/dev/null 2>"$T/err" &
   wpid=$!
   for _ in $(seq 50); do grep -Fxq 'orphan ready' "$T/err" && break; sleep 0.1; done
   if [ ! -s "$T/filter.pid" ] || ! grep -Fxq 'orphan ready' "$T/err"; then
-    fail "orphan SIG$sig: the filter did not start (test is void)"
+    fail "orphan $signal_case: the filter did not start (test is void)"
   fi
+  filter_pid="$(cat "$T/filter.pid" 2>/dev/null)"
   sleep 0.3
-  kill -0 "$wpid" 2>/dev/null || fail "orphan SIG$sig: wrapper did not wait for the filter (test is void)"
+  kill -0 "$wpid" 2>/dev/null || fail "orphan $signal_case: wrapper did not wait for the filter (test is void)"
   start=$SECONDS
-  kill -s "$sig" "$wpid"
+  case "$signal_case" in
+    filter-INT) [ -z "$filter_pid" ] || kill -INT "$filter_pid" ;;
+    *) kill -s "$signal_case" "$wpid" ;;
+  esac
   wait "$wpid"
   rc=$?
-  [ "$rc" = 0 ] || fail "orphan SIG$sig: exit status $rc, want 0"
-  [ $((SECONDS - start)) -lt 10 ] || fail "orphan SIG$sig: wrapper did not end promptly"
-  [ "$(cat "$T/err")" = 'orphan ready' ] || fail "orphan SIG$sig: unexpected stderr: $(cat "$T/err")"
-  filter_pid="$(cat "$T/filter.pid" 2>/dev/null)"
+  [ "$rc" = 0 ] || fail "orphan $signal_case: exit status $rc, want 0"
+  [ $((SECONDS - start)) -lt 10 ] || fail "orphan $signal_case: wrapper did not end promptly"
+  [ "$(cat "$T/err")" = 'orphan ready' ] || fail "orphan $signal_case: unexpected stderr: $(cat "$T/err")"
   if [ -n "$filter_pid" ] && kill -0 "$filter_pid" 2>/dev/null; then
-    fail "orphan SIG$sig: the filter outlived the wrapper"
+    fail "orphan $signal_case: the filter outlived the wrapper"
     kill "$filter_pid"
   fi
   [ ! -s "$T/sleep.pid" ] || kill "$(cat "$T/sleep.pid")" 2>/dev/null || true

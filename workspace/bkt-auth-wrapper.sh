@@ -178,16 +178,21 @@ fpid=$!
 # $! is bkt's own PID.
 (inject; exec "$real" "$@") <&0 2>"$d/err" &
 pid=$!
-# A signal goes to whichever process the wrapper is waiting on: bkt while it runs, then the
-# filter. The filter ends at EOF, which a process bkt left behind holding stderr can postpone,
-# so once the caller has signalled, the filter is stopped rather than awaited.
+# Forward signals to bkt while it runs. Stop the helpers with TERM on cancellation because an
+# async job can inherit ignored INT, and a leftover bkt descendant can hold the FIFO open.
 target=$pid
 caught=""
 signalled=""
-for s in TERM INT HUP; do
-  # shellcheck disable=SC2064 # expand $s now, $target when the signal arrives
-  trap "caught=1; signalled=1; kill -s $s \"\$target\" 2>/dev/null || :" "$s"
-done
+# shellcheck disable=SC2329 # called by the traps below
+on_signal() {
+  caught=1
+  signalled=1
+  if [ "$target" != "$pid" ]; then set -- TERM; fi
+  kill -s "$1" "$target" 2>/dev/null || :
+}
+trap 'on_signal TERM' TERM
+trap 'on_signal INT' INT
+trap 'on_signal HUP' HUP
 # wait returns early when a trapped signal arrives; wait again for the process's own status. The
 # status is taken in a list: an inherited errexit would otherwise end the script here.
 while :; do
