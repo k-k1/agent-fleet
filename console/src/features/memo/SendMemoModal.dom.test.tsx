@@ -319,6 +319,16 @@ describe("SendMemoModal retry keeps the first attempt's plan", () => {
     }
   });
 
+  it("tells a text left in the terminal's box to be handled there, not checked in the conversation", async () => {
+    await render([own, t1]);
+    failOn("t1", async () => ({ error: { code: "prompt_left_in_box", status: 409 } }));
+    await act(async () => sendBtn().click());
+    expect(document.body.textContent).toContain("入力欄に残っている可能性");
+    expect(document.body.textContent).not.toContain("届いたかどうか分かりません");
+    // The batch is still unknown: the dialog keeps its note and the parent keeps it mounted.
+    expect(document.body.textContent).toContain("届いている可能性");
+  });
+
   it("keeps an unknown batch flagged when its retry is refused", async () => {
     await render([own, t1, t2]);
     failOn("t1", async () => ({ error: { code: "flush_failed", status: 502 } }));

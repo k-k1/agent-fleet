@@ -17,7 +17,7 @@ import {
   sessionRespond,
   sessionApprove,
 } from "../../../core/api/client.ts";
-import { deliveryUnconfirmed } from "../../../core/api/sendOutcome.ts";
+import { deliveryUnconfirmed, promptLeftInBox } from "../../../core/api/sendOutcome.ts";
 import { agentOf } from "../../../agents/registry.ts";
 import type { BackgroundShell, SessionWatch, Discard, InteractionAnswer, QueueItem, TurnResult } from "../../../core/api/client.ts";
 import type { Attachment } from "../../../lib/attachDraft.ts";
@@ -170,8 +170,10 @@ export function useMirrorActions({
     }
     applyEchoes((p) => p.filter((e) => e.id !== id));
     toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
-    // Held queue items have no draft to restore, and a response can arrive after a pane switch.
-    if ((!composer || composer.draft !== undefined) && liveRef.current.echoKey === echoKey) {
+    // Held queue items have no draft to restore, and a response can arrive after a pane switch. A
+    // prompt left in the terminal's box is not restored either: the toast says to submit or clear
+    // it there, and a draft here invites a second copy to join it.
+    if ((!composer || composer.draft !== undefined) && liveRef.current.echoKey === echoKey && !promptLeftInBox(res.code)) {
       setDraft((d) => d || composer?.draft || trimmed);
     }
     return "refused";

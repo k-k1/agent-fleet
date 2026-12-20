@@ -525,6 +525,33 @@ describe("a Pending echo of a prompt with invisible characters", () => {
   });
 });
 
+describe("a prompt left in the terminal's input box", () => {
+  // Not an unconfirmed delivery: no echo with a resend action (a resend would append a second
+  // copy to the text in the box). The Agent's own guidance is shown, and the draft is not
+  // restored, which would invite the same second copy.
+  it("shows the terminal guidance and neither restores the draft nor offers a resend", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => ({ status: 409, body: { error: { code: "prompt_left_in_box", message: "left in the box" } } });
+    await mount();
+    await typeDraft("typed but not submitted");
+    await click($(".mirror-send"));
+    expect(composer()!.value).toBe("");
+    expect(toasts().join("\n")).toMatch(/入力欄に残っている可能性|may still be in the terminal/);
+    expect($(".mt-unconfirmed")).toBeNull();
+    expect($(".mt-resend")).toBeNull();
+    expect($(".mirror-turn.user")).toBeNull();
+  });
+
+  it("still restores the draft for a refusal that sent nothing", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => ({ status: 409, body: { error: { code: "terminal_busy", message: "busy" } } });
+    await mount();
+    await typeDraft("refused text");
+    await click($(".mirror-send"));
+    expect(composer()!.value).toBe("refused text");
+  });
+});
+
 describe("unconfirmed chat delivery", () => {
   const unconfirmed = { status: 502, body: { error: { code: "delivery_unconfirmed" } } };
   const refused = { status: 409, body: { error: { code: "terminal_busy" } } };
@@ -562,18 +589,6 @@ describe("unconfirmed chat delivery", () => {
     expect($(".mt-unconfirmed")).toBeNull();
     expect($(".mirror-turn.user .mt-pending")).toBeTruthy();
     expect(composer()!.value).toBe("another draft");
-  });
-
-  it("holds a prompt the CLI left in its input box instead of restoring the draft", async () => {
-    messages = { status: "idle", messages: [] };
-    turn = async () => ({ status: 409, body: { error: { code: "prompt_left_in_box" } } });
-    await mount();
-    await typeDraft("typed but not submitted");
-    await click($(".mirror-send"));
-    expect(composer()!.value).toBe("");
-    expect($(".mt-unconfirmed")).toBeTruthy();
-    expect($(".mirror-turn.user")?.textContent).toContain("typed but not submitted");
-    expect(resend()).toBeTruthy();
   });
 
   it("settles against the matching user turn while an unrelated error leaves the warning visible", async () => {

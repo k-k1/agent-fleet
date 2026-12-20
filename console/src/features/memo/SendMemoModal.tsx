@@ -15,7 +15,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { errText, type ApiError } from "../../core/api/client.ts";
-import { deliveryUnconfirmed } from "../../core/api/sendOutcome.ts";
+import { promptLeftInBox, sendMayHaveLanded } from "../../core/api/sendOutcome.ts";
 import { memoFlush } from "./api.ts";
 import { composeMemoMessage, splitForSend } from "./compose.ts";
 import { FILE_PROMPT } from "../../lib/pastedImages.ts";
@@ -86,7 +86,7 @@ type BatchOutcome = { sent: string[] } | { error?: ApiError; unknown: boolean };
 async function flushBatch(session: string, b: Batch, keep: boolean): Promise<BatchOutcome> {
   try {
     const r = await memoFlush(session, b.ids, b.text, keep);
-    if (r.error) return { error: r.error, unknown: deliveryUnconfirmed(r.error.code) };
+    if (r.error) return { error: r.error, unknown: sendMayHaveLanded(r.error.code) };
     // The CP's answer to a send that went carries the count and the ids it sent: the requested
     // ones it still found (a memo deleted meanwhile is left out). Anything else (an empty 2xx,
     // a proxy's JSON, a login page, ids it was not asked for) says nothing about the send.
@@ -280,8 +280,10 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
           setDone(went);
           setUnknown(unsure);
           if (went.size > 0 || unsure.size > 0) setPlan({ ...run, batches });
+          // A text left in the terminal's box gets the Agent's own guidance (submit or clear it
+          // there); the generic unknown note would send the member to the conversation instead.
           toast(
-            r.unknown
+            r.unknown && !promptLeftInBox(r.error?.code)
               ? t("memo.send_unknown", { target: targetLabel(run.target) })
               : errText(r.error) || t("common.send_failed"),
           );

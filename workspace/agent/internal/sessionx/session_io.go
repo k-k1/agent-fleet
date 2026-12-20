@@ -1554,10 +1554,12 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 				return retype(until)
 			}
 		}
-		// The plan pending as the keys start: a dialog opened between the text and its Enter takes
-		// the Enter as its answer (dialogBeforeEnter).
+		// No look before this Enter, unlike a send's: a launch prompt is typed into a CLI that has
+		// just booted or just been told to start, where the stored state can still read a plan
+		// rejected a moment ago and a pane read can take the prompt's own quoted text for a dialog.
+		// The plan pending as the keys start is kept for the retype's look (confirmPromptDelivery).
 		plan = pendingPlanOf(name)
-		err := typeLineAndSubmitGuarded(name, pane, prompt, last, func() error { return dialogBeforeEnter(name, pane, plan) })
+		err := typeLineAndSubmitGuarded(name, pane, prompt, last, nil)
 		if gated && errors.Is(err, errPromptNotTyped) {
 			status.UnmarkFirstTurnDelivering(ledger) // before the lock goes
 		}
@@ -1595,7 +1597,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	if err != nil {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
 		var refused *sendRefused
-		if errors.As(err, &refused) && (refused.gate || refused.code == "prompt_left_in_box") {
+		if errors.As(err, &refused) && refused.gate {
 			noteInitialPromptReason(name, refused.code)
 		}
 		return session.InitialPromptFailed
