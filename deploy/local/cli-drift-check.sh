@@ -127,7 +127,7 @@ for t in "${TARGETS[@]}"; do
       latest="$(sed -n 's|.*versions/\([0-9.]*-[a-f0-9]*\)/.*|\1|p' <<< "$body")"
       latest="${latest%%$'\n'*}" ;;
     grok)
-      latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" "$locator" 2>/dev/null)"
+      latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" "$locator" 2>/dev/null)" || latest=""
       manifest_plain_version "$latest" || latest="" ;;
     kiro)
       latest="$(curl -fsSL --max-time 20 "${CURL_RETRY[@]}" "$locator" 2>/dev/null |
