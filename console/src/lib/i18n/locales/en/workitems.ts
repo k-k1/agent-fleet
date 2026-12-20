@@ -42,6 +42,7 @@ export const workitems: Record<keyof typeof jaWorkitems, string> = {
   "wi.rel_year": "{n}y ago",
   "wi.no_queries": "No query to show yet.",
   "wi.add_query": "Add a query",
+  "wi.query_reload": "Reload saved queries",
   "wi.query_saved": "Query saved",
   "wi.query_save_failed": "Couldn't save the query",
   "wi.query_label": "Display name",

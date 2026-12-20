@@ -1374,11 +1374,32 @@ describe("WorkItemsSection", () => {
       workItemList.mockReturnValue(new Promise((r) => (answer = r)));
       await press(modal);
       expect(addButton(modal).disabled).toBe(true);
+      expect(addButton(modal).textContent).toBe(t("wi.add_query"));
       await act(async () => answer(listed(saved("n2", review))));
       expect(addButton(modal).disabled).toBe(false);
       workItemQueryCreate.mockClear();
       await press(modal);
       expect(sent()).toEqual([mine]);
+    });
+
+    it.each([true, false])("keeps partial-add history through a failed list read (second query saved: %s)", async (secondSaved) => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n1")).mockRejectedValueOnce(new Error("lost add answer"));
+      workItemList.mockRejectedValueOnce(new Error("lost list answer"));
+      await press(modal);
+      expect(addButton(modal).textContent).toBe(t("wi.query_reload"));
+      expect(sent()).toEqual([mine, review]);
+
+      const rows = [saved("n1", mine)];
+      if (secondSaved) rows.push(saved("n2", review));
+      workItemList.mockResolvedValue(listed(...rows));
+      await press(modal);
+      expect(addButton(modal).textContent).toBe(t("wi.add_query"));
+      expect(preview(modal)).toEqual([mine, review]);
+      expect(sent()).toEqual([mine, review]);
+
+      await press(modal);
+      expect(sent()).toEqual(secondSaved ? [mine, review] : [mine, review, review]);
     });
 
     it("sends a single query no second time when the list shows it was saved", async () => {
@@ -1399,6 +1420,45 @@ describe("WorkItemsSection", () => {
     const labelField = (modal: Element) => modal.querySelector<HTMLInputElement>(".wi-qform label input")!;
     const oneIntent = async (modal: Element) =>
       act(async () => [...modal.querySelectorAll<HTMLInputElement>('.wi-qchecks input[type="checkbox"]')].find((c) => c.checked)!.click());
+
+    it("requires a successful list read before adding with a changed label after a lost answer", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      await oneIntent(modal);
+      await act(async () => typeInto(labelField(modal), "A"));
+      workItemQueryCreate.mockRejectedValueOnce(new Error("lost add answer"));
+      workItemList.mockRejectedValueOnce(new Error("lost list answer"));
+      await press(modal);
+      expect(labelField(modal).value).toBe("A");
+
+      const listedLabels = () => [...modal.querySelectorAll(".wi-qlabel")].map((row) => row.lastChild?.textContent);
+      const checkedIntent = modal.querySelector<HTMLInputElement>('.wi-qchecks input[type="checkbox"]:checked')!;
+      await act(async () => checkedIntent.click());
+      expect(preview(modal)).toEqual([]);
+      expect(addButton(modal).disabled).toBe(false);
+      workItemList.mockResolvedValueOnce({ error: { code: "unavailable", message: "Try again" } });
+      await press(modal);
+      expect(addButton(modal).textContent).toBe(t("wi.query_reload"));
+      expect(listedLabels()).toEqual([query.label]);
+      expect([...document.querySelectorAll(".ui-toast-msg")].map((toast) => toast.textContent)).toContain(t("wi.load_failed"));
+      expect(sent()).toEqual([review]);
+
+      await act(async () => checkedIntent.click());
+      await act(async () => typeInto(labelField(modal), "B"));
+      workItemList.mockResolvedValue(listed(saved("n1", review, { label: "A" })));
+      await press(modal);
+      expect(addButton(modal).textContent).toBe(t("wi.add_query"));
+      expect(listedLabels()).toEqual([query.label, "A"]);
+      expect(labelField(modal).value).toBe("B");
+      expect(sent()).toEqual([review]);
+
+      // The preceding read put A in the new baseline. It cannot satisfy the unlabeled add.
+      await act(async () => typeInto(labelField(modal), ""));
+      workItemQueryCreate.mockRejectedValueOnce(new Error("lost add answer"));
+      await press(modal);
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n2"));
+      await press(modal);
+      expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { label: string }).label)).toEqual(["A", "", ""]);
+    });
 
     it("adds a query again, with its new label, when the label changed after a lost answer", async () => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
