@@ -121,6 +121,27 @@ func TestMessagesDeliversABodilessPlanWhenItsResultLands(t *testing.T) {
 	}
 }
 
+// The poll that comes back for a held call can have more than the response cap (1 MiB) written
+// after it: the call is older than the cap then, and its card still has to come back.
+func TestMessagesDeliversAHeldBodilessPlanBeyondTheResponseCap(t *testing.T) {
+	f := newBodilessPlanFixture(t, true)
+	f.write(bodilessPrompt, bodilessCall)
+	_, cursor := f.poll("since=0")
+	if cursor != 1 {
+		t.Fatalf("cursor = %d, want 1", cursor)
+	}
+	big := `{"type":"assistant","timestamp":"2026-12-20T10:04:00Z","message":{"role":"assistant","content":[{"type":"text","text":"` + strings.Repeat("x", 300<<10) + `"}]}}`
+	f.write(bodilessPrompt, bodilessCall, bodilessResult, big, big, big, big, big)
+	turns, cursor := f.poll("since=1")
+	p := bodilessPartOf(turns, "plan")
+	if p == nil || p["plan"] != "# The plan\n- one" || !strings.HasPrefix(p["answer"].(string), "User has approved") {
+		t.Fatalf("plan part = %v, want the body and the verdict although it is older than the cap", p)
+	}
+	if cursor != 8 {
+		t.Errorf("cursor = %d, want 8", cursor)
+	}
+}
+
 // A line that follows the held call is not sent ahead of it: the client puts a turn it did not hold
 // at the end, so the card would come back after the lines that followed it.
 func TestMessagesSendsNothingPastAHeldBodilessPlan(t *testing.T) {
