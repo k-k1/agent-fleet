@@ -31,8 +31,12 @@ export type PaneContent =
    *  was opened from — the plan review surface hangs off it (selection → comment),
    *  and it is deliberately part of the CONTENT, not `pane.session`: that field means
    *  "the session bound to this pane's xterm" and drives terminal attach / rail
-   *  badges, which a document must not join. */
-  | { kind: "doc"; docTitle: string; docContent: string; docSession?: string }
+   *  badges, which a document must not join.
+   *
+   *  `docUrl` names a same-origin static file to fetch instead of carrying its text: the layout is
+   *  persisted to session/localStorage on every change, and a 100 kB licence file inside it would
+   *  be written twice per change and compete with every other key for the quota. */
+  | { kind: "doc"; docTitle: string; docContent: string; docSession?: string; docUrl?: string }
   | { kind: "diff"; docTitle: string; diffTool: string; diffEdits: unknown }
   | { kind: "chat"; conversationId: string | null; draftAssistantId: string | null }
   /** browserId is deliberately absent: Agent Page ids are runtime-only. */

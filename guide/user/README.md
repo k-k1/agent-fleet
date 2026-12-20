@@ -207,6 +207,7 @@ Each page covers one task or workflow.
 | Page | Covers |
 |---|---|
 | [Handle credentials safely](security/credentials.md) | Know where tokens and keys belong, and where never to write them |
+| [Where the licences are](security/licenses.md) | Find the licence notices of the Console, the image and the rootfs |
 
 ## Troubleshooting
 

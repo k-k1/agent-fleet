@@ -804,6 +804,14 @@ export const settings = {
 
   // === アカウント（サインイン方法の紐づけ・docs/log/61 §61.16 + 決定 37） ===
   "set.tab_account": "アカウント",
+  "set.tab_about": "このアプリについて",
+  "about.build_title": "この Console",
+  "about.version": "バージョン",
+  "about.image": "イメージ",
+  "about.console_build": "Console のビルド",
+  "about.licenses_title": "サードパーティのライセンス",
+  "about.licenses_help": "Console にはオープンソースのパッケージが含まれています。そのライセンスと著作権表示を 1 つのドキュメントにまとめています。",
+  "about.licenses_open": "ライセンス表示を開く",
   "account.intro": "このアカウントに紐づいたサインイン方法です。どの方法で入っても、同じワークスペース・同じホーム・同じ秘密情報になります。",
   "account.disabled": "このデプロイメントはサインイン方法の追加に対応していません（IdP を使うサインインが有効なときだけ使えます）。",
   "account.load_failed": "サインイン方法を取得できませんでした。",

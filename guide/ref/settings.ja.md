@@ -23,7 +23,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 
 | グループ | タブ |
 |---|---|
-| 個人設定 | 表示・アカウント・キー操作・読み上げ・通知・利用枠ボード・セッション・アシスタント・AI 補助・画像生成・エージェントへの指示・スキル・エージェントメモリ・メモリのスナップショット |
+| 個人設定 | 表示・アカウント・キー操作・読み上げ・通知・利用枠ボード・セッション・アシスタント・AI 補助・画像生成・エージェントへの指示・スキル・エージェントメモリ・メモリのスナップショット・このアプリについて |
 | 接続 | モデルの認証情報・エージェント・Git ホスティング・運用・監視・課題管理・チャット連携・MCP サーバー（セッションで使う）・AWS プロファイル/SSM・Google Cloud |
 | 外部からのアクセス | MCP トークン・接続アプリ・Workspace SSH（デプロイメントが提供している場合） |
 | ワークスペース | エージェント使用量・サブスク使用量・クラウド費用・稼働時間・MCP 呼び出し数・マシン・ツールチェーン・データベース・プレビュー用サブドメイン・内部リポジトリ・書き出し / 取り込み・危険な操作 |
@@ -49,6 +49,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | スキル | 各エージェント（Claude・Codex・Grok Build・OpenCode・Muse）の個人スキル。読み込まれるフォルダ、どれが優先されるか、各ファイルの中身。読み取り専用 | [手元の Claude Code の設定を持ち込む](../user/agents/bring-claude-setup.ja.md#スキルの確認) |
 | エージェントメモリ | Agent Fleet 自身の共有メモリ。4 つの表示: メモリ（閲覧・検索・作成・編集・ピン留め・忘れさせる・忘却を取り消す・履歴の消去）、変更（変更一覧と元に戻す・忘れさせる）、取り込み・書き出し（カードのハブ：Claude Code・muse・メモリのバンドルからの取り込み、Claude Code への書き戻し、プロジェクトの移動）、設定（セッション用スイッチと同期の状態、外部からの利用） | [エージェントのメモリを見る・直す](../user/memory/overview.ja.md) |
 | メモリのスナップショット | エージェント自身のメモリ（各エージェントの種類が持つメモリ）のバージョン管理。3 つの表示: 履歴（この時点に戻すつき。Agent Fleet のメモリの書き込みは頼まない限り隠す）、対象（対象のルートディレクトリ・codex のメモリ・自動スナップショット）、書き出し・取り込み | [スナップショットでメモリを戻す](../user/memory/snapshots.ja.md) |
+| このアプリについて | デプロイメントのバージョンとイメージ、Console のビルド、サードパーティのライセンス表示を Markdown ペインで開くリンク | [ライセンスの置き場所](../user/security/licenses.ja.md) |
 | モデルの認証情報 | 各エージェントのログイン・API キー・接続先。行き先ごとにまとまる（Anthropic・OpenAI・opencode.ai・Google・Meta・GitHub・Cursor・Grok Build・Kiro・その他のプロバイダ・Amazon Bedrock・セルフホスト）。カードごとに使えるエージェントを表示。プロバイダーの API キーはそのプロバイダーのカード、印を付けた AWS プロファイルとデプロイメントのエンジンは読み取り専用：Claude、Codex、Cursor、Grok Build、GitHub Copilot、Kiro、Antigravity、OpenCode（アカウント・キー・課金）、自分の llama-server の接続先、Muse Code。組織のポリシーで使えない保存済みの認証情報の削除 | [エージェントを選ぶ](../user/agents/choose.ja.md#接続する)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
 | エージェント | 各エージェントのオン／オフ・デフォルトの経路・使える経路と、動作：起動時のデフォルト値（モデル・effort・開始モード・権限確認）、使わないモデル、思考とストリーミングの表示、自動再開、Remote Control、通知、アイドル時の圧縮、約 40 万トークンでの自動圧縮、RTK、Muse Code の contributor モード、llama.cpp のオン／オフ、Kiro と Muse Code の導入と更新 | [エージェントを選ぶ](../user/agents/choose.ja.md#動作設定を選ぶ) |
 | Git ホスティング | GitHub、Bitbucket、GitLab、Gitea、Forgejo の接続、Subversion の認証情報、コミットの作者情報 | [Git のサービスを接続する](../user/code/connect-git.ja.md) |

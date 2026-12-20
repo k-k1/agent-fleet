@@ -207,6 +207,7 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | ページ | 主な内容 |
 |---|---|
 | [認証情報を安全に扱う](security/credentials.ja.md) | トークンやキーをどこに置き、どこに書かないかを知る |
+| [ライセンスの置き場所](security/licenses.ja.md) | Console、イメージ、rootfs のライセンス表示を探す |
 
 ## トラブルシューティング
 

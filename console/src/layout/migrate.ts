@@ -27,6 +27,10 @@ const validMemoryProject = (p: string) => MEMORY_PROJECT_RE.test(p) && p !== "."
 // An image studio id (ADR 0100): the Agent mints a UUID and refuses anything else.
 const STUDIO_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// A doc pane's docUrl: one file name at the Console's own root (third-party-licenses.md), no path,
+// no scheme, no "..". Anything else would let a stored layout make the Console fetch a URL of its choice.
+const SAFE_DOC_URL = /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/;
+
 /** Folded-away family parents (ADR 0096 / ADR 0078), stored as session names. Held to the
  *  name alphabet like every other stored id here, and capped: the fold list is written back
  *  on every press, so an unbounded one would grow the layout blob without limit. Dropping a
@@ -112,12 +116,15 @@ function contentFromFlat(p: any): PaneContent {
     case "doc": {
       const docTitle = str(p.docTitle);
       const docSession = str(p.docSession);
+      // A stored descriptor is untrusted: only a plain relative path may become a fetch.
+      const docUrl = str(p.docUrl);
       return docTitle
         ? {
             kind: "doc",
             docTitle,
             docContent: str(p.docContent) || "",
             ...(docSession ? { docSession } : {}),
+            ...(docUrl && SAFE_DOC_URL.test(docUrl) ? { docUrl } : {}),
           }
         : { kind: "terminal", chat: false };
     }
