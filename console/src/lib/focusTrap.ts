@@ -87,7 +87,7 @@ function isBehind(el: Element | null, top: Trap): boolean {
   if (!el || el === document.body || el === document.documentElement) return true;
   if (top.container.contains(el)) return false;
   if (traps.some((t) => t.container.contains(el))) return true;
-  if (el.closest(".ui-toasts, body > :is(.ui-menu, .port-menu)")) return false;
+  if (el.closest(".ui-toasts, .mcp-oauth-return, body > :is(.ui-menu, .port-menu)")) return false;
   if (el.closest("body > .mirror-lightbox.over-modal") && !top.container.closest(".ui-confirm-backdrop")) return false;
   return true;
 }
@@ -225,8 +225,9 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
     }
     trap.restorePending = true;
     const el = document.activeElement;
-    // The focused control is about to be disabled, which would drop focus to <body>.
-    if (topTrap() === trap && (container.contains(el) || isBehind(el, trap))) {
+    // Park focus if the lock disables the focused control. On touch, focus outside the
+    // dialog can still be on its opener, where opening the dialog deliberately left it.
+    if (topTrap() === trap && (container.contains(el) || (!coarsePointer() && isBehind(el, trap)))) {
       container.focus({ preventScroll: true });
     }
   }, [active, locked]);
