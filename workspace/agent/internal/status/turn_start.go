@@ -22,6 +22,7 @@ import (
 type TurnStart struct {
 	At               string `json:"at"`
 	PromptID         string `json:"promptId,omitempty"`
+	OverRev          string `json:"overRev,omitempty"`
 	StartKey         string `json:"startKey,omitempty"`
 	ConfirmedAt      string `json:"confirmedAt,omitempty"`
 	ConfirmedStartAt string `json:"confirmedStartAt,omitempty"`
@@ -36,7 +37,8 @@ var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start
 // prompt id than the record (the end of the turn before was never written). A heartbeat and the
 // answer to a question or a permission are the same turn, and so is a driver's second mark of the
 // same input (at send, and again on the CLI's own start): moving the time then would drop a
-// hand-back made in between.
+// hand-back made in between. A start whose status write failed is not counted again by the retry,
+// from a plain idle as well as from a turn before (retriedStart).
 func noteTurnStart(sid string, s SessionStatus) {
 	if s.managedCompleted {
 		cur, ok := turnStarts.Read(sid)
@@ -65,6 +67,11 @@ func noteTurnStart(sid string, s SessionStatus) {
 			// id in it never stands for the current turn.
 			newPrompt = false
 		}
+		if had && retriedStart(cur, hasCur, prev, s.PromptID) {
+			// The same failed write seen from a plain idle: the record is still the one this
+			// prompt's start was saved over, so no Stop or reset has written since.
+			return
+		}
 		if had && !(prev.State == "idle" && !prev.InputNotDelivered) && !newPrompt {
 			// The hook can arrive after the optimistic working write for this same turn.
 			if s.startConfirmed && hasCur && cur.StartKey == "" && prev.State == "working" {
@@ -74,10 +81,24 @@ func noteTurnStart(sid string, s SessionStatus) {
 		}
 	}
 	cur.At, cur.PromptID, cur.StartKey = time.Now().Format(time.RFC3339Nano), s.PromptID, s.startKey
+	cur.OverRev = ""
+	if prev, ok := Read(sid); ok {
+		cur.OverRev = prev.Rev
+	}
 	if s.startConfirmed {
 		cur.ConfirmedAt, cur.ConfirmedStartAt = cur.At, cur.At
 	}
 	_ = turnStarts.Write(sid, cur)
+}
+
+// retriedStart reports that a working write naming promptID repeats a start that was saved but
+// whose status write failed. The start file remembers the Rev of the record it was saved over
+// (OverRev); a record still carrying that Rev has not been written since, so no Stop or reset
+// established the idle after the start, and the same prompt cannot be starting again. Any write
+// gives the record a fresh Rev, so a real idle after the start never matches. Records from before
+// OverRev existed carry none, and then nothing is ruled out.
+func retriedStart(cur TurnStart, hasCur bool, prev SessionStatus, promptID string) bool {
+	return hasCur && promptID != "" && cur.PromptID == promptID && cur.OverRev != "" && cur.OverRev == prev.Rev
 }
 
 // ConfirmTurnStart promotes the driver's latest starting record when the runtime accepts that input.

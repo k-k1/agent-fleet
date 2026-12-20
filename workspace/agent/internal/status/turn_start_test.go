@@ -196,6 +196,7 @@ func TestTurnStartNotCountedTwiceAfterAFailedStatusWrite(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "ts-failed-write"
 	PersistOpen(sid, "working", "P0")
+	p0 := LastTurnStart(sid)
 	time.Sleep(5 * time.Millisecond)
 	dir := statusFiles.Dir()
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -209,6 +210,9 @@ func TestTurnStartNotCountedTwiceAfterAFailedStatusWrite(t *testing.T) {
 		t.Skipf("the status write did not fail (running as root?): %+v", st)
 	}
 	start := LastTurnStart(sid)
+	if start <= p0 {
+		t.Fatalf("the first P1 hook saved no new start: P0 %q, now %q", p0, start)
+	}
 	time.Sleep(5 * time.Millisecond)
 	PersistHeartbeat(sid, "working", "P1")
 	if LastTurnStart(sid) != start {
@@ -218,5 +222,74 @@ func TestTurnStartNotCountedTwiceAfterAFailedStatusWrite(t *testing.T) {
 	PersistOpen(sid, "working", "P2")
 	if LastTurnStart(sid) == start {
 		t.Fatal("the next prompt recorded no start")
+	}
+}
+
+// failStatusWrite runs f with the status directory read-only, so that the status write inside it
+// fails while the turn-start file (another directory) is still written.
+func failStatusWrite(t *testing.T, f func()) {
+	t.Helper()
+	dir := statusFiles.Dir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	f()
+}
+
+// #6665: the same failed status write, started from a plain idle (a prompt sent straight from the
+// Terminal). The record stays idle, and the same prompt's next hook is not a second start.
+func TestTurnStartNotCountedTwiceAfterAFailedWriteFromIdle(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-failed-write-idle"
+	PersistOpen(sid, "working", "P0")
+	p0 := LastTurnStart(sid)
+	Persist(sid, "idle")
+	time.Sleep(5 * time.Millisecond)
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+	if st, _ := Read(sid); st.State != "idle" {
+		t.Skipf("the status write did not fail (running as root?): %+v", st)
+	}
+	start := LastTurnStart(sid)
+	if start <= p0 {
+		t.Fatalf("the first P1 hook saved no new start: P0 %q, now %q", p0, start)
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the same prompt's retry from an idle counted as a new start")
+	}
+	if st, _ := Read(sid); st.State != "working" || st.PromptID != "P1" {
+		t.Fatalf("the retry did not record the turn: %+v", st)
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P2")
+	if LastTurnStart(sid) == start {
+		t.Fatal("the next prompt recorded no start")
+	}
+}
+
+// #6665: an idle that a Stop or a reset really wrote after the start is not a retry. The record
+// has a new Rev, so the same prompt id after it is a start again.
+func TestTurnStartCountedAgainAfterAnIdleWrittenSinceTheStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-idle-since-start"
+	PersistOpen(sid, "working", "P0")
+	Persist(sid, "idle")
+	time.Sleep(5 * time.Millisecond)
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+	if st, _ := Read(sid); st.State != "idle" {
+		t.Skipf("the status write did not fail (running as root?): %+v", st)
+	}
+	start := LastTurnStart(sid)
+	Persist(sid, "idle") // a reset that did write
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P1")
+	if LastTurnStart(sid) == start {
+		t.Fatal("a start after an idle written since the failed one was ruled out")
 	}
 }
