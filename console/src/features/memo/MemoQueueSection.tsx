@@ -1446,6 +1446,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                         const q = target ? queueByCat.get(target.id) : undefined;
                         return q ? q.agentKind || "claude" : "";
                       }}
+                      recipeOwnRoute={!!m.route}
                       recipeRouteOf={(category, kind) => {
                         // The note's own route outranks any queue's, whatever agent is picked; a
                         // queue's applies to its own agent only, and a moved note takes the new one's.
@@ -2142,6 +2143,9 @@ interface MemoRowProps {
   recipeAgentOf?: (category: string) => string;
   /** The route a run would carry on kind, were the note saved under category. */
   recipeRouteOf?: (category: string, kind: string) => string | undefined;
+  /** The note names a route of its own, which outranks the category's: what it carries does not wait
+   *  for the category's settings. */
+  recipeOwnRoute?: boolean;
   /** Whether a category name (as typed in the edit) is an auto-run category of this note's repo. */
   isQueueCategory?: (name: string) => boolean;
   /** The notes of its auto-run category it may wait for; absent outside one, or once it has run. */
@@ -2356,7 +2360,7 @@ function MemoRow(props: MemoRowProps) {
             </Button>
           </div>
           {props.recipeEditable && (
-            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgentOf?.(cat.trim()) ?? ""} dropped={!recipeApplies} categoryKnown={props.recipeSettingsKnownOf?.(cat.trim())} routeFor={(k) => props.recipeRouteOf?.(cat.trim(), k)} />
+            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgentOf?.(cat.trim()) ?? ""} dropped={!recipeApplies} categoryKnown={props.recipeSettingsKnownOf?.(cat.trim())} ownRoute={props.recipeOwnRoute} routeFor={(k) => props.recipeRouteOf?.(cat.trim(), k)} />
           )}
           {afterOptions && (
             <fieldset className="memo-edit-after">
