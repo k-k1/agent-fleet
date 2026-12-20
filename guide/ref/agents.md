@@ -199,7 +199,7 @@ has two sides, and a kind can be on one without the other.
 | opencode | ✓ | ✓ |
 | copilot | ✓ | ✓ |
 | cursor | ✓ (not a stopped Managed session) | — |
-| grok | ✓ | — (unverified) |
+| grok | ✓ (resume stopped Managed sessions first) | — (unverified) |
 | kiro | ✓ | ✓ |
 | agy | ✓ | ✓ |
 | lcpp | ✓ | — (cannot read the handover file) |
