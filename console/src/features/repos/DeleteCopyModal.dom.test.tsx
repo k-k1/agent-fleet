@@ -11,12 +11,18 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const raw = vi.fn();
+const listRepoJobs = vi.fn();
 vi.mock("../../core/api/client.ts", async (orig) => {
-  const real = (await orig()) as Record<string, unknown>;
+  const real = await orig<typeof import("../../core/api/client.ts")>();
   // sessionDelete is recorded through the same spy, as the request it sends.
   const sessionDelete = (name: string, opts: { stop?: boolean } = {}) =>
     raw(`api/sessions/${encodeURIComponent(name)}?reclaim=1${opts.stop ? "&stop=1" : ""}`, { method: "DELETE" });
-  return { ...real, raw: (...a: unknown[]) => raw(...a), sessionDelete };
+  return {
+    ...real,
+    api: (path: string, opts?: RequestInit) => path === "api/repo-jobs" ? listRepoJobs() : real.api(path, opts),
+    raw: (...a: unknown[]) => raw(...a),
+    sessionDelete,
+  };
 });
 const closeSessionPanes = vi.fn();
 vi.mock("../../layout/store.ts", () => ({
@@ -26,6 +32,7 @@ vi.mock("../../layout/store.ts", () => ({
 const { DeleteCopyModal } = await import("./DeleteCopyModal.tsx");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useReposStore } = await import("./store.ts");
+const { useRepoJobsStore } = await import("./jobs.ts");
 const { useFilesStore } = await import("../files/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { getTenant, getUser, setTenant, setUser } = await import("../../core/api/client.ts");
@@ -91,6 +98,8 @@ const sent = () => raw.mock.calls.map((c) => `${(c[1] as { method: string }).met
 
 beforeEach(() => {
   raw.mockReset();
+  listRepoJobs.mockReset().mockResolvedValue({ jobs: [] });
+  useRepoJobsStore.getState().reset();
   closeSessionPanes.mockReset();
   onClose.mockReset();
   raw.mockResolvedValue(ok());
@@ -106,6 +115,30 @@ afterEach(async () => {
 });
 
 describe("作業コピー削除モーダル", () => {
+  it.each([true, false])("refreshes repo jobs only after a successful deletion (success: %s)", async (success) => {
+    const pointerJob = { id: "pointers", kind: "git", name: "app@a", state: "incomplete", op: "worktree", startedAt: "" } as const;
+    useRepoJobsStore.setState({ jobs: [pointerJob] });
+    let answerPoll!: (res: { jobs: readonly [typeof pointerJob] }) => void;
+    listRepoJobs.mockReturnValueOnce(new Promise((resolve) => { answerPoll = resolve; }));
+    const poll = useRepoJobsStore.getState().refresh();
+    let completeDelete!: (res: ReturnType<typeof ok>) => void;
+    raw.mockReturnValueOnce(new Promise<ReturnType<typeof ok>>((resolve) => { completeDelete = resolve; }));
+
+    await render(node(repo("app@a")), []);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
+    expect(listRepoJobs).toHaveBeenCalledTimes(1);
+
+    await act(async () => completeDelete({ ...ok(), ok: success }));
+    expect(listRepoJobs).toHaveBeenCalledTimes(success ? 2 : 1);
+    expect(useRepoJobsStore.getState().jobs).toEqual(success ? [] : [pointerJob]);
+    await act(async () => {
+      answerPoll({ jobs: [pointerJob] });
+      await poll;
+    });
+    expect(useRepoJobsStore.getState().jobs).toEqual(success ? [] : [pointerJob]);
+  });
+
   it.each([
     ["branch", { branch: "temp/renamed" }],
     ["parent", { parent: "another-base" }],
@@ -221,6 +254,7 @@ describe("作業コピー削除モーダル", () => {
       expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
       expect(closeSessionPanes).not.toHaveBeenCalled();
       expect(onClose).not.toHaveBeenCalled();
+      expect(listRepoJobs).not.toHaveBeenCalled();
     } finally {
       setTenant(tenant);
     }

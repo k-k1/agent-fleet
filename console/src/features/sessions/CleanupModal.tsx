@@ -17,6 +17,7 @@
 //   Trash — the gz safety net that delete_session/delete_branch write before removing
 //     anything: restore (undo) or purge (reclaim for good).
 import { watchWorktreePointers } from "../repos/worktreePointers.ts";
+import { useRepoJobsStore } from "../repos/jobs.ts";
 import { useEffect, useMemo, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
@@ -25,6 +26,7 @@ import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { api, errText, rawJSON, raw } from "../../core/api/client.ts";
 import { t, tMaybe, useT } from "../../lib/i18n/index.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../lib/intl.ts";
 import { humanSize } from "../../lib/filemeta.ts";
 import { cleanupReasonParts } from "./cleanupReason.ts";
@@ -185,24 +187,31 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
     confirm: { title: string; body: string; confirmLabel: string },
   ) => {
     if (targets.length === 0) return;
+    const scope = getFoldScopeRev();
     const ok = await askConfirm({ ...confirm, danger: true });
     if (!ok) return;
     setBusy(true);
     let done = 0;
     let failed = 0;
+    let worktreeDeleted = false;
     try {
       // Sequential: cleanup mutates the workspace Agent; no gain from bursting.
       for (const c of targets) {
         try {
           const res = await runAction(c);
-          if (res.ok) done += 1;
-          else failed += 1;
+          if (res.ok) {
+            done += 1;
+            worktreeDeleted ||= c.action === "delete_worktree";
+          } else failed += 1;
         } catch {
           failed += 1;
         }
       }
     } finally {
       setBusy(false);
+    }
+    if (worktreeDeleted && getFoldScopeRev() === scope) {
+      void useRepoJobsStore.getState().refresh({ afterMutation: true });
     }
     toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }));
     clearSelection();
