@@ -26,6 +26,11 @@ export type StashResult = { ok: true } | { ok: false; reason: "too_large" | "fai
 /** The waits before each retry of a stash's release. A release that never arrives keeps the
  *  files for the hold's whole lifetime (days) instead of the grace period after the memo. */
 export const STASH_RELEASE_RETRY_MS = [5_000, 30_000, 120_000];
+/** How long one release may go unanswered before it is given up and asked again. */
+export const STASH_RELEASE_TIMEOUT_MS = 30_000;
+/** The largest release body sent keepalive: half the browser's 64 KiB budget, which other
+ *  keepalive requests in flight (a composer's release) share. */
+export const STASH_RELEASE_KEEPALIVE_MAX = 32 * 1024;
 
 // Memo-image names uploaded by a stash whose memo the queue may not have listed yet. The
 // queue's image GC keeps everything it sees referenced; without this, a delete in the queue
@@ -80,15 +85,22 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
   return { ok: true };
 }
 
-// Retried a few times: releasing twice is harmless, and the files of a failed stash are
-// otherwise kept until the hold expires. Not keepalive: a stash can name more files than its
-// 64 KiB budget holds, and the page is not going away.
+// Retried a few times: releasing twice is harmless, and the files of a released stash are
+// otherwise kept until the hold expires. The first try is keepalive, so it still arrives when the
+// person closes the tab on the saved toast; a body too large for the keepalive budget, and every
+// retry, go as plain requests (a refused keepalive rejects, and is asked again that way). Each try
+// is bounded: one left unanswered would hold up the retries for good.
 async function releaseStashHolds(names: string[], owner: string): Promise<void> {
+  const small = new TextEncoder().encode(JSON.stringify({ names, release: true })).length <= STASH_RELEASE_KEEPALIVE_MAX;
   for (let i = 0; ; i++) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), STASH_RELEASE_TIMEOUT_MS);
     try {
-      if ((await memoImageHold(names, owner, true, false)).ok) return;
+      if ((await memoImageHold(names, owner, true, { keepalive: small && i === 0, signal: ctl.signal })).ok) return;
     } catch {
-      // A request that failed on the way: asked again below.
+      // Failed or timed out on the way: asked again below.
+    } finally {
+      clearTimeout(timer);
     }
     if (i >= STASH_RELEASE_RETRY_MS.length) return;
     await new Promise((r) => setTimeout(r, STASH_RELEASE_RETRY_MS[i]));

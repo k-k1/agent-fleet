@@ -1,6 +1,6 @@
 // The two request options a Start working draft's stash relies on (#6516): its memo goes to the
-// tenant its files were uploaded to, and its release is not a keepalive request, which the
-// browser refuses past 64 KiB before sending.
+// tenant its files were uploaded to, and its release can leave keepalive off (the browser refuses
+// a keepalive body past 64 KiB before sending it) and be given up after a timeout.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // client.ts binds window.fetch and reads document.baseURI at import time, so stub first.
@@ -34,14 +34,16 @@ describe("memoCreate", () => {
 });
 
 describe("memoImageHold", () => {
-  it("is keepalive unless asked not to be", async () => {
+  it("is keepalive unless asked not to be, and passes the signal on", async () => {
     await client.memoImageHold(["paste-1.png"], "t1", true);
     expect(sent().init.keepalive).toBe(true);
     fetchSpy.mockClear();
-    await client.memoImageHold(["paste-1.png"], "t1", true, false);
+    const ctl = new AbortController();
+    await client.memoImageHold(["paste-1.png"], "t1", true, { keepalive: false, signal: ctl.signal });
     const { url, init, headers } = sent();
     expect(url).toMatch(/api\/memos\/images\/hold$/);
     expect(init.keepalive).toBe(false);
+    expect(init.signal).toBe(ctl.signal);
     expect(headers.get("X-AF-Tenant")).toBe("t1");
     expect(JSON.parse(String(init.body))).toEqual({ names: ["paste-1.png"], release: true });
   });

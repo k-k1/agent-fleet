@@ -15,8 +15,9 @@ const pasteMock = vi.fn(
   }),
 );
 // POST api/memos/images/hold: (names, tenant, release).
+type HoldOpts = { keepalive?: boolean; signal?: AbortSignal };
 const holdMock = vi.fn(
-  async (_names: string[], _tenant: string, _release?: boolean, _keepalive?: boolean) => new Response(null, { status: 204 }),
+  async (_names: string[], _tenant: string, _release?: boolean, _opts?: HoldOpts): Promise<Response> => new Response(null, { status: 204 }),
 );
 // The X-AF-Tenant each memoCreate pinned, "" for none (the request then follows the picker).
 let createdIn: string[] = [];
@@ -36,8 +37,8 @@ vi.mock("../../core/api/client.ts", () => ({
     return createMock(input);
   },
   memoPasteImage: (f: File, opts?: { hold?: boolean; tenant?: string }) => pasteMock(f, opts),
-  memoImageHold: (names: string[], t: string, release?: boolean, keepalive?: boolean) => {
-    const res = holdMock(names, t, release, keepalive);
+  memoImageHold: (names: string[], t: string, release?: boolean, opts?: HoldOpts) => {
+    const res = holdMock(names, t, release, opts);
     return holdFails ? Promise.reject(new Error("offline")) : res;
   },
   memoList: async () => listed,
@@ -60,7 +61,7 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useMemoStore } = await import("./store.ts");
 const { readLaunchPrompt, launchAttachKey } = await import("../repos/launchDraft.ts");
 const { readAttachDraft, writeAttachDraft, resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
-const { pendingMemoUploads, stashLaunchDraft, STASH_RELEASE_RETRY_MS } = await import("./launchStash.ts");
+const { pendingMemoUploads, stashLaunchDraft, STASH_RELEASE_RETRY_MS, STASH_RELEASE_TIMEOUT_MS } = await import("./launchStash.ts");
 const { registerToastSink } = await import("../../ui/toast.ts");
 import type { Memo } from "../../types/memo.ts";
 
@@ -353,7 +354,7 @@ describe("held uploads", () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout"] }));
   afterEach(() => vi.useRealTimers());
   const ok = (f: File) => ({ status: 201, path: "/m/paste-1-" + f.name, name: "paste-1-" + f.name });
-  const released = (names: string[], t = "") => [names, t, true, false];
+  const released = (names: string[], t = "", keepalive = true) => [names, t, true, { keepalive, signal: expect.any(AbortSignal) }];
 
   it("holds a stash's uploads until the create was answered, then releases them once", async () => {
     tenant = "t1";
@@ -441,7 +442,36 @@ describe("held uploads", () => {
     await vi.advanceTimersByTimeAsync(STASH_RELEASE_RETRY_MS[0]);
     expect(holdMock).toHaveBeenCalledTimes(2);
     await vi.runAllTimersAsync();
-    expect(holdMock.mock.calls).toEqual(Array(3).fill(released(["paste-1-a.png"])));
+    // Only the first try is keepalive: a retry may follow a refusal of the keepalive budget.
+    expect(holdMock.mock.calls).toEqual([
+      released(["paste-1-a.png"]),
+      released(["paste-1-a.png"], "", false),
+      released(["paste-1-a.png"], "", false),
+    ]);
+  });
+
+  it("gives up on a release left unanswered and asks again", async () => {
+    holdMock.mockImplementationOnce(
+      (_n, _t, _r, opts) => new Promise((_, fail) => opts?.signal?.addEventListener("abort", () => fail(new Error("aborted")))),
+    );
+    expect(await stashLaunchDraft("app", "x", [new File(["A"], "a.png")])).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(STASH_RELEASE_TIMEOUT_MS - 1);
+    expect(holdMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1 + STASH_RELEASE_RETRY_MS[0]);
+    expect(holdMock).toHaveBeenCalledTimes(2);
+    await vi.runAllTimersAsync();
+    expect(holdMock).toHaveBeenCalledTimes(2); // the second one arrived
+  });
+
+  // The browser refuses a keepalive body past its 64 KiB budget before sending it.
+  it("sends a release too large for the keepalive budget as a plain request", async () => {
+    const long = "x".repeat(150);
+    const files = Array.from({ length: 300 }, (_, i) => new File(["A"], `${i}-${long}.png`));
+    expect(await stashLaunchDraft("app", "x", files)).toEqual({ ok: true });
+    await vi.runAllTimersAsync();
+    expect(holdMock).toHaveBeenCalledTimes(1);
+    expect(holdMock.mock.calls[0][0]).toHaveLength(300);
+    expect(holdMock.mock.calls[0][3]?.keepalive).toBe(false);
   });
 
   it("gives up after its last retry, without an unhandled rejection", async () => {
