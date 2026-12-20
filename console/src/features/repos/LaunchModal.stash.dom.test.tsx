@@ -27,6 +27,7 @@ vi.mock("../../core/api/client.ts", () => ({
   errDetail: () => "",
   isTransientErr: () => false,
   memoPasteImage: (f: File) => pasteMock(f),
+  memoImageHold: async () => new Response(null, { status: 204 }),
   memoCreate: (input: unknown) => createMock(input),
   memoDelete: async () => new Response(null, { status: 204 }),
   memoImageURL: (name: string) => `api/memos/images/${name}`,

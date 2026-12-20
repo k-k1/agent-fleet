@@ -8,8 +8,8 @@
 // like a fresh paste: they are uploaded into the new session's own dir at launch, and a
 // memo-image GC that runs after the memo is gone cannot break a chip that is already on
 // screen.
-import { memoCreate, memoDelete, memoImageURL, memoList, memoPasteImage } from "./api.ts";
-import { raw } from "../../core/api/client.ts";
+import { memoCreate, memoDelete, memoImageHold, memoImageURL, memoList, memoPasteImage } from "./api.ts";
+import { getTenant, raw } from "../../core/api/client.ts";
 import { useMemoStore } from "./store.ts";
 import { useLaunchSeed, useLaunchTarget, useReposStore } from "../repos/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -36,9 +36,15 @@ export const pendingMemoUploads = (): string[] => [...inFlight];
  *  around would be cleared from the dialog as if it were whole. */
 export async function stashLaunchDraft(repo: string, prompt: string, files: File[]): Promise<StashResult> {
   const attachments: MemoAttachment[] = [];
+  // The files are stored held, as the memo composer's are (composerHold.ts): inFlight protects
+  // them from this tab's sweep only, and a stash that stalls past the upload's grace period
+  // would otherwise lose them to a sweep from another tab or device that listed the queue just
+  // before the memo was created. The hold and its release go to the workspace the batch was
+  // uploaded to, however the tenant picker moves meanwhile.
+  const owner = getTenant();
   try {
     for (const f of files) {
-      const res = await memoPasteImage(f);
+      const res = await memoPasteImage(f, { hold: true, tenant: owner });
       if (res.status !== 201 || !res.path || !res.name) return { ok: false, reason: res.status === 413 ? "too_large" : "failed" };
       inFlight.add(res.name);
       attachments.push({ path: res.path, name: res.name });
@@ -58,6 +64,10 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
     // the same way and pruned by a later sweep.
     const names = attachments.map((a) => a.name);
     setTimeout(() => names.forEach((n) => inFlight.delete(n)), 60_000);
+    // Released only once the create was answered, so the grace period starts after the memo
+    // exists. A failed stash is released too, for a later sweep to prune. A lost release only
+    // keeps the files until the hold expires on its own.
+    if (names.length) void memoImageHold(names, owner, true).catch(() => {});
   }
   useMemoStore.getState().bump();
   return { ok: true };
