@@ -37,9 +37,15 @@ out="$1"; shift
 GO_LICENSES="${GO_LICENSES:-go-licenses}"
 die() { echo "go-licenses-collect: $*" >&2; exit 1; }
 
+# The result is assembled in a directory beside <outdir> and renamed into place only once complete,
+# so a failure at any step leaves the previous result as it was, never a list without its texts.
+mkdir -p "$(dirname "$out")"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/out/texts"
+stage="$(mktemp -d "$(dirname "$out")/.$(basename "$out").XXXXXX")"
+trap 'rm -rf "$work" "$stage"' EXIT
+# mktemp makes it 0700; the image's users must be able to read the notices.
+chmod 755 "$stage"
+mkdir "$stage/texts"
 
 ignored() {  # ignored <module path>: true when it falls under GO_LICENSES_IGNORE
   local p
@@ -59,6 +65,8 @@ if ! "$GO_LICENSES" report "${ignore[@]}" --template "$work/report.tpl" "$@" >"$
   cat "$work/report.log" >&2
   die "go-licenses report failed for: $*"
 fi
+# A report without a single row means go-licenses saw nothing, not that nothing has a licence.
+grep -q . "$work/report.tsv" || { cat "$work/report.log" >&2; die "go-licenses reported no packages for: $*"; }
 declare -A ids_of=()
 while IFS=$'\x1f' read -r _ _ id path; do
   [ -n "$path" ] && [ "$path" != Unknown ] && [ -n "$id" ] && [ "$id" != Unknown ] || continue
@@ -78,7 +86,7 @@ scan_dir() {  # scan_dir <module> <dir>: the licence and NOTICE files directly i
   [ -z "${scanned[$1$'\t'$2]:-}" ] || return 0
   scanned[$1$'\t'$2]=1
   find "$2" -maxdepth 1 -type f \( -iname 'licen[cs]e' -o -iname 'licen[cs]e[._-]*' -o -iname 'copying' \
-    -o -iname 'copying.*' -o -iname 'notice' -o -iname 'notice.txt' -o -iname 'notice.md' \) \
+    -o -iname 'copying[._-]*' -o -iname 'notice' -o -iname 'notice.txt' -o -iname 'notice.md' \) \
     ! -iname '*.go' -print >"$work/found" \
     || die "cannot list $2"
   while IFS= read -r f; do add_file "$1" "$f"; done <"$work/found"
@@ -100,10 +108,11 @@ done <"$work/deps.tsv"
 [ "${#mod_dir[@]}" -gt 0 ] || die "no third-party module is linked by: $* (wrong package, or everything ignored?)"
 
 # go-licenses may settle on a file the name patterns above do not catch: keep it with its module.
+# A file under nested module roots belongs to the deepest one.
 for path in "${!ids_of[@]}"; do
-  best=
+  best='' bestlen=0
   for m in "${!mod_dir[@]}"; do
-    case "$path" in "${mod_dir[$m]}"/*) [ "${#mod_dir[$m]}" -le "${#best}" ] || best="$m" ;; esac
+    case "$path" in "${mod_dir[$m]}"/*) [ "${#mod_dir[$m]}" -le "$bestlen" ] || { best="$m"; bestlen="${#mod_dir[$m]}"; } ;; esac
   done
   [ -z "$best" ] || add_file "$best" "$path"
 done
@@ -114,7 +123,7 @@ store() {
   local src="$1" label="$2" sum name
   sum="$(sha256sum "$src" | cut -c1-12)"
   name="$(printf '%s' "$label" | tr -c 'A-Za-z0-9.+-' '_')-$sum.txt"
-  [ -e "$work/out/texts/$name" ] || cp "$src" "$work/out/texts/$name"
+  [ -e "$stage/texts/$name" ] || cp "$src" "$stage/texts/$name"
   printf '%s' "$name"
 }
 
@@ -123,8 +132,10 @@ store() {
 # Writes the text to <body> and prints the notices, joined with " | ".
 #
 # Only lines that are plainly notices move: an opening paragraph moves when every line of it is a
-# copyright line or "All rights reserved."; one-line titles that name a licence ("MIT License") may
-# come before it. The first paragraph of any other kind ends the opening, and from there on the file
+# bare copyright line or "All rights reserved."; one-line titles that name a licence ("MIT License")
+# may come before it. A bare copyright line carries nothing after the holder but "All rights
+# reserved.": a further sentence ("Copyright 2024 Foo. Use is permitted for ...") or a word of
+# terms keeps the line, and the paragraph, in the text. The first paragraph of any other kind ends the opening, and from there on the file
 # is kept verbatim; copyright lines found there are listed in the row too but stay in the text.
 # A copyright line starts with "Copyright" (capitalised: lower case is running prose) or with "(c)"
 # or "©" and a year, and is not boilerplate that only talks about copyright ("Copyright notice",
@@ -140,6 +151,10 @@ split_licence() {
       return 1
     }
     function reserved(s) { return tolower(trim(s)) ~ /^all rights reserved\.?$/ }
+    function bare(s,   low) {
+      low = tolower(trim(s)); sub(/[ .,;]*all rights reserved\.?$/, "", low)
+      return iscopy(s) && low !~ /\. +[a-z]/ && low !~ /permi|licen[cs]|redistribut|warrant|provided|condition|[:;]/
+    }
     function istitle(s) { s = trim(s); return length(s) <= 80 && tolower(s) ~ /licen[cs]e/ && s !~ /[:.]$/ }
     function note(s) { s = trim(s); if (s != "" && !(s in seen)) { seen[s] = 1; got[n++] = s } }
     { line[NR] = $0 }
@@ -148,8 +163,8 @@ split_licence() {
       while (i <= NR) {
         if (trim(line[i]) == "") { i++; continue }
         j = i; while (j + 1 <= NR && trim(line[j + 1]) != "") j++
-        notice = iscopy(line[i])
-        for (k = i + 1; k <= j && notice; k++) notice = iscopy(line[k]) || reserved(line[k])
+        notice = bare(line[i])
+        for (k = i + 1; k <= j && notice; k++) notice = bare(line[k]) || reserved(line[k])
         if (lead && notice) {
           s = ""; for (k = i; k <= j; k++) s = s (k > i ? " " : "") trim(line[k])
           note(s); for (k = i; k <= j; k++) moved[k] = 1
@@ -176,7 +191,9 @@ split_licence() {
 isnotice() { case "$(basename "$1" | tr 'A-Z' 'a-z')" in notice | notice.txt | notice.md) return 0 ;; esac; return 1; }
 
 # 3. One row per module, sorted by module path.
-mapfile -t modules < <(printf '%s\n' "${!mod_dir[@]}" | LC_ALL=C sort)
+# Sorted into files, not through <(...): a failure inside a process substitution is not seen.
+printf '%s\n' "${!mod_dir[@]}" | LC_ALL=C sort >"$work/modules.list"
+mapfile -t modules <"$work/modules.list"
 unknown=0
 {
   printf '# Go modules linked into this binary and the licences they ship under, collected at build\n'
@@ -188,13 +205,17 @@ unknown=0
     [ -n "$version" ] || version="${GO_LICENSES_MAIN_VERSION:--}"
     licence='' copyright='' texts='' notices='' unclassified=0
     files=()
-    [ -z "${mod_files[$m]:-}" ] || mapfile -t files < <(printf '%s' "${mod_files[$m]}" | LC_ALL=C sort)
+    if [ -n "${mod_files[$m]:-}" ]; then
+      printf '%s' "${mod_files[$m]}" | LC_ALL=C sort >"$work/files.list"
+      mapfile -t files <"$work/files.list"
+    fi
     for f in "${files[@]}"; do
+      ids="${ids_of[$f]:-}"
       if isnotice "$f"; then
         notices+="${notices:+ }$(store "$f" NOTICE)"
-        continue
+        # A NOTICE go-licenses recognised as a licence is the module's licence text as well.
+        [ -n "$ids" ] || continue
       fi
-      ids="${ids_of[$f]:-}"
       if [ -z "$ids" ]; then ids=Unknown; unclassified=1; fi
       for id in ${ids//, / }; do
         case ", $licence, " in *", $id, "*) ;; *) licence="${licence:+$licence, }$id" ;; esac
@@ -214,12 +235,16 @@ unknown=0
     unknown=$((unknown + unclassified))
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$m" "$version" "$licence" "${copyright:--}" "${texts:--}" "${notices:--}"
   done
-} >"$work/out/modules.tsv"
+} >"$stage/modules.tsv"
 
-# Replace the previous result only once the whole list is written.
-mkdir -p "$out"
-rm -rf "$out/modules.tsv" "$out/texts"
-cp -R "$work/out/." "$out/"
+# Swap the finished result in; on failure put the previous one back.
+old=''
+if [ -e "$out" ]; then old="$stage.old"; mv "$out" "$old"; fi
+if ! mv "$stage" "$out"; then
+  [ -z "$old" ] || mv "$old" "$out"
+  die "cannot move the result into $out"
+fi
+[ -z "$old" ] || rm -rf "$old"
 
 echo "go-licenses-collect: ${#modules[@]} modules, $(find "$out/texts" -type f | wc -l) distinct texts -> $out" >&2
 if [ "$unknown" -gt 0 ]; then

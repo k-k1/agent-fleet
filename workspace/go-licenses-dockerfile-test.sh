@@ -7,9 +7,11 @@
 #
 #   workspace/go-licenses-dockerfile-test.sh [repo root]
 #
-# The Dockerfiles are read as Docker does: continuation lines joined, comment lines dropped. The
-# test then checks itself on altered copies (a `go build` split across a continuation, a collector
-# run before the build), so a parser that stops seeing a stage fails here instead of passing.
+# The Dockerfiles are read as Docker does: continuation lines joined, comment lines dropped,
+# instruction names in any case, RUN in shell or exec (JSON) form. The test then checks itself on
+# altered copies (a `go build` split across a continuation, a collector run before the build, an
+# exec-form and a lower-case `run` stage), so a parser that stops seeing a stage fails here
+# instead of passing.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${1:-$(dirname "$HERE")}"
@@ -26,14 +28,18 @@ stages() {
       cur = cur line; inst = cur; cur = ""
       gsub(/[ \t]+/, " ", inst); sub(/^ /, "", inst)
       n++
-      if (inst ~ /^FROM /) {
+      k = split(inst, w, " "); kw = toupper(w[1])
+      if (kw == "FROM") {
         flush()
-        k = split(inst, w, " "); name = (k >= 3 && w[k - 1] == "AS") ? w[k] : "-"
+        name = (k >= 3 && toupper(w[k - 1]) == "AS") ? tolower(w[k]) : "-"
         b = 0; c = 0; lastb = 0; next
       }
-      if (inst !~ /^RUN /) next
-      if (inst ~ /(^|[^A-Za-z0-9_.\/-])go build( |$)/) { b = 1; lastb = n }
-      if (index(inst, collect)) c = n
+      if (kw != "RUN") next
+      args = substr(inst, length(w[1]) + 2)
+      # Exec form: ["go", "build", ...] read as the words it runs.
+      if (args ~ /^(--[^ ]+ )*\[/) { gsub(/[][",]/, " ", args); gsub(/ +/, " ", args) }
+      if (args ~ /(^|[^A-Za-z0-9_.\/-])go build( |$)/) { b = 1; lastb = n }
+      if (index(args, collect)) c = n
     }
     END { flush() }
   ' "$1"
@@ -52,7 +58,7 @@ checks() {
       n=$((n + 1))
       if [ "$collects" = 1 ]; then ok "${df#"$root"/}: $name collects after its build"
       else bad "${df#"$root"/}: stage $name runs go build but no '$COLLECT' after it"; fi
-      if grep -Eq "^COPY --from=${name}[[:space:]]+/out/licenses[[:space:]]+$dest" "$df"; then
+      if grep -Eiq "^COPY --from=${name}[[:space:]]+/out/licenses[[:space:]]+$dest" "$df"; then
         ok "${df#"$root"/}: $name's notices are shipped"
       else
         bad "${df#"$root"/}: no 'COPY --from=$name /out/licenses' to $dest"
@@ -128,6 +134,20 @@ st2 = st.replace(m.group(1), "")
 st2 = st2.replace("RUN set -eux;", m.group(1) + "RUN set -eux;", 1)
 assert st2 != st
 open(p, "w").write(s[:start] + st2 + s[end:])
+'
+# A stage in exec form, and one with a lower-case instruction, that build and ship without notices.
+caught "exec-form RUN go build" '
+import sys
+p = sys.argv[1]; s = open(p).read()
+extra = "FROM golang AS extrabuild\nRUN [\"go\", \"build\", \"-o\", \"/out/extra\", \".\"]\n\n"
+assert "# --- runtime ---" in s
+open(p, "w").write(s.replace("# --- runtime ---", extra + "# --- runtime ---", 1))
+'
+caught "lower-case run go build" '
+import sys
+p = sys.argv[1]; s = open(p).read()
+extra = "from golang as extrabuild\nrun go build -o /out/extra .\n\n"
+open(p, "w").write(s.replace("# --- runtime ---", extra + "# --- runtime ---", 1))
 '
 
 if [ "$fail" = 0 ]; then echo "PASS go-licenses-dockerfile"; else echo "FAIL go-licenses-dockerfile"; exit 1; fi
