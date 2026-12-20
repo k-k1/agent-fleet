@@ -3,19 +3,44 @@
 // only once a session was launched from it.
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const deleteMock = vi.fn(async (_id: string) => new Response(null, { status: 204 }));
 const createMock = vi.fn(async (_input: unknown): Promise<unknown> => ({ id: "stashed" }));
-const pasteMock = vi.fn(async (f: File) => ({ status: 201, path: "/m/paste-1-" + f.name, name: "paste-1-" + f.name }));
+const pasteMock = vi.fn(
+  async (f: File, _opts?: { hold?: boolean; tenant?: string }): Promise<{ status: number; path?: string; name?: string }> => ({
+    status: 201,
+    path: "/m/paste-1-" + f.name,
+    name: "paste-1-" + f.name,
+  }),
+);
+// POST api/memos/images/hold: (names, tenant, release).
+type HoldOpts = { keepalive?: boolean; signal?: AbortSignal };
+const holdMock = vi.fn(
+  async (_names: string[], _tenant: string, _release?: boolean, _opts?: HoldOpts): Promise<Response> => new Response(null, { status: 204 }),
+);
+// The X-AF-Tenant each memoCreate pinned, "" for none (the request then follows the picker).
+let createdIn: string[] = [];
+// A plain rejection from the release, not through holdMock: a vi.fn's spy handles every promise
+// it returns, so one that the code under test left unhandled would never be reported.
+let holdFails = false;
+// The tenant picker's selection.
+let tenant = "";
 vi.mock("../../core/api/client.ts", () => ({
   apiJSON: async () => ({}),
-  getTenant: () => "",
+  getTenant: () => tenant,
   api: async () => ({}),
   isTransientErr: () => false,
   memoDelete: (id: string) => deleteMock(id),
-  memoCreate: (input: unknown) => createMock(input),
-  memoPasteImage: (f: File) => pasteMock(f),
+  memoCreate: (input: unknown, t?: string) => {
+    createdIn.push(t ?? "");
+    return createMock(input);
+  },
+  memoPasteImage: (f: File, opts?: { hold?: boolean; tenant?: string }) => pasteMock(f, opts),
+  memoImageHold: (names: string[], t: string, release?: boolean, opts?: HoldOpts) => {
+    const res = holdMock(names, t, release, opts);
+    return holdFails ? Promise.reject(new Error("offline")) : res;
+  },
   memoList: async () => listed,
   memoImageURL: (name: string) => `api/memos/images/${name}`,
   // A plain object, not a Response: undici's Response cannot read jsdom's Blob.
@@ -36,7 +61,7 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useMemoStore } = await import("./store.ts");
 const { readLaunchPrompt, launchAttachKey } = await import("../repos/launchDraft.ts");
 const { readAttachDraft, writeAttachDraft, resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
-const { pendingMemoUploads, stashLaunchDraft } = await import("./launchStash.ts");
+const { pendingMemoUploads, stashLaunchDraft, STASH_RELEASE_RETRY_MS, STASH_RELEASE_TIMEOUT_MS } = await import("./launchStash.ts");
 const { registerToastSink } = await import("../../ui/toast.ts");
 import type { Memo } from "../../types/memo.ts";
 
@@ -74,6 +99,10 @@ beforeEach(() => {
   deleteMock.mockClear();
   createMock.mockClear();
   pasteMock.mockClear();
+  holdMock.mockClear();
+  holdFails = false;
+  createdIn = [];
+  tenant = "";
   listed = [];
   served = {};
   useLaunchSeed.getState().clear();
@@ -314,6 +343,186 @@ describe("races and failures", () => {
       expect(String(shown[0])).toMatch(/could not be deleted|削除できませんでした/);
     } finally {
       registerToastSink(null);
+    }
+  });
+});
+
+// Another tab or device can sweep the memo images from a list read before the memo existed
+// (#6516). The uploads are held until the create was answered, so their grace period only
+// starts once the memo is there to name them.
+describe("held uploads", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => vi.useRealTimers());
+  const ok = (f: File) => ({ status: 201, path: "/m/paste-1-" + f.name, name: "paste-1-" + f.name });
+  const released = (names: string[], t = "", keepalive = true) => [names, t, true, { keepalive, signal: expect.any(AbortSignal) }];
+
+  it("holds a stash's uploads until the create was answered, then releases them once", async () => {
+    tenant = "t1";
+    let answer!: (v: unknown) => void;
+    createMock.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const p = stashLaunchDraft("app", "x", [new File(["A"], "a.png"), new File(["B"], "b.log")]);
+    await vi.waitFor(() => expect(createMock).toHaveBeenCalled());
+    expect(pasteMock.mock.calls.map(([, o]) => o)).toEqual([
+      { hold: true, tenant: "t1" },
+      { hold: true, tenant: "t1" },
+    ]);
+    expect(holdMock).not.toHaveBeenCalled();
+    answer({ id: "stashed" });
+    expect(await p).toEqual({ ok: true });
+    await vi.runAllTimersAsync();
+    expect(holdMock.mock.calls).toEqual([released(["paste-1-a.png", "paste-1-b.log"], "t1")]);
+  });
+
+  // The memo goes where its files are: one created in the tenant the picker moved to could open
+  // none of them.
+  it("keeps the uploads, the memo and the release in the tenant the stash started in", async () => {
+    tenant = "t1";
+    let give!: () => void;
+    const gate = new Promise<void>((r) => (give = r));
+    pasteMock.mockImplementationOnce(async (f: File) => {
+      await gate;
+      return ok(f);
+    });
+    const p = stashLaunchDraft("app", "x", [new File(["A"], "a.png"), new File(["B"], "b.png")]);
+    await vi.waitFor(() => expect(pasteMock).toHaveBeenCalledTimes(1));
+    tenant = "t2"; // the picker moves while the first upload is on the wire
+    give();
+    expect(await p).toEqual({ ok: true });
+    await vi.runAllTimersAsync();
+    expect(pasteMock.mock.calls.map(([, o]) => o?.tenant)).toEqual(["t1", "t1"]);
+    expect(createdIn).toEqual(["t1"]);
+    expect(holdMock.mock.calls).toEqual([released(["paste-1-a.png", "paste-1-b.png"], "t1")]);
+  });
+
+  it("releases what was uploaded when the stash fails", async () => {
+    const failures: Array<[string, () => void]> = [
+      ["the create answers an error", () => createMock.mockResolvedValueOnce({ error: { code: "x" } })],
+      ["the create rejects", () => createMock.mockRejectedValueOnce(new Error("offline"))],
+      ["the second upload is too large", () => pasteMock.mockImplementation(async (f: File) => (f.name === "b.png" ? { status: 413 } : ok(f)))],
+      [
+        "the second upload rejects",
+        () =>
+          pasteMock.mockImplementation(async (f: File) => {
+            if (f.name === "b.png") throw new Error("offline");
+            return ok(f);
+          }),
+      ],
+    ];
+    for (const [what, arrange] of failures) {
+      holdMock.mockClear();
+      pasteMock.mockReset();
+      pasteMock.mockImplementation(async (f: File) => ok(f));
+      arrange();
+      const r = await stashLaunchDraft("app", "x", [new File(["A"], "a.png"), new File(["B"], "b.png")]);
+      expect(r.ok, what).toBe(false);
+      await vi.runAllTimersAsync();
+      const want = what.includes("upload") ? ["paste-1-a.png"] : ["paste-1-a.png", "paste-1-b.png"];
+      expect(holdMock.mock.calls, what).toEqual([released(want)]);
+    }
+    pasteMock.mockReset();
+    pasteMock.mockImplementation(async (f: File) => ok(f));
+  });
+
+  it("asks for no release when nothing was uploaded", async () => {
+    expect(await stashLaunchDraft("app", "x", [])).toEqual({ ok: true });
+    await vi.runAllTimersAsync();
+    expect(holdMock).not.toHaveBeenCalled();
+  });
+
+  // A release that does not arrive would keep the files for the hold's lifetime, days instead of
+  // the grace period.
+  it("asks again for a release that was refused or lost, and stops once one arrives", async () => {
+    holdMock
+      .mockResolvedValueOnce(new Response(null, { status: 502 }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    expect(await stashLaunchDraft("app", "x", [new File(["A"], "a.png")])).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(holdMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(STASH_RELEASE_RETRY_MS[0]);
+    expect(holdMock).toHaveBeenCalledTimes(2);
+    await vi.runAllTimersAsync();
+    // Only the first try is keepalive: a retry may follow a refusal of the keepalive budget.
+    expect(holdMock.mock.calls).toEqual([
+      released(["paste-1-a.png"]),
+      released(["paste-1-a.png"], "", false),
+      released(["paste-1-a.png"], "", false),
+    ]);
+  });
+
+  it("gives up on a release left unanswered and asks again", async () => {
+    holdMock.mockImplementationOnce(
+      (_n, _t, _r, opts) => new Promise((_, fail) => opts?.signal?.addEventListener("abort", () => fail(new Error("aborted")))),
+    );
+    expect(await stashLaunchDraft("app", "x", [new File(["A"], "a.png")])).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(STASH_RELEASE_TIMEOUT_MS - 1);
+    expect(holdMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1 + STASH_RELEASE_RETRY_MS[0]);
+    expect(holdMock).toHaveBeenCalledTimes(2);
+    await vi.runAllTimersAsync();
+    expect(holdMock).toHaveBeenCalledTimes(2); // the second one arrived
+    // The answered try's timer was cleared: nothing aborts a request that already succeeded.
+    expect(holdMock.mock.calls[1][3]?.signal?.aborted).toBe(false);
+  });
+
+  // The browser refuses a keepalive body past its 64 KiB budget before sending it. The names are
+  // as long as the agent makes them (paste-<19 digits>-<name>, 74 bytes).
+  const stashOf = (n: number) => Array.from({ length: n }, (_, i) => new File(["A"], `${String(i).padStart(66, "0")}`));
+
+  it("sends a release that fits the keepalive budget keepalive", async () => {
+    const files = stashOf(500);
+    expect(new TextEncoder().encode(JSON.stringify({ names: files.map((f) => "paste-1-" + f.name), release: true })).length).toBeGreaterThan(32 * 1024);
+    expect(await stashLaunchDraft("app", "x", files)).toEqual({ ok: true });
+    await vi.runAllTimersAsync();
+    expect(holdMock).toHaveBeenCalledTimes(1);
+    expect(holdMock.mock.calls[0][0]).toHaveLength(500);
+    expect(holdMock.mock.calls[0][3]?.keepalive).toBe(true);
+  });
+
+  // Too large for keepalive, the release would not survive a tab closed on the stash's answer,
+  // so the answer waits for its first try, at most until that try times out.
+  it("answers a stash too large for keepalive only once its first release try is over", async () => {
+    let started!: () => void;
+    const asked = new Promise<void>((r) => (started = r));
+    holdMock.mockImplementationOnce((_n, _t, _r, opts) => {
+      started();
+      return new Promise((_, fail) => opts?.signal?.addEventListener("abort", () => fail(new Error("aborted"))));
+    });
+    let answered = false;
+    const p = stashLaunchDraft("app", "x", stashOf(1000)).then((r) => ((answered = true), r));
+    await asked; // not vi.waitFor: it moves the fake clock while it polls
+    expect(holdMock.mock.calls[0][3]?.keepalive).toBe(false);
+    await vi.advanceTimersByTimeAsync(STASH_RELEASE_TIMEOUT_MS - 1);
+    expect(answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toEqual({ ok: true });
+    await vi.runAllTimersAsync();
+    expect(holdMock).toHaveBeenCalledTimes(2); // asked again behind the answer
+    expect(holdMock.mock.calls[1][3]?.keepalive).toBe(false);
+  });
+
+  it("answers a small stash without waiting for its release", async () => {
+    holdMock.mockImplementationOnce(() => new Promise(() => {}));
+    expect(await stashLaunchDraft("app", "x", [new File(["A"], "a.png")])).toEqual({ ok: true });
+  });
+
+  it("gives up after its last retry, without an unhandled rejection", async () => {
+    const stray: unknown[] = [];
+    const onStray = (e: unknown) => void stray.push(e);
+    // jsdom reports an unhandled rejection to the window, node to the process.
+    process.on("unhandledRejection", onStray);
+    window.addEventListener("unhandledrejection", onStray);
+    try {
+      holdFails = true;
+      expect(await stashLaunchDraft("app", "x", [new File(["A"], "a.png")])).toEqual({ ok: true });
+      await vi.runAllTimersAsync();
+      expect(holdMock).toHaveBeenCalledTimes(1 + STASH_RELEASE_RETRY_MS.length);
+      vi.useRealTimers();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(stray).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onStray);
+      window.removeEventListener("unhandledrejection", onStray);
     }
   });
 });
