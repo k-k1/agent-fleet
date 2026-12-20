@@ -238,6 +238,18 @@ describe("a note with its own run recipe", () => {
     expect(editRow().querySelector(".launch-used-up-kind")).toBeNull();
   });
 
+  it("still names a used-up route the note itself carries while the category's settings are in doubt", async () => {
+    const { queueScope } = await import("./queueSettingsCache.ts");
+    restricted = true;
+    liveKinds = [{ kind: "claude", routes: [], usableRoutes: [], providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }] }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending", route: "bedrock-deployment" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(editRow().querySelector(".launch-used-up-kind")).not.toBeNull();
+    await act(async () => useQueueSettingsCache.getState().markUnsure(queueScope(), "c1"));
+    expect(editRow().querySelector(".launch-used-up-kind")).not.toBeNull();
+  });
+
   it("waits for the category's settings before naming a gone connection", async () => {
     const { queueScope } = await import("./queueSettingsCache.ts");
     restricted = true;

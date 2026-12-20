@@ -306,6 +306,25 @@ describe("MemoQueueSettingsModal route and agent on save", () => {
     expect(document.body.textContent).not.toContain(t("memo.q_model_saved_default", { agent: "claude" }));
   });
 
+  it("does not call a default gone when the queue names a route of its own", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock", "gone@us-east-1");
+    profilesAnswer = [];
+    liveKinds = [{ kind: "claude", routes: ["bedrock-deployment", "bedrock"], usableRoutes: ["bedrock-deployment"], providedRoutes: [{ route: "bedrock-deployment", models: ["anthropic.a"], remainingMicro: 1, reset: "2027-01-01T00:00:00Z" }] }];
+    memoQueuePut.mockClear();
+    await render("", () => {}, { ...stored, route: "bedrock-deployment", agentKind: "claude", model: "anthropic.a" });
+    expect(document.querySelector(".launch-saved-default-gone")).toBeNull();
+    await save();
+    expect(sentRoute()).toBe("bedrock-deployment");
+  });
+
+  it("says nothing of a saved default without a connection when nothing is restricted", async () => {
+    saveDefaultRoute("bedrock");
+    liveKinds = [{ kind: "claude", routes: ["bedrock"], usableRoutes: ["bedrock"] }];
+    await render("", () => {}, { ...stored, route: "", agentKind: "claude" });
+    expect(document.querySelector(".launch-saved-default-gone")).toBeNull();
+  });
+
   it("leaves an existing queue editable", async () => {
     restricted = true;
     liveKinds = [providedOnly(false)];

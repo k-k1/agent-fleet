@@ -65,12 +65,15 @@ interface FieldsProps {
   /** False while the category's queue settings are unread or in doubt: what the note inherits is
    *  then unknown. */
   categoryKnown?: boolean;
+  /** The note names a route of its own: it outranks the category's, so what a run carries is known
+   *  whatever the settings say. */
+  ownRoute?: boolean;
   /** The route a run on that agent would carry (the Control Plane's memorecipe.Effective). */
   routeFor?: (kind: string) => string | undefined;
 }
 
 /** The editor row: agent (default "category setting"), model and effort. */
-export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, categoryKnown = true, routeFor = () => undefined }: FieldsProps) {
+export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, categoryKnown = true, ownRoute = false, routeFor = () => undefined }: FieldsProps) {
   const tr = useT();
   const running = useWorkspaceStore((st) => st.state) === "running";
   const catalog = useMemberCatalog(running);
@@ -85,9 +88,11 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, cate
   const allowed: string[] = scheduledKinds.filter(
     (k) => offered(k) && runCreateOk(k, catalog.kinds, routeFor(k), savedRoute(k), restricted, held),
   );
-  // Both hints below read the route the note inherits, so they wait for the category's settings
-  // like the model warning does: unread, the category may carry a route of its own.
-  const staleDefaults = dropped || !categoryKnown ? [] : scheduledKinds.filter((k) => offered(k) && !allowed.includes(k));
+  // Both hints below read the route a run carries, so they wait for the category's settings like
+  // the model warning does: unread, the category may carry a route of its own. A route the note
+  // names itself needs no wait.
+  const routeKnown = categoryKnown || ownRoute;
+  const staleDefaults = dropped || !routeKnown ? [] : scheduledKinds.filter((k) => offered(k) && !allowed.includes(k));
   const kinds = value.agentKind && !allowed.includes(value.agentKind) ? [value.agentKind, ...allowed] : allowed;
   // Only what the note itself chooses is judged: an empty model on the category's agent runs the
   // category's, which its settings dialog judges. A note naming another agent takes none of it.
@@ -104,7 +109,7 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, cate
   const modelRule = judged && !gone ? savedModelRule(agent, catalog.kinds?.get(agent), savedRoute(agent), restricted) : null;
   const modelMisfit = !savedModelFits(modelRule, ownModel);
   // Nothing to say of an agent whose setting is being dropped anyway.
-  const goneUsedUp = dropped || !categoryKnown
+  const goneUsedUp = dropped || !routeKnown
     ? []
     : usedUpRunKinds(catalog.kinds, restricted, routeFor, (k) => savedRoute(k)?.route).filter((u) => (scheduledKinds as string[]).includes(u.kind));
   return (
