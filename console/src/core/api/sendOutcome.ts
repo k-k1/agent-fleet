@@ -6,7 +6,8 @@ export function deliveryUnconfirmed(code: string | undefined): boolean {
 /** The Agent typed the text and did not submit it (a dialog opened first, or the CLI did not take
  *  the submit): it may still sit in the terminal's input box, and a send from here adds a second
  *  copy to it. Not an unconfirmed delivery: nothing was submitted, so a transcript check settles
- *  nothing, and the way out is in the terminal (submit or clear the text there). */
+ *  nothing, and the way out is in the terminal (submit or clear the text there). The text may also
+ *  be nowhere (a dialog can drop a paste), so a composer keeps its draft for it. */
 export function promptLeftInBox(code: string | undefined): boolean {
   return code === "prompt_left_in_box";
 }

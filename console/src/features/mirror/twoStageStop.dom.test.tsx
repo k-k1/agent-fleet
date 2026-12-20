@@ -526,23 +526,23 @@ describe("a Pending echo of a prompt with invisible characters", () => {
 });
 
 describe("a prompt left in the terminal's input box", () => {
-  // Not an unconfirmed delivery: no echo with a resend action (a resend would append a second
-  // copy to the text in the box). The Agent's own guidance is shown, and the draft is not
-  // restored, which would invite the same second copy.
-  it("shows the terminal guidance and neither restores the draft nor offers a resend", async () => {
+  // Not an unconfirmed delivery: no echo with a resend action. The draft still comes back (the
+  // text may not be in the terminal at all: a dialog can drop the paste), and the Agent's own
+  // guidance is shown, which says to check the terminal before sending again.
+  it("restores the draft with the terminal guidance and offers no resend", async () => {
     messages = { status: "idle", messages: [] };
     turn = async () => ({ status: 409, body: { error: { code: "prompt_left_in_box", message: "left in the box" } } });
     await mount();
     await typeDraft("typed but not submitted");
     await click($(".mirror-send"));
-    expect(composer()!.value).toBe("");
+    expect(composer()!.value).toBe("typed but not submitted");
     expect(toasts().join("\n")).toMatch(/入力欄に残っている可能性|may still be in the terminal/);
     expect($(".mt-unconfirmed")).toBeNull();
     expect($(".mt-resend")).toBeNull();
     expect($(".mirror-turn.user")).toBeNull();
   });
 
-  it("still restores the draft for a refusal that sent nothing", async () => {
+  it("restores the draft for a refusal that sent nothing", async () => {
     messages = { status: "idle", messages: [] };
     turn = async () => ({ status: 409, body: { error: { code: "terminal_busy", message: "busy" } } });
     await mount();

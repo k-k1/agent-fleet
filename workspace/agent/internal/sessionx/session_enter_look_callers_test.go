@@ -124,30 +124,49 @@ func TestInputConfirmRetypeKeepsThePlanItsSendPassed(t *testing.T) {
 	}
 }
 
-// The same retype with a plan that was not decided is a dialog: no Enter.
-func TestConfirmRetypeRefusesAStateNoDecisionExplains(t *testing.T) {
-	m, sid := planFileEnv(t, "")
-	keys, show := dialogPane(t)
-	raisePlan(t, sid, "# Plan", "toolu_1")
-	show(composerFrame)
-	ageDialog(t, sid)
-	enterBlocker = storedDialog
-	prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
-	deliveryConfirmWindow, deliveryRetryWindow = 100*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { deliveryConfirmWindow, deliveryRetryWindow = prevConfirm, prevRetry })
-	logDir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p")
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(logDir, sid+".jsonl"), []byte(`{"type":"assistant","message":{"content":[]}}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := confirmPromptDelivery(m, "%3", "a vanished prompt", deliveryBaseline(m), status.PendingPlanID(sid)+"-other")
-	if err == nil || !strings.Contains(err.Error(), "prompt_left_in_box") {
-		t.Fatalf("err = %v, want the retype refused", err)
-	}
-	if n := enterCount(keys()); n != 0 {
-		t.Fatalf("%d Enter(s) went to a pending plan dialog: %q", n, keys())
+// The same retype with a plan that was not decided is a dialog: no Enter, whether the plan id it
+// is given is the pending one (the send passed it because it was pending then) or another.
+func TestConfirmRetypeRefusesAPlanNoDecisionExplains(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		id   func(sid string) string
+	}{
+		{"the same plan", func(sid string) string { return status.PendingPlanID(sid) }},
+		{"another plan", func(sid string) string { return status.PendingPlanID(sid) + "-other" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, sid := planFileEnv(t, "")
+			keys, show := dialogPane(t)
+			raisePlan(t, sid, "# Plan", "toolu_1")
+			show(composerFrame)
+			ageDialog(t, sid)
+			enterBlocker = storedDialog
+			prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
+			deliveryConfirmWindow, deliveryRetryWindow = 100*time.Millisecond, 100*time.Millisecond
+			t.Cleanup(func() { deliveryConfirmWindow, deliveryRetryWindow = prevConfirm, prevRetry })
+			logDir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p")
+			if err := os.MkdirAll(logDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(logDir, sid+".jsonl"), []byte(`{"type":"assistant","message":{"content":[]}}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			typings := 0
+			prev := submitPause
+			t.Cleanup(func() { submitPause = prev })
+			submitPause = func(d time.Duration) { typings++; prev(d) }
+
+			_, err := confirmPromptDelivery(m, "%3", "a vanished prompt", deliveryBaseline(m), c.id(sid))
+			if err == nil || !strings.Contains(err.Error(), "prompt_left_in_box") {
+				t.Fatalf("err = %v, want the retype refused with prompt_left_in_box", err)
+			}
+			if typings != 1 {
+				t.Fatalf("the retype ran %d time(s), want once (typed, then refused before its Enter)", typings)
+			}
+			if n := enterCount(keys()); n != 0 {
+				t.Fatalf("%d Enter(s) went to a pending plan dialog: %q", n, keys())
+			}
+		})
 	}
 }
 
