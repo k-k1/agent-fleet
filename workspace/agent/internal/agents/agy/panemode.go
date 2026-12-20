@@ -27,9 +27,10 @@ func PaneMode(s string) string {
 }
 
 // PaneBootScreen reports agy's "Signing in..." boot screen: a line that is that status alone
-// (a spinner glyph before it is allowed) among the last six non-blank lines of a pane with no
-// composer footer, and no login chooser under it. A line that merely quotes the text, a composer
-// that is drawn, and the chooser (the sign-in is over and waits for a person) are not a boot.
+// (a braille or quarter-circle spinner glyph may precede it) among the last six non-blank lines of
+// a pane with no composer footer, and no login chooser among them. Any other prefix is text:
+// "> Signing in..." and "- Signing in..." are a quotation or a list item, not the status. The
+// composer being drawn and the chooser (the sign-in is over and waits for a person) are not a boot.
 func PaneBootScreen(s string) bool {
 	if PaneMode(s) != "" {
 		return false
@@ -39,10 +40,12 @@ func PaneBootScreen(s string) bool {
 		if selectorRe.MatchString(line) {
 			return false
 		}
-		status := strings.TrimLeftFunc(strings.TrimSpace(line), func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		})
-		found = found || status == "Signing in..."
+		found = found || strings.TrimLeftFunc(strings.TrimSpace(line), isSpinner) == "Signing in..."
 	}
 	return found
+}
+
+// isSpinner is a rune that may stand before the status: space, a braille pattern or a quarter circle.
+func isSpinner(r rune) bool {
+	return unicode.IsSpace(r) || (r >= 0x2800 && r <= 0x28FF) || strings.ContainsRune("◐◓◑◒", r)
 }

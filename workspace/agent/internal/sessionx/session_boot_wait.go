@@ -41,10 +41,11 @@ var (
 			return true
 		}
 	}
-	// sendBlocker is promptBlocker, and captureBootPane the pane read, as variables so a test
-	// can act inside them.
+	// sendBlocker is promptBlocker, captureBootPane the pane read and paneLaunchOf the launch
+	// read, as variables so a test can act inside them.
 	sendBlocker     = promptBlocker
 	captureBootPane = tmuxx.CapturePaneIDContext
+	paneLaunchOf    = tmuxx.PaneLaunchOf
 )
 
 // sendRefused is why a send that waited for a boot was not typed.
@@ -286,7 +287,11 @@ func (b *bootWatch) awaitComposer(stopsBefore uint64) (ready bool, err error) {
 // first look takes the launch the send started with. A tmux that does not answer in ctx is no
 // proof either way.
 func (b *bootWatch) launchEnded(ctx context.Context) error {
-	id, live, err := tmuxx.PaneLaunchOf(ctx, session.TmuxName(b.name), b.pane)
+	// Its own, shorter deadline: a tmux that stalls on this one read must not use up the wait's
+	// budget before the composer is read, which main's send never had to do.
+	ctx, cancel := context.WithTimeout(ctx, finalLookTimeout)
+	defer cancel()
+	id, live, err := paneLaunchOf(ctx, session.TmuxName(b.name), b.pane)
 	switch {
 	case err != nil:
 		return nil

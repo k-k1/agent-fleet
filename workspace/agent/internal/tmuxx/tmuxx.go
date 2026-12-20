@@ -515,7 +515,9 @@ func PaneOwner(ctx context.Context, tn, paneID string) (owner string, live bool,
 
 // PaneLaunchOf is PaneOwner for a pane that need not be the selected one: launch is that pane's
 // creation stamp and pid whichever window or pane is selected, "" when session tn has no such
-// pane (closed, or another session's). live and err are PaneOwner's. A send that waits on one pane
+// pane (closed, or another session's) or its process has ended: with remain-on-exit tmux keeps a
+// dead pane listed with the dead process's pid (pane_dead=1, as LaunchPanePID records). live and
+// err are PaneOwner's. A send that waits on one pane
 // follows it with this, so that a helper pane opening or closing beside it is no launch change.
 func PaneLaunchOf(ctx context.Context, tn, paneID string) (launch string, live bool, err error) {
 	rows, live, err := sessionPanes(ctx, tn)
@@ -523,7 +525,7 @@ func PaneLaunchOf(ctx context.Context, tn, paneID string) (launch string, live b
 		return "", false, err
 	}
 	for _, r := range rows {
-		if r.id == paneID {
+		if r.id == paneID && !r.dead {
 			launch = r.owner
 		}
 	}
@@ -533,13 +535,14 @@ func PaneLaunchOf(ctx context.Context, tn, paneID string) (launch string, live b
 type sessionPane struct {
 	id, owner string
 	selected  bool
+	dead      bool // its process has ended and tmux keeps the pane (remain-on-exit)
 }
 
 // sessionPanes lists the panes of tmux session tn in one call bounded by ctx. live reports that
 // the session exists; only tmux saying it is absent counts as that, an error is not an answer.
 func sessionPanes(ctx context.Context, tn string) (rows []sessionPane, live bool, err error) {
 	c := commandContext(ctx, "list-panes", "-a", "-F",
-		"#{pane_id} #{window_active}#{pane_active} #{session_created} #{pane_pid} #{session_name}")
+		"#{pane_id} #{window_active}#{pane_active}#{pane_dead} #{session_created} #{pane_pid} #{session_name}")
 	out, err := c.Output()
 	var exit *exec.ExitError
 	switch {
@@ -556,7 +559,7 @@ func sessionPanes(ctx context.Context, tn string) (rows []sessionPane, live bool
 			continue
 		}
 		live = true
-		rows = append(rows, sessionPane{id: f[0], selected: f[1] == "11", owner: f[2] + " " + f[3]})
+		rows = append(rows, sessionPane{id: f[0], selected: strings.HasPrefix(f[1], "11"), dead: len(f[1]) > 2 && f[1][2] == '1', owner: f[2] + " " + f[3]})
 	}
 	return rows, live, nil
 }

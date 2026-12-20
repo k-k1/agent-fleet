@@ -284,3 +284,65 @@ func TestSendRechecksTheLaunchRightBeforeTheKeys(t *testing.T) {
 		}
 	}
 }
+
+// With remain-on-exit tmux keeps the pane of an ended launch, listed with its old pid: the wait
+// still ends, instead of holding the send to the cap on a screen that will never get a composer.
+func TestSendDoesNotWaitOutADeadPaneTmuxKeeps(t *testing.T) {
+	p := newAgyPane(t, "agydead", "Signing in...")
+	bootWaitBudget = time.Minute
+	p.onFirstPause = func() {
+		if err := tmuxx.Run("set-option", "-w", "-t", p.pane, "remain-on-exit", "on"); err != nil {
+			t.Error(err)
+		}
+		pid, err := tmuxx.Output("display-message", "-p", "-t", p.pane, "#{pane_pid}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := exec.Command("kill", strings.TrimSpace(string(pid))).Run(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			dead, _ := tmuxx.Output("display-message", "-p", "-t", p.pane, "#{pane_dead}")
+			if strings.TrimSpace(string(dead)) == "1" {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Error("the pane never died")
+				return
+			}
+		}
+	}
+	start := time.Now()
+	w := p.send()
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the send waited %s on a dead pane", took)
+	}
+	if w.Code != http.StatusConflict {
+		t.Errorf("/input = %d %s, want a refusal", w.Code, w.Body.String())
+	}
+}
+
+// A launch read that does not answer costs its own short deadline, not the wait's budget: the
+// composer of a running CLI is read, and the send goes out, as it did before the launch was read.
+func TestSendDoesNotLetAStalledLaunchReadUseTheBudget(t *testing.T) {
+	p := newAgyPane(t, "agystall", "? for shortcuts      Gemini · high")
+	bootWaitBudget = time.Minute
+	finalLookTimeout = 200 * time.Millisecond
+	prev := paneLaunchOf
+	t.Cleanup(func() { paneLaunchOf = prev })
+	paneLaunchOf = func(ctx context.Context, tn, pane string) (string, bool, error) {
+		<-ctx.Done()
+		return "", false, ctx.Err()
+	}
+	start := time.Now()
+	w := p.send()
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the send waited %s on a launch read", took)
+	}
+	if w.Code != http.StatusOK {
+		t.Fatalf("/input = %d %s", w.Code, w.Body.String())
+	}
+	if got := p.bootTyped("reply OK"); !strings.HasPrefix(got, "reply OK") {
+		t.Errorf("the pane read %q, want the prompt", got)
+	}
+}

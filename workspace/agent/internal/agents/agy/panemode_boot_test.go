@@ -10,6 +10,8 @@ func TestPaneBootScreen(t *testing.T) {
 		{"the sign-in screen", "\n\n   Signing in...\n\n", true},
 		{"with its banner above", "banner\nbanner\n\nSigning in...\n", true},
 		{"a spinner before it", "\n  ⠋ Signing in...\n", true},
+		{"a quotation mark before it, then another screen", "> Signing in...\nPress Enter to continue\n", false},
+		{"a list dash before it, then another screen", "- Signing in...\nPress Enter to continue\n", false},
 		{"quoted in a line", "The log says: Signing in...\n", false},
 		{"quoted, then the chooser", "The log says: Signing in...\nSelect login method:\n", false},
 		{"the status, then the chooser", "Signing in...\nSelect login method:\n  1. Google\n", false},
