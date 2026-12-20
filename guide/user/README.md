@@ -87,6 +87,7 @@ Each page covers one task or workflow.
 | [Connect OpenCode](agents/opencode.md) | Switch between models from many providers with OpenCode |
 | [Connect GitHub Copilot](agents/copilot.md) | Run the Copilot CLI on your GitHub connection alone |
 | [Connect Cursor](agents/cursor.md) | Run the Cursor CLI on your Cursor account |
+| [Connect Grok Build](agents/grok.md) | Start Managed or Terminal sessions with Grok Build |
 | [Connect Kiro](agents/kiro.md) | Install Kiro and run it on a Builder ID or similar |
 | [Connect Antigravity](agents/agy.md) | Run the Antigravity CLI on a Google account |
 | [Connect Muse Code](agents/muse.md) | Install Muse Code and run it on a Meta account or an API key |

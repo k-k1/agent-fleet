@@ -7,7 +7,7 @@ source_of_truth: "the Console's Settings > Model credentials and Settings > Agen
 
 English | [日本語](choose.ja.md)
 
-Agent Fleet supports nine coding agents, including Claude, Codex and OpenCode. Connect one or more agents for your accounts and requirements, then select one when starting a session.
+Agent Fleet supports ten coding agents, including Claude, Codex and OpenCode. Connect one or more agents for your accounts and requirements, then select one when starting a session.
 
 ## Prerequisites
 
@@ -24,6 +24,7 @@ Select an agent that supports your existing subscription or account.
 | API keys for several LLM providers, opencode.ai | opencode | [Connect OpenCode](opencode.md) |
 | A GitHub Copilot subscription (Free included) | copilot | [Connect GitHub Copilot](copilot.md) |
 | A Cursor account | cursor | [Connect Cursor](cursor.md) |
+| A Cursor account | grok | [Connect Grok Build](grok.md) |
 | An AWS Builder ID, a Kiro plan | kiro | [Connect Kiro](kiro.md) |
 | A Google account | agy | [Connect Antigravity](agy.md) |
 | A Meta account, a Meta API key | muse | [Connect Muse Code](muse.md) |
@@ -43,7 +44,7 @@ Both are terminal only, with no conversation, states or notifications.
 ## Connect
 
 Open **⚙Settings → Model credentials** and connect on the card of the agent you want. The steps differ per card, so follow each page in the table above.
-Model credentials groups cards by provider or destination: Anthropic, OpenAI, opencode.ai, Google, Meta, "GitHub, Cursor, Kiro", Other providers, Amazon Bedrock and Self-hosted. Each provider's card contains its API key and lists the agents that can use it under "**Usable by**". AWS profiles designated as model routes and the deployment's engine appear as read-only entries.
+Model credentials groups cards by provider or destination: Anthropic, OpenAI, opencode.ai, Google, Meta, "GitHub, Cursor, Grok Build, Kiro", Other providers, Amazon Bedrock and Self-hosted. Each provider's card contains its API key and lists the agents that can use it under "**Usable by**". AWS profiles designated as model routes and the deployment's engine appear as read-only entries.
 A card appears only while the workspace is running and your organization's policy allows that agent.
 
 - A connected card reads "**Connected**". claude and codex also show the account's email and plan.
@@ -54,7 +55,7 @@ A card appears only while the workspace is running and your organization's polic
 
 ### Sign in again
 
-The connected cards of claude, codex, Antigravity, Cursor, Kiro and Muse Code have "**Re-authenticate**" next to "**Disconnect**".
+The connected cards of claude, codex, Antigravity, Cursor, Grok Build, Kiro and Muse Code have "**Re-authenticate**" next to "**Disconnect**".
 
 1. Press "**Re-authenticate**".
 2. Confirm to reopen the sign-in page.

@@ -7,7 +7,7 @@ source_of_truth: "Console の設定 >「モデルの認証情報」と設定 >�
 
 [English](choose.md) | 日本語
 
-Agent Fleet は、Claude、Codex、OpenCode など 9 種類のコーディングエージェントに対応しています。契約や用途に合ったエージェントを 1 つ以上接続すると、新規セッションの起動時に選択できます。
+Agent Fleet は、Claude、Codex、OpenCode など 10 種類のコーディングエージェントに対応しています。契約や用途に合ったエージェントを 1 つ以上接続すると、新規セッションの起動時に選択できます。
 
 ## 前提条件
 
@@ -24,6 +24,7 @@ Agent Fleet は、Claude、Codex、OpenCode など 9 種類のコーディング
 | 複数の LLM プロバイダーの API キー、opencode.ai | opencode | [OpenCode を接続する](opencode.ja.md) |
 | GitHub Copilot のサブスクリプション（Free を含む） | copilot | [GitHub Copilot を接続する](copilot.ja.md) |
 | Cursor のアカウント | cursor | [Cursor を接続する](cursor.ja.md) |
+| Cursor のアカウント | grok | [Grok Build を接続する](grok.ja.md) |
 | AWS Builder ID、Kiro のプラン | kiro | [Kiro を接続する](kiro.ja.md) |
 | Google アカウント | agy | [Antigravity を接続する](agy.ja.md) |
 | Meta のアカウント、Meta の API キー | muse | [Muse Code を接続する](muse.ja.md) |
@@ -43,7 +44,7 @@ Agent Fleet は、Claude、Codex、OpenCode など 9 種類のコーディング
 ## 接続する
 
 **⚙設定** →「**モデルの認証情報**」を開き、使うエージェントのカードで接続します。手順はカードごとに違うので、上の表の各ページを見てください。
-カードは、認証先や API キーのプロバイダーごとに「Anthropic」「OpenAI」「opencode.ai」「Google」「Meta」「GitHub・Cursor・Kiro」「その他のプロバイダ」「Amazon Bedrock」「セルフホスト」の見出しに分類されます。
+カードは、認証先や API キーのプロバイダーごとに「Anthropic」「OpenAI」「opencode.ai」「Google」「Meta」「GitHub・Cursor・Grok Build・Kiro」「その他のプロバイダ」「Amazon Bedrock」「セルフホスト」の見出しに分類されます。
 
 API キーは各プロバイダーのカードにあり、そのキーに対応するエージェントが「**使えるエージェント**」に表示されます。モデル経路に指定した AWS プロファイルとデプロイメントのエンジンは、読み取り専用で表示されます。
 カードが出るのは、ワークスペースが動いていて、組織のポリシーがそのエージェントを許しているときだけです。
@@ -56,7 +57,7 @@ API キーは各プロバイダーのカードにあり、そのキーに対応�
 
 ### ログインし直す
 
-Claude、Codex、Antigravity、Cursor、Kiro、Muse Code の接続済みのカードには、「**切断**」の隣に「**再認証**」があります。
+Claude、Codex、Antigravity、Cursor、Grok Build、Kiro、Muse Code の接続済みのカードには、「**切断**」の隣に「**再認証**」があります。
 
 1. 「**再認証**」を押します。
 2. 確認の画面で続けると、ログイン画面がもう一度開きます。

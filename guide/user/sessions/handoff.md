@@ -42,12 +42,13 @@ The Workspace writes the conversation to a **handover file**, launches the chose
 - Only sessions whose conversation the Workspace can read (shell and ssm cannot be moved).
 - Must be idle, stopped, or paused at a usage or spend limit.
 - A stopped Managed cursor session cannot be moved because its conversation lives only in the running agent process and does not persist after stopping.
+- Resume a stopped Managed Grok Build session before moving it, so the Workspace can load its conversation.
 - Cannot be moved while a turn is running or while a question, plan, or permission card awaits your response; wait for or stop the turn and answer first.
 - Supported source and target kinds are listed in the [Agents reference](../../ref/agents.md#session-moves-between-agents).
 
 ### Moving to the same agent
 
-The source's own agent kind is a target too, when that kind can be a target at all (cursor and lcpp cannot). The new session starts from the handover file: it reads the file's head and pulls in the rest of the conversation only when it needs it, with no AI summary in between. This is the way to restart a long conversation on kiro and agy, which cannot branch. Another agent stays the dialog's default; pick the same one yourself.
+You can move to the same agent kind when the [Agents reference](../../ref/agents.md#session-moves-between-agents) lists it as a supported target. The new session starts from the handover file: it reads the file's head and pulls in the rest of the conversation only when it needs it, with no AI summary in between. This is the way to restart a long conversation on kiro and agy, which cannot branch. Another agent stays the dialog's default; pick the same one yourself.
 
 - Where the agent can branch, the dialog says that **"Branch here"** on a message keeps the native history, thinking and tool state, which a move does not carry.
 - The same agent draws on the same account's quota, so it does not get past a usage limit. Opened from the limit banner, the dialog lists it last.
