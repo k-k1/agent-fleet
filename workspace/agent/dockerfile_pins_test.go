@@ -17,6 +17,7 @@ var pinExemptions = map[string]string{
 	"CHROMIUM_CFT_VERSION": "Chrome for Testing build fetched on demand by install-chromium; no baked binary to probe",
 	"CHROMIUM_DL_VERSION":  "snapshot revision number for the on-demand download, not a version a binary prints",
 	"NOTO_CJK_VERSION":     "font release, not an executable",
+	"GO_LICENSES_VERSION":  "build-stage tool that collects the Go modules' licence notices; never in the image, not in versions.json",
 	"POSTGRES_VERSION":     "has a row without a Pin on purpose: versions.json holds the Zonky server version, psql prints the Debian client version (see toolSpecs)",
 }
 
