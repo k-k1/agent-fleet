@@ -1301,13 +1301,47 @@ func deliverInitialPrompt(name, prompt string) {
 	if prompt == "" {
 		return
 	}
-	settleInitialPrompt(name, typeInitialPrompt(name, prompt))
+	state, observe := typeInitialPromptStage(name, prompt)
+	if observe == nil {
+		settleInitialPrompt(name, state)
+		return
+	}
+	// The keys are in: the input order is free for the next delivery, and only the state waits for
+	// the kind's source. It stays pending until then, and this delivery alone settles it
+	// (initialObserving), however the later ones end. When an earlier one still owns the state,
+	// this one's result has nothing to settle.
+	if _, owned := initialObserving.LoadOrStore(name, struct{}{}); owned {
+		return
+	}
+	initialDeliveries.Add(1)
+	go func() {
+		defer initialDeliveries.Done()
+		defer initialObserving.Delete(name)
+		settleInitialPromptNow(name, observe())
+	}()
 }
 
-// typeInitialPrompt is deliverInitialPrompt's work, answering how it ended as an
-// InitialPromptState: failed when nothing could be typed, delivered when a turn was seen to
-// start, unknown when it was typed and no evidence came either way.
+// typeInitialPrompt is typeInitialPromptStage with the source read run in place.
 func typeInitialPrompt(name, prompt string) string {
+	state, observe := typeInitialPromptStage(name, prompt)
+	if observe != nil {
+		return observe()
+	}
+	return state
+}
+
+// typeInitialPromptStage is deliverInitialPrompt's work, answering how it ended as an
+// InitialPromptState: failed when nothing could be typed, delivered when a turn was seen to
+// start, unknown when it was typed and no evidence came either way. observe is non-nil when the
+// answer is still open because the kind's own source can show the prompt (initialPromptReader):
+// it blocks for up to initialSourceWindow and returns the final state, and runs after the
+// lifecycle lease is released so the caller can free its input order meanwhile.
+func typeInitialPromptStage(name, prompt string) (state string, observe func() string) {
+	state = typeInitialPromptKeys(name, prompt, &observe)
+	return state, observe
+}
+
+func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	// A closed session fails at once rather than after the boot waits below; the lease taken
 	// before typing is what actually keeps the prompt out (ADR 0115 decision 11.1).
 	if lifegate.Closed(name) {
@@ -1410,6 +1444,7 @@ func typeInitialPrompt(name, prompt string) string {
 		sid = session.UUID(meta.Dir, name)
 	}
 	var pre turnMarkBaseline
+	var typedAt time.Time
 	var before status.SendBaseline
 	// A kind with a submit gate is typed into under the terminal lock: its watch presses Enter
 	// again, and another send's text must not be in the composer when it does.
@@ -1456,6 +1491,7 @@ func typeInitialPrompt(name, prompt string) string {
 			defer unlock()
 		}
 		pre = captureTurnMark(name) // before delivery, see submitPromptTUI
+		typedAt = time.Now()        // before the keys, for a source read that has no mark
 		// A slash command starts no turn and writes nothing to judge it by (/new just empties the
 		// screen), so where the mark only serves the delivery check it is not taken: the check
 		// would call a command that ran "not delivered".
@@ -1551,7 +1587,21 @@ func typeInitialPrompt(name, prompt string) string {
 		}
 		return session.InitialPromptDelivered
 	}
-	// No transcript to look for the turn in: typed, and nothing to say whether it landed.
+	// No conversation log to diff: the kind's own source may still say whether a turn started.
+	// The keys are in and the turn state is recorded: a move or a stop need not wait behind the
+	// read below, which can run for the whole window when the source never shows the prompt.
+	lease.Release()
+	if metaOK {
+		if read := initialPromptReader(meta, pre, typedAt, shapedPrompt(name, prompt)); read != nil {
+			*observe = func() string {
+				if read() {
+					return session.InitialPromptDelivered
+				}
+				return session.InitialPromptUnknown
+			}
+		}
+	}
+	// Typed, and nothing to say whether it landed.
 	return session.InitialPromptUnknown
 }
 

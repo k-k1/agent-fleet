@@ -341,6 +341,25 @@ func AbsPath(p string) string {
 // not a create's initial one (a carried interaction, a stopped session's first input), and
 // those must not invent a state for a session that never had one.
 func settleInitialPrompt(name, state string) {
+	if initialPromptObserved(name) {
+		return // the delivery that owns the pending state settles it from its own evidence
+	}
+	settleInitialPromptNow(name, state)
+}
+
+// initialObserving holds the sessions whose pending initial prompt is waiting for the kind's source
+// (deliverInitialPrompt). Only that delivery settles it: the input order is free by then, so a
+// later delivery to the session can finish first, and its outcome (a slash command's unknown, a
+// typing failure) says nothing about the earlier prompt.
+var initialObserving sync.Map
+
+func initialPromptObserved(name string) bool {
+	_, ok := initialObserving.Load(name)
+	return ok
+}
+
+// settleInitialPromptNow is settleInitialPrompt for the delivery that owns the state.
+func settleInitialPromptNow(name, state string) {
 	sessionLockMu.Lock()
 	defer sessionLockMu.Unlock()
 	m, ok := session.ReadMeta(name)
@@ -355,6 +374,9 @@ func settleInitialPrompt(name, state string) {
 // settleInitialPrompt it acts only while the state is pending, so a prompt that is not a
 // create's initial one never grows a reason.
 func noteInitialPromptReason(name, reason string) {
+	if initialPromptObserved(name) {
+		return // another delivery's reason must not land on the owner's prompt
+	}
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		if m.InitialPromptState != session.InitialPromptPending {
 			return false

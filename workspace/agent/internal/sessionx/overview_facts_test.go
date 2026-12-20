@@ -46,6 +46,9 @@ func TestMain(m *testing.M) {
 		displayPR = func(_, _ string, pr *branchpr.PR) *branchpr.PR { return pr }
 		lookupPorts = func(time.Time) map[string][]int { return nil }
 		_ = os.Unsetenv("AF_CODEX_APP_SERVER_ADDR")
+		// A kind's source that never shows the initial prompt would otherwise hold each test for the
+		// production window; the tests of that read set their own.
+		initialSourceWindow = 100 * time.Millisecond
 	}))
 }
 
