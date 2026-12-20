@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -11,10 +12,18 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
+
+// Grok uses the Cursor subscription route, with its own local login and binding.
+const loginBindingSlot = "grok-login"
 
 type signInStatus struct {
 	Authenticated bool `json:"isAuthenticated"`
@@ -27,6 +36,25 @@ type signInStatus struct {
 var statusProbe = &agents.SWRProbe[signInStatus]{
 	TTL: 30 * time.Second, ColdBudget: 12 * time.Second,
 	Probe: func() (signInStatus, bool) { return probeSignIn("") },
+}
+
+func (agentImpl) FixedRoutes() []string { return []string{routes.RouteCursorLogin} }
+
+func (agentImpl) ResolveLaunch(session.Meta) routes.Launch {
+	launch := routes.Launch{Route: routes.RouteCursorLogin}
+	if st, ok := statusProbe.Peek(); ok && st.Authenticated {
+		launch.Binding = credbind.AccountOrGeneration(loginBindingSlot, st.UserInfo.UserID)
+	}
+	return launch
+}
+
+func (agentImpl) ResolvesOneRoute() {}
+
+func (agentImpl) UsableRoutes() []string {
+	if _, err := exec.LookPath(bin()); err == nil && statusProbe.Get().Authenticated {
+		return []string{routes.RouteCursorLogin}
+	}
+	return nil
 }
 
 func (agentImpl) ConnectionStatus(agents.StatusInputs) map[string]any {
@@ -129,4 +157,93 @@ func installLogin(stage string) error {
 		return errors.New("Grok が保存前の認証情報を確認できませんでした")
 	}
 	return agents.InstallFile(dst, filepath.Join(Home(), "auth.json"), 0o600)
+}
+
+var (
+	loginFlows = agents.NewFlowStore(10 * time.Minute).GuardLogins(routes.RouteCursorLogin)
+	// Installing a staged credential and signing out must not race on the live login.
+	loginMutation sync.Mutex
+)
+
+var loginPoll = agents.StagedPoll{
+	Flows:  loginFlows,
+	Logins: []string{loginBindingSlot},
+	SignedInAt: func(home string) bool {
+		st, ok := probeSignIn(home)
+		return ok && st.Authenticated
+	},
+	Install: installLogin,
+	LiveSignedIn: func() bool {
+		st, ok := probeSignIn("")
+		return ok && st.Authenticated
+	},
+	Detail:    func(*agents.Flow) string { return "Grok のサインインが完了しませんでした" },
+	Installed: statusProbe.Invalidate,
+}
+
+// HandleStart opens a staged Grok device sign-in.
+func HandleStart(w http.ResponseWriter, _ *http.Request) {
+	if ref := agents.CredentialEntryRefusal(routes.RouteCursorLogin); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	if _, err := exec.LookPath(bin()); err != nil {
+		httpx.WriteErr(w, http.StatusConflict, "grok_unsupported", "Grok Build がインストールされていません")
+		return
+	}
+	loginFlows.Reap()
+	flow, approval, err := startDeviceFlow()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadGateway, "grok_login_start_failed", "Grok のサインインを開始できませんでした")
+		return
+	}
+	loginMutation.Lock()
+	defer loginMutation.Unlock()
+	// A policy change may have closed every registered flow while the CLI was starting.
+	id := loginFlows.Put(flow)
+	if ref := agents.CredentialEntryRefusal(routes.RouteCursorLogin); ref != nil {
+		if f := loginFlows.Take(id); f != nil {
+			f.Close()
+		}
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"flow_id": id, "url": approval})
+}
+
+// HandlePoll checks approval and installs the verified staged login.
+func HandlePoll(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FlowID string `json:"flow_id"`
+	}
+	if !httpx.DecodeJSON(w, r, &req) {
+		return
+	}
+	loginMutation.Lock()
+	defer loginMutation.Unlock()
+	loginFlows.Reap()
+	loginPoll.Serve(w, req.FlowID)
+}
+
+// HandleDisconnect clears the Grok login through the CLI.
+func HandleDisconnect(w http.ResponseWriter, r *http.Request) {
+	loginMutation.Lock()
+	defer loginMutation.Unlock()
+	loginOp, ok := agents.BeginLoginChange(w, loginBindingSlot)
+	if !ok {
+		return
+	}
+	defer loginOp.Finish()
+	loginFlows.CloseAll()
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin(), disableAutoUpdate, "logout")
+	cmd.Env = cliEnv(Home())
+	err := cmd.Run()
+	statusProbe.Invalidate()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadGateway, "grok_logout_failed", "Grok からサインアウトできませんでした")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"disconnected": Kind})
 }

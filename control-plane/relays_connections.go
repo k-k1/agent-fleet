@@ -14,6 +14,7 @@ var connectionRelays = []agentRelay{
 	{route: "POST /api/connections/claude/complete", audit: auditConnection("claude", "signin", nil), auditIf: storedSignin, wrapped: true},
 	{route: "POST /api/connections/codex/device/poll", audit: auditConnection("codex", "signin", nil), auditIf: storedSignin, wrapped: true},
 	{route: "POST /api/connections/cursor/poll", audit: auditConnection("cursor", "signin", nil), auditIf: storedSignin, wrapped: true},
+	{route: "POST /api/connections/grok/poll", audit: auditConnection("grok", "signin", nil), auditIf: storedSignin, wrapped: true},
 	{route: "POST /api/connections/kiro/poll", audit: auditConnection("kiro", "signin", nil), auditIf: storedSignin, wrapped: true},
 	{route: "POST /api/connections/muse/poll", audit: auditConnection("muse", "signin", nil), auditIf: storedSignin, wrapped: true},
 	{route: "POST /api/connections/opencode/oauth/poll", audit: auditConnection("opencode", "signin", nil), auditIf: storedSignin, wrapped: true},
@@ -57,6 +58,7 @@ var connectionRelays = []agentRelay{
 	{route: "DELETE /api/connections/agy", audit: auditConnection("agy", "delete", nil)},
 	{route: "GET /api/connections/agy/usage"},
 	{route: "DELETE /api/connections/cursor", audit: auditConnection("cursor", "delete", nil)},
+	{route: "DELETE /api/connections/grok", audit: auditConnection("grok", "delete", nil)},
 	{route: "DELETE /api/connections/kiro", audit: auditConnection("kiro", "delete", nil)},
 	// kiro on-demand install (docs/log/43 Track B/C) — the ~855MB bundle is not baked on
 	// the lean image, so the connection card triggers a background install (POST) and
