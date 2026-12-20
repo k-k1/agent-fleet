@@ -141,7 +141,7 @@ SHA="$("${GIT[@]}" ls-remote origin "refs/heads/$REF" | awk '{print $1; exit}')"
 SHORT="${SHA:0:8}"
 "${GIT[@]}" fetch --quiet origin "$REF" || true   # objects only, so the diff can be taken
 if [ -n "$("${GIT[@]}" status --porcelain)" ] || [ "$("${GIT[@]}" rev-parse HEAD)" != "$SHA" ]; then
-  echo "NOTE: what gets baked is origin/$REF ($SHORT). This working tree's HEAD and any uncommitted changes are not included."
+  echo "NOTE: a new bake uses origin/$REF ($SHORT). This working tree's HEAD and any uncommitted changes are not included."
 fi
 
 if [ -z "$TAG" ]; then
@@ -160,7 +160,7 @@ case "$TAG" in
   *-dev*) ;;
   *) echo "ERROR: '$TAG' does not contain '-dev'. dev-image.yml refuses it, and a release tag must never be overwritten from here." >&2; exit 1 ;;
 esac
-echo "==> tag: $TAG (origin/$REF = $SHA)"
+echo "==> tag: $TAG (origin/$REF at start: $SHA)"
 
 # --- 3) bake the workspace too? (pitfall 2) ---------------------------------
 # Measured against the commit of the tag that is running now: the trailing sha for a dev tag,
@@ -436,9 +436,12 @@ else
   else
     echo "NOTE: could not update the capture ($AF_ENV_DIR/env). Run capture-env.sh --force before tearing down."
   fi
-  cat <<EOF
-
-==> dev deploy: $FQDN is running origin/$REF ($SHORT) (ImageTag=$TAG)
-    Confirm it in the CP log: control-plane $TAG on 0.0.0.0:...
-EOF
+  echo
+  echo "==> dev deploy: $FQDN deployed ImageTag=$TAG"
+  if [ "$need_bake" = 1 ]; then
+    echo "    Control-plane image baked from origin/$REF ($SHORT)"
+  else
+    echo "    origin/$REF at start: $SHORT (reused control-plane image)"
+  fi
+  echo "    Confirm it in the CP log: control-plane $TAG on 0.0.0.0:..."
 fi
