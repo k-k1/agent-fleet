@@ -50,6 +50,8 @@ exec $(command -v cp) "\$@"
 STUB
 # sort fails on demand. mv fails when its source matches one of the glob patterns in mvfail (one
 # per line), so a test can fail any single move of the swap, or a move and the one undoing another.
+# When the source matches a pattern in mvkill, mv sends SIGTERM to the collector and then moves:
+# the signal lands while the move runs.
 printf '#!/bin/sh\n[ ! -f "$STUB_DIR/sortfail" ] || exit 1\nexec %s "$@"\n' "$(command -v sort)" >"$T/bin/sort"
 cat >"$T/bin/mv" <<STUB
 #!/bin/sh
@@ -59,6 +61,11 @@ if [ -f "\$STUB_DIR/mvfail" ]; then
   while IFS= read -r pat; do
     case "\$src" in \$pat) exit 1 ;; esac
   done <"\$STUB_DIR/mvfail"
+fi
+if [ -f "\$STUB_DIR/mvkill" ]; then
+  while IFS= read -r pat; do
+    case "\$src" in \$pat) kill -TERM "\$PPID" ;; esac
+  done <"\$STUB_DIR/mvkill"
 fi
 exec $(command -v mv) "\$@"
 STUB
@@ -314,27 +321,30 @@ check "cp failure: no list left" "$(test -e "$T/out-cp/modules.tsv" && echo left
 # second of the pair (after the first was set aside), or publishing the second (after the first
 # was published).
 cp -R "$out" "$T/before"
-swapfail() {  # swapfail <what> <source pattern>...
-  printf '%s\n' "${@:2}" >"$T/mvfail"
+swapfail() {  # swapfail <what> <mvfail|mvkill> <source pattern>...
+  printf '%s\n' "${@:3}" >"$T/$2"
   GO_LICENSES_IGNORE=example.com/own GO_LICENSES_MAIN_VERSION=v9.9.9 "$SCRIPT" "$out" ./cmd/tool >/dev/null 2>"$T/err-mv"
   local rc=$?
-  rm -f "$T/mvfail"
+  rm -f "$T/$2"
   check "$1: exit 1" "$rc" 1
   check "$1: previous result intact" "$(diff -r "$T/before" "$out" >/dev/null && echo intact)" intact
-  check "$1: no staging left" "$(find "$out" -name '.go-licenses-stage.*' | wc -l)" 0
+  check "$1: nothing left over" "$(find "$out" -name '.go-licenses-*' | wc -l)" 0
 }
-swapfail "setting the old texts aside fails" "$out/texts"
-swapfail "publishing the new list fails" '*/.go-licenses-stage.??????/modules.tsv'
+swapfail "setting the old texts aside fails" mvfail "$out/texts"
+swapfail "publishing the new list fails" mvfail '*/.go-licenses-stage.??????/modules.tsv'
+swapfail "SIGTERM while setting the old texts aside" mvkill "$out/texts"
+swapfail "SIGTERM while publishing the new texts" mvkill '*/.go-licenses-stage.??????/texts'
+swapfail "SIGTERM while publishing the new list" mvkill '*/.go-licenses-stage.??????/modules.tsv'
 # The first run failing at the end leaves no list and no texts, not one without the other.
 printf '%s\n' '*/.go-licenses-stage.??????/modules.tsv' >"$T/mvfail"
 "$SCRIPT" "$T/out-mv1" ./cmd/tool >/dev/null 2>&1
 rc=$?; rm -f "$T/mvfail"
 check "first run, final move failure: exit 1, nothing left" "$rc $(ls -A "$T/out-mv1" | wc -l)" "1 0"
 # Undoing failing as well: the set-aside list is kept, and the message says where.
-printf '%s\n' "$out/texts" '*/.go-licenses-stage.??????/old/modules.tsv' >"$T/mvfail"
+printf '%s\n' "$out/texts" '*/.go-licenses-old.??????/modules.tsv' >"$T/mvfail"
 GO_LICENSES_IGNORE=example.com/own GO_LICENSES_MAIN_VERSION=v9.9.9 "$SCRIPT" "$out" ./cmd/tool >/dev/null 2>"$T/err-undo"
 rc=$?; rm -f "$T/mvfail"
-kept="$(sed -n 's/.*it is under \(.*\)$/\1/p' "$T/err-undo")"
+kept="$(sed -n 's/.*previous result is kept in \(.*\)$/\1/p' "$T/err-undo")"
 check "undo failure: exit 1, said where" "$rc $(test -n "$kept" && echo said)" "1 said"
 check "undo failure: the set-aside list kept there" "$(cmp -s "$kept/modules.tsv" "$T/before/modules.tsv" && echo kept)" kept
 

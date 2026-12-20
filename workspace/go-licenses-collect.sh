@@ -48,8 +48,11 @@ die() { echo "go-licenses-collect: $*" >&2; exit 1; }
 (umask 022 && mkdir -p "$out")
 work="$(mktemp -d)"
 stage="$(mktemp -d "$out/.go-licenses-stage.XXXXXX")"
-trap 'rm -rf "$work" "$stage"' EXIT
-mkdir "$stage/texts" "$stage/old"
+# The previous pair, once set aside (below), is removed only after the new one is in place; if the
+# run ends any other way and it could not be put back, it stays and the message says where.
+old=''
+trap 'rm -rf "$work" "$stage"; [ -z "$old" ] || rmdir "$old" 2>/dev/null || echo "go-licenses-collect: the previous result is kept in $old" >&2' EXIT
+mkdir "$stage/texts"
 
 ignored() {  # ignored <module path>: true when it falls under GO_LICENSES_IGNORE
   local p
@@ -216,32 +219,36 @@ unknown=0
 # The image's users must be able to read the notices, whatever the umask of the build.
 chmod -R u=rwX,go=rX "$stage/texts" "$stage/modules.tsv"
 
-# Swap the finished pair in: set the previous pair aside in the staging directory, then move the new
-# one in. A move that fails undoes exactly the moves that succeeded before it, so the previous pair
-# is back as it was. If undoing fails too, what is left of the previous pair stays where it is
-# (the exit trap then keeps the staging directory) and the message says where.
-set_aside=() published=()
+# Swap the finished pair in: set the previous pair aside, then move the new one in. A failed move or
+# a signal puts the previous pair back. What to undo is read off the file system, not off a record
+# of the moves, so a signal between a move and any bookkeeping cannot mislead it: a file missing
+# from the staging directory was published, a file in $old was set aside.
+restore() {
+  local x ok=0
+  for x in texts modules.tsv; do
+    if [ ! -e "$stage/$x" ] && [ -e "$out/$x" ]; then rm -rf "${out:?}/$x" || ok=1; fi
+    if [ -e "$old/$x" ]; then
+      if [ -e "$out/$x" ]; then ok=1; else mv -T "$old/$x" "$out/$x" || ok=1; fi
+    fi
+  done
+  return "$ok"
+}
 undo() {  # undo <message>
-  local x ok=1
-  for x in "${published[@]}"; do rm -rf "${out:?}/$x" || ok=0; done
-  if [ "$ok" = 1 ]; then
-    for x in "${set_aside[@]}"; do mv -T "$stage/old/$x" "$out/$x" || ok=0; done
-  fi
-  if [ "$ok" = 0 ]; then
-    trap 'rm -rf "$work"' EXIT
-    die "$1; restoring the previous result failed too: it is under $stage/old"
-  fi
+  trap '' INT TERM HUP
+  restore || die "$1; restoring the previous result failed too"
   die "$1"
 }
+old="$(mktemp -d "$out/.go-licenses-old.XXXXXX")"
+trap 'undo "interrupted"' INT TERM HUP
 for x in modules.tsv texts; do
-  [ -e "$out/$x" ] || continue
-  mv -T "$out/$x" "$stage/old/$x" || undo "cannot set $out/$x aside"
-  set_aside+=("$x")
+  [ ! -e "$out/$x" ] || mv -T "$out/$x" "$old/$x" || undo "cannot set $out/$x aside"
 done
 for x in texts modules.tsv; do
   mv -T "$stage/$x" "$out/$x" || undo "cannot move the result into $out"
-  published+=("$x")
 done
+trap - INT TERM HUP
+rm -rf "$old"
+old=''
 
 echo "go-licenses-collect: ${#modules[@]} modules, $(find "$out/texts" -type f | wc -l) distinct texts -> $out" >&2
 if [ "$unknown" -gt 0 ]; then
