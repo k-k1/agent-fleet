@@ -9,6 +9,7 @@ import react from "@vitejs/plugin-react";
 import { afKindTokens } from "./scripts/afKindTokens.js";
 import { afDrawioFrames } from "./scripts/afDrawioFrames.js";
 import { afThirdPartyLicenses } from "./scripts/afLicenses.js";
+import { pdfjsLicenseParts } from "./scripts/pdfjsLicenseParts.js";
 
 // marp-core statically requires mathjax-full (~43MB) and katex for its math
 // feature. We render with { math: false } and verified those modules are never
@@ -77,24 +78,6 @@ function afPdfjsAssets(version) {
   };
 }
 
-// The cMaps and standard fonts afPdfjsAssets copies into dist/ come with licence files of their own
-// (the package's top-level LICENSE covers pdf.js itself, not these), so the licence notices list
-// them as parts of pdfjs-dist. The ids are read off those files: Adobe's cMap licence and the PDFium
-// authors' Foxit fonts licence are BSD-3-Clause texts; Liberation Sans is GPL-2.0 with a font
-// exception, which the licence check files under "review" for a person (it never passes silently).
-function pdfjsLicenseParts() {
-  return [
-    {
-      packageDir: fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url)),
-      parts: [
-        { name: "cMaps", file: "cmaps/LICENSE", license: "BSD-3-Clause" },
-        { name: "standard fonts, Foxit", file: "standard_fonts/LICENSE_FOXIT", license: "BSD-3-Clause" },
-        { name: "standard fonts, Liberation", file: "standard_fonts/LICENSE_LIBERATION", license: "GPL-2.0-only WITH Liberation-font-exception" },
-      ],
-    },
-  ];
-}
-
 // A worktree usually shares the parent clone's console/node_modules through a symlink
 // (AGENTS.md). Vite resolves an `import … from "pkg/file?url"` to the link's *target*,
 // and the default `server.fs.allow` is this project root alone — so every asset the
@@ -128,7 +111,7 @@ export default defineConfig({
   base: "./",
   // Build id available to the client as a compile-time constant (src/lib/version.ts).
   define: { __AF_BUILD__: JSON.stringify(AF_BUILD), __AF_PDFJS_VERSION__: JSON.stringify(pdfjsVersion) },
-  plugins: [react(), afKindTokens(), afVersionManifest(AF_BUILD), afDrawioFrames(), afPdfjsAssets(pdfjsVersion), afThirdPartyLicenses({ components: pdfjsLicenseParts() })],
+  plugins: [react(), afKindTokens(), afVersionManifest(AF_BUILD), afDrawioFrames(), afPdfjsAssets(pdfjsVersion), afThirdPartyLicenses({ components: pdfjsLicenseParts(fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url))) })],
   server: { fs: { allow: afFsAllow() } },
   resolve: {
     alias: [

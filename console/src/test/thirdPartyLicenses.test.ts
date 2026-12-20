@@ -5,9 +5,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { build } from "vite";
 import * as lic from "../../scripts/afLicenses.js";
+import { pdfjsLicenseParts } from "../../scripts/pdfjsLicenseParts.js";
 
 const MIT = (who: string) =>
   `MIT License\n\nCopyright (c) ${who}\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software, to deal in the Software without restriction.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.\n`;
@@ -48,6 +49,13 @@ describe("licence classification", () => {
     ["(MIT", "review"],
     ["MIT OR )", "review"],
     ["MIT AND", "review"],
+    // Not an SPDX id: no reason to pass, and no reason to lower the bar for a forbidden one.
+    ["MIT OR ???", "review"],
+    ["MIT WITH ???", "review"],
+    ["GPL-3.0-only WITH ???", "forbidden"],
+    ["GPL-3.0-only WITH made-up-exception", "forbidden"],
+    ["SSPL-1.0 WITH Classpath-exception-2.0", "forbidden"],
+    ["GPL-2.0-only WITH Liberation-exception-1.1", "review"],
     ["MIT MIT", "review"],
     ["", "review"],
   ])("%j is %s", (expr, want) => {
@@ -138,9 +146,26 @@ describe("reading packages from disk", () => {
     expect(md).toContain("Copyright (c) Other Authors");
   });
 
+  it("says which holder goes with which text when a package has files of different holders", () => {
+    const mpl = "Mozilla Public License Version 2.0\n\n1. Definitions\n";
+    const dir = make("two-holders", { license: "(MPL-2.0 OR Apache-2.0)" }, {
+      LICENSE: "Copyright 2020 Alpha Org\n\nApache License\nVersion 2.0, January 2004\n\nTERMS\n",
+      "LICENSE-MPL": "Copyright 2019 Beta Org\n\n" + mpl,
+    });
+    const other = make("shares-mpl", { license: "MPL-2.0" }, { LICENSE: mpl });
+    const md = lic.renderMarkdown(lic.readPackages([dir, other]));
+    expect(md).toMatch(
+      /### two-holders[\s\S]*?- Licence text: LICENSE \(Apache-2\.0\): text (\d+) below, Copyright 2020 Alpha Org; LICENSE-MPL \(MPL-2\.0\): text (\d+) below, Copyright 2019 Beta Org/,
+    );
+    // The package that has only the MPL text points at the same number, and it is stored once.
+    const mplNo = /LICENSE-MPL \(MPL-2\.0\): text (\d+) below/.exec(md)![1];
+    expect(md).toMatch(new RegExp(`### shares-mpl[\\s\\S]*?- Licence text: text ${mplNo} below`));
+    expect(md.match(/Mozilla Public License Version 2\.0/g)).toHaveLength(1);
+  });
+
   it("uses the README's License section when the package ships no licence file", () => {
     const dir = make("readme-only", { license: "MIT", author: "Someone Else" }, {
-      "README.md": `# readme-only\n\n## Usage\n\nuse it\n\n## License\n\n(The MIT License)\n\nCopyright (c) 2016 Wilson Page\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software.\n\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND.\n\n## Credits\n\nthanks\n`,
+      "README.md": `# readme-only\n\n## Usage\n\nuse it\n\n## License\n\n(The MIT License)\n\nCopyright (c) 2016 Wilson Page\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software, to deal in it.\n\nThe above copyright notice and this permission notice shall be included in all copies.\n\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND.\n\n## Credits\n\nthanks\n`,
     });
     const [p] = lic.readPackages([dir]);
     expect(p.noText).toBe(false);
@@ -154,6 +179,29 @@ describe("reading packages from disk", () => {
     const [p] = lic.readPackages([dir]);
     expect(p.noText).toBe(true);
     expect(p.notice).toEqual(["by A. Uthor (as named in package.json)"]);
+  });
+
+  it("does not take a README that quotes only part of the MIT text", () => {
+    const dir = make("grant-only", { license: "MIT" }, {
+      "README.md": "# x\n\n## License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software. THE SOFTWARE IS PROVIDED 'AS IS'.\n",
+    });
+    expect(lic.readPackages([dir])[0].noText).toBe(true);
+  });
+
+  it("keeps a NOTICE file apart from the licence: it neither replaces the README's text nor counts as one", () => {
+    const readme = "# x\n\n## License\n\nCopyright (c) 2016 R. Eadme\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software.\n\nThe above copyright notice and this permission notice shall be included in all copies.\n\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND.\n";
+    const both = make("notice-and-readme", { license: "MIT" }, { "README.md": readme, NOTICE: "Thanks to Third Party for the parser.\n" });
+    const onlyNotice = make("notice-only", { license: "Apache-2.0" }, { NOTICE: "Thanks to Third Party for the parser.\n" });
+    const [a, b] = lic.readPackages([both, onlyNotice]);
+    expect(a.noText).toBe(false);
+    expect(a.files.map((f: { label: string }) => f.label)).toEqual(["README.md (License section)"]);
+    expect(a.extra.map((f: { label: string }) => f.label)).toEqual(["NOTICE"]);
+    // Only an acknowledgement: still "no licence text", and still reported as such.
+    expect(b.noText).toBe(true);
+    expect(b.files).toEqual([]);
+    const md = lic.renderMarkdown([a, b]);
+    expect(md).toMatch(/### notice-and-readme[\s\S]*?- Licence text: text \d+ below\n- Notice file: NOTICE: text \d+ below/);
+    expect(md).toMatch(/### notice-only[\s\S]*?- Licence text: the package ships no licence file/);
   });
 
   it("falls back to the entry file's header when the licence files carry no copyright line", () => {
@@ -303,6 +351,15 @@ describe("the plugin in a real build", () => {
     expect(r.md()).toContain("Copyright (c) Font Authors");
   });
 
+  it("does not list, or fail on, a package whose only trace is a loaded JSON file that tree-shaking dropped", async () => {
+    fakePkg("gpl-json", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE");
+    fakePkg("json-user", "MIT", MIT("Json User"));
+    // package.json is loaded by Vite as a module, but the unused import leaves nothing in the output.
+    const r = await run('import unused from "gpl-json/package.json";\nimport d from "json-user";\nconsole.log(d);\n');
+    expect(r.md()).toContain("### json-user 2.0.0");
+    expect(r.md()).not.toContain("gpl-json");
+  });
+
   it("fails the build on a GPL package", async () => {
     fakePkg("copyleft", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE");
     await expect(run('import d from "copyleft";\nconsole.log(d);\n')).rejects.toThrow(/forbidden licence.*copyleft@2\.0\.0/);
@@ -336,20 +393,45 @@ describe("the plugin in a real build", () => {
   });
 });
 
-// The real thing, once: what the production build is configured to ship from pdfjs-dist must have
-// a licence file each, with the licence the vite config states, so a pdf.js upgrade that moves or
-// renames one fails here instead of dropping a notice.
+// The real thing: what the production build ships from pdfjs-dist, through the same definition the
+// build reads (scripts/pdfjsLicenseParts.js) and the same plugin code path.
 describe("pdfjs-dist's copied assets", () => {
-  it("each copied part has a licence file", async () => {
+  const dir = path.resolve(__dirname, "../../node_modules/pdfjs-dist");
+  const [{ parts }] = pdfjsLicenseParts(dir);
+  const squash = (t: string) =>
+    t
+      .split("\n")
+      .map((l) => l.replace(/^\s*(?:\/\/|%%Copyright:|\*)/, ""))
+      .join(" ")
+      .replace(/\s+/g, " ");
+
+  it("is what vite.config.js passes to the plugin", () => {
     const cfg = readFileSync(path.resolve(__dirname, "../../vite.config.js"), "utf8");
-    const parts = [...cfg.matchAll(/file: "([^"]+)"/g)].map((m) => m[1]);
-    expect(parts).toEqual(["cmaps/LICENSE", "standard_fonts/LICENSE_FOXIT", "standard_fonts/LICENSE_LIBERATION"]);
-    const dir = path.resolve(__dirname, "../../node_modules/pdfjs-dist");
-    const ps = lic.readPackages([], [
-      { packageDir: dir, parts: parts.map((file) => ({ name: file, file, license: "BSD-3-Clause" })) },
-    ]);
+    expect(cfg).toMatch(/afThirdPartyLicenses\(\{ components: pdfjsLicenseParts\(/);
+  });
+
+  it("lists the three parts with their own ids, notices and texts, and files only Liberation for review", () => {
+    expect(parts.map((p: { name: string }) => p.name)).toEqual(["cMaps", "standard fonts, Foxit", "standard fonts, Liberation"]);
+    const ps = lic.readPackages([], pdfjsLicenseParts(dir));
     expect(ps).toHaveLength(3);
+    const byName = Object.fromEntries(ps.map((p: { name: string }) => [p.name, p]));
+    expect(byName["pdfjs-dist (cMaps)"]).toMatchObject({ license: "BSD-3-Clause", class: "permitted" });
+    expect(byName["pdfjs-dist (standard fonts, Foxit)"]).toMatchObject({ license: "BSD-3-Clause", class: "permitted" });
+    expect(byName["pdfjs-dist (standard fonts, Liberation)"]).toMatchObject({ class: "review" });
+    expect(lic.judge(ps).review).toEqual([expect.stringContaining("Liberation")]);
+    const md = lic.renderMarkdown(ps);
     for (const p of ps) expect(p.noText, p.name).toBe(false);
-    vi.restoreAllMocks();
+    // Each entry carries its own holder, not "not stated" and not the GPL's.
+    expect(md).toContain("Copyright 1990-2009 Adobe Systems Incorporated. All rights reserved.");
+    expect(md).toContain("Copyright 2014 PDFium Authors. All rights reserved.");
+    expect(md).toContain("Copyright © 2007-2011 Red Hat, Inc. All rights reserved.");
+    expect(md).not.toContain("not stated in the package");
+  });
+
+  it("states only notices that its file still contains (a pdf.js upgrade that changes one fails here)", () => {
+    for (const part of parts as Array<{ file: string; notice: string[] }>) {
+      const text = squash(readFileSync(path.join(dir, part.file), "utf8"));
+      for (const n of part.notice) expect(text, part.file).toContain(n);
+    }
   });
 });

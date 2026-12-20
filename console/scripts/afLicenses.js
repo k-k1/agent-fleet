@@ -10,8 +10,8 @@
 // package.json. A dependency that was tree-shaken away or only runs at build time ships nothing
 // and is not listed. "In the bundle" is read from three places, because none alone is complete:
 //   - chunk `modules` with rendered code (JS),
-//   - non-JS modules of the module graph (a side-effect `import "pkg/style.css"` renders no JS and
-//     Vite merges the stylesheet, so the chunk and the CSS asset name nothing),
+//   - stylesheet modules of the module graph (a side-effect `import "pkg/style.css"` renders no JS
+//     and Vite merges the stylesheet, so the chunk and the CSS asset name nothing),
 //   - emitted assets' `originalFileNames` (fonts referenced from CSS), which are relative to the
 //     project root and must be resolved before they name a package directory.
 import fs from "node:fs";
@@ -52,18 +52,35 @@ export function classifyId(id) {
 
 const RANK = { permitted: 0, review: 1, forbidden: 2 };
 const RESERVED = new Set(["AND", "OR", "WITH"]);
+// An SPDX licence or exception identifier: letters, digits, dots, hyphens and a trailing "+".
+const SPDX_ID = /^[A-Za-z0-9][A-Za-z0-9.-]*\+?$/;
+// Exceptions that turn a GPL / AGPL grant into something a person has to read rather than a
+// refusal. Only these (lower-cased SPDX ids): an unknown word after WITH is no reason to lower
+// the bar, and SSPL / BUSL have no exceptions to speak of.
+const GPL_EXCEPTIONS = new Set([
+  "autoconf-exception-2.0",
+  "autoconf-exception-3.0",
+  "bison-exception-2.2",
+  "classpath-exception-2.0",
+  "font-exception-2.0",
+  "gcc-exception-3.0",
+  "gcc-exception-3.1",
+  "liberation-exception-1.1",
+  "linux-syscall-note",
+]);
 
 /**
  * Classifies an SPDX expression: `A OR B` is as good as its best branch (the recipient may pick),
- * `A AND B` as bad as its worst. `GPL WITH <exception>` is "review", not "forbidden": an exception
- * is exactly the case a person has to read. An expression the parser cannot read to its end
- * (a missing `)`, a dangling `WITH` / `OR`, a stray operator) is "review" — never "permitted".
+ * `A AND B` as bad as its worst. `GPL WITH <a known exception>` is "review", not "forbidden": an
+ * exception is exactly the case a person has to read. An expression the parser cannot read to its
+ * end (a missing `)`, a dangling `WITH` / `OR`, a token that is not an SPDX id) is "review" —
+ * never "permitted" — and never lower than "forbidden" where a forbidden id was read.
  */
 export function classifyExpression(expr) {
   const tokens = expr.match(/\(|\)|[^\s()]+/g) ?? [];
   let i = 0;
   let bad = false;
-  const isId = (t) => t !== undefined && t !== "(" && t !== ")" && !RESERVED.has(t.toUpperCase());
+  const isId = (t) => t !== undefined && !RESERVED.has(t.toUpperCase()) && SPDX_ID.test(t);
   const parseOr = () => {
     let best = parseAnd();
     while (tokens[i]?.toUpperCase() === "OR") {
@@ -99,14 +116,18 @@ export function classifyExpression(expr) {
     const cls = classifyId(t);
     if (tokens[i]?.toUpperCase() === "WITH") {
       i++;
-      if (isId(tokens[i])) i++;
-      else bad = true;
-      return cls === "forbidden" ? "review" : cls;
+      const exc = tokens[i];
+      if (isId(exc)) i++;
+      else {
+        bad = true;
+        return cls;
+      }
+      return cls === "forbidden" && /^a?gpl/i.test(t) && GPL_EXCEPTIONS.has(exc.toLowerCase()) ? "review" : cls;
     }
     return cls;
   };
   const out = parseOr();
-  return bad || i < tokens.length ? "review" : out;
+  return bad || i < tokens.length ? (out === "forbidden" ? "forbidden" : "review") : out;
 }
 
 /** The package's declared licence as one expression string ("" when it declares none). */
@@ -135,10 +156,11 @@ export function packageDirOf(file) {
   return clean.slice(0, at + marker.length) + rest.slice(0, n).join("/");
 }
 
-// A licence file: LICENSE, LICENSE.md, LICENSE-MIT, LICENCE.txt, COPYING, UNLICENSE, NOTICE. Not
+// A licence file: LICENSE, LICENSE.md, LICENSE-MIT, LICENCE.txt, COPYING, UNLICENSE. Not
 // `license-update.mjs` (a script that happens to be named after the licence): anything that is code
 // or data by extension is out.
-const LICENSE_FILE = /^(licen[sc]e|copying|unlicense|notice)(?:[-_.][a-z0-9_.-]*)?$/i;
+const LICENSE_FILE = /^(licen[sc]e|copying|unlicense)(?:[-_.][a-z0-9_.-]*)?$/i;
+const NOTICE_FILE = /^notice(?:\.(?:md|markdown|txt))?$/i;
 const NOT_TEXT = /\.(?:[cm]?[jt]sx?|json|jsonc|ya?ml|sh|bash|py|rb|go|map|css|html?|wasm|node|d\.ts|png|svg)$/i;
 const PLAIN_NAME = /^(licen[sc]e|copying|unlicense)(\.(md|markdown|txt))?$/i;
 
@@ -146,8 +168,12 @@ function readText(file) {
   return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
 }
 
-/** The package's licence files, LICENSE first, as [{label, text}]. */
-function readLicenseFiles(dir) {
+/**
+ * The package's licence files, LICENSE first, as [{label, text}]. `notice` selects its NOTICE file
+ * instead: Apache's acknowledgements travel with the copy, but they are not the licence, so they are
+ * kept apart and never stand in for a missing licence text.
+ */
+function readLicenseFiles(dir, notice = false) {
   let names;
   try {
     names = fs.readdirSync(dir);
@@ -155,7 +181,9 @@ function readLicenseFiles(dir) {
     return [];
   }
   return names
-    .filter((n) => LICENSE_FILE.test(n) && !NOT_TEXT.test(n) && fs.statSync(path.join(dir, n)).isFile())
+    .filter(
+      (n) => (notice ? NOTICE_FILE : LICENSE_FILE).test(n) && !NOT_TEXT.test(n) && fs.statSync(path.join(dir, n)).isFile(),
+    )
     .sort((a, b) => Number(PLAIN_NAME.test(b)) - Number(PLAIN_NAME.test(a)) || a.localeCompare(b))
     .map((n) => ({ label: n, text: readText(path.join(dir, n)) }))
     .filter((f) => f.text !== "");
@@ -186,7 +214,7 @@ function readReadmeLicense(dir) {
     }
   }
   const text = lines.slice(start + 1, end).join("\n").trim();
-  return looksLikeMit(text) ? { label: `${readme} (License section)`, text } : null;
+  return isFullMit(text) ? { label: `${readme} (License section)`, text } : null;
 }
 
 const COPYRIGHT_LINE = /^\s*(copyright\b|\(c\)|©)/i;
@@ -271,11 +299,30 @@ export const looksLikeMit = (text) => {
   );
 };
 
+/**
+ * The whole MIT text, grant through disclaimer. A README that quotes only the grant, or says "MIT",
+ * is not a licence file: taking it would turn a missing text into a present one.
+ */
+export const isFullMit = (text) => {
+  const t = text.replace(/\s+/g, " ").toLowerCase();
+  return (
+    t.includes("permission is hereby granted, free of charge, to any person obtaining a copy") &&
+    t.includes("the above copyright notice and this permission notice shall be included") &&
+    /the software is provided ["']as is["']/.test(t) &&
+    t.includes("without warranty of any kind")
+  );
+};
+
 /** The id a licence text unmistakably is, for labelling a package's second file; "" when unsure. */
 function detectId(text) {
   if (looksLikeMit(text)) return "MIT";
   if (/Apache License\s+Version 2\.0/i.test(text)) return "Apache-2.0";
   if (/Attribution 4\.0 International/i.test(text)) return "CC-BY-4.0";
+  if (/Mozilla Public License,? (Version|v\.) ?2\.0/i.test(text)) return "MPL-2.0";
+  if (/Permission to use, copy, modify, and\/or distribute this software for any\s+purpose with or without fee/i.test(text)) return "ISC";
+  if (/Redistribution and use in source and binary forms/i.test(text)) {
+    return /Neither the name/i.test(text) ? "BSD-3-Clause" : "BSD-2-Clause";
+  }
   return "";
 }
 
@@ -292,9 +339,9 @@ function fileEntry(label, text) {
 
 /**
  * @typedef {{label:string,id:string,notice:string[],body:string}} LicenseFile
- * @typedef {{name:string,version:string,license:string,class:string,notice:string[],files:LicenseFile[],noText:boolean}} Component
+ * @typedef {{name:string,version:string,license:string,class:string,notice:string[],files:LicenseFile[],extra:LicenseFile[],noText:boolean}} Component
  * @param {Iterable<string>} dirs package directories
- * @param {Array<{packageDir:string,parts:Array<{name:string,file:string,license:string}>}>} [components]
+ * @param {Array<{packageDir:string,parts:Array<{name:string,file:string,license:string,notice?:string[]}>}>} [components]
  *   parts of a package that ship with their own licence file and licence (pdf.js's cMaps and fonts)
  * @returns {Component[]}
  */
@@ -327,6 +374,7 @@ export function readPackages(dirs, components = []) {
     // Each file keeps its own notice, id and text: codicons ships CC-BY-4.0 for the font and MIT
     // for the code, and a single "package licence" would hide one of them.
     const entries = files.map((f) => fileEntry(f.label, f.text));
+    const noticeFiles = readLicenseFiles(dir, true).map((f) => fileEntry(f.label, f.text));
     let notice = [...new Set(entries.flatMap((e) => e.notice))];
     if (notice.length === 0) notice = headerNotices(dir, pkg);
     // A package with no `license` field but an unmistakable MIT file: say MIT rather than make a
@@ -340,6 +388,7 @@ export function readPackages(dirs, components = []) {
       class: license ? classifyExpression(license) : "review",
       notice,
       files: entries.filter((e) => e.body !== ""),
+      extra: noticeFiles.filter((e) => e.body !== ""),
       noText: files.length === 0,
     });
   }
@@ -354,6 +403,12 @@ export function readPackages(dirs, components = []) {
       const file = path.join(c.packageDir, part.file);
       const text = fs.existsSync(file) ? readText(file) : "";
       const entry = text ? fileEntry(path.basename(part.file), text) : null;
+      // The part names its own notice: its file's head is a comment block, a PostScript header or a
+      // text with the GPL's own copyright further down, and no generic rule reads all of those.
+      if (entry && part.notice) {
+        entry.notice = part.notice;
+        entry.body = text;
+      }
       out.set(`${pkg.name} (${part.name})@${pkg.version}`, {
         name: `${pkg.name} (${part.name})`,
         version: String(pkg.version ?? ""),
@@ -361,6 +416,7 @@ export function readPackages(dirs, components = []) {
         class: classifyExpression(part.license),
         notice: entry?.notice ?? [],
         files: entry && entry.body ? [entry] : [],
+        extra: [],
         noText: text === "",
       });
     }
@@ -395,7 +451,8 @@ export function renderMarkdown(packages) {
     if (!t) texts.set(key, (t = { n: texts.size + 1, body }));
     return t.n;
   };
-  const refs = new Map(packages.map((p) => [p, p.files.map((f) => ({ label: f.label, id: f.id, n: numberOf(f.body) }))]));
+  const refOf = (f) => ({ label: f.label, id: f.id, notice: f.notice, n: numberOf(f.body) });
+  const refs = new Map(packages.map((p) => [p, { files: p.files.map(refOf), extra: (p.extra ?? []).map(refOf) }]));
   const out = [
     "# Third-party licences",
     "",
@@ -410,16 +467,21 @@ export function renderMarkdown(packages) {
     "",
   ];
   for (const p of packages) {
-    const r = refs.get(p);
+    const { files, extra } = refs.get(p);
     out.push(`### ${escapeMd(p.name)} ${escapeMd(p.version)}`, "");
     out.push(`- Licence: ${escapeMd(p.license)}`);
     out.push(`- Copyright: ${p.notice.length ? p.notice.map(escapeMd).join(" / ") : "not stated in the package"}`);
-    // Name each file when there is more than one, so "LICENSE-CODE (MIT)" is not lost behind the
-    // package's single declared id.
-    const text = r.length
-      ? r.map((x) => (r.length > 1 ? `${escapeMd(x.label)}${x.id ? ` (${x.id})` : ""}: ` : "") + `text ${x.n} below`).join("; ")
-      : "the package ships no licence file; see its licence id above";
-    out.push(`- Licence text: ${text}`, "");
+    // With more than one file, say which text each is, its id, and whose notice goes with it, so
+    // "LICENSE-CODE (MIT)" and its own copyright are not lost behind the package's single declared id.
+    const item = (x, many) =>
+      (many ? `${escapeMd(x.label)}${x.id ? ` (${x.id})` : ""}: ` : "") +
+      `text ${x.n} below` +
+      (many && x.notice.length ? `, ${x.notice.map(escapeMd).join(" / ")}` : "");
+    out.push(
+      `- Licence text: ${files.length ? files.map((x) => item(x, files.length > 1)).join("; ") : "the package ships no licence file; see its licence id above"}`,
+    );
+    if (extra.length) out.push(`- Notice file: ${extra.map((x) => item(x, true)).join("; ")}`);
+    out.push("");
   }
   out.push("## Licence texts", "");
   for (const t of texts.values()) {
@@ -438,7 +500,10 @@ export function judge(packages) {
   };
 }
 
-const isJs = (id) => /\.[cm]?[jt]sx?$/.test(id.split("?")[0]);
+// Stylesheets are the one kind of module that can ship with no JS and no asset naming it: Vite merges
+// them into the page's CSS. Every other non-JS module that is loaded (a JSON file imported for one
+// field, say) leaves nothing in the output when unused, so it is not evidence of shipping.
+const isStylesheet = (id) => /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)$/i.test(id.split("?")[0]);
 
 /**
  * @param {{components?: Parameters<typeof readPackages>[1]}} [opts] `components`: parts of a package
@@ -469,7 +534,7 @@ export function afThirdPartyLicenses(opts = {}) {
         }
       }
       for (const id of this.getModuleIds()) {
-        if (!id.startsWith("\0") && !isJs(id)) add(id);
+        if (!id.startsWith("\0") && isStylesheet(id)) add(id);
       }
       for (const c of opts.components ?? []) add(c.packageDir);
 
