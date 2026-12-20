@@ -809,62 +809,64 @@ func failEpisodeRemoval(t *testing.T) (heal func()) {
 	return func() { removeEpisode = orig }
 }
 
-// An archive whose episode file cannot be unlinked leaves the episode naming bookings that are
-// cancelled. A restore before the sweep's retry succeeds must not show them: the unlink is tried
-// again, and when it still fails the episode is kept without the dead ids.
-func TestRestoreDropsTheBookingsOfAnEpisodeThatCouldNotBeRemoved(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		healed   bool
-		wantGone bool
-	}{
-		{"unlink works again", true, true},
-		{"unlink still fails", false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, m, now := archiveRLEnv(t, "rlarc20")
-			heal := failEpisodeRemoval(t)
-			if err := ArchiveSession(m); err != nil {
-				t.Fatal(err)
-			}
-			assertDeleted(t, f, "sch_live", "sch_old")
-			if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" {
-				t.Fatalf("episode = %+v (%v), want it left naming the cancelled booking", st, has)
-			}
-			if tc.healed {
-				heal()
-			}
-			if w := callHandler(HandleRestoreSession, http.MethodPost, m.Name, ""); w.Code != http.StatusOK {
-				t.Fatalf("restore = %d %s", w.Code, w.Body)
-			}
-			st, has := RateLimitStates.Read(m.Name)
-			if has && (st.ScheduleID != "" || st.MovedFrom != "") {
-				t.Errorf("restored session's episode still names %q / %q", st.ScheduleID, st.MovedFrom)
-			}
-			if has == tc.wantGone {
-				t.Errorf("episode present = %v, want %v", has, !tc.wantGone)
-			}
-			rateLimitTickSession(m, now.Add(time.Minute))
-			assertDeleted(t, f, "sch_live", "sch_old")
-		})
-	}
-}
-
-// A restore drops only what archiving cancelled: an episode holding a booking that is not
-// recorded for cancellation (one made after the archive) is the restored session's own.
-func TestRestoreKeepsABookingNotRecordedForCancellation(t *testing.T) {
-	_, m, _ := archiveRLEnv(t, "rlarc21")
-	m.Archived, m.ArchivedAt = true, time.Now().UTC().Format(time.RFC3339)
-	session.WriteMeta(m)
-	if err := recordRateLimitCancelKeep(m.Name, "sch_old", archiveCancelKeep); err != nil {
+// An archive whose episode file cannot be unlinked closes the episode in place: a restore before
+// the sweep's retry succeeds must show no resume time, and the restored session must book nothing.
+func TestArchiveClosesAnEpisodeThatCannotBeRemoved(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlarc20")
+	heal := failEpisodeRemoval(t)
+	if err := ArchiveSession(m); err != nil {
 		t.Fatal(err)
 	}
-	// sch_live is not recorded for cancellation.
+	assertDeleted(t, f, "sch_live", "sch_old")
+	st, has := RateLimitStates.Read(m.Name)
+	if !has || st.ScheduleID != "" || st.MovedFrom != "" || st.ResumeAt != "" {
+		t.Fatalf("episode = %+v (%v), want one closed in place", st, has)
+	}
+	if !episodeStale(st, now) {
+		t.Error("the closed episode is not stale")
+	}
+
+	// A sweep that still cannot unlink keeps it closed.
+	rateLimitTick(now.Add(time.Minute))
+	if st, _ := RateLimitStates.Read(m.Name); st != closedEpisode {
+		t.Fatalf("episode after a failed retry = %+v", st)
+	}
+
+	// Restored before the unlink works again.
 	if w := callHandler(HandleRestoreSession, http.MethodPost, m.Name, ""); w.Code != http.StatusOK {
 		t.Fatalf("restore = %d %s", w.Code, w.Body)
 	}
-	st, has := RateLimitStates.Read(m.Name)
-	if !has || st.ScheduleID != "sch_live" || st.MovedFrom != "sch_old" {
-		t.Fatalf("episode = %+v (%v), want it untouched", st, has)
+	cur, _ := session.ReadMeta(m.Name)
+	if _, state := currentRateLimitEpisode(cur, now.Add(2*time.Minute)); state != "" {
+		t.Errorf("the restored session's row shows state %q from the closed episode", state)
+	}
+	if fleetLimitEpisode(m.Name, now.Add(2*time.Minute)) != "" {
+		t.Error("the restored session still has a limit episode in the fleet view")
+	}
+	rateLimitTick(now.Add(2 * time.Minute))
+	if f.scheduled != 0 {
+		t.Errorf("booked %d resume(s) for the restored session", f.scheduled)
+	}
+	assertDeleted(t, f, "sch_live", "sch_old")
+
+	// Once the unlink works, the sweep removes it.
+	heal()
+	rateLimitTick(now.Add(3 * time.Minute))
+	if _, has := RateLimitStates.Read(m.Name); has {
+		t.Error("the closed episode survived a sweep that could remove it")
+	}
+}
+
+// The sweep removes a closed episode of a session still on the shelf once the unlink works.
+func TestSweepRemovesAClosedEpisodeOfAnArchivedSession(t *testing.T) {
+	_, m, now := archiveRLEnv(t, "rlarc21")
+	heal := failEpisodeRemoval(t)
+	if err := ArchiveSession(m); err != nil {
+		t.Fatal(err)
+	}
+	heal()
+	rateLimitTick(now.Add(time.Minute))
+	if _, has := RateLimitStates.Read(m.Name); has {
+		t.Error("the closed episode of an archived session was not removed")
 	}
 }
