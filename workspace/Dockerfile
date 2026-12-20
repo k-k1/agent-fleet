@@ -16,6 +16,20 @@ ARG BKT_VERSION=0.43.1
 ARG BKT_COMMIT=0dff2773d1e1b88c59c488290201ff730cc639a1
 ARG TEA_VERSION=0.16.0
 ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
+# go-licenses collects the linked modules' licence notices in each Go build stage below. Keep it equal
+# to the pin in control-plane/Dockerfile and deploy/release/native/Dockerfile.afcp
+# (workspace/go-licenses-pin-test.sh fails otherwise).
+ARG GO_LICENSES_VERSION=2.0.1
+
+# --- go-licenses (build-time only; never copied into an image) ---
+# Every Go binary the images ship carries its linked modules, and BSD, MIT and Apache-2.0 ask for
+# their notices to travel with binary copies (#6419). Each Go build stage runs
+# go-licenses-collect.sh with this binary after `go build`, and the runtime stage places the result
+# at /usr/local/share/doc/<tool>/licenses/ (NOTICE says where).
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS golicenses
+ARG GO_LICENSES_VERSION
+ENV GOTOOLCHAIN=local
+RUN GOBIN=/out go install "github.com/google/go-licenses/v2@v${GO_LICENSES_VERSION}"
 
 # --- build the agent (Go) ---
 # Native on the builder, cross-compiling to the target — the same trick, and for the
@@ -40,6 +54,12 @@ ARG VERSION=dev
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
     go build -trimpath -ldflags="-X main.buildVersion=${VERSION}" -o /out/workspace-agent .
+# Licence notices of the linked modules, with the build's own GOOS / GOARCH / CGO_ENABLED (they pick
+# the module graph). Our own packages are left out: their licence is the product's (LICENSE, NOTICE).
+COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
+COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    GO_LICENSES_IGNORE=github.com/k-k1/agent-fleet go-licenses-collect /out/licenses .
 
 # --- build jira-cli from source ---
 # Upstream's latest release (ankitpokhrel/jira-cli v1.7.0, 2025-08-31) is built with go1.24.1,
@@ -69,6 +89,10 @@ RUN set -eux; \
       -X github.com/ankitpokhrel/jira-cli/internal/version.GitCommit=${JIRA_CLI_COMMIT} \
       -X github.com/ankitpokhrel/jira-cli/internal/version.SourceDateEpoch=${ts}" \
       -o /out/jira ./cmd/jira
+# Licence notices of the linked modules, collected like agentbuild's.
+COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
+COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" go-licenses-collect /out/licenses ./cmd/jira
 
 # --- build gitleaks from source ---
 # Upstream's latest release (gitleaks/gitleaks v8.30.1, 2026-03-21) is built with go1.24.11 and
@@ -107,6 +131,11 @@ RUN set -eux; \
     go build -trimpath -tags=gore2regex \
       -ldflags="-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}" \
       -o /out/gitleaks .
+# Licence notices of the linked modules, collected like agentbuild's, with the build's tag.
+COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
+COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" GOFLAGS="${GOFLAGS} -tags=gore2regex" \
+    go-licenses-collect /out/licenses .
 
 # --- build bkt from source ---
 # Upstream's release workflow builds with the floating Go 1.26 line (v0.42.8 was go1.26.11), which
@@ -139,6 +168,10 @@ RUN set -eux; \
       -X ${pkg}.commitFromLdflags=${BKT_COMMIT} \
       -X ${pkg}.dateFromLdflags=${date}" \
       -o /out/bkt ./cmd/bkt
+# Licence notices of the linked modules, collected like agentbuild's.
+COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
+COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" go-licenses-collect /out/licenses ./cmd/bkt
 
 # --- build tea from source ---
 # Upstream's latest release (gitea/tea v0.16.0, 2026-09-10) is built with go1.26.6 and
@@ -171,6 +204,10 @@ RUN set -eux; \
     CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
     go build -trimpath -ldflags="-s -w -X ${pkg}.Version=${TEA_VERSION} -X ${pkg}.Tags= -X ${pkg}.SDK=${sdk}" \
       -o /out/tea .
+# Licence notices of the linked modules, collected like agentbuild's.
+COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
+COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" go-licenses-collect /out/licenses .
 
 # --- runtime ---
 FROM node:24-trixie-slim
@@ -451,6 +488,8 @@ ARG BKT_VERSION
 COPY --from=bktbuild /out/bkt /usr/local/libexec/bkt
 # MIT: the copyright and permission notice travel with the binary (see NOTICE).
 COPY --from=bktbuild /src/LICENSE /usr/local/share/doc/bkt/copyright
+# The linked Go modules' notices (go-licenses-collect.sh; NOTICE says where they live).
+COPY --from=bktbuild /out/licenses /usr/local/share/doc/bkt/licenses
 RUN /usr/local/libexec/bkt --version
 
 # GitLab CLI (glab, gitlab-org/cli) and Gitea / Forgejo CLI (tea, gitea/tea): same shape as bkt.
@@ -477,6 +516,7 @@ RUN set -eux; \
 ARG TEA_VERSION
 COPY --from=teabuild /out/tea /usr/local/libexec/tea
 COPY --from=teabuild /src/LICENSE /usr/local/share/doc/tea/copyright
+COPY --from=teabuild /out/licenses /usr/local/share/doc/tea/licenses
 RUN /usr/local/libexec/tea --version
 
 # gitleaks (gitleaks/gitleaks): scans a repository's history or working tree for committed
@@ -488,6 +528,7 @@ RUN /usr/local/libexec/tea --version
 # when the stage builds. Bump all three together (docs/build/10 §10.4, credential leak detection).
 ARG GITLEAKS_VERSION
 COPY --from=gitleaksbuild /out/gitleaks /usr/local/bin/gitleaks
+COPY --from=gitleaksbuild /out/licenses /usr/local/share/doc/gitleaks/licenses
 RUN gitleaks version
 
 # Jira CLI (jira, ankitpokhrel/jira-cli): same shape as bkt, but built from source in the
@@ -496,6 +537,7 @@ RUN gitleaks version
 # JIRA_CLI_VERSION and JIRA_CLI_COMMIT (top of file) to upgrade (docs/build/08 §8.4.2).
 ARG JIRA_CLI_VERSION
 COPY --from=jirabuild /out/jira /usr/local/libexec/jira
+COPY --from=jirabuild /out/licenses /usr/local/share/doc/jira/licenses
 RUN /usr/local/libexec/jira version
 
 # Confluence CLI (confluence-cli, pchuri/confluence-cli): the Confluence counterpart of jira,
@@ -1008,6 +1050,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ] && [ "${BAKE_LANGUAGE_TOOLCHAINS}" = "
 # ── From here on: frequently changing, cheap inputs (mostly COPY), grouped at the end so
 # they do not invalidate the go/npm layers above. All run as root, so before USER dev.
 COPY --from=agentbuild /out/workspace-agent /usr/local/bin/workspace-agent
+COPY --from=agentbuild /out/licenses /usr/local/share/doc/workspace-agent/licenses
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 # gh transparent-auth wrapper (real binary in /usr/local/libexec/gh); see docs/build/08 §8.3.
 COPY gh-auth-wrapper.sh /usr/local/bin/gh

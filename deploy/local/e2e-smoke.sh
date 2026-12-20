@@ -132,6 +132,10 @@ if [ "${1:-}" = "--inner" ]; then
   check_file x /usr/local/bin/glab              # the GitLab CLI
   check_file x /usr/local/bin/tea               # the Gitea / Forgejo CLI
   check_file x /usr/local/bin/jira              # and the Jira CLI
+  # The linked Go modules' licence notices travel with every Go binary we build (NOTICE).
+  for t in workspace-agent bkt tea jira gitleaks; do
+    check_file f "/usr/local/share/doc/$t/licenses/modules.tsv"
+  done
   check_file f /etc/claude-code/CLAUDE.md
   check_file f /etc/tmux.conf
   check_file d /usr/local/share/agent-fleet/opencode-plugin
