@@ -343,10 +343,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
         toast(failed, { kind: "warn" });
         // A failed read leaves the old payload in place and cannot resolve a lost answer.
         const read = onChanged();
-        if (unknown) {
-          setNeedsRead(true);
-          if (await read) setNeedsRead(false);
-        }
+        if (unknown) setNeedsRead(!(await read.catch(() => false)));
         return;
       }
       attempt.current = null;

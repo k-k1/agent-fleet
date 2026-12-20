@@ -38,10 +38,18 @@ describe("work item store revision guard", () => {
 
   it("applies a GET nothing overtook", async () => {
     workItemList.mockResolvedValue(body("rest"));
-    await state().refresh();
+    expect(await state().refresh()).toBe(true);
     expect(shown()).toBe("rest");
     expect(state().loaded).toBe(true);
     expect(workItemList).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a failed list read and keeps the existing payload", async () => {
+    state().applyPush(body("push"));
+    workItemList.mockResolvedValue({ error: { code: "unavailable", message: "Try again" } });
+    expect(await state().refresh()).toBe(false);
+    expect(shown()).toBe("push");
+    expect(state().loadErr).toBe("Try again");
   });
 
   it("does not apply a GET a push frame overtook, but reads again and applies that", async () => {
@@ -50,7 +58,7 @@ describe("work item store revision guard", () => {
     const get = state().refresh();
     state().applyPush(body("push"));
     first.resolve(body("rest-older"));
-    await get;
+    expect(await get).toBe(true);
     expect(workItemList).toHaveBeenCalledTimes(2);
     expect(shown()).toBe("rest-reread");
   });
@@ -76,7 +84,7 @@ describe("work item store revision guard", () => {
         if (overtaken) state().applyPush(body("push"));
         return body("cache-final");
       });
-      await state().refresh();
+      expect(await state().refresh()).toBe(false);
       expect(workItemList).toHaveBeenCalledTimes(3);
       expect(shown()).toBe("push");
       overtaken = false; // the pushes stopped
@@ -134,7 +142,7 @@ describe("work item store revision guard", () => {
     const get = state().refresh();
     state().applyPush(body("push"));
     first.reject(new Error("down"));
-    await get;
+    expect(await get).toBe(false);
     expect(state().loadErr).toBe(""); // fresh data is on screen; the failure says nothing about it
     expect(shown()).toBe("push");
   });
@@ -145,7 +153,7 @@ describe("work item store revision guard", () => {
     const get = state().refresh();
     state().reset();
     first.resolve(body("old-workspace"));
-    await get;
+    expect(await get).toBe(false);
     expect(state().payload).toBeNull();
     expect(workItemList).toHaveBeenCalledTimes(1);
   });
@@ -168,7 +176,7 @@ describe("work item store across a tenant switch", () => {
     expect(state().payload).toBeNull();
     expect(state().loaded).toBe(false);
     late.resolve(body("a-late"));
-    await get;
+    expect(await get).toBe(false);
     expect(state().payload).toBeNull();
   });
 
