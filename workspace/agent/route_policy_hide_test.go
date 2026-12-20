@@ -228,6 +228,23 @@ func TestLcppConnectionEntryOnAnApprovedEndpoint(t *testing.T) {
 	}
 }
 
+func TestGrokLoginStartHonorsCredentialPolicy(t *testing.T) {
+	t.Setenv("AGENT_GROK_BIN", filepath.Join(t.TempDir(), "missing-grok"))
+	request := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		buildMux().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/connections/grok/start", nil))
+		return w
+	}
+	useHidingPolicy(t, apiKeysOnly)
+	if w := request(); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), routes.CodePolicyForbidden) {
+		t.Fatalf("disallowed subscription: %d %s", w.Code, w.Body.String())
+	}
+	useHidingPolicy(t, routepolicy.Policy{Revision: 3, Restricted: true, Allowed: []string{routes.RouteCursorLogin}})
+	if w := request(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "grok_unsupported") {
+		t.Fatalf("allowed subscription without a CLI: %d %s", w.Code, w.Body.String())
+	}
+}
+
 // Every harness whose login the Agent runs as a flow has its flow store guarded, so a tighter
 // policy cancels a login in progress (ADR 0138 D12, credential entry).
 func TestEveryLoginFlowIsGuarded(t *testing.T) {

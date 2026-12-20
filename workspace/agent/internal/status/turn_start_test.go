@@ -1,6 +1,7 @@
 package status
 
 import (
+	"os"
 	"testing"
 	"time"
 )
@@ -123,5 +124,99 @@ func TestLegacyTurnStartIsUnconfirmed(t *testing.T) {
 	}
 	if LastTurnStart(sid) != at || LastConfirmedTurnStart(sid) != "" || LastCompletedTurnStart(sid) != "" {
 		t.Fatal("a legacy start should retain its timestamp without supplying confirmation or completion")
+	}
+}
+
+// #6452: a turn interrupted without a Stop leaves its working behind, and the sender's optimistic
+// working names no prompt. It keeps the open turn's, so the next prompt's id is still told apart
+// from it, and a hook of the open turn under its own id is still the same turn.
+func TestTurnStartComparesWithTheOpenTurnsPrompt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-open-prompt"
+	PersistRev(sid, "working") // optimistic, before the hook
+	first := LastTurnStart(sid)
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "T1") // the hook names the turn
+	if LastTurnStart(sid) != first {
+		t.Fatal("the hook of the optimistic turn moved the start")
+	}
+	PersistRev(sid, "working") // the next send's optimistic write, over the working Esc left
+	PersistOpen(sid, "working", "T1")
+	if LastTurnStart(sid) != first {
+		t.Fatal("a hook of the open turn, after an optimistic write, moved the start")
+	}
+	PersistRev(sid, "working")
+	PersistOpen(sid, "working", "T2")
+	if LastTurnStart(sid) == first {
+		t.Fatal("a new prompt after an optimistic write over a stale working recorded no start")
+	}
+}
+
+// #6452: a write inside a running turn that names no prompt keeps the turn's; an idle, an end and
+// a driver's own start do not, and nothing is carried out of an idle.
+func TestWriteInsideATurnKeepsItsPrompt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-keep-prompt"
+	prompt := func() string { st, _ := Read(sid); return st.PromptID }
+	PersistOpen(sid, "working", "P1")
+	start := LastTurnStart(sid)
+	time.Sleep(5 * time.Millisecond)
+	Persist(sid, "permission")
+	if prompt() != "P1" {
+		t.Fatalf("a dialog dropped the turn's prompt: %q", prompt())
+	}
+	PersistHeartbeat(sid, "working", "P1") // the answer, the same turn
+	if LastTurnStart(sid) != start {
+		t.Fatal("the answer to a dialog moved the start")
+	}
+	Persist(sid, "idle")
+	if prompt() != "" {
+		t.Fatalf("an idle kept the prompt: %q", prompt())
+	}
+	PersistOpen(sid, "working", "P1")
+	PersistTurnEnd(sid, "idle")
+	if prompt() != "" {
+		t.Fatalf("an end with no id took the turn's: %q", prompt())
+	}
+	PersistTurnEndFor(sid, "idle", "", "P1")
+	PersistRev(sid, "working")
+	if prompt() != "" {
+		t.Fatalf("a working after an idle took the ended turn's prompt: %q", prompt())
+	}
+	PersistOpen(sid, "working", "P2")
+	PersistTurnStart(sid, "input-1")
+	if prompt() != "" {
+		t.Fatalf("a driver's start took the earlier turn's prompt: %q", prompt())
+	}
+}
+
+// #6452 review round 2: a prompt hook whose turn start was saved but whose status write failed
+// leaves the record naming the turn before. A later hook of the same prompt is not a second start.
+func TestTurnStartNotCountedTwiceAfterAFailedStatusWrite(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-failed-write"
+	PersistOpen(sid, "working", "P0")
+	time.Sleep(5 * time.Millisecond)
+	dir := statusFiles.Dir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	PersistOpen(sid, "working", "P1")
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := Read(sid); st.PromptID != "P0" {
+		t.Skipf("the status write did not fail (running as root?): %+v", st)
+	}
+	start := LastTurnStart(sid)
+	time.Sleep(5 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the same prompt's later hook counted as a new start")
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P2")
+	if LastTurnStart(sid) == start {
+		t.Fatal("the next prompt recorded no start")
 	}
 }

@@ -55,10 +55,11 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 |---|---|---|---|
 | [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic のコーディングエージェント | `2.1.353` | [提供元の規約](https://www.anthropic.com/legal/commercial-terms) |
 | [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI のコーディングエージェント | `0.179.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.179.0/LICENSE) |
-| [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.6.5` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.5/LICENSE) |
+| [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.6.6` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.6/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.129` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.129/LICENSE.md) |
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.6.1` | [提供元の規約](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor のコーディングエージェント | `2026.12.15-99da7c2` | [提供元の規約](https://cursor.com/terms-of-service) |
+| [Grok Build (`grok`)](https://grok.com/) | Grok Build のコーディングエージェント | `2.0.21` | [提供元の規約](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.13.0` | [提供元の規約](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta のコーディングエージェント | `1.5.1-R11278.1` | [提供元の規約](https://dev.meta.ai/legal) |
 
@@ -111,7 +112,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
-| [Chromium](https://www.chromium.org/) | エージェントがスクリーンショットやページの確認に使うヘッドレスブラウザ | `156.0.8078.149` | [BSD-3-Clause](https://github.com/chromium/chromium/blob/156.0.8078.149/LICENSE) |
+| [Chromium](https://www.chromium.org/) | エージェントがスクリーンショットやページの確認に使うヘッドレスブラウザ | `156.0.8078.159` | [BSD-3-Clause](https://github.com/chromium/chromium/blob/156.0.8078.159/LICENSE) |
 | [Noto Sans CJK](https://github.com/notofonts/noto-cjk) | 日本語、中国語、韓国語のページ表示用フォント | Debian 13 (trixie) のパッケージ | [OFL-1.1](https://github.com/notofonts/noto-cjk/blob/main/Sans/LICENSE) |
 
 ## ライセンス

@@ -48,6 +48,7 @@ P_OPENCODE="$(pin_of OPENCODE_VERSION)"
 P_COPILOT="$(pin_of COPILOT_VERSION)"
 P_AGY="$(pin_of AGY_VERSION)"
 P_CURSOR="$(pin_of CURSOR_VERSION)"
+P_GROK="$(pin_of GROK_VERSION)"
 P_KIRO="$(pin_of KIRO_VERSION)"
 P_MUSE="$(pin_of MUSE_VERSION)"
 P_RTK="$(pin_of RTK_VERSION)"
@@ -58,7 +59,7 @@ P_BKT="$(pin_of BKT_VERSION)"
 P_GLAB="$(pin_of GLAB_VERSION)"
 P_CONFLUENCE="$(pin_of CONFLUENCE_CLI_VERSION)"
 P_MCP_GRAFANA="$(pin_of MCP_GRAFANA_VERSION)"
-for v in P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_GLAB P_CONFLUENCE P_MCP_GRAFANA; do
+for v in P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_GROK P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_GLAB P_CONFLUENCE P_MCP_GRAFANA; do
   [ -n "${!v}" ] || fail "$v: its ARG is missing from workspace/Dockerfile"
 done
 
@@ -70,7 +71,7 @@ done
 cat > "$STUB/drift-check" <<'FAKE'
 #!/usr/bin/env bash
 rc=0
-for k in claude codex opencode copilot agy cursor kiro muse rtk gh awscli gcloud bkt glab confluence mcp_grafana; do
+for k in claude codex opencode copilot agy cursor grok kiro muse rtk gh awscli gcloud bkt glab confluence mcp_grafana; do
   up="$(printf '%s' "$k" | tr a-z A-Z)"
   pin_var="P_$up"; latest_var="STUB_LATEST_$up"
   case ",${STUB_FAIL:-}," in *",$k,"*) echo "latest_$k=" >> "$GITHUB_OUTPUT"; continue ;; esac
@@ -167,7 +168,7 @@ echo "$*" >> "$STUB_REPORT_LOG"
 FAKE
 chmod +x "$STUB/fragment-check" "$STUB/report"
 export STUB_FRAG_LOG="$WORK/frag.log" STUB_REPORT_LOG="$WORK/report.log"
-export P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_GLAB P_CONFLUENCE P_MCP_GRAFANA
+export P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_GROK P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_GLAB P_CONFLUENCE P_MCP_GRAFANA
 
 serve() { # serve <url> <file>
   cp "$2" "$WWW/$(printf '%s' "$1" | sed 's|[^A-Za-z0-9._-]|_|g')"
@@ -854,5 +855,39 @@ out_has "count=0"
 out_has "unreadable="
 for f in "${gcloud_files[@]}"; do sha256 "$IMAGE_ROOT/$f"; done > "$WORK/gcloud-after"
 cmp -s "$WORK/gcloud-before" "$WORK/gcloud-after" || fail "the second gcloud run changed files"
+
+echo "== Grok pins change only after both unified artifacts match their published digests =="
+cp "$ROOT/workspace/Dockerfile" "$DF"
+for page in "${IMAGE_PAGES[@]}"; do cp "$ROOT/$page" "$IMAGE_ROOT/$page"; done
+L_GROK=2.99.1
+grok_base="https://x.ai/cli/unified/agent-host-$L_GROK-linux"
+for arch in x86_64 aarch64; do
+  printf 'grok fixture %s\n' "$arch" > "$WORK/grok-$arch"
+  sha256 "$WORK/grok-$arch" > "$WORK/grok-$arch.sha256"
+  serve "$grok_base-$arch" "$WORK/grok-$arch"
+  serve "$grok_base-$arch.sha256" "$WORK/grok-$arch.sha256"
+done
+jq --arg b "<!-- cli-release-state tested grok=$L_GROK -->" \
+  '.comments += [{body: $b, author: {login: "github-actions"}, authorAssociation: "NONE"}]' \
+  "$STUB_ISSUE" > "$WORK/grok-issue.json"
+mv "$WORK/grok-issue.json" "$STUB_ISSUE"
+run_grok_bump() {
+  STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
+    STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
+    STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_GROK="$L_GROK" run_bump
+}
+serve "$grok_base-aarch64" "$WORK/grok-x86_64"
+run_grok_bump
+code_is 0
+out_has "count=0"
+body_has "the Grok aarch64 binary did not match its published checksum"
+expect_changed
+serve "$grok_base-aarch64" "$WORK/grok-aarch64"
+run_grok_bump
+code_is 0
+out_has "bumped=grok"
+expect_changed "+ARG GROK_VERSION=$L_GROK" \
+  "+ARG GROK_SHA256_X64=$(sha256 "$WORK/grok-x86_64")" \
+  "+ARG GROK_SHA256_ARM64=$(sha256 "$WORK/grok-aarch64")"
 
 echo "OK: cli-pin-bump.sh bumps tested and eligible pr-gated kinds, refuses bad assets, and is idempotent"

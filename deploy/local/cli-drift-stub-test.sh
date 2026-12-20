@@ -82,7 +82,7 @@ case ",${STUB_DRIFT:-}," in *",$name,"*) echo "9.9.9"; exit 0 ;; esac
 cat "$STUB_PINS/$name"; echo
 FAKE
 
-# curl answers the agy / cursor / kiro / muse / rtk rows and the GitHub rows of the image tools. The cursor body is deliberately far
+# curl answers the non-npm agent and image tool rows. The Cursor body is deliberately far
 # bigger than a pipe buffer (64 KiB on Linux): that row used to be
 # `curl | sed | head -1`, and a fixture that fits in the buffer never makes the writer
 # block, so the SIGPIPE the split exists for cannot happen and the case passes either
@@ -94,6 +94,7 @@ url="${!#}"
 case "$url" in
   *antigravity*) name=agy ;;
   *cursor.com*)  name=cursor ;;
+  https://x.ai/cli/unified/latest) name=grok ;;
   *kiro.dev*)    name=kiro ;;
   *muse-code/channels*) name=muse ;;
   *rtk-ai/rtk*)  name=rtk ;;
@@ -125,6 +126,7 @@ case ",${STUB_DRIFT:-}," in
 esac
 case "$name" in
   agy|kiro|muse) printf '{"version":"%s"}\n' "$version" ;;
+  grok) printf '%s\n' "$version" ;;
   rtk|gh|bkt|jira|gitleaks|mcp_grafana) printf '{"tag_name":"v%s"}\n' "$version" ;;
   # An unstable entry first, as go.dev/dl lists a release candidate ahead of the stable line.
   go)  printf '[{"version":"go9.99rc1","stable":false},{"version":"go%s","stable":true},{"version":"go1.0.1","stable":true}]\n' "$version" ;;
@@ -196,12 +198,12 @@ code_is()   { [ "$rc" = "$1" ] || fail "expected exit $1, got $rc"; }
 # If the real script grows a row, this test must grow with it rather than quietly
 # exercise fewer rows than it claims.
 ROWS="$(. "$ROOT/deploy/local/cli-manifest.sh" && manifest_load && echo "${#M_NAMES[@]}")"
-[ "$ROWS" = 22 ] || fail "the CLI manifest has $ROWS rows, the stubs answer 22"
+[ "$ROWS" = 23 ] || fail "the CLI manifest has $ROWS rows, the stubs answer 23"
 
 echo "== case 1: nothing fails and every pin matches -> exit 0, no failed rows =="
 STUB_FAIL="" STUB_DRIFT="" run_check
 code_is 0
-for name in claude opencode codex copilot agy cursor kiro rtk confluence gh bkt glab tea jira gitleaks go awscli gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
+for name in claude opencode codex copilot agy cursor grok kiro muse rtk confluence gh bkt glab tea jira gitleaks go awscli gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
   in_sync "$name"
 done
 out_has '^failed=$'
@@ -225,9 +227,9 @@ err_has "cli-drift-check: warning: rtk:"
 sum_has "could not be read"
 
 echo "== case 3: every source fails -> exit 2 (the control for case 2) =="
-STUB_FAIL="claude,codex,opencode,copilot,agy,cursor,kiro,muse,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" STUB_DRIFT="" run_check
+STUB_FAIL="claude,codex,opencode,copilot,agy,cursor,grok,kiro,muse,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" STUB_DRIFT="" run_check
 code_is 2
-out_has '^failed=claude,codex,opencode,copilot,agy,cursor,kiro,muse,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy$'
+out_has '^failed=claude,codex,opencode,copilot,agy,cursor,grok,kiro,muse,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy$'
 err_has "No release source could be read."
 
 echo "== case 4: two rows fail and a third drifts -> still exit 1, both named =="
@@ -262,10 +264,10 @@ says "gh"
 STUB_FAIL="" STUB_DRIFT="" run_check
 code_is 0
 
-echo "== case 5e: go (go.dev/dl), awscli, glab and tea (tags), gcloud, mcp-grafana and the PyPI rows read their sources =="
-STUB_FAIL="" STUB_DRIFT="go,awscli,glab,tea,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" run_check
+echo "== case 5e: Grok and the image tools read their release sources =="
+STUB_FAIL="" STUB_DRIFT="grok,go,awscli,glab,tea,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" run_check
 code_is 1
-for name in go awscli glab tea gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
+for name in grok go awscli glab tea gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
   out_has "^latest_$name=9\\.9\\.9\$"
 done
 # One of them unreadable is named and the others still answer.
@@ -281,7 +283,7 @@ out_has '^failed=glab,tea,awscli$'
 for name in glab tea awscli; do out_has "^latest_$name=\$"; done
 
 # The same for every curl-read new row: a full body followed by a failed transfer is no answer.
-for name in mcp_grafana go gcloud cloudwatch_mcp; do
+for name in grok mcp_grafana go gcloud cloudwatch_mcp; do
   STUB_PARTIAL="$name" STUB_FAIL="" STUB_DRIFT="" run_check
   out_has "^failed=$name\$"
   out_has "^latest_$name=\$"
@@ -363,6 +365,7 @@ edges_base=(
   LATEST_COPILOT=1.0.0    TESTED_COPILOT=1.0.0
   LATEST_AGY=1.0.0        TESTED_AGY=1.0.0
   LATEST_CURSOR=1.0.0     TESTED_CURSOR=1.0.0
+  LATEST_GROK=2.0.21     TESTED_GROK=2.0.21
   LATEST_KIRO=0.1.0       TESTED_KIRO=0.1.0
   # muse's versions are build ids, not semver — keep the fixture in that shape.
   LATEST_MUSE=1.3.0-R3401.1 TESTED_MUSE=1.3.0-R3401.1

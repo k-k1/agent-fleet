@@ -987,15 +987,15 @@ def source_kinds() -> set[str]:
 def source_caps() -> dict[str, set[str]]:
     """kind -> the set of field names its Caps() sets to true (a Tri field: to agents.TriYes).
 
-    Only the body of the Caps() method under workspace/agent/internal/agents/<kind>/ is
-    read. That is the implementation's source of truth for what a kind can do, and the
-    corresponding row of ref/agents.md must agree with it.
+    The documented kinds come from session's kind declarations. For each kind, the Caps()
+    method under workspace/agent/internal/agents/<kind>/ is the source of truth for its
+    capabilities. Runtime packages can land before the kind is declared.
     """
     base = os.path.join(ROOT, "workspace", "agent", "internal", "agents")
     out: dict[str, set[str]] = {}
     if not os.path.isdir(base):
         return out
-    for kind in sorted(os.listdir(base)):
+    for kind in sorted(source_kinds()):
         d = os.path.join(base, kind)
         if not os.path.isdir(d):
             continue

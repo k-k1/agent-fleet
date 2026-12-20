@@ -14,6 +14,7 @@ var signInSteps = map[string]string{
 	"POST /api/connections/claude/complete":     "connection.claude.signin",
 	"POST /api/connections/codex/device/poll":   "connection.codex.signin",
 	"POST /api/connections/cursor/poll":         "connection.cursor.signin",
+	"POST /api/connections/grok/poll":           "connection.grok.signin",
 	"POST /api/connections/kiro/poll":           "connection.kiro.signin",
 	"POST /api/connections/muse/poll":           "connection.muse.signin",
 	"POST /api/connections/opencode/oauth/poll": "connection.opencode.signin",

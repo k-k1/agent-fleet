@@ -40,6 +40,7 @@ export const workitems = {
   "wi.rel_year": "{n} 年前",
   "wi.no_queries": "表示するクエリがまだありません。",
   "wi.add_query": "クエリを追加",
+  "wi.query_reload": "保存済みクエリを再読み込み",
   "wi.query_saved": "クエリを保存しました",
   "wi.query_save_failed": "クエリを保存できませんでした",
   "wi.query_label": "表示名",

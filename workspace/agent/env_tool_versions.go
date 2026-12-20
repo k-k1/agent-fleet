@@ -94,6 +94,7 @@ var toolSpecs = []toolSpec{
 	// directory). The version is a date (2026.07.20-8cc9c0b) rather than semver, but
 	// `cursor-agent --version` returns exactly that string.
 	{Name: "cursor", Title: "Cursor CLI", URL: "https://cursor.com/", Cmd: "cursor-agent", Baked: "/usr/local/bin/cursor-agent", Pin: "cursor"},
+	{Name: "grok", Title: "Grok Build", URL: "https://grok.com/", Cmd: "grok", Baked: "/usr/local/bin/grok", Args: []string{"--no-auto-update", "--version"}, Pin: "grok"},
 	// kiro (kind="kiro", docs/log/43) installs on demand into ~/.local by default even where
 	// it is baked (/usr/local, BAKE=1), because at ~855MB it must not be boot-installed for
 	// every user. The effective/baked/user-local trio is displayed like any other CLI (with

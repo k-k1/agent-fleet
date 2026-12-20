@@ -17,6 +17,11 @@ func TestInitialPromptKeepsWhatTheHooksReported(t *testing.T) {
 		status.PersistOpen(sid, "working", "")
 		status.PersistTurnEnd(sid, "idle")
 	}
+	// endedAs is a turn's prompt hook and Stop, under the turn's id.
+	endedAs := func(sid, turn string) {
+		status.PersistOpen(sid, "working", turn)
+		status.PersistTurnEndFor(sid, "idle", "", turn)
+	}
 	for _, tc := range []struct {
 		name   string
 		before func(sid string)
@@ -65,6 +70,23 @@ func TestInitialPromptKeepsWhatTheHooksReported(t *testing.T) {
 				status.PersistTurnEnd(sid, "idle")
 				ended(sid)
 			}},
+		// #6452: an Esc fires no Stop, so the earlier turn's working stays. The new prompt's
+		// hook names another turn, and its end is the new turn's own, also when a sender's
+		// optimistic working had replaced the earlier turn's id.
+		{name: "interrupted turn then a new one ended", want: "idle", kept: true,
+			before: func(sid string) { status.PersistOpen(sid, "working", "t1") },
+			report: func(sid string) { endedAs(sid, "t2") }},
+		{name: "interrupted turn under an optimistic working then a new one ended", want: "idle", kept: true,
+			before: func(sid string) {
+				status.PersistOpen(sid, "working", "t1")
+				status.PersistRev(sid, "working")
+			},
+			report: func(sid string) { endedAs(sid, "t2") }},
+		// Control: claude fires the prompt hook of a queued prompt inside the running turn, under
+		// that turn's id; the end that follows is the running turn's.
+		{name: "queued prompt in a running turn", want: "working", marked: true,
+			before: func(sid string) { status.PersistOpen(sid, "working", "p1") },
+			report: func(sid string) { endedAs(sid, "p1") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, m, sid, _ := ocSession(t, "oc_initial_"+strings.ReplaceAll(tc.name, " ", "_"))
