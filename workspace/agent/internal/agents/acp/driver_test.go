@@ -213,6 +213,46 @@ func TestSendCompletesTurn(t *testing.T) {
 	expectNoPrompt(t, h, f) // a duplicate ClientMessageID must not start a turn
 }
 
+func TestPromptUsageFromResult(t *testing.T) {
+	const meta = `{"modelId":"grok-4.7","inputTokens":12,"outputTokens":3,"usage":{"numTurns":1}}`
+	for _, tc := range []struct {
+		name, result string
+		state        agents.TurnState
+		wantMeta     string
+	}{
+		{"completed", `{"stopReason":"end_turn","_meta":` + meta + `}`, agents.TurnCompleted, meta},
+		{"cancelled", `{"stopReason":"cancelled","_meta":` + meta + `}`, agents.TurnCancelled, meta},
+		{"absent", `{"stopReason":"end_turn"}`, agents.TurnCompleted, ""},
+		{"null", `{"stopReason":"end_turn","_meta":null}`, agents.TurnCompleted, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, f := newTestHandle(t)
+			var gotSID string
+			var usage []string
+			h.hooks.OnPromptUsage = func(sid string, meta json.RawMessage) {
+				gotSID = sid
+				usage = append(usage, string(meta))
+			}
+			if err := h.Send(agents.TurnInput{Prompt: "hi", ClientMessageID: "m1"}); err != nil {
+				t.Fatal(err)
+			}
+			id := expectPrompt(t, f, "hi")
+			f.reply(id, json.RawMessage(tc.result))
+			waitPumpIdle(t, h)
+			if got := h.TurnState(); got != tc.state {
+				t.Errorf("turn state = %s, want %s", got, tc.state)
+			}
+			if tc.wantMeta == "" {
+				if len(usage) != 0 {
+					t.Errorf("unexpected usage callback: %v", usage)
+				}
+			} else if gotSID != "sess-1" || len(usage) != 1 || usage[0] != tc.wantMeta {
+				t.Errorf("usage for %q = %v, want %s for sess-1", gotSID, usage, tc.wantMeta)
+			}
+		})
+	}
+}
+
 func TestSteerQueuesBehindRunning(t *testing.T) {
 	h, f := newTestHandle(t)
 	_ = h.Send(agents.TurnInput{Prompt: "one", ClientMessageID: "m1"})
@@ -362,6 +402,66 @@ func TestPermissionInteractionRoundTrip(t *testing.T) {
 	waitState(t, h, agents.TurnCompleted)
 	if snap, _ := h.Snapshot(); snap.Interaction != nil {
 		t.Fatalf("interaction not cleared: %+v", snap.Interaction)
+	}
+}
+
+func TestImplicitPermissionSelectsOnce(t *testing.T) {
+	grokOptions := json.RawMessage(`[
+		{"optionId":"always-allow","kind":"allow_always","name":"Always allow"},
+		{"optionId":"allow-once","kind":"allow_once","name":"Allow once"},
+		{"optionId":"reject-always","kind":"reject_always","name":"Always reject"},
+		{"optionId":"reject-once","kind":"reject_once","name":"Reject once"}
+	]`)
+	for _, tc := range []struct {
+		name     string
+		decision agents.Decision
+		options  json.RawMessage
+		want     string
+		wantErr  bool
+	}{
+		{"allow", agents.DecisionAllow, grokOptions, "allow-once", false},
+		{"deny", agents.DecisionDeny, grokOptions, "reject-once", false},
+		{"legacy", agents.DecisionAllow, json.RawMessage(`[{"optionId":"legacy-allow"}]`), "legacy-allow", false},
+		{"no once-only deny", agents.DecisionDeny, json.RawMessage(`[{"optionId":"reject-always","kind":"reject_always"}]`), "", false},
+		{"no once-only allow", agents.DecisionAllow, json.RawMessage(`[{"optionId":"always-allow","kind":"allow_always"}]`), "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, f := newTestHandle(t)
+			f.send(map[string]any{"jsonrpc": "2.0", "id": 0, "method": "session/request_permission", "params": map[string]any{
+				"toolCall": map[string]any{"toolCallId": "t9", "title": "Run echo", "rawInput": map[string]any{"command": "echo hi"}},
+				"options":  tc.options,
+			}})
+			waitState(t, h, agents.TurnWaitingInteraction)
+			err := h.Respond(agents.InteractionReply{ID: "t9", Decision: tc.decision})
+			if tc.wantErr {
+				if err == nil || h.TurnState() != agents.TurnWaitingInteraction {
+					t.Fatalf("Respond returned %v, state = %s, want an error with the request still pending", err, h.TurnState())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reply struct {
+				Result struct {
+					Outcome struct {
+						Outcome  string `json:"outcome"`
+						OptionID string `json:"optionId"`
+					} `json:"outcome"`
+				} `json:"result"`
+			}
+			raw := <-f.gotResp
+			if err := json.Unmarshal(raw, &reply); err != nil {
+				t.Fatal(err)
+			}
+			wantOutcome := "selected"
+			if tc.want == "" {
+				wantOutcome = "cancelled"
+			}
+			if got := reply.Result.Outcome; got.Outcome != wantOutcome || got.OptionID != tc.want {
+				t.Fatalf("response = %s, want %s with option %q", raw, wantOutcome, tc.want)
+			}
+		})
 	}
 }
 

@@ -2,7 +2,7 @@
 
 [English](0153-grok-agent-kind.md) | 日本語
 
-- 状態: **提案中**（2026-12-19）。Track 0（unified 2.0.15）と pre-ADR チェックリスト（unified 2.0.21、両経路での実 Free プラン grok-4.7 ターン）はどちらも合格。種別の実装はまだ無く、採択後に #6110 の下で着手する。
+- 状態: **採択済み**（2026-12-19 に提案、2026-12-20 に採択）。Track 0（unified 2.0.15）と pre-ADR チェックリスト（unified 2.0.21、両経路での実 Free プラン grok-4.7 ターン）はどちらも合格。実装は #6110 で追跡する。
 - Follow-ups: #6110（umbrella＋実装）、#6130（arm64＋root 所有初回起動）、#6569（xAI OAuth ログイン経路、未測定）
 - 関連: [0023](0023-cursor-agent-kind.ja.md)（cursor — 最も近い surface・本件のテンプレ）、[0019](0019-copilot-agent-kind.ja.md)（copilot — 共有 ACP driver の最初の種別）、[0015](0015-agent-managed-driver.ja.md)（managed driver 抽象）。
 
