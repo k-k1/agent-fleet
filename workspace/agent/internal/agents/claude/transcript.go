@@ -126,7 +126,7 @@ func SubagentTurns(paths []string) ([]transcript.Turn, error) {
 	if len(copies) > 1 {
 		lines = mergeCopies(copies)
 	}
-	turns := collectTurns(lines, 0, len(lines), false, false, nil)
+	turns := collectTurns(lines, 0, len(lines), false, false, false, nil)
 	for i := range turns {
 		turns[i].Sidechain = true // an agent's context is its own, never the session's fill
 	}
@@ -501,27 +501,27 @@ func MessageTextFrom(lines [][]byte, start time.Time) (string, bool) {
 // Console reconciles that from the whole-transcript CollectInteractionAnswers map, which
 // the /messages handler sends alongside these turns and patches on by qid.
 func CollectTurns(lines [][]byte, lo, hi int) []transcript.Turn {
-	return collectTurns(lines, lo, hi, false, true, RewoundPrompts(lines))
+	return collectTurns(lines, lo, hi, false, true, false, RewoundPrompts(lines))
 }
 
 // CollectTurnsHiding is CollectTurns for a caller that already holds RewoundPrompts(lines),
 // which is a pass over the whole file.
 func CollectTurnsHiding(lines [][]byte, lo, hi int, rewound map[int]int) []transcript.Turn {
-	return collectTurns(lines, lo, hi, false, true, rewound)
+	return collectTurns(lines, lo, hi, false, true, true, rewound)
 }
 
 // CollectTurnsUncapped is CollectTurnsHiding without the 1 MiB cap on a window: every line of
 // [lo,hi) is read, so a caller that reports lo as the window's first line never skips a line
 // between it and the turns it returns. For a caller that slims the turns itself.
 func CollectTurnsUncapped(lines [][]byte, lo, hi int, rewound map[int]int) []transcript.Turn {
-	return collectTurns(lines, lo, hi, false, false, rewound)
+	return collectTurns(lines, lo, hi, false, false, false, rewound)
 }
 
 // CollectAllTurns is CollectTurns over the whole file for an export (#2183): no 1 MiB cap,
 // which would silently drop the oldest turns, and every tool call carries its result as
 // Output. The mirror never shows ordinary tool results, so only this path pays for them.
 func CollectAllTurns(lines [][]byte) []transcript.Turn {
-	return collectTurns(lines, 0, len(lines), true, false, RewoundPrompts(lines))
+	return collectTurns(lines, 0, len(lines), true, false, false, RewoundPrompts(lines))
 }
 
 // CollectUsageTurns is the turn list for token accounting (budget, get_session_usage, the
@@ -558,7 +558,11 @@ func CollectUsageTurns(lines [][]byte) []transcript.Turn {
 
 // all attaches every tool call's result as Output; capped stops at 1 MiB of text, newest kept.
 // The prompts in rewound (RewoundPrompts) are left out.
-func collectTurns(lines [][]byte, lo, hi int, all, capped bool, rewound map[int]int) []transcript.Turn {
+//
+// keepOpenPlans leaves a plan block that has neither a body nor a result as it is, for a caller that
+// settles it against the whole transcript (SettleBodilessPlans). Every other caller shows it as the
+// ExitPlanMode tool line it used to be: a block with nothing to show is worse than no block.
+func collectTurns(lines [][]byte, lo, hi int, all, capped, keepOpenPlans bool, rewound map[int]int) []transcript.Turn {
 	if lo < 0 {
 		lo = 0
 	}
@@ -603,6 +607,9 @@ func collectTurns(lines [][]byte, lo, hi int, all, capped bool, rewound map[int]
 					t.Parts[pi].Answer = planAnswerHead(a.Text) // drop the plan body the approval result repeats in full
 					if t.Parts[pi].Plan == "" {
 						t.Parts[pi].Plan = a.plan
+					}
+					if t.Parts[pi].Plan == "" && t.Parts[pi].Answer == "" && !keepOpenPlans {
+						t.Parts[pi] = bodilessPlanTrace(t.Parts[pi].QID)
 					}
 				}
 				if t.Parts[pi].Kind == "question" {
@@ -1078,10 +1085,28 @@ func collectAnswers(lines [][]byte) map[string]InteractionAnswer {
 		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
 			continue
 		}
-		plan := toolUseResultPlan(ln)
+		// toolUseResult belongs to the record, not to one of its results: it is read only when the
+		// record has a single result to give it to.
+		results := 0
 		for _, b := range blocks {
 			if b.Type == "tool_result" && b.ToolUseID != "" {
-				if t := contentText(b.Content); t != "" {
+				results++
+			}
+		}
+		recordPlan := ""
+		if results == 1 {
+			recordPlan = toolUseResultPlan(ln)
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_result" && b.ToolUseID != "" {
+				t := contentText(b.Content)
+				// The approval result repeats the plan under a header, which is the body's second
+				// source for a record that has no structured one.
+				plan := recordPlan
+				if plan == "" {
+					plan = planBodyFromResult(t)
+				}
+				if t != "" {
 					out[b.ToolUseID] = InteractionAnswer{Text: t, Declined: isDeclinedAnswer(t, b.IsError), plan: plan}
 				} else if plan != "" {
 					out[b.ToolUseID] = InteractionAnswer{plan: plan}
@@ -1090,6 +1115,89 @@ func collectAnswers(lines [][]byte) map[string]InteractionAnswer {
 		}
 	}
 	return out
+}
+
+// planBodyFromResult is the plan Markdown an approval result carries under its header (the text
+// planAnswerHead cuts off), "" when it carries none.
+func planBodyFromResult(s string) string {
+	if m := planBodyMarker.FindStringIndex(s); m != nil {
+		return strings.TrimSpace(s[m[1]:])
+	}
+	return ""
+}
+
+// bodilessPlanTrace is the tool line an ExitPlanMode call is shown as when it has no plan block to
+// be: the call is not decided and no plan text is known.
+func bodilessPlanTrace(id string) transcript.Part {
+	return transcript.Part{Kind: "tool", Tool: "ExitPlanMode", Info: toolInfo("ExitPlanMode", json.RawMessage(`{}`)), CallID: id}
+}
+
+// SettleBodilessPlans finishes what collectTurns left open for the plan blocks whose call was
+// recorded with no plan (CollectTurnsHiding): it reads lines, the whole transcript, where the window
+// held neither the result nor, on a backward page, anything after the call.
+//
+//   - a result with a plan: the block gets its body and its verdict;
+//   - a result without one: the block stays, with its verdict alone;
+//   - no result and the call still open (PlanCall): the block is taken out, since the pending card is
+//     the one to show, and the cursor must be held at its line while the window reaches the newest
+//     line (hold >= 0), so the turn comes back with its result. Without the hold a poll that ends
+//     before the decision moves past the call and the later one starts at the result line;
+//   - no result and the call closed without one (a claude that ended with the dialog open): the tool
+//     line it used to be.
+//
+// It reads nothing when no block needs it.
+func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int) ([]transcript.Turn, int) {
+	need := func(p transcript.Part) bool { return p.Kind == "plan" && p.Plan == "" && p.QID != "" }
+	found := false
+	for _, t := range turns {
+		for _, p := range t.Parts {
+			found = found || need(p)
+		}
+	}
+	if !found {
+		return turns, -1
+	}
+	answers := collectAnswers(lines)
+	hold := -1
+	out := make([]transcript.Turn, 0, len(turns))
+	for _, t := range turns {
+		parts := make([]transcript.Part, 0, len(t.Parts))
+		withheld := false
+		for _, p := range t.Parts {
+			if !need(p) {
+				parts = append(parts, p)
+				continue
+			}
+			a := answers[p.QID]
+			switch {
+			case a.plan != "":
+				p.Plan = a.plan
+				p.Answer = planAnswerHead(a.Text)
+			case a.Text != "":
+				p.Answer = planAnswerHead(a.Text)
+			default:
+				c := PlanCall{ID: p.QID}
+				for _, ln := range lines {
+					c.Add(ln)
+				}
+				if c.seen && !c.Closed {
+					withheld = true
+					if hi == len(lines) && (hold < 0 || t.Idx < hold) {
+						hold = t.Idx
+					}
+					continue
+				}
+				p = bodilessPlanTrace(p.QID)
+			}
+			parts = append(parts, p)
+		}
+		if withheld && len(parts) == 0 {
+			continue // the call was the whole message: no empty bubble where the card will come
+		}
+		t.Parts = parts
+		out = append(out, t)
+	}
+	return out, hold
 }
 
 // toolUseResultPlan is the plan body in a result record's top-level toolUseResult, "" when the

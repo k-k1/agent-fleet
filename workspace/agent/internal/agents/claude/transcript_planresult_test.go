@@ -44,14 +44,125 @@ func TestPlanFromToolUseResultWhenInputIsEmpty(t *testing.T) {
 	}
 }
 
-// Before the decision the call has no result: the block exists (so a pending card can be matched
-// to it by id and the cursor held) and has no body yet.
-func TestPlanWithoutInputOrResultIsAnEmptyBlock(t *testing.T) {
+// A call with no plan and no result is the tool line it used to be for every reader but the live
+// /messages one, which settles it against the whole file (SettleBodilessPlans) and asks for it to
+// be kept open.
+func TestPlanWithoutInputOrResultIsAToolLine(t *testing.T) {
 	lines := [][]byte{[]byte(planResultCall)}
-	p := planPartOf(t, CollectTurns(lines, 0, len(lines)))
-	if p.Plan != "" || p.Answer != "" || p.QID != "p1" {
-		t.Errorf("plan part = %+v, want an open block with the call's id and no body", p)
+	for _, tn := range CollectTurns(lines, 0, len(lines)) {
+		for _, p := range tn.Parts {
+			if p.Kind == "plan" {
+				t.Fatalf("an undecided call with no plan is a plan block: %+v", p)
+			}
+		}
 	}
+	turns := CollectAllTurns(lines)
+	if len(turns) != 1 || len(turns[0].Parts) != 1 || turns[0].Parts[0].Kind != "tool" ||
+		turns[0].Parts[0].Tool != "ExitPlanMode" || turns[0].Parts[0].CallID != "p1" {
+		t.Errorf("turns = %+v, want the ExitPlanMode tool line", turns)
+	}
+}
+
+// The approval result repeats the plan under its header, which is where a record with no structured
+// plan keeps it. Reading it keeps the body in a full export.
+func TestPlanFromTheApprovalTextWhenNoStructuredPlan(t *testing.T) {
+	answer := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p1","content":"User has approved your plan.\n\n## Approved Plan:\n# The plan\n- one"}]}}`
+	lines := [][]byte{[]byte(planResultCall), []byte(answer)}
+	p := planPartOf(t, CollectAllTurns(lines))
+	if p.Plan != "# The plan\n- one" || p.Answer != "User has approved your plan." {
+		t.Errorf("plan part = %+v", p)
+	}
+}
+
+// toolUseResult belongs to the record. With two results in it, it cannot say whose plan it holds.
+func TestPlanFromToolUseResultNeedsASingleResult(t *testing.T) {
+	two := `{"type":"user","message":{"content":[` +
+		`{"type":"tool_result","tool_use_id":"p1","content":"User has approved your plan."},` +
+		`{"type":"tool_result","tool_use_id":"p2","content":"User has approved your plan."}]},` +
+		`"toolUseResult":{"plan":"# Whose?"}}`
+	calls := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p1","name":"ExitPlanMode","input":{}},{"type":"tool_use","id":"p2","name":"ExitPlanMode","input":{}}]}}`
+	lines := [][]byte{[]byte(calls), []byte(two)}
+	for _, tn := range CollectTurns(lines, 0, len(lines)) {
+		for _, p := range tn.Parts {
+			if p.Kind == "plan" && p.Plan != "" {
+				t.Errorf("a plan was given to %s from a record with two results: %+v", p.QID, p)
+			}
+		}
+	}
+}
+
+func TestSettleBodilessPlans(t *testing.T) {
+	const (
+		prompt = `{"type":"user","message":{"content":"plan it"}}`
+		next   = `{"type":"user","message":{"content":"never mind"}}`
+	)
+	keep := func(lines []string) [][]byte {
+		var out [][]byte
+		for _, l := range lines {
+			out = append(out, []byte(l))
+		}
+		return out
+	}
+	settle := func(all []string, lo, hi int) ([]transcript.Turn, int) {
+		lines := keep(all)
+		turns := CollectTurnsHiding(lines, lo, hi, nil)
+		return SettleBodilessPlans(turns, lines, hi)
+	}
+	partsOf := func(turns []transcript.Turn, kind string) (n int) {
+		for _, tn := range turns {
+			for _, p := range tn.Parts {
+				if p.Kind == kind {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	t.Run("result outside the window", func(t *testing.T) {
+		all := []string{prompt, planResultCall, planResultAnswer}
+		turns, hold := settle(all, 1, 2)
+		p := planPartOf(t, turns)
+		if p.Plan != "# The plan\n- one" || !strings.HasPrefix(p.Answer, "User has approved") || hold != -1 {
+			t.Errorf("part = %+v, hold = %d", p, hold)
+		}
+	})
+	t.Run("open call is withheld and held", func(t *testing.T) {
+		all := []string{prompt, planResultCall}
+		turns, hold := settle(all, 0, 2)
+		if partsOf(turns, "plan")+partsOf(turns, "tool") != 0 || hold != 1 {
+			t.Errorf("turns = %+v, hold = %d, want nothing of the call and the cursor held at 1", turns, hold)
+		}
+		// A window that does not reach the newest line withholds it but cannot hold anything.
+		turns, hold = settle(append(all, `{"type":"assistant","message":{"content":[{"type":"text","text":"waiting"}]}}`), 0, 2)
+		if partsOf(turns, "plan")+partsOf(turns, "tool") != 0 || hold != -1 {
+			t.Errorf("window short of the end: turns = %+v, hold = %d", turns, hold)
+		}
+	})
+	t.Run("closed without a result is a tool line", func(t *testing.T) {
+		turns, hold := settle([]string{prompt, planResultCall, next}, 0, 3)
+		if partsOf(turns, "plan") != 0 || partsOf(turns, "tool") != 1 || hold != -1 {
+			t.Errorf("turns = %+v, hold = %d", turns, hold)
+		}
+	})
+	t.Run("a verdict without a plan keeps the card", func(t *testing.T) {
+		rejected := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p1","is_error":true,"content":"The user doesn't want to proceed with this tool use. The tool use was rejected."}]},"toolUseResult":"Error: rejected"}`
+		turns, hold := settle([]string{prompt, planResultCall, rejected}, 0, 3)
+		p := planPartOf(t, turns)
+		if p.Plan != "" || p.Answer == "" || hold != -1 {
+			t.Errorf("part = %+v, hold = %d", p, hold)
+		}
+	})
+	t.Run("nothing to settle reads nothing", func(t *testing.T) {
+		withPlan := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p9","name":"ExitPlanMode","input":{"plan":"# Own"}}]}}`
+		lines := keep([]string{prompt, withPlan})
+		turns := CollectTurnsHiding(lines, 0, 2, nil)
+		// Lines that are not even JSON would fail any read of them.
+		got, hold := SettleBodilessPlans(turns, [][]byte{[]byte("not json")}, 2)
+		if hold != -1 || planPartOf(t, got).Plan != "# Own" {
+			t.Errorf("got %+v, hold = %d", got, hold)
+		}
+	})
 }
 
 // A rejection's toolUseResult is not an object (here a string), and a call with no id cannot be
@@ -97,6 +208,9 @@ func TestInteractionAnswersCarryNoPlanBody(t *testing.T) {
 	b, err := json.Marshal(CollectInteractionAnswers(lines))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "User has approved your plan.") {
+		t.Fatalf("answers lost the verdict: %s", b)
 	}
 	if strings.Contains(string(b), "The plan") {
 		t.Errorf("answers carry the plan body: %s", b)

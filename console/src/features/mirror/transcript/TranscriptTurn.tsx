@@ -361,8 +361,10 @@ function TranscriptTurnImpl({
           answered={!!item.p.answer}
           outcome={item.p.answer}
           forceRejected={caps.isRejectedPlan ? caps.isRejectedPlan(item.p.plan || "") : false}
-          onOpen={caps.openPlan ? () => caps.openPlan!(item.p.plan || "") : undefined}
-          onSendComments={caps.sendPlanComments ? () => caps.sendPlanComments!(item.p.plan || "") : undefined}
+          onOpen={caps.openPlan && item.p.plan?.trim() ? () => caps.openPlan!(item.p.plan || "") : undefined}
+          onSendComments={
+            caps.sendPlanComments && item.p.plan?.trim() ? () => caps.sendPlanComments!(item.p.plan || "") : undefined
+          }
           sendDisabled={caps.planSendDisabled}
           previewLinks={caps.previewLinks}
         />
