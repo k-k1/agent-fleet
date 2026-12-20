@@ -3,7 +3,7 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
-## [0.59.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.59.0) — 2026-12-19
+## [0.59.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.59.0) — 2026-12-20
 
 Members can now reach their own workspace over SSH from their computer, with `ssh`, `sftp`, Claude Code Desktop or Codex Desktop, once the deployment and the tenant turn the preview on. Plan buttons in Discord and Slack decide only the plan they were posted for, and several Terminal (CLI) sends that could be lost are now delivered or refused with the reason.
 

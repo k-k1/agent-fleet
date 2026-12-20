@@ -3,7 +3,7 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
-## [0.59.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.59.0) — 2026-12-19
+## [0.59.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.59.0) — 2026-12-20
 
 デプロイメントとテナントでプレビュー機能を有効にすると、メンバーは自分のパソコンから `ssh`・`sftp`・Claude Code Desktop・Codex Desktop で自分のワークスペースに SSH で接続できるようになりました。Discord と Slack の計画のボタンは一緒に届いた計画にだけ効くようになり、ターミナル（CLI）で失われることがあった送信は、届けるか、理由を添えて拒否するようになりました。
 

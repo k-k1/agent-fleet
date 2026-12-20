@@ -13,7 +13,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
-## [0.59.0](0.59.0.md) — 2026-12-19
+## [0.59.0](0.59.0.md) — 2026-12-20
 
 **CLI pins** — Claude Code 2.1.353 / OpenCode 2.6.5 / Codex 0.179.0 / Copilot 1.0.129 / Antigravity 1.6.1 / Kiro 3.13.0 / Muse 1.5.1-R11278.1
 
