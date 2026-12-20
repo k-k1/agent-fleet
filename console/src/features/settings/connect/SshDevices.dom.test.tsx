@@ -175,6 +175,8 @@ describe("Install the helper", () => {
   const tabs = () => Array.from(host.querySelectorAll<HTMLButtonElement>("[role=tab]"));
   const selected = () => tabs().filter((t) => t.getAttribute("aria-selected") === "true").map((t) => t.textContent);
   const box = () => host.querySelector<HTMLTextAreaElement>("textarea[readonly]")!;
+  const loginBoxes = () => Array.from(host.querySelectorAll<HTMLTextAreaElement>("textarea[readonly]")).slice(1);
+  const buttonNamed = (name: string) => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === name)!;
   const writeText = vi.fn();
   const platform = (p: string) => vi.spyOn(navigator, "platform", "get").mockReturnValue(p);
   beforeEach(() => {
@@ -189,6 +191,8 @@ describe("Install the helper", () => {
 
   const UNIX = `curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -fsSL ${PROJECT_CHANNEL}/install.sh | sh`;
   const WINDOWS = `irm ${PROJECT_CHANNEL}/install.ps1 | iex`;
+  const UNIX_LOGIN = `"$HOME/.local/bin/af-ssh-helper" login '${ORIGIN}'`;
+  const WINDOWS_LOGIN = `& "$env:LOCALAPPDATA\\af-ssh-helper\\bin\\af-ssh-helper.exe" login '${ORIGIN}'`;
 
   it("offers both OS families and shows the macOS/Linux command first when the platform is unknown", async () => {
     platform("MacIntel");
@@ -239,19 +243,85 @@ describe("Install the helper", () => {
     expect(box().value).toBe("irm https://mirror.example/ssh-helper/install.ps1 | iex");
     expect(host.textContent).not.toContain("agent-fleet-dist");
   });
-  it("tells where to run it and what comes next, with this Console's own address, and links the guide", async () => {
+  it("tells where to run it, and links the guide", async () => {
     await mount();
-    expect(host.textContent).toContain("on the computer you are sitting at");
-    expect(host.querySelector("code")!.textContent).toBe(`af-ssh-helper login '${ORIGIN}'`);
+    expect(host.textContent).toContain("on the computer you are sitting at, not in a remote shell.");
+    // The sentence no longer carries the command: it is in its own box.
+    expect(host.querySelector("code")).toBeNull();
+    expect(host.textContent).not.toContain("af-ssh-helper login");
     const link = host.querySelector<HTMLAnchorElement>("a[href*='user/workspace/ssh']")!;
     expect(link.getAttribute("href")).toBe("https://agent-fleet.org/docs/user/workspace/ssh/");
     expect(link.target).toBe("_blank");
+  });
+  it("shows the sign-in command in its own box, with this Console's own address, under the install box", async () => {
+    platform("MacIntel");
+    await mount();
+    expect(loginBoxes()).toHaveLength(1);
+    expect(loginBoxes()[0]!.value).toBe(UNIX_LOGIN);
+    expect(loginBoxes()[0]!.readOnly).toBe(true);
+    expect(loginBoxes()[0]!.getAttribute("aria-label")).toBe("Sign-in command");
+    expect(host.textContent).toContain("The next step is to sign in");
+  });
+  it("switches the install box and the sign-in box together with the OS tab", async () => {
+    platform("MacIntel");
+    await mount();
+    expect([box().value, loginBoxes()[0]!.value]).toEqual([UNIX, UNIX_LOGIN]);
+    await click(tabs()[1]!);
+    expect([box().value, loginBoxes()[0]!.value]).toEqual([WINDOWS, WINDOWS_LOGIN]);
+    await click(tabs()[0]!);
+    expect([box().value, loginBoxes()[0]!.value]).toEqual([UNIX, UNIX_LOGIN]);
+    // Still one install box and one sign-in box; a tab switch adds and removes nothing.
+    expect(host.querySelectorAll("textarea[readonly]")).toHaveLength(2);
+  });
+  it("starts both boxes on Windows on a Windows browser", async () => {
+    platform("Win32");
+    await mount();
+    expect([box().value, loginBoxes()[0]!.value]).toEqual([WINDOWS, WINDOWS_LOGIN]);
+  });
+  it("copies exactly the text of the box whose button is pressed, for the tab that is chosen", async () => {
+    platform("MacIntel");
+    await mount();
+    await click(buttonNamed("Copy sign-in command"));
+    expect(writeText).toHaveBeenLastCalledWith(UNIX_LOGIN);
+    expect(toast).toHaveBeenLastCalledWith("Sign-in command copied.");
+    await click(buttonNamed("Copy command"));
+    expect(writeText).toHaveBeenLastCalledWith(UNIX);
+    expect(toast).toHaveBeenLastCalledWith("Command copied.");
+    await click(tabs()[1]!);
+    await click(buttonNamed("Copy sign-in command"));
+    expect(writeText).toHaveBeenLastCalledWith(WINDOWS_LOGIN);
+    await click(buttonNamed("Copy command"));
+    expect(writeText).toHaveBeenLastCalledWith(WINDOWS);
+    expect(writeText).toHaveBeenCalledTimes(4);
+  });
+  it("says so when the clipboard refuses the sign-in command, or is absent", async () => {
+    writeText.mockRejectedValue(new Error("denied"));
+    await mount();
+    await click(buttonNamed("Copy sign-in command"));
+    expect(toast).toHaveBeenCalledWith("Failed to copy");
+    expect(toast).not.toHaveBeenCalledWith("Sign-in command copied.");
+    toast.mockClear();
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    await click(buttonNamed("Copy sign-in command"));
+    expect(toast).toHaveBeenCalledWith("Failed to copy");
+  });
+  it("speaks Japanese in the sign-in box too", async () => {
+    setLocale("ja");
+    platform("MacIntel");
+    await mount();
+    expect(loginBoxes()[0]!.getAttribute("aria-label")).toBe("サインインコマンド");
+    await click(buttonNamed("サインインコマンドをコピー"));
+    expect(writeText).toHaveBeenLastCalledWith(UNIX_LOGIN);
+    expect(toast).toHaveBeenLastCalledWith("サインインコマンドをコピーしました。");
   });
   it("names no login command, only the guide, for an origin a shell cannot take as it is", async () => {
     for (const origin of ["http://localhost:3000", "https://[1:2:3]", "https://127.1", "https://af.example.com:99999"]) {
       stubOrigin(origin);
       await mount();
       expect(host.querySelector("code")).toBeNull();
+      // No sign-in box and no copy button for it: only the install box remains.
+      expect(host.querySelectorAll("textarea[readonly]")).toHaveLength(1);
+      expect(Array.from(host.querySelectorAll("button")).some((b) => b.textContent === "Copy sign-in command")).toBe(false);
       expect(host.textContent).toContain("followed by the address of this Console");
       expect(host.textContent).not.toContain(origin);
       expect(host.querySelector("a[href*='user/workspace/ssh']")).not.toBeNull();
@@ -263,7 +333,7 @@ describe("Install the helper", () => {
   it("writes an IPv6 origin, in single quotes, as the login command", async () => {
     stubOrigin("https://[2001:db8::1]:8443");
     await mount();
-    expect(host.querySelector("code")!.textContent).toBe("af-ssh-helper login 'https://[2001:db8::1]:8443'");
+    expect(loginBoxes()[0]!.value).toBe(`"$HOME/.local/bin/af-ssh-helper" login 'https://[2001:db8::1]:8443'`);
     expect(host.textContent).not.toContain("followed by the address of this Console");
   });
   it("is Japanese in the Japanese Console", async () => {
@@ -271,7 +341,7 @@ describe("Install the helper", () => {
     await mount();
     expect(host.textContent).toContain("ヘルパーのインストール");
     expect(host.textContent).toContain("コマンドをコピー");
-    expect(host.querySelector("code")!.textContent).toBe(`af-ssh-helper login '${ORIGIN}'`);
+    expect(loginBoxes()[0]!.value).toBe(UNIX_LOGIN);
     expect(host.querySelector<HTMLAnchorElement>("a[href*='user/workspace/ssh']")!.getAttribute("href")).toBe(
       "https://agent-fleet.org/docs/ja/user/workspace/ssh/");
   });

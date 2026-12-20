@@ -133,3 +133,23 @@ own release and say so (`<RELEASE_URL>` is `.../download/ssh-helper-v<version>`)
 ```
 af-ssh-helper login <URL of your Agent Fleet>
 ```
+
+That is the form once `af-ssh-helper` is on your `PATH`. The installers do not change `PATH`
+unless asked, so when the install directory is not on it, their "Next:" line names the helper by
+its full path. The Console cannot see your `PATH`, so it always names the helper by its path in
+the default install directory (with a different `AF_SSH_HELPER_DIR`, the installer's own "Next:"
+line is the one to follow), and it writes the address of the Console, `<ORIGIN>`, in single
+quotes. The Console's sign-in boxes are these two commands, and `sshInstall.test.ts` fails when
+they differ.
+
+### macOS and Linux
+
+```sh
+"$HOME/.local/bin/af-ssh-helper" login '<ORIGIN>'
+```
+
+### Windows (Windows PowerShell 5.1 and PowerShell 7)
+
+```powershell
+& "$env:LOCALAPPDATA\af-ssh-helper\bin\af-ssh-helper.exe" login '<ORIGIN>'
+```
