@@ -1400,6 +1400,33 @@ describe("WorkItemsSection", () => {
     const oneIntent = async (modal: Element) =>
       act(async () => [...modal.querySelectorAll<HTMLInputElement>('.wi-qchecks input[type="checkbox"]')].find((c) => c.checked)!.click());
 
+    it("requires a successful list read before adding with a changed label after a lost answer", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      await oneIntent(modal);
+      await act(async () => typeInto(labelField(modal), "A"));
+      workItemQueryCreate.mockRejectedValueOnce(new Error("lost add answer"));
+      workItemList.mockRejectedValueOnce(new Error("lost list answer"));
+      await press(modal);
+
+      await act(async () => typeInto(labelField(modal), ""));
+      workItemList.mockResolvedValueOnce({ error: { code: "unavailable", message: "Try again" } });
+      await press(modal);
+      expect(addButton(modal).textContent).toBe(t("wi.query_reload"));
+      expect(sent()).toEqual([review]);
+
+      workItemList.mockResolvedValue(listed(saved("n1", review, { label: "A" })));
+      await press(modal);
+      expect(addButton(modal).textContent).toBe(t("wi.add_query"));
+      expect(sent()).toEqual([review]);
+
+      // The preceding read put A in the new baseline. It cannot satisfy the unlabeled add.
+      workItemQueryCreate.mockRejectedValueOnce(new Error("lost add answer"));
+      await press(modal);
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n2"));
+      await press(modal);
+      expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { label: string }).label)).toEqual(["A", "", ""]);
+    });
+
     it("adds a query again, with its new label, when the label changed after a lost answer", async () => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
       await oneIntent(modal);

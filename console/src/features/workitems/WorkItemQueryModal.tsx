@@ -64,8 +64,8 @@ function useBranchPreview(template: string): string[] | null {
 interface Props {
   queries: WorkItemQuery[];
   onClose(): void;
-  /** Reads the saved queries again; settles once they are read. */
-  onChanged(): void | Promise<void>;
+  /** True when the saved queries were read and applied. */
+  onChanged(): Promise<boolean>;
   onSaved(): void;
 }
 
@@ -173,6 +173,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   const [query, setQuery] = useState(queries.length ? "" : DEFAULT_QUERY.github);
   const [repoHint, setRepoHint] = useState("");
   const [busy, setBusy] = useState(false);
+  const [needsRead, setNeedsRead] = useState(false);
   // An add that has not gone through yet: the settings it was pressed with, the rows there were
   // before it, and what it saved.
   const attempt = useRef<{ settings: string; before: Set<string>; saved: Set<string> } | null>(null);
@@ -288,9 +289,15 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   // The label applies only when adding one: two rows with the same name are indistinguishable, so
   // for several the CP's default (the query string itself) is used.
   const add = async () => {
-    if (!effQueries.length || busy) return;
+    if (busy || (!needsRead && !effQueries.length)) return;
     setBusy(true);
     try {
+      if (needsRead) {
+        // A new add must take its baseline from a render with the refreshed rows.
+        if (await onChanged()) setNeedsRead(false);
+        else toast(t("wi.load_failed"), { kind: "warn" });
+        return;
+      }
       const one = effQueries.length === 1;
       const labelSent = one ? label.trim() : "";
       const hintSent = forge ? "" : repoHint;
@@ -306,8 +313,8 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       // A row that turned up since is this press's own only when it also carries its working copy
       // and, if it sent a label, that label: an earlier add of the same query with other settings
       // can land late. An empty label is filled in by the server, so it is not compared; the row of
-      // an add whose answer arrived is known by id instead. (A press whose answer was lost has its
-      // row read before the next press can start, so that one is already among the rows there were.)
+      // an add whose answer arrived is known by id instead. If an answer was lost, the list must
+      // be read successfully before a new add can take its baseline.
       const mine = (s: WorkItemQuery, q: string) =>
         !at.before.has(s.id) &&
         !savedIds.current.has(s.id) &&
@@ -334,9 +341,12 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       }
       if (failed) {
         toast(failed, { kind: "warn" });
-        // No answer does not say the query was not saved; the list does, so the next press waits.
+        // A failed read leaves the old payload in place and cannot resolve a lost answer.
         const read = onChanged();
-        if (unknown) await read;
+        if (unknown) {
+          setNeedsRead(true);
+          if (await read) setNeedsRead(false);
+        }
         return;
       }
       attempt.current = null;
@@ -636,8 +646,8 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
               </select>
             </label>
           )}
-          <Button onClick={() => void add()} disabled={!effQueries.length || busy}>
-            {tr("wi.add_query")}
+          <Button onClick={() => void add()} disabled={busy || (!needsRead && !effQueries.length)}>
+            {tr(needsRead ? "wi.query_reload" : "wi.add_query")}
           </Button>
         </div>
       </div>
