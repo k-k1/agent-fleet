@@ -48,6 +48,8 @@ const { CleanupModal } = await import("./CleanupModal.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { setLocale } = await import("../../lib/i18n/index.ts");
+const { getTenant, setTenant } = await import("../../core/api/client.ts");
+const { useRepoJobsStore } = await import("../repos/jobs.ts");
 
 let host: HTMLDivElement;
 let root: Root;
@@ -104,7 +106,8 @@ beforeEach(() => {
   purgeStatus = 200;
   restoreStatus = 200;
   restoreBody = null;
-  fetchMock.mockClear();
+  fetchMock.mockReset();
+  useRepoJobsStore.getState().reset();
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -112,19 +115,72 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-it("refreshes repo jobs after deleting a worktree from Cleanup", async () => {
-  candidates = [
-    { type: "worktree", action: "delete_worktree", id: "app@a", repo: "app", safety: "safe", reason: "…" },
-  ];
-  await render();
-  await click(buttonByText("安全なものを一括削除"));
-  await click(document.querySelectorAll(".ui-confirm-actions button")[1]);
+describe("CleanupModal repo jobs", () => {
+  const worktree = (id: string) => ({
+    type: "worktree", action: "delete_worktree", id, repo: "app", safety: "safe", reason: "…",
+  });
+  const branch = { type: "branch", action: "delete_branch", id: "app", repo: "app", branch: "temp/x", safety: "safe", reason: "…" };
+  const renderDeletePrompt = async () => {
+    await render();
+    await click(buttonByText("安全なものを一括削除"));
+  };
+  const confirmDelete = () => click(document.querySelectorAll(".ui-confirm-actions button")[1]);
+  const repoRequests = () => fetchMock.mock.calls
+    .map(([url, opts]) => [new URL(url).pathname, opts?.method ?? "GET"])
+    .filter(([path]) => path.includes("/api/repo"));
 
-  const requests = fetchMock.mock.calls.map(([url, opts]) => [new URL(url).pathname, opts?.method ?? "GET"]);
-  expect(requests.filter(([path]) => path.includes("/api/repo"))).toEqual([
-    ["/api/repos/app%40a", "DELETE"],
-    ["/api/repo-jobs", "GET"],
-  ]);
+  it("requests fresh jobs after deleting a worktree while a poll is in flight", async () => {
+    candidates = [worktree("app@a")];
+    await renderDeletePrompt();
+    let answerPoll!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => { answerPoll = resolve; }));
+    const poll = useRepoJobsStore.getState().refresh();
+    await confirmDelete();
+    expect(repoRequests()).toEqual([
+      ["/api/repo-jobs", "GET"],
+      ["/api/repos/app%40a", "DELETE"],
+      ["/api/repo-jobs", "GET"],
+    ]);
+    answerPoll(Response.json({ jobs: [] }));
+    await poll;
+  });
+
+  it.each([
+    { rows: [branch], responses: [200], paths: ["/api/repos/app/branch"], refresh: false },
+    { rows: [worktree("app@a")], responses: [409], paths: ["/api/repos/app%40a"], refresh: false },
+    {
+      rows: [worktree("app@a"), worktree("app@b")],
+      responses: [200, 409],
+      paths: ["/api/repos/app%40a", "/api/repos/app%40b"],
+      refresh: true,
+    },
+  ])("refreshes after the batch only if a worktree deletion succeeded ($responses, $paths)", async ({ rows, responses, paths, refresh }) => {
+    candidates = rows;
+    await renderDeletePrompt();
+    for (const status of responses) fetchMock.mockResolvedValueOnce(new Response(null, { status }));
+    await confirmDelete();
+    const expected = paths.map((path) => [path, "DELETE"]);
+    if (refresh) expected.push(["/api/repo-jobs", "GET"]);
+    expect(repoRequests()).toEqual(expected);
+  });
+
+  it.each([true, false])("skips the job refresh if the tenant changed (before confirmation: %s)", async (beforeConfirm) => {
+    const tenant = getTenant();
+    candidates = [worktree("app@a")];
+    await renderDeletePrompt();
+    let answerDelete!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => { answerDelete = resolve; }));
+    try {
+      if (beforeConfirm) setTenant("another-workspace");
+      await confirmDelete();
+      expect(repoRequests()).toEqual([["/api/repos/app%40a", "DELETE"]]);
+      if (!beforeConfirm) setTenant("another-workspace");
+      await act(async () => answerDelete(new Response(null, { status: 200 })));
+      expect(repoRequests()).toEqual([["/api/repos/app%40a", "DELETE"]]);
+    } finally {
+      setTenant(tenant);
+    }
+  });
 });
 
 describe("CleanupModal cache section", () => {

@@ -118,16 +118,24 @@ describe("作業コピー削除モーダル", () => {
   it.each([true, false])("refreshes repo jobs only after a successful deletion (success: %s)", async (success) => {
     const pointerJob = { id: "pointers", kind: "git", name: "app@a", state: "incomplete", op: "worktree", startedAt: "" } as const;
     useRepoJobsStore.setState({ jobs: [pointerJob] });
+    let answerPoll!: (res: { jobs: readonly [typeof pointerJob] }) => void;
+    listRepoJobs.mockReturnValueOnce(new Promise((resolve) => { answerPoll = resolve; }));
+    const poll = useRepoJobsStore.getState().refresh();
     let completeDelete!: (res: ReturnType<typeof ok>) => void;
     raw.mockReturnValueOnce(new Promise<ReturnType<typeof ok>>((resolve) => { completeDelete = resolve; }));
 
     await render(node(repo("app@a")), []);
     await click(runButton());
     expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
-    expect(listRepoJobs).not.toHaveBeenCalled();
+    expect(listRepoJobs).toHaveBeenCalledTimes(1);
 
     await act(async () => completeDelete({ ...ok(), ok: success }));
-    expect(listRepoJobs).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(listRepoJobs).toHaveBeenCalledTimes(success ? 2 : 1);
+    expect(useRepoJobsStore.getState().jobs).toEqual(success ? [] : [pointerJob]);
+    await act(async () => {
+      answerPoll({ jobs: [pointerJob] });
+      await poll;
+    });
     expect(useRepoJobsStore.getState().jobs).toEqual(success ? [] : [pointerJob]);
   });
 
@@ -246,6 +254,7 @@ describe("作業コピー削除モーダル", () => {
       expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
       expect(closeSessionPanes).not.toHaveBeenCalled();
       expect(onClose).not.toHaveBeenCalled();
+      expect(listRepoJobs).not.toHaveBeenCalled();
     } finally {
       setTenant(tenant);
     }

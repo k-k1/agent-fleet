@@ -25,41 +25,73 @@ beforeAll(async () => {
 
 const job = (id: string) => ({ id, kind: "git" as const, name: id, state: "running" as const, startedAt: "" });
 
-it("refreshes past an in-flight poll after a mutation and ignores its stale response", async () => {
+beforeEach(() => {
   fetchMock.mockReset();
   useRepoJobsStore.getState().reset();
+  setTenant("alpha");
+});
+
+const deferFetch = () => {
+  let answer!: (response: Response) => void;
+  fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => { answer = resolve; }));
+  return answer;
+};
+const nextTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+it.each([true, false])("refreshes past an in-flight poll after a mutation (poll returns first: %s)", async (pollFirst) => {
   const pointers = { ...job("pointers"), state: "incomplete", op: "worktree" } as const;
   const unrelated = { ...job("other"), state: "failed" } as const;
   useRepoJobsStore.setState({ jobs: [pointers, unrelated] });
-  let answerPoll!: (r: Response) => void;
-  fetchMock.mockReturnValueOnce(new Promise<Response>((res) => { answerPoll = res; }));
-  fetchMock.mockResolvedValueOnce(json({ jobs: [unrelated] }));
+  const answerPoll = deferFetch();
+  const answerFresh = deferFetch();
   const poll = useRepoJobsStore.getState().refresh();
-
   const fresh = useRepoJobsStore.getState().refresh({ afterMutation: true });
   expect(fetchMock).toHaveBeenCalledTimes(2);
+
+  if (pollFirst) {
+    let pollSettled = false;
+    void poll.then(() => { pollSettled = true; });
+    answerPoll(json({ jobs: [pointers] }));
+    await nextTurn();
+    expect(pollSettled).toBe(false);
+    expect(useRepoJobsStore.getState().jobs).toEqual([pointers, unrelated]);
+  }
+  answerFresh(json({ jobs: [unrelated] }));
   await fresh;
-  answerPoll(json({ jobs: [pointers, unrelated] }));
+  if (!pollFirst) answerPoll(json({ jobs: [pointers] }));
   expect(await poll).toEqual([unrelated]);
   expect(useRepoJobsStore.getState().jobs).toEqual([unrelated]);
 });
 
-describe("repo jobs across a tenant switch", () => {
-  beforeEach(() => {
-    fetchMock.mockReset();
-    useRepoJobsStore.getState().reset();
-  });
+it.each([true, false])("keeps jobs and allows a retry after a network failure (after mutation: %s)", async (afterMutation) => {
+  const pointers = { ...job("pointers"), state: "incomplete", op: "worktree" } as const;
+  useRepoJobsStore.setState({ jobs: [pointers] });
+  fetchMock.mockRejectedValueOnce(new Error("network"));
+  expect(await useRepoJobsStore.getState().refresh({ afterMutation })).toEqual([pointers]);
+  expect(useRepoJobsStore.getState().jobs).toEqual([pointers]);
 
-  it("drops a list that lands after the switch", async () => {
-    setTenant("alpha");
-    let answer!: (r: Response) => void;
-    fetchMock.mockReturnValueOnce(new Promise<Response>((res) => (answer = res)));
+  fetchMock.mockResolvedValueOnce(json({ jobs: [] }));
+  await useRepoJobsStore.getState().refresh();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(useRepoJobsStore.getState().jobs).toEqual([]);
+});
+
+describe("repo jobs across a tenant switch", () => {
+  it.each([true, false])("drops the old list when a tenant changes (new GET pending: %s)", async (pendingNewTenant) => {
+    const answer = deferFetch();
     const pending = useRepoJobsStore.getState().refresh();
     setTenant("beta");
     useRepoJobsStore.getState().reset();
+    const answerNew = pendingNewTenant ? deferFetch() : undefined;
+    const fresh = answerNew ? useRepoJobsStore.getState().refresh() : undefined;
     answer(json({ jobs: [job("alpha-job")] }));
-    await pending;
+    const oldResult = await Promise.race([pending, nextTurn().then(() => "still pending")]);
+    expect(oldResult).toEqual([]);
     expect(useRepoJobsStore.getState().jobs).toEqual([]);
+    if (answerNew) {
+      answerNew(json({ jobs: [job("beta-job")] }));
+      expect(await fresh).toEqual([job("beta-job")]);
+    }
   });
 
   it("does not hand the old tenant's in-flight request to a refresh after the switch", async () => {
