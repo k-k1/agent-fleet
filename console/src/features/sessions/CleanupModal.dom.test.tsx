@@ -112,6 +112,21 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+it("refreshes repo jobs after deleting a worktree from Cleanup", async () => {
+  candidates = [
+    { type: "worktree", action: "delete_worktree", id: "app@a", repo: "app", safety: "safe", reason: "…" },
+  ];
+  await render();
+  await click(buttonByText("安全なものを一括削除"));
+  await click(document.querySelectorAll(".ui-confirm-actions button")[1]);
+
+  const requests = fetchMock.mock.calls.map(([url, opts]) => [new URL(url).pathname, opts?.method ?? "GET"]);
+  expect(requests.filter(([path]) => path.includes("/api/repo"))).toEqual([
+    ["/api/repos/app%40a", "DELETE"],
+    ["/api/repo-jobs", "GET"],
+  ]);
+});
+
 describe("CleanupModal cache section", () => {
   it("lists cache rows on their own, named and sized, outside the worktree stage", async () => {
     candidates = [

@@ -25,6 +25,7 @@ import type { MsgKey } from "../../lib/i18n/index.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useReposStore, type Repo } from "./store.ts";
+import { useRepoJobsStore } from "./jobs.ts";
 import { useFilesStore } from "../files/store.ts";
 import type { RepoTreeNode } from "../../lib/project.ts";
 import type { Session } from "../../types/session.ts";
@@ -343,6 +344,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
       if (workspaceIsCurrent()) setResults(out);
     }
     if (!workspaceIsCurrent()) return;
+    if (deleted > 0) void useRepoJobsStore.getState().refresh({ afterMutation: true });
     void useReposStore.getState().refresh();
     void useSessionsStore.getState().refresh();
     useFilesStore.getState().bump();

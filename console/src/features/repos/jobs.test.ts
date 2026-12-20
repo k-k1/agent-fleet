@@ -25,6 +25,25 @@ beforeAll(async () => {
 
 const job = (id: string) => ({ id, kind: "git" as const, name: id, state: "running" as const, startedAt: "" });
 
+it("refreshes past an in-flight poll after a mutation and ignores its stale response", async () => {
+  fetchMock.mockReset();
+  useRepoJobsStore.getState().reset();
+  const pointers = { ...job("pointers"), state: "incomplete", op: "worktree" } as const;
+  const unrelated = { ...job("other"), state: "failed" } as const;
+  useRepoJobsStore.setState({ jobs: [pointers, unrelated] });
+  let answerPoll!: (r: Response) => void;
+  fetchMock.mockReturnValueOnce(new Promise<Response>((res) => { answerPoll = res; }));
+  fetchMock.mockResolvedValueOnce(json({ jobs: [unrelated] }));
+  const poll = useRepoJobsStore.getState().refresh();
+
+  const fresh = useRepoJobsStore.getState().refresh({ afterMutation: true });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  await fresh;
+  answerPoll(json({ jobs: [pointers, unrelated] }));
+  expect(await poll).toEqual([unrelated]);
+  expect(useRepoJobsStore.getState().jobs).toEqual([unrelated]);
+});
+
 describe("repo jobs across a tenant switch", () => {
   beforeEach(() => {
     fetchMock.mockReset();

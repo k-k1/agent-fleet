@@ -50,8 +50,8 @@ const IDLE_POLL_MS = 60000;
 interface RepoJobsStore {
   jobs: RepoJob[];
   /** Re-fetch the list. A transient failure (the 502 right after a start) keeps the previous
-   *  contents. */
-  refresh(): Promise<RepoJob[]>;
+   *  contents. After a mutation, a poll already in flight may describe the old state. */
+  refresh(options?: { afterMutation?: boolean }): Promise<RepoJob[]>;
   /** Drops the list and any request in flight: both belong to the tenant that was active. */
   reset(): void;
   /** Cancel while running, acknowledge once settled (both DELETE /api/repo-jobs/{id}). */
@@ -66,23 +66,22 @@ let inflight: Promise<RepoJob[]> | null = null;
 
 export const useRepoJobsStore = create<RepoJobsStore>((set, get) => ({
   jobs: [],
-  refresh() {
-    if (inflight) return inflight;
+  refresh({ afterMutation = false } = {}) {
+    if (inflight && !afterMutation) return inflight;
     const tenant = getTenant();
     let p!: Promise<RepoJob[]>;
     p = (async () => {
-      let d: { jobs?: RepoJob[] };
+      let d: { jobs?: RepoJob[] } | undefined;
       try {
         d = await api("api/repo-jobs");
       } catch {
-        return get().jobs; // network drop — keep what we have
-      } finally {
-        // Not unconditional: after reset() a newer request owns the slot.
-        if (inflight === p) inflight = null;
+        // Keep the current list on a network drop.
       }
-      // The list describes the tenant that was active when it was asked.
-      if (getTenant() !== tenant) return get().jobs;
-      if (isTransientErr(d)) return get().jobs;
+      // A refresh after a mutation or reset can supersede this response. Its callers
+      // (including wait()) need the current list from the replacement, if still pending.
+      if (inflight !== p) return getTenant() === tenant && inflight ? inflight : get().jobs;
+      inflight = null;
+      if (getTenant() !== tenant || !d || isTransientErr(d)) return get().jobs;
       const jobs = Array.isArray(d.jobs) ? d.jobs : [];
       const before = get().jobs;
       set({ jobs });
