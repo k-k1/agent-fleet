@@ -1838,10 +1838,6 @@ func planDecisionStands(name string) (session.Meta, bool) {
 // finishing its sweep of this very plan) claims no dialog; one that cannot be read answers false.
 func planDecidedFor(meta session.Meta, id string) bool {
 	sid := session.UUID(meta.Dir, meta.Name)
-	st, present, err := status.Load(sid)
-	if err != nil {
-		return false
-	}
 	if !transcriptTraitsOf(NormalizeKind(meta.Kind)).ownMessagesPath {
 		return false
 	}
@@ -1859,17 +1855,32 @@ func planDecidedFor(meta session.Meta, id string) bool {
 	if at, ok := status.PendingPermissionAt(sid); ok && !at.Before(decided) {
 		return false
 	}
-	if present && status.ModalState(st.State) {
-		if at, ok := status.StateAt(sid); !ok {
-			if _, still, err := status.Load(sid); err != nil || still {
-				return false
-			}
-		} else if !at.Before(decided) {
+	// The state and its time are two reads, and a write between them (a Stop hook's idle) would
+	// date the old state with the new file's time. They are taken again until both come from one
+	// record; a few tries that never agree are doubt.
+	for range 3 {
+		st, present, err := status.Load(sid)
+		if err != nil {
 			return false
 		}
+		if !present || !status.ModalState(st.State) {
+			return true
+		}
+		at, ok := planStateAt(sid)
+		again, still, err := status.Load(sid)
+		if err != nil {
+			return false
+		}
+		if still && again.State == st.State && again.TS == st.TS {
+			return ok && at.Before(decided)
+		}
 	}
-	return true
+	return false
 }
+
+// planStateAt is planDecidedFor's read of the state's time. A test seam: a write can land right
+// before it.
+var planStateAt = status.StateAt
 
 // blockingState maps a live state to "" (free) or the state itself (blocking). An
 // empty state is "no opinion" from a kind probe that couldn't tell — free, matching

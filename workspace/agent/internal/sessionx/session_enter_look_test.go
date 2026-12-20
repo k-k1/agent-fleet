@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -467,5 +468,46 @@ func TestReplyKeepsThePlanItsGuardLookedPast(t *testing.T) {
 				t.Fatalf("reply = %v, keys %q; want it typed and submitted", err, got)
 			}
 		})
+	}
+}
+
+// A state written between the look's read of the plan's state and the read of its time (a Stop
+// hook's idle as the turn ends) dates nothing: a free state lets the reply go, a new dialog's
+// state still refuses it.
+func TestReplyJudgesThePlanStateByOneRecord(t *testing.T) {
+	for _, c := range []struct {
+		state string
+		sent  bool
+	}{{"idle", true}, {"permission", false}} {
+		for _, prompted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/prompted=%v", c.state, prompted), func(t *testing.T) {
+				m, _, keys := rejectedPlanReply(t, prompted)
+				var typed, wrote atomic.Bool
+				prevPause, prevAt := submitPause, planStateAt
+				t.Cleanup(func() { submitPause, planStateAt = prevPause, prevAt })
+				submitPause = func(d time.Duration) { typed.Store(true); prevPause(d) }
+				planStateAt = func(sid string) (time.Time, bool) {
+					if typed.Load() && wrote.CompareAndSwap(false, true) {
+						status.Persist(sid, c.state)
+					}
+					return prevAt(sid)
+				}
+				before := len(keys())
+				err := injectSessionPrompt(m.Name, "use tabs instead", agents.Origin{Kind: agents.OriginMember})
+				got := keys()[before:]
+				if !wrote.Load() {
+					t.Fatal("the look never read the plan state's time: the case is not set up")
+				}
+				if c.sent {
+					if err != nil || len(got) != 2 || got[1] != "send-keys -t %3 Enter" {
+						t.Fatalf("reply = %v, keys %q; want it typed and submitted", err, got)
+					}
+					return
+				}
+				if !errors.Is(err, errInjectTyped) || len(got) != 1 {
+					t.Fatalf("reply = %v, keys %q; want it typed, no Enter, errInjectTyped", err, got)
+				}
+			})
+		}
 	}
 }
