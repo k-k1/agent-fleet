@@ -51,7 +51,12 @@ func tokens(at string, in, cached, out int) []byte {
 // putSubRollout writes a rollout where codex does, in the date directory of its name.
 func putSubRollout(t *testing.T, stamp, id string, lines ...[]byte) string {
 	t.Helper()
-	dir := filepath.Join(os.Getenv("HOME"), ".codex", "sessions", "2026", "12", "20")
+	return putSubRolloutIn(t, "2026/12/20", stamp, id, lines...)
+}
+
+func putSubRolloutIn(t *testing.T, day, stamp, id string, lines ...[]byte) string {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".codex", "sessions", filepath.FromSlash(day))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -455,24 +460,23 @@ func TestSubagentTurnsDoNotWaitOnANamedPipe(t *testing.T) {
 	}
 }
 
-// A subagent created after the listing was taken but before the parent's stamp is not lost: the
-// sweep sees the listing changed and goes again, so what is memoized has the child.
+// A subagent created after the day's listing was taken but before the parent's stamp is not lost:
+// the sweep sees the listing change and goes again, so what is memoized has the child.
 func TestSubagentLogsAreNotMemoizedFromAStaleListing(t *testing.T) {
 	m := subagentFixture(t, true)
 	writeSubagents(t)
 	orig := rolloutGlob
 	t.Cleanup(func() { rolloutGlob = orig })
 	var late string
-	calls := 0
 	rolloutGlob = func(pattern string) ([]string, error) {
 		out, err := orig(pattern)
-		calls++
-		if calls == 3 && late == "" { // the first sweep's first listing is over: a child appears, the parent notes it
+		// The children's day has just been listed; now a child appears and the parent notes it.
+		if late == "" && strings.Contains(filepath.ToSlash(pattern), "/2026/12/20/rollout-") {
 			late = putSubRollout(t, "2026-12-20T22-59-10", "01a293c4-0000-7000-8000-000000000005",
 				metaLine("01a293c4-0000-7000-8000-000000000005", spawnSource(subParent), 0),
 				assistantSays("2026-12-20T13:59:11.000Z", "late"), tokens("2026-12-20T13:59:12.000Z", 10, 0, 1))
-			f, err := os.OpenFile(rolloutPath(subParent), os.O_APPEND|os.O_WRONLY, 0)
-			if err == nil {
+			f, ferr := os.OpenFile(rolloutPath(subParent), os.O_APPEND|os.O_WRONLY, 0)
+			if ferr == nil {
 				f.Write(append(assistantSays("2026-12-20T13:59:13.000Z", "spawned another"), '\n'))
 				f.Close()
 			}
@@ -480,11 +484,60 @@ func TestSubagentLogsAreNotMemoizedFromAStaleListing(t *testing.T) {
 		return out, err
 	}
 	got := agentImpl{}.SubagentLogs(m)
-	if !slices.ContainsFunc(got, func(g []string) bool { return g[0] == late }) || late == "" {
+	if late == "" || !slices.ContainsFunc(got, func(g []string) bool { return g[0] == late }) {
 		t.Fatalf("SubagentLogs = %v, want the child created during the sweep", got)
 	}
 	rolloutGlob = orig
 	if again := (agentImpl{}).SubagentLogs(m); len(again) != len(got) {
 		t.Fatalf("the memoized answer = %v, want %v", again, got)
+	}
+}
+
+// A child whose first line is not complete yet is not left out of a memoized answer: nothing
+// would look at that file again until its parent grew.
+func TestSubagentLogsAreNotMemoizedWhileAChildIsBeingCreated(t *testing.T) {
+	m := subagentFixture(t, true)
+	child := putSubRollout(t, "2026-12-20T22-57-48", subChild)
+	half := metaLine(subChild, spawnSource(subParent), 0)
+	if err := os.WriteFile(child, half[:30], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 0 {
+		t.Fatalf("SubagentLogs = %v before the child's first line exists", got)
+	}
+	if err := os.WriteFile(child, append(half, '\n'), 0o600); err != nil { // the parent's rollout does not change
+		t.Fatal(err)
+	}
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 1 || got[0][0] != child {
+		t.Fatalf("SubagentLogs = %v after the first line was completed, want the child", got)
+	}
+}
+
+// The present time bounds nothing: rollouts under days that have not come (a clock that ran ahead
+// and was set back) are found.
+func TestSubagentLogsFindsChildrenInLaterDirectories(t *testing.T) {
+	m := subagentFixture(t, true)
+	child := putSubRolloutIn(t, "2099/01/01", "2099-01-01T00-00-00", subChild,
+		metaLine(subChild, spawnSource(subParent), 0), assistantSays("2099-01-01T00:00:01.000Z", "x"))
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 1 || got[0][0] != child {
+		t.Fatalf("SubagentLogs = %v, want the child under 2099", got)
+	}
+}
+
+// A rollout cut off before its first line is complete is not a rollout with nothing in it.
+func TestSubagentTurnsRefuseAnEmptyOrCutFile(t *testing.T) {
+	subagentFixture(t, true)
+	empty := putSubRollout(t, "2026-12-20T22-57-48", subChild)
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (agentImpl{}).SubagentTurns([]string{empty}); err == nil {
+		t.Fatal("an empty rollout was read as no usage")
+	}
+	if err := os.WriteFile(empty, metaLine(subChild, spawnSource(subParent), 3)[:50], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (agentImpl{}).SubagentTurns([]string{empty}); err == nil {
+		t.Fatal("a rollout cut inside its first line was read as no usage")
 	}
 }

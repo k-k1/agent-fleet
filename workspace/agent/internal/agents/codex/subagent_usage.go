@@ -167,6 +167,9 @@ func readChildTurns(p string) ([]transcript.Turn, error) {
 		rp.feed(ln)
 		idx++
 	}
+	if rp.next == 0 && readErr == nil {
+		readErr = errors.New("codex subagent rollout has no complete first line yet: " + filepath.Base(p))
+	}
 	turns, _, _, _ := rp.snapshot(time.Time{})
 	for i := range turns {
 		turns[i].Sidechain = true
@@ -181,14 +184,19 @@ func readChildTurns(p string) ([]transcript.Turn, error) {
 func openRegular(p string) (*os.File, error) {
 	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) { // O_NOFOLLOW on a link
+			return nil, errNotRegular
+		}
 		return nil, err
 	}
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		f.Close()
-		return nil, errors.New("not a regular file: " + filepath.Base(p))
+		return nil, errNotRegular
 	}
 	return f, nil
 }
+
+var errNotRegular = errors.New("not a regular file")
 
 // spawnedAgent reports whether the parent's rollout ever called spawn_agent, so a session that
 // never delegated does not cost a sweep of the sessions tree. It reads through the chat's shared
@@ -237,7 +245,9 @@ func (s childSweep) current() bool {
 // A sweep is memoized only when nothing it could have missed happened while it ran: the parent's
 // rollout and the listing are read before the files are, and the listing is taken again after the
 // stamps; a subagent created in between shows up in the second listing, one created later is an
-// append to a rollout whose stamp was taken before. Otherwise the answer is returned but not kept.
+// append to a rollout whose stamp was taken before. A rollout whose first line was not readable
+// yet (codex is still creating it) also keeps the answer from being memoized: nothing watches it.
+// Otherwise the answer is returned but not kept.
 func childRollouts(parentID, parentPath string) []string {
 	root := filepath.Join(paths.HomeDir(), ".codex", "sessions")
 	key := root + "\x00" + parentID
@@ -258,8 +268,9 @@ func childRollouts(parentID, parentPath string) []string {
 	for range 3 {
 		stamps := map[string]string{parentPath: fileStamp(parentPath)}
 		listed := listRollouts(root, from)
-		out = descendants(parentID, parentPath, since, listed, stamps)
-		if slices.Equal(listed, listRollouts(root, from)) {
+		var pending bool
+		out, pending = descendants(parentID, parentPath, since, listed, stamps)
+		if !pending && slices.Equal(listed, listRollouts(root, from)) {
 			childSweepsMu.Lock()
 			childSweeps[key] = childSweep{at: time.Now(), stamps: stamps, paths: out}
 			childSweepsMu.Unlock()
@@ -269,19 +280,26 @@ func childRollouts(parentID, parentPath string) []string {
 	return out
 }
 
-// listRollouts lists the rollouts of the date directories from the day of from on (all of them
-// when from is zero), sorted.
+// listRollouts lists the rollouts of the date directories that exist from the day of from on (all
+// of them when from is zero), sorted. The present time is no bound: a machine clock that ran ahead
+// leaves rollouts in directories of days that have not come yet.
 func listRollouts(root string, from time.Time) []string {
-	var all []string
 	if from.IsZero() {
-		all, _ = rolloutGlob(filepath.Join(root, "*", "*", "*", "rollout-*.jsonl"))
-	} else {
-		day := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC)
-		end := time.Now().AddDate(0, 0, 2)
-		for ; day.Before(end); day = day.AddDate(0, 0, 1) {
-			files, _ := rolloutGlob(filepath.Join(root, day.Format("2006"), day.Format("01"), day.Format("02"), "rollout-*.jsonl"))
-			all = append(all, files...)
+		all, _ := rolloutGlob(filepath.Join(root, "*", "*", "*", "rollout-*.jsonl"))
+		sort.Strings(all)
+		return all
+	}
+	days, _ := rolloutGlob(filepath.Join(root, "*", "*", "*"))
+	sort.Strings(days)
+	floor := from.Format("2006/01/02")
+	var all []string
+	for _, d := range days {
+		rel, err := filepath.Rel(root, d)
+		if err != nil || filepath.ToSlash(rel) < floor {
+			continue
 		}
+		files, _ := rolloutGlob(filepath.Join(d, "rollout-*.jsonl"))
+		all = append(all, files...)
 	}
 	sort.Strings(all)
 	return all
@@ -289,7 +307,7 @@ func listRollouts(root string, from time.Time) []string {
 
 // descendants walks the parent→child links of the listed rollouts from parentID. The stamp of
 // every file found is taken before its first line is read.
-func descendants(parentID, parentPath, since string, listed []string, stamps map[string]string) []string {
+func descendants(parentID, parentPath, since string, listed []string, stamps map[string]string) (found []string, pending bool) {
 	type kid struct {
 		path  string
 		mod   time.Time
@@ -301,8 +319,11 @@ func descendants(parentID, parentPath, since string, listed []string, stamps map
 			continue
 		}
 		stamp := fileStamp(p)
-		meta, ok := readSpawnMeta(p)
-		if !ok || meta.parent == "" {
+		meta, state := inspectSpawn(p)
+		if state == spawnPending {
+			pending = true
+		}
+		if state != spawnOK || meta.parent == "" {
 			continue
 		}
 		child := threadIDOfRollout(p)
@@ -337,7 +358,7 @@ func descendants(parentID, parentPath, since string, listed []string, stamps map
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, pending
 }
 
 // rolloutStamp is the creation timestamp in a rollout's file name, rollout-<stamp>-<id>.jsonl,
@@ -362,43 +383,60 @@ func threadIDOfRollout(p string) string {
 	return ""
 }
 
-// readSpawnMeta reads the first line of a rollout. ok is false when the path is not a regular
-// file (see openRegular), or the line is not there yet (codex is still creating the file) or not
-// a session_meta; nothing is remembered then.
+// spawnState is what looking at a rollout's first line came to.
+type spawnState int
+
+const (
+	spawnOK      spawnState = iota // a session_meta, parsed
+	spawnPending                   // not readable yet or just now: look again
+	spawnForeign                   // not a regular file, or its first line is not a session_meta
+)
+
+// readSpawnMeta is inspectSpawn that reports whether the first line was read.
 func readSpawnMeta(p string) (spawnMeta, bool) {
+	meta, state := inspectSpawn(p)
+	return meta, state == spawnOK
+}
+
+// inspectSpawn reads the first line of a rollout. Nothing is remembered unless it was read whole
+// and is a session_meta.
+func inspectSpawn(p string) (spawnMeta, spawnState) {
 	f, err := openRegular(p)
+	if errors.Is(err, errNotRegular) {
+		return spawnMeta{}, spawnForeign
+	}
 	if err != nil {
-		return spawnMeta{}, false
+		return spawnMeta{}, spawnPending
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return spawnMeta{}, false
+		return spawnMeta{}, spawnPending
 	}
 	cached, have := spawnMetas.Load(p)
 	if have {
 		if e := cached.(spawnEntry); sameStat(e.fi, fi) {
-			return e.meta, true
+			return e.meta, spawnOK
 		}
 	}
 	line, err := bufio.NewReader(f).ReadBytes('\n')
 	if err != nil {
-		return spawnMeta{}, false // no newline yet: the line may be partial
+		return spawnMeta{}, spawnPending // no newline yet: the line may be partial
 	}
 	line = bytes.TrimSpace(line)
 	sum := sha256.Sum256(line)
 	if have {
 		if e := cached.(spawnEntry); e.sum == sum {
 			spawnMetas.Store(p, spawnEntry{meta: e.meta, fi: fi, sum: sum})
-			return e.meta, true
+			return e.meta, spawnOK
 		}
 	}
 	meta, ok := parseSpawnMeta(line)
 	if !ok {
-		return spawnMeta{}, false
+		return spawnMeta{}, spawnForeign
 	}
 	spawnMetas.Store(p, spawnEntry{meta: meta, fi: fi, sum: sum})
-	return meta, true
+	return meta, spawnOK
 }
 
 func sameStat(a, b os.FileInfo) bool {
