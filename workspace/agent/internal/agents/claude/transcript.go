@@ -582,15 +582,17 @@ func collectTurns(lines [][]byte, lo, hi int, all, capped, keepOpenPlans bool, r
 	seenReq := map[string]bool{}
 	// Walk newest→oldest so the 1 MiB cap keeps the LATEST turns (the old oldest-first cap
 	// could drop the newest of a huge transcript); reverse to chronological before return.
-	// Past the cap a caller that settles body-less plan calls (keepOpenPlans) still gets those
-	// turns: it holds the cursor at one it has not delivered yet, and the poll that finds it older
-	// than the cap would otherwise move on without ever returning its card.
+	// Past the cap a caller that settles body-less plan calls (keepOpenPlans) still gets the turn at
+	// the first line of its window when that holds such a call: the poll that held the cursor there
+	// comes back with since = that line, and finding it older than the cap would otherwise move on
+	// without ever returning its card. Only that line, so the response stays within its budget (a
+	// share reads at most 16 MiB of it) however many old plans the file holds.
 	overCap := false
 	for i := hi - 1; i >= lo; i-- {
 		if _, gone := rewound[i]; gone {
 			continue
 		}
-		if overCap && !bytes.Contains(lines[i], []byte(`"ExitPlanMode"`)) {
+		if overCap && (i != lo || !bytes.Contains(lines[i], []byte(`"ExitPlanMode"`))) {
 			continue
 		}
 		t, ok := parseTurn(lines[i], i) // i is the absolute line index (stable across windows)

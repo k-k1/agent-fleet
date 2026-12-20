@@ -279,3 +279,36 @@ func TestPlanFromToolUseResultCountsResultsWithoutAnID(t *testing.T) {
 		}
 	}
 }
+
+// Past the response cap only the window's first line is still taken for a body-less plan call (the
+// line a held cursor comes back to). Old plans elsewhere in the window stay out, or a file with many
+// of them grows a response that a share, which reads at most 16 MiB of it, cannot take.
+func TestBodilessPlanBeyondTheCapIsTakenOnlyAtTheWindowStart(t *testing.T) {
+	big := []byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"` + strings.Repeat("x", 300<<10) + `"}]}}`)
+	lines := [][]byte{[]byte(`{"type":"user","message":{"content":"plan it"}}`)}
+	for i := 0; i < 4; i++ {
+		id := string(rune('a' + i))
+		lines = append(lines,
+			[]byte(strings.ReplaceAll(planResultCall, `"p1"`, `"`+id+`"`)),
+			[]byte(strings.ReplaceAll(planResultAnswer, `"p1"`, `"`+id+`"`)))
+	}
+	for i := 0; i < 5; i++ {
+		lines = append(lines, big)
+	}
+	plans := func(lo int) (n int) {
+		for _, tn := range CollectTurnsHiding(lines, lo, len(lines), nil) {
+			for _, p := range tn.Parts {
+				if p.Kind == "plan" {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if n := plans(0); n != 0 {
+		t.Errorf("a window from the start took %d old plans past the cap, want none", n)
+	}
+	if n := plans(1); n != 1 {
+		t.Errorf("a window starting at a plan call took %d plans, want that one", n)
+	}
+}

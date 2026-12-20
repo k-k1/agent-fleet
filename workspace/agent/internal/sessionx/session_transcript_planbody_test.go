@@ -140,6 +140,14 @@ func TestMessagesDeliversAHeldBodilessPlanBeyondTheResponseCap(t *testing.T) {
 	if cursor != 8 {
 		t.Errorf("cursor = %d, want 8", cursor)
 	}
+	// It comes back at the line it was held at, not at the end.
+	for _, tn := range turns {
+		if parts, _ := tn["parts"].([]any); len(parts) > 0 {
+			if m, _ := parts[0].(map[string]any); m["kind"] == "plan" && tn["idx"] != float64(1) {
+				t.Errorf("the plan card is at idx %v, want 1", tn["idx"])
+			}
+		}
+	}
 }
 
 // A line that follows the held call is not sent ahead of it: the client puts a turn it did not hold
