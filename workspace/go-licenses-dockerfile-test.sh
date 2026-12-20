@@ -8,10 +8,11 @@
 #   workspace/go-licenses-dockerfile-test.sh [repo root]
 #
 # The Dockerfiles are read as Docker does: continuation lines joined, comment lines dropped,
-# instruction names in any case, RUN in shell or exec (JSON) form. The test then checks itself on
-# altered copies (a `go build` split across a continuation, a collector run before the build, an
-# exec-form and a lower-case `run` stage), so a parser that stops seeing a stage fails here
-# instead of passing.
+# instruction names in any case, RUN in shell or exec (JSON) form; paths compared exactly, since a
+# path in another case is another path. The test then checks itself on altered copies (a
+# `go build` split across a continuation, a collector run before the build, an exec-form and a
+# lower-case `run` stage, a destination in another case), so a parser that stops seeing a stage
+# fails here instead of passing.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${1:-$(dirname "$HERE")}"
@@ -58,7 +59,7 @@ checks() {
       n=$((n + 1))
       if [ "$collects" = 1 ]; then ok "${df#"$root"/}: $name collects after its build"
       else bad "${df#"$root"/}: stage $name runs go build but no '$COLLECT' after it"; fi
-      if grep -Eiq "^COPY --from=${name}[[:space:]]+/out/licenses[[:space:]]+$dest" "$df"; then
+      if grep -Eq "^[Cc][Oo][Pp][Yy][[:space:]]+--from=${name}[[:space:]]+/out/licenses[[:space:]]+$dest" "$df"; then
         ok "${df#"$root"/}: $name's notices are shipped"
       else
         bad "${df#"$root"/}: no 'COPY --from=$name /out/licenses' to $dest"
@@ -103,9 +104,9 @@ copy() {
   cp "$ROOT/deploy/release/build.sh" "$T/r/deploy/release/"
   cp "$ROOT/.dockerignore" "$T/r/"
 }
-caught() {  # caught <what> <python edit of workspace/Dockerfile>
+caught() {  # caught <what> <python edit of the file> [file, default workspace/Dockerfile]
   copy
-  python3 -c "$2" "$T/r/workspace/Dockerfile" || { echo "NG  self-check '$1': the alteration did not apply"; fail=1; return; }
+  python3 -c "$2" "$T/r/${3:-workspace/Dockerfile}" || { echo "NG  self-check '$1': the alteration did not apply"; fail=1; return; }
   if checks "$T/r" >"$T/out"; then echo "NG  self-check '$1' was not caught"; fail=1
   else echo "ok  self-check '$1' caught: $(grep -m1 '^NG' "$T/out")"; fi
 }
@@ -149,5 +150,13 @@ p = sys.argv[1]; s = open(p).read()
 extra = "from golang as extrabuild\nrun go build -o /out/extra .\n\n"
 open(p, "w").write(s.replace("# --- runtime ---", extra + "# --- runtime ---", 1))
 '
+# The CP's notices copied to a path in another case: not where NOTICE says they are.
+caught "destination in another case" '
+import sys
+p = sys.argv[1]; s = open(p).read()
+a = "/usr/local/share/doc/af-cp/licenses"
+assert s.count(a) == 1
+open(p, "w").write(s.replace(a, "/usr/local/share/doc/AF-CP/licenses"))
+' control-plane/Dockerfile
 
 if [ "$fail" = 0 ]; then echo "PASS go-licenses-dockerfile"; else echo "FAIL go-licenses-dockerfile"; exit 1; fi

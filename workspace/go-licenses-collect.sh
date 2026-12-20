@@ -37,15 +37,16 @@ out="$1"; shift
 GO_LICENSES="${GO_LICENSES:-go-licenses}"
 die() { echo "go-licenses-collect: $*" >&2; exit 1; }
 
-# The result is assembled in a directory beside <outdir> and renamed into place only once complete,
-# so a failure at any step leaves the previous result as it was, never a list without its texts.
-mkdir -p "$(dirname "$out")"
+# The collector owns modules.tsv and texts/ in <outdir> and nothing else there. They are assembled
+# in a staging directory inside <outdir> (the same file system, so the final moves are renames) and
+# moved into place only once complete, so a failure at any step leaves the previous pair as it
+# was, never a list without its texts.
+[ ! -e "$out" ] || [ -d "$out" ] || die "$out exists and is not a directory"
+mkdir -p "$out"
 work="$(mktemp -d)"
-stage="$(mktemp -d "$(dirname "$out")/.$(basename "$out").XXXXXX")"
+stage="$(mktemp -d "$out/.go-licenses-stage.XXXXXX")"
 trap 'rm -rf "$work" "$stage"' EXIT
-# mktemp makes it 0700; the image's users must be able to read the notices.
-chmod 755 "$stage"
-mkdir "$stage/texts"
+mkdir "$stage/texts" "$stage/old"
 
 ignored() {  # ignored <module path>: true when it falls under GO_LICENSES_IGNORE
   local p
@@ -129,13 +130,14 @@ store() {
 
 # Splits a licence file into its opening copyright lines and the licence text proper, so the same
 # licence under different holders is stored once while each module keeps its own notice in its row.
-# Writes the text to <body> and prints the notices, joined with " | ".
+# Writes the text to <body> and prints the notices, joined with " | ". Used to cut only files
+# go-licenses classified as a known licence; any other file is stored whole.
 #
 # Only lines that are plainly notices move: an opening paragraph moves when every line of it is a
 # bare copyright line or "All rights reserved."; one-line titles that name a licence ("MIT License")
 # may come before it. A bare copyright line carries nothing after the holder but "All rights
-# reserved.": a further sentence ("Copyright 2024 Foo. Use is permitted for ...") or a word of
-# terms keeps the line, and the paragraph, in the text. The first paragraph of any other kind ends the opening, and from there on the file
+# reserved.": a further sentence ("Copyright 2024 Foo. Use is permitted for ..."), a clause after a
+# dash ("Foo — use is free ...") or a word of terms keeps the line, and the paragraph, in the text. The first paragraph of any other kind ends the opening, and from there on the file
 # is kept verbatim; copyright lines found there are listed in the row too but stay in the text.
 # A copyright line starts with "Copyright" (capitalised: lower case is running prose) or with "(c)"
 # or "©" and a year, and is not boilerplate that only talks about copyright ("Copyright notice",
@@ -153,7 +155,10 @@ split_licence() {
     function reserved(s) { return tolower(trim(s)) ~ /^all rights reserved\.?$/ }
     function bare(s,   low) {
       low = tolower(trim(s)); sub(/[ .,;]*all rights reserved\.?$/, "", low)
-      return iscopy(s) && low !~ /\. +[a-z]/ && low !~ /permi|licen[cs]|redistribut|warrant|provided|condition|[:;]/
+      # A dash between years is a range; any other one may start a clause. Alternations, not a
+      # bracket, so a byte-oriented awk matches the whole character.
+      gsub(/[0-9] *(—|–|-) *[0-9]/, "0-0", low)
+      return iscopy(s) && low !~ /\. +[a-z]|—|–| - [a-z]/ && low !~ /permi|licen[cs]|redistribut|warrant|provided|condition|[:;]/
     }
     function istitle(s) { s = trim(s); return length(s) <= 80 && tolower(s) ~ /licen[cs]e/ && s !~ /[:.]$/ }
     function note(s) { s = trim(s); if (s != "" && !(s in seen)) { seen[s] = 1; got[n++] = s } }
@@ -216,13 +221,21 @@ unknown=0
         # A NOTICE go-licenses recognised as a licence is the module's licence text as well.
         [ -n "$ids" ] || continue
       fi
-      if [ -z "$ids" ]; then ids=Unknown; unclassified=1; fi
+      if [ -n "$ids" ]; then
+        c="$(split_licence "$f" "$work/body")"
+        body="$work/body"
+      else
+        # Not a licence go-licenses recognised: nothing says which lines are only notices, so the
+        # file is kept whole and its copyright lines are only listed.
+        ids=Unknown; unclassified=1
+        c="$(split_licence "$f" /dev/null)"
+        body="$f"
+      fi
       for id in ${ids//, / }; do
         case ", $licence, " in *", $id, "*) ;; *) licence="${licence:+$licence, }$id" ;; esac
       done
-      c="$(split_licence "$f" "$work/body")"
       [ -z "$c" ] || copyright="${copyright:+$copyright | }$c"
-      texts+="${texts:+ }$(store "$work/body" "${ids//, /+}")"
+      texts+="${texts:+ }$(store "$body" "${ids//, /+}")"
     done
     if [ -z "$texts" ]; then licence=Unknown; unclassified=1; fi
     if [ -z "$copyright" ]; then
@@ -237,14 +250,17 @@ unknown=0
   done
 } >"$stage/modules.tsv"
 
-# Swap the finished result in; on failure put the previous one back.
-old=''
-if [ -e "$out" ]; then old="$stage.old"; mv "$out" "$old"; fi
-if ! mv "$stage" "$out"; then
-  [ -z "$old" ] || mv "$old" "$out"
+# The image's users must be able to read the notices, whatever the umask of the build.
+chmod -R u=rwX,go=rX "$stage/texts" "$stage/modules.tsv"
+
+# Swap the finished pair in; on failure put the previous pair back. The previous pair is left in the
+# staging directory, which the exit trap removes.
+for x in modules.tsv texts; do [ ! -e "$out/$x" ] || mv "$out/$x" "$stage/old/$x"; done
+if ! { mv "$stage/texts" "$out/texts" && mv "$stage/modules.tsv" "$out/modules.tsv"; }; then
+  rm -rf "${out:?}/texts" "${out:?}/modules.tsv"
+  for x in modules.tsv texts; do [ ! -e "$stage/old/$x" ] || mv "$stage/old/$x" "$out/$x"; done
   die "cannot move the result into $out"
 fi
-[ -z "$old" ] || rm -rf "$old"
 
 echo "go-licenses-collect: ${#modules[@]} modules, $(find "$out/texts" -type f | wc -l) distinct texts -> $out" >&2
 if [ "$unknown" -gt 0 ]; then

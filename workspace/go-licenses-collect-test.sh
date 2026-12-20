@@ -48,12 +48,12 @@ for last in "\$@"; do :; done
 case "\$last" in */texts/*) [ ! -f "\$STUB_DIR/cpfail" ] || exit 1 ;; esac
 exec $(command -v cp) "\$@"
 STUB
-# sort fails on demand. mv fails on demand only when moving the finished result into place (not
-# when setting the previous one aside or putting it back), the last step that can fail.
+# sort fails on demand. mv fails on demand only when moving the finished modules.tsv into place,
+# the last step that can fail, after texts/ has already moved.
 printf '#!/bin/sh\n[ ! -f "$STUB_DIR/sortfail" ] || exit 1\nexec %s "$@"\n' "$(command -v sort)" >"$T/bin/sort"
 cat >"$T/bin/mv" <<STUB
 #!/bin/sh
-case "\$1" in */.out*.old) ;; */.out*) [ ! -f "\$STUB_DIR/mvfail" ] || exit 1 ;; esac
+case "\$1" in */.go-licenses-stage.*/old/*) ;; */.go-licenses-stage.*/modules.tsv) [ ! -f "\$STUB_DIR/mvfail" ] || exit 1 ;; esac
 exec $(command -v mv) "\$@"
 STUB
 chmod +x "$T/bin/"*
@@ -75,7 +75,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM.'
 # a, a2: the same MIT terms under different holders. b: a title and a two-line notice.
 mkdir -p "$M/a@v1.0.0" "$M/a2@v1.2.0" "$M/b@v2.0.0/inner"
 printf 'Copyright (c) 2019 Alice\n\n%s\n' "$mit_terms" >"$M/a@v1.0.0/LICENSE"
-printf '\nCopyright (c) 2023 Zed. All rights reserved.\n\n\n%s\n' "$mit_terms" >"$M/a2@v1.2.0/LICENSE"
+printf '\nCopyright (c) 2023 \342\200\223 2025 Zed. All rights reserved.\n\n\n%s\n' "$mit_terms" >"$M/a2@v1.2.0/LICENSE"
 printf 'MIT License\n\nCopyright (c) 2020 Bob\nAll rights reserved.\n\n%s\n' "$mit_terms" >"$M/b@v2.0.0/LICENSE"
 printf 'package x\n// license.go is source, not a licence\n' >"$M/b@v2.0.0/inner/license.go"
 deps "$M/a@v1.0.0" x/a v1.0.0 "$M/a@v1.0.0"
@@ -157,6 +157,17 @@ deps "$M/c3@v1.0.0" x/c3 v1.0.0 "$M/c3@v1.0.0"
 deps "$M/c4@v1.0.0" x/c4 v1.0.0 "$M/c4@v1.0.0"
 lib x/c3 v1.0.0 Unknown Unknown
 lib x/c4 v1.0.0 Unknown Unknown
+# u1, u2: unclassified files with the terms after a dash on the notice line: kept whole.
+mkdir -p "$M/u1@v1.0.0" "$M/u2@v1.0.0"
+printf 'Copyright 2024 Holder \342\200\224 use is free for any purpose.\n\nNO WARRANTY.\n' >"$M/u1@v1.0.0/LICENSE"
+printf 'Copyright 2024 Holder \342\200\224 use is free for research only.\n\nNO WARRANTY.\n' >"$M/u2@v1.0.0/LICENSE"
+deps "$M/u1@v1.0.0" x/u1 v1.0.0 "$M/u1@v1.0.0"
+deps "$M/u2@v1.0.0" x/u2 v1.0.0 "$M/u2@v1.0.0"
+# c5: a recognised licence whose notice line carries a clause after a dash: the line stays.
+mkdir -p "$M/c5@v1.0.0"
+printf 'Copyright 2024 Holder \342\200\224 use is free for research only.\n\n%s\n' "$mit_terms" >"$M/c5@v1.0.0/LICENSE"
+deps "$M/c5@v1.0.0" x/c5 v1.0.0 "$M/c5@v1.0.0"
+lib x/c5 v1.0.0 MIT "$M/c5@v1.0.0/LICENSE"
 # k: two licences in two COPYING files; go-licenses named only one.
 mkdir -p "$M/k@v1.0.0"
 printf 'Copyright 2020 Kay\n\nApache terms.\n' >"$M/k@v1.0.0/COPYING-APACHE"
@@ -185,21 +196,23 @@ printf '\n' >>"$T/deps"
 out="$T/out"
 mkdir -p "$out/texts"
 echo stale >"$out/texts/stale.txt"
-GO_LICENSES_IGNORE="example.com/own other.org/x" GO_LICENSES_MAIN_VERSION=v9.9.9 \
-  "$SCRIPT" "$out" ./cmd/tool >"$T/stdout" 2>"$T/stderr"
+echo mine >"$out/notes.txt"
+# Under a strict umask, which the result must not inherit.
+(umask 077; GO_LICENSES_IGNORE="example.com/own other.org/x" GO_LICENSES_MAIN_VERSION=v9.9.9 \
+  "$SCRIPT" "$out" ./cmd/tool >"$T/stdout" 2>"$T/stderr")
 check "exit status" "$?" 0
 row() { awk -F'\t' -v m="$1" -v c="$2" '$1 == m { print $c }' "$out/modules.tsv"; }
 txt() { cat "$out/texts/$1"; }
 
 check "header" "$(grep -c '^module	version	licence	copyright	text	notice$' "$out/modules.tsv")" 1
 check "one row per module, by module path" "$(awk -F'\t' '!/^#/ && $1 != "module" { print $1 }' "$out/modules.tsv" | tr '\n' ' ')" \
-  "x/a x/a2 x/b x/c x/c1 x/c2 x/c3 x/c4 x/d x/e x/f x/g x/h x/k x/l x/main x/n x/p x/p/child x/s "
+  "x/a x/a2 x/b x/c x/c1 x/c2 x/c3 x/c4 x/c5 x/d x/e x/f x/g x/h x/k x/l x/main x/n x/p x/p/child x/s x/u1 x/u2 "
 check "own module ignored, flags passed" "$(grep -c -- '^--ignore$' "$T/args") $(grep -c '^example.com/own$' "$T/args")" "2 1"
 check "package passed" "$(tail -1 "$T/args")" ./cmd/tool
 check "stale result replaced" "$(test -e "$out/texts/stale.txt" && echo left || echo gone)" gone
 
 check "a: notice" "$(row x/a 4)" "Copyright (c) 2019 Alice"
-check "a2: own notice, same line" "$(row x/a2 4)" "Copyright (c) 2023 Zed. All rights reserved."
+check "a2: own notice, a year range, same line" "$(row x/a2 4)" "Copyright (c) 2023 – 2025 Zed. All rights reserved."
 check "a, a2: same terms under other holders stored once" "$(row x/a2 5)" "$(row x/a 5)"
 case "$(row x/a 5)" in MIT-????????????.txt) ok "text named by licence and hash" ;; *) ng "text name: $(row x/a 5)" ;; esac
 check "a: text has the terms, not the notice" "$(txt "$(row x/a 5)" | grep -c 'Alice\|^Permission is hereby granted')" 1
@@ -227,7 +240,7 @@ check "e: Apache text kept whole" "$(txt "$(row x/e 5)")" "$(cat "$M/e@v0.1.0/LI
 check "f: two licences on one row" "$(row x/f 3)" "MIT, Apache-2.0"
 case "$(row x/f 5)" in MIT+Apache-2.0-????????????.txt) ok "f: dual label" ;; *) ng "f: text name $(row x/f 5)" ;; esac
 check "g: unclassified is Unknown" "$(row x/g 3)" Unknown
-check "g: licence found at the module root" "$(txt "$(row x/g 5)")" "Licensed under the Apache License, Version 2.0 (short form)."
+check "g: unrecognised licence at the module root, kept whole" "$(txt "$(row x/g 5)")" "$(cat "$M/g@v0.9.0/LICENSE.txt")"
 check "g: notice from the found file" "$(row x/g 4)" "Copyright 2018 Gee University"
 check "h: nothing found" "$(row x/h 3) $(row x/h 4) $(row x/h 5)" "Unknown - -"
 check "s: packages of one module make one row" "$(row x/s 2) $(row x/s 3)" "v0.5.0 BSD-3-Clause"
@@ -236,14 +249,20 @@ check "main: version from GO_LICENSES_MAIN_VERSION" "$(row x/main 2) $(row x/mai
 check "c3: a term on the notice line stays in the text" "$(txt "$(row x/c3 5)" | grep -c 'for any purpose')" 1
 if [ "$(row x/c3 5)" != "$(row x/c4 5)" ]; then ok "c3, c4: different terms, different texts"; else ng "c3, c4 share a text"; fi
 check "c3: the line is still listed" "$(row x/c3 4)" "Copyright 2024 Holder. Redistribution is permitted for any purpose."
+check "u1, u2: unrecognised files stored whole" "$(cmp -s "$out/texts/$(row x/u1 5)" "$M/u1@v1.0.0/LICENSE" && cmp -s "$out/texts/$(row x/u2 5)" "$M/u2@v1.0.0/LICENSE" && echo whole)" whole
+if [ "$(row x/u1 5)" != "$(row x/u2 5)" ]; then ok "u1, u2: different terms, different texts"; else ng "u1, u2 share a text"; fi
+check "u1: the notice line listed" "$(row x/u1 4)" "Copyright 2024 Holder — use is free for any purpose."
+check "c5: a clause after a dash stays in a recognised licence" "$(txt "$(row x/c5 5)" | grep -c 'research only')" 1
 check "k: both COPYING files" "$(row x/k 3) $(for f in $(row x/k 5); do txt "$f"; done | grep -c 'terms')" "Apache-2.0, Unknown 2"
 check "n: a NOTICE that is the licence" "$(row x/n 3) $(txt "$(row x/n 5)" | grep -c Redistribution) $(row x/n 6 | grep -c NOTICE-)" "BSD-3-Clause 1 1"
 check "p/child: its file stays with it" "$(row x/p/child 3) $(txt "$(row x/p/child 5)")" "BSD-3-Clause BSD terms."
 check "p: not given the child's file" "$(row x/p 3) $(row x/p 4)" "MIT Copyright 2010 Parent"
 
 check "unknowns reported" "$(grep -c '^  x/c1 v1.0.0$\|^  x/d v0.3.0$\|^  x/g v0.9.0$\|^  x/h v0.0.1$\|^  x/k v1.0.0$' "$T/stderr")" 5
-check "summary line" "$(grep -c '^go-licenses-collect: 20 modules, ' "$T/stderr")" 1
-check "result readable by others" "$(stat -c %a "$out")" 755
+check "summary line" "$(grep -c '^go-licenses-collect: 23 modules, ' "$T/stderr")" 1
+check "result readable by others" "$(stat -c %a "$out/texts") $(stat -c %a "$out/modules.tsv") $(find "$out/texts" -type f ! -perm -444 | wc -l)" "755 644 0"
+check "a file of the user's own beside the result kept" "$(cat "$out/notes.txt")" mine
+check "no staging left" "$(find "$out" -name '.go-licenses-stage.*' | wc -l)" 0
 check "go-licenses noise kept off a good run" "$(grep -c 'stub warning' "$T/stderr")" 0
 check "nothing on stdout" "$(wc -c <"$T/stdout")" 0
 check "every referenced text exists" "$(awk -F'\t' '!/^#/ && $1 != "module" { n = split($5 " " $6, f, " "); for (i = 1; i <= n; i++) if (f[i] != "-") print f[i] }' "$out/modules.tsv" | sort -u | while read -r f; do [ -f "$out/texts/$f" ] || echo "missing $f"; done)" ""
@@ -284,12 +303,18 @@ GO_LICENSES_IGNORE=example.com/own GO_LICENSES_MAIN_VERSION=v9.9.9 "$SCRIPT" "$o
 rc=$?; rm -f "$T/mvfail"
 check "final move failure: exit 1" "$rc" 1
 check "final move failure: previous result intact" "$(diff -r "$T/before" "$out" >/dev/null && echo intact)" intact
-check "final move failure: no staging left" "$(find "$T" -maxdepth 1 -name '.out.*' | wc -l)" 0
-# The first run failing at the end leaves nothing, not a list without texts.
+check "final move failure: no staging left" "$(find "$out" -name '.go-licenses-stage.*' | wc -l)" 0
+# The first run failing at the end leaves no list and no texts, not one without the other.
 touch "$T/mvfail"
 "$SCRIPT" "$T/out-mv1" ./cmd/tool >/dev/null 2>&1
 rc=$?; rm -f "$T/mvfail"
-check "first run, final move failure: exit 1, nothing left" "$rc $(test -e "$T/out-mv1" && echo left || echo none)" "1 none"
+check "first run, final move failure: exit 1, nothing left" "$rc $(ls -A "$T/out-mv1" | wc -l)" "1 0"
+
+# An output path that is a file is refused and left alone.
+echo precious >"$T/out-file"
+"$SCRIPT" "$T/out-file" ./cmd/tool >/dev/null 2>"$T/err-file"
+check "output is a file: exit 1" "$?" 1
+check "output is a file: kept" "$(cat "$T/out-file") $(grep -c 'is not a directory' "$T/err-file")" "precious 1"
 
 # go-licenses answering nothing at all is an error, not a list of Unknowns.
 cp "$T/report" "$T/report.full"; : >"$T/report"
