@@ -1304,9 +1304,12 @@ func memoSameSentContent(cur, sent store.Memo) bool {
 }
 
 // A transport failure, missing confirmation, or failed tmux command can mean the bytes
-// already reached the pane. A refusal such as question_pending happens before typing.
+// already reached the pane, and prompt_left_in_box says they did and were not submitted: a dialog
+// opened before the Enter, or the CLI held it. A refusal such as question_pending happens before
+// typing.
 func memoSendUnknown(aerr *apiError) bool {
-	return aerr != nil && (aerr.code == "flush_failed" || aerr.code == "delivery_unconfirmed" || aerr.code == "tmux_failed")
+	return aerr != nil && (aerr.code == "flush_failed" || aerr.code == "delivery_unconfirmed" || aerr.code == "tmux_failed" ||
+		aerr.code == "prompt_left_in_box")
 }
 
 // memoSettleSend records a send's outcome on the rows that still carry its reservation. Sent:
