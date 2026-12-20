@@ -167,7 +167,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	turns := claude.CollectTurnsHiding(lines, lo, hi, rewound)
 	// A plan call recorded with no plan text gets it from its result, wherever in the file that is,
 	// and holds the cursor short of its line until it has one.
-	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi)
+	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi, alive)
 	resolveUserFiles(turns)       // SendUserFile paths → browse-root-relative, per each turn's cwd
 	tagInjectedTurns(name, turns) // Source=operator/discord/… on injected user turns (docs/log/30 ②, docs/log/37 P2a)
 	mt := jsonlMtime(jpath)       // hoisted: also feeds the title-suggestion idle check below

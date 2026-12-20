@@ -103,10 +103,13 @@ func TestSettleBodilessPlans(t *testing.T) {
 		}
 		return out
 	}
-	settle := func(all []string, lo, hi int) ([]transcript.Turn, int) {
+	settleAs := func(all []string, lo, hi int, alive bool) ([]transcript.Turn, int) {
 		lines := keep(all)
 		turns := CollectTurnsHiding(lines, lo, hi, nil)
-		return SettleBodilessPlans(turns, lines, hi)
+		return SettleBodilessPlans(turns, lines, hi, alive)
+	}
+	settle := func(all []string, lo, hi int) ([]transcript.Turn, int) {
+		return settleAs(all, lo, hi, true)
 	}
 	partsOf := func(turns []transcript.Turn, kind string) (n int) {
 		for _, tn := range turns {
@@ -133,10 +136,25 @@ func TestSettleBodilessPlans(t *testing.T) {
 		if partsOf(turns, "plan")+partsOf(turns, "tool") != 0 || hold != 1 {
 			t.Errorf("turns = %+v, hold = %d, want nothing of the call and the cursor held at 1", turns, hold)
 		}
-		// A window that does not reach the newest line withholds it but cannot hold anything.
-		turns, hold = settle(append(all, `{"type":"assistant","message":{"content":[{"type":"text","text":"waiting"}]}}`), 0, 2)
-		if partsOf(turns, "plan")+partsOf(turns, "tool") != 0 || hold != -1 {
-			t.Errorf("window short of the end: turns = %+v, hold = %d", turns, hold)
+	})
+	t.Run("a stopped session shows the tool line and holds nothing", func(t *testing.T) {
+		turns, hold := settleAs([]string{prompt, planResultCall}, 0, 2, false)
+		if partsOf(turns, "plan") != 0 || partsOf(turns, "tool") != 1 || hold != -1 {
+			t.Errorf("turns = %+v, hold = %d", turns, hold)
+		}
+	})
+	t.Run("a page short of the newest line shows the tool line", func(t *testing.T) {
+		all := []string{prompt, planResultCall, `{"type":"assistant","message":{"content":[{"type":"text","text":"waiting"}]}}`}
+		turns, hold := settle(all, 0, 2)
+		if partsOf(turns, "plan") != 0 || partsOf(turns, "tool") != 1 || hold != -1 {
+			t.Errorf("turns = %+v, hold = %d", turns, hold)
+		}
+	})
+	t.Run("nothing after the held call is sent before it", func(t *testing.T) {
+		later := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"ls"}}]}}`
+		turns, hold := settle([]string{prompt, planResultCall, later}, 0, 3)
+		if hold != 1 || len(turns) != 1 || turns[0].Role != "user" {
+			t.Errorf("turns = %+v, hold = %d, want only the prompt and the cursor at 1", turns, hold)
 		}
 	})
 	t.Run("closed without a result is a tool line", func(t *testing.T) {
@@ -158,7 +176,7 @@ func TestSettleBodilessPlans(t *testing.T) {
 		lines := keep([]string{prompt, withPlan})
 		turns := CollectTurnsHiding(lines, 0, 2, nil)
 		// Lines that are not even JSON would fail any read of them.
-		got, hold := SettleBodilessPlans(turns, [][]byte{[]byte("not json")}, 2)
+		got, hold := SettleBodilessPlans(turns, [][]byte{[]byte("not json")}, 2, true)
 		if hold != -1 || planPartOf(t, got).Plan != "# Own" {
 			t.Errorf("got %+v, hold = %d", got, hold)
 		}
@@ -214,5 +232,30 @@ func TestInteractionAnswersCarryNoPlanBody(t *testing.T) {
 	}
 	if strings.Contains(string(b), "The plan") {
 		t.Errorf("answers carry the plan body: %s", b)
+	}
+}
+
+// A structured plan of nothing but whitespace is no plan: the approval text's is the one to read.
+func TestBlankStructuredPlanFallsBackToTheApprovalText(t *testing.T) {
+	answer := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p1","content":"User has approved your plan.\n\n## Approved Plan:\n# The plan\n- one"}]},"toolUseResult":{"plan":" \n"}}`
+	lines := [][]byte{[]byte(planResultCall), []byte(answer)}
+	if p := planPartOf(t, CollectAllTurns(lines)); p.Plan != "# The plan\n- one" {
+		t.Errorf("plan = %q", p.Plan)
+	}
+}
+
+// A result with no id still is a result of the record: the structured plan is not for the other.
+func TestPlanFromToolUseResultCountsResultsWithoutAnID(t *testing.T) {
+	rec := `{"type":"user","message":{"content":[` +
+		`{"type":"tool_result","content":"stray"},` +
+		`{"type":"tool_result","tool_use_id":"p1","content":"User has approved your plan."}]},` +
+		`"toolUseResult":{"plan":"# Whose?"}}`
+	lines := [][]byte{[]byte(planResultCall), []byte(rec)}
+	for _, tn := range CollectTurns(lines, 0, len(lines)) {
+		for _, p := range tn.Parts {
+			if p.Kind == "plan" && p.Plan != "" {
+				t.Errorf("plan = %q from a record with two results", p.Plan)
+			}
+		}
 	}
 }

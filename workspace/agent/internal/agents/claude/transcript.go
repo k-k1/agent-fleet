@@ -977,8 +977,8 @@ func assistantParts(raw json.RawMessage) (parts []transcript.Part, text string) 
 			// ExitPlanMode carries the plan Markdown — a plan block, openable in a pane.
 			//
 			// An input without the plan (the Write that makes the plan file shared this turn) still
-			// is a plan block: collectTurns fills the body from the call's result, and the pending
-			// card is matched to it by call id (sessionx hidePendingInteraction).
+			// is a plan block: collectTurns fills the body from the call's result, and a call
+			// still undecided is settled against the whole file (SettleBodilessPlans).
 			if b.Name == "ExitPlanMode" {
 				var pin struct {
 					Plan string `json:"plan"`
@@ -1089,7 +1089,7 @@ func collectAnswers(lines [][]byte) map[string]InteractionAnswer {
 		// record has a single result to give it to.
 		results := 0
 		for _, b := range blocks {
-			if b.Type == "tool_result" && b.ToolUseID != "" {
+			if b.Type == "tool_result" {
 				results++
 			}
 		}
@@ -1138,15 +1138,16 @@ func bodilessPlanTrace(id string) transcript.Part {
 //
 //   - a result with a plan: the block gets its body and its verdict;
 //   - a result without one: the block stays, with its verdict alone;
-//   - no result and the call still open (PlanCall): the block is taken out, since the pending card is
-//     the one to show, and the cursor must be held at its line while the window reaches the newest
-//     line (hold >= 0), so the turn comes back with its result. Without the hold a poll that ends
-//     before the decision moves past the call and the later one starts at the result line;
-//   - no result and the call closed without one (a claude that ended with the dialog open): the tool
-//     line it used to be.
+//   - no result, in a live conversation (alive) and a window that reaches the newest line, with the
+//     call still open (PlanCall): the block is taken out, since the pending card is the one to show,
+//     the turns after it are held back with it so the card comes back in its own place, and hold is
+//     the line the cursor must stay at, so the turn returns with its result. Without the hold a poll
+//     that ends before the decision moves past the call and the later one starts at the result line;
+//   - no result anywhere else (a stopped session, a page that cannot be held, a call the
+//     conversation went on past): the ExitPlanMode tool line it used to be.
 //
 // It reads nothing when no block needs it.
-func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int) ([]transcript.Turn, int) {
+func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, alive bool) ([]transcript.Turn, int) {
 	need := func(p transcript.Part) bool { return p.Kind == "plan" && p.Plan == "" && p.QID != "" }
 	found := false
 	for _, t := range turns {
@@ -1158,6 +1159,32 @@ func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int) ([]tra
 		return turns, -1
 	}
 	answers := collectAnswers(lines)
+	// Which unresolved calls are still open: one pass over the transcript for all of them.
+	var calls []*PlanCall
+	if alive && hi == len(lines) {
+		seen := map[string]bool{}
+		for _, t := range turns {
+			for _, p := range t.Parts {
+				if a := answers[p.QID]; need(p) && a.plan == "" && a.Text == "" && !seen[p.QID] {
+					seen[p.QID] = true
+					calls = append(calls, &PlanCall{ID: p.QID})
+				}
+			}
+		}
+		for _, ln := range lines {
+			for _, c := range calls {
+				c.Add(ln)
+			}
+		}
+	}
+	open := func(id string) bool {
+		for _, c := range calls {
+			if c.ID == id {
+				return c.seen && !c.Closed
+			}
+		}
+		return false
+	}
 	hold := -1
 	out := make([]transcript.Turn, 0, len(turns))
 	for _, t := range turns {
@@ -1175,18 +1202,13 @@ func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int) ([]tra
 				p.Answer = planAnswerHead(a.Text)
 			case a.Text != "":
 				p.Answer = planAnswerHead(a.Text)
+			case open(p.QID):
+				withheld = true
+				if hold < 0 || t.Idx < hold {
+					hold = t.Idx
+				}
+				continue
 			default:
-				c := PlanCall{ID: p.QID}
-				for _, ln := range lines {
-					c.Add(ln)
-				}
-				if c.seen && !c.Closed {
-					withheld = true
-					if hi == len(lines) && (hold < 0 || t.Idx < hold) {
-						hold = t.Idx
-					}
-					continue
-				}
 				p = bodilessPlanTrace(p.QID)
 			}
 			parts = append(parts, p)
@@ -1196,6 +1218,17 @@ func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int) ([]tra
 		}
 		t.Parts = parts
 		out = append(out, t)
+	}
+	if hold >= 0 {
+		// The client puts a turn it did not hold at the end, so the held one would come back after
+		// the ones that followed it: send nothing past it until it is whole.
+		kept := out[:0]
+		for _, t := range out {
+			if t.Idx <= hold {
+				kept = append(kept, t)
+			}
+		}
+		out = kept
 	}
 	return out, hold
 }
@@ -1218,7 +1251,7 @@ func toolUseResultPlan(ln []byte) string {
 	var res struct {
 		Plan string `json:"plan"`
 	}
-	if json.Unmarshal(ev.ToolUseResult, &res) != nil {
+	if json.Unmarshal(ev.ToolUseResult, &res) != nil || strings.TrimSpace(res.Plan) == "" {
 		return ""
 	}
 	return res.Plan
