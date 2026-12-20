@@ -157,6 +157,26 @@ func TestSettleBodilessPlans(t *testing.T) {
 			t.Errorf("turns = %+v, hold = %d, want only the prompt and the cursor at 1", turns, hold)
 		}
 	})
+	// Claude went back to its prompt with the dialog's result unwritten: nothing is waiting, so the
+	// call is a tool line and what followed it is sent with it.
+	for name, end := range map[string]string{
+		"a final response": `{"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}`,
+		"an API error":     `{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: 529"}]}}`,
+	} {
+		t.Run("a turn ended after the call: "+name, func(t *testing.T) {
+			turns, hold := settle([]string{prompt, planResultCall, end}, 0, 3)
+			if partsOf(turns, "plan") != 0 || partsOf(turns, "tool") != 1 || hold != -1 || len(turns) != 3 {
+				t.Errorf("turns = %+v, hold = %d", turns, hold)
+			}
+		})
+	}
+	t.Run("a subagent's final response does not end the call", func(t *testing.T) {
+		side := `{"type":"assistant","isSidechain":true,"message":{"stop_reason":"end_turn","content":[{"type":"text","text":"sub done"}]}}`
+		turns, hold := settle([]string{prompt, planResultCall, side}, 0, 3)
+		if hold != 1 || partsOf(turns, "plan")+partsOf(turns, "tool") != 0 {
+			t.Errorf("turns = %+v, hold = %d, want the call held", turns, hold)
+		}
+	})
 	t.Run("closed without a result is a tool line", func(t *testing.T) {
 		turns, hold := settle([]string{prompt, planResultCall, next}, 0, 3)
 		if partsOf(turns, "plan") != 0 || partsOf(turns, "tool") != 1 || hold != -1 {

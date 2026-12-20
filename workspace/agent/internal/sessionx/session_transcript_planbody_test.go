@@ -146,9 +146,22 @@ func TestMessagesBackwardPageShowsTheToolLineOfAnOpenBodilessPlan(t *testing.T) 
 		lines = append(lines, bodilessLater)
 	}
 	f.write(lines...)
-	turns, _ := f.poll("before=3&limit=2")
-	if bodilessPartOf(turns, "plan") != nil || bodilessPartOf(turns, "tool") == nil {
-		t.Errorf("turns = %v, want the ExitPlanMode tool line", turns)
+	// A page that ends at the newest line (before = the line count) cannot hold the cursor either.
+	for _, query := range []string{"before=3&limit=2", "before=7&limit=6"} {
+		turns, _ := f.poll(query)
+		idxTool := map[int]string{}
+		for _, tn := range turns {
+			parts, _ := tn["parts"].([]any)
+			for _, p := range parts {
+				if m, _ := p.(map[string]any); m["kind"] == "tool" {
+					i, _ := tn["idx"].(float64)
+					idxTool[int(i)], _ = m["tool"].(string)
+				}
+			}
+		}
+		if bodilessPartOf(turns, "plan") != nil || idxTool[1] != "ExitPlanMode" || idxTool[2] != "Bash" {
+			t.Errorf("?%s: tool lines by idx = %v, want the ExitPlanMode line at 1 and the Bash line after it at 2", query, idxTool)
+		}
 	}
 }
 

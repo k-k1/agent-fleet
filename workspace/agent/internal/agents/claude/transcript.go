@@ -1117,6 +1117,20 @@ func collectAnswers(lines [][]byte) map[string]InteractionAnswer {
 	return out
 }
 
+// turnEndedAt reports whether the transcript line is the end of a turn: the final response of
+// claude's own thread (stop_reason end_turn) or a synthetic API error. A claude that returned to its
+// prompt with a plan dialog's result unwritten is not waiting for a decision any more.
+func turnEndedAt(ln []byte) bool {
+	if !bytes.Contains(ln, []byte(`"end_turn"`)) && !bytes.Contains(ln, []byte(`"isApiErrorMessage"`)) {
+		return false
+	}
+	var r abortRecord
+	if json.Unmarshal(ln, &r) != nil || r.Type != "assistant" || r.IsSidechain {
+		return false
+	}
+	return r.IsAPIError || r.Message.StopReason == "end_turn"
+}
+
 // planBodyFromResult is the plan Markdown an approval result carries under its header (the text
 // planAnswerHead cuts off), "" when it carries none.
 func planBodyFromResult(s string) string {
@@ -1138,16 +1152,17 @@ func bodilessPlanTrace(id string) transcript.Part {
 //
 //   - a result with a plan: the block gets its body and its verdict;
 //   - a result without one: the block stays, with its verdict alone;
-//   - no result, in a live conversation (alive) and a window that reaches the newest line, with the
-//     call still open (PlanCall): the block is taken out, since the pending card is the one to show,
+//   - no result, with the cursor able to stay (canHold: a live session, a poll that consumes its
+//     cursor) in a window that reaches the newest line, and the call still open (PlanCall, and no
+//     turn ended after it): the block is taken out, since the pending card is the one to show,
 //     the turns after it are held back with it so the card comes back in its own place, and hold is
 //     the line the cursor must stay at, so the turn returns with its result. Without the hold a poll
 //     that ends before the decision moves past the call and the later one starts at the result line;
-//   - no result anywhere else (a stopped session, a page that cannot be held, a call the
-//     conversation went on past): the ExitPlanMode tool line it used to be.
+//   - no result anywhere else (a stopped session, a page or preview that cannot be held, a call the
+//     conversation went on past or a turn ended after): the ExitPlanMode tool line it used to be.
 //
 // It reads nothing when no block needs it.
-func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, alive bool) ([]transcript.Turn, int) {
+func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHold bool) ([]transcript.Turn, int) {
 	need := func(p transcript.Part) bool { return p.Kind == "plan" && p.Plan == "" && p.QID != "" }
 	found := false
 	for _, t := range turns {
@@ -1160,27 +1175,33 @@ func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, alive 
 	}
 	answers := collectAnswers(lines)
 	// Which unresolved calls are still open: one pass over the transcript for all of them.
-	var calls []*PlanCall
-	if alive && hi == len(lines) {
+	type openCall struct {
+		PlanCall
+		ended bool // a final response or a terminal error came after the call: its dialog is gone
+	}
+	var calls []*openCall
+	if canHold && hi == len(lines) {
 		seen := map[string]bool{}
 		for _, t := range turns {
 			for _, p := range t.Parts {
 				if a := answers[p.QID]; need(p) && a.plan == "" && a.Text == "" && !seen[p.QID] {
 					seen[p.QID] = true
-					calls = append(calls, &PlanCall{ID: p.QID})
+					calls = append(calls, &openCall{PlanCall: PlanCall{ID: p.QID}})
 				}
 			}
 		}
 		for _, ln := range lines {
+			ended := turnEndedAt(ln)
 			for _, c := range calls {
 				c.Add(ln)
+				c.ended = c.ended || c.seen && ended
 			}
 		}
 	}
 	open := func(id string) bool {
 		for _, c := range calls {
 			if c.ID == id {
-				return c.seen && !c.Closed
+				return c.seen && !c.Closed && !c.ended
 			}
 		}
 		return false
