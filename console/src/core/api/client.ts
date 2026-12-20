@@ -1455,8 +1455,10 @@ import type {
 } from "../../types/memo.ts";
 
 export const memoList = (): Promise<Memo[]> => api("api/memos");
-export const memoCreate = (input: MemoInput): Promise<MemoCreated> =>
-  apiJSON("api/memos", "POST", input);
+// `tenant`, when given, pins the memo to that tenant's queue instead of the one selected when
+// the request goes out (a stash that uploaded its files there).
+export const memoCreate = (input: MemoInput, tenant?: string): Promise<MemoCreated> =>
+  apiJSON("api/memos", "POST", input, tenant ? { "X-AF-Tenant": tenant } : undefined);
 export const memoUpdate = (id: string, patch: MemoPatch): Promise<Memo> =>
   apiJSON(`api/memos/${encodeURIComponent(id)}`, "PATCH", patch);
 export const memoDelete = (id: string): Promise<Response> =>
@@ -1509,13 +1511,15 @@ export const memoImageGCClock = async (): Promise<number | null> => {
 // image survives a sweep asked for by any tab or device until it is released or the hold
 // expires unrenewed (memoImageHoldTTL in the agent). Renewing one that is not held does
 // nothing. `tenant` is the one the images were uploaded to, which a draft can outlive.
-// keepalive: a release is sent while the page goes away.
-export const memoImageHold = (names: string[], tenant: string, release = false): Promise<Response> =>
+// keepalive: a release is sent while the page goes away. The browser refuses a keepalive body
+// past 64 KiB before sending it, so a caller that is not leaving the page and may name many
+// images passes keepalive false.
+export const memoImageHold = (names: string[], tenant: string, release = false, keepalive = true): Promise<Response> =>
   raw("api/memos/images/hold", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(tenant ? { "X-AF-Tenant": tenant } : {}) },
     body: JSON.stringify({ names, release }),
-    keepalive: true,
+    keepalive,
   });
 // Flush concatenates the selected memos (by id) into one message, sends it once to
 // the session, and stamps them sent. `text`, when given, is sent verbatim instead of the
