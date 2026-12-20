@@ -1072,6 +1072,10 @@ func typeLineAndSubmit(name, pane, text string) error {
 	return typeLineAndSubmitGuarded(name, pane, text, nil, nil)
 }
 
+// submitPause is typeLineAndSubmitGuarded's wait between the text and the Enter. A test seam: a
+// dialog can be opened inside it.
+var submitPause = time.Sleep
+
 // typeLineAndSubmitGuarded is typeLineAndSubmit with typePromptText's guard: the last look before
 // the text goes out, after every wait on the way there. A kind with an agents.SubmitGate is asked
 // here too, and a prompt its CLI kept in the composer comes back as errPromptNotTyped: nothing was
@@ -1107,7 +1111,7 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 		// (a guess at what the composer needs; unverified live).
 		delay = 200 * time.Millisecond
 	}
-	time.Sleep(delay)
+	submitPause(delay)
 	// After the wait, which is where a dialog has the most time to open unseen.
 	if beforeEnter != nil {
 		if err := beforeEnter(); err != nil {

@@ -28,6 +28,7 @@ package sessionx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -66,7 +67,12 @@ func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m se
 		httpx.WriteErr(w, http.StatusRequestTimeout, "send_cancelled", "The request ended before the prompt was sent.")
 		return false
 	}
-	if err := typeLineAndSubmit(m.Name, pane, prompt); err != nil {
+	if err := typeLineAndSubmitGuarded(m.Name, pane, prompt, nil, func() error { return dialogBeforeEnter(m.Name, pane) }); err != nil {
+		var refused *sendRefused
+		if errors.As(err, &refused) {
+			writeSendRefusal(w, refused, m.Kind)
+			return false
+		}
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return false
 	}

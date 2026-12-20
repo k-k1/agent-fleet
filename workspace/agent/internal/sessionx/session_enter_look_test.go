@@ -1,32 +1,45 @@
 package sessionx
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
-// enterLookPane installs a tmux stub for pane %7 that logs every call, and returns the log and a
-// probe telling whether the prompt's text has gone in (literal keys or a paste).
-func enterLookPane(t *testing.T) (logged func() string, typed func() bool) {
+// enterLookFake is a tmux stub for pane %7 that logs every call and answers capture-pane with the
+// frame last set. A dialog opens inside the wait between the text and the Enter (submitPause), so
+// a look made before that wait does not see it.
+type enterLookFake struct {
+	t       *testing.T
+	logPath string
+	frame   string
+	// openDialog makes the wait open the dialog; dialog reports that it is open.
+	openDialog atomic.Bool
+	dialog     atomic.Bool
+	// onPause runs inside the wait, after the dialog opened.
+	onPause func()
+}
+
+func newEnterLookFake(t *testing.T) *enterLookFake {
 	t.Helper()
 	withTempHome(t)
 	bin := t.TempDir()
-	logPath := filepath.Join(bin, "tmux.log")
+	f := &enterLookFake{t: t, logPath: filepath.Join(bin, "tmux.log"), frame: filepath.Join(bin, "frame")}
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
 case "$1" in
   has-session) exit 0 ;;
   list-panes) printf '1 %%7\n' ;;
-  capture-pane) printf '\n' ;;
+  capture-pane) /bin/cat "$TMUX_TEST_FRAME" 2>/dev/null || printf '\n' ;;
   load-buffer) /bin/cat > /dev/null ;;
 esac
 `
@@ -34,67 +47,123 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	t.Setenv("TMUX_TEST_LOG", logPath)
+	t.Setenv("TMUX_TEST_LOG", f.logPath)
+	t.Setenv("TMUX_TEST_FRAME", f.frame)
 	t.Setenv("AGENT_INPUT_SUBMIT_DELAY_MS", "0")
 	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
-	prevBlocker, prevCapture, prevLook := enterBlocker, captureBootPane, enterLookTimeout
-	t.Cleanup(func() { enterBlocker, captureBootPane, enterLookTimeout = prevBlocker, prevCapture, prevLook })
-	logged = func() string {
-		b, _ := os.ReadFile(logPath)
-		return string(b)
+	prevBlocker, prevCapture, prevLook, prevPause := enterBlocker, captureBootPane, enterLookTimeout, submitPause
+	t.Cleanup(func() {
+		enterBlocker, captureBootPane, enterLookTimeout, submitPause = prevBlocker, prevCapture, prevLook, prevPause
+	})
+	submitPause = func(d time.Duration) {
+		if f.openDialog.Load() {
+			f.dialog.Store(true)
+		}
+		if f.onPause != nil {
+			f.onPause()
+		}
+		prevPause(d)
 	}
-	typed = func() bool {
-		l := logged()
-		return strings.Contains(l, "send-keys -t %7 -l") || strings.Contains(l, "paste-buffer")
-	}
-	return logged, typed
+	return f
 }
 
-const enterKey = "send-keys -t %7 Enter"
+func (f *enterLookFake) setFrame(s string) {
+	f.t.Helper()
+	if err := os.WriteFile(f.frame, []byte(s), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
 
-// A dialog the stored state reports only once the text is in (a background subagent's permission
-// prompt) gets no Enter: the send answers prompt_left_in_box, not the dialog's code, since the
-// text was typed and may wait behind it.
+func (f *enterLookFake) logged() string {
+	b, _ := os.ReadFile(f.logPath)
+	return string(b)
+}
+
+func (f *enterLookFake) typed() bool {
+	l := f.logged()
+	return strings.Contains(l, "send-keys -t %7 -l") || strings.Contains(l, "paste-buffer")
+}
+
+func (f *enterLookFake) entered() bool { return strings.Contains(f.logged(), "send-keys -t %7 Enter") }
+
+// A dialog the stored state reports only once it opened during the wait before the Enter (a
+// background subagent's permission prompt) gets no Enter: the send answers prompt_left_in_box,
+// not the dialog's code, since the text was typed and may wait behind it.
 func TestSendSkipsTheEnterForADialogOpenedWhileTyping(t *testing.T) {
 	for _, dialog := range []bool{true, false} {
 		name := map[bool]string{true: "enterlook_dialog", false: "enterlook_free"}[dialog]
 		t.Run(name, func(t *testing.T) {
-			logged, typed := enterLookPane(t)
+			f := newEnterLookFake(t)
 			session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
-			looks := 0
+			f.openDialog.Store(dialog)
+			var looks atomic.Int32
 			enterBlocker = func(string) string {
-				looks++
-				if dialog && typed() {
+				looks.Add(1)
+				if f.dialog.Load() {
 					return "permission"
 				}
 				return ""
 			}
 			rec := postInput(t, name, `{"prompt":"a reply"}`)
-			if !typed() {
-				t.Fatalf("the text was not typed: %q", logged())
+			if !f.typed() {
+				t.Fatalf("the text was not typed: %q", f.logged())
 			}
-			if looks == 0 {
+			if looks.Load() == 0 {
 				t.Fatal("the stored state was not read again before the Enter")
 			}
 			if !dialog {
-				if rec.Code != http.StatusOK || !strings.Contains(logged(), enterKey) {
-					t.Fatalf("a free composer: %d %s, tmux %q; want 200 and an Enter", rec.Code, rec.Body.String(), logged())
+				if rec.Code != http.StatusOK || !f.entered() {
+					t.Fatalf("a free composer: %d %s, tmux %q; want 200 and an Enter", rec.Code, rec.Body.String(), f.logged())
 				}
 				return
 			}
 			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "prompt_left_in_box") {
 				t.Fatalf("status = %d, body = %s, want 409 prompt_left_in_box", rec.Code, rec.Body.String())
 			}
-			if strings.Contains(logged(), enterKey) {
-				t.Fatalf("an Enter went to the dialog: %q", logged())
+			if f.entered() {
+				t.Fatalf("an Enter went to the dialog: %q", f.logged())
 			}
 		})
 	}
 }
 
+// A memo send (/turn with confirm_submit) to claude is typed by its own path, which looks again
+// too, and does not go on to wait for a user turn.
+func TestConfirmedClaudeTurnSkipsTheEnterForADialogOpenedWhileTyping(t *testing.T) {
+	f := newEnterLookFake(t)
+	const name = "enterlook_confirm"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+	rule := strings.Repeat("─", 40)
+	f.setFrame(rule + "\n❯ \n" + rule + "\n  ⏸ manual mode on · ← for agents\n")
+	f.openDialog.Store(true)
+	enterBlocker = func(string) string {
+		if f.dialog.Load() {
+			return "permission"
+		}
+		return ""
+	}
+	prevWindow := claudeSubmitWindow
+	claudeSubmitWindow = 5 * time.Second
+	t.Cleanup(func() { claudeSubmitWindow = prevWindow })
+	start := time.Now()
+	rec := postTurn(t, name, `{"op":"start","prompt":"a memo","confirm_submit":true}`)
+	if !f.typed() {
+		t.Fatalf("the text was not typed: %d %s, tmux %q", rec.Code, rec.Body.String(), f.logged())
+	}
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "prompt_left_in_box") {
+		t.Fatalf("status = %d, body = %s, want 409 prompt_left_in_box", rec.Code, rec.Body.String())
+	}
+	if f.entered() {
+		t.Fatalf("an Enter went to the dialog: %q", f.logged())
+	}
+	if took := time.Since(start); took >= claudeSubmitWindow {
+		t.Fatalf("the send took %v: it waited for a user turn after refusing the Enter", took)
+	}
+}
+
 // A kind whose modal is drawn only on the pane (opencode's permission prompt) is read there too.
 func TestSendSkipsTheEnterForAPaneDialogOpenedWhileTyping(t *testing.T) {
-	logged, typed := enterLookPane(t)
+	f := newEnterLookFake(t)
 	const name = "enterlook_oc"
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindOpencode})
 	idle, err := os.ReadFile("../agents/opencode/testdata/pane-idle.txt")
@@ -105,60 +174,86 @@ func TestSendSkipsTheEnterForAPaneDialogOpenedWhileTyping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.setFrame(string(idle))
+	f.onPause = func() { f.setFrame(string(perm)) }
 	enterBlocker = func(string) string { return "" }
-	captureBootPane = func(context.Context, string) (string, error) {
-		if typed() {
-			return string(perm), nil
-		}
-		return string(idle), nil
-	}
 	rec := postInput(t, name, `{"prompt":"a reply"}`)
-	if !typed() {
-		t.Fatalf("the text was not typed: %d %s, tmux %q", rec.Code, rec.Body.String(), logged())
+	if !f.typed() {
+		t.Fatalf("the text was not typed: %d %s, tmux %q", rec.Code, rec.Body.String(), f.logged())
 	}
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "prompt_left_in_box") {
 		t.Fatalf("status = %d, body = %s, want 409 prompt_left_in_box", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(logged(), enterKey) {
-		t.Fatalf("an Enter went to the dialog: %q", logged())
+	if f.entered() {
+		t.Fatalf("an Enter went to the dialog: %q", f.logged())
+	}
+}
+
+// A kind whose modal probe reads live sources is not judged by them once the text is in: kiro's
+// reads a typed prompt naming "requires approval" in its composer as an approval panel, and the
+// send has to go as it did before the look.
+func TestSendDoesNotTakeTypedTextForAProbedDialog(t *testing.T) {
+	f := newEnterLookFake(t)
+	const name = "enterlook_kiro"
+	const prompt = "Explain why this command requires approval."
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindKiro})
+	f.setFrame("> ask a question or describe a task\n")
+	f.onPause = func() { f.setFrame("> " + prompt + "\n") }
+	rec := postInput(t, name, `{"prompt":"`+prompt+`"}`)
+	if rec.Code != http.StatusOK || !f.entered() {
+		t.Fatalf("status = %d, body = %s, tmux %q; want 200 and an Enter", rec.Code, rec.Body.String(), f.logged())
+	}
+}
+
+// storedDialog reads claude's stored state, which its hooks write when a dialog opens.
+func TestStoredDialogReadsTheStatusStore(t *testing.T) {
+	newEnterLookFake(t)
+	const name = "stored_claude"
+	dir := t.TempDir()
+	session.WriteMeta(session.Meta{Name: name, Dir: dir, Kind: session.KindClaude})
+	status.Persist(session.UUID(dir, name), "permission")
+	if got := storedDialog(name); got != "permission" {
+		t.Errorf("storedDialog = %q, want permission", got)
 	}
 }
 
 // injectSessionPrompt reports such a send as typed (errInjectTyped), never as retryable: a retry
 // would put a second copy after the first.
 func TestInjectSessionPromptSkipsTheEnterForADialogOpenedWhileTyping(t *testing.T) {
-	logged, typed := enterLookPane(t)
+	f := newEnterLookFake(t)
 	const name = "enterlook_inject"
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+	f.openDialog.Store(true)
 	enterBlocker = func(string) string {
-		if typed() {
+		if f.dialog.Load() {
 			return "permission"
 		}
 		return ""
 	}
 	err := injectSessionPrompt(name, "a reply", agents.Origin{})
-	if !typed() {
-		t.Fatalf("the text was not typed: %v, tmux %q", err, logged())
+	if !f.typed() {
+		t.Fatalf("the text was not typed: %v, tmux %q", err, f.logged())
 	}
 	if !errors.Is(err, errInjectTyped) || errors.Is(err, errPromptNotTyped) {
 		t.Fatalf("inject = %v, want errInjectTyped and not errPromptNotTyped", err)
 	}
-	if strings.Contains(logged(), enterKey) {
-		t.Fatalf("an Enter went to the dialog: %q", logged())
+	if f.entered() {
+		t.Fatalf("an Enter went to the dialog: %q", f.logged())
 	}
 }
 
 // A stored state that does not answer in time is no evidence of a dialog: the Enter goes, as it
 // did before the look existed, and the look waits no longer than its bound.
 func TestSendPressesTheEnterWhenTheLookDoesNotAnswer(t *testing.T) {
-	logged, typed := enterLookPane(t)
+	f := newEnterLookFake(t)
 	const name = "enterlook_slow"
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
 	enterLookTimeout = 50 * time.Millisecond
+	f.openDialog.Store(true)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	enterBlocker = func(string) string {
-		if typed() {
+		if f.dialog.Load() {
 			// Answers long after the bound, so that a look that waited for it fails here
 			// rather than hangs.
 			select {
@@ -171,8 +266,8 @@ func TestSendPressesTheEnterWhenTheLookDoesNotAnswer(t *testing.T) {
 	}
 	start := time.Now()
 	rec := postInput(t, name, `{"prompt":"a reply"}`)
-	if rec.Code != http.StatusOK || !strings.Contains(logged(), enterKey) {
-		t.Fatalf("a look that never answered: %d %s, tmux %q; want 200 and an Enter", rec.Code, rec.Body.String(), logged())
+	if rec.Code != http.StatusOK || !f.entered() {
+		t.Fatalf("a look that never answered: %d %s, tmux %q; want 200 and an Enter", rec.Code, rec.Body.String(), f.logged())
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("the send took %v; the look's bound is %v", took, enterLookTimeout)
