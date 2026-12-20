@@ -1113,7 +1113,10 @@ type WorkItemRef struct {
 	URL string `json:"url,omitempty"`
 }
 
-// The values of Meta.InitialPromptState.
+// The values of Meta.InitialPromptState. unknown means the prompt was typed and the kind's source
+// showed no turn for it: claude's conversation log, opencode's store, copilot's, cursor's and agy's
+// event log and codex's rollout are read for it, and a kind with none (kiro, shell) always ends
+// unknown. Callers must not wait on a terminal value for such a kind.
 const (
 	InitialPromptPending   = "pending"
 	InitialPromptDelivered = "delivered"

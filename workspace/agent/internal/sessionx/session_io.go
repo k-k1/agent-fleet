@@ -1410,6 +1410,7 @@ func typeInitialPrompt(name, prompt string) string {
 		sid = session.UUID(meta.Dir, name)
 	}
 	var pre turnMarkBaseline
+	var typedAt time.Time
 	var before status.SendBaseline
 	// A kind with a submit gate is typed into under the terminal lock: its watch presses Enter
 	// again, and another send's text must not be in the composer when it does.
@@ -1456,6 +1457,7 @@ func typeInitialPrompt(name, prompt string) string {
 			defer unlock()
 		}
 		pre = captureTurnMark(name) // before delivery, see submitPromptTUI
+		typedAt = time.Now()        // before the keys, for a source read that has no mark
 		// A slash command starts no turn and writes nothing to judge it by (/new just empties the
 		// screen), so where the mark only serves the delivery check it is not taken: the check
 		// would call a command that ran "not delivered".
@@ -1551,7 +1553,11 @@ func typeInitialPrompt(name, prompt string) string {
 		}
 		return session.InitialPromptDelivered
 	}
-	// No transcript to look for the turn in: typed, and nothing to say whether it landed.
+	// No conversation log to diff: the kind's own source may still say whether a turn started.
+	if metaOK && initialPromptSeenInSource(meta, pre, typedAt, shapedPrompt(name, prompt)) {
+		return session.InitialPromptDelivered
+	}
+	// Typed, and nothing to say whether it landed.
 	return session.InitialPromptUnknown
 }
 

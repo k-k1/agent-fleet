@@ -459,6 +459,42 @@ func confirmSourceSubmit(ctx context.Context, m session.Meta, sent typedSend) (c
 	}
 }
 
+// initialSourceWindow is how long a create's initial prompt waits for its kind's own source to
+// show it. A variable so tests shorten it.
+var initialSourceWindow = 15 * time.Second
+
+// initialPromptSeenInSource reports whether the kind's own source shows the just-typed initial
+// prompt as accepted, for a kind that has no conversation log to diff (deliveryBaseline): the
+// prompt's text in the source (opencode), the input's own line after the mark taken before typing
+// (copilot, cursor, agy), or a turn started since the keys went in (codex). A fresh session holds
+// no other turn, so any of these is the prompt's. false is "cannot tell" as much as "not seen":
+// the caller settles unknown then, never failed, because typing succeeded and a later turn may
+// still show. It returns at once when the kind has none of the three.
+func initialPromptSeenInSource(m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) bool {
+	t := liveStateTraits(m.Kind)
+	var seenIn func() (seen, known bool)
+	switch {
+	case t.PromptSeen != nil && prompt != "":
+		seenIn = func() (bool, bool) { return t.PromptSeen(m, typedAt, prompt) }
+	case t.InputSeen != nil && pre.ok:
+		seenIn = func() (bool, bool) { return t.InputSeen(m, pre.mark) }
+	case t.InitialTurnSeen != nil && !typedAt.IsZero():
+		seenIn = func() (bool, bool) { return t.InitialTurnSeen(m, typedAt) }
+	default:
+		return false
+	}
+	deadline := time.Now().Add(initialSourceWindow)
+	for {
+		if seen, _ := seenIn(); seen {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(min(deliveryPoll, time.Until(deadline)))
+	}
+}
+
 const (
 	// A cursor Terminal send is watched for cursorSubmitPolls reads, cursorSubmitPoll apart,
 	// after its Enter. cursor takes a prompt it will refuse for about a second (the composer

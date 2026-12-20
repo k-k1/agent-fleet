@@ -67,6 +67,13 @@ type LiveStateTraits struct {
 	// confirmed waits on it (sessionx.confirmSourceSubmit), so it must not count another prompt
 	// entering the same conversation; known=false reads as "not confirmed", never as delivered.
 	PromptSeen func(m session.Meta, since time.Time, prompt string) (seen, known bool)
+	// InitialTurnSeen is the delivery half for a create's initial prompt on a kind whose source has
+	// no per-input mark (codex's rollout is found through a session id the first turn brings):
+	// whether a turn started in the source at or after since, the clock taken before the prompt was
+	// typed. A session that has just been created holds no other turn, so a start after since is the
+	// prompt's. known=false when the source cannot say (no id yet, unreadable); a prompt is then left
+	// unknown, never called delivered or lost. Without it such a prompt can only settle unknown.
+	InitialTurnSeen func(m session.Meta, since time.Time) (seen, known bool)
 	// InputWindow is how long after the working write the user line may still be missing
 	// before the input counts as not delivered. It only bounds a transient: an input that lands
 	// later is picked up again by InputSeen, so too short costs a brief idle, never a lost turn.
