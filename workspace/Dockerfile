@@ -18,14 +18,15 @@ ARG TEA_VERSION=0.16.0
 ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
 # go-licenses collects the linked modules' licence notices in each Go build stage below. Keep it equal
 # to the pin in control-plane/Dockerfile and deploy/release/native/Dockerfile.afcp
-# (workspace/go-licenses-pin-test.sh fails otherwise).
+# (workspace/go-licenses-dockerfile-test.sh fails otherwise).
 ARG GO_LICENSES_VERSION=2.0.1
 
 # --- go-licenses (build-time only; never copied into an image) ---
 # Every Go binary the images ship carries its linked modules, and BSD, MIT and Apache-2.0 ask for
 # their notices to travel with binary copies (#6419). Each Go build stage runs
 # go-licenses-collect.sh with this binary after `go build`, and the runtime stage places the result
-# at /usr/local/share/doc/<tool>/licenses/ (NOTICE says where).
+# at /usr/local/share/doc/<tool>/licenses/ (NOTICE says where). Both live under /opt/go-licenses in
+# the build stages, off PATH: they are build tools, not tools the image offers.
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS golicenses
 ARG GO_LICENSES_VERSION
 ENV GOTOOLCHAIN=local
@@ -56,10 +57,11 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
     go build -trimpath -ldflags="-X main.buildVersion=${VERSION}" -o /out/workspace-agent .
 # Licence notices of the linked modules, with the build's own GOOS / GOARCH / CGO_ENABLED (they pick
 # the module graph). Our own packages are left out: their licence is the product's (LICENSE, NOTICE).
-COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
-COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
+COPY --from=golicenses /out/go-licenses /opt/go-licenses/go-licenses
+COPY go-licenses-collect.sh /opt/go-licenses/collect.sh
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
-    GO_LICENSES_IGNORE=github.com/k-k1/agent-fleet go-licenses-collect /out/licenses .
+    GO_LICENSES=/opt/go-licenses/go-licenses GO_LICENSES_IGNORE=github.com/k-k1/agent-fleet \
+    /opt/go-licenses/collect.sh /out/licenses .
 
 # --- build jira-cli from source ---
 # Upstream's latest release (ankitpokhrel/jira-cli v1.7.0, 2025-08-31) is built with go1.24.1,
@@ -90,9 +92,11 @@ RUN set -eux; \
       -X github.com/ankitpokhrel/jira-cli/internal/version.SourceDateEpoch=${ts}" \
       -o /out/jira ./cmd/jira
 # Licence notices of the linked modules, collected like agentbuild's.
-COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
-COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
-RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" go-licenses-collect /out/licenses ./cmd/jira
+COPY --from=golicenses /out/go-licenses /opt/go-licenses/go-licenses
+COPY go-licenses-collect.sh /opt/go-licenses/collect.sh
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    GO_LICENSES=/opt/go-licenses/go-licenses GO_LICENSES_MAIN_VERSION="v${JIRA_CLI_VERSION}" \
+    /opt/go-licenses/collect.sh /out/licenses ./cmd/jira
 
 # --- build gitleaks from source ---
 # Upstream's latest release (gitleaks/gitleaks v8.30.1, 2026-03-21) is built with go1.24.11 and
@@ -132,10 +136,11 @@ RUN set -eux; \
       -ldflags="-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}" \
       -o /out/gitleaks .
 # Licence notices of the linked modules, collected like agentbuild's, with the build's tag.
-COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
-COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
+COPY --from=golicenses /out/go-licenses /opt/go-licenses/go-licenses
+COPY go-licenses-collect.sh /opt/go-licenses/collect.sh
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" GOFLAGS="${GOFLAGS} -tags=gore2regex" \
-    go-licenses-collect /out/licenses .
+    GO_LICENSES=/opt/go-licenses/go-licenses GO_LICENSES_MAIN_VERSION="v${GITLEAKS_VERSION}" \
+    /opt/go-licenses/collect.sh /out/licenses .
 
 # --- build bkt from source ---
 # Upstream's release workflow builds with the floating Go 1.26 line (v0.42.8 was go1.26.11), which
@@ -169,9 +174,11 @@ RUN set -eux; \
       -X ${pkg}.dateFromLdflags=${date}" \
       -o /out/bkt ./cmd/bkt
 # Licence notices of the linked modules, collected like agentbuild's.
-COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
-COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
-RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" go-licenses-collect /out/licenses ./cmd/bkt
+COPY --from=golicenses /out/go-licenses /opt/go-licenses/go-licenses
+COPY go-licenses-collect.sh /opt/go-licenses/collect.sh
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    GO_LICENSES=/opt/go-licenses/go-licenses GO_LICENSES_MAIN_VERSION="v${BKT_VERSION}" \
+    /opt/go-licenses/collect.sh /out/licenses ./cmd/bkt
 
 # --- build tea from source ---
 # Upstream's latest release (gitea/tea v0.16.0, 2026-09-10) is built with go1.26.6 and
@@ -205,9 +212,11 @@ RUN set -eux; \
     go build -trimpath -ldflags="-s -w -X ${pkg}.Version=${TEA_VERSION} -X ${pkg}.Tags= -X ${pkg}.SDK=${sdk}" \
       -o /out/tea .
 # Licence notices of the linked modules, collected like agentbuild's.
-COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
-COPY go-licenses-collect.sh /usr/local/bin/go-licenses-collect
-RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" go-licenses-collect /out/licenses .
+COPY --from=golicenses /out/go-licenses /opt/go-licenses/go-licenses
+COPY go-licenses-collect.sh /opt/go-licenses/collect.sh
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    GO_LICENSES=/opt/go-licenses/go-licenses GO_LICENSES_MAIN_VERSION="v${TEA_VERSION}" \
+    /opt/go-licenses/collect.sh /out/licenses .
 
 # --- runtime ---
 FROM node:24-trixie-slim

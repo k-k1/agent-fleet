@@ -35,7 +35,7 @@
 # Declared before the first FROM so the `build` stage's FROM line can read it.
 ARG GO_VERSION=1.27.5
 # go-licenses collects the linked modules' licence notices; same pin as workspace/Dockerfile
-# (workspace/go-licenses-pin-test.sh).
+# (workspace/go-licenses-dockerfile-test.sh).
 ARG GO_LICENSES_VERSION=2.0.1
 FROM --platform=$BUILDPLATFORM node:22-trixie AS console
 WORKDIR /src/console
@@ -80,10 +80,11 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
 # The linked Go modules' licence notices, collected with the build's GOARCH and tag (they pick the
 # module graph). Our own packages are left out: their licence is the product's (LICENSE, NOTICE).
 # The script lives in workspace/ and is the one file of it in this context (.dockerignore).
-COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
-COPY workspace/go-licenses-collect.sh /usr/local/bin/go-licenses-collect
+COPY --from=golicenses /out/go-licenses /opt/go-licenses/go-licenses
+COPY workspace/go-licenses-collect.sh /opt/go-licenses/collect.sh
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" GOFLAGS=-tags=disable_grpc_modules \
-    GO_LICENSES_IGNORE=github.com/k-k1/agent-fleet go-licenses-collect /out/licenses .
+    GO_LICENSES=/opt/go-licenses/go-licenses GO_LICENSES_IGNORE=github.com/k-k1/agent-fleet \
+    /opt/go-licenses/collect.sh /out/licenses .
 
 # --- 3. the user guide -------------------------------------------------------
 # The tree a workspace receives: guide/ plus the runbooks and the release history,

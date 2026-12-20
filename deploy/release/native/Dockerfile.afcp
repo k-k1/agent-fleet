@@ -6,7 +6,7 @@
 #     --build-arg VERSION=<v> --output type=local,dest=<dir> .
 # Same Go as every go.mod `go` directive and the Workspace image's GO_VERSION: bump them together.
 ARG GO_VERSION=1.27.5
-# Same pin as workspace/Dockerfile (workspace/go-licenses-pin-test.sh).
+# Same pin as workspace/Dockerfile (workspace/go-licenses-dockerfile-test.sh).
 ARG GO_LICENSES_VERSION=2.0.1
 FROM golang:${GO_VERSION}-trixie AS golicenses
 ARG GO_LICENSES_VERSION
@@ -23,10 +23,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
       -ldflags="-s -w -X main.buildVersion=${VERSION}" -o /out/af-cp .
 # The linked Go modules' licence notices, as in control-plane/Dockerfile; build.sh places them
 # at share/doc/af-cp/licenses/ in the native package.
-COPY --from=golicenses /out/go-licenses /usr/local/bin/go-licenses
-COPY workspace/go-licenses-collect.sh /usr/local/bin/go-licenses-collect
-RUN CGO_ENABLED=0 GOOS=linux GO_LICENSES_IGNORE=github.com/k-k1/agent-fleet \
-    go-licenses-collect /out/licenses .
+COPY --from=golicenses /out/go-licenses /opt/go-licenses/go-licenses
+COPY workspace/go-licenses-collect.sh /opt/go-licenses/collect.sh
+RUN CGO_ENABLED=0 GOOS=linux GO_LICENSES=/opt/go-licenses/go-licenses \
+    GO_LICENSES_IGNORE=github.com/k-k1/agent-fleet /opt/go-licenses/collect.sh /out/licenses .
 
 FROM scratch
 COPY --from=build /out/af-cp /af-cp

@@ -1,71 +1,134 @@
 #!/usr/bin/env bash
 # Collects the licence notices of the Go modules linked into one binary, for shipping next to it
-# (/usr/local/share/doc/<tool>/licenses/). BSD, MIT and Apache-2.0 ask for the notice to travel
-# with binary copies, and a Go binary carries every linked module (docs/log/35 §35.4.1, #6419).
+# (share/doc/<binary>/licenses/). BSD, MIT and Apache-2.0 ask for the notice to travel with binary
+# copies, and a Go binary carries every module it links (#6419).
 #
 #   go-licenses-collect.sh <outdir> <package>...
 #
 # Run it in the build stage, after `go build`, with the same GOOS / GOARCH / CGO_ENABLED and the
-# same build tags (GOFLAGS=-tags=...) as the build: the module graph go-licenses walks depends on
-# them. Writes:
+# same build tags (GOFLAGS=-tags=...) as the build: they pick the packages that are linked. Writes:
 #
-#   <outdir>/modules.tsv      one row per module: module, version, licence, copyright, text, notice
-#   <outdir>/texts/<file>     each distinct licence text (without its opening copyright notices,
-#                             which stay in the row, per module) or NOTICE file, stored once
+#   <outdir>/modules.tsv   one row per linked module: module path, version, licence ids, copyright
+#                          notices, licence texts, NOTICE texts (several files space-separated)
+#   <outdir>/texts/        each distinct licence text (without its opening copyright lines, which
+#                          stay in the module's row) or NOTICE file, stored once
+#
+# Which files: every licence-named file (LICENSE, LICENSE.txt, LICENSE-MIT, COPYING, ...; never
+# *.go) and NOTICE file from each linked package's directory up to its module root, plus whatever
+# file go-licenses settled on. go-licenses names one file per package tree and drops one it cannot
+# classify, so taken alone it would lose a sub-package's own licence and a root NOTICE.
+# Which licence: the ids go-licenses gives those files. A module with a licence file go-licenses
+# did not classify gets "Unknown" too, as does one with no licence file at all.
 #
 # Env: GO_LICENSES (default go-licenses), the pinned github.com/google/go-licenses/v2 binary;
-# GO_LICENSES_IGNORE, space-separated package-path prefixes to leave out (our own module, whose
-# licence is the product's own and is not a third-party notice).
+# GO_LICENSES_IGNORE, space-separated module-path prefixes to leave out (our own module, whose
+# licence is the product's own and not a third-party notice); GO_LICENSES_MAIN_VERSION, the version
+# to show for the main module (a source build of a tagged release has none of its own).
 #
-# An unidentified licence is listed as "Unknown" and does not fail the build: deciding which
-# licences are acceptable is the CI licence check's job, not the image build's.
+# An unidentified licence does not fail the build: deciding which licences are acceptable is the CI
+# licence check's job. Any tool failing does, so a partial list never ships as a complete one.
 set -euo pipefail
+# Without this a failing command inside $(...) is ignored and its partial output used.
+shopt -s inherit_errexit
 
 usage() { echo "usage: $0 <outdir> <package>..." >&2; exit 2; }
 [ "$#" -ge 2 ] || usage
 out="$1"; shift
 GO_LICENSES="${GO_LICENSES:-go-licenses}"
+die() { echo "go-licenses-collect: $*" >&2; exit 1; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$out/texts"
+mkdir -p "$work/out/texts"
 
-# One line per (library, licence) pair. go-licenses already groups packages by the directory of
-# the licence file that covers them, so a "library" is a module or a sub-tree with its own licence.
-printf '{{range .}}{{.Name}}\t{{.Version}}\t{{.LicenseName}}\t{{.LicensePath}}\n{{end}}' >"$work/report.tpl"
+ignored() {  # ignored <module path>: true when it falls under GO_LICENSES_IGNORE
+  local p
+  for p in ${GO_LICENSES_IGNORE:-}; do
+    case "$1" in "$p" | "$p"/*) return 0 ;; esac
+  done
+  return 1
+}
+
+# 1. The licence ids, keyed by the file go-licenses classified.
+# Fields are split on \x1f, not on tabs: read folds runs of tabs, so an empty field (the main
+# module's version) would shift the ones after it.
+printf '{{range .}}{{.Name}}\x1f{{.Version}}\x1f{{.LicenseName}}\x1f{{.LicensePath}}\n{{end}}' >"$work/report.tpl"
 ignore=()
 for p in ${GO_LICENSES_IGNORE:-}; do ignore+=(--ignore "$p"); done
 if ! "$GO_LICENSES" report "${ignore[@]}" --template "$work/report.tpl" "$@" >"$work/report.tsv" 2>"$work/report.log"; then
   cat "$work/report.log" >&2
-  echo "go-licenses-collect: go-licenses report failed for: $*" >&2
-  exit 1
+  die "go-licenses report failed for: $*"
 fi
-[ -s "$work/report.tsv" ] || { cat "$work/report.log" >&2; echo "go-licenses-collect: go-licenses reported no modules for: $*" >&2; exit 1; }
+declare -A ids_of=()
+while IFS=$'\x1f' read -r _ _ id path; do
+  [ -n "$path" ] && [ "$path" != Unknown ] && [ -n "$id" ] && [ "$id" != Unknown ] || continue
+  case ", ${ids_of[$path]:-}, " in *", $id, "*) ;; *) ids_of[$path]="${ids_of[$path]:+${ids_of[$path]}, }$id" ;; esac
+done <"$work/report.tsv"
 
-# Stores a text under texts/, named <label>-<first 12 hex of its sha256>.txt, and prints that
-# name. The same bytes always land in the same file, so a text shared by many modules is kept once.
-# The content is copied (cp), never moved: the caller reuses its scratch file.
+# 2. The linked modules and the directories of their linked packages, from the same build env.
+tpl='{{if .Module}}{{.Dir}}{{"\x1f"}}{{.Module.Path}}{{"\x1f"}}{{.Module.Version}}{{"\x1f"}}{{if .Module.Replace}}{{.Module.Replace.Dir}}{{else}}{{.Module.Dir}}{{end}}{{end}}'
+go list -deps -f "$tpl" "$@" >"$work/deps.tsv" 2>"$work/list.log" || { cat "$work/list.log" >&2; die "go list -deps failed for: $*"; }
+
+declare -A mod_ver=() mod_dir=() mod_files=() scanned=()
+add_file() {  # add_file <module> <file>
+  case $'\n'"${mod_files[$1]:-}" in *$'\n'"$2"$'\n'*) ;; *) mod_files[$1]+="$2"$'\n' ;; esac
+}
+scan_dir() {  # scan_dir <module> <dir>: the licence and NOTICE files directly in dir
+  local f
+  [ -z "${scanned[$1$'\t'$2]:-}" ] || return 0
+  scanned[$1$'\t'$2]=1
+  find "$2" -maxdepth 1 -type f \( -iname 'licen[cs]e' -o -iname 'licen[cs]e[._-]*' -o -iname 'copying' \
+    -o -iname 'copying.*' -o -iname 'notice' -o -iname 'notice.txt' -o -iname 'notice.md' \) \
+    ! -iname '*.go' -print >"$work/found" \
+    || die "cannot list $2"
+  while IFS= read -r f; do add_file "$1" "$f"; done <"$work/found"
+}
+while IFS=$'\x1f' read -r pkgdir mpath mver mdir; do
+  [ -n "$mpath" ] || continue
+  ! ignored "$mpath" || continue
+  [ -n "$mdir" ] || die "no module directory for $mpath (is it downloaded?)"
+  mod_ver[$mpath]="$mver"
+  mod_dir[$mpath]="$mdir"
+  d="$pkgdir"
+  case "$d/" in "$mdir"/*) ;; *) d="$mdir" ;; esac
+  while :; do
+    scan_dir "$mpath" "$d"
+    [ "$d" != "$mdir" ] || break
+    d="$(dirname "$d")"
+  done
+done <"$work/deps.tsv"
+[ "${#mod_dir[@]}" -gt 0 ] || die "no third-party module is linked by: $* (wrong package, or everything ignored?)"
+
+# go-licenses may settle on a file the name patterns above do not catch: keep it with its module.
+for path in "${!ids_of[@]}"; do
+  best=
+  for m in "${!mod_dir[@]}"; do
+    case "$path" in "${mod_dir[$m]}"/*) [ "${#mod_dir[$m]}" -le "${#best}" ] || best="$m" ;; esac
+  done
+  [ -z "$best" ] || add_file "$best" "$path"
+done
+
+# Stores a text under texts/ as <label>-<first 12 hex of its sha256>.txt and prints the name. The
+# same bytes always land in the same file, so a text shared by many modules is kept once.
 store() {
   local src="$1" label="$2" sum name
   sum="$(sha256sum "$src" | cut -c1-12)"
   name="$(printf '%s' "$label" | tr -c 'A-Za-z0-9.+-' '_')-$sum.txt"
-  [ -e "$out/texts/$name" ] || cp "$src" "$out/texts/$name"
+  [ -e "$work/out/texts/$name" ] || cp "$src" "$work/out/texts/$name"
   printf '%s' "$name"
 }
 
-# Splits a licence file into its copyright notices and the licence text proper, so that the same
-# licence under different copyright holders is stored once (the issue's ask, #6679) while each
-# module keeps its own notice in modules.tsv. Writes the text to <body> and prints the notices,
-# joined with " | ".
+# Splits a licence file into its opening copyright lines and the licence text proper, so the same
+# licence under different holders is stored once while each module keeps its own notice in its row.
+# Writes the text to <body> and prints the notices, joined with " | ".
 #
-# Only the opening of the file is taken apart: up to the first paragraph that is neither a
-# one-line title ("MIT License") nor a copyright paragraph (one to four lines, the first a
-# copyright line, e.g. "Copyright (c) 2013, Foo" + "All rights reserved."). The rest is kept
-# verbatim, so a licence that interleaves notices and terms (gopkg.in/yaml.v3) loses nothing;
-# copyright lines found there are listed in the row too but stay in the text. A copyright line
-# starts with "Copyright" (capitalised: lower case is running prose) or with "(c)" or "©" and a
-# year, and is not boilerplate that only talks about copyright ("Copyright notice", "copyright
-# holders", Apache-2.0's "(c) You must retain", its appendix template).
+# Only lines that are plainly notices move: an opening paragraph moves when every line of it is a
+# copyright line or "All rights reserved."; one-line titles that name a licence ("MIT License") may
+# come before it. The first paragraph of any other kind ends the opening, and from there on the file
+# is kept verbatim; copyright lines found there are listed in the row too but stay in the text.
+# A copyright line starts with "Copyright" (capitalised: lower case is running prose) or with "(c)"
+# or "©" and a year, and is not boilerplate that only talks about copyright ("Copyright notice",
+# "COPYRIGHT HOLDERS", Apache-2.0's "(c) You must retain", its appendix template).
 split_licence() {
   awk -v body="$2" '
     function trim(s) { gsub(/[\t\r]/, " ", s); gsub(/  +/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
@@ -76,6 +139,8 @@ split_licence() {
       if (s ~ /\[yyyy\]|\{yyyy\}|<year>|\[year\]|<owner>|\[name of copyright owner\]/) return 0
       return 1
     }
+    function reserved(s) { return tolower(trim(s)) ~ /^all rights reserved\.?$/ }
+    function istitle(s) { s = trim(s); return length(s) <= 80 && tolower(s) ~ /licen[cs]e/ && s !~ /[:.]$/ }
     function note(s) { s = trim(s); if (s != "" && !(s in seen)) { seen[s] = 1; got[n++] = s } }
     { line[NR] = $0 }
     END {
@@ -83,17 +148,19 @@ split_licence() {
       while (i <= NR) {
         if (trim(line[i]) == "") { i++; continue }
         j = i; while (j + 1 <= NR && trim(line[j + 1]) != "") j++
-        len = j - i + 1
-        if (lead && iscopy(line[i]) && len <= 4) {
+        notice = iscopy(line[i])
+        for (k = i + 1; k <= j && notice; k++) notice = iscopy(line[k]) || reserved(line[k])
+        if (lead && notice) {
           s = ""; for (k = i; k <= j; k++) s = s (k > i ? " " : "") trim(line[k])
           note(s); for (k = i; k <= j; k++) moved[k] = 1
         } else {
-          if (len > 1) lead = 0
+          if (!(lead && i == j && istitle(line[i]))) lead = 0
           for (k = i; k <= j; k++) if (iscopy(line[k])) note(line[k])
         }
         i = j + 1
       }
       # The text without the moved notices: leading blank lines dropped, blank runs folded to one.
+      printf "" > body
       started = 0; blank = 0
       for (k = 1; k <= NR; k++) {
         if (moved[k]) continue
@@ -101,83 +168,61 @@ split_licence() {
         if (blank) print "" > body
         print line[k] > body; started = 1; blank = 0
       }
-      if (!started) printf "" > body
       for (k = 0; k < n; k++) printf "%s%s", (k ? " | " : ""), got[k]
     }
   ' "$1"
 }
 
-# When go-licenses cannot classify a licence file it reports no file at all (measured: the
-# Apache-2.0 short-form headers of in-toto-golang and json-canonicalization). The text still has
-# to travel, so look for it from the package directory up to its module root: the module cache
-# directory (<path>@<version>) or the first directory holding a go.mod.
-find_licence() {
-  local dir f
-  dir="$(go list -f '{{.Dir}}' "$1" 2>/dev/null)" || return 0
-  while [ -n "$dir" ] && [ "$dir" != / ]; do
-    f="$(find "$dir" -maxdepth 1 -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' \) 2>/dev/null | LC_ALL=C sort | head -n 1)"
-    if [ -n "$f" ]; then printf '%s' "$f"; return 0; fi
-    case "$(basename "$dir")" in *@*) return 0 ;; esac
-    [ ! -f "$dir/go.mod" ] || return 0
-    dir="$(dirname "$dir")"
-  done
-  return 0
-}
+isnotice() { case "$(basename "$1" | tr 'A-Z' 'a-z')" in notice | notice.txt | notice.md) return 0 ;; esac; return 1; }
 
-# A NOTICE file beside the licence (Apache-2.0 §4(d) asks for it to travel too).
-notice_of() {
-  local dir f
-  dir="$(dirname "$1")"
-  for f in "$dir"/NOTICE "$dir"/NOTICE.txt "$dir"/NOTICE.md "$dir"/notice "$dir"/notice.txt; do
-    if [ -f "$f" ]; then printf '%s' "$f"; return 0; fi
-  done
-  return 0
-}
-
-# Fold the per-licence lines into one row per library: a file that go-licenses classifies as
-# two licences (a dual-licence LICENSE) yields "A, B".
-awk -F'\t' '
-  {
-    key = $1 "\t" $2
-    if (!(key in lic)) { order[n++] = key; lic[key] = $3; path[key] = $4 }
-    else if (index(", " lic[key] ", ", ", " $3 ", ") == 0) lic[key] = lic[key] ", " $3
-  }
-  END { for (i = 0; i < n; i++) print order[i] "\t" lic[order[i]] "\t" path[order[i]] }
-' "$work/report.tsv" | LC_ALL=C sort >"$work/libs.tsv"
-
+# 3. One row per module, sorted by module path.
+mapfile -t modules < <(printf '%s\n' "${!mod_dir[@]}" | LC_ALL=C sort)
 unknown=0
 {
   printf '# Go modules linked into this binary and the licences they ship under, collected at build\n'
-  printf '# time with go-licenses. The copyright column holds each module'"'"'s own notice; the licence\n'
-  printf '# texts are under texts/, each stored once. Not legal advice.\n'
+  printf '# time. The copyright column holds each module'"'"'s own notices; the licence texts are under\n'
+  printf '# texts/, each stored once. Not legal advice.\n'
   printf 'module\tversion\tlicence\tcopyright\ttext\tnotice\n'
-  while IFS=$'\t' read -r name version licence path; do
-    [ -n "$version" ] && [ "$version" != Unknown ] || version=-
-    text=- notice=- copyright=
-    if [ -z "$path" ] || [ "$path" = Unknown ]; then
-      path="$(find_licence "$name")"
-      [ -z "$path" ] || licence=Unknown
-    fi
-    if [ -n "$path" ] && [ "$path" != Unknown ] && [ -f "$path" ]; then
-      copyright="$(split_licence "$path" "$work/body")"
-      text="$(store "$work/body" "${licence//, /+}")"
-      nf="$(notice_of "$path")"
-      if [ -n "$nf" ]; then
-        # A NOTICE is a notice as a whole: stored as it is, its copyright lines only listed.
-        notice="$(store "$nf" NOTICE)"
-        [ -n "$copyright" ] || copyright="$(split_licence "$nf" /dev/null)"
+  for m in "${modules[@]}"; do
+    version="${mod_ver[$m]}"
+    [ -n "$version" ] || version="${GO_LICENSES_MAIN_VERSION:--}"
+    licence='' copyright='' texts='' notices='' unclassified=0
+    files=()
+    [ -z "${mod_files[$m]:-}" ] || mapfile -t files < <(printf '%s' "${mod_files[$m]}" | LC_ALL=C sort)
+    for f in "${files[@]}"; do
+      if isnotice "$f"; then
+        notices+="${notices:+ }$(store "$f" NOTICE)"
+        continue
       fi
-    else
-      licence=Unknown
+      ids="${ids_of[$f]:-}"
+      if [ -z "$ids" ]; then ids=Unknown; unclassified=1; fi
+      for id in ${ids//, / }; do
+        case ", $licence, " in *", $id, "*) ;; *) licence="${licence:+$licence, }$id" ;; esac
+      done
+      c="$(split_licence "$f" "$work/body")"
+      [ -z "$c" ] || copyright="${copyright:+$copyright | }$c"
+      texts+="${texts:+ }$(store "$work/body" "${ids//, /+}")"
+    done
+    if [ -z "$texts" ]; then licence=Unknown; unclassified=1; fi
+    if [ -z "$copyright" ]; then
+      for f in "${files[@]}"; do
+        isnotice "$f" || continue
+        c="$(split_licence "$f" /dev/null)"
+        [ -z "$c" ] || copyright="${copyright:+$copyright | }$c"
+      done
     fi
-    [ "$licence" != Unknown ] || unknown=$((unknown + 1))
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$version" "$licence" "${copyright:--}" "$text" "$notice"
-  done <"$work/libs.tsv"
-} >"$out/modules.tsv"
+    unknown=$((unknown + unclassified))
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$m" "$version" "$licence" "${copyright:--}" "${texts:--}" "${notices:--}"
+  done
+} >"$work/out/modules.tsv"
 
-rows="$(wc -l <"$work/libs.tsv")"
-echo "go-licenses-collect: $rows modules, $(find "$out/texts" -type f | wc -l) distinct texts -> $out" >&2
+# Replace the previous result only once the whole list is written.
+mkdir -p "$out"
+rm -rf "$out/modules.tsv" "$out/texts"
+cp -R "$work/out/." "$out/"
+
+echo "go-licenses-collect: ${#modules[@]} modules, $(find "$out/texts" -type f | wc -l) distinct texts -> $out" >&2
 if [ "$unknown" -gt 0 ]; then
-  echo "go-licenses-collect: $unknown module(s) with an unidentified licence (listed as Unknown):" >&2
-  awk -F'\t' '$1 !~ /^#/ && $3 == "Unknown" { print "  " $1 " " $2 }' "$out/modules.tsv" >&2
+  echo "go-licenses-collect: $unknown module(s) with a licence go-licenses could not identify (Unknown):" >&2
+  awk -F'\t' '$1 !~ /^#/ && $1 != "module" && $3 ~ /Unknown/ { print "  " $1 " " $2 }' "$out/modules.tsv" >&2
 fi

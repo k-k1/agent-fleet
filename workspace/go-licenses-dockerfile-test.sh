@@ -1,68 +1,133 @@
 #!/usr/bin/env bash
 # Every Go binary the images and the native package ship carries its linked modules' licence
-# notices (#6419): each stage that runs `go build` must run go-licenses-collect after it, and the
-# stage that ships the binary must copy the result to share/doc/<tool>/licenses/. Without this
-# test a new build stage (the next CLI rebuilt from source) ships without notices and nothing says
-# so. Also holds the go-licenses pin equal across the three Dockerfiles that install it.
+# notices (#6419): each stage that runs `go build` must run the collector after it, and the stage
+# that ships the binary must copy the result to share/doc/<binary>/licenses/. Without this test a
+# new build stage (the next CLI rebuilt from source) ships without notices and nothing says so.
+# Also holds the go-licenses pin equal across the three Dockerfiles that install it.
 #
 #   workspace/go-licenses-dockerfile-test.sh [repo root]
+#
+# The Dockerfiles are read as Docker does: continuation lines joined, comment lines dropped. The
+# test then checks itself on altered copies (a `go build` split across a continuation, a collector
+# run before the build), so a parser that stops seeing a stage fails here instead of passing.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${1:-$(dirname "$HERE")}"
-WS="$ROOT/workspace/Dockerfile"
-CP="$ROOT/control-plane/Dockerfile"
-AFCP="$ROOT/deploy/release/native/Dockerfile.afcp"
-fail=0
-ok() { echo "ok  $1"; }
-ng() { echo "NG  $1"; fail=1; }
+COLLECT='/opt/go-licenses/collect.sh /out/licenses'
 
-# Prints "<stage> <builds> <collects>" for each named stage: builds = it runs `go build`,
-# collects = it runs go-licenses-collect into /out/licenses.
+# Prints "<stage> <builds> <collects after the last build>" for each stage of a Dockerfile.
 stages() {
-  awk '
-    /^FROM / { if (name != "") print name, b, c; name = ($NF ~ /^[a-z0-9_-]+$/ && $(NF-1) == "AS") ? $NF : "-"; b = c = 0; next }
-    name != "" && /go build/ { b = 1 }
-    name != "" && /go-licenses-collect \/out\/licenses/ { c = 1 }
-    END { if (name != "") print name, b, c }
+  awk -v collect="$COLLECT" '
+    function flush() { if (name != "") print name, b, (b && c > lastb) ? 1 : 0 }
+    /^[ \t]*#/ { next }
+    {
+      line = $0; sub(/[ \t]+$/, "", line)
+      if (line ~ /\\$/) { cur = cur substr(line, 1, length(line) - 1) " "; next }
+      cur = cur line; inst = cur; cur = ""
+      gsub(/[ \t]+/, " ", inst); sub(/^ /, "", inst)
+      n++
+      if (inst ~ /^FROM /) {
+        flush()
+        k = split(inst, w, " "); name = (k >= 3 && w[k - 1] == "AS") ? w[k] : "-"
+        b = 0; c = 0; lastb = 0; next
+      }
+      if (inst !~ /^RUN /) next
+      if (inst ~ /(^|[^A-Za-z0-9_.\/-])go build( |$)/) { b = 1; lastb = n }
+      if (index(inst, collect)) c = n
+    }
+    END { flush() }
   ' "$1"
 }
 
-check_dockerfile() {  # check_dockerfile <file> <dest prefix>
-  local df="$1" dest="$2" name builds collects n=0
-  while read -r name builds collects; do
-    [ "$builds" = 1 ] || continue
-    n=$((n + 1))
-    if [ "$collects" = 1 ]; then ok "$(basename "$df"): $name collects"; else ng "$(basename "$df"): stage $name runs go build but not go-licenses-collect /out/licenses"; fi
-    if grep -Eq "^COPY --from=${name}[[:space:]]+/out/licenses[[:space:]]+$dest" "$df"; then
-      ok "$(basename "$df"): $name's notices are shipped"
-    else
-      ng "$(basename "$df"): no 'COPY --from=$name /out/licenses $dest...'"
-    fi
-  done < <(stages "$df")
-  [ "$n" -gt 0 ] || ng "$(basename "$df"): found no go build stage (is the parser still right?)"
+# Runs every check against <root>; prints ok/NG lines and returns the number of NGs.
+checks() {
+  local root="$1" ng=0 df dest name builds collects n spec
+  local ws="$root/workspace/Dockerfile" cp="$root/control-plane/Dockerfile" afcp="$root/deploy/release/native/Dockerfile.afcp"
+  ok() { echo "ok  $1"; }
+  bad() { echo "NG  $1"; ng=$((ng + 1)); }
+  for spec in "$ws|/usr/local/share/doc/[a-z0-9-]+/licenses$" "$cp|/usr/local/share/doc/af-cp/licenses$" "$afcp|/licenses$"; do
+    df="${spec%%|*}"; dest="${spec#*|}"; n=0
+    while read -r name builds collects; do
+      [ "$builds" = 1 ] || continue
+      n=$((n + 1))
+      if [ "$collects" = 1 ]; then ok "${df#"$root"/}: $name collects after its build"
+      else bad "${df#"$root"/}: stage $name runs go build but no '$COLLECT' after it"; fi
+      if grep -Eq "^COPY --from=${name}[[:space:]]+/out/licenses[[:space:]]+$dest" "$df"; then
+        ok "${df#"$root"/}: $name's notices are shipped"
+      else
+        bad "${df#"$root"/}: no 'COPY --from=$name /out/licenses' to $dest"
+      fi
+    done < <(stages "$df")
+    [ "$n" -gt 0 ] || bad "${df#"$root"/}: found no go build stage"
+  done
+  # shellcheck disable=SC2016 # the literal line of build.sh, variables unexpanded
+  if grep -qF 'cp -R "$WORK/afcp/licenses" "$OUT/share/doc/af-cp/licenses"' "$root/deploy/release/build.sh"; then
+    ok "build.sh places af-cp's notices in the native package"
+  else
+    bad "build.sh does not copy \$WORK/afcp/licenses to \$OUT/share/doc/af-cp/licenses"
+  fi
+  # The CP context (repo root) leaves workspace/ out; the collector must be let back in.
+  if grep -qx '!workspace/go-licenses-collect.sh' "$root/.dockerignore"; then
+    ok ".dockerignore lets the collector into the root context"
+  else
+    bad ".dockerignore lacks !workspace/go-licenses-collect.sh"
+  fi
+  local pins count
+  pins="$(grep -h '^ARG GO_LICENSES_VERSION=' "$ws" "$cp" "$afcp" | sort -u)"
+  count="$(cat "$ws" "$cp" "$afcp" | grep -c '^ARG GO_LICENSES_VERSION=')"
+  if [ "$count" = 3 ] && [ "$(printf '%s\n' "$pins" | wc -l)" = 1 ]; then
+    ok "go-licenses pinned once per Dockerfile, the same everywhere ($pins)"
+  else
+    bad "GO_LICENSES_VERSION differs or is missing ($count pins: $(printf '%s' "$pins" | tr '\n' ' '))"
+  fi
+  return "$ng"
 }
 
-check_dockerfile "$WS" /usr/local/share/doc/
-check_dockerfile "$CP" '/usr/local/share/doc/af-cp/licenses$'
-check_dockerfile "$AFCP" '/licenses$'
-if grep -q 'cp -R "$WORK/afcp/licenses" "$OUT/share/doc/af-cp/licenses"' "$ROOT/deploy/release/build.sh"; then
-  ok "build.sh places af-cp's notices in the native package"
-else
-  ng "build.sh does not copy \$WORK/afcp/licenses to \$OUT/share/doc/af-cp/licenses"
-fi
-# The CP context (repo root) leaves workspace/ out; the collector must be let back in.
-if grep -qx '!workspace/go-licenses-collect.sh' "$ROOT/.dockerignore"; then
-  ok ".dockerignore lets the collector into the root context"
-else
-  ng ".dockerignore lacks !workspace/go-licenses-collect.sh"
-fi
+fail=0
+checks "$ROOT" || fail=1
 
-pins="$(grep -h '^ARG GO_LICENSES_VERSION=' "$WS" "$CP" "$AFCP" | sort -u)"
-if [ "$(grep -c '^ARG GO_LICENSES_VERSION=' "$WS" "$CP" "$AFCP" | awk -F: '{ s += $2 } END { print s }')" = 3 ] \
-  && [ "$(printf '%s\n' "$pins" | wc -l)" = 1 ]; then
-  ok "go-licenses pinned once per Dockerfile, the same everywhere ($pins)"
-else
-  ng "GO_LICENSES_VERSION differs or is missing: $(grep -H '^ARG GO_LICENSES_VERSION=' "$WS" "$CP" "$AFCP" | tr '\n' ' ')"
-fi
+# Self-check on altered copies: each alteration must be caught.
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+copy() {
+  rm -rf "$T/r"; mkdir -p "$T/r/workspace" "$T/r/control-plane" "$T/r/deploy/release/native"
+  cp "$ROOT/workspace/Dockerfile" "$T/r/workspace/"
+  cp "$ROOT/control-plane/Dockerfile" "$T/r/control-plane/"
+  cp "$ROOT/deploy/release/native/Dockerfile.afcp" "$T/r/deploy/release/native/"
+  cp "$ROOT/deploy/release/build.sh" "$T/r/deploy/release/"
+  cp "$ROOT/.dockerignore" "$T/r/"
+}
+caught() {  # caught <what> <python edit of workspace/Dockerfile>
+  copy
+  python3 -c "$2" "$T/r/workspace/Dockerfile" || { echo "NG  self-check '$1': the alteration did not apply"; fail=1; return; }
+  if checks "$T/r" >"$T/out"; then echo "NG  self-check '$1' was not caught"; fail=1
+  else echo "ok  self-check '$1' caught: $(grep -m1 '^NG' "$T/out")"; fi
+}
+# teabuild with `go` and `build` on two physical lines, its collector and COPY gone.
+caught "go build split across a continuation" '
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+start = s.index(" AS teabuild"); end = s.index("\nFROM ", start)
+st = s[start:end]
+st2 = st.replace("    go build -trimpath", "    go \\\n      build -trimpath", 1)
+st2 = re.sub(r"# Licence notices.*?/out/licenses \.\n", "", st2, flags=re.S)
+assert st2 != st and "collect.sh" not in st2
+s = s[:start] + st2 + s[end:]
+s = s.replace("COPY --from=teabuild /out/licenses /usr/local/share/doc/tea/licenses\n", "")
+open(p, "w").write(s)
+'
+# bktbuild collecting before it builds.
+caught "collector run before the build" '
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+start = s.index(" AS bktbuild"); end = s.index("\nFROM ", start)
+st = s[start:end]
+m = re.search(r"(# Licence notices.*?/out/licenses \./cmd/bkt\n)", st, flags=re.S)
+assert m
+st2 = st.replace(m.group(1), "")
+st2 = st2.replace("RUN set -eux;", m.group(1) + "RUN set -eux;", 1)
+assert st2 != st
+open(p, "w").write(s[:start] + st2 + s[end:])
+'
 
-[ "$fail" = 0 ] && echo "PASS go-licenses-dockerfile" || { echo "FAIL go-licenses-dockerfile"; exit 1; }
+if [ "$fail" = 0 ]; then echo "PASS go-licenses-dockerfile"; else echo "FAIL go-licenses-dockerfile"; exit 1; fi
