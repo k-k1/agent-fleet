@@ -553,6 +553,10 @@ func runWait(status string) time.Duration {
 	return actionsQueuedAfter
 }
 
+// conclusionHeld is the conclusion of a workflow run that waits for a maintainer's approval.
+// failedConclusions keeps it for check runs, where action_required is a check asking for action.
+const conclusionHeld = "action_required"
+
 // conclusionWord keeps the summary to words this source knows; anything else GitHub might send
 // is not written into it.
 func conclusionWord(c string) string {
@@ -564,9 +568,12 @@ func conclusionWord(c string) string {
 }
 
 // runEvents is the events a completed run holds: completed always, failed besides when the
-// conclusion is a failure. The version is run id and attempt, so a re-run is news and the same
-// attempt seen twice is not. The summary uses only numbers and words this source controls; the
-// workflow's name and the failed jobs, which a repository writer chose, go into Data.
+// conclusion is a failure. A workflow held for a maintainer's approval (a fork's pull request, a
+// first-time contributor's) completes as action_required with no job: nothing ran, so it is not
+// a failure and a watch for failed runs stays quiet. The version is run id and attempt, so a
+// re-run is news and the same attempt seen twice is not. The summary uses only numbers and words
+// this source controls; the workflow's name and the failed jobs, which a repository writer
+// chose, go into Data.
 func (a *GitHubActions) runEvents(ctx context.Context, subject SubjectID, repo, label string, run ghRun, cur *actionsCursor) ([]Event, error) {
 	if run.Status != "completed" {
 		return nil, nil
@@ -575,7 +582,7 @@ func (a *GitHubActions) runEvents(ctx context.Context, subject SubjectID, repo, 
 	version := fmt.Sprintf("%d:%d", run.ID, attempt)
 	summary := fmt.Sprintf("%s attempt %d completed: %s.", label, attempt, conclusionWord(run.Conclusion))
 	data := []DataItem{{Text: "Workflow: " + run.Name, URL: SafeURL(run.HTMLURL)}}
-	failed := failedConclusions[run.Conclusion]
+	failed := failedConclusions[run.Conclusion] && run.Conclusion != conclusionHeld
 	if failed {
 		jobs := fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=100", repo, run.ID, attempt)
 		if err := actionsGet(a.GH, ctx, jobs, &cur.Jobs, goneRun); err != nil {

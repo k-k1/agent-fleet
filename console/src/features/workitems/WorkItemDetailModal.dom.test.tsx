@@ -564,4 +564,31 @@ describe("WorkItemDetailModal CI row over a partial re-read", () => {
       vi.useRealTimers();
     }
   });
+
+  // #6464: a first read that missed a source says so, and so does the disabled Merge note worded
+  // from the CI line while that line is partial.
+  it("marks a partial first read and words the Merge note as possibly out of date", async () => {
+    const pr: WorkItem = { ...item, id: "pr-partial", provider: "github", kind: "pr", key: "acme/web#4", url: "https://github.com/acme/web/pull/4" };
+    const base = {
+      provider: "github", key: pr.key, kind: "pr", title: "Login", state: "open", url: pr.url, headSha: "a",
+      mergeable: "clean", mergeableState: "unstable", canMerge: true, mergeMethods: ["merge"], defaultMergeMethod: "merge",
+    };
+    const row = () => [...document.querySelectorAll(".wi-dfacts dd")].map((d) => d.textContent ?? "");
+    const kept = ` ${t("wi.detail_checks_kept")}`;
+    const red = t("wi.detail_checks_failed", { failed: 1, total: 2 });
+    const why = () => document.querySelector(".wi-dmergewhy")?.textContent;
+    const checks = { state: "failure", total: 2, failed: 1, pending: 0 };
+    workItemDetail.mockReset();
+    // A red counts as read however little else answered; the rest of the line may be missing.
+    workItemDetail.mockResolvedValue({ ...base, checks, checksRead: true, checksPartial: true });
+    await render([], undefined, pr);
+    expect(row()).toContain(red + kept);
+    expect(why()).toBe(t("wi.merge_why_unstable") + kept);
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({ ...base, checks, checksRead: true, checksPartial: false });
+    await render([], undefined, { ...pr, id: "pr-whole" });
+    expect(row()).toContain(red);
+    expect(row().join("|")).not.toContain(t("wi.detail_checks_kept"));
+    expect(why()).toBe(t("wi.merge_why_unstable"));
+  });
 });

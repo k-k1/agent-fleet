@@ -319,7 +319,7 @@ export interface WorkItemDetail {
   checks: WorkItemChecks;
   /** A source of `checks` was not read in full, so it can be missing workflows or a failure. */
   checksPartial?: true;
-  /** Set by `keepHeldChecks`: a partial re-read, so `checks` may be out of date. */
+  /** Set by `keepChecksOverPartial`: a partial re-read, so `checks` may be out of date. */
   checksKept?: true;
   /** The head commit this read was drawn from — what a merge sends back so that a pull request
    * that moved since is refused. "" outside a GitHub pull request or from an older Agent. */
@@ -457,6 +457,9 @@ export interface MergeGate {
   enabled: boolean;
   /** i18n key of the reason shown next to a disabled button ("" when enabled). */
   whyKey: MergeWhyKey | "";
+  /** The reason is worded from a CI line that came from a partial read (see `checksPartial`), so
+   * it may be out of date. GitHub's own verdict in the same sentence is not. */
+  whyMayBeStale?: true;
 }
 
 export type MergeWhyKey =
@@ -501,7 +504,8 @@ export function mergeGate(d: WorkItemDetail | null): MergeGate {
             ? "wi.merge_why_approval"
             : "wi.merge_why_pending"
           : "wi.merge_why_other";
-    return { show: true, enabled: false, whyKey };
+    // Only these three words come from the CI line; `merge_why_other` names GitHub's verdict alone.
+    return { show: true, enabled: false, whyKey, ...(d.checksPartial && whyKey !== "wi.merge_why_other" ? { whyMayBeStale: true as const } : {}) };
   }
   const whyKey = MERGE_WHY[d.mergeableState] ?? "wi.merge_why_other";
   return { show: true, enabled: false, whyKey };
@@ -539,15 +543,18 @@ export function checksPending(d: WorkItemDetail | null): boolean {
   return !!d.checksKept || d.checks.pending > 0;
 }
 
-/** What an automatic re-read puts on the panel. Workflows held for approval keep the panel
- * re-reading, and a partial answer can be missing the very source that reported them or a
- * failure: it would end the re-reads, or read as passed. So the CI line of the same head stays as
- * it was until a whole answer, marked, and `checksPending` keeps the re-reads going. Only a red
- * that the line did not have yet replaces it, being certain however little else answered. The two
- * answers are never added up: their counts are from different moments. */
-export function keepHeldChecks(prev: WorkItemDetail | null, next: WorkItemDetail): WorkItemDetail {
-  if (!prev || !next.checksPartial || !(prev.checks.awaitingApproval || prev.checksKept)) return next;
+/** What an automatic re-read puts on the panel. A partial answer can be missing the source that
+ * reported held workflows, a still-running check or a failure, so it must not stand in for a line
+ * that was read whole: the CI line of the same head stays as it was until a whole answer, marked,
+ * and `checksPending` keeps the re-reads going. Only a red that the line did not have yet
+ * replaces it, being certain however little else answered. The two answers are never added up:
+ * their counts are from different moments. A line that was itself a partial first read has
+ * nothing whole to keep and takes the newer answer (still marked partial). */
+export function keepChecksOverPartial(prev: WorkItemDetail | null, next: WorkItemDetail): WorkItemDetail {
+  if (!prev || !next.checksPartial) return next;
   if (!next.headSha || next.headSha !== prev.headSha || next.merged || next.state === "done") return next;
+  const prevWhole = prev.checksKept || (!prev.checksPartial && prev.checks.total > 0);
+  if (!prevWhole) return next;
   const newRed = next.checks.failed > 0 && prev.checks.failed === 0;
   return { ...next, checks: newRed ? next.checks : prev.checks, checksKept: true };
 }

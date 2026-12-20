@@ -42,6 +42,10 @@ type PR struct {
 	Draft  bool   `json:"draft,omitempty"`
 	URL    string `json:"url"`
 	Checks string `json:"checks,omitempty"`
+	// AwaitingApproval says every pending check is a workflow held for a maintainer's approval,
+	// as the panel's read of this head said: nothing runs until someone approves. The list read
+	// cannot tell those from running checks, so it is false until a panel read supplies it.
+	AwaitingApproval bool `json:"awaitingApproval,omitempty"`
 	// Provider is set for a forge's PR only ("gitlab", "gitea"): its URL is on a host the member
 	// connected, which the Console cannot tell from the URL alone. github.com and bitbucket.org
 	// PRs leave it empty and are told by their host.

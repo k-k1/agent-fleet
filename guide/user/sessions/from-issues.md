@@ -171,7 +171,8 @@ Opening the detail of a pull request, or of a GitLab merge request, fetches fres
 - The top line states whether you are viewing a fresh fetch or cached data; when the workspace is stopped, cached data is shown without fetching.
 - If a fetch fails, press **"Try again"**.
 - Data fetched in the detail view also updates CI/conflict marks in the issue list and the PR chip on session rows.
-- GitHub Actions workflows that wait for a maintainer's approval, as on a pull request from a fork, show on the CI row as **awaiting workflow approval**, not as failing. Approve them on GitHub.
+- GitHub Actions workflows that wait for a maintainer's approval, as on a pull request from a fork, show on the CI row as **awaiting workflow approval**, not as failing. The PR chip on the session row says **CI waiting for approval** once you have opened the detail view, instead of "CI running". Approve them on GitHub.
+- If a read of the checks was incomplete, the CI row and the note beside a disabled Merge button say **(last read incomplete; may be out of date)**. An incomplete read never replaces a CI line that was read in full, except to show a failure it found.
 - When some checks fail while others are still running, the CI row says so, for example "2 of 5 failing, 1 still running".
 - While CI is running or awaiting approval, an open detail view auto-refreshes for roughly 3.5 minutes, after which the CI row offers **"Check again"**.
 - Read code diffs and review comments on the provider using **"Open in GitHub"** or **"Open in Bitbucket"**.
