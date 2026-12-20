@@ -351,7 +351,7 @@ describe("races and failures", () => {
 // (#6516). The uploads are held until the create was answered, so their grace period only
 // starts once the memo is there to name them.
 describe("held uploads", () => {
-  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout"] }));
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
   afterEach(() => vi.useRealTimers());
   const ok = (f: File) => ({ status: 201, path: "/m/paste-1-" + f.name, name: "paste-1-" + f.name });
   const released = (names: string[], t = "", keepalive = true) => [names, t, true, { keepalive, signal: expect.any(AbortSignal) }];
@@ -461,17 +461,49 @@ describe("held uploads", () => {
     expect(holdMock).toHaveBeenCalledTimes(2);
     await vi.runAllTimersAsync();
     expect(holdMock).toHaveBeenCalledTimes(2); // the second one arrived
+    // The answered try's timer was cleared: nothing aborts a request that already succeeded.
+    expect(holdMock.mock.calls[1][3]?.signal?.aborted).toBe(false);
   });
 
-  // The browser refuses a keepalive body past its 64 KiB budget before sending it.
-  it("sends a release too large for the keepalive budget as a plain request", async () => {
-    const long = "x".repeat(150);
-    const files = Array.from({ length: 300 }, (_, i) => new File(["A"], `${i}-${long}.png`));
+  // The browser refuses a keepalive body past its 64 KiB budget before sending it. The names are
+  // as long as the agent makes them (paste-<19 digits>-<name>, 74 bytes).
+  const stashOf = (n: number) => Array.from({ length: n }, (_, i) => new File(["A"], `${String(i).padStart(66, "0")}`));
+
+  it("sends a release that fits the keepalive budget keepalive", async () => {
+    const files = stashOf(500);
+    expect(new TextEncoder().encode(JSON.stringify({ names: files.map((f) => "paste-1-" + f.name), release: true })).length).toBeGreaterThan(32 * 1024);
     expect(await stashLaunchDraft("app", "x", files)).toEqual({ ok: true });
     await vi.runAllTimersAsync();
     expect(holdMock).toHaveBeenCalledTimes(1);
-    expect(holdMock.mock.calls[0][0]).toHaveLength(300);
+    expect(holdMock.mock.calls[0][0]).toHaveLength(500);
+    expect(holdMock.mock.calls[0][3]?.keepalive).toBe(true);
+  });
+
+  // Too large for keepalive, the release would not survive a tab closed on the stash's answer,
+  // so the answer waits for its first try, at most until that try times out.
+  it("answers a stash too large for keepalive only once its first release try is over", async () => {
+    let started!: () => void;
+    const asked = new Promise<void>((r) => (started = r));
+    holdMock.mockImplementationOnce((_n, _t, _r, opts) => {
+      started();
+      return new Promise((_, fail) => opts?.signal?.addEventListener("abort", () => fail(new Error("aborted"))));
+    });
+    let answered = false;
+    const p = stashLaunchDraft("app", "x", stashOf(1000)).then((r) => ((answered = true), r));
+    await asked; // not vi.waitFor: it moves the fake clock while it polls
     expect(holdMock.mock.calls[0][3]?.keepalive).toBe(false);
+    await vi.advanceTimersByTimeAsync(STASH_RELEASE_TIMEOUT_MS - 1);
+    expect(answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toEqual({ ok: true });
+    await vi.runAllTimersAsync();
+    expect(holdMock).toHaveBeenCalledTimes(2); // asked again behind the answer
+    expect(holdMock.mock.calls[1][3]?.keepalive).toBe(false);
+  });
+
+  it("answers a small stash without waiting for its release", async () => {
+    holdMock.mockImplementationOnce(() => new Promise(() => {}));
+    expect(await stashLaunchDraft("app", "x", [new File(["A"], "a.png")])).toEqual({ ok: true });
   });
 
   it("gives up after its last retry, without an unhandled rejection", async () => {

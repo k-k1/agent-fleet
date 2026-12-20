@@ -28,9 +28,9 @@ export type StashResult = { ok: true } | { ok: false; reason: "too_large" | "fai
 export const STASH_RELEASE_RETRY_MS = [5_000, 30_000, 120_000];
 /** How long one release may go unanswered before it is given up and asked again. */
 export const STASH_RELEASE_TIMEOUT_MS = 30_000;
-/** The largest release body sent keepalive: half the browser's 64 KiB budget, which other
- *  keepalive requests in flight (a composer's release) share. */
-export const STASH_RELEASE_KEEPALIVE_MAX = 32 * 1024;
+/** The browser's keepalive budget: a keepalive body that would take the bytes in flight past it
+ *  is refused before it is sent. */
+export const STASH_RELEASE_KEEPALIVE_MAX = 64 * 1024;
 
 // Memo-image names uploaded by a stash whose memo the queue may not have listed yet. The
 // queue's image GC keeps everything it sees referenced; without this, a delete in the queue
@@ -79,7 +79,7 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
     setTimeout(() => names.forEach((n) => inFlight.delete(n)), 60_000);
     // Released only once the create was answered, so the grace period starts after the memo
     // exists. A failed stash is released too, for a later sweep to prune.
-    if (names.length) void releaseStashHolds(names, owner);
+    if (names.length) await releaseStashHolds(names, owner);
   }
   useMemoStore.getState().bump();
   return { ok: true };
@@ -87,24 +87,34 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
 
 // Retried a few times: releasing twice is harmless, and the files of a released stash are
 // otherwise kept until the hold expires. The first try is keepalive, so it still arrives when the
-// person closes the tab on the saved toast; a body too large for the keepalive budget, and every
-// retry, go as plain requests (a refused keepalive rejects, and is asked again that way). Each try
-// is bounded: one left unanswered would hold up the retries for good.
-async function releaseStashHolds(names: string[], owner: string): Promise<void> {
-  const small = new TextEncoder().encode(JSON.stringify({ names, release: true })).length <= STASH_RELEASE_KEEPALIVE_MAX;
-  for (let i = 0; ; i++) {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), STASH_RELEASE_TIMEOUT_MS);
-    try {
-      if ((await memoImageHold(names, owner, true, { keepalive: small && i === 0, signal: ctl.signal })).ok) return;
-    } catch {
-      // Failed or timed out on the way: asked again below.
-    } finally {
-      clearTimeout(timer);
+// person closes the tab on the stash's answer; every retry goes as a plain request (a keepalive
+// refused for the budget other requests hold rejects, and is asked again that way). Each try is
+// bounded: one left unanswered would hold up the retries for good.
+//
+// Resolves at once, with the retries going on behind, unless the body is too large for keepalive
+// at all: the stash then answers only once the first try did, so that a tab closed on the answer
+// cannot drop it.
+function releaseStashHolds(names: string[], owner: string): Promise<void> {
+  const keepalive = new TextEncoder().encode(JSON.stringify({ names, release: true })).length <= STASH_RELEASE_KEEPALIVE_MAX;
+  let firstDone!: () => void;
+  const first = new Promise<void>((r) => (firstDone = r));
+  void (async () => {
+    for (let i = 0; ; i++) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), STASH_RELEASE_TIMEOUT_MS);
+      try {
+        if ((await memoImageHold(names, owner, true, { keepalive: keepalive && i === 0, signal: ctl.signal })).ok) return;
+      } catch {
+        // Failed or timed out on the way: asked again below.
+      } finally {
+        clearTimeout(timer);
+        firstDone();
+      }
+      if (i >= STASH_RELEASE_RETRY_MS.length) return;
+      await new Promise((r) => setTimeout(r, STASH_RELEASE_RETRY_MS[i]));
     }
-    if (i >= STASH_RELEASE_RETRY_MS.length) return;
-    await new Promise((r) => setTimeout(r, STASH_RELEASE_RETRY_MS[i]));
-  }
+  })();
+  return keepalive ? Promise.resolve() : first;
 }
 
 /** stashStoredDraft saves the repo's stored Start working draft (text and files) to a memo
