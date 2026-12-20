@@ -71,6 +71,15 @@ describe("SessionRow link line", () => {
     expect(host.querySelector("li")?.className).toContain("sess-has-links");
   });
 
+  it("words checks held for a maintainer's approval as a wait, not as running (#6464)", async () => {
+    const pr = { number: 5, state: "open" as const, url: "https://github.com/o/r/pull/5", checks: "pending" as const };
+    await render({ pr: { ...pr, awaitingApproval: true } });
+    expect(prLink()!.querySelector(".sess-pr-ci.ci-pending")).not.toBeNull();
+    expect(prLink()!.title).toBe(t("srow.pr_title", { n: 5, state: t("srow.pr_state.open"), checks: t("srow.pr_checks.approval") }));
+    await render({ pr });
+    expect(prLink()!.title).toBe(t("srow.pr_title", { n: 5, state: t("srow.pr_state.open"), checks: t("srow.pr_checks.pending") }));
+  });
+
   it("marks changes requested and a conflict after the CI state, open PRs only (#3129)", async () => {
     const pr = { number: 7, url: "https://github.com/o/r/pull/7", checks: "success" as const, changesRequested: true, conflict: true };
     await render({ pr: { ...pr, state: "open" } });

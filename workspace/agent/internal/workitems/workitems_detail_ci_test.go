@@ -618,3 +618,32 @@ func TestGitHubPanelCIAwaitingApprovalBesidePending(t *testing.T) {
 		t.Errorf("= %+v, want %+v", got, want)
 	}
 }
+
+// The hook's read says the pending checks are held only when nothing else is pending: a row
+// words "waiting for approval" for that, and a queued run beside held ones still runs.
+func TestGitHubPanelReadHandsOverWhetherEveryPendingCheckIsHeld(t *testing.T) {
+	seedGitHubToken(t)
+	held := `{"status":"completed","conclusion":"action_required","check_suite_id":7}`
+	for name, tc := range map[string]struct {
+		runs string
+		want bool
+	}{
+		"only held":           {`{"total_count":1,"workflow_runs":[` + held + `]}`, true},
+		"a queued run beside": {`{"total_count":2,"workflow_runs":[` + held + `,{"status":"queued","check_suite_id":8}]}`, false},
+		"none held":           {`{"total_count":1,"workflow_runs":[{"status":"queued","check_suite_id":8}]}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGitHubScopes(t, nil, ciRoutes(map[string]string{
+				ciBase + "/commits/" + mergeSHA + "/check-runs": `{"total_count":0,"check_runs":[]}`,
+				ciBase + "/actions/runs":                        tc.runs,
+			}))
+			code, reads := detailWithRead(t, `{"provider":"github","key":"acme/web#3","kind":"pr"}`)
+			if code != http.StatusOK || len(reads) != 1 {
+				t.Fatalf("status %d, reads %v", code, reads)
+			}
+			if r := reads[0]; r.ChecksHeld != tc.want || !r.ChecksPending || r.Checks != "pending" {
+				t.Errorf("read = %+v, want pending with ChecksHeld %v", r, tc.want)
+			}
+		})
+	}
+}

@@ -78,7 +78,7 @@ import {
   canComment,
   canReadLive,
   checksText,
-  keepHeldChecks,
+  keepChecksOverPartial,
   detailStateLabel,
   checksTone,
   fullLocal,
@@ -277,7 +277,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
             setErr(other);
             return;
           }
-          if (detail) setDetail((prev) => keepHeldChecks(prev, detail));
+          if (detail) setDetail((prev) => keepChecksOverPartial(prev, detail));
           if (detail) syncRail(detail);
         };
         void workItemDetail({ provider, key, kind: reference ? "" : kind }).then(
@@ -724,7 +724,8 @@ export function WorkItemDetailModal({
       // While the panel is re-reading by itself, "try again in a moment" would ask the user to do
       // what is already happening.
       const why = gate.whyKey === "wi.merge_why_unknown" && live.rechecking ? "wi.merge_why_checking" : gate.whyKey;
-      return { button: gate.enabled ? "enabled" : "disabled", note: why && !bitbucketMergeInfo ? { text: tr(why, { name: providerName }), bad: false } : null };
+      const text = why ? tr(why, { name: providerName }) + (gate.whyMayBeStale ? ` ${tr("wi.detail_checks_kept")}` : "") : "";
+      return { button: gate.enabled ? "enabled" : "disabled", note: why && !bitbucketMergeInfo ? { text, bad: false } : null };
     }
     if (live.stopped) return { button: "disabled", note: { text: tr("wi.merge_why_stopped", { name: providerName }), bad: false } };
     if (live.err) return { button: "disabled", note: { text: tr("wi.merge_why_unread"), bad: false } };
@@ -919,14 +920,21 @@ export function WorkItemDetailModal({
               </dd>
             </>
           )}
-          {d && d.checks.total === 0 && d.kind === "pr" && <SpacerRow />}
+          {d && d.checks.total === 0 && d.kind === "pr" && !(d.provider === "github" && d.checksPartial) && <SpacerRow />}
+          {/* A partial GitHub read that found no check at all is not "no CI": say it could not tell. */}
+          {d && d.checks.total === 0 && d.kind === "pr" && d.provider === "github" && d.checksPartial && (
+            <>
+              <dt>{tr("wi.detail_checks")}</dt>
+              <dd className="tone-muted">{tr("wi.detail_checks_kept")}</dd>
+            </>
+          )}
           {d && d.checks.total > 0 && (
             <>
               <dt>{tr("wi.detail_checks")}</dt>
               <dd className={`tone-${checksTone(d.checks)}`}>
                 {live.checksPolling && <Icon name="sync" spin />}
                 {checksText(d.checks)}
-                {d.checksKept && ` ${tr("wi.detail_checks_kept")}`}
+                {d.checksPartial && ` ${tr("wi.detail_checks_kept")}`}
                 {live.checksSpent && (
                   <button type="button" className="linklike" onClick={live.recheck}>
                     {tr("wi.detail_merge_recheck")}

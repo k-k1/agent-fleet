@@ -477,6 +477,9 @@ export interface SessionPR {
   provider?: string;
   /** CI rollup of the head commit; absent when nothing ran — which is not green. */
   checks?: "success" | "failure" | "pending";
+  /** Every pending check is a workflow held for a maintainer's approval, as the detail panel's read
+   *  said: nothing runs, so the chip must not word the wait as running. Absent otherwise. */
+  awaitingApproval?: boolean;
   /** A reviewer asked for changes (#3129). */
   changesRequested?: boolean;
   /** The PR no longer merges cleanly into its base (#3129). */

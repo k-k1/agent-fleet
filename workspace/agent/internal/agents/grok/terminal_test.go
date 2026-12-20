@@ -103,7 +103,7 @@ hooks = [{type = "command", command = "user-hook"}]
 	if !ok || launch.Nonce == "" || !strings.Contains(strings.Join(first.Env, "\n"), routeEnv+"="+launch.Nonce) {
 		t.Fatalf("launch marker was not persisted and passed to the pane: %v", first.Env)
 	}
-	if err := recordHook(slot, launch.Nonce, "SessionStart", hookInput{SessionID: testSID}); err != nil {
+	if _, err := recordHook(slot, launch.Nonce, "SessionStart", hookInput{SessionID: testSID}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	second := launchForTest(t, a, m)
@@ -178,7 +178,7 @@ func TestHookFencesAndSettlement(t *testing.T) {
 	}
 	fire := func(nonce, event string, in hookInput) {
 		t.Helper()
-		if err := recordHook(slot, nonce, event, in); err != nil {
+		if _, err := recordHook(slot, nonce, event, in, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}

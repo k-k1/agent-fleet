@@ -220,7 +220,7 @@ func ApplyPullRequestRead(r workitems.PRRead) {
 func cacheReadOf(r workitems.PRRead) branchpr.Read {
 	read := branchpr.Read{
 		At: r.SentAt, Title: r.Title, Draft: r.Draft, Head: r.HeadSHA,
-		ChecksRead: r.ChecksRead, Checks: r.Checks, ChecksPending: r.ChecksPending,
+		ChecksRead: r.ChecksRead, Checks: r.Checks, ChecksPending: r.ChecksPending, ChecksHeld: r.ChecksHeld,
 		MergeableRead: r.MergeableRead, Mergeable: mergeableOfDetail(r.Mergeable),
 	}
 	switch r.State {

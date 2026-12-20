@@ -25,6 +25,9 @@ type Read struct {
 	ChecksRead    bool
 	Checks        string // "success", "failure", "pending" or "" (no checks)
 	ChecksPending bool
+	// ChecksHeld says every pending check awaits a maintainer's approval. Only meaningful with
+	// ChecksRead.
+	ChecksHeld    bool
 	MergeableRead bool
 	Mergeable     string // "MERGEABLE", "CONFLICTING" or "UNKNOWN"
 }
@@ -101,6 +104,7 @@ func (c *Cache) Display(prs map[Key]*PR) map[Key]*PR {
 		if cp.State == "open" && cp.Head != "" && o.Head != "" && sameHead(cp.Head, o.Head) {
 			if o.ChecksRead {
 				cp.Checks, cp.ChecksPending = o.Checks, o.ChecksPending || o.Checks == "pending"
+				cp.AwaitingApproval = o.ChecksHeld && cp.Checks == "pending"
 			}
 			if o.MergeableRead {
 				switch o.Mergeable {
