@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../lib/device.ts", async (orig) => ({ ...(await orig<object>()), coarsePointer: () => false }));
 
 import { act, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { ConfirmProvider } from "./ConfirmProvider.tsx";
@@ -48,9 +49,12 @@ const page = (
     <div className="ui-toasts">
       <button id="toast">toast</button>
     </div>
-    <div role="dialog">
-      <button id="popover">popover</button>
-    </div>
+    {createPortal(
+      <div className="ui-menu" role="menu">
+        <button id="menu">menu</button>
+      </div>,
+      document.body,
+    )}
   </>
 );
 
@@ -191,7 +195,7 @@ describe("a locked Modal keeps the keyboard", () => {
 
   it("leaves the keys of toasts and overlays above it alone", async () => {
     await render(<Single locked />);
-    for (const id of ["toast", "popover"]) {
+    for (const id of ["toast", "menu"]) {
       await focus(byId(id));
       expect(press("Enter")).toBe(false);
       expect(press("Tab")).toBe(false);
@@ -367,6 +371,21 @@ describe("a locked dialog stacked on another", () => {
 });
 
 describe("a busy ConfirmDialog", () => {
+  it("returns late focus from the modal behind it to the box, even with a link", async () => {
+    await render(
+      <>
+        <Modal title="lower" backClose={false}>
+          <input id="lower" />
+        </Modal>
+        <ConfirmDialog title="c" busy>
+          <a href="https://example.com/" id="more">more</a>
+        </ConfirmDialog>
+      </>,
+    );
+    await focus(byId("lower"));
+    expect(document.activeElement).toBe(panelOf("more"));
+  });
+
   it("keeps Tab and Enter off a link in its text", async () => {
     await render(
       <ConfirmDialog title="c" busy>
