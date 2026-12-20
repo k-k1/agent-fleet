@@ -112,6 +112,7 @@ source_of_truth: "Console のワークスペース操作バーの「はじめる
 | claude | Claude Code |
 | codex | Codex |
 | cursor | Cursor（Cursor プランが必要） |
+| grok | [Grok Build](../agents/grok.ja.md)（Cursor アカウントで Grok Build にサインイン済みの場合に表示） |
 | copilot | GitHub Copilot（GitHub 接続を利用） |
 | kiro | Kiro |
 | agy | Antigravity |
@@ -132,7 +133,7 @@ source_of_truth: "Console のワークスペース操作バーの「はじめる
 | ターミナル（CLI） | CLI 固有の対話画面やコマンドを直接操作する場合に使用します。セッションごとに CLI プロセスを起動するためメモリを多く消費します。 |
 
 - 新しいセッションはデフォルトでマネージドで起動します。
-- GitHub Copilot、Cursor、Kiro はマネージドでもセッションごとにプロセスを起動するため、メモリ消費量はターミナル（CLI）と同等です。
+- GitHub Copilot、Cursor、Grok Build、Kiro は、どちらの実行方式でもセッションごとに CLI プロセスを起動します。
 - lcpp と muse は常にマネージドで動作します。
 - ターミナル（CLI）セッションはブラウザを閉じたあともバックグラウンドで動作し続けます。
 

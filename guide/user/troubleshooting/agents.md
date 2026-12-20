@@ -62,7 +62,7 @@ To use a specific Claude release (a full identifier such as `claude-opus-4-8`), 
 
 ## The launch dialog offers only "Default"
 
-`codex`, `opencode`, `copilot`, `cursor`, `kiro`, `agy`, `lcpp`, and `muse` fetch their available model list when the launch dialog opens. Seeing **"Loading models…"** briefly is normal; wait for it to finish and check the resulting message.
+`codex`, `opencode`, `copilot`, `cursor`, `grok`, `kiro`, `agy`, `lcpp`, and `muse` fetch their available model list when the launch dialog opens. Seeing **"Loading models…"** briefly is normal; wait for it to finish and check the resulting message.
 
 | Message | Action |
 |---|---|

@@ -18,7 +18,7 @@ Agent Fleet provides 12 session kinds. Ten are for coding agents. lcpp and muse 
 | Managed execution (no terminal) | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | — |
 | Terminal (CLI) execution | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | —⁹ | —⁹ | ✓ | ✓ |
 | Live chat mirror | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
-| Read-only history while stopped | ✓ | ✓ | ✓ | ✓ | —³ | ✓ | ✓ | ✓ | ✓ | ✓¹² | — | — |
+| Read-only history while stopped | ✓ | ✓ | ✓ | ✓ | —³ | —²⁷ | ✓ | ✓ | ✓ | ✓¹² | — | — |
 | Model choice at launch | ✓ | ✓ | ✓ | ✓¹ | ✓²² | ✓ | ✓²² | ✓ | ✓¹⁹ | ✓¹⁴ | — | — |
 | Reasoning effort | ✓ | ✓ | ✓ | ✓ | —² | — | —⁵ | —² | — | ✓ | — | — |
 | Plan mode | ✓ | ✓ | ✓ | ✓²¹ | ✓ | ✓ | — | — | ✓ | — | — | — |
@@ -76,7 +76,7 @@ Open the agent's card under **Settings** → **Connections** → **Model credent
 | opencode | See [opencode authentication and billing](#opencode-authentication-and-billing). |
 | copilot | Connecting GitHub as a Git provider connects Copilot. Disconnecting GitHub disconnects Copilot. The account requires a Copilot subscription, including the Free plan. |
 | cursor | Open the authorization link and approve it in the browser using a Cursor account. No code is required. API keys are unsupported. |
-| grok | Approve the Grok Build sign-in in your browser with your Cursor account. Grok Build keeps its own login. |
+| grok | Approve the Grok Build sign-in in your browser with your Cursor account. Grok Build keeps its own login. See [Connect Grok Build](../user/agents/grok.md). |
 | kiro | Open the link with the confirmation code and approve the device flow with Builder ID, Google, GitHub, or another supported account. API keys are unsupported. If the workspace image excludes the CLI, use **Install Kiro** under **Settings** → **Agents** to install it on demand. |
 | agy | Sign in from its card under **Model credentials**. |
 | lcpp | See [lcpp connection settings](#lcpp-connection-settings). |
@@ -111,6 +111,7 @@ Meta account sign-in uses the subscription route and requires browser approval, 
 | opencode | Working / Question / Ready |
 | copilot | Working / Awaiting permission / Ready |
 | cursor | Working / Awaiting permission / Plan ready / Ready |
+| grok | Working / Awaiting permission / Ready |
 | kiro | Working / Question / Ready |
 | agy | Working / Question / Awaiting permission / Ready |
 | lcpp | Working / Ready |
@@ -132,7 +133,7 @@ kiro reports pending tool approvals as **Question**. lcpp displays tool approval
 
 ### Resuming stopped sessions
 
-All session kinds with a conversation support resume. claude, codex, opencode, copilot, cursor, kiro, agy, lcpp, and muse cannot resume if the original working folder was removed. shell falls back to the home directory. `shell` and `ssm` have no conversation, state model, or notifications. See [stopping and resuming sessions](../user/sessions/stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open).
+All session kinds with a conversation support resume. claude, codex, opencode, copilot, cursor, grok, kiro, agy, lcpp, and muse cannot resume if the original working folder was removed. shell falls back to the home directory. `shell` and `ssm` have no conversation, state model, or notifications. See [stopping and resuming sessions](../user/sessions/stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open).
 
 ## Turn interruption and message queues
 
@@ -154,7 +155,7 @@ See [stopping a turn with queued messages](../user/sessions/queue.md#stop-a-turn
 
 ### Terminal (CLI)
 
-**Stop** sends the CLI interrupt key. Most CLIs receive Esc. opencode receives Esc twice, and cursor and copilot receive Ctrl+C during an active turn. For cursor and copilot, **Stop** reports that no turn is running when the session is idle.
+**Stop** sends the CLI interrupt key. Most CLIs receive Esc. opencode receives Esc twice, and cursor, grok, and copilot receive Ctrl+C during an active turn. For these three agents, **Stop** reports that no turn is running when the session is idle.
 
 The following results were measured once per CLI with a prompt entered during a turn. Behavior may change with CLI updates.
 
@@ -198,6 +199,7 @@ has two sides, and a kind can be on one without the other.
 | opencode | ✓ | ✓ |
 | copilot | ✓ | ✓ |
 | cursor | ✓ (not a stopped Managed session) | — |
+| grok | ✓ | — (unverified) |
 | kiro | ✓ | ✓ |
 | agy | ✓ | ✓ |
 | lcpp | ✓ | — (cannot read the handover file) |
@@ -210,9 +212,8 @@ has two sides, and a kind can be on one without the other.
   driver is not available.
 - **lcpp is not offered as a target** because its file tools refuse paths outside the working
   folder, and the handover file lives outside it.
-- **The source's own kind is a target too**, where that kind is a target at all (not cursor or
-  lcpp), as a restart with a lighter context: the new session reads the handover file's head
-  and the rest only when needed. Where the kind can fork, forking carries more (native history,
+- **You can move to the same kind** when the target column shows support. The new session starts
+  with the top of the handover file and reads the rest as needed. Where the kind can fork, forking carries more (native history,
   thinking, tool state); kiro and agy cannot fork, so a move is their way to restart a long
   conversation.
 - A same-kind target shares the source's quota, so the usage-limit banner does not offer it.
@@ -321,6 +322,7 @@ Choose an agent based on the accounts or authentication methods you already use 
 | opencode | Switching between API keys from multiple providers |
 | copilot | GitHub Copilot subscription |
 | cursor | Cursor plan |
+| grok | Grok Build sign-in with a Cursor account |
 | kiro | AWS Builder ID or Kiro plan |
 | muse | Meta account or Meta Model API key |
 | lcpp | Deployment engine or network llama-server, without a vendor sign-in or subscription limit |
@@ -439,3 +441,5 @@ The studio uses a worktree by default. Only Terminal (CLI) sessions and lcpp all
 claude can fetch the required feature flags because Agent Fleet launches it without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`. Deployments that keep those variables set and claude sessions on the Bedrock route cannot load these skills. See [keeping Claude's telemetry gate variables set](../operate/secure/controls.md#keep-claudes-telemetry-gate-variables-set).
 
 opencode can load these skills with `experimental.mcp_skills: true`, which Agent Fleet leaves disabled. Testing found that codex, cursor, kiro, and muse do not load them. The dash for copilot, agy, and grok means unverified. lcpp has no CLI.
+
+²⁷ The mirror shows Grok Build history while a Terminal (CLI) session is stopped. Resume a Managed session to load its history into the mirror.

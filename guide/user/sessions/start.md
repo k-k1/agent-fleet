@@ -112,6 +112,7 @@ Start lists connected agents plus `shell` (see [Choose an agent](../agents/choos
 | `claude` | Claude Code |
 | `codex` | Codex |
 | `cursor` | Cursor (requires a Cursor plan) |
+| `grok` | [Grok Build](../agents/grok.md) (requires its own sign-in with a Cursor account) |
 | `copilot` | GitHub Copilot (reuses your GitHub connection) |
 | `kiro` | Kiro |
 | `agy` | Antigravity |
@@ -132,7 +133,7 @@ For kinds supporting both Managed and Terminal (CLI), pick **"Execution method"*
 | Terminal (CLI) | When you need the CLI's native interactive UI or commands; starts a CLI process per session, consuming extra memory. |
 
 - New sessions default to Managed.
-- GitHub Copilot, Cursor, and Kiro run a process per session even in Managed mode, using the same memory as Terminal (CLI).
+- GitHub Copilot, Cursor, Grok Build, and Kiro run a CLI process for each session in both execution methods.
 - `lcpp` and `muse` always run Managed.
 - Terminal (CLI) sessions keep running in the background after closing the browser.
 

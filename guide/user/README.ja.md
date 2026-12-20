@@ -87,6 +87,7 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | [OpenCode を接続する](agents/opencode.ja.md) | いくつものプロバイダーのモデルを、OpenCode で切り替えて使う |
 | [GitHub Copilot を接続する](agents/copilot.ja.md) | GitHub の接続だけで Copilot CLI を動かす |
 | [Cursor を接続する](agents/cursor.ja.md) | Cursor のアカウントで Cursor CLI を動かす |
+| [Grok Build を接続する](agents/grok.ja.md) | Grok Build でマネージドまたはターミナル（CLI）のセッションを始める |
 | [Kiro を接続する](agents/kiro.ja.md) | Kiro を導入し、Builder ID などで動かす |
 | [Antigravity を接続する](agents/agy.ja.md) | Google アカウントで Antigravity CLI を動かす |
 | [Muse Code を接続する](agents/muse.ja.md) | Muse Code を導入し、Meta のアカウントか API キーで動かす |

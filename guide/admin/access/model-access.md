@@ -162,7 +162,7 @@ Under "**Overview → Who decides what**", review "**Operator setting (fixed)**"
 
 "**Restrictions for all tenants**" has the same editor as a tenant's, with the same "**Common choices**". It applies to every tenant.
 
-The 🔒 icon marks options blocked by the operator policy. Before saving, the editor identifies any disallowed options the proposed policy would enable and blocks the save. "**Match the operator setting**" narrows the editor fields without saving. For example, a policy that blocks only Cursor logins also inherits the operator's destination restrictions.
+The 🔒 icon marks options blocked by the operator policy. Before saving, the editor identifies any disallowed options the proposed policy would enable and blocks the save. "**Match the operator setting**" narrows the editor fields without saving. For example, a policy that blocks the Cursor login route (`cursor-login`) also inherits the operator's destination restrictions. That route controls access for both Cursor and Grok Build. Members authorize each agent on its own card.
 
 #### Self-hosted server patterns
 

@@ -91,6 +91,12 @@ Terminal (CLI) cursor sessions record their tokens per turn and show "**Tokens: 
 - A turn on Auto is recorded under the model name `default`.
 - Managed cursor sessions are not counted.
 
+### Grok Build token tracking
+
+Managed and Terminal (CLI) sessions record tokens for turns that report usage. In **Agent usage**, select **Agent** under **Split by** and filter to `grok`. Coverage is partial, and Terminal (CLI) records tokens for normal turn completions.
+
+See [Connect Grok Build](grok.md) for the connection and launch steps.
+
 ## Save tokens with RTK
 
 Many agent cards have an "**RTK (token savings)**" on / off. It rewrites the commands an agent runs
