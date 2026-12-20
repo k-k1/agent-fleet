@@ -89,13 +89,21 @@ export function DocView({ title, content, url, session, headerActions }: DocView
   useEffect(() => {
     if (!url || content) return;
     const ac = new AbortController();
+    // Only the request that is still current may write: an aborted one can still resolve after its
+    // body was already on the way, and would overwrite a newer result.
     fetch(new URL(url, document.baseURI), { signal: ac.signal, credentials: "same-origin" })
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
-      .then((text) => setFetched({ url, text }))
+      .then((text) => {
+        if (!ac.signal.aborted) setFetched({ url, text });
+      })
       .catch(() => {
         if (!ac.signal.aborted) setFetched({ url, text: null });
       });
-    return () => ac.abort();
+    return () => {
+      ac.abort();
+      // The next request starts from "loading", never from the last one's text or error.
+      setFetched(null);
+    };
   }, [url, content]);
   const remote = url && !content ? (fetched?.url === url ? fetched : null) : null;
   const text = content || remote?.text || "";

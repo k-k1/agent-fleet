@@ -1,5 +1,6 @@
-// The About tab's licence link: what it points at, that a plain click opens the Markdown pane at
-// the generated file without carrying its text, and that nothing is fetched until it is pressed.
+// The About tab's licence link: what it points at, that a plain click on it opens the Markdown pane
+// at the generated file by URL (not carrying its text) and closes Settings, that this tab itself
+// fetches no licence text, and that a modified click is left to the browser.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -23,6 +24,8 @@ beforeEach(async () => {
   fetchSpy.mockReset();
   vi.stubGlobal("fetch", fetchSpy);
   useLayoutStore.getState().resetToTerminal();
+  // Settings open on the About section, as the user sees it when the link is there to click.
+  useSettingsUI.getState().openSettings("about");
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -38,20 +41,23 @@ afterEach(async () => {
 const link = () => host.querySelector<HTMLAnchorElement>("a.about-licenses-link")!;
 
 describe("About tab licence link", () => {
-  it("is a real link to the plain-text copy and fetches nothing on its own", () => {
+  it("is a real link to the plain-text copy, and the tab fetches no licence text on its own", () => {
     expect(link().getAttribute("href")).toBe("third-party-licenses.txt");
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("opens the Markdown pane at the generated file by URL, without its text, and closes Settings", async () => {
-    const closeSpy = vi.spyOn(useSettingsUI.getState(), "closeSettings");
+    expect(useSettingsUI.getState().settingsOpen).toBe(true);
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
     await act(async () => {
-      link().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+      link().dispatchEvent(ev);
     });
+    // The anchor's own navigation was suppressed: the pane replaces it.
+    expect(ev.defaultPrevented).toBe(true);
     const doc = allViews(useLayoutStore.getState().layout).find((p) => p.content.kind === "doc");
     expect(doc?.content).toMatchObject({ kind: "doc", docContent: "", docUrl: "third-party-licenses.md" });
-    expect(closeSpy).toHaveBeenCalled();
-    // The tab itself still fetched nothing: DocView does that when the pane mounts.
+    expect(useSettingsUI.getState().settingsOpen).toBe(false);
+    // The tab fetched nothing: DocView does that when the pane mounts.
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

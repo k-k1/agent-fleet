@@ -15,7 +15,7 @@ The Console is a web app, and its npm dependencies reach your browser inside the
 
 - Open **⚙ Settings** → "**About**" → "**Open the licence notices**". The notices open in a Markdown pane.
 - The same file is served at `third-party-licenses.md` and, as plain text, at `third-party-licenses.txt`, both next to the Console's own address. The `.txt` is the one to use if your browser downloads the `.md`.
-- The build fails if a package under GPL or AGPL would ship. Weak-copyleft (LGPL, MPL, EPL) and unknown licences are listed in the build log for a person to review.
+- The build fails if a package under GPL or AGPL would ship. Weak-copyleft (LGPL, MPL, EPL) and unknown licences are listed in the build log for a person to review. The Liberation Sans font that pdf.js uses for PDFs without embedded fonts is GPL-2.0 with a font exception, so it is one of the listed ones.
 
 Components copied into the repository rather than installed from npm, such as the draw.io viewer and some icons, are named in the `NOTICE` file at the root of the source tree.
 

@@ -124,7 +124,9 @@ export function sameTarget(view: View, target: OpenTarget): boolean {
     case "changes": return c.kind === "changes" && c.scmRepo === t.scmRepo;
     case "commit": return c.kind === "commit" && c.scmRepo === t.scmRepo && c.scmPath === t.scmPath && c.commitSha === t.commitSha;
     case "wtdiff": return c.kind === "wtdiff" && c.scmRepo === t.scmRepo && c.filePath === t.filePath && c.diffStaged === t.diffStaged;
-    case "doc": return c.kind === "doc" && c.docTitle === t.docTitle;
+    // A document that names a file is that file, whatever it is titled (the title is translated, and
+    // a plan may be titled the same); inline documents are told apart by title as before.
+    case "doc": return c.kind === "doc" && (c.docUrl || t.docUrl ? c.docUrl === t.docUrl : c.docTitle === t.docTitle);
     case "diff": return c.kind === "diff" && c.docTitle === t.docTitle && c.diffEdits === t.diffEdits;
     case "chat":
       return t.conversationId ? c.kind === "chat" && c.conversationId === t.conversationId
