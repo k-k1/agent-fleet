@@ -912,7 +912,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "cred.group_opencode": "opencode.ai",
   "cred.group_google": "Google",
   "cred.group_meta": "Meta",
-  "cred.group_github_cursor_kiro": "GitHub, Cursor, Kiro",
+  "cred.group_github_cursor_kiro": "GitHub, Cursor, Grok Build, Kiro",
   "cred.group_selfhosted": "Self-hosted",
   "cred.unusable_line": "Some stored credentials cannot be used under your organisation's policy.",
   "cred.unusable_remove": "Remove them",

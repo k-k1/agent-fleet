@@ -52,6 +52,9 @@ var kindInfos = []KindInfo{
 	{Kind: session.KindCodex, HasProjectScope: true, GateCode: "trust"},
 	{Kind: session.KindOpencode, HasProjectScope: true, GateCode: "none", Dialects: []string{DialectEnvBrace}},
 	{Kind: session.KindCursor, HasProjectScope: true, GateCode: "approval", Dialects: []string{DialectDollarBrace, DialectDollarEnvBrace}},
+	// Grok reads project MCP after trust. The project panel has no verified parser
+	// or writer for its native TOML format, so keep it out of fileSpecs and copy targets.
+	{Kind: session.KindGrok, HasProjectScope: true, Unverified: true},
 	{Kind: session.KindCopilot, HasProjectScope: true, GateCode: "none", Dialects: []string{DialectDollarBrace}},
 	{Kind: session.KindKiro, HasProjectScope: true, Unverified: true},
 	{Kind: session.KindAgy, HasProjectScope: false},

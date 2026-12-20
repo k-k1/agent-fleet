@@ -293,18 +293,18 @@ describe("muse re-authenticate for a metered API key", () => {
   });
 });
 
-it("Grok keeps the connection visible and allows retry after a failed disconnect", async () => {
+it.each(["cursor", "grok"])("%s keeps the connection visible and allows retry after a failed disconnect", async (kind) => {
   const reload = vi.fn();
-  await cards.grok.mount({ connected: true, supported: true, email: "u@example.com" }, reload);
-  api.mockResolvedValueOnce({ error: "grok_logout_failed" });
+  await cards[kind].mount({ connected: true, supported: true, email: "u@example.com" }, reload);
+  api.mockResolvedValueOnce({ error: "oauth_disconnect_failed" });
   const disconnect = host!.querySelector<HTMLButtonElement>("button.conn-disconnect")!;
   await act(async () => { disconnect.click(); });
-  expect(api).toHaveBeenLastCalledWith("api/connections/grok", { method: "DELETE" });
+  expect(api).toHaveBeenLastCalledWith(`api/connections/${kind}`, { method: "DELETE" });
   expect(toast).toHaveBeenCalledTimes(1);
   expect(reload).not.toHaveBeenCalled();
   expect(host?.textContent).toContain("u@example.com");
   expect(disconnect.disabled).toBe(false);
-  api.mockResolvedValueOnce({ disconnected: "grok" });
+  api.mockResolvedValueOnce({ disconnected: kind });
   await act(async () => { disconnect.click(); });
   expect(reload).toHaveBeenCalledTimes(1);
 });

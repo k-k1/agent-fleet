@@ -179,6 +179,7 @@ func TestRouteOwnersPinned(t *testing.T) {
 		"codex":    {"chatgpt-subscription", "openai-api"},
 		"copilot":  {"copilot-login"},
 		"cursor":   {"cursor-login"},
+		"grok":     {"cursor-login"},
 		"kiro":     {"kiro-login"},
 		"lcpp":     {"af-engine-llm", "member-llamacpp"},
 		"muse":     {"meta-api", "muse-login"},

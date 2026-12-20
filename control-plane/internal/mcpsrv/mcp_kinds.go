@@ -323,7 +323,7 @@ func sessionUsageDesc(hidden hiddenKinds) string {
 // agentUsageDesc is get_agent_usage's description without the hidden kinds.
 func agentUsageDesc(hidden hiddenKinds) string {
 	with := shownOf(hidden, "claude", "codex", "agy", "muse")
-	without := shownOf(hidden, "opencode", "copilot", "cursor", "kiro")
+	without := shownOf(hidden, "opencode", "copilot", "cursor", "grok", "kiro")
 	var scope []string
 	if len(with) > 0 {
 		scope = append(scope, listKinds(with, "and"))

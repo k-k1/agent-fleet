@@ -109,8 +109,9 @@ func TestTerminalContract(t *testing.T) {
 		return len(rows) == 2 && rows[1].Key == "grok-terminal:"+oldSID+":2" &&
 			rows[1].Ref == m.Name && rows[1].In == 12 && rows[1].Out == 3
 	})
+	status.Persist(slot, "working")
 	if !a.(agents.GracefulStopper).GracefulStop(m) {
-		t.Fatalf("graceful stop failed after resume\n%s", tmuxx.CapturePane(tn))
+		t.Fatalf("graceful stop refused a settled launch with stale hook status\n%s", tmuxx.CapturePane(tn))
 	}
 }
 

@@ -274,6 +274,15 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   -> POST /memos {"from":"slot01","memo":{"kind":"cursor"}}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+## add_memo kind=grok {"kind":"grok"}
+[assistant-read assistant-read-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはメモの追加を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+[assistant-write assistant-write-nobrowser]
+  -> POST /memos {"from":"","memo":{"kind":"grok"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
+  -> POST /memos {"from":"slot01","memo":{"kind":"grok"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## add_memo kind=kiro {"kind":"kiro"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはメモの追加を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -699,6 +708,11 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+## branch_name kind=grok {"kind":"grok"}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=kiro {"kind":"kiro"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -1108,6 +1122,17 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: create_session","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-spawn session-all session-all-write]
   -> POST /sessions {"branch":"","dir":"","driver":"","effort":"","idempotency_key":"cs_7bffaccb204f3e777bb196d06aba065ff4cb6bd3229d82c0ca0820237e086266","initial_prompt":"","kind":"cursor","model":"","new_branch":"","origin":"session","origin_conv":"","origin_session":"slot01","report_to":"","subdir":"","title":"","worktree":true}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"warning\":\"This child was started with no task (initial_prompt was empty), so it will sit idle until it is sent one. Send it its instructions now with send_to_peer_session.\"}","type":"text"}],"resultType":"complete"}}
+## create_session kind=grok {"kind":"grok"}
+[assistant-read assistant-read-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはセッションの作成を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+[assistant-write assistant-write-nobrowser]
+  -> POST /sessions {"branch":"","dir":"","driver":"","effort":"","idempotency_key":"cs_542dfb698975b430ed9e2e1b8c2f08e4a13c5e02cc7a069893f3e0139350a8f8","initial_prompt":"","kind":"grok","model":"","new_branch":"","origin":"operator","origin_conv":"conv1","origin_session":"","report_to":"conv1","subdir":"","title":"","worktree":false}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: create_session","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-spawn session-all session-all-write]
+  -> POST /sessions {"branch":"","dir":"","driver":"","effort":"","idempotency_key":"cs_3a616e2f3bb76f685fcd5b23e51d6820fd1c94885f12b4b050b4ffa71d1b36f1","initial_prompt":"","kind":"grok","model":"","new_branch":"","origin":"session","origin_conv":"","origin_session":"slot01","report_to":"","subdir":"","title":"","worktree":true}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"warning\":\"This child was started with no task (initial_prompt was empty), so it will sit idle until it is sent one. Send it its instructions now with send_to_peer_session.\"}","type":"text"}],"resultType":"complete"}}
 ## create_session kind=kiro {"kind":"kiro"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
@@ -2353,6 +2378,14 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
+## list_models kind=grok {"kind":"grok"}
+[assistant-read assistant-read-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+[assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
+  -> GET /agents/grok/models
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_models kind=kiro {"kind":"kiro"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2961,6 +2994,14 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   -> POST /agents/memory/entries {"body":"","description":"","kind":"cursor","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+## memory_save kind=grok {"kind":"grok"}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-memory session-all session-all-write]
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"grok","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=kiro {"kind":"kiro"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3800,6 +3841,13 @@
 [session-search session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"pass query to search, or session and idx to read around a hit","type":"text"}],"isError":true,"resultType":"complete"}}
 ## search_sessions kind=cursor {"kind":"cursor"}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"past-session search is not enabled for this session (Settings \u003e Sessions)","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-spawn session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: search_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-search session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"pass query to search, or session and idx to read around a hit","type":"text"}],"isError":true,"resultType":"complete"}}
+## search_sessions kind=grok {"kind":"grok"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"past-session search is not enabled for this session (Settings \u003e Sessions)","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-spawn session-imagegen session-studio session-queue-run]

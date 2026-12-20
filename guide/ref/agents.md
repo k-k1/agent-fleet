@@ -28,7 +28,7 @@ Agent Fleet provides 12 session kinds. Ten are for coding agents. lcpp and muse 
 | Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | — | ✓ | ✓ | — | — |
 | Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ | ✓ | —¹³ | — | — |
 | Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | — | — |
-| Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | — |
+| Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | — |
 | Handoff to another session | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
 | Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | Scheduled (unattended) runs | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — |
@@ -39,7 +39,7 @@ Agent Fleet provides 12 session kinds. Ten are for coding agents. lcpp and muse 
 | Receives integration (MCP) servers | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹⁸ | ✓¹⁷ | — | — |
 | Shares Agent Fleet memory (af memory tools) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
 | The agent's own memory is version-managed | ✓ | ✓ | — | — | — | — | — | — | — | — | — | — |
-| RTK (token savings) | ✓²³ | ✓²³ | ✓²³ | ✓²³ | — | ✓ | — | ✓²³ | — | — | — | — |
+| RTK (token savings) | ✓²³ | ✓²³ | ✓²³ | ✓²³ | — | ✓²³ | — | ✓²³ | — | — | — | — |
 | Starts child sessions and messages other sessions | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | — | — |
 | Bound to an image studio | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | — | — | — |
 
@@ -424,11 +424,11 @@ A hook or plugin rewrites each shell command before execution in claude, opencod
 
 ²⁴ Starting child sessions and sending messages between sessions are opt-in under **Settings** → **Sessions**. Both use Agent Fleet's MCP server. Their availability follows **Receives integration (MCP) servers** and is checked against the same code field.
 
-All nine kinds in this row can be children or message targets. A stopped target resumes first. `shell` and `ssm` do not support either feature because received text would be run as a command.
+All ten kinds in this row can be children or message targets. A stopped target resumes first. `shell` and `ssm` do not support either feature because received text would be run as a command.
 
 ²⁵ Image studio bindings are supported when the execution method can identify the session. The table is checked against the code.
 
-- codex supports both methods. claude and agy run in Terminal (CLI) only, and lcpp runs Managed only. Each can bind under its supported execution method.
+- codex and grok support both methods. claude and agy run in Terminal (CLI) only, and lcpp runs Managed only. Each can bind under its supported execution method.
 - Managed opencode shares a server across sessions in a folder and cannot attribute writes to individual sessions. Managed copilot, cursor, and kiro cannot pass the session name. These four kinds bind in Terminal (CLI) only.
 - muse cannot pass the session name under Managed execution and has no Terminal (CLI) option. It cannot be bound to a studio.
 
@@ -438,4 +438,4 @@ The studio uses a worktree by default. Only Terminal (CLI) sessions and lcpp all
 
 claude can fetch the required feature flags because Agent Fleet launches it without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`. Deployments that keep those variables set and claude sessions on the Bedrock route cannot load these skills. See [keeping Claude's telemetry gate variables set](../operate/secure/controls.md#keep-claudes-telemetry-gate-variables-set).
 
-opencode can load these skills with `experimental.mcp_skills: true`, which Agent Fleet leaves disabled. Testing found that codex, cursor, kiro, and muse do not load them. The dash for copilot and agy means unverified. lcpp has no CLI.
+opencode can load these skills with `experimental.mcp_skills: true`, which Agent Fleet leaves disabled. Testing found that codex, cursor, kiro, and muse do not load them. The dash for copilot, agy, and grok means unverified. lcpp has no CLI.

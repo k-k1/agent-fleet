@@ -140,19 +140,29 @@ func TerminalLiveState(m session.Meta) string {
 	if m.DriverKind() == session.DriverManaged {
 		return ""
 	}
+	state := terminalHookState(m)
+	if state == "working" {
+		if modal := (agentImpl{}).PromptModal(m); modal != "" {
+			return modal
+		}
+	}
+	return state
+}
+
+func terminalHookState(m session.Meta) string {
 	slot := session.UUID(m.Dir, m.Name)
-	state := status.LiveState(slot)
-	if state != "working" {
+	state, known := status.LiveStateKnown(slot)
+	if !known || state != "working" {
 		return state
 	}
 	// The old status file can still say working after a stopped pane is relaunched.
 	// Ctrl+C would clear the prompt unless a hook marked this launch active.
 	launch, ok := launches.Read(slot)
-	if !ok || !launch.Active {
-		return "idle"
+	if !ok {
+		return ""
 	}
-	if modal := (agentImpl{}).PromptModal(m); modal != "" {
-		return modal
+	if !launch.Active {
+		return "idle"
 	}
 	return "working"
 }
@@ -198,7 +208,7 @@ func (a agentImpl) GracefulStop(m session.Meta) bool {
 	pane := tmuxx.CapturePaneID(paneID)
 	// Enter can answer a permission dialog. Only issue /quit at an idle composer.
 	if a.PaneMode(pane) == "" || paneModal(pane) != "" ||
-		status.LiveState(session.UUID(m.Dir, m.Name)) != "idle" {
+		terminalHookState(m) != "idle" {
 		return false
 	}
 	if err := tmuxx.Cmd("send-keys", "-t", paneID, "C-c").Run(); err != nil {

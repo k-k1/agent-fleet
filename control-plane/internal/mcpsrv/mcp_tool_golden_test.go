@@ -213,7 +213,7 @@ func TestToolCallGolden(t *testing.T) {
 	tools := []mcpTool{{name: "no_such_tool"}}
 	tools = append(append(append(tools, memberTools()...), memoryTools()...), adminTools()...)
 	sort.SliceStable(tools, func(i, j int) bool { return tools[i].name < tools[j].name })
-	kinds := []string{"", "claude", "codex", "opencode", "agy", "copilot", "cursor", "kiro", "lcpp", "muse",
+	kinds := []string{"", "claude", "codex", "opencode", "agy", "copilot", "cursor", "grok", "kiro", "lcpp", "muse",
 		"shell", "ssm", "Codex", "nope"}
 	var out bytes.Buffer
 	for _, scope := range goldenScopes {

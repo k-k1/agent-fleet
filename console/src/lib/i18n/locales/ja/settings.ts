@@ -907,7 +907,7 @@ export const settings = {
   "cred.group_opencode": "opencode.ai",
   "cred.group_google": "Google",
   "cred.group_meta": "Meta",
-  "cred.group_github_cursor_kiro": "GitHub・Cursor・Kiro",
+  "cred.group_github_cursor_kiro": "GitHub・Cursor・Grok Build・Kiro",
   "cred.group_selfhosted": "セルフホスト",
   "cred.unusable_line": "保存済みの認証情報の一部は、組織のポリシーで使えません。",
   "cred.unusable_remove": "削除する",

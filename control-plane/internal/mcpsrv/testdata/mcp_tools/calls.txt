@@ -18,6 +18,8 @@
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: add_memo"}}
 ## read add_memo kind=cursor {"kind":"cursor"}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: add_memo"}}
+## read add_memo kind=grok {"kind":"grok"}
+<- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: add_memo"}}
 ## read add_memo kind=kiro {"kind":"kiro"}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: add_memo"}}
 ## read add_memo kind=lcpp {"kind":"lcpp"}
@@ -57,6 +59,8 @@
 ## read create_session kind=copilot {"kind":"copilot"}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: create_session"}}
 ## read create_session kind=cursor {"kind":"cursor"}
+<- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: create_session"}}
+## read create_session kind=grok {"kind":"grok"}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: create_session"}}
 ## read create_session kind=kiro {"kind":"kiro"}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: create_session"}}
@@ -173,6 +177,9 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## read list_models kind=cursor {"kind":"cursor"}
 -> AGENT ["GET","/agents/cursor/models",""]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## read list_models kind=grok {"kind":"grok"}
+-> AGENT ["GET","/agents/grok/models",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## read list_models kind=kiro {"kind":"kiro"}
 -> AGENT ["GET","/agents/kiro/models",""]
@@ -329,6 +336,9 @@
 ## write add_memo kind=cursor {"kind":"cursor"}
 -> MEMO-CREATE ["pat1","","","cursor","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## write add_memo kind=grok {"kind":"grok"}
+-> MEMO-CREATE ["pat1","","","grok","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write add_memo kind=kiro {"kind":"kiro"}
 -> MEMO-CREATE ["pat1","","","kiro","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -385,6 +395,9 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write create_session kind=cursor {"kind":"cursor"}
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"managed\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"cursor\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## write create_session kind=grok {"kind":"grok"}
+-> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"managed\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"grok\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write create_session kind=kiro {"kind":"kiro"}
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"managed\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"kiro\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
@@ -520,6 +533,9 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write list_models kind=cursor {"kind":"cursor"}
 -> AGENT ["GET","/agents/cursor/models",""]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## write list_models kind=grok {"kind":"grok"}
+-> AGENT ["GET","/agents/grok/models",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write list_models kind=kiro {"kind":"kiro"}
 -> AGENT ["GET","/agents/kiro/models",""]
@@ -698,6 +714,9 @@
 ## admin:dangerous add_memo kind=cursor {"kind":"cursor"}
 -> MEMO-CREATE ["pat1","","","cursor","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## admin:dangerous add_memo kind=grok {"kind":"grok"}
+-> MEMO-CREATE ["pat1","","","grok","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous add_memo kind=kiro {"kind":"kiro"}
 -> MEMO-CREATE ["pat1","","","kiro","","",null,null,"",{"AgentKind":null,"Model":null,"Effort":null,"Route":null},false]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -754,6 +773,9 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous create_session kind=cursor {"kind":"cursor"}
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"managed\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"cursor\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## admin:dangerous create_session kind=grok {"kind":"grok"}
+-> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"managed\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"grok\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous create_session kind=kiro {"kind":"kiro"}
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"managed\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"kiro\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
@@ -889,6 +911,9 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous list_models kind=cursor {"kind":"cursor"}
 -> AGENT ["GET","/agents/cursor/models",""]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## admin:dangerous list_models kind=grok {"kind":"grok"}
+-> AGENT ["GET","/agents/grok/models",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous list_models kind=kiro {"kind":"kiro"}
 -> AGENT ["GET","/agents/kiro/models",""]
