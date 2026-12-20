@@ -310,6 +310,9 @@ func loadPlanKeys(ctx context.Context, sid string) (k status.PlanKeys, known boo
 		if s.Console == "" {
 			s.Console = r.keys.Console
 		}
+		if s.Decided == "" {
+			s.Decided = r.keys.Decided
+		}
 		planKeys[sid] = s
 	}
 	return s.PlanKeys, true
@@ -425,10 +428,19 @@ func releaseChatPlanKey(sid string) {
 }
 
 // notePlanKey records a key typed, or about to be, for the presentation id from anywhere but the
-// chat. The memory alone is enough to stop a chat key; the file is for a restarted Agent.
-func notePlanKey(ctx context.Context, sid, id string) {
-	if k, known := loadPlanKeys(ctx, sid); id != "" && (!known || k.Console != id) {
-		setPlanKeys(ctx, sid, func(k *status.PlanKeys) { k.Console = id })
+// chat; closes says the key can close the dialog. The memory alone is enough to stop a chat key; the
+// file is for a restarted Agent.
+func notePlanKey(ctx context.Context, sid, id string, closes bool) {
+	if id == "" {
+		return
+	}
+	if k, known := loadPlanKeys(ctx, sid); !known || k.Console != id || (closes && k.Decided != id) {
+		setPlanKeys(ctx, sid, func(k *status.PlanKeys) {
+			k.Console = id
+			if closes {
+				k.Decided = id
+			}
+		})
 	}
 }
 
@@ -515,7 +527,7 @@ func readWaitingPlan(sid string) (id string, may bool) {
 // Keys with no pending record on file count for the next plan unless they went elsewhere, but the
 // lookup of that is made only when askUnnamed is set: for a raw key batch it would be a tmux call
 // per batch typed while a turn runs, and nearly always there is no plan.
-func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool, askUnnamed bool) {
+func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool, askUnnamed, closes bool) {
 	if !planRespondSupported(meta.Kind) {
 		return
 	}
@@ -531,7 +543,7 @@ func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool,
 			noteUnnamedPlanKey(sid, at)
 		}
 	case may && !elsewhere(ctx):
-		notePlanKey(ctx, sid, id)
+		notePlanKey(ctx, sid, id, closes)
 	}
 }
 
@@ -550,8 +562,9 @@ func planKeyGate(name string) *sync.RWMutex {
 // and notes them for the plan that waits before them or has come by the time they are out. When a
 // chat key went out for that plan and decides is set (the batch has an Enter or a text step), it
 // answers the request instead and returns ok=false. Keys for another pane, or past a plan that was
-// closed, are for something else and pass.
-func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (release func(), ok bool) {
+// closed, are for something else and pass. closes is decides or an Escape: what /plan-respond must not
+// type a second key after.
+func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides, closes bool) (release func(), ok bool) {
 	gate := planKeyGate(name)
 	gate.RLock() // a click holds it for little more than planKeyTimeout
 	meta, state := session.ReadMetaState(name)
@@ -593,10 +606,10 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (re
 		return nil, false
 	}
 	if id != "" && !elsewhere(ctx) {
-		notePlanKey(ctx, sid, id)
+		notePlanKey(ctx, sid, id, closes)
 	}
 	return func() {
-		noteWaitingPlanKey(meta, elsewhere, false)
+		noteWaitingPlanKey(meta, elsewhere, false, closes)
 		gate.RUnlock()
 	}, true
 }
@@ -802,6 +815,17 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 	// Escape interrupts the work the approval just started.
 	unlock := planRespondLock(name)
 	defer unlock()
+	// Until the key is out and recorded: a stop or a batch of Console keys typed in between would
+	// decide the same plan, and the Escape of the second would interrupt the work an approval started.
+	// Taken before anything is read, so a wait for it cannot leave the reads behind.
+	releaseKeys, ok := holdPlanKeysOut(name)
+	if !ok {
+		httpx.WriteErr(w, http.StatusConflict, "plan_busy",
+			"このセッションへの送信や停止がまだ終わっていません。少し待ってから回答し直してください / "+
+				"a send or a stop is still going to this session; answer again in a moment")
+		return
+	}
+	defer releaseKeys()
 	st, _ := status.Read(sid)
 	if effectiveModal(sid, st.State) != "plan" {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "no pending plan approval (already handled?)")
@@ -820,25 +844,17 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 	keyID := pendingPlan(sid) // not planID: a failed read must not pass for "no key was sent"
 	keyCtx, cancel := context.WithTimeout(r.Context(), planKeyTimeout)
 	defer cancel()
-	// Until the key is out and recorded: a stop or a batch of Console keys typed in between would
-	// decide the same plan, and the Escape of the second would interrupt the work an approval started.
-	releaseKeys, ok := holdPlanKeysOut(name)
-	if !ok {
-		httpx.WriteErr(w, http.StatusConflict, "terminal_busy",
-			"このセッションへの送信や停止がまだ終わっていません。少し待ってから回答し直してください / "+
-				"a send or a stop is still going to this session; answer again in a moment")
-		return
-	}
-	defer releaseKeys()
 	k, known := loadPlanKeys(keyCtx, sid)
 	if !known || samePlan(k.Chat, keyID) {
-		httpx.WriteErr(w, http.StatusConflict, "no_plan",
-			"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the session's terminal")
+		httpx.WriteErr(w, http.StatusConflict, "plan_key_sent",
+			"この計画への回答は、チャットからすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
+				"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the session's terminal")
 		return
 	}
-	// Exact, not samePlan: a Console key recorded for a plan that could not be read would otherwise
-	// refuse every later plan's decision until another key replaced it.
-	if keyID != "" && k.Console == keyID {
+	// Only a key that can close the dialog: one that decides nothing (a mode toggle, a cursor move)
+	// leaves the card able to answer, as before. Exact, not samePlan: a key recorded for a plan that
+	// could not be read would otherwise refuse every later plan's decision until another replaced it.
+	if keyID != "" && k.Decided == keyID {
 		httpx.WriteErr(w, http.StatusConflict, "plan_answered",
 			"この計画への回答は、Console からすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
 				"a decision for this plan was already sent from the Console; if the plan is still waiting, answer it in the terminal")
@@ -864,7 +880,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Before the key: one whose tmux call failed may have gone out all the same.
-	notePlanKey(keyCtx, sid, keyID)
+	notePlanKey(keyCtx, sid, keyID, true)
 	if err := sendPlanDecision(name, pane, req.Decision); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return

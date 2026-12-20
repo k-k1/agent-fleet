@@ -187,6 +187,7 @@ const BILINGUAL_MESSAGE_CODES = new Set([
   "stop_in_progress",
   "plan_key_sent",
   "plan_answered",
+  "plan_busy",
   "session_starting",
   "copilot_sign_in",
   "prompt_left_in_box",

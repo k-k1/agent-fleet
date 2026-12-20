@@ -55,7 +55,7 @@ export function usePlanActions({
 }) {
   const {
     applyEchoes, setFinalizing, finalizingRef, wasWorkingRef, alive, pendingPlan, pendingPlanToken, markRejected, sending, carried,
-    setCarried, setSending, tickRef,
+    setCarried, setSending, tickRef, statusRef, setStatus,
   } = st;
   const { wsDown, sendPrompt, newestIdx } = actions;
 
@@ -64,9 +64,12 @@ export function usePlanActions({
   // that was replaced, or that a key from elsewhere already decided, instead of typing a second key:
   // an Escape after an Enter interrupts the work the approval just started. Reject is Escape there
   // too, never a row picked by position (planDecision.ts). Failures speak, and take the optimistic
-  // "rejected" badge back.
+  // "rejected" badge back. A second press while one is in flight sends nothing: the Agent would refuse
+  // it as answered and the refusal would read as a failure of the first.
+  const deciding = useRef(false);
   const decidePlan = async (plan: string, decision: "approve" | "reject"): Promise<boolean> => {
-    if (wsDown()) return false;
+    if (sending || deciding.current || wsDown()) return false;
+    deciding.current = true;
     const reject = decision === "reject";
     // A rejected plan may be refined and re-presented with identical Markdown. The optimistic
     // marker is keyed by that Markdown, so it belongs only until the next decision.
@@ -79,9 +82,23 @@ export function usePlanActions({
       finalizingRef.current = false;
       setFinalizing(false);
     }
-    const res = await sessionPlanRespond(session, decision, undefined, pendingPlanToken || undefined);
+    // An approval starts the work at once: the chip says so until the poll confirms, as for keys.
+    const prev = statusRef.current;
+    if (!reject) {
+      statusRef.current = "working";
+      setStatus("working");
+    }
+    setSending(true);
+    const res = await sessionPlanRespond(session, decision, undefined, pendingPlanToken || undefined).finally(() => {
+      deciding.current = false;
+      setSending(false);
+    });
     if (!res.ok) {
       if (reject) markRejected(plan, false);
+      else if (statusRef.current === "working") {
+        statusRef.current = prev;
+        setStatus(prev);
+      }
       toast(res.message || tr("mirror.send_failed"));
     }
     setTimeout(() => tickRef.current?.(), 400);
@@ -408,6 +425,8 @@ export function usePlanActions({
     if (isPending) setSending(false);
     if (!res) return; // nothing to send
     if (!res.ok) {
+      // A refused rejection rejected nothing (undelivered: the rejection went through, the text did not).
+      if (isPending && res.reason === "respond") markRejected(plan, false);
       // Undelivered means the comments were not folded away, so state the reason and make it
       // clear they can be re-sent (undelivered = the rejection went through but the text did
       // not). A failure on the say route is not re-toasted: sendPrompt has already given the

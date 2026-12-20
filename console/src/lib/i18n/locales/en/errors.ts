@@ -125,6 +125,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
     "A decision for this plan was already sent from the chat. If the plan is still waiting, answer it in the terminal.",
   "err.plan_answered":
     "A decision for this plan was already sent from the Console. If the plan is still waiting, answer it in the terminal.",
+  "err.plan_busy": "A message or a stop is still going to this session. Answer the plan again in a moment.",
+  "err.no_plan": "This plan is no longer waiting for approval.",
   "err.plan_changed": "The plan waiting now is not the one on this card, so nothing was sent. Review the plan that waits now.",
   "err.composer_not_ready": "Claude's input box is unavailable. Check the terminal before sending again.",
   "err.composer_not_empty": "The terminal still has an unsent draft. Clear or submit it there before sending again.",

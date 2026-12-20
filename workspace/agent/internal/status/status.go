@@ -1030,11 +1030,13 @@ func loadPendingPlanCall(sid string) (plan, id string, found bool, err error) {
 	return plan, "at:" + strconv.FormatInt(at.UnixNano(), 36), true, nil
 }
 
-// PlanKeys names the presentation (PendingPlanID) a key was last typed for by a chat button, and the
-// one by the Console (sessionx's planKeys).
+// PlanKeys names the presentation (PendingPlanID) a key was last typed for by a chat button, the one
+// by the Console (sessionx's planKeys), and the one a key that closes the dialog (Enter, a text step,
+// Escape, a stop, /plan-respond) was last typed for from anywhere but the chat.
 type PlanKeys struct {
 	Chat    string `json:"chat,omitempty"`
 	Console string `json:"console,omitempty"`
+	Decided string `json:"decided,omitempty"`
 }
 
 func WritePlanKeys(sid string, k PlanKeys) error { return planKeyFiles.Write(sid, k) }

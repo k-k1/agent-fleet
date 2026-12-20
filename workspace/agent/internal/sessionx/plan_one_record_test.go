@@ -18,20 +18,73 @@ const planConsoleSent = "この計画への回答は、Console からすでに�
 func TestPlanRespondAfterAConsoleKey(t *testing.T) {
 	for name, press := range map[string]func(t *testing.T) int{
 		"approve": func(t *testing.T) int { return postInput(t, "planner", `{"keys":["Enter"]}`).Code },
+		"escape":  func(t *testing.T) int { return postInput(t, "planner", `{"keys":["Escape"]}`).Code },
 		"text":    func(t *testing.T) int { return postInput(t, "planner", `{"seq":[{"t":"1"}]}`).Code },
 		"stop":    func(t *testing.T) int { return postTurn(t, "planner", `{"op":"interrupt"}`).Code },
 	} {
 		t.Run(name, func(t *testing.T) {
-			overwrittenPlan(t, "permission")
+			sid, _, _ := overwrittenPlan(t, "permission")
 			sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
 			if code := press(t); code != 200 || len(sent()) != 1 {
 				t.Fatalf("the Console's key: %d, %q", code, sent())
 			}
-			for _, decision := range []string{"approve", "reject"} {
-				if code, body := postPlanRespond(t, "planner", `{"decision":"`+decision+`"}`, nil); code != 409 ||
-					!strings.Contains(body, "plan_answered") || len(sent()) != 1 {
-					t.Fatalf("/plan-respond %s: %d %s, keys %q", decision, code, body, sent())
+			check := func(when string) {
+				t.Helper()
+				for _, decision := range []string{"approve", "reject"} {
+					if code, body := postPlanRespond(t, "planner", `{"decision":"`+decision+`"}`, nil); code != 409 ||
+						!strings.Contains(body, "plan_answered") || len(sent()) != 1 {
+						t.Fatalf("%s: /plan-respond %s: %d %s, keys %q", when, decision, code, body, sent())
+					}
 				}
+				if err := rejectPlannerPlan("planner", planPresentation(sid), nil); err != errPlanGone || len(sent()) != 1 {
+					t.Fatalf("%s: the automatic review: %v, keys %q", when, err, sent())
+				}
+			}
+			check("in memory")
+			planKeysMu.Lock() // a restarted Agent has only the file
+			clear(planKeys)
+			planKeysMu.Unlock()
+			check("after a restart")
+		})
+	}
+}
+
+// A Console key that closes no dialog (a cursor move, a mode toggle) leaves the card able to decide.
+func TestPlanRespondAfterAKeyThatDecidesNothing(t *testing.T) {
+	for _, key := range []string{"Down", "BTab"} {
+		t.Run(key, func(t *testing.T) {
+			overwrittenPlan(t, "permission")
+			sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+			if rec := postInput(t, "planner", `{"keys":["`+key+`"]}`); rec.Code != 200 || len(sent()) != 1 {
+				t.Fatalf("the Console's key: %d %s", rec.Code, rec.Body)
+			}
+			if code, body := postPlanRespond(t, "planner", `{"decision":"reject"}`, nil); code != 200 || len(sent()) != 2 {
+				t.Fatalf("/plan-respond: %d %s, keys %q", code, body, sent())
+			}
+		})
+	}
+}
+
+// While a send or a stop has the terminal, or a batch of Console keys is typing, /plan-respond waits a
+// bounded time and then types nothing, and so does a chat click in the state "plan".
+func TestPlanDecisionsWhileTheTerminalIsTaken(t *testing.T) {
+	for name, take := range map[string]func() (release func()){
+		"terminal": func() func() { unlock, _ := lockTerminal("planner", 0); return unlock },
+		"keys":     func() func() { g := planKeyGate("planner"); g.RLock(); return g.RUnlock },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, sid := planFileEnv(t, "")
+			sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+			release := take()
+			code, body := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil)
+			out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok)
+			release()
+			if code != 409 || !strings.Contains(body, "plan_busy") || out != planNothingSent || len(sent()) != 0 {
+				t.Fatalf("/plan-respond %d %s, chat %q, keys %q", code, body, out, sent())
+			}
+			if code, body := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil); code != 200 || len(sent()) != 1 {
+				t.Fatalf("once it is free: %d %s, keys %q", code, body, sent())
 			}
 		})
 	}

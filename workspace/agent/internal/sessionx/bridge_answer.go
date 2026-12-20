@@ -287,7 +287,7 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 			}
 		}
 	}
-	if before.State == "plan" {
+	if before.State == "plan" && held {
 		pane, paneErr = claudePane(meta.Name)
 	}
 	type onFile struct{ state, modal, id string }
