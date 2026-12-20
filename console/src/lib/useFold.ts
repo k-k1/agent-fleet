@@ -20,7 +20,7 @@ export function useFold(key: string | undefined): [boolean | null, (v: boolean) 
 }
 
 // useFoldValue is useFold for a stored string (null = never chosen), with the same scope rule.
-export function useFoldValue(key: string): [string | null, (v: string) => void] {
+export function useFoldValue(key: string): [string | null, (v: string, options?: { persist?: boolean }) => void] {
   const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
   const [st, setSt] = useState<{ rev: number; v: string | null }>(() => ({ rev, v: readFoldValue(key) }));
   let cur = st;
@@ -28,9 +28,9 @@ export function useFoldValue(key: string): [string | null, (v: string) => void] 
     cur = { rev, v: readFoldValue(key) };
     setSt(cur);
   }
-  const set = (v: string) => {
+  const set = (v: string, { persist = true } = {}) => {
     setSt((s) => ({ ...s, v }));
-    writeFoldValue(key, v);
+    if (persist) writeFoldValue(key, v);
   };
   return [cur.v, set];
 }

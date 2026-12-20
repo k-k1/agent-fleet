@@ -819,6 +819,18 @@ describe("ActiveSection", () => {
         });
       const press = (key: string) => act(async () => headBtn(key).click());
       const expanded = (key: string) => headBtn(key).getAttribute("aria-expanded");
+      const refuseWrites = async (actions: () => Promise<unknown>) => {
+        const set = Storage.prototype.setItem;
+        const refused = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+          if (key.startsWith(ACTIVE_GROUPS_OPENED_KEY)) throw new DOMException("full", "QuotaExceededError");
+          set.call(this, key, value);
+        });
+        try {
+          await actions();
+        } finally {
+          refused.mockRestore();
+        }
+      };
       const runs = [
         sess("run-a", { origin: "queue", queueCategoryId: "a" }),
         sess("run-b", { origin: "queue", queueCategoryId: "b" }),
@@ -940,6 +952,22 @@ describe("ActiveSection", () => {
         expect(opened()).toEqual(["u:autorun", "f:autorun:a", "a:autorun:b"]);
       });
 
+      it("honors another tab's fold when the move destination already looks open here", async () => {
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun", "u:autorun:a"]));
+        await render(runs.slice(0, 1));
+        expect(cards()).toEqual(["run-a"]);
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun", "f:autorun:a"]));
+        const set = vi.spyOn(Storage.prototype, "setItem");
+        try {
+          await publish("a");
+          expect(expanded("u:autorun:a")).toBe("false");
+          expect(cards()).toEqual([]);
+          expect(set.mock.calls.some(([key]) => key.startsWith(ACTIVE_GROUPS_OPENED_KEY))).toBe(false);
+        } finally {
+          set.mockRestore();
+        }
+      });
+
       it("keeps another tab's fold when a different heading is pressed here", async () => {
         await render(runs.slice(0, 2));
         await press("u:autorun");
@@ -990,6 +1018,101 @@ describe("ActiveSection", () => {
         expect(expanded("u:autorun:a")).toBe("false");
       });
 
+      it("reads the next tenant's latest choices after a refused write", async () => {
+        const tick = sess("tick", { origin: "schedule", scheduleId: "sc1" });
+        await render([tick]);
+        const set = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+          throw new DOMException("full", "QuotaExceededError");
+        });
+        try {
+          await press("u:schedule");
+          expect(opened()).toEqual([]);
+          expect(expanded("u:schedule")).toBe("true");
+        } finally {
+          set.mockRestore();
+        }
+        await act(async () => setFoldScope({ tenant: "t2" }));
+        await render([tick]);
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["f:autorun:a"]));
+        await press("u:schedule");
+        expect(opened()).toEqual(["f:autorun:a", "u:schedule"]);
+      });
+
+      it("preserves another tab's choices when pruning after a refused write", async () => {
+        const tick = sess("tick", { origin: "schedule", scheduleId: "sc1" });
+        await publish("a");
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["a:autorun:a"]));
+        await render([tick]);
+        const set = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+          throw new DOMException("full", "QuotaExceededError");
+        });
+        try {
+          await press("u:schedule");
+          expect(expanded("u:schedule")).toBe("true");
+          expect(opened()).toEqual(["a:autorun:a"]);
+        } finally {
+          set.mockRestore();
+        }
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["a:autorun:a", "f:autorun:b"]));
+        await publish();
+        expect(opened()).toEqual(["f:autorun:b", "u:schedule"]);
+      });
+
+      it("preserves the order in which this tab opened headings while storage refused writes", async () => {
+        await publish("a", "b", "c");
+        const saved = ["f:autorun:a", "f:autorun:b", "a:autorun:c"];
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(saved));
+        await render(runs.slice(0, 2));
+        await refuseWrites(async () => {
+          await press("u:autorun:b");
+          await press("u:autorun:a");
+        });
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify([...saved, "f:autorun:d"]));
+        await publish("a", "b");
+        expect(opened()).toEqual(["f:autorun:d", "u:autorun:b", "u:autorun:a"]);
+      });
+
+      it("preserves another tab's saved fold over an unsaved open of the same heading", async () => {
+        await publish("a");
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["a:autorun:a"]));
+        await render([sess("tick", { origin: "schedule", scheduleId: "sc1" })]);
+        await refuseWrites(() => press("u:schedule"));
+        expect(expanded("u:schedule")).toBe("true");
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["a:autorun:a", "f:schedule"]));
+        await publish();
+        expect(opened()).toEqual(["f:schedule"]);
+        expect(expanded("u:schedule")).toBe("false");
+      });
+
+      it("does not restore an unsaved open after returning to the same tenant", async () => {
+        const tick = sess("tick", { origin: "schedule", scheduleId: "sc1" });
+        await publish("a");
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["a:autorun:a"]));
+        await render([tick]);
+        await refuseWrites(() => press("u:schedule"));
+        expect(expanded("u:schedule")).toBe("true");
+        await act(async () => setFoldScope({ tenant: "t2" }));
+        await act(async () => setFoldScope({ tenant: "t1" }));
+        await publish();
+        expect(opened()).toEqual([]);
+        expect(expanded("u:schedule")).toBe("false");
+      });
+
+      it("avoids writing when pruning cancels an unsaved automatic open", async () => {
+        await render(runs.slice(0, 1));
+        await press("u:autorun");
+        await refuseWrites(() => publish("a"));
+        expect(expanded("u:autorun:a")).toBe("true");
+        const set = vi.spyOn(Storage.prototype, "setItem");
+        try {
+          await publish();
+          expect(opened()).toEqual(["u:autorun"]);
+          expect(set.mock.calls.some(([key]) => key.startsWith(ACTIVE_GROUPS_OPENED_KEY))).toBe(false);
+        } finally {
+          set.mockRestore();
+        }
+      });
+
       it("pushes no choice out of a full list when it opens a heading for a moved run", async () => {
         // Queue b's heading is the oldest entry, and its run is out of the list for now.
         const gone = Array.from({ length: 198 }, (_, i) => "u:autorun:gone" + i);
@@ -1020,8 +1143,8 @@ describe("ActiveSection", () => {
         expect(opened()).toContain("u:autorun:b");
       });
 
-      it("caps folded and opened entries apart", async () => {
-        const gone = Array.from({ length: 199 }, (_, i) => "u:autorun:gone" + i);
+      it.each([200, 201])("caps %i stored manual opens without dropping folds", async (count) => {
+        const gone = Array.from({ length: count - 1 }, (_, i) => "u:autorun:gone" + i);
         // A full list of opened headings, and one fold by hand of a queue with no run right now.
         writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["f:autorun:z", "u:autorun", ...gone]));
         await publish("a");
@@ -1035,6 +1158,46 @@ describe("ActiveSection", () => {
         await press("u:autorun:a");
         expect(opened().filter((k) => !k.startsWith("f:"))).toHaveLength(199);
         expect(opened()).toContain("f:autorun:z");
+      });
+
+      it("honors the oldest manual fold after folding more than 200 headings", async () => {
+        const folds = ["f:autorun:a", ...Array.from({ length: 199 }, (_, i) => "f:autorun:gone" + i)];
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify([...folds, "u:autorun", "u:schedule"]));
+        await render([runs[0], sess("tick", { origin: "schedule", scheduleId: "sc1" })]);
+        await press("u:schedule");
+        expect(opened()).toEqual([...folds, "u:autorun", "f:schedule"]);
+        await publish("a");
+        expect(expanded("u:autorun:a")).toBe("false");
+      });
+
+      it("forgets automatic opens only for queues missing from a loaded list", async () => {
+        const saved = ["a:autorun:a", "a:autorun:b", "a:autorun", "u:autorun:manual", "f:autorun:folded"];
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(saved));
+        await render([]);
+        expect(opened()).toEqual(saved);
+        await publish("a", "b");
+        expect(opened()).toEqual(saved);
+        await publish("b");
+        expect(opened()).toEqual(saved.slice(1));
+        await render([runs[1]]);
+        expect(expanded("u:autorun:b")).toBe("true");
+      });
+
+      it("drops this tab's stale automatic open after another tab prunes it", async () => {
+        await publish("a");
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["a:autorun:a"]));
+        await render([]);
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify([]));
+        const set = vi.spyOn(Storage.prototype, "setItem");
+        try {
+          await publish();
+          expect(set.mock.calls.some(([key]) => key.startsWith(ACTIVE_GROUPS_OPENED_KEY))).toBe(false);
+        } finally {
+          set.mockRestore();
+        }
+        await publish("a");
+        await render(runs.slice(0, 1));
+        expect(expanded("u:autorun:a")).toBe("false");
       });
 
       it("compares nothing with another tenant's rows after a switch and back while hidden", async () => {
