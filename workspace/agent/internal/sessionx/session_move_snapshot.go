@@ -44,7 +44,9 @@ var readMoveSource = func(m session.Meta) HandoverInput {
 	in.ChangedFiles = foldAllFileEdits(m.Dir, edits)
 	in.PeerMessages = agents.PendingPeers(m.Name)
 	state, _ := moveSourceState(m)
-	_, episode := RateLimitStates.Read(m.Name)
+	// A closed episode (an archive that could not delete it) records no limit.
+	st, episode := RateLimitStates.Read(m.Name)
+	episode = episode && st != closedEpisode
 	in.CutOffByLimit = episode || state == agents.StateLimited || state == agents.StateSpendLimit
 	in.Git = readMoveGit(m.Dir)
 	in.Children = moveChildren(m.Name)

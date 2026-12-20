@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -864,9 +865,51 @@ func TestSweepRemovesAClosedEpisodeOfAnArchivedSession(t *testing.T) {
 	if err := ArchiveSession(m); err != nil {
 		t.Fatal(err)
 	}
+	if st, has := RateLimitStates.Read(m.Name); !has || st != closedEpisode {
+		t.Fatalf("episode = %+v (%v), want it closed in place before the unlink heals", st, has)
+	}
 	heal()
 	rateLimitTick(now.Add(time.Minute))
 	if _, has := RateLimitStates.Read(m.Name); has {
 		t.Error("the closed episode of an archived session was not removed")
+	}
+}
+
+// A closed episode left on a restored session does not stand in the way of a real new limit: it
+// is stale, so the next limit opens an episode of its own and books its own resume.
+func TestClosedEpisodeDoesNotBlockANewLimit(t *testing.T) {
+	f, m, now := archiveRLEnvOf(t, session.Meta{Name: "rlarc22", Kind: session.KindCodex, Driver: session.DriverManaged})
+	failEpisodeRemoval(t)
+	if err := ArchiveSession(m); err != nil {
+		t.Fatal(err)
+	}
+	if w := callHandler(HandleRestoreSession, http.MethodPost, m.Name, ""); w.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", w.Code, w.Body)
+	}
+	if st, has := RateLimitStates.Read(m.Name); !has || st != closedEpisode {
+		t.Fatalf("episode = %+v (%v), want the closed one", st, has)
+	}
+	f.deleted = nil
+	f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(3*time.Hour)
+	cur, _ := session.ReadMeta(m.Name)
+	rateLimitRecover(cur, stateOf(t, m.Name), now.Add(time.Minute), false, agents.LimitWindow)
+	st := stateOf(t, m.Name)
+	if f.scheduled != 1 || st.ScheduleID != "sch_test" || st.At == "" {
+		t.Fatalf("scheduled=%d episode=%+v, want a new episode with its own booking", f.scheduled, st)
+	}
+}
+
+// A closed episode is not evidence that the session was cut off by a limit: a move's snapshot of
+// a stopped session that has one does not say so to its successor.
+func TestMoveSnapshotIgnoresAClosedEpisode(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlarc23")
+	if in := readMoveSource(m); !in.CutOffByLimit {
+		t.Fatal("an open episode no longer marks the move source as cut off by the limit")
+	}
+	if err := RateLimitStates.Write(m.Name, closedEpisode); err != nil {
+		t.Fatal(err)
+	}
+	if in := readMoveSource(m); in.CutOffByLimit {
+		t.Error("a closed episode marks the move source as cut off by the limit")
 	}
 }
