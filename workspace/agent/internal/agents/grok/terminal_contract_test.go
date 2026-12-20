@@ -48,6 +48,7 @@ func TestTerminalContract(t *testing.T) {
 		}
 	})
 	setupFixtureHome(t, model.URL)
+	t.Setenv("AF_USAGE_RECORD", "1")
 	a := New()
 	m := session.Meta{Kind: Kind, Name: "s-grok-contract", Dir: t.TempDir(), Model: "grok-fixture"}
 	if err := session.WriteMetaChecked(m); err != nil {
@@ -85,6 +86,11 @@ func TestTerminalContract(t *testing.T) {
 		return len(data.Turns) == 2 && data.Turns[1].Text == "FIXTURE-PONG"
 	})
 	oldSID := sids.Read(slot)
+	awaitTerminal(t, tn, "first turn usage", func() bool {
+		rows := usagex.ReadRows()
+		return len(rows) == 1 && rows[0].Key == "grok-terminal:"+oldSID+":1" &&
+			rows[0].Ref == m.Name && rows[0].In == 12 && rows[0].Out == 3
+	})
 	if !a.(agents.GracefulStopper).GracefulStop(m) {
 		t.Fatalf("graceful stop did not close the pane\n%s", tmuxx.CapturePane(tn))
 	}
@@ -97,6 +103,11 @@ func TestTerminalContract(t *testing.T) {
 		rec, _ := status.Read(slot)
 		return rec.TurnEnd && rec.TurnEndAt != previous.TurnEndAt &&
 			sids.Read(slot) == oldSID && len(data.Turns) == 4 && data.Turns[3].Text == "FIXTURE-PONG"
+	})
+	awaitTerminal(t, tn, "second turn usage", func() bool {
+		rows := usagex.ReadRows()
+		return len(rows) == 2 && rows[1].Key == "grok-terminal:"+oldSID+":2" &&
+			rows[1].Ref == m.Name && rows[1].In == 12 && rows[1].Out == 3
 	})
 	if !a.(agents.GracefulStopper).GracefulStop(m) {
 		t.Fatalf("graceful stop failed after resume\n%s", tmuxx.CapturePane(tn))

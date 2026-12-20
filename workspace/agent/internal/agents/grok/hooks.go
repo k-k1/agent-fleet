@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
@@ -17,9 +18,10 @@ import (
 const HookSubcommand = "grok-hook"
 
 type terminalLaunch struct {
-	Nonce    string `json:"nonce"`
-	PromptID string `json:"promptId,omitempty"`
-	Active   bool   `json:"active,omitempty"`
+	Nonce     string    `json:"nonce"`
+	PromptID  string    `json:"promptId,omitempty"`
+	Active    bool      `json:"active,omitempty"`
+	StartedAt time.Time `json:"startedAt,omitzero"`
 }
 
 var launches = fstore.JSON[terminalLaunch](paths.AgentStateDir, "grok-launch", ".json")
@@ -54,16 +56,21 @@ func RunHook(args []string) {
 	if input.SessionID == "" {
 		input.SessionID = input.SessionIDCamel
 	}
-	if err := recordHook(session.UUID(m.Dir, m.Name), nonce, args[0], input); err != nil {
+	now := time.Now()
+	started, err := recordHook(session.UUID(m.Dir, m.Name), nonce, args[0], input, now)
+	if err != nil {
 		log.Printf("grok: could not record %s hook: %v", args[0], err)
+		return
 	}
+	recordTerminalUsage(m, input.SessionID, started, now)
 }
 
-func recordHook(slot, nonce, event string, in hookInput) error {
+func recordHook(slot, nonce, event string, in hookInput, now time.Time) (time.Time, error) {
 	if !validID(in.SessionID) || in.SubagentType != "" || nonce == "" {
-		return nil
+		return time.Time{}, nil
 	}
-	return withSlotLock(slot, func() error {
+	var started time.Time
+	err := withSlotLock(slot, func() error {
 		launch, ok := launches.Read(slot)
 		if !ok || launch.Nonce != nonce {
 			return nil
@@ -86,32 +93,37 @@ func recordHook(slot, nonce, event string, in hookInput) error {
 			if launch.Active && in.PromptID == "" && launch.PromptID != "" {
 				return nil
 			}
-			launch.PromptID, launch.Active = in.PromptID, true
+			launch.PromptID, launch.Active, launch.StartedAt = in.PromptID, true, now
 			if err := launches.Write(slot, launch); err != nil {
 				return err
 			}
 			status.PersistOpen(slot, "working", in.PromptID)
 		case "Stop", "StopFailure", "StopCancelled", "Notification":
-			return settleHook(slot, event, in, launch)
+			settled, err := settleHook(slot, event, in, launch)
+			if settled && event == "Stop" {
+				started = launch.StartedAt
+			}
+			return err
 		}
 		return nil
 	})
+	return started, err
 }
 
-func settleHook(slot, event string, in hookInput, launch terminalLaunch) error {
+func settleHook(slot, event string, in hookInput, launch terminalLaunch) (bool, error) {
 	if !launch.Active || (launch.PromptID != "" && in.PromptID != launch.PromptID) {
-		return nil
+		return false, nil
 	}
 	var reason string
 	switch event {
 	case "Stop":
 		if in.Reason != "end_turn" {
-			return nil
+			return false, nil
 		}
 	case "Notification":
 		// A delayed idle notification without a prompt id cannot close a newer turn.
 		if in.NotificationType != "idle_prompt" || in.PromptID == "" || in.PromptID != launch.PromptID {
-			return nil
+			return false, nil
 		}
 	case "StopFailure":
 		reason = status.TurnEndReasonFailed
@@ -123,8 +135,8 @@ func settleHook(slot, event string, in hookInput, launch terminalLaunch) error {
 		launch.PromptID = in.PromptID
 	}
 	if err := launches.Write(slot, launch); err != nil {
-		return err
+		return false, err
 	}
 	status.PersistTurnEndFor(slot, "idle", reason, launch.PromptID)
-	return nil
+	return true, nil
 }
