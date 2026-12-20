@@ -1103,12 +1103,15 @@ func TestStopDoesNotWaitForAPaneLookupPastTheDeadline(t *testing.T) {
 func TestNoteDeadlinesReachTheLookup(t *testing.T) {
 	_, _, _ = overwrittenPlan(t, "permission")
 	meta, _ := session.ReadMeta("planner")
-	type seen struct{ entered, deadline time.Time } // what one call of the lookup was given
+	type seen struct {
+		entered, deadline time.Time
+		hasDeadline       bool
+	}
 	got := make(chan seen, 4)
 	look := func(ctx context.Context) bool {
-		d, _ := ctx.Deadline()
+		deadline, hasDeadline := ctx.Deadline()
 		select {
-		case got <- seen{time.Now(), d}:
+		case got <- seen{entered: time.Now(), deadline: deadline, hasDeadline: hasDeadline}:
 		default:
 		}
 		return false
@@ -1117,6 +1120,9 @@ func TestNoteDeadlinesReachTheLookup(t *testing.T) {
 		t.Helper()
 		select {
 		case s := <-got:
+			if !s.hasDeadline {
+				t.Fatalf("%s: the lookup was given no deadline", what)
+			}
 			return s
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s: the lookup was not reached", what)
