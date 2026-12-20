@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -132,7 +133,7 @@ func (agentImpl) SubagentTurns(paths []string) ([]transcript.Turn, error) {
 }
 
 func readChildTurns(p string) ([]transcript.Turn, error) {
-	f, err := openRegular(p)
+	f, _, err := openRegular(p)
 	if err != nil {
 		return nil, err
 	}
@@ -181,20 +182,31 @@ func readChildTurns(p string) ([]transcript.Turn, error) {
 // openRegular opens a rollout without following a link and without waiting for a writer, and
 // refuses anything but a regular file. The check is on the opened descriptor, so a path that was
 // a file when it was listed and a named pipe when it is opened cannot hold the usage read.
-func openRegular(p string) (*os.File, error) {
+//
+// Only a descriptor that was read as something else is errNotRegular; a failure to read it at all
+// is the error itself, which a caller may retry.
+func openRegular(p string) (*os.File, os.FileInfo, error) {
 	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) { // O_NOFOLLOW on a link
-			return nil, errNotRegular
+			return nil, nil, errNotRegular
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+	fi, err := statOpened(f)
+	if err != nil {
 		f.Close()
-		return nil, errNotRegular
+		return nil, nil, err
 	}
-	return f, nil
+	if !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, errNotRegular
+	}
+	return f, fi, nil
 }
+
+// statOpened is the stat of an opened rollout; tests make it fail once.
+var statOpened = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
 
 var errNotRegular = errors.New("not a regular file")
 
@@ -245,9 +257,10 @@ func (s childSweep) current() bool {
 // A sweep is memoized only when nothing it could have missed happened while it ran: the parent's
 // rollout and the listing are read before the files are, and the listing is taken again after the
 // stamps; a subagent created in between shows up in the second listing, one created later is an
-// append to a rollout whose stamp was taken before. A rollout whose first line was not readable
-// yet (codex is still creating it) also keeps the answer from being memoized: nothing watches it.
-// Otherwise the answer is returned but not kept.
+// append to a rollout whose stamp was taken before. A directory that could not be read, or a
+// rollout whose first line was not readable yet (codex is still creating it), also keeps the
+// answer from being memoized: nothing watches what was missed. Otherwise the answer is returned
+// but not kept.
 func childRollouts(parentID, parentPath string) []string {
 	root := filepath.Join(paths.HomeDir(), ".codex", "sessions")
 	key := root + "\x00" + parentID
@@ -267,10 +280,11 @@ func childRollouts(parentID, parentPath string) []string {
 	var out []string
 	for range 3 {
 		stamps := map[string]string{parentPath: fileStamp(parentPath)}
-		listed := listRollouts(root, from)
+		listed, listedOK := listRollouts(root, from)
 		var pending bool
 		out, pending = descendants(parentID, parentPath, since, listed, stamps)
-		if !pending && slices.Equal(listed, listRollouts(root, from)) {
+		again, againOK := listRollouts(root, from)
+		if listedOK && againOK && !pending && slices.Equal(listed, again) {
 			childSweepsMu.Lock()
 			childSweeps[key] = childSweep{at: time.Now(), stamps: stamps, paths: out}
 			childSweepsMu.Unlock()
@@ -280,29 +294,50 @@ func childRollouts(parentID, parentPath string) []string {
 	return out
 }
 
+// listDir is the directory read the sweep lists the sessions tree with; tests make it fail.
+var listDir = os.ReadDir
+
 // listRollouts lists the rollouts of the date directories that exist from the day of from on (all
 // of them when from is zero), sorted. The present time is no bound: a machine clock that ran ahead
-// leaves rollouts in directories of days that have not come yet.
-func listRollouts(root string, from time.Time) []string {
-	if from.IsZero() {
-		all, _ := rolloutGlob(filepath.Join(root, "*", "*", "*", "rollout-*.jsonl"))
-		sort.Strings(all)
-		return all
+// leaves rollouts in directories of days that have not come yet. ok is false when a directory
+// that exists could not be read, so the list may be short: filepath.Glob would drop that error
+// and hand back a list that looks complete.
+func listRollouts(root string, from time.Time) (all []string, ok bool) {
+	ok = true
+	floorY, floorM, floorD := "", "", ""
+	if !from.IsZero() {
+		floorY, floorM, floorD = from.Format("2006"), from.Format("2006/01"), from.Format("2006/01/02")
 	}
-	days, _ := rolloutGlob(filepath.Join(root, "*", "*", "*"))
-	sort.Strings(days)
-	floor := from.Format("2006/01/02")
-	var all []string
-	for _, d := range days {
-		rel, err := filepath.Rel(root, d)
-		if err != nil || filepath.ToSlash(rel) < floor {
+	read := func(dir string) []os.DirEntry {
+		ents, err := listDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			ok = false
+		}
+		return ents
+	}
+	for _, y := range read(root) {
+		if !y.IsDir() || y.Name() < floorY {
 			continue
 		}
-		files, _ := rolloutGlob(filepath.Join(d, "rollout-*.jsonl"))
-		all = append(all, files...)
+		for _, m := range read(filepath.Join(root, y.Name())) {
+			if !m.IsDir() || y.Name()+"/"+m.Name() < floorM {
+				continue
+			}
+			for _, d := range read(filepath.Join(root, y.Name(), m.Name())) {
+				if !d.IsDir() || y.Name()+"/"+m.Name()+"/"+d.Name() < floorD {
+					continue
+				}
+				dir := filepath.Join(root, y.Name(), m.Name(), d.Name())
+				for _, f := range read(dir) {
+					if n := f.Name(); strings.HasPrefix(n, "rollout-") && strings.HasSuffix(n, ".jsonl") {
+						all = append(all, filepath.Join(dir, n))
+					}
+				}
+			}
+		}
 	}
 	sort.Strings(all)
-	return all
+	return all, ok
 }
 
 // descendants walks the parent→child links of the listed rollouts from parentID. The stamp of
@@ -401,7 +436,7 @@ func readSpawnMeta(p string) (spawnMeta, bool) {
 // inspectSpawn reads the first line of a rollout. Nothing is remembered unless it was read whole
 // and is a session_meta.
 func inspectSpawn(p string) (spawnMeta, spawnState) {
-	f, err := openRegular(p)
+	f, fi, err := openRegular(p)
 	if errors.Is(err, errNotRegular) {
 		return spawnMeta{}, spawnForeign
 	}
@@ -409,10 +444,6 @@ func inspectSpawn(p string) (spawnMeta, spawnState) {
 		return spawnMeta{}, spawnPending
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return spawnMeta{}, spawnPending
-	}
 	cached, have := spawnMetas.Load(p)
 	if have {
 		if e := cached.(spawnEntry); sameStat(e.fi, fi) {

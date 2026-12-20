@@ -465,13 +465,13 @@ func TestSubagentTurnsDoNotWaitOnANamedPipe(t *testing.T) {
 func TestSubagentLogsAreNotMemoizedFromAStaleListing(t *testing.T) {
 	m := subagentFixture(t, true)
 	writeSubagents(t)
-	orig := rolloutGlob
-	t.Cleanup(func() { rolloutGlob = orig })
+	orig := listDir
+	t.Cleanup(func() { listDir = orig })
 	var late string
-	rolloutGlob = func(pattern string) ([]string, error) {
-		out, err := orig(pattern)
+	listDir = func(dir string) ([]os.DirEntry, error) {
+		out, err := orig(dir)
 		// The children's day has just been listed; now a child appears and the parent notes it.
-		if late == "" && strings.Contains(filepath.ToSlash(pattern), "/2026/12/20/rollout-") {
+		if late == "" && strings.HasSuffix(filepath.ToSlash(dir), "/2026/12/20") {
 			late = putSubRollout(t, "2026-12-20T22-59-10", "01a293c4-0000-7000-8000-000000000005",
 				metaLine("01a293c4-0000-7000-8000-000000000005", spawnSource(subParent), 0),
 				assistantSays("2026-12-20T13:59:11.000Z", "late"), tokens("2026-12-20T13:59:12.000Z", 10, 0, 1))
@@ -487,9 +487,55 @@ func TestSubagentLogsAreNotMemoizedFromAStaleListing(t *testing.T) {
 	if late == "" || !slices.ContainsFunc(got, func(g []string) bool { return g[0] == late }) {
 		t.Fatalf("SubagentLogs = %v, want the child created during the sweep", got)
 	}
-	rolloutGlob = orig
+	listDir = orig
 	if again := (agentImpl{}).SubagentLogs(m); len(again) != len(got) {
 		t.Fatalf("the memoized answer = %v, want %v", again, got)
+	}
+}
+
+// A directory that cannot be read for a moment makes a short listing, which looks the same twice
+// in a row; it must not be memoized, or the children in it are lost until the parent grows.
+func TestSubagentLogsAreNotMemoizedFromAnUnreadableDirectory(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	orig := listDir
+	t.Cleanup(func() { listDir = orig })
+	down := true
+	listDir = func(dir string) ([]os.DirEntry, error) {
+		if down && strings.HasSuffix(filepath.ToSlash(dir), "/2026/12/20") {
+			return nil, syscall.EIO
+		}
+		return orig(dir)
+	}
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 0 {
+		t.Fatalf("SubagentLogs = %v while the children's directory cannot be read", got)
+	}
+	down = false // the storage is back; the parent's rollout did not change
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 2 {
+		t.Fatalf("SubagentLogs = %v after the directory came back, want both children", got)
+	}
+}
+
+// A stat of an opened rollout that fails for a moment is not a verdict that the file is no rollout.
+func TestSubagentLogsRetryAChildWhoseStatFailedForAMoment(t *testing.T) {
+	m := subagentFixture(t, true)
+	child, grand := writeSubagents(t)
+	orig := statOpened
+	t.Cleanup(func() { statOpened = orig })
+	failures := 3 // the sweep goes again up to three times; all of them meet the fault
+	statOpened = func(f *os.File) (os.FileInfo, error) {
+		if failures > 0 && strings.Contains(f.Name(), subChild) {
+			failures--
+			return nil, syscall.EIO
+		}
+		return orig(f)
+	}
+	if got := (agentImpl{}).SubagentLogs(m); slices.ContainsFunc(got, func(g []string) bool { return g[0] == child }) {
+		t.Fatalf("SubagentLogs = %v, the failed child should be missing for now", got)
+	}
+	got := (agentImpl{}).SubagentLogs(m) // nothing was appended anywhere
+	if len(got) != 2 || got[0][0] != child || got[1][0] != grand {
+		t.Fatalf("SubagentLogs = %v on the retry, want both", got)
 	}
 }
 
