@@ -145,10 +145,14 @@ func cutLeadingContext(s string) (string, bool) {
 		return s, false
 	}
 	const heading, open, closing = "# AGENTS.md instructions", "<INSTRUCTIONS>", "</INSTRUCTIONS>"
+	// The injected block is the heading line and, right after it, the opening tag. A prompt that
+	// starts like the heading and only mentions the tag further down is the user's own text.
 	if strings.HasPrefix(s, heading) {
-		if o := strings.Index(s, open); o >= 0 {
-			if end := strings.Index(s[o+len(open):], closing); end >= 0 {
-				return strings.TrimSpace(s[o+len(open)+end+len(closing):]), true
+		_, rest, _ := strings.Cut(s, "\n")
+		rest = strings.TrimLeft(rest, " \t\r\n")
+		if strings.HasPrefix(rest, open) {
+			if end := strings.Index(rest[len(open):], closing); end >= 0 {
+				return strings.TrimSpace(rest[len(open)+end+len(closing):]), true
 			}
 		}
 	}
