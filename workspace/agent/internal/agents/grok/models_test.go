@@ -12,12 +12,14 @@ import (
 func TestParseModelCatalog(t *testing.T) {
 	choices, ok := parseModelCatalog("You are not authenticated.\r\n" +
 		"Default model: fixture-one\r\n\r\n" +
-		"Available models:\r\n  * fixture-one (default)\r\n" +
+		"Available models:\r\n  *\tfixture-one (default)\r\n" +
 		"  - vendor/fixture-two:high\r\n  - fixture-one\r\n" +
+		"  -\tcustom  model\r\n  - \x1b[31mnot-a-model\r\n" +
 		"Listing finished\r\n  - not-a-model\r\n")
 	want := []agents.ModelChoice{
 		{ID: "fixture-one", Label: "fixture-one"},
 		{ID: "vendor/fixture-two:high", Label: "vendor/fixture-two:high"},
+		{ID: "custom  model", Label: "custom  model"},
 	}
 	if !ok || !reflect.DeepEqual(choices, want) {
 		t.Fatalf("catalog = %+v, ok = %v, want %+v", choices, ok, want)

@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 )
@@ -48,16 +49,20 @@ func parseModelCatalog(output string) ([]agents.ModelChoice, bool) {
 		if line == "" {
 			continue
 		}
-		prefix, id, ok := strings.Cut(line, " ")
-		switch {
-		case ok && prefix == "*":
+		end := strings.IndexFunc(line, unicode.IsSpace)
+		if end < 0 {
+			return list, true
+		}
+		id := strings.TrimSpace(line[end:])
+		switch line[:end] {
+		case "*":
 			id = strings.TrimSuffix(id, " (default)")
-		case ok && prefix == "-":
+		case "-":
 		default:
 			return list, true
 		}
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
+		// Quoted custom model IDs can contain spaces.
+		if id == "" || strings.ContainsFunc(id, unicode.IsControl) || seen[id] {
 			continue
 		}
 		seen[id] = true
