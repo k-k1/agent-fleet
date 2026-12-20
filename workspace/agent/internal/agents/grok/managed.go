@@ -4,11 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -127,11 +124,7 @@ func managedCommand(h *acp.Handle, settings agents.ThreadSettings) *exec.Cmd {
 	args = append(args, "agent", "--model", modelID(settings.Model), "stdio")
 	cmd := exec.Command(bin(), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		key, _, _ := strings.Cut(entry, "=")
-		return key == routeEnv || key == "GROK_HOME" || key == "GROK_DISABLE_AUTOUPDATER"
-	})
-	cmd.Env = agents.WithSessionEnv(append(env, "GROK_HOME="+Home(), "GROK_DISABLE_AUTOUPDATER=1"), h.SessionName())
+	cmd.Env = agents.WithSessionEnv(cliEnv(Home()), h.SessionName())
 	return cmd
 }
 

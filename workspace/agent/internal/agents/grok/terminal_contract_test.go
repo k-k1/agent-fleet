@@ -154,6 +154,22 @@ func TestManagedContract(t *testing.T) {
 	}
 }
 
+func TestDeviceApprovalContract(t *testing.T) {
+	if os.Getenv("AGENT_GROK_BIN") == "" || os.Getenv("AF_GROK_DEVICE_PROBE") != "1" {
+		t.Skip("set AGENT_GROK_BIN and AF_GROK_DEVICE_PROBE=1 to check the real device approval URL")
+	}
+	t.Setenv("HOME", t.TempDir())
+	st, ok := probeSignIn(t.TempDir())
+	if !ok || st.Authenticated {
+		t.Fatal("Grok did not report an unauthenticated staging home")
+	}
+	flow, _, err := startDeviceFlow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flow.Close()
+}
+
 func detachForTest(t *testing.T, name string) {
 	t.Helper()
 	if h, ok := lifecycle.Take(name); ok {
