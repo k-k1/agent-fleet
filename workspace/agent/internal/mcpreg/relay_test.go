@@ -185,6 +185,17 @@ func (e *relayEnv) refuseUpstream() {
 	}
 }
 
+// wantUnreachable fails unless the relay answered 502 "could not be reached", the answer to a
+// failed dial. An earlier rejection of the registered URL would also leave the counters and the
+// log empty, so the tests that call refuseUpstream check it to be sure the dial was made.
+func wantUnreachable(t *testing.T, resp *http.Response) {
+	t.Helper()
+	body := readAll(t, resp)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "the MCP server could not be reached") {
+		t.Fatalf("want 502 could not be reached, got %d: %s", resp.StatusCode, body)
+	}
+}
+
 // do sends a request to the relay as a CLI would: the relay key, plus whatever hdr adds.
 func (e *relayEnv) do(method, path string, body io.Reader, hdr map[string]string) *http.Response {
 	e.t.Helper()
