@@ -121,6 +121,8 @@ Meta account sign-in uses the subscription route and requires browser approval, 
 
 In Terminal (CLI) execution, cursor pauses for command approval when **Tool permissions** requires it or when the session started in Plan mode. It pauses for a build decision only after a Plan mode launch. The mirror displays the state without a card. Respond in the terminal. Text submission from any source is blocked during the pause because the CLI menu would treat Enter as “run” or “build”.
 
+In a Terminal (CLI) grok session, a Grok Build permission rule can pause a turn. The mirror shows **Awaiting permission**. Respond to the approval menu in the terminal. Message sending is blocked until you respond.
+
 kiro reports pending tool approvals as **Question**. lcpp displays tool approval and question cards in the mirror while the state remains **Working**. muse does not request tool approvals and therefore does not report **Awaiting permission** (see footnote 13).
 
 ### Usage limits and background work
@@ -165,6 +167,7 @@ The following results were measured once per CLI with a prompt entered during a 
 | codex | The turn stops and the queued prompt runs next. | The queued prompt still runs: codex's background process continues after the pane closes. |
 | opencode | Stop sends two Esc about half a second apart (one Esc only arms the interrupt). The turn stops and the queued prompt runs next. | The queued prompt still runs: opencode's background server continues after the pane closes. |
 | cursor | Stop sends Ctrl+C: the turn stops and the prompt is left unsent in the CLI's panel (a plain Esc would cancel the queued prompt and let the turn run on). | Not restored or run when the CLI resumes. |
+| grok | Ctrl+C stops the turn. The CLI restores the draft in its input field. | Not measured. |
 | kiro | The turn stops and the queued prompt runs next. | Not restored or run when the CLI resumes. |
 | copilot | Stop sends Ctrl+C: the turn stops and the queued prompt is dropped (a plain Esc does not interrupt). | Not restored or run when the CLI resumes. |
 | agy | Not measured (Stop still sends one Esc; the reply says the key is unmeasured). | Not measured. |
@@ -208,6 +211,7 @@ has two sides, and a kind can be on one without the other.
 
 - **A stopped Managed cursor session cannot be moved.** Its conversation lived only in the
   running agent, so nothing is left to write the handover file from.
+- **Resume a stopped Managed grok session before moving it.** Resuming loads its conversation, which the handover uses.
 - **cursor is not offered as a target.** Reading the handover file through its Managed
   driver is not available.
 - **lcpp is not offered as a target** because its file tools refuse paths outside the working
