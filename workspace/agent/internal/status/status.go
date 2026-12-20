@@ -17,7 +17,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
@@ -123,6 +122,7 @@ var (
 	pendingPlans     = fstore.Strings(paths.AgentStateDir, "pending-plan", ".md")
 	// Beside the plan it is about: where the one cannot be written, neither can the other.
 	planKeyFiles = fstore.JSON[PlanKeys](paths.AgentStateDir, "pending-plan", ".keys")
+	lastPlanIDs  = fstore.Strings(paths.AgentStateDir, "pending-plan", ".last")
 	planFiles    = fstore.Strings(paths.AgentStateDir, "plan-file", ".txt")
 	pendingPerms = fstore.Strings(paths.AgentStateDir, "pending-perm", ".txt")
 	lastTools    = fstore.Strings(paths.AgentStateDir, "pending-perm", ".tool")
@@ -585,6 +585,7 @@ func Remove(sid string) {
 	RemovePendingQuestion(sid)
 	RemovePendingPlan(sid)
 	planKeyFiles.Remove(sid)
+	lastPlanIDs.Remove(sid)
 	RemovePendingPermission(sid)
 	lastTools.Remove(sid)
 	publishedTools.Remove(sid)
@@ -972,6 +973,7 @@ func WritePendingPlanCall(sid, plan, toolUseID string) {
 		id = "rev:" + newRev()
 	}
 	fresh := PendingPlanID(sid) != id
+	_ = lastPlanIDs.Write(sid, id)
 	if err := pendingPlans.Write(sid, plan+planIDMark+id); fresh {
 		if err != nil {
 			RemovePendingPlan(sid)
@@ -1009,29 +1011,22 @@ func LoadPendingPlanID(sid string) (string, error) {
 		return "", err
 	}
 	if _, id := splitPlan(v); id != "" {
-		seenPlanIDs.Store(sid, id)
 		return id, nil
 	}
 	at, ok := pendingPlans.ModTime(sid)
 	if !ok {
 		return "", errors.New("the pending plan has no readable time")
 	}
-	id := "at:" + strconv.FormatInt(at.UnixNano(), 36)
-	seenPlanIDs.Store(sid, id)
-	return id, nil
+	return "at:" + strconv.FormatInt(at.UnixNano(), 36), nil
 }
 
-// seenPlanIDs is the last presentation id a read of the pending record found, per session, in this
-// process only.
-var seenPlanIDs sync.Map // sid -> string
-
-// LastSeenPlanID is the presentation id the last successful read of the session's pending plan found
-// in this process, "" when none was read. It names the plan whose dialog may still be up when the
-// record is missing: a plan's hook runs once per call, so no later presentation shares the id.
-func LastSeenPlanID(sid string) string {
-	id, _ := seenPlanIDs.Load(sid)
-	s, _ := id.(string)
-	return s
+// LastPlanID is the presentation id of the last plan the session's hook wrote, "" when none was or
+// the record cannot be read. It outlives the pending record and is written by the hook's own process,
+// so it names the plan whose dialog may still be up when that record is missing: a hook runs once
+// per call, so no later presentation shares the id.
+func LastPlanID(sid string) string {
+	id, _ := lastPlanIDs.Read(sid)
+	return id
 }
 
 // PlanKeys names the presentation (PendingPlanID) a key was last typed for by a chat button, and the
