@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/grokconfig"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -38,7 +39,7 @@ func (agentImpl) Caps() agents.Caps {
 }
 
 // Home is the supported Grok state and credential root.
-func Home() string { return filepath.Join(paths.HomeDir(), ".grok") }
+func Home() string { return grokconfig.Home() }
 
 func bin() string {
 	if p := os.Getenv("AGENT_GROK_BIN"); p != "" {

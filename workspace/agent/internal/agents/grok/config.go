@@ -1,26 +1,20 @@
 package grok
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/pelletier/go-toml/v2"
-
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudlogin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/grokconfig"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 var terminalEvents = []string{"SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled", "Notification"}
 
 func configureTerminal(home, cwd, exe string) error {
-	return withConfigLock(home, func() error {
-		if err := editTOML(filepath.Join(home, "config.toml"), func(doc map[string]any) error {
+	return grokconfig.WithLock(home, func() error {
+		if err := grokconfig.EditTOML(filepath.Join(home, "config.toml"), func(doc map[string]any) error {
 			if err := disableUpdater(doc); err != nil {
 				return err
 			}
@@ -37,7 +31,7 @@ func configureTerminal(home, cwd, exe string) error {
 		}); err != nil {
 			return err
 		}
-		return editTOML(filepath.Join(home, "trusted_folders.toml"), func(doc map[string]any) error {
+		return grokconfig.EditTOML(filepath.Join(home, "trusted_folders.toml"), func(doc map[string]any) error {
 			folders, err := table(doc, "folders")
 			if err != nil {
 				return err
@@ -106,80 +100,6 @@ func ensureHook(hooks map[string]any, exe, event string) error {
 	return nil
 }
 
-// editTOML runs with the caller's lock held. The final check also catches an
-// edit by the CLI or an editor that does not take the Agent's lock.
-func editTOML(path string, edit func(map[string]any) error) error {
-	mode := os.FileMode(0o600)
-	var before []byte
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("Grok config is not a regular file: %s", path)
-		}
-		mode = info.Mode().Perm()
-		before, err = os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	} else if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("Grok config path cannot be resolved: %s", path)
-	}
-
-	doc := make(map[string]any)
-	if err := toml.Unmarshal(before, &doc); err != nil {
-		return fmt.Errorf("parse %s: %w", filepath.Base(path), err)
-	}
-	original, err := toml.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	if err := edit(doc); err != nil {
-		return fmt.Errorf("update %s: %w", filepath.Base(path), err)
-	}
-	after, err := toml.Marshal(doc)
-	if err != nil || bytes.Equal(original, after) {
-		return err
-	}
-	return agents.WriteFileAtomicChecked(path, after, mode, func() error {
-		now, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) && before == nil {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if before == nil || !bytes.Equal(now, before) {
-			return fmt.Errorf("Grok config changed during update: %s", filepath.Base(path))
-		}
-		return nil
-	})
-}
-
 func withLock(path string, update func() error) error {
-	return withLockTimeout(path, time.Second, update)
-}
-
-func withConfigLock(home string, update func() error) error {
-	return withLockTimeout(filepath.Join(home, ".agent-fleet.lock"), 10*time.Second, update)
-}
-
-func withLockTimeout(path string, wait time.Duration, update func() error) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := cloudlogin.FlockEx(f, nil, time.Now().Add(wait)); err != nil {
-		return fmt.Errorf("lock %s: %w", filepath.Base(path), err)
-	}
-	return update()
+	return grokconfig.WithFileLock(path, time.Second, update)
 }
