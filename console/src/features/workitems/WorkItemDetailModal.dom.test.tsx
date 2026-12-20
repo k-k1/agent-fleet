@@ -590,5 +590,14 @@ describe("WorkItemDetailModal CI row over a partial re-read", () => {
     expect(row()).toContain(red);
     expect(row().join("|")).not.toContain(t("wi.detail_checks_kept"));
     expect(why()).toBe(t("wi.merge_why_unstable"));
+    // A partial GitHub read that found no check at all is not "no CI": the row says it could not tell.
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({ ...base, checks: { state: "", total: 0, failed: 0, pending: 0 }, checksRead: false, checksPartial: true });
+    await render([], undefined, { ...pr, id: "pr-empty-partial" });
+    expect(row()).toContain(t("wi.detail_checks_kept"));
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({ ...base, checks: { state: "", total: 0, failed: 0, pending: 0 }, checksRead: true, checksPartial: false });
+    await render([], undefined, { ...pr, id: "pr-empty-whole" });
+    expect(row()).not.toContain(t("wi.detail_checks_kept"));
   });
 });

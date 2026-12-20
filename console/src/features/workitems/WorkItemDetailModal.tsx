@@ -920,7 +920,14 @@ export function WorkItemDetailModal({
               </dd>
             </>
           )}
-          {d && d.checks.total === 0 && d.kind === "pr" && <SpacerRow />}
+          {d && d.checks.total === 0 && d.kind === "pr" && !(d.provider === "github" && d.checksPartial) && <SpacerRow />}
+          {/* A partial GitHub read that found no check at all is not "no CI": say it could not tell. */}
+          {d && d.checks.total === 0 && d.kind === "pr" && d.provider === "github" && d.checksPartial && (
+            <>
+              <dt>{tr("wi.detail_checks")}</dt>
+              <dd className="tone-muted">{tr("wi.detail_checks_kept")}</dd>
+            </>
+          )}
           {d && d.checks.total > 0 && (
             <>
               <dt>{tr("wi.detail_checks")}</dt>

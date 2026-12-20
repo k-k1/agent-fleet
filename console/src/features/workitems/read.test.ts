@@ -178,6 +178,17 @@ describe("keepChecksOverPartial", () => {
     expect(keepChecksOverPartial(green, detail({ checks: { state: "success", total: 2, failed: 0, pending: 0 }, checksPartial: true })).checks).toEqual(passed);
   });
 
+  it("takes a partial answer that saw more failures than the whole line shows (#6464)", () => {
+    const running = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1 } });
+    const twoRed = { state: "failure", total: 2, failed: 2, pending: 0 };
+    const got = keepChecksOverPartial(running, detail({ checks: twoRed, checksRead: true, checksPartial: true }));
+    expect(got.checks).toEqual(twoRed);
+    expect(got.checksPartial).toBe(true);
+    // As many failures as shown is not news: the whole line stays.
+    const same = keepChecksOverPartial(running, detail({ checks: { ...twoRed, failed: 1, pending: 0 }, checksPartial: true }));
+    expect(same.checks).toEqual(running.checks);
+  });
+
   it("has nothing whole to keep after a partial first read, or after a read with no checks at all", () => {
     const firstPartial = detail({ checks: passed, checksPartial: true });
     const next = detail({ checks: red, checksPartial: true });

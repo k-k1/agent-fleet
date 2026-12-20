@@ -546,8 +546,8 @@ export function checksPending(d: WorkItemDetail | null): boolean {
 /** What an automatic re-read puts on the panel. A partial answer can be missing the source that
  * reported held workflows, a still-running check or a failure, so it must not stand in for a line
  * that was read whole: the CI line of the same head stays as it was until a whole answer, marked,
- * and `checksPending` keeps the re-reads going. Only a red that the line did not have yet
- * replaces it, being certain however little else answered. The two answers are never added up:
+ * and `checksPending` keeps the re-reads going. Only more failures than the line shows replace
+ * it, being certain however little else answered. The two answers are never added up:
  * their counts are from different moments. A line that was itself a partial first read has
  * nothing whole to keep and takes the newer answer (still marked partial). */
 export function keepChecksOverPartial(prev: WorkItemDetail | null, next: WorkItemDetail): WorkItemDetail {
@@ -555,7 +555,9 @@ export function keepChecksOverPartial(prev: WorkItemDetail | null, next: WorkIte
   if (!next.headSha || next.headSha !== prev.headSha || next.merged || next.state === "done") return next;
   const prevWhole = prev.checksKept || (!prev.checksPartial && prev.checks.total > 0);
   if (!prevWhole) return next;
-  const newRed = next.checks.failed > 0 && prev.checks.failed === 0;
+  // A failure count is a lower bound, and a failure never un-fails: more of them than the line
+  // shows is certain news, whatever else the partial answer lacks.
+  const newRed = next.checks.failed > prev.checks.failed;
   return { ...next, checks: newRed ? next.checks : prev.checks, checksKept: true };
 }
 
