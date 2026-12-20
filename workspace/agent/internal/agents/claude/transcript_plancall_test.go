@@ -28,6 +28,8 @@ func TestPlanCallState(t *testing.T) {
 		meta    = `{"type":"user","isMeta":true,"message":{"content":"Caveat: the messages below were generated"}}` + "\n"
 		summary = `{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued"}}` + "\n"
 		notice  = `{"type":"user","message":{"content":"<task-notification>done</task-notification>"}}` + "\n"
+		spaced  = `{"type": "user", "message": {"content": "go on"}}` + "\n"
+		spacedM = `{"type": "user", "isMeta": true, "message": {"content": "caveat"}}` + "\n"
 		noticeB = `{"type":"user","message":{"content":[{"type":"text","text":"<task-notification>done</task-notification>"}]}}` + "\n"
 	)
 	for name, c := range map[string]struct {
@@ -47,6 +49,8 @@ func TestPlanCallState(t *testing.T) {
 		"a notification block":         {[]string{user + callA + noticeB}, true, false},
 		"a notification, then answer":  {[]string{user + callA + notice + resultA}, false, true},
 		"a notification, then prompt":  {[]string{user + callA + notice + user}, false, true},
+		"a prompt written with spaces": {[]string{user + callA + spaced}, false, true},
+		"a meta record with spaces":    {[]string{user + callA + spacedM}, true, false},
 		"a plan before it":             {[]string{user + callB + user + callA}, true, false},
 		"no such call":                 {[]string{user}, false, false},
 		"no file":                      {nil, false, false},
@@ -101,6 +105,9 @@ func TestPlanCallStateWithDelayedCall(t *testing.T) {
 		newCall    = `{"type":"assistant","timestamp":"2026-12-18T00:00:02.000Z","message":{"content":[{"type":"tool_use","id":"new","name":"ExitPlanMode"}]}}` + "\n"
 		result     = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"A","content":"rejected"}]}}` + "\n"
 		attachment = `{"type":"attachment"}` + "\n"
+		// Written by claude itself after the hook, while the dialog is up.
+		notice = `{"type":"user","timestamp":"2026-12-18T00:00:02.000Z","message":{"content":"<task-notification>done</task-notification>"}}` + "\n"
+		meta   = `{"type":"user","isMeta":true,"timestamp":"2026-12-18T00:00:02.000Z","message":{"content":"caveat"}}` + "\n"
 	)
 	for name, c := range map[string]struct {
 		hook, original, restarted string
@@ -112,6 +119,8 @@ func TestPlanCallStateWithDelayedCall(t *testing.T) {
 		"hook for another call":          {"B", user, "", false, false},
 		"result with no call record":     {"A", user + result, "", false, true},
 		"result under the restarted id":  {"A", user, user + result, false, true},
+		"notification after the hook":    {"A", user + notice, "", true, false},
+		"meta record after the hook":     {"A", user + meta, "", true, false},
 		"newer prompt after restart":     {"A", user, newPrompt, false, false},
 		"prompt within timestamp window": {"A", user + ambiguous, "", false, false},
 		"untimed prompt":                 {"A", user + untimed, "", false, false},

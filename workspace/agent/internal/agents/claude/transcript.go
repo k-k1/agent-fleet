@@ -1541,25 +1541,22 @@ func (c *PlanCall) Add(ln []byte) {
 		return
 	}
 	var ev struct {
-		Type             string          `json:"type"`
-		IsSidechain      bool            `json:"isSidechain"`
-		IsMeta           bool            `json:"isMeta"`
-		IsCompactSummary bool            `json:"isCompactSummary"`
-		Timestamp        json.RawMessage `json:"timestamp"`
-		Message          struct {
+		Type        string          `json:"type"`
+		IsSidechain bool            `json:"isSidechain"`
+		Timestamp   json.RawMessage `json:"timestamp"`
+		Message     struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
 	if json.Unmarshal(ln, &ev) != nil || ev.IsSidechain || len(ev.Message.Content) == 0 {
 		return
 	}
-	if ev.Type == "user" && !ev.IsMeta && !ev.IsCompactSummary && isUserPrompt(ev.Message.Content) {
+	// A prompt is what something typed into the composer could have written. A record claude writes
+	// itself (isMeta, a task notification) can land while the dialog is up and proves nothing: it
+	// neither closes the call nor stands for a prompt that could have replaced the hook's.
+	if ev.Type == "user" && promptShapedUserLine(ln) {
 		c.noteProgress(ev.Timestamp)
-	}
-	// The next prompt is what something typed into the composer could have written. A record claude
-	// writes itself (isMeta, a task notification) can land while the dialog is up and proves nothing.
-	if ev.Type == "user" && c.seen && promptShapedUserLine(ln) {
-		c.Closed = true
+		c.Closed = c.Closed || c.seen
 	}
 	var blocks []struct {
 		Type      string `json:"type"`

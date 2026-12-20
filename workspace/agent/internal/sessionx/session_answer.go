@@ -249,9 +249,6 @@ type planKeyState struct {
 // planNoteWait bounds what recording a key may add to a stop, which holds the terminal meanwhile.
 var planNoteWait = time.Second
 
-// writePlanKeys is status.WritePlanKeys, which a test holds back to make a write outlast a deadline.
-var writePlanKeys = status.WritePlanKeys
-
 // planIOSlots lets one file access at a time run for a session's plan keys.
 var planIOSlots sync.Map // sid -> chan struct{}
 
@@ -337,13 +334,49 @@ func writePlanKeysFromMemory(sid string) error {
 	planKeysMu.Lock()
 	k := planKeys[sid].PlanKeys
 	planKeysMu.Unlock()
-	return writePlanKeys(sid, k)
+	return status.WritePlanKeys(sid, k)
+}
+
+// planIOLater runs f in the session's I/O slot once it is free, with no deadline, for work that has
+// to happen however late. It waits behind the access that holds the slot, so it adds no more than
+// one goroutine per call.
+func planIOLater(sid string, f func()) {
+	c, _ := planIOSlots.LoadOrStore(sid, make(chan struct{}, 1))
+	slot := c.(chan struct{})
+	go func() {
+		slot <- struct{}{}
+		defer func() { <-slot }()
+		f()
+	}()
+}
+
+// takeBackChatPlanKey undoes the write of the reservation k, for a claim that gave up on it. Call it
+// from inside the slot. The file is rewritten from the memory, which never held k, only when it
+// still says k: a newer reservation has replaced it otherwise, and nothing was written at all when
+// the claim gave up before its turn.
+func takeBackChatPlanKey(sid string, k status.PlanKeys) {
+	cur, err := status.LoadPlanKeys(sid)
+	switch {
+	case err != nil:
+		log.Printf("chat plan button: %s: a reservation given up on may be on disk, and could not be read: %v", sid, err)
+	case cur.Chat != k.Chat:
+	default:
+		if err := writePlanKeysFromMemory(sid); err != nil {
+			log.Printf("chat plan button: %s: a reservation given up on is on disk, and could not be taken back: %v", sid, err)
+		}
+	}
 }
 
 // claimChatPlanKey reserves the presentation id for one chat key. When it fails, sent tells whether a
 // chat key is why; otherwise the Console typed one, or may have, or the reservation could not be stored in time.
 // The caller keeps every other key for the session out meanwhile.
 func claimChatPlanKey(ctx context.Context, sid, id string) (ok, sent bool) {
+	return claimPlanKeyWith(ctx, sid, id, status.WritePlanKeys)
+}
+
+// claimPlanKeyWith is claimChatPlanKey with the write of the record a parameter, which a test holds
+// back to make it outlast the deadline.
+func claimPlanKeyWith(ctx context.Context, sid, id string, write func(string, status.PlanKeys) error) (ok, sent bool) {
 	k, known := loadPlanKeys(ctx, sid)
 	if !known || samePlan(k.Chat, id) || samePlan(k.Console, id) {
 		return false, known && samePlan(k.Chat, id)
@@ -352,38 +385,19 @@ func claimChatPlanKey(ctx context.Context, sid, id string) (ok, sent bool) {
 	planKeysMu.Lock()
 	unnamedAt := planKeys[sid].unnamedAt
 	planKeysMu.Unlock()
-	// A write that outlasts the deadline can still complete, and then a restarted Agent would read
-	// the plan as answered from the chat. gaveUp is what the write and the caller settle between them
-	// under mu: whichever comes second takes the reservation back.
-	var mu sync.Mutex
-	var gaveUp, written bool
 	err, ok := planIO(ctx, sid, func() error {
 		if at, ok := status.PendingPlanAt(sid); !ok || !at.After(unnamedAt) {
 			return errors.New("a key from elsewhere may have gone to this plan")
 		}
-		err := writePlanKeys(sid, k)
-		mu.Lock()
-		defer mu.Unlock()
-		written = true
-		if gaveUp {
-			// Still in this session's I/O slot, so no newer write has started: what the memory
-			// holds is what the file should say, and a newer reservation is not in it yet.
-			_ = writePlanKeysFromMemory(sid)
-		}
-		return err
+		return write(sid, k)
 	})
+	if !ok {
+		// The write can still complete, and then a restarted Agent would read the plan as answered
+		// from the chat. Whenever it does, its slot is taken next, so a newer reservation, which
+		// waits for the slot too, is written after it or finds that it is not k's to take back.
+		planIOLater(sid, func() { takeBackChatPlanKey(sid, k) })
+	}
 	if !ok || err != nil {
-		mu.Lock()
-		gaveUp = true
-		landed := written && !ok
-		mu.Unlock()
-		if landed {
-			// The write finished as the deadline passed, so no slot is held for it: take it back
-			// in a slot of its own.
-			undoCtx, cancel := context.WithTimeout(context.Background(), planNoteWait)
-			planIO(undoCtx, sid, func() error { return writePlanKeysFromMemory(sid) })
-			cancel()
-		}
 		log.Printf("chat plan button: %s: no key is sent, because none could be reserved (in time: %v): %v", sid, ok, err)
 		return false, false
 	}
@@ -484,9 +498,13 @@ func readWaitingPlan(sid string) (id string, may bool) {
 }
 
 // noteWaitingPlanKey records keys that went out for the plan that waits, if one does and unless they
-// went elsewhere, within planNoteWait. When the disk does not answer in that time, they count for any
-// plan.
-func noteWaitingPlanKey(meta session.Meta, elsewhere func() bool) {
+// went elsewhere, within planNoteWait: the disk reads and the pane lookup share that one deadline.
+// When they do not answer in that time, the keys count for any plan.
+//
+// Keys with no pending record on file count for the next plan unless they went elsewhere, but the
+// lookup of that is made only when askUnnamed is set: for a raw key batch it would be a tmux call
+// per batch typed while a turn runs, and nearly always there is no plan.
+func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool, askUnnamed bool) {
 	if !planRespondSupported(meta.Kind) {
 		return
 	}
@@ -495,8 +513,10 @@ func noteWaitingPlanKey(meta session.Meta, elsewhere func() bool) {
 	sid := session.UUID(meta.Dir, meta.Name)
 	switch id, may := waitingPlan(ctx, sid); {
 	case may && id == "":
-		noteUnnamedPlanKey(sid) // not asking elsewhere: nearly always there is no plan
-	case may && !elsewhere():
+		if !askUnnamed || !elsewhere(ctx) {
+			noteUnnamedPlanKey(sid)
+		}
+	case may && !elsewhere(ctx):
 		notePlanKey(ctx, sid, id)
 	}
 }
@@ -532,7 +552,7 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (re
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
 	defer cancel()
-	elsewhere := paneElsewhere(name, pane, planKeyTimeout)
+	elsewhere := paneElsewhere(name, pane)
 	sid := session.UUID(meta.Dir, meta.Name)
 	id, may := waitingPlan(ctx, sid)
 	if may && decides && chatKeyStillOut(ctx, sid, id, elsewhere) {
@@ -542,31 +562,40 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (re
 				"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the terminal")
 		return nil, false
 	}
-	if id != "" && !elsewhere() {
+	if id != "" && !elsewhere(ctx) {
 		notePlanKey(ctx, sid, id)
 	}
 	return func() {
-		noteWaitingPlanKey(meta, elsewhere)
+		noteWaitingPlanKey(meta, elsewhere, false)
 		gate.RUnlock()
 	}, true
 }
 
-// paneElsewhere answers, once and within wait, whether pane is known to be another than the one the
-// session was launched in. A launched pane that cannot be found in time is not "elsewhere": the keys
-// then count for the plan, which only ever stops a chat key.
-func paneElsewhere(name, pane string, wait time.Duration) func() bool {
-	return sync.OnceValue(func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), wait)
-		defer cancel()
-		launched, ok := tmuxx.FindLaunchPane(ctx, name)
-		return ok && launched.ID != pane
-	})
+// paneElsewhere returns a lookup, under the caller's deadline, of whether pane is known to be another
+// than the one the session was launched in. A launched pane that cannot be found in time is not
+// "elsewhere": the keys then count for the plan, which only ever stops a chat key. Only an answer is
+// kept, so a lookup that ran out of time is made again under the next deadline.
+func paneElsewhere(name, pane string) func(context.Context) bool {
+	var mu sync.Mutex
+	var known, elsewhere bool
+	return func(ctx context.Context) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !known {
+			launched, ok := tmuxx.FindLaunchPane(ctx, name)
+			if !ok {
+				return false
+			}
+			known, elsewhere = true, launched.ID != pane
+		}
+		return elsewhere
+	}
 }
 
 // chatKeyStillOut reports whether a deciding key from the Console could meet the one a chat click
 // typed for the presentation id, "" when the pending record is missing: not when the transcript shows
 // the chat's plan closed, and not when the key goes elsewhere.
-func chatKeyStillOut(ctx context.Context, sid, id string, elsewhere func() bool) bool {
+func chatKeyStillOut(ctx context.Context, sid, id string, elsewhere func(context.Context) bool) bool {
 	k, known := loadPlanKeys(ctx, sid)
 	chat := k.Chat
 	switch {
@@ -575,7 +604,7 @@ func chatKeyStillOut(ctx context.Context, sid, id string, elsewhere func() bool)
 	case id != "" && !samePlan(chat, id):
 		chat = ""
 	}
-	if chat == "" || elsewhere() {
+	if chat == "" || elsewhere(ctx) {
 		return false
 	}
 	_, closed := planCallState(ctx, sid, chat)

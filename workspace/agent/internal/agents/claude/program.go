@@ -445,7 +445,7 @@ func PromptStateSince(sid string, snap map[string]int64, prompt string) PromptSt
 // record's own text, not a substring of the raw line, so a typed prompt that merely mentions
 // the tag still counts as typed.
 func claudeOwnLine(l []byte) bool {
-	if !bytes.Contains(l, []byte(`"type":"user"`)) && !bytes.Contains(l, []byte("task-notification")) {
+	if !bytes.Contains(l, []byte(`"user"`)) && !bytes.Contains(l, []byte("task-notification")) {
 		return false
 	}
 	var rec struct {
@@ -474,7 +474,7 @@ func claudeOwnLine(l []byte) bool {
 // promptShapedUserLine reports whether l is a user line something typed into the composer
 // could have produced: no tool_result block, and not a line claude wrote itself.
 func promptShapedUserLine(l []byte) bool {
-	if !bytes.Contains(l, []byte(`"type":"user"`)) || claudeOwnLine(l) {
+	if !bytes.Contains(l, []byte(`"user"`)) || claudeOwnLine(l) {
 		return false
 	}
 	var fl forkLine
