@@ -28,10 +28,12 @@ func recordTerminalUsage(m session.Meta, sid string, started, stopped time.Time)
 	cmd.WaitDelay = time.Second
 	raw, err := cmd.Output()
 	if err != nil {
+		log.Printf("grok: could not query Terminal turn usage: %v", err)
 		return
 	}
 	row, ok := terminalUsageRow(m, sid, started, stopped, raw)
 	if !ok {
+		log.Print("grok: saved usage did not identify the completed Terminal turn")
 		return
 	}
 	if err := usagex.AppendRows([]usagex.Record{row}); err != nil {

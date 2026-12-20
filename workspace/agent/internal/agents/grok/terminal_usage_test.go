@@ -35,10 +35,17 @@ func TestTerminalUsageSelectsOnlyTheObservedPrompt(t *testing.T) {
 		t.Fatalf("unexpected usage row: %+v, ok = %v", row, ok)
 	}
 	for name, raw := range map[string][]byte{
+		"invalid JSON":          []byte(`{"sessionId":`),
 		"older or newer prompt": report(testSID, old, future),
 		"wrong conversation":    report(nestedSID, current),
 		"ambiguous":             report(testSID, current, turn(10, start.Add(2*time.Second))),
+		"missing end time":      report(testSID, strings.Replace(current, `"endedAt":"`+start.Add(time.Second).Format(time.RFC3339Nano)+`",`, "", 1)),
+		"missing input":         report(testSID, strings.Replace(current, `"inputTokens":12,`, "", 1)),
 		"missing output":        report(testSID, strings.Replace(current, `"outputTokens":3,`, "", 1)),
+		"negative output":       report(testSID, strings.Replace(current, `"outputTokens":3`, `"outputTokens":-3`, 1)),
+		"no turn number":        report(testSID, turn(0, start.Add(time.Second))),
+		"excess cache read":     report(testSID, strings.Replace(current, `"cachedReadTokens":2`, `"cachedReadTokens":13`, 1)),
+		"negative cache create": report(testSID, strings.Replace(current, `"cacheCreationTokens":1`, `"cacheCreationTokens":-1`, 1)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if row, ok := terminalUsageRow(m, testSID, start, stop, raw); ok {
