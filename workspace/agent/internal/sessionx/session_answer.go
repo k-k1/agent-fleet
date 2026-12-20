@@ -337,33 +337,33 @@ func writePlanKeysFromMemory(sid string) error {
 	return status.WritePlanKeys(sid, k)
 }
 
-// planIOLater runs f in the session's I/O slot once it is free, with no deadline, for work that has
-// to happen however late. It waits behind the access that holds the slot, so it adds no more than
-// one goroutine per call.
-func planIOLater(sid string, f func()) {
+// planIOSettled is planIO for a write the caller may give up on. The one left behind keeps the slot
+// as there, and also until the caller has said whether it gave up: when it did, undo runs in that
+// slot, before any later access to the session's record. A later access can then neither miss
+// the undo nor be undone by it, whatever it writes.
+func planIOSettled[T any](ctx context.Context, sid string, f func() T, undo func()) (v T, ok bool) {
 	c, _ := planIOSlots.LoadOrStore(sid, make(chan struct{}, 1))
 	slot := c.(chan struct{})
+	select {
+	case slot <- struct{}{}:
+	case <-ctx.Done():
+		return v, false
+	}
+	res, kept := make(chan T, 1), make(chan bool, 1)
 	go func() {
-		slot <- struct{}{}
 		defer func() { <-slot }()
-		f()
-	}()
-}
-
-// takeBackChatPlanKey undoes the write of the reservation k, for a claim that gave up on it. Call it
-// from inside the slot. The file is rewritten from the memory, which never held k, only when it
-// still says k: a newer reservation has replaced it otherwise, and nothing was written at all when
-// the claim gave up before its turn.
-func takeBackChatPlanKey(sid string, k status.PlanKeys) {
-	cur, err := status.LoadPlanKeys(sid)
-	switch {
-	case err != nil:
-		log.Printf("chat plan button: %s: a reservation given up on may be on disk, and could not be read: %v", sid, err)
-	case cur.Chat != k.Chat:
-	default:
-		if err := writePlanKeysFromMemory(sid); err != nil {
-			log.Printf("chat plan button: %s: a reservation given up on is on disk, and could not be taken back: %v", sid, err)
+		res <- f()
+		if !<-kept {
+			undo()
 		}
+	}()
+	select {
+	case v = <-res:
+		kept <- true
+		return v, true
+	case <-ctx.Done():
+		kept <- false
+		return v, false
 	}
 }
 
@@ -385,18 +385,19 @@ func claimPlanKeyWith(ctx context.Context, sid, id string, write func(string, st
 	planKeysMu.Lock()
 	unnamedAt := planKeys[sid].unnamedAt
 	planKeysMu.Unlock()
-	err, ok := planIO(ctx, sid, func() error {
+	// A write that outlasts the deadline can still complete, and then a restarted Agent would read the
+	// plan as answered from the chat: it is taken back, in its own slot. Clicks of a session run one
+	// at a time, so the memory holds everything the record should say.
+	err, ok := planIOSettled(ctx, sid, func() error {
 		if at, ok := status.PendingPlanAt(sid); !ok || !at.After(unnamedAt) {
 			return errors.New("a key from elsewhere may have gone to this plan")
 		}
 		return write(sid, k)
+	}, func() {
+		if err := writePlanKeysFromMemory(sid); err != nil {
+			log.Printf("chat plan button: %s: a reservation given up on may be on disk, and could not be taken back: %v", sid, err)
+		}
 	})
-	if !ok {
-		// The write can still complete, and then a restarted Agent would read the plan as answered
-		// from the chat. Whenever it does, its slot is taken next, so a newer reservation, which
-		// waits for the slot too, is written after it or finds that it is not k's to take back.
-		planIOLater(sid, func() { takeBackChatPlanKey(sid, k) })
-	}
 	if !ok || err != nil {
 		log.Printf("chat plan button: %s: no key is sent, because none could be reserved (in time: %v): %v", sid, ok, err)
 		return false, false
@@ -424,11 +425,11 @@ func notePlanKey(ctx context.Context, sid, id string) {
 }
 
 // noteUnnamedPlanKey records a key typed while a plan may have waited whose pending record is missing.
-func noteUnnamedPlanKey(sid string) {
+func noteUnnamedPlanKey(sid string, at time.Time) {
 	planKeysMu.Lock()
 	defer planKeysMu.Unlock()
 	s := planKeys[sid]
-	s.unnamedAt = time.Now()
+	s.unnamedAt = at
 	planKeys[sid] = s
 }
 
@@ -511,12 +512,22 @@ func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool,
 	ctx, cancel := context.WithTimeout(context.Background(), planNoteWait)
 	defer cancel()
 	sid := session.UUID(meta.Dir, meta.Name)
+	// The lookup may not take what recording the key needs: a key that cannot be recorded in time
+	// stays in the memory only.
+	look := func(ctx context.Context) bool {
+		ctx, cancel := context.WithTimeout(ctx, planNoteWait/4)
+		defer cancel()
+		return elsewhere(ctx)
+	}
 	switch id, may := waitingPlan(ctx, sid); {
 	case may && id == "":
-		if !askUnnamed || !elsewhere(ctx) {
-			noteUnnamedPlanKey(sid)
+		// The time of the look at the record, not of what follows: a plan published during the
+		// lookup is newer than the key, and its first button must pass.
+		at := time.Now()
+		if !askUnnamed || !look(ctx) {
+			noteUnnamedPlanKey(sid, at)
 		}
-	case may && !elsewhere(ctx):
+	case may && !look(ctx):
 		notePlanKey(ctx, sid, id)
 	}
 }
@@ -552,7 +563,14 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (re
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
 	defer cancel()
-	elsewhere := paneElsewhere(name, pane)
+	// Its own window, as raw keys always had: a slow read of the record must not decide where they went.
+	lookup := paneElsewhere(name, pane)
+	once := sync.OnceValue(func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
+		defer cancel()
+		return lookup(ctx)
+	})
+	elsewhere := func(context.Context) bool { return once() }
 	sid := session.UUID(meta.Dir, meta.Name)
 	id, may := waitingPlan(ctx, sid)
 	if may && decides && chatKeyStillOut(ctx, sid, id, elsewhere) {
