@@ -81,7 +81,9 @@ export const ActiveSection = memo(function ActiveSection() {
   const shownSchedules = useShownSchedules();
   const tenant = useTenantStore((s) => s.tenant);
   const identity = useTenantStore((s) => s.identityRev);
-  const { queues } = useQueueSettings((tenant ?? "") + "\u0000" + identity);
+  const { queues, known: queuesKnown } = useQueueSettings((tenant ?? "") + "\u0000" + identity);
+  const currentQueues = useMemo(() => queuesKnown
+    ? new Set(queues.map((q) => `${AUTORUN_GROUP}:${q.categoryId}`)) : null, [queues, queuesKnown]);
   // The app-level StartHost owns connection and catalogue reads for the launch dialog.
   const running = useWorkspaceStore((s) => s.state) === "running";
   // The kinds the ▼ menu offers and the quick launch, both shared with the Repositories rows.
@@ -95,7 +97,7 @@ export const ActiveSection = memo(function ActiveSection() {
   const actions = useSessionActions();
   const [expanded, toggleStored] = useActiveExpanded();
   const [foldedGroups, toggleGroupStored] = useActiveFoldedGroups();
-  const { opened: openedGroups, toggle: toggleOpenedStored, openMoved } = useActiveOpenedGroups();
+  const { opened: openedGroups, toggle: toggleOpenedStored, reconcileMoved } = useActiveOpenedGroups();
   // Right after a tenant or member switch the rows are still the previous scope's, and the
   // stores above already read the new one: a fold pressed on such a row would write its name
   // into the new scope (and, at the cap, push out that scope's oldest opened parent). The
@@ -140,10 +142,10 @@ export const ActiveSection = memo(function ActiveSection() {
     // Rows of another tenant or member are neither compared nor kept, and the new one's list can
     // arrive in the very commit that switches.
     seenRuns.current = { scope, at: listCurrent ? visibleRuns(groups, openedSet) : new Map() };
-    if (!listCurrent || before.scope !== scope) return;
-    const keys = runsMovedInto(before.at, groups).filter((k) => !openedSet.has(k));
-    if (keys.length > 0) openMoved(keys);
-  }, [groups, openedSet, listCurrent, shown]);
+    if (!listCurrent) return;
+    const keys = before.scope === scope ? runsMovedInto(before.at, groups) : [];
+    if (keys.length > 0 || currentQueues !== null) reconcileMoved(keys, currentQueues);
+  }, [groups, openedSet, listCurrent, shown, currentQueues]);
   // The unattended groups are left out of the section's count: it says how many sessions of
   // the member's own are running, and a queue's runs would bury it.
   const alive = groups.reduce((n, g) => n + (isUnattendedKind(g.kind) ? 0 : g.alive), 0);

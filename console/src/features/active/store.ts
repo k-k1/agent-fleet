@@ -3,7 +3,8 @@
 // name means nothing in another workspace.
 import { useMemo, useRef } from "react";
 import { useFoldValue } from "../../lib/useFold.ts";
-import { readFoldValue } from "../../lib/foldStore.ts";
+import { getFoldScopeRev, readFoldValue } from "../../lib/foldStore.ts";
+import { AUTORUN_GROUP } from "./active.ts";
 
 export const ACTIVE_EXPANDED_KEY = "af-active-expanded";
 
@@ -40,43 +41,72 @@ const FOLDED_MARK = "f:";
 const MOVED_MARK = "a:";
 const groupOf = (entry: string) => "u:" + entry.slice("u:".length);
 const marked = (mark: string, key: string) => mark + key.slice("u:".length);
-const sameKind = (a: string, b: string) => a.slice(0, "u:".length) === b.slice(0, "u:".length);
+const ACTIVE_GROUPS_OPENED_MAX = 200;
+
+function mergeUnsaved(stored: string[], before: string[], after: string[]): string[] {
+  const merged = new Map(stored.map((entry) => [groupOf(entry), entry]));
+  const base = new Map(before.map((entry) => [groupOf(entry), entry]));
+  const pending = new Map(after.map((entry) => [groupOf(entry), entry]));
+  // Apply only this tab's unsaved changes. If the same heading changed in storage since the
+  // failed write, keep that newer choice, including a fold this tab has yet to see.
+  for (const key of new Set([...base.keys(), ...pending.keys()])) {
+    const previous = base.get(key);
+    const next = pending.get(key);
+    if (next === previous || merged.get(key) !== previous) continue;
+    merged.delete(key);
+    if (next !== undefined) merged.set(key, next);
+  }
+  return [...merged.values()];
+}
 
 /** The open unattended headings, the toggle, and opening for moved runs. Every write starts from
  *  the stored value, so one tab does not erase what another chose. */
 export function useActiveOpenedGroups(): {
   opened: string[];
   toggle: (key: string) => void;
-  openMoved: (keys: string[]) => void;
+  reconcileMoved: (keys: string[], currentQueues: ReadonlySet<string> | null) => void;
 } {
   const [raw, setRaw] = useFoldValue(ACTIVE_GROUPS_OPENED_KEY);
   const opened = useMemo(() => parse(raw).filter((e) => !e.startsWith(FOLDED_MARK)).map(groupOf), [raw]);
-  // Storage refused the last write (full, or blocked): it is older than what this tab shows.
-  const unsaved = useRef(false);
-  const latest = () => parse((unsaved.current ? null : readFoldValue(ACTIVE_GROUPS_OPENED_KEY)) ?? raw);
-  const write = (next: string[]) => {
-    const value = JSON.stringify(next);
-    setRaw(value);
-    unsaved.current = readFoldValue(ACTIVE_GROUPS_OPENED_KEY) !== value;
+  const unsaved = useRef<{ rev: number; before: string | null; after: string[] } | null>(null);
+  const latest = (stored: string | null) => {
+    const pending = unsaved.current;
+    if (pending?.rev !== getFoldScopeRev()) return parse(stored ?? raw);
+    return stored === pending.before ? pending.after : mergeUnsaved(parse(stored), parse(pending.before), pending.after);
   };
-  // The cap bounds the member's own choices, one out for one in, opened and folded counted apart.
-  // What moves opened takes none of that room and is never cut back by a press.
+  const write = (next: string[], stored: string | null, { persist = true } = {}) => {
+    const value = JSON.stringify(next);
+    if (persist || value !== raw) setRaw(value, { persist });
+    if (persist) unsaved.current = readFoldValue(ACTIVE_GROUPS_OPENED_KEY) === value
+      ? null : { rev: getFoldScopeRev(), before: stored, after: next };
+  };
+  // Only manual opens count toward the cap. A fold must keep vetoing automatic opens even
+  // when the queue disappears for a while or the member folds more headings.
   const toggle = (key: string) => {
     const entry = opened.includes(key) ? marked(FOLDED_MARK, key) : key;
-    const rest = latest().filter((e) => groupOf(e) !== key);
-    const same = rest.filter((e) => sameKind(e, entry));
-    const out = same.length >= ACTIVE_GROUPS_FOLDED_MAX ? same[0] : undefined;
-    write([...rest.filter((e) => e !== out), entry]);
+    const stored = readFoldValue(ACTIVE_GROUPS_OPENED_KEY);
+    const rest = latest(stored).filter((e) => groupOf(e) !== key);
+    const manualOpens = rest.filter((e) => e.startsWith("u:"));
+    const out = entry.startsWith("u:") && manualOpens.length >= ACTIVE_GROUPS_OPENED_MAX ? manualOpens[0] : undefined;
+    write([...rest.filter((e) => e !== out), entry], stored);
   };
-  // Opening for a moved run is no choice of the member's. It must not overrule one (another tab of
-  // this browser may have folded the heading since this one last read the list), and it does not
-  // apply the cap, which would push a choice out for it.
-  const openMoved = (keys: string[]) => {
-    const stored = latest();
-    const chosen = new Set(stored.map(groupOf));
-    write([...stored, ...keys.filter((k) => !chosen.has(k)).map((k) => marked(MOVED_MARK, k))]);
+  const reconcileMoved = (keys: string[], currentQueues: ReadonlySet<string> | null) => {
+    const stored = readFoldValue(ACTIVE_GROUPS_OPENED_KEY);
+    const entries = latest(stored);
+    // A configured queue can go quiet and return. Its automatic open lasts until its settings
+    // disappear from a loaded list. The catch-all heading has no settings to remove.
+    const kept = currentQueues === null ? entries : entries.filter((e) => {
+      if (!e.startsWith(MOVED_MARK)) return true;
+      const key = groupOf(e);
+      return key === AUTORUN_GROUP || currentQueues.has(key);
+    });
+    const chosen = new Set(kept.map(groupOf));
+    const added = keys.filter((key) => !chosen.has(key)).map((key) => marked(MOVED_MARK, key));
+    const changed = kept.length !== entries.length || added.length > 0;
+    // A move into a heading already open here still has to honor a fold saved in another tab.
+    if (changed || keys.length > 0) write([...kept, ...added], stored, { persist: changed });
   };
-  return { opened, toggle, openMoved };
+  return { opened, toggle, reconcileMoved };
 }
 
 /** The folded group headings, and the toggle. A group key is a remote, a space folder or
