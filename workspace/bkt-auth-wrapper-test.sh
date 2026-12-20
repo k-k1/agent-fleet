@@ -312,6 +312,7 @@ STUB
 chmod +x "$T/bin/python3" "$T/bin/bkt-orphan"
 for sig in TERM INT; do
   rm -f "$T/filter.pid" "$T/sleep.pid"
+  : >"$T/err"
   # A Bash background job can inherit SIGINT ignored, unlike a foreground call interrupted by Ctrl-C.
   env -i --default-signal=INT PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" \
     AF_BKT_REAL="$T/bin/bkt-orphan" bash "$WRAPPER" pr list >/dev/null 2>"$T/err" &
