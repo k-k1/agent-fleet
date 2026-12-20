@@ -391,6 +391,11 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.opencode_unsupported": "opencode was not found (the image may be out of date).",
   "err.kiro_unsupported": "kiro-cli was not found (it may not be installed).",
   "err.cursor_unsupported": "cursor-agent was not found (the image may be out of date).",
+  "err.grok_unsupported": "Grok Build is not installed in this workspace.",
+  "err.grok_login_start_failed": "Could not start Grok Build sign-in.",
+  "err.grok_login_no_url": "Grok Build did not return a sign-in URL.",
+  "err.grok_login_interrupted": "Disconnecting Grok Build cancelled the sign-in.",
+  "err.grok_logout_failed": "Could not sign out of Grok Build.",
   "err.muse_unsupported": "Muse Code was not found (it may not be installed yet).",
   // muse's sign-in runs as a child with no terminal, so this is not pty_failed (ADR 0095 decision 9).
   "err.spawn_failed": "The agent's CLI could not be started.",

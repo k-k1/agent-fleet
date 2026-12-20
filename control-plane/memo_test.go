@@ -189,6 +189,7 @@ func TestSendMemoPromptDoesNotRetryUnconfirmedTurn(t *testing.T) {
 		`{"sent":"other","op":"start","submit_confirmed":true}`,
 		`{"error":{"code":"delivery_unconfirmed","message":"no new user turn"}}`,
 		`{"error":{"code":"tmux_failed","message":"Enter timed out"}}`,
+		`{"error":{"code":"prompt_left_in_box","message":"a dialog opened before the Enter"}}`,
 	} {
 		t.Run(reply, func(t *testing.T) {
 			calls := 0
@@ -199,6 +200,8 @@ func TestSendMemoPromptDoesNotRetryUnconfirmedTurn(t *testing.T) {
 				}
 				if strings.Contains(reply, "tmux_failed") {
 					w.WriteHeader(http.StatusInternalServerError)
+				} else if strings.Contains(reply, "prompt_left_in_box") {
+					w.WriteHeader(http.StatusConflict)
 				} else if strings.Contains(reply, "delivery_unconfirmed") {
 					w.WriteHeader(http.StatusBadGateway)
 				}

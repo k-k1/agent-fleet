@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestRouteTableGolden -update-routes-golden ./...
 # ANY = registered without a method. Taken with every routeSwitch on (routes_golden_test.go).
-# count: 908
+# count: 911
 ANY /
 ANY /.well-known/oauth-authorization-server/mcp-oauth
 ANY /.well-known/oauth-protected-resource/mcp
@@ -345,6 +345,9 @@ PUT /api/connections/grafana
 POST /api/connections/grafana/entries
 DELETE /api/connections/grafana/entries/{id}
 PUT /api/connections/grafana/entries/{id}
+DELETE /api/connections/grok
+POST /api/connections/grok/poll
+POST /api/connections/grok/start
 DELETE /api/connections/jira
 PUT /api/connections/jira
 POST /api/connections/jira/oauth/start

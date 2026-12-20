@@ -21,7 +21,8 @@ interface WorkItemState {
   /** True while the refresh button's forced refresh is in flight. */
   refreshing: boolean;
   applyPush(d: unknown): void;
-  refresh(): Promise<void>;
+  /** True when the read applied a fresh payload. */
+  refresh(): Promise<boolean>;
   forceRefresh(): Promise<void>;
   reset(): void;
 }
@@ -52,7 +53,7 @@ export const useWorkItemStore = create<WorkItemState>((set) => {
    * after a payload was applied sees the server at least as new as that payload (a push frame is
    * emitted from the same cache), so a conflict is answered by reading again, not by dropping a
    * possibly newer answer for an older frame. */
-  async function readCache(gen: number, settle = false): Promise<void> {
+  async function readCache(gen: number, settle = false): Promise<boolean> {
     for (let i = 0; i < (settle ? 1 : MAX_READS); i++) {
       const started = revision;
       let res: unknown;
@@ -60,18 +61,18 @@ export const useWorkItemStore = create<WorkItemState>((set) => {
         res = await workItemList();
       } catch {
         if (gen === generation && revision === started) set({ loadErr: t("wi.load_failed") });
-        return;
+        return false;
       }
-      if (gen !== generation) return;
+      if (gen !== generation) return false;
       if (revision !== started) continue;
       const { payload, error } = readWorkItems(res);
       if (!payload) {
         set({ loadErr: errText(error) || t("wi.load_failed") });
-        return;
+        return false;
       }
       revision++;
       set({ payload, loaded: true, loadErr: "" });
-      return;
+      return true;
     }
     // Overtaken every time: read once more later, when the pushes have settled. That read is a
     // single try and never schedules another, so sustained pushes cost three GETs plus one per
@@ -82,6 +83,7 @@ export const useWorkItemStore = create<WorkItemState>((set) => {
         if (gen === generation && !document.hidden) void readCache(gen, true);
       }, SETTLE_MS);
     }
+    return false;
   }
   return {
     payload: null,
@@ -154,6 +156,7 @@ export function ensureWorkItems(): Promise<void> {
     const read: Promise<void> = useWorkItemStore
       .getState()
       .refresh()
+      .then(() => undefined)
       .finally(() => {
         // A read from before a switch must not clear the one made after it.
         if (pending === read) pending = null;

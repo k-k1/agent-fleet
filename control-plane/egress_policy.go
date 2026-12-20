@@ -46,6 +46,7 @@ var defaultEgressAllowlist = []string{
 	"prod.download.cli.kiro.dev", "lookaside.facebook.com",
 	"cdn.playwright.dev", "playwright.download.prss.microsoft.com",
 	"cursor.com", "downloads.cursor.com",
+	"x.ai", // Grok Build unified binary
 	"antigravity.google", "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
 	// What the agent CLIs and build tools reach at run time, exact hosts only, kept in step
 	// with testdata/runtime-egress-hosts.txt by egress_runtime_hosts_test.go. The one

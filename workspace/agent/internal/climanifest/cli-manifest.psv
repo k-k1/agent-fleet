@@ -30,7 +30,7 @@
 #
 #  1 name         the kind; also the versions.json key, the watcher-state key, LATEST_<NAME>
 #  2 arg          the Dockerfile `ARG` that pins its version
-#  3 source       where "latest" is read: npm | github | agy | cursor | kiro | muse
+#  3 source       where "latest" is read: npm | github | agy | cursor | grok | kiro | muse
 #                | godev (go.dev/dl JSON) | gittags (`<repo url> <tag glob>`, for a repo that
 #                publishes tags only) | pypi (the package) | gcloud (the rapid channel's components file)
 #  4 locator      the npm package, GitHub repo or release endpoint for that source
@@ -56,6 +56,7 @@ opencode|OPENCODE_VERSION|npm|@opencode/cli|opencode-contract.yml|npm|auto|-|-|-
 copilot|COPILOT_VERSION|npm|@github/copilot|copilot-contract.yml|npm|auto|cli_version|E2E_COPILOT_GITHUB_TOKEN|-|-
 agy|AGY_VERSION|agy|https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json|agy-contract.yml|agy|auto|cli_version|E2E_AGY_OAUTH_TOKEN|-|-
 cursor|CURSOR_VERSION|cursor|https://cursor.com/install|cursor-contract.yml|cursor|manual|cli_version|E2E_CURSOR_AUTH_JSON|-|-
+grok|GROK_VERSION|grok|https://x.ai/cli/unified/latest|grok-contract.yml|-|manual|cli_version|E2E_GROK_AUTH_JSON|-|-
 kiro|KIRO_VERSION|kiro|https://prod.download.cli.kiro.dev/stable/latest/manifest.json|kiro-contract.yml|kiro|manual|cli_version|E2E_KIRO_AUTH_DB_B64_1..8|(`deploy/local/set-kiro-ci-auth.sh`)|-
 muse|MUSE_VERSION|muse|https://api.meta.ai/muse-code/channels/muse-stable|muse-contract.yml|-|auto|version|-|-|-
 rtk|RTK_VERSION|github|rtk-ai/rtk|-|-|-|-|-|-|-

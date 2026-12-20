@@ -1,0 +1,182 @@
+// Package grok implements the Grok Build CLI kind specified in ADR 0153.
+package grok
+
+import (
+	"crypto/rand"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
+)
+
+const (
+	Kind = "grok"
+
+	routeEnv          = "AF_GROK_ROUTE"
+	defaultModel      = "grok-4.7"
+	disableAutoUpdate = "--no-auto-update"
+)
+
+var sids = agents.NewSidStore("grok-sid")
+
+// New returns the Grok agent implementation.
+func New() agents.Agent { return agentImpl{} }
+
+type agentImpl struct{}
+
+func (agentImpl) Kind() string { return Kind }
+
+func (agentImpl) Caps() agents.Caps {
+	return agents.Caps{CanTranscript: true, ManagedDefault: true}
+}
+
+// Home is the supported Grok state and credential root.
+func Home() string { return filepath.Join(paths.HomeDir(), ".grok") }
+
+func bin() string {
+	if p := os.Getenv("AGENT_GROK_BIN"); p != "" {
+		return p
+	}
+	return "grok"
+}
+
+func modelID(model string) string {
+	if model == "" {
+		return defaultModel
+	}
+	return model
+}
+
+func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.LaunchPlan, error) {
+	if !session.DirExists(m.Dir) {
+		return agents.LaunchPlan{}, agents.DirGoneErr(m.Dir)
+	}
+	cwd, err := filepath.Abs(m.CWD())
+	if err != nil {
+		return agents.LaunchPlan{}, err
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return agents.LaunchPlan{}, err
+	}
+	home := Home()
+	if err := configureTerminal(home, cwd, paths.ConfigExePath()); err != nil {
+		return agents.LaunchPlan{}, fmt.Errorf("Grok の起動設定を書き込めません: %w", err)
+	}
+
+	slot := session.UUID(m.Dir, m.Name)
+	nonce := rand.Text()
+	var sid string
+	if err := withSlotLock(slot, func() error {
+		sid = sids.Read(slot)
+		return launches.Write(slot, terminalLaunch{Nonce: nonce})
+	}); err != nil {
+		return agents.LaunchPlan{}, fmt.Errorf("Grok の起動状態を書き込めません: %w", err)
+	}
+	program := session.ShellQuote(bin()) + " " + disableAutoUpdate + " --model " + session.ShellQuote(modelID(m.Model))
+	if m.Mode == "plan" {
+		program += " --permission-mode plan"
+	}
+	if sid != "" {
+		program += " --resume " + session.ShellQuote(sid)
+	}
+	return agents.LaunchPlan{Program: program, Cwd: cwd,
+		Env: []string{"GROK_HOME=" + home, "GROK_DISABLE_AUTOUPDATER=1", routeEnv + "=" + nonce},
+	}, nil
+}
+
+func (agentImpl) ClearResume(slot string) {
+	_ = withSlotLock(slot, func() error {
+		launches.Remove(slot)
+		sids.Remove(slot)
+		return nil
+	})
+}
+
+func (a agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
+	info := agents.LiveInfo{Resumable: alive || session.DirExists(m.Dir)}
+	if m.DriverKind() == session.DriverManaged {
+		if h, ok := lifecycle.Get(m.Name); ok && alive {
+			info.State = h.LiveState()
+		}
+		return info
+	}
+	if alive {
+		info.State = status.LiveState(session.UUID(m.Dir, m.Name))
+		if info.State == "working" {
+			if modal := a.PromptModal(m); modal != "" {
+				info.State = modal
+			}
+		}
+	}
+	return info
+}
+
+func (agentImpl) PaneMode(pane string) string {
+	tail := agents.PaneTail(pane, 6)
+	for _, line := range strings.Split(tail, "\n") {
+		if strings.Contains(line, "Shift+Tab:mode") && strings.Contains(line, "Ctrl+x:shortcuts") {
+			return "Default"
+		}
+	}
+	// The first prompt on 2.0.21 draws the input box before it draws the shortcuts.
+	if strings.Contains(tail, "│ ❯") && strings.Contains(tail, "─╯") && strings.Contains(tail, "[unified]") {
+		return "Default"
+	}
+	return ""
+}
+
+func (agentImpl) SendWaitsForComposer() bool { return true }
+
+func (agentImpl) PromptModal(m session.Meta) string {
+	return paneModal(tmuxx.CapturePane(session.TmuxName(m.Name)))
+}
+
+func paneModal(pane string) string {
+	tail := agents.PaneTail(pane, 12)
+	if strings.Contains(tail, "A permission rule asks before this action.") && strings.Contains(tail, "Tab:next option") {
+		return "permission"
+	}
+	return ""
+}
+
+func (agentImpl) TUIInterrupt(func() bool) agents.TUIInterruptTraits {
+	return agents.TUIInterruptCtrlC()
+}
+
+func (a agentImpl) GracefulStop(m session.Meta) bool {
+	tn := session.TmuxName(m.Name)
+	paneID := tmuxx.SessionPaneID(tn)
+	if paneID == "" {
+		return false
+	}
+	pane := tmuxx.CapturePaneID(paneID)
+	// Enter can answer a permission dialog. Only issue /quit at an idle composer.
+	if a.PaneMode(pane) == "" || paneModal(pane) != "" ||
+		status.LiveState(session.UUID(m.Dir, m.Name)) != "idle" {
+		return false
+	}
+	if err := tmuxx.Cmd("send-keys", "-t", paneID, "C-c").Run(); err != nil {
+		return false
+	}
+	if err := tmuxx.Cmd("send-keys", "-t", paneID, "-l", "/quit").Run(); err != nil {
+		return false
+	}
+	if err := tmuxx.Cmd("send-keys", "-t", paneID, "Enter").Run(); err != nil {
+		return !tmuxx.HasSession(tn)
+	}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		if !tmuxx.HasSession(tn) {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
+}

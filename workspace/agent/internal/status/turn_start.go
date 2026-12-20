@@ -59,6 +59,12 @@ func noteTurnStart(sid string, s SessionStatus) {
 	if !s.turnStart {
 		prev, had := Read(sid)
 		newPrompt := s.PromptID != "" && prev.PromptID != "" && s.PromptID != prev.PromptID
+		if newPrompt && hasCur && cur.PromptID == s.PromptID {
+			// Its start is the latest one already: the status write after it failed, and the
+			// record still names the turn before. The file only rules a start out here; an older
+			// id in it never stands for the current turn.
+			newPrompt = false
+		}
 		if had && !(prev.State == "idle" && !prev.InputNotDelivered) && !newPrompt {
 			// The hook can arrive after the optimistic working write for this same turn.
 			if s.startConfirmed && hasCur && cur.StartKey == "" && prev.State == "working" {

@@ -398,6 +398,8 @@ func TestRelayAuditMatchesFrozenSwitch(t *testing.T) {
 // audited as instead. Only a route that did not exist at the freeze belongs here; a route the
 // frozen switch knew and chose not to audit goes in auditAddedSinceTheFreeze.
 var auditedAfterTheFreeze = map[string]bool{
+	"POST /api/connections/grok/poll":    true,
+	"DELETE /api/connections/grok":       true,
 	"POST /api/aws-confirm/{id}/approve": true, // ADR 0126 decision 5
 	"POST /api/aws-confirm/{id}/deny":    true,
 	// ADR 0130 decision 5: the member's retired-term list for the memory lint report.

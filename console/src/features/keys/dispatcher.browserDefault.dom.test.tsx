@@ -15,17 +15,20 @@ let mac = false;
 vi.mock("../../lib/device.ts", async (orig) => ({
   ...(await orig<typeof import("../../lib/device.ts")>()),
   isMac: () => mac,
+  coarsePointer: () => false,
 }));
 
 import { useEscLayer } from "../../lib/escLayer.ts";
 import { setSetting, defaultSetting } from "../../lib/settings.ts";
-import { wireKeys } from "./dispatcher.ts";
+import { pressGatewayChord, wireKeys } from "./dispatcher.ts";
 import { useKeysStore } from "./store.ts";
 import { setBinding, APP_PALETTE } from "./bindings.ts";
+import { Modal } from "../../ui/Modal.tsx";
 
 interface KeyOpts {
   ctrl?: boolean;
   meta?: boolean;
+  alt?: boolean;
   repeat?: boolean;
   composing?: boolean;
 }
@@ -41,6 +44,7 @@ const press = (code: string, o: KeyOpts = {}): { prevented: boolean; reached: bo
     key: code.replace(/^Key/, "").toLowerCase(),
     ctrlKey: !!o.ctrl,
     metaKey: !!o.meta,
+    altKey: !!o.alt,
     repeat: !!o.repeat,
     isComposing: !!o.composing,
     bubbles: true,
@@ -61,11 +65,11 @@ describe("gateway chords never reach the browser's own action", () => {
   let host: HTMLDivElement | null = null;
   let root: Root | null = null;
 
-  const openOverlay = () => {
+  const openOverlay = (node = <Overlay />) => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
-    act(() => root!.render(<Overlay />));
+    act(() => root!.render(node));
   };
 
   beforeEach(() => {
@@ -100,6 +104,34 @@ describe("gateway chords never reach the browser's own action", () => {
     openOverlay();
     expect(press("KeyC", { ctrl: true }).prevented).toBe(false);
     expect(press("KeyP").prevented).toBe(false);
+  });
+
+  it("blocks app shortcuts while a locked modal has no Escape layer", () => {
+    openOverlay(<Modal lockClose onClose={() => {}} backClose={false} />);
+    expect(press("KeyP", { ctrl: true })).toEqual({ prevented: true, reached: true });
+    expect(press("KeyK", { ctrl: true, composing: true })).toEqual({ prevented: true, reached: true });
+    expect(press("KeyK", { ctrl: true })).toEqual({ prevented: true, reached: true });
+    expect(press("Comma", { alt: true })).toEqual({ prevented: false, reached: true });
+    pressGatewayChord("mod+p");
+    expect(useKeysStore.getState().paletteOpen).toBe(false);
+    expect(useKeysStore.getState().leaderPending).toBe(false);
+
+    act(() => root!.render(null));
+    expect(press("KeyP", { ctrl: true }).prevented).toBe(true);
+    expect(useKeysStore.getState().paletteOpen).toBe(true);
+  });
+
+  it("cancels a pending leader without reclaiming the dialog's focus", () => {
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    press("KeyK", { ctrl: true });
+    expect(useKeysStore.getState().leaderPending).toBe(true);
+
+    openOverlay(<Modal lockClose onClose={() => {}} backClose={false} />);
+    expect(press("KeyP").reached).toBe(true);
+    expect(useKeysStore.getState().leaderPending).toBe(false);
+    expect(document.activeElement).toBe(document.querySelector(".ui-modal"));
   });
 
   it("on macOS cancels ⌘P but leaves Ctrl+P / Ctrl+K to the text field (line up / kill line)", () => {

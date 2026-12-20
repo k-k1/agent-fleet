@@ -27,6 +27,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/grok"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
@@ -887,6 +888,9 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /connections/cursor/start", cursor.HandleStart)
 	mux.HandleFunc("POST /connections/cursor/poll", cursor.HandlePoll)
 	mux.HandleFunc("DELETE /connections/cursor", cursor.HandleDisconnect)
+	mux.HandleFunc("POST /connections/grok/start", grok.HandleStart)
+	mux.HandleFunc("POST /connections/grok/poll", grok.HandlePoll)
+	mux.HandleFunc("DELETE /connections/grok", grok.HandleDisconnect)
 	// kiro login (docs/log/43 Track C): a device flow, start -> poll like codex/cursor.
 	// kiro-cli polls AWS SSO itself and writes the credentials once approved. Nothing is
 	// pasted; it only shows a URL and a verification code.
