@@ -18,6 +18,12 @@ var (
 	// enterBlocker is storedDialog for dialogBeforeEnter, apart from sendBlocker, which counts a
 	// boot wait's reads. Tests replace both.
 	enterBlocker = storedDialog
+	// enterStoredState is storedDialog's read of the stored state. A test seam: a sweep can finish
+	// right after it.
+	enterStoredState = storedPromptBlocker
+	// guardBlocker is promptBlocker for the dialog check of a send that looks again before its
+	// Enter, right before its text. A test seam: a sweep can run right after it.
+	guardBlocker = promptBlocker
 )
 
 // dialogBeforeEnter is the look right before a free-text send's Enter, after its text went in.
@@ -85,7 +91,7 @@ func storedDialog(name, plan string) string {
 			return ""
 		}
 	}
-	blocked := storedPromptBlocker(name)
+	blocked := enterStoredState(name)
 	if (blocked == "plan" || blocked == "permission") && plan != "" {
 		sid := session.UUID(meta.Dir, name)
 		if now := status.PendingPlanID(sid); (now == "" || now == plan) && planDecidedFor(meta, plan) {
@@ -96,7 +102,8 @@ func storedDialog(name, plan string) string {
 }
 
 // pendingPlanOf is the plan presentation id pending for name now, "" when none: what a send's
-// guard looked past, for dialogBeforeEnter.
+// guard looks past, for dialogBeforeEnter. A guard reads it as its look starts, since a sweep can
+// take the record away before any read after the look.
 func pendingPlanOf(name string) string {
 	meta, ok := session.ReadMeta(name)
 	if !ok {

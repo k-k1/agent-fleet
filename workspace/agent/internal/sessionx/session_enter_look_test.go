@@ -388,3 +388,84 @@ func TestInputReplyAfterAPlanRejectionLooksAgainByItsDecision(t *testing.T) {
 		t.Fatalf("reply = %d %s, keys %q; want it typed and submitted", rec.Code, rec.Body.String(), got)
 	}
 }
+
+// rejectedPlanReply sets up a plan rejected long enough ago that a reply is free, with the main
+// composer on screen; prompted adds ExitPlanMode's own permission_prompt (state=permission).
+func rejectedPlanReply(t *testing.T, prompted bool) (m session.Meta, sid string, keys func() []string) {
+	t.Helper()
+	m, sid = planFileEnv(t, "")
+	keys, show := dialogPane(t)
+	tok := raisePlan(t, sid, "# Plan", "toolu_1")
+	if prompted {
+		feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+	} else {
+		clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok)
+	}
+	show(composerFrame)
+	ageDialog(t, sid)
+	recordRejection(t, sid, "toolu_1", time.Now().Add(-5*time.Second))
+	return m, sid, keys
+}
+
+// sweepPlan does what a /messages poll does to a decided plan: its payload, the permission prompt
+// it masked, and with all, the state.
+func sweepPlan(sid string, all bool) {
+	status.RemovePendingPlan(sid)
+	status.RemovePendingPermission(sid)
+	if all {
+		status.Remove(sid)
+	}
+}
+
+// A sweep that finishes between the look's read of the stored state and its judgement of the plan
+// leaves no dialog: the reply goes.
+func TestReplyGoesWhenASweepFinishesInsideTheLook(t *testing.T) {
+	for _, prompted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "rejected", true: "prompted"}[prompted], func(t *testing.T) {
+			m, sid, keys := rejectedPlanReply(t, prompted)
+			prev := enterStoredState
+			t.Cleanup(func() { enterStoredState = prev })
+			enterStoredState = func(name string) string {
+				st := prev(name)
+				if st == "" {
+					t.Error("the stored state read free before the sweep: the case is not set up")
+				}
+				sweepPlan(sid, true)
+				return st
+			}
+			before := len(keys())
+			err := injectSessionPrompt(m.Name, "use tabs instead", agents.Origin{Kind: agents.OriginMember})
+			if got := keys()[before:]; err != nil || len(got) != 2 || got[1] != "send-keys -t %3 Enter" {
+				t.Fatalf("reply = %v, keys %q; want it typed and submitted", err, got)
+			}
+		})
+	}
+}
+
+// A sweep that takes the plan's payload right after the guard's dialog check, before any later
+// read of it, leaves the send still knowing which plan it looked past: the reply goes, through
+// the chat bridge and through /input.
+func TestReplyKeepsThePlanItsGuardLookedPast(t *testing.T) {
+	for _, via := range []string{"inject", "input"} {
+		t.Run(via, func(t *testing.T) {
+			m, sid, keys := rejectedPlanReply(t, false)
+			prev := guardBlocker
+			t.Cleanup(func() { guardBlocker = prev })
+			guardBlocker = func(name string) string {
+				st := prev(name)
+				sweepPlan(sid, false) // the payload goes, the plan state stays
+				return st
+			}
+			before := len(keys())
+			var err error
+			if via == "inject" {
+				err = injectSessionPrompt(m.Name, "use tabs instead", agents.Origin{Kind: agents.OriginMember})
+			} else if rec := postInput(t, m.Name, `{"prompt":"use tabs instead"}`); rec.Code != http.StatusOK {
+				err = errors.New(rec.Body.String())
+			}
+			if got := keys()[before:]; err != nil || len(got) != 2 || got[1] != "send-keys -t %3 Enter" {
+				t.Fatalf("reply = %v, keys %q; want it typed and submitted", err, got)
+			}
+		})
+	}
+}

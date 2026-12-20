@@ -912,9 +912,15 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// (tui), /plan-respond (plan) or /respond (managed). See promptBlocker.
 	// A send that waited reads it in lastLook instead, bounded: unbounded here, under the lock, it
 	// would keep a stop out.
+	// The plan pending as the look starts, and again after it when there was none: a /messages
+	// poll can sweep the plan this look passes before a read after it (dialogBeforeEnter).
+	plan := pendingPlanOf(name)
 	st := ""
 	if !boot.waited {
-		st = promptBlocker(name)
+		st = guardBlocker(name)
+	}
+	if plan == "" {
+		plan = pendingPlanOf(name)
 	}
 	if st != "" {
 		blockedKind := ""
@@ -931,7 +937,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			return typedSend{}, false
 		}
 		if observe := normalizedTerminalTraits(meta.Kind).ObserveSubmit; observe != nil {
-			return typedSend{}, submitObservedClaudePrompt(ctx, w, meta, pane, prompt, pendingPlanOf(name), observe)
+			return typedSend{}, submitObservedClaudePrompt(ctx, w, meta, pane, prompt, plan, observe)
 		}
 	}
 	// Use the same type-and-submit primitive as server-side initial prompts. In
@@ -941,18 +947,20 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// before markSessionWorking runs would otherwise end before the mark and read as stale.
 	pre := captureTurnMark(name)
 	at := time.Now()
-	// The plan the look above passed, for the look before the Enter; a gated send's last look
-	// takes it again.
-	plan := pendingPlanOf(name)
 	var guard func() error
 	if gated {
 		// The last look, at the pane the keys go to. A boot that outlasted the wait is refused
-		// here: typed into, it would lose the prompt and leave the session "working".
+		// here: typed into, it would lose the prompt and leave the session "working". It reads the
+		// pending dialog again, so it takes the plan again as the look above does.
 		guard = func() error {
+			p := pendingPlanOf(name)
 			if err := boot.lastLook(ctx, stops); err != nil {
 				return err
 			}
-			plan = pendingPlanOf(name)
+			if p == "" {
+				p = pendingPlanOf(name)
+			}
+			plan = p
 			return nil
 		}
 	}
@@ -1825,10 +1833,13 @@ func planDecisionStands(name string) (session.Meta, bool) {
 // planDecidedFor is planDecisionStands for the plan presentation id, pending or not any more: its
 // call has a result that has stood for planDialogSettle, and no permission prompt or modal state
 // was written after it.
+//
+// A state that is not there (never written, or removed since a caller read it: a /messages poll
+// finishing its sweep of this very plan) claims no dialog; one that cannot be read answers false.
 func planDecidedFor(meta session.Meta, id string) bool {
 	sid := session.UUID(meta.Dir, meta.Name)
-	st, ok := status.Read(sid)
-	if !ok {
+	st, present, err := status.Load(sid)
+	if err != nil {
 		return false
 	}
 	if !transcriptTraitsOf(NormalizeKind(meta.Kind)).ownMessagesPath {
@@ -1848,8 +1859,12 @@ func planDecidedFor(meta session.Meta, id string) bool {
 	if at, ok := status.PendingPermissionAt(sid); ok && !at.Before(decided) {
 		return false
 	}
-	if status.ModalState(st.State) {
-		if at, ok := status.StateAt(sid); !ok || !at.Before(decided) {
+	if present && status.ModalState(st.State) {
+		if at, ok := status.StateAt(sid); !ok {
+			if _, still, err := status.Load(sid); err != nil || still {
+				return false
+			}
+		} else if !at.Before(decided) {
 			return false
 		}
 	}
