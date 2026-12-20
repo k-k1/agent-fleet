@@ -43,7 +43,17 @@ const groupOf = (entry: string) => "u:" + entry.slice("u:".length);
 const marked = (mark: string, key: string) => mark + key.slice("u:".length);
 const ACTIVE_GROUPS_OPENED_MAX = 200;
 
-type GroupChoices = { entries: string[]; manualOpens: Set<string> };
+type GroupChoices = { entries: string[]; manualOpens: ReadonlySet<string> };
+
+function capManualOpens({ entries, manualOpens }: GroupChoices): string[] {
+  // A fold or an automatic open must leave the manual slots alone.
+  if (manualOpens.size === 0) return entries;
+  const opens = entries.filter((e) => e.startsWith("u:"));
+  const overflow = opens.length - ACTIVE_GROUPS_OPENED_MAX;
+  if (overflow <= 0) return entries;
+  const evicted = new Set(opens.slice(0, overflow));
+  return entries.filter((e) => !evicted.has(e));
+}
 
 function mergeUnsaved(stored: string[], before: string[], after: GroupChoices): GroupChoices {
   const merged = new Map(stored.map((entry) => [groupOf(entry), entry]));
@@ -83,16 +93,8 @@ export function useActiveOpenedGroups(): {
     return stored === pending.before ? pending.after : mergeUnsaved(parse(stored), parse(pending.before), pending.after);
   };
   const write = (next: GroupChoices, stored: string | null, { persist = true } = {}) => {
-    // Only manual opens count toward the cap. Keep the uncapped choices on failure so the
-    // next write can use capacity freed by a saved fold in another tab.
-    let entries = next.entries;
-    if (next.manualOpens.size > 0) {
-      const manualOpens = entries.filter((e) => e.startsWith("u:"));
-      const overflow = Math.max(0, manualOpens.length - ACTIVE_GROUPS_OPENED_MAX);
-      const evicted = new Set(manualOpens.slice(0, overflow));
-      entries = entries.filter((e) => !evicted.has(e));
-    }
-    const value = JSON.stringify(entries);
+    // Keep the uncapped choices on failure so a retry can use capacity freed in another tab.
+    const value = JSON.stringify(capManualOpens(next));
     const shouldPersist = persist && value !== stored;
     if (shouldPersist || value !== raw) setRaw(value, { persist: shouldPersist });
     if (persist) unsaved.current = !shouldPersist || readFoldValue(ACTIVE_GROUPS_OPENED_KEY) === value
@@ -118,12 +120,16 @@ export function useActiveOpenedGroups(): {
       return key !== AUTORUN_GROUP && !currentQueues.has(key);
     };
     const kept = entries.filter((e) => !removedAutoOpen(e));
-    const chosen = new Set(kept.map(groupOf));
-    const added = keys.filter((key) => !chosen.has(key)).map((key) => marked(MOVED_MARK, key));
-    const changed = kept.length !== entries.length || added.length > 0;
+    const chosen = new Set(capManualOpens({ entries: kept, manualOpens }).map(groupOf));
+    const added = new Set(keys.filter((key) => !chosen.has(key)));
+    const changed = kept.length !== entries.length || added.size > 0;
     // A move into a heading already open here still has to honor a fold saved in another tab.
     if (changed || keys.length > 0 || (currentQueues !== null && parse(raw).some(removedAutoOpen))) {
-      write({ entries: [...kept, ...added], manualOpens }, stored, { persist: changed });
+      // A moved run can open an evicted heading without taking a manual slot.
+      write({
+        entries: [...kept.filter((e) => !added.has(groupOf(e))), ...Array.from(added, (key) => marked(MOVED_MARK, key))],
+        manualOpens: new Set([...manualOpens].filter((key) => !added.has(key))),
+      }, stored, { persist: changed });
     }
   };
   return { opened, toggle, reconcileMoved };
