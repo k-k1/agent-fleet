@@ -1,0 +1,201 @@
+package codex
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+)
+
+// Shapes measured on codex-cli 0.179.0: a subagent's first line names its parent under
+// source.subagent.thread_spawn, and its rollout opens with a copy of the parent's history that
+// ends at subagent_history_start_ordinal.
+const (
+	subParent = "01a293bc-fb88-7a30-a415-90fbfa2b8200"
+	subChild  = "01a293be-8bb4-7df2-b3bf-83d094fbadd7"
+	subGrand  = "01a293c0-0000-7000-8000-000000000001"
+	subOther  = "01a293c1-0000-7000-8000-000000000002"
+)
+
+func metaLine(id, source string, start int) []byte {
+	s := `{"timestamp":"2026-12-20T13:57:48.135Z","type":"session_meta","payload":{"id":"` + id + `","source":` + source
+	if start > 0 {
+		s += `,"subagent_history_start_ordinal":` + strconv.Itoa(start)
+	}
+	return []byte(s + `}}`)
+}
+
+func spawnSource(parent string) string {
+	return `{"subagent":{"thread_spawn":{"parent_thread_id":"` + parent + `","depth":1,"agent_path":"/root/x","agent_nickname":"Anscombe","agent_role":null}}}`
+}
+
+func assistantSays(at, text string) []byte {
+	return []byte(`{"timestamp":"` + at + `","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` + text + `"}]}}`)
+}
+
+func spawnCall(at string) []byte {
+	return []byte(`{"timestamp":"` + at + `","type":"response_item","payload":{"type":"function_call","name":"spawn_agent","call_id":"c1","arguments":"{\"task_name\":\"x\",\"message\":\"go\"}"}}`)
+}
+
+func tokens(at string, in, cached, out int) []byte {
+	return []byte(`{"timestamp":"` + at + `","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":` + strconv.Itoa(in) + `,"cached_input_tokens":` + strconv.Itoa(cached) + `,"output_tokens":` + strconv.Itoa(out) + `}}}}`)
+}
+
+// putSubRollout writes a rollout where codex does, in the date directory of its name.
+func putSubRollout(t *testing.T, stamp, id string, lines ...[]byte) string {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".codex", "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "rollout-"+stamp+"-"+id+".jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(func() []string {
+		var out []string
+		for _, ln := range lines {
+			out = append(out, string(ln))
+		}
+		return append(out, "")
+	}(), "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func subagentFixture(t *testing.T, parentSpawns bool) session.Meta {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	childSweepTTL = 0
+	spawnMetas.Range(func(k, _ any) bool { spawnMetas.Delete(k); return true })
+	m := session.Meta{Name: "cx-sub", Dir: t.TempDir(), Kind: session.KindCodex}
+	parent := [][]byte{
+		metaLine(subParent, `"vscode"`, 0),
+		taskStarted("2026-12-20T13:56:05.900Z", "t1"),
+		userSays("2026-12-20T13:56:06.000Z", "go"),
+	}
+	if parentSpawns {
+		parent = append(parent, spawnCall("2026-12-20T13:56:07.000Z"))
+	}
+	parent = append(parent,
+		assistantSays("2026-12-20T13:56:08.000Z", "done"),
+		tokens("2026-12-20T13:56:09.000Z", 1000, 400, 20))
+	writeSlotRollout(t, m, subParent, parent...)
+	// writeSlotRollout names the file with a fixed 2026-09-30 stamp; the children below are later.
+	return m
+}
+
+func writeSubagents(t *testing.T) (child, grand string) {
+	t.Helper()
+	child = putSubRollout(t, "2026-12-20T22-57-48", subChild,
+		metaLine(subChild, spawnSource(subParent), 4),
+		taskStarted("2026-12-20T13:57:48.136Z", "p1"),
+		assistantSays("2026-12-20T13:57:48.137Z", "copied from the parent"),
+		tokens("2026-12-20T13:57:48.138Z", 5000, 0, 500), // a copy of the parent's usage: not the child's
+		taskStarted("2026-12-20T13:57:48.180Z", "c1"),
+		userSays("2026-12-20T13:57:49.000Z", "summarize"),
+		assistantSays("2026-12-20T13:57:50.000Z", "summary"),
+		tokens("2026-12-20T13:57:51.000Z", 300, 100, 40),
+		assistantSays("2026-12-20T13:57:52.000Z", "more"),
+		tokens("2026-12-20T13:57:53.000Z", 500, 200, 60),
+	)
+	grand = putSubRollout(t, "2026-12-20T22-58-30", subGrand,
+		metaLine(subGrand, spawnSource(subChild), 0),
+		assistantSays("2026-12-20T13:58:31.000Z", "grandchild"),
+		tokens("2026-12-20T13:58:32.000Z", 70, 0, 7),
+	)
+	// Named as a child of this session but created before it: a child never predates its parent,
+	// so the file is not opened, let alone counted.
+	putSubRollout(t, "2026-09-01T00-00-00", "01a293c3-0000-7000-8000-000000000004",
+		metaLine("01a293c3-0000-7000-8000-000000000004", spawnSource(subParent), 0),
+		assistantSays("2026-09-01T00:00:01.000Z", "too old"),
+		tokens("2026-09-01T00:00:02.000Z", 7777, 0, 777),
+	)
+	// A subagent of someone else, and a top-level thread: neither belongs to this session.
+	putSubRollout(t, "2026-12-20T22-58-40", subOther,
+		metaLine(subOther, spawnSource("01a293c9-0000-7000-8000-00000000ffff"), 0),
+		assistantSays("2026-12-20T13:58:41.000Z", "stranger"),
+		tokens("2026-12-20T13:58:42.000Z", 9999, 0, 999),
+	)
+	putSubRollout(t, "2026-12-20T22-58-50", "01a293c2-0000-7000-8000-000000000003",
+		metaLine("01a293c2-0000-7000-8000-000000000003", `"vscode"`, 0),
+		assistantSays("2026-12-20T13:58:51.000Z", "top level"),
+		tokens("2026-12-20T13:58:52.000Z", 8888, 0, 888),
+	)
+	return child, grand
+}
+
+// The parent's total never includes a child's, so SubagentLogs has to find the child and its own
+// children by the parent id in their first line, and nothing else.
+func TestSubagentLogsFindsDescendantsOnly(t *testing.T) {
+	m := subagentFixture(t, true)
+	child, grand := writeSubagents(t)
+
+	got := agentImpl{}.SubagentLogs(m)
+	want := [][]string{{child}, {grand}}
+	if !slices.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("SubagentLogs = %v, want %v", got, want)
+	}
+	if id := (agentImpl{}).SubagentID(got[0]); id != subChild {
+		t.Fatalf("SubagentID = %q, want the thread id %q", id, subChild)
+	}
+}
+
+// A session that never called spawn_agent has no subagents to find, whatever else is on disk.
+func TestSubagentLogsSkipsASessionThatNeverSpawned(t *testing.T) {
+	m := subagentFixture(t, false)
+	writeSubagents(t)
+	if got := (agentImpl{}).SubagentLogs(m); got != nil {
+		t.Fatalf("SubagentLogs = %v, want none for a session that never spawned", got)
+	}
+}
+
+// Every turn comes back as a sidechain turn carrying the child's own usage; the copy of the
+// parent's history at the head of the file carries none.
+func TestSubagentTurnsCountOnlyTheChildsOwnUsage(t *testing.T) {
+	subagentFixture(t, true)
+	child, grand := writeSubagents(t)
+
+	turns, err := agentImpl{}.SubagentTurns([]string{child})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in, out, read int
+	for _, tn := range turns {
+		if !tn.Sidechain {
+			t.Fatalf("turn %d is not marked Sidechain", tn.Idx)
+		}
+		in, out, read = in+tn.InTok, out+tn.OutTok, read+tn.CacheRead
+	}
+	// fresh input = input - cached: (300-100) + (500-200); the 5000/500 copy is dropped.
+	if in != 500 || out != 100 || read != 300 {
+		t.Fatalf("child usage in=%d out=%d cacheRead=%d, want 500/100/300", in, out, read)
+	}
+
+	gturns, err := agentImpl{}.SubagentTurns([]string{grand})
+	if err != nil || len(gturns) == 0 || gturns[len(gturns)-1].InTok != 70 {
+		t.Fatalf("grandchild turns = %+v, err %v", gturns, err)
+	}
+}
+
+// A rollout whose first line is still being written is not remembered as "not a subagent".
+func TestReadSpawnMetaWaitsForTheWholeFirstLine(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	spawnMetas.Range(func(k, _ any) bool { spawnMetas.Delete(k); return true })
+	p := putSubRollout(t, "2026-12-20T22-59-00", subChild)
+	if err := os.WriteFile(p, metaLine(subChild, spawnSource(subParent), 0)[:40], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readSpawnMeta(p); ok {
+		t.Fatal("a half-written first line was accepted")
+	}
+	if err := os.WriteFile(p, append(metaLine(subChild, spawnSource(subParent), 0), '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok := readSpawnMeta(p)
+	if !ok || meta.parent != subParent {
+		t.Fatalf("meta = %+v ok=%t after the line was completed", meta, ok)
+	}
+}
