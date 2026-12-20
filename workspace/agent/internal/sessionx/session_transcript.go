@@ -784,7 +784,7 @@ func surfacePendingPayloads(resp map[string]any, sid, state string, lines [][]by
 	// decision", and next to an AUQ card the state chip alone claimed to be waiting for
 	// permission.
 	pq, hasQ := status.ReadPendingQuestion(sid)
-	pp, hasP := status.ReadPendingPlan(sid)
+	pp, planID, hasP := status.ReadPendingPlanCall(sid)
 	if state == "permission" && !hasQ && !hasP {
 		// A genuine tool-permission prompt (Edit/Bash) with no question/plan behind it:
 		// surface the terminal guidance with its details.
@@ -806,6 +806,11 @@ func surfacePendingPayloads(resp map[string]any, sid, state string, lines [][]by
 	}
 	if hasP {
 		resp["pendingPlan"] = pp
+		// The card names the presentation it decides through /plan-respond, so a decision taken
+		// for a plan that was replaced meanwhile is refused instead of deciding the new one.
+		if planID != "" {
+			resp["pendingPlanToken"] = planButtonToken(planID)
+		}
 	}
 }
 
@@ -998,7 +1003,7 @@ func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, ans
 			func(p transcript.Part) bool {
 				return p.Kind == "plan" && strings.TrimSpace(p.Plan) == strings.TrimSpace(plan)
 			},
-			func() { delete(pending, "pendingPlan") })
+			func() { delete(pending, "pendingPlan"); delete(pending, "pendingPlanToken") })
 	}
 	if raw, _ := pending["pendingQuestions"].(json.RawMessage); len(raw) > 0 {
 		// The payload is the tool_input.questions array — the exact JSON parseQuestions

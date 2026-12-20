@@ -181,7 +181,7 @@ func TestHidePendingInteractionPlan(t *testing.T) {
 // failed to clear it): withdraw the ghost card, not the history. Removing the history would
 // rewind the cursor for ever.
 func TestHidePendingInteractionStalePayload(t *testing.T) {
-	pending := map[string]any{"pendingPlan": testPlan}
+	pending := map[string]any{"pendingPlan": testPlan, "pendingPlanToken": planButtonToken("call:toolu_1")}
 	answers := map[string]claude.InteractionAnswer{"toolu_1": {Text: "approved"}}
 	turns, hold := hidePendingInteraction(planTurns(), pending, answers)
 
@@ -193,6 +193,9 @@ func TestHidePendingInteractionStalePayload(t *testing.T) {
 	}
 	if _, ok := pending["pendingPlan"]; ok {
 		t.Error("stale pendingPlan survived — it would show an awaiting-approval card for a decided plan")
+	}
+	if _, ok := pending["pendingPlanToken"]; ok {
+		t.Error("the stale plan's token survived its card")
 	}
 }
 

@@ -576,6 +576,15 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (re
 	elsewhere := func(context.Context) bool { return once() }
 	sid := session.UUID(meta.Dir, meta.Name)
 	id, may := waitingPlan(ctx, sid)
+	// /plan-respond records its decision while it holds the gate exclusively, so a batch that gets
+	// the gate after it sees the record.
+	if done, _ := planDecided.Load(name); decides && id != "" && done == id && !elsewhere(ctx) {
+		gate.RUnlock()
+		httpx.WriteErr(w, http.StatusConflict, "plan_answered",
+			"この計画への回答は、Console からすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
+				"a decision for this plan was already sent from the Console; if the plan is still waiting, answer it in the terminal")
+		return nil, false
+	}
 	if may && decides && chatKeyStillOut(ctx, sid, id, elsewhere) {
 		gate.RUnlock()
 		httpx.WriteErr(w, http.StatusConflict, "plan_key_sent",
@@ -665,6 +674,28 @@ func planRespondLock(name string) (unlock func()) {
 	return mu.(*sync.Mutex).Unlock
 }
 
+// holdPlanKeysOut keeps a stop (the terminal lock) and the Console's raw keys (planKeyGate) away
+// from the session until release, waiting up to planLockWait for each. Take it under
+// planRespondLock, in this order, as a chat click does. release may be called more than once.
+func holdPlanKeysOut(name string) (release func(), ok bool) {
+	unlockTerminal, ok := lockTerminal(name, planLockWait)
+	if !ok {
+		return nil, false
+	}
+	gate := planKeyGate(name)
+	for waited := time.Duration(0); !gate.TryLock(); waited += reclaimPoll {
+		if waited >= planLockWait {
+			unlockTerminal()
+			return nil, false
+		}
+		time.Sleep(reclaimPoll)
+	}
+	return sync.OnceFunc(func() {
+		gate.Unlock()
+		unlockTerminal()
+	}), true
+}
+
 // planDecisionKey is the key that gives claude's plan approval dialog a decision: Enter takes the
 // highlighted row, which is always an approving one; anything else is Escape, which closes the
 // dialog on every menu shape. Never reject by row position: the number of rows depends on the CLI
@@ -737,6 +768,9 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		// presentation it was claimed for. The decision is refused unless it is still the one on
 		// the card AND its dialog is on screen, checked under planRespondLock.
 		ExpectPlan string `json:"expect_plan"`
+		// PlanToken is set by the Console's plan card: the planButtonToken of the presentation the
+		// card shows. The decision is refused unless that presentation is still the pending one.
+		PlanToken string `json:"plan_token"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_body", "invalid JSON body")
@@ -774,6 +808,11 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	planID := status.PendingPlanID(sid)
+	if req.PlanToken != "" && planButtonToken(planID) != req.PlanToken {
+		httpx.WriteErr(w, http.StatusConflict, "plan_changed",
+			"the plan waiting now is not the one on the card, so nothing was sent; review the plan that waits now")
+		return
+	}
 	if done, ok := planDecided.Load(name); ok && planID != "" && done == planID {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "this plan presentation was already answered")
 		return
@@ -781,9 +820,28 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 	keyID := pendingPlan(sid) // not planID: a failed read must not pass for "no key was sent"
 	keyCtx, cancel := context.WithTimeout(r.Context(), planKeyTimeout)
 	defer cancel()
-	if k, known := loadPlanKeys(keyCtx, sid); !known || samePlan(k.Chat, keyID) {
+	// Until the key is out and recorded: a stop or a batch of Console keys typed in between would
+	// decide the same plan, and the Escape of the second would interrupt the work an approval started.
+	releaseKeys, ok := holdPlanKeysOut(name)
+	if !ok {
+		httpx.WriteErr(w, http.StatusConflict, "terminal_busy",
+			"このセッションへの送信や停止がまだ終わっていません。少し待ってから回答し直してください / "+
+				"a send or a stop is still going to this session; answer again in a moment")
+		return
+	}
+	defer releaseKeys()
+	k, known := loadPlanKeys(keyCtx, sid)
+	if !known || samePlan(k.Chat, keyID) {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan",
 			"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the session's terminal")
+		return
+	}
+	// Exact, not samePlan: a Console key recorded for a plan that could not be read would otherwise
+	// refuse every later plan's decision until another key replaced it.
+	if keyID != "" && k.Console == keyID {
+		httpx.WriteErr(w, http.StatusConflict, "plan_answered",
+			"この計画への回答は、Console からすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
+				"a decision for this plan was already sent from the Console; if the plan is still waiting, answer it in the terminal")
 		return
 	}
 	if g, ok := r.Context().Value(planGuardKey{}).(func() bool); ok && !g() {
@@ -812,6 +870,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	planDecided.Store(name, planID)
+	releaseKeys()
 	if req.Decision == "approve" {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"responded": name, "decision": "approve"})
 		return
