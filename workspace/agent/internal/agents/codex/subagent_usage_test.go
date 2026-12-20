@@ -6,9 +6,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // Shapes measured on codex-cli 0.179.0: a subagent's first line names its parent under
@@ -68,7 +71,6 @@ func putSubRollout(t *testing.T, stamp, id string, lines ...[]byte) string {
 func subagentFixture(t *testing.T, parentSpawns bool) session.Meta {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	childSweepTTL = 0
 	spawnMetas.Range(func(k, _ any) bool { spawnMetas.Delete(k); return true })
 	m := session.Meta{Name: "cx-sub", Dir: t.TempDir(), Kind: session.KindCodex}
 	parent := [][]byte{
@@ -197,5 +199,188 @@ func TestReadSpawnMetaWaitsForTheWholeFirstLine(t *testing.T) {
 	meta, ok := readSpawnMeta(p)
 	if !ok || meta.parent != subParent {
 		t.Fatalf("meta = %+v ok=%t after the line was completed", meta, ok)
+	}
+}
+
+func idsOf(turns []transcript.Turn) map[string]int {
+	out := map[string]int{}
+	for _, tn := range turns {
+		if tn.Role == "assistant" {
+			out[tn.AnchorID]++
+		}
+	}
+	return out
+}
+
+// Turns of one task must not share an id: the ledger reads a repeated id as one turn that grew,
+// and a compaction inside a task splits its rows.
+func TestSubagentTurnsHaveIdsOfTheirOwn(t *testing.T) {
+	subagentFixture(t, true)
+	child := putSubRollout(t, "2026-12-20T22-57-48", subChild,
+		metaLine(subChild, spawnSource(subParent), 0),
+		taskStarted("2026-12-20T13:57:48.180Z", "c1"),
+		assistantSays("2026-12-20T13:57:50.000Z", "before"),
+		tokens("2026-12-20T13:57:51.000Z", 100, 0, 40),
+		[]byte(`{"timestamp":"2026-12-20T13:57:52.000Z","type":"compacted","payload":{"message":"summary"}}`),
+		assistantSays("2026-12-20T13:57:53.000Z", "after"),
+		tokens("2026-12-20T13:57:54.000Z", 120, 0, 60),
+	)
+	turns, err := agentImpl{}.SubagentTurns([]string{child})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := idsOf(turns)
+	if len(ids) != 2 {
+		t.Fatalf("assistant turn ids = %v, want two distinct ones", ids)
+	}
+	for id, n := range ids {
+		if id == "" || n != 1 {
+			t.Fatalf("assistant turn id %q used %d times", id, n)
+		}
+	}
+}
+
+// The copy of the parent's history is neither counted as turns nor lent to a usage event.
+func TestSubagentTurnsLeaveTheCopiedHistoryOut(t *testing.T) {
+	subagentFixture(t, true)
+	child, _ := writeSubagents(t)
+	turns, err := agentImpl{}.SubagentTurns([]string{child})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, tn := range turns {
+		if tn.Role == "assistant" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("child has %d assistant turns, want its own 2 and not the copied one", n)
+	}
+	if _, err := (agentImpl{}).SubagentTurns([]string{child + ".gone"}); err == nil {
+		t.Fatal("an unreadable rollout was reported as read")
+	}
+}
+
+// A file name's local time can step back (daylight saving, a clock correction): the parent id
+// decides, not the order of the names.
+func TestSubagentLogsToleratesAClockThatSteppedBack(t *testing.T) {
+	m := subagentFixture(t, true)
+	early := putSubRollout(t, "2026-09-30T01-05-00", subChild,
+		metaLine(subChild, spawnSource(subParent), 0),
+		assistantSays("2026-09-30T01:05:01.000Z", "x"),
+		tokens("2026-09-30T01:05:02.000Z", 10, 0, 1),
+	)
+	got := agentImpl{}.SubagentLogs(m)
+	if len(got) != 1 || got[0][0] != early {
+		t.Fatalf("SubagentLogs = %v, want the child named 18 minutes before its parent", got)
+	}
+}
+
+// A new subagent appears as an append to its parent's rollout, which ends the memoized answer
+// even inside the TTL: the settle at deletion must see a child that started a moment ago.
+func TestSubagentLogsSeesAChildThatStartedWithinTheTTL(t *testing.T) {
+	m := subagentFixture(t, true)
+	child, _ := writeSubagents(t)
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 2 {
+		t.Fatalf("first sweep = %v", got)
+	}
+	late := putSubRollout(t, "2026-12-20T22-59-10", "01a293c4-0000-7000-8000-000000000005",
+		metaLine("01a293c4-0000-7000-8000-000000000005", spawnSource(subParent), 0),
+		assistantSays("2026-12-20T13:59:11.000Z", "late"),
+		tokens("2026-12-20T13:59:12.000Z", 10, 0, 1),
+	)
+	f, err := os.OpenFile(rolloutPath(subParent), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := f.Write(append(assistantSays("2026-12-20T13:59:13.000Z", "spawned another"), '\n'))
+	f.Close()
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	got := agentImpl{}.SubagentLogs(m)
+	if len(got) != 3 || !slices.ContainsFunc(got, func(g []string) bool { return g[0] == late }) || got[0][0] != child {
+		t.Fatalf("second sweep = %v, want the late child too", got)
+	}
+}
+
+// A named pipe nobody writes to would block the open for good; it is not a rollout.
+func TestSubagentLogsIgnoresSpecialFiles(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	fifo := filepath.Join(os.Getenv("HOME"), ".codex", "sessions", "2026", "12", "20",
+		"rollout-2026-12-20T22-59-30-01a293c5-0000-7000-8000-000000000006.jsonl")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip("no named pipes here:", err)
+	}
+	done := make(chan [][]string, 1)
+	go func() { done <- agentImpl{}.SubagentLogs(m) }()
+	select {
+	case got := <-done:
+		if len(got) != 2 {
+			t.Fatalf("SubagentLogs = %v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SubagentLogs blocked on a named pipe")
+	}
+}
+
+// Two files for one thread are one agent: the newest is read, not whichever sorts first.
+func TestSubagentLogsPrefersTheNewestCopyOfAThread(t *testing.T) {
+	m := subagentFixture(t, true)
+	old := putSubRollout(t, "2026-12-20T22-57-47", subChild,
+		metaLine(subChild, spawnSource(subParent), 0), assistantSays("2026-12-20T13:57:48.000Z", "a"))
+	_ = old
+	newer := putSubRollout(t, "2026-12-20T22-57-48", subChild,
+		metaLine(subChild, spawnSource(subParent), 0), assistantSays("2026-12-20T13:57:48.000Z", "a"),
+		tokens("2026-12-20T13:57:49.000Z", 10, 0, 1))
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	got := agentImpl{}.SubagentLogs(m)
+	if len(got) != 1 || got[0][0] != newer {
+		t.Fatalf("SubagentLogs = %v, want only the newest copy %s", got, newer)
+	}
+}
+
+// A file restored over a path is a different file: its first line is read again.
+func TestReadSpawnMetaReadsAReplacedFileAgain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	spawnMetas.Range(func(k, _ any) bool { spawnMetas.Delete(k); return true })
+	p := putSubRollout(t, "2026-12-20T22-59-00", subChild, metaLine(subChild, spawnSource(subParent), 0))
+	if meta, ok := readSpawnMeta(p); !ok || meta.parent != subParent || meta.start != 0 {
+		t.Fatalf("first read = %+v ok=%t", meta, ok)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	putSubRollout(t, "2026-12-20T22-59-00", subChild, metaLine(subChild, spawnSource(subOther), 3))
+	if meta, ok := readSpawnMeta(p); !ok || meta.parent != subOther || meta.start != 3 {
+		t.Fatalf("after the file was replaced: %+v ok=%t, want the new parent", meta, ok)
+	}
+}
+
+// The parent is read through the chat's shared parse, which persists a view_image result as it
+// folds the line in. When the usage read is the first to see the new lines, it must do it too.
+func TestSubagentLogsPersistsTheParentsViewImages(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	agentImpl{}.SubagentLogs(m)
+	f, err := os.OpenFile(rolloutPath(subParent), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := f.Write([]byte(`{"timestamp":"2026-12-20T13:59:00.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"call_view9","input":"const r = await tools.view_image({path:\"/tmp/a.png\"});\nimage(r.image_url);"}}` + "\n" +
+		`{"timestamp":"2026-12-20T13:59:01.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_view9","output":[{"type":"input_text","text":"ok"},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]}}` + "\n"))
+	f.Close()
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	agentImpl{}.SubagentLogs(m) // the first reader of the appended lines
+	img := filepath.Join(os.Getenv("HOME"), ".cache", "agent-fleet", "codex-view-image", session.UUID(m.Dir, m.Name), "call_view9-0.png")
+	if _, err := os.Stat(img); err != nil {
+		t.Fatalf("the screenshot was not persisted by the first reader: %v", err)
 	}
 }

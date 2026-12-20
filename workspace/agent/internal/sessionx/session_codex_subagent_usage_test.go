@@ -34,7 +34,9 @@ func TestCodexSubagentUsageIsCounted(t *testing.T) {
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"output_tokens":20}}}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}
 `)
-	write("2026-12-20T22-57-48", child, `{"type":"session_meta","payload":{"id":"`+child+`","source":{"subagent":{"thread_spawn":{"parent_thread_id":"`+parent+`","depth":1}}}}}
+	write("2026-12-20T22-57-48", child, `{"type":"session_meta","payload":{"id":"`+child+`","source":{"subagent":{"thread_spawn":{"parent_thread_id":"`+parent+`","depth":1}}},"subagent_history_start_ordinal":3}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"copied from the parent"}]}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":9000,"output_tokens":900}}}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"c1"}}
 {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary"}]}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3000,"output_tokens":400}}}}
@@ -50,7 +52,7 @@ func TestCodexSubagentUsageIsCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := AggregateUsage(turns).Cumulative; got.Turns != 1 || got.OutTok != 400 {
-		t.Fatalf("child usage = %+v, want its own 1 turn / 400 out", got)
+		t.Fatalf("child usage = %+v, want its own 1 turn / 400 out, not the copied history", got)
 	}
 
 	t.Cleanup(func() {
