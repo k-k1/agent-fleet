@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -245,13 +246,17 @@ type planKeyState struct {
 	// one. It counts for a plan captured before it, whose file was missing then.
 	unnamedAt time.Time
 
-	// unnamedDialogAt is the latest of those keys typed in a state where a plan's dialog can be up
-	// (permission, plan, or a state that could not be read). The dialog's plan has no pending record,
-	// so which plan the key went to is unknown, and the file of a plan written again is newer than
-	// the key. Only the transcript can tell that call from a plan presented after it
-	// (claude.PlanCallWrittenAfter); the chat types nothing for one it cannot.
-	unnamedDialogAt time.Time
+	// unnamedPlans are the presentations such keys may have decided: those typed in a state where a
+	// plan's dialog can be up (permission, plan, or a state that could not be read) belong to the
+	// last plan this process read (status.LastSeenPlanID). The file of that plan written again is newer
+	// than the key, so the time alone passes it; its id does not change. A plan with another id is
+	// another presentation. Keys of a session that never read a plan are tied to none, and only
+	// the time counts for them.
+	unnamedPlans []string
 }
+
+// maxUnnamedPlans bounds unnamedPlans; the oldest is dropped first.
+const maxUnnamedPlans = 8
 
 // planNoteWait bounds what recording a key may add to a stop, which holds the terminal meanwhile.
 var planNoteWait = time.Second
@@ -407,11 +412,8 @@ func claimPlanKeyWith(ctx context.Context, sid, id string, write func(string, st
 		if at, ok := status.PendingPlanAt(sid); !ok || !at.After(unnamed.unnamedAt) {
 			return errors.New("a key from elsewhere may have gone to this plan")
 		}
-		if !unnamed.unnamedDialogAt.IsZero() {
-			call, isCall := strings.CutPrefix(id, "call:")
-			if !isCall || !claude.PlanCallWrittenAfter(sid, call, unnamed.unnamedDialogAt) {
-				return errors.New("a key from elsewhere went to a plan's dialog, and this plan is not proven to be a later one")
-			}
+		if slices.ContainsFunc(unnamed.unnamedPlans, func(p string) bool { return samePlan(p, id) }) {
+			return errors.New("a key from elsewhere went to the dialog of this plan, whose record was missing then")
 		}
 		return write(sid, k)
 	}, func() {
@@ -425,7 +427,7 @@ func claimPlanKeyWith(ctx context.Context, sid, id string, write func(string, st
 	}
 	planKeysMu.Lock()
 	defer planKeysMu.Unlock()
-	planKeys[sid] = planKeyState{PlanKeys: k, loaded: true, unnamedAt: unnamed.unnamedAt, unnamedDialogAt: unnamed.unnamedDialogAt}
+	planKeys[sid] = planKeyState{PlanKeys: k, loaded: true, unnamedAt: unnamed.unnamedAt, unnamedPlans: unnamed.unnamedPlans}
 	return true, false
 }
 
@@ -446,16 +448,18 @@ func notePlanKey(ctx context.Context, sid, id string) {
 }
 
 // noteUnnamedPlanKey records a key typed while a plan may have waited whose pending record is missing.
-// dialog: the state allows a plan's dialog to be up, not only a plan to come.
-func noteUnnamedPlanKey(sid string, at time.Time, dialog bool) {
+// plan: the presentation whose dialog the key may have decided, "" when none is known.
+func noteUnnamedPlanKey(sid string, at time.Time, plan string) {
 	planKeysMu.Lock()
 	defer planKeysMu.Unlock()
 	s := planKeys[sid]
 	if at.After(s.unnamedAt) { // a key that was taken longer ago must not move a newer one back
 		s.unnamedAt = at
 	}
-	if dialog && at.After(s.unnamedDialogAt) {
-		s.unnamedDialogAt = at
+	if plan != "" && !slices.Contains(s.unnamedPlans, plan) {
+		// A fresh slice: the one in the map may be held by a claim that is reading it.
+		keep := s.unnamedPlans[max(0, len(s.unnamedPlans)-maxUnnamedPlans+1):]
+		s.unnamedPlans = append(slices.Clone(keep), plan)
 	}
 	planKeys[sid] = s
 }
@@ -550,7 +554,11 @@ func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool,
 		// lookup is newer than the key, and its first button must pass.
 		at := time.Now()
 		if !askUnnamed || !elsewhere(ctx) {
-			noteUnnamedPlanKey(sid, at, dialog || dialogBefore)
+			plan := ""
+			if dialog || dialogBefore {
+				plan = status.LastSeenPlanID(sid)
+			}
+			noteUnnamedPlanKey(sid, at, plan)
 		}
 	case may && !elsewhere(ctx):
 		notePlanKey(ctx, sid, id)

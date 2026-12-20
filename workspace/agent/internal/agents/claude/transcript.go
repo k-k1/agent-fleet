@@ -1534,10 +1534,6 @@ type PlanCall struct {
 
 	progressBefore  time.Time
 	untimedProgress bool
-
-	// callAt is the earliest stamp of a tool_use of ID, untimedCall that one has no readable stamp.
-	callAt      time.Time
-	untimedCall bool
 }
 
 func (c *PlanCall) Add(ln []byte) {
@@ -1575,26 +1571,12 @@ func (c *PlanCall) Add(ln []byte) {
 		switch {
 		case ev.Type == "assistant" && b.Type == "tool_use" && b.Name == "ExitPlanMode":
 			c.Latest = b.ID
-			if b.ID == c.ID {
-				c.noteCall(ev.Timestamp)
-			}
 			c.Closed = c.Closed || c.seen && b.ID != c.ID
 			c.seen = c.seen || b.ID == c.ID
 			c.noteProgress(ev.Timestamp)
 		case ev.Type == "user" && b.Type == "tool_result":
 			c.Closed = c.Closed || b.ToolUseID == c.ID
 		}
-	}
-}
-
-func (c *PlanCall) noteCall(raw json.RawMessage) {
-	var stamp string
-	_ = json.Unmarshal(raw, &stamp)
-	at, _ := transcriptTimeWindow(stamp)
-	if at.IsZero() {
-		c.untimedCall = true
-	} else if c.callAt.IsZero() || at.Before(c.callAt) {
-		c.callAt = at
 	}
 }
 
@@ -1641,34 +1623,6 @@ func PlanCallState(sid, id string) (open, closed bool) {
 	// Some claude runs hold the tool_use back until the dialog closes. The current hook
 	// can supply its ID, provided no intervening prompt or plan could have replaced it.
 	return haveHookTime && !progressed && status.PendingPlanID(sid) == "call:"+id, false
-}
-
-// PlanCallWrittenAfter reports whether the session's files prove that claude wrote the ExitPlanMode
-// call id after t: every record of the call is stamped later, and all the files were read whole. A
-// call that is not in them (some claude runs write it only once its dialog closes), an unstamped
-// one, or one stamped within the precision of t is not proven.
-//
-// It is what tells a plan presented again from one presented for the first time after a key, once
-// the key's own plan could not be named: the call id does not change when a plan is written again.
-func PlanCallWrittenAfter(sid, id string, t time.Time) bool {
-	if id == "" {
-		return false
-	}
-	paths, whole := everyJSONL(sid)
-	found := false
-	for _, p := range paths {
-		c := PlanCall{ID: id}
-		_, read := c.addFile(p)
-		whole = whole && read
-		if !c.seen {
-			continue
-		}
-		if c.untimedCall || !c.callAt.After(t) {
-			return false
-		}
-		found = true
-	}
-	return whole && found
 }
 
 // What PlanCallState reads of one file, and of one line in it, which is held in memory. The read goes

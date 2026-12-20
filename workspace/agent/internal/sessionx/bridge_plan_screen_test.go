@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -785,24 +787,18 @@ func TestPlanKeysWithAnUnreadableRecord(t *testing.T) {
 	}
 }
 
-// A Console key typed at a dialog whose pending record was missing went to a plan whose call id is
-// not known. A plan the transcript shows written after the key is another one, and its button
-// passes; the same call, an unstamped one, and one that is not in the transcript are not proven.
+// A Console key typed at a dialog whose pending record was missing belongs to the plan the Agent
+// last read. That plan written again passes no chat button, whatever its newer time says; another
+// plan does, and so does the same one when the key was typed in a state with no dialog.
 func TestPlanButtonAfterAKeyToADialogWithoutARecord(t *testing.T) {
-	stamped := func(id string, at time.Time) string {
-		return `{"type":"assistant","timestamp":"` + at.UTC().Format(time.RFC3339Nano) +
-			`","message":{"role":"assistant","content":[{"type":"tool_use","id":"` + id + `","name":"ExitPlanMode","input":{}}]}}` + "\n"
-	}
 	for name, c := range map[string]struct {
-		state   string
-		records func(later time.Time) []string
-		want    string
+		state string
+		again string // the call id of the plan that comes back
+		want  string
 	}{
-		"a later call":              {"permission", func(l time.Time) []string { return []string{planCall("toolu_1"), stamped("toolu_2", l)} }, planSent["approve"]},
-		"an unstamped later call":   {"permission", func(time.Time) []string { return []string{planCall("toolu_1"), planCall("toolu_2")} }, planNothingSent},
-		"a call not yet written":    {"permission", func(time.Time) []string { return []string{planCall("toolu_1")} }, planNothingSent},
-		"a call stamped earlier":    {"permission", func(l time.Time) []string { return []string{stamped("toolu_2", l.Add(-time.Hour))} }, planNothingSent},
-		"a key typed while working": {"working", func(time.Time) []string { return []string{planCall("toolu_1"), planCall("toolu_2")} }, planSent["approve"]},
+		"the same plan written again":  {"permission", "toolu_1", planNothingSent},
+		"another plan":                 {"permission", "toolu_2", planSent["approve"]},
+		"the same plan, key in a turn": {"working", "toolu_1", planSent["approve"]},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sid, _, _ := overwrittenPlan(t, c.state)
@@ -815,13 +811,44 @@ func TestPlanButtonAfterAKeyToADialogWithoutARecord(t *testing.T) {
 				t.Fatalf("the Console: %d %s, keys %q", rec.Code, rec.Body, sent())
 			}
 			time.Sleep(20 * time.Millisecond)
-			writePlanTranscript(t, sid, c.records(time.Now())...)
-			tok := raisePlan(t, sid, "# Plan", "toolu_2")
+			writePlanTranscript(t, sid, planCall("toolu_1"), planCall(c.again))
+			tok := raisePlan(t, sid, "# Plan", c.again)
 			overwritePlanState(t, sid, "permission")
 			if out := clickPlan(t, planButton("af|pl|%|planner|", "approve", tok)); out != c.want {
 				t.Errorf("the click: %q, want %q, keys %q", out, c.want, sent())
 			}
 		})
+	}
+}
+
+// What the keys are tied to is kept, in order, and not moved back by an older key.
+func TestUnnamedKeysKeepTheirPlans(t *testing.T) {
+	const sid = "unnamed-plans"
+	t.Cleanup(func() {
+		planKeysMu.Lock()
+		delete(planKeys, sid)
+		planKeysMu.Unlock()
+	})
+	now := time.Now()
+	noteUnnamedPlanKey(sid, now, "call:a")
+	noteUnnamedPlanKey(sid, now.Add(-time.Second), "call:b")
+	noteUnnamedPlanKey(sid, now.Add(time.Second), "") // a key tied to none keeps the others
+	noteUnnamedPlanKey(sid, now.Add(2*time.Second), "call:a")
+	planKeysMu.Lock()
+	got := slices.Clone(planKeys[sid].unnamedPlans)
+	at := planKeys[sid].unnamedAt
+	planKeysMu.Unlock()
+	if !slices.Equal(got, []string{"call:a", "call:b"}) || !at.Equal(now.Add(2*time.Second)) {
+		t.Errorf("plans %q, at %v", got, at)
+	}
+	for i := 0; i < 2*maxUnnamedPlans; i++ {
+		noteUnnamedPlanKey(sid, now, "call:"+strconv.Itoa(i))
+	}
+	planKeysMu.Lock()
+	n, last := len(planKeys[sid].unnamedPlans), planKeys[sid].unnamedPlans
+	planKeysMu.Unlock()
+	if n != maxUnnamedPlans || last[n-1] != "call:"+strconv.Itoa(2*maxUnnamedPlans-1) {
+		t.Errorf("%d plans kept: %q", n, last)
 	}
 }
 
@@ -1162,8 +1189,8 @@ func TestUnnamedKeyTimeOnlyMovesForward(t *testing.T) {
 		planKeysMu.Unlock()
 	})
 	later := time.Now()
-	noteUnnamedPlanKey(sid, later, false)
-	noteUnnamedPlanKey(sid, later.Add(-time.Second), false)
+	noteUnnamedPlanKey(sid, later, "")
+	noteUnnamedPlanKey(sid, later.Add(-time.Second), "")
 	planKeysMu.Lock()
 	got := planKeys[sid].unnamedAt
 	planKeysMu.Unlock()
