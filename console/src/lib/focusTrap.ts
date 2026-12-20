@@ -25,6 +25,10 @@ interface Trap {
 // Open dialogs in mount order.
 const traps: Trap[] = [];
 
+export function hasOpenDialog(): boolean {
+  return traps.length > 0;
+}
+
 // The dialog the user sees on top. A confirm's layer covers every modal whatever order they
 // mounted in (ui.css); within a layer the later mount is above.
 function topTrap(): Trap | undefined {
@@ -54,6 +58,10 @@ function focusable(root: HTMLElement): HTMLElement[] {
 // hidden control passes every attribute check and silently ignores focus(), so see that it landed.
 function focusInside(trap: Trap, options?: FocusOptions): void {
   const { container, last } = trap;
+  if (trap.locked) {
+    container.focus(options);
+    return;
+  }
   const marked = container.querySelectorAll<HTMLElement>("[data-autofocus]");
   for (const el of [last, ...marked, ...focusable(container)]) {
     if (!el || !container.contains(el) || !usable(el)) continue;
@@ -73,14 +81,15 @@ function settle(trap: Trap): void {
   if (el === trap.container || el === document.body) focusInside(trap, { preventScroll: true });
 }
 
-// Whether a key aimed at el belongs to nothing above the dialog on top: focus was lost to <body>,
-// sits in a dialog underneath, or in the page. Popovers and menus portaled to <body>, toasts and
-// overlays that call themselves dialogs are above it and keep their keys.
+// Match the surfaces layered above the backdrop in CSS. A body portal or ARIA dialog role
+// alone says nothing about paint order (the command palette sits below both dialog layers).
 function isBehind(el: Element | null, top: Trap): boolean {
   if (!el || el === document.body || el === document.documentElement) return true;
   if (top.container.contains(el)) return false;
   if (traps.some((t) => t.container.contains(el))) return true;
-  return !!document.getElementById("root")?.contains(el) && !el.closest('[role="dialog"], .ui-toasts');
+  if (el.closest(".ui-toasts, .mcp-oauth-return, body > :is(.ui-menu, .port-menu)")) return false;
+  if (el.closest("body > .mirror-lightbox.over-modal") && !top.container.closest(".ui-confirm-backdrop")) return false;
+  return true;
 }
 
 // Capture phase on document: a key aimed behind the dialog is taken before any handler there.
@@ -113,6 +122,8 @@ function onFocusBehind(e: FocusEvent): void {
  *  container itself (which therefore needs a tabindex) and goes back when the lock lifts. */
 export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, locked = false): void {
   const trapRef = useRef<Trap | null>(null);
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
   useEffect(() => {
     if (!active) return;
     const container = ref.current;
@@ -122,7 +133,7 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
       container,
       opener,
       last: opener !== container && container.contains(opener) ? opener : null,
-      locked: false,
+      locked: lockedRef.current,
       restorePending: false,
     };
     trapRef.current = trap;
@@ -214,8 +225,9 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
     }
     trap.restorePending = true;
     const el = document.activeElement;
-    // The focused control is about to be disabled, which would drop focus to <body>.
-    if (topTrap() === trap && (container.contains(el) || isBehind(el, trap))) {
+    // Park focus if the lock disables the focused control. On touch, focus outside the
+    // dialog can still be on its opener, where opening the dialog deliberately left it.
+    if (topTrap() === trap && (container.contains(el) || (!coarsePointer() && isBehind(el, trap)))) {
       container.focus({ preventScroll: true });
     }
   }, [active, locked]);

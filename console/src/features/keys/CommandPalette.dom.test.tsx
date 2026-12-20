@@ -35,6 +35,7 @@ vi.mock("../sessions/open.ts", async (orig) => ({
 }));
 
 import { CommandPalette } from "./CommandPalette.tsx";
+import { ConfirmDialog } from "../../ui/ConfirmDialog.tsx";
 import { useKeysStore } from "./store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useNotificationStore } from "../notifications/store.ts";
@@ -72,6 +73,7 @@ const titles = () => [...document.querySelectorAll(".cp-item .cp-title")].map((e
 
 function mount() {
   host = document.createElement("div");
+  host.id = "root";
   document.body.append(host);
   root = createRoot(host);
   act(() => root!.render(<CommandPalette />));
@@ -111,6 +113,24 @@ afterEach(() => {
 });
 
 describe("command palette — sessions mode", () => {
+  it("keeps Enter from running a row under a confirm and resumes after it closes", () => {
+    mount();
+    opened.length = 0;
+    act(() => root!.render(<><CommandPalette /><ConfirmDialog title="Confirm" /></>));
+    const input = document.querySelector<HTMLInputElement>(".cp-input")!;
+    const enter = () => act(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    enter();
+    expect(opened).toEqual([]);
+    expect(document.activeElement).toBe(document.querySelector(".confirm"));
+
+    act(() => root!.render(<><CommandPalette /></>));
+    enter();
+    expect(opened).toEqual(["askedLast"]);
+  });
+
   it("opens on the sessions tab, newest waiting-for-input first and stopped at the foot", () => {
     mount();
     // The first mode tab is sessions, and it is the selected one.

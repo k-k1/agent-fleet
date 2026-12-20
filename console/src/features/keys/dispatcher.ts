@@ -12,6 +12,7 @@
 import { useLayoutStore } from "../../layout/store.ts";
 import { activePane } from "../../layout/ops.ts";
 import { hasOpenOverlay } from "../../lib/escLayer.ts";
+import { hasOpenDialog } from "../../lib/focusTrap.ts";
 import { getSettings } from "../../lib/settings.ts";
 import { isMac } from "../../lib/device.ts";
 import { eventChordString, eventKeyChordString } from "../../lib/keys/chords.ts";
@@ -102,6 +103,9 @@ export function pressGatewayChord(chord: string): void {
   gatewayEntry?.(chord);
 }
 
+// Dialogs own the keyboard even when Escape cannot dismiss them.
+const shortcutsBlocked = () => hasOpenDialog() || hasOpenOverlay();
+
 export function wireKeys(): () => void {
   let leaderTimer: number | null = null;
   let whichKeyTimer: number | null = null;
@@ -127,7 +131,7 @@ export function wireKeys(): () => void {
   // its own (often via rAF, which lands after this), so calling this on a completed command is
   // safe — the command's own focus wins; a no-op command keeps its terminal focused.
   const restoreFocus = () => {
-    if (savedFocus && document.contains(savedFocus)) savedFocus.focus();
+    if (!hasOpenDialog() && savedFocus && document.contains(savedFocus)) savedFocus.focus();
     savedFocus = null;
   };
 
@@ -176,7 +180,7 @@ export function wireKeys(): () => void {
   // per-view wiring. Bails out when typing (input/terminal), during a leader sequence, or with
   // an overlay open — those keep the arrows. Returns true once it has handled + consumed.
   const maybeScrollActivePane = (e: KeyboardEvent): boolean => {
-    if (!isScrollKey(e) || e.isComposing || hasOpenOverlay()) return false;
+    if (!isScrollKey(e) || e.isComposing || shortcutsBlocked()) return false;
     if (useKeysStore.getState().leaderPending) return false;
     if (focusedKind() !== "other") return false; // an input/terminal owns its arrows
     const ap = activePane(useLayoutStore.getState().layout);
@@ -216,9 +220,13 @@ export function wireKeys(): () => void {
     const yieldKey = () => blockBrowserDefault(e, chord, LEADER, PALETTE);
 
     if (e.repeat) return yieldKey(); // never fire a shortcut on auto-repeat (a held-down key)
-    const commands = effectiveCommands();
 
     const ks = useKeysStore.getState();
+    if (hasOpenDialog() && ks.leaderPending) {
+      cancelLeader();
+      return yieldKey();
+    }
+    const commands = effectiveCommands();
 
     // --- Leader pending: the next key advances or resolves the sequence (swallowed). We
     // blurred the compose target on entry, so these keys arrive un-composed; process them
@@ -270,11 +278,14 @@ export function wireKeys(): () => void {
       return;
     }
 
+    // A modal/menu/palette owning the keyboard wins.
+    if (shortcutsBlocked()) return yieldKey();
+
     // --- Not in leader mode. While an IME is composing, defer to it — EXCEPT the leader
     // chord, which drops IME and opens command mode even mid-composition (Ctrl+K is never part of a
     // composition). Every other key flows to the IME untouched. ---
     if (composing) {
-      if (chord === LEADER && !hasOpenOverlay()) {
+      if (chord === LEADER) {
         consume(e);
         dropIME();
         enterLeader([]);
@@ -282,9 +293,6 @@ export function wireKeys(): () => void {
       }
       return yieldKey();
     }
-
-    // A modal/menu/palette owning the keyboard wins.
-    if (hasOpenOverlay()) return yieldKey();
 
     const ctx = buildContext();
 
@@ -342,7 +350,7 @@ export function wireKeys(): () => void {
   };
 
   const runGateway = (chord: string) => {
-    if (hasOpenOverlay() || useKeysStore.getState().leaderPending) return;
+    if (shortcutsBlocked() || useKeysStore.getState().leaderPending) return;
     if (chord === boundChord(APP_LEADER)) {
       dropIME();
       enterLeader([]);

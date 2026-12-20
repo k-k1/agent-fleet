@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../lib/device.ts", async (orig) => ({ ...(await orig<object>()), coarsePointer: () => false }));
 
 import { act, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { ConfirmProvider } from "./ConfirmProvider.tsx";
@@ -48,9 +49,12 @@ const page = (
     <div className="ui-toasts">
       <button id="toast">toast</button>
     </div>
-    <div role="dialog">
-      <button id="popover">popover</button>
-    </div>
+    {createPortal(
+      <div className="ui-menu" role="menu">
+        <button id="menu">menu</button>
+      </div>,
+      document.body,
+    )}
   </>
 );
 
@@ -191,7 +195,7 @@ describe("a locked Modal keeps the keyboard", () => {
 
   it("leaves the keys of toasts and overlays above it alone", async () => {
     await render(<Single locked />);
-    for (const id of ["toast", "popover"]) {
+    for (const id of ["toast", "menu"]) {
       await focus(byId(id));
       expect(press("Enter")).toBe(false);
       expect(press("Tab")).toBe(false);
@@ -366,7 +370,101 @@ describe("a locked dialog stacked on another", () => {
   });
 });
 
+describe("foreground layers outside the focus trap", () => {
+  it("lets the port menu and MCP authorization result keep their keys over a confirm", async () => {
+    await render(
+      <>
+        <div className="mcp-oauth-return" role="dialog">
+          <button id="oauth">close tab</button>
+        </div>
+        {createPortal(
+          <div className="port-menu" role="menu">
+            <button id="port">open port</button>
+          </div>,
+          document.body,
+        )}
+        <ConfirmDialog title="c" busy />
+      </>,
+    );
+    for (const id of ["oauth", "port"]) {
+      await focus(byId(id));
+      for (const key of ["Tab", "Enter", " "]) expect(press(key)).toBe(false);
+      expect(document.activeElement).toBe(byId(id));
+    }
+  });
+
+  it("blocks a menu inside the page behind the backdrop", async () => {
+    await render(
+      <>
+        <div className="ui-menu" role="menu">
+          <button id="inline-menu">menu item</button>
+        </div>
+        <ConfirmDialog title="c" busy />
+      </>,
+    );
+    await focus(byId("inline-menu"));
+    expect(press("Enter")).toBe(true);
+    expect(document.activeElement).toBe(document.querySelector(".confirm"));
+  });
+
+  it("lets a lightbox above a modal keep its keys until a confirm covers it", async () => {
+    const ui = (confirm: boolean) => (
+      <>
+        <Modal title="m" lockClose backClose={false} />
+        {createPortal(
+          <div className="mirror-lightbox over-modal">
+            <button id="lightbox">close lightbox</button>
+          </div>,
+          document.body,
+        )}
+        {confirm && <ConfirmDialog title="c" busy />}
+      </>
+    );
+    await render(ui(false));
+    const button = byId("lightbox");
+    await focus(button);
+    for (const key of ["Tab", "Enter", " "]) expect(press(key)).toBe(false);
+    expect(document.activeElement).toBe(button);
+
+    await render(ui(true));
+    for (const key of ["Tab", "Enter", " "]) {
+      await focus(button);
+      expect(press(key)).toBe(true);
+      expect(document.activeElement).toBe(document.querySelector(".confirm"));
+    }
+  });
+});
+
 describe("a busy ConfirmDialog", () => {
+  it("returns late focus from the modal behind it to the box, even with a link", async () => {
+    await render(
+      <>
+        <Modal title="lower" backClose={false}>
+          <div className="ui-modal-body">
+            <input id="lower" />
+          </div>
+        </Modal>
+        <ConfirmDialog title="c" busy>
+          <a href="https://example.com/" id="more">more</a>
+        </ConfirmDialog>
+      </>,
+    );
+    await focus(byId("lower"));
+    expect(document.activeElement).toBe(panelOf("more"));
+  });
+
+  it("gives the confirm button initial focus after unlocking a confirm mounted busy", async () => {
+    const ui = (busy: boolean) => (
+      <ConfirmDialog title="c" busy={busy}>
+        <a href="https://example.com/" id="more">more</a>
+      </ConfirmDialog>
+    );
+    await render(ui(true));
+    expect(document.activeElement).toBe(panelOf("more"));
+    await render(ui(false));
+    expect(document.activeElement).toBe(document.querySelector("button[data-autofocus]"));
+  });
+
   it("keeps Tab and Enter off a link in its text", async () => {
     await render(
       <ConfirmDialog title="c" busy>
