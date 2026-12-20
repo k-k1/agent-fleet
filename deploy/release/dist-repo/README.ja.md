@@ -209,6 +209,8 @@ rm -rf ~/.local/opt/agent-fleet
 |---|---|---|
 | `v<版>` | `agent-fleet-<版>.tar.gz`（compose バンドル）/ `agent-fleet-native-<版>-linux-{amd64,arm64}.tar.gz`（native）/ `agent-fleet-rootfs-<r>-linux-{amd64,arm64}.tar.zst`（workspace rootfs）/ `SHA256SUMS` | リリース本体。コンテナイメージはここではなく GHCR |
 | `rootfs-<r>` | `agent-fleet-rootfs-<r>-linux-amd64.tar.zst` | 過去のリリースのみ: rootfs を別 tag で公開しており、それらの版は今もそこを参照します |
+| `ssh-helper-v<semver>` | `af-ssh-helper_<semver>_{linux,darwin,windows}_{amd64,arm64}` / `install.sh` / `install.ps1` / 署名付き `manifest.json` / `SHA256SUMS` | Workspace SSH のヘルパー。本体とは別のスケジュールでリリースします |
+| `ssh-helper-channel` | 最新の安定版ヘルパーのインストーラーと署名付きマニフェスト | プレリリース: ヘルパーのインストーラーと `af-ssh-helper update` が読む固定のチャンネルアドレス |
 
 rootfs は native 版が初回起動時に取得するもので、**単体では使いません**（native tar 内の
 `rootfs.json` が URL・版・sha256 を指定）。`<r>` は内容ハッシュで、展開済みの rootfs は
@@ -247,6 +249,9 @@ Agent Fleet は、Claude Code、Codex、GitHub Copilot などのコーディン�
 MCP カタログが有効なら、メンバーは **設定 → MCP サーバー（セッションで使う）**でサーバーを探し、
 mcporigin の判定バッジを確認して追加できます。テナント管理者は、メンバーが追加できる範囲を決め、
 おすすめリストを適用し、サーバーを配布できます。[MCP カタログから追加する](https://github.com/k-k1/agent-fleet/blob/main/guide/user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)
+
+デプロイメントとテナントで Workspace SSH（プレビュー）を有効にすると、メンバーは小さな `af-ssh-helper` を使い、
+デプロイメントの HTTPS アドレス経由で、`ssh`・`sftp`・デスクトップのエージェントアプリから自分のワークスペースに接続できます。[Workspace SSH ガイド](https://github.com/k-k1/agent-fleet/blob/main/guide/user/workspace/ssh.ja.md)
 
 ## エージェント種別ごとの機能対応
 

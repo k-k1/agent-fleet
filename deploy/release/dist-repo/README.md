@@ -229,6 +229,8 @@ rm -rf ~/.local/opt/agent-fleet
 |---|---|---|
 | `v<version>` | `agent-fleet-<version>.tar.gz` (compose bundle) / `agent-fleet-native-<version>-linux-{amd64,arm64}.tar.gz` (native) / `agent-fleet-rootfs-<r>-linux-{amd64,arm64}.tar.zst` (workspace rootfs) / `SHA256SUMS` | the release. Container images are on GHCR, not here |
 | `rootfs-<r>` | `agent-fleet-rootfs-<r>-linux-amd64.tar.zst` | older releases only: their rootfs was published under its own tag, which they keep pointing at |
+| `ssh-helper-v<semver>` | `af-ssh-helper_<semver>_{linux,darwin,windows}_{amd64,arm64}` / `install.sh` / `install.ps1` / signed `manifest.json` / `SHA256SUMS` | the Workspace SSH helper, released on its own schedule |
+| `ssh-helper-channel` | the newest stable helper's installers and signed manifest | pre-release: the fixed channel address the helper's installers and `af-ssh-helper update` read |
 
 The rootfs is what the native edition downloads on first start; it is **not for
 standalone use** (`rootfs.json` inside the native tar pins its URL, version and
@@ -271,6 +273,10 @@ When the MCP catalog is enabled, members can find and add servers under
 **Settings → MCP servers (used by sessions)** and see mcporigin's verdict on each server's operator.
 Tenant administrators can set member add policy, feature servers and distribute
 servers to the tenant. [MCP catalog guide](https://github.com/k-k1/agent-fleet/blob/main/guide/user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)
+
+When the deployment and the tenant turn on Workspace SSH (preview), members connect to their own
+workspace with `ssh`, `sftp` or a desktop agent app through the small `af-ssh-helper`, over the
+deployment's HTTPS address. [Workspace SSH guide](https://github.com/k-k1/agent-fleet/blob/main/guide/user/workspace/ssh.md)
 
 ## Which agent does what
 

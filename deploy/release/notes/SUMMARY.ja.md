@@ -12,6 +12,33 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.59.0](0.59.0.ja.md) — 2026-12-19
+
+**CLI ピン** — Claude Code 2.1.353 / OpenCode 2.6.5 / Codex 0.179.0 / Copilot 1.0.129 / Antigravity 1.6.1 / Kiro 3.13.0 / Muse 1.5.1-R11278.1
+
+**New / Improved**
+
+- **[SSH]** Workspace SSH（プレビュー）：`af-ssh-helper` を使い、HTTPS 経由で `ssh`・`sftp`・デスクトップのエージェントアプリからワークスペースに接続。デプロイメントとテナントのスイッチで有効化 ([#6183](https://github.com/k-k1/agent-fleet/issues/6183), [#6543](https://github.com/k-k1/agent-fleet/issues/6543), [#6544](https://github.com/k-k1/agent-fleet/issues/6544), [#6545](https://github.com/k-k1/agent-fleet/issues/6545), [#6551](https://github.com/k-k1/agent-fleet/issues/6551), [#6564](https://github.com/k-k1/agent-fleet/issues/6564))
+- **[SSH]** ヘルパーのインストールコマンドとサインイン済み端末を表示する設定タブと、ヘルパー独自のリリース ([#6546](https://github.com/k-k1/agent-fleet/issues/6546), [#6624](https://github.com/k-k1/agent-fleet/issues/6624), [#6561](https://github.com/k-k1/agent-fleet/issues/6561), [#6562](https://github.com/k-k1/agent-fleet/issues/6562), [#6593](https://github.com/k-k1/agent-fleet/issues/6593))
+- **[ウォッチ]** GitHub・Bitbucket Cloud・Jira Cloud のサーバーエラーに、回復を待つ `status` ウォッチを案内 ([#5209](https://github.com/k-k1/agent-fleet/issues/5209), [#6532](https://github.com/k-k1/agent-fleet/issues/6532))
+- **[モデルアクセス]** 提供の経路の予算を使い切ってエージェントが使えなくなった理由を、選べるすべての場所で表示 ([#6333](https://github.com/k-k1/agent-fleet/issues/6333), [#6428](https://github.com/k-k1/agent-fleet/issues/6428), [#6436](https://github.com/k-k1/agent-fleet/issues/6436))
+- **[一覧]** 判断のあとにプルリクエストが更新されると、マージ待ちのカードをレーンから外す ([#6078](https://github.com/k-k1/agent-fleet/issues/6078))
+- **[ワークツリー]** LFS のオブジェクトを一部ダウンロードできなくても、ポインターのままワークツリーを作成 ([#6041](https://github.com/k-k1/agent-fleet/issues/6041))
+
+**Fixed**
+
+- **[チャット連携]** 計画のボタンは自分の計画だけを決め、却下で承認せず、却下直後の返信も届く ([#6454](https://github.com/k-k1/agent-fleet/issues/6454), [#6462](https://github.com/k-k1/agent-fleet/issues/6462), [#6483](https://github.com/k-k1/agent-fleet/issues/6483))
+- **[claude]** ログインの更新中にセッションを停止してもワークスペースがサインアウトしない ([#6442](https://github.com/k-k1/agent-fleet/issues/6442), [#6447](https://github.com/k-k1/agent-fleet/issues/6447))
+- **[ターミナル]** 失われることがあった OpenCode・Copilot・Kiro への送信を、届けるか理由を添えて拒否 ([#6398](https://github.com/k-k1/agent-fleet/issues/6398), [#6432](https://github.com/k-k1/agent-fleet/issues/6432), [#6412](https://github.com/k-k1/agent-fleet/issues/6412), [#6455](https://github.com/k-k1/agent-fleet/issues/6455), [#6456](https://github.com/k-k1/agent-fleet/issues/6456), [#6408](https://github.com/k-k1/agent-fleet/issues/6408), [#6400](https://github.com/k-k1/agent-fleet/issues/6400), [#6431](https://github.com/k-k1/agent-fleet/issues/6431), [#6409](https://github.com/k-k1/agent-fleet/issues/6409))
+- **[opencode]** 遅れて現れたサブエージェントのターンを一度だけ数える ([#6413](https://github.com/k-k1/agent-fleet/issues/6413), [#6438](https://github.com/k-k1/agent-fleet/issues/6438))
+- **[モデルアクセス]** 経路を制限しているときのエージェントの選択は実行できるものだけを出し、壊れた保存済みのデフォルトを指摘 ([#6436](https://github.com/k-k1/agent-fleet/issues/6436), [#6449](https://github.com/k-k1/agent-fleet/issues/6449), [#6510](https://github.com/k-k1/agent-fleet/issues/6510))
+- **[課題管理]** 承認待ちのワークフローを失敗と扱わず、実行中のチェックを数え、GitLab／Gitea のレビューで未取得のブランチも表示 ([#6460](https://github.com/k-k1/agent-fleet/issues/6460), [#6401](https://github.com/k-k1/agent-fleet/issues/6401), [#6402](https://github.com/k-k1/agent-fleet/issues/6402), [#6394](https://github.com/k-k1/agent-fleet/issues/6394))
+- **[スケジュール]** 古い画面からの保存を拒否し、遅い再読み込みで行の操作が元に戻って見えない ([#5492](https://github.com/k-k1/agent-fleet/issues/5492), [#4920](https://github.com/k-k1/agent-fleet/issues/4920))
+- **[メモ]** 入力欄の画像がほかの場所での片付けで消えず、テナントごとに保持 ([#5013](https://github.com/k-k1/agent-fleet/issues/5013), [#6468](https://github.com/k-k1/agent-fleet/issues/6468), [#6470](https://github.com/k-k1/agent-fleet/issues/6470), [#6503](https://github.com/k-k1/agent-fleet/issues/6503))
+- **[クリーンアップ]** Git や SVN の状態を読めなかった作業コピーを安全と扱わず、フォルダ名に `@` があっても SVN が動く ([#4874](https://github.com/k-k1/agent-fleet/issues/4874), [#6469](https://github.com/k-k1/agent-fleet/issues/6469), [#6481](https://github.com/k-k1/agent-fleet/issues/6481))
+- **[セッション]** 予約済みの再開の前にアーカイブせず、絞り込みで無関係の実行にチェックを入れず、移動した自動実行を表示し続ける ([#5483](https://github.com/k-k1/agent-fleet/issues/5483), [#5729](https://github.com/k-k1/agent-fleet/issues/5729), [#5433](https://github.com/k-k1/agent-fleet/issues/5433))
+- **[Console]** Bitbucket のクローズを取りこぼさず、処理中のダイアログにフォーカスを留め、返信の候補チップから Tab で進める ([#5977](https://github.com/k-k1/agent-fleet/issues/5977), [#5582](https://github.com/k-k1/agent-fleet/issues/5582), [#6323](https://github.com/k-k1/agent-fleet/issues/6323))
+
 ## [0.58.0](0.58.0.ja.md) — 2026-12-16
 
 **CLI ピン** — Claude Code 2.1.348 / Codex 0.178.0 / Copilot 1.0.127 / Antigravity 1.5.32 / Cursor 2026.12.15-99da7c2 / Kiro 3.11.0 / rtk 1.4.0

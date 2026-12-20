@@ -31,7 +31,7 @@ When either is missing, the Control Plane serves no SSH route: every SSH address
 | Docker Compose | Remove the comment from `AF_SSH=1` in `.env` and recreate the Control Plane with `docker compose up -d`. The public URL must be an `https` address, so the Control Plane has to sit behind a TLS proxy. |
 | AWS EC2 single | Set `AF_SSH=1` in the `.env` on the instance (`/srv/agent-fleet/current/.env`) as for Docker Compose; the template has no parameter for it. The public URL is `https://<Fqdn>` there. |
 | Kubernetes | Remove the comment from `AF_SSH=1` in the overlay's `cp.env` then apply the overlay again with `kubectl apply -k <overlay>` and wait for the rollout (a restart alone keeps the old `cp.env`). |
-| Native package | Export `AF_SSH=1` in the environment of the `af` launcher. |
+| Native package | Export `AF_SSH=1` in the environment of the `af` launcher. The public URL (`PUBLIC_BASE_URL`) must be an `https` address, so put the Control Plane behind a TLS proxy; the default localhost address does not serve SSH. |
 
 Two optional Control Plane settings, `AF_SSH_HELPER_MIN` and `AF_SSH_HELPER_LATEST`, are empty unless you set them, and normally you set neither. Where each deployment takes them (on ECS, the `SshHelperMin` and `SshHelperLatest` parameters) and when to raise the minimum is in [Serve and update the SSH helper](../run/ssh-helper.md#tell-agent-fleet-which-helper-versions-to-accept).
 

@@ -172,6 +172,7 @@ Opening the detail of a pull request, or of a GitLab merge request, fetches fres
 - If a fetch fails, press **"Try again"**.
 - Data fetched in the detail view also updates CI/conflict marks in the issue list and the PR chip on session rows.
 - GitHub Actions workflows that wait for a maintainer's approval, as on a pull request from a fork, show on the CI row as **awaiting workflow approval**, not as failing. Approve them on GitHub.
+- When some checks fail while others are still running, the CI row says so, for example "2 of 5 failing, 1 still running".
 - While CI is running or awaiting approval, an open detail view auto-refreshes for roughly 3.5 minutes, after which the CI row offers **"Check again"**.
 - Read code diffs and review comments on the provider using **"Open in GitHub"** or **"Open in Bitbucket"**.
 
@@ -195,11 +196,13 @@ GitHub and Bitbucket pull requests that the connection has permission to merge d
 
 ### Start a review
 
-**"Review this pull request"** is collapsed by default. Expand it and press **"Start review"** to launch a review session.
+**"Review this pull request"** (**"Review this merge request"** on GitLab) is collapsed by default. Expand it and press **"Start review"** to launch a review session.
 
 - The new worktree checks out the pull request's head branch instead of cutting a new branch.
 - The initial prompt requests a code review rather than an implementation plan.
 - If a worktree for that branch already exists, it is preselected by default.
+- A source branch this clone has not fetched yet is still listed, marked **"not in this clone yet"**.
+- If the request could not be read live, the panel says why.
 
 ## Open from an issue number in the conversation
 
@@ -238,7 +241,7 @@ The button is shown only when the connection is verified to allow merging.
 
 ### The Merge button cannot be pressed
 
-The reason is displayed beside the button.
+The reason is displayed on its own line above the buttons.
 
 | Reason | Resolution |
 |---|---|
@@ -248,6 +251,7 @@ The reason is displayed beside the button.
 | Conflicts must be resolved first | Resolve merge conflicts. |
 | Some checks are failing | Fix failing checks. |
 | Checks are still running | Wait for checks to finish, then reopen the detail view. |
+| Workflows are waiting for approval | Approve the waiting GitHub Actions workflows on GitHub, then reopen the detail view. |
 | A draft cannot be merged | Mark the pull request ready for review. |
 | GitHub has not decided yet / Bitbucket has not decided yet / GitLab has not decided yet | Wait briefly and reopen the detail view. |
 | GitLab or Gitea / Forgejo does not say this can be merged | It has conflicts, is still being checked, or the checks of its latest commit could not be read. Reopen the detail view after a moment, or look at its page. |

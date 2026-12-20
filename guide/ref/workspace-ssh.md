@@ -156,5 +156,4 @@ The same section starts with "**Install the helper**": a tab for macOS / Linux a
 ## Not built
 
 - There is no Console action to approve or rotate a held workspace host key, and none for the idle-stop hold label (#6579).
-- Helper releases depend on the first tagged release of the helper (#6561).
 - Port forwarding and VS Code Remote - SSH are stage 2.

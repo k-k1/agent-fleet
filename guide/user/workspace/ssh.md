@@ -24,7 +24,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 - Your own computer has the OpenSSH client, version 8.5 or newer. Check with `ssh -V`. Windows 10 and 11 ship it as the optional feature "OpenSSH Client".
 - Your computer has a web browser, and you run the commands on that same computer. A computer that other people share, and one without a browser, are not supported.
 - You know the address of your Agent Fleet, the one you open the Console on. The examples use `https://af.example.com`.
-- You have the install command for the helper. The Console shows it for your computer's system, under Settings → Outside access → Workspace SSH, "**Install the helper**"; that tab is absent when the deployment does not serve Workspace SSH. The command contains the address of the helper's release channel, which is different for every deployment that mirrors the files. The helper has its own releases, and the install command works only once the first stable one has been published. If the Console does not show the tab, or your administrator has no release for you yet, Workspace SSH is not ready for members.
+- You have the install command for the helper. The Console shows it for your computer's system, under Settings → Outside access → Workspace SSH, "**Install the helper**"; that tab is absent when the deployment does not serve Workspace SSH. The command contains the address of the helper's release channel, which is different for every deployment that mirrors the files. The helper has its own releases. If the Console does not show the tab, Workspace SSH is not ready for members.
 
 ## Step by step
 

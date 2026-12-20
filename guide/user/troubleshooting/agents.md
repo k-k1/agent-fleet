@@ -85,6 +85,13 @@ A Terminal (CLI) Copilot session has no working sign-in, or could not load its m
 
 Check the GitHub connection ([Connect GitHub Copilot](../agents/copilot.md)) and the account's Copilot plan, then stop and resume the session: a running session does not recover when the connection does. Running `/login` in the terminal also works. After `Failed to load models`, the last prompt may be left in the terminal's input box.
 
+## A send says the CLI is still starting, or the prompt may still be in the input box
+
+A Terminal (CLI) session refuses a send it cannot deliver instead of leaving it behind.
+
+- **"The CLI is still starting, or has no model provider, so nothing was sent."** The CLI was not ready to take a prompt, for example while Copilot is still loading. Nothing was typed into the terminal, so send the message again in a moment.
+- **"The CLI did not take the prompt, and it may still be in the terminal's input box."** Open the session's terminal and submit or clear the text there. Sending it again from the Console can run it twice.
+
 ## An opencode session stays "working" and nothing comes back
 
 Check above the conversation for the banner **"The provider returned an error and the agent is retrying (attempt N): …"**. `opencode` is retrying a provider error; see [Connect OpenCode](../agents/opencode.md#the-provider-returned-an-error-and-the-agent-is-retrying-appears) for causes and fixes.

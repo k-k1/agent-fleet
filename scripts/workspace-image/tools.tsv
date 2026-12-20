@@ -29,6 +29,7 @@ muse	agent	muse	Muse Code (`muse`)	https://dev.meta.ai/	vendor	https://dev.meta.
 git	util		Git	https://git-scm.com/	GPL-2.0-only	https://github.com/git/git/blob/master/COPYING	apt:git	Version control with sign-in from the Git hosting connection	バージョン管理（Git ホスティング接続によるサインイン）
 git-lfs	util		Git LFS	https://git-lfs.com/	MIT	https://github.com/git-lfs/git-lfs/blob/main/LICENSE.md	apt:git-lfs	Large files in Git repositories	Git リポジトリ内の大容量ファイルの管理
 delta	util		delta	https://github.com/dandavison/delta	MIT	https://github.com/dandavison/delta/blob/main/LICENSE	apt:git-delta	Pager for readable diffs	差分を見やすく表示するページャー
+openssh	util		OpenSSH	https://www.openssh.com/	BSD	https://github.com/openssh/openssh-portable/blob/master/LICENCE	apt:openssh-server	SSH client, and the server and SFTP server for Workspace SSH (started only when the deployment turns it on)	SSH クライアントと、Workspace SSH 用のサーバー・SFTP サーバー（デプロイメントが有効にしたときだけ起動）
 tmux	util		tmux	https://github.com/tmux/tmux	ISC	https://github.com/tmux/tmux/blob/master/COPYING	apt:tmux	Terminal multiplexer	ターミナルマルチプレクサー
 vim	util		Vim	https://www.vim.org/	Vim	https://github.com/vim/vim/blob/master/LICENSE	apt:vim	Text editor	テキストエディター
 ripgrep	util		ripgrep (`rg`)	https://github.com/BurntSushi/ripgrep	Unlicense OR MIT	https://github.com/BurntSushi/ripgrep/blob/master/COPYING	apt:ripgrep	Fast file content search	ファイルの内容の高速検索
