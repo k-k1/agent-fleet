@@ -22,6 +22,7 @@ import {
   linkDone,
   linkPRState,
   prChecks,
+  prChecksWordKey,
   prFlags,
   prItemOf,
   prStateKey,
@@ -72,7 +73,7 @@ export function SessionLinks({ s, running, onTidy }: { s: Session; running: bool
         const title = tr(prRef ? "srow.pr_title" : pr.provider === "gitlab" ? "srow.pr_title_gitlab" : "srow.pr_title_gitea", {
           n: pr.number,
           state: tr(`srow.pr_state.${key}`),
-          checks: (ci ? tr(`srow.pr_checks.${ci}`) : "") + flags.map((f) => tr(`srow.pr_flag.${f}`)).join(""),
+          checks: (ci ? tr(prChecksWordKey(pr, ci)) : "") + flags.map((f) => tr(`srow.pr_flag.${f}`)).join(""),
         });
         const body = (
           <>

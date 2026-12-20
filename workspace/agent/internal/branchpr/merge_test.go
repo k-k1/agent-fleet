@@ -109,6 +109,33 @@ func TestDisplayHonoursWhatWasActuallyRead(t *testing.T) {
 	}
 }
 
+// A panel read that found every pending check held for approval makes the chip say so; the next
+// read replaces it, and a result that is not pending never carries it.
+func TestDisplayShowsChecksHeldForApprovalOnlyWhilePending(t *testing.T) {
+	c, t0 := heldPR()
+	read := func(i int, r Read) *PR {
+		r.At, r.State, r.Head, r.ChecksRead = t0.Add(time.Duration(i)*time.Second), "open", "abc1234def", true
+		c.NoteRead("o/r", 7, r)
+		return shown(c)
+	}
+	if got := read(1, Read{Checks: "pending", ChecksPending: true, ChecksHeld: true}); got.Checks != "pending" || !got.AwaitingApproval {
+		t.Errorf("held read: %+v", got)
+	}
+	if got := read(2, Read{Checks: "pending", ChecksPending: true}); got.AwaitingApproval {
+		t.Errorf("a later read with a run going kept the wait: %+v", got)
+	}
+	if got := read(3, Read{Checks: "success", ChecksHeld: true}); got.AwaitingApproval {
+		t.Errorf("a result that is not pending showed a wait: %+v", got)
+	}
+	// A newer panel read that did not read CI replaces the held one: the chip falls back to the
+	// list's answer, which cannot tell a held workflow from a running one.
+	read(4, Read{Checks: "pending", ChecksPending: true, ChecksHeld: true})
+	c.NoteRead("o/r", 7, Read{At: t0.Add(5 * time.Second), State: "open", Head: "abc1234def", Title: "t"})
+	if got := shown(c); got.AwaitingApproval || got.Checks != "pending" {
+		t.Errorf("an unread CI kept the wait: %+v", got)
+	}
+}
+
 // CI and conflict belong to a commit: they are shown only when both sides name the same one.
 func TestDisplayWithholdsChecksOfAnotherOrUnknownHeadAndOfAClosedPR(t *testing.T) {
 	c, t0 := heldPR()

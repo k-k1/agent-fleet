@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"context"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -814,14 +815,14 @@ func TestPendingPlanUnreadable(t *testing.T) {
 	if ok, _ := claimChatPlanKey(ctx, sid, "call:a"); !ok {
 		t.Fatal("no claim")
 	}
-	here := func() bool { return false }
+	here := func(context.Context) bool { return false }
 	writePlanTranscript(t, sid, planCall("a"))
 	for id, want := range map[string]bool{"call:a": true, unknownPlan: true, "": true, "call:b": false} {
 		if got := chatKeyStillOut(ctx, sid, id, here); got != want {
 			t.Errorf("for the pending plan %q: %v, want %v", id, got, want)
 		}
 	}
-	if chatKeyStillOut(ctx, sid, "call:a", func() bool { return true }) {
+	if chatKeyStillOut(ctx, sid, "call:a", func(context.Context) bool { return true }) {
 		t.Error("keys for another pane are held")
 	}
 	// It is the plan of the chat's key that has to be closed, and then the key is forgotten.
@@ -922,5 +923,352 @@ func TestPlanButtonInASplitWindow(t *testing.T) {
 	sent := tmuxScreen{screen: livePlanDialog(t), split: true}.install(t)
 	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] || len(sent()) != 1 || sent()[0] != "%3 Enter" {
 		t.Fatalf("%q, keys %q", out, sent())
+	}
+}
+
+// A stop goes to the active pane. One for a pane beside the launched one says nothing about the plan
+// in the launched pane, so the chat can still decide it; a stop for the launched pane itself counts.
+func TestPlanButtonAfterAStopForAnotherPane(t *testing.T) {
+	for name, c := range map[string]struct {
+		split   bool
+		stopped string // where the stop went
+		out     string
+		keys    int
+	}{
+		"another pane":  {true, "%9 Escape", planSent["approve"], 2},
+		"launched pane": {false, "%3 Escape", planNothingSent, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, button, tok := overwrittenPlan(t, "permission")
+			sent := tmuxScreen{screen: livePlanDialog(t), split: c.split}.install(t)
+			if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 || sent()[0] != c.stopped {
+				t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+			}
+			if out := clickPlan(t, planButton(button, "approve", tok)); out != c.out || len(sent()) != c.keys {
+				t.Errorf("the click: %q, keys %q", out, sent())
+			}
+		})
+	}
+}
+
+// A stop for another pane is no key for the plan, also while the plan's record is not yet on file: a
+// record written before the stop but published after it is the launched plan's still.
+func TestPlanButtonAfterAStopForAnotherPaneBeforeTheRecordIsPublished(t *testing.T) {
+	for name, split := range map[string]bool{"another pane": true, "launched pane": false} {
+		t.Run(name, func(t *testing.T) {
+			sid, button, tok := overwrittenPlan(t, "permission")
+			record := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
+			aside := record + ".aside"
+			if err := os.Rename(record, aside); err != nil { // the mtime stays with the file
+				t.Fatal(err)
+			}
+			sent := tmuxScreen{screen: livePlanDialog(t), split: split}.install(t)
+			if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
+				t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+			}
+			if err := os.Rename(aside, record); err != nil {
+				t.Fatal(err)
+			}
+			want, keys := planSent["approve"], 2
+			if !split {
+				want, keys = planNothingSent, 1
+			}
+			if out := clickPlan(t, planButton(button, "approve", tok)); out != want || len(sent()) != keys {
+				t.Errorf("the click: %q, keys %q", out, sent())
+			}
+		})
+	}
+}
+
+// The disk reads and the pane lookup of a stop's note share one deadline, so that a stop holds the
+// terminal for no more than planNoteWait for them.
+func TestStopNoteSharesOneDeadline(t *testing.T) {
+	sid, _, _ := overwrittenPlan(t, "permission")
+	path := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
+	_ = os.Remove(path)
+	if err := syscall.Mkfifo(path, 0o600); err != nil { // the record read hangs
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() {
+		for i := 0; i < 20; i++ {
+			if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				f.Close()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	defer release()
+	sent := tmuxScreen{screen: livePlanDialog(t), panes: "exec sleep 20"}.install(t)
+	start := time.Now()
+	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
+		t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+	}
+	if took := time.Since(start); took > planNoteWait+300*time.Millisecond {
+		t.Errorf("the stop took %v, more than one deadline of %v", took, planNoteWait)
+	}
+}
+
+// What a stop waits for of its pane lookup ends with the deadline, also when tmux's child keeps the
+// output pipe open after the client is killed.
+func TestStopDoesNotWaitForAPaneLookupPastTheDeadline(t *testing.T) {
+	_, _, _ = overwrittenPlan(t, "permission")
+	sent := tmuxScreen{screen: livePlanDialog(t), panes: "sleep 20 & exec sleep 20"}.install(t)
+	start := time.Now()
+	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
+		t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+	}
+	if took := time.Since(start); took > planNoteWait/4+500*time.Millisecond {
+		t.Errorf("the stop took %v", took)
+	}
+}
+
+// The context a note gives its lookup ends within planNoteWait, and the stop's lookup is bounded
+// again to a part of what is left of it.
+func TestNoteDeadlinesReachTheLookup(t *testing.T) {
+	_, _, _ = overwrittenPlan(t, "permission")
+	meta, _ := session.ReadMeta("planner")
+	type seen struct{ entered, deadline time.Time } // what one call of the lookup was given
+	got := make(chan seen, 4)
+	look := func(ctx context.Context) bool {
+		d, _ := ctx.Deadline()
+		select {
+		case got <- seen{time.Now(), d}:
+		default:
+		}
+		return false
+	}
+	next := func(what string) seen {
+		t.Helper()
+		select {
+		case s := <-got:
+			return s
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the lookup was not reached", what)
+			return seen{}
+		}
+	}
+	const slack = 50 * time.Millisecond
+	noteWaitingPlanKey(meta, look, true)
+	if s := next("the note"); s.deadline.Sub(s.entered) > planNoteWait+slack {
+		t.Errorf("the note gave its lookup %v, more than %v", s.deadline.Sub(s.entered), planNoteWait)
+	}
+	noteWaitingPlanKey(meta, boundedLookup(look), true)
+	if s := next("the stop"); s.deadline.Sub(s.entered) > planNoteWait/4+slack {
+		t.Errorf("the stop gave its lookup %v, more than %v", s.deadline.Sub(s.entered), planNoteWait/4)
+	}
+	outer, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	od, _ := outer.Deadline()
+	boundedLookup(look)(outer)
+	if s := next("a short context"); s.deadline.After(od) {
+		t.Errorf("the lookup was given more time than the context it came from")
+	}
+}
+
+// A pane lookup that answers late, still within raw keys' own window, is used for them: the plan
+// that was published while they were typed is not theirs when they went to another pane.
+func TestPlanButtonAfterKeysForAnotherPaneWithASlowLookup(t *testing.T) {
+	sid, button, tok := overwrittenPlan(t, "permission")
+	record := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
+	aside := record + ".aside"
+	if err := os.Rename(record, aside); err != nil {
+		t.Fatal(err)
+	}
+	publish := "[ ! -e " + aside + " ] || { mv " + aside + " " + record + "; touch " + record + "; }"
+	sent := tmuxScreen{screen: livePlanDialog(t), split: true, panes: "sleep 0.5; cat launched", send: publish}.install(t)
+	if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 || sent()[0] != "%9 Enter" {
+		t.Fatalf("the Console: %d %s, keys %q", rec.Code, rec.Body, sent())
+	}
+	sent = tmuxScreen{screen: livePlanDialog(t), split: true}.install(t)
+	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] || len(sent()) != 1 {
+		t.Errorf("the click: %q, keys %q", out, sent())
+	}
+}
+
+// A result that arrives together with the deadline is a given-up one: it is taken back in its slot.
+func TestSettleIOWithTheResultAndTheDeadlineTogether(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		res, kept := make(chan int, 1), make(chan bool, 1)
+		res <- 1
+		if _, ok := settleIO(ctx, res, kept); ok || <-kept {
+			t.Fatalf("round %d: a result that came with the deadline was kept", i)
+		}
+	}
+	res, kept := make(chan int, 1), make(chan bool, 1)
+	res <- 1
+	if v, ok := settleIO(t.Context(), res, kept); !ok || v != 1 || !<-kept {
+		t.Error("a result in time was not kept")
+	}
+}
+
+// Keys with no record on file mark the next plan by the time of the latest of them, whichever is
+// noted last.
+func TestUnnamedKeyTimeOnlyMovesForward(t *testing.T) {
+	const sid = "unnamed-time"
+	t.Cleanup(func() {
+		planKeysMu.Lock()
+		delete(planKeys, sid)
+		planKeysMu.Unlock()
+	})
+	later := time.Now()
+	noteUnnamedPlanKey(sid, later)
+	noteUnnamedPlanKey(sid, later.Add(-time.Second))
+	planKeysMu.Lock()
+	got := planKeys[sid].unnamedAt
+	planKeysMu.Unlock()
+	if !got.Equal(later) {
+		t.Errorf("unnamedAt %v, want %v", got, later)
+	}
+}
+
+// A pane lookup that hangs takes only a part of a stop's deadline: the stop still counts against the
+// plan that waits, and that is on disk, for an Agent that restarts.
+func TestStopNoteIsRecordedWhenThePaneLookupHangs(t *testing.T) {
+	_, button, tok := overwrittenPlan(t, "permission")
+	sent := tmuxScreen{screen: livePlanDialog(t), panes: "exec sleep 20"}.install(t)
+	start := time.Now()
+	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
+		t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+	}
+	if took := time.Since(start); took > planNoteWait+planNoteWait/2 {
+		t.Errorf("the stop took %v", took)
+	}
+	planKeysMu.Lock() // an Agent that restarted
+	clear(planKeys)
+	planKeysMu.Unlock()
+	sent = tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	if out := clickPlan(t, planButton(button, "approve", tok)); out != planNothingSent || len(sent()) != 0 {
+		t.Errorf("a click after the stop: %q, keys %q", out, sent())
+	}
+}
+
+// A plan that is first published while a stop looks for the launched pane is newer than the stop's
+// key, and its button passes.
+func TestPlanButtonOfAPlanPublishedDuringAStop(t *testing.T) {
+	sid, button, tok := overwrittenPlan(t, "permission")
+	record := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
+	aside := record + ".aside"
+	if err := os.Rename(record, aside); err != nil {
+		t.Fatal(err)
+	}
+	publish := "sleep 0.1; mv " + aside + " " + record + "; touch " + record + "; cat launched"
+	sent := tmuxScreen{screen: livePlanDialog(t), panes: publish}.install(t)
+	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
+		t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+	}
+	if _, err := os.Stat(record); err != nil {
+		t.Fatalf("the plan was not published during the stop: %v", err)
+	}
+	sent = tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] || len(sent()) != 1 {
+		t.Errorf("the click: %q, keys %q", out, sent())
+	}
+}
+
+// Raw keys for another pane pass after a chat key even when the plan's record cannot be read: their
+// lookup of the launched pane has a window of its own, which the read does not use up.
+func TestConsoleKeysForAnotherPaneWithAHangingRecord(t *testing.T) {
+	old := planKeyTimeout
+	t.Cleanup(func() { planKeyTimeout = old })
+	planKeyTimeout = time.Second
+	sid, button, tok := overwrittenPlan(t, "permission")
+	tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] {
+		t.Fatalf("the click: %q", out)
+	}
+	path := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
+	_ = os.Remove(path)
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() {
+		for i := 0; i < 20; i++ {
+			if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				f.Close()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	defer release()
+	sent := tmuxScreen{screen: livePlanDialog(t), split: true}.install(t)
+	if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 || sent()[0] != "%9 Enter" {
+		t.Errorf("Enter for the other pane: %d %s, keys %q", rec.Code, rec.Body, sent())
+	}
+}
+
+// A reservation whose write finished after the click gave up on it is taken back, whether the write
+// was held back before it began or after it was done, so that a restarted Agent does not read the
+// plan as answered from the chat. A click that follows, for the same plan or another, is not undone
+// by it: the take-back runs in the late write's own slot, before any later access.
+func TestChatPlanKeyWrittenAfterTheClaimGaveUp(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		for _, again := range []string{"", "call:toolu_1", "call:toolu_2"} {
+			name := map[bool]string{false: "held before the write", true: "held after the write"}[after] + ", then " + again
+			t.Run(name, func(t *testing.T) {
+				sid, _, _ := overwrittenPlan(t, "permission")
+				entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				wrote := false
+				slow := func(sid string, k status.PlanKeys) error {
+					defer close(returned)
+					if !after {
+						close(entered)
+						<-release
+					}
+					err := status.WritePlanKeys(sid, k)
+					wrote = err == nil
+					if after {
+						close(entered)
+						<-release
+					}
+					return err
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				claimed := make(chan bool, 1)
+				go func() {
+					ok, _ := claimPlanKeyWith(ctx, sid, "call:toolu_1", slow)
+					claimed <- ok
+				}()
+				select {
+				case <-entered:
+				case <-time.After(10 * time.Second):
+					t.Fatal("the write never began")
+				}
+				cancel() // the deadline passes with the write unfinished
+				if ok := <-claimed; ok {
+					t.Fatal("a claim that outlasted its deadline")
+				}
+				var next chan bool
+				if again != "" {
+					next = make(chan bool, 1)
+					go func() { // behind the slot that the late write holds
+						ok, _ := claimChatPlanKey(t.Context(), sid, again)
+						next <- ok
+					}()
+					time.Sleep(100 * time.Millisecond)
+				}
+				close(release)
+				<-returned
+				if !wrote {
+					t.Fatal("the held write did not complete")
+				}
+				want := ""
+				if again != "" {
+					if !<-next {
+						t.Fatal("the next claim failed")
+					}
+					want = again
+				}
+				// The slot is free once the take-back has run.
+				if _, ok := planIO(t.Context(), sid, func() struct{} { return struct{}{} }); !ok {
+					t.Fatal("the slot stayed taken")
+				}
+				if k, err := status.LoadPlanKeys(sid); err != nil || k.Chat != want {
+					t.Errorf("on disk: %+v, %v; want the chat key %q", k, err, want)
+				}
+			})
+		}
 	}
 }

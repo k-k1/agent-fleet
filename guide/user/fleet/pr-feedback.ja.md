@@ -100,7 +100,7 @@ CI の結果を待つには、`pr.checks.completed` と `pr.checks.failing` を�
 
 ### GitHub Actions と Bitbucket Pipelines の CI 実行
 
-プルリクエストに紐づかないワークフローの実行（夜間やリリースのワークフロー、エージェントが手で起動したもの）もウォッチできます。エージェントはプルリクエストの代わりに実行かワークフローを渡し、種類には `ci.run.completed`（終わった実行すべて）か `ci.run.failed`（失敗だけ）を指定します。この 2 つの種類は GitHub でも Bitbucket でも同じなので、1 つの指定で両方に使えます。以前の名前の `github.workflow_run.completed` / `github.workflow_run.failed` も同じ意味で使えます。両方の名前を指定しても、1 つの実行は 1 回しか伝えません。実行やワークフローにプルリクエスト用の種類を指定すると拒否されます。
+プルリクエストに紐づかないワークフローの実行（夜間やリリースのワークフロー、エージェントが手で起動したもの）もウォッチできます。エージェントはプルリクエストの代わりに実行かワークフローを渡し、種類には `ci.run.completed`（終わった実行すべて）か `ci.run.failed`（失敗だけ）を指定します。この 2 つの種類は GitHub でも Bitbucket でも同じなので、1 つの指定で両方に使えます。以前の名前の `github.workflow_run.completed` / `github.workflow_run.failed` も同じ意味で使えます。両方の名前を指定しても、1 つの実行は 1 回しか伝えません。メンテナーの承認待ちで止まったワークフロー（フォークからのもの）は、何も実行されないまま `action_required` で終わるため、失敗ではなく「完了」として扱います。実行やワークフローにプルリクエスト用の種類を指定すると拒否されます。
 
 #### GitHub Actions
 
