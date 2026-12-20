@@ -1072,6 +1072,66 @@ describe("ActiveSection", () => {
         expect(opened()).toEqual(["f:autorun:d", "u:autorun:b", "u:autorun:a"]);
       });
 
+      it.each([false, true])("rechecks pending evictions after another tab folds (second open: %s)", async (secondOpen) => {
+        const oldest = "u:autorun:b";
+        const otherTabChoice = "u:autorun:z";
+        const gone = Array.from({ length: 198 }, (_, i) => "u:autorun:gone" + i);
+        const saved = [oldest, ...gone, otherTabChoice, "a:autorun:c"];
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(saved));
+        await publish("a", "b", "c");
+        await render([...runs.slice(0, 2), sess("tick", { origin: "schedule", scheduleId: "sc1" })]);
+        await refuseWrites(async () => {
+          await press("u:schedule");
+          if (secondOpen) await press("u:autorun:a");
+        });
+        expect(opened()).toEqual(saved);
+        expect(expanded(oldest)).toBe("false");
+        expect(expanded("u:schedule")).toBe("true");
+
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify([oldest, ...gone, "a:autorun:c", "f:autorun:z"]));
+        await publish("a", "b");
+        expect(opened()).toEqual([
+          ...(secondOpen ? [] : [oldest]), ...gone, "f:autorun:z", "u:schedule",
+          ...(secondOpen ? ["u:autorun:a"] : []),
+        ]);
+        expect(expanded(oldest)).toBe(secondOpen ? "false" : "true");
+      });
+
+      it("remembers the new order when reopening a provisionally evicted heading", async () => {
+        const oldest = "u:autorun:b";
+        const gone = Array.from({ length: 199 }, (_, i) => "u:autorun:gone" + i);
+        const saved = [oldest, ...gone, "a:autorun:c"];
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(saved));
+        await publish("a", "b", "c");
+        await render([runs[1], sess("tick", { origin: "schedule", scheduleId: "sc1" })]);
+        await refuseWrites(async () => {
+          await press("u:schedule");
+          expect(expanded(oldest)).toBe("false");
+          await press(oldest);
+        });
+        expect(expanded(oldest)).toBe("true");
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify([...saved, "f:autorun:z"]));
+        await publish("a", "b");
+        expect(opened()).toEqual([...gone.slice(1), "f:autorun:z", "u:schedule", oldest]);
+      });
+
+      it.each([false, true])("keeps a run visible when it moves into a provisionally evicted heading (space freed: %s)", async (freedSpace) => {
+        const oldest = "u:autorun:b";
+        const gone = Array.from({ length: 198 }, (_, i) => "u:autorun:gone" + i);
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify([oldest, ...gone, "u:autorun"]));
+        await render([runs[1], sess("tick", { origin: "schedule", scheduleId: "sc1" })]);
+        expect(cards()).toContain("run-b");
+        await refuseWrites(() => press("u:schedule"));
+        if (freedSpace) {
+          writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify([oldest, ...gone.slice(1), "u:autorun", "f:autorun:gone0"]));
+        }
+
+        await publish("b");
+        expect(cards()).toContain("run-b");
+        expect(expanded(oldest)).toBe("true");
+        expect(opened().filter((entry) => entry.endsWith(":autorun:b"))).toEqual([freedSpace ? oldest : "a:autorun:b"]);
+      });
+
       it("preserves another tab's saved fold over an unsaved open of the same heading", async () => {
         await publish("a");
         writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["a:autorun:a"]));
