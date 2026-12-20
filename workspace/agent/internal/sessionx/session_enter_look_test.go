@@ -97,7 +97,7 @@ func TestSendSkipsTheEnterForADialogOpenedWhileTyping(t *testing.T) {
 			session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
 			f.openDialog.Store(dialog)
 			var looks atomic.Int32
-			enterBlocker = func(string) string {
+			enterBlocker = func(string, string) string {
 				looks.Add(1)
 				if f.dialog.Load() {
 					return "permission"
@@ -136,7 +136,7 @@ func TestConfirmedClaudeTurnSkipsTheEnterForADialogOpenedWhileTyping(t *testing.
 	rule := strings.Repeat("─", 40)
 	f.setFrame(rule + "\n❯ \n" + rule + "\n  ⏸ manual mode on · ← for agents\n")
 	f.openDialog.Store(true)
-	enterBlocker = func(string) string {
+	enterBlocker = func(string, string) string {
 		if f.dialog.Load() {
 			return "permission"
 		}
@@ -176,7 +176,7 @@ func TestSendSkipsTheEnterForAPaneDialogOpenedWhileTyping(t *testing.T) {
 	}
 	f.setFrame(string(idle))
 	f.onPause = func() { f.setFrame(string(perm)) }
-	enterBlocker = func(string) string { return "" }
+	enterBlocker = func(string, string) string { return "" }
 	rec := postInput(t, name, `{"prompt":"a reply"}`)
 	if !f.typed() {
 		t.Fatalf("the text was not typed: %d %s, tmux %q", rec.Code, rec.Body.String(), f.logged())
@@ -212,7 +212,7 @@ func TestStoredDialogReadsTheStatusStore(t *testing.T) {
 	dir := t.TempDir()
 	session.WriteMeta(session.Meta{Name: name, Dir: dir, Kind: session.KindClaude})
 	status.Persist(session.UUID(dir, name), "permission")
-	if got := storedDialog(name); got != "permission" {
+	if got := storedDialog(name, ""); got != "permission" {
 		t.Errorf("storedDialog = %q, want permission", got)
 	}
 }
@@ -224,7 +224,7 @@ func TestInjectSessionPromptSkipsTheEnterForADialogOpenedWhileTyping(t *testing.
 	const name = "enterlook_inject"
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
 	f.openDialog.Store(true)
-	enterBlocker = func(string) string {
+	enterBlocker = func(string, string) string {
 		if f.dialog.Load() {
 			return "permission"
 		}
@@ -252,7 +252,7 @@ func TestSendPressesTheEnterWhenTheLookDoesNotAnswer(t *testing.T) {
 	f.openDialog.Store(true)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	enterBlocker = func(string) string {
+	enterBlocker = func(string, string) string {
 		if f.dialog.Load() {
 			// Answers long after the bound, so that a look that waited for it fails here
 			// rather than hangs.
@@ -274,26 +274,42 @@ func TestSendPressesTheEnterWhenTheLookDoesNotAnswer(t *testing.T) {
 	}
 }
 
-// A plan rejected long enough ago is judged again without its screen once the text is in: the
-// session's active pane is no longer the one the guard read (another pane selected, or a capture
-// that fails), and the reply still goes. A permission prompt recorded after the rejection refuses.
-func TestReplyAfterAPlanRejectionLooksAgainWithoutTheScreen(t *testing.T) {
+// A plan rejected long enough ago is judged again by its decision once the text is in, not by its
+// screen nor its payload: the session's active pane is no longer the one the guard read (another
+// pane selected, or a capture that fails), or a /messages poll is sweeping the decided plan in
+// steps (its payload, the permission prompt it masked, then the state). The reply still goes. A
+// permission prompt recorded after the rejection, or a new plan, refuses.
+func TestReplyAfterAPlanRejectionLooksAgainByItsDecision(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		during func(t *testing.T, sid string, show func(string))
-		sent   bool
+		name     string
+		prompted bool // ExitPlanMode's own permission_prompt wrote state=permission
+		during   func(t *testing.T, sid string, show func(string))
+		sent     bool
 	}{
-		{"pane switched", func(_ *testing.T, _ string, show func(string)) { show("$ \n") }, true},
-		{"capture failed", func(_ *testing.T, _ string, show func(string)) { show("") }, true},
-		{"new permission prompt", func(t *testing.T, sid string, _ func(string)) {
+		{"pane switched", false, func(_ *testing.T, _ string, show func(string)) { show("$ \n") }, true},
+		{"capture failed", false, func(_ *testing.T, _ string, show func(string)) { show("") }, true},
+		{"plan payload swept", false, func(_ *testing.T, sid string, _ func(string)) { status.RemovePendingPlan(sid) }, true},
+		{"prompted, plan payload swept", true, func(_ *testing.T, sid string, _ func(string)) { status.RemovePendingPlan(sid) }, true},
+		{"prompted, both payloads swept", true, func(_ *testing.T, sid string, _ func(string)) {
+			status.RemovePendingPlan(sid)
+			status.RemovePendingPermission(sid)
+		}, true},
+		{"new permission prompt", false, func(t *testing.T, sid string, _ func(string)) {
 			feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"Bash"}`)
+		}, false},
+		{"new plan", false, func(t *testing.T, sid string, _ func(string)) {
+			feedStatusHook(t, "plan", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode","tool_use_id":"toolu_2","tool_input":{"plan":"# Plan 2"}}`)
 		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, sid := planFileEnv(t, "")
 			keys, show := dialogPane(t)
 			tok := raisePlan(t, sid, "# Plan", "toolu_1")
-			clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok)
+			if c.prompted {
+				feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+			} else {
+				clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok)
+			}
 			show(composerFrame)
 			ageDialog(t, sid)
 			recordRejection(t, sid, "toolu_1", time.Now().Add(-5*time.Second))
@@ -337,7 +353,7 @@ func TestPaneDialogIsReadAfterASlowStoredState(t *testing.T) {
 	enterLookTimeout = 200 * time.Millisecond
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	enterBlocker = func(string) string {
+	enterBlocker = func(string, string) string {
 		if f.dialog.Load() {
 			select {
 			case <-release:
@@ -349,5 +365,26 @@ func TestPaneDialogIsReadAfterASlowStoredState(t *testing.T) {
 	rec := postInput(t, name, `{"prompt":"a reply"}`)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "prompt_left_in_box") || f.entered() {
 		t.Fatalf("status = %d, body = %s, tmux %q; want 409 prompt_left_in_box and no Enter", rec.Code, rec.Body.String(), f.logged())
+	}
+}
+
+// /input carries the plan its own look passed to the look before the Enter as well.
+func TestInputReplyAfterAPlanRejectionLooksAgainByItsDecision(t *testing.T) {
+	m, sid := planFileEnv(t, "")
+	keys, show := dialogPane(t)
+	tok := raisePlan(t, sid, "# Plan", "toolu_1")
+	clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok)
+	show(composerFrame)
+	ageDialog(t, sid)
+	recordRejection(t, sid, "toolu_1", time.Now().Add(-5*time.Second))
+	prev := submitPause
+	t.Cleanup(func() { submitPause = prev })
+	submitPause = func(d time.Duration) { status.RemovePendingPlan(sid); prev(d) }
+
+	before := len(keys())
+	rec := postInput(t, m.Name, `{"prompt":"use tabs instead"}`)
+	got := keys()[before:]
+	if rec.Code != http.StatusOK || len(got) != 2 || got[1] != "send-keys -t %3 Enter" {
+		t.Fatalf("reply = %d %s, keys %q; want it typed and submitted", rec.Code, rec.Body.String(), got)
 	}
 }

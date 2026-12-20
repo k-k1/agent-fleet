@@ -168,6 +168,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	// send refused or failed with nothing typed leaves them, so a stopped prompt restored after
 	// this look still stops the next send. The lock is held until then, so no stop runs between.
 	lift := noLift
+	plan := ""
 	guard := func() error {
 		blocks, l := composerCheck(name, pane)
 		if blocks {
@@ -196,9 +197,10 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 			return err
 		}
 		lift = l
+		plan = pendingPlanOf(name) // the plan the looks above passed, for the look before the Enter
 		return nil
 	}
-	err = typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane) })
+	err = typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane, plan) })
 	if err == nil || !errors.Is(err, errPromptNotTyped) {
 		lift()
 	}

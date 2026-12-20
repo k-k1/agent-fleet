@@ -8,6 +8,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 var (
@@ -29,11 +30,14 @@ var (
 // A read that does not answer in time, or a pane that cannot be read, is no evidence of a dialog
 // and lets the Enter go: the text is already in the composer, and refusing on doubt would leave
 // every send behind a slow read there instead of submitting it.
-func dialogBeforeEnter(name, pane string) error {
+//
+// plan is the plan presentation pending when the send's guard looked (pendingPlanOf), so that the
+// stored state that plan leaves behind is not taken for a new dialog.
+func dialogBeforeEnter(name, pane, plan string) error {
 	kind := promptKind(name)
 	read := enterBlocker
 	ch := make(chan string, 1)
-	go func() { ch <- read(name) }()
+	go func() { ch <- read(name, plan) }()
 	select {
 	case st := <-ch:
 		if st != "" {
@@ -64,11 +68,14 @@ func dialogBeforeEnter(name, pane string) error {
 // prompt naming "requires approval" as a question, and codex's a lock screen in another pane.
 // Refusing on those would leave a send that is free in the box.
 //
-// A dismissed plan is judged without its screen (planDecisionStands): the send's guard read that
-// screen before the text went in, and read again now it is the session's active pane, which a
-// pane switch or a failed capture turns into a refusal of a send that is free. A plan or
-// permission prompt recorded after the decision still refuses.
-func storedDialog(name string) string {
+// The plan the guard looked past (plan, its presentation id) is judged by its decision alone
+// (planDecidedFor), not by its screen and not by its payload. The guard read that screen before the
+// text went in; read again now it is the session's active pane, which a pane switch or a failed
+// capture turns into a refusal of a free send. And a /messages poll sweeps a decided plan in steps
+// (the plan payload, the permission prompt it masked, then the state), so between them the same
+// plan reads as a bare plan or permission state. A new plan presentation, or a permission prompt
+// or modal state recorded after the decision, still refuses.
+func storedDialog(name, plan string) string {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
 		return ""
@@ -79,12 +86,23 @@ func storedDialog(name string) string {
 		}
 	}
 	blocked := storedPromptBlocker(name)
-	if blocked == "plan" {
-		if _, stands := planDecisionStands(name); stands {
+	if (blocked == "plan" || blocked == "permission") && plan != "" {
+		sid := session.UUID(meta.Dir, name)
+		if now := status.PendingPlanID(sid); (now == "" || now == plan) && planDecidedFor(meta, plan) {
 			return ""
 		}
 	}
 	return blocked
+}
+
+// pendingPlanOf is the plan presentation id pending for name now, "" when none: what a send's
+// guard looked past, for dialogBeforeEnter.
+func pendingPlanOf(name string) string {
+	meta, ok := session.ReadMeta(name)
+	if !ok {
+		return ""
+	}
+	return status.PendingPlanID(session.UUID(meta.Dir, name))
 }
 
 // enterBehindDialog is the refusal of an Enter a dialog would take. The text was typed and may

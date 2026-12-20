@@ -931,7 +931,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			return typedSend{}, false
 		}
 		if observe := normalizedTerminalTraits(meta.Kind).ObserveSubmit; observe != nil {
-			return typedSend{}, submitObservedClaudePrompt(ctx, w, meta, pane, prompt, observe)
+			return typedSend{}, submitObservedClaudePrompt(ctx, w, meta, pane, prompt, pendingPlanOf(name), observe)
 		}
 	}
 	// Use the same type-and-submit primitive as server-side initial prompts. In
@@ -941,13 +941,22 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// before markSessionWorking runs would otherwise end before the mark and read as stale.
 	pre := captureTurnMark(name)
 	at := time.Now()
+	// The plan the look above passed, for the look before the Enter; a gated send's last look
+	// takes it again.
+	plan := pendingPlanOf(name)
 	var guard func() error
 	if gated {
 		// The last look, at the pane the keys go to. A boot that outlasted the wait is refused
 		// here: typed into, it would lose the prompt and leave the session "working".
-		guard = func() error { return boot.lastLook(ctx, stops) }
+		guard = func() error {
+			if err := boot.lastLook(ctx, stops); err != nil {
+				return err
+			}
+			plan = pendingPlanOf(name)
+			return nil
+		}
 	}
-	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane) }); err != nil {
+	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane, plan) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
@@ -1810,34 +1819,41 @@ func planDecisionStands(name string) (session.Meta, bool) {
 	if !ok {
 		return meta, false
 	}
-	sid := session.UUID(meta.Dir, name)
+	return meta, planDecidedFor(meta, status.PendingPlanID(session.UUID(meta.Dir, name)))
+}
+
+// planDecidedFor is planDecisionStands for the plan presentation id, pending or not any more: its
+// call has a result that has stood for planDialogSettle, and no permission prompt or modal state
+// was written after it.
+func planDecidedFor(meta session.Meta, id string) bool {
+	sid := session.UUID(meta.Dir, meta.Name)
 	st, ok := status.Read(sid)
 	if !ok {
-		return meta, false
+		return false
 	}
 	if !transcriptTraitsOf(NormalizeKind(meta.Kind)).ownMessagesPath {
-		return meta, false
+		return false
 	}
 	// The result of this very call, not of an earlier plan: the state is written before claude
 	// draws the dialog, so a screen showing the composer proves nothing by itself.
-	call, ok := strings.CutPrefix(status.PendingPlanID(sid), "call:")
+	call, ok := strings.CutPrefix(id, "call:")
 	if !ok {
-		return meta, false
+		return false
 	}
 	decided, _, found := claude.ToolResultWindow(claude.TranscriptLines(sid), call)
 	if !found || decided.IsZero() || time.Since(decided) < planDialogSettle {
-		return meta, false
+		return false
 	}
 	// A permission prompt or a modal state written after that decision is another dialog's.
 	if at, ok := status.PendingPermissionAt(sid); ok && !at.Before(decided) {
-		return meta, false
+		return false
 	}
 	if status.ModalState(st.State) {
 		if at, ok := status.StateAt(sid); !ok || !at.Before(decided) {
-			return meta, false
+			return false
 		}
 	}
-	return meta, true
+	return true
 }
 
 // blockingState maps a live state to "" (free) or the state itself (blocking). An

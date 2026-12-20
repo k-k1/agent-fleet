@@ -51,7 +51,10 @@ import (
 // send cannot supply the evidence. Keep this wait shorter than an interrupt's lock wait.
 var claudeSubmitWindow = 8 * time.Second
 
-func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m session.Meta, pane, prompt string, observe func(string, string) func() bool) bool {
+// submitObservedClaudePrompt types a confirmed claude send and waits for claude to record its user
+// turn. plan is the plan presentation the caller's dialog check passed (pendingPlanOf), for the
+// look before the Enter.
+func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m session.Meta, pane, prompt, plan string, observe func(string, string) func() bool) bool {
 	submitted := observe(session.UUID(m.Dir, m.Name), prompt)
 	frame, err := tmuxx.Output("capture-pane", "-p", "-e", "-t", pane)
 	draft, ready := claudeSubmitComposer(string(frame))
@@ -67,7 +70,7 @@ func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m se
 		httpx.WriteErr(w, http.StatusRequestTimeout, "send_cancelled", "The request ended before the prompt was sent.")
 		return false
 	}
-	if err := typeLineAndSubmitGuarded(m.Name, pane, prompt, nil, func() error { return dialogBeforeEnter(m.Name, pane) }); err != nil {
+	if err := typeLineAndSubmitGuarded(m.Name, pane, prompt, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, m.Kind)
