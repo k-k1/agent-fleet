@@ -142,7 +142,11 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		// origin's key without its lock.
 		origin, readErr := a.store.originOfDir(dir)
 		if errors.Is(readErr, fs.ErrNotExist) {
-			// Logout leaves the lock file behind, so the folder can outlive the device record.
+			// Logout leaves the lock file behind. A remaining key can belong to a device
+			// registered before its record was saved, so still report that folder.
+			if _, err := os.Lstat(filepath.Join(dir, "key")); !errors.Is(err, fs.ErrNotExist) {
+				unconfirmed = append(unconfirmed, filepath.Base(dir))
+			}
 		} else if readErr != nil || origin == "" || !strings.Contains(origin, "://") || a.store.originDir(origin) != dir {
 			unconfirmed = append(unconfirmed, filepath.Base(dir))
 		} else if d, err := a.store.loadDevice(origin); err != nil {

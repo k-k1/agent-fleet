@@ -157,12 +157,12 @@ func TestUninstallAfterLogoutDoesNotWarnAboutRevocation(t *testing.T) {
 	}
 }
 
-func TestUninstallWarnsWhenDeviceRecordHasNoOrigin(t *testing.T) {
+func TestUninstallWarnsWhenOnlyTheDeviceKeyRemains(t *testing.T) {
 	f := newFake(t, false)
 	a, _, _ := testApp(t, f)
-	loginOK(t, a, f)
+	d := loginOK(t, a, f)
 	dir := a.store.originDir(f.origin)
-	if err := writeSecret(filepath.Join(dir, "device.json"), []byte(`{}`)); err != nil {
+	if err := os.Remove(filepath.Join(dir, "device.json")); err != nil {
 		t.Fatal(err)
 	}
 	a.out().Reset()
@@ -170,7 +170,37 @@ func TestUninstallWarnsWhenDeviceRecordHasNoOrigin(t *testing.T) {
 		t.Fatalf("rc=%d stderr=%s", rc, a.stderr)
 	}
 	if out := a.out().String(); !strings.Contains(out, unconfirmedHint+" Revoke it in the Console: "+filepath.Base(dir)) {
-		t.Errorf("uninstall did not report the unidentifiable device:\n%s", out)
+		t.Errorf("uninstall did not warn about the remaining key:\n%s", out)
+	}
+	if f.isRevoked(d.DeviceID) || fileExists(filepath.Join(dir, "key")) {
+		t.Error("uninstall should remove the local key without revoking an unidentifiable device")
+	}
+}
+
+func TestUninstallWarnsWhenDeviceRecordCannotIdentifyOrigin(t *testing.T) {
+	for _, tc := range []struct{ name, record string }{
+		{"no origin", `{}`},
+		{"invalid JSON", `{`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t, false)
+			a, _, _ := testApp(t, f)
+			loginOK(t, a, f)
+			dir := a.store.originDir(f.origin)
+			if err := writeSecret(filepath.Join(dir, "device.json"), []byte(tc.record)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(dir, "key")); err != nil {
+				t.Fatal(err)
+			}
+			a.out().Reset()
+			if rc := a.runArgs("uninstall"); rc != 0 {
+				t.Fatalf("rc=%d stderr=%s", rc, a.stderr)
+			}
+			if out := a.out().String(); !strings.Contains(out, unconfirmedHint+" Revoke it in the Console: "+filepath.Base(dir)) {
+				t.Errorf("uninstall did not report the unidentifiable device:\n%s", out)
+			}
+		})
 	}
 }
 
