@@ -1554,6 +1554,9 @@ func typeInitialPrompt(name, prompt string) string {
 		return session.InitialPromptDelivered
 	}
 	// No conversation log to diff: the kind's own source may still say whether a turn started.
+	// The keys are in and the turn state is recorded: a move or a stop need not wait behind the
+	// poll below, which can run for the whole window when the source never shows the prompt.
+	lease.Release()
 	if metaOK && initialPromptSeenInSource(meta, pre, typedAt, shapedPrompt(name, prompt)) {
 		return session.InitialPromptDelivered
 	}

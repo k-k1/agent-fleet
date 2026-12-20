@@ -4,9 +4,13 @@ package sessionx
 // kind's own source shows it, and unknown (never failed) when nothing does (#6620).
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -24,13 +28,13 @@ func TestOpencodeInitialPromptSettlesFromItsStore(t *testing.T) {
 			prev, prevWindow := initialNudgePause, initialSourceWindow
 			t.Cleanup(func() { initialNudgePause, initialSourceWindow = prev, prevWindow })
 			initialSourceWindow = 3 * time.Second
+			if !tc.accept {
+				initialSourceWindow = 100 * time.Millisecond
+			}
 			initialNudgePause = func() {
 				if tc.accept {
 					ocAccept(t, db, m.CWD(), "reply OK")
 				}
-			}
-			if tc.want == session.InitialPromptUnknown {
-				initialSourceWindow = 100 * time.Millisecond
 			}
 			if got := typeInitialPrompt(m.Name, "reply OK"); got != tc.want {
 				t.Fatalf("typeInitialPrompt = %q, want %q", got, tc.want)
@@ -39,12 +43,93 @@ func TestOpencodeInitialPromptSettlesFromItsStore(t *testing.T) {
 	}
 }
 
-// Every kind this fix names has a source read that reaches typeInitialPrompt, so none of them can
-// go back to settling unknown without a test saying so.
+// The source is read after the keys are in, and the session's lifecycle gate is not held for it:
+// a move or a stop must not wait out the window of a prompt the source never shows.
+func TestInitialPromptSourceReadDoesNotHoldTheLifecycleLease(t *testing.T) {
+	_, m, _, _ := ocSession(t, "oc_initial_lease")
+	prev, prevWindow := initialNudgePause, initialSourceWindow
+	t.Cleanup(func() { initialNudgePause, initialSourceWindow = prev, prevWindow })
+	initialSourceWindow = 4 * time.Second
+	done := make(chan string, 1)
+	var typed atomic.Bool
+	initialNudgePause = func() { typed.Store(true) }
+	go func() { done <- typeInitialPrompt(m.Name, "reply OK") }()
+	for !typed.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	x, err := lifegate.Lock(ctx, m.Name)
+	if err != nil {
+		t.Fatalf("the exclusive gate was not free while the source was read: %v", err)
+	}
+	x.Unlock()
+	select {
+	case <-done:
+		t.Fatal("control: the source read ended before the gate was taken")
+	default:
+	}
+	<-done
+}
+
+func TestAwaitInitialPromptInSource(t *testing.T) {
+	prevWindow, prevPoll := initialSourceWindow, deliveryPoll
+	t.Cleanup(func() { initialSourceWindow, deliveryPoll = prevWindow, prevPoll })
+	initialSourceWindow, deliveryPoll = 400*time.Millisecond, 10*time.Millisecond
+	typed := time.Now()
+	m := session.Meta{Name: "src-x"}
+	// The source shows the line once d has passed since the keys went in.
+	appears := func(d time.Duration) bool { return time.Since(typed) >= d }
+	for _, tc := range []struct {
+		name   string
+		traits agents.LiveStateTraits
+		pre    turnMarkBaseline
+		prompt string
+		want   bool
+	}{
+		{name: "initial prompt seen late", prompt: "reply OK", want: true, traits: agents.LiveStateTraits{
+			InitialPromptSeen: func(_ session.Meta, since time.Time, p string) (bool, bool) {
+				return appears(150*time.Millisecond) && since.Equal(typed) && p == "reply OK", true
+			}}},
+		{name: "initial prompt never seen", prompt: "reply OK", traits: agents.LiveStateTraits{
+			InitialPromptSeen: func(session.Meta, time.Time, string) (bool, bool) { return false, true }}},
+		{name: "unknown source", prompt: "reply OK", traits: agents.LiveStateTraits{
+			InitialPromptSeen: func(session.Meta, time.Time, string) (bool, bool) { return false, false }}},
+		{name: "input line after the mark", prompt: "reply OK", want: true, pre: turnMarkBaseline{mark: "m1", ok: true},
+			traits: agents.LiveStateTraits{InputSeen: func(_ session.Meta, mark string) (bool, bool) {
+				return appears(100*time.Millisecond) && mark == "m1", true
+			}}},
+		{name: "input line but no mark was taken", prompt: "reply OK",
+			traits: agents.LiveStateTraits{InputSeen: func(session.Meta, string) (bool, bool) { return true, true }}},
+		{name: "kind without a read", prompt: "reply OK"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typed = time.Now()
+			if got := awaitInitialPromptInSource(tc.traits, m, tc.pre, typed, tc.prompt); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A slash command starts no turn: whatever the source holds is somebody else's.
+func TestInitialPromptSlashCommandIsNotLookedFor(t *testing.T) {
+	_, m, _, db := ocSession(t, "oc_initial_slash")
+	ocAccept(t, db, m.CWD(), "/new")
+	if initialPromptSeenInSource(m, turnMarkBaseline{}, time.Now().Add(-time.Minute), "/new") {
+		t.Fatal("a slash command was called delivered")
+	}
+	// Control: the store does hold the row, so only the slash check keeps it from being found.
+	if !awaitInitialPromptInSource(liveStateTraits(m.Kind), m, turnMarkBaseline{}, time.Now().Add(-time.Minute), "/new") {
+		t.Fatal("control: the store row was not found")
+	}
+}
+
+// Every kind this fix names has a source read that reaches typeInitialPrompt.
 func TestInitialPromptKindsHaveASourceRead(t *testing.T) {
 	for _, kind := range []string{session.KindCodex, session.KindOpencode, session.KindCopilot} {
 		tr := liveStateTraits(kind)
-		if tr.InitialTurnSeen == nil && tr.PromptSeen == nil && tr.InputSeen == nil {
+		if tr.InitialPromptSeen == nil && tr.PromptSeen == nil && tr.InputSeen == nil {
 			t.Errorf("%s: no way to see the initial prompt in the kind's source", kind)
 		}
 	}
