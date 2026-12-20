@@ -140,7 +140,10 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		// The lock held is this folder's. A record whose origin maps to another folder (a restored
 		// backup, a copied folder) is damaged: acting on it would revoke and read that other
 		// origin's key without its lock.
-		if origin := a.store.originOfDir(dir); origin == "" || !strings.Contains(origin, "://") || a.store.originDir(origin) != dir {
+		origin, readErr := a.store.originOfDir(dir)
+		if errors.Is(readErr, fs.ErrNotExist) {
+			// Logout leaves the lock file behind, so the folder can outlive the device record.
+		} else if readErr != nil || origin == "" || !strings.Contains(origin, "://") || a.store.originDir(origin) != dir {
 			unconfirmed = append(unconfirmed, filepath.Base(dir))
 		} else if d, err := a.store.loadDevice(origin); err != nil {
 			unconfirmed = append(unconfirmed, origin)
