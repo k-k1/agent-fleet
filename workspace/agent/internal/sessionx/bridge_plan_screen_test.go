@@ -1003,8 +1003,60 @@ func TestStopNoteSharesOneDeadline(t *testing.T) {
 	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
 		t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
 	}
-	if took := time.Since(start); took > planNoteWait+planNoteWait/2 {
+	if took := time.Since(start); took > planNoteWait+300*time.Millisecond {
 		t.Errorf("the stop took %v, more than one deadline of %v", took, planNoteWait)
+	}
+}
+
+// What a stop waits for of its pane lookup ends with the deadline, also when tmux's child keeps the
+// output pipe open after the client is killed.
+func TestStopDoesNotWaitForAPaneLookupPastTheDeadline(t *testing.T) {
+	_, _, _ = overwrittenPlan(t, "permission")
+	sent := tmuxScreen{screen: livePlanDialog(t), panes: "sleep 20 & exec sleep 20"}.install(t)
+	start := time.Now()
+	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
+		t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+	}
+	if took := time.Since(start); took > planNoteWait/4+500*time.Millisecond {
+		t.Errorf("the stop took %v", took)
+	}
+}
+
+// A result that arrives together with the deadline is a given-up one: it is taken back in its slot.
+func TestSettleIOWithTheResultAndTheDeadlineTogether(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		res, kept := make(chan int, 1), make(chan bool, 1)
+		res <- 1
+		if _, ok := settleIO(ctx, res, kept); ok || <-kept {
+			t.Fatalf("round %d: a result that came with the deadline was kept", i)
+		}
+	}
+	res, kept := make(chan int, 1), make(chan bool, 1)
+	res <- 1
+	if v, ok := settleIO(t.Context(), res, kept); !ok || v != 1 || !<-kept {
+		t.Error("a result in time was not kept")
+	}
+}
+
+// Keys with no record on file mark the next plan by the time of the latest of them, whichever is
+// noted last.
+func TestUnnamedKeyTimeOnlyMovesForward(t *testing.T) {
+	const sid = "unnamed-time"
+	t.Cleanup(func() {
+		planKeysMu.Lock()
+		delete(planKeys, sid)
+		planKeysMu.Unlock()
+	})
+	later := time.Now()
+	noteUnnamedPlanKey(sid, later)
+	noteUnnamedPlanKey(sid, later.Add(-time.Second))
+	planKeysMu.Lock()
+	got := planKeys[sid].unnamedAt
+	planKeysMu.Unlock()
+	if !got.Equal(later) {
+		t.Errorf("unnamedAt %v, want %v", got, later)
 	}
 }
 

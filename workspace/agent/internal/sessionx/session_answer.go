@@ -357,14 +357,22 @@ func planIOSettled[T any](ctx context.Context, sid string, f func() T, undo func
 			undo()
 		}
 	}()
+	return settleIO(ctx, res, kept)
+}
+
+// settleIO is planIOSettled's wait for the result, and its report to the worker of whether it was
+// kept. A result that came together with the deadline came late: select may choose either.
+func settleIO[T any](ctx context.Context, res <-chan T, kept chan<- bool) (v T, ok bool) {
 	select {
 	case v = <-res:
-		kept <- true
-		return v, true
+		if ctx.Err() == nil {
+			kept <- true
+			return v, true
+		}
 	case <-ctx.Done():
-		kept <- false
-		return v, false
 	}
+	kept <- false
+	return v, false
 }
 
 // claimChatPlanKey reserves the presentation id for one chat key. When it fails, sent tells whether a
@@ -429,7 +437,9 @@ func noteUnnamedPlanKey(sid string, at time.Time) {
 	planKeysMu.Lock()
 	defer planKeysMu.Unlock()
 	s := planKeys[sid]
-	s.unnamedAt = at
+	if at.After(s.unnamedAt) { // a key that was taken longer ago must not move a newer one back
+		s.unnamedAt = at
+	}
 	planKeys[sid] = s
 }
 
@@ -517,7 +527,16 @@ func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool,
 	look := func(ctx context.Context) bool {
 		ctx, cancel := context.WithTimeout(ctx, planNoteWait/4)
 		defer cancel()
-		return elsewhere(ctx)
+		// Not waited for past the deadline: tmux's child can hold its output pipe for a while after
+		// the client is killed (tmuxx.WaitDelay).
+		answer := make(chan bool, 1)
+		go func() { answer <- elsewhere(ctx) }()
+		select {
+		case v := <-answer:
+			return v
+		case <-ctx.Done():
+			return false
+		}
 	}
 	switch id, may := waitingPlan(ctx, sid); {
 	case may && id == "":
