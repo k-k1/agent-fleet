@@ -206,6 +206,9 @@ func TestDriveStateMatchesBeforeLiveStateTraits(t *testing.T) {
 	answers := map[string]bool{}
 	cases := 0
 	for _, k := range append(RegisteredKinds(), "") {
+		if k == session.KindGrok {
+			continue
+		}
 		for _, driver := range []string{session.DriverTUI, session.DriverManaged} {
 			for _, stored := range []string{"", "working", "working-old", "idle"} {
 				for _, own := range []string{"", "working", "idle", "question"} {

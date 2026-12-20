@@ -184,7 +184,7 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		plan := planFor()
 		// Ctrl+C is not a stop on an idle CLI: it can exit the CLI or signal the pane's
 		// process, and docs/log/133 measured it only on a running turn. Send it only when
-		// the kind's own transcript says "working"; anything else is refused, not guessed.
+		// the kind's own live-state source says "working".
 		if plan.needsWorking {
 			if st := interruptLiveState(meta.Kind, meta); st != "working" {
 				httpx.WriteErr(w, http.StatusConflict, "not_working",

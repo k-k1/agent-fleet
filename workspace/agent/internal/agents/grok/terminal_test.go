@@ -172,9 +172,14 @@ hooks = [{type = "command", command = "user-hook"}]
 }
 
 func TestHookFencesAndSettlement(t *testing.T) {
-	slot := session.UUID(t.TempDir(), "s-grok")
+	m := session.Meta{Kind: Kind, Name: "s-grok", Dir: t.TempDir()}
+	slot := session.UUID(m.Dir, m.Name)
 	if err := launches.Write(slot, terminalLaunch{Nonce: "current"}); err != nil {
 		t.Fatal(err)
+	}
+	status.Persist(slot, "working")
+	if got := TerminalLiveState(m); got != "idle" {
+		t.Fatalf("stale status blocked the new composer: %s", got)
 	}
 	fire := func(nonce, event string, in hookInput) {
 		t.Helper()

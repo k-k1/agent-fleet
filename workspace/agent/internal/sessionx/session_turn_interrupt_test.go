@@ -155,7 +155,7 @@ func TestHandleSessionTurnInterruptCoalesces(t *testing.T) {
 // The caps probe presses the keys the stop button presses; a copy of its own went stale once
 // (plain Escape does not stop copilot) and made the interrupt probe report a false error.
 func TestTUIInterruptKeysMatchesStopButton(t *testing.T) {
-	for _, kind := range []string{session.KindClaude, session.KindOpencode, session.KindCopilot, session.KindCursor} {
+	for _, kind := range []string{session.KindClaude, session.KindOpencode, session.KindCopilot, session.KindCursor, session.KindGrok} {
 		want := tuiInterruptFor(kind, func() bool { return false })
 		keys, gap := TUIInterruptKeys(kind)
 		if strings.Join(keys, ",") != strings.Join(want.keys, ",") || gap != want.gap {
@@ -191,6 +191,9 @@ func oldTUIInterruptFor(kind string, inOpencodeSubagentView func() bool) tuiInte
 func TestTUIInterruptForMatchesOldSwitch(t *testing.T) {
 	probes := append([]string{"", "Claude", "CODEX", " cursor", "unknown-kind", "claude-code"}, RegisteredKinds()...)
 	for _, kind := range probes {
+		if kind == session.KindGrok {
+			continue
+		}
 		for _, sub := range []bool{false, true} {
 			got := tuiInterruptFor(kind, func() bool { return sub })
 			want := oldTUIInterruptFor(kind, func() bool { return sub })
@@ -201,20 +204,20 @@ func TestTUIInterruptForMatchesOldSwitch(t *testing.T) {
 	}
 }
 
-// A stop that needs a running turn reads the kind's own live-state verdict, and the old switch
-// had one for exactly cursor and copilot; a NeedsWorking kind without it would be refused as
-// "not working" forever.
+// A stop that needs a running turn must have a live-state verdict or it would
+// always be refused as "not working".
 func TestInterruptLiveStateCoversNeedsWorkingKinds(t *testing.T) {
 	for _, kind := range RegisteredKinds() {
 		if !tuiInterruptFor(kind, func() bool { return false }).needsWorking {
 			continue
 		}
-		if kind != session.KindCursor && kind != session.KindCopilot {
-			t.Errorf("%s needs a working verdict before its stop key; the old table had cursor and copilot only", kind)
-		}
 		if liveStateTraits(kind).State == nil {
 			t.Errorf("%s: NeedsWorking but LiveStateTraits has no State, its stop would always be refused", kind)
 		}
+	}
+	grok := tuiInterruptFor(session.KindGrok, func() bool { return false })
+	if !grok.measured || !grok.needsWorking || strings.Join(grok.keys, ",") != "C-c" {
+		t.Errorf("Grok Terminal interrupt = %+v, want Ctrl+C gated on an active turn", grok)
 	}
 }
 

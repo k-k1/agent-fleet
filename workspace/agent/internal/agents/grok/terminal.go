@@ -117,7 +117,7 @@ func (agentImpl) ClearResume(slot string) {
 	})
 }
 
-func (a agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
+func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 	info := agents.LiveInfo{Resumable: alive || session.DirExists(m.Dir)}
 	if m.DriverKind() == session.DriverManaged {
 		if h, ok := lifecycle.Get(m.Name); ok && alive {
@@ -126,14 +126,35 @@ func (a agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 		return info
 	}
 	if alive {
-		info.State = status.LiveState(session.UUID(m.Dir, m.Name))
-		if info.State == "working" {
-			if modal := a.PromptModal(m); modal != "" {
-				info.State = modal
-			}
-		}
+		info.State = TerminalLiveState(m)
 	}
 	return info
+}
+
+func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
+	return agents.LiveStateTraits{State: TerminalLiveState}
+}
+
+// TerminalLiveState reads the hooks shared by the mirror and the interrupt guard.
+func TerminalLiveState(m session.Meta) string {
+	if m.DriverKind() == session.DriverManaged {
+		return ""
+	}
+	slot := session.UUID(m.Dir, m.Name)
+	state := status.LiveState(slot)
+	if state != "working" {
+		return state
+	}
+	// The old status file can still say working after a stopped pane is relaunched.
+	// Ctrl+C would clear the prompt unless a hook marked this launch active.
+	launch, ok := launches.Read(slot)
+	if !ok || !launch.Active {
+		return "idle"
+	}
+	if modal := (agentImpl{}).PromptModal(m); modal != "" {
+		return modal
+	}
+	return "working"
 }
 
 func (agentImpl) PaneMode(pane string) string {

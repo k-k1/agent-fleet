@@ -12,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/grok"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
@@ -59,7 +60,11 @@ func TestLiveStateTraitsMatchOldConditions(t *testing.T) {
 	n := 0
 	for _, k := range liveStateProbeKinds() {
 		tr := liveStateTraits(k)
-		if want, ok := oldState[k]; ok {
+		if k == session.KindGrok {
+			if tr.State == nil || ptrOf(tr.State) != ptrOf(grok.TerminalLiveState) {
+				t.Error("grok must use its Terminal hook state")
+			}
+		} else if want, ok := oldState[k]; ok {
 			n++
 			if tr.State == nil || ptrOf(tr.State) != ptrOf(want) {
 				t.Errorf("%q: State is not the function its old line called", k)
