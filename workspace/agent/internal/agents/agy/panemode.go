@@ -24,3 +24,10 @@ func PaneMode(s string) string {
 	}
 	return ""
 }
+
+// PaneBootScreen reports agy's "Signing in..." boot screen: the line is among the last six lines of a
+// pane that has no composer footer yet. A pane whose composer is drawn is never one, so a
+// transcript that quotes the line does not read as a boot.
+func PaneBootScreen(s string) bool {
+	return PaneMode(s) == "" && strings.Contains(agents.PaneTail(s, 6), "Signing in...")
+}

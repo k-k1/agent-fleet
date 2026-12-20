@@ -1,0 +1,23 @@
+package agy
+
+import "testing"
+
+func TestPaneBootScreen(t *testing.T) {
+	for _, tc := range []struct {
+		name, pane string
+		want       bool
+	}{
+		{"the sign-in screen", "\n\n   Signing in...\n\n", true},
+		{"with its banner above", "banner\nbanner\n\nSigning in...\n", true},
+		{"composer drawn", "> \n─────\n? for shortcuts      Gemini 3.8 Flash · high\n", false},
+		{"generating", "Signing in...\n> \n─────\n  esc to cancel      Gemini · high\n", false},
+		{"quoted far above a dialog", "Signing in...\na\nb\nc\nd\ne\nf\nAllow this tool call? (y/n)\n", false},
+		{"a dialog", "Allow this tool call? (y/n)\n", false},
+		{"the login chooser", "Select login method:\n", false},
+		{"blank", "\n\n", false},
+	} {
+		if got := PaneBootScreen(tc.pane); got != tc.want {
+			t.Errorf("%s: PaneBootScreen = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

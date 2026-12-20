@@ -26,6 +26,16 @@ type SendBootProbe interface {
 	ScreenModal(pane string) string
 }
 
+// BootScreenProbe is an optional Agent capability for a kind that waits for its composer
+// (PaneModeReader.SendWaitsForComposer) and can also tell, off the captured pane, a screen that is
+// positively a boot or sign-in step. An unreadable composer alone proves nothing (a dialog hides
+// it too), so a send that outlasted its wait is typed into anyway; on a screen PaneBootScreen
+// names, the text would be lost and the send answered as delivered, so it is refused instead.
+type BootScreenProbe interface {
+	// PaneBootScreen reports the boot or sign-in screen. When in doubt, false: it refuses a send.
+	PaneBootScreen(pane string) bool
+}
+
 // ModalProbe is an optional Agent capability for a kind whose Terminal modals (question,
 // permission, approval menus) never reach the status store: PromptModal is the modal it is
 // showing now, "" when none, read from the same source its live state is built on so a refused

@@ -307,7 +307,7 @@ func armRefusal(name string, origin agents.Origin) error {
 }
 
 // injectBootRefusal puts a boot wait's refusal in the errors injectSessionPrompt's callers know.
-// errStillBooting is already one of them.
+// errStillBooting is already one of them; errNotRunning is errInjectNotRunning.
 func injectBootRefusal(err error) error {
 	var r *sendRefused
 	switch {
@@ -317,6 +317,8 @@ func injectBootRefusal(err error) error {
 		return blockedRefusal(r.blocked)
 	case r.code == "send_stopped":
 		return errInjectStopped
+	case r == errNotRunning:
+		return errInjectNotRunning
 	}
 	return err
 }

@@ -58,6 +58,10 @@ type sendRefused struct {
 
 func (e *sendRefused) Error() string { return "send refused: " + e.code + e.blocked }
 
+// errNotRunning is a send whose launch ended while it waited for the CLI to start.
+var errNotRunning = &sendRefused{status: http.StatusConflict, code: "not_running",
+	msg: "session is not running; start it first"}
+
 var errStillBooting = &sendRefused{status: http.StatusConflict, code: "session_starting",
 	msg: "セッションの CLI がまだ起動中か、モデルのプロバイダーが未設定のため、送信していません。少し待ってから送り直してください / " +
 		"the session's CLI is still starting or has no model provider, so nothing was sent; send again in a moment"}
@@ -115,6 +119,13 @@ func stopAsked(name string, mark uint64) bool {
 	return pending || stopMark(name) != mark
 }
 
+// bootScreenProbe is kind's positive boot-screen reading, for a kind that only waits for its composer.
+func bootScreenProbe(kind string) (agents.BootScreenProbe, bool) {
+	a, _ := RegisteredAgent(kind)
+	p, ok := a.(agents.BootScreenProbe)
+	return p, ok
+}
+
 func bootProbe(kind string) (agents.SendBootProbe, bool) {
 	a, _ := RegisteredAgent(kind)
 	p, ok := a.(agents.SendBootProbe)
@@ -145,6 +156,10 @@ type bootWatch struct {
 	// install was seen in it.
 	launch    string
 	installed bool
+	// Set by wait: the launch the send started with (tmuxx.PaneLaunch, not the pane id: a new tmux
+	// server hands the same id out again), and why the wait ended early.
+	started string
+	ended   error
 }
 
 // screen reads the pane; false when it could not be read ("" too: a blank pane is a screenful
@@ -264,13 +279,36 @@ func (b *bootWatch) awaitComposer(stopsBefore uint64) (ready bool, err error) {
 	}
 }
 
+// launchEnded reports that the launch this send is waiting on is gone: its session no longer
+// exists (errNotRunning), or the pane now belongs to another launch (errStillBooting, since the
+// next one is starting). The first look takes the launch the send started with. A tmux that does
+// not answer is no proof either way.
+func (b *bootWatch) launchEnded(ctx context.Context) error {
+	tn := session.TmuxName(b.name)
+	id, _, ok := paneLaunch(ctx, tn)
+	switch {
+	case ctx.Err() != nil:
+		return nil
+	case !ok:
+		if !tmuxx.HasSession(tn) {
+			return errNotRunning
+		}
+		return nil
+	case b.started != "" && id != b.started:
+		return errStillBooting
+	}
+	b.started = id
+	return nil
+}
+
 // screenRefusal judges one snapshot of the pane the keys go to, for both a modal and a boot, so
 // that neither answer is older than the other. A pane that cannot be read is refused, boot seen
-// or not: a permission prompt may be on it. A probe kind only.
+// or not: a permission prompt may be on it. A probe kind only; a kind that only waits for its
+// composer is refused on a screen it positively knows to be a boot (bootScreenRefusal).
 func (b *bootWatch) screenRefusal(ctx context.Context) error {
 	p, probes := bootProbe(b.kind)
 	if !probes {
-		return nil
+		return b.bootScreenRefusal(ctx)
 	}
 	s, ok := b.screen(ctx)
 	if !ok {
@@ -285,12 +323,33 @@ func (b *bootWatch) screenRefusal(ctx context.Context) error {
 	return nil
 }
 
-// wait returns once a send need not wait any longer: the CLI is up, a modal is pending, ctx
-// ended or bootWaitBudget ran out. It judges nothing; refusal and lastLook do.
+// bootScreenRefusal refuses a screen that is positively a boot or sign-in step, for a kind that
+// only waits for its composer: past the wait it is otherwise typed into, and an unreadable
+// composer is no proof of a boot. A pane that cannot be read is no proof either.
+func (b *bootWatch) bootScreenRefusal(ctx context.Context) error {
+	p, ok := bootScreenProbe(b.kind)
+	if !ok || !sendWaitsForComposer(b.kind) {
+		return nil
+	}
+	if s, ok := b.screen(ctx); ok && p.PaneBootScreen(s) {
+		return errStillBooting
+	}
+	return nil
+}
+
+// wait returns once a send need not wait any longer: the CLI is up, a modal is pending, the
+// launch it waits on has ended, ctx ended or bootWaitBudget ran out. It judges nothing; refusal
+// and lastLook do.
 func (b *bootWatch) wait(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, bootWaitBudget)
 	defer cancel()
-	for ctx.Err() == nil && b.booting(ctx) {
+	for ctx.Err() == nil {
+		// Before the pane look: a dead launch reads as an unreadable pane, which a kind that only
+		// waits for its composer takes for a boot. The send holds the session's lifecycle lease
+		// meanwhile, so waiting out the cap on a launch that is gone keeps a stop of it away.
+		if b.ended = b.launchEnded(ctx); b.ended != nil || !b.booting(ctx) {
+			return
+		}
 		b.waited = true
 		// The blocker can be slow (opencode asks its serve), so it is read only while waiting.
 		if st, ok := b.blocker(ctx); !ok || st != "" || !bootPause(ctx, bootPollEvery) {
@@ -299,8 +358,9 @@ func (b *bootWatch) wait(ctx context.Context) {
 	}
 }
 
-// refusal is what stops a send once the caller has gone or a stop was delivered since
-// stopsBefore (stopCount from before the wait): a pending send must not undo it.
+// refusal is what stops a send once the caller has gone, a stop was delivered since
+// stopsBefore (stopCount from before the wait) or the launch ended during it: a pending send
+// must not undo a stop.
 func (b *bootWatch) refusal(ctx context.Context, stopsBefore uint64) error {
 	switch {
 	case ctx.Err() != nil:
@@ -310,6 +370,8 @@ func (b *bootWatch) refusal(ctx context.Context, stopsBefore uint64) error {
 		return &sendRefused{status: http.StatusConflict, code: "send_stopped",
 			msg: "送信を待っている間に停止されたため、送信していません / " +
 				"the session was stopped while this message was waiting, so it was not sent"}
+	case b.ended != nil:
+		return b.ended
 	}
 	return nil
 }
@@ -317,8 +379,8 @@ func (b *bootWatch) refusal(ctx context.Context, stopsBefore uint64) error {
 // lastLook is refusal right before the keys, under the terminal lock, where finalLookTimeout
 // covers all of it. It also reads again what a wait may have outlasted: the blocker (a form the
 // shared serve holds is on no screen), then the pane. A kind that only waits for its composer is
-// typed into anyway, unless its launch is still installing: an unreadable composer is no proof of
-// a boot.
+// typed into anyway, unless its launch is still installing or its pane is positively a boot screen
+// (agents.BootScreenProbe): an unreadable composer is no proof of a boot.
 func (b *bootWatch) lastLook(ctx context.Context, stopsBefore uint64) error {
 	look, cancel := context.WithTimeout(ctx, finalLookTimeout)
 	defer cancel()
