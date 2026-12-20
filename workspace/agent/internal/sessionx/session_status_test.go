@@ -675,19 +675,33 @@ func TestCodexHooksRecordTheirTurn(t *testing.T) {
 	if status.LastTurnStart(slot) == first {
 		t.Fatal("the prompt after an interrupted turn recorded no turn start")
 	}
-	second := status.LastTurnStart(slot)
-	// A subagent's hook that read the record before t2's prompt hook wrote it: the turn it
-	// writes under is the record's at the write, not t1.
-	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"sub","agent_id":"a1","hook_event_name":"UserPromptSubmit"}`)
-	if st, _ := status.Read(slot); st.PromptID != "t2" || status.LastTurnStart(slot) != second {
-		t.Fatalf("a subagent's hook moved the turn: %+v", st)
-	}
 	feedCodexStatusHook(t, "idle", slot, `{`+sess+`,"turn_id":"t2","hook_event_name":"Stop"}`)
 	if st, _ := status.Read(slot); st.State != "idle" || !st.TurnEnd || st.PromptID != "" {
 		t.Fatalf("Stop record = %+v, want an end with no prompt id", st)
 	}
 	if !claude.PaneMayReopen(slot) {
 		t.Fatal("a codex end closed the turn for the claude pane ledger")
+	}
+
+	// A subagent's hook that read the record while t3 was running, before t4's prompt hook
+	// wrote it (an Esc in between fired no Stop): the turn it writes under is the record's at
+	// the write, not the one it read.
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"t3","hook_event_name":"UserPromptSubmit"}`)
+	var fourth string
+	prev := afterPreviousRead
+	t.Cleanup(func() { afterPreviousRead = prev })
+	afterPreviousRead = func() {
+		afterPreviousRead = func() {}
+		time.Sleep(5 * time.Millisecond)
+		status.PersistOpen(slot, "working", "t4")
+		fourth = status.LastTurnStart(slot)
+	}
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"sub","agent_id":"a1","hook_event_name":"UserPromptSubmit"}`)
+	if fourth == "" {
+		t.Fatal("the parent's prompt hook did not run inside the subagent's")
+	}
+	if st, _ := status.Read(slot); st.PromptID != "t4" || status.LastTurnStart(slot) != fourth {
+		t.Fatalf("a subagent's hook moved the turn: %+v", st)
 	}
 }
 

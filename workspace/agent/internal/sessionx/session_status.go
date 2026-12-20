@@ -189,6 +189,7 @@ func RunSessionStatusHook(args []string) {
 		}
 	}
 	previous, _ := status.Read(sid)
+	afterPreviousRead()
 	// Capture the turn's streamed text BEFORE applyPendingPayloads clears it on idle:
 	// it becomes the full-text bridge body (docs/log/37). The operator report itself
 	// carries no excerpt (docs/log/30: fact-only, uniform with managed).
@@ -234,6 +235,10 @@ func RunSessionStatusHook(args []string) {
 	applyPendingPayloads(sid, state, h)
 	RecordSessionNotification(sid, previous.State, notifyState, notifyText)
 }
+
+// afterPreviousRead runs right after RunSessionStatusHook reads the record it decides from; tests
+// write another hook's record there.
+var afterPreviousRead = func() {}
 
 // codexHookTurn is the turn_id of a codex hook on the session's own thread. UserPromptSubmit
 // requires it in codex 0.179.0's hook schema, which describes it as the active turn's id; input

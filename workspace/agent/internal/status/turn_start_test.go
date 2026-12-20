@@ -1,6 +1,7 @@
 package status
 
 import (
+	"os"
 	"testing"
 	"time"
 )
@@ -186,5 +187,36 @@ func TestWriteInsideATurnKeepsItsPrompt(t *testing.T) {
 	PersistTurnStart(sid, "input-1")
 	if prompt() != "" {
 		t.Fatalf("a driver's start took the earlier turn's prompt: %q", prompt())
+	}
+}
+
+// #6452 review round 2: a prompt hook whose turn start was saved but whose status write failed
+// leaves the record naming the turn before. A later hook of the same prompt is not a second start.
+func TestTurnStartNotCountedTwiceAfterAFailedStatusWrite(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-failed-write"
+	PersistOpen(sid, "working", "P0")
+	time.Sleep(5 * time.Millisecond)
+	dir := statusFiles.Dir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	PersistOpen(sid, "working", "P1")
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := Read(sid); st.PromptID != "P0" {
+		t.Skipf("the status write did not fail (running as root?): %+v", st)
+	}
+	start := LastTurnStart(sid)
+	time.Sleep(5 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the same prompt's later hook counted as a new start")
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P2")
+	if LastTurnStart(sid) == start {
+		t.Fatal("the next prompt recorded no start")
 	}
 }
