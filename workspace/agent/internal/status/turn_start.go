@@ -33,10 +33,14 @@ var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start
 // noteTurnStart is called by persistLocked, with the per-sid lock held and before the new record
 // replaces the old one. A working write is a start when a driver marked it as one, when no record
 // was there (a stop deleted it), when the record was a plain idle, or when it carries another
-// prompt id than the record (the end of the turn before was never written). A heartbeat and the
-// answer to a question or a permission are the same turn, and so is a driver's second mark of the
-// same input (at send, and again on the CLI's own start): moving the time then would drop a
+// prompt id than the turn now open (the end of the turn before was never written). A heartbeat and
+// the answer to a question or a permission are the same turn, and so is a driver's second mark of
+// the same input (at send, and again on the CLI's own start): moving the time then would drop a
 // hand-back made in between.
+//
+// The open turn's prompt id is the record's, else the one this start was given or later learnt:
+// a sender's optimistic working carries none and replaces the hook's, and a prompt id compared
+// with nothing would let the next prompt, after an Esc that fired no Stop, read as the same turn.
 func noteTurnStart(sid string, s SessionStatus) {
 	if s.managedCompleted {
 		cur, ok := turnStarts.Read(sid)
@@ -58,11 +62,20 @@ func noteTurnStart(sid string, s SessionStatus) {
 	}
 	if !s.turnStart {
 		prev, had := Read(sid)
-		newPrompt := s.PromptID != "" && prev.PromptID != "" && s.PromptID != prev.PromptID
+		open := prev.PromptID
+		if open == "" && hasCur {
+			open = cur.PromptID
+		}
+		newPrompt := s.PromptID != "" && open != "" && s.PromptID != open
 		if had && !(prev.State == "idle" && !prev.InputNotDelivered) && !newPrompt {
 			// The hook can arrive after the optimistic working write for this same turn.
 			if s.startConfirmed && hasCur && cur.StartKey == "" && prev.State == "working" {
 				confirmTurnStart(sid, cur)
+				cur, _ = turnStarts.Read(sid)
+			}
+			if hasCur && cur.PromptID == "" && s.PromptID != "" && prev.State == "working" {
+				cur.PromptID = s.PromptID
+				_ = turnStarts.Write(sid, cur)
 			}
 			return
 		}

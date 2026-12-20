@@ -65,6 +65,11 @@ func RunSessionStatusHook(args []string) {
 	// Read stdin when claude needs the sid from it, or when codex wants to capture its
 	// own session id for resume (status itself is keyed by the baked-in slot sid).
 	var h hookInput
+	// codexTurn is the turn a codex prompt or Stop hook belongs to, recorded where claude's
+	// prompt_id goes (SessionStatus.PromptID). Without it a prompt whose working lands on a
+	// working an Esc left behind (no Stop fires) reads as the same turn, records no turn start,
+	// and the new turn's end is then taken for the old one's (status.PersistWorkingSince).
+	var codexTurn string
 	if sid == "" || codexMarker {
 		in := decodeHookStdin()
 		if codexMarker {
@@ -74,6 +79,7 @@ func RunSessionStatusHook(args []string) {
 			if in.sessionID != "" {
 				codex.RememberSid(sid, in.sessionID)
 			}
+			codexTurn = codexHookTurn(in)
 			// PreCompact / PostCompact: an overlay the reading side lays over the stored
 			// state, so the status itself (and the answer-ready notification) is left alone.
 			switch state {
@@ -198,7 +204,11 @@ func RunSessionStatusHook(args []string) {
 		if h.agentID == "" {
 			status.ResetCalls(sid)
 		}
-		status.PersistTurnEndFor(sid, state, turnEndReasonFor(notifyState), turnPromptID(sid, h))
+		closes := turnPromptID(sid, h)
+		if codexMarker {
+			closes = codexTurn
+		}
+		status.PersistTurnEndFor(sid, state, turnEndReasonFor(notifyState), closes)
 		if !codexMarker {
 			// A finished turn means the transcript has real content; a later missing jsonl is
 			// then a deletion, not a session that never talked (claude.ErrTranscriptLost).
@@ -211,6 +221,9 @@ func RunSessionStatusHook(args []string) {
 		if h.promptID != "" && h.agentID == "" {
 			open = h.promptID
 		}
+		if codexTurn != "" {
+			open = codexTurn
+		}
 		if h.toolName != "" || h.agentID != "" {
 			status.PersistHeartbeat(sid, state, open)
 		} else {
@@ -221,6 +234,17 @@ func RunSessionStatusHook(args []string) {
 	}
 	applyPendingPayloads(sid, state, h)
 	RecordSessionNotification(sid, previous.State, notifyState, notifyText)
+}
+
+// codexHookTurn is the turn_id of a codex hook on the session's own thread. Codex sends it with
+// every turn-scoped hook: UserPromptSubmit and Stop require it in codex 0.179.0's hook schemas,
+// which describe it as the active turn's id. A hook carrying agent_id fired inside a subagent,
+// whose turn is not the session's.
+func codexHookTurn(in hookInput) string {
+	if in.agentID != "" {
+		return ""
+	}
+	return in.turnID
 }
 
 // turnPromptID names the turn a Stop hook closes: its own prompt_id, else the one the turn's

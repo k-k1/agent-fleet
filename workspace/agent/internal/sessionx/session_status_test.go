@@ -653,6 +653,33 @@ func TestCodexCompactHooksMarkWithoutTouchingState(t *testing.T) {
 	}
 }
 
+// #6452: codex's prompt and Stop hooks record the turn they belong to, so a prompt after an Esc
+// (which fires no Stop) is a new turn start. A subagent's hook names no turn of the session.
+func TestCodexHooksRecordTheirTurn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const slot = "slot-codex-turn"
+	const sess = `"session_id":"01a10463-1ce3-7df3-aa43-c8900d974e88"`
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"t1","hook_event_name":"UserPromptSubmit"}`)
+	if st, _ := status.Read(slot); st.State != "working" || st.PromptID != "t1" {
+		t.Fatalf("prompt hook record = %+v, want working under t1", st)
+	}
+	first := status.LastTurnStart(slot)
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"sub","agent_id":"a1","hook_event_name":"UserPromptSubmit"}`)
+	if st, _ := status.Read(slot); st.PromptID != "t1" || status.LastTurnStart(slot) != first {
+		t.Fatalf("a subagent's hook took the turn: %+v", st)
+	}
+	time.Sleep(5 * time.Millisecond)
+	// Esc: no Stop. The next prompt is another turn.
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"t2","hook_event_name":"UserPromptSubmit"}`)
+	if status.LastTurnStart(slot) == first {
+		t.Fatal("the prompt after an interrupted turn recorded no turn start")
+	}
+	feedCodexStatusHook(t, "idle", slot, `{`+sess+`,"turn_id":"t2","hook_event_name":"Stop"}`)
+	if st, _ := status.Read(slot); st.State != "idle" || !st.TurnEnd || st.PromptID != "t2" {
+		t.Fatalf("Stop record = %+v, want the end of t2", st)
+	}
+}
+
 func TestQueuedPolledFailuresAfterContinuationHaveDistinctOutboxIDs(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	m := session.Meta{Name: "s-queue-failures", Dir: t.TempDir(), Kind: session.KindAgy, QueueDelivery: "delivery"}

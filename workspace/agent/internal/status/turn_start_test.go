@@ -125,3 +125,28 @@ func TestLegacyTurnStartIsUnconfirmed(t *testing.T) {
 		t.Fatal("a legacy start should retain its timestamp without supplying confirmation or completion")
 	}
 }
+
+// #6452: a turn interrupted without a Stop leaves its working behind, and the sender's optimistic
+// working replaces the hook's prompt id. The next prompt's id is still told apart from the open
+// turn's, and a hook of the open turn under its own id is still the same turn.
+func TestTurnStartComparesWithTheOpenTurnsPrompt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-open-prompt"
+	PersistRev(sid, "working") // optimistic, before the hook
+	first := LastTurnStart(sid)
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "T1") // the hook names the turn
+	if LastTurnStart(sid) != first {
+		t.Fatal("the hook of the optimistic turn moved the start")
+	}
+	PersistRev(sid, "working") // the next send's optimistic write, over the working Esc left
+	PersistOpen(sid, "working", "T1")
+	if LastTurnStart(sid) != first {
+		t.Fatal("a hook of the open turn, after an optimistic write, moved the start")
+	}
+	PersistRev(sid, "working")
+	PersistOpen(sid, "working", "T2")
+	if LastTurnStart(sid) == first {
+		t.Fatal("a new prompt after an optimistic write over a stale working recorded no start")
+	}
+}
