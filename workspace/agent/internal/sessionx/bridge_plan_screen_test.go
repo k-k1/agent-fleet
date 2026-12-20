@@ -1022,6 +1022,56 @@ func TestStopDoesNotWaitForAPaneLookupPastTheDeadline(t *testing.T) {
 	}
 }
 
+// The context a note gives its lookup ends within planNoteWait, and the stop's lookup is bounded
+// again to a part of what is left of it.
+func TestNoteDeadlinesReachTheLookup(t *testing.T) {
+	_, _, _ = overwrittenPlan(t, "permission")
+	meta, _ := session.ReadMeta("planner")
+	var seen time.Time
+	look := func(ctx context.Context) bool {
+		seen, _ = ctx.Deadline()
+		return false
+	}
+	start := time.Now()
+	noteWaitingPlanKey(meta, look, true)
+	if seen.IsZero() || seen.After(start.Add(planNoteWait+50*time.Millisecond)) {
+		t.Errorf("the note gave its lookup the deadline %v after %v, more than %v", seen.Sub(start), time.Since(start), planNoteWait)
+	}
+	seen = time.Time{}
+	start = time.Now()
+	noteWaitingPlanKey(meta, boundedLookup(look), true)
+	if seen.IsZero() || seen.After(start.Add(planNoteWait/4+50*time.Millisecond)) {
+		t.Errorf("the stop gave the lookup the deadline %v after, more than %v", seen.Sub(start), planNoteWait/4)
+	}
+	outer, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	od, _ := outer.Deadline()
+	boundedLookup(look)(outer)
+	if seen.After(od) {
+		t.Errorf("the lookup was given more time than the context it came from")
+	}
+}
+
+// A pane lookup that answers late, still within raw keys' own window, is used for them: the plan
+// that was published while they were typed is not theirs when they went to another pane.
+func TestPlanButtonAfterKeysForAnotherPaneWithASlowLookup(t *testing.T) {
+	sid, button, tok := overwrittenPlan(t, "permission")
+	record := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
+	aside := record + ".aside"
+	if err := os.Rename(record, aside); err != nil {
+		t.Fatal(err)
+	}
+	publish := "[ ! -e " + aside + " ] || { mv " + aside + " " + record + "; touch " + record + "; }"
+	sent := tmuxScreen{screen: livePlanDialog(t), split: true, panes: "sleep 0.5; cat launched", send: publish}.install(t)
+	if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 || sent()[0] != "%9 Enter" {
+		t.Fatalf("the Console: %d %s, keys %q", rec.Code, rec.Body, sent())
+	}
+	sent = tmuxScreen{screen: livePlanDialog(t), split: true}.install(t)
+	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] || len(sent()) != 1 {
+		t.Errorf("the click: %q, keys %q", out, sent())
+	}
+}
+
 // A result that arrives together with the deadline is a given-up one: it is taken back in its slot.
 func TestSettleIOWithTheResultAndTheDeadlineTogether(t *testing.T) {
 	for i := 0; i < 50; i++ {

@@ -509,8 +509,8 @@ func readWaitingPlan(sid string) (id string, may bool) {
 }
 
 // noteWaitingPlanKey records keys that went out for the plan that waits, if one does and unless they
-// went elsewhere, within planNoteWait: the disk reads and the pane lookup share that one deadline.
-// When they do not answer in that time, the keys count for any plan.
+// went elsewhere, within planNoteWait: the disk reads and the lookup given the context share that one
+// deadline. When they do not answer in that time, the keys count for any plan.
 //
 // Keys with no pending record on file count for the next plan unless they went elsewhere, but the
 // lookup of that is made only when askUnnamed is set: for a raw key batch it would be a tmux call
@@ -522,31 +522,15 @@ func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool,
 	ctx, cancel := context.WithTimeout(context.Background(), planNoteWait)
 	defer cancel()
 	sid := session.UUID(meta.Dir, meta.Name)
-	// The lookup may not take what recording the key needs: a key that cannot be recorded in time
-	// stays in the memory only.
-	look := func(ctx context.Context) bool {
-		ctx, cancel := context.WithTimeout(ctx, planNoteWait/4)
-		defer cancel()
-		// Not waited for past the deadline: tmux's child can hold its output pipe for a while after
-		// the client is killed (tmuxx.WaitDelay).
-		answer := make(chan bool, 1)
-		go func() { answer <- elsewhere(ctx) }()
-		select {
-		case v := <-answer:
-			return v
-		case <-ctx.Done():
-			return false
-		}
-	}
 	switch id, may := waitingPlan(ctx, sid); {
 	case may && id == "":
 		// The time of the look at the record, not of what follows: a plan published during the
 		// lookup is newer than the key, and its first button must pass.
 		at := time.Now()
-		if !askUnnamed || !look(ctx) {
+		if !askUnnamed || !elsewhere(ctx) {
 			noteUnnamedPlanKey(sid, at)
 		}
-	case may && !look(ctx):
+	case may && !elsewhere(ctx):
 		notePlanKey(ctx, sid, id)
 	}
 }
@@ -606,6 +590,26 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (re
 		noteWaitingPlanKey(meta, elsewhere, false)
 		gate.RUnlock()
 	}, true
+}
+
+// boundedLookup limits a pane lookup to a part of the deadline it is given, and to waiting for the
+// answer that long: a stop holds the terminal while it notes its key, and neither the lookup nor
+// tmux's child, which can keep its output pipe for a while after the client is killed
+// (tmuxx.WaitDelay), may take what recording the key needs. A late answer is "not elsewhere", so the
+// key counts against the plan. Raw keys do not use it: they have a window of their own.
+func boundedLookup(elsewhere func(context.Context) bool) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		ctx, cancel := context.WithTimeout(ctx, planNoteWait/4)
+		defer cancel()
+		answer := make(chan bool, 1)
+		go func() { answer <- elsewhere(ctx) }()
+		select {
+		case v := <-answer:
+			return v
+		case <-ctx.Done():
+			return false
+		}
+	}
 }
 
 // paneElsewhere returns a lookup, under the caller's deadline, of whether pane is known to be another
