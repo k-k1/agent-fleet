@@ -5,7 +5,10 @@ package main
 // internal/kinds order, and the owned tmux sessions are killed only after the shutdowns.
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -97,19 +100,27 @@ func TestGracefulShutdownOrderWithOwnedSession(t *testing.T) {
 	t.Cleanup(func() { _ = tmuxx.Cmd("kill-server").Run() })
 	tn := session.TmuxName("owned1")
 	// SIGINT is ignored so the shutdown's C-c leaves the pane running; only kill-session ends it.
-	if out, err := tmuxx.Cmd("new-session", "-d", "-s", tn, "sh", "-c", `trap "" INT; sleep 60`).CombinedOutput(); err != nil {
+	// The pane touches $0 once the trap is in place and the test waits for that: a successful
+	// new-session does not mean sh has run its trap yet, and a C-c that lands before it kills the
+	// pane, so every Shutdown would then see the session gone.
+	ready := filepath.Join(t.TempDir(), "ready")
+	if out, err := tmuxx.Cmd("new-session", "-d", "-s", tn, "sh", "-c", `trap "" INT; : > "$0"; sleep 60`, ready).CombinedOutput(); err != nil {
 		t.Fatalf("new-session %s: %v\n%s", tn, err, out)
 	}
+	waitFor(t, "the pane to ignore SIGINT", func() bool { _, err := os.Stat(ready); return err == nil })
 	session.WriteMeta(session.Meta{Name: "owned1", Dir: t.TempDir(), Kind: session.KindShell})
 	alive := func() bool { return tmuxx.LiveSessionNames()["owned1"] }
 	if !alive() {
 		t.Fatal("the owned session is not live before the shutdown")
 	}
 	calls := recordShutdownCalls(t, func() string {
-		if alive() {
+		// One probe serves both the verdict and the diagnostic, so a red run names the cause:
+		// a tmux that could not answer reads as "gone" too.
+		live, err := tmuxx.LiveSessionNamesChecked()
+		if err == nil && live["owned1"] {
 			return " (session alive)"
 		}
-		return " (session gone)"
+		return fmt.Sprintf(" (session gone: live=%v err=%v)", live, err)
 	})
 	gracefulShutdown(5 * time.Second)
 	if got, want := calls(), wantShutdownCalls(" (session alive)"); !reflect.DeepEqual(got, want) {
