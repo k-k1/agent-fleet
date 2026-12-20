@@ -23,9 +23,8 @@ package mcpreg
 //     CLI (claude rewrites .claude.json constantly), so a no-op launch must not
 //     rewrite them and must not reformat them.
 //
-// Secrets become plaintext here. That is unavoidable and accepted by docs/log/48 §5.1:
-// the CLI has to be able to read them. The mitigation is the file mode and the
-// location (home only, never a repo).
+// Writers that need inline credentials keep them in the home directory at 0600
+// (docs/log/48 §5.1). The Grok writer stores environment variable references.
 //
 // P3 implemented claude and codex; P5 added opencode, copilot, cursor, kiro and agy —
 // every kind that runs an agent CLI. A kind with no CLI behind it (shell, ssm) returns
@@ -106,6 +105,7 @@ var writerTable = []writerEntry{
 	{session.KindOpencode, materializeOpencode, opencodeEntries},
 	{session.KindCodex, materializeCodex, codexEntries},
 	{session.KindCursor, materializeCursor, cursorConfig.names},
+	{session.KindGrok, materializeGrok, grokEntries},
 	{session.KindKiro, materializeKiro, kiroConfig.names},
 	{session.KindAgy, materializeAgy, agyConfig.names},
 	{session.KindCopilot, materializeCopilot, copilotConfig.names},

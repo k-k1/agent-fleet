@@ -10,7 +10,7 @@ import { allowedRoutesOf, useMemberCatalog } from "./memberCatalog.ts";
 import { useSettingsTarget } from "../parts/useSettingsTarget.ts";
 import { ClaudeCard } from "./ClaudeCard.tsx";
 import { CodexCard } from "./CodexCard.tsx";
-import { CursorCard } from "./CursorCard.tsx";
+import { CursorCard, GrokCard } from "./CursorCard.tsx";
 import { CopilotCard } from "./CopilotCard.tsx";
 import { KiroCard } from "./KiroCard.tsx";
 import { AgyCard } from "./AgyCard.tsx";
@@ -34,7 +34,7 @@ export const CREDENTIAL_GROUPS: { key: string; label: string; kinds: string[] }[
   { key: "opencode", label: "cred.group_opencode", kinds: ["opencode"] },
   { key: "google", label: "cred.group_google", kinds: ["agy", "google"] },
   { key: "meta", label: "cred.group_meta", kinds: ["muse"] },
-  { key: "github", label: "cred.group_github_cursor_kiro", kinds: ["copilot", "cursor", "kiro"] },
+  { key: "github", label: "cred.group_github_cursor_kiro", kinds: ["copilot", "cursor", "grok", "kiro"] },
   { key: "other", label: "cred.group_other", kinds: ["provider-keys"] },
   { key: "bedrock", label: "cred.group_bedrock", kinds: ["amazon-bedrock"] },
   { key: "selfhosted", label: "cred.group_selfhosted", kinds: ["lcpp", "af-engine"] },
@@ -85,6 +85,7 @@ const CARDS: Record<string, (st: ProviderConn | undefined, reload: () => void, a
   claude: (st, reload) => <ClaudeCard running st={st} reload={reload} />,
   codex: (st, reload, allowed) => <CodexCard running st={st} reload={reload} allowed={allowed} />,
   cursor: (st, reload) => <CursorCard running st={st} reload={reload} />,
+  grok: (st, reload) => <GrokCard running st={st} reload={reload} />,
   copilot: (st) => <CopilotCard running st={st} />,
   kiro: (st, reload) => <KiroCard running st={st} reload={reload} />,
   agy: (st, reload) => <AgyCard running st={st} reload={reload} />,
@@ -103,6 +104,7 @@ export const CARD_ROUTES: Record<string, string[]> = {
   claude: ["anthropic-subscription"],
   codex: ["chatgpt-subscription", "openai-api"],
   cursor: ["cursor-login"],
+  grok: ["cursor-login"],
   copilot: ["copilot-login"],
   kiro: ["kiro-login"],
   agy: ["agy-login"],

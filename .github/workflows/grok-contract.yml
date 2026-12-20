@@ -59,14 +59,14 @@ jobs:
           [[ "$rest" == *'[unified]' ]]
           echo "AGENT_GROK_BIN=$bin" >> "$GITHUB_ENV"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
-      - name: Terminal, ACP and device approval contracts
+      - name: Terminal, ACP, MCP and device approval contracts
         working-directory: workspace/agent
         run: |
           set -euo pipefail
           go build -o "$RUNNER_TEMP/workspace-agent" .
           AF_AGENT_INSTALLED_BIN="$RUNNER_TEMP/workspace-agent" AF_GROK_DEVICE_PROBE=1 \
             go test -tags contract -count=1 -timeout 5m \
-              -run '^(TestTerminalContract|TestManagedContract|TestDeviceApprovalContract)$' ./internal/agents/grok
+              -run '^(TestTerminalContract|TestManagedContract|TestGrokNativeMCPContract|TestDeviceApprovalContract)$' ./internal/agents/grok
       - name: hosted turn with the dedicated Grok account
         working-directory: workspace/agent
         env:

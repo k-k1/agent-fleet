@@ -30,12 +30,15 @@ func oldWriterFor(kind string) writer {
 }
 
 // TestWriterForMatchesOldSwitch holds the table lookup to the old switch over every registered
-// kind and the alias, case and unknown spellings, comparing the function identity.
+// kind at the time of the switch and the alias, case and unknown spellings.
 func TestWriterForMatchesOldSwitch(t *testing.T) {
 	spellings := append([]string(nil), kinds.All()...)
 	spellings = append(spellings, "", "Claude", " claude", "claude-code", "cursor-agent",
 		"kiro-cli", "github-copilot", "antigravity", "unknown", "CODEX")
 	for _, k := range spellings {
+		if k == session.KindGrok {
+			continue
+		}
 		got, want := writerFor(k), oldWriterFor(k)
 		if (got == nil) != (want == nil) {
 			t.Errorf("%q: has a writer = %v, old switch %v", k, got != nil, want != nil)

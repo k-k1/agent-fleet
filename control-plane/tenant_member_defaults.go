@@ -31,7 +31,7 @@ const tenantMemberDefaultsMaxBody = 4 << 10
 // MEMBER_DEFAULT_AGENTS from the registry's memberDefault cap, and
 // console/src/agents/derivedKindLists.test.ts reads this line and holds the two equal, in order
 // (SESSION_KINDS order, which is also the order of the refusal text below).
-var memberDefaultAgents = []string{"claude", "codex", "cursor", "copilot", "kiro", "agy", "opencode", "muse"}
+var memberDefaultAgents = []string{"claude", "codex", "cursor", "grok", "copilot", "kiro", "agy", "opencode", "muse"}
 
 // tenantMemberDefaultsWire is the stored document, the admin PUT body and, for members, the
 // `defaults` of GET /api/me/ui-state. Read by core/store/uiState.ts and the tenant editor

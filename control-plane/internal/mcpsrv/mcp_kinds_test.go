@@ -41,7 +41,7 @@ func TestListModelsAcceptsEveryAgentKind(t *testing.T) {
 	tool := memberTool(t, "list_models")
 	var paths []string
 	a := API{cp: pathCP{paths: &paths}}
-	kinds := []string{"claude", "codex", "opencode", "agy", "copilot", "cursor", "kiro", "lcpp", "muse"}
+	kinds := []string{"claude", "codex", "opencode", "agy", "copilot", "cursor", "grok", "kiro", "lcpp", "muse"}
 	for _, kind := range kinds {
 		if _, err := tool.run(context.Background(), a, &Resolved{}, map[string]any{"kind": kind}); err != nil {
 			t.Errorf("list_models(kind=%q) = %v, want accepted", kind, err)
@@ -115,7 +115,7 @@ func TestCreateSessionManagedDriverFollowsTheCatalog(t *testing.T) {
 			t.Errorf("create_session(kind=%q): driver %q, want %q", e.Kind, got, want)
 		}
 	}
-	for _, k := range []string{"codex", "opencode", "copilot", "cursor", "kiro", "lcpp", "muse"} {
+	for _, k := range []string{"codex", "opencode", "copilot", "cursor", "grok", "kiro", "lcpp", "muse"} {
 		if got := createSessionDriver(t, k); got != "managed" {
 			t.Errorf("create_session(kind=%q): driver %q, want managed", k, got)
 		}

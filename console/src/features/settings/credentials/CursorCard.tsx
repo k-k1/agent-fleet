@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { errDetail, raw } from "../../../core/api/client.ts";
-import { startCursorLogin, pollCursorLogin } from "./credentialsApi.ts";
+import { errDetail } from "../../../core/api/client.ts";
+import { disconnectCursor, disconnectGrok, pollCursorLogin, pollGrokLogin, startCursorLogin, startGrokLogin } from "./credentialsApi.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { kindDisplayName } from "../../../lib/sessionkind.ts";
@@ -10,14 +10,43 @@ import { usePolling } from "../parts/usePolling.ts";
 import { ConnPaused, type DeviceFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
 
-// Cursor: dedicated login flow (docs/log/40). `NO_OPEN_BROWSER=1 cursor-agent login`
-// prints an authorize URL and self-polls until the user approves in a browser, then
-// writes ~/.config/cursor/auth.json — so the UI shows the URL and polls
-// api/connections/cursor/poll (no pasted code, unlike Claude/Codex). v1 is
-// login-only; a manual CURSOR_API_KEY registration path is deferred to Track D
-// (cursor has no key-persistence command and injecting it into the TUI pane would
-// leak it into `ps`).
-export function CursorCard({ running, st, reload }: { running: boolean; st: ProviderConn | undefined; reload: () => void }) {
+// Both CLIs finish approval in the browser and let the Agent poll the staged login.
+const browserSignIn = {
+  cursor: {
+    start: startCursorLogin,
+    poll: pollCursorLogin,
+    disconnect: disconnectCursor,
+    authFailed: "agents.cursor_auth_failed",
+    unsupported: "agents.cursor_unsupported",
+    description: "agents.cursor_desc",
+    connect: "agents.cursor_connect",
+  },
+  grok: {
+    start: startGrokLogin,
+    poll: pollGrokLogin,
+    disconnect: disconnectGrok,
+    authFailed: "agents.grok_auth_failed",
+    unsupported: "agents.grok_unsupported",
+    description: "agents.grok_desc",
+    connect: "agents.grok_connect",
+  },
+} as const;
+
+interface SignInCardProps {
+  running: boolean;
+  st: ProviderConn | undefined;
+  reload: () => void;
+}
+
+export function CursorCard(props: SignInCardProps) {
+  return <BrowserSignInCard {...props} kind="cursor" />;
+}
+
+export function GrokCard(props: SignInCardProps) {
+  return <BrowserSignInCard {...props} kind="grok" />;
+}
+
+function BrowserSignInCard({ kind, running, st, reload }: SignInCardProps & { kind: keyof typeof browserSignIn }) {
   const tr = useT();
   const toast = useToast();
   const poll = usePolling();
@@ -25,13 +54,14 @@ export function CursorCard({ running, st, reload }: { running: boolean; st: Prov
   const [flow, setFlow] = useState<DeviceFlow | null>(null);
   const [busy, setBusy] = useState(false);
   const unsupported = st?.supported === false;
+  const provider = browserSignIn[kind];
 
   const startLogin = async () => {
     setBusy(true);
     try {
-      const res = await startCursorLogin();
-      if (!res || res.error || !res.url) {
-        toast(tr("agents.cursor_auth_failed", { msg: res?.error ? errDetail(res.error) : "" }));
+      const res = await provider.start();
+      if (!res || res.error || !res.url || !res.flow_id) {
+        toast(tr(provider.authFailed, { msg: res?.error ? errDetail(res.error) : "" }));
         return;
       }
       active.begin(res.flow_id);
@@ -46,7 +76,7 @@ export function CursorCard({ running, st, reload }: { running: boolean; st: Prov
           if (!active.is(res.flow_id)) return { stop: true };
           let p;
           try {
-            p = await pollCursorLogin(res.flow_id);
+            p = await provider.poll(res.flow_id);
           } catch {
             p = null;
           }
@@ -71,12 +101,26 @@ export function CursorCard({ running, st, reload }: { running: boolean; st: Prov
           return { stop: false, nextMs: 2500 };
         },
       });
+    } catch {
+      toast(tr(provider.authFailed, { msg: tr("err.network") }));
     } finally {
       setBusy(false);
     }
   };
   const disconnect = async () => {
-    await raw("api/connections/cursor", { method: "DELETE" });
+    setBusy(true);
+    try {
+      const res = await provider.disconnect();
+      if (!res || res.error || res.disconnected !== kind) {
+        toast(res?.error ? errDetail(res.error) : tr("err.oauth_disconnect_failed"));
+        return;
+      }
+    } catch {
+      toast(tr("err.oauth_disconnect_failed"));
+      return;
+    } finally {
+      setBusy(false);
+    }
     active.end();
     setFlow(null);
     reload();
@@ -84,8 +128,8 @@ export function CursorCard({ running, st, reload }: { running: boolean; st: Prov
 
   return (
     <ProviderCard
-      id="cursor"
-      name={kindDisplayName("cursor")}
+      id={kind}
+      name={kindDisplayName(kind)}
       status={
         running ? (
           <StatusPill on={st?.connected}>{st?.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>
@@ -95,11 +139,10 @@ export function CursorCard({ running, st, reload }: { running: boolean; st: Prov
       {!running ? (
         <ConnPaused />
       ) : unsupported ? (
-        <div className="p-desc">{tr("agents.cursor_unsupported", { reason: st?.reason || "" })}</div>
+        <div className="p-desc">{tr(provider.unsupported, { reason: st?.reason || "" })}</div>
       ) : flow ? (
         // Before the connection state: re-auth opens the flow while the card is still connected.
         <div className="p-body">
-          {/* No pasted code — cursor approves entirely in the browser, then self-polls. */}
           <DeviceSteps url={flow.url} status={flow.status} ended={flow.ended} />
           <div className="flow">
             <button
@@ -116,18 +159,18 @@ export function CursorCard({ running, st, reload }: { running: boolean; st: Prov
       ) : st?.connected ? (
         <div className="p-who">
           <span className="p-em" title={st.email || ""}>
-            {st.email || "Cursor"}
+            {st.email || kindDisplayName(kind)}
           </span>
           <ReauthButton disabled={busy} onClick={() => void startLogin()} />
           <DisconnectButton disabled={busy} onClick={disconnect} />
         </div>
       ) : (
         <>
-          <div className="p-desc">{tr("agents.cursor_desc")}</div>
+          <div className="p-desc">{tr(provider.description)}</div>
           <div className="p-body">
             <div className="p-opts">
               <button type="button" className="p-opt" disabled={busy} onClick={startLogin}>
-                <span className="p-opt-t">{tr("agents.cursor_connect")}</span>
+                <span className="p-opt-t">{tr(provider.connect)}</span>
                 <span className="p-opt-s">{tr("agents.cursor_connect_note")}</span>
               </button>
             </div>

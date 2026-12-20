@@ -21,7 +21,7 @@ import (
 // working copy; a levels-above root (the "user" level of a CWD chain) inside its own directory.
 
 // repoSkillKinds is the order the view lists kinds in.
-var repoSkillKinds = []string{session.KindClaude, session.KindCodex, session.KindOpencode, session.KindCursor, session.KindMuse}
+var repoSkillKinds = []string{session.KindClaude, session.KindCodex, session.KindOpencode, session.KindCursor, session.KindGrok, session.KindMuse}
 
 type repoSkillCatalogWire struct {
 	Repo   string        `json:"repo"`

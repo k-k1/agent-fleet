@@ -7,41 +7,41 @@ source_of_truth: "this table; the columns and the marked rows are checked agains
 
 English | [日本語](agents.ja.md)
 
-Agent Fleet provides 11 session kinds. Nine are for coding agents. lcpp and muse are Managed only (see footnote 9). `shell` and `ssm` are terminal sessions without an agent.
+Agent Fleet provides 12 session kinds. Ten are for coding agents. lcpp and muse are Managed only (see footnote 9). `shell` and `ssm` are terminal sessions without an agent.
 
 ## Capabilities
 
 ✓ = supported, — = not supported or not applicable.
 
-| Capability | claude | codex | opencode | copilot | cursor | kiro | agy | lcpp | muse | shell | ssm |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
-| Managed execution (no terminal) | — | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | — |
-| Terminal (CLI) execution | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | —⁹ | —⁹ | ✓ | ✓ |
-| Live chat mirror | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
-| Read-only history while stopped | ✓ | ✓ | ✓ | ✓ | —³ | ✓ | ✓ | ✓ | ✓¹² | — | — |
-| Model choice at launch | ✓ | ✓ | ✓ | ✓¹ | ✓²² | ✓²² | ✓ | ✓¹⁹ | ✓¹⁴ | — | — |
-| Reasoning effort | ✓ | ✓ | ✓ | ✓ | —² | —⁵ | —² | — | ✓ | — | — |
-| Plan mode | ✓ | ✓ | ✓ | ✓²¹ | ✓ | — | — | ✓ | — | — | — |
-| Context usage gauge | ✓ | ✓ | ✓ | — | — | ✓ | — | ✓ | ✓ | — | — |
-| Image paste | ✓ | ✓ | ✓⁶ | — | — | — | ✓ | — | ✓ | — | — |
-| Copy the conversation into a new session | ✓ | ✓ | ✓ | ✓ | — | — | — | ✓ | ✓ | — | — |
-| Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | ✓ | ✓ | — | — |
-| Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | —¹³ | — | — |
-| Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | — | — |
-| Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | — |
-| Handoff to another session | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
-| Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| Scheduled (unattended) runs | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | — |
-| Chat bridge (Discord / Slack) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | — |
-| Usable as the assistant chat | ✓ | ✓ | ✓ | — | ✓⁷ | — | ✓ | — | ✓¹¹ | — | — |
-| Usage / remaining-quota chip | ✓ | ✓ | — | ✓ | — | — | ✓ | — | ✓¹⁵ | — | — |
-| Receives your agent instructions | ✓ | ✓ | ✓ | ✓ | —⁸ | ✓ | ✓ | ✓¹⁰ | ✓¹⁶ | — | — |
-| Receives integration (MCP) servers | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹⁸ | ✓¹⁷ | — | — |
-| Shares Agent Fleet memory (af memory tools) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
-| The agent's own memory is version-managed | ✓ | ✓ | — | — | — | — | — | — | — | — | — |
-| RTK (token savings) | ✓²³ | ✓²³ | ✓²³ | ✓²³ | — | — | ✓²³ | — | — | — | — |
-| Starts child sessions and messages other sessions | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | — | — |
-| Bound to an image studio | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | — | — | — |
+| Capability | claude | codex | opencode | copilot | cursor | grok | kiro | agy | lcpp | muse | shell | ssm |
+|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| Managed execution (no terminal) | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | — |
+| Terminal (CLI) execution | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | —⁹ | —⁹ | ✓ | ✓ |
+| Live chat mirror | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
+| Read-only history while stopped | ✓ | ✓ | ✓ | ✓ | —³ | ✓ | ✓ | ✓ | ✓ | ✓¹² | — | — |
+| Model choice at launch | ✓ | ✓ | ✓ | ✓¹ | ✓²² | ✓ | ✓²² | ✓ | ✓¹⁹ | ✓¹⁴ | — | — |
+| Reasoning effort | ✓ | ✓ | ✓ | ✓ | —² | — | —⁵ | —² | — | ✓ | — | — |
+| Plan mode | ✓ | ✓ | ✓ | ✓²¹ | ✓ | ✓ | — | — | ✓ | — | — | — |
+| Context usage gauge | ✓ | ✓ | ✓ | — | — | — | ✓ | — | ✓ | ✓ | — | — |
+| Image paste | ✓ | ✓ | ✓⁶ | — | — | — | — | ✓ | — | ✓ | — | — |
+| Copy the conversation into a new session | ✓ | ✓ | ✓ | ✓ | — | — | — | — | ✓ | ✓ | — | — |
+| Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | — | ✓ | ✓ | — | — |
+| Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ | ✓ | —¹³ | — | — |
+| Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | — | — |
+| Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | — |
+| Handoff to another session | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
+| Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| Scheduled (unattended) runs | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — |
+| Chat bridge (Discord / Slack) | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — |
+| Usable as the assistant chat | ✓ | ✓ | ✓ | — | ✓⁷ | — | — | ✓ | — | ✓¹¹ | — | — |
+| Usage / remaining-quota chip | ✓ | ✓ | — | ✓ | — | — | — | ✓ | — | ✓¹⁵ | — | — |
+| Receives your agent instructions | ✓ | ✓ | ✓ | ✓ | —⁸ | ✓ | ✓ | ✓ | ✓¹⁰ | ✓¹⁶ | — | — |
+| Receives integration (MCP) servers | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹⁸ | ✓¹⁷ | — | — |
+| Shares Agent Fleet memory (af memory tools) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
+| The agent's own memory is version-managed | ✓ | ✓ | — | — | — | — | — | — | — | — | — | — |
+| RTK (token savings) | ✓²³ | ✓²³ | ✓²³ | ✓²³ | — | ✓²³ | — | ✓²³ | — | — | — | — |
+| Starts child sessions and messages other sessions | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | — | — |
+| Bound to an image studio | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | — | — | — |
 
 ¹ The copilot model list depends on the plan. Free offers only “Auto (Copilot picks)”.
 
@@ -76,6 +76,7 @@ Open the agent's card under **Settings** → **Connections** → **Model credent
 | opencode | See [opencode authentication and billing](#opencode-authentication-and-billing). |
 | copilot | Connecting GitHub as a Git provider connects Copilot. Disconnecting GitHub disconnects Copilot. The account requires a Copilot subscription, including the Free plan. |
 | cursor | Open the authorization link and approve it in the browser using a Cursor account. No code is required. API keys are unsupported. |
+| grok | Approve the Grok Build sign-in in your browser with your Cursor account. Grok Build keeps its own login. |
 | kiro | Open the link with the confirmation code and approve the device flow with Builder ID, Google, GitHub, or another supported account. API keys are unsupported. If the workspace image excludes the CLI, use **Install Kiro** under **Settings** → **Agents** to install it on demand. |
 | agy | Sign in from its card under **Model credentials**. |
 | lcpp | See [lcpp connection settings](#lcpp-connection-settings). |
@@ -419,15 +420,15 @@ Integration tools require approval before execution. Agent Fleet runs the tools 
 
 ²³ RTK rewrites shell commands to reduce tokens in command output. Configure it by kind under **Settings** → **Agents**. It requires `rtk` in the workspace image.
 
-A hook or plugin rewrites each shell command before execution in claude, opencode, and copilot. For copilot, changes apply to sessions started afterward. codex and agy use best-effort instructions requesting `rtk` because they lack command rewriting. cursor, kiro, lcpp, and muse have no RTK setting. The table is checked against the RTK artifacts provided by each driver.
+A hook or plugin rewrites each shell command before execution in claude, opencode, and copilot. For copilot, changes apply to sessions started afterward. codex, agy, and grok use best-effort instructions requesting `rtk` because they lack command rewriting. cursor, kiro, lcpp, and muse have no RTK setting. The table is checked against the RTK artifacts provided by each driver.
 
 ²⁴ Starting child sessions and sending messages between sessions are opt-in under **Settings** → **Sessions**. Both use Agent Fleet's MCP server. Their availability follows **Receives integration (MCP) servers** and is checked against the same code field.
 
-All nine kinds in this row can be children or message targets. A stopped target resumes first. `shell` and `ssm` do not support either feature because received text would be run as a command.
+All ten kinds in this row can be children or message targets. A stopped target resumes first. `shell` and `ssm` do not support either feature because received text would be run as a command.
 
 ²⁵ Image studio bindings are supported when the execution method can identify the session. The table is checked against the code.
 
-- codex supports both methods. claude and agy run in Terminal (CLI) only, and lcpp runs Managed only. Each can bind under its supported execution method.
+- codex and grok support both methods. claude and agy run in Terminal (CLI) only, and lcpp runs Managed only. Each can bind under its supported execution method.
 - Managed opencode shares a server across sessions in a folder and cannot attribute writes to individual sessions. Managed copilot, cursor, and kiro cannot pass the session name. These four kinds bind in Terminal (CLI) only.
 - muse cannot pass the session name under Managed execution and has no Terminal (CLI) option. It cannot be bound to a studio.
 
@@ -437,4 +438,4 @@ The studio uses a worktree by default. Only Terminal (CLI) sessions and lcpp all
 
 claude can fetch the required feature flags because Agent Fleet launches it without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`. Deployments that keep those variables set and claude sessions on the Bedrock route cannot load these skills. See [keeping Claude's telemetry gate variables set](../operate/secure/controls.md#keep-claudes-telemetry-gate-variables-set).
 
-opencode can load these skills with `experimental.mcp_skills: true`, which Agent Fleet leaves disabled. Testing found that codex, cursor, kiro, and muse do not load them. The dash for copilot and agy means unverified. lcpp has no CLI.
+opencode can load these skills with `experimental.mcp_skills: true`, which Agent Fleet leaves disabled. Testing found that codex, cursor, kiro, and muse do not load them. The dash for copilot, agy, and grok means unverified. lcpp has no CLI.

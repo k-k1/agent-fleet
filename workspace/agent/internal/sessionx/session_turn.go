@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/grok"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/lcpp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
@@ -38,6 +39,7 @@ var managedDrivers = map[string]agents.Driver{
 	session.KindCodex:    codex.NewDriver(),
 	session.KindCopilot:  copilot.NewDriver(),
 	session.KindCursor:   cursor.NewDriver(),
+	session.KindGrok:     grok.NewDriver(),
 	session.KindKiro:     kiro.NewDriver(),
 	session.KindLcpp:     lcpp.NewDriver(),
 	session.KindMuse:     muse.NewDriver(),
@@ -182,7 +184,7 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		plan := planFor()
 		// Ctrl+C is not a stop on an idle CLI: it can exit the CLI or signal the pane's
 		// process, and docs/log/133 measured it only on a running turn. Send it only when
-		// the kind's own transcript says "working"; anything else is refused, not guessed.
+		// the kind's own live-state source says "working".
 		if plan.needsWorking {
 			if st := interruptLiveState(meta.Kind, meta); st != "working" {
 				httpx.WriteErr(w, http.StatusConflict, "not_working",

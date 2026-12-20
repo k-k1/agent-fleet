@@ -80,6 +80,7 @@ func TestBrowserUnavailableReachesEveryServedKind(t *testing.T) {
 		session.KindCodex:    codexConfigPath(),
 		session.KindOpencode: opencodeConfigPath(),
 		session.KindCursor:   cursorMCPConfigPath(),
+		session.KindGrok:     grokMCPConfigPath(),
 		session.KindKiro:     kiroMCPConfigPath(),
 		session.KindAgy:      agyMCPConfigPath(),
 		session.KindCopilot:  copilotMCPConfigPath(),
@@ -96,7 +97,11 @@ func TestBrowserUnavailableReachesEveryServedKind(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", kind, err)
 		}
-		if !strings.Contains(string(b), BrowserUnavailableFlag) || !strings.Contains(string(b), `"kubernetes"`) {
+		runtimeValue := `"kubernetes"`
+		if kind == session.KindGrok {
+			runtimeValue = "'kubernetes'"
+		}
+		if !strings.Contains(string(b), BrowserUnavailableFlag) || !strings.Contains(string(b), runtimeValue) {
 			t.Errorf("%s: %s does not carry the flag:\n%s", kind, path, b)
 		}
 	}

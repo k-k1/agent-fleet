@@ -43,6 +43,7 @@ func legacyInstr() map[string]legacyInstrRow {
 		"claude":   {agents.DeliveryFile, agents.MeasureBlock, claude.UserInstructionsPath(), "", false, true, true},
 		"codex":    {agents.DeliveryCompose, agents.MeasureBlock, codex.AgentsPath(), "", true, true, true},
 		"opencode": oc,
+		"grok":     {agents.DeliveryCompose, agents.MeasureBlock, filepath.Join(homeDir(), ".grok", "AGENTS.md"), "user-notes", true, true, true},
 		"copilot":  {agents.DeliveryFile, agents.MeasureFile, copilot.UserInstructionsPath(), "", true, false, true},
 		"agy":      {agents.DeliveryCompose, agents.MeasureBlock, agy.AgentsPath(), "", true, false, true},
 		"kiro":     {agents.DeliveryFile, agents.MeasureFile, kiro.UserInstructionsPath(), "", true, false, true},

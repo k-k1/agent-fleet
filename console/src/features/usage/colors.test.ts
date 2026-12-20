@@ -26,11 +26,11 @@ describe("paintSeries: a colour belongs to the entity, not to its rank", () => {
   });
 
   it("kind uses --kind-* as is and pins only the stacking order", () => {
-    const p = paintSeries("kind", ["claude", "codex", "cursor"]);
+    const p = paintSeries("kind", ["claude", "grok", "codex", "cursor"]);
     // Output is always in slot order = KIND_STACK_ORDER order, so touching pairs are the
     // validated adjacent ones.
-    expect(p.map((x) => x.key)).toEqual(["codex", "claude", "cursor"]);
-    expect(p.map((x) => x.color)).toEqual(["var(--kind-codex)", "var(--kind-claude)", "var(--kind-cursor)"]);
+    expect(p.map((x) => x.key)).toEqual(["cursor", "codex", "grok", "claude"]);
+    expect(p.map((x) => x.color)).toEqual(["var(--kind-cursor)", "var(--kind-codex)", "var(--kind-grok)", "var(--kind-claude)"]);
     expect(KIND_STACK_ORDER.indexOf("claude")).toBeGreaterThanOrEqual(0);
   });
 
@@ -39,7 +39,7 @@ describe("paintSeries: a colour belongs to the entity, not to its rank", () => {
   // from ADR 0093 and muse would have. Every kind whose sessions carry a transcript the ledger
   // folds belongs here; shell and ssm have none and must NOT.
   it("gives every kind the ledger folds a colour of its own", () => {
-    for (const kind of ["claude", "codex", "cursor", "agy", "kiro", "copilot", "opencode", "lcpp", "muse"]) {
+    for (const kind of ["claude", "codex", "cursor", "agy", "kiro", "copilot", "opencode", "lcpp", "muse", "grok"]) {
       expect(KIND_STACK_ORDER).toContain(kind);
     }
     for (const kind of ["shell", "ssm"]) {

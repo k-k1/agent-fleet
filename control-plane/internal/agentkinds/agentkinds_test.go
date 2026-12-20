@@ -39,7 +39,7 @@ func TestSnapshotShape(t *testing.T) {
 // the registry with ManagedDefault, or one dropped, changes this set and must be decided here,
 // not slip through a derivation.
 func TestManagedDefaultKindsAreTheOldListPlusManagedOnly(t *testing.T) {
-	oldList := []string{"codex", "opencode", "copilot", "cursor", "kiro"}
+	oldList := []string{"codex", "opencode", "copilot", "cursor", "grok", "kiro"}
 	managedOnly := []string{"lcpp", "muse"}
 	want := map[string]bool{}
 	for _, k := range append(slices.Clone(oldList), managedOnly...) {

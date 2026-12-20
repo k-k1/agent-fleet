@@ -20,6 +20,7 @@ export const CREDENTIAL_USE: Record<string, CredentialUse> = {
   claude: { routes: ["anthropic-subscription"], kinds: ["claude"], locked: "cli" },
   codex: { routes: ["chatgpt-subscription", "openai-api"], kinds: ["codex"], locked: "copy" },
   cursor: { routes: ["cursor-login"], kinds: ["cursor"], locked: "cli" },
+  grok: { routes: ["cursor-login"], kinds: ["grok"], locked: "cli" },
   kiro: { routes: ["kiro-login"], kinds: ["kiro"], locked: "cli" },
   agy: { routes: ["agy-login"], kinds: ["agy"], locked: "cli" },
   muse: { routes: ["muse-login", "meta-api"], kinds: ["muse"], locked: "cli" },

@@ -320,6 +320,13 @@
       ]
     },
     {
+      "kind": "grok",
+      "routes": [],
+      "fixed": [
+        "cursor-login"
+      ]
+    },
+    {
       "kind": "kiro",
       "routes": [],
       "fixed": [

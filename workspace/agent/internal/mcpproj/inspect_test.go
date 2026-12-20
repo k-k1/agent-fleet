@@ -116,6 +116,9 @@ func TestInspectNovelLabMotivatingExample(t *testing.T) {
 	if kindSeen[session.KindAgy].HasProjectScope {
 		t.Errorf("agy must report no project scope")
 	}
+	if grok := kindSeen[session.KindGrok]; !grok.HasProjectScope || !grok.Unverified {
+		t.Errorf("grok must report unverified project scope: %+v", grok)
+	}
 	if !kindSeen[session.KindKiro].Unverified {
 		t.Errorf("kiro must be marked unverified")
 	}

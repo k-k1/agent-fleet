@@ -825,7 +825,7 @@ func TestSkillsLayoutCoversEveryAgentKind(t *testing.T) {
 	for _, r := range sharedSkillRoots() {
 		shared = append(shared, r.kind+" "+r.origin)
 	}
-	if got, want := strings.Join(shared, ", "), "claude .claude, codex .codex, muse .muse"; got != want {
+	if got, want := strings.Join(shared, ", "), "claude .claude, codex .codex, grok .grok, muse .muse"; got != want {
 		t.Errorf("shared skill roots = %s, want %s", got, want)
 	}
 }

@@ -1,4 +1,4 @@
-// agy, cursor, kiro and muse sign in again under a staging home on the Agent, so Re-authenticate
+// agy, cursor, grok, kiro and muse sign in again under a staging home on the Agent, so Re-authenticate
 // runs the kind's own start flow WITHOUT signing out: the current login stays until the new
 // sign-in completes. A login revoked server side still reads as connected, so the connected
 // card is where it lives.
@@ -24,7 +24,7 @@ vi.mock("../../../ui/ConfirmProvider.tsx", () => ({
 vi.stubGlobal("open", vi.fn());
 
 const { AgyCard } = await import("./AgyCard.tsx");
-const { CursorCard } = await import("./CursorCard.tsx");
+const { CursorCard, GrokCard } = await import("./CursorCard.tsx");
 const { KiroCard } = await import("./KiroCard.tsx");
 const { MuseCard } = await import("./MuseCard.tsx");
 
@@ -56,6 +56,11 @@ const cards: Record<string, { mount: Mounter; start: string; shows: string }> = 
     mount: mounter((st, reload) => <CursorCard running st={st} reload={reload} />),
     start: "POST api/connections/cursor/start",
     shows: "a, .flow-link, code",
+  },
+  grok: {
+    mount: mounter((st, reload) => <GrokCard running st={st} reload={reload} />),
+    start: "POST api/connections/grok/start",
+    shows: "a, .flow-link",
   },
   kiro: {
     mount: mounter((st, reload) => <KiroCard running st={st} reload={reload} />),
@@ -192,7 +197,7 @@ describe.each(Object.keys(cards))("%s card re-authenticate", (kind) => {
 // The device kinds poll the Agent, which installs the staged sign-in on the poll that sees it
 // finish. After Cancel no poll may run, or a code approved later would replace the login the
 // member chose to keep.
-describe.each(["cursor", "kiro", "muse"])("%s device flow polling", (kind) => {
+describe.each(["cursor", "grok", "kiro", "muse"])("%s device flow polling", (kind) => {
   const c = cards[kind];
   const connected = { connected: true, supported: true, email: "u@example.com" };
   const polls = () => calls.filter((x) => x.endsWith("/poll")).length;
@@ -286,4 +291,20 @@ describe("muse re-authenticate for a metered API key", () => {
     expect(calls.filter((x) => !x.endsWith("/install"))).toEqual([]);
     expect(host?.querySelector('input[type="password"]')).toBeTruthy();
   });
+});
+
+it.each(["cursor", "grok"])("%s keeps the connection visible and allows retry after a failed disconnect", async (kind) => {
+  const reload = vi.fn();
+  await cards[kind].mount({ connected: true, supported: true, email: "u@example.com" }, reload);
+  api.mockResolvedValueOnce({ error: "oauth_disconnect_failed" });
+  const disconnect = host!.querySelector<HTMLButtonElement>("button.conn-disconnect")!;
+  await act(async () => { disconnect.click(); });
+  expect(api).toHaveBeenLastCalledWith(`api/connections/${kind}`, { method: "DELETE" });
+  expect(toast).toHaveBeenCalledTimes(1);
+  expect(reload).not.toHaveBeenCalled();
+  expect(host?.textContent).toContain("u@example.com");
+  expect(disconnect.disabled).toBe(false);
+  api.mockResolvedValueOnce({ disconnected: kind });
+  await act(async () => { disconnect.click(); });
+  expect(reload).toHaveBeenCalledTimes(1);
 });

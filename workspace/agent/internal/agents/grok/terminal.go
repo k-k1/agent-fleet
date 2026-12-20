@@ -4,6 +4,7 @@ package grok
 import (
 	"crypto/rand"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/grokconfig"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -18,7 +20,7 @@ import (
 )
 
 const (
-	Kind = "grok"
+	Kind = session.KindGrok
 
 	routeEnv          = "AF_GROK_ROUTE"
 	defaultModel      = "grok-4.7"
@@ -35,8 +37,12 @@ type agentImpl struct{}
 func (agentImpl) Kind() string { return Kind }
 
 func (agentImpl) Caps() agents.Caps {
-	return agents.Caps{CanTranscript: true, ManagedDefault: true}
+	return agents.Caps{CanTranscript: true, ManagedDefault: true, MCPClient: agents.TriYes}
 }
+
+func (agentImpl) NoHeadlessChat() {}
+
+func (agentImpl) MoveTarget() agents.MoveTargetState { return agents.MoveTargetUnmeasured }
 
 // Home is the supported Grok state and credential root.
 func Home() string { return grokconfig.Home() }
@@ -89,8 +95,18 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 		program += " --resume " + session.ShellQuote(sid)
 	}
 	return agents.LaunchPlan{Program: program, Cwd: cwd,
-		Env: []string{"GROK_HOME=" + home, "GROK_DISABLE_AUTOUPDATER=1", routeEnv + "=" + nonce},
+		Env: append(grokMCPEnv(), "GROK_HOME="+home, "GROK_DISABLE_AUTOUPDATER=1", routeEnv+"="+nonce),
 	}, nil
+}
+
+func grokMCPEnv() []string {
+	env, err := mcpreg.GrokLaunchEnv()
+	if err != nil {
+		log.Printf("grok: cannot load MCP launch environment: %v", err)
+	}
+	// The other CLI configurations can point to the same servers and carry
+	// credentials in their own format. Use Grok's native entries in this process.
+	return append(env, "GROK_CURSOR_MCPS_ENABLED=false", "GROK_CLAUDE_MCPS_ENABLED=false")
 }
 
 func (agentImpl) ClearResume(slot string) {
@@ -101,7 +117,7 @@ func (agentImpl) ClearResume(slot string) {
 	})
 }
 
-func (a agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
+func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 	info := agents.LiveInfo{Resumable: alive || session.DirExists(m.Dir)}
 	if m.DriverKind() == session.DriverManaged {
 		if h, ok := lifecycle.Get(m.Name); ok && alive {
@@ -110,14 +126,45 @@ func (a agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 		return info
 	}
 	if alive {
-		info.State = status.LiveState(session.UUID(m.Dir, m.Name))
-		if info.State == "working" {
-			if modal := a.PromptModal(m); modal != "" {
-				info.State = modal
-			}
-		}
+		info.State = TerminalLiveState(m)
 	}
 	return info
+}
+
+func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
+	return agents.LiveStateTraits{State: TerminalLiveState}
+}
+
+// TerminalLiveState reads the hooks shared by the mirror and the interrupt guard.
+func TerminalLiveState(m session.Meta) string {
+	if m.DriverKind() == session.DriverManaged {
+		return ""
+	}
+	state := terminalHookState(m)
+	if state == "working" {
+		if modal := (agentImpl{}).PromptModal(m); modal != "" {
+			return modal
+		}
+	}
+	return state
+}
+
+func terminalHookState(m session.Meta) string {
+	slot := session.UUID(m.Dir, m.Name)
+	state, known := status.LiveStateKnown(slot)
+	if !known || state != "working" {
+		return state
+	}
+	// The old status file can still say working after a stopped pane is relaunched.
+	// Ctrl+C would clear the prompt unless a hook marked this launch active.
+	launch, ok := launches.Read(slot)
+	if !ok {
+		return ""
+	}
+	if !launch.Active {
+		return "idle"
+	}
+	return "working"
 }
 
 func (agentImpl) PaneMode(pane string) string {
@@ -161,7 +208,7 @@ func (a agentImpl) GracefulStop(m session.Meta) bool {
 	pane := tmuxx.CapturePaneID(paneID)
 	// Enter can answer a permission dialog. Only issue /quit at an idle composer.
 	if a.PaneMode(pane) == "" || paneModal(pane) != "" ||
-		status.LiveState(session.UUID(m.Dir, m.Name)) != "idle" {
+		terminalHookState(m) != "idle" {
 		return false
 	}
 	if err := tmuxx.Cmd("send-keys", "-t", paneID, "C-c").Run(); err != nil {

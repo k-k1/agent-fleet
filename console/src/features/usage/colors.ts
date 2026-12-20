@@ -81,11 +81,9 @@ const FEATURE_SLOT: Record<string, number> = {
  * both themes. `console/scripts/kindcolor/usageorder.mjs` is that search; it prints the table
  * below and re-running it is how the next kind joins.
  *
- * Worst adjacent ΔE 17.0 (also the worst under CVD), mean 34.8. The binding pairs are
- * kiro|copilot in normal vision and copilot|agy under tritanopia. For scale: appending lcpp and
- * muse to the previous seven the obvious way scores 10.8, because lcpp's yellow and muse's lilac
- * collapse into each other under tritanopia — a pair no one would think to check. The exact
- * reverse of this order scores identically, as it must; the adjacency set is the same.
+ * Worst adjacent ΔE 15.4 (dark protanopia, cursor|kiro), mean 38.7.
+ * Appending Grok to the previous order would put it next to Cursor, which
+ * scores ΔE 6.3 in the light theme under tritanopia.
  *
  * A kind is listed here when its sessions carry a transcript the ledger folds — shell and ssm
  * have none, so they never produce a series. A kind that is MISSING is not a colour bug but an
@@ -95,7 +93,7 @@ const FEATURE_SLOT: Record<string, number> = {
  * The saturation and lightness bands (the two greys) still fail, because that is a property of
  * the colours themselves; the legend labels, tooltip and table view cover that by never relying
  * on colour alone. */
-export const KIND_STACK_ORDER = ["muse", "codex", "kiro", "copilot", "agy", "claude", "opencode", "lcpp", "cursor"];
+export const KIND_STACK_ORDER = ["cursor", "kiro", "copilot", "muse", "codex", "grok", "lcpp", "agy", "claude", "opencode"];
 
 /** Fixed order for the small enumerated axes (slots are assigned in order, starting at 1). */
 const ENUM_ORDER: Record<string, string[]> = {

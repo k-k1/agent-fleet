@@ -58,7 +58,7 @@ func toolTexts(t *testing.T, tools []mcpTool, name string) string {
 // unchanged.
 func TestToolTextsLeaveOutHiddenKinds(t *testing.T) {
 	base := newMemCP(t, memStore(t), "running")
-	hidden := map[string]bool{"agy": true, "copilot": true, "cursor": true, "kiro": true}
+	hidden := map[string]bool{"agy": true, "copilot": true, "cursor": true, "grok": true, "kiro": true}
 	cp := hidingCP{memCP: base, byTenant: map[string]map[string]bool{base.tenantID: hidden}}
 	prin := mcpPrincipal{identityID: base.prin.identityID, membershipID: base.prin.membershipID, scope: "write"}
 	tools := New(cp).toolsFor(context.Background(), &prin)

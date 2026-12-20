@@ -84,7 +84,7 @@ type instrTarget struct {
 
 // instrSupportedKinds are the kinds the body can be distributed to, in the Console's
 // display order.
-var instrSupportedKinds = []string{"claude", "codex", "opencode", "copilot", "agy", "kiro", "lcpp", "muse"}
+var instrSupportedKinds = []string{"claude", "codex", "opencode", "copilot", "grok", "agy", "kiro", "lcpp", "muse"}
 
 // instrOpsOf resolves a kind's instruction functions (agents.Instructions). The match is exact:
 // no NormalizeKind and no claude fallback, so an alternate spelling has none.

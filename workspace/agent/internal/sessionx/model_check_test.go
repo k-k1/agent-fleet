@@ -40,7 +40,7 @@ func plantWholeCatalogs(p *createProbe) (ok *bool) {
 func TestCheckModelFits(t *testing.T) {
 	p := newCreateProbe(t)
 	ok := plantWholeCatalogs(p)
-	writeHiddenModelsPref(t, `{"codex":["gpt-5.5"],"claude":["haiku"]}`)
+	writeHiddenModelsPref(t, `{"codex":["gpt-5.5"],"claude":["haiku"],"grok":["private-model"]}`)
 	for _, tc := range []struct {
 		name, kind, model, route string
 		code                     string // "" = not refused
@@ -56,6 +56,8 @@ func TestCheckModelFits(t *testing.T) {
 		{"a route that owns its models", session.KindOpencode, "amazon-bedrock/x", opencode.RouteBedrock, ""},
 		{"a kind whose create takes any model", session.KindClaude, "gpt-5.6-sol", "", ""},
 		{"a model turned off on such a kind", session.KindClaude, "haiku", "", "model_hidden"},
+		{"a Grok ID outside the current catalogue", session.KindGrok, "custom-model", "", ""},
+		{"a hidden Grok ID", session.KindGrok, "private-model", "", "model_hidden"},
 		{"copilot's scraped list is no verdict", session.KindCopilot, "opus-9", "", ""},
 		{"an unknown kind", "nope", "opus", "", ""},
 	} {

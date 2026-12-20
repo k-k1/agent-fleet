@@ -266,7 +266,7 @@ func goldenArgValue(prop map[string]any) any {
 }
 
 // goldenKinds is every registered kind, and spellings that are not one.
-var goldenKinds = []string{"", "claude", "codex", "opencode", "agy", "copilot", "cursor", "kiro", "lcpp", "muse",
+var goldenKinds = []string{"", "claude", "codex", "opencode", "agy", "copilot", "cursor", "grok", "kiro", "lcpp", "muse",
 	"shell", "ssm", "Codex", "nope"}
 
 // goldenArgSets is what each tool is called with: no arguments, an empty object, a misspelt

@@ -14,6 +14,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/grok"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 )
@@ -49,6 +50,7 @@ type agentRTKPrefs struct {
 	Opencode *bool `json:"opencode"`
 	Agy      *bool `json:"agy"`
 	Copilot  *bool `json:"copilot"`
+	Grok     *bool `json:"grok"`
 }
 
 func agentRTKPrefsPath() string {
@@ -88,7 +90,7 @@ func prefOnDefault(p *bool) bool {
 // reconcileAgentRTK applies the durable prefs to the on-disk artifacts. When rtk is
 // not in the image, all are forced off (any stale artifact is removed).
 //
-// The codex / agy artifact is a block in AGENTS.md, a file the user's instructions and
+// The codex / agy / grok artifact is a block in AGENTS.md, a file the user's instructions and
 // the fleet policy are written into as well. Writes are therefore serialised through
 // instrMu, with the order fixed at fleet → user-notes → rtk (agent_instructions.go).
 func reconcileAgentRTK() {
@@ -105,6 +107,7 @@ func applyRTKLocked() {
 	codex.ApplyRTK(avail && prefOnDefault(p.Codex))
 	agy.ApplyRTK(avail && prefOnDefault(p.Agy))
 	copilot.ApplyRTK(avail && prefOnDefault(p.Copilot))
+	grok.ApplyRTK(avail && prefOnDefault(p.Grok))
 }
 
 func agentRTKBody() map[string]any {
@@ -115,6 +118,7 @@ func agentRTKBody() map[string]any {
 		"opencode_rtk":  prefOnDefault(p.Opencode),
 		"agy_rtk":       prefOnDefault(p.Agy),
 		"copilot_rtk":   prefOnDefault(p.Copilot),
+		"grok_rtk":      prefOnDefault(p.Grok),
 	}
 }
 
@@ -127,6 +131,7 @@ type agentRTKReq struct {
 	OpencodeRTK *bool `json:"opencode_rtk"`
 	AgyRTK      *bool `json:"agy_rtk"`
 	CopilotRTK  *bool `json:"copilot_rtk"`
+	GrokRTK     *bool `json:"grok_rtk"`
 }
 
 func handleAgentRTKPut(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +153,9 @@ func handleAgentRTKPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CopilotRTK != nil {
 		p.Copilot = req.CopilotRTK
+	}
+	if req.GrokRTK != nil {
+		p.Grok = req.GrokRTK
 	}
 	if err := writeAgentRTKPrefs(p); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())

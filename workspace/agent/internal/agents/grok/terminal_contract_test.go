@@ -74,7 +74,7 @@ func TestTerminalContract(t *testing.T) {
 	runTmux(t, "send-keys", "-t", tn, "-l", "Reply with the fixture response")
 	runTmux(t, "send-keys", "-t", tn, "Enter")
 	awaitTerminal(t, tn, "working state from UserPromptSubmit hook", func() bool {
-		return validID(sids.Read(slot)) && status.LiveState(slot) == "working"
+		return validID(sids.Read(slot)) && TerminalLiveState(m) == "working"
 	})
 	close(release)
 	awaitTerminal(t, tn, "turn end from Stop hook", func() bool {
@@ -109,8 +109,9 @@ func TestTerminalContract(t *testing.T) {
 		return len(rows) == 2 && rows[1].Key == "grok-terminal:"+oldSID+":2" &&
 			rows[1].Ref == m.Name && rows[1].In == 12 && rows[1].Out == 3
 	})
+	status.Persist(slot, "working")
 	if !a.(agents.GracefulStopper).GracefulStop(m) {
-		t.Fatalf("graceful stop failed after resume\n%s", tmuxx.CapturePane(tn))
+		t.Fatalf("graceful stop refused a settled launch with stale hook status\n%s", tmuxx.CapturePane(tn))
 	}
 }
 
