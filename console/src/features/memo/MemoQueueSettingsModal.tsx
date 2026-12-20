@@ -23,7 +23,7 @@ import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns, runCreateOk, usedUpRunKinds, savedRouteOf } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, runCreateOk, usedUpRunKinds, savedBindingGone, savedRouteOf } from "../../agents/launchAccess.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { savedModelFits, savedModelRule, useHeldBindings } from "../repos/savedDefault.ts";
@@ -151,8 +151,12 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const staleDefaults = scheduledKinds.filter((k) => offered(k) && !allowed.includes(k));
   // A run with no route of its own runs on the saved default, and a Bedrock one takes only its own
   // models: an empty or ordinary model in this field would refuse every run.
-  // A default whose connection is gone takes no model at all: its own hint says so.
-  const goneDefault = (staleDefaults as string[]).includes(draft.agentKind);
+  // A default whose connection is gone takes no model at all: its own hint says so. Judged on the
+  // saved binding itself as well: when it names the only profile, the agent has no usable route
+  // left and is not among the stale defaults, yet the connection is just as gone.
+  const bindingGone = !namedRoute(draft.agentKind) && restricted && savedBindingGone(savedRoute(draft.agentKind), held);
+  const goneDefault = bindingGone || (staleDefaults as string[]).includes(draft.agentKind);
+  const hintedDefaults: string[] = bindingGone && !(staleDefaults as string[]).includes(draft.agentKind) ? [...staleDefaults, draft.agentKind] : staleDefaults;
   const modelRule = namedRoute(draft.agentKind) || goneDefault
     ? null
     : savedModelRule(draft.agentKind, catalog.kinds?.get(draft.agentKind), savedRoute(draft.agentKind), restricted);
@@ -384,7 +388,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
           </div>
         </div>
         <UsedUpKindHints usedUp={goneUsedUp} />
-        <SavedDefaultHints kinds={staleDefaults} />
+        <SavedDefaultHints kinds={hintedDefaults} />
 
         <div className="ui-field-row">
           <div className="ui-field memo-q-narrow">

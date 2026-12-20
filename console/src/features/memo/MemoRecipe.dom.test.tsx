@@ -224,6 +224,34 @@ describe("a note with its own run recipe", () => {
     expect(hint()).toBeNull();
   });
 
+  it("waits for the category's settings before naming a used-up route", async () => {
+    const { queueScope } = await import("./queueSettingsCache.ts");
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [{ kind: "claude", routes: [], usableRoutes: [], providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }] }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(editRow().querySelector(".launch-used-up-kind")).not.toBeNull();
+    // An approval whose answer was lost: the category may carry a route the row on screen lacks.
+    await act(async () => useQueueSettingsCache.getState().markUnsure(queueScope(), "c1"));
+    expect(editRow().querySelector(".launch-used-up-kind")).toBeNull();
+  });
+
+  it("waits for the category's settings before naming a gone connection", async () => {
+    const { queueScope } = await import("./queueSettingsCache.ts");
+    restricted = true;
+    saveDefaultRoute("member-llamacpp", "old");
+    connectionsAnswer = { lcpp: { connected: true, binding: "new" } };
+    liveKinds = [{ kind: "claude", fixedRoutes: ["member-llamacpp"], usableRoutes: ["member-llamacpp"] }, { kind: "agy" }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(editRow().querySelector(".launch-saved-default-gone")).not.toBeNull();
+    await act(async () => useQueueSettingsCache.getState().markUnsure(queueScope(), "c1"));
+    expect(editRow().querySelector(".launch-saved-default-gone")).toBeNull();
+  });
+
   it("leaves out an agent whose saved llama.cpp binding was replaced, and says why", async () => {
     restricted = true;
     saveDefaultRoute("member-llamacpp", "old");

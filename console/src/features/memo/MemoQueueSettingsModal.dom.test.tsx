@@ -296,6 +296,16 @@ describe("MemoQueueSettingsModal route and agent on save", () => {
     expect(document.body.textContent).not.toContain(t("memo.q_model_saved_default", { agent: "claude" }));
   });
 
+  it("says the connection is gone, not to enter a model, when the last profile is unmarked", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock", "gone@us-east-1");
+    profilesAnswer = [];
+    liveKinds = [{ kind: "claude", routes: ["bedrock"], usableRoutes: [] }, { kind: "agy" }];
+    await render("", () => {}, { ...stored, route: "", agentKind: "claude", model: "opus" });
+    expect(document.querySelector(".launch-saved-default-gone")?.textContent).toContain("Claude Code");
+    expect(document.body.textContent).not.toContain(t("memo.q_model_saved_default", { agent: "claude" }));
+  });
+
   it("leaves an existing queue editable", async () => {
     restricted = true;
     liveKinds = [providedOnly(false)];
