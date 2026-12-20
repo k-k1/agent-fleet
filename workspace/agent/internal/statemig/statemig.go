@@ -166,6 +166,8 @@ var Entries = []string{
 	"opencode-claim",
 	"copilot-sid",
 	"cursor-sid",
+	"grok-sid",
+	"grok-launch",
 	"kiro-sid",
 	"agy-sid",
 	"agy-prelaunch",

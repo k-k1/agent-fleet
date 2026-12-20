@@ -297,7 +297,7 @@ func TestFSFilePathAndDenylistValidation(t *testing.T) {
 		}
 	}
 
-	for _, path := range []string{".ssh/config", "/etc/passwd"} {
+	for _, path := range []string{".ssh/config", ".grok/auth.json", "/etc/passwd"} {
 		rec := httptest.NewRecorder()
 		HandleFile(rec, httptest.NewRequest(http.MethodGet, "/fs/file?path="+path, nil))
 		wantStatus, wantCode := http.StatusForbidden, deps.ErrCodeFSDenied

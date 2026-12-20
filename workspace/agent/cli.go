@@ -12,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/grok"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
@@ -352,6 +353,12 @@ var subcommands = []subcommand{
 		summary: "cursor hook: record a completed Terminal turn's token usage in the ledger",
 		hidden:  true,
 		run:     cursor.RunHook,
+	},
+	{
+		name:    grok.HookSubcommand,
+		summary: "grok hook: capture the conversation id and Terminal turn state",
+		hidden:  true,
+		run:     grok.RunHook,
 	},
 	{
 		name:    claude.PushHookSubcommand,
