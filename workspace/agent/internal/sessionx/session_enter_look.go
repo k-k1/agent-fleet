@@ -63,6 +63,11 @@ func dialogBeforeEnter(name, pane string) error {
 // now part of, or the session's active pane rather than the one the Enter goes to: kiro's reads a
 // prompt naming "requires approval" as a question, and codex's a lock screen in another pane.
 // Refusing on those would leave a send that is free in the box.
+//
+// A dismissed plan is judged without its screen (planDecisionStands): the send's guard read that
+// screen before the text went in, and read again now it is the session's active pane, which a
+// pane switch or a failed capture turns into a refusal of a send that is free. A plan or
+// permission prompt recorded after the decision still refuses.
 func storedDialog(name string) string {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
@@ -73,7 +78,13 @@ func storedDialog(name string) string {
 			return ""
 		}
 	}
-	return promptBlocker(name)
+	blocked := storedPromptBlocker(name)
+	if blocked == "plan" {
+		if _, stands := planDecisionStands(name); stands {
+			return ""
+		}
+	}
+	return blocked
 }
 
 // enterBehindDialog is the refusal of an Enter a dialog would take. The text was typed and may

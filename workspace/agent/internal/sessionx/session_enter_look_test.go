@@ -273,3 +273,81 @@ func TestSendPressesTheEnterWhenTheLookDoesNotAnswer(t *testing.T) {
 		t.Fatalf("the send took %v; the look's bound is %v", took, enterLookTimeout)
 	}
 }
+
+// A plan rejected long enough ago is judged again without its screen once the text is in: the
+// session's active pane is no longer the one the guard read (another pane selected, or a capture
+// that fails), and the reply still goes. A permission prompt recorded after the rejection refuses.
+func TestReplyAfterAPlanRejectionLooksAgainWithoutTheScreen(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		during func(t *testing.T, sid string, show func(string))
+		sent   bool
+	}{
+		{"pane switched", func(_ *testing.T, _ string, show func(string)) { show("$ \n") }, true},
+		{"capture failed", func(_ *testing.T, _ string, show func(string)) { show("") }, true},
+		{"new permission prompt", func(t *testing.T, sid string, _ func(string)) {
+			feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"Bash"}`)
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, sid := planFileEnv(t, "")
+			keys, show := dialogPane(t)
+			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+			clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok)
+			show(composerFrame)
+			ageDialog(t, sid)
+			recordRejection(t, sid, "toolu_1", time.Now().Add(-5*time.Second))
+			prev := submitPause
+			t.Cleanup(func() { submitPause = prev })
+			submitPause = func(d time.Duration) { c.during(t, sid, show); prev(d) }
+
+			before := len(keys())
+			err := injectSessionPrompt(m.Name, "use tabs instead", agents.Origin{Kind: agents.OriginMember})
+			got := keys()[before:]
+			if c.sent {
+				if err != nil || len(got) != 2 || got[1] != "send-keys -t %3 Enter" {
+					t.Fatalf("reply = %v, keys %q; want it typed and submitted", err, got)
+				}
+				return
+			}
+			if !errors.Is(err, errInjectTyped) || len(got) != 1 {
+				t.Fatalf("reply = %v, keys %q; want it typed, no Enter, errInjectTyped", err, got)
+			}
+		})
+	}
+}
+
+// The pane read has a deadline of its own: a stored state that does not answer does not keep an
+// opencode permission prompt on the target pane from refusing the Enter.
+func TestPaneDialogIsReadAfterASlowStoredState(t *testing.T) {
+	f := newEnterLookFake(t)
+	const name = "enterlook_ocslow"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindOpencode})
+	idle, err := os.ReadFile("../agents/opencode/testdata/pane-idle.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	perm, err := os.ReadFile("../agents/opencode/testdata/pane-permission.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setFrame(string(idle))
+	f.onPause = func() { f.setFrame(string(perm)) }
+	f.openDialog.Store(true)
+	enterLookTimeout = 200 * time.Millisecond
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	enterBlocker = func(string) string {
+		if f.dialog.Load() {
+			select {
+			case <-release:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		return ""
+	}
+	rec := postInput(t, name, `{"prompt":"a reply"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "prompt_left_in_box") || f.entered() {
+		t.Fatalf("status = %d, body = %s, tmux %q; want 409 prompt_left_in_box and no Enter", rec.Code, rec.Body.String(), f.logged())
+	}
+}

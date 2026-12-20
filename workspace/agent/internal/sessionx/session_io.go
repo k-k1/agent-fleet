@@ -1793,40 +1793,51 @@ const planDialogSettle = time.Second
 // among them), so a hook writing at the same moment loses nothing and every later send is judged
 // again against the screen. Any doubt answers false, since typing into an open dialog approves it.
 func planDialogDismissed(name string) bool {
-	meta, ok := session.ReadMeta(name)
+	meta, ok := planDecisionStands(name)
 	if !ok {
 		return false
+	}
+	// The screen is read last, so that whatever claude drew on closing the dialog is on it: a
+	// queued permission prompt, older than the decision, or a rail bound to a background agent.
+	return tmuxx.ClaudeMainComposer(tmuxx.CapturePane(session.TmuxName(meta.Name)))
+}
+
+// planDecisionStands is planDialogDismissed without its screen: the pending plan's own call has a
+// result that has stood for planDialogSettle, and no permission prompt or modal state was written
+// after it. The session's meta comes with it.
+func planDecisionStands(name string) (session.Meta, bool) {
+	meta, ok := session.ReadMeta(name)
+	if !ok {
+		return meta, false
 	}
 	sid := session.UUID(meta.Dir, name)
 	st, ok := status.Read(sid)
 	if !ok {
-		return false
+		return meta, false
 	}
 	if !transcriptTraitsOf(NormalizeKind(meta.Kind)).ownMessagesPath {
-		return false
+		return meta, false
 	}
 	// The result of this very call, not of an earlier plan: the state is written before claude
 	// draws the dialog, so a screen showing the composer proves nothing by itself.
 	call, ok := strings.CutPrefix(status.PendingPlanID(sid), "call:")
 	if !ok {
-		return false
+		return meta, false
 	}
 	decided, _, found := claude.ToolResultWindow(claude.TranscriptLines(sid), call)
 	if !found || decided.IsZero() || time.Since(decided) < planDialogSettle {
-		return false
+		return meta, false
 	}
 	// A permission prompt or a modal state written after that decision is another dialog's.
 	if at, ok := status.PendingPermissionAt(sid); ok && !at.Before(decided) {
-		return false
+		return meta, false
 	}
 	if status.ModalState(st.State) {
 		if at, ok := status.StateAt(sid); !ok || !at.Before(decided) {
-			return false
+			return meta, false
 		}
 	}
-	// The screen is read last, so that whatever claude drew on closing the dialog is on it: a
-	// queued permission prompt, older than the decision, or a rail bound to a background agent.
-	return tmuxx.ClaudeMainComposer(tmuxx.CapturePane(session.TmuxName(meta.Name)))
+	return meta, true
 }
 
 // blockingState maps a live state to "" (free) or the state itself (blocking). An
