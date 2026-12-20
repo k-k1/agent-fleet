@@ -80,6 +80,7 @@ describe("gateway chords never reach the browser's own action", () => {
   afterEach(() => {
     unwire?.();
     unwire = null;
+    vi.useRealTimers();
     if (root) act(() => root!.unmount());
     host?.remove();
     root = null;
@@ -121,17 +122,33 @@ describe("gateway chords never reach the browser's own action", () => {
     expect(useKeysStore.getState().paletteOpen).toBe(true);
   });
 
-  it("cancels a pending leader without reclaiming the dialog's focus", () => {
+  it.each([false, true])("cancels a pending leader on dialog open (which-key already visible: %s)", (revealed) => {
+    vi.useFakeTimers();
     const input = document.createElement("input");
     document.body.append(input);
     input.focus();
     press("KeyK", { ctrl: true });
+    if (revealed) vi.advanceTimersByTime(350);
     expect(useKeysStore.getState().leaderPending).toBe(true);
+    expect(useKeysStore.getState().whichKeyOpen).toBe(revealed);
 
-    openOverlay(<Modal lockClose onClose={() => {}} backClose={false} />);
-    expect(press("KeyP").reached).toBe(true);
+    openOverlay(<Modal onClose={() => root!.render(null)} backClose={false} />);
     expect(useKeysStore.getState().leaderPending).toBe(false);
-    expect(document.activeElement).toBe(document.querySelector(".ui-modal"));
+    expect(useKeysStore.getState().whichKeyOpen).toBe(false);
+    const dialog = document.querySelector(".ui-modal")!;
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    act(() => dialog.querySelector("button")!.click());
+    expect(dialog.isConnected).toBe(false);
+    expect(press("KeyP")).toEqual({ prevented: false, reached: true });
+
+    const onKeysChange = vi.fn();
+    const unsubscribe = useKeysStore.subscribe(onKeysChange);
+    vi.advanceTimersByTime(15350);
+    unsubscribe();
+    expect(onKeysChange).not.toHaveBeenCalled();
+
+    expect(press("KeyK", { ctrl: true }).prevented).toBe(true);
+    expect(useKeysStore.getState().leaderPending).toBe(true);
   });
 
   it("on macOS cancels ⌘P but leaves Ctrl+P / Ctrl+K to the text field (line up / kill line)", () => {

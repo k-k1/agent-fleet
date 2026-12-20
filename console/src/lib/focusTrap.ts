@@ -24,9 +24,15 @@ interface Trap {
 
 // Open dialogs in mount order.
 const traps: Trap[] = [];
+const dialogOpenListeners = new Set<() => void>();
 
 export function hasOpenDialog(): boolean {
   return traps.length > 0;
+}
+
+export function subscribeDialogOpen(listener: () => void): () => void {
+  dialogOpenListeners.add(listener);
+  return () => { dialogOpenListeners.delete(listener); };
 }
 
 // The dialog the user sees on top. A confirm's layer covers every modal whatever order they
@@ -140,6 +146,7 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
     if (traps.push(trap) === 1) {
       document.addEventListener("keydown", onKeyBehind, true);
       document.addEventListener("focusin", onFocusBehind);
+      for (const listener of dialogOpenListeners) listener();
     }
 
     const onFocus = (e: FocusEvent) => {

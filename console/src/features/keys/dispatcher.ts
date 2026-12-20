@@ -12,7 +12,7 @@
 import { useLayoutStore } from "../../layout/store.ts";
 import { activePane } from "../../layout/ops.ts";
 import { hasOpenOverlay } from "../../lib/escLayer.ts";
-import { hasOpenDialog } from "../../lib/focusTrap.ts";
+import { hasOpenDialog, subscribeDialogOpen } from "../../lib/focusTrap.ts";
 import { getSettings } from "../../lib/settings.ts";
 import { isMac } from "../../lib/device.ts";
 import { eventChordString, eventKeyChordString } from "../../lib/keys/chords.ts";
@@ -222,10 +222,6 @@ export function wireKeys(): () => void {
     if (e.repeat) return yieldKey(); // never fire a shortcut on auto-repeat (a held-down key)
 
     const ks = useKeysStore.getState();
-    if (hasOpenDialog() && ks.leaderPending) {
-      cancelLeader();
-      return yieldKey();
-    }
     const commands = effectiveCommands();
 
     // --- Leader pending: the next key advances or resolves the sequence (swallowed). We
@@ -359,10 +355,14 @@ export function wireKeys(): () => void {
     }
   };
 
+  const unsubscribeDialogOpen = subscribeDialogOpen(() => {
+    if (useKeysStore.getState().leaderPending) cancelLeader();
+  });
   window.addEventListener("keydown", onKeyDown, true); // capture: beat xterm + React
   gatewayEntry = runGateway;
   return () => {
     if (gatewayEntry === runGateway) gatewayEntry = null;
+    unsubscribeDialogOpen();
     clearTimers();
     window.removeEventListener("keydown", onKeyDown, true);
   };
