@@ -62,10 +62,10 @@ func Install() error {
 		return err
 	}
 	local := filepath.Join(dir, "grok")
-	if installx.FileExecutable(local) && installedVersion(local) == version {
+	if isPinnedBinary(local, digest) {
 		return nil
 	}
-	if current, err := exec.LookPath("grok"); err == nil && current != local && installedVersion(current) == version {
+	if current, err := exec.LookPath("grok"); err == nil && current != local && isPinnedBinary(current, digest) {
 		return nil
 	}
 	stage := filepath.Join(dir, ".grok-install")
@@ -83,6 +83,12 @@ func Install() error {
 		return installx.RunCmd("curl", "-fsSL", "--retry", "3", "--retry-delay", "2",
 			"--retry-all-errors", "--connect-timeout", "15", "--max-time", "180", "-o", dst, url)
 	})
+}
+
+func isPinnedBinary(path, digest string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 &&
+		installx.VerifySha256(path, digest) == nil
 }
 
 func installBinary(stage, local, version, digest string, fetch func(string) error) error {

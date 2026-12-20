@@ -1,9 +1,13 @@
 package grok
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -43,8 +47,7 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 		h.Buf().ToolCall(u.ToolCallID, u.Title, toolInfo(u.RawInput), "", "", nil)
 	case "tool_call_update":
 		h.NoteToolCall(u.SessionUpdate, u.ToolCallID, u.Status)
-		var output string
-		if json.Unmarshal(u.RawOutput, &output) == nil && output != "" {
+		if output := toolOutput(u.RawOutput); output != "" {
 			h.Buf().ToolOutput(u.ToolCallID, output)
 		}
 	case "current_mode_update":
@@ -55,14 +58,47 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 }
 
 func toolInfo(raw json.RawMessage) string {
-	var in struct{ Command, Description string }
+	var in struct {
+		Command     string
+		Description string
+		Path        string
+		FilePath    string `json:"file_path"`
+		FilePathACP string `json:"filePath"`
+		TargetFile  string `json:"target_file"`
+	}
 	if json.Unmarshal(raw, &in) != nil {
 		return ""
 	}
-	if in.Command != "" {
-		return in.Command
+	return cmp.Or(in.Command, in.Path, in.FilePath, in.FilePathACP, in.TargetFile, in.Description)
+}
+
+func toolOutput(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
 	}
-	return in.Description
+	var shell struct {
+		ExitCode *int    `json:"exitCode"`
+		Stdout   *string `json:"stdout"`
+		Stderr   *string `json:"stderr"`
+	}
+	if json.Unmarshal(raw, &shell) == nil && (shell.ExitCode != nil || shell.Stdout != nil || shell.Stderr != nil) {
+		var lines []string
+		for _, stream := range []*string{shell.Stdout, shell.Stderr} {
+			if stream != nil && *stream != "" {
+				lines = append(lines, *stream)
+			}
+		}
+		if len(lines) == 0 && shell.ExitCode != nil && *shell.ExitCode != 0 {
+			return fmt.Sprintf("(exit %d)", *shell.ExitCode)
+		}
+		return strings.Join(lines, "\n")
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) != nil {
+		return ""
+	}
+	return compact.String()
 }
 
 func recordManagedUsage(m session.Meta, raw json.RawMessage) {

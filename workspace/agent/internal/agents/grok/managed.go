@@ -110,7 +110,7 @@ var managedKind = &acp.Kind{
 	PermissionDetail: func(raw json.RawMessage) (string, bool) { return toolInfo(raw), true },
 	BeforeSpawn: func(_ session.Meta, _ string) error {
 		home := Home()
-		return withLock(filepath.Join(home, ".agent-fleet.lock"), func() error {
+		return withConfigLock(home, func() error {
 			return editTOML(filepath.Join(home, "config.toml"), disableUpdater)
 		})
 	},
@@ -140,7 +140,9 @@ func stopChild(cmd *exec.Cmd, stdin io.Closer) {
 		if cmd.Process.Signal(syscall.Signal(0)) != nil {
 			return
 		}
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		if syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) != nil {
+			return
+		}
 		time.AfterFunc(3*time.Second, func() {
 			if cmd.Process.Signal(syscall.Signal(0)) == nil {
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)

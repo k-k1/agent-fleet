@@ -45,3 +45,23 @@ func TestInstallBinaryChecksDigestAndVersionBeforeReplacing(t *testing.T) {
 		}
 	}
 }
+
+func TestPinnedBinaryChecksBytesWithoutExecuting(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "grok")
+	marker := filepath.Join(dir, "ran")
+	// An executable can report the pinned version regardless of its contents.
+	data := []byte("#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nprintf '%s\\n' 'grok 2.0.21 (abcdefgh, public 1.0.112) [unified]'\n")
+	if err := os.WriteFile(binary, data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if isPinnedBinary(binary, strings.Repeat("0", 64)) {
+		t.Fatal("accepted an executable with the wrong digest")
+	}
+	if !isPinnedBinary(binary, fmt.Sprintf("%x", sha256.Sum256(data))) {
+		t.Fatal("rejected an executable with the pinned digest")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("checking the binary ran it: %v", err)
+	}
+}

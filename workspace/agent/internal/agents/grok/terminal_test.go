@@ -1,10 +1,14 @@
 package grok
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -23,6 +27,50 @@ func launchForTest(t *testing.T, a agents.Agent, m session.Meta) agents.LaunchPl
 		t.Fatal(err)
 	}
 	return plan
+}
+
+func TestTerminalConfigWaitsForAConcurrentWriter(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	lock, err := os.Create(filepath.Join(home, ".agent-fleet.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		unlocked := make(chan error, 1)
+		go func() {
+			time.Sleep(2 * time.Second)
+			unlocked <- syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+		}()
+		configErr := configureTerminal(home, cwd, "agent")
+		if err := <-unlocked; err != nil {
+			t.Fatal(err)
+		}
+		if configErr != nil {
+			t.Fatal(configErr)
+		}
+	})
+}
+
+func TestTerminalConfigPreservesUnsupportedHooks(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "config.toml")
+	before := []byte("[hooks]\nStop = \"user-hook\"\n")
+	if err := os.WriteFile(path, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := configureTerminal(home, t.TempDir(), "agent")
+	if err == nil || !strings.Contains(err.Error(), "config.toml: hooks.Stop") {
+		t.Fatalf("expected an actionable hook configuration error, got %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("config changed after a failed merge: %q, %v", after, err)
+	}
 }
 
 func TestTerminalLaunchPinsTheCapturedConversation(t *testing.T) {

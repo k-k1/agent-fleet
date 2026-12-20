@@ -48,3 +48,31 @@ func TestHeldByAnotherProcessRequiresStructuredACPError(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedToolUpdatesPreserveDetails(t *testing.T) {
+	m := session.Meta{Kind: Kind, Name: "s-grok-tool", Dir: t.TempDir()}
+	h := newThreadHandle(m)
+	for _, tc := range []struct {
+		name, raw, display string
+	}{
+		{"file", `{"text": "file body"}`, `{"text":"file body"}`},
+		{"shell", `{"exitCode":1,"stdout":"out","stderr":"err"}`, "out\nerr"},
+		{"exit", `{"exitCode":2}`, "(exit 2)"},
+		{"plain", `"line"`, "line"},
+		{"empty", `null`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.Buf().Reset()
+			h.onNotify("session/update", json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run","rawInput":{"file_path":"src/main.go","description":"Read a file"}}}`))
+			h.onNotify("session/update", json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawOutput":`+tc.raw+`}}`))
+			turns := h.Buf().Snapshot()
+			if len(turns) != 1 || len(turns[0].Parts) != 1 {
+				t.Fatalf("unexpected tool transcript: %+v", turns)
+			}
+			part := turns[0].Parts[0]
+			if part.Info != "src/main.go" || part.Output != tc.display {
+				t.Errorf("tool info/output = %q/%q, want path/%q", part.Info, part.Output, tc.display)
+			}
+		})
+	}
+}

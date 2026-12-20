@@ -19,7 +19,7 @@ import (
 var terminalEvents = []string{"SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled", "Notification"}
 
 func configureTerminal(home, cwd, exe string) error {
-	return withLock(filepath.Join(home, ".agent-fleet.lock"), func() error {
+	return withConfigLock(home, func() error {
 		if err := editTOML(filepath.Join(home, "config.toml"), func(doc map[string]any) error {
 			if err := disableUpdater(doc); err != nil {
 				return err
@@ -85,7 +85,8 @@ func ensureHook(hooks map[string]any, exe, event string) error {
 		var ok bool
 		groups, ok = v.([]any)
 		if !ok {
-			return fmt.Errorf("Grok config: hooks.%s is not an array", event)
+			// Terminal cannot capture a conversation or track turn state without these hooks.
+			return fmt.Errorf("hooks.%s must be an array of matcher groups", event)
 		}
 	}
 	for _, group := range groups {
@@ -139,7 +140,7 @@ func editTOML(path string, edit func(map[string]any) error) error {
 		return err
 	}
 	if err := edit(doc); err != nil {
-		return err
+		return fmt.Errorf("update %s: %w", filepath.Base(path), err)
 	}
 	after, err := toml.Marshal(doc)
 	if err != nil || bytes.Equal(original, after) {
@@ -161,6 +162,14 @@ func editTOML(path string, edit func(map[string]any) error) error {
 }
 
 func withLock(path string, update func() error) error {
+	return withLockTimeout(path, time.Second, update)
+}
+
+func withConfigLock(home string, update func() error) error {
+	return withLockTimeout(filepath.Join(home, ".agent-fleet.lock"), 10*time.Second, update)
+}
+
+func withLockTimeout(path string, wait time.Duration, update func() error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -169,8 +178,8 @@ func withLock(path string, update func() error) error {
 		return err
 	}
 	defer f.Close()
-	if err := cloudlogin.FlockEx(f, nil, time.Now().Add(time.Second)); err != nil {
-		return err
+	if err := cloudlogin.FlockEx(f, nil, time.Now().Add(wait)); err != nil {
+		return fmt.Errorf("lock %s: %w", filepath.Base(path), err)
 	}
 	return update()
 }
