@@ -143,6 +143,7 @@ var fsDeny = map[string]bool{
 	".copilot":                 true, // copilot auth token (plaintext without a keychain) + session store
 	".cursor":                  true, // cursor chats/store.db + transcripts + hooks/cli config
 	".config/cursor":           true, // cursor auth.json (accessToken/refreshToken in plaintext)
+	".grok":                    true, // Grok auth.json, transcripts and session stores
 	".kiro":                    true, // kiro settings + v2 session store (sessions/cli)
 	".local/share/kiro-cli":    true, // kiro auth (data.sqlite3 auth_kv, effectively plaintext) + classic store
 	".aws":                     true, // SSM login: SSO token cache + generated configs

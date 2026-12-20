@@ -1,0 +1,105 @@
+name: grok-contract
+
+on:
+  workflow_dispatch:
+    inputs:
+      cli_version:
+        description: "The Dockerfile pin or the latest unified release"
+        type: choice
+        options: [pinned, latest]
+        default: latest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: grok-contract
+  cancel-in-progress: false
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.install.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: workspace/agent/go.mod
+          cache-dependency-path: workspace/agent/go.sum
+      - name: install tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: verify and install the unified binary
+        id: install
+        env:
+          WANT: ${{ inputs.cli_version }}
+        run: |
+          set -euo pipefail
+          base=https://x.ai/cli/unified
+          if [ "$WANT" = latest ]; then
+            ver="$(curl -fsSL --retry 3 --max-time 30 "$base/latest")"
+            [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            checksum="$(curl -fsSL --retry 3 --max-time 30 "$base/agent-host-$ver-linux-x86_64.sha256")"
+            read -r sha _ <<< "$checksum"
+          else
+            ver="$(sed -n 's/^ARG GROK_VERSION=//p' workspace/Dockerfile)"
+            sha="$(sed -n 's/^ARG GROK_SHA256_X64=//p' workspace/Dockerfile)"
+          fi
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[a-f0-9]{64}$ ]]
+          bin="$RUNNER_TEMP/grok"
+          curl -fsSL --retry 3 --max-time 180 "$base/agent-host-$ver-linux-x86_64" -o "$bin"
+          echo "$sha  $bin" | sha256sum -c -
+          chmod 0755 "$bin"
+          read -r name effective rest < <(GROK_DISABLE_AUTOUPDATER=1 "$bin" --no-auto-update --version)
+          test "$name" = grok
+          test "$effective" = "$ver"
+          [[ "$rest" == *'[unified]' ]]
+          echo "AGENT_GROK_BIN=$bin" >> "$GITHUB_ENV"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - name: Terminal, ACP and device approval contracts
+        working-directory: workspace/agent
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/workspace-agent" .
+          AF_AGENT_INSTALLED_BIN="$RUNNER_TEMP/workspace-agent" AF_GROK_DEVICE_PROBE=1 \
+            go test -tags contract -count=1 -timeout 5m \
+              -run '^(TestTerminalContract|TestManagedContract|TestDeviceApprovalContract)$' ./internal/agents/grok
+      - name: hosted turn with the dedicated Grok account
+        working-directory: workspace/agent
+        env:
+          E2E_GROK_AUTH_JSON: ${{ secrets.E2E_GROK_AUTH_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$E2E_GROK_AUTH_JSON" || { echo '::error::Configure E2E_GROK_AUTH_JSON from a dedicated Grok login'; exit 1; }
+          umask 077
+          auth="$(mktemp "$RUNNER_TEMP/grok-auth.XXXXXX")"
+          trap 'rm -f "$auth"' EXIT
+          printf '%s' "$E2E_GROK_AUTH_JSON" > "$auth"
+          unset E2E_GROK_AUTH_JSON
+          AF_GROK_CONTRACT_AUTH_FILE="$auth" go test -tags contract -count=1 -timeout 3m \
+            -run '^TestHostedManagedContract$' ./internal/agents/grok
+
+  record:
+    needs: contract
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: record the verified version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.contract.outputs.version }}
+        run: deploy/local/cli-release-state.sh set tested grok "$VERSION"
+      - name: dispatch the pin bump
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run cli-pin-bump.yml --repo "$GITHUB_REPOSITORY" --ref main

@@ -9,8 +9,8 @@ import (
 
 func TestEntriesParse(t *testing.T) {
 	es := Entries()
-	if len(es) != 22 {
-		t.Fatalf("entries = %d, want 22 (8 agent CLIs, rtk and 13 image tools)", len(es))
+	if len(es) != 23 {
+		t.Fatalf("entries = %d, want 23 (9 agent CLIs, rtk and 13 image tools)", len(es))
 	}
 	claude, ok := Lookup("claude")
 	if !ok || claude.Arg != "CLAUDE_CODE_VERSION" || claude.Contract != "claude-tui-contract.yml" ||
@@ -19,6 +19,9 @@ func TestEntriesParse(t *testing.T) {
 	}
 	if oc, _ := Lookup("opencode"); !oc.HasFlag("major-manual") {
 		t.Fatalf("opencode lost its major-manual flag: %+v", oc)
+	}
+	if g, ok := Lookup("grok"); !ok || g.Contract != "grok-contract.yml" || g.Dispatch != "manual" {
+		t.Fatalf("grok = %+v", g)
 	}
 	if rtk, _ := Lookup("rtk"); rtk.Contract != "" || rtk.Dispatch != "" {
 		t.Fatalf("rtk has no contract: %+v", rtk)

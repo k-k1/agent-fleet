@@ -64,7 +64,8 @@ likewise NOT bundled, and is not boot-installed either: at ~299MB it is fetched
 from Meta's own release channel only when a user asks for it, into that user's
 home (`workspace-agent install-muse`). The Kiro CLI (Amazon), though not
 proprietary in the same sense, is fetched the same on-demand way for the same
-size reason.
+size reason. The distributed image also fetches Grok Build on demand from its
+official release channel (`workspace-agent install-grok`).
 
 Base system and utilities (Debian GNU/Linux, via the node:24-trixie-slim Workspace base):
   Debian packages under their respective licenses, including:

@@ -553,6 +553,20 @@ class CapsRowTests(unittest.TestCase):
     def test_matching_table_passes(self):
         self.assertEqual(self.errors(), "")
 
+    def test_caps_are_checked_when_the_kind_is_declared(self):
+        package = self.root / "workspace/agent/internal/agents/gamma"
+        package.mkdir()
+        (package / "gamma.go").write_text(
+            "package gamma\n\nfunc (agentImpl) Caps() agents.Caps {\n"
+            "\treturn agents.Caps{CanTranscript: true}\n}\n"
+        )
+        self.assertEqual(self.errors(), "")
+
+        session = self.root / "workspace/agent/internal/session/session.go"
+        session.write_text(session.read_text() + '\nconst (\n\tKindGamma = "gamma"\n)\n')
+        self.assertIn("'Live chat mirror' disagrees", self.errors())
+        self.assertIn("'Bound to an image studio' disagrees", self.errors())
+
     def test_every_mapped_row_catches_a_flipped_cell(self):
         for i, (label, *_cells) in enumerate(self.ROWS):
             for col in (1, 2, 3):

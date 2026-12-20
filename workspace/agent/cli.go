@@ -12,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/grok"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
@@ -165,6 +166,11 @@ var subcommands = []subcommand{
 		name:    "install-kiro",
 		summary: "download the pinned Kiro CLI into the home volume",
 		run:     kiro.RunInstall,
+	},
+	{
+		name:    "install-grok",
+		summary: "download the pinned Grok Build binary into the home volume",
+		run:     grok.RunInstall,
 	},
 	{
 		// Muse Code is proprietary (never in the distributed image) and ~299MB, so it takes
@@ -352,6 +358,12 @@ var subcommands = []subcommand{
 		summary: "cursor hook: record a completed Terminal turn's token usage in the ledger",
 		hidden:  true,
 		run:     cursor.RunHook,
+	},
+	{
+		name:    grok.HookSubcommand,
+		summary: "grok hook: capture the conversation id and Terminal turn state",
+		hidden:  true,
+		run:     grok.RunHook,
 	},
 	{
 		name:    claude.PushHookSubcommand,

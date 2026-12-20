@@ -267,7 +267,7 @@ RUN set -eux; \
 
 # --- Distribution knobs (docs/log/35 §35.4.1, §35.7.1-5) ---------------------------
 # BAKE_AGENT_CLIS=0 … do not bake the agent CLIs (claude/opencode/codex/copilot/cursor/
-#   agy/rtk): the lean variant, because the proprietary CLIs are treated as not
+#   grok/agy/rtk): the lean variant, because the proprietary CLIs are treated as not
 #   redistributable. The entrypoint's boot-install puts the versions.json pins into
 #   ~/.local on first start.
 # BAKE_OPTIONAL_TOOLS=0 … do not bake chromium + CJK fonts, Go, Rust, awscli + SSM plugin or
@@ -680,6 +680,27 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       cursor-agent --disable-auto-update --version; \
     fi
 
+# Grok Build ships a unified binary with per-architecture digests (ADR 0153).
+# Expose only grok so an install cannot shadow cursor-agent.
+ARG GROK_VERSION=2.0.21
+ARG GROK_SHA256_X64=c2e1e0e9b2fdc73e22ca750b739661e937f235ae5813dd2c4549c350f55bc08a
+ARG GROK_SHA256_ARM64=8f2f086ffa707f7780f8633f0ef25257d963e41f353a768a0f079709180dc825
+RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
+      case "$(dpkg --print-architecture)" in \
+        amd64) asset=linux-x86_64; sha="${GROK_SHA256_X64}" ;; \
+        arm64) asset=linux-aarch64; sha="${GROK_SHA256_ARM64}" ;; \
+        *) echo "unsupported Grok architecture" >&2; exit 1 ;; \
+      esac; \
+      dir="/usr/local/share/grok/versions/${GROK_VERSION}"; \
+      install -d "$dir"; \
+      curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+        "https://x.ai/cli/unified/agent-host-${GROK_VERSION}-${asset}" -o "$dir/agent-host"; \
+      echo "${sha}  $dir/agent-host" | sha256sum -c -; \
+      chmod 0755 "$dir/agent-host"; \
+      ln -s "$dir/agent-host" /usr/local/bin/grok; \
+      GROK_DISABLE_AUTOUPDATER=1 grok --no-auto-update --version; \
+    fi
+
 # Kiro CLI (kind="kiro", docs/log/43 / docs/decisions/0026), the former Amazon Q Developer CLI,
 # shipped as versioned native binaries (bundled kiro-cli + kiro-cli-chat + kiro-cli-term). The
 # official manifest (prod.download.cli.kiro.dev/stable/latest/manifest.json) lists versioned
@@ -828,14 +849,14 @@ ARG GCLOUD_SHA256_ARM64=e0fff126166fb79a68c069db7603c8614a934160ca2077330f822359
 RUN set -eux; mkdir -p /usr/local/share/agent-fleet; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-      amd64) agy_sha="${AGY_SHA256_X64}"; cursor_sha="${CURSOR_SHA256_X64}"; kiro_sha="${KIRO_SHA256_X64}"; muse_sha="${MUSE_SHA256_X64}"; pg_sha="${POSTGRES_SHA256_X64}"; mysql_sha="${MYSQL_SHA256_X64}"; gcloud_sha="${GCLOUD_SHA256_X64}" ;; \
-      arm64) agy_sha="${AGY_SHA256_ARM64}"; cursor_sha="${CURSOR_SHA256_ARM64}"; kiro_sha="${KIRO_SHA256_ARM64}"; muse_sha="${MUSE_SHA256_ARM64}"; pg_sha="${POSTGRES_SHA256_ARM64}"; mysql_sha="${MYSQL_SHA256_ARM64}"; gcloud_sha="${GCLOUD_SHA256_ARM64}" ;; \
-      *) agy_sha=""; cursor_sha=""; kiro_sha=""; muse_sha=""; pg_sha=""; mysql_sha=""; gcloud_sha="" ;; \
+      amd64) agy_sha="${AGY_SHA256_X64}"; cursor_sha="${CURSOR_SHA256_X64}"; grok_sha="${GROK_SHA256_X64}"; kiro_sha="${KIRO_SHA256_X64}"; muse_sha="${MUSE_SHA256_X64}"; pg_sha="${POSTGRES_SHA256_X64}"; mysql_sha="${MYSQL_SHA256_X64}"; gcloud_sha="${GCLOUD_SHA256_X64}" ;; \
+      arm64) agy_sha="${AGY_SHA256_ARM64}"; cursor_sha="${CURSOR_SHA256_ARM64}"; grok_sha="${GROK_SHA256_ARM64}"; kiro_sha="${KIRO_SHA256_ARM64}"; muse_sha="${MUSE_SHA256_ARM64}"; pg_sha="${POSTGRES_SHA256_ARM64}"; mysql_sha="${MYSQL_SHA256_ARM64}"; gcloud_sha="${GCLOUD_SHA256_ARM64}" ;; \
+      *) agy_sha=""; cursor_sha=""; grok_sha=""; kiro_sha=""; muse_sha=""; pg_sha=""; mysql_sha=""; gcloud_sha="" ;; \
     esac; \
-    printf '{"claude":"%s","opencode":"%s","codex":"%s","agy":"%s","agy_build":"%s","agy_sha256":"%s","copilot":"%s","cursor":"%s","cursor_sha256":"%s","kiro":"%s","kiro_sha256":"%s","muse":"%s","muse_sha256":"%s","postgres":"%s","postgres_sha256":"%s","mysql":"%s","mysql_sha256":"%s","rtk":"%s","go":"%s","rust":"%s","gh":"%s","bkt":"%s","jira":"%s","confluence":"%s","glab":"%s","tea":"%s","chromium":"%s","chromium_cft":"%s","chromium_dl":"%s","noto_cjk":"%s","mcp_grafana":"%s","cloudwatch_mcp":"%s","aws_mcp_proxy":"%s","awscli":"%s","session_manager_plugin":"%s","gitleaks":"%s","gcloud":"%s","gcloud_sha256":"%s"}\n' \
+    printf '{"claude":"%s","opencode":"%s","codex":"%s","agy":"%s","agy_build":"%s","agy_sha256":"%s","copilot":"%s","cursor":"%s","cursor_sha256":"%s","kiro":"%s","kiro_sha256":"%s","muse":"%s","muse_sha256":"%s","postgres":"%s","postgres_sha256":"%s","mysql":"%s","mysql_sha256":"%s","rtk":"%s","go":"%s","rust":"%s","gh":"%s","bkt":"%s","jira":"%s","confluence":"%s","glab":"%s","tea":"%s","chromium":"%s","chromium_cft":"%s","chromium_dl":"%s","noto_cjk":"%s","mcp_grafana":"%s","cloudwatch_mcp":"%s","aws_mcp_proxy":"%s","awscli":"%s","session_manager_plugin":"%s","gitleaks":"%s","gcloud":"%s","gcloud_sha256":"%s","grok":"%s","grok_sha256":"%s"}\n' \
       "$CLAUDE_CODE_VERSION" "$OPENCODE_VERSION" "$CODEX_VERSION" "$AGY_VERSION" "$AGY_RELEASE_BUILD" "$agy_sha" "$COPILOT_VERSION" "$CURSOR_VERSION" "$cursor_sha" "$KIRO_VERSION" "$kiro_sha" "$MUSE_VERSION" "$muse_sha" "$POSTGRES_VERSION" "$pg_sha" "$MYSQL_VERSION" "$mysql_sha" "$RTK_VERSION" "$GO_VERSION" "$RUST_VERSION" "$GH_VERSION" "$BKT_VERSION" "$JIRA_CLI_VERSION" "$CONFLUENCE_CLI_VERSION" "$GLAB_VERSION" "$TEA_VERSION" "$CHROMIUM_VERSION" \
       "$CHROMIUM_CFT_VERSION" "$CHROMIUM_DL_VERSION" "$NOTO_CJK_VERSION" "$MCP_GRAFANA_VERSION" "$CLOUDWATCH_MCP_VERSION" "$AWS_MCP_PROXY_VERSION" "$AWSCLI_VERSION" "$SESSION_MANAGER_PLUGIN_VERSION" "$GITLEAKS_VERSION" \
-      "$GCLOUD_VERSION" "$gcloud_sha" \
+      "$GCLOUD_VERSION" "$gcloud_sha" "$GROK_VERSION" "$grok_sha" \
       > /usr/local/share/agent-fleet/versions.json
 
 # The baked claude is a root-owned npm-global install run as the non-root `dev`
