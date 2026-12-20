@@ -95,8 +95,10 @@ func fakeCursorTmux(t *testing.T, afterPaste string) (bin string) {
 	}
 	script := `#!/bin/sh
 case "$1" in
-  has-session) exit 0 ;;
-  list-panes) printf '1 %%3\n' ;;
+  has-session) printf '%s' "$3" > "` + filepath.Join(bin, "target") + `"; exit 0 ;;
+  list-panes)
+    # -a is the launch read of a send's boot wait: the session as the last has-session named it.
+    if [ "$2" = -a ]; then printf '%%3 11 1 100 %s\n' "$(/usr/bin/cut -c2- "` + filepath.Join(bin, "target") + `")"; else printf '1 %%3\n'; fi ;;
   load-buffer) /bin/cat > /dev/null; : > "` + filepath.Join(bin, "pasted") + `" ;;
   capture-pane)
     if [ -e "` + filepath.Join(bin, "pasted") + `" ]; then /bin/cat "` + filepath.Join(bin, "after.txt") + `"

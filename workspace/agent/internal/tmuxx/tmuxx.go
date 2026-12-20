@@ -501,17 +501,54 @@ func CapturePaneIDContext(ctx context.Context, pane string) (string, error) {
 // new tmux server hands pane ids out again. live reports that session tn exists. An error means
 // tmux could not tell; a server that is gone is an answer.
 func PaneOwner(ctx context.Context, tn, paneID string) (owner string, live bool, err error) {
+	rows, live, err := sessionPanes(ctx, tn)
+	if err != nil {
+		return "", false, err
+	}
+	for _, r := range rows {
+		if r.id == paneID && r.selected {
+			owner = r.owner
+		}
+	}
+	return owner, live, nil
+}
+
+// PaneLaunchOf is PaneOwner for a pane that need not be the selected one: launch is that pane's
+// creation stamp and pid whichever window or pane is selected, "" when session tn has no such
+// pane (closed, or another session's). live and err are PaneOwner's. A send that waits on one pane
+// follows it with this, so that a helper pane opening or closing beside it is no launch change.
+func PaneLaunchOf(ctx context.Context, tn, paneID string) (launch string, live bool, err error) {
+	rows, live, err := sessionPanes(ctx, tn)
+	if err != nil {
+		return "", false, err
+	}
+	for _, r := range rows {
+		if r.id == paneID {
+			launch = r.owner
+		}
+	}
+	return launch, live, nil
+}
+
+type sessionPane struct {
+	id, owner string
+	selected  bool
+}
+
+// sessionPanes lists the panes of tmux session tn in one call bounded by ctx. live reports that
+// the session exists; only tmux saying it is absent counts as that, an error is not an answer.
+func sessionPanes(ctx context.Context, tn string) (rows []sessionPane, live bool, err error) {
 	c := commandContext(ctx, "list-panes", "-a", "-F",
 		"#{pane_id} #{window_active}#{pane_active} #{session_created} #{pane_pid} #{session_name}")
 	out, err := c.Output()
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		return "", false, ctx.Err()
+		return nil, false, ctx.Err()
 	case errors.As(err, &exit) && exit.ExitCode() == 1 && SaysAbsent(string(exit.Stderr)):
-		return "", false, nil
+		return nil, false, nil
 	case err != nil:
-		return "", false, fmt.Errorf("tmux list-panes: %w", err)
+		return nil, false, fmt.Errorf("tmux list-panes: %w", err)
 	}
 	for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		f := strings.SplitN(ln, " ", 5)
@@ -519,11 +556,9 @@ func PaneOwner(ctx context.Context, tn, paneID string) (owner string, live bool,
 			continue
 		}
 		live = true
-		if f[0] == paneID && f[1] == "11" {
-			owner = f[2] + " " + f[3]
-		}
+		rows = append(rows, sessionPane{id: f[0], selected: f[1] == "11", owner: f[2] + " " + f[3]})
 	}
-	return owner, live, nil
+	return rows, live, nil
 }
 
 // CapturePaneID captures a resolved pane so callers that send keys can use the same target.

@@ -24,6 +24,13 @@ import (
 // What is typed before that lands in the file bootTyped reads.
 func newAgyPane(t *testing.T, name, first string) *bootPane {
 	t.Helper()
+	return newAgyPaneIn(t, name, first, false)
+}
+
+// newAgyPaneIn is newAgyPane; withHelper puts the agy pane second in its window, behind a helper
+// shell, and selected, so that the window's first pane is not the one the keys go to.
+func newAgyPaneIn(t *testing.T, name, first string, withHelper bool) *bootPane {
+	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("needs tmux")
 	}
@@ -38,11 +45,19 @@ func newAgyPane(t *testing.T, name, first string) *bootPane {
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindAgy, Driver: session.DriverTUI})
 	script := `echo "$FIRST"; while [ ! -e "$FLAG" ]; do if read -r -t 0.05 l; then echo "$l" >>"$GOT.boot"; fi; done; ` +
 		`clear; echo '? for shortcuts      Gemini · high'; : >"$FLAG.booted"; read -r line; echo "$line" >"$GOT"; sleep 60`
-	out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50",
-		"-e", "FIRST="+first, "-e", "FLAG="+p.flag, "-e", "GOT="+p.got,
-		"bash --norc -c "+session.ShellQuote(script))
+	env := []string{"-e", "FIRST=" + first, "-e", "FLAG=" + p.flag, "-e", "GOT=" + p.got}
+	start := "bash --norc -c " + session.ShellQuote(script)
+	var out []byte
+	var err error
+	if withHelper {
+		if out, err = tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50", "sleep 600"); err == nil {
+			out, err = tmuxx.CombinedOutput(append(append([]string{"split-window", "-t", session.ExactTarget(p.tn) + ":"}, env...), start)...)
+		}
+	} else {
+		out, err = tmuxx.CombinedOutput(append(append([]string{"new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50"}, env...), start)...)
+	}
 	if err != nil {
-		t.Fatalf("tmux new-session: %v %s", err, out)
+		t.Fatalf("tmux: %v %s", err, out)
 	}
 	t.Cleanup(func() { _ = tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)) })
 	p.waitPane(first)
@@ -66,10 +81,31 @@ func newAgyPane(t *testing.T, name, first string) *bootPane {
 	return p
 }
 
-// bootTyped is what the pane's boot phase received.
-func (p *bootPane) bootTyped() string {
-	b, _ := os.ReadFile(p.got + ".boot")
-	return strings.TrimSpace(string(b))
+// bootTyped is what the pane's boot phase has received once it contains want, or after ten
+// seconds: the child appends a line some time after tmux took the keys, so a wait is what tells a
+// send that typed nothing from one whose line has not landed yet.
+func (p *bootPane) bootTyped(want string) string {
+	p.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, _ := os.ReadFile(p.got + ".boot")
+		if strings.Contains(string(b), want) || time.Now().After(deadline) {
+			return strings.TrimSpace(string(b))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// noneTypedInBoot types a sentinel into the boot phase and checks it is the first line there: a
+// refused send put nothing before it.
+func (p *bootPane) noneTypedInBoot() {
+	p.t.Helper()
+	if err := tmuxx.Run("send-keys", "-t", p.pane, "SENTINEL", "Enter"); err != nil {
+		p.t.Fatal(err)
+	}
+	if got := p.bootTyped("SENTINEL"); got != "SENTINEL" {
+		p.t.Errorf("the boot phase received %q, want only the sentinel", got)
+	}
 }
 
 func TestAgySendRefusesASignInThatOutlastsTheWait(t *testing.T) {
@@ -79,9 +115,7 @@ func TestAgySendRefusesASignInThatOutlastsTheWait(t *testing.T) {
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "session_starting") {
 		t.Errorf("/input = %d %s, want 409 session_starting", w.Code, w.Body.String())
 	}
-	if got := p.bootTyped(); got != "" {
-		t.Errorf("the sign-in screen was typed into: %q", got)
-	}
+	p.noneTypedInBoot()
 }
 
 // An unreadable composer alone is no proof of a boot: a dialog hides it too, and the send goes on.
@@ -91,7 +125,7 @@ func TestAgySendIsTypedWhenTheComposerIsMerelyUnreadable(t *testing.T) {
 	if w := p.send(); w.Code != http.StatusOK {
 		t.Fatalf("/input = %d %s", w.Code, w.Body.String())
 	}
-	if got := p.bootTyped(); !strings.HasPrefix(got, "reply OK") {
+	if got := p.bootTyped("reply OK"); !strings.HasPrefix(got, "reply OK") {
 		t.Errorf("the pane read %q, want the prompt", got)
 	}
 }
@@ -102,11 +136,11 @@ func TestAgySendWaitsOutTheSignIn(t *testing.T) {
 	if w := p.send(); w.Code != http.StatusOK {
 		t.Fatalf("/input = %d %s", w.Code, w.Body.String())
 	}
-	if got := p.bootTyped(); got != "" {
-		t.Errorf("typed into the boot: %q", got)
-	}
 	if got := p.read(); !strings.HasPrefix(got, "reply OK") {
 		t.Errorf("the pane read %q after its boot, want the prompt", got)
+	}
+	if got := p.bootTyped(""); got != "" {
+		t.Errorf("typed into the boot: %q", got)
 	}
 }
 
@@ -167,5 +201,86 @@ func TestInjectionDoesNotWaitOutALaunchThatEnded(t *testing.T) {
 	}
 	if !errors.Is(err, errInjectNotRunning) {
 		t.Errorf("injectSessionPrompt = %v, want errInjectNotRunning", err)
+	}
+}
+
+// A helper pane beside the session's own closing during the wait is no launch change: the keys go
+// to the pane the send resolved, which the window's first pane is not.
+func TestSendFollowsItsOwnPaneNotTheWindowsFirst(t *testing.T) {
+	p := newAgyPaneIn(t, "agyhelper", "Signing in...", true)
+	helper, err := tmuxx.Output("list-panes", "-t", session.ExactTarget(p.tn), "-F", "#{pane_id}")
+	if err != nil || len(strings.Fields(string(helper))) != 2 || strings.Fields(string(helper))[0] == p.pane {
+		t.Fatalf("panes = %q, %v; want the helper first and %s second", helper, err, p.pane)
+	}
+	closed := strings.Fields(string(helper))[0]
+	p.onFirstPause = func() {
+		if err := tmuxx.Run("kill-pane", "-t", closed); err != nil {
+			t.Error(err)
+		}
+		p.finishBoot()
+	}
+	if w := p.send(); w.Code != http.StatusOK {
+		t.Fatalf("/input = %d %s", w.Code, w.Body.String())
+	}
+	if got := p.read(); !strings.HasPrefix(got, "reply OK") {
+		t.Errorf("the pane read %q, want the prompt", got)
+	}
+}
+
+// A relaunch that lands after the wait's last look at the launch and before the screen is read
+// shows a composer that is the new launch's: the keys must not go into it.
+func TestSendRechecksTheLaunchRightBeforeTheKeys(t *testing.T) {
+	p := newAgyPane(t, "agyswap", "Signing in...")
+	next := filepath.Join(t.TempDir(), "next")
+	prev := captureBootPane
+	swapped := false
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		if !swapped {
+			swapped = true
+			if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
+				t.Error(err)
+			}
+			var out []byte
+			var err error
+			// Retried: the last session's end takes the server with it, which may still be exiting.
+			for i := 0; i < 100; i++ {
+				if out, err = tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50", "-e", "NEXT="+next,
+					`bash --norc -c 'echo "? for shortcuts      Gemini · high"; read -r line; echo "$line" >"$NEXT"; sleep 60'`); err == nil {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if err != nil {
+				t.Errorf("tmux new-session: %v %s", err, out)
+			}
+			if tmuxx.SessionPaneID(p.tn) != p.pane {
+				t.Errorf("the new launch has pane %s, want the old id %s", tmuxx.SessionPaneID(p.tn), p.pane)
+			}
+			for deadline := time.Now().Add(time.Minute); !strings.Contains(tmuxx.CapturePane(p.tn), "? for shortcuts"); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the new launch never drew its composer")
+				}
+			}
+		}
+		return prev(ctx, pane)
+	}
+	t.Cleanup(func() { captureBootPane = prev })
+	w := p.send()
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "session_starting") {
+		t.Errorf("/input = %d %s, want 409 session_starting", w.Code, w.Body.String())
+	}
+	if err := tmuxx.Run("send-keys", "-t", p.tn, "SENTINEL", "Enter"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if b, _ := os.ReadFile(next); strings.HasSuffix(string(b), "\n") {
+			if line := strings.TrimSpace(string(b)); line != "SENTINEL" {
+				t.Errorf("the new launch read %q, want nothing typed", line)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the new launch read no line")
+		}
 	}
 }

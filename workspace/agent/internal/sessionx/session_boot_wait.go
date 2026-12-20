@@ -156,8 +156,8 @@ type bootWatch struct {
 	// install was seen in it.
 	launch    string
 	installed bool
-	// Set by wait: the launch the send started with (tmuxx.PaneLaunch, not the pane id: a new tmux
-	// server hands the same id out again), and why the wait ended early.
+	// Set by wait: the launch the send started with (tmuxx.PaneLaunchOf, not the pane id: a new
+	// tmux server hands the same id out again), and why the wait ended early.
 	started string
 	ended   error
 }
@@ -280,21 +280,19 @@ func (b *bootWatch) awaitComposer(stopsBefore uint64) (ready bool, err error) {
 }
 
 // launchEnded reports that the launch this send is waiting on is gone: its session no longer
-// exists (errNotRunning), or the pane now belongs to another launch (errStillBooting, since the
-// next one is starting). The first look takes the launch the send started with. A tmux that does
-// not answer is no proof either way.
+// exists (errNotRunning), or the pane the keys go to is closed or now belongs to another launch
+// (errStillBooting, since the next one is starting). The launch is that pane's own, whichever pane
+// of its window is selected, so a helper pane beside it opening or closing changes nothing. The
+// first look takes the launch the send started with. A tmux that does not answer in ctx is no
+// proof either way.
 func (b *bootWatch) launchEnded(ctx context.Context) error {
-	tn := session.TmuxName(b.name)
-	id, _, ok := paneLaunch(ctx, tn)
+	id, live, err := tmuxx.PaneLaunchOf(ctx, session.TmuxName(b.name), b.pane)
 	switch {
-	case ctx.Err() != nil:
+	case err != nil:
 		return nil
-	case !ok:
-		if !tmuxx.HasSession(tn) {
-			return errNotRunning
-		}
-		return nil
-	case b.started != "" && id != b.started:
+	case !live:
+		return errNotRunning
+	case id == "" || (b.started != "" && id != b.started):
 		return errStillBooting
 	}
 	b.started = id
@@ -402,6 +400,11 @@ func (b *bootWatch) lastLook(ctx context.Context, stopsBefore uint64) error {
 	// install outlasts any wait: the text would be lost and the send answered as delivered.
 	if err == nil && paneInstalling(b.kind, b.pane) {
 		err = errStillBooting
+	}
+	// The launch the wait followed, read again after the screen: a relaunch between the wait's
+	// last look and the keys would otherwise show a composer that is the new launch's.
+	if err == nil && b.started != "" {
+		err = b.launchEnded(look)
 	}
 	// Last, because the checks above can take long enough for the caller to leave.
 	if gone := b.refusal(ctx, stopsBefore); gone != nil {

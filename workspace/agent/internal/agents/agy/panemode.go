@@ -2,6 +2,7 @@ package agy
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 )
@@ -25,9 +26,23 @@ func PaneMode(s string) string {
 	return ""
 }
 
-// PaneBootScreen reports agy's "Signing in..." boot screen: the line is among the last six lines of a
-// pane that has no composer footer yet. A pane whose composer is drawn is never one, so a
-// transcript that quotes the line does not read as a boot.
+// PaneBootScreen reports agy's "Signing in..." boot screen: a line that is that status alone
+// (a spinner glyph before it is allowed) among the last six non-blank lines of a pane with no
+// composer footer, and no login chooser under it. A line that merely quotes the text, a composer
+// that is drawn, and the chooser (the sign-in is over and waits for a person) are not a boot.
 func PaneBootScreen(s string) bool {
-	return PaneMode(s) == "" && strings.Contains(agents.PaneTail(s, 6), "Signing in...")
+	if PaneMode(s) != "" {
+		return false
+	}
+	found := false
+	for _, line := range strings.Split(agents.PaneTail(s, 6), "\n") {
+		if selectorRe.MatchString(line) {
+			return false
+		}
+		status := strings.TrimLeftFunc(strings.TrimSpace(line), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		})
+		found = found || status == "Signing in..."
+	}
+	return found
 }
