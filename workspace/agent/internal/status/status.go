@@ -122,6 +122,7 @@ var (
 	pendingPlans     = fstore.Strings(paths.AgentStateDir, "pending-plan", ".md")
 	// Beside the plan it is about: where the one cannot be written, neither can the other.
 	planKeyFiles = fstore.JSON[PlanKeys](paths.AgentStateDir, "pending-plan", ".keys")
+	lastPlanIDs  = fstore.Strings(paths.AgentStateDir, "pending-plan", ".last")
 	planFiles    = fstore.Strings(paths.AgentStateDir, "plan-file", ".txt")
 	pendingPerms = fstore.Strings(paths.AgentStateDir, "pending-perm", ".txt")
 	lastTools    = fstore.Strings(paths.AgentStateDir, "pending-perm", ".tool")
@@ -584,6 +585,7 @@ func Remove(sid string) {
 	RemovePendingQuestion(sid)
 	RemovePendingPlan(sid)
 	planKeyFiles.Remove(sid)
+	lastPlanIDs.Remove(sid)
 	RemovePendingPermission(sid)
 	lastTools.Remove(sid)
 	publishedTools.Remove(sid)
@@ -971,6 +973,7 @@ func WritePendingPlanCall(sid, plan, toolUseID string) {
 		id = "rev:" + newRev()
 	}
 	fresh := PendingPlanID(sid) != id
+	_ = lastPlanIDs.Write(sid, id)
 	if err := pendingPlans.Write(sid, plan+planIDMark+id); fresh {
 		if err != nil {
 			RemovePendingPlan(sid)
@@ -1028,6 +1031,15 @@ func loadPendingPlanCall(sid string) (plan, id string, found bool, err error) {
 		return plan, "", true, errors.New("the pending plan has no readable time")
 	}
 	return plan, "at:" + strconv.FormatInt(at.UnixNano(), 36), true, nil
+}
+
+// LastPlanID is the presentation id of the last plan the session's hook wrote, "" when none was or
+// the record cannot be read. It outlives the pending record and is written by the hook's own process,
+// so it names the plan whose dialog may still be up when that record is missing: a hook runs once
+// per call, so no later presentation shares the id.
+func LastPlanID(sid string) string {
+	id, _ := lastPlanIDs.Read(sid)
+	return id
 }
 
 // PlanKeys names the presentation (PendingPlanID) a key was last typed for by a chat button, the one

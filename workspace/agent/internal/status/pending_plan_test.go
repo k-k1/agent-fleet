@@ -75,3 +75,30 @@ func TestPendingPlanFailedWrite(t *testing.T) {
 		t.Fatalf("plan %q (id %q) is still readable after another plan failed to be stored", plan, PendingPlanID(sid))
 	}
 }
+
+// The id of the last plan the hook wrote stays once the pending record is gone, and is read from
+// disk: the hook runs in a process of its own, and what is tied to it is typed in another.
+func TestLastPlanID(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "sid-last-plan"
+	if id := LastPlanID(sid); id != "" {
+		t.Fatalf("id %q before any plan", id)
+	}
+	WritePendingPlanCall(sid, "# A", "toolu_1")
+	first := LastPlanID(sid)
+	if first != "call:toolu_1" || first != PendingPlanID(sid) {
+		t.Errorf("last %q, pending %q", first, PendingPlanID(sid))
+	}
+	RemovePendingPlan(sid)
+	if PendingPlanID(sid) != "" || LastPlanID(sid) != first {
+		t.Errorf("after the record is gone: %q", LastPlanID(sid))
+	}
+	WritePendingPlanCall(sid, "# B", "toolu_2")
+	if got := LastPlanID(sid); got != "call:toolu_2" {
+		t.Errorf("another plan: %q", got)
+	}
+	Remove(sid)
+	if got := LastPlanID(sid); got != "" {
+		t.Errorf("after the session's state is removed: %q", got)
+	}
+}

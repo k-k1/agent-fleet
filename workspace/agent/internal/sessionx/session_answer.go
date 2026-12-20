@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -244,7 +245,18 @@ type planKeyState struct {
 	// unnamedAt is when a key last went out with no pending plan on file in a state that allows for
 	// one. It counts for a plan captured before it, whose file was missing then.
 	unnamedAt time.Time
+
+	// unnamedPlans are the presentations such keys may have decided: those typed in a state where a
+	// plan's dialog can be up (permission, plan, or a state that could not be read) belong to the
+	// last plan the session's hook wrote (status.LastPlanID). The file of that plan written again is newer
+	// than the key, so the time alone passes it; its id does not change. A plan with another id is
+	// another presentation. Keys of a session whose hook never wrote a plan are tied to none, and
+	// only the time counts for them.
+	unnamedPlans []string
 }
+
+// maxUnnamedPlans bounds unnamedPlans; the oldest is dropped first.
+const maxUnnamedPlans = 8
 
 // planNoteWait bounds what recording a key may add to a stop, which holds the terminal meanwhile.
 var planNoteWait = time.Second
@@ -394,14 +406,17 @@ func claimPlanKeyWith(ctx context.Context, sid, id string, write func(string, st
 	}
 	k.Chat = id
 	planKeysMu.Lock()
-	unnamedAt := planKeys[sid].unnamedAt
+	unnamed := planKeys[sid]
 	planKeysMu.Unlock()
 	// A write that outlasts the deadline can still complete, and then a restarted Agent would read the
 	// plan as answered from the chat: it is taken back, in its own slot. Clicks of a session run one
 	// at a time, so the memory holds everything the record should say.
 	err, ok := planIOSettled(ctx, sid, func() error {
-		if at, ok := status.PendingPlanAt(sid); !ok || !at.After(unnamedAt) {
+		if at, ok := status.PendingPlanAt(sid); !ok || !at.After(unnamed.unnamedAt) {
 			return errors.New("a key from elsewhere may have gone to this plan")
+		}
+		if slices.ContainsFunc(unnamed.unnamedPlans, func(p string) bool { return samePlan(p, id) }) {
+			return errors.New("a key from elsewhere went to the dialog of this plan, whose record was missing then")
 		}
 		return write(sid, k)
 	}, func() {
@@ -415,7 +430,7 @@ func claimPlanKeyWith(ctx context.Context, sid, id string, write func(string, st
 	}
 	planKeysMu.Lock()
 	defer planKeysMu.Unlock()
-	planKeys[sid] = planKeyState{PlanKeys: k, loaded: true, unnamedAt: unnamedAt}
+	planKeys[sid] = planKeyState{PlanKeys: k, loaded: true, unnamedAt: unnamed.unnamedAt, unnamedPlans: unnamed.unnamedPlans}
 	return true, false
 }
 
@@ -445,12 +460,18 @@ func notePlanKey(ctx context.Context, sid, id string, closes bool) {
 }
 
 // noteUnnamedPlanKey records a key typed while a plan may have waited whose pending record is missing.
-func noteUnnamedPlanKey(sid string, at time.Time) {
+// plan: the presentation whose dialog the key may have decided, "" when none is known.
+func noteUnnamedPlanKey(sid string, at time.Time, plan string) {
 	planKeysMu.Lock()
 	defer planKeysMu.Unlock()
 	s := planKeys[sid]
 	if at.After(s.unnamedAt) { // a key that was taken longer ago must not move a newer one back
 		s.unnamedAt = at
+	}
+	if plan != "" && !slices.Contains(s.unnamedPlans, plan) {
+		// A fresh slice: the one in the map may be held by a claim that is reading it.
+		keep := s.unnamedPlans[max(0, len(s.unnamedPlans)-maxUnnamedPlans+1):]
+		s.unnamedPlans = append(slices.Clone(keep), plan)
 	}
 	planKeys[sid] = s
 }
@@ -485,39 +506,47 @@ func pendingPlan(sid string) string {
 // waitingPlan returns the presentation that keys for the session may be deciding, "" when no plan
 // is pending or the state rules one out: a plan left over from a rejection in the terminal does not
 // count once the session is idle or asks a question. What cannot be read counts as a plan that waits.
-// may stays true when only the pending record is missing.
-func waitingPlan(ctx context.Context, sid string) (id string, may bool) {
+// may stays true when only the pending record is missing. dialog: the state allows a plan's dialog to
+// be up (permission or plan, or a state that cannot be read), where may alone also holds while a turn
+// works. last, for a missing record only: the id of the last plan the hook wrote.
+func waitingPlan(ctx context.Context, sid string) (id string, may, dialog bool, last string) {
 	type waiting struct {
-		id  string
-		may bool
+		id          string
+		may, dialog bool
+		last        string
 	}
 	w, ok := planIO(ctx, sid, func() waiting {
-		id, may := readWaitingPlan(sid)
-		return waiting{id, may}
+		id, may, dialog := readWaitingPlan(sid)
+		w := waiting{id: id, may: may, dialog: dialog}
+		if may && id == "" {
+			w.last = status.LastPlanID(sid)
+		}
+		return w
 	})
 	if !ok {
-		return unknownPlan, true
+		return unknownPlan, true, true, ""
 	}
-	return w.id, w.may
+	return w.id, w.may, w.dialog, w.last
 }
 
-func readWaitingPlan(sid string) (id string, may bool) {
+func readWaitingPlan(sid string) (id string, may, dialog bool) {
 	id = pendingPlan(sid)
 	// Not "is it a plan": effectiveModal reads the plan again, and a read that fails only then would
 	// answer no.
 	st, found, err := status.Load(sid)
 	switch {
 	case err != nil, st.State == "plan":
-		may = true
+		may, dialog = true, true
 	case !found:
 		may = id != ""
 	case st.State == "permission", st.State == "working":
 		may = effectiveModal(sid, st.State) != "question"
+		dialog = may && st.State == "permission"
 	}
 	if !may {
 		id = ""
 	}
-	return id, may
+	return id, may, dialog
 }
 
 // noteWaitingPlanKey records keys that went out for the plan that waits, if one does and unless they
@@ -527,20 +556,28 @@ func readWaitingPlan(sid string) (id string, may bool) {
 // Keys with no pending record on file count for the next plan unless they went elsewhere, but the
 // lookup of that is made only when askUnnamed is set: for a raw key batch it would be a tmux call
 // per batch typed while a turn runs, and nearly always there is no plan.
-func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool, askUnnamed, closes bool) {
+//
+// closes: the keys can close the dialog (see notePlanKey). dialogBefore: the state before the keys
+// allowed a plan's dialog to be up. The keys themselves can change it (an Enter on a dialog marks the
+// session working), so the look after them is not enough.
+func noteWaitingPlanKey(meta session.Meta, elsewhere func(context.Context) bool, askUnnamed, closes, dialogBefore bool) {
 	if !planRespondSupported(meta.Kind) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), planNoteWait)
 	defer cancel()
 	sid := session.UUID(meta.Dir, meta.Name)
-	switch id, may := waitingPlan(ctx, sid); {
+	switch id, may, dialog, last := waitingPlan(ctx, sid); {
 	case may && id == "":
 		// The time of the look at the record, not of what follows: a plan published during the
 		// lookup is newer than the key, and its first button must pass.
 		at := time.Now()
 		if !askUnnamed || !elsewhere(ctx) {
-			noteUnnamedPlanKey(sid, at)
+			plan := ""
+			if dialog || dialogBefore {
+				plan = last
+			}
+			noteUnnamedPlanKey(sid, at, plan)
 		}
 	case may && !elsewhere(ctx):
 		notePlanKey(ctx, sid, id, closes)
@@ -588,7 +625,7 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides, closes b
 	})
 	elsewhere := func(context.Context) bool { return once() }
 	sid := session.UUID(meta.Dir, meta.Name)
-	id, may := waitingPlan(ctx, sid)
+	id, may, dialog, _ := waitingPlan(ctx, sid)
 	// /plan-respond records its decision while it holds the gate exclusively, so a batch that gets
 	// the gate after it sees the record.
 	if done, _ := planDecided.Load(name); decides && id != "" && done == id && !elsewhere(ctx) {
@@ -609,7 +646,7 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides, closes b
 		notePlanKey(ctx, sid, id, closes)
 	}
 	return func() {
-		noteWaitingPlanKey(meta, elsewhere, false, closes)
+		noteWaitingPlanKey(meta, elsewhere, false, closes, dialog)
 		gate.RUnlock()
 	}, true
 }

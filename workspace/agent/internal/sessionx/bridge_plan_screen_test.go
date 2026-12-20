@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -761,18 +763,92 @@ func TestPlanKeysWithAnUnreadableRecord(t *testing.T) {
 				t.Errorf("a second click: %q, keys %q", out, sent())
 			}
 
-			sid, button, tok = overwrittenPlan(t, "permission")
-			sent = tmuxScreen{screen: livePlanDialog(t)}.install(t)
-			mend = breakRecord(sid)
-			if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 {
-				t.Fatalf("the Console without a chat key: %d %s, keys %q", rec.Code, rec.Body, sent())
-			}
-			mend()
-			overwritePlanState(t, sid, "permission")
-			if out := clickPlan(t, planButton(button, "reject", tok)); out != planNothingSent || len(sent()) != 1 {
-				t.Errorf("a click after a Console key: %q, keys %q", out, sent())
+			// The plan comes back as it was, or written again with the same call id and a newer time.
+			for _, again := range []string{"restored", "written again"} {
+				sid, button, tok = overwrittenPlan(t, "permission")
+				sent = tmuxScreen{screen: livePlanDialog(t)}.install(t)
+				mend = breakRecord(sid)
+				if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 {
+					t.Fatalf("%s: the Console without a chat key: %d %s, keys %q", again, rec.Code, rec.Body, sent())
+				}
+				mend()
+				if again == "written again" {
+					now := time.Now().Add(time.Second)
+					if err := os.Chtimes(plan(sid), now, now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				overwritePlanState(t, sid, "permission")
+				if out := clickPlan(t, planButton(button, "reject", tok)); out != planNothingSent || len(sent()) != 1 {
+					t.Errorf("%s: a click after a Console key: %q, keys %q", again, out, sent())
+				}
 			}
 		})
+	}
+}
+
+// A Console key typed at a dialog whose pending record was missing belongs to the plan the Agent
+// last read. That plan written again passes no chat button, whatever its newer time says; another
+// plan does, and so does the same one when the key was typed in a state with no dialog.
+func TestPlanButtonAfterAKeyToADialogWithoutARecord(t *testing.T) {
+	for name, c := range map[string]struct {
+		state string
+		again string // the call id of the plan that comes back
+		want  string
+	}{
+		"the same plan written again":  {"permission", "toolu_1", planNothingSent},
+		"another plan":                 {"permission", "toolu_2", planSent["approve"]},
+		"the same plan, key in a turn": {"working", "toolu_1", planSent["approve"]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sid, _, _ := overwrittenPlan(t, c.state)
+			record := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
+			if err := os.Remove(record); err != nil {
+				t.Fatal(err)
+			}
+			sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+			if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 {
+				t.Fatalf("the Console: %d %s, keys %q", rec.Code, rec.Body, sent())
+			}
+			time.Sleep(20 * time.Millisecond)
+			writePlanTranscript(t, sid, planCall("toolu_1"), planCall(c.again))
+			tok := raisePlan(t, sid, "# Plan", c.again)
+			overwritePlanState(t, sid, "permission")
+			if out := clickPlan(t, planButton("af|pl|%|planner|", "approve", tok)); out != c.want {
+				t.Errorf("the click: %q, want %q, keys %q", out, c.want, sent())
+			}
+		})
+	}
+}
+
+// What the keys are tied to is kept, in order, and not moved back by an older key.
+func TestUnnamedKeysKeepTheirPlans(t *testing.T) {
+	const sid = "unnamed-plans"
+	t.Cleanup(func() {
+		planKeysMu.Lock()
+		delete(planKeys, sid)
+		planKeysMu.Unlock()
+	})
+	now := time.Now()
+	noteUnnamedPlanKey(sid, now, "call:a")
+	noteUnnamedPlanKey(sid, now.Add(-time.Second), "call:b")
+	noteUnnamedPlanKey(sid, now.Add(time.Second), "") // a key tied to none keeps the others
+	noteUnnamedPlanKey(sid, now.Add(2*time.Second), "call:a")
+	planKeysMu.Lock()
+	got := slices.Clone(planKeys[sid].unnamedPlans)
+	at := planKeys[sid].unnamedAt
+	planKeysMu.Unlock()
+	if !slices.Equal(got, []string{"call:a", "call:b"}) || !at.Equal(now.Add(2*time.Second)) {
+		t.Errorf("plans %q, at %v", got, at)
+	}
+	for i := 0; i < 2*maxUnnamedPlans; i++ {
+		noteUnnamedPlanKey(sid, now, "call:"+strconv.Itoa(i))
+	}
+	planKeysMu.Lock()
+	n, last := len(planKeys[sid].unnamedPlans), planKeys[sid].unnamedPlans
+	planKeysMu.Unlock()
+	if n != maxUnnamedPlans || last[n-1] != "call:"+strconv.Itoa(2*maxUnnamedPlans-1) {
+		t.Errorf("%d plans kept: %q", n, last)
 	}
 }
 
@@ -1048,11 +1124,11 @@ func TestNoteDeadlinesReachTheLookup(t *testing.T) {
 		}
 	}
 	const slack = 50 * time.Millisecond
-	noteWaitingPlanKey(meta, look, true, true)
+	noteWaitingPlanKey(meta, look, true, true, false)
 	if s := next("the note"); s.deadline.Sub(s.entered) > planNoteWait+slack {
 		t.Errorf("the note gave its lookup %v, more than %v", s.deadline.Sub(s.entered), planNoteWait)
 	}
-	noteWaitingPlanKey(meta, boundedLookup(look), true, true)
+	noteWaitingPlanKey(meta, boundedLookup(look), true, true, false)
 	if s := next("the stop"); s.deadline.Sub(s.entered) > planNoteWait/4+slack {
 		t.Errorf("the stop gave its lookup %v, more than %v", s.deadline.Sub(s.entered), planNoteWait/4)
 	}
@@ -1113,8 +1189,8 @@ func TestUnnamedKeyTimeOnlyMovesForward(t *testing.T) {
 		planKeysMu.Unlock()
 	})
 	later := time.Now()
-	noteUnnamedPlanKey(sid, later)
-	noteUnnamedPlanKey(sid, later.Add(-time.Second))
+	noteUnnamedPlanKey(sid, later, "")
+	noteUnnamedPlanKey(sid, later.Add(-time.Second), "")
 	planKeysMu.Lock()
 	got := planKeys[sid].unnamedAt
 	planKeysMu.Unlock()
@@ -1145,9 +1221,10 @@ func TestStopNoteIsRecordedWhenThePaneLookupHangs(t *testing.T) {
 }
 
 // A plan that is first published while a stop looks for the launched pane is newer than the stop's
-// key, and its button passes.
+// key, and its button passes. Its hook has not run yet when the stop is typed, so the state is still
+// the turn's: no dialog can be up for the key to meet.
 func TestPlanButtonOfAPlanPublishedDuringAStop(t *testing.T) {
-	sid, button, tok := overwrittenPlan(t, "permission")
+	sid, button, tok := overwrittenPlan(t, "working")
 	record := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
 	aside := record + ".aside"
 	if err := os.Rename(record, aside); err != nil {
