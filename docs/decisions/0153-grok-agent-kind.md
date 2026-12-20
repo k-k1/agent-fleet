@@ -2,7 +2,7 @@
 
 English | [日本語](0153-grok-agent-kind.ja.md)
 
-- Status: **proposed** (2026-12-19). Track 0 (unified 2.0.15) and the pre-ADR checklist (unified 2.0.21, real Free-tier grok-4.7 turns over both routes) both pass. No kind implementation yet; the build follows under #6110 once this is adopted.
+- Status: **accepted** (proposed 2026-12-19, accepted 2026-12-20). Track 0 (unified 2.0.15) and the pre-ADR checklist (unified 2.0.21, real Free-tier grok-4.7 turns over both routes) both passed. The implementation is tracked in #6110.
 - Follow-ups: #6110 (umbrella + implementation), #6130 (arm64 + root-owned first start), #6569 (xAI OAuth login route, unmeasured)
 - Related: [0023](0023-cursor-agent-kind.md) (cursor — the closest surface and the template), [0019](0019-copilot-agent-kind.md) (copilot — the shared ACP driver's first kind), [0015](0015-agent-managed-driver.md) (the managed driver abstraction).
 

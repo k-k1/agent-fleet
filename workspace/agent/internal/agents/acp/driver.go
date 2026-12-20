@@ -106,6 +106,15 @@ type Hooks struct {
 	// end_turn plus a session.error in its own log) needs it, else the turn is recorded as
 	// completed. nil: the stopReason alone decides.
 	TurnWatch func(sid string) (outcome func() string)
+	// OnPromptUsage receives vendor-specific _meta from session/prompt on the turn goroutine,
+	// including for cancelled turns if the runtime returned usage.
+	OnPromptUsage func(sid string, meta json.RawMessage)
+}
+
+type permissionOption struct {
+	OptionID string `json:"optionId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
 }
 
 var (
@@ -153,8 +162,8 @@ type Handle struct {
 	beforeCommit func()
 	settings     agents.ThreadSettings
 	inter        *agents.Interaction
-	permID       json.RawMessage // JSON-RPC id of the pending session/request_permission
-	permOpts     []string        // Interaction option index -> ACP optionId
+	permID       json.RawMessage    // JSON-RPC id of the pending session/request_permission
+	permOpts     []permissionOption // ACP options in Interaction display order
 	events       chan agents.Event
 
 	buf TranscriptBuf // transcript built from ACP session/update (guarded by its own lock; StreamState)
@@ -823,9 +832,13 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 		return
 	}
 	var out struct {
-		StopReason string `json:"stopReason"`
+		StopReason string           `json:"stopReason"`
+		Meta       *json.RawMessage `json:"_meta"`
 	}
 	_ = json.Unmarshal(res, &out)
+	if h.hooks.OnPromptUsage != nil && out.Meta != nil {
+		h.hooks.OnPromptUsage(sid, *out.Meta)
+	}
 	switch {
 	case interrupted || out.StopReason == "cancelled":
 		h.setState(agents.TurnCancelled)
@@ -980,7 +993,7 @@ func (h *Handle) Respond(reply agents.InteractionReply) error {
 	case agents.DecisionCancel:
 		result = map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
 	case agents.DecisionDeny:
-		opt := findOption(permOpts, "reject")
+		opt := findOnceOption(permOpts, "reject_once", "reject")
 		if opt == "" {
 			result = map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
 		} else {
@@ -993,9 +1006,9 @@ func (h *Handle) Respond(reply agents.InteractionReply) error {
 			if i < 0 || i >= len(permOpts) {
 				return fmt.Errorf("選択肢 %d は範囲外です", i)
 			}
-			opt = permOpts[i]
+			opt = permOpts[i].OptionID
 		} else {
-			opt = findOption(permOpts, "allow")
+			opt = findOnceOption(permOpts, "allow_once", "allow")
 		}
 		if opt == "" {
 			return errors.New("承認の選択肢を解決できません")
@@ -1021,12 +1034,21 @@ func (h *Handle) Respond(reply agents.InteractionReply) error {
 	return nil
 }
 
-// findOption returns the first optionId containing the substring ("allow" / "reject" —
-// the ACP vocabulary is allow_once / allow_always / reject_once).
-func findOption(opts []string, sub string) string {
+// findOnceOption permits the legacy ID match only when the peer supplies no kinds.
+// A typed request may offer a permanent grant before the once-only option.
+func findOnceOption(opts []permissionOption, kind, legacySubstring string) string {
+	var hasKind bool
 	for _, o := range opts {
-		if strings.Contains(o, sub) {
-			return o
+		if o.Kind == kind {
+			return o.OptionID
+		}
+		hasKind = hasKind || o.Kind != ""
+	}
+	if !hasKind {
+		for _, o := range opts {
+			if strings.Contains(o.OptionID, legacySubstring) {
+				return o.OptionID
+			}
 		}
 	}
 	return ""
@@ -1064,11 +1086,7 @@ func (h *Handle) onServerRequest(cl *Client, id json.RawMessage, method string, 
 			Kind       string          `json:"kind"`
 			RawInput   json.RawMessage `json:"rawInput"`
 		} `json:"toolCall"`
-		Options []struct {
-			OptionID string `json:"optionId"`
-			Name     string `json:"name"`
-			Kind     string `json:"kind"`
-		} `json:"options"`
+		Options []permissionOption `json:"options"`
 	}
 	if json.Unmarshal(params, &req) != nil {
 		return
@@ -1081,10 +1099,8 @@ func (h *Handle) onServerRequest(cl *Client, id json.RawMessage, method string, 
 	if detail != "" {
 		q.Question += "\n`" + detail + "`"
 	}
-	var optIDs []string
 	for _, o := range req.Options {
 		q.Options = append(q.Options, transcript.Option{Label: o.Name})
-		optIDs = append(optIDs, o.OptionID)
 	}
 	interID := req.ToolCall.ToolCallID
 	if interID == "" {
@@ -1094,7 +1110,7 @@ func (h *Handle) onServerRequest(cl *Client, id json.RawMessage, method string, 
 	inter := &agents.Interaction{ID: interID, Kind: "question", Prompt: req.ToolCall.Title,
 		Questions: []transcript.Question{q}}
 	h.mu.Lock()
-	h.inter, h.permID, h.permOpts = inter, id, optIDs
+	h.inter, h.permID, h.permOpts = inter, id, req.Options
 	h.state = agents.TurnWaitingInteraction
 	h.mu.Unlock()
 	h.emit(agents.Event{Kind: "interaction", TurnState: agents.TurnWaitingInteraction, Interaction: inter})
