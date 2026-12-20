@@ -8,11 +8,12 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mdblock"
 )
 
-func instructionsPath() string { return filepath.Join(Home(), "AGENTS.md") }
+func instructionsPath(home string) string { return filepath.Join(home, "AGENTS.md") }
 
 func applyInstructionBlock(name, body string) error {
-	return grokconfig.WithLock(Home(), func() error {
-		return mdblock.EditFile(instructionsPath(), 0o600, 0o700, false, func(text string) (string, error) {
+	home := Home()
+	return grokconfig.WithLock(home, func() error {
+		return mdblock.EditFile(instructionsPath(home), 0o600, 0o700, false, func(text string) (string, error) {
 			return mdblock.SetSafe(text, name, body)
 		})
 	})
@@ -20,12 +21,14 @@ func applyInstructionBlock(name, body string) error {
 
 func skillsDir() string { return filepath.Join(Home(), "skills") }
 
+var _ agents.Instructions = agentImpl{}
+
 func (agentImpl) Instructions() agents.InstructionsOps {
 	return agents.InstructionsOps{
 		Shape: func() agents.InstructionsShape {
 			return agents.InstructionsShape{
 				Delivery: agents.DeliveryCompose, Measure: agents.MeasureBlock,
-				Path: instructionsPath(), PreviewBlock: "user-notes",
+				Path: instructionsPath(Home()), PreviewBlock: "user-notes",
 			}
 		},
 		Fleet: func(body string) error {
