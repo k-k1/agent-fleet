@@ -298,10 +298,11 @@ describe("SendMemoModal retry keeps the first attempt's plan", () => {
     }
   });
 
-  it("treats tmux_failed and delivery_unconfirmed as unknown, a refusal as not", async () => {
+  it("treats tmux_failed, delivery_unconfirmed and prompt_left_in_box as unknown, a refusal as not", async () => {
     const cases: [FlushResult["error"], boolean][] = [
       [{ code: "tmux_failed", status: 500 }, true],
       [{ code: "delivery_unconfirmed", status: 502 }, true],
+      [{ code: "prompt_left_in_box", status: 409 }, true],
       [{ code: "http_504", status: 504 }, true],
       [{ code: "runtime_failed", status: 502 }, false],
       [{ code: "internal", status: 500 }, false],
@@ -316,6 +317,16 @@ describe("SendMemoModal retry keeps the first attempt's plan", () => {
       host?.remove();
       memoFlush.mockClear();
     }
+  });
+
+  it("tells a text left in the terminal's box to be handled there, not checked in the conversation", async () => {
+    await render([own, t1]);
+    failOn("t1", async () => ({ error: { code: "prompt_left_in_box", status: 409 } }));
+    await act(async () => sendBtn().click());
+    expect(document.body.textContent).toContain("入力欄に残っている可能性");
+    expect(document.body.textContent).not.toContain("届いたかどうか分かりません");
+    // The batch is still unknown: the dialog keeps its note and the parent keeps it mounted.
+    expect(document.body.textContent).toContain("届いている可能性");
   });
 
   it("keeps an unknown batch flagged when its retry is refused", async () => {

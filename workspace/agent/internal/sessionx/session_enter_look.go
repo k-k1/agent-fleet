@@ -26,7 +26,8 @@ var (
 	guardBlocker = promptBlocker
 )
 
-// dialogBeforeEnter is the look right before a free-text send's Enter, after its text went in.
+// dialogBeforeEnter is the look right before a free-text send's Enter, after its text went in. The
+// delivery retry's retype makes it too.
 // The send's guard read the pending dialog before the text, and a dialog the CLI opened since
 // (a background subagent's permission prompt) would take the Enter as its answer and confirm
 // its highlighted row: a silent allow, approval or wrong answer. It reads the stored state

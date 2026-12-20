@@ -172,13 +172,13 @@ func TestConfirmPromptDeliveryReportsQueuedAsHeld(t *testing.T) {
 	}
 	appendLine(map[string]any{"type": "queue-operation", "operation": "enqueue", "content": prompt})
 
-	held, err := confirmPromptDelivery(m, "no-such-pane", prompt, base)
+	held, err := confirmPromptDelivery(m, "no-such-pane", prompt, base, "")
 	if err != nil || !held {
 		t.Fatalf("enqueue only: held=%v err=%v, want held=true", held, err)
 	}
 
 	appendLine(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": prompt}})
-	held, err = confirmPromptDelivery(m, "no-such-pane", prompt, base)
+	held, err = confirmPromptDelivery(m, "no-such-pane", prompt, base, "")
 	if err != nil || held {
 		t.Fatalf("enqueue then user line: held=%v err=%v, want delivered", held, err)
 	}

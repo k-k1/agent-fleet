@@ -244,8 +244,10 @@ func awaitDeliveryEvidence(m session.Meta, base deliverySnapshot, prompt string,
 // confirmPromptDelivery blocks until the just-typed prompt provably started a turn,
 // self-healing once if it did not. nil = confirmed (or unverifiable kind). held reports a
 // prompt claude has only queued behind a running turn: received, no turn yet, never retyped
-// (a retype would queue it twice).
-func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySnapshot) (held bool, err error) {
+// (a retype would queue it twice). plan is the plan presentation the send's dialog check passed
+// ("" for none): the retype looks again before its Enter (dialogBeforeEnter), and the state a
+// decided plan left behind must not read as a dialog opened since.
+func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySnapshot, plan string) (held bool, err error) {
 	if base.logs == nil {
 		return false, nil
 	}
@@ -277,7 +279,7 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 		_ = tmuxx.Cmd("send-keys", "-t", pane, "Enter").Run()
 	} else {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)
-		if err := typeLineAndSubmit(m.Name, pane, prompt); err != nil {
+		if err := typeLineAndSubmitGuarded(m.Name, pane, prompt, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
 			return false, fmt.Errorf("delivery retry: %v", err)
 		}
 	}

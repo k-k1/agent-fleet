@@ -580,7 +580,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		held, heldReason = confirmCursorSubmit(confirmMeta, body.Prompt)
 	} else if body.Confirm && confirmMeta.Name != "" {
 		var err error
-		if held, err = confirmPromptDelivery(confirmMeta, pane, body.Prompt, confirmBase); err != nil {
+		if held, err = confirmPromptDelivery(confirmMeta, pane, body.Prompt, confirmBase, sent.plan); err != nil {
 			withdrawOptimisticWorking(confirmMeta, confirmBase, sent.workingRev)
 			// Never dress an unconfirmed delivery up as success: the caller (the CP
 			// scheduler / the operator MCP) records and notifies it as an error instead
@@ -867,6 +867,9 @@ type typedSend struct {
 	// only for a prompt that starts a turn: a slash command leaves nothing to confirm.
 	prompt string
 	at     time.Time
+	// plan is the plan presentation the send's dialog check passed (pendingPlanOf), for the look
+	// of a retype (confirmPromptDelivery).
+	plan string
 }
 
 // submitPromptTUI shares the Terminal guards between /input and /turn.
@@ -979,7 +982,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// session working, or codex sticks on "in progress" (no Stop hook fires to clear it).
 	// Real prompts still mark working so the chip reacts before the agent's own hook.
 	if !slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
-		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre, prompt: shapedPrompt(name, prompt), at: at}
+		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre, prompt: shapedPrompt(name, prompt), at: at, plan: plan}
 		// The same predicate decides that a stop-after-turn arm is superseded (docs/log/85):
 		// what releases the arm is new WORK arriving, and a slash command starts none.
 		cancelStopArmOnNewPrompt(name)
@@ -1515,6 +1518,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		}
 		return nil
 	}
+	var plan string // the plan pending when the keys last went in, for the delivery retry's look
 	submit := func(again bool, until time.Time) error {
 		if gated {
 			unlock, err := lockSend(name)
@@ -1550,6 +1554,11 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 				return retype(until)
 			}
 		}
+		// No look before this Enter, unlike a send's: a launch prompt is typed into a CLI that has
+		// just booted or just been told to start, where the stored state can still read a plan
+		// rejected a moment ago and a pane read can take the prompt's own quoted text for a dialog.
+		// The plan pending as the keys start is kept for the retype's look (confirmPromptDelivery).
+		plan = pendingPlanOf(name)
 		err := typeLineAndSubmitGuarded(name, pane, prompt, last, nil)
 		if gated && errors.Is(err, errPromptNotTyped) {
 			status.UnmarkFirstTurnDelivering(ledger) // before the lock goes
@@ -1614,7 +1623,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	// best-effort.
 	if metaOK && base.logs != nil {
 		// A queued initial prompt (held) still counts: the CLI has it and runs it next.
-		if _, err := confirmPromptDelivery(meta, pane, prompt, base); err != nil {
+		if _, err := confirmPromptDelivery(meta, pane, prompt, base, plan); err != nil {
 			log.Printf("initial prompt delivery UNCONFIRMED for %s: %v", name, err)
 			return session.InitialPromptUnknown
 		}
