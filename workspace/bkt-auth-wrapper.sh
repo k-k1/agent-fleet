@@ -56,7 +56,7 @@ esac
 [ -n "$method" ] || exec "$real" "$@"
 
 # Exports the credential; called only right before bkt is exec'd, so no other helper (mktemp,
-# awk, rm) ever has the token in its environment.
+# python3, rm) ever has the token in its environment.
 inject() {
   export BKT_TOKEN="$tok" BKT_HOST=https://bitbucket.org BKT_AUTH_METHOD="$method"
   if [ "$method" = basic ]; then export BKT_USERNAME="$user"; else unset BKT_USERNAME; fi
@@ -127,7 +127,7 @@ doing+='|failed to list deployment environments|failed to (create|update) variab
 # or cancel) is forwarded, or bkt would outlive the caller and keep calling the API. The filter
 # reads a FIFO rather than sitting in a pipeline so bkt's PID is known, and it runs without the
 # token in its environment. Any setup failure falls back to plain bkt.
-command -v awk >/dev/null 2>&1 || { inject; exec "$real" "$@"; }
+command -v python3 >/dev/null 2>&1 || { inject; exec "$real" "$@"; }
 d="$(mktemp -d 2>/dev/null)" || { inject; exec "$real" "$@"; }
 if ! mkfifo "$d/err" 2>/dev/null; then rm -rf "$d"; inject; exec "$real" "$@"; fi
 
@@ -135,20 +135,40 @@ if ! mkfifo "$d/err" 2>/dev/null; then rm -rf "$d"; inject; exec "$real" "$@"; f
 # answer's text]". Only that status, on the first such line, is the call's own. What follows is text
 # from the API, which can quote another one, also on a line of its own. The filter cannot
 # know whether bkt failed, so it hands a 5xx to the wrapper in its exit status, as 10 to 109:
-# clear of awk's own failures (1, 2), the shell's (126, 127) and signals (129 and up).
+# clear of Python's own failures (1, 2), the shell's (126, 127) and signals (129 and up).
+# mawk fills its input buffer from a FIFO before processing lines. Python's binary line reader
+# can return as soon as a newline arrives and preserves bytes such as NUL in the error text.
 (
-  HINT="$hint" DOING="$doing" exec awk '{ print; fflush() }
-    tolower($0) ~ /lack one or more required privilege scopes/ { hit = 1 }
-    !reported && /^Error: / {
-      reported = 1
-      split(substr($0, 8, 1000), part, ": ")
-      said = part[1] ~ ENVIRON["DOING"] ? part[2] : part[1]
-      if (said ~ /^[1-5][0-9][0-9]( |$)/) status = substr(said, 1, 3) + 0
-    }
-    END {
-      if (hit) print ENVIRON["HINT"]
-      if (status >= 500) exit status - 490
-    }' <"$d/err" >&2
+  HINT="$hint" DOING="$doing" exec python3 -I -S -c '
+import os
+import re
+import signal
+import sys
+
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+doing = re.compile(os.environb[b"DOING"])
+status_pattern = re.compile(rb"^[1-5][0-9][0-9]( |$)")
+scope = False
+reported = False
+status = 0
+out = sys.stdout.buffer
+for raw in sys.stdin.buffer:
+    line = raw.removesuffix(b"\n")
+    out.write(line + b"\n")
+    out.flush()
+    if b"lack one or more required privilege scopes" in line.lower():
+        scope = True
+    if not reported and line.startswith(b"Error: "):
+        reported = True
+        first, _, rest = line[7:1007].partition(b": ")
+        said = rest.partition(b": ")[0] if doing.fullmatch(first) else first
+        if status_pattern.match(said):
+            status = int(said[:3])
+if scope:
+    out.write(os.environb[b"HINT"] + b"\n")
+    out.flush()
+sys.exit(status - 490 if status >= 500 else 0)
+' <"$d/err" >&2
 ) &
 fpid=$!
 # A background job's stdin defaults to /dev/null; <&0 keeps the caller's. The subshell execs, so

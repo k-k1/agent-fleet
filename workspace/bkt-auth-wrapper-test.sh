@@ -55,6 +55,10 @@ if [ -n "${STUB_BKT_SLEEP-}" ]; then
   wait
 fi
 [ -z "${STUB_BKT_OUT-}" ] || echo "$STUB_BKT_OUT"
+if [ -n "${STUB_BKT_PROGRESS-}" ]; then
+  printf '  progress\\step \000 \n' >&2
+  while [ ! -e "$STUB_DIR/proceed" ]; do sleep 0.1; done
+fi
 [ -z "${STUB_BKT_ERR-}" ] || echo "$STUB_BKT_ERR" >&2
 exit "${STUB_BKT_EXIT:-0}"
 STUB
@@ -243,7 +247,7 @@ grep -q 'Pull requests: Read and Write' "$T/err" || fail "--workspace value take
 # 14. Only bkt gets the token: the filter and the FIFO helpers run without it.
 reset
 printf 'username=x-token-auth\npassword=fake-oauth-tok\n' >"$T/git.out"
-for h in awk mktemp mkfifo rm; do
+for h in python3 mktemp mkfifo rm; do
   cat >"$T/bin/$h" <<STUB
 #!/bin/sh
 [ -z "\${BKT_TOKEN-}" ] || echo $h >>"\$STUB_DIR/helper.leak"
@@ -255,12 +259,12 @@ done
 /usr/bin/rm -f "$T/helper.leak" "$T/helper.ran"
 run STUB_BKT_EXIT=1 STUB_BKT_ERR="$scope403" -- pr create
 [ ! -f "$T/helper.leak" ] || fail "BKT_TOKEN visible to: $(tr '\n' ' ' <"$T/helper.leak")"
-for h in awk mktemp mkfifo rm; do
+for h in python3 mktemp mkfifo rm; do
   grep -qx "$h" "$T/helper.ran" 2>/dev/null || fail "helper stub $h never ran"
 done
 grep -q 'Pull requests' "$T/err" || fail "helper stubs: filter did not run"
 expect helpers TOKEN fake-oauth-tok
-/usr/bin/rm -f "$T/bin/awk" "$T/bin/mktemp" "$T/bin/mkfifo" "$T/bin/rm"
+/usr/bin/rm -f "$T/bin/python3" "$T/bin/mktemp" "$T/bin/mkfifo" "$T/bin/rm"
 
 # 15. stdin still reaches bkt (a background job would otherwise read /dev/null).
 reset
@@ -293,10 +297,10 @@ if [ -n "$bpid" ] && kill -0 "$bpid" 2>/dev/null; then fail "bkt outlived the wr
 #     SIGTERM then stops the filter too instead of leaving it orphaned.
 reset
 printf 'username=x-token-auth\npassword=fake-oauth-tok\n' >"$T/git.out"
-cat >"$T/bin/awk" <<'STUB'
+cat >"$T/bin/python3" <<'STUB'
 #!/bin/sh
-echo $$ >"$STUB_DIR/awk.pid"
-exec /usr/bin/awk "$@"
+echo $$ >"$STUB_DIR/filter.pid"
+exec /usr/bin/python3 "$@"
 STUB
 cat >"$T/bin/bkt-orphan" <<'STUB'
 #!/bin/sh
@@ -305,23 +309,24 @@ echo $! >"$STUB_DIR/sleep.pid"
 echo done >"$STUB_DIR/bkt.done"
 exit 0
 STUB
-chmod +x "$T/bin/awk" "$T/bin/bkt-orphan"
-rm -f "$T/awk.pid" "$T/sleep.pid" "$T/bkt.done"
+chmod +x "$T/bin/python3" "$T/bin/bkt-orphan"
+rm -f "$T/filter.pid" "$T/sleep.pid" "$T/bkt.done"
 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-orphan" \
   bash "$WRAPPER" pr list >/dev/null 2>"$T/err" &
 wpid=$!
-for _ in $(seq 50); do [ -s "$T/bkt.done" ] && [ -s "$T/awk.pid" ] && break; sleep 0.1; done
+for _ in $(seq 50); do [ -s "$T/bkt.done" ] && [ -s "$T/filter.pid" ] && break; sleep 0.1; done
+[ -s "$T/filter.pid" ] || fail "orphan: the filter PID was not recorded (test is void)"
 sleep 0.3
 kill -0 "$wpid" 2>/dev/null || fail "orphan: wrapper did not wait for the filter (test is void)"
 start=$SECONDS
 kill -TERM "$wpid"
 wait "$wpid"
 [ $((SECONDS - start)) -lt 10 ] || fail "orphan: SIGTERM did not end the wrapper promptly"
-apid="$(cat "$T/awk.pid" 2>/dev/null)"
+filter_pid="$(cat "$T/filter.pid" 2>/dev/null)"
 sleep 0.2
-if [ -n "$apid" ] && kill -0 "$apid" 2>/dev/null; then fail "orphan: the filter outlived the wrapper"; kill "$apid"; fi
+if [ -n "$filter_pid" ] && kill -0 "$filter_pid" 2>/dev/null; then fail "orphan: the filter outlived the wrapper"; kill "$filter_pid"; fi
 kill "$(cat "$T/sleep.pid")" 2>/dev/null || true
-rm -f "$T/bin/awk" "$T/bin/bkt-orphan"
+rm -f "$T/bin/python3" "$T/bin/bkt-orphan"
 
 # 18. A 5xx from Bitbucket Cloud adds one line naming the status watch; bkt's error, stdout and
 #     exit status stay. The wordings are bkt 0.42.8's, taken from a local server.
@@ -430,7 +435,7 @@ run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
 unhinted 'no credential' "$e"
 
 # 21. The next cases act between bkt's last error and the hint, when the wrapper runs rm: the stub
-#     runs $STUB_RM there. (mawk passes the error on only when bkt has ended, so bkt cannot do it.)
+#     runs $STUB_RM there.
 #     A caller that closed stderr by then still gets bkt's exit status.
 oauth
 cat >"$T/bin/rm" <<'STUB'
@@ -517,6 +522,26 @@ run TMPDIR="$T/tmp" SHELLOPTS=errexit STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" -- pr li
 [ "$rc" = 7 ] || fail "errexit: exit status $rc, want 7"
 hinted 'errexit failure' 503 "$e"
 [ -z "$(ls -A "$T/tmp")" ] || fail "errexit: temporary directory left behind"
+
+# 25. A complete stderr line reaches the caller while bkt is still waiting to finish.
+oauth
+printf '  progress\\step \000 \n' >"$T/progress.expected"
+e='Error: 503 Service Unavailable'
+timeout 15 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" \
+  AF_BKT_REAL="$T/bin/bkt-real" STUB_BKT_PROGRESS=1 STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" \
+  bash "$WRAPPER" pr list >"$T/out" 2>"$T/err" &
+wpid=$!
+for _ in $(seq 50); do
+  cmp -s "$T/progress.expected" "$T/err" && break
+  sleep 0.1
+done
+cmp -s "$T/progress.expected" "$T/err" || fail "streaming: progress was delayed or changed before bkt finished"
+: >"$T/proceed"
+wait "$wpid"
+rc=$?
+[ "$rc" = 7 ] || fail "streaming: exit status $rc, want 7"
+printf '%s\n' "$e" "agent-fleet: Bitbucket answered 503 ($watch_hint)" >>"$T/progress.expected"
+cmp -s "$T/progress.expected" "$T/err" || fail "streaming: final stderr differs from expected"
 
 if [ "$fails" != 0 ]; then
   echo "bkt-auth-wrapper-test: $fails failure(s)" >&2
