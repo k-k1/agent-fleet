@@ -483,11 +483,11 @@ func initialPromptReader(m session.Meta, pre turnMarkBaseline, typedAt time.Time
 
 // initialPromptTraits is the kind's live-state traits narrowed to the reads checked against a
 // create's first prompt. InputSeen counts any user line after the mark, which is the prompt's only
-// where the session is new and its source was seen to behave so (copilot); another kind's mark can
+// where the session is new and its source was seen to behave so (InputSeenFirstPrompt); another kind's mark can
 // belong to an existing conversation, so it stays out until it is checked too (#6639).
 func initialPromptTraits(kind string) agents.LiveStateTraits {
 	t := liveStateTraits(kind)
-	if NormalizeKind(kind) != session.KindCopilot {
+	if !t.InputSeenFirstPrompt {
 		t.InputSeen = nil
 	}
 	return t
