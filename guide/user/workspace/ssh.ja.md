@@ -28,7 +28,7 @@ Workspace SSH はプレビュー機能です。デプロイメント管理者が
 
 ## 手順
 
-1. **ヘルパーをインストールします。** Console の「**ヘルパーのインストール**」でコマンドをコピーし（OS のタブは自動で選ばれ、切り替えもできます）、今操作しているパソコンの、macOS・Linux ではターミナル、Windows では PowerShell で実行します。管理者権限は不要です。`af-ssh-helper` は `~/.local/bin`（Windows では `%LOCALAPPDATA%\af-ssh-helper\bin`）に入ります。
+1. **ヘルパーをインストールします。** Console の「**ヘルパーのインストール**」でコマンドをコピーし（OS のタブは自動で選ばれ、切り替えもできます）、今操作しているパソコンの、macOS・Linux ではターミナル、Windows では PowerShell、WSL では WSL のターミナル（下の WSL の段落を見てください）で実行します。管理者権限は不要です。`af-ssh-helper` は `~/.local/bin`（Windows では `%LOCALAPPDATA%\af-ssh-helper\bin`）に入ります。
 
    インストール先のフォルダが `PATH` にないとインストーラーが表示したら、今のウィンドウですぐ使う方法と、恒久的に追加する方法が表示されます。`Next:` の行には、ヘルパーのフルパスが表示されます。恒久的に追加するときは、表示のとおりにして、新しいターミナルを開いてください。
 
@@ -40,9 +40,11 @@ Workspace SSH はプレビュー機能です。デプロイメント管理者が
 
    **Windows では、** Microsoft Defender がヘルパーの起動をブロックすることがあります。その場合、`af-ssh-helper version` は `Access is denied` で失敗し、インストーラーは「the file was installed but could not be started」と表示します。ヘルパーにはまだ Windows のコード署名証明書による署名がなく、攻撃面の縮小（ASR）ルールが、実績のないプログラムをブロックするためです。[失敗する Workspace SSH の接続を直す](../troubleshooting/ssh.ja.md#windows-へのインストール)の手順で、インストール先のフォルダをルールの除外に追加してください。組織が管理しているパソコンでは、管理者に依頼してください。
 
+   **Windows で WSL を使うときは、**「**macOS / Linux**」のタブを選び、2 つのコマンドを PowerShell ではなく WSL のターミナルで実行します。ヘルパーは WSL のホーム（`~/.local/bin`）に入り、`af-ssh-helper config --write` は WSL の `~/.ssh/config` にブロックを書きます。WSL には `xdg-open` がないことが多く、その場合 `login` はブラウザーを開けなかったと表示して承認ページのアドレスを出すので、そのアドレスを Windows のブラウザーで開いてください。承認の結果は `127.0.0.1:<ポート>` に戻り、WSL の中のヘルパーに届きます。`ssh af-workspace` は WSL の中で実行します。未確認：Windows 側で動く VS Code Remote-SSH などのクライアントは、WSL ではなく Windows ユーザーの SSH 設定を読むので、このブロックは見えないはずです。
+
 2. **ワークスペースを起動します。** Console で起動し、実行中になるまで待ちます。一度も起動していないワークスペースには SSH ホストキーがまだないため、手順 4 の前に 1 回は起動しておく必要があります。
 
-3. **このパソコンでサインインします。** このコマンドも Console に、インストールコマンドの下の専用のボックスとコピーボタンで表示されます（同じ macOS / Linux・Windows のタブが両方のボックスを切り替えます）。インストール先のフォルダにあるヘルパーをパスで指定しているので、そのフォルダが `PATH` になくても動き、Console のアドレスが入っています。`af-ssh-helper` が `PATH` にあるシェルでは、次のコマンドと同じです。
+3. **このパソコンでサインインします。** このコマンドも Console に、インストールコマンドの下の専用のボックスとコピーボタンで表示されます（同じ macOS / Linux・Windows (PowerShell) のタブが両方のボックスを切り替えます）。インストール先のフォルダにあるヘルパーをパスで指定しているので、そのフォルダが `PATH` になくても動き、Console のアドレスが入っています。`af-ssh-helper` が `PATH` にあるシェルでは、次のコマンドと同じです。
 
    ```
    af-ssh-helper login https://af.example.com
