@@ -293,8 +293,8 @@ kill "$(cat "$T/sleep.pid")" 2>/dev/null || true
 bpid="$(cat "$T/bkt.pid" 2>/dev/null)"
 if [ -n "$bpid" ] && kill -0 "$bpid" 2>/dev/null; then fail "bkt outlived the wrapper"; kill "$bpid"; fi
 
-# 17. bkt exits first but leaves a child holding stderr, so the wrapper waits on the filter; a
-#     SIGTERM then stops the filter too instead of leaving it orphaned.
+# 17. bkt exits first but leaves a child holding stderr, so the wrapper waits on the filter.
+#     Cancellation then stops the filter without adding diagnostics to bkt's stderr.
 reset
 printf 'username=x-token-auth\npassword=fake-oauth-tok\n' >"$T/git.out"
 cat >"$T/bin/python3" <<'STUB'
@@ -306,26 +306,36 @@ cat >"$T/bin/bkt-orphan" <<'STUB'
 #!/bin/sh
 sleep 30 &
 echo $! >"$STUB_DIR/sleep.pid"
-echo done >"$STUB_DIR/bkt.done"
+echo 'orphan ready' >&2
 exit 0
 STUB
 chmod +x "$T/bin/python3" "$T/bin/bkt-orphan"
-rm -f "$T/filter.pid" "$T/sleep.pid" "$T/bkt.done"
-env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-orphan" \
-  bash "$WRAPPER" pr list >/dev/null 2>"$T/err" &
-wpid=$!
-for _ in $(seq 50); do [ -s "$T/bkt.done" ] && [ -s "$T/filter.pid" ] && break; sleep 0.1; done
-[ -s "$T/filter.pid" ] || fail "orphan: the filter PID was not recorded (test is void)"
-sleep 0.3
-kill -0 "$wpid" 2>/dev/null || fail "orphan: wrapper did not wait for the filter (test is void)"
-start=$SECONDS
-kill -TERM "$wpid"
-wait "$wpid"
-[ $((SECONDS - start)) -lt 10 ] || fail "orphan: SIGTERM did not end the wrapper promptly"
-filter_pid="$(cat "$T/filter.pid" 2>/dev/null)"
-sleep 0.2
-if [ -n "$filter_pid" ] && kill -0 "$filter_pid" 2>/dev/null; then fail "orphan: the filter outlived the wrapper"; kill "$filter_pid"; fi
-kill "$(cat "$T/sleep.pid")" 2>/dev/null || true
+for sig in TERM INT; do
+  rm -f "$T/filter.pid" "$T/sleep.pid"
+  # A Bash background job can inherit SIGINT ignored, unlike a foreground call interrupted by Ctrl-C.
+  env -i --default-signal=INT PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" \
+    AF_BKT_REAL="$T/bin/bkt-orphan" bash "$WRAPPER" pr list >/dev/null 2>"$T/err" &
+  wpid=$!
+  for _ in $(seq 50); do grep -Fxq 'orphan ready' "$T/err" && break; sleep 0.1; done
+  if [ ! -s "$T/filter.pid" ] || ! grep -Fxq 'orphan ready' "$T/err"; then
+    fail "orphan SIG$sig: the filter did not start (test is void)"
+  fi
+  sleep 0.3
+  kill -0 "$wpid" 2>/dev/null || fail "orphan SIG$sig: wrapper did not wait for the filter (test is void)"
+  start=$SECONDS
+  kill -s "$sig" "$wpid"
+  wait "$wpid"
+  rc=$?
+  [ "$rc" = 0 ] || fail "orphan SIG$sig: exit status $rc, want 0"
+  [ $((SECONDS - start)) -lt 10 ] || fail "orphan SIG$sig: wrapper did not end promptly"
+  [ "$(cat "$T/err")" = 'orphan ready' ] || fail "orphan SIG$sig: unexpected stderr: $(cat "$T/err")"
+  filter_pid="$(cat "$T/filter.pid" 2>/dev/null)"
+  if [ -n "$filter_pid" ] && kill -0 "$filter_pid" 2>/dev/null; then
+    fail "orphan SIG$sig: the filter outlived the wrapper"
+    kill "$filter_pid"
+  fi
+  [ ! -s "$T/sleep.pid" ] || kill "$(cat "$T/sleep.pid")" 2>/dev/null || true
+done
 rm -f "$T/bin/python3" "$T/bin/bkt-orphan"
 
 # 18. A 5xx from Bitbucket Cloud adds one line naming the status watch; bkt's error, stdout and

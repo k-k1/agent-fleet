@@ -146,6 +146,9 @@ import signal
 import sys
 
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+# Cancel the relay quietly while respecting an inherited ignored SIGINT.
+if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
 doing = re.compile(os.environb[b"DOING"])
 status_pattern = re.compile(rb"^[1-5][0-9][0-9]( |$)")
 scope = False
@@ -153,7 +156,7 @@ reported = False
 status = 0
 out = sys.stdout.buffer
 for raw in sys.stdin.buffer:
-    line = raw.removesuffix(b"\n")
+    line = raw[:-1] if raw.endswith(b"\n") else raw
     out.write(line + b"\n")
     out.flush()
     if b"lack one or more required privilege scopes" in line.lower():
