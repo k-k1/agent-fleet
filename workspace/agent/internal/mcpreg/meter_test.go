@@ -401,7 +401,7 @@ func TestRelayMetersARetriedCallOnce(t *testing.T) {
 func TestRelayReleasesACallNeverWritten(t *testing.T) {
 	up := newUpstream(t, okFor("tok-initial"))
 	e := newRelayEnv(t, up)
-	up.srv.Close() // connection refused: no byte of the call was written
+	e.refuseUpstream() // connection refused: no byte of the call was written
 	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil)
 	readAll(t, resp)
 	if resp.StatusCode != http.StatusBadGateway {
@@ -822,7 +822,7 @@ func TestRelayDoesNotCountAnUnclassifiablePOSTNeverSent(t *testing.T) {
 func TestRelayDoesNotCountAnUnclassifiablePOSTRefusedByTheServer(t *testing.T) {
 	up := newUpstream(t, okFor("tok-initial"))
 	e := newRelayEnv(t, up)
-	up.srv.Close()
+	e.refuseUpstream()
 	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(`[`+toolCallBody(1, "x")+`]`), nil)
 	readAll(t, resp)
 	if dd := relayMeterDef(t); dd.Unclassifiable != 0 || dd.Partial {

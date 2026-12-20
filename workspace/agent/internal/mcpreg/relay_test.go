@@ -159,6 +159,32 @@ func newRelayEnv(t *testing.T, up *upstream) *relayEnv {
 	return &relayEnv{t: t, up: up, as: as, base: strings.TrimSuffix(base, relayPathPrefix), key: key, stop: stop}
 }
 
+// refuseUpstream makes every dial to the registered server fail before any byte is written. It
+// points the server and its grant at port 0, which no listener can own, so the refusal cannot
+// depend on a port that was freed and may have been taken by another listener in the meantime
+// (closing the httptest server and dialling its old port did: 200 from a stranger). Linux
+// answers connection refused; other systems fail the dial some other way, which is the same
+// to the relay.
+func (e *relayEnv) refuseUpstream() {
+	e.t.Helper()
+	const dead = "http://127.0.0.1:0/mcp?tenant=a"
+	if err := secrets.Update(func(s *secrets.Data) error {
+		for i := range s.MCP {
+			if s.MCP[i].ID == relayTestID {
+				s.MCP[i].URL = dead
+			}
+		}
+		for i := range s.MCPOAuth {
+			if s.MCPOAuth[i].ServerID == relayTestID {
+				s.MCPOAuth[i].Resource = dead
+			}
+		}
+		return nil
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 // do sends a request to the relay as a CLI would: the relay key, plus whatever hdr adds.
 func (e *relayEnv) do(method, path string, body io.Reader, hdr map[string]string) *http.Response {
 	e.t.Helper()
