@@ -6,6 +6,21 @@ import (
 	"time"
 )
 
+// startAfter reports whether turn start a (RFC 3339 with a fraction of varying length) is later
+// than b; a string comparison is not, "…05Z" sorts after "…05.005Z".
+func startAfter(t *testing.T, a, b string) bool {
+	t.Helper()
+	ta, err := time.Parse(time.RFC3339Nano, a)
+	if err != nil {
+		t.Fatalf("turn start %q: %v", a, err)
+	}
+	tb, err := time.Parse(time.RFC3339Nano, b)
+	if err != nil {
+		t.Fatalf("turn start %q: %v", b, err)
+	}
+	return ta.After(tb)
+}
+
 // A queue run's hand-back is dropped when a turn of its tree started after the call, so the
 // latest start must move on a new turn only, and must survive the stop that deletes the record.
 func TestLastTurnStartMovesOnANewTurnOnly(t *testing.T) {
@@ -210,7 +225,7 @@ func TestTurnStartNotCountedTwiceAfterAFailedStatusWrite(t *testing.T) {
 		t.Skipf("the status write did not fail (running as root?): %+v", st)
 	}
 	start := LastTurnStart(sid)
-	if start <= p0 {
+	if !startAfter(t, start, p0) {
 		t.Fatalf("the first P1 hook saved no new start: P0 %q, now %q", p0, start)
 	}
 	time.Sleep(5 * time.Millisecond)
@@ -248,14 +263,17 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteFromIdle(t *testing.T) {
 	const sid = "ts-failed-write-idle"
 	PersistOpen(sid, "working", "P0")
 	p0 := LastTurnStart(sid)
-	Persist(sid, "idle")
+	idleRev := PersistRev(sid, "idle")
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
-	if st, _ := Read(sid); st.State != "idle" {
+	if st, _ := Read(sid); st.State != "idle" || st.Rev != idleRev {
 		t.Skipf("the status write did not fail (running as root?): %+v", st)
 	}
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || cur.OverRev != idleRev {
+		t.Fatalf("the failed hook did not save P1's start over the idle: %+v", cur)
+	}
 	start := LastTurnStart(sid)
-	if start <= p0 {
+	if !startAfter(t, start, p0) {
 		t.Fatalf("the first P1 hook saved no new start: P0 %q, now %q", p0, start)
 	}
 	time.Sleep(5 * time.Millisecond)
@@ -279,17 +297,51 @@ func TestTurnStartCountedAgainAfterAnIdleWrittenSinceTheStart(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "ts-idle-since-start"
 	PersistOpen(sid, "working", "P0")
-	Persist(sid, "idle")
+	idleRev := PersistRev(sid, "idle")
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
-	if st, _ := Read(sid); st.State != "idle" {
+	if st, _ := Read(sid); st.State != "idle" || st.Rev != idleRev {
 		t.Skipf("the status write did not fail (running as root?): %+v", st)
+	}
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || cur.OverRev != idleRev {
+		t.Fatalf("the failed hook did not save P1's start over the idle: %+v", cur)
 	}
 	start := LastTurnStart(sid)
 	Persist(sid, "idle") // a reset that did write
 	time.Sleep(5 * time.Millisecond)
 	PersistOpen(sid, "working", "P1")
-	if LastTurnStart(sid) == start {
+	if !startAfter(t, LastTurnStart(sid), start) {
 		t.Fatal("a start after an idle written since the failed one was ruled out")
+	}
+}
+
+// #6665 review: the retry of a start whose status write failed is not a second start, but the
+// hook that confirms the turn still confirms it (a heartbeat saved the start, a later prompt hook
+// of the same id carries the confirmation).
+func TestRetriedStartStillConfirmsTheTurn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-retry-confirms"
+	PersistOpen(sid, "working", "P0")
+	idleRev := PersistRev(sid, "idle")
+	time.Sleep(5 * time.Millisecond)
+	failStatusWrite(t, func() { PersistHeartbeat(sid, "working", "P1") })
+	if st, _ := Read(sid); st.State != "idle" || st.Rev != idleRev {
+		t.Skipf("the status write did not fail (running as root?): %+v", st)
+	}
+	start := LastTurnStart(sid)
+	confirmed := LastConfirmedTurnStart(sid)
+	if confirmed == start {
+		t.Fatalf("an unconfirmed heartbeat start is already confirmed: %q", confirmed)
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the confirming retry counted as a new start")
+	}
+	if LastConfirmedTurnStart(sid) == "" || LastConfirmedTurnStart(sid) == confirmed {
+		t.Fatalf("the confirming retry did not confirm the turn: %q", LastConfirmedTurnStart(sid))
+	}
+	if st, _ := Read(sid); st.State != "working" || st.PromptID != "P1" {
+		t.Fatalf("the retry did not record the turn: %+v", st)
 	}
 }

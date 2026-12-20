@@ -69,7 +69,11 @@ func noteTurnStart(sid string, s SessionStatus) {
 		}
 		if had && retriedStart(cur, hasCur, prev, s.PromptID) {
 			// The same failed write seen from a plain idle: the record is still the one this
-			// prompt's start was saved over, so no Stop or reset has written since.
+			// prompt's start was saved over, so no Stop or reset has written since. A hook that
+			// confirms the start still confirms it: the earlier one only saved it.
+			if s.startConfirmed && cur.StartKey == "" {
+				confirmTurnStart(sid, cur)
+			}
 			return
 		}
 		if had && !(prev.State == "idle" && !prev.InputNotDelivered) && !newPrompt {
