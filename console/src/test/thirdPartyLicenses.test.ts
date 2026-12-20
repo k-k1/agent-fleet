@@ -13,6 +13,17 @@ import { pdfjsLicenseParts } from "../../scripts/pdfjsLicenseParts.js";
 const MIT = (who: string) =>
   `MIT License\n\nCopyright (c) ${who}\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software, to deal in the Software without restriction.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.\n`;
 
+// The standard MIT text as a README quotes it (fastdom's), with straight quotes.
+const FULL_MIT = `(The MIT License)
+
+Copyright (c) 2016 R. Eadme
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the 'Software'), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`;
+
 // The ISC text as picocolors ships it: the permission paragraph wraps so that a line starts with
 // "copyright notice".
 const ISC = `ISC License
@@ -53,6 +64,11 @@ describe("licence classification", () => {
     ["MIT OR ???", "review"],
     ["MIT WITH ???", "review"],
     ["GPL-3.0-only WITH ???", "forbidden"],
+    // A broken expression that read a forbidden term is no evidence the recipient may choose another.
+    ["GPL-3.0-only OR ???", "forbidden"],
+    ["(MIT OR GPL-3.0-only", "forbidden"],
+    ["MIT WITH made-up-exception", "review"],
+    ["Apache-2.0 WITH made-up-exception", "review"],
     ["GPL-3.0-only WITH made-up-exception", "forbidden"],
     ["SSPL-1.0 WITH Classpath-exception-2.0", "forbidden"],
     ["GPL-2.0-only WITH Liberation-exception-1.1", "review"],
@@ -165,11 +181,11 @@ describe("reading packages from disk", () => {
 
   it("uses the README's License section when the package ships no licence file", () => {
     const dir = make("readme-only", { license: "MIT", author: "Someone Else" }, {
-      "README.md": `# readme-only\n\n## Usage\n\nuse it\n\n## License\n\n(The MIT License)\n\nCopyright (c) 2016 Wilson Page\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software, to deal in it.\n\nThe above copyright notice and this permission notice shall be included in all copies.\n\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND.\n\n## Credits\n\nthanks\n`,
+      "README.md": `# readme-only\n\n## Usage\n\nuse it\n\n## License\n\n${FULL_MIT}\n\n## Credits\n\nthanks\n`,
     });
     const [p] = lic.readPackages([dir]);
     expect(p.noText).toBe(false);
-    expect(p.notice).toEqual(["Copyright (c) 2016 Wilson Page"]);
+    expect(p.notice).toEqual(["Copyright (c) 2016 R. Eadme"]);
     expect(p.files[0].body).toContain("Permission is hereby granted");
     expect(p.files[0].body).not.toContain("thanks");
   });
@@ -181,15 +197,18 @@ describe("reading packages from disk", () => {
     expect(p.notice).toEqual(["by A. Uthor (as named in package.json)"]);
   });
 
-  it("does not take a README that quotes only part of the MIT text", () => {
-    const dir = make("grant-only", { license: "MIT" }, {
-      "README.md": "# x\n\n## License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software. THE SOFTWARE IS PROVIDED 'AS IS'.\n",
-    });
+  it("does not take a README that quotes only part of the MIT text, however many of its phrases it has", () => {
+    const abridged =
+      "Permission is hereby granted, free of charge, to any person obtaining a copy of this software, to deal in it.\n\nThe above copyright notice and this permission notice shall be included in all copies.\n\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND.\n";
+    const dir = make("grant-only", { license: "MIT" }, { "README.md": `# x\n\n## License\n\n${abridged}` });
     expect(lic.readPackages([dir])[0].noText).toBe(true);
+    expect(lic.isFullMit(abridged)).toBe(false);
+    // Quotes and line breaks do not matter.
+    expect(lic.isFullMit(FULL_MIT.replace(/'/g, '"').replace(/ /g, "\n"))).toBe(true);
   });
 
   it("keeps a NOTICE file apart from the licence: it neither replaces the README's text nor counts as one", () => {
-    const readme = "# x\n\n## License\n\nCopyright (c) 2016 R. Eadme\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software.\n\nThe above copyright notice and this permission notice shall be included in all copies.\n\nTHE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND.\n";
+    const readme = `# x\n\n## License\n\n${FULL_MIT}\n`;
     const both = make("notice-and-readme", { license: "MIT" }, { "README.md": readme, NOTICE: "Thanks to Third Party for the parser.\n" });
     const onlyNotice = make("notice-only", { license: "Apache-2.0" }, { NOTICE: "Thanks to Third Party for the parser.\n" });
     const [a, b] = lic.readPackages([both, onlyNotice]);
@@ -202,6 +221,28 @@ describe("reading packages from disk", () => {
     const md = lic.renderMarkdown([a, b]);
     expect(md).toMatch(/### notice-and-readme[\s\S]*?- Licence text: text \d+ below\n- Notice file: NOTICE: text \d+ below/);
     expect(md).toMatch(/### notice-only[\s\S]*?- Licence text: the package ships no licence file/);
+  });
+
+  it("keeps a NOTICE that is only a copyright line, and shows its holder when LICENSE names none", () => {
+    const apache = "Apache License\nVersion 2.0, January 2004\n\nTERMS AND CONDITIONS\n";
+    const dir = make("notice-copyright", { license: "Apache-2.0" }, { LICENSE: apache, NOTICE: "Copyright (c) 2024 Example Authors\n" });
+    const [p] = lic.readPackages([dir]);
+    expect(p.notice).toEqual(["Copyright (c) 2024 Example Authors"]);
+    expect(p.extra).toHaveLength(1);
+    expect(p.extra[0].body).toBe("Copyright (c) 2024 Example Authors");
+    const md = lic.renderMarkdown([p]);
+    expect(md).toContain("- Copyright: Copyright (c) 2024 Example Authors");
+    expect(md).toMatch(/- Notice file: NOTICE: text \d+ below/);
+    expect(md).toMatch(/```text\nCopyright \(c\) 2024 Example Authors\n```/);
+  });
+
+  it("tells the 3-clause and 4-clause BSD licences apart", () => {
+    const bsd3 = "Copyright (c) 2010 A\n\nRedistribution and use in source and binary forms, with or without modification, are permitted provided that:\n1. Redistributions of source code retain the notice.\n2. Redistributions in binary form reproduce the notice.\n3. Neither the name of the author nor the names of contributors may be used to endorse products.\n";
+    const bsd4 = bsd3.replace("3. Neither", "3. All advertising materials mentioning features of this software must display an acknowledgement.\n4. Neither");
+    const bsd2 = bsd3.replace(/3\. Neither.*\n/, "");
+    const dirs = [make("bsd-three", {}, { LICENSE: bsd3 }), make("bsd-four", {}, { LICENSE: bsd4 }), make("bsd-two", {}, { LICENSE: bsd2 })];
+    const ids = Object.fromEntries(lic.readPackages(dirs).map((p: { name: string; files: Array<{ id: string }> }) => [p.name, p.files[0].id]));
+    expect(ids).toEqual({ "bsd-three": "BSD-3-Clause", "bsd-four": "BSD-4-Clause", "bsd-two": "BSD-2-Clause" });
   });
 
   it("falls back to the entry file's header when the licence files carry no copyright line", () => {
@@ -358,6 +399,15 @@ describe("the plugin in a real build", () => {
     const r = await run('import unused from "gpl-json/package.json";\nimport d from "json-user";\nconsole.log(d);\n');
     expect(r.md()).toContain("### json-user 2.0.0");
     expect(r.md()).not.toContain("gpl-json");
+  });
+
+  it("treats a stylesheet imported as a string by what it renders: unused ?inline ships nothing, used ?inline ships its package", async () => {
+    fakePkg("gpl-inline", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE", { "style.css": "body{color:red}\n" });
+    fakePkg("inline-user", "MIT", MIT("Inline User"), { "style.css": "body{color:green}\n" });
+    const unused = await run('import unused from "gpl-inline/style.css?inline";\nconsole.log(1);\n');
+    expect(unused.md()).not.toContain("gpl-inline");
+    const used = await run('import css from "inline-user/style.css?inline";\nconsole.log(css);\n');
+    expect(used.md()).toContain("### inline-user 2.0.0");
   });
 
   it("fails the build on a GPL package", async () => {

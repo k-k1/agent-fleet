@@ -68,18 +68,24 @@ const GPL_EXCEPTIONS = new Set([
   "liberation-exception-1.1",
   "linux-syscall-note",
 ]);
+// Every exception id the check has read before. One it has not is a term it cannot judge, so the
+// expression goes to review (or stays forbidden) rather than passing on a word it does not know.
+const KNOWN_EXCEPTIONS = new Set([...GPL_EXCEPTIONS, "llvm-exception", "openssl-exception", "swift-exception", "universal-foss-exception-1.0"]);
 
 /**
  * Classifies an SPDX expression: `A OR B` is as good as its best branch (the recipient may pick),
  * `A AND B` as bad as its worst. `GPL WITH <a known exception>` is "review", not "forbidden": an
  * exception is exactly the case a person has to read. An expression the parser cannot read to its
- * end (a missing `)`, a dangling `WITH` / `OR`, a token that is not an SPDX id) is "review" —
- * never "permitted" — and never lower than "forbidden" where a forbidden id was read.
+ * end (a missing `)`, a dangling `WITH` / `OR`, a token that is not an SPDX id, an exception id it
+ * does not know) is "review" — never "permitted" — and "forbidden" when a forbidden term was read
+ * anywhere in it, because a broken expression is no evidence that the recipient may choose
+ * something else.
  */
 export function classifyExpression(expr) {
   const tokens = expr.match(/\(|\)|[^\s()]+/g) ?? [];
   let i = 0;
   let bad = false;
+  let sawForbidden = false;
   const isId = (t) => t !== undefined && !RESERVED.has(t.toUpperCase()) && SPDX_ID.test(t);
   const parseOr = () => {
     let best = parseAnd();
@@ -113,21 +119,19 @@ export function classifyExpression(expr) {
       return "review";
     }
     i++;
-    const cls = classifyId(t);
+    let cls = classifyId(t);
     if (tokens[i]?.toUpperCase() === "WITH") {
       i++;
       const exc = tokens[i];
       if (isId(exc)) i++;
-      else {
-        bad = true;
-        return cls;
-      }
-      return cls === "forbidden" && /^a?gpl/i.test(t) && GPL_EXCEPTIONS.has(exc.toLowerCase()) ? "review" : cls;
+      if (!isId(exc) || !KNOWN_EXCEPTIONS.has(exc.toLowerCase())) bad = true;
+      else if (cls === "forbidden" && /^a?gpl/i.test(t) && GPL_EXCEPTIONS.has(exc.toLowerCase())) cls = "review";
     }
+    if (cls === "forbidden") sawForbidden = true;
     return cls;
   };
   const out = parseOr();
-  return bad || i < tokens.length ? (out === "forbidden" ? "forbidden" : "review") : out;
+  return bad || i < tokens.length ? (sawForbidden ? "forbidden" : "review") : out;
 }
 
 /** The package's declared licence as one expression string ("" when it declares none). */
@@ -299,19 +303,16 @@ export const looksLikeMit = (text) => {
   );
 };
 
+const MIT_BODY =
+  'permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "software"), to deal in the software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software, and to permit persons to whom the software is furnished to do so, subject to the following conditions: the above copyright notice and this permission notice shall be included in all copies or substantial portions of the software. the software is provided "as is", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and noninfringement. in no event shall the authors or copyright holders be liable for any claim, damages or other liability, whether in an action of contract, tort or otherwise, arising from, out of or in connection with the software or the use or other dealings in the software.';
+const squashText = (t) => t.replace(/["'`\u2018\u2019\u201c\u201d]/g, "").replace(/\s+/g, " ").toLowerCase();
+
 /**
- * The whole MIT text, grant through disclaimer. A README that quotes only the grant, or says "MIT",
- * is not a licence file: taking it would turn a missing text into a present one.
+ * The whole standard MIT text, grant through disclaimer, compared as a whole with quotes and
+ * whitespace ignored. A README that quotes part of it, or says "MIT", is not a licence file: taking
+ * it would turn a missing text into a present one.
  */
-export const isFullMit = (text) => {
-  const t = text.replace(/\s+/g, " ").toLowerCase();
-  return (
-    t.includes("permission is hereby granted, free of charge, to any person obtaining a copy") &&
-    t.includes("the above copyright notice and this permission notice shall be included") &&
-    /the software is provided ["']as is["']/.test(t) &&
-    t.includes("without warranty of any kind")
-  );
-};
+export const isFullMit = (text) => squashText(text).includes(squashText(MIT_BODY));
 
 /** The id a licence text unmistakably is, for labelling a package's second file; "" when unsure. */
 function detectId(text) {
@@ -321,7 +322,10 @@ function detectId(text) {
   if (/Mozilla Public License,? (Version|v\.) ?2\.0/i.test(text)) return "MPL-2.0";
   if (/Permission to use, copy, modify, and\/or distribute this software for any\s+purpose with or without fee/i.test(text)) return "ISC";
   if (/Redistribution and use in source and binary forms/i.test(text)) {
-    return /Neither the name/i.test(text) ? "BSD-3-Clause" : "BSD-2-Clause";
+    // The 4-clause licence has the 3-clause's "neither the name" too; its advertising clause is the tell.
+    if (/advertising materials/i.test(text)) return "BSD-4-Clause";
+    if (/Neither the name/i.test(text)) return "BSD-3-Clause";
+    if (/Redistributions in binary form/i.test(text)) return "BSD-2-Clause";
   }
   return "";
 }
@@ -332,9 +336,10 @@ function authorOf(pkg) {
   return typeof name === "string" ? name.replace(/\s*[<(].*$/, "").trim() : "";
 }
 
-function fileEntry(label, text) {
+/** `whole`: keep the file's text as it is (a NOTICE that is only a copyright line is still the notice). */
+function fileEntry(label, text, whole = false) {
   const { notice, body } = splitNotice(text);
-  return { label, id: detectId(text), notice, body };
+  return { label, id: detectId(text), notice, body: whole ? text : body };
 }
 
 /**
@@ -374,8 +379,8 @@ export function readPackages(dirs, components = []) {
     // Each file keeps its own notice, id and text: codicons ships CC-BY-4.0 for the font and MIT
     // for the code, and a single "package licence" would hide one of them.
     const entries = files.map((f) => fileEntry(f.label, f.text));
-    const noticeFiles = readLicenseFiles(dir, true).map((f) => fileEntry(f.label, f.text));
-    let notice = [...new Set(entries.flatMap((e) => e.notice))];
+    const noticeFiles = readLicenseFiles(dir, true).map((f) => fileEntry(f.label, f.text, true));
+    let notice = [...new Set([...entries, ...noticeFiles].flatMap((e) => e.notice))];
     if (notice.length === 0) notice = headerNotices(dir, pkg);
     // A package with no `license` field but an unmistakable MIT file: say MIT rather than make a
     // person re-derive it. Anything less clear stays UNKNOWN and is listed for review.
@@ -388,7 +393,7 @@ export function readPackages(dirs, components = []) {
       class: license ? classifyExpression(license) : "review",
       notice,
       files: entries.filter((e) => e.body !== ""),
-      extra: noticeFiles.filter((e) => e.body !== ""),
+      extra: noticeFiles,
       noText: files.length === 0,
     });
   }
@@ -503,7 +508,12 @@ export function judge(packages) {
 // Stylesheets are the one kind of module that can ship with no JS and no asset naming it: Vite merges
 // them into the page's CSS. Every other non-JS module that is loaded (a JSON file imported for one
 // field, say) leaves nothing in the output when unused, so it is not evidence of shipping.
-const isStylesheet = (id) => /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)$/i.test(id.split("?")[0]);
+// A stylesheet imported as a JS value (`?inline`, `?raw`, `?url`) is shipped, if at all, as that value,
+// which the chunk's rendered modules or the emitted assets already show; unused, it leaves nothing.
+const isStylesheet = (id) => {
+  const [file, query = ""] = id.split("?");
+  return /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)$/i.test(file) && !/(?:^|&)(?:inline|raw|url)(?:&|=|$)/.test(query);
+};
 
 /**
  * @param {{components?: Parameters<typeof readPackages>[1]}} [opts] `components`: parts of a package
