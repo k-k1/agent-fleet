@@ -808,6 +808,14 @@ export const settings: Record<keyof typeof jaSettings, string> = {
 
   // === アカウント（サインイン方法の紐づけ・docs/log/61 §61.16 + 決定 37） ===
   "set.tab_account": "Account",
+  "set.tab_about": "About",
+  "about.build_title": "This Console",
+  "about.version": "Version",
+  "about.image": "Image",
+  "about.console_build": "Console build",
+  "about.licenses_title": "Third-party licences",
+  "about.licenses_help": "The Console includes open-source packages. Their licences and copyright notices are listed in one document.",
+  "about.licenses_open": "Open the licence notices",
   "account.intro": "The sign-in methods linked to this account. Whichever one you use, you land in the same workspace, the same home and the same secrets.",
   "account.disabled": "This deployment doesn't support adding sign-in methods (only available when IdP sign-in is enabled).",
   "account.load_failed": "Couldn't load your sign-in methods.",

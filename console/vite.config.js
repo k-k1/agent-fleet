@@ -8,6 +8,8 @@ import { configDefaults } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { afKindTokens } from "./scripts/afKindTokens.js";
 import { afDrawioFrames } from "./scripts/afDrawioFrames.js";
+import { afThirdPartyLicenses } from "./scripts/afLicenses.js";
+import { pdfjsLicenseParts } from "./scripts/pdfjsLicenseParts.js";
 
 // marp-core statically requires mathjax-full (~43MB) and katex for its math
 // feature. We render with { math: false } and verified those modules are never
@@ -109,7 +111,7 @@ export default defineConfig({
   base: "./",
   // Build id available to the client as a compile-time constant (src/lib/version.ts).
   define: { __AF_BUILD__: JSON.stringify(AF_BUILD), __AF_PDFJS_VERSION__: JSON.stringify(pdfjsVersion) },
-  plugins: [react(), afKindTokens(), afVersionManifest(AF_BUILD), afDrawioFrames(), afPdfjsAssets(pdfjsVersion)],
+  plugins: [react(), afKindTokens(), afVersionManifest(AF_BUILD), afDrawioFrames(), afPdfjsAssets(pdfjsVersion), afThirdPartyLicenses({ components: pdfjsLicenseParts(fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url))) })],
   server: { fs: { allow: afFsAllow() } },
   resolve: {
     alias: [

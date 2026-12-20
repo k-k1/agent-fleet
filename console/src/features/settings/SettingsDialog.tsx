@@ -60,6 +60,7 @@ import { DangerTab } from "./workspace/DangerTab.tsx";
 import { InternalReposTab } from "./workspace/InternalReposTab.tsx";
 import { BackupTab } from "./workspace/BackupTab.tsx";
 import { NotificationsTab } from "./personal/NotificationsTab.tsx";
+import { AboutTab } from "./personal/AboutTab.tsx";
 import { LimitBoardView } from "../limits/LimitBoardView.tsx";
 import { LimitHistoryView } from "../limits/LimitHistoryView.tsx";
 import { MemoryTab } from "./memory/MemoryTab.tsx";
@@ -114,6 +115,9 @@ export const GROUPS: { key: string; label: string; items: [string, string][] }[]
       // Two objects, two entries (#2324): "memory" is Agent Fleet's own shared memory (ADR 0108),
       // this one is the version control of each kind's native memory (ADR 0022).
       ["memorysnapshots", "set.tab_memory_snapshots"],
+      // What this Console is and where the licences of what it ships are. Last: it is read once,
+      // not set.
+      ["about", "set.tab_about"],
     ],
   },
   {
@@ -353,6 +357,7 @@ export function SettingsDialog() {
             {section === "display" && <DisplayTab />}
             {section === "keys" && <KeysTab />}
             {section === "account" && <AccountTab />}
+            {section === "about" && <AboutTab />}
           </div>
         </div>
       </div>

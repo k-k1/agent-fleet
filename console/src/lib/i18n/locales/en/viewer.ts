@@ -75,6 +75,7 @@ export const viewer: Record<keyof typeof jaViewer, string> = {
   "view.diff": "Diff",
   "view.change": "Change",
   "view.document": "Document",
+  "view.doc_load_failed": "Could not load this document.",
   "view.cannot_show_image": "(Cannot display image)",
   "view.reset_to_fit": "Reset to fit",
   "view.zoom_in": "Zoom in (wheel / double-click also work)",

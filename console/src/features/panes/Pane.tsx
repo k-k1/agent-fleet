@@ -811,6 +811,7 @@ function PopulatedPane({
         <DocView
           title={pane.content.docTitle}
           content={pane.content.docContent}
+          url={pane.content.docUrl}
           session={pane.content.docSession}
           headerActions={tabHeaderActions}
         />

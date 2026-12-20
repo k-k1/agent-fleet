@@ -35,6 +35,8 @@ import {
 interface DocViewProps {
   title?: string;
   content?: string;
+  /** A file at the Console's own root to fetch and show when `content` is empty (see PaneContent). */
+  url?: string;
   /** Session this was opened from; set only for a plan. Its presence enables the review surface. */
   session?: string;
   /** Pane popout/wrap/close (tabbed-grid mode only — see Pane.tsx tabHeaderActions). */
@@ -70,7 +72,7 @@ function clampFixed(el: HTMLElement | null, x: number, y: number) {
   el.style.top = Math.round(Math.min(Math.max(EDGE, y), maxY)) + "px";
 }
 
-export function DocView({ title, content, session, headerActions }: DocViewProps) {
+export function DocView({ title, content, url, session, headerActions }: DocViewProps) {
   const tr = useT();
   const openTarget = useLayoutStore((s) => s.openTarget);
   const openTargetInNew = useLayoutStore((s) => s.openTargetInNew);
@@ -81,7 +83,31 @@ export function DocView({ title, content, session, headerActions }: DocViewProps
     const meta = session ? s.sessions.find((x) => x.name === session) : undefined;
     return (meta && sessionRepo(meta)) || null;
   });
-  const key = session ? planKey(session, content || "") : null;
+  // The text of `url`, once fetched. Keyed by the url so a pane retargeted at another file never
+  // shows the previous one's text.
+  const [fetched, setFetched] = useState<{ url: string; text: string | null } | null>(null);
+  useEffect(() => {
+    if (!url || content) return;
+    const ac = new AbortController();
+    // Only the request that is still current may write: an aborted one can still resolve after its
+    // body was already on the way, and would overwrite a newer result.
+    fetch(new URL(url, document.baseURI), { signal: ac.signal, credentials: "same-origin" })
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
+      .then((text) => {
+        if (!ac.signal.aborted) setFetched({ url, text });
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) setFetched({ url, text: null });
+      });
+    return () => {
+      ac.abort();
+      // The next request starts from "loading", never from the last one's text or error.
+      setFetched(null);
+    };
+  }, [url, content]);
+  const remote = url && !content ? (fetched?.url === url ? fetched : null) : null;
+  const text = content || remote?.text || "";
+  const key = session ? planKey(session, text) : null;
   const comments = usePlanComments(key);
   // The pill attached to a selection (null = hidden), and the comment input opened from it.
   const [pill, setPill] = useState<PendingComment | null>(null);
@@ -131,7 +157,7 @@ export function DocView({ title, content, session, headerActions }: DocViewProps
     const root = bodyRef.current?.querySelector<HTMLElement>(".markdown");
     if (!root) return;
     applyQuoteMarks(root, key ? comments.map((c) => ({ quote: c.quote, nth: c.nth })) : []);
-  }, [content, comments, key]);
+  }, [text, comments, key]);
 
   // Show the pill once a selection settles (lib/selectionCapture — shared with ReaderView,
   // FileView and the transcript marks).
@@ -190,8 +216,10 @@ export function DocView({ title, content, session, headerActions }: DocViewProps
       <div className="md-scroll" ref={bodyRef} onMouseUp={() => capture()}>
         <PathLinkMenuHost>
           <PortLinkMenuHost>
+          {remote?.text === null && <p className="muted doc-load-failed">{tr("view.doc_load_failed")}</p>}
+          {url && !content && !remote && <p className="muted">{tr("common.loading")}</p>}
           <MarkdownView
-            source={content || ""}
+            source={text}
             previewLinks
             // The plan's own working copy decides what a bare #N means; a document with no
             // session has no repository, so its #N stays text.

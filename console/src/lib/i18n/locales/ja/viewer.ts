@@ -73,6 +73,7 @@ export const viewer = {
   "view.diff": "差分",
   "view.change": "変更",
   "view.document": "ドキュメント",
+  "view.doc_load_failed": "このドキュメントを読み込めませんでした。",
   "view.cannot_show_image": "(画像を表示できません)",
   "view.reset_to_fit": "フィットに戻す",
   "view.zoom_in": "拡大（ホイール／ダブルクリックでも）",
