@@ -165,6 +165,11 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	turns := claude.CollectTurnsHiding(lines, lo, hi, rewound)
+	// A plan call recorded with no plan text gets it from its result, wherever in the file that is,
+	// and holds the cursor short of its line until it has one.
+	// The hold needs a live session and a poll whose cursor is a line number the client comes back
+	// with: not a fork preview (its cursor is a sentinel) and not a page behind the newest line.
+	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi, alive && !forkPreview && r.URL.Query().Get("before") == "")
 	resolveUserFiles(turns)       // SendUserFile paths → browse-root-relative, per each turn's cwd
 	tagInjectedTurns(name, turns) // Source=operator/discord/… on injected user turns (docs/log/30 ②, docs/log/37 P2a)
 	mt := jsonlMtime(jpath)       // hoisted: also feeds the title-suggestion idle check below
@@ -199,6 +204,9 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// so the same card would render twice. Drop the duplicate and hold the cursor short of
 	// its line, so it comes back — decided — once it resolves.
 	turns, hold := hidePendingInteraction(turns, pending, answers)
+	if planHold >= 0 && (hold < 0 || planHold < hold) {
+		hold = planHold
+	}
 	// A generate_image call whose result has not landed yet holds the cursor too (ADR 0069).
 	// Same reason as a pending interaction: claude writes the tool_use line now and the
 	// tool_result ~30 s later on a line that is not a turn of its own, so without the hold the

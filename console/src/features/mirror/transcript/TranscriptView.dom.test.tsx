@@ -186,6 +186,29 @@ describe("TranscriptCaps: no capability, no control", () => {
     expect(el.querySelector(".mt-plan-body")?.textContent).toContain("最初に棚卸しする");
   });
 
+  // A plan call claude recorded with no plan text and then rejected has a verdict and nothing to
+  // open. The open button would replace the pane the owner has open with an empty document.
+  it("gives a decided plan with no body a verdict and no way to open or comment on it", () => {
+    const openPlan = vi.fn();
+    const sendPlanComments = vi.fn();
+    const turns: Turn[] = [
+      { role: "assistant", idx: 1, parts: [{ kind: "plan", qid: "p1", answer: "The user doesn't want to proceed (rejected)" }] },
+    ];
+    const el = render(turns, { ...OWNER, openPlan, sendPlanComments });
+    expect(el.querySelector(".mt-plan")).not.toBeNull();
+    expect(el.querySelector(".mt-plan-badge")?.textContent).toBe(tr("mirror.rejected"));
+    expect(el.querySelector(".mt-plan-open")).toBeNull();
+    expect(openPlan).not.toHaveBeenCalled();
+    expect(sendPlanComments).not.toHaveBeenCalled();
+    act(() => root?.unmount());
+    host?.remove();
+
+    const withBody: Turn[] = [{ role: "assistant", idx: 1, parts: [{ kind: "plan", qid: "p1", plan: "# 計画", answer: "approved" }] }];
+    const el2 = render(withBody, { ...OWNER, openPlan, sendPlanComments });
+    act(() => el2.querySelector<HTMLButtonElement>(".mt-plan-open")!.click());
+    expect(openPlan).toHaveBeenCalledWith("# 計画");
+  });
+
   it("offers a recipient no route to re-authenticate the owner's agent", () => {
     const turns: Turn[] = [
       { role: "assistant", idx: 1, parts: [{ kind: "error", info: "OAuthError", text: "Please run /login", cause: "auth" }] },

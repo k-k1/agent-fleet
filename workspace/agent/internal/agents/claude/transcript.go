@@ -126,7 +126,7 @@ func SubagentTurns(paths []string) ([]transcript.Turn, error) {
 	if len(copies) > 1 {
 		lines = mergeCopies(copies)
 	}
-	turns := collectTurns(lines, 0, len(lines), false, false, nil)
+	turns := collectTurns(lines, 0, len(lines), false, false, false, nil)
 	for i := range turns {
 		turns[i].Sidechain = true // an agent's context is its own, never the session's fill
 	}
@@ -501,27 +501,27 @@ func MessageTextFrom(lines [][]byte, start time.Time) (string, bool) {
 // Console reconciles that from the whole-transcript CollectInteractionAnswers map, which
 // the /messages handler sends alongside these turns and patches on by qid.
 func CollectTurns(lines [][]byte, lo, hi int) []transcript.Turn {
-	return collectTurns(lines, lo, hi, false, true, RewoundPrompts(lines))
+	return collectTurns(lines, lo, hi, false, true, false, RewoundPrompts(lines))
 }
 
 // CollectTurnsHiding is CollectTurns for a caller that already holds RewoundPrompts(lines),
 // which is a pass over the whole file.
 func CollectTurnsHiding(lines [][]byte, lo, hi int, rewound map[int]int) []transcript.Turn {
-	return collectTurns(lines, lo, hi, false, true, rewound)
+	return collectTurns(lines, lo, hi, false, true, true, rewound)
 }
 
 // CollectTurnsUncapped is CollectTurnsHiding without the 1 MiB cap on a window: every line of
 // [lo,hi) is read, so a caller that reports lo as the window's first line never skips a line
 // between it and the turns it returns. For a caller that slims the turns itself.
 func CollectTurnsUncapped(lines [][]byte, lo, hi int, rewound map[int]int) []transcript.Turn {
-	return collectTurns(lines, lo, hi, false, false, rewound)
+	return collectTurns(lines, lo, hi, false, false, false, rewound)
 }
 
 // CollectAllTurns is CollectTurns over the whole file for an export (#2183): no 1 MiB cap,
 // which would silently drop the oldest turns, and every tool call carries its result as
 // Output. The mirror never shows ordinary tool results, so only this path pays for them.
 func CollectAllTurns(lines [][]byte) []transcript.Turn {
-	return collectTurns(lines, 0, len(lines), true, false, RewoundPrompts(lines))
+	return collectTurns(lines, 0, len(lines), true, false, false, RewoundPrompts(lines))
 }
 
 // CollectUsageTurns is the turn list for token accounting (budget, get_session_usage, the
@@ -558,7 +558,11 @@ func CollectUsageTurns(lines [][]byte) []transcript.Turn {
 
 // all attaches every tool call's result as Output; capped stops at 1 MiB of text, newest kept.
 // The prompts in rewound (RewoundPrompts) are left out.
-func collectTurns(lines [][]byte, lo, hi int, all, capped bool, rewound map[int]int) []transcript.Turn {
+//
+// keepOpenPlans leaves a plan block that has neither a body nor a result as it is, for a caller that
+// settles it against the whole transcript (SettleBodilessPlans). Every other caller shows it as the
+// ExitPlanMode tool line it used to be: a block with nothing to show is worse than no block.
+func collectTurns(lines [][]byte, lo, hi int, all, capped, keepOpenPlans bool, rewound map[int]int) []transcript.Turn {
 	if lo < 0 {
 		lo = 0
 	}
@@ -578,13 +582,25 @@ func collectTurns(lines [][]byte, lo, hi int, all, capped bool, rewound map[int]
 	seenReq := map[string]bool{}
 	// Walk newest→oldest so the 1 MiB cap keeps the LATEST turns (the old oldest-first cap
 	// could drop the newest of a huge transcript); reverse to chronological before return.
+	// Past the cap a caller that settles body-less plan calls (keepOpenPlans) still gets the turn at
+	// the first line of its window when that holds such a call: the poll that held the cursor there
+	// comes back with since = that line, and finding it older than the cap would otherwise move on
+	// without ever returning its card. Only that line, so the response stays within its budget (a
+	// share reads at most 16 MiB of it) however many old plans the file holds.
+	overCap := false
 	for i := hi - 1; i >= lo; i-- {
 		if _, gone := rewound[i]; gone {
+			continue
+		}
+		if overCap && (i != lo || !bytes.Contains(lines[i], []byte(`"ExitPlanMode"`))) {
 			continue
 		}
 		t, ok := parseTurn(lines[i], i) // i is the absolute line index (stable across windows)
 		if !ok {
 			continue // tool results, summaries, bridge/meta bookkeeping
+		}
+		if overCap && !hasBodilessPlan(t) {
+			continue
 		}
 		if t.ReqID != "" {
 			if seenReq[t.ReqID] {
@@ -601,6 +617,12 @@ func collectTurns(lines [][]byte, lo, hi int, all, capped bool, rewound map[int]
 				t.Parts[pi].Answer = a.Text
 				if t.Parts[pi].Kind == "plan" {
 					t.Parts[pi].Answer = planAnswerHead(a.Text) // drop the plan body the approval result repeats in full
+					if t.Parts[pi].Plan == "" {
+						t.Parts[pi].Plan = a.plan
+					}
+					if t.Parts[pi].Plan == "" && t.Parts[pi].Answer == "" && !keepOpenPlans {
+						t.Parts[pi] = bodilessPlanTrace(t.Parts[pi].QID)
+					}
 				}
 				if t.Parts[pi].Kind == "question" {
 					t.Parts[pi].Declined = a.Declined
@@ -636,7 +658,10 @@ func collectTurns(lines [][]byte, lo, hi int, all, capped bool, rewound map[int]
 		t.Parts = transcript.SplicePendingImages(t.Parts, gen)
 		turns = append(turns, t)
 		if budget += len(t.Text); capped && budget > 1<<20 { // cap a single response at 1 MiB (newest kept)
-			break
+			if !keepOpenPlans {
+				break
+			}
+			overCap = true
 		}
 	}
 	for l, r := 0, len(turns)-1; l < r; l, r = l+1, r-1 {
@@ -965,11 +990,15 @@ func assistantParts(raw json.RawMessage) (parts []transcript.Part, text string) 
 				}
 			}
 			// ExitPlanMode carries the plan Markdown — a plan block, openable in a pane.
+			//
+			// An input without the plan (the Write that makes the plan file shared this turn) still
+			// is a plan block: collectTurns fills the body from the call's result, and a call
+			// still undecided is settled against the whole file (SettleBodilessPlans).
 			if b.Name == "ExitPlanMode" {
 				var pin struct {
 					Plan string `json:"plan"`
 				}
-				if json.Unmarshal(b.Input, &pin) == nil && pin.Plan != "" {
+				if json.Unmarshal(b.Input, &pin) == nil && (pin.Plan != "" || b.ID != "") {
 					parts = append(parts, transcript.Part{Kind: "plan", Tool: b.Name, Plan: pin.Plan, QID: b.ID})
 					continue
 				}
@@ -1024,6 +1053,10 @@ func assistantParts(raw json.RawMessage) (parts []transcript.Part, text string) 
 type InteractionAnswer struct {
 	Text     string `json:"text"`
 	Declined bool   `json:"declined,omitempty"`
+	// plan is the plan body the result record carries beside its content (toolUseResult.plan),
+	// set only by the window-local collectAnswers. It stays out of the wire form: the whole-file
+	// map is sent on every poll and a plan runs to tens of kilobytes.
+	plan string
 }
 
 // isDeclinedAnswer recognizes claude's AskUserQuestion decline boilerplate, surfaced as
@@ -1067,15 +1100,207 @@ func collectAnswers(lines [][]byte) map[string]InteractionAnswer {
 		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
 			continue
 		}
+		// toolUseResult belongs to the record, not to one of its results: it is read only when the
+		// record has a single result to give it to.
+		results := 0
+		for _, b := range blocks {
+			if b.Type == "tool_result" {
+				results++
+			}
+		}
+		recordPlan := ""
+		if results == 1 {
+			recordPlan = toolUseResultPlan(ln)
+		}
 		for _, b := range blocks {
 			if b.Type == "tool_result" && b.ToolUseID != "" {
-				if t := contentText(b.Content); t != "" {
-					out[b.ToolUseID] = InteractionAnswer{Text: t, Declined: isDeclinedAnswer(t, b.IsError)}
+				t := contentText(b.Content)
+				// The approval result repeats the plan under a header, which is the body's second
+				// source for a record that has no structured one.
+				plan := recordPlan
+				if plan == "" {
+					plan = planBodyFromResult(t)
+				}
+				if t != "" {
+					out[b.ToolUseID] = InteractionAnswer{Text: t, Declined: isDeclinedAnswer(t, b.IsError), plan: plan}
+				} else if plan != "" {
+					out[b.ToolUseID] = InteractionAnswer{plan: plan}
 				}
 			}
 		}
 	}
 	return out
+}
+
+// turnEndedAt reports whether the transcript line is the end of a turn: the final response of
+// claude's own thread (stop_reason end_turn) or a synthetic API error. A claude that returned to its
+// prompt with a plan dialog's result unwritten is not waiting for a decision any more.
+func turnEndedAt(ln []byte) bool {
+	if !bytes.Contains(ln, []byte(`"end_turn"`)) && !bytes.Contains(ln, []byte(`"isApiErrorMessage"`)) {
+		return false
+	}
+	var r abortRecord
+	if json.Unmarshal(ln, &r) != nil || r.Type != "assistant" || r.IsSidechain {
+		return false
+	}
+	return r.IsAPIError || r.Message.StopReason == "end_turn"
+}
+
+// hasBodilessPlan reports whether the turn has a plan block that still needs its body.
+func hasBodilessPlan(t transcript.Turn) bool {
+	for _, p := range t.Parts {
+		if p.Kind == "plan" && p.Plan == "" && p.QID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// planBodyFromResult is the plan Markdown an approval result carries under its header (the text
+// planAnswerHead cuts off), "" when it carries none.
+func planBodyFromResult(s string) string {
+	if m := planBodyMarker.FindStringIndex(s); m != nil {
+		return strings.TrimSpace(s[m[1]:])
+	}
+	return ""
+}
+
+// bodilessPlanTrace is the tool line an ExitPlanMode call is shown as when it has no plan block to
+// be: the call is not decided and no plan text is known.
+func bodilessPlanTrace(id string) transcript.Part {
+	return transcript.Part{Kind: "tool", Tool: "ExitPlanMode", Info: toolInfo("ExitPlanMode", json.RawMessage(`{}`)), CallID: id}
+}
+
+// SettleBodilessPlans finishes what collectTurns left open for the plan blocks whose call was
+// recorded with no plan (CollectTurnsHiding): it reads lines, the whole transcript, where the window
+// held neither the result nor, on a backward page, anything after the call.
+//
+//   - a result with a plan: the block gets its body and its verdict;
+//   - a result without one: the block stays, with its verdict alone;
+//   - no result, with the cursor able to stay (canHold: a live session, a poll that consumes its
+//     cursor) in a window that reaches the newest line, and the call still open (PlanCall, and no
+//     turn ended after it): the block is taken out, since the pending card is the one to show,
+//     the turns after it are held back with it so the card comes back in its own place, and hold is
+//     the line the cursor must stay at, so the turn returns with its result. Without the hold a poll
+//     that ends before the decision moves past the call and the later one starts at the result line;
+//   - no result anywhere else (a stopped session, a page or preview that cannot be held, a call the
+//     conversation went on past or a turn ended after): the ExitPlanMode tool line it used to be.
+//
+// It reads nothing when no block needs it.
+func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHold bool) ([]transcript.Turn, int) {
+	need := func(p transcript.Part) bool { return p.Kind == "plan" && p.Plan == "" && p.QID != "" }
+	found := false
+	for _, t := range turns {
+		for _, p := range t.Parts {
+			found = found || need(p)
+		}
+	}
+	if !found {
+		return turns, -1
+	}
+	answers := collectAnswers(lines)
+	// Which unresolved calls are still open: one pass over the transcript for all of them.
+	type openCall struct {
+		PlanCall
+		ended bool // a final response or a terminal error came after the call: its dialog is gone
+	}
+	var calls []*openCall
+	if canHold && hi == len(lines) {
+		seen := map[string]bool{}
+		for _, t := range turns {
+			for _, p := range t.Parts {
+				if a := answers[p.QID]; need(p) && a.plan == "" && a.Text == "" && !seen[p.QID] {
+					seen[p.QID] = true
+					calls = append(calls, &openCall{PlanCall: PlanCall{ID: p.QID}})
+				}
+			}
+		}
+		for _, ln := range lines {
+			ended := turnEndedAt(ln)
+			for _, c := range calls {
+				c.Add(ln)
+				c.ended = c.ended || c.seen && ended
+			}
+		}
+	}
+	open := func(id string) bool {
+		for _, c := range calls {
+			if c.ID == id {
+				return c.seen && !c.Closed && !c.ended
+			}
+		}
+		return false
+	}
+	hold := -1
+	out := make([]transcript.Turn, 0, len(turns))
+	for _, t := range turns {
+		parts := make([]transcript.Part, 0, len(t.Parts))
+		withheld := false
+		for _, p := range t.Parts {
+			if !need(p) {
+				parts = append(parts, p)
+				continue
+			}
+			a := answers[p.QID]
+			switch {
+			case a.plan != "":
+				p.Plan = a.plan
+				p.Answer = planAnswerHead(a.Text)
+			case a.Text != "":
+				p.Answer = planAnswerHead(a.Text)
+			case open(p.QID):
+				withheld = true
+				if hold < 0 || t.Idx < hold {
+					hold = t.Idx
+				}
+				continue
+			default:
+				p = bodilessPlanTrace(p.QID)
+			}
+			parts = append(parts, p)
+		}
+		if withheld && len(parts) == 0 {
+			continue // the call was the whole message: no empty bubble where the card will come
+		}
+		t.Parts = parts
+		out = append(out, t)
+	}
+	if hold >= 0 {
+		// The client puts a turn it did not hold at the end, so the held one would come back after
+		// the ones that followed it: send nothing past it until it is whole.
+		kept := out[:0]
+		for _, t := range out {
+			if t.Idx <= hold {
+				kept = append(kept, t)
+			}
+		}
+		out = kept
+	}
+	return out, hold
+}
+
+// toolUseResultPlan is the plan body in a result record's top-level toolUseResult, "" when the
+// record has none. claude records an ExitPlanMode call's input before the plan file exists when
+// the Write and the call share a turn (2.1.351), so the call says {} and only this field, written
+// when the call returns, holds the plan. A rejection's toolUseResult is not an object, which is
+// why every parse failure reads as "none".
+func toolUseResultPlan(ln []byte) string {
+	if !bytes.Contains(ln, []byte(`"toolUseResult"`)) {
+		return ""
+	}
+	var ev struct {
+		ToolUseResult json.RawMessage `json:"toolUseResult"`
+	}
+	if json.Unmarshal(ln, &ev) != nil || len(ev.ToolUseResult) == 0 || ev.ToolUseResult[0] != '{' {
+		return ""
+	}
+	var res struct {
+		Plan string `json:"plan"`
+	}
+	if json.Unmarshal(ev.ToolUseResult, &res) != nil || strings.TrimSpace(res.Plan) == "" {
+		return ""
+	}
+	return res.Plan
 }
 
 // CollectInteractionAnswers maps the tool_use id of each INTERACTION tool
