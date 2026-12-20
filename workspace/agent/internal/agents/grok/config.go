@@ -21,11 +21,9 @@ var terminalEvents = []string{"SessionStart", "UserPromptSubmit", "Stop", "StopF
 func configureTerminal(home, cwd, exe string) error {
 	return withLock(filepath.Join(home, ".agent-fleet.lock"), func() error {
 		if err := editTOML(filepath.Join(home, "config.toml"), func(doc map[string]any) error {
-			cli, err := table(doc, "cli")
-			if err != nil {
+			if err := disableUpdater(doc); err != nil {
 				return err
 			}
-			cli["auto_update"] = false
 			hooks, err := table(doc, "hooks")
 			if err != nil {
 				return err
@@ -56,6 +54,15 @@ func configureTerminal(home, cwd, exe string) error {
 			return nil
 		})
 	})
+}
+
+func disableUpdater(doc map[string]any) error {
+	cli, err := table(doc, "cli")
+	if err != nil {
+		return err
+	}
+	cli["auto_update"] = false
+	return nil
 }
 
 func table(parent map[string]any, name string) (map[string]any, error) {

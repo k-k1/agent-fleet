@@ -181,6 +181,7 @@ var Entries = []string{
 	"opencode-msgledger",
 	"copilot-msgledger",
 	"cursor-msgledger",
+	"grok-msgledger",
 	"kiro-msgledger",
 	// The Managed agy route's ClientMessageID ledger (agy/managed.go), same shape as the other
 	// *-msgledger entries. Introduced directly under AgentStateDir; it never existed under .config.

@@ -34,7 +34,7 @@ type agentImpl struct{}
 func (agentImpl) Kind() string { return Kind }
 
 func (agentImpl) Caps() agents.Caps {
-	return agents.Caps{CanTranscript: true}
+	return agents.Caps{CanTranscript: true, ManagedDefault: true}
 }
 
 // Home is the supported Grok state and credential root.
@@ -102,6 +102,12 @@ func (agentImpl) ClearResume(slot string) {
 
 func (a agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 	info := agents.LiveInfo{Resumable: alive || session.DirExists(m.Dir)}
+	if m.DriverKind() == session.DriverManaged {
+		if h, ok := lifecycle.Get(m.Name); ok && alive {
+			info.State = h.LiveState()
+		}
+		return info
+	}
 	if alive {
 		info.State = status.LiveState(session.UUID(m.Dir, m.Name))
 		if info.State == "working" {

@@ -3,6 +3,7 @@
 package grok
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
 // TestTerminalContract drives the pinned binary, real hooks, and mirror reader
@@ -25,14 +27,6 @@ func TestTerminalContract(t *testing.T) {
 		t.Skip("set AGENT_GROK_BIN and AF_AGENT_INSTALLED_BIN to run the Grok Terminal contract")
 	}
 	testguard.IsolateTmux(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
-		t.Setenv(key, filepath.Join(home, key))
-	}
-	t.Setenv("CURSOR_CONFIG_DIR", filepath.Join(home, "cursor-config"))
-	t.Setenv("XAI_API_KEY", "")
-	t.Setenv("CURSOR_API_KEY", "")
 	t.Setenv("TERM", "xterm-256color")
 	release := make(chan struct{})
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,27 +47,14 @@ func TestTerminalContract(t *testing.T) {
 			close(release)
 		}
 	})
-	if err := os.MkdirAll(Home(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cfg := fmt.Sprintf(`
-[models]
-default = "grok-fixture"
-[model.grok-fixture]
-model = "grok-fixture"
-base_url = %q
-api_backend = "chat_completions"
-max_retries = 0
-`, model.URL+"/v1")
-	if err := os.WriteFile(filepath.Join(Home(), "config.toml"), []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	setupFixtureHome(t, model.URL)
 	a := New()
 	m := session.Meta{Kind: Kind, Name: "s-grok-contract", Dir: t.TempDir(), Model: "grok-fixture"}
 	if err := session.WriteMetaChecked(m); err != nil {
 		t.Fatal(err)
 	}
 	tn := session.TmuxName(m.Name)
+	t.Cleanup(func() { _ = tmuxx.Cmd("kill-session", "-t", tn).Run() })
 	start := func() {
 		t.Helper()
 		plan := launchForTest(t, a, m)
@@ -108,12 +89,120 @@ max_retries = 0
 		t.Fatalf("graceful stop did not close the pane\n%s", tmuxx.CapturePane(tn))
 	}
 	start()
+	previous, _ := status.Read(slot)
 	runTmux(t, "send-keys", "-t", tn, "-l", "Reply after resume")
 	runTmux(t, "send-keys", "-t", tn, "Enter")
 	awaitTerminal(t, tn, "second answer in the resumed conversation", func() bool {
 		data, _ := a.Transcript(m)
-		return sids.Read(slot) == oldSID && len(data.Turns) == 4 && data.Turns[3].Text == "FIXTURE-PONG"
+		rec, _ := status.Read(slot)
+		return rec.TurnEnd && rec.TurnEndAt != previous.TurnEndAt &&
+			sids.Read(slot) == oldSID && len(data.Turns) == 4 && data.Turns[3].Text == "FIXTURE-PONG"
 	})
+	if !a.(agents.GracefulStopper).GracefulStop(m) {
+		t.Fatalf("graceful stop failed after resume\n%s", tmuxx.CapturePane(tn))
+	}
+}
+
+func TestManagedContract(t *testing.T) {
+	if os.Getenv("AGENT_GROK_BIN") == "" {
+		t.Skip("set AGENT_GROK_BIN to run the Grok Managed contract")
+	}
+	model := httptest.NewServer(http.HandlerFunc(serveFixtureModel))
+	t.Cleanup(model.Close)
+	setupFixtureHome(t, model.URL)
+	t.Setenv("AF_USAGE_RECORD", "1")
+	t.Setenv(routeEnv, "must-not-reach-managed")
+	m := session.Meta{Kind: Kind, Driver: session.DriverManaged, Name: "s-grok-acp", Dir: t.TempDir(), Model: "grok-fixture"}
+	d := NewDriver()
+	slot := session.UUID(m.Dir, m.Name)
+	t.Cleanup(func() { detachForTest(t, m.Name) })
+	start := func() agents.ThreadHandle {
+		t.Helper()
+		h, err := d.Resume(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	h := start()
+	original := sids.Read(slot)
+	if !validID(original) {
+		t.Fatalf("Grok ACP did not supply an ID: %q", original)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "Send the fixture response", ClientMessageID: "grok-contract"}); err != nil {
+		t.Fatal(err)
+	}
+	waitManaged(t, m, 2)
+	detachForTest(t, m.Name)
+	start()
+	waitManaged(t, m, 2)
+	if got := sids.Read(slot); got != original {
+		t.Fatalf("a resumed conversation got a different ID: %s", got)
+	}
+	files, err := filepath.Glob(filepath.Join(usagex.RawDir(), "*.jsonl"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one usage ledger file, found %v: %v", files, err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row usagex.Record
+	if err := json.Unmarshal(data, &row); err != nil || row.ModelRaw != "grok-fixture" ||
+		row.In != 12 || row.Out != 3 || row.Ref != m.Name {
+		t.Fatalf("expected one fixture turn's usage, got %s: %v", data, err)
+	}
+}
+
+func detachForTest(t *testing.T, name string) {
+	t.Helper()
+	if h, ok := lifecycle.Take(name); ok {
+		select {
+		case <-h.Detach():
+		case <-time.After(10 * time.Second):
+			t.Error("Grok ACP child did not exit")
+		}
+	}
+}
+
+func waitManaged(t *testing.T, m session.Meta, count int) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		data, _ := New().Transcript(m)
+		rec, _ := status.Read(session.UUID(m.Dir, m.Name))
+		if rec.TurnEnd && len(data.Turns) == count && data.Turns[count-1].Text == "FIXTURE-PONG" {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("Grok ACP did not render the fixture response")
+}
+
+func setupFixtureHome(t *testing.T, modelURL string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
+		t.Setenv(key, filepath.Join(home, key))
+	}
+	t.Setenv("CURSOR_CONFIG_DIR", filepath.Join(home, "cursor-config"))
+	t.Setenv("XAI_API_KEY", "")
+	t.Setenv("CURSOR_API_KEY", "")
+	if err := os.MkdirAll(Home(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf(`
+[models]
+default = "grok-fixture"
+[model.grok-fixture]
+model = "grok-fixture"
+base_url = %q
+api_backend = "chat_completions"
+max_retries = 0
+`, modelURL+"/v1")
+	if err := os.WriteFile(filepath.Join(Home(), "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func serveFixtureModel(w http.ResponseWriter, r *http.Request) {

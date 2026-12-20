@@ -20,8 +20,14 @@ var uuidPattern = regexp.MustCompile(`^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:x
 func validID(id string) bool { return uuidPattern.MatchString(id) }
 
 func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
+	if m.DriverKind() == session.DriverManaged {
+		if h, ok := lifecycle.Get(m.Name); ok {
+			return agents.TranscriptData{Turns: h.Buf().Snapshot()}, true
+		}
+		return agents.TranscriptData{}, true
+	}
 	sid := sids.Read(session.UUID(m.Dir, m.Name))
-	if m.DriverKind() == session.DriverManaged || !validID(sid) {
+	if !validID(sid) {
 		return agents.TranscriptData{}, true
 	}
 	root, err := os.OpenRoot(Home())
