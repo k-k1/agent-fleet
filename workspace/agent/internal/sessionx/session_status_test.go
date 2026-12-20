@@ -653,6 +653,58 @@ func TestCodexCompactHooksMarkWithoutTouchingState(t *testing.T) {
 	}
 }
 
+// #6452: codex's prompt hook records the turn it opens, so a prompt after an Esc (which fires no
+// Stop) is a new turn start. A subagent's hook names no turn of the session, and Stop records no
+// id, which the claude-only pane ledger would read as claude's (claude.PaneMayReopen).
+func TestCodexHooksRecordTheirTurn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const slot = "slot-codex-turn"
+	const sess = `"session_id":"01a10463-1ce3-7df3-aa43-c8900d974e88"`
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"t1","hook_event_name":"UserPromptSubmit"}`)
+	if st, _ := status.Read(slot); st.State != "working" || st.PromptID != "t1" {
+		t.Fatalf("prompt hook record = %+v, want working under t1", st)
+	}
+	first := status.LastTurnStart(slot)
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"sub","agent_id":"a1","hook_event_name":"UserPromptSubmit"}`)
+	if st, _ := status.Read(slot); st.PromptID != "t1" || status.LastTurnStart(slot) != first {
+		t.Fatalf("a subagent's hook took the turn: %+v", st)
+	}
+	time.Sleep(5 * time.Millisecond)
+	// Esc: no Stop. The next prompt is another turn.
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"t2","hook_event_name":"UserPromptSubmit"}`)
+	if status.LastTurnStart(slot) == first {
+		t.Fatal("the prompt after an interrupted turn recorded no turn start")
+	}
+	feedCodexStatusHook(t, "idle", slot, `{`+sess+`,"turn_id":"t2","hook_event_name":"Stop"}`)
+	if st, _ := status.Read(slot); st.State != "idle" || !st.TurnEnd || st.PromptID != "" {
+		t.Fatalf("Stop record = %+v, want an end with no prompt id", st)
+	}
+	if !claude.PaneMayReopen(slot) {
+		t.Fatal("a codex end closed the turn for the claude pane ledger")
+	}
+
+	// A subagent's hook that read the record while t3 was running, before t4's prompt hook
+	// wrote it (an Esc in between fired no Stop): the turn it writes under is the record's at
+	// the write, not the one it read.
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"t3","hook_event_name":"UserPromptSubmit"}`)
+	var fourth string
+	prev := afterPreviousRead
+	t.Cleanup(func() { afterPreviousRead = prev })
+	afterPreviousRead = func() {
+		afterPreviousRead = func() {}
+		time.Sleep(5 * time.Millisecond)
+		status.PersistOpen(slot, "working", "t4")
+		fourth = status.LastTurnStart(slot)
+	}
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"sub","agent_id":"a1","hook_event_name":"UserPromptSubmit"}`)
+	if fourth == "" {
+		t.Fatal("the parent's prompt hook did not run inside the subagent's")
+	}
+	if st, _ := status.Read(slot); st.PromptID != "t4" || status.LastTurnStart(slot) != fourth {
+		t.Fatalf("a subagent's hook moved the turn: %+v", st)
+	}
+}
+
 func TestQueuedPolledFailuresAfterContinuationHaveDistinctOutboxIDs(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	m := session.Meta{Name: "s-queue-failures", Dir: t.TempDir(), Kind: session.KindAgy, QueueDelivery: "delivery"}

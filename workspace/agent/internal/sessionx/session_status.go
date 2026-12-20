@@ -65,6 +65,12 @@ func RunSessionStatusHook(args []string) {
 	// Read stdin when claude needs the sid from it, or when codex wants to capture its
 	// own session id for resume (status itself is keyed by the baked-in slot sid).
 	var h hookInput
+	// codexTurn is the turn a codex prompt hook opens, recorded where claude's prompt_id goes
+	// (SessionStatus.PromptID). Without it a prompt whose working lands on a working an Esc left
+	// behind (no Stop fires) reads as the same turn, records no turn start, and the new turn's
+	// end is then taken for the old one's (status.PersistWorkingSince). Stop records none: the
+	// pane reverse-heal reads an end's prompt id as claude's (claude.PaneMayReopen).
+	var codexTurn string
 	if sid == "" || codexMarker {
 		in := decodeHookStdin()
 		if codexMarker {
@@ -74,6 +80,7 @@ func RunSessionStatusHook(args []string) {
 			if in.sessionID != "" {
 				codex.RememberSid(sid, in.sessionID)
 			}
+			codexTurn = codexHookTurn(in)
 			// PreCompact / PostCompact: an overlay the reading side lays over the stored
 			// state, so the status itself (and the answer-ready notification) is left alone.
 			switch state {
@@ -182,6 +189,7 @@ func RunSessionStatusHook(args []string) {
 		}
 	}
 	previous, _ := status.Read(sid)
+	afterPreviousRead()
 	// Capture the turn's streamed text BEFORE applyPendingPayloads clears it on idle:
 	// it becomes the full-text bridge body (docs/log/37). The operator report itself
 	// carries no excerpt (docs/log/30: fact-only, uniform with managed).
@@ -211,6 +219,11 @@ func RunSessionStatusHook(args []string) {
 		if h.promptID != "" && h.agentID == "" {
 			open = h.promptID
 		}
+		if codexMarker {
+			// None (a subagent's hook) is filled in under the lock from the record the write
+			// replaces: the record read above may be older than a prompt hook that ran since.
+			open = codexTurn
+		}
 		if h.toolName != "" || h.agentID != "" {
 			status.PersistHeartbeat(sid, state, open)
 		} else {
@@ -221,6 +234,21 @@ func RunSessionStatusHook(args []string) {
 	}
 	applyPendingPayloads(sid, state, h)
 	RecordSessionNotification(sid, previous.State, notifyState, notifyText)
+}
+
+// afterPreviousRead runs right after RunSessionStatusHook reads the record it decides from; tests
+// write another hook's record there.
+var afterPreviousRead = func() {}
+
+// codexHookTurn is the turn_id of a codex hook on the session's own thread. UserPromptSubmit
+// requires it in codex 0.179.0's hook schema, which describes it as the active turn's id; input
+// steered into a running turn keeps that turn's. A hook carrying agent_id fired inside a
+// subagent, whose turn is not the session's.
+func codexHookTurn(in hookInput) string {
+	if in.agentID != "" {
+		return ""
+	}
+	return in.turnID
 }
 
 // turnPromptID names the turn a Stop hook closes: its own prompt_id, else the one the turn's
