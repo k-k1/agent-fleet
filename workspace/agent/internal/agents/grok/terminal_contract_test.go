@@ -110,6 +110,10 @@ func TestManagedContract(t *testing.T) {
 	model := httptest.NewServer(http.HandlerFunc(serveFixtureModel))
 	t.Cleanup(model.Close)
 	setupFixtureHome(t, model.URL)
+
+	if models, ok := probeModelCatalog(); !ok || len(models) != 1 || models[0].ID != "grok-fixture" {
+		t.Fatalf("pinned CLI model catalogue = %+v, ok = %v", models, ok)
+	}
 	t.Setenv("AF_USAGE_RECORD", "1")
 	t.Setenv(routeEnv, "must-not-reach-managed")
 	m := session.Meta{Kind: Kind, Driver: session.DriverManaged, Name: "s-grok-acp", Dir: t.TempDir(), Model: "grok-fixture"}
