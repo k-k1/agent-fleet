@@ -703,9 +703,6 @@ func TestSharedGrantFallsBackWhenTheCPRefusesTheSet(t *testing.T) {
 func TestSharedSignInStopsSharingWhenTheASRefusesTheSet(t *testing.T) {
 	for _, atAuthorize := range []bool{false, true} {
 		resetOAuthState(t)
-		noShareMu.Lock()
-		noShare = map[string]bool{}
-		noShareMu.Unlock()
 		f := newASFake(t, nil)
 		c := publicClient(f)
 		distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
@@ -1154,9 +1151,6 @@ func TestPublicASUnknownResourceIsNotRetried(t *testing.T) {
 // keep the bearer they still accept.
 func TestRenewalRefusedForTheSetStopsSharing(t *testing.T) {
 	resetOAuthState(t)
-	noShareMu.Lock()
-	noShare = map[string]bool{}
-	noShareMu.Unlock()
 	f := newASFake(t, nil)
 	c := publicClient(f)
 	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
@@ -1976,6 +1970,24 @@ func TestCompleteChecksAMemberThatLeftTheGrant(t *testing.T) {
 	}
 	if grantCount(t) != 0 || len(f.tokens) != tokens {
 		t.Errorf("%d grants, %d token requests (want 0, %d)", grantCount(t), len(f.tokens), tokens)
+	}
+}
+
+// What a restart loses includes the groups whose AS refused sharing. They are keyed by the AS's
+// address, and a fake server's port comes round again: a test that began with its predecessor's mark
+// signed in alone, stored a grant without a group and found no refusal record to hold (#6521).
+func TestResetOAuthStateForgetsGroupsThatRefusedSharing(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	group := grantGroup(grantSetDef("t-a", f.url("/mcp"), c))
+	markNoShare(group)
+	if !sharingRefused(group) {
+		t.Fatal("the mark did not take")
+	}
+	resetOAuthState(t)
+	if sharingRefused(group) {
+		t.Fatal("a group an earlier test marked is still refused sharing")
 	}
 }
 

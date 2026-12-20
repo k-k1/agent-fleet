@@ -254,6 +254,11 @@ func restartInMemory() {
 	refusedMu.Lock()
 	refused = map[string]map[string]bool{}
 	refusedMu.Unlock()
+	// Keyed by the AS's address, which a fake server of a later test can be handed again: a group
+	// an earlier test marked would then sign in alone and leave no shared grant behind.
+	noShareMu.Lock()
+	noShare = map[string]bool{}
+	noShareMu.Unlock()
 	staleMu.Lock()
 	stalePin = map[string]uint64{}
 	pinStoredAt = map[string]uint64{}
