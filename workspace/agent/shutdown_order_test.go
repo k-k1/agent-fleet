@@ -100,10 +100,9 @@ func TestGracefulShutdownOrderWithOwnedSession(t *testing.T) {
 	t.Cleanup(func() { _ = tmuxx.Cmd("kill-server").Run() })
 	tn := session.TmuxName("owned1")
 	// SIGINT is ignored so the shutdown's C-c leaves the pane running; only kill-session ends it.
-	// The pane touches $0 once the trap is in place, and the test waits for that before it starts
-	// the shutdown: new-session returns before the pane's sh has run its first command (tens of ms
-	// on a contended core), and a C-c that lands in that gap kills the pane, so every Shutdown
-	// then sees the session gone.
+	// The pane touches $0 once the trap is in place and the test waits for that: a successful
+	// new-session does not mean sh has run its trap yet, and a C-c that lands before it kills the
+	// pane, so every Shutdown would then see the session gone.
 	ready := filepath.Join(t.TempDir(), "ready")
 	if out, err := tmuxx.Cmd("new-session", "-d", "-s", tn, "sh", "-c", `trap "" INT; : > "$0"; sleep 60`, ready).CombinedOutput(); err != nil {
 		t.Fatalf("new-session %s: %v\n%s", tn, err, out)
@@ -115,11 +114,12 @@ func TestGracefulShutdownOrderWithOwnedSession(t *testing.T) {
 		t.Fatal("the owned session is not live before the shutdown")
 	}
 	calls := recordShutdownCalls(t, func() string {
-		if alive() {
+		// One probe serves both the verdict and the diagnostic, so a red run names the cause:
+		// a tmux that could not answer reads as "gone" too.
+		live, err := tmuxx.LiveSessionNamesChecked()
+		if err == nil && live["owned1"] {
 			return " (session alive)"
 		}
-		// Say why, so a red run names the cause: tmux that could not answer reads as "gone" too.
-		live, err := tmuxx.LiveSessionNamesChecked()
 		return fmt.Sprintf(" (session gone: live=%v err=%v)", live, err)
 	})
 	gracefulShutdown(5 * time.Second)
