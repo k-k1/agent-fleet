@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dev-deploy.sh's engine-tools step, against stubbed aws / crane / gh / git.
+# dev-deploy.sh's engine-tools step and completion summary, against stubbed aws / crane / gh / git.
 #
 #   deploy/local/dev-deploy-stub-test.sh
 #
@@ -77,6 +77,7 @@ echo "crane $*" >> "$STUB_LOG"
 # `manifest` as well as `digest`: "is that tag in GHCR" is asked through env.sh's af_ghcr_has,
 # which reads the manifest (one place asks, and the teardown path asks the same way).
 case "$1 $2" in
+  "auth login") cat >/dev/null ;;
   "digest "*|"manifest "*)
     case "$*" in
       *engine-tools*) [ -n "${STUB_ET_IN_GHCR:-}" ] || exit 1 ;;
@@ -138,16 +139,16 @@ hasnt() { ! grep -qF -- "$1" "$LOG" || fail "must not happen: $1"; }
 says() { grep -qF -- "$1" "$WORK/out" || fail "not printed: $1"; }
 saysnt() { ! grep -qF -- "$1" "$WORK/out" || fail "must not be printed: $1"; }
 
-# One run, always --dry-run: what is under test is the DECISION, and a dry run still prints
-# every command it would have run as a `DRY:` line. That is also why the assertions read the
-# OUTPUT and not the call log — on a dry run nothing is executed, so an assertion on the log
-# would pass for a step that decided to do nothing.
-deploy() {
+run_deploy() {
+  local script="$1"; shift
   : > "$LOG"; : > "$WORK/out"
-  "$ECS/dev-deploy.sh" --profile p --region ap-northeast-1 --stack t-ingress \
-    --dry-run "$@" > "$WORK/out" 2>&1 </dev/null \
+  "$script" --profile p --region ap-northeast-1 --stack t-ingress \
+    "$@" > "$WORK/out" 2>&1 </dev/null \
     || fail "dev-deploy.sh exited $? (see the output below)"
 }
+
+# The engine-tools cases use the printed plan to check the commands a dry run would execute.
+deploy() { run_deploy "$ECS/dev-deploy.sh" --dry-run "$@"; }
 
 echo "== case 1: no engines stack -- the step does not run at all =="
 STUB_ENGINES="" deploy --skip-bake
@@ -211,4 +212,39 @@ STUB_ENGINES="" STUB_DIFF_WS="$long" deploy --skip-bake
 says "workspace/ changed"
 says "baking BOTH images"
 
-echo "OK: dev-deploy's engine-tools step decides correctly"
+# A dry run omits the completion summary. Keep the real deploy script and stub update.sh so
+# reaching the summary needs no CloudFormation or ECS setup.
+test_ecs="$WORK/repo/deploy/aws/ecs"
+mkdir -p "$test_ecs"
+cp "$ECS/dev-deploy.sh" "$ECS/env.sh" "$test_ecs/"
+cat > "$test_ecs/update.sh" <<'FAKE'
+#!/usr/bin/env bash
+echo "update.sh VERSION=${VERSION:?}" >> "$STUB_LOG"
+FAKE
+chmod +x "$test_ecs/update.sh"
+export DOCKER_CONFIG="$WORK/docker"
+
+echo "== case 8: an existing tag can have been baked before the current ref tip =="
+run_deploy "$test_ecs/dev-deploy.sh" --tag 9.9.9-dev-cccccccc --skip-bake
+has 'update.sh VERSION=9.9.9-dev-cccccccc'
+hasnt 'workflow run dev-image.yml'
+says '==> dev deploy: af.example.test deployed ImageTag=9.9.9-dev-cccccccc'
+says 'origin/main at start: bbbbbbbb'
+saysnt 'is running origin/'
+
+echo "== case 9: a custom tag already in GHCR has no verified bake commit =="
+run_deploy "$test_ecs/dev-deploy.sh" --tag 9.9.9-dev-custom
+has 'update.sh VERSION=9.9.9-dev-custom'
+hasnt 'workflow run dev-image.yml'
+says '==> dev deploy: af.example.test deployed ImageTag=9.9.9-dev-custom'
+says 'origin/main at start: bbbbbbbb'
+saysnt 'baked from origin/'
+
+echo "== case 10: a fresh bake has a verified workflow commit =="
+run_deploy "$test_ecs/dev-deploy.sh" --rebake
+has 'workflow run dev-image.yml'
+has 'update.sh VERSION=9.9.9-dev-bbbbbbbb'
+says '==> dev deploy: af.example.test deployed ImageTag=9.9.9-dev-bbbbbbbb'
+says 'Control-plane image baked from origin/main (bbbbbbbb)'
+
+echo "OK: dev-deploy's engine-tools step and completion summary"
