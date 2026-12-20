@@ -49,12 +49,14 @@ function mergeUnsaved(stored: string[], before: string[], after: string[]): stri
   const pending = new Map(after.map((entry) => [groupOf(entry), entry]));
   // Apply only this tab's unsaved changes. If the same heading changed in storage since the
   // failed write, keep that newer choice, including a fold this tab has yet to see.
-  for (const key of new Set([...base.keys(), ...pending.keys()])) {
+  for (const [key, previous] of base) {
+    if (!pending.has(key) && merged.get(key) === previous) merged.delete(key);
+  }
+  for (const [key, next] of pending) {
     const previous = base.get(key);
-    const next = pending.get(key);
     if (next === previous || merged.get(key) !== previous) continue;
     merged.delete(key);
-    if (next !== undefined) merged.set(key, next);
+    merged.set(key, next);
   }
   return [...merged.values()];
 }
@@ -76,8 +78,9 @@ export function useActiveOpenedGroups(): {
   };
   const write = (next: string[], stored: string | null, { persist = true } = {}) => {
     const value = JSON.stringify(next);
-    if (persist || value !== raw) setRaw(value, { persist });
-    if (persist) unsaved.current = readFoldValue(ACTIVE_GROUPS_OPENED_KEY) === value
+    const shouldPersist = persist && value !== stored;
+    if (shouldPersist || value !== raw) setRaw(value, { persist: shouldPersist });
+    if (persist) unsaved.current = !shouldPersist || readFoldValue(ACTIVE_GROUPS_OPENED_KEY) === value
       ? null : { rev: getFoldScopeRev(), before: stored, after: next };
   };
   // Only manual opens count toward the cap. A fold must keep vetoing automatic opens even
@@ -87,24 +90,28 @@ export function useActiveOpenedGroups(): {
     const stored = readFoldValue(ACTIVE_GROUPS_OPENED_KEY);
     const rest = latest(stored).filter((e) => groupOf(e) !== key);
     const manualOpens = rest.filter((e) => e.startsWith("u:"));
-    const out = entry.startsWith("u:") && manualOpens.length >= ACTIVE_GROUPS_OPENED_MAX ? manualOpens[0] : undefined;
-    write([...rest.filter((e) => e !== out), entry], stored);
+    const overflow = Math.max(0, manualOpens.length + 1 - ACTIVE_GROUPS_OPENED_MAX);
+    const evicted = new Set(entry === key ? manualOpens.slice(0, overflow) : []);
+    write([...rest.filter((e) => !evicted.has(e)), entry], stored);
   };
   const reconcileMoved = (keys: string[], currentQueues: ReadonlySet<string> | null) => {
     const stored = readFoldValue(ACTIVE_GROUPS_OPENED_KEY);
     const entries = latest(stored);
     // A configured queue can go quiet and return. Its automatic open lasts until its settings
     // disappear from a loaded list. The catch-all heading has no settings to remove.
-    const kept = currentQueues === null ? entries : entries.filter((e) => {
-      if (!e.startsWith(MOVED_MARK)) return true;
+    const removedAutoOpen = (e: string) => {
+      if (currentQueues === null || !e.startsWith(MOVED_MARK)) return false;
       const key = groupOf(e);
-      return key === AUTORUN_GROUP || currentQueues.has(key);
-    });
+      return key !== AUTORUN_GROUP && !currentQueues.has(key);
+    };
+    const kept = entries.filter((e) => !removedAutoOpen(e));
     const chosen = new Set(kept.map(groupOf));
     const added = keys.filter((key) => !chosen.has(key)).map((key) => marked(MOVED_MARK, key));
     const changed = kept.length !== entries.length || added.length > 0;
     // A move into a heading already open here still has to honor a fold saved in another tab.
-    if (changed || keys.length > 0) write([...kept, ...added], stored, { persist: changed });
+    if (changed || keys.length > 0 || (currentQueues !== null && parse(raw).some(removedAutoOpen))) {
+      write([...kept, ...added], stored, { persist: changed });
+    }
   };
   return { opened, toggle, reconcileMoved };
 }
