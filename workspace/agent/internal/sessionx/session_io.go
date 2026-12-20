@@ -1301,13 +1301,41 @@ func deliverInitialPrompt(name, prompt string) {
 	if prompt == "" {
 		return
 	}
-	settleInitialPrompt(name, typeInitialPrompt(name, prompt))
+	state, observe := typeInitialPromptStage(name, prompt)
+	if observe == nil {
+		settleInitialPrompt(name, state)
+		return
+	}
+	// The keys are in: the input order is free for the next delivery, and only the state waits for
+	// the kind's source. It stays pending until then, which settleInitialPrompt moves out of once.
+	initialDeliveries.Add(1)
+	go func() {
+		defer initialDeliveries.Done()
+		settleInitialPrompt(name, observe())
+	}()
 }
 
-// typeInitialPrompt is deliverInitialPrompt's work, answering how it ended as an
-// InitialPromptState: failed when nothing could be typed, delivered when a turn was seen to
-// start, unknown when it was typed and no evidence came either way.
+// typeInitialPrompt is typeInitialPromptStage with the source read run in place.
 func typeInitialPrompt(name, prompt string) string {
+	state, observe := typeInitialPromptStage(name, prompt)
+	if observe != nil {
+		return observe()
+	}
+	return state
+}
+
+// typeInitialPromptStage is deliverInitialPrompt's work, answering how it ended as an
+// InitialPromptState: failed when nothing could be typed, delivered when a turn was seen to
+// start, unknown when it was typed and no evidence came either way. observe is non-nil when the
+// answer is still open because the kind's own source can show the prompt (initialPromptReader):
+// it blocks for up to initialSourceWindow and returns the final state, and runs after the
+// lifecycle lease is released so the caller can free its input order meanwhile.
+func typeInitialPromptStage(name, prompt string) (state string, observe func() string) {
+	state = typeInitialPromptKeys(name, prompt, &observe)
+	return state, observe
+}
+
+func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	// A closed session fails at once rather than after the boot waits below; the lease taken
 	// before typing is what actually keeps the prompt out (ADR 0115 decision 11.1).
 	if lifegate.Closed(name) {
@@ -1555,10 +1583,17 @@ func typeInitialPrompt(name, prompt string) string {
 	}
 	// No conversation log to diff: the kind's own source may still say whether a turn started.
 	// The keys are in and the turn state is recorded: a move or a stop need not wait behind the
-	// poll below, which can run for the whole window when the source never shows the prompt.
+	// read below, which can run for the whole window when the source never shows the prompt.
 	lease.Release()
-	if metaOK && initialPromptSeenInSource(meta, pre, typedAt, shapedPrompt(name, prompt)) {
-		return session.InitialPromptDelivered
+	if metaOK {
+		if read := initialPromptReader(meta, pre, typedAt, shapedPrompt(name, prompt)); read != nil {
+			*observe = func() string {
+				if read() {
+					return session.InitialPromptDelivered
+				}
+				return session.InitialPromptUnknown
+			}
+		}
 	}
 	// Typed, and nothing to say whether it landed.
 	return session.InitialPromptUnknown

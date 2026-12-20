@@ -463,31 +463,53 @@ func confirmSourceSubmit(ctx context.Context, m session.Meta, sent typedSend) (c
 // show it. A variable so tests shorten it.
 var initialSourceWindow = 15 * time.Second
 
-// initialPromptSeenInSource reports whether the kind's own source shows the just-typed initial
-// prompt as accepted, for a kind that has no conversation log to diff (deliveryBaseline): the
-// prompt's text in the source (opencode's store, codex's rollout) or the input's own line after
-// the mark taken before typing (copilot, cursor). A fresh session holds no earlier input, so a
-// match is the prompt's. false is "cannot tell" as much as "not seen": the caller settles unknown
-// then, never failed, because typing succeeded and a later turn may still show. A slash command
-// starts no turn and leaves nothing to find, so it is not looked for. It returns at once when the
-// kind has none of the reads.
-func initialPromptSeenInSource(m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) bool {
+// initialPromptReader returns the read that settles a create's initial prompt from the kind's own
+// source, for a kind that has no conversation log to diff (deliveryBaseline): the prompt's text in
+// the source (opencode's store, codex's rollout) or the input's own line after the mark taken
+// before typing (copilot). It is nil when there is nothing to read: a kind without one, or a slash
+// command, which starts no turn and leaves nothing to find. The read returns true once the source
+// shows the prompt; false is "cannot tell" as much as "not seen", so the caller settles unknown
+// then, never failed: typing succeeded and a later turn may still show.
+func initialPromptReader(m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) func() bool {
 	if slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
-		return false
+		return nil
 	}
-	return awaitInitialPromptInSource(liveStateTraits(m.Kind), m, pre, typedAt, prompt)
+	t := initialPromptTraits(m.Kind)
+	if initialSourceRead(t, m, pre, typedAt, prompt) == nil {
+		return nil
+	}
+	return func() bool { return awaitInitialPromptInSource(t, m, pre, typedAt, prompt) }
 }
 
-func awaitInitialPromptInSource(t agents.LiveStateTraits, m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) bool {
-	var seenIn func() (seen, known bool)
+// initialPromptTraits is the kind's live-state traits narrowed to the reads checked against a
+// create's first prompt. InputSeen counts any user line after the mark, which is the prompt's only
+// where the session is new and its source was seen to behave so (copilot); another kind's mark can
+// belong to an existing conversation, so it stays out until it is checked too (#6639).
+func initialPromptTraits(kind string) agents.LiveStateTraits {
+	t := liveStateTraits(kind)
+	if NormalizeKind(kind) != session.KindCopilot {
+		t.InputSeen = nil
+	}
+	return t
+}
+
+// initialSourceRead picks the one read of a source, nil for none.
+func initialSourceRead(t agents.LiveStateTraits, m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) func() (seen, known bool) {
 	switch {
 	case t.PromptSeen != nil && prompt != "":
-		seenIn = func() (bool, bool) { return t.PromptSeen(m, typedAt, prompt) }
+		return func() (bool, bool) { return t.PromptSeen(m, typedAt, prompt) }
 	case t.InitialPromptSeen != nil && prompt != "" && !typedAt.IsZero():
-		seenIn = func() (bool, bool) { return t.InitialPromptSeen(m, typedAt, prompt) }
+		return func() (bool, bool) { return t.InitialPromptSeen(m, typedAt, prompt) }
 	case t.InputSeen != nil && pre.ok:
-		seenIn = func() (bool, bool) { return t.InputSeen(m, pre.mark) }
-	default:
+		return func() (bool, bool) { return t.InputSeen(m, pre.mark) }
+	}
+	return nil
+}
+
+// awaitInitialPromptInSource polls the source for up to initialSourceWindow.
+func awaitInitialPromptInSource(t agents.LiveStateTraits, m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) bool {
+	seenIn := initialSourceRead(t, m, pre, typedAt, prompt)
+	if seenIn == nil {
 		return false
 	}
 	deadline := time.Now().Add(initialSourceWindow)

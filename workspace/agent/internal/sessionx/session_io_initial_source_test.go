@@ -5,7 +5,6 @@ package sessionx
 
 import (
 	"context"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,33 +42,62 @@ func TestOpencodeInitialPromptSettlesFromItsStore(t *testing.T) {
 	}
 }
 
-// The source is read after the keys are in, and the session's lifecycle gate is not held for it:
-// a move or a stop must not wait out the window of a prompt the source never shows.
-func TestInitialPromptSourceReadDoesNotHoldTheLifecycleLease(t *testing.T) {
+// The source is read after the keys are in, and neither the session's lifecycle gate nor the
+// input order is held for it: a move, a stop or the next delivery must not wait out the window of a
+// prompt the source never shows.
+func TestInitialPromptSourceReadHoldsNothing(t *testing.T) {
 	_, m, _, _ := ocSession(t, "oc_initial_lease")
 	prev, prevWindow := initialNudgePause, initialSourceWindow
 	t.Cleanup(func() { initialNudgePause, initialSourceWindow = prev, prevWindow })
-	initialSourceWindow = 4 * time.Second
-	done := make(chan string, 1)
-	var typed atomic.Bool
-	initialNudgePause = func() { typed.Store(true) }
-	go func() { done <- typeInitialPrompt(m.Name, "reply OK") }()
-	for !typed.Load() {
-		time.Sleep(10 * time.Millisecond)
+	initialSourceWindow = 3 * time.Second
+	initialNudgePause = func() {}
+	UpdateSessionMeta(m.Name, func(m *session.Meta) bool { m.InitialPromptState = session.InitialPromptPending; return true })
+
+	begin := time.Now()
+	returned := make(chan struct{})
+	go func() { deliverInitialPrompt(m.Name, "reply OK"); close(returned) }()
+	select {
+	case <-returned:
+	case <-time.After(initialSourceWindow):
+		t.Fatal("deliverInitialPrompt waited for the source, so the next delivery would too")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	t.Cleanup(WaitInitialDeliveries) // before the globals above are put back
+	if st, _ := session.ReadMeta(m.Name); st.InitialPromptState != session.InitialPromptPending {
+		t.Fatalf("state = %q, want pending while the source is read", st.InitialPromptState)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	x, err := lifegate.Lock(ctx, m.Name)
 	if err != nil {
 		t.Fatalf("the exclusive gate was not free while the source was read: %v", err)
 	}
 	x.Unlock()
-	select {
-	case <-done:
-		t.Fatal("control: the source read ended before the gate was taken")
-	default:
+	if time.Since(begin) >= initialSourceWindow {
+		t.Fatal("control: the read had already ended")
 	}
-	<-done
+	WaitInitialDeliveries()
+	if st, _ := session.ReadMeta(m.Name); st.InitialPromptState != session.InitialPromptUnknown {
+		t.Fatalf("state = %q, want unknown once the read ended", st.InitialPromptState)
+	}
+}
+
+// Only the kinds whose first-prompt read was checked take part: agy's mark can belong to a resumed
+// conversation, so its next user step must not read as the create's prompt (#6639).
+func TestInitialPromptReadIsLimitedToCheckedKinds(t *testing.T) {
+	for kind, want := range map[string]bool{
+		session.KindCopilot: true, session.KindOpencode: true, session.KindCodex: true,
+		session.KindAgy: false, session.KindCursor: false,
+	} {
+		m := session.Meta{Name: "k-" + kind, Kind: kind}
+		pre := turnMarkBaseline{mark: "m", ok: true}
+		got := initialPromptReader(m, pre, time.Now(), "reply OK") != nil
+		if got != want {
+			t.Errorf("%s: has a read = %v, want %v", kind, got, want)
+		}
+	}
+	if initialPromptReader(session.Meta{Name: "k-slash", Kind: session.KindOpencode}, turnMarkBaseline{}, time.Now(), "/new") != nil {
+		t.Error("a slash command has a read")
+	}
 }
 
 func TestAwaitInitialPromptInSource(t *testing.T) {
@@ -116,8 +144,8 @@ func TestAwaitInitialPromptInSource(t *testing.T) {
 func TestInitialPromptSlashCommandIsNotLookedFor(t *testing.T) {
 	_, m, _, db := ocSession(t, "oc_initial_slash")
 	ocAccept(t, db, m.CWD(), "/new")
-	if initialPromptSeenInSource(m, turnMarkBaseline{}, time.Now().Add(-time.Minute), "/new") {
-		t.Fatal("a slash command was called delivered")
+	if initialPromptReader(m, turnMarkBaseline{}, time.Now().Add(-time.Minute), "/new") != nil {
+		t.Fatal("a slash command has a read")
 	}
 	// Control: the store does hold the row, so only the slash check keeps it from being found.
 	if !awaitInitialPromptInSource(liveStateTraits(m.Kind), m, turnMarkBaseline{}, time.Now().Add(-time.Minute), "/new") {

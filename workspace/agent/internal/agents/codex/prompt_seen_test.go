@@ -36,9 +36,16 @@ func TestPromptSeenSince(t *testing.T) {
 			rollout: otherLine(typed.Add(time.Second), "task_started") + userLine(typed.Add(time.Second), "event", "reply OK then stop")},
 		{name: "response row after the keys", remember: true, wantSeen: true, ok: true,
 			rollout: userLine(typed.Add(time.Second), "item", "reply OK\\nthen stop")},
-		// The prompt's own line is before a tool output larger than any tail window.
+		// The prompt's own line is before ~1.2 MiB of tool output: more than the 256 KiB tail an earlier
+		// version read, and inside the window this one reads.
 		{name: "huge output after it", remember: true, wantSeen: true, ok: true,
 			rollout: userLine(typed.Add(time.Second), "event", "reply OK then stop") + bigOutput + bigOutput},
+		{name: "a longer input that contains the prompt", remember: true, ok: true,
+			rollout: userLine(typed.Add(time.Second), "event", "Do not reply OK then stop, please")},
+		{name: "only injected context quotes the prompt", remember: true, ok: true,
+			rollout: userLine(typed.Add(time.Second), "item", "<environment_context>reply OK then stop</environment_context>")},
+		{name: "context then the prompt", remember: true, wantSeen: true, ok: true,
+			rollout: userLine(typed.Add(time.Second), "item", "<environment_context>cwd</environment_context>\\n\\nreply OK\\nthen stop")},
 		{name: "somebody else's question", remember: true, ok: true,
 			rollout: otherLine(typed.Add(time.Second), "task_started") + userLine(typed.Add(time.Second), "event", "what is the time")},
 		{name: "the same text from before the keys", remember: true, ok: true,

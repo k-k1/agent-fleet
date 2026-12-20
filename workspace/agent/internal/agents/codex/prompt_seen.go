@@ -18,7 +18,7 @@ import (
 const rolloutPromptWindow = 32 << 20
 
 // PromptSeenSince is agents.LiveStateTraits.InitialPromptSeen: whether the session's rollout holds
-// the user message prompt, written at or after since (the clock taken before the keys went in).
+// exactly the user message prompt, written at or after since (the clock taken before the keys went in).
 // The text is what ties it to this prompt, so a question somebody else types into the same
 // session is not taken for it. Without this a Terminal create's initial prompt could never be
 // called delivered, because codex gives no per-input mark to diff.
@@ -59,7 +59,7 @@ func PromptSeenSince(m session.Meta, since time.Time, prompt string) (seen, know
 	}
 }
 
-// rolloutHoldsUserText reports whether a rollout line is the user's message holding want, stamped
+// rolloutHoldsUserText reports whether a rollout line is the user's message equal to want, stamped
 // at or after since: the event_msg user_message codex writes when a turn starts, or the
 // response_item message of role user that follows it.
 func rolloutHoldsUserText(line []byte, since time.Time, want string) bool {
@@ -98,7 +98,13 @@ func rolloutHoldsUserText(line []byte, since time.Time, want string) bool {
 	default:
 		return false
 	}
-	return strings.Contains(comparable(text), want)
+	// The whole message, not a part of it: a longer input that merely contains the prompt, or an
+	// injected context block that quotes it, is not the prompt. The response_item form can lead with
+	// injected context, which is removed first.
+	if ev.Type == "response_item" {
+		text = cleanUserText(text)
+	}
+	return comparable(text) == want
 }
 
 // comparable drops what a paste or a terminal can reshape (whitespace, control characters), so a
