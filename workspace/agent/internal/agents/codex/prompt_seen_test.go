@@ -29,6 +29,7 @@ func TestPromptSeenSince(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		rollout      string // "" = no file
+		prompt       string // "" = the default one
 		remember     bool
 		wantSeen, ok bool
 	}{
@@ -46,6 +47,12 @@ func TestPromptSeenSince(t *testing.T) {
 			rollout: userLine(typed.Add(time.Second), "item", "<environment_context>reply OK then stop</environment_context>")},
 		{name: "context then the prompt", remember: true, wantSeen: true, ok: true,
 			rollout: userLine(typed.Add(time.Second), "item", "<environment_context>cwd</environment_context>\\n\\nreply OK\\nthen stop")},
+		{name: "a prompt that starts like the AGENTS.md heading", remember: true, wantSeen: true, ok: true, prompt: "# AGENTS.md instructions\n\nPlease review this file.",
+			rollout: userLine(typed.Add(time.Second), "item", "# AGENTS.md instructions\\n\\nPlease review this file.")},
+		{name: "the injected AGENTS.md block alone", remember: true, ok: true, prompt: "# AGENTS.md instructions\n\nPlease review this file.",
+			rollout: userLine(typed.Add(time.Second), "item", "# AGENTS.md instructions for /w\\n\\n<INSTRUCTIONS>Please review this file.</INSTRUCTIONS>")},
+		{name: "an unclosed wrapper is the user's text", remember: true, wantSeen: true, ok: true, prompt: "<environment_context>look",
+			rollout: userLine(typed.Add(time.Second), "item", "<environment_context>look")},
 		{name: "somebody else's question", remember: true, ok: true,
 			rollout: otherLine(typed.Add(time.Second), "task_started") + userLine(typed.Add(time.Second), "event", "what is the time")},
 		{name: "the same text from before the keys", remember: true, ok: true,
@@ -72,7 +79,11 @@ func TestPromptSeenSince(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			seen, known := PromptSeenSince(m, typed, prompt)
+			want := prompt
+			if tc.prompt != "" {
+				want = tc.prompt
+			}
+			seen, known := PromptSeenSince(m, typed, want)
 			if seen != tc.wantSeen || known != tc.ok {
 				t.Fatalf("seen=%v known=%v, want seen=%v known=%v", seen, known, tc.wantSeen, tc.ok)
 			}

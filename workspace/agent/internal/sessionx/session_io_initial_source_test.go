@@ -55,13 +55,15 @@ func TestInitialPromptSourceReadHoldsNothing(t *testing.T) {
 
 	begin := time.Now()
 	returned := make(chan struct{})
+	// Registered before the goroutine starts, so a failed assertion cannot leave it running while
+	// HOME and the globals above are put back.
+	t.Cleanup(func() { <-returned; WaitInitialDeliveries() })
 	go func() { deliverInitialPrompt(m.Name, "reply OK"); close(returned) }()
 	select {
 	case <-returned:
 	case <-time.After(initialSourceWindow):
 		t.Fatal("deliverInitialPrompt waited for the source, so the next delivery would too")
 	}
-	t.Cleanup(WaitInitialDeliveries) // before the globals above are put back
 	if st, _ := session.ReadMeta(m.Name); st.InitialPromptState != session.InitialPromptPending {
 		t.Fatalf("state = %q, want pending while the source is read", st.InitialPromptState)
 	}
@@ -78,6 +80,42 @@ func TestInitialPromptSourceReadHoldsNothing(t *testing.T) {
 	WaitInitialDeliveries()
 	if st, _ := session.ReadMeta(m.Name); st.InitialPromptState != session.InitialPromptUnknown {
 		t.Fatalf("state = %q, want unknown once the read ended", st.InitialPromptState)
+	}
+}
+
+// With the input order free while the first prompt is looked for, a later delivery to the session
+// can end first. Its outcome (a failure, a slash command's unknown) must not settle the first
+// prompt's pending state or write its reason; the first one still settles from its own evidence.
+func TestInitialPromptStateBelongsToTheObservingDelivery(t *testing.T) {
+	_, m, _, db := ocSession(t, "oc_initial_owner")
+	prev, prevWindow := initialNudgePause, initialSourceWindow
+	t.Cleanup(func() { initialNudgePause, initialSourceWindow = prev, prevWindow })
+	initialSourceWindow = 5 * time.Second
+	initialNudgePause = func() {}
+	UpdateSessionMeta(m.Name, func(m *session.Meta) bool { m.InitialPromptState = session.InitialPromptPending; return true })
+
+	returned := make(chan struct{})
+	t.Cleanup(func() { <-returned; WaitInitialDeliveries() })
+	go func() { deliverInitialPrompt(m.Name, "reply OK"); close(returned) }()
+	<-returned
+	if !initialPromptObserved(m.Name) {
+		t.Fatal("control: the first delivery is not observing")
+	}
+
+	// The later delivery ends first, and badly.
+	noteInitialPromptReason(m.Name, session.InitialPromptReasonNoPane)
+	settleInitialPrompt(m.Name, session.InitialPromptFailed)
+	if st, _ := session.ReadMeta(m.Name); st.InitialPromptState != session.InitialPromptPending || st.InitialPromptReason != "" {
+		t.Fatalf("a later delivery touched the first one's state: %q %q", st.InitialPromptState, st.InitialPromptReason)
+	}
+
+	ocAccept(t, db, m.CWD(), "reply OK") // the first prompt's row turns up late
+	WaitInitialDeliveries()
+	if st, _ := session.ReadMeta(m.Name); st.InitialPromptState != session.InitialPromptDelivered {
+		t.Fatalf("state = %q, want delivered from the first prompt's own evidence", st.InitialPromptState)
+	}
+	if initialPromptObserved(m.Name) {
+		t.Fatal("the observation was not released")
 	}
 }
 

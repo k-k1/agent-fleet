@@ -1307,11 +1307,17 @@ func deliverInitialPrompt(name, prompt string) {
 		return
 	}
 	// The keys are in: the input order is free for the next delivery, and only the state waits for
-	// the kind's source. It stays pending until then, which settleInitialPrompt moves out of once.
+	// the kind's source. It stays pending until then, and this delivery alone settles it
+	// (initialObserving), however the later ones end. When an earlier one still owns the state,
+	// this one's result has nothing to settle.
+	if _, owned := initialObserving.LoadOrStore(name, struct{}{}); owned {
+		return
+	}
 	initialDeliveries.Add(1)
 	go func() {
 		defer initialDeliveries.Done()
-		settleInitialPrompt(name, observe())
+		defer initialObserving.Delete(name)
+		settleInitialPromptNow(name, observe())
 	}()
 }
 

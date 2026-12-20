@@ -102,7 +102,7 @@ func rolloutHoldsUserText(line []byte, since time.Time, want string) bool {
 	// injected context block that quotes it, is not the prompt. The response_item form can lead with
 	// injected context, which is removed first.
 	if ev.Type == "response_item" {
-		text = cleanUserText(text)
+		text = withoutLeadingContext(text)
 	}
 	return comparable(text) == want
 }
@@ -116,4 +116,41 @@ func comparable(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// withoutLeadingContext removes the complete injected context blocks a response_item can lead with
+// (the wrappers and the AGENTS.md block cleanUserText knows), and leaves anything else alone. It
+// differs from cleanUserText in one way that matters here: a heading that merely starts like the
+// AGENTS.md one, or a wrapper that is never closed, is the user's own text and stays, so a prompt
+// that begins that way still matches itself.
+func withoutLeadingContext(text string) string {
+	s := strings.TrimSpace(text)
+	for {
+		next, ok := cutLeadingContext(s)
+		if !ok {
+			return s
+		}
+		s = next
+	}
+}
+
+func cutLeadingContext(s string) (string, bool) {
+	for _, pair := range wrapperPairs {
+		if !strings.HasPrefix(s, pair[0]) {
+			continue
+		}
+		if end := strings.Index(s[len(pair[0]):], pair[1]); end >= 0 {
+			return strings.TrimSpace(s[len(pair[0])+end+len(pair[1]):]), true
+		}
+		return s, false
+	}
+	const heading, open, closing = "# AGENTS.md instructions", "<INSTRUCTIONS>", "</INSTRUCTIONS>"
+	if strings.HasPrefix(s, heading) {
+		if o := strings.Index(s, open); o >= 0 {
+			if end := strings.Index(s[o+len(open):], closing); end >= 0 {
+				return strings.TrimSpace(s[o+len(open)+end+len(closing):]), true
+			}
+		}
+	}
+	return s, false
 }
