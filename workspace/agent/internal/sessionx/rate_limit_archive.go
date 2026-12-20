@@ -346,19 +346,62 @@ func dropArchivedEpisode(name string) []string {
 	return ids
 }
 
+// removeEpisode deletes a session's episode file; a variable so a test can fail the unlink.
+var removeEpisode = func(name string) error { return RateLimitStates.Delete(name) }
+
 // forgetEpisodeBookings takes the bookings, recorded for cancellation already, off st, the
 // episode as read: a spend episode stays without them, any other goes.
 func forgetEpisodeBookings(name string, st rateLimitState) {
 	if !st.Spend {
-		RateLimitStates.Remove(name)
+		if err := removeEpisode(name); err != nil {
+			// The episode keeps naming ids that are recorded for cancellation. The sweep retries
+			// while the session is archived, and a restore drops the ids first.
+			log.Printf("rate-limit: could not remove the usage-limit episode of %s: %v", name, err)
+		}
 		return
 	}
+	clearEpisodeBookings(name, st)
+}
+
+// clearEpisodeBookings rewrites st without its booking ids.
+func clearEpisodeBookings(name string, st rateLimitState) {
 	if st.ScheduleID != "" || st.MovedFrom != "" {
 		st.ScheduleID, st.MovedFrom = "", ""
 		if err := RateLimitStates.Write(name, st); err != nil {
 			// The ids are recorded, so the cleanup sweep still deletes them.
-			log.Printf("rate-limit: could not clear the bookings off the spend episode of %s: %v", name, err)
+			log.Printf("rate-limit: could not clear the bookings off the episode of %s: %v", name, err)
 		}
+	}
+}
+
+// forgetCancelledBookings runs when a session comes off the shelf, with its lifecycle gate held,
+// so no sweep step interleaves. An episode whose every booking is recorded for cancellation names
+// ids that are dead: archiving recorded them, but removing the episode failed and the sweep had no
+// further tick before the restore. Left there, the restored session's row shows a resume time that
+// will never fire until the episode goes stale. The episode goes, as archiving meant it to; when it
+// cannot go, it is kept without the ids. An episode holding a booking not recorded for
+// cancellation (a newer one, booked after the archive) is left alone.
+func forgetCancelledBookings(name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), shelvedRecordWait)
+	defer cancel()
+	mu := rateLimitEpisodeLock(name)
+	if !tryLockWithin(ctx, mu) {
+		log.Printf("rate-limit: the episode lock of %s stayed taken; its restore leaves the episode as it is", name)
+		return
+	}
+	defer mu.Unlock()
+	st, has := RateLimitStates.Read(name)
+	if !has || st.ScheduleID == "" && st.MovedFrom == "" {
+		return
+	}
+	for _, id := range []string{st.ScheduleID, st.MovedFrom} {
+		if id != "" && !rateLimitCancelRecorded(id) {
+			return
+		}
+	}
+	forgetEpisodeBookings(name, st)
+	if cur, still := RateLimitStates.Read(name); still {
+		clearEpisodeBookings(name, cur)
 	}
 }
 

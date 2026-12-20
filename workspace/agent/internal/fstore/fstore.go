@@ -102,7 +102,16 @@ func (s Store[T]) Load(key string) (v T, found bool, err error) {
 	return v, true, nil
 }
 
-func (s Store[T]) Remove(key string) { _ = os.Remove(s.Path(key)) }
+// Remove deletes key and ignores a failure. A caller that must know the file is gone uses Delete.
+func (s Store[T]) Remove(key string) { _ = s.Delete(key) }
+
+// Delete removes key and reports why it could not; a key that is not there is not an error.
+func (s Store[T]) Delete(key string) error {
+	if err := os.Remove(s.Path(key)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
 
 // ModTime is when key was last written. It exists for callers that judge freshness by
 // when a value was captured rather than by the value itself (was this pending payload

@@ -170,3 +170,25 @@ func TestLoadTellsMissingFromUnreadable(t *testing.T) {
 		t.Errorf("unreadable: found=%v err=%v, want an error that is not ErrDamaged", found, err)
 	}
 }
+
+// Delete tells a failed unlink from a key that was never there.
+func TestDeleteReportsAFailedUnlink(t *testing.T) {
+	dir := t.TempDir()
+	ss := Strings(func() string { return dir }, "del", ".txt")
+	if err := ss.Delete("missing"); err != nil {
+		t.Fatalf("deleting a missing key = %v, want nil", err)
+	}
+	if err := ss.Write("a", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ss.Delete("a"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	// A non-empty directory in the key's place cannot be unlinked.
+	if err := os.MkdirAll(filepath.Join(ss.Path("b"), "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ss.Delete("b"); err == nil {
+		t.Fatal("deleting an unremovable path = nil, want its error")
+	}
+}
