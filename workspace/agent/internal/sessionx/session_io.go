@@ -947,7 +947,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		// here: typed into, it would lose the prompt and leave the session "working".
 		guard = func() error { return boot.lastLook(ctx, stops) }
 	}
-	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
+	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
@@ -1069,7 +1069,7 @@ func rememberCodexTUIMode(name, prompt string, keys []string) {
 // as a plain Go call (no HTTP round trip) for server-side orchestration (e.g.
 // disconnectRemoteControl's /remote-control, deliverInitialPrompt's launch task).
 func typeLineAndSubmit(name, pane, text string) error {
-	return typeLineAndSubmitGuarded(name, pane, text, nil)
+	return typeLineAndSubmitGuarded(name, pane, text, nil, nil)
 }
 
 // typeLineAndSubmitGuarded is typeLineAndSubmit with typePromptText's guard: the last look before
@@ -1078,7 +1078,11 @@ func typeLineAndSubmit(name, pane, text string) error {
 // submitted, and a retry cannot duplicate the text, which the next look refuses on (sign-in) or
 // which was erased (errSubmitHeld, errSubmitStopped). errSubmitLeft comes without
 // errPromptNotTyped: the text goes out with the next Enter.
-func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error {
+//
+// beforeEnter, when set, runs after the text went in and immediately before the Enter (a send
+// whose guard refuses on a pending dialog passes dialogBeforeEnter). Its error skips the Enter and
+// is returned as it is, without errPromptNotTyped: the text may be in the composer.
+func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func() error) error {
 	gate, gated := submitGate(promptKind(name))
 	var look submitLook
 	var mark uint64
@@ -1104,6 +1108,12 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error
 		delay = 200 * time.Millisecond
 	}
 	time.Sleep(delay)
+	// After the wait, which is where a dialog has the most time to open unseen.
+	if beforeEnter != nil {
+		if err := beforeEnter(); err != nil {
+			return err
+		}
+	}
 	// Remembered before the Enter, not after: a stop that lands right after the Enter (the
 	// initial prompt and retries do not hold the terminal lock) must find the entry to consume,
 	// or it reclaims nothing and the entry stored afterwards would outlive the stop. A stop that
@@ -1517,7 +1527,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 				return retype(until)
 			}
 		}
-		err := typeLineAndSubmitGuarded(name, pane, prompt, last)
+		err := typeLineAndSubmitGuarded(name, pane, prompt, last, nil)
 		if gated && errors.Is(err, errPromptNotTyped) {
 			status.UnmarkFirstTurnDelivering(ledger) // before the lock goes
 		}

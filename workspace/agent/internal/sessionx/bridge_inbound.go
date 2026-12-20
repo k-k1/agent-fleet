@@ -198,7 +198,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 		lift = l
 		return nil
 	}
-	err = typeLineAndSubmitGuarded(name, pane, prompt, guard)
+	err = typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane) })
 	if err == nil || !errors.Is(err, errPromptNotTyped) {
 		lift()
 	}
