@@ -92,8 +92,9 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
 // bounded: one left unanswered would hold up the retries for good.
 //
 // Resolves at once, with the retries going on behind, unless the body is too large for keepalive
-// at all: the stash then answers only once the first try did, so that a tab closed on the answer
-// cannot drop it.
+// at all: the stash's answer then waits until the first try is over (answered or timed out), so
+// that a tab closed on the answer cannot cut that try off. A first try that failed is retried
+// only while the page stays open.
 function releaseStashHolds(names: string[], owner: string): Promise<void> {
   const keepalive = new TextEncoder().encode(JSON.stringify({ names, release: true })).length <= STASH_RELEASE_KEEPALIVE_MAX;
   let firstDone!: () => void;
