@@ -274,7 +274,7 @@ describe("reading packages from disk", () => {
       // The whole standard text plus a condition of its own is not MIT's terms.
       make("infer-modified", {}, { LICENSE: modified }),
     ];
-    const byName = Object.fromEntries(lic.readPackages(dirs).map((p: { name: string }) => [p.name, p]));
+    const byName = Object.fromEntries(lic.readPackages(dirs).map((p: { name: string; files: Array<{ body: string }> }) => [p.name, p]));
     expect(byName["infer-full"]).toMatchObject({ license: "MIT", class: "permitted" });
     expect(byName["infer-abridged"]).toMatchObject({ license: "UNKNOWN", class: "review" });
     expect(byName["infer-modified"]).toMatchObject({ license: "UNKNOWN", class: "review" });
