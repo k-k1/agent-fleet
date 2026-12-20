@@ -183,7 +183,12 @@ var loginPoll = agents.StagedPoll{
 		return ok && st.Authenticated
 	},
 	Detail:    func(*agents.Flow) string { return "Grok のサインインが完了しませんでした" },
-	Installed: statusProbe.Invalidate,
+	Installed: invalidateLoginStatus,
+}
+
+func invalidateLoginStatus() {
+	statusProbe.Invalidate()
+	modelCatalog.Invalidate()
 }
 
 // HandleStart opens a staged Grok device sign-in.
@@ -258,7 +263,7 @@ func HandleDisconnect(w http.ResponseWriter, r *http.Request) {
 	cmd := exec.CommandContext(ctx, bin(), disableAutoUpdate, "logout")
 	cmd.Env = cliEnv(Home())
 	err := cmd.Run()
-	statusProbe.Invalidate()
+	invalidateLoginStatus()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, "grok_logout_failed", "Grok からサインアウトできませんでした")
 		return
