@@ -199,7 +199,7 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		// Noted when it is out, so that a plan that came meanwhile counts, and before the terminal is
 		// given back, so that no chat key comes first. A stop for another pane than the launched one
 		// says nothing about its plan, as raw keys through /input do (holdForPlanKeys).
-		defer noteWaitingPlanKey(meta, boundedLookup(paneElsewhere(name, pane)), true)
+		defer noteWaitingPlanKey(meta, boundedLookup(paneElsewhere(name, pane)), true, false)
 		if err := sendNamedKeysGap(pane, plan.keys, plan.gap); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return

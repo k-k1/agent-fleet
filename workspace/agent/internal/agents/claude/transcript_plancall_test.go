@@ -237,3 +237,63 @@ func TestPlanCallStateLimits(t *testing.T) {
 		})
 	}
 }
+
+// A plan written again keeps its call id, so only the stamp of the call's record says whether a key
+// typed at 00:00:10 could have met it.
+func TestPlanCallWrittenAfter(t *testing.T) {
+	const (
+		user   = `{"type":"user","timestamp":"2026-12-18T00:00:00Z","message":{"content":"plan it"}}` + "\n"
+		before = `{"type":"assistant","timestamp":"2026-12-18T00:00:05.000Z","message":{"content":[{"type":"tool_use","id":"A","name":"ExitPlanMode"}]}}` + "\n"
+		after  = `{"type":"assistant","timestamp":"2026-12-18T00:00:20.000Z","message":{"content":[{"type":"tool_use","id":"A","name":"ExitPlanMode"}]}}` + "\n"
+		within = `{"type":"assistant","timestamp":"2026-12-18T00:00:10Z","message":{"content":[{"type":"tool_use","id":"A","name":"ExitPlanMode"}]}}` + "\n"
+		bare   = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"A","name":"ExitPlanMode"}]}}` + "\n"
+		other  = `{"type":"assistant","timestamp":"2026-12-18T00:00:20.000Z","message":{"content":[{"type":"tool_use","id":"B","name":"ExitPlanMode"}]}}` + "\n"
+	)
+	key := time.Date(2026, 12, 18, 0, 0, 10, 0, time.UTC)
+	for name, c := range map[string]struct {
+		files []string // newest first
+		id    string
+		want  bool
+	}{
+		"stamped after the key":           {[]string{user + after}, "A", true},
+		"stamped before the key":          {[]string{user + before}, "A", false},
+		"within the stamp's precision":    {[]string{user + within}, "A", false},
+		"written again later":             {[]string{user + before + after}, "A", false},
+		"unstamped":                       {[]string{user + bare}, "A", false},
+		"another call is later":           {[]string{user + other}, "A", false},
+		"no call":                         {[]string{user}, "A", false},
+		"no id":                           {[]string{user + after}, "", false},
+		"the earlier one in another file": {[]string{user + after, user + before}, "A", false},
+		"another file unreadable":         {[]string{user + after, "dir"}, "A", false},
+		"unfinished line":                 {[]string{user + after + `{"type"`}, "A", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+			now := time.Now()
+			for i, body := range c.files {
+				p := filepath.Join(cfg, "projects", string(rune('a'+i)), "sid.jsonl")
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if body == "dir" {
+					if err := os.Mkdir(p, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				mt := now.Add(-time.Duration(i) * time.Minute)
+				if err := os.Chtimes(p, mt, mt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := PlanCallWrittenAfter("sid", c.id, key); got != c.want {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
