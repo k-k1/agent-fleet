@@ -384,3 +384,107 @@ func TestSubagentLogsPersistsTheParentsViewImages(t *testing.T) {
 		t.Fatalf("the screenshot was not persisted by the first reader: %v", err)
 	}
 }
+
+// paddedMeta is a session_meta whose source and ordinal come after a long field, as codex's
+// base_instructions put them, so no fixed-size head of the line tells two versions apart.
+func paddedMeta(id, parent string, start int) []byte {
+	return []byte(`{"type":"session_meta","payload":{"id":"` + id + `","base_instructions":"` + strings.Repeat("x", 600) +
+		`","source":` + spawnSource(parent) + `,"subagent_history_start_ordinal":` + strconv.Itoa(start) + `}}`)
+}
+
+// A restore over the same path that changes only what comes after a long field is read again, even
+// when the file is the same size and keeps its inode.
+func TestReadSpawnMetaReadsAChangeBeyondTheHead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	spawnMetas.Range(func(k, _ any) bool { spawnMetas.Delete(k); return true })
+	p := putSubRollout(t, "2026-12-20T22-59-00", subChild, paddedMeta(subChild, subParent, 3))
+	if meta, ok := readSpawnMeta(p); !ok || meta.parent != subParent || meta.start != 3 {
+		t.Fatalf("first read = %+v ok=%t", meta, ok)
+	}
+	fi, _ := os.Stat(p)
+	body := append(paddedMeta(subChild, subOther, 5), '\n')
+	f, err := os.OpenFile(p, os.O_WRONLY, 0) // in place: the inode stays and the size does not change
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := f.Write(body)
+	f.Close()
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	later := fi.ModTime().Add(time.Second) // a restore stamps its own time
+	if err := os.Chtimes(p, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if meta, ok := readSpawnMeta(p); !ok || meta.parent != subOther || meta.start != 5 {
+		t.Fatalf("after the in-place restore: %+v ok=%t, want the new parent and ordinal", meta, ok)
+	}
+}
+
+// What cannot be read as a session_meta first line is an error, not a child with no boundary.
+func TestSubagentTurnsRefuseAFileWithoutItsFirstLine(t *testing.T) {
+	subagentFixture(t, true)
+	p := putSubRollout(t, "2026-12-20T22-57-48", subChild,
+		assistantSays("2026-12-20T13:57:50.000Z", "no meta"), tokens("2026-12-20T13:57:51.000Z", 500, 0, 50))
+	if turns, err := (agentImpl{}).SubagentTurns([]string{p}); err == nil {
+		t.Fatalf("a rollout without a session_meta was read as %d turns", len(turns))
+	}
+}
+
+// A path that was listed as a rollout and is a named pipe when the body is read does not hold the
+// usage read.
+func TestSubagentTurnsDoNotWaitOnANamedPipe(t *testing.T) {
+	subagentFixture(t, true)
+	fifo := filepath.Join(os.Getenv("HOME"), ".codex", "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(fifo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fifo = filepath.Join(fifo, "rollout-2026-12-20T22-57-48-"+subChild+".jsonl")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip("no named pipes here:", err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := agentImpl{}.SubagentTurns([]string{fifo}); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a named pipe was read as a rollout")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SubagentTurns blocked on a named pipe")
+	}
+}
+
+// A subagent created after the listing was taken but before the parent's stamp is not lost: the
+// sweep sees the listing changed and goes again, so what is memoized has the child.
+func TestSubagentLogsAreNotMemoizedFromAStaleListing(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	orig := rolloutGlob
+	t.Cleanup(func() { rolloutGlob = orig })
+	var late string
+	calls := 0
+	rolloutGlob = func(pattern string) ([]string, error) {
+		out, err := orig(pattern)
+		calls++
+		if calls == 3 && late == "" { // the first sweep's first listing is over: a child appears, the parent notes it
+			late = putSubRollout(t, "2026-12-20T22-59-10", "01a293c4-0000-7000-8000-000000000005",
+				metaLine("01a293c4-0000-7000-8000-000000000005", spawnSource(subParent), 0),
+				assistantSays("2026-12-20T13:59:11.000Z", "late"), tokens("2026-12-20T13:59:12.000Z", 10, 0, 1))
+			f, err := os.OpenFile(rolloutPath(subParent), os.O_APPEND|os.O_WRONLY, 0)
+			if err == nil {
+				f.Write(append(assistantSays("2026-12-20T13:59:13.000Z", "spawned another"), '\n'))
+				f.Close()
+			}
+		}
+		return out, err
+	}
+	got := agentImpl{}.SubagentLogs(m)
+	if !slices.ContainsFunc(got, func(g []string) bool { return g[0] == late }) || late == "" {
+		t.Fatalf("SubagentLogs = %v, want the child created during the sweep", got)
+	}
+	rolloutGlob = orig
+	if again := (agentImpl{}).SubagentLogs(m); len(again) != len(got) {
+		t.Fatalf("the memoized answer = %v, want %v", again, got)
+	}
+}

@@ -3,15 +3,18 @@ package codex
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -58,21 +61,20 @@ type spawnMeta struct {
 	start int
 }
 
-// spawnEntry is a remembered first line, valid while the file still starts with the same bytes.
-// The file's identity is not enough: a restore that overwrites a rollout in place keeps its inode,
-// and a deleted one's inode is reused at once.
+// spawnEntry is a remembered first line. While the file's identity, size and mtime are as they
+// were it is served as it is; once any differs (an append, or a restore over the path, which may
+// keep the inode) the whole first line is read again and compared by hash before it is trusted.
 type spawnEntry struct {
 	meta spawnMeta
-	head []byte // the first bytes of the line, at most spawnHeadLen
+	fi   os.FileInfo
+	sum  [sha256.Size]byte // of the first line
 }
-
-const spawnHeadLen = 256
 
 var spawnMetas sync.Map // rollout path -> spawnEntry; only a complete first line is stored
 
 type childSweep struct {
 	at     time.Time
-	stamps map[string]string // rollout path -> size and mtime when the sweep ran
+	stamps map[string]string // rollout path -> size and mtime when the sweep was taken
 	paths  []string
 }
 
@@ -130,8 +132,7 @@ func (agentImpl) SubagentTurns(paths []string) ([]transcript.Turn, error) {
 }
 
 func readChildTurns(p string) ([]transcript.Turn, error) {
-	meta, _ := readSpawnMeta(p)
-	f, err := os.Open(p)
+	f, err := openRegular(p)
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +140,7 @@ func readChildTurns(p string) ([]transcript.Turn, error) {
 	rp := newRolloutParser()
 	r := bufio.NewReaderSize(f, 256<<10)
 	var readErr error
+	start := 0
 	for idx := 0; ; {
 		ln, err := r.ReadBytes('\n')
 		if err != nil {
@@ -150,7 +152,16 @@ func readChildTurns(p string) ([]transcript.Turn, error) {
 		if ln = bytes.TrimSpace(ln); len(ln) == 0 {
 			continue
 		}
-		if idx < meta.start {
+		if idx == 0 {
+			// The boundary comes from the same read as the body, so a failure to read the first
+			// line cannot leave the copied history counted.
+			meta, ok := parseSpawnMeta(ln)
+			if !ok {
+				return nil, errors.New("codex subagent rollout has no session_meta first line: " + filepath.Base(p))
+			}
+			start = meta.start
+		}
+		if idx < start {
 			ln = []byte("{}")
 		}
 		rp.feed(ln)
@@ -162,6 +173,21 @@ func readChildTurns(p string) ([]transcript.Turn, error) {
 		turns[i].AnchorID = fmt.Sprintf("L%d", turns[i].Idx)
 	}
 	return turns, readErr
+}
+
+// openRegular opens a rollout without following a link and without waiting for a writer, and
+// refuses anything but a regular file. The check is on the opened descriptor, so a path that was
+// a file when it was listed and a named pipe when it is opened cannot hold the usage read.
+func openRegular(p string) (*os.File, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("not a regular file: " + filepath.Base(p))
+	}
+	return f, nil
 }
 
 // spawnedAgent reports whether the parent's rollout ever called spawn_agent, so a session that
@@ -207,6 +233,11 @@ func (s childSweep) current() bool {
 // childRollouts lists the rollout of every descendant of parentID, oldest name first. Only
 // regular files created no earlier than a day before the parent are opened. When one thread id
 // has more than one file, the newest wins, the way rolloutPath picks a parent's.
+//
+// A sweep is memoized only when nothing it could have missed happened while it ran: the parent's
+// rollout and the listing are read before the files are, and the listing is taken again after the
+// stamps; a subagent created in between shows up in the second listing, one created later is an
+// append to a rollout whose stamp was taken before. Otherwise the answer is returned but not kept.
 func childRollouts(parentID, parentPath string) []string {
 	root := filepath.Join(paths.HomeDir(), ".codex", "sessions")
 	key := root + "\x00" + parentID
@@ -217,25 +248,59 @@ func childRollouts(parentID, parentPath string) []string {
 		return s.paths
 	}
 
-	all, err := rolloutGlob(filepath.Join(root, "*", "*", "*", "rollout-*.jsonl"))
-	if err != nil {
-		return nil
-	}
 	since := ""
+	var from time.Time
 	if at, err := time.Parse(stampLayout, rolloutStamp(parentPath)); err == nil {
-		since = at.Add(-startedWithin).Format(stampLayout)
+		from = at.Add(-startedWithin)
+		since = from.Format(stampLayout)
 	}
-	// Stamps are taken before the files are read, so an append after that reads as a change.
-	stamps := map[string]string{parentPath: fileStamp(parentPath)}
+	var out []string
+	for range 3 {
+		stamps := map[string]string{parentPath: fileStamp(parentPath)}
+		listed := listRollouts(root, from)
+		out = descendants(parentID, parentPath, since, listed, stamps)
+		if slices.Equal(listed, listRollouts(root, from)) {
+			childSweepsMu.Lock()
+			childSweeps[key] = childSweep{at: time.Now(), stamps: stamps, paths: out}
+			childSweepsMu.Unlock()
+			return out
+		}
+	}
+	return out
+}
+
+// listRollouts lists the rollouts of the date directories from the day of from on (all of them
+// when from is zero), sorted.
+func listRollouts(root string, from time.Time) []string {
+	var all []string
+	if from.IsZero() {
+		all, _ = rolloutGlob(filepath.Join(root, "*", "*", "*", "rollout-*.jsonl"))
+	} else {
+		day := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC)
+		end := time.Now().AddDate(0, 0, 2)
+		for ; day.Before(end); day = day.AddDate(0, 0, 1) {
+			files, _ := rolloutGlob(filepath.Join(root, day.Format("2006"), day.Format("01"), day.Format("02"), "rollout-*.jsonl"))
+			all = append(all, files...)
+		}
+	}
+	sort.Strings(all)
+	return all
+}
+
+// descendants walks the parent→child links of the listed rollouts from parentID. The stamp of
+// every file found is taken before its first line is read.
+func descendants(parentID, parentPath, since string, listed []string, stamps map[string]string) []string {
 	type kid struct {
-		path string
-		mod  time.Time
+		path  string
+		mod   time.Time
+		stamp string
 	}
 	byParent := map[string]map[string]kid{} // parent thread id -> child thread id -> newest file
-	for _, p := range all {
+	for _, p := range listed {
 		if p == parentPath || rolloutStamp(p) < since {
 			continue
 		}
+		stamp := fileStamp(p)
 		meta, ok := readSpawnMeta(p)
 		if !ok || meta.parent == "" {
 			continue
@@ -252,7 +317,7 @@ func childRollouts(parentID, parentPath string) []string {
 			byParent[meta.parent] = map[string]kid{}
 		}
 		if old, dup := byParent[meta.parent][child]; !dup || mod.After(old.mod) {
-			byParent[meta.parent][child] = kid{p, mod}
+			byParent[meta.parent][child] = kid{p, mod, stamp}
 		}
 	}
 	var out []string
@@ -267,15 +332,11 @@ func childRollouts(parentID, parentPath string) []string {
 			}
 			seen[child] = true
 			out = append(out, k.path)
-			stamps[k.path] = fileStamp(k.path)
+			stamps[k.path] = k.stamp
 			queue = append(queue, child)
 		}
 	}
 	sort.Strings(out)
-
-	childSweepsMu.Lock()
-	childSweeps[key] = childSweep{at: time.Now(), stamps: stamps, paths: out}
-	childSweepsMu.Unlock()
 	return out
 }
 
@@ -302,21 +363,21 @@ func threadIDOfRollout(p string) string {
 }
 
 // readSpawnMeta reads the first line of a rollout. ok is false when the path is not a regular
-// file (a named pipe with no writer would block the open for good), or the line is not there
-// yet (codex is still creating the file) or not a session_meta; nothing is remembered then.
+// file (see openRegular), or the line is not there yet (codex is still creating the file) or not
+// a session_meta; nothing is remembered then.
 func readSpawnMeta(p string) (spawnMeta, bool) {
-	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
-		return spawnMeta{}, false
-	}
-	f, err := os.Open(p)
+	f, err := openRegular(p)
 	if err != nil {
 		return spawnMeta{}, false
 	}
 	defer f.Close()
-	if v, ok := spawnMetas.Load(p); ok {
-		e := v.(spawnEntry)
-		head := make([]byte, len(e.head))
-		if n, _ := f.ReadAt(head, 0); n == len(head) && bytes.Equal(head, e.head) {
+	fi, err := f.Stat()
+	if err != nil {
+		return spawnMeta{}, false
+	}
+	cached, have := spawnMetas.Load(p)
+	if have {
+		if e := cached.(spawnEntry); sameStat(e.fi, fi) {
 			return e.meta, true
 		}
 	}
@@ -324,6 +385,28 @@ func readSpawnMeta(p string) (spawnMeta, bool) {
 	if err != nil {
 		return spawnMeta{}, false // no newline yet: the line may be partial
 	}
+	line = bytes.TrimSpace(line)
+	sum := sha256.Sum256(line)
+	if have {
+		if e := cached.(spawnEntry); e.sum == sum {
+			spawnMetas.Store(p, spawnEntry{meta: e.meta, fi: fi, sum: sum})
+			return e.meta, true
+		}
+	}
+	meta, ok := parseSpawnMeta(line)
+	if !ok {
+		return spawnMeta{}, false
+	}
+	spawnMetas.Store(p, spawnEntry{meta: meta, fi: fi, sum: sum})
+	return meta, true
+}
+
+func sameStat(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// parseSpawnMeta reads a session_meta line.
+func parseSpawnMeta(line []byte) (spawnMeta, bool) {
 	var ev struct {
 		Type    string `json:"type"`
 		Payload struct {
@@ -331,7 +414,7 @@ func readSpawnMeta(p string) (spawnMeta, bool) {
 			Source json.RawMessage `json:"source"`
 		} `json:"payload"`
 	}
-	if json.Unmarshal(bytes.TrimSpace(line), &ev) != nil || ev.Type != "session_meta" {
+	if json.Unmarshal(line, &ev) != nil || ev.Type != "session_meta" {
 		return spawnMeta{}, false
 	}
 	// source is the string "vscode" / "cli" for a top-level thread and an object for a subagent.
@@ -347,6 +430,5 @@ func readSpawnMeta(p string) (spawnMeta, bool) {
 	if ev.Payload.Start != nil {
 		meta.start = *ev.Payload.Start
 	}
-	spawnMetas.Store(p, spawnEntry{meta: meta, head: bytes.Clone(line[:min(len(line), spawnHeadLen)])})
 	return meta, true
 }
