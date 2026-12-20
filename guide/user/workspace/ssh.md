@@ -28,7 +28,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 
 ## Step by step
 
-1. **Install the helper.** Copy the install command from the Console (Settings → Outside access → Workspace SSH → "**Install the helper**"; it picks the macOS / Linux or the Windows tab for the computer you are on, and you can switch), and run it in a terminal on macOS or Linux, or in PowerShell on Windows. Run it on the computer you sit at, not in a remote shell. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`).
+1. **Install the helper.** Copy the install command from the Console (Settings → Outside access → Workspace SSH → "**Install the helper**"; it picks the macOS / Linux or the Windows (PowerShell) tab for the computer you are on, and you can switch), and run it in a terminal on macOS or Linux, in PowerShell on Windows, or in a WSL terminal (see the paragraph on WSL below). Run it on the computer you sit at, not in a remote shell. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`).
 
    If the installer says the install folder is not on your `PATH`, it prints how to use the helper in the current window right away (`$env:Path += …` in PowerShell, `export PATH=…` in a shell) and how to add the folder for good, and its `Next:` line then names the helper by its full path. To add it for good, follow what it prints, then open a new terminal.
 
@@ -40,9 +40,11 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 
    **On Windows,** Microsoft Defender may block the helper from starting: `af-ssh-helper version` fails with `Access is denied`, and the installer says the file "was installed but could not be started". The helper is not yet signed with a Windows code-signing certificate, and an attack surface reduction rule blocks programs that have no established reputation. Add the install folder to the rule's exclusions as described in [Fix a Workspace SSH connection that fails](../troubleshooting/ssh.md#installing-on-windows). On a PC that your organization manages, ask your administrator to do it.
 
+   **On Windows with WSL,** pick the **macOS / Linux** tab and run both commands in the WSL terminal, not in PowerShell: the helper then lives in the WSL home (`~/.local/bin`), and `af-ssh-helper config --write` writes the block to the WSL `~/.ssh/config`. WSL usually has no `xdg-open`, so `login` says it could not open a browser and prints the approval address; open that address in your Windows browser. The approval comes back to `127.0.0.1:<port>`, which reaches the helper in WSL. Use `ssh af-workspace` from inside WSL. Not checked: a Windows-side client such as VS Code Remote-SSH running on Windows. It reads the Windows user's SSH configuration, not the one in WSL, so it would not see that block.
+
 2. **Start your workspace** in the Console and wait until it is running. A workspace that has never been started has no SSH host key yet, so step 4 needs it to have run once.
 
-3. **Sign in this computer.** The Console shows this command too, in its own box under the install command, with its own copy button (the same macOS / Linux or Windows tab drives both boxes). It names the helper by its path in the install folder, so it works even when that folder is not on your `PATH`, and it has your Console's address in it. In a shell where `af-ssh-helper` is on your `PATH`, this is the same command:
+3. **Sign in this computer.** The Console shows this command too, in its own box under the install command, with its own copy button (the same macOS / Linux or Windows (PowerShell) tab drives both boxes). It names the helper by its path in the install folder, so it works even when that folder is not on your `PATH`, and it has your Console's address in it. In a shell where `af-ssh-helper` is on your `PATH`, this is the same command:
 
    ```
    af-ssh-helper login https://af.example.com

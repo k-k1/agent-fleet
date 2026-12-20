@@ -66,6 +66,7 @@ export function SshInstallHelper() {
           </button>
         ))}
       </div>
+      <p className="muted ds-note">{tr("tokens.ssh_install_wsl")}</p>
       <textarea
         {...NO_AUTOFILL}
         className="ssh-install-cmd"

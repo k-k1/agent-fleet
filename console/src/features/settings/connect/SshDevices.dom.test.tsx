@@ -198,7 +198,7 @@ describe("Install the helper", () => {
     platform("MacIntel");
     await mount();
     expect(helperApi).toHaveBeenCalledWith("api/ssh/helper");
-    expect(tabs().map((t) => t.textContent)).toEqual(["macOS / Linux", "Windows"]);
+    expect(tabs().map((t) => t.textContent)).toEqual(["macOS / Linux", "Windows (PowerShell)"]);
     expect(selected()).toEqual(["macOS / Linux"]);
     expect(box().value).toBe(UNIX);
     expect(box().readOnly).toBe(true);
@@ -206,11 +206,28 @@ describe("Install the helper", () => {
   it("preselects Windows on a Windows browser, and a click switches the command", async () => {
     platform("Win32");
     await mount();
-    expect(selected()).toEqual(["Windows"]);
+    expect(selected()).toEqual(["Windows (PowerShell)"]);
     expect(box().value).toBe(WINDOWS);
     await click(tabs()[0]!);
     expect(selected()).toEqual(["macOS / Linux"]);
     expect(box().value).toBe(UNIX);
+  });
+  it("tells WSL users to pick macOS / Linux and to open the printed address in the Windows browser, in both languages", async () => {
+    platform("Win32");
+    await mount();
+    expect(host.textContent).toContain("Using WSL on Windows? Pick macOS / Linux and run the commands in your WSL terminal.");
+    expect(host.textContent).toContain("open the address it prints in your Windows browser");
+    // The line sits between the tabs and the install box, so it is read before the command.
+    const note = Array.from(host.querySelectorAll("p")).find((p) => p.textContent!.startsWith("Using WSL"))!;
+    expect(note.previousElementSibling!.getAttribute("role")).toBe("tablist");
+    expect(note.nextElementSibling).toBe(box());
+    act(() => root.unmount());
+    root = createRoot(host);
+    setLocale("ja");
+    await mount();
+    expect(host.textContent).toContain("Windows で WSL を使っているときは、macOS / Linux のタブを選び");
+    expect(host.textContent).toContain("Windows のブラウザーで開いてください");
+    expect(tabs().map((t) => t.textContent)).toEqual(["macOS / Linux", "Windows (PowerShell)"]);
   });
   it("falls back to macOS/Linux when the browser names no platform", async () => {
     platform("");
