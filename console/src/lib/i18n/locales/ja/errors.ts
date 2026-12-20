@@ -389,6 +389,11 @@ export const errors = {
   "err.opencode_unsupported": "opencode が見つかりません（イメージが古い可能性があります）",
   "err.kiro_unsupported": "kiro-cli が見つかりません（未導入の可能性があります）",
   "err.cursor_unsupported": "cursor-agent が見つかりません（イメージが古い可能性があります）",
+  "err.grok_unsupported": "このワークスペースには Grok Build がインストールされていません",
+  "err.grok_login_start_failed": "Grok Build のサインインを開始できませんでした",
+  "err.grok_login_no_url": "Grok Build がサインイン URL を返しませんでした",
+  "err.grok_login_interrupted": "切断操作で Grok Build のサインインが取り消されました",
+  "err.grok_logout_failed": "Grok Build からサインアウトできませんでした",
   "err.muse_unsupported": "Muse Code が見つかりません（未導入の可能性があります）",
   // muse のサインインは端末を持たない子プロセスで走るので pty_failed ではない（ADR 0095 決定 9）。
   "err.spawn_failed": "エージェントの CLI を起動できませんでした",
