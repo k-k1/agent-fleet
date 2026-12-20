@@ -653,8 +653,9 @@ func TestCodexCompactHooksMarkWithoutTouchingState(t *testing.T) {
 	}
 }
 
-// #6452: codex's prompt and Stop hooks record the turn they belong to, so a prompt after an Esc
-// (which fires no Stop) is a new turn start. A subagent's hook names no turn of the session.
+// #6452: codex's prompt hook records the turn it opens, so a prompt after an Esc (which fires no
+// Stop) is a new turn start. A subagent's hook names no turn of the session, and Stop records no
+// id, which the claude-only pane ledger would read as claude's (claude.PaneMayReopen).
 func TestCodexHooksRecordTheirTurn(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const slot = "slot-codex-turn"
@@ -674,9 +675,19 @@ func TestCodexHooksRecordTheirTurn(t *testing.T) {
 	if status.LastTurnStart(slot) == first {
 		t.Fatal("the prompt after an interrupted turn recorded no turn start")
 	}
+	second := status.LastTurnStart(slot)
+	// A subagent's hook that read the record before t2's prompt hook wrote it: the turn it
+	// writes under is the record's at the write, not t1.
+	feedCodexStatusHook(t, "working", slot, `{`+sess+`,"turn_id":"sub","agent_id":"a1","hook_event_name":"UserPromptSubmit"}`)
+	if st, _ := status.Read(slot); st.PromptID != "t2" || status.LastTurnStart(slot) != second {
+		t.Fatalf("a subagent's hook moved the turn: %+v", st)
+	}
 	feedCodexStatusHook(t, "idle", slot, `{`+sess+`,"turn_id":"t2","hook_event_name":"Stop"}`)
-	if st, _ := status.Read(slot); st.State != "idle" || !st.TurnEnd || st.PromptID != "t2" {
-		t.Fatalf("Stop record = %+v, want the end of t2", st)
+	if st, _ := status.Read(slot); st.State != "idle" || !st.TurnEnd || st.PromptID != "" {
+		t.Fatalf("Stop record = %+v, want an end with no prompt id", st)
+	}
+	if !claude.PaneMayReopen(slot) {
+		t.Fatal("a codex end closed the turn for the claude pane ledger")
 	}
 }
 

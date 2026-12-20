@@ -80,7 +80,10 @@ type SessionStatus struct {
 	// (TurnEnd). It is the turn ledger the pane reverse-heal consults (claude.PaneMayReopen):
 	// a turn the Stop hook closed must not be reopened by the spinner claude keeps drawing
 	// while that hook runs. Empty on a record written by an older agent, by a heal, or by a
-	// kind without hooks — all of which read as "no ledger", i.e. the pane decides.
+	// kind without hooks — all of which read as "no ledger", i.e. the pane decides. A write
+	// inside a running turn that names no prompt keeps the turn's (keepTurnPrompt). Codex's
+	// prompt hook records its turn_id here; its Stop records none, so the claude-only ledger
+	// never reads a codex end.
 	PromptID string `json:"promptId,omitempty"`
 	// InputNotDelivered marks an idle written because the input of the turn that stood "working"
 	// never reached the kind's source within its window (PersistInputNotDelivered). It is NOT a
@@ -509,6 +512,7 @@ func TurnMarkOf(sid string) (string, bool) {
 }
 
 func persistLocked(sid string, s SessionStatus) string {
+	s = keepTurnPrompt(sid, s)
 	s.TS = time.Now().Format(time.RFC3339)
 	s.Rev = newRev()
 	noteFirstTurnWrite(sid, s)
@@ -516,6 +520,24 @@ func persistLocked(sid string, s SessionStatus) string {
 	write(sid, s)
 	return s.Rev
 }
+
+// keepTurnPrompt gives a write inside a running turn that names no prompt (a sender's optimistic
+// working, a dialog, a subagent's hook) the prompt id of the turn the record names, under the
+// lock its caller holds. Without it the next prompt's id is compared with nothing: a turn
+// interrupted without a Stop (codex on Esc) then reads as running on, the next turn records no
+// start, and its end is taken for the old one's (status.PersistWorkingSince, #6452). An idle (an
+// end included) and a driver's own turn start are left as they are, and an idle passes nothing on.
+func keepTurnPrompt(sid string, s SessionStatus) SessionStatus {
+	if s.PromptID != "" || s.turnStart || !inTurn(s.State) {
+		return s
+	}
+	if prev, ok := Read(sid); ok && inTurn(prev.State) {
+		s.PromptID = prev.PromptID
+	}
+	return s
+}
+
+func inTurn(state string) bool { return state == "working" || ModalState(state) }
 
 // newRev mints the identity of one write of the record (see SessionStatus.Rev). Not crypto:
 // it only has to differ from the previous write's value, including one made by another

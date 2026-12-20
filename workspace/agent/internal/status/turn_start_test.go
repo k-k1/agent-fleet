@@ -127,8 +127,8 @@ func TestLegacyTurnStartIsUnconfirmed(t *testing.T) {
 }
 
 // #6452: a turn interrupted without a Stop leaves its working behind, and the sender's optimistic
-// working replaces the hook's prompt id. The next prompt's id is still told apart from the open
-// turn's, and a hook of the open turn under its own id is still the same turn.
+// working names no prompt. It keeps the open turn's, so the next prompt's id is still told apart
+// from it, and a hook of the open turn under its own id is still the same turn.
 func TestTurnStartComparesWithTheOpenTurnsPrompt(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "ts-open-prompt"
@@ -148,5 +148,43 @@ func TestTurnStartComparesWithTheOpenTurnsPrompt(t *testing.T) {
 	PersistOpen(sid, "working", "T2")
 	if LastTurnStart(sid) == first {
 		t.Fatal("a new prompt after an optimistic write over a stale working recorded no start")
+	}
+}
+
+// #6452: a write inside a running turn that names no prompt keeps the turn's; an idle, an end and
+// a driver's own start do not, and nothing is carried out of an idle.
+func TestWriteInsideATurnKeepsItsPrompt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-keep-prompt"
+	prompt := func() string { st, _ := Read(sid); return st.PromptID }
+	PersistOpen(sid, "working", "P1")
+	start := LastTurnStart(sid)
+	time.Sleep(5 * time.Millisecond)
+	Persist(sid, "permission")
+	if prompt() != "P1" {
+		t.Fatalf("a dialog dropped the turn's prompt: %q", prompt())
+	}
+	PersistHeartbeat(sid, "working", "P1") // the answer, the same turn
+	if LastTurnStart(sid) != start {
+		t.Fatal("the answer to a dialog moved the start")
+	}
+	Persist(sid, "idle")
+	if prompt() != "" {
+		t.Fatalf("an idle kept the prompt: %q", prompt())
+	}
+	PersistOpen(sid, "working", "P1")
+	PersistTurnEnd(sid, "idle")
+	if prompt() != "" {
+		t.Fatalf("an end with no id took the turn's: %q", prompt())
+	}
+	PersistTurnEndFor(sid, "idle", "", "P1")
+	PersistRev(sid, "working")
+	if prompt() != "" {
+		t.Fatalf("a working after an idle took the ended turn's prompt: %q", prompt())
+	}
+	PersistOpen(sid, "working", "P2")
+	PersistTurnStart(sid, "input-1")
+	if prompt() != "" {
+		t.Fatalf("a driver's start took the earlier turn's prompt: %q", prompt())
 	}
 }
