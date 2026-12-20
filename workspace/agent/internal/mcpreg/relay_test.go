@@ -159,6 +159,43 @@ func newRelayEnv(t *testing.T, up *upstream) *relayEnv {
 	return &relayEnv{t: t, up: up, as: as, base: strings.TrimSuffix(base, relayPathPrefix), key: key, stop: stop}
 }
 
+// refuseUpstream makes every dial to the registered server fail before any byte is written. It
+// points the server and its grant at port 0, which no listener can own, so the refusal cannot
+// depend on a port that was freed and may have been taken by another listener in the meantime
+// (closing the httptest server and dialling its old port did: 200 from a stranger). Linux
+// answers connection refused; other systems fail the dial some other way, which is the same
+// to the relay.
+func (e *relayEnv) refuseUpstream() {
+	e.t.Helper()
+	const dead = "http://127.0.0.1:0/mcp?tenant=a"
+	if err := secrets.Update(func(s *secrets.Data) error {
+		for i := range s.MCP {
+			if s.MCP[i].ID == relayTestID {
+				s.MCP[i].URL = dead
+			}
+		}
+		for i := range s.MCPOAuth {
+			if s.MCPOAuth[i].ServerID == relayTestID {
+				s.MCPOAuth[i].Resource = dead
+			}
+		}
+		return nil
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// wantUnreachable fails unless the relay answered 502 "could not be reached", the answer to a
+// failed dial. An earlier rejection of the registered URL would also leave the counters and the
+// log empty, so the tests that call refuseUpstream check it to be sure the dial was made.
+func wantUnreachable(t *testing.T, resp *http.Response) {
+	t.Helper()
+	body := readAll(t, resp)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "the MCP server could not be reached") {
+		t.Fatalf("want 502 could not be reached, got %d: %s", resp.StatusCode, body)
+	}
+}
+
 // do sends a request to the relay as a CLI would: the relay key, plus whatever hdr adds.
 func (e *relayEnv) do(method, path string, body io.Reader, hdr map[string]string) *http.Response {
 	e.t.Helper()

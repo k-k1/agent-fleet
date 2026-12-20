@@ -169,8 +169,8 @@ func TestRelayLogsEachCountedToolCallWithItsOutcome(t *testing.T) {
 func TestRelayDoesNotLogACallThatWasNotSent(t *testing.T) {
 	up := newUpstream(t, toolAnswers)
 	e := newRelayEnv(t, up)
-	up.srv.Close() // connection refused: released, not counted
-	readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "ok")), nil))
+	e.refuseUpstream() // connection refused: released, not counted
+	wantUnreachable(t, e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "ok")), nil))
 	time.Sleep(50 * time.Millisecond)
 	if rows := readLogRows(t, openDate(t)); len(rows) != 0 {
 		t.Fatalf("a released call was logged: %+v", rows)

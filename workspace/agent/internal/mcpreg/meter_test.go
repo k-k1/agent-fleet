@@ -401,12 +401,8 @@ func TestRelayMetersARetriedCallOnce(t *testing.T) {
 func TestRelayReleasesACallNeverWritten(t *testing.T) {
 	up := newUpstream(t, okFor("tok-initial"))
 	e := newRelayEnv(t, up)
-	up.srv.Close() // connection refused: no byte of the call was written
-	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil)
-	readAll(t, resp)
-	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("status %d", resp.StatusCode)
-	}
+	e.refuseUpstream() // connection refused: no byte of the call was written
+	wantUnreachable(t, e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil))
 	if dd := relayMeterDef(t); dd.Sent != 0 || len(dd.Open) != 0 {
 		t.Fatalf("a call never written is released: %+v", dd)
 	}
@@ -822,10 +818,9 @@ func TestRelayDoesNotCountAnUnclassifiablePOSTNeverSent(t *testing.T) {
 func TestRelayDoesNotCountAnUnclassifiablePOSTRefusedByTheServer(t *testing.T) {
 	up := newUpstream(t, okFor("tok-initial"))
 	e := newRelayEnv(t, up)
-	up.srv.Close()
-	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(`[`+toolCallBody(1, "x")+`]`), nil)
-	readAll(t, resp)
-	if dd := relayMeterDef(t); dd.Unclassifiable != 0 || dd.Partial {
+	e.refuseUpstream()
+	wantUnreachable(t, e.do(http.MethodPost, relayPath(), strings.NewReader(`[`+toolCallBody(1, "x")+`]`), nil))
+	if dd := relayMeterDef(t); dd.Unclassifiable != 0 || dd.Partial || len(dd.Open) != 0 {
 		t.Fatalf("a POST whose connection was refused changed the counters: %+v", dd)
 	}
 }
