@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -797,5 +798,118 @@ func TestStoppedTTLArchiveSparesASessionStartedMeanwhile(t *testing.T) {
 	UpdateSessionMeta(m.Name, func(cur *session.Meta) bool { cur.StoppedAt = ""; return true })
 	if cur, wrote := archiveExpiredStopped(m.Name, m.StoppedAt, time.Now()); wrote || cur.Archived {
 		t.Error("archived a session that was started meanwhile")
+	}
+}
+
+// failEpisodeRemoval makes every unlink of an episode file fail until the returned func is called.
+func failEpisodeRemoval(t *testing.T) (heal func()) {
+	t.Helper()
+	orig := removeEpisode
+	removeEpisode = func(string) error { return errors.New("unlink: input/output error") }
+	t.Cleanup(func() { removeEpisode = orig })
+	return func() { removeEpisode = orig }
+}
+
+// An archive whose episode file cannot be unlinked closes the episode in place: a restore before
+// the sweep's retry succeeds must show no resume time, and the restored session must book nothing.
+func TestArchiveClosesAnEpisodeThatCannotBeRemoved(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlarc20")
+	heal := failEpisodeRemoval(t)
+	if err := ArchiveSession(m); err != nil {
+		t.Fatal(err)
+	}
+	assertDeleted(t, f, "sch_live", "sch_old")
+	st, has := RateLimitStates.Read(m.Name)
+	if !has || st.ScheduleID != "" || st.MovedFrom != "" || st.ResumeAt != "" {
+		t.Fatalf("episode = %+v (%v), want one closed in place", st, has)
+	}
+	if !episodeStale(st, now) {
+		t.Error("the closed episode is not stale")
+	}
+
+	// A sweep that still cannot unlink keeps it closed.
+	rateLimitTick(now.Add(time.Minute))
+	if st, _ := RateLimitStates.Read(m.Name); st != closedEpisode {
+		t.Fatalf("episode after a failed retry = %+v", st)
+	}
+
+	// Restored before the unlink works again.
+	if w := callHandler(HandleRestoreSession, http.MethodPost, m.Name, ""); w.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", w.Code, w.Body)
+	}
+	cur, _ := session.ReadMeta(m.Name)
+	if _, state := currentRateLimitEpisode(cur, now.Add(2*time.Minute)); state != "" {
+		t.Errorf("the restored session's row shows state %q from the closed episode", state)
+	}
+	if fleetLimitEpisode(m.Name, now.Add(2*time.Minute)) != "" {
+		t.Error("the restored session still has a limit episode in the fleet view")
+	}
+	rateLimitTick(now.Add(2 * time.Minute))
+	if f.scheduled != 0 {
+		t.Errorf("booked %d resume(s) for the restored session", f.scheduled)
+	}
+	assertDeleted(t, f, "sch_live", "sch_old")
+
+	// Once the unlink works, the sweep removes it.
+	heal()
+	rateLimitTick(now.Add(3 * time.Minute))
+	if _, has := RateLimitStates.Read(m.Name); has {
+		t.Error("the closed episode survived a sweep that could remove it")
+	}
+}
+
+// The sweep removes a closed episode of a session still on the shelf once the unlink works.
+func TestSweepRemovesAClosedEpisodeOfAnArchivedSession(t *testing.T) {
+	_, m, now := archiveRLEnv(t, "rlarc21")
+	heal := failEpisodeRemoval(t)
+	if err := ArchiveSession(m); err != nil {
+		t.Fatal(err)
+	}
+	if st, has := RateLimitStates.Read(m.Name); !has || st != closedEpisode {
+		t.Fatalf("episode = %+v (%v), want it closed in place before the unlink heals", st, has)
+	}
+	heal()
+	rateLimitTick(now.Add(time.Minute))
+	if _, has := RateLimitStates.Read(m.Name); has {
+		t.Error("the closed episode of an archived session was not removed")
+	}
+}
+
+// A closed episode left on a restored session does not stand in the way of a real new limit: it
+// is stale, so the next limit opens an episode of its own and books its own resume.
+func TestClosedEpisodeDoesNotBlockANewLimit(t *testing.T) {
+	f, m, now := archiveRLEnvOf(t, session.Meta{Name: "rlarc22", Kind: session.KindCodex, Driver: session.DriverManaged})
+	failEpisodeRemoval(t)
+	if err := ArchiveSession(m); err != nil {
+		t.Fatal(err)
+	}
+	if w := callHandler(HandleRestoreSession, http.MethodPost, m.Name, ""); w.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", w.Code, w.Body)
+	}
+	if st, has := RateLimitStates.Read(m.Name); !has || st != closedEpisode {
+		t.Fatalf("episode = %+v (%v), want the closed one", st, has)
+	}
+	f.deleted = nil
+	f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(3*time.Hour)
+	cur, _ := session.ReadMeta(m.Name)
+	rateLimitRecover(cur, stateOf(t, m.Name), now.Add(time.Minute), false, agents.LimitWindow)
+	st := stateOf(t, m.Name)
+	if f.scheduled != 1 || st.ScheduleID != "sch_test" || st.At == "" {
+		t.Fatalf("scheduled=%d episode=%+v, want a new episode with its own booking", f.scheduled, st)
+	}
+}
+
+// A closed episode is not evidence that the session was cut off by a limit: a move's snapshot of
+// a stopped session that has one does not say so to its successor.
+func TestMoveSnapshotIgnoresAClosedEpisode(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlarc23")
+	if in := readMoveSource(m); !in.CutOffByLimit {
+		t.Fatal("an open episode no longer marks the move source as cut off by the limit")
+	}
+	if err := RateLimitStates.Write(m.Name, closedEpisode); err != nil {
+		t.Fatal(err)
+	}
+	if in := readMoveSource(m); in.CutOffByLimit {
+		t.Error("a closed episode marks the move source as cut off by the limit")
 	}
 }

@@ -912,9 +912,15 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// (tui), /plan-respond (plan) or /respond (managed). See promptBlocker.
 	// A send that waited reads it in lastLook instead, bounded: unbounded here, under the lock, it
 	// would keep a stop out.
+	// The plan pending as the look starts, and again after it when there was none: a /messages
+	// poll can sweep the plan this look passes before a read after it (dialogBeforeEnter).
+	plan := pendingPlanOf(name)
 	st := ""
 	if !boot.waited {
-		st = promptBlocker(name)
+		st = guardBlocker(name)
+	}
+	if plan == "" {
+		plan = pendingPlanOf(name)
 	}
 	if st != "" {
 		blockedKind := ""
@@ -931,7 +937,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			return typedSend{}, false
 		}
 		if observe := normalizedTerminalTraits(meta.Kind).ObserveSubmit; observe != nil {
-			return typedSend{}, submitObservedClaudePrompt(ctx, w, meta, pane, prompt, observe)
+			return typedSend{}, submitObservedClaudePrompt(ctx, w, meta, pane, prompt, plan, observe)
 		}
 	}
 	// Use the same type-and-submit primitive as server-side initial prompts. In
@@ -944,10 +950,21 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	var guard func() error
 	if gated {
 		// The last look, at the pane the keys go to. A boot that outlasted the wait is refused
-		// here: typed into, it would lose the prompt and leave the session "working".
-		guard = func() error { return boot.lastLook(ctx, stops) }
+		// here: typed into, it would lose the prompt and leave the session "working". It reads the
+		// pending dialog again, so it takes the plan again as the look above does.
+		guard = func() error {
+			p := pendingPlanOf(name)
+			if err := boot.lastLook(ctx, stops); err != nil {
+				return err
+			}
+			if p == "" {
+				p = pendingPlanOf(name)
+			}
+			plan = p
+			return nil
+		}
 	}
-	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
+	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane, plan) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
@@ -1069,8 +1086,12 @@ func rememberCodexTUIMode(name, prompt string, keys []string) {
 // as a plain Go call (no HTTP round trip) for server-side orchestration (e.g.
 // disconnectRemoteControl's /remote-control, deliverInitialPrompt's launch task).
 func typeLineAndSubmit(name, pane, text string) error {
-	return typeLineAndSubmitGuarded(name, pane, text, nil)
+	return typeLineAndSubmitGuarded(name, pane, text, nil, nil)
 }
+
+// submitPause is typeLineAndSubmitGuarded's wait between the text and the Enter. A test seam: a
+// dialog can be opened inside it.
+var submitPause = time.Sleep
 
 // typeLineAndSubmitGuarded is typeLineAndSubmit with typePromptText's guard: the last look before
 // the text goes out, after every wait on the way there. A kind with an agents.SubmitGate is asked
@@ -1078,7 +1099,11 @@ func typeLineAndSubmit(name, pane, text string) error {
 // submitted, and a retry cannot duplicate the text, which the next look refuses on (sign-in) or
 // which was erased (errSubmitHeld, errSubmitStopped). errSubmitLeft comes without
 // errPromptNotTyped: the text goes out with the next Enter.
-func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error {
+//
+// beforeEnter, when set, runs after the text went in and immediately before the Enter (a send
+// whose guard refuses on a pending dialog passes dialogBeforeEnter). Its error skips the Enter and
+// is returned as it is, without errPromptNotTyped: the text may be in the composer.
+func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func() error) error {
 	gate, gated := submitGate(promptKind(name))
 	var look submitLook
 	var mark uint64
@@ -1103,7 +1128,13 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error
 		// (a guess at what the composer needs; unverified live).
 		delay = 200 * time.Millisecond
 	}
-	time.Sleep(delay)
+	submitPause(delay)
+	// After the wait, which is where a dialog has the most time to open unseen.
+	if beforeEnter != nil {
+		if err := beforeEnter(); err != nil {
+			return err
+		}
+	}
 	// Remembered before the Enter, not after: a stop that lands right after the Enter (the
 	// initial prompt and retries do not hold the terminal lock) must find the entry to consume,
 	// or it reclaims nothing and the entry stored afterwards would outlive the stop. A stop that
@@ -1517,7 +1548,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 				return retype(until)
 			}
 		}
-		err := typeLineAndSubmitGuarded(name, pane, prompt, last)
+		err := typeLineAndSubmitGuarded(name, pane, prompt, last, nil)
 		if gated && errors.Is(err, errPromptNotTyped) {
 			status.UnmarkFirstTurnDelivering(ledger) // before the lock goes
 		}
@@ -1779,21 +1810,40 @@ const planDialogSettle = time.Second
 // among them), so a hook writing at the same moment loses nothing and every later send is judged
 // again against the screen. Any doubt answers false, since typing into an open dialog approves it.
 func planDialogDismissed(name string) bool {
+	meta, ok := planDecisionStands(name)
+	if !ok {
+		return false
+	}
+	// The screen is read last, so that whatever claude drew on closing the dialog is on it: a
+	// queued permission prompt, older than the decision, or a rail bound to a background agent.
+	return tmuxx.ClaudeMainComposer(tmuxx.CapturePane(session.TmuxName(meta.Name)))
+}
+
+// planDecisionStands is planDialogDismissed without its screen: the pending plan's own call has a
+// result that has stood for planDialogSettle, and no permission prompt or modal state was written
+// after it. The session's meta comes with it.
+func planDecisionStands(name string) (session.Meta, bool) {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
-		return false
+		return meta, false
 	}
-	sid := session.UUID(meta.Dir, name)
-	st, ok := status.Read(sid)
-	if !ok {
-		return false
-	}
+	return meta, planDecidedFor(meta, status.PendingPlanID(session.UUID(meta.Dir, name)))
+}
+
+// planDecidedFor is planDecisionStands for the plan presentation id, pending or not any more: its
+// call has a result that has stood for planDialogSettle, and no permission prompt or modal state
+// was written after it.
+//
+// A state that is not there (never written, or removed since a caller read it: a /messages poll
+// finishing its sweep of this very plan) claims no dialog; one that cannot be read answers false.
+func planDecidedFor(meta session.Meta, id string) bool {
+	sid := session.UUID(meta.Dir, meta.Name)
 	if !transcriptTraitsOf(NormalizeKind(meta.Kind)).ownMessagesPath {
 		return false
 	}
 	// The result of this very call, not of an earlier plan: the state is written before claude
 	// draws the dialog, so a screen showing the composer proves nothing by itself.
-	call, ok := strings.CutPrefix(status.PendingPlanID(sid), "call:")
+	call, ok := strings.CutPrefix(id, "call:")
 	if !ok {
 		return false
 	}
@@ -1805,15 +1855,32 @@ func planDialogDismissed(name string) bool {
 	if at, ok := status.PendingPermissionAt(sid); ok && !at.Before(decided) {
 		return false
 	}
-	if status.ModalState(st.State) {
-		if at, ok := status.StateAt(sid); !ok || !at.Before(decided) {
+	// The state and its time are two reads, and a write between them (a Stop hook's idle) would
+	// date the old state with the new file's time. They are taken again until both come from one
+	// record; a few tries that never agree are doubt.
+	for range 3 {
+		st, present, err := status.Load(sid)
+		if err != nil {
 			return false
 		}
+		if !present || !status.ModalState(st.State) {
+			return true
+		}
+		at, ok := planStateAt(sid)
+		again, still, err := status.Load(sid)
+		if err != nil {
+			return false
+		}
+		if still && again.State == st.State && again.TS == st.TS {
+			return ok && at.Before(decided)
+		}
 	}
-	// The screen is read last, so that whatever claude drew on closing the dialog is on it: a
-	// queued permission prompt, older than the decision, or a rail bound to a background agent.
-	return tmuxx.ClaudeMainComposer(tmuxx.CapturePane(session.TmuxName(meta.Name)))
+	return false
 }
+
+// planStateAt is planDecidedFor's read of the state's time. A test seam: a write can land right
+// before it.
+var planStateAt = status.StateAt
 
 // blockingState maps a live state to "" (free) or the state itself (blocking). An
 // empty state is "no opinion" from a kind probe that couldn't tell — free, matching

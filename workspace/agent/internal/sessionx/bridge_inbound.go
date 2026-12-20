@@ -168,7 +168,11 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	// send refused or failed with nothing typed leaves them, so a stopped prompt restored after
 	// this look still stops the next send. The lock is held until then, so no stop runs between.
 	lift := noLift
+	plan := ""
 	guard := func() error {
+		// The plan pending as the looks start, and again after them when there was none: a
+		// /messages poll can sweep the plan they pass before a read after them (dialogBeforeEnter).
+		p := pendingPlanOf(name)
 		blocks, l := composerCheck(name, pane)
 		if blocks {
 			return errInjectPromptInBox
@@ -176,7 +180,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 		// A send that waited has lastLook read the pending dialog, bounded: unbounded here, under the
 		// lock, it would keep a stop out.
 		if !boot.waited {
-			if err := blockedRefusal(promptBlocker(name)); err != nil {
+			if err := blockedRefusal(guardBlocker(name)); err != nil {
 				return err
 			}
 		}
@@ -196,9 +200,13 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 			return err
 		}
 		lift = l
+		if p == "" {
+			p = pendingPlanOf(name)
+		}
+		plan = p
 		return nil
 	}
-	err = typeLineAndSubmitGuarded(name, pane, prompt, guard)
+	err = typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane, plan) })
 	if err == nil || !errors.Is(err, errPromptNotTyped) {
 		lift()
 	}

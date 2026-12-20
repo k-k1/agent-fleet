@@ -8,8 +8,8 @@
 // like a fresh paste: they are uploaded into the new session's own dir at launch, and a
 // memo-image GC that runs after the memo is gone cannot break a chip that is already on
 // screen.
-import { memoCreate, memoDelete, memoImageURL, memoList, memoPasteImage } from "./api.ts";
-import { raw } from "../../core/api/client.ts";
+import { memoCreate, memoDelete, memoImageHold, memoImageURL, memoList, memoPasteImage } from "./api.ts";
+import { getTenant, raw } from "../../core/api/client.ts";
 import { useMemoStore } from "./store.ts";
 import { useLaunchSeed, useLaunchTarget, useReposStore } from "../repos/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -22,6 +22,15 @@ import { toast } from "../../ui/toast.ts";
 import { t } from "../../lib/i18n/index.ts";
 
 export type StashResult = { ok: true } | { ok: false; reason: "too_large" | "failed" };
+
+/** The waits before each retry of a stash's release. A release that never arrives keeps the
+ *  files for the hold's whole lifetime (days) instead of the grace period after the memo. */
+export const STASH_RELEASE_RETRY_MS = [5_000, 30_000, 120_000];
+/** How long one release may go unanswered before it is given up and asked again. */
+export const STASH_RELEASE_TIMEOUT_MS = 30_000;
+/** The browser's keepalive budget: a keepalive body that would take the bytes in flight past it
+ *  is refused before it is sent. */
+export const STASH_RELEASE_KEEPALIVE_MAX = 64 * 1024;
 
 // Memo-image names uploaded by a stash whose memo the queue may not have listed yet. The
 // queue's image GC keeps everything it sees referenced; without this, a delete in the queue
@@ -36,19 +45,29 @@ export const pendingMemoUploads = (): string[] => [...inFlight];
  *  around would be cleared from the dialog as if it were whole. */
 export async function stashLaunchDraft(repo: string, prompt: string, files: File[]): Promise<StashResult> {
   const attachments: MemoAttachment[] = [];
+  // The files are stored held, as the memo composer's are (composerHold.ts): inFlight protects
+  // them from this tab's sweep only, and a stash that stalls past the upload's grace period
+  // would otherwise lose them to a sweep from another tab or device that listed the queue just
+  // before the memo was created. The uploads, the memo and the release all go to the tenant
+  // selected at the start, however the picker moves meanwhile: a memo created in another
+  // tenant's queue could open none of its files.
+  const owner = getTenant();
   try {
     for (const f of files) {
-      const res = await memoPasteImage(f);
+      const res = await memoPasteImage(f, { hold: true, tenant: owner });
       if (res.status !== 201 || !res.path || !res.name) return { ok: false, reason: res.status === 413 ? "too_large" : "failed" };
       inFlight.add(res.name);
       attachments.push({ path: res.path, name: res.name });
     }
-    const created = await memoCreate({
-      kind: "text",
-      repo,
-      body: prompt,
-      ...(attachments.length ? { attachments } : {}),
-    });
+    const created = await memoCreate(
+      {
+        kind: "text",
+        repo,
+        body: prompt,
+        ...(attachments.length ? { attachments } : {}),
+      },
+      owner,
+    );
     if (!created || (created as { error?: unknown }).error || !created.id) return { ok: false, reason: "failed" };
   } catch {
     return { ok: false, reason: "failed" };
@@ -58,9 +77,45 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
     // the same way and pruned by a later sweep.
     const names = attachments.map((a) => a.name);
     setTimeout(() => names.forEach((n) => inFlight.delete(n)), 60_000);
+    // Released only once the create was answered, so the grace period starts after the memo
+    // exists. A failed stash is released too, for a later sweep to prune.
+    if (names.length) await releaseStashHolds(names, owner);
   }
   useMemoStore.getState().bump();
   return { ok: true };
+}
+
+// Retried a few times: releasing twice is harmless, and the files of a released stash are
+// otherwise kept until the hold expires. The first try is keepalive, so it still arrives when the
+// person closes the tab on the stash's answer; every retry goes as a plain request (a keepalive
+// refused for the budget other requests hold rejects, and is asked again that way). Each try is
+// bounded: one left unanswered would hold up the retries for good.
+//
+// Resolves at once, with the retries going on behind, unless the body is too large for keepalive
+// at all: the stash's answer then waits until the first try is over (answered or timed out), so
+// that a tab closed on the answer cannot cut that try off. A first try that failed is retried
+// only while the page stays open.
+function releaseStashHolds(names: string[], owner: string): Promise<void> {
+  const keepalive = new TextEncoder().encode(JSON.stringify({ names, release: true })).length <= STASH_RELEASE_KEEPALIVE_MAX;
+  let firstDone!: () => void;
+  const first = new Promise<void>((r) => (firstDone = r));
+  void (async () => {
+    for (let i = 0; ; i++) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), STASH_RELEASE_TIMEOUT_MS);
+      try {
+        if ((await memoImageHold(names, owner, true, { keepalive: keepalive && i === 0, signal: ctl.signal })).ok) return;
+      } catch {
+        // Failed or timed out on the way: asked again below.
+      } finally {
+        clearTimeout(timer);
+        firstDone();
+      }
+      if (i >= STASH_RELEASE_RETRY_MS.length) return;
+      await new Promise((r) => setTimeout(r, STASH_RELEASE_RETRY_MS[i]));
+    }
+  })();
+  return keepalive ? Promise.resolve() : first;
 }
 
 /** stashStoredDraft saves the repo's stored Start working draft (text and files) to a memo
