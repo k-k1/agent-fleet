@@ -248,6 +248,10 @@ describe("a note with its own run recipe", () => {
     expect(editRow().querySelector(".launch-used-up-kind")).not.toBeNull();
     await act(async () => useQueueSettingsCache.getState().markUnsure(queueScope(), "c1"));
     expect(editRow().querySelector(".launch-used-up-kind")).not.toBeNull();
+    // Moved out of every auto-run category, the recipe is dropped and so is the hint.
+    await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "plain");
+    expect(editRow().textContent).toContain(t("memo.recipe_dropped"));
+    expect(editRow().querySelector(".launch-used-up-kind")).toBeNull();
   });
 
   it("waits for the category's settings before naming a gone connection", async () => {
