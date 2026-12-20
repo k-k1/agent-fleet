@@ -64,7 +64,7 @@ const row = (kind: string, o: Record<string, unknown> = {}) => ({ kind, managedO
 describe("descriptors without a catalog (fallback)", () => {
   it("answer the driver facts the hand-kept fields used to", () => {
     const managed = SESSION_KINDS.filter((k) => AGENTS[k].managedDriver);
-    expect(managed).toEqual(["codex", "cursor", "copilot", "kiro", "opencode", "lcpp", "muse"]);
+    expect(managed).toEqual(["codex", "cursor", "grok", "copilot", "kiro", "opencode", "lcpp", "muse"]);
     expect(SESSION_KINDS.filter((k) => AGENTS[k].terminalDriver === false)).toEqual(["lcpp", "muse"]);
     expect(AGENTS.claude.terminalDriver).toBe(true);
   });
@@ -176,7 +176,7 @@ describe("mcpKinds", () => {
     expect(got).not.toContain("codex");
     expect(got).not.toContain("kiro");
     expect(got.slice(-2)).toEqual(["zeta", "alpha"]);
-    expect(got.slice(0, 3)).toEqual(["claude", "cursor", "copilot"]);
+    expect(got.slice(0, 4)).toEqual(["claude", "cursor", "grok", "copilot"]);
     expect(catalogKinds()).toEqual(["codex", "kiro", "zeta", "alpha"]);
   });
 });

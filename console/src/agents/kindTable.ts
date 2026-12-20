@@ -44,6 +44,8 @@ export const KIND_TABLE = [
   { id: "codex", managedOnly: false, managedDefault: true, mcpClient: "yes", hue: { dark: "#4ec97a", light: "#126b3b" } },
   // Rose/magenta: the only warm hue free of the other seven at the time (docs/log/40).
   { id: "cursor", managedOnly: false, managedDefault: true, mcpClient: "yes", hue: { dark: "#d96ba1", light: "#a02a63" } },
+  // The Lab sweep including Muse leaves saturated magenta with min dE 12.7 dark / 11.9 light.
+  { id: "grok", managedOnly: false, managedDefault: true, mcpClient: "yes", hue: { dark: "#fc69e8", light: "#ac039d" } },
   // Neutral/charcoal grey, moved off purple so kiro could take it (docs/log/43); darker than opencode.
   { id: "copilot", managedOnly: false, managedDefault: true, mcpClient: "yes", hue: { dark: "#7d8590", light: "#30363d" } },
   // Purple, inheriting copilot's former hue (docs/log/43 §4-1); Kiro's brand colour.

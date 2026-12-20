@@ -1001,6 +1001,16 @@ func TestKeyBearingConfigsStayPrivateWhenNothingChanges(t *testing.T) {
 				mine = append(mine, p)
 			}
 		}
+		if kind == session.KindGrok {
+			env, err := GrokLaunchEnv()
+			if err != nil || !strings.Contains(strings.Join(env, "\n"), e.key) {
+				t.Fatal("grok does not forward the relay key in its launch environment")
+			}
+			if len(mine) > 0 {
+				t.Fatal("grok stored the relay key in a file")
+			}
+			continue
+		}
 		if len(mine) == 0 {
 			t.Fatalf("%s: no config holds the key, the check proves nothing", kind)
 		}

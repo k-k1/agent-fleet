@@ -196,6 +196,7 @@ export type CodexSettingsPatch = Partial<Pick<CodexSettings, "rate_limit_model_n
 export type AgentRtkSettings = {
   rtk_available: boolean;
   codex_rtk: boolean;
+  grok_rtk: boolean;
   opencode_rtk: boolean;
   agy_rtk: boolean;
   copilot_rtk: boolean;

@@ -19,6 +19,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/grok"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/lcpp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
@@ -40,6 +41,7 @@ var handWiredLifecycle = []struct {
 	{"codex", codex.ReconcileManaged, codex.AbortManaged, codex.Shutdown},
 	{"copilot", copilot.ReconcileManaged, copilot.AbortManaged, copilot.Shutdown},
 	{"cursor", cursor.ReconcileManaged, cursor.AbortManaged, cursor.Shutdown},
+	{"grok", grok.ReconcileManaged, grok.AbortManaged, grok.Shutdown},
 	{"kiro", kiro.ReconcileManaged, kiro.AbortManaged, kiro.Shutdown},
 	{"lcpp", lcpp.ReconcileManaged, lcpp.AbortManaged, lcpp.Shutdown},
 	{"muse", muse.ReconcileManaged, muse.AbortManaged, muse.Shutdown},
@@ -98,6 +100,7 @@ func handWiredConnectionStatuses(s *secrets.Data, ghConnected bool) map[string]a
 		"opencode": opencode.Status(s),
 		"codex":    codex.Status(),
 		"cursor":   cursor.Status(),
+		"grok":     map[string]any{"supported": false, "connected": false, "reason": "not_installed"},
 		"kiro":     kiro.Status(),
 		"agy":      agy.Status(),
 		"muse":     muse.Status(),
@@ -110,6 +113,7 @@ func handWiredConnectionStatuses(s *secrets.Data, ghConnected bool) map[string]a
 // keys and values for inputs that move the kinds reading them: opencode's keys, the member's lcpp
 // connection and copilot's github flag.
 func TestConnectionStatusMatchesHandWiring(t *testing.T) {
+	t.Setenv("AGENT_GROK_BIN", t.TempDir()+"/missing")
 	cases := []struct {
 		name string
 		s    *secrets.Data
@@ -150,6 +154,7 @@ func TestConnectionStatusMatchesHandWiring(t *testing.T) {
 // kinds' entries come from a loop over the registry, which wiremap.golden's static scan cannot
 // open (it marks the site dyn), so this is what fails when a kind's entry is gained or lost.
 func TestHandleConnectionsGetKeySet(t *testing.T) {
+	t.Setenv("AGENT_GROK_BIN", t.TempDir()+"/missing")
 	w := httptest.NewRecorder()
 	handleConnectionsGet(w, httptest.NewRequest("GET", "/connections", nil))
 	if w.Code != http.StatusOK {
@@ -164,7 +169,7 @@ func TestHandleConnectionsGetKeySet(t *testing.T) {
 		got = append(got, k)
 	}
 	sort.Strings(got)
-	want := []string{"agy", "aws", "bitbucket", "claude", "cloudwatch", "codex", "copilot", "cursor", "discord", "forges", "github", "grafana", "internal", "jira", "kiro", "lcpp", "muse", "opencode", "pagerduty", "provider_keys", "slack", "svn", "zabbix"}
+	want := []string{"agy", "aws", "bitbucket", "claude", "cloudwatch", "codex", "copilot", "cursor", "discord", "forges", "github", "grafana", "grok", "internal", "jira", "kiro", "lcpp", "muse", "opencode", "pagerduty", "provider_keys", "slack", "svn", "zabbix"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("GET /connections keys:\n got  %v\n want %v", got, want)
 	}

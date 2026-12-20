@@ -13,8 +13,8 @@ agent_models.go handleAgentModels x2 {models,reason}
 agent_rtk.go handleAgentRTKGain x1 {available}
 agent_rtk.go handleAgentRTKGain x1 {available} dyn
 agent_rtk.go handleAgentRTKGain x2 {available,error}
-agent_rtk.go handleAgentRTKGet x1 {agy_rtk,codex_rtk,copilot_rtk,opencode_rtk,rtk_available}
-agent_rtk.go handleAgentRTKPut x1 {agy_rtk,codex_rtk,copilot_rtk,opencode_rtk,rtk_available}
+agent_rtk.go handleAgentRTKGet x1 {agy_rtk,codex_rtk,copilot_rtk,grok_rtk,opencode_rtk,rtk_available}
+agent_rtk.go handleAgentRTKPut x1 {agy_rtk,codex_rtk,copilot_rtk,grok_rtk,opencode_rtk,rtk_available}
 ai_assist.go handleAIAssistResolution x1 {features}
 assistant_turn.go handleAssistantTurn x1 {conv,reply,slug}
 assistants.go handleAssistantDelete x1 {ok}

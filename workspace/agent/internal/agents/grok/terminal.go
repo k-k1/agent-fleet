@@ -4,6 +4,7 @@ package grok
 import (
 	"crypto/rand"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/grokconfig"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -18,7 +20,7 @@ import (
 )
 
 const (
-	Kind = "grok"
+	Kind = session.KindGrok
 
 	routeEnv          = "AF_GROK_ROUTE"
 	defaultModel      = "grok-4.7"
@@ -35,8 +37,12 @@ type agentImpl struct{}
 func (agentImpl) Kind() string { return Kind }
 
 func (agentImpl) Caps() agents.Caps {
-	return agents.Caps{CanTranscript: true, ManagedDefault: true}
+	return agents.Caps{CanTranscript: true, ManagedDefault: true, MCPClient: agents.TriYes}
 }
+
+func (agentImpl) NoHeadlessChat() {}
+
+func (agentImpl) MoveTarget() agents.MoveTargetState { return agents.MoveTargetUnmeasured }
 
 // Home is the supported Grok state and credential root.
 func Home() string { return grokconfig.Home() }
@@ -89,8 +95,18 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 		program += " --resume " + session.ShellQuote(sid)
 	}
 	return agents.LaunchPlan{Program: program, Cwd: cwd,
-		Env: []string{"GROK_HOME=" + home, "GROK_DISABLE_AUTOUPDATER=1", routeEnv + "=" + nonce},
+		Env: append(grokMCPEnv(), "GROK_HOME="+home, "GROK_DISABLE_AUTOUPDATER=1", routeEnv+"="+nonce),
 	}, nil
+}
+
+func grokMCPEnv() []string {
+	env, err := mcpreg.GrokLaunchEnv()
+	if err != nil {
+		log.Printf("grok: cannot load MCP launch environment: %v", err)
+	}
+	// The other CLI configurations can point to the same servers and carry
+	// credentials in their own format. Use Grok's native entries in this process.
+	return append(env, "GROK_CURSOR_MCPS_ENABLED=false", "GROK_CLAUDE_MCPS_ENABLED=false")
 }
 
 func (agentImpl) ClearResume(slot string) {

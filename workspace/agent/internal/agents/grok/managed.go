@@ -74,8 +74,17 @@ func (agentImpl) ManagedRuntime() agents.ManagedRuntimeOps {
 }
 
 func (agentImpl) ManagedLifecycle() agents.ManagedLifecycle {
-	return agents.ManagedLifecycle{Reconcile: lifecycle.Reconcile, Abort: lifecycle.Abort, Shutdown: lifecycle.Shutdown}
+	return agents.ManagedLifecycle{Reconcile: ReconcileManaged, Abort: AbortManaged, Shutdown: Shutdown}
 }
+
+// ReconcileManaged adopts persisted Grok sessions after an Agent restart.
+func ReconcileManaged(root string) { lifecycle.Reconcile(root) }
+
+// AbortManaged stops pending Grok operations before shutdown.
+func AbortManaged() { lifecycle.Abort() }
+
+// Shutdown stops the managed Grok processes.
+func Shutdown() { lifecycle.Shutdown() }
 
 func dropHandle(name string) {
 	if h, ok := lifecycle.Take(name); ok {
@@ -125,7 +134,7 @@ func managedCommand(h *acp.Handle, settings agents.ThreadSettings) *exec.Cmd {
 	args = append(args, "agent", "--model", modelID(settings.Model), "stdio")
 	cmd := exec.Command(bin(), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = agents.WithSessionEnv(cliEnv(Home()), h.SessionName())
+	cmd.Env = agents.WithSessionEnv(append(cliEnv(Home()), grokMCPEnv()...), h.SessionName())
 	return cmd
 }
 

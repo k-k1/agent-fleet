@@ -25,6 +25,7 @@ const (
 	KindOpencode = "opencode"
 	KindCodex    = "codex"
 	KindCursor   = "cursor"
+	KindGrok     = "grok"
 	KindKiro     = "kiro"
 	KindAgy      = "agy"
 	KindCopilot  = "copilot"
@@ -58,6 +59,7 @@ var kindTable = [...]KindInfo{
 	{KindCodex, "Codex"},
 	{KindCopilot, "GitHub Copilot"},
 	{KindCursor, "Cursor"},
+	{KindGrok, "Grok"},
 	{KindKiro, "Kiro"},
 	{KindAgy, "Antigravity"},
 	{KindLcpp, ""},

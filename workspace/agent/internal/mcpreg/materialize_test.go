@@ -442,12 +442,12 @@ func TestWriterTableRowsAreUniqueRegisteredKinds(t *testing.T) {
 	}
 }
 
-// The pre-change lists, and the kinds that are served without a config file.
-func TestMaterializedAndServedKindsAreUnchanged(t *testing.T) {
-	if want := []string{"claude", "opencode", "codex", "cursor", "kiro", "agy", "copilot"}; !slices.Equal(MaterializedKinds(), want) {
+// The shipped lists, including kinds that are served without a config file.
+func TestMaterializedAndServedKinds(t *testing.T) {
+	if want := []string{"claude", "opencode", "codex", "cursor", "grok", "kiro", "agy", "copilot"}; !slices.Equal(MaterializedKinds(), want) {
 		t.Errorf("MaterializedKinds() = %v, want %v", MaterializedKinds(), want)
 	}
-	if want := []string{"claude", "opencode", "codex", "cursor", "kiro", "agy", "copilot", "muse", "lcpp"}; !slices.Equal(ServedKinds, want) {
+	if want := []string{"claude", "opencode", "codex", "cursor", "grok", "kiro", "agy", "copilot", "muse", "lcpp"}; !slices.Equal(ServedKinds, want) {
 		t.Errorf("ServedKinds = %v, want %v", ServedKinds, want)
 	}
 	for _, k := range []string{"", "Claude", " claude", "claude-code", "cursor-agent", "kiro-cli", "github-copilot", "antigravity", "shell", "ssm"} {

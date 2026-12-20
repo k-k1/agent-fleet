@@ -411,6 +411,7 @@ export interface ConnectionsStatus {
   // cursor (docs/log/40): its own login flow. connected = ~/.config/cursor/auth.json exists;
   // supported=false = an older image without the CLI baked in.
   cursor?: ProviderConn;
+  grok?: ProviderConn;
   opencode?: ProviderConn;
   agy?: ProviderConn;
   // copilot rides on the GitHub integration (docs/log/36): connected = a gh token exists;

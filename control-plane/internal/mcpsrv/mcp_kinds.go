@@ -117,10 +117,11 @@ func managedKindsSentence(hidden hiddenKinds) string {
 // listModelsKindClauses are list_models' per-kind notes, in the order its description gives them.
 // liveCatalogKinds share one clause.
 var (
-	liveCatalogKinds      = []string{"codex", "opencode", "agy", "copilot", "cursor", "kiro"}
+	liveCatalogKinds      = []string{"codex", "opencode", "agy", "copilot", "cursor", "grok", "kiro"}
 	listModelsKindClauses = []struct{ kind, text string }{
 		{"copilot", "copilot's reflects the account's Copilot plan (empty on Free = Auto only; omit model for auto routing)"},
 		{"cursor", "cursor's is an account-linked catalog with effort folded into the model id (omit model for Auto, which a Free plan allows)"},
+		{"grok", "grok defaults to grok-4.7 and accepts valid model IDs outside the returned list"},
 		{"kiro", "kiro's is account-linked and allows named models even on Free (default auto)"},
 		{"lcpp", "lcpp needs no sign-in and returns the models in the deployment's own engine catalog (empty on a deployment with no engine)"},
 		{"muse", "muse returns its signed-in account catalog"},
@@ -157,6 +158,7 @@ var createKindSentences = []struct{ kind, text string }{
 	{"agy", "agy is the Antigravity CLI (launchable only when connected)."},
 	{"copilot", "copilot is the GitHub Copilot CLI (needs the GitHub connection + a Copilot subscription)."},
 	{"cursor", "cursor is the Cursor CLI (launchable only when connected)."},
+	{"grok", "grok is Grok Build (requires its own Cursor account sign-in)."},
 	{"kiro", "kiro is the Kiro CLI (launchable only when connected; defaults to the managed driver)."},
 	{"lcpp", "lcpp is the built-in llama.cpp harness (no sign-in; always managed, no TUI route); pick its model from list_models(kind=\"lcpp\")."},
 	{"muse", "muse is Meta's Muse Code (launchable only once installed on demand and signed in; always managed, no TUI route)."},
@@ -288,7 +290,7 @@ func verb(n int, one, many string) string {
 
 // sessionUsageDesc is get_session_usage's description without the hidden kinds.
 func sessionUsageDesc(hidden hiddenKinds) string {
-	capable := shownOf(hidden, "claude", "codex", "opencode", "agy", "copilot", "cursor")
+	capable := shownOf(hidden, "claude", "codex", "opencode", "agy", "copilot", "cursor", "grok")
 	scope := "shell/ssm excluded"
 	if len(capable) > 0 {
 		scope = strings.Join(capable, "/") + "; " + scope

@@ -72,6 +72,20 @@
       "instructionsReason": "no_user_scope"
     },
     {
+      "kind": "grok",
+      "managedOnly": false,
+      "managedDefault": true,
+      "mcpClient": "yes",
+      "instructions": "yes",
+      "caps": {
+        "canFork": false,
+        "canForkAt": false,
+        "canTranscript": true,
+        "usesLabel": false,
+        "permissionChoice": false
+      }
+    },
+    {
       "kind": "kiro",
       "managedOnly": false,
       "managedDefault": true,

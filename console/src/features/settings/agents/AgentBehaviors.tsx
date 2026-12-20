@@ -181,6 +181,32 @@ export function CodexBehavior({
   );
 }
 
+export function GrokBehavior({
+  head,
+  agents,
+  updateAgents,
+}: {
+  head?: ReactNode;
+  agents: Partial<AgentRtkSettings> | false | null;
+  updateAgents: (patch: AgentRtkPatch) => void;
+}) {
+  const tr = useT();
+  return (
+    <ProviderCard id="grok" name={kindDisplayName("grok")} status={undefined}>
+      {head}
+      <CardSettings>
+        <LaunchDefaults kind="grok" />
+        {agents && typeof agents.grok_rtk === "boolean" && (
+          <>
+            <RtkRow available={agents.rtk_available} value={agents.grok_rtk} onChange={(v) => updateAgents({ grok_rtk: v })} />
+            <p className="ps-note">{tr("agents.grok_rtk_note")}</p>
+          </>
+        )}
+      </CardSettings>
+    </ProviderCard>
+  );
+}
+
 export function CursorBehavior({ head }: { head?: ReactNode }) {
   return (
     <ProviderCard id="cursor" name={kindDisplayName("cursor")} status={undefined}>

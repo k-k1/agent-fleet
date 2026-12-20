@@ -102,7 +102,7 @@ func TestKindTableMatchesShippedList(t *testing.T) {
 	type row struct{ kind, label string }
 	shipped := []row{
 		{"claude", "Claude Code"}, {"opencode", "opencode"}, {"codex", "Codex"},
-		{"copilot", "GitHub Copilot"}, {"cursor", "Cursor"}, {"kiro", "Kiro"},
+		{"copilot", "GitHub Copilot"}, {"cursor", "Cursor"}, {"grok", "Grok"}, {"kiro", "Kiro"},
 		{"agy", "Antigravity"}, {"lcpp", ""}, {"muse", "Muse Code"}, {"shell", ""}, {"ssm", ""},
 	}
 	labelOf := map[string]string{}
@@ -154,7 +154,7 @@ func TestKnownIsExact(t *testing.T) {
 func TestLabels(t *testing.T) {
 	shipped := map[string]string{
 		"claude": "Claude Code", "opencode": "opencode", "codex": "Codex", "copilot": "GitHub Copilot",
-		"cursor": "Cursor", "kiro": "Kiro", "agy": "Antigravity", "muse": "Muse Code",
+		"cursor": "Cursor", "grok": "Grok", "kiro": "Kiro", "agy": "Antigravity", "muse": "Muse Code",
 		"lcpp": "", "shell": "", "ssm": "",
 	}
 	for k, l := range shipped {

@@ -27,7 +27,7 @@ const TOKENS = join(HERE, '..', '..', 'src', 'styles', 'tokens.css');
 
 // The kinds that can appear on the usage axis: every kind whose sessions carry a transcript
 // the ledger folds. shell and ssm have none, so they never produce a series.
-const KINDS = ['claude', 'codex', 'cursor', 'agy', 'kiro', 'copilot', 'opencode', 'lcpp', 'muse'];
+const KINDS = ['claude', 'codex', 'cursor', 'agy', 'kiro', 'copilot', 'opencode', 'lcpp', 'muse', 'grok'];
 
 // --- reading the real tokens ------------------------------------------------
 //
@@ -213,28 +213,32 @@ const tables = { dark: pairTables(dark), light: pairTables(light) };
 const idx = KINDS.map((_, i) => i);
 
 const scored = [];
+let count = 0;
+// Keep only the displayed candidates: ten kinds have over three million permutations.
+const compare = (a, b) => b.worst - a.worst || b.mean - a.mean;
 for (const order of permutations(idx)) {
-  const s = scoreOrder(order, tables);
-  scored.push({ order: [...order], ...s });
+  count++;
+  const score = scoreOrder(order, tables);
+  if (scored.length < 5 || compare(score, scored[4]) < 0) {
+    scored.push({ order: [...order], ...score });
+    scored.sort(compare);
+    if (scored.length > 5) scored.pop();
+  }
 }
-// Best worst-case first; the mean breaks ties, because several permutations reach the same
-// worst pair and the one that is better everywhere else is the one to take.
-scored.sort((a, b) => b.worst - a.worst || b.mean - a.mean);
 
-console.log(`\n${scored.length} permutations scored. Top 5:`);
-for (const s of scored.slice(0, 5)) {
+console.log(`\n${count} permutations scored. Top 5:`);
+for (const s of scored) {
   console.log(`\n[${s.order.map((i) => KINDS[i]).join(', ')}]`);
   console.log(`  worst adjacent ΔE ${s.worst.toFixed(1)} (CVD ${s.worstCVD.toFixed(1)}), mean ${s.mean.toFixed(1)}`);
   console.log(report(s.order, tables));
 }
 
 // What the shipped order scores today, so the change is stated as a delta rather than as a
-// number with nothing to compare it to. The two new kinds are appended the lazy way — which
-// is exactly the thing this script exists to avoid doing by hand.
-const SHIPPED = ['cursor', 'agy', 'claude', 'copilot', 'codex', 'kiro', 'opencode'];
-const naive = [...SHIPPED, 'lcpp', 'muse'].map((k) => KINDS.indexOf(k));
+// number with nothing to compare it to. Compare the previous order with Grok appended.
+const SHIPPED = ['muse', 'codex', 'kiro', 'copilot', 'agy', 'claude', 'opencode', 'lcpp', 'cursor'];
+const naive = [...SHIPPED, 'grok'].map((k) => KINDS.indexOf(k));
 const ns = scoreOrder(naive, tables);
-console.log(`\nfor comparison — the shipped seven with the two new kinds appended:`);
+console.log(`\nfor comparison — the previous order with Grok appended:`);
 console.log(`  [${naive.map((i) => KINDS[i]).join(', ')}]`);
 console.log(`  worst adjacent ΔE ${ns.worst.toFixed(1)} (CVD ${ns.worstCVD.toFixed(1)}), mean ${ns.mean.toFixed(1)}`);
 console.log(report(naive, tables));

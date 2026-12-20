@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/grok"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/lcpp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
@@ -31,7 +32,7 @@ import (
 // own Kind(), so a kind's name is spelled once, in internal/session's kind table and constants.
 // A kind in the table without an entry here (or the reverse) fails registry_test.go.
 var constructors = []agents.Agent{
-	claude.New(), opencode.New(), codex.New(), cursor.New(), kiro.New(), agy.New(),
+	claude.New(), opencode.New(), codex.New(), cursor.New(), grok.New(), kiro.New(), agy.New(),
 	copilot.New(), shell.New(), ssm.New(), lcpp.New(), muse.New(),
 }
 

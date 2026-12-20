@@ -1,6 +1,7 @@
 package grok
 
 import (
+	"log"
 	"path/filepath"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -49,5 +50,17 @@ func (agentImpl) SkillsLayout() agents.SkillsLayout {
 		User:        []agents.UserSkillRoot{{Dir: skillsDir, Source: "user", Form: "skills"}},
 		NativeConvs: []string{".grok/skills"},
 		Shared:      &agents.SharedSkillRoot{Origin: ".grok", Dir: skillsDir},
+	}
+}
+
+// ApplyRTK toggles the instruction read by Grok on its next launch.
+func ApplyRTK(on bool) {
+	body := ""
+	if on {
+		body = "## rtk (token saver)\n\nUse `rtk` for shell commands that produce long output, for example " +
+			"`rtk git status` and `rtk cargo test`. Use the original command when you need the full output.\n"
+	}
+	if err := applyInstructionBlock("rtk", body); err != nil {
+		log.Printf("grok: cannot update RTK instructions: %v", err)
 	}
 }

@@ -31,6 +31,7 @@ var handWritten = []struct {
 	{session.KindOpencode, `{"mcp":{"aws":{"type":"local","command":["/usr/bin/mine"]}}}`, opencodeConfigPath},
 	{session.KindCodex, "[mcp_servers.aws]\ncommand = \"/usr/bin/mine\"\n", codexConfigPath},
 	{session.KindCursor, `{"mcpServers":{"aws":{"url":"https://mine.example.test/mcp"}}}`, cursorMCPConfigPath},
+	{session.KindGrok, "[mcp_servers.aws]\ncommand = \"/usr/bin/mine\"\n", grokMCPConfigPath},
 	{session.KindKiro, `{"mcpServers":{"aws":{"command":"/usr/bin/mine"}}}`, kiroMCPConfigPath},
 	{session.KindAgy, `{"mcpServers":{"aws":{"command":"/usr/bin/mine"}}}`, agyMCPConfigPath},
 	{session.KindCopilot, `{"mcpServers":{"aws":{"command":"/usr/bin/mine"}}}`, copilotMCPConfigPath},
@@ -76,7 +77,7 @@ func TestMaterializeLeavesTheUsersOwnServer(t *testing.T) {
 
 			// The user's entry goes: the builtin takes the name and is the Agent's from then on.
 			writeFile(t, path, "")
-			if c.kind != session.KindCodex {
+			if c.kind != session.KindCodex && c.kind != session.KindGrok {
 				writeFile(t, path, "{}")
 			}
 			res := Materialize(c.kind)

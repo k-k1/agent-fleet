@@ -10,6 +10,7 @@ import { useAutoConcreteModel, useEffortOptions, useModelOptions, type ModelOpti
 import { modelMatchesHidden } from "../../../lib/modelDeny.ts";
 import { CLAUDE_CUSTOM_MODEL_PLACEHOLDER } from "./modelFallbacks.ts";
 import { forgetHiddenRepoModels } from "../../../lib/repoLast.ts";
+import type { SessionKind } from "../../../agents/kindTable.ts";
 import { agentOf, nonPlanModeLabel } from "../../../agents/registry.ts";
 import { Choice, OnOff, Select } from "../parts/controls.tsx";
 import { SettingRow, SettingsDisclosure } from "../parts/cardSettings.tsx";
@@ -108,7 +109,7 @@ function tooWideForSegments(options: ModelOption[]): boolean {
 // LaunchDefaults: the common, per-agent starting point. A repo's last-used values
 // still win in the launch dialog, so these are useful global defaults without
 // repeatedly overwriting deliberate per-repo choices.
-export function LaunchDefaults({ kind }: { kind: "claude" | "codex" | "cursor" | "kiro" | "agy" | "opencode" | "copilot" | "lcpp" | "muse" }) {
+export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | "ssm"> }) {
   const s = useSettings();
   const tr = useT();
   const desc = agentOf(kind);

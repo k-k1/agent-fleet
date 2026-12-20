@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/grok"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/lcpp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
@@ -38,6 +39,7 @@ var managedDrivers = map[string]agents.Driver{
 	session.KindCodex:    codex.NewDriver(),
 	session.KindCopilot:  copilot.NewDriver(),
 	session.KindCursor:   cursor.NewDriver(),
+	session.KindGrok:     grok.NewDriver(),
 	session.KindKiro:     kiro.NewDriver(),
 	session.KindLcpp:     lcpp.NewDriver(),
 	session.KindMuse:     muse.NewDriver(),

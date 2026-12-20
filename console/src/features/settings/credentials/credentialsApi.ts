@@ -50,6 +50,12 @@ export const startCursorLogin = (): Promise<Rep<FlowStart> | null> => post("api/
 export const pollCursorLogin = (flowId: string): Promise<FlowPoll | null> =>
   poll("api/connections/cursor/poll", flowId);
 
+export const startGrokLogin = (): Promise<Rep<FlowStart> | null> => post("api/connections/grok/start");
+export const pollGrokLogin = (flowId: string): Promise<FlowPoll | null> =>
+  poll("api/connections/grok/poll", flowId);
+export const disconnectGrok = (): Promise<Rep<{ disconnected: string }> | null> =>
+  api("api/connections/grok", { method: "DELETE" });
+
 // --- opencode ----------------------------------------------------------------------------------
 export const putOpencodeKey = (env: string, key: string): Promise<Rep<Ack> | null> =>
   apiJSON("api/connections/opencode", "PUT", { env, key });

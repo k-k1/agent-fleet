@@ -149,13 +149,13 @@
 ## read list_memos unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_memos","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_models absent
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_models unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_models full {"kind":"v"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_models kind= {"kind":""}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_models kind=claude {"kind":"claude"}
 -> AGENT ["GET","/agents/claude/models",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -184,13 +184,13 @@
 -> AGENT ["GET","/agents/muse/models",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## read list_models kind=shell {"kind":"shell"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_models kind=ssm {"kind":"ssm"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_models kind=Codex {"kind":"Codex"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_models kind=nope {"kind":"nope"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_my_sessions absent
 -> AGENT ["GET","/sessions",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -364,7 +364,7 @@
 ## write create_session unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for create_session","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write create_session full {"branch":"v","dir":"v","initial_prompt":"v","kind":"v","model":"v","new_branch":"v","route":"v","route_connection":"v","space":"v","subdir":"v","title":"v","worktree":true}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"v\"; accepted kinds: agy, claude, codex, copilot, cursor, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"v\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write create_session kind= {"kind":""}
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -402,9 +402,9 @@
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"ssm\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write create_session kind=Codex {"kind":"Codex"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"Codex\"; accepted kinds: agy, claude, codex, copilot, cursor, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"Codex\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write create_session kind=nope {"kind":"nope"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"nope\"; accepted kinds: agy, claude, codex, copilot, cursor, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"nope\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write delete_branch absent
 -> AGENT ["DELETE","/repos//branch?branch=",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -496,13 +496,13 @@
 ## write list_memos unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_memos","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_models absent
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_models unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_models full {"kind":"v"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_models kind= {"kind":""}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_models kind=claude {"kind":"claude"}
 -> AGENT ["GET","/agents/claude/models",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -531,13 +531,13 @@
 -> AGENT ["GET","/agents/muse/models",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write list_models kind=shell {"kind":"shell"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_models kind=ssm {"kind":"ssm"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_models kind=Codex {"kind":"Codex"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_models kind=nope {"kind":"nope"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_my_sessions absent
 -> AGENT ["GET","/sessions",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -733,7 +733,7 @@
 ## admin:dangerous create_session unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for create_session","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous create_session full {"branch":"v","dir":"v","initial_prompt":"v","kind":"v","model":"v","new_branch":"v","route":"v","route_connection":"v","space":"v","subdir":"v","title":"v","worktree":true}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"v\"; accepted kinds: agy, claude, codex, copilot, cursor, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"v\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous create_session kind= {"kind":""}
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -771,9 +771,9 @@
 -> AGENT ["POST","/sessions-mcp","{\"branch\":\"\",\"connection\":\"pat1\",\"dir\":\"\",\"driver\":\"\",\"impl\":\"golden\",\"initial_prompt\":\"\",\"kind\":\"ssm\",\"model\":\"\",\"new_branch\":\"\",\"subdir\":\"\",\"title\":\"\",\"via\":\"Claude\",\"worktree\":false}"]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous create_session kind=Codex {"kind":"Codex"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"Codex\"; accepted kinds: agy, claude, codex, copilot, cursor, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"Codex\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous create_session kind=nope {"kind":"nope"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"nope\"; accepted kinds: agy, claude, codex, copilot, cursor, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown kind \"nope\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous delete_branch absent
 -> AGENT ["DELETE","/repos//branch?branch=",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -865,13 +865,13 @@
 ## admin:dangerous list_memos unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_memos","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_models absent
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_models unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_models full {"kind":"v"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_models kind= {"kind":""}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_models kind=claude {"kind":"claude"}
 -> AGENT ["GET","/agents/claude/models",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -900,13 +900,13 @@
 -> AGENT ["GET","/agents/muse/models",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous list_models kind=shell {"kind":"shell"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_models kind=ssm {"kind":"ssm"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_models kind=Codex {"kind":"Codex"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_models kind=nope {"kind":"nope"}
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"kind must be claude, agy, codex, copilot, cursor, grok, kiro, lcpp, muse or opencode","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_my_sessions absent
 -> AGENT ["GET","/sessions",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
