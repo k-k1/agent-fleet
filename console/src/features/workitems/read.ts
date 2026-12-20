@@ -555,8 +555,9 @@ export function keepChecksOverPartial(prev: WorkItemDetail | null, next: WorkIte
   if (!next.headSha || next.headSha !== prev.headSha || next.merged || next.state === "done") return next;
   const prevWhole = prev.checksKept || (!prev.checksPartial && prev.checks.total > 0);
   if (!prevWhole) return next;
-  // A failure count is a lower bound, and a failure never un-fails: more of them than the line
-  // shows is certain news, whatever else the partial answer lacks.
+  // A partial answer's failure count is a lower bound as of its own read: more of them than the
+  // line shows is certain news, whatever else the answer lacks. (Not "failures only grow": a
+  // re-run can pass, which a partial answer cannot show.)
   const newRed = next.checks.failed > prev.checks.failed;
   return { ...next, checks: newRed ? next.checks : prev.checks, checksKept: true };
 }
