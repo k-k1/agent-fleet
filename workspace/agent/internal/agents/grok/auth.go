@@ -107,7 +107,10 @@ func stageEnv(stage string) []string {
 	return append(env, "NO_OPEN_BROWSER=1", "CURSOR_CONFIG_DIR="+filepath.Join(stage, ".config", "cursor"))
 }
 
-var approvalURLPattern = regexp.MustCompile(`https://cursor\.com/api/auth/login\?[^\s"<>]+`)
+var (
+	approvalURLPattern = regexp.MustCompile(`https://cursor\.com/api/auth/login\?[^\s"<>]+`)
+	errNoApprovalURL   = errors.New("Grok did not return an approval URL")
+)
 
 func deviceApprovalURL(raw string) string {
 	u, err := url.Parse(strings.TrimSuffix(raw, "]8;;"))
@@ -138,7 +141,7 @@ func startDeviceFlow() (*agents.Flow, string, error) {
 	approvalURL := deviceApprovalURL(flow.WaitForURL(approvalURLPattern, 20*time.Second))
 	if approvalURL == "" {
 		flow.Close()
-		return nil, "", errors.New("Grok がサインイン URL を返しませんでした")
+		return nil, "", errNoApprovalURL
 	}
 	return flow, approvalURL, nil
 }
@@ -161,8 +164,10 @@ func installLogin(stage string) error {
 
 var (
 	loginFlows = agents.NewFlowStore(10 * time.Minute).GuardLogins(routes.RouteCursorLogin)
-	// Installing a staged credential and signing out must not race on the live login.
-	loginMutation sync.Mutex
+	// Serializes live credential changes and protects the generation that invalidates
+	// starts still waiting for a URL when the member disconnects.
+	loginMutation        sync.Mutex
+	disconnectGeneration uint64
 )
 
 var loginPoll = agents.StagedPoll{
@@ -191,14 +196,26 @@ func HandleStart(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "grok_unsupported", "Grok Build がインストールされていません")
 		return
 	}
+	loginMutation.Lock()
+	generation := disconnectGeneration
+	loginMutation.Unlock()
 	loginFlows.Reap()
 	flow, approval, err := startDeviceFlow()
+	if errors.Is(err, errNoApprovalURL) {
+		httpx.WriteErr(w, http.StatusBadGateway, "grok_login_no_url", "Grok がサインイン URL を返しませんでした")
+		return
+	}
 	if err != nil {
-		httpx.WriteErr(w, http.StatusBadGateway, "grok_login_start_failed", "Grok のサインインを開始できませんでした")
+		httpx.WriteErr(w, http.StatusInternalServerError, "grok_login_start_failed", "Grok のサインインを開始できませんでした")
 		return
 	}
 	loginMutation.Lock()
 	defer loginMutation.Unlock()
+	if generation != disconnectGeneration {
+		flow.Close()
+		httpx.WriteErr(w, http.StatusConflict, "grok_login_interrupted", "切断操作で Grok のサインインが取り消されました")
+		return
+	}
 	// A policy change may have closed every registered flow while the CLI was starting.
 	id := loginFlows.Put(flow)
 	if ref := agents.CredentialEntryRefusal(routes.RouteCursorLogin); ref != nil {
@@ -234,6 +251,7 @@ func HandleDisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer loginOp.Finish()
+	disconnectGeneration++
 	loginFlows.CloseAll()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

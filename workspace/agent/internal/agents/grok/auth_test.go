@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDeviceFlowStagesOnlyTheVerifiedLogin(t *testing.T) {
@@ -25,6 +26,10 @@ case "$2" in
     mkdir -p "$GROK_HOME"
     printf 'fixture-account' > "$GROK_HOME/auth.json"
     printf 'installer config' > "$GROK_HOME/config.toml"
+    if test -n "${AF_TEST_GROK_LOGIN_GATE:-}"; then
+      : > "$AF_TEST_GROK_LOGIN_GATE.waiting"
+      while test ! -e "$AF_TEST_GROK_LOGIN_GATE"; do sleep 0.01; done
+    fi
     printf '%s\n' 'https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl%3Fsurface%3Dgrok-build' >&2
     ;;
   whoami)
@@ -130,6 +135,57 @@ esac
 	}
 	pollLogin(pending, false, false)
 	pollLogin(id, false, false)
+
+	t.Run("disconnect while waiting for the approval URL", func(t *testing.T) {
+		gate := filepath.Join(t.TempDir(), "approval")
+		t.Setenv("AF_TEST_GROK_LOGIN_GATE", gate)
+		start := httptest.NewRecorder()
+		done := make(chan struct{})
+		release := func() {
+			t.Helper()
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		go func() {
+			defer close(done)
+			HandleStart(start, httptest.NewRequest(http.MethodPost, "/connections/grok/start", nil))
+		}()
+		t.Cleanup(func() {
+			release()
+			<-done
+			var response struct {
+				FlowID string `json:"flow_id"`
+			}
+			if json.Unmarshal(start.Body.Bytes(), &response) == nil && response.FlowID != "" {
+				if f := loginFlows.Take(response.FlowID); f != nil {
+					f.Close()
+				}
+			}
+		})
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if _, err := os.Stat(gate + ".waiting"); err == nil {
+				break
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatal("Grok login did not start")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		disconnect := httptest.NewRecorder()
+		HandleDisconnect(disconnect, httptest.NewRequest(http.MethodDelete, "/connections/grok", nil))
+		if disconnect.Code != http.StatusOK {
+			t.Fatalf("disconnect status = %d, body = %s", disconnect.Code, disconnect.Body)
+		}
+		release()
+		<-done
+		if start.Code != http.StatusConflict || !strings.Contains(start.Body.String(), "grok_login_interrupted") {
+			t.Fatalf("start survived a concurrent disconnect: %d %s", start.Code, start.Body)
+		}
+	})
 }
 
 func TestDeviceApprovalURLRejectsUnexpectedRedirect(t *testing.T) {
