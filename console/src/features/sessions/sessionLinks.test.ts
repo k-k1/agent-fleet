@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { knownRole, linkDone, linkPRState, offersMergedTidy, prChecks, prFlags, prStateKey, prsAllMerged, rowPorts, rowPRURL, rowWorkLinks, safePRURL, forgePRURL, workLinkLabel } from "./sessionLinks.ts";
+import { knownRole, linkDone, linkPRState, offersMergedTidy, prChecks, prChecksWordKey, prFlags, prStateKey, prsAllMerged, rowPorts, rowPRURL, rowWorkLinks, safePRURL, forgePRURL, workLinkLabel } from "./sessionLinks.ts";
 
 describe("sessionLinks", () => {
   it("names a draft apart from an open PR", () => {
@@ -17,6 +17,16 @@ describe("sessionLinks", () => {
     expect(prFlags({ number: 1, state: "open", url: "", conflict: true })).toEqual(["conflict"]);
     expect(prFlags({ number: 1, state: "open", url: "" })).toEqual([]);
     expect(prFlags({ number: 1, state: "closed", url: "", changesRequested: true, conflict: true })).toEqual([]);
+  });
+
+  it("words pending checks all held for approval as a wait, never as running (#6464)", () => {
+    const pr = { number: 1, state: "open" as const, url: "" };
+    expect(prChecksWordKey({ ...pr, checks: "pending", awaitingApproval: true }, "pending")).toBe("srow.pr_checks.approval");
+    expect(prChecksWordKey({ ...pr, checks: "pending" }, "pending")).toBe("srow.pr_checks.pending");
+    expect(prChecksWordKey({ ...pr, checks: "pending", awaitingApproval: false }, "pending")).toBe("srow.pr_checks.pending");
+    // Only a pending mark can be a wait: a result the Agent already settled keeps its own word.
+    expect(prChecksWordKey({ ...pr, checks: "failure", awaitingApproval: true }, "failure")).toBe("srow.pr_checks.failure");
+    expect(prChecksWordKey({ ...pr, checks: "success", awaitingApproval: true }, "success")).toBe("srow.pr_checks.success");
   });
 
   it("accepts bitbucket.org pull request pages and rebuilds them", () => {

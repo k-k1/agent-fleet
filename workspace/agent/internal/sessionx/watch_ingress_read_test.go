@@ -27,8 +27,8 @@ func TestMergeReadVocabularyMapsTheDetailWords(t *testing.T) {
 			t.Errorf("%+v -> %+v, want state %q mergeable %q", c.in, got, c.state, c.mrg)
 		}
 	}
-	got := cacheReadOf(workitems.PRRead{Checks: "failure", ChecksPending: true, ChecksRead: true, MergeableRead: true, HeadSHA: "h", Title: "t"})
-	if got.Checks != "failure" || !got.ChecksPending || !got.ChecksRead || !got.MergeableRead || got.Head != "h" || got.Title != "t" {
+	got := cacheReadOf(workitems.PRRead{Checks: "failure", ChecksPending: true, ChecksHeld: true, ChecksRead: true, MergeableRead: true, HeadSHA: "h", Title: "t"})
+	if got.Checks != "failure" || !got.ChecksPending || !got.ChecksHeld || !got.ChecksRead || !got.MergeableRead || got.Head != "h" || got.Title != "t" {
 		t.Errorf("pass-through fields: %+v", got)
 	}
 }

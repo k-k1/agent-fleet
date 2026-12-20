@@ -249,12 +249,15 @@ type PRRead struct {
 	Number         int
 	// SentAt is when the first provider call of the read was sent: an answer says what the
 	// provider knew when it was asked.
-	SentAt                    time.Time
-	Title, State              string
-	Draft, Merged             bool
-	HeadSHA                   string
-	Checks                    string
-	ChecksPending             bool
+	SentAt        time.Time
+	Title, State  string
+	Draft, Merged bool
+	HeadSHA       string
+	Checks        string
+	ChecksPending bool
+	// ChecksHeld says every pending check is a workflow held for a maintainer's approval, so
+	// nothing runs and a row must not word the wait as running.
+	ChecksHeld                bool
 	ChecksRead, MergeableRead bool
 	Mergeable                 string
 }
@@ -355,7 +358,7 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onPR func(PRRe
 		if repo, number, ok := parseGitHubIssueKey(key); ok {
 			read := PRRead{Provider: out.Provider, Repo: repo, Number: number, SentAt: sent,
 				Title: out.Title, State: out.State, Draft: out.Draft, Merged: out.Merged, HeadSHA: out.HeadSHA,
-				Checks: out.Checks.State, ChecksPending: out.Checks.Pending > 0,
+				Checks: out.Checks.State, ChecksPending: out.Checks.Pending > 0, ChecksHeld: out.Checks.AwaitingApproval > 0 && out.Checks.AwaitingApproval == out.Checks.Pending,
 				ChecksRead: out.ChecksRead, MergeableRead: out.MergeableRead, Mergeable: out.Mergeable}
 			// Off the response path: the hook takes cache and engine locks and a poke saves state,
 			// and the CP reads this answer to its end before the panel gets it.

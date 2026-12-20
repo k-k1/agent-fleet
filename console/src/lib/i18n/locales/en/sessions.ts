@@ -489,6 +489,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "srow.pr_checks.success": " · CI passed",
   "srow.pr_checks.failure": " · CI failing",
   "srow.pr_checks.pending": " · CI running",
+  "srow.pr_checks.approval": " · CI waiting for approval",
   "srow.pr_flag.changes": " · changes requested",
   "srow.pr_flag.conflict": " · merge conflict",
   // === PortOpen: the one control for opening a port (features/preview/PortOpen.tsx) ===

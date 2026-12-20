@@ -6,7 +6,7 @@ import { t } from "../../lib/i18n/index.ts";
 import {
   branchForItem,
   checksText,
-  keepHeldChecks,
+  keepChecksOverPartial,
   canComment,
   querySaveOutcome,
   reportSessions,
@@ -131,8 +131,8 @@ describe("checksText", () => {
   });
 });
 
-// #6460: a re-read with one source missing must not replace a line that has held workflows.
-describe("keepHeldChecks", () => {
+// #6460 / #6464: a re-read with one source missing must not replace a line that was read whole.
+describe("keepChecksOverPartial", () => {
   const detail = (over: Record<string, unknown>) =>
     readWorkItemDetail({ key: "acme/web#3", provider: "github", kind: "pr", state: "open", headSha: "a", ...over }).detail!;
   const held = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 } });
@@ -141,35 +141,60 @@ describe("keepHeldChecks", () => {
   const red = { state: "failure", total: 1, failed: 1, pending: 0 };
 
   it("keeps the earlier line whole over a partial answer of the same head, however many follow", () => {
-    const got = keepHeldChecks(held, detail({ checks: passed, checksRead: false, title: "renamed" }));
+    const got = keepChecksOverPartial(held, detail({ checks: passed, checksRead: false, title: "renamed" }));
     expect(got.checks).toEqual(held.checks);
     expect(got.checksKept).toBe(true);
     expect(got.title).toBe("renamed");
     expect(checksPending(got)).toBe(true);
     // A partial answer that saw a red counts as read; the held workflows are still missing from it.
-    const again = keepHeldChecks(got, detail({ checks: red, checksRead: true, checksPartial: true }));
+    const again = keepChecksOverPartial(got, detail({ checks: red, checksRead: true, checksPartial: true }));
     expect(again.checks).toEqual(held.checks);
     expect(checksPending(again)).toBe(true);
   });
 
   it("shows a red only the partial answer saw, and keeps reading", () => {
-    const got = keepHeldChecks(heldOnly, detail({ checks: red, checksPartial: true }));
+    const got = keepChecksOverPartial(heldOnly, detail({ checks: red, checksPartial: true }));
     expect(got.checks).toEqual(red);
     expect(checksPending(got)).toBe(true);
-    expect(keepHeldChecks(got, detail({ checks: passed, checksPartial: true })).checks).toEqual(red);
+    expect(keepChecksOverPartial(got, detail({ checks: passed, checksPartial: true })).checks).toEqual(red);
   });
 
   it("takes a whole answer, a new head, a finished pull request and an older Agent's as they are", () => {
     for (const over of [{ checksRead: true }, {}, { checksPartial: true, headSha: "b" }, { checksPartial: true, state: "done" }, { checksPartial: true, merged: true }]) {
       const next = detail({ checks: passed, ...over });
-      expect(keepHeldChecks(held, next), JSON.stringify(over)).toBe(next);
+      expect(keepChecksOverPartial(held, next), JSON.stringify(over)).toBe(next);
     }
   });
 
-  it("leaves a pull request without held workflows to its re-reads as before", () => {
+  it("keeps a whole line without held workflows over a partial answer too (#6464)", () => {
     const plain = detail({ checks: red });
-    const next = detail({ checks: passed, checksPartial: true });
-    expect(keepHeldChecks(plain, next)).toBe(next);
+    const got = keepChecksOverPartial(plain, detail({ checks: passed, checksPartial: true }));
+    expect(got.checks).toEqual(red);
+    expect(got.checksKept).toBe(true);
+    // A partial answer cannot turn a red green, and shows a red the line did not have yet.
+    const green = detail({ checks: passed });
+    const redder = keepChecksOverPartial(green, detail({ checks: red, checksPartial: true }));
+    expect(redder.checks).toEqual(red);
+    expect(keepChecksOverPartial(green, detail({ checks: { state: "success", total: 2, failed: 0, pending: 0 }, checksPartial: true })).checks).toEqual(passed);
+  });
+
+  it("takes a partial answer that saw more failures than the whole line shows (#6464)", () => {
+    const running = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1 } });
+    const twoRed = { state: "failure", total: 2, failed: 2, pending: 0 };
+    const got = keepChecksOverPartial(running, detail({ checks: twoRed, checksRead: true, checksPartial: true }));
+    expect(got.checks).toEqual(twoRed);
+    expect(got.checksPartial).toBe(true);
+    // As many failures as shown is not news: the whole line stays.
+    const same = keepChecksOverPartial(running, detail({ checks: { ...twoRed, failed: 1, pending: 0 }, checksPartial: true }));
+    expect(same.checks).toEqual(running.checks);
+  });
+
+  it("has nothing whole to keep after a partial first read, or after a read with no checks at all", () => {
+    const firstPartial = detail({ checks: passed, checksPartial: true });
+    const next = detail({ checks: red, checksPartial: true });
+    expect(keepChecksOverPartial(firstPartial, next)).toBe(next);
+    const none = detail({ checks: { state: "", total: 0, failed: 0, pending: 0 } });
+    expect(keepChecksOverPartial(none, next)).toBe(next);
   });
 });
 
@@ -947,6 +972,21 @@ describe("mergeGate", () => {
       expect(g.enabled, state).toBe(false);
       expect(g.whyKey, state).not.toBe("");
     }
+  });
+
+  it("says a CI-worded reason may be out of date while the CI line is from a partial read (#6464)", () => {
+    const checks = (state: string, failed = 0, pending = 0) => ({ state, total: 39, failed, pending });
+    for (const [c, why] of [
+      [checks("failure", 1, 2), "wi.merge_why_unstable"],
+      [checks("pending", 0, 1), "wi.merge_why_pending"],
+      [{ ...checks("pending", 0, 3), awaitingApproval: 3 }, "wi.merge_why_approval"],
+    ] as const) {
+      expect(mergeGate(pr({ mergeableState: "unstable", checks: c, checksPartial: true })), why).toMatchObject({ whyKey: why, whyMayBeStale: true });
+      expect(mergeGate(pr({ mergeableState: "unstable", checks: c })), why).not.toHaveProperty("whyMayBeStale");
+    }
+    // GitHub's own verdict does not come from our CI line.
+    expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("success"), checksPartial: true }))).not.toHaveProperty("whyMayBeStale");
+    expect(mergeGate(pr({ mergeableState: "blocked", checksPartial: true }))).not.toHaveProperty("whyMayBeStale");
   });
 
   it("names the reason per state", () => {

@@ -27,6 +27,12 @@ export function prChecks(pr: SessionPR): "success" | "failure" | "pending" | nul
   return pr.checks;
 }
 
+/** The key of the CI wording in the chip's title: the mark's own, except that pending checks all
+ * held for a maintainer's approval are not "running" (nothing runs them until someone approves). */
+export function prChecksWordKey(pr: SessionPR, ci: "success" | "failure" | "pending"): `srow.pr_checks.${"success" | "failure" | "pending" | "approval"}` {
+  return ci === "pending" && pr.awaitingApproval === true ? "srow.pr_checks.approval" : `srow.pr_checks.${ci}`;
+}
+
 export type PRFlag = "changes" | "conflict";
 
 /** What the chip adds after the CI mark (#3129), open PRs only, like the CI mark. They are
