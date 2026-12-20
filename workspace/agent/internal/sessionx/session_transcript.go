@@ -198,7 +198,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// The pending question/plan above is ALSO in the transcript already (ask-time tool_use),
 	// so the same card would render twice. Drop the duplicate and hold the cursor short of
 	// its line, so it comes back — decided — once it resolves.
-	turns, hold := hidePendingInteraction(turns, pending, answers)
+	turns, hold := hidePendingInteraction(turns, pending, answers, status.PendingPlanID(sid))
 	// A generate_image call whose result has not landed yet holds the cursor too (ADR 0069).
 	// Same reason as a pending interaction: claude writes the tool_use line now and the
 	// tool_result ~30 s later on a line that is not a turn of its own, so without the hold the
@@ -979,16 +979,24 @@ func latest(a, b time.Time) time.Time {
 // merged by idx (mergeTurns), so re-delivery replaces rather than duplicates.
 //
 // Matching is by CONTENT: the hook payload carries no tool_use id (it is captured in
-// PreToolUse, before one is written). The LAST match wins — a rejected plan is often
+// PreToolUse, before one is written). The one exception is a plan block whose body is empty,
+// because claude recorded the call before the plan file existed: it has no content to compare,
+// so it is matched by the call id the hook did record (planID, "call:<tool_use id>"). The LAST match wins — a rejected plan is often
 // refined and re-presented with identical Markdown, and only the newest presentation can
 // be the pending one. A match that is already ANSWERED means the payload is stale (a hook
 // missed its clear), and then it's the ghost card that goes, never the history.
-func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, answers map[string]claude.InteractionAnswer) ([]transcript.Turn, int) {
+func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, answers map[string]claude.InteractionAnswer, planID string) ([]transcript.Turn, int) {
 	hold := -1
 	if plan, _ := pending["pendingPlan"].(string); strings.TrimSpace(plan) != "" {
 		turns, hold, _ = hideDuplicatePart(turns, hold, answers,
 			func(p transcript.Part) bool {
-				return p.Kind == "plan" && strings.TrimSpace(p.Plan) == strings.TrimSpace(plan)
+				if p.Kind != "plan" {
+					return false
+				}
+				if strings.TrimSpace(p.Plan) == "" {
+					return p.QID != "" && planID == "call:"+p.QID
+				}
+				return strings.TrimSpace(p.Plan) == strings.TrimSpace(plan)
 			},
 			func() { delete(pending, "pendingPlan") })
 	}

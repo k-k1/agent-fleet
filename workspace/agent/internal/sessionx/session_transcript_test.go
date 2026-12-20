@@ -164,7 +164,7 @@ func planTurns() []transcript.Turn {
 // the plan is decided.
 func TestHidePendingInteractionPlan(t *testing.T) {
 	pending := map[string]any{"pendingPlan": testPlan}
-	turns, hold := hidePendingInteraction(planTurns(), pending, map[string]claude.InteractionAnswer{})
+	turns, hold := hidePendingInteraction(planTurns(), pending, map[string]claude.InteractionAnswer{}, "")
 
 	if hold != 12 {
 		t.Fatalf("hold = %d, want 12 (the plan's line — it must stay unconsumed)", hold)
@@ -183,7 +183,7 @@ func TestHidePendingInteractionPlan(t *testing.T) {
 func TestHidePendingInteractionStalePayload(t *testing.T) {
 	pending := map[string]any{"pendingPlan": testPlan}
 	answers := map[string]claude.InteractionAnswer{"toolu_1": {Text: "approved"}}
-	turns, hold := hidePendingInteraction(planTurns(), pending, answers)
+	turns, hold := hidePendingInteraction(planTurns(), pending, answers, "")
 
 	if hold != -1 {
 		t.Errorf("hold = %d, want -1 (nothing hidden)", hold)
@@ -196,6 +196,43 @@ func TestHidePendingInteractionStalePayload(t *testing.T) {
 	}
 }
 
+// A plan whose call claude recorded with no body (the plan file did not exist yet, #6520) has no
+// content to compare with the pending payload: the call id the hook recorded is what ties them.
+func TestHidePendingInteractionPlanWithoutBody(t *testing.T) {
+	bodiless := func() []transcript.Turn {
+		return []transcript.Turn{
+			{Role: "user", Idx: 10, Text: "計画を出して"},
+			{Role: "assistant", Idx: 12, Parts: []transcript.Part{{Kind: "plan", Tool: "ExitPlanMode", QID: "toolu_1"}}},
+		}
+	}
+	pending := map[string]any{"pendingPlan": testPlan}
+	turns, hold := hidePendingInteraction(bodiless(), pending, map[string]claude.InteractionAnswer{}, "call:toolu_1")
+	if hold != 12 || len(turns) != 1 {
+		t.Fatalf("hold = %d, turns = %+v, want the bodiless block hidden and its line held", hold, turns)
+	}
+	if _, ok := pending["pendingPlan"]; !ok {
+		t.Error("pendingPlan was withdrawn - the actionable card must survive")
+	}
+
+	// Another presentation's id, or none, leaves the history alone.
+	for _, id := range []string{"call:toolu_2", "rev:abc", ""} {
+		turns, hold = hidePendingInteraction(bodiless(), map[string]any{"pendingPlan": testPlan}, map[string]claude.InteractionAnswer{}, id)
+		if hold != -1 || len(turns) != 2 {
+			t.Errorf("plan id %q: hold = %d, turns = %d, want nothing hidden", id, hold, len(turns))
+		}
+	}
+
+	// Decided, yet the payload is still pending: the ghost card goes, not the history.
+	pending = map[string]any{"pendingPlan": testPlan}
+	turns, hold = hidePendingInteraction(bodiless(), pending, map[string]claude.InteractionAnswer{"toolu_1": {Text: "approved"}}, "call:toolu_1")
+	if hold != -1 || len(turns) != 2 {
+		t.Errorf("hold = %d, turns = %d, want the decided block kept", hold, len(turns))
+	}
+	if _, ok := pending["pendingPlan"]; ok {
+		t.Error("stale pendingPlan survived")
+	}
+}
+
 // A rejected plan may be presented again with the very same Markdown. What is pending is
 // always the last presentation, and the older, decided card has to stay in the history.
 func TestHidePendingInteractionRepresentedPlan(t *testing.T) {
@@ -204,7 +241,7 @@ func TestHidePendingInteractionRepresentedPlan(t *testing.T) {
 		Parts: []transcript.Part{{Kind: "plan", Tool: "ExitPlanMode", Plan: testPlan, QID: "toolu_2"}},
 	})
 	answers := map[string]claude.InteractionAnswer{"toolu_1": {Text: "[Request interrupted by user for tool use]"}}
-	got, hold := hidePendingInteraction(turns, map[string]any{"pendingPlan": testPlan}, answers)
+	got, hold := hidePendingInteraction(turns, map[string]any{"pendingPlan": testPlan}, answers, "")
 
 	if hold != 20 {
 		t.Fatalf("hold = %d, want 20 (the newest presentation)", hold)
@@ -229,7 +266,7 @@ func TestHidePendingInteractionQuestion(t *testing.T) {
 		}},
 	}
 	pending := map[string]any{"pendingQuestions": raw, "pendingText": "前置き"}
-	got, hold := hidePendingInteraction(turns, pending, map[string]claude.InteractionAnswer{})
+	got, hold := hidePendingInteraction(turns, pending, map[string]claude.InteractionAnswer{}, "")
 
 	if hold != 5 {
 		t.Fatalf("hold = %d, want 5", hold)
@@ -259,7 +296,7 @@ func TestHidePendingInteractionQuestionLineBeforePayload(t *testing.T) {
 
 	// Poll N: no payload yet.
 	turns1 := claude.CollectTurns(lines, 0, len(lines))
-	got1, hold1 := hidePendingInteraction(turns1, map[string]any{}, claude.CollectInteractionAnswers(lines))
+	got1, hold1 := hidePendingInteraction(turns1, map[string]any{}, claude.CollectInteractionAnswers(lines), "")
 	if hold1 != -1 || len(got1) != 1 {
 		t.Fatalf("poll N: hold=%d turns=%d, want the part delivered (-1 / 1)", hold1, len(got1))
 	}
@@ -267,7 +304,7 @@ func TestHidePendingInteractionQuestionLineBeforePayload(t *testing.T) {
 	// Poll N+1: the client cursor (len(lines)) is past the line, the payload now exists.
 	turns2 := claude.CollectTurns(lines, len(lines), len(lines))
 	pending := map[string]any{"pendingQuestions": json.RawMessage(input)}
-	got2, hold2 := hidePendingInteraction(turns2, pending, claude.CollectInteractionAnswers(lines))
+	got2, hold2 := hidePendingInteraction(turns2, pending, claude.CollectInteractionAnswers(lines), "")
 	if len(got2) != 0 || hold2 != -1 {
 		t.Fatalf("poll N+1: turns=%d hold=%d, want nothing to hide from an empty window", len(got2), hold2)
 	}
@@ -278,7 +315,7 @@ func TestHidePendingInteractionQuestionLineBeforePayload(t *testing.T) {
 	// Ruled out: the content comparison is not what misses. The same line and payload DO match
 	// inside one window — preview, an empty description and multiSelect included.
 	pending = map[string]any{"pendingQuestions": json.RawMessage(input)}
-	got3, hold3 := hidePendingInteraction(claude.CollectTurns(lines, 0, len(lines)), pending, nil)
+	got3, hold3 := hidePendingInteraction(claude.CollectTurns(lines, 0, len(lines)), pending, nil, "")
 	if hold3 != 0 || len(got3) != 0 {
 		t.Fatalf("same-window match failed: hold=%d turns=%d — DeepEqual differs on a field", hold3, len(got3))
 	}
@@ -289,7 +326,7 @@ func TestHidePendingInteractionQuestionLineBeforePayload(t *testing.T) {
 func TestHidePendingInteractionNoMatch(t *testing.T) {
 	turns := planTurns()
 	pending := map[string]any{"pendingPlan": "# 別の計画"}
-	got, hold := hidePendingInteraction(turns, pending, map[string]claude.InteractionAnswer{})
+	got, hold := hidePendingInteraction(turns, pending, map[string]claude.InteractionAnswer{}, "")
 
 	if hold != -1 || len(got) != 3 {
 		t.Fatalf("hold = %d, turns = %d, want -1 / 3 (unrelated payload changes nothing)", hold, len(got))

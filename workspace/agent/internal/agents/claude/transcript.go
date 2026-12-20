@@ -601,6 +601,9 @@ func collectTurns(lines [][]byte, lo, hi int, all, capped bool, rewound map[int]
 				t.Parts[pi].Answer = a.Text
 				if t.Parts[pi].Kind == "plan" {
 					t.Parts[pi].Answer = planAnswerHead(a.Text) // drop the plan body the approval result repeats in full
+					if t.Parts[pi].Plan == "" {
+						t.Parts[pi].Plan = a.plan
+					}
 				}
 				if t.Parts[pi].Kind == "question" {
 					t.Parts[pi].Declined = a.Declined
@@ -965,11 +968,15 @@ func assistantParts(raw json.RawMessage) (parts []transcript.Part, text string) 
 				}
 			}
 			// ExitPlanMode carries the plan Markdown — a plan block, openable in a pane.
+			//
+			// An input without the plan (the Write that makes the plan file shared this turn) still
+			// is a plan block: collectTurns fills the body from the call's result, and the pending
+			// card is matched to it by call id (sessionx hidePendingInteraction).
 			if b.Name == "ExitPlanMode" {
 				var pin struct {
 					Plan string `json:"plan"`
 				}
-				if json.Unmarshal(b.Input, &pin) == nil && pin.Plan != "" {
+				if json.Unmarshal(b.Input, &pin) == nil && (pin.Plan != "" || b.ID != "") {
 					parts = append(parts, transcript.Part{Kind: "plan", Tool: b.Name, Plan: pin.Plan, QID: b.ID})
 					continue
 				}
@@ -1024,6 +1031,10 @@ func assistantParts(raw json.RawMessage) (parts []transcript.Part, text string) 
 type InteractionAnswer struct {
 	Text     string `json:"text"`
 	Declined bool   `json:"declined,omitempty"`
+	// plan is the plan body the result record carries beside its content (toolUseResult.plan),
+	// set only by the window-local collectAnswers. It stays out of the wire form: the whole-file
+	// map is sent on every poll and a plan runs to tens of kilobytes.
+	plan string
 }
 
 // isDeclinedAnswer recognizes claude's AskUserQuestion decline boilerplate, surfaced as
@@ -1067,15 +1078,42 @@ func collectAnswers(lines [][]byte) map[string]InteractionAnswer {
 		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
 			continue
 		}
+		plan := toolUseResultPlan(ln)
 		for _, b := range blocks {
 			if b.Type == "tool_result" && b.ToolUseID != "" {
 				if t := contentText(b.Content); t != "" {
-					out[b.ToolUseID] = InteractionAnswer{Text: t, Declined: isDeclinedAnswer(t, b.IsError)}
+					out[b.ToolUseID] = InteractionAnswer{Text: t, Declined: isDeclinedAnswer(t, b.IsError), plan: plan}
+				} else if plan != "" {
+					out[b.ToolUseID] = InteractionAnswer{plan: plan}
 				}
 			}
 		}
 	}
 	return out
+}
+
+// toolUseResultPlan is the plan body in a result record's top-level toolUseResult, "" when the
+// record has none. claude records an ExitPlanMode call's input before the plan file exists when
+// the Write and the call share a turn (2.1.351), so the call says {} and only this field, written
+// when the call returns, holds the plan. A rejection's toolUseResult is not an object, which is
+// why every parse failure reads as "none".
+func toolUseResultPlan(ln []byte) string {
+	if !bytes.Contains(ln, []byte(`"toolUseResult"`)) {
+		return ""
+	}
+	var ev struct {
+		ToolUseResult json.RawMessage `json:"toolUseResult"`
+	}
+	if json.Unmarshal(ln, &ev) != nil || len(ev.ToolUseResult) == 0 || ev.ToolUseResult[0] != '{' {
+		return ""
+	}
+	var res struct {
+		Plan string `json:"plan"`
+	}
+	if json.Unmarshal(ev.ToolUseResult, &res) != nil {
+		return ""
+	}
+	return res.Plan
 }
 
 // CollectInteractionAnswers maps the tool_use id of each INTERACTION tool
