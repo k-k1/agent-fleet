@@ -87,6 +87,13 @@ var (
 			"submit or clear it there", gate: true}
 )
 
+// errSubmitLeftModelFailed is errSubmitLeft with the reason the held text stayed: the model load
+// failed after the hold. It keeps the code, so every caller that tells a sender not to send the text
+// again does so for this too.
+var errSubmitLeftModelFailed = &sendRefused{status: http.StatusConflict, code: errSubmitLeft.code, gate: true,
+	msg: errSubmitLeft.msg + "。Copilot がモデル一覧を取得できていません（サインインを確認してください） / " +
+		"Copilot also cannot load its models, so check its sign-in"}
+
 func submitGate(kind string) (agents.SubmitGate, bool) {
 	a, _ := RegisteredAgent(kind)
 	g, ok := a.(agents.SubmitGate)
@@ -159,6 +166,7 @@ type submitResult int
 const (
 	submitWent      submitResult = iota // taken, or nothing on screen says it was not
 	submitStuck                         // kept in the composer under a sign-in failure
+	submitStuckHeld                     // held, then the model load failed: the text stays, the sign-in is why
 	submitHeld                          // still held by a CLI that is starting up
 	submitAbandoned                     // held, and a stop was asked for: no further Enter may go
 	submitLeft                          // held once, and what the composer holds now cannot be told
@@ -222,6 +230,11 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 		}
 		if last {
 			switch {
+			// A model load that failed after a startup hold: the composer still shows the held
+			// text and the screen now says the sign-in is why it stays. No key goes to it: whether a
+			// member added to it since the last read cannot be told apart from the read.
+			case held != "" && ok && read && now == held && g.PromptStuck(s):
+				return submitStuckHeld, ""
 			// Once refused, only a composer read empty with a turn after the refusal (or the
 			// refusal gone) says it went.
 			case (held != "" || refused) && (!read || now != "" || g.Refused(s)):

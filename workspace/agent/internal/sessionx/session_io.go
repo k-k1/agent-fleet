@@ -1193,6 +1193,9 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 	switch {
 	case result == submitStuck:
 		return fmt.Errorf("%w: %w", errPromptNotTyped, gateRefusal(gate))
+	case result == submitStuckHeld:
+		log.Printf("send to %s: the held prompt stays in the composer: the model load failed", name)
+		return fmt.Errorf("%w: %w", errSubmitLeftModelFailed, errSubmitLeft)
 	case !erased:
 		log.Printf("send to %s: the unsubmitted prompt may still be in the composer", name)
 		return errSubmitLeft
@@ -1513,8 +1516,10 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		if st, read := boot.blocker(ctx); !read || st != "" {
 			return errSubmitHeld
 		}
-		s, ok := gatePaneWithin(pane, within)
-		if !ok {
+		// On the same context as the two checks above: a read of its own would start a new timer
+		// (at least minLook) under the terminal lock and the lifecycle lease.
+		s, err := captureBootPane(ctx, pane)
+		if err != nil || s == "" {
 			return errSubmitHeld
 		}
 		if draft, read := gate.ComposerDraft(s); !read || draft != "" {
