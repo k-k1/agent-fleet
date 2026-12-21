@@ -1028,6 +1028,29 @@ func TestHeldSubmitThenModelLoadFailureKeepsTheTextAndSaysWhy(t *testing.T) {
 	}
 }
 
+// The launch prompt gets the same ending as a chat send: the held text stays and the metadata names
+// the model load, in a reason of its own that the Console keys its line on (the code a chat send
+// keeps, prompt_left_in_box, would not tell it from a held text that was simply not erased).
+func TestHeldInitialPromptThenModelLoadFailureHasItsOwnReason(t *testing.T) {
+	failed := failedAfterHold(t)
+	screen := heldUntil(t, 0)
+	p := newHeldPane(t, "held-launch-then-failed", func(keys string) string {
+		if strings.Count(keys, keyEnter) >= 2 {
+			return failed
+		}
+		return screen(keys)
+	})
+	submitCheckWindow = 600 * time.Millisecond
+	deliverInitialPrompt(p.name, heldPrompt)
+	state, reason := initialState(t, p.name)
+	if state != session.InitialPromptFailed || reason != session.InitialPromptReasonLeftModelLoadFailed {
+		t.Errorf("initial prompt = %q / %q, want failed / %q", state, reason, session.InitialPromptReasonLeftModelLoadFailed)
+	}
+	if got, want := p.keys(), heldPrompt+strings.Repeat(keyEnter, 2); got != want {
+		t.Errorf("keys = %q, want %q: two Enters and no erase", got, want)
+	}
+}
+
 // The model load fails between the last watched frame and the erase's own look: the screen is no
 // longer a held one, so no key goes to it.
 func TestHeldEraseGivesNoKeyOnceTheModelLoadFailed(t *testing.T) {

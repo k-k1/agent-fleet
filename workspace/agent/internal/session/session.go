@@ -999,8 +999,8 @@ type Meta struct {
 	// never finish — RecoverPendingInitialPrompts turns it into unknown at start.
 	InitialPromptState string `json:"initialPromptState,omitempty"`
 	// InitialPromptReason names why the state is failed, when it is known: one of
-	// InitialPromptReasonAuthExpired and InitialPromptReasonNoPane, or the code of a kind's
-	// agents.SubmitGate. Empty for every other failure and for any other state;
+	// InitialPromptReasonAuthExpired, InitialPromptReasonNoPane and
+	// InitialPromptReasonLeftModelLoadFailed, or the code of a kind's agents.SubmitGate. Empty for every other failure and for any other state;
 	// it is written just before the state settles to failed and cleared whenever a delivery
 	// starts again, so a stale reason never outlives its failure.
 	InitialPromptReason string `json:"initialPromptReason,omitempty"`
@@ -1151,6 +1151,12 @@ const InitialPromptReasonAuthExpired = "auth_expired"
 // InitialPromptReasonNoPane is Meta.InitialPromptReason for a prompt that was not typed because
 // the session never showed a terminal to type into within the wait.
 const InitialPromptReasonNoPane = "no_pane"
+
+// InitialPromptReasonLeftModelLoadFailed is Meta.InitialPromptReason for a prompt the CLI held at
+// startup and left in the input box because its model load then failed. It says what
+// "prompt_left_in_box" does (the text may still be there, so sending it again can run it twice)
+// and why, so a reader needs no message text to tell the two apart.
+const InitialPromptReasonLeftModelLoadFailed = "prompt_left_model_load_failed"
 
 // SSMMeta is the persisted, non-secret description of an SSM login target.
 type SSMMeta struct {

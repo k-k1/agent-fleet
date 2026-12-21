@@ -133,6 +133,16 @@ describe("noteInitialPromptFailures", () => {
     expect(String(node)).not.toContain("もう一度指示を送ってください");
   });
 
+  it("names the model load failure of a first prompt left in the input box, and does not ask to send again", () => {
+    noteInitialPromptFailures([s("pending", undefined, "box")]);
+    noteInitialPromptFailures([s("failed", "prompt_left_model_load_failed", "box")]);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    const [node] = toastMock.mock.calls[0] as [ReactNode];
+    expect(String(node)).toContain("モデル一覧を取得できない");
+    expect(String(node)).toContain("入力欄に残っている可能性があります");
+    expect(String(node)).not.toContain("もう一度指示を送ってください");
+  });
+
   it("toasts a failure with an unknown or missing reason with the generic text", () => {
     noteInitialPromptFailures([s("pending", undefined, "a"), s("pending", undefined, "b")]);
     noteInitialPromptFailures([s("failed", "from_the_future", "a"), s("failed", undefined, "b")]);

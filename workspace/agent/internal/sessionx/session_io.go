@@ -1712,7 +1712,11 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
 		var refused *sendRefused
 		if errors.As(err, &refused) && refused.gate {
-			noteInitialPromptReason(name, refused.code)
+			reason := refused.code
+			if errors.Is(err, errSubmitLeftModelFailed) {
+				reason = session.InitialPromptReasonLeftModelLoadFailed
+			}
+			noteInitialPromptReason(name, reason)
 		}
 		return session.InitialPromptFailed
 	}
