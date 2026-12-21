@@ -395,6 +395,10 @@ func readCopy(path string) (held, error) {
 func (s *Store) State() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.stateLocked()
+}
+
+func (s *Store) stateLocked() State {
 	return State{Policy: s.h.Policy, Held: s.h.Held, LastOK: time.Unix(s.h.LastOK, 0), Placeholder: s.h.Placeholder,
 		Holding: s.holding}
 }
@@ -609,7 +613,13 @@ func writeJSON(path string, v any) error {
 // policy now, ErrUnrecorded while a start that could record no floor waits for the CP,
 // ErrUnconfirmed when a restricting policy has gone unconfirmed past FreshnessLimit.
 func (s *Store) Gate() error {
-	switch st := s.State(); {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gateLocked()
+}
+
+func (s *Store) gateLocked() error {
+	switch st := s.stateLocked(); {
 	case st.Holding:
 		return ErrUnrecorded
 	case !st.Confirmed(s.now()):

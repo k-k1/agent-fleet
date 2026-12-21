@@ -552,7 +552,11 @@ function TranscriptTurnImpl({
           </span>
         ) : turn.queued ? (
           <>
-            {turn.queueSteerState === "unconfirmed" ? (
+            {turn.queueReason === "cancellation_pending" ? (
+              <span className="mt-pending" role="status">
+                <Icon name="warning" /> {tr("mirror.queued_cancel_pending")}
+              </span>
+            ) : turn.queueSteerState === "unconfirmed" ? (
               <span className="mt-pending mt-unconfirmed" title={tr(turn.queueReason === "delivery_unconfirmed" ? "mirror.delivery_unconfirmed_hint" : "mirror.queued_steer_unconfirmed")} role="status">
                 <Icon name="warning" /> {tr("mirror.delivery_unconfirmed")}
               </span>
@@ -602,10 +606,10 @@ function TranscriptTurnImpl({
                 <button
                   type="button"
                   className="ghost mt-queue-act mt-queue-remove"
-                  title={tr("mirror.queued_remove_title")}
+                  title={tr(turn.queueReason === "cancellation_pending" ? "mirror.queued_remove_retry" : "mirror.queued_remove_title")}
                   onClick={() => caps.queue!.remove(turn.queueId!)}
                 >
-                  <Icon name="close" /> {tr("mirror.queued_remove")}
+                  <Icon name="close" /> {tr(turn.queueReason === "cancellation_pending" ? "mirror.queued_remove_retry" : "mirror.queued_remove")}
                 </button>
               </span>
             )}

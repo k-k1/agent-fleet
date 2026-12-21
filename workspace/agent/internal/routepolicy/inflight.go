@@ -134,7 +134,10 @@ func Dispatch(ctx context.Context, route string, write func() error) error {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	if s.holding || s.h.Held && !s.h.Policy.Allows(route) {
+	if err := s.gateLocked(); err != nil {
+		return err
+	}
+	if s.h.Held && !s.h.Policy.Allows(route) {
 		return ErrCancelled
 	}
 	return write()

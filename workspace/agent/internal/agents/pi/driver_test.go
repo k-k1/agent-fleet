@@ -269,11 +269,49 @@ func TestPiPolicyChangeAfterSavingAnInputPreventsTheWrite(t *testing.T) {
 		t.Fatalf("dispatch = %v, attempted=%v", err, attempt.attempted)
 	}
 	h.mu.Lock()
-	requeued := h.q.RequeueDurableStart(head)
+	requeued, requeueErr := h.q.RequeueDurableStart(head)
 	h.mu.Unlock()
-	if items := agents.DurableQueueItems(m.Name); !requeued || len(items) != 1 || items[0].State != agents.EntryQueued {
+	if items := agents.DurableQueueItems(m.Name); requeueErr != nil || !requeued || len(items) != 1 || items[0].State != agents.EntryQueued {
 		t.Fatalf("unwritten input was not preserved: %+v", items)
 	}
+}
+
+func TestPiKeepsQueuedInputUntilItsPolicyIsConfirmed(t *testing.T) {
+	d, m := managedPiFixture(t)
+	pending := agents.NewTurnQueue(m.Name, ledger, agents.LedgerAtTake)
+	pending.PersistAllInputs()
+	pending.Accept(agents.TurnInput{Prompt: "wait for policy confirmation", Origin: agents.Origin{Kind: agents.OriginMember}})
+	store := routepolicy.Open(filepath.Join(t.TempDir(), "policy.json"), "")
+	policy := routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}}
+	issued := time.Now().Add(-routepolicy.FreshnessLimit - time.Minute)
+	if _, err := store.Seed(policy, issued.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	routepolicy.WaitListeners()
+	old := routepolicy.Active
+	routepolicy.Active = func() *routepolicy.Store { return store }
+	t.Cleanup(func() {
+		routepolicy.WaitListeners()
+		routepolicy.Active = old
+	})
+
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCancelled)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 0 || len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryQueued {
+		t.Fatalf("stale policy consumed the unsent input: %+v", history)
+	}
+
+	if _, err := store.Accept(policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Resume(m); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
 }
 
 func TestPiLostReplyKeepsUnconfirmedPrompt(t *testing.T) {

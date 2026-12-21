@@ -448,9 +448,23 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	lease.Release()
 	h.mu.Lock()
 	advance := false
+	failure := ""
 	switch {
 	case !attempt.attempted:
-		h.q.RequeueDurableStart(t)
+		stopped := h.q.StopPending()
+		_, err := h.q.RequeueDurableStart(t)
+		if err != nil {
+			state, failure = agents.TurnFailed, err.Error()
+		}
+		if stopped {
+			advance = err == nil
+			for _, item := range agents.DurableQueueItems(h.meta.Name) {
+				if item.ID == t.ID() && item.State == agents.EntryCancelPending {
+					advance = true
+					break
+				}
+			}
+		}
 	case attempt.refused:
 		attempt.start.Refusal = "prompt_declined"
 		h.q.RefuseDurableStart(t, &attempt.start)
@@ -463,7 +477,7 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	}
 	h.q.Settle(t)
 	h.cancel = nil
-	agents.MarkTurnEnd(sid, state)
+	agents.MarkTurnEndErr(sid, state, failure)
 	if !advance {
 		h.pumping = false
 	}
@@ -616,13 +630,15 @@ func (driver) RemoveDurableInput(m session.Meta, id string) (agents.QueueItem, e
 
 func (h *threadHandle) queueItemsLocked() []agents.QueueItem {
 	items := h.q.Items()
-	seen := make(map[string]bool, len(items))
-	for _, item := range items {
-		seen[item.ID] = true
+	indices := make(map[string]int, len(items))
+	for i, item := range items {
+		indices[item.ID] = i
 	}
 	for _, item := range agents.DurableQueueItems(h.meta.Name) {
-		if !seen[item.ID] {
+		if i, ok := indices[item.ID]; !ok {
 			items = append(items, item)
+		} else if item.State == agents.EntryCancelPending {
+			items[i] = item
 		}
 	}
 	return items

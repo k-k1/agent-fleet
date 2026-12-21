@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 )
 
 func member(id string) TurnInput {
@@ -80,8 +82,87 @@ func TestDurableStopCancelsCommittedButUnwrittenInput(t *testing.T) {
 	if out := q.Interrupt(InterruptOpts{}, true); out.Head != HeadStopPending || out.Err != nil {
 		t.Fatalf("stop did not reach the committed input: %+v", out)
 	}
-	if q.RequeueDurableStart(head) || HeldWaiting(q.name, id) || len(q.Items()) != 0 {
-		t.Fatal("stopped input could be dispatched after a restart")
+	if requeued, err := q.RequeueDurableStart(head); err != nil || requeued || HeldWaiting(q.name, id) || len(q.Items()) != 0 {
+		t.Fatalf("stopped input could be dispatched after a restart: %v", err)
+	}
+}
+
+func TestDurableCancellationSurvivesAnIDLedgerWriteFailure(t *testing.T) {
+	q := newQ(t, LedgerAtTake)
+	q.PersistAllInputs()
+	in := member("cm_removed")
+	id, _ := q.Accept(in)
+	staging := filepath.Join(q.ledger.files.Dir(), fstore.StagingSubdir)
+	if err := os.MkdirAll(filepath.Dir(staging), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staging, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := q.Remove(id); !errors.Is(err, ErrQueueStorage) {
+		t.Fatalf("remove with an unavailable ID ledger: %v", err)
+	}
+	if items := DurableQueueItems(q.name); len(items) != 1 || items[0].State != EntryCancelPending {
+		t.Fatalf("no durable cancellation evidence: %+v", items)
+	}
+	DropHeld(q.name, DropArchived)
+	afterRestart := NewTurnQueue(q.name, q.ledger, LedgerAtTake)
+	afterRestart.PersistAllInputs()
+	if _, duplicate := afterRestart.Accept(in); !duplicate {
+		t.Fatal("a resend replaced the cancellation marker")
+	}
+	if afterRestart.Take() != nil {
+		t.Fatal("a cancellation marker was restored as a prompt")
+	}
+
+	if err := os.Remove(staging); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveDurableInput(q.name, id, q.ledger); err != nil {
+		t.Fatalf("retrying the cancellation: %v", err)
+	}
+	if HeldWaiting(q.name, id) || !q.ledger.Seen(q.name, id) {
+		t.Fatal("retry did not finish the cancellation in the ledger and spool")
+	}
+	if _, duplicate := afterRestart.Accept(in); !duplicate {
+		t.Fatal("a resend passed after the cancellation marker was cleaned up")
+	}
+}
+
+func TestDurableStopKeepsAnUnwrittenCancellationPendingWhenUnlinkFails(t *testing.T) {
+	q := newQ(t, LedgerAtTake)
+	q.PersistAllInputs()
+	id, _ := q.Accept(member("cm_stopped"))
+	next, _ := q.Accept(member("cm_next"))
+	head := q.Take()
+	if !q.CommitDurableStart(head, &UnconfirmedStart{SessionID: "pi", CommandID: id}) {
+		t.Fatal("could not take the durable input")
+	}
+	if out := q.Interrupt(InterruptOpts{}, true); out.Head != HeadStopPending || out.Err != nil {
+		t.Fatalf("stop did not reach the committed input: %+v", out)
+	}
+	remove := removeCancelledHeldFile
+	removeCancelledHeldFile = func(path string) error {
+		if path == heldFile(q.name, id) {
+			return os.ErrPermission
+		}
+		return remove(path)
+	}
+	t.Cleanup(func() { removeCancelledHeldFile = remove })
+	if requeued, err := q.RequeueDurableStart(head); requeued || !errors.Is(err, ErrQueueStorage) {
+		t.Fatalf("unlink failure was lost: requeued=%v, err=%v", requeued, err)
+	}
+	items := DurableQueueItems(q.name)
+	if len(items) != 2 || items[0].ID != id || items[0].State != EntryCancelPending {
+		t.Fatalf("unwritten stop did not stay removable: %+v", items)
+	}
+	if pending := q.Take(); pending == nil || pending.ID() != next {
+		t.Fatalf("cleanup blocked the following input: %+v", pending)
+	}
+	removeCancelledHeldFile = remove
+	if _, err := RemoveDurableInput(q.name, id, q.ledger); err != nil {
+		t.Fatalf("retrying the unlink: %v", err)
 	}
 }
 

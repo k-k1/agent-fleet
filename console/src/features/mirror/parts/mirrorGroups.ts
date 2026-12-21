@@ -32,7 +32,7 @@ function queueTurn(item: QueueItem): Pick<Turn, "queueId" | "queueActionable" | 
   const parked = state === "unconfirmed" || state === "declined";
   return {
     queueId: item.id,
-    queueActionable: parked || actionable(item),
+    queueActionable: state === "cancel_pending" || parked || actionable(item),
     queueRestorable: restorable(item),
     queueSteerTurnId: item.steerTurnId,
     queueSteerState: parked || state === "steering" ? state : undefined,

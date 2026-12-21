@@ -315,6 +315,8 @@ export const mirror = {
   "mirror.queued_steer_started": "このレポートはすでにキューからの送信が始まっています。",
   "mirror.queued_remove": "取り除く",
   "mirror.queued_remove_title": "このメッセージをキューから取り除きます",
+  "mirror.queued_cancel_pending": "削除待ち",
+  "mirror.queued_remove_retry": "削除を再試行",
   "mirror.queued_already_started": "すでに始まっているため、取り戻せません。",
   "mirror.bg_shells_one": "前のターンのバックグラウンドコマンドが {count} 件動いています。",
   "mirror.bg_shells_other": "前のターンのバックグラウンドコマンドが {count} 件動いています。",

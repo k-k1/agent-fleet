@@ -61,6 +61,8 @@ const (
 	EntryUnconfirmed EntryState = "unconfirmed"
 	// EntryDeclined is a refused steer parked until the member restores or removes it.
 	EntryDeclined EntryState = "declined"
+	// EntryCancelPending is a cancellation recorded in the spool and awaiting cleanup.
+	EntryCancelPending EntryState = "cancel_pending"
 )
 
 // QueueItem is one queued or discarded input on the wire (messages payload queuedItems and
@@ -181,6 +183,9 @@ type UnconfirmedStart struct {
 	CommandID     string `json:"commandId"`
 	HistoryOffset int64  `json:"historyOffset,omitempty"`
 	Refusal       string `json:"refusal,omitempty"`
+	// CancelReason marks the receipt as ineligible for delivery while the ID
+	// ledger and spool removal are still being reconciled.
+	CancelReason string `json:"cancelReason,omitempty"`
 }
 
 // TurnQueue: see the file comment. The zero value is not usable; use NewTurnQueue.
@@ -234,6 +239,9 @@ func (q *TurnQueue) Accept(in TurnInput) (id string, dup bool) {
 	if in.restored {
 		return q.acceptRestored(in)
 	}
+	if q.persistAll && heldCancelPending(q.name, in.ClientMessageID) {
+		return in.ClientMessageID, true
+	}
 	q.adoptHeld()
 	switch q.at {
 	case LedgerAtAccept:
@@ -260,7 +268,7 @@ func (q *TurnQueue) Accept(in TurnInput) (id string, dup bool) {
 // one already queued or taken, and one whose file is gone because it was committed meanwhile.
 func (q *TurnQueue) acceptRestored(in TurnInput) (string, bool) {
 	id := in.ClientMessageID
-	if q.holds(id) || !heldExists(q.name, id) {
+	if q.holds(id) || !heldExists(q.name, id) || q.persistAll && heldCancelPending(q.name, id) {
 		return id, true
 	}
 	q.queue = append(q.queue, in)
@@ -297,7 +305,11 @@ func (q *TurnQueue) holdInput(in *TurnInput) {
 	if in.queuedAt.IsZero() {
 		in.queuedAt = q.now()
 	}
-	in.onDisk = putHeld(q.name, *in)
+	if q.persistAll {
+		in.onDisk = putDurableInput(q.name, *in)
+	} else {
+		in.onDisk = putHeld(q.name, *in)
+	}
 }
 
 // releaseInput claims a held input's file once it no longer waits: handed to the runtime,
@@ -313,6 +325,21 @@ func (q *TurnQueue) releaseInput(in TurnInput) bool {
 // cancelInput distinguishes a concurrent claim from a failed unlink. A failed
 // unlink leaves both the durable input and any live queue entry in place.
 func (q *TurnQueue) cancelInput(in TurnInput, reason string) (bool, error) {
+	if q.persistAll {
+		if !in.onDisk {
+			if q.ledger == nil || q.ledger.Record(q.name, in.ClientMessageID) != nil {
+				return false, ErrQueueStorage
+			}
+			delete(q.recorded, in.ClientMessageID)
+			dropQueued(q.name, in, reason)
+			return true, nil
+		}
+		_, claimed, err := cancelDurableHeld(q.name, in.ClientMessageID, reason, q.ledger, true)
+		if err == nil {
+			delete(q.recorded, in.ClientMessageID)
+		}
+		return claimed, err
+	}
 	if in.onDisk {
 		claimed, err := takeHeld(q.name, in.ClientMessageID)
 		if err != nil {
@@ -403,6 +430,10 @@ func (q *TurnQueue) Take() *Taken {
 	for len(q.queue) > 0 {
 		in := q.queue[0]
 		q.queue = q.queue[1:]
+		if q.persistAll && heldCancelPending(q.name, in.ClientMessageID) {
+			delete(q.recorded, in.ClientMessageID)
+			continue
+		}
 		if q.recorded[in.ClientMessageID] {
 			delete(q.recorded, in.ClientMessageID)
 			// Recorded either way: a restored entry may never have been taken before, and the
@@ -488,25 +519,25 @@ func (q *TurnQueue) RefuseDurableStart(t *Taken, start *UnconfirmedStart) {
 
 // RequeueDurableStart restores the ordinary spool state when no bytes could
 // have been written. Once the write begins, only receipt or refusal can do so.
-func (q *TurnQueue) RequeueDurableStart(t *Taken) bool {
+func (q *TurnQueue) RequeueDurableStart(t *Taken) (bool, error) {
 	if t != q.head {
-		return false
-	}
-	if t.In.onDisk && !heldExists(q.name, t.ID()) {
-		q.Settle(t)
-		return false
+		return false, nil
 	}
 	if q.stopPending {
 		// No bytes were written. A pending stop must cancel the saved
 		// receipt before it can become eligible for delivery again.
-		q.cancelInput(t.In, DropStopped)
+		_, err := q.cancelInput(t.In, DropStopped)
 		q.Settle(t)
-		return false
+		return false, err
+	}
+	if t.In.onDisk && !heldExists(q.name, t.ID()) {
+		q.Settle(t)
+		return false, nil
 	}
 	if t.phase == phaseCommitted && !replaceHeldStart(q.name, t.In, nil) {
-		return false
+		return false, ErrQueueStorage
 	}
-	return q.Requeue(t)
+	return q.Requeue(t), nil
 }
 
 // RestoreUnconfirmedStart restores the interrupted handoff ahead of ordinary held inputs.
@@ -516,7 +547,7 @@ func (q *TurnQueue) RestoreUnconfirmedStart() *UnconfirmedStart {
 	}
 	for _, hp := range loadHeld(q.name) {
 		// The same handle may have requeued this input before a second disconnect.
-		if hp.Unconfirmed != nil && !q.holds(hp.ID) {
+		if hp.Unconfirmed != nil && !hp.cancelPending() && !q.holds(hp.ID) {
 			q.head = &Taken{In: restoredInput(hp), phase: phaseCommitted}
 			return hp.Unconfirmed
 		}
@@ -604,7 +635,11 @@ func (q *TurnQueue) Requeue(t *Taken) bool {
 	}
 	q.queue = append([]TurnInput{t.In}, q.queue...)
 	if (q.persistAll || isHeld(t.In)) && !t.In.onDisk {
-		q.queue[0].onDisk = putHeld(q.name, t.In) // Commit released it; it waits again
+		if q.persistAll {
+			q.queue[0].onDisk = putDurableInput(q.name, t.In)
+		} else {
+			q.queue[0].onDisk = putHeld(q.name, t.In) // Commit released it; it waits again
+		}
 	}
 	if q.at == LedgerAtTake {
 		if q.recorded == nil {

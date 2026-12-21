@@ -292,6 +292,8 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.queued_steer_started": "The queue has already started delivering this report.",
   "mirror.queued_remove": "Remove",
   "mirror.queued_remove_title": "Takes this message out of the queue",
+  "mirror.queued_cancel_pending": "Removal pending",
+  "mirror.queued_remove_retry": "Retry removal",
   "mirror.queued_already_started": "It has already started, so it can't be taken back.",
   "mirror.bg_shells_one": "{count} background command is still running from an earlier turn.",
   "mirror.bg_shells_other": "{count} background commands are still running from an earlier turn.",

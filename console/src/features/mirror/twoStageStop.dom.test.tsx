@@ -356,11 +356,15 @@ describe("stop and discard the queue", () => {
 });
 
 describe("queued bubbles", () => {
-  it("removes saved Pi input in a stopped pane without resuming it", async () => {
+  it.each(["queued", "cancel_pending"])("removes saved Pi input in state %s from a stopped pane", async (state) => {
     const view: PaneView = { id: "p1", session: SESSION, content: { kind: "terminal", chat: true }, wrap: null };
     const stopped: Session = { ...meta("managed"), kind: "pi", alive: false };
     messages = { status: "idle", alive: false, messages: [], queuedItems: [T.remove.response.removed] };
-    messages.queuedItems[0] = { ...messages.queuedItems[0], state: "queued" };
+    messages.queuedItems[0] = {
+      ...messages.queuedItems[0],
+      state,
+      reason: state === "cancel_pending" ? "cancellation_pending" : undefined,
+    };
     turn = () => {
       messages.queuedItems = [];
       return answer(T.remove);
@@ -379,6 +383,10 @@ describe("queued bubbles", () => {
     );
     expect(composer()).toBeNull();
     expect($(".mt-queue-restore")).toBeNull();
+    if (state === "cancel_pending") {
+      expect($(".mt-pending")?.textContent).toContain(t("mirror.queued_cancel_pending"));
+      expect($(".mt-queue-remove")?.textContent).toContain(t("mirror.queued_remove_retry"));
+    }
     await click($(".mt-queue-remove"));
     expect(turnBodies).toEqual([T.remove.request]);
     await repoll();

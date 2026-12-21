@@ -555,9 +555,8 @@ export interface TurnOrigin {
   from?: string;
 }
 
-/** One entry of a Managed session's queue. Only `queued` can still be removed or taken back;
- *  `committed` is on its way to the runtime and `sent` is already held by it (decision 5). */
-export type QueueState = "queued" | "committed" | "sent" | "steering" | "unconfirmed" | "declined";
+/** One entry of a Managed session's queue (ADR 0105 decision 5). */
+export type QueueState = "queued" | "committed" | "sent" | "steering" | "unconfirmed" | "declined" | "cancel_pending";
 export interface QueueItem {
   id: string;
   text: string;
@@ -724,7 +723,8 @@ function parseQueueItem(v: unknown): QueueItem | null {
   const origin = parseOrigin(o.origin);
   if (origin) item.origin = origin;
   if (o.state === "queued" || o.state === "committed" || o.state === "sent" ||
-      o.state === "steering" || o.state === "unconfirmed" || o.state === "declined") item.state = o.state;
+      o.state === "steering" || o.state === "unconfirmed" || o.state === "declined" ||
+      o.state === "cancel_pending") item.state = o.state;
   if (typeof o.steerTurnId === "string" && o.steerTurnId) item.steerTurnId = o.steerTurnId;
   if (typeof o.reason === "string" && o.reason) item.reason = o.reason;
   return item;
