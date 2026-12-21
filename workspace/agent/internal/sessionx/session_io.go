@@ -1645,7 +1645,14 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		if gate.TurnRunning(s) {
 			return nil
 		}
-		if now, read := gate.ComposerDraft(s); !read || now != draft || !gate.SubmitHeld(s) || !gate.OwnDraft(typed, now) {
+		now, read := gate.ComposerDraft(s)
+		if !read || now != draft || !gate.OwnDraft(typed, now) {
+			return errSubmitLeft
+		}
+		if gate.PromptStuck(s) {
+			return errSubmitLeftModelFailed
+		}
+		if !gate.SubmitHeld(s) {
 			return errSubmitLeft
 		}
 		switch {
