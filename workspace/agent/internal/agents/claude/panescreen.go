@@ -20,8 +20,21 @@ var (
 	// flag an agent merely editing those files as parked at the menu. The numbered option-1
 	// line appears in the live menu but in none of that prose (the FE quotes only option 2;
 	// the comment has no numeric prefix).
-	resumeMenuRe = regexp.MustCompile(`\d+\.\s+Resume from summary`)
+	resumeMenuRe      = regexp.MustCompile(`\d+\.\s+Resume from summary`)
+	connectorSignInRe = regexp.MustCompile(`(?m)^[ \t]*─{20,}\s+Sign in to claude\.ai\s+([^?]+?)\?\s+` +
+		`Sign\s+in\s+with\s+your\s+browser\.\s+Claude\s+then\s+continues\s+your\s+request\s+here\.\s+` +
+		`(❯\s*)?Yes, sign in\s+(❯\s*)?Not now\s+enter to confirm\s+·\s+esc\s+to\s+continue\s+without\s+claude\.ai\s+(\S[\s\S]*?)\s*\z`)
 )
+
+const ConnectorSignInState = "connector_sign_in"
+
+// ConnectorSignIn requires the live menu at the bottom of the pane. Its selected
+// row and repeated connector name distinguish it from a sign-in mention in output.
+func ConnectorSignIn(pane string) bool {
+	match := connectorSignInRe.FindStringSubmatch(pane)
+	return match != nil && (match[2] == "") != (match[3] == "") &&
+		strings.Join(strings.Fields(match[1]), " ") == strings.Join(strings.Fields(match[4]), " ")
+}
 
 // CompactProgress is the parsed state of a running auto-compaction: the CLI draws a
 // "Compacting conversation… (2m 3s) [====] 74%" line, and the chat surfaces the same
@@ -33,14 +46,16 @@ type CompactProgress struct {
 }
 
 // ClassifyPane is the pure pane-text classifier behind sessionx's sessionTerminalState,
-// split out so it can be unit-tested without tmux. Both matches are deliberately
-// narrow so an agent editing text that merely contains the words is not mistaken for
-// a live menu: "Compacting conversation" is the full CLI phrase (not a bare
+// split out so it can be unit-tested without tmux. The matches are narrow so an
+// agent editing text that contains the words is not mistaken for a live menu:
+// "Compacting conversation" is the full CLI phrase (not a bare
 // "Compacting", which an i18n value "state.compacting" contains), and the resume menu
 // is keyed on its numbered option-1 line (see resumeMenuRe) rather than a bare
 // "Resume full session" (which this repo's own Console/Go source quotes verbatim).
 func ClassifyPane(s string) (string, *CompactProgress) {
 	switch {
+	case ConnectorSignIn(s):
+		return ConnectorSignInState, nil
 	case resumeMenuRe.MatchString(s):
 		return "resume", nil
 	case strings.Contains(s, "Compacting conversation"):

@@ -70,7 +70,7 @@ let host: HTMLDivElement | null = null;
 const meta = (driver: "managed" | "tui"): Session =>
   ({ name: SESSION, kind: driver === "managed" ? "codex" : "claude", driver, alive: true }) as unknown as Session;
 
-async function mount(driver: "managed" | "tui" = "managed") {
+async function mount(driver: "managed" | "tui" = "managed", onToggleMirror = (_mirror: boolean) => {}) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -78,7 +78,7 @@ async function mount(driver: "managed" | "tui" = "managed") {
     root!.render(
       <ToastProvider>
 <ConfirmProvider>
-        <MirrorView paneId="p1" session={SESSION} sessionMeta={meta(driver)} active mirror onToggleMirror={() => {}} />
+        <MirrorView paneId="p1" session={SESSION} sessionMeta={meta(driver)} active mirror onToggleMirror={onToggleMirror} />
       </ConfirmProvider>
 </ToastProvider>,
     );
@@ -163,6 +163,21 @@ afterEach(async () => {
   root = null;
   host = null;
   vi.unstubAllGlobals();
+});
+
+it("opens the terminal for a connector sign-in and restores the composer after dismissal", async () => {
+  const toggle = vi.fn();
+  messages = { ...messages, status: "working", terminalState: "connector_sign_in" };
+  await mount("tui", toggle);
+  expect(composer()).toBeNull();
+  expect(host?.textContent).toContain(t("mirror.connector_sign_in_hint"));
+  await click($(".mirror-compose-resume button"));
+  expect(toggle).toHaveBeenCalledWith(false);
+  expect(turnBodies).toEqual([]);
+  delete messages.terminalState;
+  await repoll();
+  expect(composer()).not.toBeNull();
+  expect(host?.textContent).not.toContain(t("mirror.connector_sign_in_hint"));
 });
 
 describe("stop button", () => {

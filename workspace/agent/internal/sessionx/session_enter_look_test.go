@@ -89,6 +89,51 @@ func (f *enterLookFake) typed() bool {
 
 func (f *enterLookFake) entered() bool { return strings.Contains(f.logged(), "send-keys -t %7 Enter") }
 
+const connectorSignInFrame = `────────────────────────────────────────
+ Sign in to claude.ai Example CRM?
+
+ Sign in with your browser. Claude then continues your request here.
+
+ ❯ Yes, sign in
+   Not now
+
+ enter to confirm · esc to continue without claude.ai Example CRM
+`
+
+func TestClaudeConnectorSignInBlocksFreeText(t *testing.T) {
+	f := newEnterLookFake(t)
+	const name = "connector_sign_in"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+	f.setFrame(connectorSignInFrame)
+	if state, _ := sessionTerminalState(name); state != "connector_sign_in" {
+		t.Fatalf("terminal state = %q, want connector_sign_in", state)
+	}
+	rec := postInput(t, name, `{"prompt":"a reply"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "connector_sign_in_pending") || f.typed() || f.entered() {
+		t.Fatalf("sent behind a sign-in menu: %d %s, tmux %q", rec.Code, rec.Body.String(), f.logged())
+	}
+	// A dismissed menu in scrollback followed by the composer must not block the next send.
+	f.setFrame(connectorSignInFrame + "────────────────────────────────────────\n❯ \n────────────────────────────────────────\n")
+	if state, _ := sessionTerminalState(name); state != "" {
+		t.Fatalf("dismissed terminal state = %q", state)
+	}
+	rec = postInput(t, name, `{"prompt":"a reply"}`)
+	if rec.Code != http.StatusOK || !f.typed() || !f.entered() {
+		t.Fatalf("free composer: %d %s, tmux %q", rec.Code, rec.Body.String(), f.logged())
+	}
+}
+
+func TestClaudeConnectorSignInBlocksEnterAfterTyping(t *testing.T) {
+	f := newEnterLookFake(t)
+	const name = "connector_sign_in_late"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+	f.onPause = func() { f.setFrame(connectorSignInFrame) }
+	rec := postInput(t, name, `{"prompt":"a reply"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "prompt_left_in_box") || !f.typed() || f.entered() {
+		t.Fatalf("late sign-in menu: %d %s, tmux %q", rec.Code, rec.Body.String(), f.logged())
+	}
+}
+
 // A dialog the stored state reports only once it opened during the wait before the Enter (a
 // background subagent's permission prompt) gets no Enter: the send answers prompt_left_in_box,
 // not the dialog's code, since the text was typed and may wait behind it.

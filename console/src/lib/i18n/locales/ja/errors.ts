@@ -97,6 +97,7 @@ export const errors = {
   "err.plan_pending":
     "エージェントがプランの承認待ちです。プランカード（ないときは端末）から承認・却下してから送信してください（テキストは承認ダイアログに取り込まれ、そのまま承認になります）。",
   "err.permission_pending": "メッセージを送る前に、ターミナルで許可リクエストの内容を確認して回答してください。",
+  "err.connector_sign_in_pending": "メッセージを送る前に、ターミナルで claude.ai コネクターのサインインを選択してください。",
   "err.interaction_pending":
     "エージェントが対話中のプロンプトを表示しています。カード（ないときは端末）から回答してから送信してください。",
   "err.auth_expired":

@@ -1114,7 +1114,8 @@ var submitPause = time.Sleep
 // whose guard refuses on a pending dialog passes dialogBeforeEnter). Its error skips the Enter and
 // is returned as it is, without errPromptNotTyped: the text may be in the composer.
 func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func() error) error {
-	gate, gated := submitGate(promptKind(name))
+	kind := promptKind(name)
+	gate, gated := submitGate(kind)
 	var look submitLook
 	var mark uint64
 	if gated {
@@ -1144,6 +1145,8 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 		if err := beforeEnter(); err != nil {
 			return err
 		}
+	} else if kind == session.KindClaude && claudeConnectorSignInOnPane(pane) {
+		return enterBehindDialog(name, claude.ConnectorSignInState)
 	}
 	// Remembered before the Enter, not after: a stop that lands right after the Enter (the
 	// initial prompt and retries do not hold the terminal lock) must find the entry to consume,
@@ -1559,9 +1562,8 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 				return retype(until)
 			}
 		}
-		// No look before this Enter, unlike a send's: a launch prompt is typed into a CLI that has
-		// just booted or just been told to start, where the stored state can still read a plan
-		// rejected a moment ago and a pane read can take the prompt's own quoted text for a dialog.
+		// Skip the stored dialog check here: a freshly booted or resumed CLI can still have a plan
+		// in the store that was just rejected. The connector check reads the live pane.
 		// The plan pending as the keys start is kept for the retype's look (confirmPromptDelivery).
 		plan = pendingPlanOf(name)
 		err := typeLineAndSubmitGuarded(name, pane, prompt, last, nil)
@@ -1616,7 +1618,9 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		nudgeDraft(gate, name, pane, shapedPrompt(name, prompt), boot.launch, mark)
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
-		_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+		if kind != session.KindClaude || !claudeConnectorSignInOnPane(pane) {
+			_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+		}
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
 	// unless a hook has already said more than that.
@@ -1766,14 +1770,22 @@ var promptFreeStates = map[string]bool{"idle": true, "working": true}
 func promptBlocker(name string) string {
 	blocked := storedPromptBlocker(name)
 	if blocked == "plan" && planDialogDismissed(name) {
-		return ""
+		blocked = ""
 	}
-	return blocked
+	if blocked != "" {
+		return blocked
+	}
+	if m, ok := session.ReadMeta(name); ok && m.Kind == session.KindClaude && m.DriverKind() != session.DriverManaged {
+		pane := tmuxx.SessionPaneID(session.TmuxName(name))
+		if claudeConnectorSignInOnPane(pane) {
+			return claude.ConnectorSignInState
+		}
+	}
+	return ""
 }
 
-// storedPromptBlocker is promptBlocker without the dismissed-plan exception, for a send that does
-// not look again before it types: a carried answer is delivered after its request has returned,
-// so a dialog raised in between would take it.
+// storedPromptBlocker reads the underlying interaction state. The before-Enter
+// check examines pane-only dialogs on the actual destination pane.
 func storedPromptBlocker(name string) string {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
@@ -1920,6 +1932,8 @@ func blockedErrCode(state string) string {
 		return "plan_pending"
 	case "permission":
 		return "permission_pending"
+	case claude.ConnectorSignInState:
+		return "connector_sign_in_pending"
 	case agents.StateAuth:
 		return "auth_expired"
 	}
@@ -1934,6 +1948,8 @@ func blockedErrMessage(state string) string {
 		return "a plan is awaiting approval; decide it from the plan card, or in the terminal when there is none (typed text would be swallowed by the dialog and the Enter would approve it)"
 	case "permission":
 		return "a permission prompt is awaiting a decision; review and answer it in the terminal before sending"
+	case claude.ConnectorSignInState:
+		return "Claude Code is waiting for a connector sign-in choice; answer it in the terminal before sending"
 	case "update":
 		return "codex is showing its update menu; choose Skip from the Console's notice or in the terminal (typed text would be taken by the menu, whose first row, Update now, exits the session)"
 	case "locked":

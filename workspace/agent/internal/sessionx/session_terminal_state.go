@@ -16,6 +16,7 @@ import (
 //	               stuck here; keystrokes go to the menu, not a prompt).
 //	"compacting" — auto-compaction (context compression) is running; the second return
 //	               carries the parsed progress bar (nil for the other states).
+//	"connector_sign_in" — a claude.ai connector is waiting for a sign-in choice.
 //	""           — none detected.
 //
 // Best-effort: the wording is claude-CLI-specific, so a version bump may need the

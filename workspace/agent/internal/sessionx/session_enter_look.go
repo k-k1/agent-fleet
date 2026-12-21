@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -31,8 +32,7 @@ var (
 // The send's guard read the pending dialog before the text, and a dialog the CLI opened since
 // (a background subagent's permission prompt) would take the Enter as its answer and confirm
 // its highlighted row: a silent allow, approval or wrong answer. It reads the stored state
-// (storedDialog), then, for a kind whose modal lives only on the pane (agents.SendBootProbe), the
-// pane the Enter goes to, never the session's active one.
+// (storedDialog), then checks the pane the Enter targets for dialogs known only from the screen.
 //
 // A read that does not answer in time, or a pane that cannot be read, is no evidence of a dialog
 // and lets the Enter go: the text is already in the composer, and refusing on doubt would leave
@@ -53,6 +53,12 @@ func dialogBeforeEnter(name, pane, plan string) error {
 	case <-time.After(enterLookTimeout):
 		// Left to finish on its own limits, as bootWatch.blocker leaves it.
 	}
+	if kind == session.KindClaude {
+		if claudeConnectorSignInOnPane(pane) {
+			return enterBehindDialog(name, claude.ConnectorSignInState)
+		}
+		return nil
+	}
 	p, probes := bootProbe(kind)
 	if !probes {
 		return nil
@@ -67,6 +73,16 @@ func dialogBeforeEnter(name, pane, plan string) error {
 		}
 	}
 	return nil
+}
+
+func claudeConnectorSignInOnPane(pane string) bool {
+	if pane == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), enterLookTimeout)
+	defer cancel()
+	screen, err := captureBootPane(ctx, pane)
+	return err == nil && claude.ConnectorSignIn(screen)
 }
 
 // storedDialog is promptBlocker for a kind whose dialogs reach the status store through its

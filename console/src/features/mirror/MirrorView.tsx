@@ -29,6 +29,7 @@ import {
   DirGoneNotice,
   ResumeNotice,
   ResumingNotice,
+  TerminalConnectorSignInNotice,
   TerminalResumeNotice,
   TerminalUpdateNotice,
   WsStoppedNotice,
@@ -799,6 +800,8 @@ function MirrorViewBody({
         // its own stopped case above; a live agent's resume/update menu can't be up with the WS
         // down, so this precedes those checks.)
         <WsStoppedNotice />
+      ) : alive && termState === "connector_sign_in" ? (
+        <TerminalConnectorSignInNotice onOpenTerminal={() => onToggleMirror(false)} />
       ) : termState === "resume" ? (
         <TerminalResumeNotice onOpenTerminal={() => onToggleMirror(false)} />
       ) : termState === "update" ? (
