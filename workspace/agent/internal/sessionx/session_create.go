@@ -1244,6 +1244,7 @@ func (c *createRun) launch(meta session.Meta) {
 	}
 	// Held until the process and the meta are published (reserveLaunch); a delete deciding
 	// before then is refused.
+	stampLaunchRoot(&meta)
 	releaseLaunch, ref := reserveLaunch(meta, nil)
 	if ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)

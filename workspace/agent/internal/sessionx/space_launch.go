@@ -31,10 +31,10 @@ type spaceLaunch struct {
 }
 
 // launchRootKey is the physical root of the working copy a session with dir and subdir runs in,
-// by the rule its launch follows (sessionRootKey): with a subdir the path is Joined, which drops a
+// by the rule its launch follows (resolveLaunchRoot): with a subdir the path is Joined, which drops a
 // `link/..` lexically, and without one the raw dir is entered.
 func launchRootKey(dir, subdir string) string {
-	return sessionRootKey(session.Meta{Dir: dir, Subdir: subdir})
+	return resolveLaunchRoot(session.Meta{Dir: dir, Subdir: subdir})
 }
 
 // reserveSpaceLaunch enters a create of an AI session into the space at root, and answers the

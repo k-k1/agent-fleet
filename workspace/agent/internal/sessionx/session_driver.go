@@ -199,6 +199,7 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 	// in m until the launch succeeds, so a failure leaves the meta on disk on the old driver and
 	// returns the session stopped: the conversation itself is untouched, so the user can resume
 	// on the old driver. (Writing m back on failure would only roll back what changed meanwhile.)
+	launchRoot := resolveLaunchRoot(m) // read as the launch below enters it, not after it took seconds
 	if target == session.DriverManaged {
 		m.Driver = session.DriverManaged
 	} else {
@@ -229,6 +230,10 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 		wasStopped = cur.StoppedAt != ""
 		cur.Driver = m.Driver
 		cur.StoppedAt = ""
+		// The relaunch above is a new process: the root it entered replaces the old one's.
+		if recordsLaunchRoot(*cur) {
+			cur.LaunchRoot = launchRoot
+		}
 		return true
 	})
 	if !ok {

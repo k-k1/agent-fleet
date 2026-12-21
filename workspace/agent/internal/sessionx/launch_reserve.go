@@ -68,6 +68,10 @@ func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *Spaw
 	if release == nil {
 		return nil, ref
 	}
+	// A create (src == nil) has no meta on disk: its caller stamps the value it publishes.
+	if src != nil {
+		recordLaunchRoot(m)
+	}
 	held := release
 	var once sync.Once
 	return func() { once.Do(func() { gitx.WithLaunchGate(held) }) }, nil

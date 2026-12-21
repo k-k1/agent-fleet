@@ -489,7 +489,7 @@ func TestSubdirSessionOverALinkDotDotBelongsToBothSpaces(t *testing.T) {
 	if pl := sessionPlaceOf(m.Dir, m.Subdir); pl.Kind != session.PlaceSpace || pl.ID != a.Folder {
 		t.Fatalf("stored place = %+v, want space %s: the launch root is the cleaned dir", pl, a.Folder)
 	}
-	if got := spaceWireOf(m); got == nil || *got != b.Folder {
+	if got := spaceWireOf(m, false); got == nil || *got != b.Folder {
 		t.Errorf("wire space = %v, want %q: the raw dir is where the kernel's `..` leads", got, b.Folder)
 	}
 	for _, sp := range []spacex.Space{a, b} {
@@ -525,7 +525,7 @@ func TestRepointedLinkRowIsTheNewSpacesByWireAndByDelete(t *testing.T) {
 	if err := os.Symlink(b.Dir, link); err != nil {
 		t.Fatal(err)
 	}
-	if got := spaceWireOf(m); got == nil || *got != b.Folder {
+	if got := spaceWireOf(m, false); got == nil || *got != b.Folder {
 		t.Fatalf("wire space = %v, want %q", got, b.Folder)
 	}
 	if !gitx.SessionLivesIn(m, b.Dir) {
