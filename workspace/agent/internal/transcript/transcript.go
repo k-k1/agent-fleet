@@ -141,7 +141,8 @@ type Turn struct {
 	CacheRead   int `json:"cacheRead,omitempty"`
 	CacheCreate int `json:"cacheCreate,omitempty"`
 	// Open marks a turn that can still grow although the session's live state does not say so:
-	// the last turn of a subagent its agent reports as running. opencode runs a subagent beside
+	// the last turn of a subagent its agent reports as running, or the running parent's own
+	// newest answer while a subagent turn follows it. opencode runs a subagent beside
 	// the parent's turn and past its end, so later turns can follow it. /output keeps its cursor
 	// at the earliest one, and the usage fold records nothing from there on.
 	Open bool `json:"-"`

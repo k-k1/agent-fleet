@@ -1047,7 +1047,8 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 		}
 	}
 	// Nothing from the first turn that can still grow on is recorded (transcript.Turn.Open: a
-	// running opencode subagent's newest). What that subagent adds later sorts at or after it, so
+	// running opencode subagent's newest, or the running parent's own newest answer with a subagent turn
+	// behind it). What that subagent adds later sorts at or after it, so
 	// the rows ahead of it keep their numbers; a row recorded past it would be moved along and
 	// appended again, and the late turn skipped. A settle takes everything.
 	if open := slices.IndexFunc(turns, func(t transcript.Turn) bool { return t.Open }); open >= 0 && !includeTrailing {
