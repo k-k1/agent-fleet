@@ -134,16 +134,35 @@ func TestAWSLoginRouteMatrix(t *testing.T) {
 	}
 }
 
-func TestAgentSessionIsNotTheWaitTable(t *testing.T) {
+// agentKindSession is af-aws-exec's own question; agentSession (the measured-wait table) is the
+// shared one af-gcloud-exec reads through consoleLoginWaitFor, and must not move with it.
+func TestAgentKindSessionIsNotTheWaitTable(t *testing.T) {
 	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
 	for name, kind := range map[string]string{"c1": session.KindClaude, "g1": session.KindGrok, "l1": session.KindLcpp,
 		"s1": session.KindShell, "m1": session.KindSSM, "x1": "no-such-kind"} {
 		session.WriteMeta(session.Meta{Name: name, Kind: kind})
 	}
 	for name, want := range map[string]bool{"c1": true, "g1": true, "l1": true, "s1": false, "m1": false, "x1": false, "nosuch": false, "": false} {
-		if got := agentSession(name); got != want {
-			t.Errorf("agentSession(%q) = %v, want %v", name, got, want)
+		if got := agentKindSession(name); got != want {
+			t.Errorf("agentKindSession(%q) = %v, want %v", name, got, want)
 		}
+	}
+	if agentSession("g1") {
+		t.Error("agentSession (the shared, table-based answer) now counts Grok")
+	}
+}
+
+// af-gcloud-exec reads consoleLoginWaitFor: a Grok session with a pty is still a member's
+// terminal there, asks the Console and waits the long time, as before this change.
+func TestGcloudRouteForAGrokTerminalIsUnchanged(t *testing.T) {
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
+	session.WriteMeta(session.Meta{Name: "g1", Kind: session.KindGrok})
+	wait, terminal := consoleLoginWaitFor("g1", true)
+	if wait != consoleLoginTerminalWait || !terminal {
+		t.Fatalf("consoleLoginWaitFor(Grok, pty) = (%s, %v), want (%s, true)", wait, terminal, consoleLoginTerminalWait)
+	}
+	if wait, terminal := consoleLoginWaitFor("g1", false); wait != consoleLoginUnmeasuredWait || terminal {
+		t.Fatalf("consoleLoginWaitFor(Grok, no pty) = (%s, %v)", wait, terminal)
 	}
 }
 

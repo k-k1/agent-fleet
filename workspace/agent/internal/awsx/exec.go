@@ -961,7 +961,7 @@ func exportCreds(aws awsRunner, profile string) (processCreds, error) {
 // terminalLogin runs the device-code login in the person's terminal and then reads the
 // credentials it produced.
 func terminalLogin(aws awsRunner, awsBin string, sso ssoInfo, o ExecOptions) (processCreds, error) {
-	if lerr := deviceLogin(awsBin, aws.env, ssoOnlyProfile, o); lerr != nil {
+	if lerr := deviceLogin(awsBin, aws.env, ssoOnlyProfile, o, loginLinkFilter(sso)); lerr != nil {
 		return processCreds{}, fmt.Errorf("aws sso login for profile %s: %w", o.Profile, lerr)
 	}
 	creds, err := exportSSOCreds(aws, sso.Session)
@@ -975,7 +975,7 @@ func terminalLogin(aws awsRunner, awsBin string, sso ssoInfo, o ExecOptions) (pr
 // stdout goes to stderr so the wrapped command's stdout stays clean for pipes. The
 // default authorization-code flow redirects the browser to a 127.0.0.1 listener inside
 // this container, which the person's browser cannot reach.
-func deviceLogin(awsBin string, env []string, profile string, o ExecOptions) error {
+func deviceLogin(awsBin string, env []string, profile string, o ExecOptions, linkable func(rawURL string) bool) error {
 	stderr := o.Stderr
 	if stderr == nil {
 		stderr = os.Stderr
@@ -988,7 +988,7 @@ func deviceLogin(awsBin string, env []string, profile string, o ExecOptions) err
 	out := stderr
 	var links io.WriteCloser
 	if o.Hyperlinks {
-		links = cloudexec.LinkURLs(stderr, isLoginHost)
+		links = cloudexec.LinkURLs(stderr, linkable)
 		out = links
 	}
 	cmd := exec.Command(awsBin, "sso", "login", "--profile", profile, "--use-device-code", "--no-browser")
@@ -1002,15 +1002,12 @@ func deviceLogin(awsBin string, env []string, profile string, o ExecOptions) err
 	return err
 }
 
-// isLoginHost reports whether host is one the AWS CLI's device-code login sends the member to:
-// the IAM Identity Center device page (device.sso.<region>.amazonaws.com, also in the China
-// partition), an access portal (<id>.awsapps.com) or the sign-in page (<region>.signin.aws).
-// Only these become links.
-func isLoginHost(host string) bool {
-	for _, suffix := range []string{".amazonaws.com", ".amazonaws.com.cn", ".awsapps.com", ".signin.aws"} {
-		if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
-			return true
-		}
-	}
-	return false
+// loginLinkFilter says which URLs of sso's login may become links: the ones its verification
+// URL may be (allowedDeviceHosts: the device host of the profile's SSO region and partition, and
+// its start URL's portal, with an issuer-form start URL's documented portal hosts), the same
+// decision that vets a Console login's URL. A host that is merely on amazonaws.com does not
+// qualify.
+func loginLinkFilter(sso ssoInfo) func(rawURL string) bool {
+	hosts := allowedDeviceHosts(Profile{SSORegion: sso.Region, StartURL: sso.StartURL})
+	return func(raw string) bool { return deviceURLAllowed(raw, hosts) }
 }

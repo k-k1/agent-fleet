@@ -54,17 +54,17 @@ const maxLinkLen = 2000
 type linkWriter struct {
 	mu    sync.Mutex
 	w     io.Writer
-	allow func(host string) bool
+	allow func(rawURL string) bool
 	buf   []byte
 }
 
 // LinkURLs returns a writer that passes everything to w unchanged, except that a line that
-// is a single https URL on a host allow accepts is wrapped in an OSC 8 hyperlink whose visible
+// is a single https URL that allow accepts is wrapped in an OSC 8 hyperlink whose visible
 // text is the URL itself:
 // the plain URL is always there to read, copy and compare, and a terminal that draws links
 // makes it clickable even where the line wraps. Output is held back to the end of its line;
 // Close writes what is left.
-func LinkURLs(w io.Writer, allow func(host string) bool) io.WriteCloser {
+func LinkURLs(w io.Writer, allow func(rawURL string) bool) io.WriteCloser {
 	return &linkWriter{w: w, allow: allow}
 }
 
@@ -97,14 +97,14 @@ func (l *linkWriter) Close() error {
 	return err
 }
 
-// linkable reports whether raw is an https URL with a host allow accepts, no user info and no
+// linkable reports whether raw is an https URL that allow accepts, with no user info and no
 // port: the link target is what the member reads, so it must not hide where it goes.
 func (l *linkWriter) linkable(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Host != u.Hostname() {
 		return false
 	}
-	return l.allow != nil && l.allow(strings.ToLower(u.Hostname()))
+	return l.allow != nil && l.allow(raw)
 }
 
 // linkLine returns line with its URL wrapped, or line itself when it is not just a URL.

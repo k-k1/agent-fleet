@@ -2,6 +2,7 @@ package cloudexec
 
 import (
 	"bytes"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -46,7 +47,12 @@ func TestHyperlinkTerm(t *testing.T) {
 }
 
 // awsHost is the allow list the tests link with.
-func awsHost(host string) bool {
+func awsHost(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
 	return strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".awsapps.com")
 }
 

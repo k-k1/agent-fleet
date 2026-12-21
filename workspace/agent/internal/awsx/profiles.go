@@ -18,6 +18,7 @@
 package awsx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -202,10 +203,13 @@ func Fetch() ([]Profile, []Conflict, error) {
 // offline just as it would be online: the block, --list and af-aws-exec then agree with
 // what the files say now. Without a cache the block is left as it is. The lock is the
 // one every writer of ~/.aws/config takes (cloudbridge.Pull says why it spans the fetch).
-func Sync() (SyncResult, error) {
+func Sync() (SyncResult, error) { return SyncContext(context.Background()) }
+
+// SyncContext is Sync that stops fetching, and applies nothing, once ctx is done.
+func SyncContext(ctx context.Context) (SyncResult, error) {
 	var res SyncResult
 	target, applied := "", false
-	p, err := bridge.Pull(func() (func(), error) {
+	p, err := bridge.PullContext(ctx, func() (func(), error) {
 		unlock, t, lerr := lockConfig(ConfigPath())
 		target = t
 		return unlock, lerr

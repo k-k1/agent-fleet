@@ -1195,3 +1195,59 @@ func TestSSHTerminalLoginPrintsHyperlinks(t *testing.T) {
 		t.Fatalf("the code lines changed:\n%q", stderr.String())
 	}
 }
+
+// Only the URLs the profile's own login may print become links: the same hosts that vet a Console
+// login's URL (allowedDeviceHosts), not everything on amazonaws.com.
+func TestLoginLinkFilterFollowsTheProfilesPortalAndRegion(t *testing.T) {
+	classic := ssoInfo{Region: "ap-northeast-1", StartURL: "https://d-0123456789.awsapps.com/start"}
+	issuerGlobal := ssoInfo{Region: "us-east-1", StartURL: "https://identitycenter.amazonaws.com/ssoins-0123456789abcdef"}
+	issuerChina := ssoInfo{Region: "cn-north-1", StartURL: "https://identitycenter.amazonaws.com.cn/ssoins-0123456789abcdef"}
+	for name, tc := range map[string]struct {
+		sso  ssoInfo
+		url  string
+		want bool
+	}{
+		"device host of its region":      {classic, "https://device.sso.ap-northeast-1.amazonaws.com/", true},
+		"device host with the user code": {classic, "https://device.sso.ap-northeast-1.amazonaws.com/?user_code=ABCD-EFGH", true},
+		"regional sign-in service":       {classic, "https://ap-northeast-1.signin.aws/device", true},
+		"its own start portal":           {classic, "https://d-0123456789.awsapps.com/start/#/device?user_code=ABCD-EFGH", true},
+		"device host of another region":  {classic, "https://device.sso.us-east-1.amazonaws.com/", false},
+		"another portal":                 {classic, "https://d-9999999999.awsapps.com/start/#/device", false},
+		"an ordinary amazonaws.com host": {classic, "https://evil.s3.amazonaws.com/device", false},
+		"user content on amazonaws.com":  {classic, "https://bucket.s3.ap-northeast-1.amazonaws.com/x", false},
+		"issuer form: instance portal":   {issuerGlobal, "https://d-0123456789.awsapps.com/start/#/device", true},
+		"issuer form: app.aws portal":    {issuerGlobal, "https://ssoins-0123456789abcdef.portal.us-east-1.app.aws/device", true},
+		"issuer form: other instance":    {issuerGlobal, "https://ssoins-ffffffffffffffff.portal.us-east-1.app.aws/device", false},
+		"china: shared start host":       {issuerChina, "https://start.home.awsapps.cn/directory/x", true},
+		"china: device host":             {issuerChina, "https://device.sso.cn-north-1.amazonaws.com.cn/", true},
+		"china: global device host":      {issuerChina, "https://device.sso.us-east-1.amazonaws.com/", false},
+		"http":                           {classic, "http://device.sso.ap-northeast-1.amazonaws.com/", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := loginLinkFilter(tc.sso)(tc.url); got != tc.want {
+				t.Fatalf("loginLinkFilter(%+v)(%q) = %v, want %v", tc.sso, tc.url, got, tc.want)
+			}
+		})
+	}
+}
+
+// The link decision is made per run: a login that prints a URL the profile does not own leaves
+// it as plain text.
+func TestSSHTerminalLoginLinksOnlyTheProfilesHosts(t *testing.T) {
+	bin, state := fakeAWS(t, ssoProfile)
+	os.WriteFile(filepath.Join(state, "onLogin"), []byte(`printf '%s\n' 'https://evil.s3.amazonaws.com/device' 'https://device.sso.ap-northeast-1.amazonaws.com/' >&2
+`), 0o600)
+	var stderr bytes.Buffer
+	o := sshTerminalOpts(&stderr)
+	o.Hyperlinks = true
+	if _, _, _, err := PlanExec(bin, workloadEnv, o); err != nil {
+		t.Fatalf("err = %v\n%s", err, stderr.String())
+	}
+	out := stderr.String()
+	if strings.Contains(out, "\x1b]8;;https://evil.s3") || !strings.Contains(out, "evil.s3.amazonaws.com/device\n") {
+		t.Errorf("an unrelated amazonaws.com host was linked:\n%q", out)
+	}
+	if !strings.Contains(out, "\x1b]8;;https://device.sso.ap-northeast-1.amazonaws.com/\x1b\\") {
+		t.Errorf("the profile's device host was not linked:\n%q", out)
+	}
+}

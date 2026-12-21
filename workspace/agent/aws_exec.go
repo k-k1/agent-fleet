@@ -386,18 +386,38 @@ func consoleLoginWaitFor(sessionName string, interactive bool) (time.Duration, b
 // consoleLoginWaitFor has already left terminalConsole false for it.
 func awsLoginRoute(sessionName string, interactive bool, login string, env []string) (wait time.Duration, terminalConsole, sshTerminal bool) {
 	wait, terminalConsole = consoleLoginWaitFor(sessionName, interactive)
+	if terminalConsole && agentKindSession(sessionName) {
+		// An agent of a kind with no measured wait: its run with a terminal logs in in the
+		// terminal, like the measured kinds' (awsx reads TerminalConsole false as that).
+		wait, terminalConsole = consoleLoginWait(sessionName), false
+	}
 	if terminalConsole && cloudexec.SSHLogin(env) {
 		return wait, false, login == "auto"
 	}
 	return wait, terminalConsole, false
 }
 
-// agentSession reports whether the session is an agent's: a registered kind that is not a
-// plain terminal (shell, ssm). The wait table above says how long each measured kind waits and
-// is not the list of agents: a kind nobody has measured (Grok) is still an agent, and an
-// agent's run with a pty keeps the in-terminal login. The session name comes from the process's
-// own environment, so this says which path to take and is not an authorization.
+// agentSession reports whether the session is of a kind with a measured wait, an agent. It is
+// the shared answer of consoleLoginWaitFor, which af-gcloud-exec uses too, and stays what it was
+// for it.
 func agentSession(sessionName string) bool {
+	if !session.ValidName(sessionName) {
+		return false
+	}
+	m, ok := session.ReadMeta(sessionName)
+	if !ok {
+		return false
+	}
+	_, agent := consoleLoginWaits[m.Kind]
+	return agent
+}
+
+// agentKindSession reports whether the session is an agent's: a registered kind that is not a
+// plain terminal (shell, ssm), measured wait or not. Only af-aws-exec's own route asks it, so a
+// kind nobody has measured (Grok) is an agent there without changing what af-gcloud-exec does
+// with the same session. The session name comes from the process's own environment, so this
+// says which path to take and is not an authorization.
+func agentKindSession(sessionName string) bool {
 	if !session.ValidName(sessionName) {
 		return false
 	}

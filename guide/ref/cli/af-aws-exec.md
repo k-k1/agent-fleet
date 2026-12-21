@@ -395,12 +395,14 @@ looking at. Here the command logs in in the terminal, as if you had given `--log
 - An SSH login has none of the Agent's environment (sshd starts it with `PATH`, `HOME` and `LANG` only), so
   `af-aws-exec` reads your Settings profiles through the running Agent: it asks over a socket in your own state directory
   that only your user can open, and no token or address is handed to the SSH shell. Without a running Agent that has a
-  Control Plane, the profiles of Settings are not known and a profile needs `--account`, as outside a workspace.
+  Control Plane, the profiles of Settings are not known and a profile needs `--account`, as outside a workspace. An Agent
+  that is there but does not answer in time is reported as such, with the reason in the Agent's log, not as "no Control
+  Plane".
 - It prints the URL and the code in the terminal, after the line "Approve only a code you started yourself just now." and a
   line saying the Console is not asked. Open the URL in the browser on your own computer, check that the code on the page
   is the one printed, and approve. The command then continues; the login is shared with the SSM sessions of the same
   profile.
-- The URLs are also links where `TERM` suggests the terminal draws them (OSC 8; only for URLs on AWS's own sign-in hosts):
+- The URLs are also links where `TERM` suggests the terminal draws them (OSC 8; only for the URLs the profile's own login may print: its region's device page and its portal):
   the visible text is the URL itself, so it can always be read, copied and compared. A terminal that cannot draw links
   shows the same plain URL. `TERM` is only a hint: if you record the session with a tool that keeps escape sequences, or
   your terminal looks like xterm but does not draw links, set `AF_AWS_EXEC_NO_HYPERLINKS=1` in your shell.

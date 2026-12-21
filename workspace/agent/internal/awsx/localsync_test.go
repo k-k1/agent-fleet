@@ -1,6 +1,7 @@
 package awsx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -8,7 +9,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // localSyncRig is a short HOME (the socket path has to fit sockaddr_un), a CP that lists one
@@ -74,7 +78,11 @@ func TestLocalSyncServesNothingWithoutABridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale.Close() // leaves the socket file behind
+	stale.(*net.UnixListener).SetUnlinkOnClose(false)
+	stale.Close() // leaves the socket file behind, as a killed Agent does
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("the fixture left no stale socket: %v", err)
+	}
 	t.Setenv("AF_AWS_PROFILES_TOKEN", "")
 	stop, err := ServeLocalSync()
 	if err != nil {
@@ -131,8 +139,9 @@ func TestServeLocalSyncKeepsAFileThatIsNotASocket(t *testing.T) {
 	}
 }
 
-// What the Agent could not do is reported, not hidden: the caller prints it as it prints its own.
-func TestSyncViaAgentCarriesTheAgentsError(t *testing.T) {
+// What the Agent could not do is reported without its detail: the CP's address and the
+// transport's words stay in the Agent's log, because the answer ends up on an SSH shell's stderr.
+func TestSyncViaAgentCarriesTheAgentsErrorWithoutItsDetail(t *testing.T) {
 	localSyncRig(t)
 	t.Setenv("AF_CP_BASE_URL", "http://127.0.0.1:1") // nothing listens, and no cache yet
 	stop, err := ServeLocalSync()
@@ -141,7 +150,114 @@ func TestSyncViaAgentCarriesTheAgentsError(t *testing.T) {
 	}
 	defer stop()
 	res, ok, err := SyncViaAgent()
-	if !ok || err == nil || errors.Is(err, ErrBridgeOff) || res.Fetched {
+	if !ok || err == nil || errors.Is(err, ErrBridgeOff) || errors.Is(err, ErrAgentNoAnswer) || res.Fetched {
 		t.Fatalf("ok=%v err=%v res.Fetched=%v", ok, err, res.Fetched)
+	}
+	for _, leak := range []string{"127.0.0.1", ":1", "connection refused", "dial", "http"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("the answer carries %q: %v", leak, err)
+		}
+	}
+	if err.Error() != agentSyncFailed {
+		t.Errorf("err = %q, want the fixed text", err)
+	}
+}
+
+// A request that ended before its turn leaves the queue without running a sync, so abandoned
+// commands cannot pile up behind the config lock.
+func TestLocalSyncDropsAnAbandonedRequestFromTheQueue(t *testing.T) {
+	var asked atomic.Int32
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		json.NewEncoder(w).Encode(map[string]any{"profiles": []Profile{prof("prod")}})
+	}))
+	defer cp.Close()
+	localSyncRig(t)
+	t.Setenv("AF_CP_BASE_URL", cp.URL)
+
+	localSyncSlot <- struct{}{} // a sync is running
+	defer func() { <-localSyncSlot }()
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), peerUIDKey{}, os.Getuid()))
+	req := httptest.NewRequest(http.MethodGet, "/sync", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { handleLocalSync(rec, req); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("the handler did not wait for its turn")
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an abandoned request kept its place in the queue")
+	}
+	if asked.Load() != 0 || rec.Body.Len() != 0 {
+		t.Fatalf("it still ran a sync (CP asked %d times) or answered: %q", asked.Load(), rec.Body.String())
+	}
+}
+
+// A sync whose caller went away stops fetching and applies nothing.
+func TestLocalSyncStopsFetchingWhenTheCallerGoesAway(t *testing.T) {
+	started := make(chan struct{})
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done() // a CP that never answers
+	}))
+	defer cp.Close()
+	localSyncRig(t)
+	t.Setenv("AF_CP_BASE_URL", cp.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { _, err := SyncContext(ctx); errc <- err }()
+	<-started
+	cancel()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sync kept waiting for the CP after its caller left")
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".aws", "config")); err == nil {
+		t.Fatal("an abandoned sync wrote ~/.aws/config")
+	}
+}
+
+// An Agent that is there and does not answer is not "no bridge": the caller is told so and does
+// not go on as if the Settings did not exist.
+func TestSyncViaAgentTellsASilentAgentFromNoAgent(t *testing.T) {
+	localSyncRig(t)
+	path := LocalSyncSocketPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hold := make(chan struct{})
+	defer close(hold)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { <-hold; c.Close() }()
+		}
+	}()
+	old := localSyncTimeout
+	localSyncTimeout = 300 * time.Millisecond
+	defer func() { localSyncTimeout = old }()
+	_, ok, err := SyncViaAgent()
+	if !ok || !errors.Is(err, ErrAgentNoAnswer) || errors.Is(err, ErrBridgeOff) {
+		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 }
