@@ -1,4 +1,4 @@
-# 0154. Microsoft Teams: a built-in MCP server whose Graph calls, tokens and confirmed posts stay in the Control Plane
+# 0154. Microsoft Teams: a built-in MCP server whose Graph calls, tokens and approvals stay in the Control Plane
 
 English | [日本語](0154-microsoft-teams.ja.md)
 
@@ -10,7 +10,8 @@ English | [日本語](0154-microsoft-teams.ja.md)
   [0113](0113-member-origin-mark.md) (proof that a request came from the member) /
   [0119](0119-mcp-client-oauth.md) (OAuth for registered MCP servers) /
   [0122](0122-egress-gateway.md) (the egress allowlist) /
-  [0146](0146-google-workspace-mcp.md) (the confirmation card)
+  [0146](0146-google-workspace-mcp.md) (the confirmation card) /
+  [0021](0021-scheduled-execution.md) (schedules, and the hold on what a session writes)
 
 ## Context
 
@@ -162,7 +163,7 @@ ids, callers' keys, unfinished sign-ins and the workspace's Teams token all belo
 of an earlier one are refused. A request from before the restore is answered with "may have been posted",
 since its row may be missing, and a repeat of it does not become a new card. The bundled restore runs the
 step, and the guide requires it for a restore by other means.
-### 5. The Control Plane posts, after the member confirms in the Console
+### 5. The Control Plane posts, after the member approves in the Console
 
 A post tool creates a request in the Control Plane and polls for its outcome.
 
@@ -210,9 +211,8 @@ request id and the choice, never the text.
   check accepts a missing header; this route does not. A preview's subdomain is another origin.
 - The route is not on the workspace listener. The Agent's tokens, bridge tokens, personal access tokens,
   `/mcp` connections and shared-session access have no operation that approves or sends.
-- There is no "always allow". Every post is confirmed, in every permission mode and for every agent kind,
-  because the CLI takes no part in it.
-
+- Every post needs this card, in every permission mode and for every agent kind, because the CLI takes no
+  part in it. The one exception is a permission the member gave beforehand (decision 8).
 **What is shown is what is sent.** The card shows the destination, the sending account and the text as
 inert text, with hidden and direction-changing characters made visible, and loads nothing the content
 names. The same characters are sent as plain text, without mentions or attachments. The card's look
@@ -233,9 +233,63 @@ links do not go into logged URLs. Reads are not audited one by one, like the oth
 The Control Plane reaches `login.microsoftonline.com` and `graph.microsoft.com`. This feature adds
 nothing to the workspace's allowlist. Teams is therefore a way out of the workspace that the egress
 gateway does not see. The tenant administrator opens it by registering the app. Text leaves through it only
-as a confirmed post.
+as a post the member approved or permitted beforehand.
+
+### 8. A member can permit posts beforehand
+
+A scheduled run has nobody at the Console, so its post would wait for a card and expire. A member can give a
+permission instead: posts that fit it are sent without a card. It is a grant to an agent to write in the
+member's name unread, so it is narrow, it ends, and only the member can give it.
+
+**Two switches.** Permissions are a tenant setting of their own, off by default and separate from posting.
+A member then creates one in the Console, on a route with decision 5's conditions. An agent can ask for one
+in words, but has no operation that creates, widens or extends it.
+
+**What a permission fixes.** The Console shows all of it before the member gives it.
+
+| Part | Choice |
+|---|---|
+| Destination | One channel, for new posts, or one thread, for replies. Never "any channel" |
+| Who may use it | The runs of one schedule, or any session of the workspace |
+| How much | Posts per run and per day. One per run unless the member raises it, up to a fixed ceiling |
+| Until when | An end date. At most 90 days for a schedule, 24 hours for any session |
+
+**A schedule's permission belongs to the version the member saw.**
+
+- It names the schedule and its generation. An edit that changes what the schedule runs, when, or where
+  suspends the permission, whoever made the edit, until the member gives it again. A schedule that a session
+  wrote or changed is already held for approval (0021); approving the schedule does not also approve
+  posting.
+- The Control Plane fires the schedule, so it opens the permission itself, for that run and for at most one
+  hour. A run that a session started with "run now" does not open it. One the member started in the Console
+  does.
+- The run gets a token of its own, and the post must carry it. The token is worthless when the run's time or
+  its posts are used up.
+
+**The same path as a card.** The request gets its row, and the claim of decision 5 is made under the
+permission in place of an approval. The same transaction locks the permission, checks its generation, its
+end and the destination, and counts the post, so parallel requests cannot exceed the count. An unknown
+outcome counts as a post. All of decision 5 on sending once and on unknown outcomes holds. A post that does
+not fit the permission gets a card as usual, and the agent is told why.
+
+**The member can see and stop it.**
+
+- Each such post files a notification with a link to the message. Its audit row names the permission, and who
+  gave it, in place of an approval.
+- Settings lists the permissions with their use, and stops one at once. An unknown outcome or a refusal by
+  Graph suspends it.
+- Whatever ends a grant (decision 4), turning either tenant setting off, and a restore delete the permissions
+  concerned. Turning a setting on again brings none back.
 
 ## Limits this accepts
+
+- **A permission lets text out that nobody read first.** What an agent writes can be wrong, and a thread it
+  read can steer it. The permission bounds where, how often and until when, not what. A schedule that reads
+  one channel and posts to another can carry text across, and the Console says so when the permission is
+  given.
+- **A permission guards against the wrong place and amount, not against the workspace.** Sessions share one
+  user, so while a run is open another process there could use its token, for that destination and count. The
+  files, skills and instructions a run reads can change without the schedule changing.
 
 - **The Control Plane gathers grants.** Someone who takes both its database and its master key gets the
   Teams access of every connected member, for as long as Entra honours the refresh tokens. That is
@@ -252,7 +306,7 @@ as a confirmed post.
 - **A restore done without its step brings back old grants,** including disconnected ones, until each is
   disconnected again.
 - **What a thread says is untrusted input.** A message can carry instructions aimed at the agent. The
-  confirmation covers posts to Teams, not what the agent does elsewhere with what it read.
+  approval covers posts to Teams, not what the agent does elsewhere with what it read.
 
 ## Rejected
 
@@ -278,6 +332,12 @@ as a confirmed post.
   every member out of Teams.
 - **Application permissions or a bot.** A bot would post as itself and needs a public endpoint. It is
   the way to react to mentions, which is a different feature.
+- **A standing "always allow".** Without a destination, a count and an end, one careless press would give every
+  later session the member's voice.
+- **Letting an approved schedule post without a permission of its own.** The member would approve a prompt and
+  a time, and not see that it can write to Teams.
+- **Checking the text by a model before an automatic post.** It can be steered by the same text. It would look
+  like a review and not be one.
 - **Letting the CLI ask for the confirmation.** Support differs by kind, and in a bypass mode nobody is
   asked.
 
@@ -285,15 +345,17 @@ as a confirmed post.
 
 - **Control Plane:** a fourth provider in the tenant's OAuth apps; a migration (both databases) for the
   directory id, the grants and the request rows; the sign-in, the Graph client, the drafts and the
-  approval route; and the restore step, also in the bundled restore.
+  approval route; the permissions, and a token for each scheduled run; and the restore step, also in the
+  bundled restore.
 - **Agent:** the stdio server and a relay for the fixed operations. A workspace started before the
   upgrade has no token for them until it is restarted.
 - **Tests that must exist before posting ships:** each credential a workspace or a remote client holds is
   refused by the approval route; an approval races against decline, an expiring lease, disconnect, and
   posting turned off and on; a create whose response was lost is repeated on another process; a crash
   between the claim and the result; and a restore from before a disconnect and before a send.
+- **Order:** permissions are built after posting with a card has shipped, as a change of their own.
 - **Console:** the tenant's app form, the member's connection, and a card that shows a destination and a
-  message rather than a table of arguments.
+  message rather than a table of arguments, and later the permissions.
 - **Verification:** development runs against a fake Graph server. The live check needs a Microsoft 365
   tenant with Teams and an administrator, and a one-month business trial should be enough, once its
   terms and Teams licence are checked. It checks that the reply count matches Teams and that a reply lands
