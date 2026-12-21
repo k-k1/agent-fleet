@@ -168,7 +168,10 @@ source_of_truth: "コード（本書は地図と設計意図）"
   - **差し戻し**（ADR 0137 2026-11-19 追記の B）。`GET /sessions` は `"queueDefer": 1`（`queueDeferVersion`、`>=` で読む）
     と、各行の `lastTurnStartAt`（セッションの最新ターンが始まった時刻、このホストの時計）を載せる。`status.TurnStart`
     がファイル `session-turn-start/<sid>.json` に、sid ごとのロックの下で最初のターン台帳と同じ開始の規則で書き、停止を
-    越えて残し、最初のターンの孤児と一緒に掃除する。MCP ツール `defer_queue_item(reason, not_before, cancel)` は meta に
+    越えて残し、最初のターンの孤児と一緒に掃除する。このファイルを書くのは開始だけで、後から分かる確認と完了は、その開始の名を
+    付けた別のファイル（`session-turn-outcome/<sid>@<開始>.confirmed` / `.completed`）に置く。止まっていた書き手が古い開始を
+    書き戻すことはなく、次の開始がそれらを自分のファイルへ写すので、ロールバック後の古い Agent も読める。
+    MCP ツール `defer_queue_item(reason, not_before, cancel)` は meta に
     `queueDelivery` があるセッションにだけ広告する。ツールは自分のセッション名で `POST /memos/defer`
     （`memorelay.HandleDefer`）を呼び、中継は meta が指す配信について `{session, reason, notBefore, cancel, at}` を
     Control Plane の `POST /internal/memo-deliveries/{delivery}/defer` に送る（`at` はこのホストでの呼び出し時刻）。配信の

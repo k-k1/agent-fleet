@@ -234,7 +234,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	seen, begun := a.now(), time.Now() // one reading of both clocks: the signature's deadline is measured from here
 	// Version policy, budgets, headers, window, device and signature: nothing is spent or written
 	// until these hold, and an unknown device and a wrong signature answer alike.
-	dev, req, ok := a.signed(w, r, sshSignedSpec{sshConnectPrefix, "GET " + sshStreamPath, a.sources, a.devices}, seen)
+	dev, req, ok := a.signed(w, r, sshSignedSpec{sshConnectPrefix, "GET " + sshStreamPath, a.sources, a.devices}, seen, begun)
 	if !ok {
 		return
 	}
@@ -244,7 +244,12 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	// The Workspace is looked up, never created or started, before admission, so the stream can be
 	// filed under it first: a stop or revocation that commits after admission finds this stream and
 	// ends it, including while it is still being handed to the Agent.
-	ws, ok, err := m.store.GetWorkspaceByMembership(ctx, dev.MembershipID)
+	// Like the device read, it ends with the signed request's expiry, so a database that does not
+	// answer costs a handler no longer than the signature lives.
+	deadline := sshRequestDeadline(begun, seen, expires)
+	wctx, wcancel := context.WithDeadline(ctx, deadline)
+	ws, ok, err := m.store.GetWorkspaceByMembership(wctx, dev.MembershipID)
+	wcancel()
 	if err != nil {
 		log.Printf("ssh relay: read workspace: %v", err)
 		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
@@ -274,7 +279,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	// Admission is bounded by the signed request's own expiry, measured from the reading above to
 	// the fraction of a second (the lookups before this point do not shorten or lengthen it), and
 	// it ends with a stop or revocation. The store judges the expiry again once it holds its locks.
-	actx, acancel := context.WithDeadline(sctx, begun.Add(time.Unix(expires, 0).Sub(seen)))
+	actx, acancel := context.WithDeadline(sctx, deadline)
 	adm, err := m.store.AdmitSSHStream(actx, dev.ID, nonce, expires, func() int64 { return a.now().Unix() }, int64(a.leaseTTL/time.Second),
 		int64(sshDeviceIdle/time.Second), addrOf(ip, r), check)
 	acancel()

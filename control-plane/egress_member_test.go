@@ -10,9 +10,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,6 +94,94 @@ func TestEgressCheckVerdicts(t *testing.T) {
 	got2 := runCheck(t, eg, "host=nope.example")
 	if !got2.Enforce || got2.Mode != "enforce" || got2.Hosts["nope.example"].Allowed {
 		t.Fatalf("enforce mode: %+v", got2)
+	}
+}
+
+// unreadableEgressStore fails the policy reads the check answers from, one at a time.
+type unreadableEgressStore struct {
+	egressStore
+	listActiveErr, settingErr, listAllowlistErr error
+}
+
+func (s *unreadableEgressStore) EffectiveAllowlist(ctx context.Context) ([]string, error) {
+	if s.listActiveErr != nil {
+		// Like the SQL store's rows.Err() path: rows read so far, and the error.
+		return []string{"partial.example"}, s.listActiveErr
+	}
+	return s.egressStore.EffectiveAllowlist(ctx)
+}
+
+func (s *unreadableEgressStore) GetSetting(ctx context.Context, key string) (string, error) {
+	if s.settingErr != nil {
+		return "", s.settingErr
+	}
+	return s.egressStore.GetSetting(ctx, key)
+}
+
+func (s *unreadableEgressStore) ListAllowlist(ctx context.Context, state string, limit int) ([]store.AllowlistEntry, error) {
+	if s.listAllowlistErr != nil {
+		return nil, s.listAllowlistErr
+	}
+	return s.egressStore.ListAllowlist(ctx, state, limit)
+}
+
+// A policy read that fails must not turn into allowed=false: the fallback policy (defaults
+// only) does not know the active entries, so the Console would suggest requesting a host an
+// active entry already admits. Each read is failed alone, and the same store recovers.
+func TestEgressCheckUnreadablePolicyIsAnError(t *testing.T) {
+	st, ctx := newEgressMemberFixture(t)
+	_ = st.AddAllowlist(ctx, store.AllowlistEntry{ID: store.NewID(), Entry: "mcp.internal", State: "active", AddedAt: store.NowTS()})
+	_ = st.SetSetting(ctx, "egress_mode", "enforce")
+	boom := errors.New("db down")
+	for name, fs := range map[string]*unreadableEgressStore{
+		"active entries": {egressStore: st, listActiveErr: boom},
+		"mode":           {egressStore: st, settingErr: boom},
+		"pending":        {egressStore: st, listAllowlistErr: boom},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+			eg.store = fs
+			w := httptest.NewRecorder()
+			eg.checkHosts(w, httptest.NewRequest("GET", "/api/egress/check?host=mcp.internal", nil), store.Identity{}, store.MembershipView{})
+			if w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("want 503 got %d (%s)", w.Code, w.Body.String())
+			}
+			var body struct{ Error struct{ Code string } }
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Error.Code != codeEgressPolicyUnavailable {
+				t.Fatalf("want code %q, got %q (%v, %s)", codeEgressPolicyUnavailable, body.Error.Code, err, w.Body.String())
+			}
+			if strings.Contains(w.Body.String(), "allowed") || strings.Contains(w.Body.String(), "db down") {
+				t.Fatalf("an error must carry no verdict and no cause: %s", w.Body.String())
+			}
+			// The store recovers: the same request answers a real verdict again.
+			eg.store = st
+			if got := runCheck(t, eg, "host=mcp.internal"); !got.Hosts["mcp.internal"].Allowed || !got.Enforce {
+				t.Fatalf("recovered check: %+v", got)
+			}
+		})
+	}
+}
+
+// The proxy still gets a policy when the active entries cannot be read: defaults and the
+// stored mode, as before. Only the member-facing verdict stops guessing.
+func TestEgressPolicyServedWhenActiveEntriesUnreadable(t *testing.T) {
+	st, ctx := newEgressMemberFixture(t)
+	_ = st.SetSetting(ctx, "egress_mode", "enforce")
+	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg.store = &unreadableEgressStore{egressStore: st, listActiveErr: errors.New("db down")}
+	r := httptest.NewRequest("GET", "/internal/egress/policy", nil)
+	r.Header.Set("Authorization", "Bearer tok")
+	w := httptest.NewRecorder()
+	eg.policy(w, r)
+	var body struct {
+		Allowlist []string
+		Enforce   bool
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || !body.Enforce || len(body.Allowlist) == 0 {
+		t.Fatalf("policy fallback: %d %s", w.Code, w.Body.String())
+	}
+	if slices.Contains(body.Allowlist, "partial.example") {
+		t.Fatalf("a partially read active list must not reach the proxy: %v", body.Allowlist)
 	}
 }
 

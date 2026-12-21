@@ -10,6 +10,7 @@ package status
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -32,14 +33,72 @@ type TurnStart struct {
 	// OverAbsence is the id of the absence when no record was there (nameAbsence).
 	OverAbsence string `json:"overAbsence,omitempty"`
 	// OverTS is the TS of a record written before Rev existed.
-	OverTS           string `json:"overTs,omitempty"`
-	StartKey         string `json:"startKey,omitempty"`
+	OverTS   string `json:"overTs,omitempty"`
+	StartKey string `json:"startKey,omitempty"`
+	// PrevAt is the At of the start this one replaced, whose outcome may still be on its way.
+	PrevAt string `json:"prevAt,omitempty"`
+	// The latest confirmation and completion known when this start was saved: its own when the
+	// write that saved it confirmed it, else an earlier start's. What is learnt later goes to
+	// turnConfirms and turnCompletions; read both through lastConfirmed and lastCompleted. An older
+	// Agent reads and writes only these, so after a rollback it lacks at most what was learnt since
+	// the latest start.
 	ConfirmedAt      string `json:"confirmedAt,omitempty"`
 	ConfirmedStartAt string `json:"confirmedStartAt,omitempty"`
 	CompletedStartAt string `json:"completedStartAt,omitempty"`
 }
 
+// turnStarts is written only by a start, never to add something to one: a writer that gave up on
+// the per-sid lock may have saved a newer start since the read, and writing back what was read
+// would replace it.
 var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start", ".json")
+
+// The outcome of a start, learnt after it was saved: when it was confirmed, and that its managed
+// turn completed (the value is the start's At). There is one file per start (outcomeKey), so a
+// writer that stalled, with or without the lock, replaces neither a start nor another start's
+// outcome.
+var (
+	turnConfirms    = fstore.Strings(paths.AgentStateDir, "session-turn-outcome", ".confirmed")
+	turnCompletions = fstore.Strings(paths.AgentStateDir, "session-turn-outcome", ".completed")
+)
+
+const outcomeSep = "@"
+
+func outcomeKey(sid, startAt string) string { return sid + outcomeSep + startAt }
+
+// beforeOutcome runs between the read of a start and the write of its outcome; tests stall it.
+var beforeOutcome = func() {}
+
+// lastConfirmed is the latest confirmation known to cur, and the start it is for. The outcome of
+// the start before cur counts as well: it can land after cur was saved.
+func lastConfirmed(sid string, cur TurnStart) (startAt, at string) {
+	if at, ok := readOutcome(turnConfirms, sid, cur.At); ok {
+		return cur.At, at
+	}
+	if cur.ConfirmedStartAt != cur.At {
+		if at, ok := readOutcome(turnConfirms, sid, cur.PrevAt); ok {
+			return cur.PrevAt, at
+		}
+	}
+	return cur.ConfirmedStartAt, cur.ConfirmedAt
+}
+
+// lastCompleted is the latest start known to cur whose managed turn completed.
+func lastCompleted(sid string, cur TurnStart) string {
+	if _, ok := readOutcome(turnCompletions, sid, cur.At); ok {
+		return cur.At
+	}
+	if _, ok := readOutcome(turnCompletions, sid, cur.PrevAt); ok {
+		return cur.PrevAt
+	}
+	return cur.CompletedStartAt
+}
+
+func readOutcome(store fstore.Store[string], sid, startAt string) (string, bool) {
+	if startAt == "" {
+		return "", false
+	}
+	return store.Read(outcomeKey(sid, startAt))
+}
 
 // noteTurnStart is called by persistLocked, with the per-sid lock held and before the new record
 // replaces the old one. A working write is a start when a driver marked it as one, when no record
@@ -53,9 +112,12 @@ var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start
 func noteTurnStart(sid string, s SessionStatus) {
 	if s.managedCompleted {
 		cur, ok := turnStarts.Read(sid)
-		if ok && cur.At != "" && cur.ConfirmedStartAt == cur.At && cur.CompletedStartAt != cur.At {
-			cur.CompletedStartAt = cur.At
-			_ = turnStarts.Write(sid, cur)
+		if !ok || cur.At == "" || lastCompleted(sid, cur) == cur.At {
+			return
+		}
+		if confirmed, _ := lastConfirmed(sid, cur); confirmed == cur.At {
+			beforeOutcome()
+			_ = turnCompletions.Write(outcomeKey(sid, cur.At), cur.At)
 		}
 		return
 	}
@@ -95,6 +157,10 @@ func noteTurnStart(sid string, s SessionStatus) {
 			return
 		}
 	}
+	settled := cur.PrevAt
+	cur.ConfirmedStartAt, cur.ConfirmedAt = lastConfirmed(sid, cur)
+	cur.CompletedStartAt = lastCompleted(sid, cur)
+	cur.PrevAt = cur.At
 	cur.At, cur.PromptID, cur.StartKey = time.Now().Format(time.RFC3339Nano), s.PromptID, s.startKey
 	cur.OverRev, cur.OverAbsence, cur.OverTS = "", "", ""
 	switch {
@@ -112,7 +178,11 @@ func noteTurnStart(sid string, s SessionStatus) {
 	if s.startConfirmed {
 		cur.ConfirmedAt, cur.ConfirmedStartAt = cur.At, cur.At
 	}
-	_ = turnStarts.Write(sid, cur)
+	if turnStarts.Write(sid, cur) == nil && settled != "" {
+		// Nothing reads the outcome of the start before the one just replaced any more.
+		turnConfirms.Remove(outcomeKey(sid, settled))
+		turnCompletions.Remove(outcomeKey(sid, settled))
+	}
 }
 
 // retriedStart reports that a working write naming promptID repeats the start cur, whose status
@@ -152,29 +222,38 @@ func ConfirmTurnStart(sid, key string) {
 }
 
 func confirmTurnStart(sid string, cur TurnStart) {
-	if cur.ConfirmedStartAt != cur.At {
-		cur.ConfirmedAt, cur.ConfirmedStartAt = time.Now().Format(time.RFC3339Nano), cur.At
-		_ = turnStarts.Write(sid, cur)
+	if confirmed, _ := lastConfirmed(sid, cur); cur.At == "" || confirmed == cur.At {
+		return
 	}
+	beforeOutcome()
+	_ = turnConfirms.Write(outcomeKey(sid, cur.At), time.Now().Format(time.RFC3339Nano))
 }
 
 // LastConfirmedTurnStart is when the CLI or driver confirmed a new turn, including after a stop.
 func LastConfirmedTurnStart(sid string) string {
 	t, _ := turnStarts.Read(sid)
-	return t.ConfirmedAt
+	_, at := lastConfirmed(sid, t)
+	return at
 }
 
 // LastCompletedTurnStart is the start of the latest managed turn that completed successfully.
 func LastCompletedTurnStart(sid string) string {
 	t, _ := turnStarts.Read(sid)
-	return t.CompletedStartAt
+	return lastCompleted(sid, t)
 }
 
-// RemoveTurnStart forgets sid's turn start; deleting the session does.
+// RemoveTurnStart forgets sid's turn start and every outcome; deleting the session does. An outcome
+// that lands after it names a start that is gone, so nothing reads it, and the sweep removes it.
 func RemoveTurnStart(sid string) {
 	unlock, _ := lockSid(sid)
 	defer unlock()
 	turnStarts.Remove(sid)
+	entries, _ := os.ReadDir(turnConfirms.Dir())
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), sid+outcomeSep) {
+			_ = os.Remove(filepath.Join(turnConfirms.Dir(), e.Name()))
+		}
+	}
 }
 
 // LastTurnStart is when sid's latest turn started (RFC 3339), "" when none was seen.
@@ -188,8 +267,10 @@ func LastTurnStart(sid string) string {
 
 // SweepOrphanTurnStarts removes the turn starts no session claims any more: a sid not in live (the
 // sids of every session meta on disk) whose file is older than minAge, the bound that keeps a
-// create in flight safe (see SweepOrphanFirstTurns). It returns how many it removed.
+// create in flight safe (see SweepOrphanFirstTurns). It returns how many it removed. The outcomes
+// go by the same rule, each on its own: an older Agent's removal of a start leaves them behind.
 func SweepOrphanTurnStarts(live map[string]bool, minAge time.Duration, now time.Time) int {
+	sweepOrphanOutcomes(live, minAge, now)
 	entries, err := os.ReadDir(turnStarts.Dir())
 	if err != nil {
 		return 0
@@ -215,4 +296,21 @@ func SweepOrphanTurnStarts(live map[string]bool, minAge time.Duration, now time.
 		unlock()
 	}
 	return n
+}
+
+func sweepOrphanOutcomes(live map[string]bool, minAge time.Duration, now time.Time) {
+	entries, err := os.ReadDir(turnConfirms.Dir())
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		sid, _, ok := strings.Cut(e.Name(), outcomeSep)
+		if e.IsDir() || !ok || live[sid] {
+			continue
+		}
+		// No lock: an outcome is written once for its start, so one this old is not being written.
+		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > minAge {
+			_ = os.Remove(filepath.Join(turnConfirms.Dir(), e.Name()))
+		}
+	}
 }
