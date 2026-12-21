@@ -566,7 +566,12 @@ export function stylesheetPackageFiles(id, root) {
     if (ref === "" || /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith("//")) continue;
     // Vite resolves a root-absolute reference against the project root.
     const abs = ref.startsWith("/") ? path.join(root, ref) : path.resolve(path.dirname(file), ref);
-    if (packageDirOf(abs) && fs.existsSync(abs)) out.push(abs);
+    if (!packageDirOf(abs)) continue;
+    try {
+      if (fs.statSync(abs).isFile()) out.push(abs);
+    } catch {
+      /* not a file on disk: Vite leaves such a reference alone, and so does the notice */
+    }
   }
   return out;
 }
@@ -579,14 +584,18 @@ export function stylesheetPackageFiles(id, root) {
  */
 export function afThirdPartyLicenses(opts = {}) {
   let root = process.cwd();
-  // Package directories seen so far, shared by the main build and every worker build. The worker
-  // build runs while the main build transforms the `?worker` import, before its generateBundle.
-  const dirs = new Set();
-  const add = (file) => {
-    const d = packageDirOf(file);
-    if (d) dirs.add(d);
-  };
-  const collect = (ctx, bundle) => {
+  // The main build starts from an empty set on every generateBundle, so a rebuild of the same plugin
+  // instance (`vite build --watch`) drops a package that was removed. A worker build's packages
+  // arrive earlier, while the main build transforms the `?worker` import, and are kept per worker
+  // entry: Vite reuses a cached worker bundle without running its plugins, so clearing them on every
+  // main rebuild would lose the packages of a worker that did not change, and a changed worker
+  // replaces its own set instead of adding to it.
+  const workers = new Map();
+  const collect = (ctx, bundle, dirs) => {
+    const add = (file) => {
+      const d = packageDirOf(file);
+      if (d) dirs.add(d);
+    };
     for (const item of Object.values(bundle)) {
       if (item.type === "chunk") {
         for (const [id, mod] of Object.entries(item.modules ?? {})) {
@@ -621,13 +630,20 @@ export function afThirdPartyLicenses(opts = {}) {
         name: "af-third-party-licenses:worker",
         ...track,
         generateBundle(_options, bundle) {
-          collect(this, bundle);
+          const dirs = new Set();
+          collect(this, bundle, dirs);
+          const entry = Object.values(bundle).find((c) => c.type === "chunk" && c.isEntry);
+          workers.set(entry?.facadeModuleId ?? [...dirs].sort().join("\n"), dirs);
         },
       };
     },
     generateBundle(_options, bundle) {
-      collect(this, bundle);
-      for (const c of opts.components ?? []) add(c.packageDir);
+      const dirs = new Set([...workers.values()].flatMap((w) => [...w]));
+      collect(this, bundle, dirs);
+      for (const c of opts.components ?? []) {
+        const d = packageDirOf(c.packageDir);
+        if (d) dirs.add(d);
+      }
 
       const packages = readPackages(dirs, opts.components);
       const { forbidden, review, noText } = judge(packages);
