@@ -12,6 +12,54 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
+func TestInputConfirmResendChecksForDialog(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		dialog     bool
+		wantEnters int
+		wantStatus int
+		wantCode   string
+	}{
+		{"dialog", true, 1, http.StatusConflict, "prompt_left_in_box"},
+		{"free", false, 2, http.StatusBadGateway, "delivery_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEnterLookFake(t)
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			const prompt = "a draft awaiting submit"
+			m := session.Meta{Name: "resend_" + tc.name, Dir: t.TempDir(), Kind: session.KindClaude}
+			session.WriteMeta(m)
+			rule := strings.Repeat("─", 40)
+			f.setFrame(rule + "\n❯ \n" + rule + "\n")
+			typings := 0
+			f.onPause = func() {
+				typings++
+				f.setFrame(rule + "\n❯ " + prompt + "\n" + rule + "\n")
+			}
+			enterBlocker = func(string, string) string {
+				if tc.dialog && f.entered() {
+					return "permission"
+				}
+				return ""
+			}
+			// The first Enter leaves the draft in place. Neither Enter creates a turn
+			// in this fake, so the free control still reports delivery_unconfirmed.
+			prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
+			deliveryConfirmWindow, deliveryRetryWindow = 0, 0
+			t.Cleanup(func() { deliveryConfirmWindow, deliveryRetryWindow = prevConfirm, prevRetry })
+
+			rec := postInput(t, m.Name, `{"prompt":"`+prompt+`","confirm":true}`)
+			keys := f.logged()
+			if n := strings.Count(keys, "send-keys -t %7 Enter\n"); typings != 1 || n != tc.wantEnters {
+				t.Errorf("typed %d time(s), Enter sent %d time(s), want 1 and %d; tmux %q", typings, n, tc.wantEnters, keys)
+			}
+			if rec.Code != tc.wantStatus || !strings.Contains(rec.Body.String(), `"code":"`+tc.wantCode+`"`) {
+				t.Errorf("status = %d, body = %s, want %d %s", rec.Code, rec.Body.String(), tc.wantStatus, tc.wantCode)
+			}
+		})
+	}
+}
+
 // The delivery retry retypes a prompt that vanished without a turn. A dialog may be what took
 // it, so the retype looks again before its Enter, as a send does: a dialog opened during the
 // wait gets no Enter, and the refusal is the retry's error, not a delivered turn.
