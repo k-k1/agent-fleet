@@ -267,12 +267,15 @@ func TestAPostLeftOpenIsReportedOnce(t *testing.T) {
 	if n := unknownNotices(); n != 1 {
 		t.Errorf("%d notifications", n)
 	}
+	if err := putRecord(postRecord{ID: "open", State: postOpen}); err != nil {
+		t.Fatal(err)
+	}
 	for i := range maxRecords + 5 {
 		if err := putRecord(postRecord{ID: fmt.Sprintf("n%d", i), State: postSent}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if rs, _ := readRecords(); len(rs) != maxRecords || rs[len(rs)-1].ID != fmt.Sprintf("n%d", maxRecords+4) {
+	if rs, _ := readRecords(); len(rs) != maxRecords || rs[0].ID != "open" || rs[len(rs)-1].ID != fmt.Sprintf("n%d", maxRecords+4) {
 		t.Errorf("%d records", len(rs))
 	}
 }

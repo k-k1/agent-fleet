@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
@@ -54,8 +55,18 @@ func readRecords() ([]postRecord, error) {
 	return rs, json.Unmarshal(b, &rs)
 }
 
+// writeRecords drops the oldest records over the limit, but never an open one: the member still has
+// to be told of it.
 func writeRecords(rs []postRecord) error {
-	b, err := json.Marshal(rs[max(0, len(rs)-maxRecords):])
+	over := len(rs) - maxRecords
+	rs = slices.DeleteFunc(rs, func(r postRecord) bool {
+		drop := over > 0 && r.State != postOpen
+		if drop {
+			over--
+		}
+		return drop
+	})
+	b, err := json.Marshal(rs)
 	if err != nil {
 		return err
 	}

@@ -65,9 +65,18 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) {
 	}
 	running := map[string]context.CancelFunc{}
 	var runMu sync.Mutex
-	r := bufio.NewReaderSize(in, 1<<20)
-	for ctx.Err() == nil {
-		line, err := r.ReadBytes('\n')
+	lines := readLines(ctx, in)
+	for {
+		var line []byte
+		select {
+		case <-ctx.Done():
+			return
+		case l, ok := <-lines:
+			if !ok {
+				return
+			}
+			line = l
+		}
 		if len(bytes.TrimSpace(line)) > 0 && ctx.Err() == nil {
 			var h head
 			if s.Concurrent {
@@ -112,10 +121,29 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) {
 				}
 			}
 		}
-		if err != nil {
-			return
-		}
 	}
+}
+
+// readLines reads beside Serve, which has to end when a write fails though the client keeps in open:
+// nothing can interrupt the read itself.
+func readLines(ctx context.Context, in io.Reader) <-chan []byte {
+	lines := make(chan []byte)
+	go func() {
+		defer close(lines)
+		r := bufio.NewReaderSize(in, 1<<20)
+		for {
+			line, err := r.ReadBytes('\n')
+			select {
+			case lines <- line:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return lines
 }
 
 // head is what Serve itself reads of a message.

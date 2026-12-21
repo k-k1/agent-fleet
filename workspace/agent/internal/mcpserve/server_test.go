@@ -72,3 +72,27 @@ func TestConcurrentCalls(t *testing.T) {
 		t.Fatal("a call outlives the conversation")
 	}
 }
+
+// A client that stopped reading ends the server, though it keeps the input open.
+func TestServeEndsWhenNothingCanBeWritten(t *testing.T) {
+	old := progressEvery
+	progressEvery = 10 * time.Millisecond
+	defer func() { progressEvery = old }()
+	s := Server{Name: "x", Timeout: time.Minute, Concurrent: true, Tools: []map[string]any{{"name": "wait"}},
+		Call: func(ctx context.Context, _ string, _ json.RawMessage) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}}
+	inR, in := io.Pipe()
+	defer in.Close()
+	outR, out := io.Pipe()
+	outR.Close()
+	done := make(chan struct{})
+	go func() { s.Serve(context.Background(), inR, out); close(done) }()
+	_, _ = io.WriteString(in, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait","_meta":{"progressToken":"p"}}}`+"\n")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server waits for input nobody will send")
+	}
+}
