@@ -183,6 +183,12 @@ pi には今日がない。作成時、空の選択はメンバーがサイン�
 直接ルートのトークンを求め、ローカルのゲートウェイの呼び出し元の束縛を飛ばせてしまう
 （`control-plane/internal/routegateway/gateway.go`）。
 
+メンバーの API キーを使う起動では、許可リストにあるシステム環境変数に、選択したキーと
+セッション識別子を加える。pi が読むプロバイダの環境変数を網羅する必要はない。起動ごとに
+非公開のエージェントディレクトリを作り、AF が信頼とテレメトリの設定を書く。
+Pi の会話ファイルは別のディレクトリに保ち、子プロセスを入れ替えたあとも開ける。
+[ランタイムの検証](../log/142-pi-p0.md#managed-runtime-check)
+
 **保存する選択は、それを選んだときの資格情報に束縛する**（ADR 0128 決定 3、`RouteBinder`）。資格情報を差し替えても、
 保存済みのセッションが別の請求先へ移らないようにするためである。`openai-api` は、claude の `anthropic-api`
 （`claude/route.go`）と同じくキーの指紋に束縛する。pi 1.10.0 の `chatgpt-subscription` は、
@@ -196,6 +202,7 @@ pi には今日がない。作成時、空の選択はメンバーがサイン�
 |---|---|---|---|
 | `chatgpt-subscription` | メンバー自身の pi による ChatGPT へのサインイン（既存の接続）。Workspace ごとに 1 つのログインファイルを AF の接続フロー（決定 12）が書き、ファイルブラウザから隠す | セッションの `auth.json` はログインファイルへのシンボリックリンク。解決後のパスへの pi のロックが更新を直列にする *(source)*。環境に `OPENAI_API_KEY` はない | P1 |
 | `openai-api` | メンバーの OpenAI API キー（メンバーキー、A1） | 子プロセスの環境だけに `OPENAI_API_KEY`。`auth.json` はないので、pi 自身の解決ではサブスクリプションのログインに届かない | P1 |
+| `gemini-api` | メンバーの Gemini API キーを使う A1 ルートの候補 | 子プロセスの環境に `GEMINI_API_KEY` を渡す。`google` プロバイダでマネージド起動を検証済み。[実環境の検証](../log/142-pi-p0.md#hosted-gemini-api-trial) | 候補 |
 | `bedrock`、`bedrock-tenant`、`bedrock-deployment` | ADR 0128 C2 のプロファイル / ADR 0129 の提供ルート（A2） | ゲートウェイのループバックのリスナー（`IssueLoopback`、`route_gateway.go:31`）。`AWS_BEARER_TOKEN_BEDROCK` にルートのトークン、`AWS_REGION` にリージョン、`models.json` の `baseUrl` にゲートウェイを設定する。HTTP のループバック用に `AWS_BEDROCK_FORCE_HTTP1=1` を設定する。この条件でベアラーと `bedrock-converse-stream` のパスが届くことを P0 で確認済み。 | P2 |
 | `anthropic-api` | メンバーの Anthropic API キー（メンバーキー、A1）。Anthropic の規約はサードパーティのハーネスにこれを認めている。ADR 0128 の pi の行にはなく、ここで候補として足す | `ANTHROPIC_API_KEY` のみ | P3 |
 | `af-engine-llm` | デプロイメントのエンジン | エンジンのトークンがセッションに束縛されるまではしない: 今は 30 日生き、Workspace の範囲である（ADR 0128 の背景）。ゲートウェイ経由か、セッションに束縛されたトークンか、ADR 0128 の後続の作業が与える方で | P3 |
@@ -203,7 +210,8 @@ pi には今日がない。作成時、空の選択はメンバーがサイン�
 | pi のその他のプロバイダ（GitHub Copilot、OpenCode Zen/Go、OpenRouter など） | — | 提供しない。どれもそれぞれの規約の確認と行が要る | — |
 
 **モデルはルートに属する。** `RouteModelOwner` は `<provider>/<id>` を検査する: 2 つの OpenAI のルートは `openai/…`、
-Bedrock は `amazon-bedrock/…`、`anthropic-api` は `anthropic/…`。プロバイダをまたぐ `set_model` は拒否する
+Gemini API の候補は `google/…`、Bedrock は `amazon-bedrock/…`、`anthropic-api` は `anthropic/…`。
+プロバイダをまたぐ `set_model` は拒否する
 （ADR 0128 決定 6）。`chatgpt-subscription` では、そのルートの OAuth ログインで OpenAI の
 アカウント別 `GET /v1/models` を呼ぶ。表示対象のうち Pi のチャットモデルと ID が一致するものを
 サーバーの順序で並べる。P0 では Pi のローカル一覧にある `gpt-5.5` が、サインイン済みの接続では

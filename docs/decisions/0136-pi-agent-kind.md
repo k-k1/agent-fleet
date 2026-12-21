@@ -185,6 +185,12 @@ every pin bump, because a provider added upstream is a new way around the route;
 shared with that private serve. A process holding `AF_ROUTE_ISSUE_TOKEN` could ask the Control Plane for route
 tokens directly and skip the local gateway's caller binding (`control-plane/internal/routegateway/gateway.go`).
 
+For member API keys the launch uses a system-environment allowlist, then adds only the
+chosen key and session identity. This requires no list of all the provider variables pi
+might read. Each launch uses a new private agent directory with AF's trust and telemetry
+settings. The native session file lives in a separate directory and can be reopened
+when the process is replaced. [Runtime check](../log/142-pi-p0.md#managed-runtime-check)
+
 **The stored selection is bound to the credential it was chosen on** (ADR 0128 decision 3, `RouteBinder`), so that
 replacing a credential never moves a stored session to another bill. `openai-api` is bound to a fingerprint of the
 key, as claude's `anthropic-api` is (`claude/route.go`). With pi 1.10.0,
@@ -200,6 +206,7 @@ for the same account too. [OpenAI's registration model](https://developers.opena
 |---|---|---|---|
 | `chatgpt-subscription` | The member's own pi sign-in to ChatGPT (existing connection). One login file per Workspace, written by AF's connection flow (decision 12), hidden from the file browser | The session's `auth.json` is a symlink to the login file; pi's lock on the resolved path serialises refreshes *(source)*. No `OPENAI_API_KEY` in the environment | P1 |
 | `openai-api` | The member's OpenAI API key (member key, A1) | `OPENAI_API_KEY` in the child's environment only. No `auth.json`, so the subscription login is not reachable through pi's own resolution | P1 |
+| `gemini-api` | Candidate A1 route for the member's Gemini API key | `GEMINI_API_KEY` in the child's environment. Managed launch verified with the `google` provider. [Hosted trial](../log/142-pi-p0.md#hosted-gemini-api-trial) | Candidate |
 | `bedrock`, `bedrock-tenant`, `bedrock-deployment` | ADR 0128 C2 profile / ADR 0129 provided routes (A2) | The gateway's loopback listener (`IssueLoopback`, `route_gateway.go:31`). Set `AWS_BEARER_TOKEN_BEDROCK` to the route token, `AWS_REGION` to the route region and `models.json` to the gateway's `baseUrl`. Set `AWS_BEDROCK_FORCE_HTTP1=1` for the HTTP loopback listener. P0 confirmed the bearer and `bedrock-converse-stream` path with that setting. | P2 |
 | `anthropic-api` | The member's Anthropic API key (member key, A1). Allowed by Anthropic's terms for third-party harnesses; not in ADR 0128's pi row, added here as a candidate | `ANTHROPIC_API_KEY` only | P3 |
 | `af-engine-llm` | The deployment's engine | Not until the engine token is session-bound: today it lives 30 days and is workspace-scoped (ADR 0128 Context). Through the gateway or a session-bound token, whichever ADR 0128's later work gives | P3 |
@@ -207,7 +214,8 @@ for the same account too. [OpenAI's registration model](https://developers.opena
 | pi's other providers (GitHub Copilot, OpenCode Zen/Go, OpenRouter, …) | — | Not offered; each would need its own terms check and row | — |
 
 **The model belongs to the route.** `RouteModelOwner` checks `<provider>/<id>`: `openai/…` for the two OpenAI
-routes, `amazon-bedrock/…` for Bedrock, `anthropic/…` for `anthropic-api`. `set_model` across providers is refused
+routes, `google/…` for the Gemini API candidate, `amazon-bedrock/…` for Bedrock and `anthropic/…` for
+`anthropic-api`. `set_model` across providers is refused
 (ADR 0128 decision 6). For `chatgpt-subscription`, list models from OpenAI's
 account-specific `GET /v1/models` using the OAuth login for that route. Keep
 the display entries in server order, intersected with Pi's chat models and
