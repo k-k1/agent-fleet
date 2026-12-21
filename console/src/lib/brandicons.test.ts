@@ -93,7 +93,8 @@ describe("brand icons", () => {
     // without an icon is only visible as "that one still shows two letters". The exceptions
     // are listed, which is what makes leaving one out a decision rather than an oversight.
     // af-engine is the deployment's own engine on Model credentials: not a brand either.
-    const MONOGRAM_ONLY = ["svn", "internal", "af-engine"];
+    // teams: the terms for vendoring a Microsoft product icon have not been cleared.
+    const MONOGRAM_ONLY = ["svn", "internal", "af-engine", "teams"];
     const cards = settingsCardIds();
 
     expect(cards.size).toBeGreaterThan(10); // positive control: the walk really found cards
