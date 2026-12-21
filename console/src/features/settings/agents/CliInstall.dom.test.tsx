@@ -13,7 +13,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
 const toast = vi.fn();
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
-const { KiroBehavior, MuseBehavior } = await import("./AgentBehaviors.tsx");
+const { GrokBehavior, KiroBehavior, MuseBehavior } = await import("./AgentBehaviors.tsx");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -150,4 +150,20 @@ describe.each([
     });
     expect(text()).toMatch(/Updating|更新中/);
   });
+});
+
+
+it("installs Grok Build from its Agents card and hides the install on completion", async () => {
+  let state = { state: "idle", installed: false };
+  agent("grok", () => state);
+  await mount(<GrokBehavior running agents={null} updateAgents={vi.fn()} />);
+  const button = buttonWith("Install Grok Build") || buttonWith("Grok Build を導入");
+  expect(button).toBeTruthy();
+  await act(async () => button!.click());
+  expect(posts()).toEqual([["api/connections/grok/install", { method: "POST" }]]);
+  expect(text()).toMatch(/Installing Grok Build|Grok Build を導入中/);
+
+  state = { state: "done", installed: true };
+  await act(async () => vi.advanceTimersByTimeAsync(4100));
+  expect(host!.querySelector('[data-testid="cli-install-grok"]')).toBeNull();
 });

@@ -54,6 +54,7 @@ var mutatingRelayAuditExempt = routeReasons(
 		"POST /api/connections/grok/start",
 		"PUT /api/connections/git/{host}/identity",
 		"PUT /api/connections/jira/site",
+		"POST /api/connections/grok/install",
 		"POST /api/connections/kiro/install",
 		"POST /api/connections/kiro/start",
 		"POST /api/connections/muse/install",

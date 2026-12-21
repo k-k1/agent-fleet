@@ -8,7 +8,7 @@ import { api } from "../../../core/api/client.ts";
 import type { Rep } from "../workspace/workspaceApi.ts";
 import type { CliInstallStatus } from "../api.ts";
 
-export type CliInstallKind = "kiro" | "muse";
+export type CliInstallKind = "grok" | "kiro" | "muse";
 
 export const startCliInstall = (kind: CliInstallKind): Promise<Rep<CliInstallStatus> | null> =>
   api(`api/connections/${kind}/install`, { method: "POST" });

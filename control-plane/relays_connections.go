@@ -59,6 +59,8 @@ var connectionRelays = []agentRelay{
 	{route: "GET /api/connections/agy/usage"},
 	{route: "DELETE /api/connections/cursor", audit: auditConnection("cursor", "delete", nil)},
 	{route: "DELETE /api/connections/grok", audit: auditConnection("grok", "delete", nil)},
+	{route: "POST /api/connections/grok/install"},
+	{route: "GET /api/connections/grok/install"},
 	{route: "DELETE /api/connections/kiro", audit: auditConnection("kiro", "delete", nil)},
 	// kiro on-demand install (docs/log/43 Track B/C) — the ~855MB bundle is not baked on
 	// the lean image, so the connection card triggers a background install (POST) and

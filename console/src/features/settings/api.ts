@@ -213,7 +213,7 @@ export const getAgentRtk = (): Promise<Reply<AgentRtkSettings>> => api("api/agen
 export const putAgentRtk = (patch: AgentRtkPatch): Promise<Reply<AgentRtkSettings>> =>
   apiJSON("api/agents/rtk", "PUT", patch);
 
-// --- On-demand CLI install: GET /api/connections/{kiro,muse}/install ------------------------
+// --- On-demand CLI install: GET /api/connections/{grok,kiro,muse}/install ------------------------
 /** The version facts ride on GET only, and are skipped while an install runs. */
 export type CliInstallStatus = {
   state: string;
@@ -223,6 +223,7 @@ export type CliInstallStatus = {
   pin?: string;
   updateAvailable?: boolean;
 };
+export const getGrokInstall = (): Promise<Reply<CliInstallStatus>> => api("api/connections/grok/install");
 export const getKiroInstall = (): Promise<Reply<CliInstallStatus>> => api("api/connections/kiro/install");
 export const getMuseInstall = (): Promise<Reply<CliInstallStatus>> => api("api/connections/muse/install");
 

@@ -8,6 +8,7 @@ import { ProviderCard, StatusPill, Hint, DeviceSteps, DisconnectButton, ReauthBu
 import { useActiveFlow } from "../parts/useActiveFlow.ts";
 import { usePolling } from "../parts/usePolling.ts";
 import { ConnPaused, type DeviceFlow } from "../agents/AgentCardParts.tsx";
+import { NotInstalled } from "./NotInstalled.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
 
 // Both CLIs finish approval in the browser and let the Agent poll the staged login.
@@ -138,6 +139,8 @@ function BrowserSignInCard({ kind, running, st, reload }: SignInCardProps & { ki
     >
       {!running ? (
         <ConnPaused />
+      ) : unsupported && kind === "grok" && st.reason === "not_installed" ? (
+        <NotInstalled kind="grok" />
       ) : unsupported ? (
         <div className="p-desc">{tr(provider.unsupported, { reason: st?.reason || "" })}</div>
       ) : flow ? (

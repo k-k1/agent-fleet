@@ -4,15 +4,13 @@ import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { usePolling } from "../parts/usePolling.ts";
 import { useConnections } from "../parts/useConnections.ts";
-import { getKiroInstall, getMuseInstall, isOk, type CliInstallStatus } from "../api.ts";
-import { startCliInstall } from "./agentsApi.ts";
+import { getGrokInstall, getKiroInstall, getMuseInstall, isOk, type CliInstallStatus } from "../api.ts";
+import { startCliInstall, type CliInstallKind } from "./agentsApi.ts";
 
-type InstallKind = "kiro" | "muse";
+const getInstall = { grok: getGrokInstall, kiro: getKiroInstall, muse: getMuseInstall } as const;
 
-const getInstall = { kiro: getKiroInstall, muse: getMuseInstall } as const;
-
-// On-demand CLI install and update for the harnesses whose binary is not in the image (kiro,
-// muse), drawn on the harness's Agents card. The sign-in that needs the binary stays on Model
+// On-demand CLI install and update for the harnesses whose binary is not in the image (Grok Build,
+// Kiro, Muse Code), drawn on the harness's Agents card. The sign-in that needs the binary stays on Model
 // credentials. The Agent runs the install in the background and GET reports state=installing
 // while it does, so a remount (switching tabs mid-download) resumes the progress from that
 // answer instead of offering a second install.
@@ -21,7 +19,7 @@ const getInstall = { kiro: getKiroInstall, muse: getMuseInstall } as const;
 // installed" and put an install button in front of a member who has the binary. `supported` is the
 // connections answer (false = CLI missing); it stands in when the install GET failed, so a
 // transient 502 never leaves a missing CLI with no way to install it.
-export function CliInstall({ kind, running, supported }: { kind: InstallKind; running: boolean; supported?: boolean }) {
+export function CliInstall({ kind, running, supported }: { kind: CliInstallKind; running: boolean; supported?: boolean }) {
   const tr = useT();
   const toast = useToast();
   const poll = usePolling();
@@ -127,26 +125,27 @@ export function CliInstall({ kind, running, supported }: { kind: InstallKind; ru
   if (!known) return null;
   // installed is absent only while an install runs and nothing earlier was seen: that is a first install.
   const missing = known.installed === false || (known.installed === undefined && known.state === "installing");
-  const update = known.installed === true && !!known.updateAvailable;
+  const updateKind = kind !== "grok" && !missing ? kind : null;
+  const update = updateKind !== null && known.installed === true && !!known.updateAvailable;
   if (!missing && !update && installing === null) return null;
 
   return (
     <div className="p-body" data-testid={`cli-install-${kind}`}>
       {installing === "installing" ? (
-        <p className="ps-note ps-note-warn">{tr(missing ? `agents.${kind}_installing` : `agents.${kind}_updating`)}</p>
+        <p className="ps-note ps-note-warn">{tr(updateKind ? `agents.${updateKind}_updating` : `agents.${kind}_installing`)}</p>
       ) : (
         <>
-          {missing ? (
-            <div className="p-desc">{tr(`agents.${kind}_install_desc`)}</div>
-          ) : (
+          {updateKind ? (
             <p className="ps-note ps-note-warn">
-              {tr(`agents.${kind}_update_avail`, { cur: known.version || "?", pin: known.pin || "?" })}
+              {tr(`agents.${updateKind}_update_avail`, { cur: known.version || "?", pin: known.pin || "?" })}
             </p>
+          ) : (
+            <div className="p-desc">{tr(`agents.${kind}_install_desc`)}</div>
           )}
           <div className="p-opts">
             <button type="button" className="p-opt" disabled={busy} onClick={install}>
-              <span className="p-opt-t">{tr(missing ? `agents.${kind}_install` : `agents.${kind}_update`)}</span>
-              <span className="p-opt-s">{tr(missing ? `agents.${kind}_install_note` : `agents.${kind}_update_note`)}</span>
+              <span className="p-opt-t">{tr(updateKind ? `agents.${updateKind}_update` : `agents.${kind}_install`)}</span>
+              <span className="p-opt-s">{tr(updateKind ? `agents.${updateKind}_update_note` : `agents.${kind}_install_note`)}</span>
             </button>
           </div>
           {installing === "error" && <p className="ps-note ps-note-warn">{tr(`agents.${kind}_install_error`)}</p>}

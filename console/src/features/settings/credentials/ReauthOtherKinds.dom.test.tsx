@@ -27,6 +27,7 @@ const { AgyCard } = await import("./AgyCard.tsx");
 const { CursorCard, GrokCard } = await import("./CursorCard.tsx");
 const { KiroCard } = await import("./KiroCard.tsx");
 const { MuseCard } = await import("./MuseCard.tsx");
+const { useSettingsUI } = await import("../store.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -307,4 +308,17 @@ it.each(["cursor", "grok"])("%s keeps the connection visible and allows retry af
   api.mockResolvedValueOnce({ disconnected: kind });
   await act(async () => { disconnect.click(); });
   expect(reload).toHaveBeenCalledTimes(1);
+});
+
+
+it("links a missing Grok Build CLI to its Agents settings card", async () => {
+  await cards.grok.mount({ connected: false, supported: false, reason: "not_installed" });
+  useSettingsUI.setState({ settingsSection: "credentials", settingsTarget: null });
+  const link = host!.querySelector<HTMLButtonElement>("button.linklike");
+  expect(link).toBeTruthy();
+  expect(host!.querySelector("button.p-opt")).toBeNull();
+
+  await act(async () => link!.click());
+  expect(useSettingsUI.getState()).toMatchObject({ settingsSection: "agents", settingsTarget: "grok" });
+  expect(calls).toEqual([]);
 });

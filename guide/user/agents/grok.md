@@ -12,8 +12,9 @@ Use your Cursor account to authorize Grok Build (`grok`). Grok Build and Cursor 
 ## Connect
 
 1. Start your workspace and open **⚙Settings → Model credentials**.
-2. Select **Sign in to Grok Build** on the **Grok Build** card.
-3. Open the approval link and authorize the sign-in in your browser. The card changes to **Connected** when approval completes.
+2. If Grok Build needs to be installed, follow the link to **Agents**, select **Install Grok Build**, and return to **Model credentials** when the installation finishes.
+3. Select **Sign in to Grok Build** on the **Grok Build** card.
+4. Open the approval link and authorize the sign-in in your browser. The card changes to **Connected** when approval completes.
 
 To renew the sign-in, select **Re-authenticate** on the Grok Build card. Agent Fleet keeps the current connection until the new sign-in succeeds.
 
@@ -36,5 +37,5 @@ Managed and Terminal (CLI) sessions report turn tokens in **⚙Settings → Agen
 
 ## Troubleshooting
 
-- If the card says Grok Build is unavailable in the container image, ask your administrator for a workspace image that includes it.
+- If the installation fails, check the workspace network connection and retry from the **Grok Build** card under **Agents**.
 - If the card is missing, check that the workspace is running and that your agent settings and organization policy allow Grok Build.
