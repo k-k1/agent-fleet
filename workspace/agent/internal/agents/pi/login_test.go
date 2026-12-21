@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 )
@@ -63,7 +64,9 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 		redirect := "http://127.0.0.1:1455/auth/callback?state=" + state + "&code=fixture-code&client_id=fixture-client"
 		data, _ := json.Marshal(map[string]string{"flow_id": id, "code": redirect})
 		w := httptest.NewRecorder()
-		HandleLoginComplete(w, httptest.NewRequest(http.MethodPost, "/connections/pi/complete", strings.NewReader(string(data))))
+		req := httptest.NewRequest(http.MethodPost, "/connections/pi/complete", strings.NewReader(string(data)))
+		req.Header.Set("Content-Type", "application/json")
+		HandleLoginComplete(w, req)
 		if w.Code != status {
 			t.Fatalf("complete: %d %s", w.Code, w.Body.String())
 		}
@@ -80,11 +83,22 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 		t.Fatal("unrelated callback published a registration")
 	}
 	complete(first, "fixture-state", http.StatusOK)
+	complete(first, "fixture-state", http.StatusOK)
 	readRegistrationID("registered-first")
+	a := agentImpl{}
+	found := a.StoredCredentials(t.Context())
+	if len(found) != 1 || found[0].Binding == "" || len(found[0].Routes) != 1 ||
+		found[0].Routes[0] != routes.RouteChatGPTSubscription {
+		t.Fatalf("missing stored ChatGPT credential: %+v", found)
+	}
 
 	second := start(loginFixture(t, "registered-second"))
 	readRegistrationID("registered-first")
 	complete(second, "fixture-state", http.StatusOK)
+	readRegistrationID("registered-second")
+	if err := a.RemoveCredential(t.Context(), found[0].ID, found[0].Binding, func([]string, string) bool { return true }); !errors.Is(err, agents.ErrCredentialChanged) {
+		t.Fatalf("confirmation for the old login removed its replacement: %v", err)
+	}
 	readRegistrationID("registered-second")
 	w := httptest.NewRecorder()
 	HandleLoginDisconnect(w, httptest.NewRequest(http.MethodDelete, "/connections/pi", nil))
@@ -122,5 +136,28 @@ func TestPiChatGPTLoginRequiresOptInAndPolicy(t *testing.T) {
 		if _, err := os.Stat(loginRoot()); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("refused sign-in created a login directory")
 		}
+	}
+}
+
+func TestPiChatGPTLoginRejectsOversizedJSON(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(chatGPTPreviewEnv, "1")
+	for _, endpoint := range []struct {
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"/connections/pi/complete", HandleLoginComplete},
+		{"/connections/pi/cancel", HandleLoginCancel},
+	} {
+		t.Run(endpoint.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, endpoint.path, strings.NewReader(strings.Repeat(" ", 13<<10)))
+			req.Header.Set("Content-Type", "application/json")
+			req.ContentLength = -1
+			rec := httptest.NewRecorder()
+			endpoint.handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }

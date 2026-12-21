@@ -14,6 +14,7 @@ var signInSteps = map[string]string{
 	"POST /api/connections/claude/complete":     "connection.claude.signin",
 	"POST /api/connections/codex/device/poll":   "connection.codex.signin",
 	"POST /api/connections/cursor/poll":         "connection.cursor.signin",
+	"POST /api/connections/pi/complete":         "connection.pi.signin",
 	"POST /api/connections/grok/poll":           "connection.grok.signin",
 	"POST /api/connections/kiro/poll":           "connection.kiro.signin",
 	"POST /api/connections/muse/poll":           "connection.muse.signin",
@@ -71,6 +72,7 @@ func TestCredentialWriteTargets(t *testing.T) {
 		method, pattern, path string
 		wantAction, wantTgt   string
 	}{
+		{"DELETE", "/api/connections/pi", "/api/connections/pi", "connection.pi.delete", ""},
 		{"PUT", "/api/connections/git/{host}", "/api/connections/git/github.com", "connection.git.save", "github.com"},
 		{"PUT", "/api/connections/git/{host}", "/api/connections/git/ghe.example.com:8443", "connection.git.save", "ghe.example.com:8443"},
 		{"DELETE", "/api/connections/git/{host}", "/api/connections/git/bitbucket.org", "connection.git.delete", "bitbucket.org"},

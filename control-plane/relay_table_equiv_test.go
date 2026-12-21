@@ -399,6 +399,8 @@ func TestRelayAuditMatchesFrozenSwitch(t *testing.T) {
 // frozen switch knew and chose not to audit goes in auditAddedSinceTheFreeze.
 var auditedAfterTheFreeze = map[string]bool{
 	"POST /api/connections/grok/poll":    true,
+	"POST /api/connections/pi/complete":  true,
+	"DELETE /api/connections/pi":         true,
 	"DELETE /api/connections/grok":       true,
 	"POST /api/aws-confirm/{id}/approve": true, // ADR 0126 decision 5
 	"POST /api/aws-confirm/{id}/deny":    true,

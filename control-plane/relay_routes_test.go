@@ -212,6 +212,7 @@ var agentProbeAnswers = map[string]string{
 	"POST /connections/claude/complete":     `{"connected":true,"stored":true}`,
 	"POST /connections/codex/device/poll":   `{"connected":true,"stored":true}`,
 	"POST /connections/cursor/poll":         `{"connected":true,"stored":true}`,
+	"POST /connections/pi/complete":         `{"connected":true,"stored":true}`,
 	"POST /connections/grok/poll":           `{"connected":true,"stored":true}`,
 	"POST /connections/kiro/poll":           `{"connected":true,"stored":true}`,
 	"POST /connections/muse/poll":           `{"connected":true,"stored":true}`,

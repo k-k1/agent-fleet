@@ -125,7 +125,7 @@ describe("Model credentials page", () => {
     expect(card.querySelector("a")?.href).toBe(signIn);
     const input = card.querySelector("input")!;
     expect(input.type).toBe("password");
-    const redirect = "http://127.0.0.1:1455/auth/callback?code=fixture-code";
+    const redirect = "http://127.0.0.1:1455/auth/callback?code=fixture-code&state=fixture-state&client_id=fixture-client";
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, redirect);
       input.dispatchEvent(new Event("input", { bubbles: true }));

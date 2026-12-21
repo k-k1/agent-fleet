@@ -954,8 +954,17 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /api/connections/grok/start", restLogin)
 	mux.HandleFunc("POST /api/connections/grok/poll", restLogin)
 	mux.HandleFunc("POST /api/connections/pi/start", restLogin)
-	mux.HandleFunc("POST /api/connections/pi/complete", restLogin)
-	mux.HandleFunc("POST /api/connections/pi/cancel", restLogin)
+	piRedirect := proxy.withResolved(func(w http.ResponseWriter, r *http.Request, res *resolved) {
+		const maxPiLoginBody = 12 << 10
+		if r.ContentLength > maxPiLoginBody {
+			writeAPIErr(w, &apiError{http.StatusRequestEntityTooLarge, "too_large", "Pi login body exceeds the size limit"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxPiLoginBody)
+		proxy.restLoginFlow(w, r, res)
+	})
+	mux.HandleFunc("POST /api/connections/pi/complete", piRedirect)
+	mux.HandleFunc("POST /api/connections/pi/cancel", piRedirect)
 	// kiro (Kiro CLI, docs/log/43) — dedicated device-flow login: start returns the
 	// verification URL (+ user_code + flow_id), poll checks AWS-side approval (kiro
 	// self-polls, no pasted code). Proxied to the Agent (kiro owns its credential

@@ -34,6 +34,12 @@ const (
 )
 
 var (
+	loginClaims     sync.Mutex
+	completingLogin string
+	publishedLogin  struct {
+		id      string
+		expires time.Time
+	}
 	// Pi's pinned OAuth callback port is shared by all login attempts in the Workspace.
 	loginPTY   sync.Mutex
 	loginStore sync.Mutex
@@ -43,7 +49,7 @@ var (
 
 func chatGPTPreviewEnabled() bool { return os.Getenv(chatGPTPreviewEnv) == "1" }
 
-func loginRoot() string { return filepath.Join(paths.AgentStateDir(), "pi-login") }
+func loginRoot() string { return filepath.Join(paths.AgentConfigDir(), "pi-login") }
 
 func readRegistration(dir string) (string, error) {
 	const maxRegistrationBytes = 64 << 10
@@ -117,7 +123,7 @@ func prepareLogin() (stage string, err error) {
 			}
 		}
 	}
-	devices := fstore.JSON[string](paths.AgentStateDir, "pi-login", ".json")
+	devices := fstore.JSON[string](paths.AgentConfigDir, "pi-login", ".json")
 	deviceID, found, err := devices.Load("device")
 	if err != nil {
 		return "", err
@@ -163,16 +169,30 @@ func loginAllowed(w http.ResponseWriter) bool {
 }
 
 // HandleLoginStatus reports the Pi login independently of the Gemini route.
-func HandleLoginStatus(w http.ResponseWriter, _ *http.Request) {
+func HandleLoginStatus(w http.ResponseWriter, r *http.Request) {
 	_, binErr := os.Stat(executable)
 	supported := chatGPTPreviewEnabled() && uiprefs.AgentEnabled(session.KindPi) && binErr == nil &&
 		agents.CredentialEntryRefusal(routes.RouteChatGPTSubscription) == nil
-	connected := false
-	if supported {
-		_, err := readRegistration(loginRoot())
-		connected = err == nil
-	}
+	connected := supported && checkChatGPTLogin(r.Context(), executable)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"supported": supported, "connected": connected})
+}
+
+func checkChatGPTLogin(ctx context.Context, bin string) bool {
+	root := loginRoot()
+	if _, err := readRegistration(root); err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "auth", "check", "--provider", "openai", "--json", "--no-refresh")
+	cmd.Dir = root
+	cmd.Env = piLoginEnvironment(root)
+	return cmd.Run() == nil
+}
+
+func piLoginEnvironment(dir string) []string {
+	return append(piSystemEnv(os.Environ()), "PI_CODING_AGENT_DIR="+dir,
+		"PI_SKIP_VERSION_CHECK=1", "PI_TELEMETRY=0")
 }
 
 // HandleLoginStart opens a staged Pi browser sign-in.
@@ -195,21 +215,29 @@ func handleLoginStart(w http.ResponseWriter, r *http.Request, bin string) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "login_prepare_failed", "Pi could not prepare its sign-in directory")
 		return
 	}
-	cleanup := func() {
+	cleanup := sync.OnceFunc(func() {
 		_ = os.RemoveAll(stage)
 		loginPTY.Unlock()
-	}
+	})
 	cmd := exec.Command(bin, "auth", "login", "openai", "--no-browser")
 	cmd.Dir = stage
-	cmd.Env = append(piSystemEnv(os.Environ()), "PI_CODING_AGENT_DIR="+stage,
-		"PI_SKIP_VERSION_CHECK=1", "PI_TELEMETRY=0")
-	f, err := agents.StartFlow(cmd)
+	cmd.Env = piLoginEnvironment(stage)
+	ctx, track := routepolicy.Track(r.Context(), routes.RouteChatGPTSubscription)
+	defer track.Done()
+	var f *agents.Flow
+	err = routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, func() error {
+		var err error
+		f, err = agents.StartFlow(cmd)
+		return err
+	})
 	if err != nil {
 		cleanup()
 		httpx.WriteErr(w, http.StatusBadGateway, "login_start_failed", "Pi could not start ChatGPT sign-in")
 		return
 	}
 	f.Dir, f.OnClose = stage, cleanup
+	stopOnRevocation := context.AfterFunc(ctx, f.Close)
+	defer stopOnRevocation()
 	link := f.WaitForURL(loginURL, 15*time.Second)
 	if authState(link) == "" {
 		f.Close()
@@ -221,7 +249,7 @@ func handleLoginStart(w http.ResponseWriter, r *http.Request, bin string) {
 		return
 	}
 	var id string
-	if err := routepolicy.Dispatch(r.Context(), routes.RouteChatGPTSubscription, func() error {
+	if err := routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, func() error {
 		id = loginFlows.Put(f)
 		return nil
 	}); err != nil {
@@ -274,25 +302,47 @@ func HandleLoginComplete(w http.ResponseWriter, r *http.Request) {
 		FlowID string `json:"flow_id"`
 		Code   string `json:"code"`
 	}
-	if !httpx.DecodeJSON(w, r, &req) {
+	if err := httpx.DecodeStrictJSON(r, &req, 12<<10); err != nil {
+		httpx.WriteErr(w, err.Status, err.Code, err.Message)
 		return
 	}
 	loginFlows.Reap()
+	loginClaims.Lock()
+	if publishedLogin.id != "" && publishedLogin.id == req.FlowID && time.Now().Before(publishedLogin.expires) {
+		loginClaims.Unlock()
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": true, "stored": false})
+		return
+	}
+	if req.FlowID != "" && completingLogin == req.FlowID {
+		loginClaims.Unlock()
+		httpx.WriteErr(w, http.StatusConflict, "login_in_progress", "This Pi sign-in is completing")
+		return
+	}
 	f := loginFlows.Get(req.FlowID)
 	if f == nil {
+		loginClaims.Unlock()
 		httpx.WriteErr(w, http.StatusNotFound, "no_flow", "Unknown or expired Pi sign-in")
 		return
 	}
 	if (req.Code != "" || !f.Ended()) && !validCallback(req.Code, authState(loginURL.FindString(f.Clean()))) {
+		loginClaims.Unlock()
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_callback", "Paste the full redirect URL for this Pi sign-in")
 		return
 	}
 	f = loginFlows.Take(req.FlowID)
 	if f == nil {
+		loginClaims.Unlock()
 		httpx.WriteErr(w, http.StatusNotFound, "no_flow", "Unknown or expired Pi sign-in")
 		return
 	}
+	completingLogin = req.FlowID
+	loginClaims.Unlock()
 	defer f.Close()
+	defer func() {
+		loginClaims.Lock()
+		completingLogin = ""
+		loginClaims.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	ctx, call := routepolicy.Track(ctx, routes.RouteChatGPTSubscription)
@@ -302,7 +352,15 @@ func HandleLoginComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !f.Ended() {
-		if _, err := f.Ptmx.WriteString(req.Code + "\n"); err != nil && !f.Ended() {
+		err := routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, func() error {
+			if err := f.Ptmx.SetWriteDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
+				return err
+			}
+			defer f.Ptmx.SetWriteDeadline(time.Time{})
+			_, err := f.Ptmx.WriteString(req.Code + "\n")
+			return err
+		})
+		if err != nil && (!f.Ended() || ctx.Err() != nil) {
 			httpx.WriteErr(w, http.StatusBadGateway, "login_failed", "Pi could not read the redirect URL")
 			return
 		}
@@ -343,6 +401,9 @@ func HandleLoginComplete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "login_store_failed", "Pi could not save the ChatGPT registration")
 		return
 	}
+	loginClaims.Lock()
+	publishedLogin.id, publishedLogin.expires = req.FlowID, time.Now().Add(loginTTL)
+	loginClaims.Unlock()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": true, "stored": true})
 }
 
@@ -351,17 +412,27 @@ func HandleLoginCancel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		FlowID string `json:"flow_id"`
 	}
-	if !httpx.DecodeJSON(w, r, &req) {
+	if err := httpx.DecodeStrictJSON(r, &req, 1024); err != nil {
+		httpx.WriteErr(w, err.Status, err.Code, err.Message)
 		return
 	}
-	if f := loginFlows.Take(req.FlowID); f != nil {
+	loginClaims.Lock()
+	if req.FlowID != "" && (completingLogin == req.FlowID ||
+		publishedLogin.id == req.FlowID && time.Now().Before(publishedLogin.expires)) {
+		loginClaims.Unlock()
+		httpx.WriteErr(w, http.StatusConflict, "login_in_progress", "This Pi sign-in has already reached completion")
+		return
+	}
+	f := loginFlows.Take(req.FlowID)
+	loginClaims.Unlock()
+	if f != nil {
 		f.Close()
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"cancelled": true})
 }
 
 // HandleLoginDisconnect removes only the Pi connection and leaves its host ID stable.
-func HandleLoginDisconnect(w http.ResponseWriter, _ *http.Request) {
+func HandleLoginDisconnect(w http.ResponseWriter, r *http.Request) {
 	loginFlows.CloseAll()
 	if !loginPTY.TryLock() {
 		httpx.WriteErr(w, http.StatusConflict, "login_in_progress", "A Pi sign-in is completing")
@@ -373,10 +444,7 @@ func HandleLoginDisconnect(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	defer op.Finish()
-	loginStore.Lock()
-	err := os.Remove(filepath.Join(loginRoot(), "auth.json"))
-	loginStore.Unlock()
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := clearPiLogin(r.Context()); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "logout_failed", "Pi could not remove the ChatGPT connection")
 		return
 	}
