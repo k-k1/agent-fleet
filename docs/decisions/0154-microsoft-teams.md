@@ -27,7 +27,9 @@ What Microsoft Graph `v1.0` offers for channel threads (Microsoft's documentatio
 
 - The channel message APIs do not support personal Microsoft accounts.
 - For these two calls the only application permission that posts is the one for message import
-  (`Teamwork.Migrate.All`), so an ordinary post is made as a signed-in person.
+  (`Teamwork.Migrate.All`), so an ordinary post is made as a signed-in person. An app
+  installed in a team can have a permission of its own to send there (`ChannelMessage.Send.Group`), and
+  then posts as the app.
 - Replies come in pages of at most 50.
 - Message search covers the signed-in person's chats as well as channels, and documents no filter for
   channels. Microsoft's pages disagree on its permission: the search overview lists
@@ -88,9 +90,9 @@ whatever a session asks for.
   given and Graph allows it, and is not promised.
 - **Citations.** Each message carries its own link. Message text is returned in fields marked as
   untrusted content.
-- **Search waits for a measurement.** It is added only if a real tenant shows that it works with
-  `ChannelMessage.Read.All` alone, finds a known channel message and does not find a known direct
-  message. Otherwise it is not built.
+- **No search in the first version.** Microsoft's message search also covers the person's chats. Adding it
+  later needs `ChannelMessage.Read.All` to be enough on a real tenant, and the Control Plane to pass on
+  only hits it has verified to be channel messages.
 
 ### 3. The tenant registers a dedicated Entra app, and chooses whether it can post
 
@@ -108,8 +110,9 @@ The Control Plane exchanges the code and keeps the refresh token in its database
 membership, sealed with the tenant key. Access tokens stay in its memory. Neither is ever sent to the
 workspace, the browser or a log.
 
-**Why this departs from the rule.** 0052, 0061 and 0119 let a member's token pass through the Control
-Plane and not rest there, and 0061 also keeps bodies out. A confirmation is worth only as much as the
+**Why this departs from the rule.** The Control Plane holds no member token (0061), and no body either.
+Where it exchanges or renews one (0052, and 0119 for a tenant's confidential client), the token passes
+through and does not rest there. A confirmation is worth only as much as the
 difficulty of posting without it (Context), so for Teams alone the grant rests in the Control Plane and
 message text passes through its memory. The text is still never stored or logged there.
 
@@ -137,7 +140,7 @@ membership, the active tenant and the app's configuration.
 | Disconnect, member suspended or removed, another account | The grant is deleted, not kept for a re-invitation |
 | App removed, client id or directory id changed | Every grant of the app is deleted. Jira's app removal leaves connections in place; this does not |
 | Client secret replaced for the same app | Grants stay |
-| Posting turned off | Grants stay, waiting posts end, and turning it on again does not revive them |
+| Posting turned off | Grants stay. The setting's generation advances, so a waiting post ends and turning posting on again does not revive it |
 
 A refresh or callback that completes after such an event is discarded. A post not yet claimed
 (decision 5) is not sent; one already claimed may still arrive, and the Console says so. None of this
@@ -146,38 +149,58 @@ withdraws the consent in Entra, and the guide says how to do that there.
 **Renewal.** One refresh runs per grant at a time, across processes. The new refresh token is stored
 before its access token is used. A refusal that needs the person shows as "reconnect".
 
-**Sealing.** Teams needs a master key and `AUTH=oauth` or `AUTH=proxy`. Without them it cannot be
+**Sealing and sign-in mode.** Teams needs a master key and `AUTH=oauth`. Without them it cannot be
 configured, and a grant or app secret that is not sealed is refused on read as well as on write. Both
-columns join the key-rotation inventory. A database restored from a backup starts with every Teams grant
-disabled until its member reconnects, so that a restore cannot bring back a disconnected one.
+columns join the key-rotation inventory. `AUTH=dev` has no authentication. `AUTH=proxy` is left out of the
+first version: an approval there is only as good as the gateway in front, and previews strip the login
+cookies of the gateways they know and forward others, so an app in a workspace could receive a cookie that
+acts as the member.
+
+**Restoring a backup.** The Control Plane cannot tell a restored database from a restart, so a restore has
+a step of its own, run before the Control Plane serves. It deletes every Teams grant and open request and
+starts a new request epoch. The bundled restore runs it, and the guide requires it for a restore by other
+means. A request id from an earlier epoch is answered with "may have been posted", since its row may be
+missing.
 
 ### 5. The Control Plane posts, after the member confirms in the Console
 
 A post tool creates a request in the Control Plane and polls for its outcome.
 
 **The request.** The Control Plane reads the names of the team and the channel, and the root message for
-a reply, from Graph itself. It then fixes one immutable draft: request id, membership, sending account,
-grant generation, destination, exact text and expiry. The draft is held in memory. A repeated create with
-the same request id returns the same request.
+a reply, from Graph itself. It writes a row without any text: request id, membership, sending account,
+destination ids, the generations of the grant and of the posting setting, the process that owns it, the
+deadline and the lease. Only then does it show the card. The text stays in the owner's memory, in one
+draft that never changes. The caller names each request with a key of its own. A repeated create with the
+same key returns the existing request, whichever process it reaches, and never replaces its draft.
 
-**One ending.** Each request ends once, through one row in the database whose key is the request id:
-`claimed` by an approval, or `declined`, `cancelled` or `expired`. The first insert wins and the others
-have no effect. An approval's insert runs in one transaction with the checks of decision 4 and of the
-posting setting, and **the message is sent only after that row is committed**. If the commit fails,
-nothing is sent. The row then becomes `posted` with the message id, `refused` by Graph, or `unknown`.
+**One ending.** The row's state is the only authority on what happened:
 
-- **Unknown is never retried.** Graph documents no idempotency for these calls. A claimed row without a
-  result, after a crash for example, reads as `unknown`. The agent and the member are told the message
-  may have been posted, with a link to the channel or the root to look.
-- **A lost caller.** Each poll renews a short lease. When it runs out, or the CLI cancels, the request
-  ends. A caller that vanishes is noticed within the lease, not at once.
-- **Restarts and overlapping processes.** A deploy on ECS can briefly run two Control Planes. A process
-  asked about a request it does not hold looks at the row. When there is none it writes `cancelled`, so
-  the other process can no longer claim it and "not posted" is true when it is said.
+`open` → `claimed` → `posted`, `refused` or `unknown`; or `open` → `declined`, `cancelled` or `expired`
+
+- **Every change is conditional on the state before it,** so one ending wins. The one that loses reads the
+  row and reports what won.
+- **An approval claims.** In one transaction, it takes the locks that a change to the grant, the posting
+  setting or the membership also takes. It then checks both generations, the membership, the deadline and
+  the lease, by the database's clock, and moves the row to `claimed`. A revocation that came first prevents
+  the post, and a claim that came first may finish.
+- **Only the process that committed the claim sends,** once, without an automatic retry or redirect. If it
+  cannot tell whether the commit succeeded, it does not send.
+- **"Not posted" is said only from a row that ended without a claim.** While Graph is running the answer
+  is "sending". A claimed row without a result after a bounded time reads as `unknown`. So does a request
+  whose row cannot be read.
+- **Unknown is never retried.** Graph documents no idempotency for these calls. The agent and the member
+  are told the message may have been posted, with a link to the channel or the root to look.
+- **Closing the card declines.** When a claim came first, the Console shows its outcome instead. Losing the
+  tab ends nothing by itself; the lease and the deadline do.
+- **A lost caller.** Each poll renews the short lease, on any process. When it runs out, or the CLI
+  cancels, the request ends.
+- **A lost owner.** A deploy on ECS can briefly run two Control Planes. A process that stops cancels its
+  open requests. After a crash they expire, because nobody else has the text. An approval that reaches a
+  process without the draft claims nothing.
 - **Time.** The overall limit must fit each CLI's own limit for a stdio tool call. Codex's default is
   300 s; the others are measured when this part is built.
-- **Limits.** Requests waiting, their size and their rate are bounded per member, per tenant and for the
-  Control Plane.
+- **Bounds.** Open requests, their size and their rate are bounded per member, per tenant and for the
+  Control Plane. An ended row and its key are kept longer than any caller retries.
 
 **Who can approve.** Only the member of that membership, signed in to the Console. The Console sends the
 request id and the choice, never the text.
@@ -187,10 +210,6 @@ request id and the choice, never the text.
   check accepts a missing header; this route does not. A preview's subdomain is another origin.
 - The route is not on the workspace listener. The Agent's tokens, bridge tokens, personal access tokens,
   `/mcp` connections and shared-session access have no operation that approves or sends.
-- Previews strip the login cookies of Agent Fleet, oauth2-proxy and an AWS load balancer before a request
-  reaches an app in the workspace, and forward others. Another gateway's login cookie would let that app
-  act as the member. Under `AUTH=proxy`, posting therefore needs the operator to name the gateway's login
-  cookies, which previews then strip.
 - There is no "always allow". Every post is confirmed, in every permission mode and for every agent kind,
   because the CLI takes no part in it.
 
@@ -213,8 +232,8 @@ links do not go into logged URLs. Reads are not audited one by one, like the oth
 
 The Control Plane reaches `login.microsoftonline.com` and `graph.microsoft.com`. This feature adds
 nothing to the workspace's allowlist. Teams is therefore a way out of the workspace that the egress
-gateway does not see. The tenant administrator opens it by registering the app, and what leaves through it
-is a confirmed post.
+gateway does not see. The tenant administrator opens it by registering the app. Text leaves through it only
+as a confirmed post.
 
 ## Limits this accepts
 
@@ -230,6 +249,8 @@ is a confirmed post.
 - **The approval is as strong as the member's Console sign-in.** Someone who controls that browser session
   can approve. That includes a member who signs in to the Console in a browser running inside a
   workspace.
+- **A restore done without its step brings back old grants,** including disconnected ones, until each is
+  disconnected again.
 - **What a thread says is untrusted input.** A message can carry instructions aimed at the agent. The
   confirmation covers posts to Teams, not what the agent does elsewhere with what it read.
 
@@ -264,17 +285,19 @@ is a confirmed post.
 
 - **Control Plane:** a fourth provider in the tenant's OAuth apps; a migration (both databases) for the
   directory id, the grants and the request rows; the sign-in, the Graph client, the drafts and the
-  approval route; and a setting for the gateway's login cookies.
+  approval route; and the restore step, also in the bundled restore.
 - **Agent:** the stdio server and a relay for the fixed operations. A workspace started before the
   upgrade has no token for them until it is restarted.
 - **Tests that must exist before posting ships:** each credential a workspace or a remote client holds is
-  refused by the approval route; approval races against decline, expiry, disconnect and posting turned
-  off; a crash between the claim and the result; and two processes holding and answering one request.
+  refused by the approval route; an approval races against decline, an expiring lease, disconnect, and
+  posting turned off and on; a create whose response was lost is repeated on another process; a crash
+  between the claim and the result; and a restore from before a disconnect and before a send.
 - **Console:** the tenant's app form, the member's connection, and a card that shows a destination and a
   message rather than a table of arguments.
 - **Verification:** development runs against a fake Graph server. The live check needs a Microsoft 365
   tenant with Teams and an administrator, and a one-month business trial should be enough, once its
-  terms and Teams licence are checked. It checks that the reply count matches Teams, that a reply lands under its root, and the search question of decision 2.
+  terms and Teams licence are checked. It checks that the reply count matches Teams and that a reply lands
+  under its root.
 
 ## Sources
 
