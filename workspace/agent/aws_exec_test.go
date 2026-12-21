@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/awsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -87,6 +89,8 @@ func TestAWSLoginRouteMatrix(t *testing.T) {
 	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
 	session.WriteMeta(session.Meta{Name: "c1", Kind: session.KindClaude})
 	session.WriteMeta(session.Meta{Name: "s1", Kind: session.KindShell})
+	// Grok has no measured wait (it is not in consoleLoginWaits) and is still an agent.
+	session.WriteMeta(session.Meta{Name: "g1", Kind: session.KindGrok})
 	sshEnv := []string{"PATH=/bin", "SSH_CONNECTION=UNKNOWN 65535 UNKNOWN 65535", "SSH_TTY=/dev/pts/5"}
 	sshNoTTYEnv := []string{"PATH=/bin", "SSH_CONNECTION=UNKNOWN 65535 UNKNOWN 65535", "SSH_CLIENT=UNKNOWN 65535 65535"}
 	plainEnv := []string{"PATH=/bin", "TERM=xterm-256color"}
@@ -115,6 +119,11 @@ func TestAWSLoginRouteMatrix(t *testing.T) {
 		{"agent, no tty", "c1", false, plainEnv, "auto", false, false, 90 * time.Second},
 		{"agent, no tty, ssh env", "c1", false, sshNoTTYEnv, "auto", false, false, 90 * time.Second},
 		{"agent, tty, ssh env", "c1", true, sshEnv, "auto", false, false, 90 * time.Second},
+		// A registered agent kind with no measured wait: a pty and SSH_* in its environment must not
+		// make it a member's terminal.
+		{"unmeasured agent (Grok), tty, ssh env", "g1", true, sshEnv, "auto", false, false, consoleLoginUnmeasuredWait},
+		{"unmeasured agent (Grok), tty, not ssh", "g1", true, plainEnv, "auto", false, false, consoleLoginUnmeasuredWait},
+		{"unmeasured agent (Grok), no tty", "g1", false, sshNoTTYEnv, "auto", false, false, consoleLoginUnmeasuredWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wait, terminal, ssh := awsLoginRoute(tc.session, tc.interactive, tc.login, tc.env)
@@ -122,5 +131,61 @@ func TestAWSLoginRouteMatrix(t *testing.T) {
 				t.Fatalf("(%s, terminal=%v, ssh=%v), want (%s, %v, %v)", wait, terminal, ssh, tc.wait, tc.terminal, tc.ssh)
 			}
 		})
+	}
+}
+
+func TestAgentSessionIsNotTheWaitTable(t *testing.T) {
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
+	for name, kind := range map[string]string{"c1": session.KindClaude, "g1": session.KindGrok, "l1": session.KindLcpp,
+		"s1": session.KindShell, "m1": session.KindSSM, "x1": "no-such-kind"} {
+		session.WriteMeta(session.Meta{Name: name, Kind: kind})
+	}
+	for name, want := range map[string]bool{"c1": true, "g1": true, "l1": true, "s1": false, "m1": false, "x1": false, "nosuch": false, "": false} {
+		if got := agentSession(name); got != want {
+			t.Errorf("agentSession(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// OSC 8 links are for a terminal that came in over sshd and says what it is, and can be switched
+// off.
+func TestAWSHyperlinks(t *testing.T) {
+	ssh := []string{"SSH_CONNECTION=UNKNOWN 65535 UNKNOWN 65535", "TERM=xterm-256color"}
+	for name, tc := range map[string]struct {
+		interactive bool
+		env         []string
+		want        bool
+	}{
+		"ssh terminal":       {true, ssh, true},
+		"ssh, no tty":        {false, ssh, false},
+		"console terminal":   {true, []string{"TERM=xterm-256color"}, false},
+		"ssh, TERM linux":    {true, []string{"SSH_TTY=/dev/pts/1", "TERM=linux"}, false},
+		"ssh, TERM screen":   {true, []string{"SSH_TTY=/dev/pts/1", "TERM=screen-256color"}, false},
+		"ssh, opted out":     {true, append([]string{noHyperlinksEnv + "=1"}, ssh...), false},
+		"ssh, empty opt-out": {true, append([]string{noHyperlinksEnv + "="}, ssh...), true},
+	} {
+		if got := awsHyperlinks(tc.interactive, tc.env); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestConsoleReachable(t *testing.T) {
+	other := errors.New("could not reach the CP")
+	for name, tc := range map[string]struct {
+		base     string
+		viaAgent bool
+		err      error
+		want     bool
+	}{
+		"CP address in the environment":                {"https://af.example.com", false, awsx.ErrBridgeOff, true},
+		"no address, the Agent has a bridge":           {"", true, nil, true},
+		"no address, the Agent could not reach the CP": {"", true, other, true},
+		"no address, the Agent has no bridge":          {"", true, awsx.ErrBridgeOff, false},
+		"no address, no Agent":                         {"", false, awsx.ErrBridgeOff, false},
+	} {
+		if got := consoleReachable(tc.base, tc.viaAgent, tc.err); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
 	}
 }

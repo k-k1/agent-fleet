@@ -988,7 +988,7 @@ func deviceLogin(awsBin string, env []string, profile string, o ExecOptions) err
 	out := stderr
 	var links io.WriteCloser
 	if o.Hyperlinks {
-		links = cloudexec.LinkURLs(stderr)
+		links = cloudexec.LinkURLs(stderr, isLoginHost)
 		out = links
 	}
 	cmd := exec.Command(awsBin, "sso", "login", "--profile", profile, "--use-device-code", "--no-browser")
@@ -1000,4 +1000,17 @@ func deviceLogin(awsBin string, env []string, profile string, o ExecOptions) err
 		_ = links.Close()
 	}
 	return err
+}
+
+// isLoginHost reports whether host is one the AWS CLI's device-code login sends the member to:
+// the IAM Identity Center device page (device.sso.<region>.amazonaws.com, also in the China
+// partition), an access portal (<id>.awsapps.com) or the sign-in page (<region>.signin.aws).
+// Only these become links.
+func isLoginHost(host string) bool {
+	for _, suffix := range []string{".amazonaws.com", ".amazonaws.com.cn", ".awsapps.com", ".signin.aws"} {
+		if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
+			return true
+		}
+	}
+	return false
 }

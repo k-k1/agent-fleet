@@ -30,13 +30,13 @@ Everything after `--` is the command to run. Give only one of `--login` and `--n
 | `--region <region>` | The region for the command. How it is chosen: [Region](#region). |
 | `--login` | When the SSO login is not usable, run the device-code login in this terminal, wherever the command runs. |
 | `--no-login` | Never prompt: print the login command and exit with status 3. |
-
-Without `--login` or `--no-login`, who is asked for a missing login depends on where the command runs: [Login prompts](#login-prompts).
 | `--keep-aws-config` | Give the command your own `~/.aws` files and `AWS_ENDPOINT_URL*` settings as well. |
 | `-q` | Do not print the identity the command runs as. |
 | `--list` | Pull the profiles from Settings now and list the names you can use. |
 | `-h`, `--help` | Print the help. |
 | `--version` | Print the version. |
+
+Without `--login` or `--no-login`, who is asked for a missing login depends on where the command runs: [Login prompts](#login-prompts). Setting `AF_AWS_EXEC_NO_HYPERLINKS` turns off the links in the login's output ([At a Workspace SSH terminal](#at-a-workspace-ssh-terminal)).
 
 ## Exit status
 
@@ -343,8 +343,10 @@ When a command needs the login and you gave neither `--login` nor `--no-login`, 
 | No terminal (an agent's command, a script, a plain `ssh <host> <command>`) | It asks you in the Console and waits a short time. |
 | Outside a workspace | The device-code login in the terminal, or exit status 3 without one. |
 
-The Console request covers your Settings profiles; for a profile you defined yourself, or with `--no-login`, the command
-exits with status 3 and the login command to run in a terminal.
+The Console request covers your Settings profiles. A profile you defined yourself is not covered: at a terminal the command
+logs in in that terminal, and without one it exits with status 3 and the login command to run. With `--no-login` it never
+prompts anywhere and exits with status 3 and that command. An agent session's own run that has a terminal logs in in the
+terminal too, whatever the agent.
 
 A toast at the bottom of the screen names the profile, its account and role from Settings, and the session that asks.
 It counts down until the request is withdrawn: 15 minutes after a command last asked (no countdown while a sign-in for
@@ -383,20 +385,32 @@ You are at `ssh` on your own computer, not at the Console, so a Console request 
 looking at. Here the command logs in in the terminal, as if you had given `--login`:
 
 - It applies when stdin and stderr are both terminals and sshd's variables are in the environment: `SSH_CONNECTION` or
-  `SSH_CLIENT` (sshd sets both for every session) or `SSH_TTY` (a session with a terminal). A plain `ssh <host> <command>`
-  has no terminal, so it keeps the Console request.
+  `SSH_CLIENT` (sshd sets both for every session) or `SSH_TTY` (a session with a terminal). They are read from the
+  process's own environment, which any process can set; they only choose between two ways to log in. A shell that you
+  start inside tmux or screen, or one you attach to later from another place, keeps the environment it was started
+  with, so what it decides follows that.
+- A plain `ssh <host> <command>` has no terminal, so it keeps the Console request: the command waits a few seconds and
+  exits with status 3, and the request stays open in the Console. Approve it there and run the command again, or use
+  `ssh -t` to get a terminal.
+- An SSH login has none of the Agent's environment (sshd starts it with `PATH`, `HOME` and `LANG` only), so
+  `af-aws-exec` reads your Settings profiles through the running Agent: it asks over a socket in your own state directory
+  that only your user can open, and no token or address is handed to the SSH shell. Without a running Agent that has a
+  Control Plane, the profiles of Settings are not known and a profile needs `--account`, as outside a workspace.
 - It prints the URL and the code in the terminal, after the line "Approve only a code you started yourself just now." and a
   line saying the Console is not asked. Open the URL in the browser on your own computer, check that the code on the page
   is the one printed, and approve. The command then continues; the login is shared with the SSM sessions of the same
   profile.
-- The URLs are also links where `TERM` suggests the terminal draws them (OSC 8): the visible text is the URL itself, so it
-  can always be read, copied and compared. A terminal that cannot draw links shows the same plain URL.
+- The URLs are also links where `TERM` suggests the terminal draws them (OSC 8; only for URLs on AWS's own sign-in hosts):
+  the visible text is the URL itself, so it can always be read, copied and compared. A terminal that cannot draw links
+  shows the same plain URL. `TERM` is only a hint: if you record the session with a tool that keeps escape sequences, or
+  your terminal looks like xterm but does not draw links, set `AF_AWS_EXEC_NO_HYPERLINKS=1` in your shell.
 - Nothing opens a browser on your computer. The connection helper only carries the encrypted SSH stream and never reads
   the session.
 - `--no-login` still never prompts, and `--login` is the same login as the default here. An agent's own run keeps its
   own path.
-- A profile set to [Confirm before use](#confirm-before-use) is still allowed in the Console, from an SSH terminal too:
-  that approval is never given in a terminal.
+- A profile set to [Confirm before use](#confirm-before-use) is still allowed in the Console, never in a terminal, and
+  only for a run that belongs to an Agent Fleet session. A direct SSH login has no session, so such a profile exits with
+  status 4 there; run it from a session.
 
 ## AWS configuration passed to the command
 

@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/awsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudexec"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/kinds"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -52,13 +53,19 @@ command runs:
   - a terminal that arrived over Workspace SSH (stdin and stderr are terminals and sshd's
     SSH_CONNECTION, SSH_CLIENT or SSH_TTY is set): the device-code login in that terminal,
     URL and code printed there, the Console is not asked. The URL is also a clickable link
-    where TERM suggests the terminal draws them.
-  - any other terminal inside a workspace: the Agent Fleet Console is asked to show the login,
-    and the member approves it there; Ctrl-C stops waiting with exit 3.
-  - no terminal inside a workspace (an agent's run, a script): the same Console request, for a
-    shorter time; exit 3 if nobody approved it.
+    where TERM suggests the terminal draws them (set AF_AWS_EXEC_NO_HYPERLINKS to turn the
+    links off). An SSH login has none of the Agent's environment, so the profiles of Settings
+    are read through the running Agent.
+  - any other terminal inside a workspace (a shell or SSM session in the Console): the Agent
+    Fleet Console is asked to show the login, and the member approves it there; Ctrl-C stops
+    waiting with exit 3. An agent session's own run with a terminal logs in in the terminal.
+  - no terminal inside a workspace (an agent's run, a script, a plain "ssh host command"): the
+    same Console request, for a shorter time; exit 3 if nobody approved it.
   - outside a workspace: the device-code login in the terminal when stdin and stderr are
     terminals, otherwise exit 3 with the login command.
+A profile set to "confirm before use" is still allowed in the Console, from an SSH terminal
+too, and only for a run that belongs to an Agent Fleet session: a direct SSH login has none
+and exits 4.
 Approve only a code you started yourself just now.
 
 Each run leaves one line in the calling session's conversation (Settings > AWS
@@ -86,7 +93,7 @@ var awsExec = cloudexec.Wrapper{Name: "af-aws-exec", Usage: awsExecUsage, Versio
 func runAWSExec(args []string) {
 	o, list := parseAWSExecArgs(args)
 
-	res, serr := awsx.Sync()
+	res, serr, viaAgent := syncSettings()
 	fresh := serr == nil
 	switch {
 	case errors.Is(serr, awsx.ErrBridgeOff):
@@ -227,9 +234,11 @@ func runAWSExec(args []string) {
 		awsExec.Fail(cloudexec.ExitRefused, err.Error())
 	}
 	o.Interactive = interactive
-	o.Hyperlinks = interactive && cloudexec.HyperlinkTerm(os.Environ())
-	// Inside a workspace the Agent can show the login in the Console (ADR 0102).
-	if os.Getenv("AF_CP_BASE_URL") != "" {
+	o.Hyperlinks = awsHyperlinks(interactive, os.Environ())
+	// Inside a workspace the Agent can show the login in the Console (ADR 0102): this process
+	// has the CP's address, or (a shell that arrived over Workspace SSH has none of the Agent's
+	// environment) the Agent answered for it and has a bridge.
+	if consoleReachable(os.Getenv("AF_CP_BASE_URL"), viaAgent, serr) {
 		name := os.Getenv("AF_SESSION_NAME")
 		o.ConsoleLogin = true
 		o.ConsoleWait, o.TerminalConsole, o.SSHTerminal = awsLoginRoute(name, o.Interactive, o.Login, os.Environ())
@@ -269,6 +278,39 @@ func runAWSExec(args []string) {
 	// directly and once forwarded, and a child that ignores SIGTERM outlives a killed wrapper
 	// with the credentials (ADR 0126 note of 2026-10-31).
 	awsExec.Exec(prog, argv, env)
+}
+
+// syncSettings is awsx.Sync for a process that may not have the Agent's environment. With the
+// bridge in its own environment it pulls itself, as always. Without it (a shell that arrived
+// over Workspace SSH: sshd starts sessions with PATH, HOME and LANG only) it asks the running
+// Agent, which holds the bridge, to pull and report; viaAgent says the Agent answered. With no
+// Agent to ask, the answer is Sync's own (ErrBridgeOff outside a deployment with a bridge).
+func syncSettings() (res awsx.SyncResult, err error, viaAgent bool) {
+	if !awsx.BridgeConfigured() {
+		if r, ok, aerr := awsx.SyncViaAgent(); ok {
+			return r, aerr, true
+		}
+	}
+	res, err = awsx.Sync()
+	return res, err, false
+}
+
+// consoleReachable reports whether a login can be shown in the Console from this run: the
+// CP's address is in this environment, or the Agent answered the sync and has a bridge.
+func consoleReachable(cpBaseURL string, viaAgent bool, syncErr error) bool {
+	return cpBaseURL != "" || (viaAgent && !errors.Is(syncErr, awsx.ErrBridgeOff))
+}
+
+// noHyperlinksEnv turns the OSC 8 links of the in-terminal login off when set to anything.
+const noHyperlinksEnv = "AF_AWS_EXEC_NO_HYPERLINKS"
+
+// awsHyperlinks reports whether the in-terminal login prints its URLs as OSC 8 links: at a
+// terminal that arrived over sshd, where TERM is all there is to go on and the member's own
+// terminal draws the link, and TERM suggests it does. A Console terminal links URLs itself,
+// and a PTY log that keeps escapes (script, a recorder) or a terminal that only looks like
+// xterm can switch it off with AF_AWS_EXEC_NO_HYPERLINKS.
+func awsHyperlinks(interactive bool, env []string) bool {
+	return interactive && cloudexec.SSHLogin(env) && cloudexec.HyperlinkTerm(env) && !cloudexec.EnvHas(env, noHyperlinksEnv)
 }
 
 // consoleLoginWaits is how long af-aws-exec waits for a Console login, per agent kind,
@@ -350,7 +392,11 @@ func awsLoginRoute(sessionName string, interactive bool, login string, env []str
 	return wait, terminalConsole, false
 }
 
-// agentSession reports whether the session is of a kind with a measured wait, an agent.
+// agentSession reports whether the session is an agent's: a registered kind that is not a
+// plain terminal (shell, ssm). The wait table above says how long each measured kind waits and
+// is not the list of agents: a kind nobody has measured (Grok) is still an agent, and an
+// agent's run with a pty keeps the in-terminal login. The session name comes from the process's
+// own environment, so this says which path to take and is not an authorization.
 func agentSession(sessionName string) bool {
 	if !session.ValidName(sessionName) {
 		return false
@@ -359,8 +405,7 @@ func agentSession(sessionName string) bool {
 	if !ok {
 		return false
 	}
-	_, agent := consoleLoginWaits[m.Kind]
-	return agent
+	return kinds.Known(m.Kind) && m.Kind != session.KindShell && m.Kind != session.KindSSM
 }
 
 // parseAWSExecArgs reads the flags up to "--"; everything after it is the command.

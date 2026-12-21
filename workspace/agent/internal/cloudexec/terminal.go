@@ -3,6 +3,7 @@ package cloudexec
 import (
 	"bytes"
 	"io"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -39,9 +40,11 @@ func HyperlinkTerm(env []string) bool {
 
 // urlLine matches a line that holds one https URL and nothing else but blanks, which is how
 // `aws sso login --use-device-code --no-browser` prints both its verification URL and the one
-// that fills in the code. Control characters are excluded, so the URL cannot carry an
-// escape sequence of its own into the OSC 8 it is wrapped in.
-var urlLine = regexp.MustCompile(`^([ \t]*)(https://[^\s\x00-\x1f\x7f]+)([ \t\r]*)$`)
+// that fills in the code. The URL is printable ASCII only (0x21-0x7e): no control character
+// (ESC, BEL), no 8-bit C1 control (a raw 0x9c is a string terminator to some terminals, as is
+// U+009C in UTF-8), no invalid UTF-8, no zero-width or bidirectional format character. Anything
+// else is printed as the plain text it came as.
+var urlLine = regexp.MustCompile(`^([ \t]*)(https://[\x21-\x7e]+)([ \t\r]*)$`)
 
 // maxLinkLen is the longest URL that is made a link: terminals differ on how much of an OSC 8
 // target they keep (2083 bytes is the usual ceiling), and a cut target is a link to nowhere.
@@ -49,17 +52,21 @@ const maxLinkLen = 2000
 
 // linkWriter wraps the URL lines of what is written in OSC 8 hyperlinks.
 type linkWriter struct {
-	mu  sync.Mutex
-	w   io.Writer
-	buf []byte
+	mu    sync.Mutex
+	w     io.Writer
+	allow func(host string) bool
+	buf   []byte
 }
 
 // LinkURLs returns a writer that passes everything to w unchanged, except that a line that
-// is a single https URL is wrapped in an OSC 8 hyperlink whose visible text is the URL itself:
+// is a single https URL on a host allow accepts is wrapped in an OSC 8 hyperlink whose visible
+// text is the URL itself:
 // the plain URL is always there to read, copy and compare, and a terminal that draws links
 // makes it clickable even where the line wraps. Output is held back to the end of its line;
 // Close writes what is left.
-func LinkURLs(w io.Writer) io.WriteCloser { return &linkWriter{w: w} }
+func LinkURLs(w io.Writer, allow func(host string) bool) io.WriteCloser {
+	return &linkWriter{w: w, allow: allow}
+}
 
 func (l *linkWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
@@ -71,7 +78,7 @@ func (l *linkWriter) Write(p []byte) (int, error) {
 			return len(p), nil
 		}
 		line := l.buf[:i+1]
-		if _, err := l.w.Write(linkLine(line)); err != nil {
+		if _, err := l.w.Write(l.linkLine(line)); err != nil {
 			return 0, err
 		}
 		l.buf = l.buf[i+1:]
@@ -86,15 +93,25 @@ func (l *linkWriter) Close() error {
 	if len(rest) == 0 {
 		return nil
 	}
-	_, err := l.w.Write(linkLine(rest))
+	_, err := l.w.Write(l.linkLine(rest))
 	return err
 }
 
+// linkable reports whether raw is an https URL with a host allow accepts, no user info and no
+// port: the link target is what the member reads, so it must not hide where it goes.
+func (l *linkWriter) linkable(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Host != u.Hostname() {
+		return false
+	}
+	return l.allow != nil && l.allow(strings.ToLower(u.Hostname()))
+}
+
 // linkLine returns line with its URL wrapped, or line itself when it is not just a URL.
-func linkLine(line []byte) []byte {
+func (l *linkWriter) linkLine(line []byte) []byte {
 	body := bytes.TrimSuffix(line, []byte("\n"))
 	m := urlLine.FindSubmatch(body)
-	if m == nil || len(m[2]) > maxLinkLen {
+	if m == nil || len(m[2]) > maxLinkLen || !l.linkable(string(m[2])) {
 		return line
 	}
 	var out bytes.Buffer

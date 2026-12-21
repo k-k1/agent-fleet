@@ -185,6 +185,10 @@ var bridge = &cloudbridge.Bridge[Profile]{Path: "/internal/aws-profiles", TokenE
 // steer the managed block into that session's private file.
 func ConfigPath() string { return filepath.Join(paths.HomeDir(), ".aws", "config") }
 
+// BridgeConfigured reports whether this process's environment carries the CP bridge (the CP's
+// address and the profiles token). A shell that arrived over Workspace SSH does not.
+func BridgeConfigured() bool { return bridge.Configured() }
+
 // Fetch pulls the member's profiles from the CP, with the names it left out because
 // two labels collide.
 func Fetch() ([]Profile, []Conflict, error) {
