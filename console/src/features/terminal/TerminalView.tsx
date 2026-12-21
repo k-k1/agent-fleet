@@ -29,6 +29,7 @@ import { ViewHead } from "../../ui/ViewHead.tsx";
 import { PaneSessionChip } from "../panes/PaneSessionChip.tsx";
 import { TermKeys } from "./TermKeys.tsx";
 import { TermRtt } from "./TermRtt.tsx";
+import { TerminalLinkMenuHost } from "./TerminalLinkMenu.tsx";
 import { MirrorToggle } from "../mirror/MirrorToggle.tsx";
 import { ContextBar } from "../mirror/ContextBar.tsx";
 import type { Session } from "../../types/session.ts";
@@ -242,6 +243,7 @@ export function TerminalView({
       {ctxUsage && <ContextBar {...ctxUsage} />}
       <div className="term-body">
         <div className={"terminal" + (disableIme ? " terminal-ime-disabled terminal-shellssm" : "")} ref={ref} />
+        {shown && <TerminalLinkMenuHost key={session} terminalRef={ref} />}
         {!session && (
           <div className="term-empty">
             <img className="term-empty-img" src={idleSrc} alt="Agent Fleet" />

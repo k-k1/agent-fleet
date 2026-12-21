@@ -1,0 +1,161 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, useRef } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { useLayoutStore } from "../../layout/store.ts";
+import { t } from "../../lib/i18n/index.ts";
+import { LONG_PRESS_MS } from "../../lib/longPress.ts";
+import { TERMINAL_LINK_MENU_EVENT } from "../../terminal/linkMenu.ts";
+import { disposeTerm, ensureTerm } from "../../terminal/term.ts";
+import { usePreviewStore } from "../preview/previewState.ts";
+import { TerminalLinkMenuHost } from "./TerminalLinkMenu.tsx";
+
+const longURL = "https://example.test/login?state=" + "Demo%2Ffragment_".repeat(20) + "&final=1";
+const localURL = "http://localhost:5173/demo?a=1#detail";
+const readText = vi.fn(async () => "paste sample");
+const writeText = vi.fn(async (_text: string) => {});
+let host: HTMLDivElement;
+let root: Root;
+let screen: HTMLElement;
+const openTargetInNew = vi.fn();
+const originalOpen = useLayoutStore.getState().openTargetInNew;
+const getMenu = () => document.body.querySelector("[role=menu]");
+
+function TestTerminal() {
+  const ref = useRef<HTMLDivElement>(null);
+  return <><div ref={ref} /><TerminalLinkMenuHost terminalRef={ref} /></>;
+}
+
+beforeEach(() => {
+  readText.mockClear();
+  writeText.mockClear();
+  openTargetInNew.mockClear();
+  vi.spyOn(window, "open").mockReturnValue(null);
+  Object.defineProperty(navigator, "clipboard", { value: { readText, writeText }, configurable: true });
+  usePreviewStore.setState({ info: null, refresh: async () => {} });
+  useWorkspaceStore.setState({ state: "running", browserUnavailable: "" });
+  useLayoutStore.setState({ openTargetInNew });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  disposeTerm("links");
+  host.remove();
+  Reflect.deleteProperty(navigator, "clipboard");
+  useLayoutStore.setState({ openTargetInNew: originalOpen });
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+async function mount(text: string, pastLines = 0) {
+  await act(async () => root.render(<TestTerminal />));
+  const term = ensureTerm("links", host.querySelector("div")!);
+  term.resize(40, 12);
+  screen = term.element!.querySelector<HTMLElement>(".xterm-screen")!;
+  vi.spyOn(screen, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 10, 400, 240));
+  vi.spyOn(term.element!.querySelector<HTMLElement>(".xterm-viewport")!, "clientHeight", "get").mockReturnValue(240);
+  await new Promise<void>((resolve) => term.write("old\r\n".repeat(pastLines) + text, resolve));
+  return term;
+}
+
+function mouse(type: string, x: number, y: number, button = 2) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button });
+  act(() => { screen.dispatchEvent(event); });
+  return event;
+}
+
+function touch(type: string, x: number, y: number) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [{ clientX: x, clientY: y }] });
+  act(() => { screen.dispatchEvent(event); });
+  return event;
+}
+
+function pick(key: "term.link.copy" | "term.link.open_browser" | "term.link.open_pane") {
+  const button = [...getMenu()!.querySelectorAll("button")].find((el) => el.textContent!.includes(t(key)));
+  expect(button).toBeDefined();
+  act(() => button!.click());
+}
+
+it("copies the original URL from a wrapped scrollback cell without pasting or navigating", async () => {
+  const term = await mount("  " + longURL + "\r\nplain text", 18);
+  term.scrollLines(-2);
+  const { viewportY } = term.buffer.active;
+  expect(viewportY).toBeGreaterThan(0);
+  expect(term.buffer.active.getLine(viewportY)?.isWrapped).toBe(false);
+  const wrappedRow = 20 - viewportY;
+  expect(term.buffer.active.getLine(20)?.isWrapped).toBe(true);
+  const y = 20 + wrappedRow * 20;
+  expect(mouse("contextmenu", 45, y).defaultPrevented).toBe(true);
+  mouse("mouseup", 45, y);
+  expect(getMenu()?.textContent).not.toContain(t("term.link.open_pane"));
+  pick("term.link.copy");
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(longURL);
+  expect(readText).not.toHaveBeenCalled();
+  expect(window.open).not.toHaveBeenCalled();
+  mouse("contextmenu", 45, 20);
+  expect(readText).toHaveBeenCalledTimes(1);
+  expect(getMenu()).toBeNull();
+});
+
+it("opens an external link in the user's browser and leaves a local link two distinct targets", async () => {
+  await mount(`${longURL}\r\n${localURL}`);
+  mouse("contextmenu", 45, 20);
+  pick("term.link.open_browser");
+  expect(window.open).toHaveBeenCalledWith(longURL, "_blank", "noopener");
+  expect(openTargetInNew).not.toHaveBeenCalled();
+  const localY = 20 + Math.ceil(longURL.length / 40) * 20;
+  mouse("contextmenu", 45, localY);
+  pick("term.link.open_browser");
+  expect(String(vi.mocked(window.open).mock.lastCall?.[0])).toMatch(/preview\/5173\/demo\?a=1#detail$/);
+  mouse("contextmenu", 45, localY);
+  pick("term.link.open_pane");
+  expect(openTargetInNew).toHaveBeenCalledExactlyOnceWith({ content: { kind: "browser", port: 5173, path: "/demo?a=1#detail" } }, true);
+  act(() => useWorkspaceStore.setState({ browserUnavailable: "kubernetes" }));
+  mouse("contextmenu", 45, localY);
+  expect(getMenu()?.textContent).toContain(t("term.link.open_browser"));
+  expect(getMenu()?.textContent).not.toContain(t("term.link.open_pane"));
+});
+
+it("copies the target of an OSC 8 link with a text label", async () => {
+  await mount(`\x1b]8;;${localURL}\x1b\\workspace app\x1b]8;;\x1b\\`);
+  mouse("contextmenu", 45, 20);
+  pick("term.link.copy");
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(localURL);
+});
+
+it("deduplicates a native touch contextmenu and cancels a press that moves", async () => {
+  await mount(longURL);
+  vi.useFakeTimers();
+  const requests = vi.fn();
+  host.addEventListener(TERMINAL_LINK_MENU_EVENT, requests);
+  const start = () => {
+    screen.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+    touch("touchstart", 45, 60);
+  };
+  start();
+  touch("touchmove", 45, 79);
+  act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
+  expect(requests).not.toHaveBeenCalled();
+  expect(touch("touchend", 45, 79).defaultPrevented).toBe(false);
+
+  start();
+  act(() => vi.advanceTimersByTime(LONG_PRESS_MS - 1));
+  const native = new PointerEvent("contextmenu", { bubbles: true, cancelable: true, pointerType: "touch", clientX: 45, clientY: 60 });
+  act(() => { screen.dispatchEvent(native); });
+  act(() => vi.advanceTimersByTime(1));
+  expect(native.defaultPrevented).toBe(true);
+  expect(touch("touchend", 45, 60).defaultPrevented).toBe(true);
+  expect(requests).toHaveBeenCalledTimes(1);
+  pick("term.link.copy");
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(longURL);
+
+  start();
+  act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
+  act(() => { screen.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, pointerType: "touch", clientX: 45, clientY: 60 })); });
+  expect(requests).toHaveBeenCalledTimes(2);
+  expect(readText).not.toHaveBeenCalled();
+});
