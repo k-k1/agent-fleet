@@ -32,6 +32,12 @@ func RunInstall(args []string) {
 	}
 }
 
+// installed reports whether the workspace can launch Grok Build.
+func installed() bool {
+	_, err := exec.LookPath(bin())
+	return err == nil
+}
+
 // Install writes only ~/.local/bin/grok. The vendor installer creates additional
 // aliases that can shadow the separate Cursor CLI.
 func Install() error {

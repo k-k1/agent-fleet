@@ -131,7 +131,7 @@ export function AgentsTab() {
     ["claude", <ClaudeBehavior key="claude" head={head("claude")} claude={claude} updateClaude={updateClaude} />],
     ["codex", <CodexBehavior key="codex" head={head("codex")} codex={codex} updateCodex={updateCodex} agents={agents} updateAgents={updateAgents} />],
     ["cursor", <CursorBehavior key="cursor" head={head("cursor")} />],
-    ["grok", <GrokBehavior key="grok" head={head("grok")} agents={agents} updateAgents={updateAgents} />],
+    ["grok", <GrokBehavior key="grok" head={head("grok")} agents={agents} updateAgents={updateAgents} running={running} supported={conns?.grok?.supported} />],
     ["copilot", <CopilotBehavior key="copilot" head={head("copilot")} agents={agents} updateAgents={updateAgents} />],
     ["kiro", <KiroBehavior key="kiro" head={head("kiro")} running={running} supported={conns?.kiro?.supported} />],
     ["agy", <AgyBehavior key="agy" head={head("agy")} agents={agents} updateAgents={updateAgents} />],

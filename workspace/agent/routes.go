@@ -891,6 +891,8 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /connections/grok/start", grok.HandleStart)
 	mux.HandleFunc("POST /connections/grok/poll", grok.HandlePoll)
 	mux.HandleFunc("DELETE /connections/grok", grok.HandleDisconnect)
+	mux.HandleFunc("GET /connections/grok/install", grok.HandleInstall)
+	mux.HandleFunc("POST /connections/grok/install", grok.HandleInstall)
 	// kiro login (docs/log/43 Track C): a device flow, start -> poll like codex/cursor.
 	// kiro-cli polls AWS SSO itself and writes the credentials once approved. Nothing is
 	// pasted; it only shows a URL and a verification code.

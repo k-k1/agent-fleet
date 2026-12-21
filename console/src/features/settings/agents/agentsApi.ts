@@ -4,11 +4,10 @@
 //
 // api() can resolve with a JSON `null` body: the type keeps `| null` and the caller treats it as a
 // failed start.
+import type { CliInstallKind } from "../../../agents/registry.ts";
 import { api } from "../../../core/api/client.ts";
 import type { Rep } from "../workspace/workspaceApi.ts";
 import type { CliInstallStatus } from "../api.ts";
-
-export type CliInstallKind = "kiro" | "muse";
 
 export const startCliInstall = (kind: CliInstallKind): Promise<Rep<CliInstallStatus> | null> =>
   api(`api/connections/${kind}/install`, { method: "POST" });

@@ -16,6 +16,7 @@ beforeEach(() => {
 });
 
 const reads: [string, () => Promise<unknown>, unknown[]][] = [
+  ["startCliInstall grok", () => A.startCliInstall("grok"), ["api/connections/grok/install", { method: "POST" }]],
   ["startCliInstall kiro", () => A.startCliInstall("kiro"), ["api/connections/kiro/install", { method: "POST" }]],
   ["startCliInstall muse", () => A.startCliInstall("muse"), ["api/connections/muse/install", { method: "POST" }]],
 ];

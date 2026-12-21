@@ -51,14 +51,14 @@ func (agentImpl) ResolveLaunch(session.Meta) routes.Launch {
 func (agentImpl) ResolvesOneRoute() {}
 
 func (agentImpl) UsableRoutes() []string {
-	if _, err := exec.LookPath(bin()); err == nil && statusProbe.Get().Authenticated {
+	if installed() && statusProbe.Get().Authenticated {
 		return []string{routes.RouteCursorLogin}
 	}
 	return nil
 }
 
 func (agentImpl) ConnectionStatus(agents.StatusInputs) map[string]any {
-	if _, err := exec.LookPath(bin()); err != nil {
+	if !installed() {
 		return map[string]any{"supported": false, "connected": false, "reason": "not_installed"}
 	}
 	st := statusProbe.Get()
@@ -197,7 +197,7 @@ func HandleStart(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
-	if _, err := exec.LookPath(bin()); err != nil {
+	if !installed() {
 		httpx.WriteErr(w, http.StatusConflict, "grok_unsupported", "Grok Build がインストールされていません")
 		return
 	}

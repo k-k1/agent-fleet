@@ -185,8 +185,12 @@ export function GrokBehavior({
   head,
   agents,
   updateAgents,
+  running,
+  supported,
 }: {
   head?: ReactNode;
+  running: boolean;
+  supported?: boolean;
   agents: Partial<AgentRtkSettings> | false | null;
   updateAgents: (patch: AgentRtkPatch) => void;
 }) {
@@ -194,6 +198,7 @@ export function GrokBehavior({
   return (
     <ProviderCard id="grok" name={kindDisplayName("grok")} status={undefined}>
       {head}
+      <CliInstall kind="grok" running={running} supported={supported} />
       <CardSettings>
         <LaunchDefaults kind="grok" />
         {agents && typeof agents.grok_rtk === "boolean" && (
