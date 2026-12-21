@@ -154,6 +154,8 @@ export function WorkItemReportModal({ item, sessions, sessionRef, onClose }: Pro
           />
         </label>
         <p className="wi-rhint">{loadingFiles ? tr("wi.report_loading_files") : tr("wi.report_hint")}</p>
+        {/* The draft lists these like the rest; the member decides before it is posted. */}
+        {files.some((f) => f.compared) && <p className="wi-rhint">{tr("wi.report_compared_hint")}</p>}
       </div>
       <footer className="ui-modal-foot">
         <Button variant="ghost" onClick={onClose}>

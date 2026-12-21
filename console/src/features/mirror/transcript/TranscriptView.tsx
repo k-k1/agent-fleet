@@ -13,6 +13,7 @@ import { CompactBlock, ContextLine } from "./blocks.tsx";
 import { MarkLayer } from "./MarkLayer.tsx";
 import { TranscriptTurn } from "./TranscriptTurn.tsx";
 import { ctxSizeAfter, ctxSizeBefore } from "./model.ts";
+import { changedTurnsByBlock } from "./turnFiles.ts";
 import type { Group } from "./types.ts";
 import type { TranscriptCaps } from "./capabilities.ts";
 import { liveExchangeFrom } from "../mirrorParts.ts";
@@ -103,6 +104,7 @@ export function TranscriptView({
   // this is live".
   const liveFrom = liveExchangeFrom(groups);
   const arrivedAfter = arrivedSinceOpen(groups, caps.session || "", logId, stale);
+  const changedTurns = changedTurnsByBlock(groups, caps.turnChanges);
   for (let i = 0; i < groups.length; i++) {
     for (const c of cards) if (c.insertAt === i) els.push(c.node);
     const g = groups[i];
@@ -143,6 +145,7 @@ export function TranscriptView({
           // only the reply that was live when the session was first opened and the turns that
           // landed after it (arrivedSinceOpen).
           autoTranslate={arrivedAfter(g)}
+          changedTurns={changedTurns.get(i)}
         />
       ),
     );

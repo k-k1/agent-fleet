@@ -57,6 +57,10 @@
 .mtf-deleted .mtf-name {
   text-decoration: line-through;
 }
+.mtf-note {
+  color: var(--muted);
+  font-size: var(--fs-11);
+}
 .mtf-name {
   min-width: 0;
   overflow: hidden;
@@ -208,6 +212,15 @@
   white-space: nowrap;
   direction: rtl;
   text-align: left;
+  font-size: var(--fs-11);
+}
+.mfl-note {
+  margin: 0;
+  padding: 2px 12px 6px;
+  font-size: var(--fs-11);
+  line-height: 1.5;
+}
+.mfl-note .codicon {
   font-size: var(--fs-11);
 }
 .mfl-sub .codicon {

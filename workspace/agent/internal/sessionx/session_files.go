@@ -2,15 +2,17 @@ package sessionx
 
 // Aggregation of "the files this session changed" (docs/log/68 / decisions/0049).
 //
-// The population is the edit tool calls in the transcript; the git working-tree state is
-// joined in by the Console against GET /fs/changes, keyed by `(repo, rel)`. Only the former
-// is produced here.
+// The population is the edit tool calls in the transcript, plus, for a kind that compares the
+// working copy across a turn, the files only that names (session_turnchanges.go). The Console
+// joins the git working-tree state in from GET /fs/changes, keyed by `(repo, rel)`; it is not
+// produced here.
 //
 // It rides along where the todos do (CollectTasks → resp["tasks"]): the whole transcript, not
 // a window, is folded and included in the same /messages response. No dedicated endpoint and
 // no second poll (decision 3).
 
 import (
+	"maps"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -36,6 +38,9 @@ type fileAggEntry struct {
 	done  int    // how many lines/turns are already folded into acc
 	acc   map[string]*transcript.FileTouch
 	order []string // insertion order of acc's keys (stable tiebreak)
+	// named holds the files each of the agent's turns edits by name, so that a comparison of the
+	// same turn does not count them again (session_turnchanges.go).
+	named map[turnFile]bool
 	used  time.Time
 	// dir / ownRoot / own cache ownRepoOf, which resolves symlinks and so is not free at poll rate.
 	dir, ownRoot, own string
@@ -62,6 +67,15 @@ const maxTrackedFiles = 500
 // back: everything below `stable` is folded into the cache, and the mutable tail is
 // folded into a copy on every call.
 func sessionFileTouches(name, dir, src, head string, n, stable int, edits func(from, to int) []transcript.FileEdit) []transcript.FileTouch {
+	files, _ := sessionFilesWithChanges(name, dir, src, head, n, stable, edits, nil, nil)
+	return files
+}
+
+// sessionFilesWithChanges is sessionFileTouches with the turns' working-copy comparisons laid
+// over the transcript's edits, and the files each turn changed that its transcript does not name.
+// lastIdx is the transcript index each turn ends at.
+func sessionFilesWithChanges(name, dir, src, head string, n, stable int, edits func(from, to int) []transcript.FileEdit,
+	changes []transcript.TurnChange, lastIdx map[string]int) ([]transcript.FileTouch, []turnChangeWire) {
 	if stable < 0 {
 		stable = 0
 	}
@@ -76,7 +90,7 @@ func sessionFileTouches(name, dir, src, head string, n, stable int, edits func(f
 	// A different transcript file, a rewritten head, or a transcript that SHRANK (reset,
 	// replaced conversation, compaction into a new file) invalidates the fold — start over.
 	if e == nil || e.src != src || e.head != head || e.done > stable {
-		e = &fileAggEntry{src: src, head: head, acc: map[string]*transcript.FileTouch{}}
+		e = &fileAggEntry{src: src, head: head, acc: map[string]*transcript.FileTouch{}, named: map[turnFile]bool{}}
 		fileAggs[name] = e
 	}
 	if e.done < stable {
@@ -87,16 +101,17 @@ func sessionFileTouches(name, dir, src, head string, n, stable int, edits func(f
 	evictFileAggs()
 
 	out := e
-	if stable < n {
+	if stable < n || len(changes) > 0 {
 		out = cloneFileAgg(e)
 		foldFileEdits(out, edits(stable, n), roots)
 	}
+	turns := overlayTurnChanges(out, changes, lastIdx, roots)
 	// Scope is set on the copies, not in the fold: it depends on `dir`, which the cached
 	// accumulator must not bake in.
 	if !e.ownSet || e.dir != dir || e.ownRoot != roots.repos {
 		e.dir, e.ownRoot, e.own, e.ownSet = dir, roots.repos, ownRepoOf(dir, roots.repos), true
 	}
-	return touchList(out, e.own, roots)
+	return touchList(out, e.own, roots), turns
 }
 
 // foldAllFileEdits folds edits into a fresh list, outside the per-session cache: for a caller
@@ -104,7 +119,7 @@ func sessionFileTouches(name, dir, src, head string, n, stable int, edits func(f
 // mirror's polls keep.
 func foldAllFileEdits(dir string, edits []transcript.FileEdit) []transcript.FileTouch {
 	roots := snapshotFileRoots()
-	e := &fileAggEntry{acc: map[string]*transcript.FileTouch{}}
+	e := &fileAggEntry{acc: map[string]*transcript.FileTouch{}, named: map[turnFile]bool{}}
 	foldFileEdits(e, edits, roots)
 	return touchList(e, ownRepoOf(dir, roots.repos), roots)
 }
@@ -140,6 +155,9 @@ func foldFileEdits(e *fileAggEntry, edits []transcript.FileEdit, roots fileRoots
 		// Rows are keyed by the resolved form, so the same file reached through a symlink and
 		// through its target is one row, and every root comparison below sees one form.
 		abs := resolveEditPath(written)
+		if ed.Turn != "" {
+			e.named[turnFile{ed.Turn, abs}] = true
+		}
 		t := e.acc[abs]
 		if t == nil {
 			if len(e.acc) >= maxTrackedFiles {
@@ -167,7 +185,8 @@ func foldFileEdits(e *fileAggEntry, edits []transcript.FileEdit, roots fileRoots
 
 func cloneFileAgg(e *fileAggEntry) *fileAggEntry {
 	c := &fileAggEntry{src: e.src, head: e.head, done: e.done,
-		acc: make(map[string]*transcript.FileTouch, len(e.acc)), order: append([]string(nil), e.order...)}
+		acc: make(map[string]*transcript.FileTouch, len(e.acc)), order: append([]string(nil), e.order...),
+		named: maps.Clone(e.named)}
 	for k, v := range e.acc {
 		cp := *v
 		c.acc[k] = &cp

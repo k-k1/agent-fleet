@@ -81,7 +81,6 @@ func wantTurn(t *testing.T, got turnchange.Turn, id string, want ...turnchange.C
 func TestManagedTurnsRecordWhatEachChanged(t *testing.T) {
 	m, cl := newMockCodexServer(t)
 	h := newTurnChangesHandle(t, cl, "codex-turn-changes")
-	t.Setenv(turnChangesEnv, "1")
 	writeInTurn(t, h.dir, "draft.txt", "from before the turn\n")
 
 	for _, id := range []string{"af_1", "af_2"} {
@@ -116,7 +115,6 @@ func TestManagedTurnsRecordWhatEachChanged(t *testing.T) {
 func TestTakenOverTurnIsStillRecorded(t *testing.T) {
 	m, cl := newMockCodexServer(t)
 	h := newTurnChangesHandle(t, cl, "codex-turn-changes-restart")
-	t.Setenv(turnChangesEnv, "1")
 	bindTurnChanges(h.beginTurnChanges(), h.tid, "turn_before")
 	writeInTurn(t, h.dir, "new.txt", "x\n")
 
@@ -166,7 +164,6 @@ func waitPumpStopped(t *testing.T, h *threadHandle) {
 func TestTurnOutlivingItsConnectionIsRecordedAtItsEnd(t *testing.T) {
 	m, cl := newMockCodexServer(t)
 	h := newTurnChangesHandle(t, cl, "codex-turn-changes-lost")
-	t.Setenv(turnChangesEnv, "1")
 	if err := h.Send(agents.TurnInput{Prompt: "hello", ClientMessageID: "af_one"}); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +188,6 @@ func TestTurnAnsweredAcrossAReconnectIsRecorded(t *testing.T) {
 	hold := make(chan struct{})
 	m.holdStart = hold
 	h := newTurnChangesHandle(t, cl, "codex-turn-changes-gen")
-	t.Setenv(turnChangesEnv, "1")
 	if err := h.Send(agents.TurnInput{Prompt: "hello", ClientMessageID: "af_one"}); err != nil {
 		t.Fatal(err)
 	}
@@ -211,9 +207,8 @@ func TestTurnsRunWithoutAComparison(t *testing.T) {
 			m.autoComplete = true
 			h := newCodexTestHandle(t, cl, "codex-turn-changes-none")
 			registerCodexTestHandle(t, h)
-			if on {
-				t.Setenv(turnChangesEnv, "1")
-			} else {
+			if !on {
+				t.Setenv(turnChangesEnv, "0")
 				gitInTurn(t, h.dir, "init", "-q")
 			}
 			if err := h.Send(agents.TurnInput{Prompt: "hello", ClientMessageID: "af_one"}); err != nil {
@@ -225,5 +220,44 @@ func TestTurnsRunWithoutAComparison(t *testing.T) {
 				t.Errorf("something was stored: %v", err)
 			}
 		})
+	}
+}
+
+// The conversation shown is the thread the slot is on now; a record of another one is not its.
+func TestTranscriptCarriesTheCurrentThreadsRecords(t *testing.T) {
+	_, cl := newMockCodexServer(t)
+	h := newTurnChangesHandle(t, cl, "codex-turn-changes-read")
+	m := session.Meta{Name: h.name, Dir: h.dir, Kind: session.KindCodex, Driver: session.DriverManaged}
+	for _, thread := range []string{"thr_old", "thr_now"} {
+		bindTurnChanges(h.beginTurnChanges(), thread, "turn_"+thread)
+		writeInTurn(t, h.dir, thread+".txt", "x\n")
+		h.finishTurnChanges(thread, "turn_"+thread, agents.TurnCompleted)
+	}
+	RememberSid(h.slotSid, "thr_now")
+	td, _ := agentImpl{}.Transcript(m)
+	if len(td.TurnChanges) != 1 || td.TurnChanges[0].Turn != "turn_thr_now" ||
+		len(td.TurnChanges[0].Files) != 1 || td.TurnChanges[0].Files[0].Path != "thr_now.txt" {
+		t.Errorf("turn changes = %+v, want the one of thr_now", td.TurnChanges)
+	}
+}
+
+func TestRecordThatLeftPathsOutIsPartial(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	log := filepath.Join(os.Getenv("HOME"), ".local", "state", "agent-fleet", "turn-changes", "slot.jsonl")
+	if err := os.MkdirAll(filepath.Dir(log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte(`{"thread":"thr","turn":"whole","root":"/r"}
+{"thread":"thr","turn":"history","root":"/r","historyUnknown":true}
+{"thread":"thr","turn":"many","root":"/r","truncated":true}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, c := range recordedTurnChanges("slot", "thr") {
+		got[c.Turn] = c.Partial
+	}
+	if len(got) != 3 || got["whole"] || !got["history"] || !got["many"] {
+		t.Errorf("partial = %v", got)
 	}
 }

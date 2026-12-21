@@ -197,6 +197,12 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.files.sort_to_recent": "Sort by most recent",
   "mirror.files.open_scm": "Open source control",
   "mirror.files.sidechain": "Only a subagent edited this",
+  "mirror.files.compared_hint":
+    "Found by comparing the working copy before and after a turn, because the agent did not name the file. Edits made there by you or another session during the turn can appear too",
+  "mirror.files.compared_short": "found by comparing the working copy",
+  "mirror.files.turn_compared": "Also changed in the working copy during this turn (may include other edits):",
+  "mirror.files.turn_more": "{count} more",
+  "mirror.files.partial": "Some changed files may be missing from this list",
   "mirror.attach_file": "Attach a file (drag & drop works too)",
   "mirror.ph_plan_wait": "Plan awaiting approval: approve / reject in the card above",
   "mirror.ph_perm_wait": "Awaiting permission: respond in the card above",

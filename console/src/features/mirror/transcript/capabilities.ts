@@ -22,7 +22,7 @@
 // instead (e.g. ToolTrace expands the diff inline when `openDiff` is missing).
 
 import type { ReactNode } from "react";
-import type { Group, Part, TurnTtsWiring } from "./types.ts";
+import type { Group, Part, TurnChange, TurnTtsWiring } from "./types.ts";
 import type { TranscriptMarksWiring } from "./useMarks.ts";
 import type { TranscriptTranslateWiring } from "../useTranslate.ts";
 
@@ -153,6 +153,11 @@ export interface TranscriptCaps {
    * or null → the bare trace.
    */
   toolNote?: (turn: Group, i: number) => ReactNode | null;
+  /**
+   * Files a turn changed that its transcript does not name, by the agent's turn id. Absent → no
+   * such row; the shared view has none, because its DTO drops every path.
+   */
+  turnChanges?: ReadonlyMap<string, TurnChange>;
   /** A note alongside the tool groups, inside the work fold when present. */
   workNote?: (turn: Group) => ReactNode | null;
 

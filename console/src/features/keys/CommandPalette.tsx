@@ -240,7 +240,8 @@ async function loadSessionItems(session: string): Promise<Item[]> {
   return sortRows(joinChanges(files, changes, committed), "recent").map((row) => ({
     id: "sf:" + row.path,
     title: row.rel || row.path,
-    sub: row.repo || "",
+    // Named by no edit call: it may be somebody else's edit, and the row has to say so.
+    sub: [row.repo, row.compared && t("mirror.files.compared_short")].filter(Boolean).join(" · "),
     search: row.path + " " + (row.repo || ""),
     keys: [],
     run: (split: boolean) => openRow(row, split),

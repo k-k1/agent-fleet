@@ -325,6 +325,9 @@ type TranscriptData struct {
 	Turns []transcript.Turn
 	Path  string
 	Tasks []transcript.Task
+	// TurnChanges are the working-copy comparisons recorded for this conversation's turns,
+	// oldest first. Shared with a cache: read-only.
+	TurnChanges []transcript.TurnChange
 	// MissingPrefix means a fork's local turns are available but its inherited
 	// history is not. A turn-count cursor must reset when the prefix returns.
 	MissingPrefix bool

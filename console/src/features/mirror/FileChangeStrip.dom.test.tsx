@@ -220,4 +220,29 @@ describe("FileChangeStrip", () => {
     // The hover text says what the place is (and that it goes away with the session).
     expect((row.querySelector(".mfl-row") as HTMLElement).title).toContain("~/.af-work");
   });
+
+  it("marks a file only a comparison found and writes out what that can include", async () => {
+    localStorage.setItem("af.mirror-files-open.s-cmp", "1");
+    const el = await render("s-cmp", [file(), file({ path: "repos/r/gen.txt", rel: "gen.txt", added: 0, removed: 0, compared: true })]);
+    const marks = [...el.querySelectorAll(".mfl-item")].map((li) => !!li.querySelector(".mfl-sub"));
+    expect(marks).toEqual([false, true]);
+    expect(el.querySelector(".mfl-note")?.textContent).toMatch(/another session|別のセッション/);
+  });
+
+  it("says nothing about comparisons when every file was named", async () => {
+    localStorage.setItem("af.mirror-files-open.s-named", "1");
+    const el = await render("s-named", [file()]);
+    expect(el.querySelector(".mfl-item")).not.toBeNull();
+    expect(el.querySelector(".mfl-note")).toBeNull();
+  });
+
+  // A comparison lands after its turn's last line, on a row that keeps its index.
+  it("asks git again when the newest row moves without a new index", async () => {
+    await render("s-ts", [file()]);
+    const before = apiMock.mock.calls.length;
+    await act(async () => {
+      root!.render(<FileChangeStrip session="s-ts" files={[file({ lastTs: "2026-08-17T10:05:00Z" })]} />);
+    });
+    expect(apiMock.mock.calls.length).toBeGreaterThan(before);
+  });
 });

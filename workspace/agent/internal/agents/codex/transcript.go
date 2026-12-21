@@ -1815,6 +1815,8 @@ func openQuestions(path string) map[string]string {
 // absent rollout (no conversation yet) yields nil turns, which the chat shows as empty.
 func readTranscript(m session.Meta) (agents.TranscriptData, bool) {
 	td, _ := readTranscriptFresh(m, true)
+	slot := session.UUID(m.Dir, m.Name)
+	td.TurnChanges = recordedTurnChanges(slot, sids.Read(slot))
 	return td, true
 }
 
