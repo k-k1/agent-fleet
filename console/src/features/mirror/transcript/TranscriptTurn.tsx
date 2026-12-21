@@ -589,12 +589,12 @@ function TranscriptTurnImpl({
                     {tr("mirror.queued_steer")}
                   </button>
                 )}
-                {turn.queueRestorable && (
+                {turn.queueRestorable && caps.queue.restore && (
                   <button
                     type="button"
                     className="ghost mt-queue-act mt-queue-restore"
                     title={tr("mirror.queued_restore_title")}
-                    onClick={() => caps.queue!.restore(turn.queueId!)}
+                    onClick={() => caps.queue!.restore!(turn.queueId!)}
                   >
                     <Icon name="edit" /> {tr("mirror.queued_restore")}
                   </button>

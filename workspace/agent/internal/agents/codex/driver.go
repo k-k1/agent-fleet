@@ -1078,10 +1078,10 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	// the stop when the answer names the turn. Every other case stops the turn that runs now,
 	// whether it came from this queue or was taken over by Resume.
 	if out.Head == agents.HeadStopPending || !running || turnID == "" {
-		return out.Result, nil
+		return out.Result, out.Err
 	}
 	_, err := cl.call("turn/interrupt", map[string]any{"threadId": tid, "turnId": turnID}, 15*time.Second)
-	return out.Result, err
+	return out.Result, errors.Join(out.Err, err)
 }
 
 // UpdateSettings applies dynamic thread settings via thread/settings/update (§9.4-3:

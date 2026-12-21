@@ -76,11 +76,11 @@ func newRPCClient(stdin io.WriteCloser, stdout io.ReadCloser, onEvent func(strin
 }
 
 func (c *rpcClient) call(ctx context.Context, command rpcCommand, dst any) error {
-	return c.callGuarded(ctx, command, dst, nil)
+	return c.callGuarded(ctx, ctx, command, dst, nil)
 }
 
-func (c *rpcClient) callGuarded(ctx context.Context, command rpcCommand, dst any, guard func(func() (bool, error)) error) error {
-	if err := ctx.Err(); err != nil {
+func (c *rpcClient) callGuarded(ctx, writeCtx context.Context, command rpcCommand, dst any, guard func(func() (bool, error)) error) error {
+	if err := writeCtx.Err(); err != nil {
 		return err
 	}
 	reply := make(chan rpcResponse, 1)
@@ -102,9 +102,9 @@ func (c *rpcClient) callGuarded(ctx context.Context, command rpcCommand, dst any
 
 	failed := make(chan error, 1)
 	select {
-	case c.writes <- rpcWrite{ctx: ctx, request: rpcRequest{ID: id, rpcCommand: command}, guard: guard, failed: failed}:
-	case <-ctx.Done():
-		return ctx.Err()
+	case c.writes <- rpcWrite{ctx: writeCtx, request: rpcRequest{ID: id, rpcCommand: command}, guard: guard, failed: failed}:
+	case <-writeCtx.Done():
+		return writeCtx.Err()
 	case <-c.done:
 		return c.err
 	}

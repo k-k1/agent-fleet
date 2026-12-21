@@ -6,15 +6,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { MirrorView } from "./MirrorView.tsx";
+import { Pane } from "../panes/Pane.tsx";
 import { ToastProvider } from "../../ui/ToastProvider.tsx";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { t } from "../../lib/i18n/index.ts";
 import type { Session } from "../../types/session.ts";
+import type { PaneView } from "../../layout/types.ts";
 import { sendEchoKey, sweptDiscards, updateSendEchoes } from "./parts/sendEcho.ts";
 import { useSendQueueStore } from "./sendQueue/store.ts";
 
@@ -71,16 +73,18 @@ const meta = (driver: "managed" | "tui"): Session =>
   ({ name: SESSION, kind: driver === "managed" ? "codex" : "claude", driver, alive: true }) as unknown as Session;
 
 async function mount(driver: "managed" | "tui" = "managed") {
+  await mountView(<MirrorView paneId="p1" session={SESSION} sessionMeta={meta(driver)} active mirror onToggleMirror={() => {}} />);
+}
+
+async function mountView(view: ReactNode) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
   await act(async () => {
     root!.render(
       <ToastProvider>
-<ConfirmProvider>
-        <MirrorView paneId="p1" session={SESSION} sessionMeta={meta(driver)} active mirror onToggleMirror={() => {}} />
-      </ConfirmProvider>
-</ToastProvider>,
+        <ConfirmProvider>{view}</ConfirmProvider>
+      </ToastProvider>,
     );
   });
   await settle();
@@ -352,6 +356,36 @@ describe("stop and discard the queue", () => {
 });
 
 describe("queued bubbles", () => {
+  it("removes saved Pi input in a stopped pane without resuming it", async () => {
+    const view: PaneView = { id: "p1", session: SESSION, content: { kind: "terminal", chat: true }, wrap: null };
+    const stopped: Session = { ...meta("managed"), kind: "pi", alive: false };
+    messages = { status: "idle", alive: false, messages: [], queuedItems: [T.remove.response.removed] };
+    messages.queuedItems[0] = { ...messages.queuedItems[0], state: "queued" };
+    turn = () => {
+      messages.queuedItems = [];
+      return answer(T.remove);
+    };
+    const noop = () => {};
+    await mountView(
+      <Pane
+        pane={view}
+        cell={{ id: "c1", selectedViewId: view.id, views: [view] }}
+        sessionMeta={stopped}
+        onActivate={noop}
+        onClose={noop}
+        onSwap={noop}
+        onDropSplit={noop}
+      />,
+    );
+    expect(composer()).toBeNull();
+    expect($(".mt-queue-restore")).toBeNull();
+    await click($(".mt-queue-remove"));
+    expect(turnBodies).toEqual([T.remove.request]);
+    await repoll();
+    expect($(".mt-queue-remove")).toBeNull();
+    expect(composer()).toBeNull();
+  });
+
   it("offer back-to-input and remove on still-queued entries only", async () => {
     messages = { status: "working", messages: [], ...M.working };
     await mount();

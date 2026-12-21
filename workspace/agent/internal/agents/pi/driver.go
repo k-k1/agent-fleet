@@ -475,10 +475,13 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken, sid string, attempt *promptAttempt) agents.TurnState {
 	// After writing the request, let the reply establish whether there is a
 	// turn to abort. The writer still checks cancellation before committing.
-	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	deadline := time.Now().Add(15 * time.Second)
+	sendCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
+	writeCtx, stopWriting := context.WithDeadline(ctx, deadline)
+	defer stopWriting()
 	var reply struct{ Disposition string }
-	err := child.rpc.callGuarded(sendCtx, rpcCommand{Type: "prompt", Message: &t.In.Prompt}, &reply,
+	err := child.rpc.callGuarded(sendCtx, writeCtx, rpcCommand{Type: "prompt", Message: &t.In.Prompt}, &reply,
 		func(write func() (bool, error)) error {
 			return h.dispatch(ctx, child, t, attempt, write)
 		})
@@ -493,7 +496,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 		return agents.TurnFailed
 	}
 	if !attempted {
-		if revoked {
+		if revoked || routepolicy.Cancelled(ctx) || errors.Is(err, routepolicy.ErrCancelled) {
 			stopRevoked(child)
 		}
 		return agents.TurnCancelled
@@ -551,8 +554,10 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 		if !h.q.CommitDurableStart(t, &attempt.start) {
 			return errors.New("Pi could not preserve the input before dispatch")
 		}
-		attempt.attempted, err = write()
-		return err
+		return routepolicy.Dispatch(lock, child.route.Route, func() error {
+			attempt.attempted, err = write()
+			return err
+		})
 	})
 }
 
@@ -572,6 +577,9 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
+	if out.Err != nil && h.stopPump != nil {
+		h.stopPump()
+	}
 	switch out.Head {
 	case agents.HeadCancelled:
 		h.setState(agents.TurnCancelled)
@@ -581,7 +589,7 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 			h.cancel()
 		}
 	}
-	return out.Result, nil
+	return out.Result, out.Err
 }
 
 func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
@@ -589,7 +597,7 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	defer h.mu.Unlock()
 	item, err := h.q.Remove(id)
 	if errors.Is(err, agents.ErrNotQueued) {
-		item, err = agents.RemoveDurableInput(h.meta.Name, id)
+		item, err = agents.RemoveDurableInput(h.meta.Name, id, ledger)
 	}
 	if err == nil {
 		h.startPumpLocked()
@@ -603,7 +611,7 @@ func (driver) RemoveDurableInput(m session.Meta, id string) (agents.QueueItem, e
 	if h := handles[m.Name]; h != nil {
 		return h.RemoveQueued(id)
 	}
-	return agents.RemoveDurableInput(m.Name, id)
+	return agents.RemoveDurableInput(m.Name, id, ledger)
 }
 
 func (h *threadHandle) queueItemsLocked() []agents.QueueItem {

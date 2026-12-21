@@ -232,24 +232,32 @@ func writeHeldStart(name string, in TurnInput, start *UnconfirmedStart, separate
 // leaves the token in place, and treating it as a claim would let both sides act on it: the
 // input then neither runs nor is reported, and stays on disk for the next start to deliver.
 func claimHeld(name, id string) bool {
+	claimed, _ := takeHeld(name, id)
+	return claimed
+}
+
+func takeHeld(name, id string) (bool, error) {
 	heldClaimMu.Lock()
 	defer heldClaimMu.Unlock()
 	return claimHeldLocked(name, id)
 }
 
-func claimHeldLocked(name, id string) bool {
+func claimHeldLocked(name, id string) (bool, error) {
 	if !heldName(name) || id == "" {
-		return true
+		return true, nil
 	}
 	path := heldFile(name, id)
 	err := os.Remove(path)
 	if os.IsNotExist(err) {
 		err = os.Remove(path + unconfirmedStartExt)
 	}
-	if err != nil && !os.IsNotExist(err) {
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
 		log.Printf("held peer message: %s: remove %s: %v (left for the next start)", name, id, err)
 	}
-	return err == nil
+	return err == nil, err
 }
 
 func claimHeldDrop(name string, hp *heldPeer) bool {
@@ -261,7 +269,8 @@ func claimHeldDrop(name string, hp *heldPeer) bool {
 	if err == nil && json.Unmarshal(b, &current) == nil && current.ID == hp.ID {
 		*hp = current
 	}
-	return claimHeldLocked(name, hp.ID)
+	claimed, _ := claimHeldLocked(name, hp.ID)
+	return claimed
 }
 
 // heldOriginField is the origin as stored: empty for a peer message, the spelling every
@@ -416,12 +425,23 @@ func heldQueueItem(hp heldPeer) QueueItem {
 }
 
 // RemoveDurableInput claims a cancelled item without starting the runtime.
-func RemoveDurableInput(name, id string) (QueueItem, error) {
+func RemoveDurableInput(name, id string, ledger *MsgLedger) (QueueItem, error) {
 	for _, hp := range loadHeld(name) {
-		if hp.ID == id && !hp.steering && claimHeld(name, id) {
+		if hp.ID != id || hp.steering {
+			continue
+		}
+		claimed, err := takeHeld(name, id)
+		if err != nil {
+			return QueueItem{}, ErrQueueStorage
+		}
+		if claimed {
+			if ledger != nil {
+				ledger.SeenOrRecord(name, id)
+			}
 			reportDropped(heldDropOf(name, hp, DropRemoved))
 			return heldQueueItem(hp), nil
 		}
+		break
 	}
 	return QueueItem{}, ErrNotQueued
 }

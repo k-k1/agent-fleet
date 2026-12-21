@@ -517,9 +517,10 @@ func (h *threadHandle) settleDisconnectedStartLocked() {
 // A stop can abandon it once the original host can no longer start it. Caller holds h.mu.
 func (h *threadHandle) holdUnconfirmedStartLocked(t *agents.Taken, id string, hostGone bool) {
 	if hostGone && h.tq().StopPending() {
-		h.tq().DiscardUnconfirmedStart(t, nil)
-		h.unconfirmed = nil
-		return
+		if _, err := h.tq().DiscardUnconfirmedStart(t, nil); err == nil {
+			h.unconfirmed = nil
+			return
+		}
 	}
 	if h.unconfirmed == nil {
 		h.unconfirmed = &agents.UnconfirmedStart{SessionID: h.sid, CommandID: id}
@@ -1680,8 +1681,13 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	pending := out.Head == agents.HeadStopPending
 	stoppedUnconfirmed := pending && h.unconfirmed != nil && h.starting == "" && (!running || out.Result.Stop != agents.StopFirst)
 	if stoppedUnconfirmed {
-		out.Result.Discard = h.tq().DiscardUnconfirmedStart(h.tq().Head(), out.Result.Discard)
-		h.unconfirmed = nil
+		var err error
+		out.Result.Discard, err = h.tq().DiscardUnconfirmedStart(h.tq().Head(), out.Result.Discard)
+		out.Err = errors.Join(out.Err, err)
+		stoppedUnconfirmed = err == nil
+		if stoppedUnconfirmed {
+			h.unconfirmed = nil
+		}
 	}
 	if pending && running && out.Result.Stop == agents.StopFirst {
 		// The head is waiting behind the running turn. Holding it lifts the pending stop
@@ -1704,16 +1710,16 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 		if stoppedUnconfirmed {
 			go h.pump()
 		}
-		return out.Result, nil
+		return out.Result, out.Err
 	}
 	if pending && !running {
 		// The head's turn/start is out and no turn exists yet: a bare turn/interrupt would find
 		// nothing to stop. turn/started delivers it.
-		return out.Result, nil
+		return out.Result, out.Err
 	}
 	// Everything else stops the turn that runs: the head's own, or one this handle did not start
 	// (taken over, or the one the host queued the head behind).
-	return out.Result, h.interruptTurn(turnID)
+	return out.Result, errors.Join(out.Err, h.interruptTurn(turnID))
 }
 
 // interruptTurn sends turn/interrupt, for turnID when known.

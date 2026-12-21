@@ -3,6 +3,8 @@ package agents
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -21,6 +23,66 @@ func newQ(t *testing.T, at LedgerPoint) *TurnQueue {
 	q := NewTurnQueue("tq", NewMsgLedger("tq-ledger"), at)
 	q.now = func() time.Time { return time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC) }
 	return q
+}
+
+func TestDurableCancellationKeepsAnInputWhenUnlinkFails(t *testing.T) {
+	for _, discard := range []bool{false, true} {
+		t.Run(fmt.Sprintf("discard=%t", discard), func(t *testing.T) {
+			q := newQ(t, LedgerAtTake)
+			q.PersistAllInputs()
+			id, _ := q.Accept(member("cm_durable"))
+			path := heldFile(q.name, id)
+			original := filepath.Join(t.TempDir(), "input.json")
+			if err := os.Rename(path, original); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(path, "kept"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if discard {
+				out := q.Interrupt(InterruptOpts{DiscardQueue: true}, false)
+				if !errors.Is(out.Err, ErrQueueStorage) || out.Result.Discard != nil {
+					t.Fatalf("discard was acknowledged before unlink: %+v", out)
+				}
+			} else if _, err := q.Remove(id); !errors.Is(err, ErrQueueStorage) {
+				t.Fatalf("remove error = %v", err)
+			}
+			if items := q.Items(); len(items) != 1 || items[0].ID != id {
+				t.Fatalf("failed cancellation lost the queued input: %+v", items)
+			}
+			if err := os.Remove(filepath.Join(path, "kept")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(original, path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.Remove(id); err != nil || HeldWaiting(q.name, id) || len(q.Items()) != 0 {
+				t.Fatalf("retry did not remove input from memory and disk: %v", err)
+			}
+		})
+	}
+}
+
+func TestDurableStopCancelsCommittedButUnwrittenInput(t *testing.T) {
+	q := newQ(t, LedgerAtTake)
+	q.PersistAllInputs()
+	id, _ := q.Accept(member("cm_durable"))
+	head := q.Take()
+	if !q.CommitDurableStart(head, &UnconfirmedStart{SessionID: "pi", CommandID: id}) {
+		t.Fatal("could not take the durable input")
+	}
+	if out := q.Interrupt(InterruptOpts{}, true); out.Head != HeadStopPending || out.Err != nil {
+		t.Fatalf("stop did not reach the committed input: %+v", out)
+	}
+	if q.RequeueDurableStart(head) || HeldWaiting(q.name, id) || len(q.Items()) != 0 {
+		t.Fatal("stopped input could be dispatched after a restart")
+	}
 }
 
 // running takes the head and walks it to received, as a pump whose turn has started would.

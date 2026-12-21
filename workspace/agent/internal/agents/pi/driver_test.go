@@ -2,6 +2,7 @@ package pi
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -223,6 +225,54 @@ func TestPiDispatchSerializesTheKeyUpdateWithThePipeWrite(t *testing.T) {
 	writeErr := <-finished
 	if changed || err == nil || writeErr != nil || !attempt.attempted {
 		t.Fatalf("key update overlapped the pipe write: changed=%v update=%v dispatch=%v", changed, err, writeErr)
+	}
+}
+
+func TestPiPolicyChangeAfterSavingAnInputPreventsTheWrite(t *testing.T) {
+	d, m := managedPiFixture(t)
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.mu.Lock()
+	h.q.Accept(agents.TurnInput{Prompt: "held until allowed", Origin: agents.Origin{Kind: agents.OriginMember}})
+	head, child := h.q.Take(), h.child
+	h.mu.Unlock()
+	if head == nil {
+		t.Fatal("fixture did not take the queued input")
+	}
+
+	store := routepolicy.Open(filepath.Join(t.TempDir(), "policy.json"), "")
+	routepolicy.WaitListeners()
+	old := routepolicy.Active
+	t.Cleanup(func() {
+		routepolicy.WaitListeners()
+		routepolicy.Active = old
+	})
+	routepolicy.Active = func() *routepolicy.Store {
+		items := agents.DurableQueueItems(m.Name)
+		if len(items) != 1 || items[0].State != agents.EntryUnconfirmed {
+			t.Fatalf("policy was checked before the durable handoff: %+v", items)
+		}
+		if _, err := store.Accept(routepolicy.Policy{Revision: 1, Restricted: true}); err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	attempt := promptAttempt{start: agents.UnconfirmedStart{SessionID: child.conversation.ID, CommandID: head.ID()}}
+	err = h.dispatch(t.Context(), child, head, &attempt, func() (bool, error) {
+		t.Error("Pi pipe was written after the route was forbidden")
+		return true, nil
+	})
+	if !errors.Is(err, routepolicy.ErrCancelled) || attempt.attempted {
+		t.Fatalf("dispatch = %v, attempted=%v", err, attempt.attempted)
+	}
+	h.mu.Lock()
+	requeued := h.q.RequeueDurableStart(head)
+	h.mu.Unlock()
+	if items := agents.DurableQueueItems(m.Name); !requeued || len(items) != 1 || items[0].State != agents.EntryQueued {
+		t.Fatalf("unwritten input was not preserved: %+v", items)
 	}
 }
 

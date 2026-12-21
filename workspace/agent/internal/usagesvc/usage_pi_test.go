@@ -75,11 +75,13 @@ func TestPiGeminiUsageWritesBoundLedgerRows(t *testing.T) {
 }
 
 func TestPiUpgradesPositionalUsageWithoutRecounting(t *testing.T) {
-	t.Run("saved watermark", func(t *testing.T) { testPiUsageUpgrade(t, true) })
-	t.Run("append survived before watermark", func(t *testing.T) { testPiUsageUpgrade(t, false) })
+	t.Run("saved watermark", func(t *testing.T) { testPiUsageUpgrade(t, true, false) })
+	t.Run("append survived before watermark", func(t *testing.T) { testPiUsageUpgrade(t, false, false) })
+	t.Run("pruned with saved watermark", func(t *testing.T) { testPiUsageUpgrade(t, true, true) })
+	t.Run("pruned with rollup only", func(t *testing.T) { testPiUsageUpgrade(t, false, true) })
 }
 
-func testPiUsageUpgrade(t *testing.T, savedWatermark bool) {
+func testPiUsageUpgrade(t *testing.T, savedWatermark, pruned bool) {
 	t.Helper()
 	UseIsolatedUsageDir(t)
 	m := session.Meta{Name: "pi-upgrade", Dir: t.TempDir(), Kind: session.KindPi, Driver: session.DriverManaged,
@@ -112,6 +114,21 @@ func testPiUsageUpgrade(t *testing.T, savedWatermark bool) {
 	if !savedWatermark {
 		st = readUsageFoldState()
 	}
+	if pruned {
+		day := daysAgo(1)
+		raw := filepath.Join(usagex.RawDir(), usagex.RawDays()[0]+".jsonl")
+		closed := filepath.Join(usagex.RawDir(), day+".jsonl")
+		if err := os.Rename(raw, closed); err != nil {
+			t.Fatal(err)
+		}
+		ensureUsageRollups()
+		if rolled := readUsageRollupState().Folded[usageRefKey(m.Name)]; rolled.Idx != 1 {
+			t.Fatalf("old positional charge was not rolled up: %+v", rolled)
+		}
+		if err := os.Remove(closed); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(path, []byte(first+later), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +139,13 @@ func testPiUsageUpgrade(t *testing.T, savedWatermark bool) {
 		}
 	}
 	rows := usagex.ReadRows()
+	if pruned {
+		migration := st.Sessions[m.Name].PiLegacy
+		if migration == nil || !migration.Pending || len(rows) != 1 || rows[0].Key == "" || rows[0].Out != 4 {
+			t.Fatalf("pruned history was not held separately from new usage: migration=%+v, ledger=%+v", migration, rows)
+		}
+		return
+	}
 	if len(rows) != 2 || rows[0].Key != "" || rows[0].Out != 3 || rows[1].Key == "" || rows[1].Out != 4 {
 		t.Fatalf("upgrade rewrote billed usage: %+v", rows)
 	}

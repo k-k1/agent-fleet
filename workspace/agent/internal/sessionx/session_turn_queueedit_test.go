@@ -77,4 +77,7 @@ func TestQueueEditRemovesStoredPiInputWhileStopped(t *testing.T) {
 	if agents.HeldCount(name) != 0 || agents.ManagedChildRunning(name) {
 		t.Fatal("removing the input kept its spool file or started Pi")
 	}
+	if !agents.NewMsgLedger("pi-msgledger").Seen(name, "cm_pi") {
+		t.Fatal("the stopped input can still be submitted with its cancelled ID")
+	}
 }

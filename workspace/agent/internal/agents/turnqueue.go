@@ -141,11 +141,15 @@ const (
 type InterruptOutcome struct {
 	Result InterruptResult
 	Head   HeadAction
+	Err    error
 }
 
 // ErrAlreadyStarted is Remove's answer for an entry that is committed or already with the
 // runtime (/turn remove → 409 already_started).
 var ErrAlreadyStarted = errors.New("already started")
+
+// ErrQueueStorage reports that an input could not be removed from durable storage.
+var ErrQueueStorage = errors.New("could not remove queued input from storage")
 
 // ErrNotQueued is Remove's answer for an id the queue does not hold (/turn remove → 404
 // not_queued).
@@ -304,6 +308,24 @@ func (q *TurnQueue) releaseInput(in TurnInput) bool {
 		return true
 	}
 	return claimHeld(q.name, in.ClientMessageID)
+}
+
+// cancelInput distinguishes a concurrent claim from a failed unlink. A failed
+// unlink leaves both the durable input and any live queue entry in place.
+func (q *TurnQueue) cancelInput(in TurnInput, reason string) (bool, error) {
+	if in.onDisk {
+		claimed, err := takeHeld(q.name, in.ClientMessageID)
+		if err != nil {
+			return false, ErrQueueStorage
+		}
+		if !claimed {
+			q.recordGone(in.ClientMessageID)
+			return false, nil
+		}
+	}
+	q.recordGone(in.ClientMessageID)
+	dropQueued(q.name, in, reason)
+	return true, nil
 }
 
 // AcceptRecorded queues input AcceptOutside has already recorded (codex: a native turn/steer
@@ -474,6 +496,13 @@ func (q *TurnQueue) RequeueDurableStart(t *Taken) bool {
 		q.Settle(t)
 		return false
 	}
+	if q.stopPending {
+		// No bytes were written. A pending stop must cancel the saved
+		// receipt before it can become eligible for delivery again.
+		q.cancelInput(t.In, DropStopped)
+		q.Settle(t)
+		return false
+	}
 	if t.phase == phaseCommitted && !replaceHeldStart(q.name, t.In, nil) {
 		return false
 	}
@@ -517,19 +546,26 @@ func (q *TurnQueue) RetryUnconfirmedStart(t *Taken) bool {
 
 // DiscardUnconfirmedStart keeps the prompt available after an explicit stop abandons the retry.
 // If the stop also discarded other inputs, return a single notice in queue order.
-func (q *TurnQueue) DiscardUnconfirmedStart(t *Taken, discard *Discard) *Discard {
+func (q *TurnQueue) DiscardUnconfirmedStart(t *Taken, discard *Discard) (*Discard, error) {
 	if t == nil || t != q.head {
-		return discard
+		return discard, nil
+	}
+	claimed, err := q.cancelInput(t.In, DropDeliveryUnconfirmed)
+	if err != nil {
+		return discard, err
 	}
 	q.Settle(t)
-	if discard == nil {
-		return q.keepDiscard(DiscardUnconfirmed, []TurnInput{t.In})
+	if !claimed {
+		return discard, nil
 	}
-	item := q.discardItem(t.In, DropDeliveryUnconfirmed)
+	item := itemOf(t.In, "")
+	if discard == nil {
+		return q.rememberDiscard(DiscardUnconfirmed, []QueueItem{item}), nil
+	}
 	discard.Reason = DiscardUnconfirmed
 	discard.Items = append([]QueueItem{item}, discard.Items...)
 	q.discards[len(q.discards)-1] = *discard
-	return discard
+	return discard, nil
 }
 
 // Received records that the runtime holds t. It returns true when a stop is pending for t: the
@@ -592,20 +628,21 @@ func (q *TurnQueue) Interrupt(opts InterruptOpts, busy bool) InterruptOutcome {
 	var out InterruptOutcome
 	if !second {
 		out.Result.Stop = StopFirst
-		var stopped *TurnInput
-		if h := q.head; h != nil && h.phase == phaseTaken && !h.held {
-			in := h.In
-			stopped = &in
-		}
-		out.Head = q.stopHead(false)
-		if out.Head == HeadNone && !busy && len(q.queue) > 0 && q.queue[0].ClientMessageID != q.steering {
-			in := q.queue[0]
-			stopped = &in
+		h := q.head
+		switch {
+		case h != nil && h.phase == phaseTaken && !h.held:
+			if !q.cancelForStop(&out, h.In, DiscardFirstStop) {
+				return out
+			}
+			out.Head = q.stopHead(false)
+		case h == nil && !busy && len(q.queue) > 0 && q.queue[0].ClientMessageID != q.steering:
+			if !q.cancelForStop(&out, q.queue[0], DiscardFirstStop) {
+				return out
+			}
 			q.queue = q.queue[1:]
 			out.Head = HeadCancelled
-		}
-		if stopped != nil {
-			out.Result.Discard = q.keepDiscard(DiscardFirstStop, []TurnInput{*stopped})
+		default:
+			out.Head = q.stopHead(false)
 		}
 		q.episode = len(q.queue) > 0 || out.Head == HeadKept
 		return out
@@ -615,40 +652,50 @@ func (q *TurnQueue) Interrupt(opts InterruptOpts, busy bool) InterruptOutcome {
 	if opts.DiscardQueue {
 		out.Result.Stop, reason = StopDiscard, DiscardQueue
 	}
-	var items []TurnInput
+	var items []QueueItem
 	if h := q.head; h != nil && h.phase == phaseTaken {
-		items = append(items, h.In)
-	}
-	out.Head = q.stopHead(true)
-	var reserved []TurnInput
-	for _, in := range q.queue {
-		if in.ClientMessageID == q.steering {
-			reserved = []TurnInput{in}
-		} else {
-			items = append(items, in)
+		claimed, err := q.cancelInput(h.In, DropDiscarded)
+		out.Err = err
+		if claimed {
+			items = append(items, itemOf(h.In, ""))
 		}
 	}
-	q.queue = reserved
-	q.episode = false
-	if len(items) > 0 {
-		out.Result.Discard = q.keepDiscard(reason, items)
+	if out.Err == nil {
+		out.Head = q.stopHead(true)
 	}
+	kept := q.queue[:0]
+	for _, in := range q.queue {
+		if in.ClientMessageID == q.steering {
+			kept = append(kept, in)
+			continue
+		}
+		claimed, err := q.cancelInput(in, DropDiscarded)
+		if err != nil {
+			out.Err = err
+			kept = append(kept, in)
+		} else if claimed {
+			items = append(items, itemOf(in, ""))
+		}
+	}
+	q.queue = kept
+	q.episode = false
+	out.Result.Discard = q.rememberDiscard(reason, items)
 	return out
 }
 
-// keepDiscard records a discard for return (decision 4), keeping the last maxDiscards. A held
-// input's file goes with it, so a restart does not bring back what the member discarded, and an
-// operator or scheduled prompt is reported as not run.
-func (q *TurnQueue) keepDiscard(reason string, ins []TurnInput) *Discard {
-	drop := DropDiscarded
-	if reason == DiscardFirstStop {
-		drop = DropStopped
-	} else if reason == DiscardUnconfirmed {
-		drop = DropDeliveryUnconfirmed
+func (q *TurnQueue) cancelForStop(out *InterruptOutcome, in TurnInput, reason string) bool {
+	claimed, err := q.cancelInput(in, DropStopped)
+	out.Err = err
+	if claimed {
+		out.Result.Discard = q.rememberDiscard(reason, []QueueItem{itemOf(in, "")})
 	}
-	items := make([]QueueItem, 0, len(ins))
-	for _, in := range ins {
-		items = append(items, q.discardItem(in, drop))
+	return err == nil
+}
+
+// rememberDiscard keeps the last maxDiscards notices for inputs already cancelled.
+func (q *TurnQueue) rememberDiscard(reason string, items []QueueItem) *Discard {
+	if len(items) == 0 {
+		return nil
 	}
 	d := Discard{ID: mintID("dsc_"), At: q.now().Format(time.RFC3339), Reason: reason, Items: items}
 	q.discards = append(q.discards, d)
@@ -658,19 +705,12 @@ func (q *TurnQueue) keepDiscard(reason string, ins []TurnInput) *Discard {
 	return &d
 }
 
-func (q *TurnQueue) discardItem(in TurnInput, reason string) QueueItem {
-	q.recordGone(in.ClientMessageID)
-	if q.releaseInput(in) {
-		dropQueued(q.name, in, reason)
-	}
-	return itemOf(in, "")
-}
-
 // recordGone marks a discarded or removed id as seen on LedgerAtTake, where Take never got to
 // record it. Without it a retry under the same ClientMessageID would run on copilot, cursor,
 // kiro and lcpp and be dropped on codex, opencode and muse; now it is dropped everywhere. What
 // the member puts back and sends again goes out under a new id.
 func (q *TurnQueue) recordGone(id string) {
+	delete(q.recorded, id)
 	if q.at == LedgerAtTake && q.ledger != nil {
 		q.ledger.SeenOrRecord(q.name, id)
 	}
@@ -709,22 +749,28 @@ func (q *TurnQueue) Remove(id string) (QueueItem, error) {
 		if h.phase != phaseTaken {
 			return QueueItem{}, ErrAlreadyStarted
 		}
+		claimed, err := q.cancelInput(h.In, DropRemoved)
+		if err != nil {
+			return QueueItem{}, err
+		}
 		q.head = nil
 		q.dropQueued(id)
 		q.maybeEndEpisode()
-		q.recordGone(id)
-		if q.releaseInput(h.In) {
-			dropQueued(q.name, h.In, DropRemoved)
+		if !claimed {
+			return QueueItem{}, ErrNotQueued
 		}
 		return itemOf(h.In, ""), nil
 	}
 	for _, in := range q.queue {
 		if in.ClientMessageID == id {
+			claimed, err := q.cancelInput(in, DropRemoved)
+			if err != nil {
+				return QueueItem{}, err
+			}
 			q.dropQueued(id)
 			q.maybeEndEpisode()
-			q.recordGone(id)
-			if q.releaseInput(in) {
-				dropQueued(q.name, in, DropRemoved)
+			if !claimed {
+				return QueueItem{}, ErrNotQueued
 			}
 			return itemOf(in, ""), nil
 		}
