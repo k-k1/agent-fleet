@@ -75,8 +75,8 @@ func TestPiSigninRelayWaitsForAgentCallbackBudget(t *testing.T) {
 		{"/api/mcp-elicitations/answer", detachedAnswerBudget},
 	} {
 		r := httptest.NewRequest(http.MethodPost, tc.path, nil)
-		relay, found := relayFor(r)
-		if !found || relay.detachedBudget() != tc.want {
+		relay, _ := relayFor(r)
+		if relay.detachedBudget() != tc.want || auditKeepsAnswer(r) != (tc.want > 0) {
 			t.Errorf("%s: detached budget %v, want %v", tc.path, relay.detachedBudget(), tc.want)
 		}
 	}
