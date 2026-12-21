@@ -307,6 +307,7 @@ export const mirror = {
   "mirror.queued_steer_refused": "Codex がレポートを受け付けなかったため、通常どおりキューから送信されます。",
   "mirror.queued_steer_parked": "Codex がレポートを受け付けず、キューにも戻せませんでした。「キューに戻す」からやり直せます。",
   "mirror.queued_report_declined": "Codex が受け付けませんでした",
+  "mirror.queued_prompt_declined": "Pi がターンの開始前に入力を拒否しました",
   "mirror.queued_report_requeue": "キューに戻す",
   "mirror.queued_report_requeued": "レポートをキューに戻しました。順番が来ると送信されます。",
   "mirror.queued_report_requeue_failed": "レポートをキューに戻せなかったため、引き続き保留しています。",

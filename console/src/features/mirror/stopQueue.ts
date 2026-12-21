@@ -37,7 +37,8 @@ export const actionable = (item: QueueItem | undefined): item is QueueItem => !!
 
 /** restorable says whether a bubble may also offer "back to the input box": a still-queued
  *  entry the member wrote (decision 4). Removing is open to every origin. */
-export const restorable = (item: QueueItem | undefined): boolean => actionable(item) && isMemberOrigin(item.origin);
+export const restorable = (item: QueueItem | undefined): boolean =>
+  !!item && (item.state === "queued" || (item.state === "declined" && item.reason === "prompt_declined")) && isMemberOrigin(item.origin);
 
 /** injectionSource maps a queued entry's origin onto Turn.source, so a queued peer or
  *  schedule input wears the same badge it will wear once it runs. The member's own input

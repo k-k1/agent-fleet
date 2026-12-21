@@ -565,6 +565,7 @@ export interface QueueItem {
   origin?: TurnOrigin;
   state?: QueueState;
   steerTurnId?: string;
+  reason?: string;
 }
 
 /** A peer message waiting for the member to answer the session's question, plan or
@@ -725,6 +726,7 @@ function parseQueueItem(v: unknown): QueueItem | null {
   if (o.state === "queued" || o.state === "committed" || o.state === "sent" ||
       o.state === "steering" || o.state === "unconfirmed" || o.state === "declined") item.state = o.state;
   if (typeof o.steerTurnId === "string" && o.steerTurnId) item.steerTurnId = o.steerTurnId;
+  if (typeof o.reason === "string" && o.reason) item.reason = o.reason;
   return item;
 }
 

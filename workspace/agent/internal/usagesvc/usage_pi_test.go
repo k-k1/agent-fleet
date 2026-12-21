@@ -9,6 +9,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
@@ -70,5 +71,58 @@ func TestPiGeminiUsageWritesBoundLedgerRows(t *testing.T) {
 	rows = usagex.ReadRows()
 	if len(rows) != 3 || rows[2].Out != 9 {
 		t.Fatalf("repair repeated usage or lost the recovered row: %+v", rows)
+	}
+}
+
+func TestPiUpgradesPositionalUsageWithoutRecounting(t *testing.T) {
+	t.Run("saved watermark", func(t *testing.T) { testPiUsageUpgrade(t, true) })
+	t.Run("append survived before watermark", func(t *testing.T) { testPiUsageUpgrade(t, false) })
+}
+
+func testPiUsageUpgrade(t *testing.T, savedWatermark bool) {
+	t.Helper()
+	UseIsolatedUsageDir(t)
+	m := session.Meta{Name: "pi-upgrade", Dir: t.TempDir(), Kind: session.KindPi, Driver: session.DriverManaged,
+		Model: "google/gemini-4-hydrogen"}
+	dir := filepath.Join(paths.AgentStateDir(), "pi-sessions", session.UUID(m.Dir, m.Name))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const manifest = `{"identity":{"id":"conversation","file":"native.jsonl"},"route":{"route":"gemini-api","connection":"fixture"},"model":"google/gemini-4-hydrogen"}`
+	const first = `{"type":"session","id":"conversation"}
+{"type":"usage","id":"prior","timestamp":"2026-12-21T00:00:00Z","provider":"google","model":"gemini-4-hydrogen","usage":{"input":12,"output":3}}
+`
+	const later = `{"type":"usage","id":"new","timestamp":"2026-12-21T00:00:01Z","provider":"google","model":"gemini-4-hydrogen","usage":{"input":11,"output":4}}
+`
+	path := filepath.Join(dir, "native.jsonl")
+	if err := os.WriteFile(filepath.Join(dir, "conversation.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(first), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := sessionx.UsageTurns(m)
+	for i := range legacy {
+		legacy[i].UsageKey = ""
+	}
+	st := readUsageFoldState()
+	if n, err := foldSessionUsageWithTurns(m, &st, legacy, false); err != nil || n != 1 {
+		t.Fatalf("write the positional ledger: rows=%d, err=%v", n, err)
+	}
+	if !savedWatermark {
+		st = readUsageFoldState()
+	}
+	if err := os.WriteFile(path, []byte(first+later), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{1, 0} {
+		n, _, err := foldSessionUsageLocked(m, &st, false)
+		if err != nil || n != want {
+			t.Fatalf("fold after upgrade: rows=%d, want %d, err=%v", n, want, err)
+		}
+	}
+	rows := usagex.ReadRows()
+	if len(rows) != 2 || rows[0].Key != "" || rows[0].Out != 3 || rows[1].Key == "" || rows[1].Out != 4 {
+		t.Fatalf("upgrade rewrote billed usage: %+v", rows)
 	}
 }

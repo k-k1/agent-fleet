@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"time"
 )
 
 const maxRPCLine = 16 << 20
@@ -40,6 +41,8 @@ func (e *rpcRefusal) Error() string { return fmt.Sprintf("pi RPC %s: %s", e.comm
 type rpcWrite struct {
 	ctx     context.Context
 	request rpcRequest
+	guard   func(func() (bool, error)) error
+	failed  chan error
 }
 
 // rpcClient speaks pi's stdio JSONL protocol. In particular, pi emits
@@ -73,6 +76,10 @@ func newRPCClient(stdin io.WriteCloser, stdout io.ReadCloser, onEvent func(strin
 }
 
 func (c *rpcClient) call(ctx context.Context, command rpcCommand, dst any) error {
+	return c.callGuarded(ctx, command, dst, nil)
+}
+
+func (c *rpcClient) callGuarded(ctx context.Context, command rpcCommand, dst any, guard func(func() (bool, error)) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -93,8 +100,9 @@ func (c *rpcClient) call(ctx context.Context, command rpcCommand, dst any) error
 		c.mu.Unlock()
 	}()
 
+	failed := make(chan error, 1)
 	select {
-	case c.writes <- rpcWrite{ctx: ctx, request: rpcRequest{ID: id, rpcCommand: command}}:
+	case c.writes <- rpcWrite{ctx: ctx, request: rpcRequest{ID: id, rpcCommand: command}, guard: guard, failed: failed}:
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.done:
@@ -104,6 +112,8 @@ func (c *rpcClient) call(ctx context.Context, command rpcCommand, dst any) error
 	select {
 	case res := <-reply:
 		return res.decode(command.Type, dst)
+	case err := <-failed:
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.done:
@@ -174,11 +184,37 @@ func (c *rpcClient) writeLoop() {
 		case <-c.done:
 			return
 		case w := <-c.writes:
-			if w.ctx.Err() != nil {
-				continue
+			write := func() (bool, error) {
+				if err := w.ctx.Err(); err != nil {
+					return false, err
+				}
+				if w.guard != nil {
+					// A provider key update must be able to take the shared
+					// lock even if Pi stops reading its input pipe.
+					pipe, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error })
+					if !ok {
+						return false, fmt.Errorf("pi input pipe does not support a write deadline")
+					}
+					deadline := time.Now().Add(2 * time.Second)
+					if limit, ok := w.ctx.Deadline(); ok && limit.Before(deadline) {
+						deadline = limit
+					}
+					if err := pipe.SetWriteDeadline(deadline); err != nil {
+						return false, err
+					}
+					defer pipe.SetWriteDeadline(time.Time{})
+				}
+				if err := enc.Encode(w.request); err != nil {
+					return true, fmt.Errorf("write pi RPC: %w", err)
+				}
+				return true, nil
 			}
-			if err := enc.Encode(w.request); err != nil {
-				c.closeWithError(fmt.Errorf("write pi RPC: %w", err))
+			if w.guard != nil {
+				if err := w.guard(write); err != nil {
+					w.failed <- err
+				}
+			} else if attempted, err := write(); attempted && err != nil {
+				c.closeWithError(err)
 				return
 			}
 		}

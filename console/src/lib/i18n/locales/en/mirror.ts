@@ -284,6 +284,7 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.queued_steer_refused": "Codex declined the report. It stayed in the queue for normal delivery.",
   "mirror.queued_steer_parked": "Codex declined the report, and it could not return to the queue. Use Requeue report to try again.",
   "mirror.queued_report_declined": "Declined by Codex",
+  "mirror.queued_prompt_declined": "Pi declined the prompt before starting a turn",
   "mirror.queued_report_requeue": "Requeue report",
   "mirror.queued_report_requeued": "The report is back in the queue for normal delivery.",
   "mirror.queued_report_requeue_failed": "The report is still on hold because it could not return to the queue.",

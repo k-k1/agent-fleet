@@ -354,8 +354,9 @@ type TranscriptData struct {
 	// QueuedItems is the driver-held queue with ids, origins and states (ADR 0105 decision
 	// 5), and Discards what stops discarded and the driver keeps for return (decision 4).
 	// Managed drivers only; the TUI routes leave both empty.
-	QueuedItems []QueueItem
-	Discards    []Discard
+	QueuedItems  []QueueItem
+	Discards     []Discard
+	DurableQueue bool // QueuedItems also applies while the child is stopped.
 	// Compacting reports the agent is compacting its conversation right now
 	// (opencode's in-flight compaction summary) — surfaced as the mirror's "compacting" badge.
 	Compacting bool

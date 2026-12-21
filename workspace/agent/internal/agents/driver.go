@@ -260,6 +260,11 @@ type LiveHandles interface {
 	LiveHandle(m session.Meta) (ThreadHandle, bool)
 }
 
+// DurableQueueRemover lets a session edit saved input without starting a child.
+type DurableQueueRemover interface {
+	RemoveDurableInput(m session.Meta, id string) (QueueItem, error)
+}
+
 // TerminalResponder is implemented by a driver that can answer a Terminal (CLI) slot's pending
 // Interaction by id through the runtime's own API instead of keys into the pane (the TUI follows
 // the answer). A slot it cannot reach that way returns ErrTerminalRespond, and the Console keeps

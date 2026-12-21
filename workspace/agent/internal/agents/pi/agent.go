@@ -62,10 +62,16 @@ func (agentImpl) PurgeSlot(m session.Meta, trashed []session.Meta) {
 
 func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
 	t, _ := openStore(m).readTurns(false)
+	t.DurableQueue = true
 	if h, ok := lifecycle.Get(m.Name); ok {
 		h.mu.Lock()
-		t.Queued, t.QueuedItems, t.Discards = h.q.Texts(), h.q.Items(), h.q.Discards()
+		t.QueuedItems, t.Discards = h.queueItemsLocked(), h.q.Discards()
 		h.mu.Unlock()
+	} else {
+		t.QueuedItems = agents.DurableQueueItems(m.Name)
+	}
+	for _, item := range t.QueuedItems {
+		t.Queued = append(t.Queued, item.Text)
 	}
 	return t, true
 }
@@ -148,9 +154,16 @@ func selectedKey(ctx context.Context, sel agents.RouteSelection) (memberAPIKey, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	_, variable := geminiAPI.provider()
 	stored, err := secrets.LoadContext(ctx)
-	if err != nil || strings.TrimSpace(stored.Opencode[variable]) == "" {
+	if err != nil {
+		return memberAPIKey{}, errors.New("Pi could not read the Gemini connection")
+	}
+	return keyFromStore(stored, sel)
+}
+
+func keyFromStore(stored *secrets.Data, sel agents.RouteSelection) (memberAPIKey, error) {
+	_, variable := geminiAPI.provider()
+	if strings.TrimSpace(stored.Opencode[variable]) == "" {
 		return memberAPIKey{}, &agents.RouteRefusal{
 			Status: http.StatusConflict, Code: routes.CodeRouteUnavailable, Message: "Add a Gemini API key in Settings → Connections",
 		}
@@ -162,7 +175,9 @@ func checkedKey(ctx context.Context, sel agents.RouteSelection, model string) (m
 	key, err := selectedKey(ctx, sel)
 	if err != nil {
 		var refusal *agents.RouteRefusal
-		errors.As(err, &refusal)
+		if !errors.As(err, &refusal) {
+			refusal = &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable, Message: err.Error()}
+		}
 		return memberAPIKey{}, sel, refusal
 	}
 	if model != geminiModel {

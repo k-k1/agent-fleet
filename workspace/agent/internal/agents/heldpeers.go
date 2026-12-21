@@ -36,6 +36,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,6 +56,9 @@ const unconfirmedStartExt = ".unconfirmed"
 const unconfirmedSteerExt = ".steering"
 
 var heldSeq atomic.Uint64
+
+// heldClaimMu serializes claims against in-place durable state changes.
+var heldClaimMu sync.Mutex
 
 // heldPeer is one held message on disk. The prompt is stored as JSON, so any text survives.
 // The pending-peer spool (pendingpeers.go) shares the format and adds Intent and BlockedOn.
@@ -176,6 +180,22 @@ func putHeld(name string, in TurnInput) bool {
 }
 
 func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
+	return writeHeldStart(name, in, start, start != nil)
+}
+
+func replaceHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
+	if !heldName(name) {
+		return false
+	}
+	heldClaimMu.Lock()
+	defer heldClaimMu.Unlock()
+	if _, err := os.Stat(heldFile(name, in.ClientMessageID)); err != nil {
+		return false
+	}
+	return writeHeldStart(name, in, start, false)
+}
+
+func writeHeldStart(name string, in TurnInput, start *UnconfirmedStart, separate bool) bool {
 	if !heldName(name) || in.ClientMessageID == "" {
 		return false
 	}
@@ -190,7 +210,7 @@ func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
 	})
 	if err == nil {
 		path := heldFile(name, in.ClientMessageID)
-		if start != nil {
+		if separate {
 			path += unconfirmedStartExt
 		}
 		err = writeFileAtomic(path, b)
@@ -212,6 +232,12 @@ func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
 // leaves the token in place, and treating it as a claim would let both sides act on it: the
 // input then neither runs nor is reported, and stays on disk for the next start to deliver.
 func claimHeld(name, id string) bool {
+	heldClaimMu.Lock()
+	defer heldClaimMu.Unlock()
+	return claimHeldLocked(name, id)
+}
+
+func claimHeldLocked(name, id string) bool {
 	if !heldName(name) || id == "" {
 		return true
 	}
@@ -224,6 +250,18 @@ func claimHeld(name, id string) bool {
 		log.Printf("held peer message: %s: remove %s: %v (left for the next start)", name, id, err)
 	}
 	return err == nil
+}
+
+func claimHeldDrop(name string, hp *heldPeer) bool {
+	heldClaimMu.Lock()
+	defer heldClaimMu.Unlock()
+	// An input may have crossed into dispatch since the folder was listed.
+	b, err := os.ReadFile(heldFile(name, hp.ID))
+	var current heldPeer
+	if err == nil && json.Unmarshal(b, &current) == nil && current.ID == hp.ID {
+		*hp = current
+	}
+	return claimHeldLocked(name, hp.ID)
 }
 
 // heldOriginField is the origin as stored: empty for a peer message, the spelling every
@@ -354,6 +392,50 @@ func loadSpoolFiles(sub, name, suffix string) []heldPeer {
 // HeldCount is the number of inputs held for session name.
 func HeldCount(name string) int { return len(loadHeld(name)) }
 
+// DurableQueueItems returns saved inputs even when their child is stopped.
+func DurableQueueItems(name string) []QueueItem {
+	var out []QueueItem
+	for _, hp := range loadHeld(name) {
+		if !hp.steering {
+			out = append(out, heldQueueItem(hp))
+		}
+	}
+	return out
+}
+
+func heldQueueItem(hp heldPeer) QueueItem {
+	item := QueueItem{ID: hp.ID, Text: hp.Prompt, Attachments: hp.Attachments,
+		Origin: Origin{Kind: hp.origin(), From: hp.From}, State: EntryQueued}
+	if hp.Unconfirmed != nil {
+		item.State, item.Reason = EntryUnconfirmed, "delivery_unconfirmed"
+		if hp.Unconfirmed.Refusal != "" {
+			item.State, item.Reason = EntryDeclined, hp.Unconfirmed.Refusal
+		}
+	}
+	return item
+}
+
+// RemoveDurableInput claims a cancelled item without starting the runtime.
+func RemoveDurableInput(name, id string) (QueueItem, error) {
+	for _, hp := range loadHeld(name) {
+		if hp.ID == id && !hp.steering && claimHeld(name, id) {
+			reportDropped(heldDropOf(name, hp, DropRemoved))
+			return heldQueueItem(hp), nil
+		}
+	}
+	return QueueItem{}, ErrNotQueued
+}
+
+// ResolveDurableStarts removes only uncertain inputs the runtime's transcript
+// proves it received. A refused or unproven input stays visible for removal.
+func ResolveDurableStarts(name string, received func(string, UnconfirmedStart) bool) {
+	for _, hp := range loadHeld(name) {
+		if start := hp.Unconfirmed; start != nil && start.Refusal == "" && received(hp.Prompt, *start) {
+			claimHeld(name, hp.ID)
+		}
+	}
+}
+
 // DropHeld discards session name's held inputs (archive, trash, a switch to Terminal), one of
 // the Drop* reasons. A peer message's drop is logged; an operator or scheduled prompt's is
 // reported (OnHeldDropped).
@@ -366,7 +448,7 @@ func DropHeld(name, reason string) {
 		if hp.steering {
 			claimed = os.Remove(heldFile(name, hp.ID)+unconfirmedSteerExt) == nil
 		} else {
-			claimed = claimHeld(name, hp.ID)
+			claimed = claimHeldDrop(name, &hp)
 		}
 		if !claimed {
 			continue // handed to the runtime meanwhile: it runs, and is not reported
@@ -409,7 +491,7 @@ func DropHeldOrigin(name, kind, reason string) {
 		return
 	}
 	for _, hp := range loadHeld(name) {
-		if hp.origin() != kind || !claimHeld(name, hp.ID) {
+		if hp.origin() != kind || !claimHeldDrop(name, &hp) {
 			continue
 		}
 		reportDropped(heldDropOf(name, hp, reason))
@@ -417,7 +499,7 @@ func DropHeldOrigin(name, kind, reason string) {
 }
 
 func heldDropOf(name string, hp heldPeer, reason string) HeldDrop {
-	if hp.Unconfirmed != nil {
+	if hp.Unconfirmed != nil && hp.Unconfirmed.Refusal == "" {
 		reason = DropDeliveryUnconfirmed
 	}
 	return HeldDrop{Session: name, ID: hp.ID, Instr: hp.Instr, Origin: hp.origin(), Schedule: hp.Schedule,

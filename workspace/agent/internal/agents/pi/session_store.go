@@ -87,6 +87,70 @@ func (s sessionStore) markPersisted() error {
 	return s.save(record)
 }
 
+func (s sessionStore) historyOffset(identity conversation) (int64, error) {
+	record, err := s.load()
+	if err != nil {
+		return 0, err
+	}
+	if record.Identity != identity {
+		return 0, errors.New("pi conversation identity changed")
+	}
+	f, err := s.openNative(identity)
+	if errors.Is(err, os.ErrNotExist) && !record.Persisted {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}
+
+// received uses the first user row appended after dispatch. Pi does not
+// persist the RPC ID, so a changed identity or unreadable suffix is no proof.
+func (s sessionStore) received(prompt string, start agents.UnconfirmedStart) bool {
+	record, err := s.load()
+	if err != nil || record.Identity.ID != start.SessionID || start.HistoryOffset < 0 {
+		return false
+	}
+	f, err := s.openNative(record.Identity)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var header sessionUsageLine
+	if err := json.NewDecoder(f).Decode(&header); err != nil || header.Type != "session" || header.ID != start.SessionID {
+		return false
+	}
+	if start.HistoryOffset > 0 {
+		var boundary [1]byte
+		if _, err := f.ReadAt(boundary[:], start.HistoryOffset-1); err != nil || boundary[0] != '\n' {
+			return false
+		}
+	}
+	if _, err := f.Seek(start.HistoryOffset, io.SeekStart); err != nil {
+		return false
+	}
+	match := errors.New("pi recorded the input")
+	mismatch := errors.New("the next pi user input differs")
+	corrupt := false
+	err = scanSession(f, func(_ int, entry sessionUsageLine) error {
+		if entry.Type == "message" && entry.Message.Role == "user" {
+			text, _ := readContent(entry.Message.Content)
+			if text == prompt {
+				return match
+			}
+			return mismatch
+		}
+		return nil
+	}, func(int) { corrupt = true })
+	return err == match && !corrupt
+}
+
 func (s sessionStore) readTurns(accounting bool) (agents.TranscriptData, error) {
 	record, err := s.load()
 	if err != nil {

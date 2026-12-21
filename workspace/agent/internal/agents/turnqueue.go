@@ -72,6 +72,7 @@ type QueueItem struct {
 	Origin      Origin     `json:"origin"`
 	State       EntryState `json:"state,omitempty"` // empty inside a Discard and a removal
 	SteerTurnID string     `json:"steerTurnId,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
 }
 
 // Discard reasons.
@@ -172,8 +173,10 @@ func (t *Taken) ID() string { return t.In.ClientMessageID }
 
 // UnconfirmedStart identifies a runtime command that may have received a committed input.
 type UnconfirmedStart struct {
-	SessionID string `json:"sessionId"`
-	CommandID string `json:"commandId"`
+	SessionID     string `json:"sessionId"`
+	CommandID     string `json:"commandId"`
+	HistoryOffset int64  `json:"historyOffset,omitempty"`
+	Refusal       string `json:"refusal,omitempty"`
 }
 
 // TurnQueue: see the file comment. The zero value is not usable; use NewTurnQueue.
@@ -440,6 +443,41 @@ func (q *TurnQueue) SaveUnconfirmedStart(t *Taken, start *UnconfirmedStart) {
 	if t != nil && t == q.head {
 		t.In.onDisk = putHeldStart(q.name, t.In, start)
 	}
+}
+
+// CommitDurableStart changes the queued file into a receipt candidate in one
+// rename. A crash must leave either the queued input or its receipt candidate.
+func (q *TurnQueue) CommitDurableStart(t *Taken, start *UnconfirmedStart) bool {
+	if t == nil || t != q.head || t.phase != phaseTaken || !q.persistAll || !t.In.onDisk {
+		return false
+	}
+	if !replaceHeldStart(q.name, t.In, start) {
+		return false
+	}
+	t.phase = phaseCommitted
+	return true
+}
+
+func (q *TurnQueue) RefuseDurableStart(t *Taken, start *UnconfirmedStart) {
+	if t == q.head {
+		replaceHeldStart(q.name, t.In, start)
+	}
+}
+
+// RequeueDurableStart restores the ordinary spool state when no bytes could
+// have been written. Once the write begins, only receipt or refusal can do so.
+func (q *TurnQueue) RequeueDurableStart(t *Taken) bool {
+	if t != q.head {
+		return false
+	}
+	if t.In.onDisk && !heldExists(q.name, t.ID()) {
+		q.Settle(t)
+		return false
+	}
+	if t.phase == phaseCommitted && !replaceHeldStart(q.name, t.In, nil) {
+		return false
+	}
+	return q.Requeue(t)
 }
 
 // RestoreUnconfirmedStart restores the interrupted handoff ahead of ordinary held inputs.

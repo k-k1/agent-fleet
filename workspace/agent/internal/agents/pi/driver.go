@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -77,10 +78,17 @@ func (d driver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 	})
 	h.launchMu.Lock()
 	err := h.ensureStarted(m, d.bin)
-	h.launchMu.Unlock()
 	if err != nil {
+		h.launchMu.Unlock()
 		return nil, err
 	}
+	h.mu.Lock()
+	if h.q.Head() == nil {
+		store := openStore(m)
+		agents.ResolveDurableStarts(m.Name, store.received)
+	}
+	h.mu.Unlock()
+	h.launchMu.Unlock()
 	agents.DeliverHeld(m.Name, h)
 	h.mu.Lock()
 	h.startPumpLocked()
@@ -357,6 +365,11 @@ func (h *threadHandle) startPumpLocked() {
 	if h.pumping || h.q.Len() == 0 || !h.availableLocked() {
 		return
 	}
+	for _, item := range agents.DurableQueueItems(h.meta.Name) {
+		if item.State == agents.EntryUnconfirmed {
+			return
+		}
+	}
 	h.pumping = true
 	h.pumpDone = make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -396,62 +409,99 @@ func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
 			lease.Release()
 			return
 		}
-		if !h.q.Commit(t) {
-			h.q.Settle(t)
-			h.mu.Unlock()
-			lease.Release()
-			continue
-		}
 		ctx, cancel := context.WithCancel(pumpCtx)
 		h.cancel = cancel
 		h.setState(agents.TurnStarting)
 		child, settled := h.child, h.settled
 		h.mu.Unlock()
-		h.run(ctx, child, settled, lease, t)
+		advance := h.run(ctx, child, settled, lease, t)
 		cancel()
+		if !advance {
+			return
+		}
 	}
 }
 
-func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken) {
+type promptAttempt struct {
+	start     agents.UnconfirmedStart
+	attempted bool // The pipe write began, so delivery may have happened.
+	refused   bool
+}
+
+func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken) bool {
 	sid := session.UUID(h.meta.Dir, h.meta.Name)
 	agents.MarkTurnStartingRun(sid, t.In)
 	ctx, policy := routepolicy.Track(ctx, child.route.Route)
 	defer policy.Done()
 	state := agents.TurnCancelled
-	if ctx.Err() == nil {
-		state = h.prompt(ctx, child, settled, lease, t, sid)
-		// No durable transcript is expected if the first prompt was refused or
-		// the process exited before recording it. The take ledger still blocks
-		// resending a command whose reply was lost.
-		if err := openStore(h.meta).markPersisted(); err != nil && !errors.Is(err, os.ErrNotExist) {
+	store := openStore(h.meta)
+	attempt := promptAttempt{start: agents.UnconfirmedStart{SessionID: child.conversation.ID, CommandID: t.ID()}}
+	if offset, err := store.historyOffset(child.conversation); err != nil {
+		state = agents.TurnFailed
+	} else if ctx.Err() == nil {
+		attempt.start.HistoryOffset = offset
+		state = h.prompt(ctx, child, settled, lease, t, sid, &attempt)
+		if err := store.markPersisted(); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("pi: record persisted conversation: %v", err)
 		}
 	}
 	lease.Release()
-	agents.MarkTurnEnd(sid, state)
 	h.mu.Lock()
+	advance := false
+	switch {
+	case !attempt.attempted:
+		h.q.RequeueDurableStart(t)
+	case attempt.refused:
+		attempt.start.Refusal = "prompt_declined"
+		h.q.RefuseDurableStart(t, &attempt.start)
+		advance = true
+	case state == agents.TurnCompleted || store.received(t.In.Prompt, attempt.start):
+		h.q.ResolveUnconfirmedStart(t)
+		advance = true
+	default:
+		state = agents.TurnUnknown
+	}
 	h.q.Settle(t)
 	h.cancel = nil
+	agents.MarkTurnEnd(sid, state)
+	if !advance {
+		h.pumping = false
+	}
 	h.setState(state)
 	h.mu.Unlock()
+	return advance
 }
 
-func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken, sid string) agents.TurnState {
-	// Once committed, finish the hand-off before sending abort so it
-	// cannot reach Pi before the prompt it is meant to cancel.
+func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken, sid string, attempt *promptAttempt) agents.TurnState {
+	// After writing the request, let the reply establish whether there is a
+	// turn to abort. The writer still checks cancellation before committing.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	var reply struct{ Disposition string }
-	err := child.rpc.call(sendCtx, rpcCommand{Type: "prompt", Message: &t.In.Prompt}, &reply)
+	err := child.rpc.callGuarded(sendCtx, rpcCommand{Type: "prompt", Message: &t.In.Prompt}, &reply,
+		func(write func() (bool, error)) error {
+			return h.dispatch(ctx, child, t, attempt, write)
+		})
+	h.mu.Lock()
+	attempted := attempt.attempted
+	revoked := h.revoked
+	h.mu.Unlock()
 	lease.Release()
 	var refused *rpcRefusal
 	if errors.As(err, &refused) {
+		attempt.refused = true
 		return agents.TurnFailed
+	}
+	if !attempted {
+		if revoked {
+			stopRevoked(child)
+		}
+		return agents.TurnCancelled
 	}
 	if err != nil || reply.Disposition != "started" {
 		// A lost or unexpected reply can leave work queued in the child.
 		_ = child.stop()
-		return agents.TurnAborted
+		return agents.TurnUnknown
 	}
 	agents.MarkTurnStartRun(sid, t.In)
 	h.mu.Lock()
@@ -473,6 +523,37 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 	}
 	abortChild(child, settled)
 	return agents.TurnCancelled
+}
+
+func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents.Taken, attempt *promptAttempt, write func() (bool, error)) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !h.availableLocked() || h.child != child || h.q.Head() != t {
+		return errors.New("Pi input was removed before dispatch")
+	}
+	lock, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return secrets.Inspect(lock, func(data *secrets.Data) error {
+		key, err := keyFromStore(data, child.route)
+		if err == nil {
+			_, err = key.bind(h.meta.Model, false)
+		}
+		if err != nil || !previewEnabled() {
+			h.revokeLocked()
+			return errors.New("Pi's bound Gemini key is no longer available")
+		}
+		if err := lock.Err(); err != nil {
+			return err
+		}
+		if !h.q.CommitDurableStart(t, &attempt.start) {
+			return errors.New("Pi could not preserve the input before dispatch")
+		}
+		attempt.attempted, err = write()
+		return err
+	})
 }
 
 func abortChild(child *piRuntime, settled <-chan agents.TurnState) {
@@ -506,7 +587,37 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.q.Remove(id)
+	item, err := h.q.Remove(id)
+	if errors.Is(err, agents.ErrNotQueued) {
+		item, err = agents.RemoveDurableInput(h.meta.Name, id)
+	}
+	if err == nil {
+		h.startPumpLocked()
+	}
+	return item, err
+}
+
+func (driver) RemoveDurableInput(m session.Meta, id string) (agents.QueueItem, error) {
+	handlesMu.Lock()
+	defer handlesMu.Unlock()
+	if h := handles[m.Name]; h != nil {
+		return h.RemoveQueued(id)
+	}
+	return agents.RemoveDurableInput(m.Name, id)
+}
+
+func (h *threadHandle) queueItemsLocked() []agents.QueueItem {
+	items := h.q.Items()
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		seen[item.ID] = true
+	}
+	for _, item := range agents.DurableQueueItems(h.meta.Name) {
+		if !seen[item.ID] {
+			items = append(items, item)
+		}
+	}
+	return items
 }
 
 func (h *threadHandle) DismissDiscard(id string) bool {

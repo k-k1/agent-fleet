@@ -553,12 +553,12 @@ function TranscriptTurnImpl({
         ) : turn.queued ? (
           <>
             {turn.queueSteerState === "unconfirmed" ? (
-              <span className="mt-pending mt-unconfirmed" title={tr("mirror.queued_steer_unconfirmed")} role="status">
+              <span className="mt-pending mt-unconfirmed" title={tr(turn.queueReason === "delivery_unconfirmed" ? "mirror.delivery_unconfirmed_hint" : "mirror.queued_steer_unconfirmed")} role="status">
                 <Icon name="warning" /> {tr("mirror.delivery_unconfirmed")}
               </span>
             ) : turn.queueSteerState === "declined" ? (
-              <span className="mt-pending" title={tr("mirror.queued_steer_parked")} role="status">
-                <Icon name="warning" /> {tr("mirror.queued_report_declined")}
+              <span className="mt-pending" title={tr(turn.queueReason === "prompt_declined" ? "mirror.queued_prompt_declined" : "mirror.queued_steer_parked")} role="status">
+                <Icon name="warning" /> {tr(turn.queueReason === "prompt_declined" ? "mirror.queued_prompt_declined" : "mirror.queued_report_declined")}
               </span>
             ) : turn.queueSteerState === "steering" ? (
               <span className="mt-pending" role="status">
@@ -571,7 +571,7 @@ function TranscriptTurnImpl({
             )}
             {isUser && turn.queueId && turn.queueActionable && caps.queue && (
               <span className="mt-queue-acts">
-                {turn.queueSteerState === "declined" && caps.queue.requeue && (
+                {turn.queueSteerState === "declined" && !turn.queueReason && caps.queue.requeue && (
                   <button
                     type="button"
                     className="ghost mt-queue-act mt-queue-requeue"

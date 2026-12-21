@@ -99,6 +99,7 @@ export interface Turn {
   queueRestorable?: boolean;
   queueSteerTurnId?: string;
   queueSteerState?: "steering" | "unconfirmed" | "declined";
+  queueReason?: string;
   source?: string; // user turn origin: "operator" = fleet-operator injected (docs/log/30 ②), else own input
   // peerFrom: the SESSION that sent a source==="peer" turn, when the Agent could name it.
   // Empty for AF's own peer sends, whose envelope already names the sender in the body; it is
@@ -186,6 +187,7 @@ export interface Group {
   queueRestorable?: boolean;
   queueSteerTurnId?: string;
   queueSteerState?: Turn["queueSteerState"];
+  queueReason?: string;
   source?: string; // user group origin: "operator" = fleet-operator injected (docs/log/30 ②)
   peerFrom?: string; // sender of a source==="peer" group when the Agent named it (Turn.peerFrom)
 }

@@ -336,10 +336,8 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 	writeTurnSent(w, meta.Name, req, true)
 }
 
-// handleQueueEdit applies remove and dismiss_discard (ADR 0105 decisions 4-5) to the live
-// handle only. A session whose runtime is down has no queue and no kept discards — both live in
-// the Agent's memory with the handle — so Resume would start a daemon or a host just to answer
-// "nothing there" to a stale bubble or notice in some tab.
+// handleQueueEdit applies remove and dismiss_discard (ADR 0105 decisions 4-5)
+// without resuming the runtime. A durable queue can also be edited while stopped.
 func handleQueueEdit(w http.ResponseWriter, d agents.Driver, meta session.Meta, req turnReq) {
 	if req.ID == "" {
 		httpx.WriteErr(w, http.StatusBadRequest, "missing_id", "id is required for "+req.Op)
@@ -358,7 +356,9 @@ func handleQueueEdit(w http.ResponseWriter, d agents.Driver, meta session.Meta, 
 	switch req.Op {
 	case "remove":
 		item, err := agents.QueueItem{}, agents.ErrNotQueued
-		if h != nil {
+		if durable, ok := d.(agents.DurableQueueRemover); ok {
+			item, err = durable.RemoveDurableInput(meta, req.ID)
+		} else if h != nil {
 			item, err = h.RemoveQueued(req.ID)
 		}
 		switch {

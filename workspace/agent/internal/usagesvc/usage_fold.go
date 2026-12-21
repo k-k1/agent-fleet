@@ -1034,9 +1034,8 @@ func recordsKeyedCosts(kind string) bool {
 }
 
 // foldSessionUsageWithTurns is the body with the transcript load split off, so idempotency
-// can be verified without a real transcript. The returned int is the number of rows
-// appended to the ledger; 0 means st was not modified, so the caller need not rewrite the
-// watermark.
+// can be verified without a real transcript. The count is the number of rows
+// appended to the ledger. A reconciliation can update the watermark on its own.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
@@ -1046,6 +1045,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
 	mark = rebaseCappedMark(m, mark, rows)
+	assigned := seedStableUsageKeys(m, &mark, turns, rows)
 	// Once per watermark: the keys stay, so every later reading covers them again, and moving
 	// Groups again would swallow a turn recorded no later than the newest one. A mark with no key
 	// yet has nothing from an earlier Agent; keys it gets from here on call for no renumbering.
@@ -1068,7 +1068,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
-		if len(covered) > 0 && mark.KeyedReconciled {
+		if assigned || len(covered) > 0 && mark.KeyedReconciled {
 			st.Sessions[m.Name] = mark // the renumbering must not run again on a later pass
 		}
 		// Includes the case where the transcript shrank (archive restore, a manual edit,
@@ -1120,6 +1120,49 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	st.Sessions[m.Name] = next
 	return len(out), nil
+}
+
+// seedStableUsageKeys accounts for calls the earlier Pi fold wrote with a
+// positional index. Compare the charged fields, not a prefix of today's
+// transcript, because replay can recover an older record in the middle.
+func seedStableUsageKeys(m session.Meta, mark *usageFoldMark, turns []transcript.Turn, rows []usageTurnRow) bool {
+	if m.Kind != session.KindPi || mark.KeyedReconciled ||
+		!slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.UsageKey != "" }) {
+		return false
+	}
+	type charge struct {
+		ts, model, route, billing, connection string
+		input, output, read, write            int
+		cost                                  float64
+	}
+	signature := func(r usagex.Record) charge {
+		return charge{r.TS, r.ModelRaw, r.Route, r.Billing, r.Connection,
+			r.In, r.Out, r.CacheRead, r.CacheCreate, r.CostUSD}
+	}
+	seen := make(map[charge]int)
+	// The ledger append can survive a crash before the older watermark is saved.
+	legacy := make(usageDedupIndex)
+	for _, day := range usagex.RawDays() {
+		for _, r := range usagex.ReadDay(day) {
+			if r.Feature != usagex.FeatureSession || r.Ref != m.Name || r.Kind != m.Kind ||
+				r.Agent != "" || r.Key != "" || r.Idx <= 0 || !legacy.accept(r, usageRowTime(r, day)) {
+				continue
+			}
+			seen[signature(r)]++
+		}
+	}
+	for _, r := range rows {
+		if !r.Orphan {
+			continue
+		}
+		key := signature(usageRecordOf(m, r, ""))
+		if seen[key] > 0 {
+			mark.OrphanKeys = append(mark.OrphanKeys, r.OrphanKey)
+			seen[key]--
+		}
+	}
+	mark.KeyedReconciled = true
+	return true
 }
 
 // rebaseCappedMark renumbers a claude watermark written under the capped reader. That reader

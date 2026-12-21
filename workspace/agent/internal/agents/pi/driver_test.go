@@ -1,12 +1,14 @@
 package pi
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -50,7 +52,7 @@ func waitForPiTurn(t *testing.T, h agents.ThreadHandle, want agents.TurnState) {
 		select {
 		case event := <-h.Events():
 			switch event.TurnState {
-			case agents.TurnCompleted, agents.TurnFailed, agents.TurnAborted, agents.TurnCancelled:
+			case agents.TurnCompleted, agents.TurnFailed, agents.TurnAborted, agents.TurnCancelled, agents.TurnUnknown:
 				if event.TurnState != want {
 					t.Fatalf("turn ended as %s, want %s", event.TurnState, want)
 				}
@@ -124,6 +126,10 @@ func TestFirstPiPromptRefusalLeavesSessionResumable(t *testing.T) {
 	}
 	waitForPiTurn(t, h, agents.TurnFailed)
 	dropHandle(m.Name)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryDeclined {
+		t.Fatalf("the refusal did not preserve the prompt: %+v", history.QueuedItems)
+	}
 	h, err = d.Resume(m)
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +138,149 @@ func TestFirstPiPromptRefusalLeavesSessionResumable(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForPiTurn(t, h, agents.TurnCompleted)
+}
+
+func TestPiCancellationBeforeWriteKeepsPendingPrompt(t *testing.T) {
+	d, m := managedPiFixture(t)
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.mu.Lock()
+	h.q.Accept(agents.TurnInput{Prompt: "cancel before dispatch", Origin: agents.Origin{Kind: agents.OriginMember}})
+	head, child, settled := h.q.Take(), h.child, h.settled
+	h.mu.Unlock()
+	if head == nil {
+		t.Fatal("fixture did not take the queued input")
+	}
+	lease, err := lifegate.Enter(t.Context(), m.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if h.run(ctx, child, settled, lease, head) {
+		t.Fatal("cancelled pump advanced")
+	}
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 0 || len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryQueued {
+		t.Fatalf("unsent prompt was consumed or labelled uncertain: %+v", history)
+	}
+	dropHandle(m.Name)
+	pending, _ := (agentImpl{}).Transcript(m)
+	if !pending.DurableQueue || len(pending.QueuedItems) != 1 {
+		t.Fatalf("stopped queue = %+v", pending)
+	}
+	if _, err := d.RemoveDurableInput(m, pending.QueuedItems[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lifecycle.Get(m.Name); ok || agents.ManagedChildRunning(m.Name) {
+		t.Fatal("removing a stopped session's input started a child")
+	}
+}
+
+func TestPiDispatchSerializesTheKeyUpdateWithThePipeWrite(t *testing.T) {
+	d, m := managedPiFixture(t)
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.mu.Lock()
+	h.q.Accept(agents.TurnInput{Prompt: "dispatch fixture", Origin: agents.Origin{Kind: agents.OriginMember}})
+	head, child := h.q.Take(), h.child
+	h.mu.Unlock()
+	if head == nil {
+		t.Fatal("fixture did not take the queued input")
+	}
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	attempt := promptAttempt{start: agents.UnconfirmedStart{SessionID: child.conversation.ID, CommandID: head.ID()}}
+	go func() {
+		finished <- h.dispatch(t.Context(), child, head, &attempt, func() (bool, error) {
+			close(entered)
+			<-release
+			return true, nil
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-finished:
+		t.Fatalf("could not reach the pipe boundary: %v", err)
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("dispatch did not reach the pipe boundary")
+	}
+	wait, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	changed := false
+	err = secrets.UpdateContext(wait, func(data *secrets.Data) error {
+		changed = true
+		data.Opencode["GEMINI_API_KEY"] = "gemini-replacement-fixture"
+		return nil
+	})
+	cancel()
+	close(release)
+	writeErr := <-finished
+	if changed || err == nil || writeErr != nil || !attempt.attempted {
+		t.Fatalf("key update overlapped the pipe write: changed=%v update=%v dispatch=%v", changed, err, writeErr)
+	}
+}
+
+func TestPiLostReplyKeepsUnconfirmedPrompt(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := agents.TurnInput{Prompt: "lose reply", ClientMessageID: "unknown-1"}
+	if err := h.Send(input); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnUnknown)
+	dropHandle(m.Name)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryUnconfirmed {
+		t.Fatalf("the ambiguous input did not survive stop: %+v", history)
+	}
+	h, err = d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "after the lost reply"}); err != nil {
+		t.Fatal(err)
+	}
+	history, _ = (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 2 || len(history.Turns) != 0 {
+		t.Fatalf("resume automatically replayed an ambiguous input: %+v", history)
+	}
+	if _, err := d.RemoveDurableInput(m, input.ClientMessageID); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	history, _ = (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 2 || history.Turns[0].Text != "after the lost reply" {
+		t.Fatalf("the wrong input ran after the uncertain entry was removed: %+v", history)
+	}
+}
+
+func TestPiNativeHistoryConfirmsALostReply(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "record then lose reply"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnUnknown)
+	dropHandle(m.Name)
+	if _, err := d.Resume(m); err != nil {
+		t.Fatal(err)
+	}
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 2 || history.Turns[0].Text != "record then lose reply" || len(history.QueuedItems) != 0 {
+		t.Fatalf("native history did not reconcile receipt: %+v", history)
+	}
 }
 
 func TestPiRejectsRotatedKeyAndKeepsPendingInput(t *testing.T) {
@@ -270,6 +419,8 @@ for line in sys.stdin:
         reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": "google", "id": "gemini-4-hydrogen"}}
         emit(reply)
     elif typ == "prompt":
+        if req["message"] == "lose reply":
+            sys.exit(0)
         if req["message"] == "refuse before writing":
             reply["success"] = False
             reply["error"] = "fixture preflight refused"
@@ -281,6 +432,8 @@ for line in sys.stdin:
                 print(json.dumps({"type": "session", "id": session_id}), file=out)
             print(json.dumps({"type": "message", "id": f"user-{count}", "message": {"role": "user", "content": req["message"]}}), file=out)
             print(json.dumps({"type": "message", "id": f"assistant-{count}", "message": {"role": "assistant", "content": [{"type": "text", "text": "fixture reply"}], "provider": "google", "model": "gemini-4-hydrogen", "usage": {"input": 12, "output": 3}}}), file=out)
+        if req["message"] == "record then lose reply":
+            sys.exit(0)
         reply["data"] = {"disposition": "started"}
         emit(reply)
         emit({"type": "agent_settled", "aborted": False})
