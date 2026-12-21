@@ -77,13 +77,17 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	}
 	readRegistrationID := func(expected string) {
 		t.Helper()
-		if got, err := readRegistration(loginRoot()); err != nil || got != expected {
+		dir, err := activePiRegistrationDir(loginRoot())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readRegistration(dir); err != nil || got != expected {
 			t.Fatalf("unexpected registration: %v", err)
 		}
 	}
 	first := start(loginFixture(t, "registered-first"))
 	complete(first, "other-state", http.StatusBadRequest)
-	if _, err := readRegistration(loginRoot()); !errors.Is(err, os.ErrNotExist) {
+	if _, err := activePiRegistrationDir(loginRoot()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("unrelated callback published a registration")
 	}
 	receipt := complete(first, "fixture-state", http.StatusOK)
@@ -92,6 +96,27 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 		t.Fatal("duplicate completion changed or lost its audit receipt")
 	}
 	readRegistrationID("registered-first")
+	firstDir, err := activePiRegistrationDir(loginRoot())
+	if err != nil || firstDir == loginRoot() {
+		t.Fatalf("expected a concrete registration directory: %s %v", firstDir, err)
+	}
+	oldAlias := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.Symlink(filepath.Join(firstDir, "auth.json"), oldAlias); err != nil {
+		t.Fatal(err)
+	}
+	// Token rotation can rewrite the file in place without rotating its registration.
+	raw, err := os.ReadFile(filepath.Join(firstDir, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshed := strings.Replace(string(raw), "fixture-access", "fixture-refreshed", 1)
+	if err := os.WriteFile(filepath.Join(firstDir, "auth.json"), []byte(refreshed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	readRegistrationID("registered-first")
+	if afterRefresh, err := activePiRegistrationDir(loginRoot()); err != nil || afterRefresh != firstDir {
+		t.Fatalf("refresh changed the active registration path: %s %v", afterRefresh, err)
+	}
 	a := agentImpl{}
 	found := a.StoredCredentials(t.Context())
 	if len(found) != 1 || found[0].Binding == "" || len(found[0].Routes) != 1 ||
@@ -103,6 +128,13 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	readRegistrationID("registered-first")
 	secondReceipt := complete(second, "fixture-state", http.StatusOK)
 	readRegistrationID("registered-second")
+	secondDir, err := activePiRegistrationDir(loginRoot())
+	if err != nil || secondDir == firstDir {
+		t.Fatalf("replacement kept the previous registration path: %s %v", secondDir, err)
+	}
+	if _, err := os.Stat(oldAlias); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a retired session's auth link still resolves: %v", err)
+	}
 	if err := a.RemoveCredential(t.Context(), found[0].ID, found[0].Binding, func([]string, string) bool { return true }); !errors.Is(err, agents.ErrCredentialChanged) {
 		t.Fatalf("confirmation for the old login removed its replacement: %v", err)
 	}
@@ -136,8 +168,11 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("disconnect: %d %s", w.Code, w.Body.String())
 	}
-	if _, err := readRegistration(loginRoot()); !errors.Is(err, os.ErrNotExist) {
+	if _, err := activePiRegistrationDir(loginRoot()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("Pi login survived disconnect")
+	}
+	if _, err := os.Stat(secondDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("active credential directory survived disconnect")
 	}
 }
 
@@ -207,7 +242,10 @@ func TestPiChatGPTLoginPublishDoesNotBlockPolicy(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	published := make(chan error, 1)
-	stage := t.TempDir()
+	if err := os.MkdirAll(loginRoot(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	stage := makePiStagedCredential(t)
 	go func() {
 		published <- publishPiLogin(context.Background(), stage, func(string, string) error {
 			close(started)
@@ -240,11 +278,20 @@ func TestPiChatGPTLoginPublishDoesNotBlockPolicy(t *testing.T) {
 	if err := <-published; err != nil {
 		t.Fatal(err)
 	}
-	err := publishPiLogin(t.Context(), t.TempDir(), func(string, string) error {
+	err := publishPiLogin(t.Context(), makePiStagedCredential(t), func(string, string) error {
 		t.Error("a publish under the denied policy reached the filesystem")
 		return nil
 	})
 	if !errors.Is(err, routepolicy.ErrCancelled) {
 		t.Fatalf("publish under denied policy: %v", err)
 	}
+}
+
+func makePiStagedCredential(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

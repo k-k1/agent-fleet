@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,9 +29,10 @@ import (
 )
 
 const (
-	chatGPTPreviewEnv = "AF_PI_CHATGPT_PREVIEW"
-	chatGPTLoginSlot  = "pi-chatgpt"
-	loginTTL          = 10 * time.Minute
+	chatGPTPreviewEnv  = "AF_PI_CHATGPT_PREVIEW"
+	chatGPTLoginSlot   = "pi-chatgpt"
+	loginTTL           = 10 * time.Minute
+	registrationPrefix = "registration-"
 )
 
 var (
@@ -51,6 +53,45 @@ var (
 func chatGPTPreviewEnabled() bool { return os.Getenv(chatGPTPreviewEnv) == "1" }
 
 func loginRoot() string { return filepath.Join(paths.AgentConfigDir(), "pi-login") }
+
+// activePiRegistrationDir resolves the active pointer to the directory for
+// the current registration. A legacy regular auth.json stays readable.
+func activePiRegistrationDir(root string) (string, error) {
+	auth := filepath.Join(root, "auth.json")
+	link, err := os.Readlink(auth)
+	if errors.Is(err, syscall.EINVAL) {
+		info, err := os.Lstat(auth)
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			return "", errors.New("invalid Pi login pointer")
+		}
+		return root, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	dir, file := filepath.Split(link)
+	name := strings.TrimSuffix(dir, string(os.PathSeparator))
+	if file != "auth.json" || !isPiRegistrationName(name) {
+		return "", errors.New("invalid Pi login pointer")
+	}
+	target := filepath.Join(root, name)
+	info, err := os.Lstat(target)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return "", errors.New("invalid Pi registration directory")
+	}
+	return target, nil
+}
+
+func isPiRegistrationName(name string) bool {
+	id, ok := strings.CutPrefix(name, registrationPrefix)
+	return ok && paths.ValidIDSegment(id)
+}
 
 func readRegistration(dir string) (string, error) {
 	const maxRegistrationBytes = 64 << 10
@@ -107,19 +148,23 @@ func prepareLogin() (stage string, err error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return "", err
 	}
-	// The callback port lock excludes other attempts in this Agent. Reap staging
-	// from interrupted attempts after its lifetime so a crash leaves no login behind.
+	// Keep the active generation when reaping work interrupted by an Agent restart.
+	active, activeErr := activePiRegistrationDir(root)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return "", err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "attempt-") {
+		name := entry.Name()
+		dir := filepath.Join(root, name)
+		staleRegistration := isPiRegistrationName(name) && dir != active &&
+			(activeErr == nil || errors.Is(activeErr, os.ErrNotExist))
+		if !entry.IsDir() || (!strings.HasPrefix(name, "attempt-") && !staleRegistration) {
 			continue
 		}
 		info, err := entry.Info()
 		if err == nil && time.Since(info.ModTime()) >= loginTTL {
-			if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
+			if err := os.RemoveAll(dir); err != nil {
 				return "", err
 			}
 		}
@@ -182,7 +227,10 @@ func HandleLoginStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func checkChatGPTLogin(ctx context.Context, bin string) bool {
-	root := loginRoot()
+	root, err := activePiRegistrationDir(loginRoot())
+	if err != nil {
+		return false
+	}
 	if _, err := readRegistration(root); err != nil {
 		return false
 	}
@@ -429,10 +477,51 @@ func HandleLoginComplete(w http.ResponseWriter, r *http.Request) {
 func publishPiLogin(ctx context.Context, stage string, rename func(string, string) error) error {
 	loginStore.Lock()
 	defer loginStore.Unlock()
+	root := loginRoot()
+	old, _ := activePiRegistrationDir(root)
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(root, registrationPrefix+id.String())
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+
+	const credential = "auth.json"
+	if err := os.Rename(filepath.Join(stage, credential), filepath.Join(dir, credential)); err != nil {
+		return err
+	}
+	pointer := filepath.Join(stage, "active")
+	target := filepath.Join(filepath.Base(dir), credential)
+	if err := os.Symlink(target, pointer); err != nil {
+		return err
+	}
 	if err := routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, nil); err != nil {
 		return err
 	}
-	return rename(filepath.Join(stage, "auth.json"), filepath.Join(loginRoot(), "auth.json"))
+	path := filepath.Join(root, credential)
+	if err := rename(pointer, path); err != nil {
+		// A remote rename can commit and still lose its acknowledgment.
+		actual, readErr := os.Readlink(path)
+		if actual != target {
+			keep = readErr != nil && !errors.Is(readErr, os.ErrNotExist) && !errors.Is(readErr, syscall.EINVAL)
+			return err
+		}
+	}
+	keep = true
+	if old != "" && old != root {
+		if err := os.RemoveAll(old); err != nil {
+			log.Print("pi: could not remove retired ChatGPT registration")
+		}
+	}
+	return nil
 }
 
 func writePiLoginReceipt(w http.ResponseWriter, event string, connected bool) {

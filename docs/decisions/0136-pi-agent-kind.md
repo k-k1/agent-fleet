@@ -199,7 +199,11 @@ key, as claude's `anthropic-api` is (`claude/route.go`). With pi 1.10.0,
 `chatgpt-subscription` binds to the fingerprint of the issued OAuth `clientId`
 in the stored OpenAI login. The ID identifies a registration bound to an
 authorized user and workspace. Require an issued ID when binding the session.
-A token refresh preserves the registration. A changed key or registration
+A token refresh preserves the registration. The active login points to a
+registration-specific directory. A session resolves that directory when it starts and keeps
+its direct path across refreshes. Re-login switches the active pointer and retires the
+previous directory, so an existing child cannot follow the new credential.
+A changed key or registration
 produces a visible refusal at start and resume, and the route guard sweep
 stops a running session. This applies when re-login issues a new registration
 for the same account too. [OpenAI's registration model](https://developers.openai.com/siwc/token-sharing-open-source)

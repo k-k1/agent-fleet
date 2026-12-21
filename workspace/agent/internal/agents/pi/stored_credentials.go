@@ -12,11 +12,15 @@ import (
 )
 
 func piLoginState(context.Context) ([]string, string, agents.LoginState) {
-	id, err := readRegistration(loginRoot())
-	switch {
-	case errors.Is(err, os.ErrNotExist):
+	dir, err := activePiRegistrationDir(loginRoot())
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, "", agents.LoginAbsent
-	case err != nil:
+	}
+	if err != nil {
+		return nil, "", agents.LoginUnknown
+	}
+	id, err := readRegistration(dir)
+	if err != nil {
 		return nil, "", agents.LoginUnknown
 	}
 	return []string{routes.RouteChatGPTSubscription}, credbind.Account(chatGPTLoginSlot, id), agents.LoginPresent
@@ -49,12 +53,17 @@ func clearPiLogin(admit func() bool) error {
 	if admit != nil && !admit() {
 		return agents.ErrCredentialChanged
 	}
-	err := os.Remove(filepath.Join(loginRoot(), "auth.json"))
+	root := loginRoot()
+	dir, _ := activePiRegistrationDir(root)
+	err := os.Remove(filepath.Join(root, "auth.json"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	loginClaims.Lock()
 	publishedLogin.id = ""
 	loginClaims.Unlock()
+	if dir != "" && dir != root {
+		return os.RemoveAll(dir)
+	}
 	return nil
 }
