@@ -179,9 +179,15 @@ const (
 // unchanged since it was first seen held: draft is that text, for submitHeld and submitAbandoned.
 // mark is stopMark from before the keys went in.
 func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, mark uint64) (result submitResult, draft string) {
+	return watchSubmitFrom(g, name, pane, text, look, mark, "")
+}
+
+// watchSubmitFrom is watchSubmit for an Enter that was just pressed on a composer already seen
+// holding held, this send's text: the watch starts from that sight, so that a screen that cannot
+// be read, a dialog or a composer emptied by hand afterwards is reported as left, never as taken.
+func watchSubmitFrom(g agents.SubmitGate, name, pane, text string, look submitLook, mark uint64, held string) (result submitResult, draft string) {
 	start := time.Now()
 	entered := start
-	held := ""
 	refused := false
 	for {
 		time.Sleep(submitCheckEvery)
@@ -253,18 +259,42 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 // draft typed over it, a dialog or an unreadable screen gets no key, and no part of a prompt is
 // ever left behind. taken reports a turn running, so the prompt went after all.
 func eraseComposer(g agents.SubmitGate, pane, text, held string, by time.Time) (erased, taken bool) {
-	keys := g.EraseKeys(text, held)
-	if keys == nil || time.Until(by) < minErase {
+	return eraseDraft(g, pane, text, held, by, true)
+}
+
+// eraseUnsent is eraseComposer for text no Enter has followed: the send was stopped between its
+// paste and its Enter. There is no refusal to look for, so an empty composer is what erased
+// means, and what the composer holds has to be this send's text as the CLI shows it (held is read
+// off the screen, not given). A turn running on screen is somebody else's here and gets no key.
+func eraseUnsent(g agents.SubmitGate, pane, text string, by time.Time) bool {
+	erased, _ := eraseDraft(g, pane, text, "", by, false)
+	return erased
+}
+
+// eraseDraft is the press-once erase of eraseComposer and eraseUnsent. entered says an Enter
+// followed the text; held is then the draft the watch saw, and otherwise it is read off the first
+// screen and has to be text's own.
+func eraseDraft(g agents.SubmitGate, pane, text, held string, by time.Time, entered bool) (erased, taken bool) {
+	// A prompt no single press erases costs no screen read.
+	if entered && g.EraseKeys(text, held) == nil || time.Until(by) < minErase {
 		return false, false
 	}
 	s, ok := gatePaneBy(pane, by)
-	switch {
-	case !ok:
+	if !ok {
 		return false, false
-	case g.TurnRunning(s):
-		return false, true
 	}
-	if draft, _ := g.ComposerDraft(s); !g.SubmitHeld(s) || draft != held || time.Until(by) < minKey {
+	if g.TurnRunning(s) {
+		return false, entered
+	}
+	draft, read := g.ComposerDraft(s)
+	if !entered {
+		if !read || !g.OwnDraft(text, draft) {
+			return false, false
+		}
+		held = draft
+	}
+	keys := g.EraseKeys(text, held)
+	if keys == nil || entered && !g.SubmitHeld(s) || draft != held || time.Until(by) < minKey {
 		return false, false
 	}
 	if pressKeys(pane, time.Until(by), keys...) != nil {
@@ -277,14 +307,14 @@ func eraseComposer(g agents.SubmitGate, pane, text, held string, by time.Time) (
 			return false, false
 		}
 		if g.TurnRunning(s) {
-			return false, true
+			return false, entered
 		}
 		draft, read := g.ComposerDraft(s)
 		switch {
 		case !read:
 			return false, false
 		case draft == "":
-			return g.Refused(s), false
+			return !entered || g.Refused(s), false
 		case draft != held:
 			return false, false
 		}
