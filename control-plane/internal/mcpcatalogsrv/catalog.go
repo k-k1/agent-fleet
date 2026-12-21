@@ -68,6 +68,11 @@ func (s sources) Lookup(ctx context.Context, name string) (mcpcatalog.OriginInfo
 	return s.origin.Lookup(ctx, name)
 }
 
+// Changes reads mcporigin's changes.json, for the status check's memo (changeSource).
+func (s sources) Changes(ctx context.Context) (mcpcatalog.OriginChanges, error) {
+	return s.origin.Changes(ctx)
+}
+
 func (s sources) Registry() string { return s.reg.Base() }
 
 // Shortlist reads mcporigin's shortlist, for the featured list (NewFeatured).

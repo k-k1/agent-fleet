@@ -209,12 +209,25 @@ func echoes(t *testing.T, c *websocket.Conn, msg string) {
 
 // ends reports whether the connection is closed from the other side within d.
 func ends(c *websocket.Conn, d time.Duration) bool {
+	err := readStreamEnd(c, d)
+	ne, timeout := err.(interface{ Timeout() bool })
+	return !(timeout && ne.Timeout())
+}
+
+func readStreamEnd(c *websocket.Conn, d time.Duration) error {
 	_ = c.SetReadDeadline(time.Now().Add(d))
 	for {
 		if _, _, err := c.ReadMessage(); err != nil {
-			ne, timeout := err.(interface{ Timeout() bool })
-			return !(timeout && ne.Timeout())
+			return err
 		}
+	}
+}
+
+func checkSSHRevokedClose(t *testing.T, c *websocket.Conn, d time.Duration) {
+	t.Helper()
+	err := readStreamEnd(c, d)
+	if e, ok := err.(*websocket.CloseError); !ok || e.Code != 4403 || e.Text != "device_revoked" {
+		t.Fatalf("stream ended with %v, want close 4403 device_revoked", err)
 	}
 }
 
@@ -447,8 +460,10 @@ func TestSSHRelayEndsAStreamWhenItIsNoLongerAllowed(t *testing.T) {
 			c := r.open(t)
 			echoes(t, c, "x")
 			undo(r)
-			if !ends(c, 3*time.Second) {
-				t.Fatal("the stream outlived the change")
+			if name == "the device is revoked" {
+				checkSSHRevokedClose(t, c, 3*time.Second)
+			} else if err := readStreamEnd(c, 3*time.Second); !websocket.IsCloseError(err, websocket.CloseAbnormalClosure) {
+				t.Fatalf("stream ended with %v, want an abnormal close", err)
 			}
 		})
 	}
@@ -573,7 +588,7 @@ func TestSSHStopEndsAStreamThatRegisteredDuringTheClose(t *testing.T) {
 	r := newRelayEnv(t)
 	cancelled := make(chan struct{})
 	r.mgr.store = relayStore{Store: r.mgr.store, closeHook: func() {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancelCause(context.Background())
 		go func() { <-ctx.Done(); close(cancelled) }()
 		r.mgr.sshStreams.addIfRoom("late", sshStreamEntry{device: r.device, workspace: r.ws.ID, cancel: cancel}, 99)
 	}}
@@ -690,7 +705,7 @@ func TestSSHRegistryClosesByDeviceAndTenant(t *testing.T) {
 	var reg sshStreamRegistry
 	var closed []string
 	add := func(id, dev, ten string) {
-		reg.addIfRoom(id, sshStreamEntry{device: dev, tenant: ten, cancel: func() { closed = append(closed, id) }}, 9)
+		reg.addIfRoom(id, sshStreamEntry{device: dev, tenant: ten, cancel: func(error) { closed = append(closed, id) }}, 9)
 	}
 	add("a", "d1", "t1")
 	add("b", "d2", "t1")

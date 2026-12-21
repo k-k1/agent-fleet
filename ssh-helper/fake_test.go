@@ -332,7 +332,7 @@ func (f *fakeServer) streamRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if revoked {
 		w.Header().Set("X-AF-Server-Time", strconv.FormatInt(f.serverNow().Unix(), 10))
-		writeJSON(w, 401, map[string]string{"error": "invalid_request"})
+		writeJSON(w, 401, map[string]string{"error": "device_revoked"})
 		return
 	}
 	if r.Header.Get("Sec-WebSocket-Extensions") != "" {

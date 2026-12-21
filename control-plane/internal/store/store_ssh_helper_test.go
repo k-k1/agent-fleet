@@ -55,7 +55,7 @@ func TestSSHLogoutRevokesTheDeviceOnceAndSpendsTheNonce(t *testing.T) {
 		if c := r.auditCount(t, "ssh.device.revoke"); c != 1 {
 			t.Errorf("%s: %d revoke audit rows after the repeat, want still 1", name, c)
 		}
-		if _, err := st.AdmitSSHStream(ctx, r.dev.ID, freshNonce(), 1130, func() int64 { return 1110 }, 3600, 500, "x", allowAll); !errors.Is(err, ErrSSHDeviceGone) {
+		if _, err := st.AdmitSSHStream(ctx, r.dev.ID, freshNonce(), 1130, func() int64 { return 1110 }, 3600, 500, "x", allowAll); !errors.Is(err, ErrSSHDeviceRevoked) {
 			t.Errorf("%s: admission after logout: %v", name, err)
 		}
 	}

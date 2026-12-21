@@ -16,6 +16,9 @@ import (
 
 const (
 	dialTimeout = 20 * time.Second
+	// These values are part of the Control Plane's /ssh/stream protocol.
+	deviceRevokedClose = 4403
+	deviceRevokedCode  = "device_revoked"
 	// closeGrace bounds the wait for the server's close after ssh has closed our stdin.
 	closeGrace = 5 * time.Second
 	chunk      = 32 << 10
@@ -23,6 +26,12 @@ const (
 
 // writeWait bounds one write: a peer that stops reading must not leave ssh waiting for ever.
 var writeWait = 30 * time.Second
+
+var errDeviceRevoked = errors.New("device revoked")
+
+func deviceRevokedError(origin string) error {
+	return failf(exitRefused, "this device was revoked. Run af-ssh-helper logout --local %s, then af-ssh-helper login %s", origin, origin)
+}
 
 // cmdConnect is the OpenSSH ProxyCommand. It never writes known_hosts: a connection that could
 // change it could be talked into trusting a different host. The one thing it may write is the
@@ -60,6 +69,9 @@ func (a *app) cmdConnect(ctx context.Context, args []string) error {
 	go func() { done <- relay(ctx, conn, a.stdin, a.stdout) }()
 	select {
 	case err := <-done:
+		if errors.Is(err, errDeviceRevoked) {
+			return deviceRevokedError(origin)
+		}
 		if err != nil {
 			return failf(exitFailed, "%v", err)
 		}
@@ -105,11 +117,14 @@ func (a *app) dialStream(ctx context.Context, d device, key ed25519.PrivateKey) 
 			}
 			return nil, oerr
 		}
+		res := &apiResult{status: resp.StatusCode, body: body, header: resp.Header}
+		if res.status == http.StatusUnauthorized && res.code() == deviceRevokedCode {
+			return nil, deviceRevokedError(d.Origin)
+		}
 		if off, ok := a.clockFix(resp.StatusCode, resp.Header); ok && attempt == 0 {
 			a.clockOffset = off
 			continue
 		}
-		res := &apiResult{status: resp.StatusCode, body: body, header: resp.Header}
 		switch {
 		case res.status == http.StatusConflict:
 			return nil, failf(exitRefused, "the Workspace is not running; start it in the Console and try again")
@@ -192,6 +207,9 @@ func relay(ctx context.Context, conn *websocket.Conn, stdin io.Reader, stdout io
 		if err != nil {
 			if ctx.Err() != nil {
 				return errors.New("interrupted")
+			}
+			if e, ok := err.(*websocket.CloseError); ok && e.Code == deviceRevokedClose && e.Text == deviceRevokedCode {
+				return errDeviceRevoked
 			}
 			if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
 				return nil

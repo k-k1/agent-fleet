@@ -175,7 +175,7 @@ func TestHandleConnectionsGetKeySet(t *testing.T) {
 		got = append(got, k)
 	}
 	sort.Strings(got)
-	want := []string{"agy", "aws", "bitbucket", "claude", "cloudwatch", "codex", "copilot", "cursor", "discord", "forges", "github", "grafana", "grok", "internal", "jira", "kiro", "lcpp", "muse", "opencode", "pagerduty", "pi", "provider_keys", "slack", "svn", "zabbix"}
+	want := []string{"agy", "aws", "bitbucket", "claude", "cloudwatch", "codex", "copilot", "cursor", "discord", "forges", "github", "grafana", "grok", "internal", "jira", "kiro", "lcpp", "muse", "opencode", "pagerduty", "pi", "provider_keys", "slack", "svn", "teams", "zabbix"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("GET /connections keys:\n got  %v\n want %v", got, want)
 	}

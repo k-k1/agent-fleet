@@ -129,14 +129,14 @@ func TestTenantSSHSwitchOffClosesThatTenantsStreams(t *testing.T) {
 	spy := &sshSwitchSpy{Store: mgr.store}
 	mgr.store = spy
 	var closedOwn, closedOther, closedBeforeCommit atomic.Int32
-	mgr.sshStreams.addIfRoom("a", sshStreamEntry{device: "d1", tenant: tn.ID, cancel: func() {
+	mgr.sshStreams.addIfRoom("a", sshStreamEntry{device: "d1", tenant: tn.ID, cancel: func(error) {
 		closedOwn.Add(1)
 		// The close must find the switch-off already committed: read it from the store at that moment.
 		if on, err := st.GetTenantSSH(context.Background(), tn.ID); err != nil || on {
 			closedBeforeCommit.Add(1)
 		}
 	}}, 9)
-	mgr.sshStreams.addIfRoom("b", sshStreamEntry{device: "d2", tenant: "another-tenant", cancel: func() { closedOther.Add(1) }}, 9)
+	mgr.sshStreams.addIfRoom("b", sshStreamEntry{device: "d2", tenant: "another-tenant", cancel: func(error) { closedOther.Add(1) }}, 9)
 	const boss = "boss@acme.co.jp"
 
 	sshSwitchCall(mgr, http.MethodPut, tn.Slug, boss, `{"enabled":true}`)

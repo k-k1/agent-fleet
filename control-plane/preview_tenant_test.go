@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -204,7 +203,8 @@ func TestPreviewTenantCookieDoesNotOverrideExplicitTenant(t *testing.T) {
 
 // TestPreviewTenantCookieNotForwardedToApp verifies AF's own tenant-resolution
 // mechanism (the af_pv_tenant cookie) never reaches the previewed app's backend —
-// the app must stay as ignorant of it as it already is of ?tenant=.
+// the app must stay as ignorant of it as it already is of ?tenant=. Nor does any other cookie:
+// on the Console's origin, a name no list knows can be a front gateway's login.
 func TestPreviewTenantCookieNotForwardedToApp(t *testing.T) {
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Seen-Cookie", r.Header.Get("Cookie"))
@@ -219,18 +219,15 @@ func TestPreviewTenantCookieNotForwardedToApp(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/preview/8080/style.css", nil)
 	req.AddCookie(ck)
-	req.AddCookie(&http.Cookie{Name: "app_own_cookie", Value: "keep-me"})
+	req.AddCookie(&http.Cookie{Name: "corp_sso", Value: "synthetic-login"})
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	seen := rec.Header().Get("X-Seen-Cookie")
-	if strings.Contains(seen, previewTenantCookie) {
-		t.Fatalf("af_pv_tenant leaked to the previewed app: Cookie=%q", seen)
-	}
-	if !strings.Contains(seen, "app_own_cookie=keep-me") {
-		t.Fatalf("app's own cookie must still pass through: Cookie=%q", seen)
+	if seen != "" {
+		t.Fatalf("the path form must forward no cookie: Cookie=%q", seen)
 	}
 }
 

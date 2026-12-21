@@ -606,9 +606,7 @@ func TestSSHRelayTwoReplicasRefuseAnUnusedSignatureAfterRevocation(t *testing.T)
 		t.Fatalf("revoke: %v %v", ok, err)
 	}
 	refused("a revoked device", unused, http.StatusUnauthorized)
-	if !ends(live, 3*time.Second) {
-		t.Error("the stream on the other replica outlived the revocation")
-	}
+	checkSSHRevokedClose(t, live, 3*time.Second)
 
 	// The tenant's switch goes off: forbidden, and a deny on record, on both replicas.
 	d1, k1 := r.registerDevice(t)
@@ -716,8 +714,9 @@ func TestSSHRelayAnAdmissionWaitingOnALockFailsClosedByItsOwnExpiry(t *testing.T
 
 // The database goes quiet under an open stream: the re-check's read hangs. It extends nothing, so
 // the stream ends by the deadline of the last read that permitted it, and what the read answers
-// afterwards revives nothing. A request that meets the quiet database before admission waits only
-// as long as its client does, and is not admitted.
+// afterwards revives nothing. A request that meets the quiet database before admission is not
+// admitted, and its handler lets go when its client does (the signed expiry bounds it as well:
+// TestSSHRelayPreAdmissionReadsEndWithTheRequestsExpiry).
 func TestSSHRelayAHangingDatabaseFailsClosed(t *testing.T) {
 	r := newReplicaEnv(t)
 	r.b.relay.deadline = time.Second
@@ -776,6 +775,70 @@ func TestSSHRelayAHangingDatabaseFailsClosed(t *testing.T) {
 	if got := r.a.status(t, pending.header()); got != http.StatusSwitchingProtocols {
 		t.Errorf("the abandoned request on the healthy replica got %d, want 101", got)
 	}
+}
+
+// The two reads that come before admission, the device and the Workspace, end with the signed
+// request's own expiry: a client that never gives up is answered 503 when the signature has lapsed,
+// the handler returns, no pool connection stays checked out and no nonce is spent. A request is
+// good for 2 s here, so the answer is due after about 2 s and long before the client's 8 s.
+func TestSSHRelayPreAdmissionReadsEndWithTheRequestsExpiry(t *testing.T) {
+	const ttl = 2 * time.Second
+	// expect sends a request that is good for ttl through replica rep while stall holds the read
+	// back, and checks it is refused when the signature lapses, with nothing left behind.
+	expect := func(t *testing.T, r *replicaEnv, rep *replica, stall func()) {
+		t.Helper()
+		pending := r.signedFor(r.device, r.key, ttl)
+		dials := r.agent.dials.Load()
+		held := rep.st.DB().Stats().InUse // the lock's own transaction, where there is one
+		asked := time.Now()
+		c, resp, err := rep.dialWithin(pending.header(), 8*time.Second)
+		took := time.Since(asked)
+		if err == nil {
+			c.Close()
+			t.Fatal("a request was admitted while its read could not be answered")
+		}
+		if resp == nil {
+			t.Fatalf("no answer after %s (%v): the request was held until its client gave up", took, err)
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("got %d, want 503", resp.StatusCode)
+		}
+		// The expiry is whole seconds, so a request signed for 2 s lapses between 1 s and 2 s on.
+		if took < 800*time.Millisecond || took > ttl+2*time.Second {
+			t.Errorf("the refusal came after %s, want about the request's %s expiry", took, ttl)
+		}
+		tr := rep.trace(pending.nonce)
+		if tr == nil || !closedWithin(tr.finished, time.Second) {
+			t.Error("the handler of the request is still waiting on its read")
+		}
+		if n := rep.st.DB().Stats().InUse; n != held {
+			t.Errorf("%d pool connections are checked out, %d before the request: the abandoned one keeps its slot", n, held)
+		}
+		if r.agent.dials.Load() != dials {
+			t.Error("the Agent was dialled for a request that was never admitted")
+		}
+		stall() // the read is answered again
+		if n := r.nonceRowsOf(t, r.device, pending.nonce); n != 0 {
+			t.Errorf("the abandoned request spent its nonce (%d rows)", n)
+		}
+	}
+	t.Run("the device read, on a network that drops packets", func(t *testing.T) {
+		r := newReplicaEnv(t)
+		r.proxy.blackhole()
+		expect(t, r, r.b, r.proxy.heal)
+	})
+	t.Run("the device read, behind a lock", func(t *testing.T) {
+		r := newReplicaEnv(t)
+		_, release := holdLock(t, r.a.st, `LOCK TABLE ssh_device IN ACCESS EXCLUSIVE MODE`)
+		defer release()
+		expect(t, r, r.a, release)
+	})
+	t.Run("the Workspace read, behind a lock", func(t *testing.T) {
+		r := newReplicaEnv(t)
+		_, release := holdLock(t, r.a.st, `LOCK TABLE workspace IN ACCESS EXCLUSIVE MODE`)
+		defer release()
+		expect(t, r, r.a, release)
+	})
 }
 
 // A revocation whose write is blocked is not yet a revocation, and until it commits nothing may be

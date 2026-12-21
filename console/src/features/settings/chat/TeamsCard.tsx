@@ -1,0 +1,155 @@
+import { useEffect, useRef, useState } from "react";
+import { useToast } from "../../../ui/ToastProvider.tsx";
+import { useT } from "../../../lib/i18n/index.ts";
+import { isOk, type Reply } from "../api.ts";
+import { ProviderCard, StatusPill, Hint, DisconnectButton } from "../parts/providerCard.tsx";
+import { usePolling } from "../parts/usePolling.ts";
+import { openSignInTab } from "../parts/signInTab.ts";
+import { safeAuthorizeUrl } from "../mcp/mcpOAuth.ts";
+import { getConnections, replyError } from "../connect/connectApi.ts";
+import { confirmTeams, deleteTeams, discardTeams, startTeamsOAuth, type TeamsAccount, type TeamsConn } from "./chatApi.ts";
+import { announceTeams, onTeams } from "./teamsReturn.ts";
+
+const accountText = (a: TeamsAccount | undefined) => [a?.name, a?.username].filter(Boolean).join(" · ");
+
+// mark changes when a sign-in came back, also when it was already confirmed in another tab.
+const mark = (c: TeamsConn | undefined) => `${c?.pending?.signInId ?? ""}/${c?.connectedAt ?? ""}`;
+
+// TeamsCard is the member's Microsoft Teams sign-in (ADR 0154). Coming back from Microsoft does not
+// connect it: the account is shown first, and only the member's confirmation puts it to use.
+export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined; reload: () => void; available: boolean }) {
+  const tr = useT();
+  const toast = useToast();
+  const poll = usePolling();
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = st?.pending;
+
+  // The attempt under way, or 0. A poll whose attempt is no longer this one ends silently.
+  const attempt = useRef(0);
+  const seq = useRef(0);
+  const settle = (text: string) => {
+    attempt.current = 0;
+    setStatus(text);
+  };
+  useEffect(
+    () =>
+      onTeams((o) => {
+        if (attempt.current) settle(o === "ok" ? "" : tr(`teams.return_${o}`));
+        reload();
+      }),
+    [reload, tr],
+  );
+
+  const failed = (msg: string) => toast(tr("conn.connect_failed", { msg }), { kind: "warn" });
+  const act = async (fn: () => Promise<Reply<unknown> | null>) => {
+    settle("");
+    setBusy(true);
+    try {
+      const err = replyError(await fn());
+      if (err) failed(err.message || "");
+      else announceTeams("ok");
+    } catch (e) {
+      failed(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  };
+
+  const start = async () => {
+    const tab = openSignInTab(); // inside the click, before the first await
+    setBusy(true);
+    try {
+      const res = await startTeamsOAuth();
+      const url = isOk(res) ? safeAuthorizeUrl(res.authorize_url) : null;
+      if (!url) {
+        tab?.close();
+        const err = replyError(res);
+        toast(err?.code === "not_configured" ? tr("teams.unconfigured") : tr("git.oauth_start_failed", { msg: err?.message || "" }), {
+          kind: "warn",
+        });
+        return;
+      }
+      if (!tab) {
+        window.location.assign(url); // the browser blocked the new tab
+        return;
+      }
+      if (tab.closed) return;
+      tab.location.href = url;
+    } catch (e) {
+      tab?.close();
+      toast(tr("git.oauth_start_failed", { msg: e instanceof Error ? e.message : String(e) }), { kind: "warn" });
+      return;
+    } finally {
+      setBusy(false);
+    }
+    const mine = ++seq.current;
+    attempt.current = mine;
+    setStatus(tr("teams.waiting"));
+    const before = mark(st);
+    poll({
+      deadlineMs: 10 * 60 * 1000,
+      firstDelayMs: 2500,
+      onExpire: () => {
+        if (attempt.current === mine) settle(tr("teams.timeout"));
+      },
+      step: async () => {
+        if (attempt.current !== mine) return { stop: true };
+        const d = await getConnections().catch(() => null);
+        if (attempt.current !== mine) return { stop: true };
+        if (!isOk(d) || mark(d.teams as TeamsConn | undefined) === before) return { stop: false, nextMs: 2000 };
+        settle("");
+        reload();
+        return { stop: true };
+      },
+    });
+  };
+
+  const live = !!st?.connected && !st.signInAgain;
+  return (
+    <ProviderCard
+      id="teams"
+      name="Microsoft Teams"
+      status={
+        <StatusPill on={live}>
+          {st?.signInAgain ? tr("teams.sign_in_again") : live ? tr("conn.connected") : tr("conn.disconnected")}
+        </StatusPill>
+      }
+    >
+      <div className="p-body">
+        {st?.connected && (
+          <div className="p-who p-who-flush">
+            <span className="p-em">{accountText(st.account)}</span>
+            <DisconnectButton onClick={() => act(deleteTeams)} />
+          </div>
+        )}
+        {pending ? (
+          <>
+            <p>{tr("teams.confirm_question", { account: accountText(pending.account) })}</p>
+            {st?.connected && <Hint>{tr("teams.confirm_replaces")}</Hint>}
+            <div className="flow">
+              <button disabled={busy} onClick={() => void act(() => confirmTeams(pending.signInId))}>
+                {tr("teams.confirm")}
+              </button>
+              <button disabled={busy} onClick={() => void act(() => discardTeams(pending.signInId))}>
+                {tr("teams.discard")}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flow">
+              <button disabled={busy || !available} onClick={() => void start()}>
+                {st?.connected ? tr("teams.reconnect") : tr("teams.connect")}
+              </button>
+            </div>
+            {!available && <Hint>{tr("teams.unconfigured")}</Hint>}
+          </>
+        )}
+        {status && <p className="muted">{status}</p>}
+        <Hint>{tr("teams.hint")}</Hint>
+      </div>
+    </ProviderCard>
+  );
+}

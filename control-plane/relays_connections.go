@@ -97,6 +97,12 @@ var connectionRelays = []agentRelay{
 	{route: "PUT /api/connections/jira", audit: auditConnection("jira", "save", nil)},
 	{route: "DELETE /api/connections/jira", audit: auditConnection("jira", "delete", nil)},
 	{route: "PUT /api/connections/jira/site"},
+	// Microsoft Teams (ADR 0154). The sign-in itself is oauth_teams.go's. The confirmation of the
+	// account is signed: a session must not confirm one for its member.
+	{route: "POST /api/connections/teams/confirm", audit: auditConnection("teams", "confirm", nil), sign: signBody},
+	{route: "DELETE /api/connections/teams/pending", audit: auditConnection("teams", "discard", nil)},
+	// Wrapped: it also ends the sign-ins still open (teamsDisconnect).
+	{route: "DELETE /api/connections/teams", audit: auditConnection("teams", "delete", nil), wrapped: true},
 	// llama.cpp member connection (docs/log/107): a member's own LAN llama-server URL + key,
 	// stored in the Agent's encrypted secrets like Jira/Grafana above — the CP only proxies,
 	// same as those, and never sees the key. Once saved it BYPASSES the CP entirely for the

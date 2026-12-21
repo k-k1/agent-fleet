@@ -64,6 +64,9 @@ var Entries = []string{
 	// Every session's latest turn start (status.TurnStart). Introduced directly under
 	// AgentStateDir.
 	"session-turn-start",
+	// The confirmation and completion of those starts (status.turnConfirms, turnCompletions).
+	// Introduced directly under AgentStateDir.
+	"session-turn-outcome",
 	// A retire in progress, for the start-up recovery (sessionx session_retire.go).
 	"session-retire-intent",
 	// The Agent-wide act mark's reserved ceiling (sessionx session_actmark.go). Introduced

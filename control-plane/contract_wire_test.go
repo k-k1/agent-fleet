@@ -133,7 +133,7 @@ func cpContractFamilies() []contractFamily {
 			binding: gitOAuthBinding,
 			tsPath:  "../console/src/features/settings/tenant/tenantGitOAuth.tsx",
 			tsName:  "GitOAuthApp",
-			tsKeys:  keySet("provider", "client_id", "has_secret", "needs_secret", "updated_at", "redirect_uri", "source", "install_url", "is_default", "app_type", "app_type_by", "builtin", "scope_groups", "scope_groups_available", "scope_group_scopes"),
+			tsKeys:  keySet("provider", "client_id", "directory_id", "has_secret", "needs_secret", "updated_at", "redirect_uri", "source", "install_url", "is_default", "app_type", "app_type_by", "builtin", "scope_groups", "scope_groups_available", "scope_group_scopes"),
 			tsOnly:  map[string]string{},
 			goOnly: map[string]string{
 				// Not a gap: the Console must not read this. The secret is accepted on
@@ -252,7 +252,7 @@ var ssmSignInBinding = map[string]string{
 }
 
 var gitOAuthBinding = map[string]string{
-	"Provider": "provider", "ClientID": "client_id", "ClientSecret": "client_secret",
+	"Provider": "provider", "ClientID": "client_id", "DirectoryID": "directory_id", "ClientSecret": "client_secret",
 	"HasSecret": "has_secret", "NeedsSecret": "needs_secret", "UpdatedBy": "updated_by",
 	"UpdatedAt": "updated_at", "RedirectURI": "redirect_uri",
 	"Source": "source", "InstallURL": "install_url", "IsDefault": "is_default",

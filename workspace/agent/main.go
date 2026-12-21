@@ -236,6 +236,13 @@ func serve() {
 	// `aws --profile <name>`, an SDK or a build tool can select them (issue #998).
 	// Backgrounded and fail-open like the MCP pull.
 	awsx.StartSync()
+	// A shell that arrived over Workspace SSH has none of this process's environment, so it asks
+	// for the same pull over a socket of the Agent's (internal/awsx/localsync.go).
+	if stop, err := awsx.ServeLocalSync(); err != nil {
+		log.Printf("aws local sync: not served: %v", err)
+	} else {
+		defer stop()
+	}
 	// The AF route gateway (ADR 0128 P2a): a loopback listener of its own that forwards a
 	// session's Bedrock model calls with credentials the session never sees. Nothing selects it
 	// until a harness is wired to the route.

@@ -552,6 +552,10 @@ their conversations elsewhere. Add the relay row with `sign` (or sign in the han
   example) is dropped. The name (never the value) of each dropped header is logged once per process
   (`relay: dropped request header`), and `AF_RELAY_EXTRA_HEADERS` (comma-separated names, a trailing `*`
   for a prefix) adds names an app needs.
+- **Cookies a previewed app receives.** The path form forwards none: the app's `Set-Cookie` is dropped there, so
+  whatever arrives is the Console's or a front gateway's. A preview host forwards the app's own cookies, so there the
+  login cookies are dropped by name (`sensitiveBrowserCookie`): the CP's, the default names of common gateways, and
+  `AF_PREVIEW_GATEWAY_COOKIES`. A gateway with another name whose cookie covers the preview domain needs that setting.
 - **No signing for another page.** Before signing, the CP requires `application/json`, `Sec-Fetch-Site:
   same-origin` when sent, and an `Origin` of the Console's own host when sent, so a same-site preview app
   cannot have the browser make a signed member write. Every signing handler that takes JSON runs this check itself
