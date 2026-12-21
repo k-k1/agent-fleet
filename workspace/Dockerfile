@@ -469,7 +469,7 @@ ARG RUST_VERSION=1.100.1
 # The AWS CLI archive carries THIRD_PARTY_LICENSES but no licence file of its own, so the project's
 # LICENSE.txt and the Apache-2.0 text it refers to (licenses/aws-cli/, with their source) go beside it,
 # unless a later archive carries a file of the same name at its top (the archive's own wins).
-ARG AWSCLI_VERSION=2.44.5
+ARG AWSCLI_VERSION=2.44.6
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -657,7 +657,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # rebuild, then Stop→Start each Workspace. Check latest with `npm view <pkg> version`.
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
-ARG CLAUDE_CODE_VERSION=2.1.353
+ARG CLAUDE_CODE_VERSION=2.1.354
 ARG OPENCODE_VERSION=2.6.6
 ARG CODEX_VERSION=0.179.0
 ARG COPILOT_VERSION=1.0.129
