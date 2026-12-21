@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ON_DEMAND_CLI, type CliInstallKind } from "../../../agents/registry.ts";
 import { errDetail } from "../../../core/api/client.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { usePolling } from "../parts/usePolling.ts";
 import { useConnections } from "../parts/useConnections.ts";
 import { getGrokInstall, getKiroInstall, getMuseInstall, isOk, type CliInstallStatus } from "../api.ts";
-import { startCliInstall, type CliInstallKind } from "./agentsApi.ts";
+import { startCliInstall } from "./agentsApi.ts";
 
 const getInstall = { grok: getGrokInstall, kiro: getKiroInstall, muse: getMuseInstall } as const;
 
@@ -125,8 +126,7 @@ export function CliInstall({ kind, running, supported }: { kind: CliInstallKind;
   if (!known) return null;
   // installed is absent only while an install runs and nothing earlier was seen: that is a first install.
   const missing = known.installed === false || (known.installed === undefined && known.state === "installing");
-  // Grok Build reports presence only. Version-aware updates are tracked in #6712.
-  const updateKind = kind !== "grok" && !missing ? kind : null;
+  const updateKind = missing ? null : ON_DEMAND_CLI[kind].update;
   const update = updateKind !== null && known.installed === true && !!known.updateAvailable;
   if (!missing && !update && installing === null) return null;
 

@@ -834,6 +834,20 @@ export const AGENTS = Object.fromEntries(
   Object.entries(PRESENTATION).map(([k, p]) => [k, withCatalogFacts(p)]),
 ) as Record<SessionKind, AgentDescriptor>;
 
+// The Settings install flow is available for these CLIs. The update label uses the same kind
+// when the Agent also reports a version mismatch. Grok Build reports presence only (#6712).
+export const ON_DEMAND_CLI = {
+  grok: { update: null },
+  kiro: { update: "kiro" },
+  muse: { update: "muse" },
+} as const satisfies Partial<{ [K in SessionKind]: { update: K | null } }>;
+
+export type CliInstallKind = keyof typeof ON_DEMAND_CLI;
+
+export function canInstallCli(kind: SessionKind): kind is CliInstallKind {
+  return Object.hasOwn(ON_DEMAND_CLI, kind);
+}
+
 // A kind the Agent's catalog names but this Console has no presentation for (an Agent newer
 // than the Console): a neutral descriptor so the session list, chips and headers render it by
 // its id. No capability is claimed and it is never launchable from here.

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { canInstallCli } from "../../../agents/registry.ts";
 import { errDetail } from "../../../core/api/client.ts";
 import { disconnectCursor, disconnectGrok, pollCursorLogin, pollGrokLogin, startCursorLogin, startGrokLogin } from "./credentialsApi.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -139,8 +140,8 @@ function BrowserSignInCard({ kind, running, st, reload }: SignInCardProps & { ki
     >
       {!running ? (
         <ConnPaused />
-      ) : unsupported && kind === "grok" && st.reason === "not_installed" ? (
-        <NotInstalled kind="grok" />
+      ) : unsupported && canInstallCli(kind) && st.reason === "not_installed" ? (
+        <NotInstalled kind={kind} />
       ) : unsupported ? (
         <div className="p-desc">{tr(provider.unsupported, { reason: st?.reason || "" })}</div>
       ) : flow ? (

@@ -1,7 +1,7 @@
+import type { CliInstallKind } from "../../../agents/registry.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { kindDisplayName } from "../../../lib/sessionkind.ts";
 import { useSettingsUI } from "../store.ts";
-import type { CliInstallKind } from "../agents/agentsApi.ts";
 
 // Shown in place of a sign-in whose CLI is not installed. The install itself is on the harness's
 // Agents card (ADR 0138 D16); the sign-in cannot run without the binary, so this says why and
