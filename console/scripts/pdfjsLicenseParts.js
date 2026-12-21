@@ -8,11 +8,21 @@
 // prose and is followed by the GPL's (the Free Software Foundation's, not the font's). No generic
 // rule reads all three, and the test checks that each string below still occurs in its file.
 //
-// Liberation Sans is GPL-2.0 with a font exception, which SPDX names Liberation-exception-1.1. The
-// licence check files that under "review" rather than "forbidden" or "permitted" (#6704).
+// pdf.js ships Liberation Sans 1.x, which is GPL-2.0 with a font exception. The Console does not copy
+// those files: it serves the unmodified SIL OFL 1.1 Liberation Sans 2.x from vendor/liberation-sans/
+// under the same names (#6704), and that directory is the second component below.
 
-/** @param {string} packageDir the pdfjs-dist package directory */
-export function pdfjsLicenseParts(packageDir) {
+/** The Liberation files in pdfjs-dist's standard_fonts/ that the build leaves out (GPL fonts and their licence). */
+export const isPdfjsLiberationFile = (/** @type {string} */ name) => name.startsWith("Liberation") || name === "LICENSE_LIBERATION";
+
+/** The four faces pdf.js resolves for Helvetica / Arial; vendor/liberation-sans/ holds a file of each name. */
+export const LIBERATION_SANS_FILES = ["LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSans-Italic.ttf", "LiberationSans-BoldItalic.ttf"];
+
+/**
+ * @param {string} packageDir the pdfjs-dist package directory
+ * @param {string} liberationDir the vendored Liberation Sans directory (console/vendor/liberation-sans)
+ */
+export function pdfjsLicenseParts(packageDir, liberationDir) {
   return [
     {
       packageDir,
@@ -29,11 +39,16 @@ export function pdfjsLicenseParts(packageDir) {
           license: "BSD-3-Clause",
           notice: ["Copyright 2014 PDFium Authors. All rights reserved."],
         },
+      ],
+    },
+    {
+      packageDir: liberationDir,
+      parts: [
         {
-          name: "standard fonts, Liberation",
-          file: "standard_fonts/LICENSE_LIBERATION",
-          license: "GPL-2.0-only WITH Liberation-exception-1.1",
-          notice: ["Copyright © 2007-2011 Red Hat, Inc. All rights reserved."],
+          name: "Liberation Sans, standard fonts",
+          file: "LICENSE",
+          license: "OFL-1.1",
+          notice: ["Digitized data copyright (c) 2010 Google Corporation", "Copyright (c) 2012 Red Hat, Inc."],
         },
       ],
     },

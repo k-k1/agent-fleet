@@ -15,6 +15,9 @@
 //      drag selects the heading, and a copy puts that text on the clipboard.
 //   6. That the browser's find reaches every page and its highlight does not hide the match, and
 //      that the pane's own find bar (Ctrl+F in the pane) finds, steps through and shows matches.
+//   7. That the bundled assets are fetched and served, and that Helvetica text in a PDF without an
+//      embedded face is drawn from the vendored Liberation Sans (vendor/liberation-sans, #6704):
+//      all four styles, each with the same text extent as with the GPL files pdf.js ships.
 //
 // Needs neither a real backend nor the CP: PdfView and React are bundled into one file with
 // esbuild, served by a plain http server and driven over CDP. The sample PDFs are produced on
@@ -29,6 +32,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sandboxArgs } from "../lib/chromium-launch.mjs";
 import { checker, resolveChromium, serveDir, sleep, startBrowser, until } from "../lib/headless.mjs";
+import { isPdfjsLiberationFile, LIBERATION_SANS_FILES } from "../pdfjsLicenseParts.js";
 
 const REPO = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const CONSOLE = path.join(REPO, "console");
@@ -186,6 +190,35 @@ function makeAssetPdf() {
   fs.writeFileSync(path.join(www, "assets.pdf"), Buffer.from(pdf, "latin1"));
 }
 
+// ---- Sample 3: Helvetica in four styles, no embedded face ---------------------
+//
+// Check 7's second half. With pdf.js's default `useSystemFonts` the browser's own Arial or Helvetica
+// stands in and standard_fonts/ is never fetched (see the note above), so this page's pdf.js runs
+// with `useSystemFonts: false` and must draw every line from the bundled LiberationSans-*.ttf.
+// Four bands of 50pt, one style each, ASCII only.
+const FACE_LINES = ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"];
+function makeFacesPdf() {
+  const content = FACE_LINES.map((_, i) => `BT /F${i + 1} 24 Tf 10 ${160 - i * 50} Td (Hamburgefonstiv 0123 mm) Tj ET\n`).join("");
+  const objs = [
+    "<</Type/Catalog/Pages 2 0 R>>",
+    "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+    `<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Resources<</Font<<${FACE_LINES.map((_, i) => `/F${i + 1} ${5 + i} 0 R`).join("")}>>>>/Contents 4 0 R>>`,
+    `<</Length ${content.length}>>\nstream\n${content}endstream`,
+    ...FACE_LINES.map((f) => `<</Type/Font/Subtype/Type1/BaseFont/${f}/Encoding/WinAnsiEncoding>>`),
+  ];
+  let pdf = "%PDF-1.7\n";
+  const offsets = [];
+  for (const [i, body] of objs.entries()) {
+    offsets.push(pdf.length);
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  }
+  const startxref = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (const o of offsets) pdf += `${String(o).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer\n<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${startxref}\n%%EOF\n`;
+  fs.writeFileSync(path.join(www, "faces.pdf"), Buffer.from(pdf, "latin1"));
+}
+
 function run(cmd, args) {
   return new Promise((res, rej) => {
     const p = spawn(cmd, args, { stdio: ["ignore", "ignore", "ignore"] });
@@ -230,9 +263,68 @@ async function bundle() {
   };
   const esbuild = await import("esbuild");
   const version = PDFJS_VERSION;
+  // The same copy afPdfjsAssets (vite.config.js) makes: pdf.js's GPL Liberation files are left out and
+  // the vendored OFL ones put in their place. The GPL files go to /gpl-fonts/ for check 7 to compare with.
   for (const dir of ["cmaps", "standard_fonts"]) {
-    fs.cpSync(path.join(PDFJS, dir), path.join(www, "assets/pdfjs", version, dir), { recursive: true });
+    fs.cpSync(path.join(PDFJS, dir), path.join(www, "assets/pdfjs", version, dir), {
+      recursive: true,
+      filter: (file) => !isPdfjsLiberationFile(path.basename(file)),
+    });
   }
+  fs.mkdirSync(path.join(www, "gpl-fonts"), { recursive: true });
+  for (const name of LIBERATION_SANS_FILES) {
+    fs.copyFileSync(path.join(CONSOLE, "vendor/liberation-sans", name), path.join(www, "assets/pdfjs", version, "standard_fonts", name));
+    fs.copyFileSync(path.join(PDFJS, "standard_fonts", name), path.join(www, "gpl-fonts", name));
+  }
+  // A page of its own for check 7: pdf.js called directly, because PdfView keeps the default
+  // `useSystemFonts` and so never asks for the Liberation files here.
+  const facesEntry = path.join(www, "faces.jsx");
+  fs.writeFileSync(
+    facesEntry,
+    `import * as pdfjs from "pdfjs-dist";
+     import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+     // Draws page 1 of faces.pdf with the standard fonts at fontsUrl and returns, per 50pt band, the
+     // share of opaque non-white pixels and the horizontal extent of that ink in device pixels.
+     window.__faces = async (fontsUrl) => {
+       const doc = await pdfjs.getDocument({ url: "/faces.pdf", standardFontDataUrl: fontsUrl, useSystemFonts: false }).promise;
+       const page = await doc.getPage(1);
+       const vp = page.getViewport({ scale: 2 });
+       const c = document.createElement("canvas");
+       c.width = vp.width; c.height = vp.height;
+       const g = c.getContext("2d");
+       g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+       await page.render({ canvasContext: g, viewport: vp }).promise;
+       const band = c.height / 4, out = [];
+       for (let i = 0; i < 4; i++) {
+         const d = g.getImageData(0, Math.floor(i * band), c.width, Math.floor(band)).data;
+         let n = 0, x0 = c.width, x1 = -1;
+         for (let p = 0; p < d.length; p += 4) {
+           if (d[p + 3] < 250 || (d[p] >= 200 && d[p + 1] >= 200 && d[p + 2] >= 200)) continue;
+           n++;
+           const x = (p / 4) % c.width;
+           if (x < x0) x0 = x;
+           if (x > x1) x1 = x;
+         }
+         out.push({ ink: n / (d.length / 4), x0, x1 });
+       }
+       return out;
+     };
+     window.__facesReady = true;`,
+  );
+  await esbuild.build({
+    entryPoints: [facesEntry],
+    bundle: true,
+    format: "esm",
+    outfile: path.join(www, "faces.js"),
+    jsx: "automatic",
+    absWorkingDir: CONSOLE,
+    nodePaths: [path.join(CONSOLE, "node_modules")],
+    define: { "process.env.NODE_ENV": '"production"' },
+    plugins: [urlSuffix],
+    logLevel: "error",
+  });
+  fs.writeFileSync(path.join(www, "faces.html"), `<!doctype html><meta charset="utf-8"><title>faces</title><script type="module" src="/faces.js"></script>`);
   await esbuild.build({
     entryPoints: [entry],
     bundle: true,
@@ -264,6 +356,7 @@ async function bundle() {
 // ---- Main --------------------------------------------------------------------
 await makeSamplePdf();
 makeAssetPdf();
+makeFacesPdf();
 await bundle();
 const { server, port, requests } = await serveDir(www);
 const b = await startBrowser();
@@ -570,6 +663,38 @@ try {
   );
   check(inkedAsset > 0.001, "text is drawn for a PDF without embedded fonts too",
     inkedAsset < -1 ? "PDF failed to load" : `ink=${(inkedAsset * 100).toFixed(2)}%`);
+
+  // 7b. Helvetica in all four styles, no embedded face, no system fonts: drawn from the vendored
+  // Liberation Sans, and indistinguishable in extent from the GPL files pdf.js ships. Same advance
+  // widths are what "metric-compatible" promises; a wrong or missing glyph (a .notdef box, a blank)
+  // moves the extent or the ink share. Two controls keep a green from meaning "nothing ran": the
+  // GPL set must draw ink too, and the fonts must have been requested from the vendored URL.
+  await b.goto(`http://127.0.0.1:${port}/faces.html`);
+  const facesReady = await until(b.evaluate, "!!window.__facesReady", (v) => v === true, PDF_LOAD_TRIES);
+  check(facesReady === true, "the faces page (pdf.js with useSystemFonts: false) loads", `ready=${facesReady}`);
+  const fontsUrl = `${ASSET_PREFIX}standard_fonts/`;
+  const mine = await b.evaluate(`window.__faces(${JSON.stringify(fontsUrl)})`);
+  const gpl = await b.evaluate(`window.__faces("/gpl-fonts/")`);
+  const liberationAsked = requests.filter((r) => r.path.startsWith(fontsUrl) && /LiberationSans-.*\.ttf$/.test(r.path));
+  const askedNames = new Set(liberationAsked.map((r) => r.path.slice(fontsUrl.length)));
+  check(
+    LIBERATION_SANS_FILES.every((f) => askedNames.has(f)) && liberationAsked.every((r) => r.status === 200),
+    "the four Liberation Sans files are fetched from the bundled path and served",
+    `${[...askedNames].join(" ") || "(none)"}`,
+  );
+  const hasText = (rows) => rows.every((r) => r.ink > 0.01 && r.x1 > r.x0);
+  check(hasText(gpl), "control: the GPL files pdf.js ships draw text in all four styles here", gpl.map((r) => `${(r.ink * 100).toFixed(1)}%`).join(" "));
+  check(hasText(mine), "Helvetica / Bold / Oblique / BoldOblique without an embedded face draw text through the vendored Liberation Sans",
+    mine.map((r) => `${(r.ink * 100).toFixed(1)}%`).join(" "));
+  // Extent within 1.5%: the advance widths of the two builds agree (Arial metrics), so the line is as long.
+  const widthOk = mine.every((r, i) => Math.abs(r.x1 - r.x0 - (gpl[i].x1 - gpl[i].x0)) <= 0.015 * (gpl[i].x1 - gpl[i].x0));
+  check(widthOk, "each style's text extent matches the GPL build's within 1.5%",
+    mine.map((r, i) => `${r.x1 - r.x0}/${gpl[i].x1 - gpl[i].x0}`).join(" "));
+  // Ink within 10%: a face swapped for another style of the family (Regular where Bold belongs)
+  // keeps the extent to about 1.4% but moves the ink share by a quarter.
+  const inkOk = mine.every((r, i) => Math.abs(r.ink - gpl[i].ink) <= 0.1 * gpl[i].ink);
+  check(inkOk, "each style's ink share matches the GPL build's within 10%",
+    mine.map((r, i) => `${(r.ink * 100).toFixed(1)}/${(gpl[i].ink * 100).toFixed(1)}`).join(" "));
 
   // 8. A corrupt PDF states a reason instead of showing a blank surface.
   await b.goto(`http://127.0.0.1:${port}/index.html?src=/broken.pdf`);
