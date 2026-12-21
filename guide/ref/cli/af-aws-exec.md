@@ -28,13 +28,15 @@ Everything after `--` is the command to run. Give only one of `--login` and `--n
 | `--profile <name>` | The profile to use. Required. `--list` shows the names. |
 | `--account <id>` | Refuse, running nothing, unless the profile is this AWS account. Required for a profile that is **not** one of your Settings profiles (one you defined in `~/.aws` yourself). |
 | `--region <region>` | The region for the command. How it is chosen: [Region](#region). |
-| `--login` | When the SSO login is not usable, run the device-code login in this terminal. |
+| `--login` | When the SSO login is not usable, run the device-code login in this terminal, wherever the command runs. |
 | `--no-login` | Never prompt: print the login command and exit with status 3. |
 | `--keep-aws-config` | Give the command your own `~/.aws` files and `AWS_ENDPOINT_URL*` settings as well. |
 | `-q` | Do not print the identity the command runs as. |
 | `--list` | Pull the profiles from Settings now and list the names you can use. |
 | `-h`, `--help` | Print the help. |
 | `--version` | Print the version. |
+
+Without `--login` or `--no-login`, who is asked for a missing login depends on where the command runs: [Login prompts](#login-prompts). Setting `AF_AWS_EXEC_NO_HYPERLINKS` turns off the links in the login's output ([At a Workspace SSH terminal](#at-a-workspace-ssh-terminal)).
 
 ## Exit status
 
@@ -268,8 +270,8 @@ Agents in the workspace follow the same rule.
   them nowhere and prints nothing but the identity the command runs as. (The AWS CLI keeps its own login and role
   caches under `~/.aws`, as it always does.)
 - **No way to the workload role.** If the login is missing or expired, the command fails instead of falling back.
-  Inside a workspace, at a terminal too, it asks you in the Console ([Login prompts](#login-prompts));
-  `--login` runs the device-code login in that terminal instead.
+  Inside a workspace it asks you in the Console, except at a terminal that arrived over Workspace SSH, where it logs in
+  in that terminal ([Login prompts](#login-prompts)); `--login` runs the device-code login in the terminal anywhere.
 - **Credentials last** as long as the SSO role session, or the assumed role's session (often one hour). A longer
   command fails when they expire rather than switching identity.
 
@@ -332,9 +334,19 @@ profile you name that is its own `source_profile` and holds the keys itself.
 
 ## Login prompts
 
-When a command needs the login (an agent's, or yours in a shell session's terminal), it asks you in the Console. This
-covers your Settings profiles; for a profile you defined yourself, or with `--no-login`, the command exits with status 3
-and the login command to run in a terminal.
+When a command needs the login and you gave neither `--login` nor `--no-login`, what happens depends on where it runs:
+
+| Where the command runs | What happens |
+|---|---|
+| A terminal that arrived over [Workspace SSH](../../user/workspace/ssh.md) | The device-code login runs in that terminal, and the Console is not asked ([below](#at-a-workspace-ssh-terminal)). |
+| Any other terminal in a workspace (a shell or SSM session in the Console) | It asks you in the Console ([below](#at-your-own-terminal-in-the-console)). |
+| No terminal (an agent's command, a script, a plain `ssh <host> <command>`) | It asks you in the Console and waits a short time. |
+| Outside a workspace | The device-code login in the terminal, or exit status 3 without one. |
+
+The Console request covers your Settings profiles. A profile you defined yourself is not covered: at a terminal the command
+logs in in that terminal, and without one it exits with status 3 and the login command to run. With `--no-login` it never
+prompts anywhere and exits with status 3 and that command. An agent session's own run that has a terminal logs in in the
+terminal too, whatever the agent.
 
 A toast at the bottom of the screen names the profile, its account and role from Settings, and the session that asks.
 It counts down until the request is withdrawn: 15 minutes after a command last asked (no countdown while a sign-in for
@@ -355,7 +367,9 @@ script in a shell session) and continues once you approve. If it has given up by
 
 **Log in** on the profile's row in Settings works at any time, also during that minute.
 
-**At your own terminal** (a shell or SSM session):
+### At your own terminal in the Console
+
+A shell or SSM session in the Console:
 
 - The command prints that it asked the Console and waits up to ten minutes, as long as the device code lives, for you
   to approve there, then carries on without a rerun.
@@ -364,6 +378,41 @@ script in a shell session) and continues once you approve. If it has given up by
   happens when the Console cannot be asked at all, and for the profiles the Console does not cover.
 - Outside a workspace, the terminal login starts at a terminal, and the command exits with status 3
   without one.
+
+### At a Workspace SSH terminal
+
+You are at `ssh` on your own computer, not at the Console, so a Console request would wait for an approval you are not
+looking at. Here the command logs in in the terminal, as if you had given `--login`:
+
+- It applies when stdin and stderr are both terminals and sshd's variables are in the environment: `SSH_CONNECTION` or
+  `SSH_CLIENT` (sshd sets both for every session) or `SSH_TTY` (a session with a terminal). They are read from the
+  process's own environment, which any process can set; they only choose between two ways to log in. A shell that you
+  start inside tmux or screen, or one you attach to later from another place, keeps the environment it was started
+  with, so what it decides follows that.
+- A plain `ssh <host> <command>` has no terminal, so it keeps the Console request: the command waits a few seconds and
+  exits with status 3, and the request stays open in the Console. Approve it there and run the command again, or use
+  `ssh -t` to get a terminal.
+- An SSH login has none of the Agent's environment (sshd starts it with `PATH`, `HOME` and `LANG` only), so
+  `af-aws-exec` reads your Settings profiles through the running Agent: it asks over a socket in your own state directory
+  that only your user can open, and no token or address is handed to the SSH shell. Without a running Agent that has a
+  Control Plane, the profiles of Settings are not known and a profile needs `--account`, as outside a workspace. An Agent
+  that is there but does not answer in time is reported as such, with the reason in the Agent's log, not as "no Control
+  Plane".
+- It prints the URL and the code in the terminal, after the line "Approve only a code you started yourself just now." and a
+  line saying the Console is not asked. Open the URL in the browser on your own computer, check that the code on the page
+  is the one printed, and approve. The command then continues; the login is shared with the SSM sessions of the same
+  profile.
+- The URLs are also links where `TERM` suggests the terminal draws them (OSC 8; only for the URLs the profile's own login may print: its region's device page and its portal):
+  the visible text is the URL itself, so it can always be read, copied and compared. A terminal that cannot draw links
+  shows the same plain URL. `TERM` is only a hint: if you record the session with a tool that keeps escape sequences, or
+  your terminal looks like xterm but does not draw links, set `AF_AWS_EXEC_NO_HYPERLINKS=1` in your shell.
+- Nothing opens a browser on your computer. The connection helper only carries the encrypted SSH stream and never reads
+  the session.
+- `--no-login` still never prompts, and `--login` is the same login as the default here. An agent's own run keeps its
+  own path.
+- A profile set to [Confirm before use](#confirm-before-use) is still allowed in the Console, never in a terminal, and
+  only for a run that belongs to an Agent Fleet session. A direct SSH login has no session, so such a profile exits with
+  status 4 there; run it from a session.
 
 ## AWS configuration passed to the command
 

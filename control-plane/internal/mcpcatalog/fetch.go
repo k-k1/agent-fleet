@@ -72,6 +72,9 @@ func newFetcher(base string) (*fetcher, error) {
 // redirect refusal is installed here on a copy of hc, so it holds whatever client is given.
 func newFetcherWith(base *url.URL, hc *http.Client) *fetcher {
 	c := *hc
+	// The deadline of a request is the context's (open): a Client.Timeout shorter than a
+	// caller's own would cut it, as it would a 60 s read of changes.json at 10 s.
+	c.Timeout = 0
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &fetcher{base: base, hc: &c, timeout: DefaultTimeout, maxBytes: DefaultMaxBytes}
 }
@@ -148,34 +151,12 @@ func (f *fetcher) getJSON(ctx context.Context, u *url.URL, v any) error {
 }
 
 func (f *fetcher) getBytes(ctx context.Context, u *url.URL, noCache bool) ([]byte, error) {
-	if u.Scheme != f.base.Scheme || u.Host != f.base.Host {
-		// endpoint never builds such a URL; this keeps a future caller from passing one.
-		return nil, fmt.Errorf("mcpcatalog: refusing to fetch outside %s", f.base.Host)
+	resp, cancel, err := f.open(ctx, u, noCache, f.timeout)
+	if err != nil {
+		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, f.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	if noCache {
-		req.Header.Set("Cache-Control", "no-cache")
-	}
-	resp, err := f.hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusOK:
-	case resp.StatusCode == http.StatusNotFound:
-		return nil, ErrNotFound
-	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return nil, ErrRedirect
-	default:
-		return nil, &StatusError{Code: resp.StatusCode}
-	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, f.maxBytes+1))
 	if err != nil {
 		return nil, err
@@ -184,6 +165,43 @@ func (f *fetcher) getBytes(ctx context.Context, u *url.URL, noCache bool) ([]byt
 		return nil, ErrTooLarge
 	}
 	return body, nil
+}
+
+// open sends the guarded GET and returns the 200 response, its body unread. cancel ends the
+// request's deadline and is the caller's to call once the body is read or abandoned.
+func (f *fetcher) open(ctx context.Context, u *url.URL, noCache bool, timeout time.Duration) (*http.Response, context.CancelFunc, error) {
+	if u.Scheme != f.base.Scheme || u.Host != f.base.Host {
+		// endpoint never builds such a URL; this keeps a future caller from passing one.
+		return nil, nil, fmt.Errorf("mcpcatalog: refusing to fetch outside %s", f.base.Host)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if noCache {
+		req.Header.Set("Cache-Control", "no-cache")
+	}
+	resp, err := f.hc.Do(req)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return resp, cancel, nil
+	case resp.StatusCode == http.StatusNotFound:
+		err = ErrNotFound
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		err = ErrRedirect
+	default:
+		err = &StatusError{Code: resp.StatusCode}
+	}
+	resp.Body.Close()
+	cancel()
+	return nil, nil, err
 }
 
 func decodeJSON(body []byte, v any) error {

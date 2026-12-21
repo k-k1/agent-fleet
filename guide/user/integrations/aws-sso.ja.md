@@ -132,7 +132,20 @@ af-aws-exec --profile Staging -- aws s3 ls
 af-aws-exec --list   # 使えるプロファイルの一覧
 ```
 
-オプション、終了コード、ビルドツールや SDK から使用する場合の注意点は [af-aws-exec](../../ref/cli/af-aws-exec.ja.md) を参照してください。
+ログインが切れているときは、エージェントのときと同じく Console にリクエストします。[Workspace SSH](../workspace/ssh.ja.md) で入ったターミナルでは、Console を見ていないので、代わりにそのターミナルでデバイスコードのログインを実行します。
+
+```
+af-aws-exec: SSO login needed. Approve only a code you started yourself just now.
+af-aws-exec: this terminal came in over Workspace SSH, so the login runs here and the Agent Fleet Console is not asked (--no-login never prompts)
+…
+https://device.sso.<region>.amazonaws.com/
+…
+ABCD-EFGH
+```
+
+URL は手元のパソコンのブラウザーで開きます（リンクに対応したターミナルではクリックできます）。ページに出たコードが表示されたものと同じか確かめてから承認します。承認されると、Console を開いていなくてもコマンドが続きます。このログインは、同じプロファイルの SSM セッションと共有されます。承認するのは、自分でたった今始めたコードだけにしてください。`--no-login` は何も求めず、`--login` はどのターミナルでもこのログインを実行します。
+
+オプション、終了コード、ビルドツールや SDK から使用する場合の注意点は [af-aws-exec](../../ref/cli/af-aws-exec.ja.md) を参照してください。ターミナルごとにどのログインになるかは[ログインが必要な場合](../../ref/cli/af-aws-exec.ja.md#ログインが必要な場合)にあります。
 
 ## 手元の PC で同じプロファイルを使う
 

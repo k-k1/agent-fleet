@@ -408,7 +408,13 @@ func planNonSSO(awsBin string, env []string, keys, origin map[string]string, ste
 				ErrLoginRequired, o.Profile, ssoRoot, first, hint)
 		}
 		terminal := func() error {
-			if lerr := deviceLogin(awsBin, aws.env, ssoRoot, o.Stderr); lerr != nil {
+			linkable := func(string) bool { return false }
+			if keys, origin, kerr := profileKeysFrom(env, ssoRoot); kerr == nil {
+				if rootSSO, serr := resolveSSO(env, keys, origin); serr == nil {
+					linkable = loginLinkFilter(rootSSO)
+				}
+			}
+			if lerr := deviceLogin(awsBin, aws.env, ssoRoot, o, linkable); lerr != nil {
 				return fmt.Errorf("aws sso login for profile %s: %w", ssoRoot, lerr)
 			}
 			creds, err = exportLocked(aws, o.Profile, rootSession)
