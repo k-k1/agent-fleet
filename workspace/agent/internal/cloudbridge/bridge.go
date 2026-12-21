@@ -43,6 +43,14 @@ type Conflict struct {
 type List[P any] struct {
 	Profiles  []P        `json:"profiles"`
 	Conflicts []Conflict `json:"conflicts"`
+	// Hosts is the backend's own additional member data the CP sent beside the profiles (AWS: the
+	// registered SSM hosts), kept as the CP wrote it and cached with the list. Nil when the CP
+	// sent no such key, which an older Control Plane does not: the backend tells that from an
+	// empty list.
+	Hosts json.RawMessage `json:"hosts,omitempty"`
+	// HostsUnavailable is the CP saying it has the extra data but could not read or fit it this
+	// time, the profiles being unaffected. That is neither "none" nor "an older CP".
+	HostsUnavailable bool `json:"hostsUnavailable,omitempty"`
 	// Versioned is true when the CP answered with the bridge's Version (never on the wire).
 	Versioned bool `json:"-"`
 }
@@ -72,6 +80,9 @@ type Bridge[P any] struct {
 	// one (an older CP after a rollback) is never applied: it may lack fields whose absence
 	// loosens what the list allows (ADR 0126 decision 8), and it is answered from the cache.
 	VersionHeader, Version string
+	// Headers are sent with every pull besides the version: capabilities this Agent has, which
+	// make the CP add data an older Agent is not sent.
+	Headers map[string]string
 }
 
 // Configured reports whether the deployment injects the bridge: a CP URL and a token.
@@ -101,6 +112,9 @@ func (b *Bridge[P]) FetchContext(ctx context.Context) (List[P], error) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	if b.Version != "" {
 		req.Header.Set(b.VersionHeader, b.Version)
+	}
+	for k, v := range b.Headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := fetchClient.Do(req)
 	if err != nil {
@@ -177,6 +191,14 @@ func (b *Bridge[P]) PullContext(ctx context.Context, lock func() (func(), error)
 		if !ok {
 			return Pulled[P]{}, err
 		}
+		if errors.Is(err, ErrOlderCP) && cached.Hosts != nil {
+			// The profile defence keeps the last versioned list, but the extra data was written by a
+			// newer Control Plane than the one answering now: what it lists may have been deleted or
+			// moved there, and an older CP is not asked. Dropped from the answer and the cache, so no
+			// later offline pull brings it back.
+			cached.Hosts = nil
+			_ = b.SaveCache(cached)
+		}
 		p := Pulled[P]{List: cached, Have: true}
 		if aerr := apply(cached); aerr != nil {
 			return p, fmt.Errorf("%v; applying the last copy also failed: %w", err, aerr)
@@ -223,6 +245,11 @@ type cacheFile[P any] struct {
 	Owner     string     `json:"owner"`
 	Profiles  []P        `json:"profiles"`
 	Conflicts []Conflict `json:"conflicts,omitempty"`
+	// Hosts is List.Hosts of the cached list.
+	Hosts json.RawMessage `json:"hosts,omitempty"`
+	// HostsUnavailable is List.HostsUnavailable of the cached list: an answer where the CP could
+	// not read the hosts is not an older CP's, and is remembered as the first.
+	HostsUnavailable bool `json:"hostsUnavailable,omitempty"`
 	// Versioned is List.Versioned of the cached list.
 	Versioned bool `json:"versioned,omitempty"`
 }
@@ -239,7 +266,7 @@ func (b *Bridge[P]) owner() string {
 
 // SaveCache writes l as the last list the CP gave, bound to the current token.
 func (b *Bridge[P]) SaveCache(l List[P]) error {
-	data, err := json.Marshal(cacheFile[P]{Owner: b.owner(), Profiles: l.Profiles, Conflicts: l.Conflicts, Versioned: l.Versioned})
+	data, err := json.Marshal(cacheFile[P]{Owner: b.owner(), Profiles: l.Profiles, Conflicts: l.Conflicts, Hosts: l.Hosts, HostsUnavailable: l.HostsUnavailable, Versioned: l.Versioned})
 	if err != nil {
 		return err
 	}
@@ -264,7 +291,7 @@ func (b *Bridge[P]) Cached() (List[P], bool) {
 	if json.Unmarshal(data, &c) != nil || c.Owner == "" || c.Owner != b.owner() {
 		return List[P]{}, false
 	}
-	return List[P]{Profiles: c.Profiles, Conflicts: c.Conflicts, Versioned: c.Versioned}, true
+	return List[P]{Profiles: c.Profiles, Conflicts: c.Conflicts, Hosts: c.Hosts, HostsUnavailable: c.HostsUnavailable, Versioned: c.Versioned}, true
 }
 
 func writeAtomic(path string, data []byte) error {

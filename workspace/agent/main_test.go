@@ -23,6 +23,10 @@ func TestMain(m *testing.M) {
 	if args, ok := os.LookupEnv(awsExecChildEnv); ok {
 		runAWSExec(strings.Split(args, "\n"))
 	}
+	// The af-ssm end-to-end test (ssm_cli_test.go) does the same for af-ssm.
+	if args, ok := os.LookupEnv(ssmChildEnv); ok {
+		runSSM(strings.Split(args, "\n"))
+	}
 	os.Exit(testguard.Run(m, func() {
 		_ = os.Unsetenv("AF_CODEX_APP_SERVER_ADDR")
 		// A workspace that runs these tests may itself carry AF_CP_INTERNAL_URL, which would send

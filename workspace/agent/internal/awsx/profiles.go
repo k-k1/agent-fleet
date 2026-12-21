@@ -115,6 +115,9 @@ func (r SyncResult) Usable() []string {
 // sends the gate and answers with it; an older CP's answer is never applied after a versioned
 // one (cloudbridge.ErrOlderCP).
 const (
+	// profilesHostsHeader says this Agent reads the SSM hosts: the CP then adds them to its
+	// answer, and an Agent that does not send it gets the answer it always had.
+	profilesHostsHeader   = "X-AF-AWS-Hosts"
 	profilesVersionHeader = "X-AF-AWS-Profiles"
 	profilesVersion       = "2"
 )
@@ -171,6 +174,14 @@ type SyncResult struct {
 	// FromCache is true when the CP could not be asked and the block was re-applied
 	// from the last list it gave.
 	FromCache bool
+	// SSMHosts are the member's registered SSM hosts of the list this sync used (the CP's, or the
+	// cached one), for af-ssm. SSMHostsKnown is false when that list carried none: an older
+	// Control Plane, which is not the same as a member without hosts.
+	SSMHosts      []SSMHost
+	SSMHostsKnown bool
+	// SSMHostsUnavailable is the CP saying it could not read or fit the hosts this time; the
+	// profiles are good.
+	SSMHostsUnavailable bool
 }
 
 // Conflict is a profile name two or more Settings labels map to.
@@ -179,7 +190,8 @@ type Conflict = cloudbridge.Conflict
 // bridge pulls the AWS profiles from the CP.
 var bridge = &cloudbridge.Bridge[Profile]{Path: "/internal/aws-profiles", TokenEnv: "AF_AWS_PROFILES_TOKEN",
 	What: "AWS profiles", CacheFile: "aws-settings.json", OwnerLabel: "af-aws-profiles-cache/v1",
-	Target: "~/.aws/config", ErrOff: ErrBridgeOff, VersionHeader: profilesVersionHeader, Version: profilesVersion}
+	Target: "~/.aws/config", ErrOff: ErrBridgeOff, VersionHeader: profilesVersionHeader, Version: profilesVersion,
+	Headers: map[string]string{profilesHostsHeader: "1"}}
 
 // ConfigPath is the file the AWS CLI and SDKs read by default. AWS_CONFIG_FILE is
 // deliberately not honoured: a shell that exported it for one session would otherwise
@@ -225,6 +237,8 @@ func SyncContext(ctx context.Context) (SyncResult, error) {
 			res.Settings[sp.Name] = sp
 		}
 		res.Conflicts = p.Conflicts
+		res.SSMHosts, res.SSMHostsKnown = decodeSSMHosts(p.Hosts)
+		res.SSMHostsUnavailable = p.HostsUnavailable
 	}
 	res.Fetched, res.FromCache = p.Fetched, p.FromCache
 	if p.Fetched && applied {

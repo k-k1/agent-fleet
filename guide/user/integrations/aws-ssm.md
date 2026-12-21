@@ -71,6 +71,17 @@ Once approved, the host's terminal opens. Right before connecting, one line disp
 > [!WARNING]
 > Approve only codes for logins you initiated yourself. Never approve an unrecognized code.
 
+### From a terminal
+
+In any terminal of the workspace (a shell session, or a Workspace SSH terminal), `af-ssm` opens the same host without the Console screen:
+
+```sh
+af-ssm --list     # your registered hosts
+af-ssm web        # a Session Manager shell on the host with the alias "web"
+```
+
+It runs `af-aws-exec` with the host's profile, region and run-as document, so the login is the one the Console's SSM sessions use. At a Workspace SSH terminal a missing login is done in that terminal: approve only a code you started yourself just now. See [af-ssm](../../ref/cli/af-ssm.md).
+
 ## Edit and delete
 
 To change a host or profile, use "**Edit**" on that entry. Deleting and re-registering creates a distinct host entry.
@@ -109,3 +120,4 @@ The profile the host referenced no longer exists. Edit the host and select a val
 - [Use AWS SSO](aws-sso.md): registering profiles and logging in
 - [SSM reference](../../ref/aws-ssm.md): region selection and import rules
 - [af-aws-exec](../../ref/cli/af-aws-exec.md): running AWS commands with the same profiles
+- [af-ssm](../../ref/cli/af-ssm.md): listing and opening these hosts from a terminal

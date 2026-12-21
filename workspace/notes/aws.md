@@ -59,6 +59,10 @@ plain `--profile` cannot:
   change nothing for you. (An SSH login has none of the Agent's environment; `af-aws-exec` there reads the
   Settings profiles through the running Agent's socket. Any session's run that has a terminal logs in in
   that terminal, whatever the agent kind; `AF_AWS_EXEC_NO_HYPERLINKS` turns the OSC 8 links off.)
+- A registered SSM host is opened with `af-ssm <alias>` (`af-ssm --list` shows them): it runs
+  `af-aws-exec` with the host's profile, region and run-as document, so everything here applies, and
+  the member's Settings hosts reach it through the same Agent pull and socket as the profiles. Do not
+  rebuild that command by hand with a guessed instance id.
 - It refuses a profile name that means different identities to different tools (keys or a role
   beside the SSO settings, a conflicting definition in `~/.aws`).
 - `--region` pins the region against a stale `AWS_REGION` in the shell, and `AWS_ENDPOINT_URL*`

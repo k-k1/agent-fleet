@@ -17,6 +17,7 @@ Agent Fleet のコマンドは、ワークスペース内のターミナルか�
 | [af-db](af-db.ja.md) | ワークスペース内の PostgreSQL と MySQL の起動、接続 URL の表示 |
 | [af-gcloud-exec](af-gcloud-exec.ja.md) | Google Cloud プロファイルのトークンによる単一コマンドの実行 |
 | [af-memory](af-memory.ja.md) | ターミナルでの Agent Fleet メモリの変更一覧の表示、インポート、書き戻し、リント |
+| [af-ssm](af-ssm.ja.md) | 登録した SSM ホストの一覧表示と、ターミナルからの Session Manager シェルの起動 |
 | [af-scratch](af-scratch.ja.md) | 作業ディスクがあるデプロイメントでのビルド成果物の移動 |
 | [af-watch-hook](af-watch-hook.ja.md) | ウォッチに通知するためのプライベートリポジトリへの Webhook の登録 |
 
