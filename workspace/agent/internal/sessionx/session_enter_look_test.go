@@ -394,10 +394,10 @@ func TestInputReplyAfterAPlanRejectionLooksAgainByItsDecision(t *testing.T) {
 
 // rejectedPlanReply sets up a plan rejected long enough ago that a reply is free, with the main
 // composer on screen; prompted adds ExitPlanMode's own permission_prompt (state=permission).
-func rejectedPlanReply(t *testing.T, prompted bool) (m session.Meta, sid string, keys func() []string) {
+func rejectedPlanReply(t *testing.T, prompted bool) (m session.Meta, sid string, keys func() []string, show func(string)) {
 	t.Helper()
 	m, sid = planFileEnv(t, "")
-	keys, show := dialogPane(t)
+	keys, show = dialogPane(t)
 	tok := raisePlan(t, sid, "# Plan", "toolu_1")
 	if prompted {
 		feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
@@ -407,7 +407,7 @@ func rejectedPlanReply(t *testing.T, prompted bool) (m session.Meta, sid string,
 	show(composerFrame)
 	ageDialog(t, sid)
 	recordRejection(t, sid, "toolu_1", time.Now().Add(-5*time.Second))
-	return m, sid, keys
+	return m, sid, keys, show
 }
 
 // sweepPlan does what a /messages poll does to a decided plan: its payload, the permission prompt
@@ -425,7 +425,7 @@ func sweepPlan(sid string, all bool) {
 func TestReplyGoesWhenASweepFinishesInsideTheLook(t *testing.T) {
 	for _, prompted := range []bool{false, true} {
 		t.Run(map[bool]string{false: "rejected", true: "prompted"}[prompted], func(t *testing.T) {
-			m, sid, keys := rejectedPlanReply(t, prompted)
+			m, sid, keys, _ := rejectedPlanReply(t, prompted)
 			prev := enterStoredState
 			t.Cleanup(func() { enterStoredState = prev })
 			enterStoredState = func(name string) string {
@@ -451,7 +451,7 @@ func TestReplyGoesWhenASweepFinishesInsideTheLook(t *testing.T) {
 func TestReplyKeepsThePlanItsGuardLookedPast(t *testing.T) {
 	for _, via := range []string{"inject", "input"} {
 		t.Run(via, func(t *testing.T) {
-			m, sid, keys := rejectedPlanReply(t, false)
+			m, sid, keys, _ := rejectedPlanReply(t, false)
 			prev := guardBlocker
 			t.Cleanup(func() { guardBlocker = prev })
 			guardBlocker = func(name string) string {
@@ -483,7 +483,7 @@ func TestReplyJudgesThePlanStateByOneRecord(t *testing.T) {
 	}{{"idle", true}, {"permission", false}} {
 		for _, prompted := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/prompted=%v", c.state, prompted), func(t *testing.T) {
-				m, _, keys := rejectedPlanReply(t, prompted)
+				m, _, keys, _ := rejectedPlanReply(t, prompted)
 				var typed, wrote atomic.Bool
 				prevPause, prevAt := submitPause, planStateAt
 				t.Cleanup(func() { submitPause, planStateAt = prevPause, prevAt })

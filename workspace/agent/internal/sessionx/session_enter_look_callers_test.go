@@ -12,6 +12,54 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
+func TestInputConfirmResendChecksForDialog(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		dialog     bool
+		wantEnters int
+		wantStatus int
+		wantCode   string
+	}{
+		{"dialog", true, 1, http.StatusConflict, "prompt_left_in_box"},
+		{"free", false, 2, http.StatusBadGateway, "delivery_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEnterLookFake(t)
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			const prompt = "a draft awaiting submit"
+			m := session.Meta{Name: "resend_" + tc.name, Dir: t.TempDir(), Kind: session.KindClaude}
+			session.WriteMeta(m)
+			rule := strings.Repeat("─", 40)
+			f.setFrame(rule + "\n❯ \n" + rule + "\n")
+			typings := 0
+			f.onPause = func() {
+				typings++
+				f.setFrame(rule + "\n❯ " + prompt + "\n" + rule + "\n")
+			}
+			enterBlocker = func(string, string) string {
+				if tc.dialog && f.entered() {
+					return "permission"
+				}
+				return ""
+			}
+			// The first Enter leaves the draft in place. Neither Enter creates a turn
+			// in this fake, so the free control still reports delivery_unconfirmed.
+			prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
+			deliveryConfirmWindow, deliveryRetryWindow = 0, 0
+			t.Cleanup(func() { deliveryConfirmWindow, deliveryRetryWindow = prevConfirm, prevRetry })
+
+			rec := postInput(t, m.Name, `{"prompt":"`+prompt+`","confirm":true}`)
+			keys := f.logged()
+			if n := strings.Count(keys, "send-keys -t %7 Enter\n"); typings != 1 || n != tc.wantEnters {
+				t.Errorf("typed %d time(s), Enter sent %d time(s), want 1 and %d; tmux %q", typings, n, tc.wantEnters, keys)
+			}
+			if rec.Code != tc.wantStatus || !strings.Contains(rec.Body.String(), `"code":"`+tc.wantCode+`"`) {
+				t.Errorf("status = %d, body = %s, want %d %s", rec.Code, rec.Body.String(), tc.wantStatus, tc.wantCode)
+			}
+		})
+	}
+}
+
 // The delivery retry retypes a prompt that vanished without a turn. A dialog may be what took
 // it, so the retype looks again before its Enter, as a send does: a dialog opened during the
 // wait gets no Enter, and the refusal is the retry's error, not a delivered turn.
@@ -106,12 +154,40 @@ func enterCount(keys []string) int {
 	return n
 }
 
+// The decided plan can still be in the status store when the reply's first Enter is lost.
+// The retry needs the plan id that let the original send look past that state.
+func TestInputConfirmResendKeepsThePlanItsSendPassed(t *testing.T) {
+	m, _, keys, show := rejectedPlanReply(t, false)
+	const prompt = "use tabs instead"
+	prevBlocker, prevPause := enterBlocker, submitPause
+	prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
+	t.Cleanup(func() {
+		enterBlocker, submitPause = prevBlocker, prevPause
+		deliveryConfirmWindow, deliveryRetryWindow = prevConfirm, prevRetry
+	})
+	enterBlocker = storedDialog
+	deliveryConfirmWindow, deliveryRetryWindow = 0, 0
+	typings := 0
+	submitPause = func(d time.Duration) {
+		typings++
+		show(strings.Replace(composerFrame, "❯ ", "❯ "+prompt, 1))
+		prevPause(d)
+	}
+
+	before := len(keys())
+	rec := postInput(t, m.Name, `{"prompt":"`+prompt+`","confirm":true}`)
+	got := keys()[before:]
+	if typings != 1 || enterCount(got) != 2 || rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), `"code":"delivery_unconfirmed"`) {
+		t.Fatalf("reply = %d %s, typings %d, keys %q; want delivery_unconfirmed after typing once and resending Enter", rec.Code, rec.Body.String(), typings, got)
+	}
+}
+
 // A reply typed right after a rejected plan passes the look with that plan (its stored state is
 // still there as a pending plan), and when the prompt then vanishes, the retype looks again with the same plan: a
 // retype that lost it would be refused by the state the decided plan left behind, and the send
 // answered delivery_unconfirmed where main heals it. The retype is /input's own confirm path.
 func TestInputConfirmRetypeKeepsThePlanItsSendPassed(t *testing.T) {
-	m, _, keys := rejectedPlanReply(t, false)
+	m, _, keys, _ := rejectedPlanReply(t, false)
 	enterBlocker = storedDialog
 	typings := userLineAfterRetype(t, m, "use tabs instead")
 	prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
@@ -173,7 +249,7 @@ func TestConfirmRetypeRefusesAPlanNoDecisionExplains(t *testing.T) {
 // The launch prompt's own confirm retypes with the plan pending when its keys went in, for the
 // same reason: it can be a /input when_ready to a running session whose plan was just rejected.
 func TestInitialPromptRetypeKeepsThePlanPendingWhenItWasTyped(t *testing.T) {
-	m, _, keys := rejectedPlanReply(t, false)
+	m, _, keys, _ := rejectedPlanReply(t, false)
 	enterBlocker = storedDialog
 	typings := userLineAfterRetype(t, m, "use tabs instead")
 	prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow

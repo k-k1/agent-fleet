@@ -582,6 +582,11 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if held, err = confirmPromptDelivery(confirmMeta, pane, body.Prompt, confirmBase, sent.plan); err != nil {
 			withdrawOptimisticWorking(confirmMeta, confirmBase, sent.workingRev)
+			var refused *sendRefused
+			if errors.As(err, &refused) {
+				writeSendRefusal(w, refused, confirmMeta.Kind)
+				return
+			}
 			// Never dress an unconfirmed delivery up as success: the caller (the CP
 			// scheduler / the operator MCP) records and notifies it as an error instead
 			// of manufacturing a false "fired" (docs/log/38, delivery confirmation).
