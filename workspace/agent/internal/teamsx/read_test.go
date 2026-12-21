@@ -160,22 +160,22 @@ func TestThreadSaysWhatIsMissing(t *testing.T) {
 	}
 	f.replies(ms...)
 	var got []messageOut
-	for from := 1; from != 0; {
+	for after, first := "", true; first || after != ""; first = false {
 		var out threadOut
-		q.Set("from_reply", fmt.Sprint(from))
+		q.Set("after", after)
 		ask(t, HandleThread, q, &out)
-		if out.Complete || out.FirstReply != from || (out.NextReply != 0) != strings.Contains(out.Missing, "from_reply") {
-			t.Fatalf("part from %d: complete=%v first=%d next=%d missing=%q", from, out.Complete, out.FirstReply, out.NextReply, out.Missing)
+		if out.Complete || (out.NextAfter != "") != strings.Contains(out.Missing, "with after") {
+			t.Fatalf("part after %q: complete=%v next=%q missing=%q", after, out.Complete, out.NextAfter, out.Missing)
 		}
 		got = append(got, out.Replies...)
-		from = out.NextReply
+		after = out.NextAfter
 	}
 	if ids(got) != "101 102 103 104 105 106 107 108" {
 		t.Errorf("the parts hold %s", ids(got))
 	}
-	q.Set("from_reply", "9")
-	refused(t, HandleThread, q, "teams_bad_request", "only 8 replies")
-	q.Del("from_reply")
+	q.Set("after", "999")
+	refused(t, HandleThread, q, "teams_bad_request", "again without after")
+	q.Del("after")
 
 	// A page that fails: what was read is given, and marked.
 	f.routes[testMessages+"/100/replies"] = func(w http.ResponseWriter, r *http.Request) {
@@ -188,8 +188,88 @@ func TestThreadSaysWhatIsMissing(t *testing.T) {
 	f.routes["/v1.0/x"] = f.routes[testMessages+"/100/replies"]
 	var out threadOut
 	ask(t, HandleThread, q, &out)
-	if out.Complete || ids(out.Replies) != "108" || !strings.Contains(out.Missing, "more replies than the 1") {
+	if out.Complete || ids(out.Replies) != "108" || !strings.Contains(out.Missing, "Not every reply") {
 		t.Errorf("cut thread = %+v", out)
+	}
+
+	// Both at once: reading on would step over the older replies that failed, so it is not offered.
+	first := []any{}
+	for _, m := range ms {
+		first = append(first, m)
+	}
+	f.routes[testMessages+"/100/replies"] = func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": first, "@odata.nextLink": f.url + "/v1.0/gone"})
+	}
+	out = threadOut{}
+	ask(t, HandleThread, q, &out)
+	if out.Complete || out.NextAfter != "" || !strings.Contains(out.Missing, "again without after") {
+		t.Errorf("cut and large thread: complete=%v next=%q missing=%q", out.Complete, out.NextAfter, out.Missing)
+	}
+
+	// The linked reply is given though the pages did not reach it, and its loss is not the thread's.
+	link := url.Values{"link": {link("50", "&parentMessageId=100")}}
+	f.routes[testMessages+"/100/replies"] = func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": []any{msg("108", 8, "100", "latest")}, "@odata.nextLink": f.url + "/v1.0/gone"})
+	}
+	f.json(testMessages+"/100/replies/50", msg("50", 1, "100", "linked"))
+	out = threadOut{}
+	ask(t, HandleThread, link, &out)
+	if ids(out.Replies) != "50 108" || out.Complete {
+		t.Errorf("with the linked reply = %+v", out)
+	}
+	f.routes[testMessages+"/100/replies/50"] = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	out = threadOut{}
+	ask(t, HandleThread, link, &out)
+	if ids(out.Replies) != "108" || out.Complete {
+		t.Errorf("without the linked reply = %+v", out)
+	}
+	delete(f.routes, testMessages+"/100/replies/50")
+	refused(t, HandleThread, link, "teams_bad_request", "not in the thread")
+}
+
+// An edit moves a reply to the front, so the page after it repeats one reply and hides another.
+func TestAThreadThatMovesIsReadAgain(t *testing.T) {
+	f := newFakeGraph(t)
+	f.json(testMessages+"/100", msg("100", 0, "", "root"))
+	r := func(n int) any { return msg(fmt.Sprint(100+n), n, "100", "r") }
+	reads, settles := 0, true
+	f.routes[testMessages+"/100/replies"] = func(w http.ResponseWriter, req *http.Request) {
+		out := map[string]any{}
+		if req.URL.Query().Get("$skiptoken") != "" {
+			out["value"] = []any{r(3), r(1)}
+			if reads > 1 && settles {
+				out["value"] = []any{r(2), r(1)}
+			}
+		} else {
+			reads++
+			out["value"], out["@odata.nextLink"] = []any{r(4), r(3)}, f.url+testMessages+"/100/replies?$skiptoken=2"
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}
+	q := url.Values{"team": {testTeam}, "channel": {testChannel}, "message": {"100"}}
+	var out threadOut
+	ask(t, HandleThread, q, &out)
+	if ids(out.Replies) != "101 102 103 104" || !out.Complete || reads != 2 {
+		t.Errorf("after %d reads: %+v", reads, out)
+	}
+	reads, settles, out = 0, false, threadOut{}
+	ask(t, HandleThread, q, &out)
+	if out.Complete || reads != 2 || !strings.Contains(out.Missing, "changed while") {
+		t.Errorf("a thread that keeps moving, after %d reads: %+v", reads, out)
+	}
+}
+
+func TestCardText(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"body":[{"type":"TextBlock","text":"- one\n- two <3"}]}`:                                    "- one\n- two <3",
+		`{"body":[{"type":"CodeBlock","codeSnippet":"if x {\n  y\n}"}]}`:                              "if x {\n  y\n}",
+		`{"body":[{"type":"RichTextBlock","inlines":["plain",{"type":"TextRun","text":"run"}]}]}`:     "plain\nrun",
+		`{"title":"T","text":"a<br>b","sections":[{"facts":[{"name":"k","value":"v"}]}]}`: "T\na\nb\nk: v",
+		`not json`: "",
+	} {
+		if got := cardText(in); got != want {
+			t.Errorf("cardText(%s) = %q, want %q", in, got, want)
+		}
 	}
 }
 

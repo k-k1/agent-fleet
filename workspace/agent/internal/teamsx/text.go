@@ -2,6 +2,7 @@ package teamsx
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -109,9 +110,11 @@ func attr(t html.Token, name string) string {
 // The keys under which cards and quoted messages keep words, and those that lead to more of them.
 // Alerts often arrive as a card with an empty body, so a card must not read as an empty message.
 var (
-	cardWords = []string{"title", "activityTitle", "activitySubtitle", "subtitle", "messagePreview", "text", "activityText", "value"}
+	cardWords = []string{"title", "activityTitle", "activitySubtitle", "subtitle", "messagePreview", "text", "activityText", "value", "codeSnippet"}
 	cardParts = []string{"sections", "facts", "body", "items", "columns", "rows", "cells", "inlines", "card"}
 )
+
+var tagRE = regexp.MustCompile(`(?i)</?(p|br|div|span|a|b|i|strong|em|ul|ol|li|h[1-6]|table|tr|td|at|img|pre|code)(\s[^<>]*)?/?>`)
 
 // cardText collects the words of an attachment's JSON content, one per line.
 func cardText(content string) string {
@@ -120,6 +123,15 @@ func cardText(content string) string {
 		return ""
 	}
 	var lines []string
+	add := func(s string) {
+		// Only the older kinds of card carry HTML. In the others a line break is one.
+		if tagRE.MatchString(s) {
+			s = htmlText(s)
+		}
+		if s = strings.TrimSpace(s); s != "" {
+			lines = append(lines, s)
+		}
+	}
 	var walk func(v any, depth int)
 	walk = func(v any, depth int) {
 		if depth > 20 {
@@ -128,18 +140,24 @@ func cardText(content string) string {
 		switch v := v.(type) {
 		case []any:
 			for _, e := range v {
+				if s, ok := e.(string); ok {
+					add(s) // rich text may hold plain strings
+				}
 				walk(e, depth+1)
 			}
 		case map[string]any:
 			// A fact is a title and its value: one line.
 			title, _ := v["title"].(string)
+			if name, ok := v["name"].(string); ok && title == "" {
+				title = name // the older cards' word for it
+			}
 			if value, ok := v["value"].(string); ok && title != "" {
-				lines = append(lines, htmlText(title)+": "+htmlText(value))
+				add(title + ": " + value)
 				return
 			}
 			for _, k := range cardWords {
-				if s, ok := v[k].(string); ok && strings.TrimSpace(s) != "" {
-					lines = append(lines, htmlText(s))
+				if s, ok := v[k].(string); ok {
+					add(s)
 				}
 			}
 			for _, k := range cardParts {

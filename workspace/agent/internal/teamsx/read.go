@@ -225,12 +225,13 @@ type threadOut struct {
 	Linked  string       `json:"linkedReply,omitempty"`
 	Root    messageOut   `json:"root"`
 	Replies []messageOut `json:"replies"`
-	// FirstReply numbers Replies[0], from 1 in order of time, of the RepliesRead read.
-	FirstReply  int `json:"firstReply,omitempty"`
+	// RepliesRead counts what was read at Microsoft, in this answer or not.
 	RepliesRead int `json:"repliesRead"`
 	// Complete says this answer holds every reply of the thread.
-	Complete  bool   `json:"complete"`
-	NextReply int    `json:"nextReply,omitempty"`
+	Complete bool `json:"complete"`
+	// NextAfter is the id to read on after. An id holds its place when a reply is added; a number
+	// would not.
+	NextAfter string `json:"nextAfter,omitempty"`
 	Missing   string `json:"missing,omitempty"`
 }
 
@@ -247,9 +248,9 @@ func getThread(ctx context.Context, g *graph, q url.Values) (any, error) {
 	} else if err := ref.check(); err != nil {
 		return nil, err
 	}
-	from, err := number(q, "from_reply", 1, maxReplies)
-	if err != nil {
-		return nil, err
+	after := q.Get("after")
+	if after != "" && !messageRE.MatchString(after) {
+		return nil, inputError("after must be the nextAfter of the previous answer")
 	}
 
 	rootID := cmp.Or(ref.Parent, ref.Message)
@@ -272,18 +273,20 @@ func getThread(ctx context.Context, g *graph, q url.Values) (any, error) {
 		return nil, errors.New("Microsoft Graph answered with another message than the one asked for")
 	}
 
-	items, more, readErr := collect[graphMessage](ctx, g, base+rootID+"/replies?$top=50", maxReplies)
-	items = unique(items)
+	items, more, readErr := readReplies(ctx, g, base+rootID+"/replies")
 	if ref.Message != rootID && !slices.ContainsFunc(items, func(m graphMessage) bool { return m.ID == ref.Message }) {
 		if !more {
-			return nil, inputError("the linked reply is not in the thread the link names")
+			return nil, errOutsideThread
 		}
+		// What was read stays useful when this one cannot be had: the answer says it is not whole.
 		var linked graphMessage
-		if err := g.get(ctx, base+rootID+"/replies/"+ref.Message, &linked); err != nil {
-			return nil, err
+		err := g.get(ctx, base+rootID+"/replies/"+ref.Message, &linked)
+		var ge *GraphError
+		if err == nil && (linked.ID != ref.Message || linked.ReplyToID != rootID) || errors.As(err, &ge) && ge.Status == http.StatusNotFound {
+			return nil, errOutsideThread
 		}
-		if linked.ID != ref.Message || linked.ReplyToID != rootID {
-			return nil, inputError("the linked reply is not in the thread the link names")
+		if err == nil {
+			items = append(items, linked)
 		}
 	}
 	// Graph does not document the order of replies.
@@ -295,29 +298,51 @@ func getThread(ctx context.Context, g *graph, q url.Values) (any, error) {
 	if ref.Message != rootID {
 		out.Linked = ref.Message
 	}
-	if from > 1 && from > len(items) {
-		return nil, inputError(fmt.Sprintf("from_reply is %d, but only %d replies were read", from, len(items)))
+	rest := items
+	if after != "" {
+		i := slices.IndexFunc(items, func(m graphMessage) bool { return m.ID == after })
+		if i < 0 {
+			return nil, inputError("the reply named by after was not among the replies read this time. Call get_thread again without after")
+		}
+		rest = items[i+1:]
 	}
-	replies := outs(items[from-1:])
+	replies := outs(rest)
 	rootSize, _ := json.Marshal(out.Root)
 	n := fit(replies, maxAnswer-len(rootSize))
 	out.Replies = replies[:n]
-	if n > 0 {
-		out.FirstReply = from
-	}
+	var missing []string
 	if n < len(replies) {
-		out.NextReply = from + n
-		out.Missing = fmt.Sprintf("Replies %d to %d are not in this answer, because of its size. Call get_thread again with from_reply %d before you sum up the thread.", from+n, len(items), from+n)
+		out.NextAfter = replies[n-1].ID
+		missing = append(missing, fmt.Sprintf("%d later replies are not in this answer, because of its size. Call get_thread again with after %s before you sum up the thread.", len(replies)-n, out.NextAfter))
 	}
-	if more {
-		why := fmt.Sprintf("at most %d replies are read", maxReplies)
-		if readErr != nil {
-			why = describe(readErr).msg
-		}
-		out.Missing = strings.TrimSpace(out.Missing + fmt.Sprintf(" The thread has more replies than the %d that could be read, and the missing ones may be the latest or the oldest: %s. Say so in any summary.", len(items), why))
+	switch {
+	case readErr != nil:
+		// Reading on from here would step over the replies missing now without a word.
+		out.NextAfter = ""
+		missing = []string{fmt.Sprintf("Not every reply could be read, and any of them may be missing, the latest too: %s. Call get_thread again without after. If that does not help, say in any summary that replies are missing.", describe(readErr).msg)}
+	case more:
+		missing = append(missing, fmt.Sprintf("The thread has more replies than the %d that are read, and any may be missing. Say so in any summary.", maxReplies))
 	}
-	out.Complete = !more && from == 1 && n == len(replies)
+	out.Missing = strings.Join(missing, " ")
+	out.Complete = !more && after == "" && n == len(replies)
 	return out, nil
+}
+
+const errOutsideThread = inputError("the linked reply is not in the thread the link names")
+
+var errMoved = errors.New("the thread changed while it was read")
+
+// readReplies reads every page of replies. A reply met twice means the pages moved in between, which
+// can also hide one, so the thread is read again, once.
+func readReplies(ctx context.Context, g *graph, path string) (items []graphMessage, more bool, err error) {
+	for range 2 {
+		items, more, err = collect[graphMessage](ctx, g, path+"?$top=50", maxReplies)
+		n := len(items)
+		if items = unique(items); err != nil || len(items) == n {
+			return items, more, err
+		}
+	}
+	return items, true, errMoved
 }
 
 func sentAt(m graphMessage) time.Time {
@@ -388,11 +413,13 @@ func describe(err error) refusal {
 		case http.StatusForbidden:
 			return refusal{http.StatusBadGateway, "teams_forbidden", "Microsoft does not allow this account to read it (" + ge.Code + "). The account may not be a member, or the organization has not approved the app's permissions"}
 		case http.StatusNotFound:
-			return refusal{http.StatusNotFound, "teams_not_found", "Microsoft found no such team, channel or message for this account"}
+			return refusal{http.StatusNotFound, "teams_not_found", "Microsoft found no such team, channel or message for this account. A reply is found by its link from Teams, not by its id alone"}
 		case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			return refusal{http.StatusServiceUnavailable, "teams_busy", "Microsoft is limiting requests right now. Try again in a few minutes"}
 		}
 		return refusal{http.StatusBadGateway, "teams_failed", ge.Error()}
+	case errors.Is(err, errMoved):
+		return refusal{http.StatusServiceUnavailable, "teams_busy", err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
 		return refusal{http.StatusGatewayTimeout, "teams_timeout", "Microsoft did not answer in time"}
 	case errors.Is(err, errUnreachable):

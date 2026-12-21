@@ -53,11 +53,11 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 			t.Errorf("%v has no route", tool["name"])
 		}
 	}
-	if got := call("get_thread", `{"link":"https://t/?a=1&b=2","from_reply":7}`); got != answer {
+	if got := call("get_thread", `{"link":"https://t/?a=1&b=2","after":"7"}`); got != answer {
 		t.Errorf("answer = %q", got)
 	}
 	call("list_messages", `{"team":"t","channel":"c","limit":5}`)
-	want := "GET /connections/teams/thread?from_reply=7&link=https%3A%2F%2Ft%2F%3Fa%3D1%26b%3D2|GET /connections/teams/messages?channel=c&limit=5&team=t"
+	want := "GET /connections/teams/thread?after=7&link=https%3A%2F%2Ft%2F%3Fa%3D1%26b%3D2|GET /connections/teams/messages?channel=c&limit=5&team=t"
 	if got := strings.Join(asked, "|"); got != want {
 		t.Errorf("asked %s", got)
 	}

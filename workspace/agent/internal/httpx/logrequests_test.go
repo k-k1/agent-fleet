@@ -92,6 +92,9 @@ func TestSecretQueryKeysMatchFixture(t *testing.T) {
 
 // Credential-named parameters are redacted anywhere; a preview relay query is dropped whole.
 func TestLogURIRedactsQueries(t *testing.T) {
+	if u, _ := url.Parse("/connections/teams/thread?link=https%3A%2F%2Fteams.microsoft.com%2Fl%2Fmessage%2Fx%3FteamName%3DPayroll"); LogURI(u) != "/connections/teams/thread?<redacted>" {
+		t.Errorf("a Teams link is logged: %s", LogURI(u))
+	}
 	for _, k := range loadSecretQueryKeyFixture(t) {
 		u, _ := url.Parse("/sessions?x=1&" + k + "=SECRETVALUE")
 		got := LogURI(u)
