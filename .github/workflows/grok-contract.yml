@@ -59,7 +59,9 @@ jobs:
           [[ "$rest" == *'[unified]' ]]
           echo "AGENT_GROK_BIN=$bin" >> "$GITHUB_ENV"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "Testing Grok Build $ver"
       - name: Terminal, ACP, MCP and device approval contracts
+        id: runtime_contract
         working-directory: workspace/agent
         run: |
           set -euo pipefail
@@ -68,6 +70,7 @@ jobs:
             go test -tags contract -count=1 -timeout 5m \
               -run '^(TestTerminalContract|TestManagedContract|TestGrokNativeMCPContract|TestDeviceApprovalContract)$' ./internal/agents/grok
       - name: hosted turn with the dedicated Grok account
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: workspace/agent
         env:
           E2E_GROK_AUTH_JSON: ${{ secrets.E2E_GROK_AUTH_JSON }}
@@ -81,6 +84,59 @@ jobs:
           unset E2E_GROK_AUTH_JSON
           AF_GROK_CONTRACT_AUTH_FILE="$auth" go test -tags contract -count=1 -timeout 3m \
             -run '^TestHostedManagedContract$' ./internal/agents/grok
+      - name: summarize device approval diagnostics
+        if: ${{ !cancelled() && steps.runtime_contract.outcome == 'failure' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+          from urllib.parse import parse_qs, urlsplit
+
+          with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temporary:
+              home = Path(temporary)
+              env = os.environ.copy()
+              for key in ("XAI_API_KEY", "CURSOR_API_KEY"):
+                  env.pop(key, None)
+              env.update(
+                  HOME=str(home), GROK_HOME=str(home / ".grok"),
+                  XDG_CONFIG_HOME=str(home / ".config"),
+                  CURSOR_CONFIG_DIR=str(home / ".config/cursor"),
+                  NO_OPEN_BROWSER="1", GROK_DISABLE_AUTOUPDATER="1",
+              )
+              command = [env["AGENT_GROK_BIN"], "--no-auto-update", "login", "--device-auth"]
+              try:
+                  result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=45)
+                  raw = result.stdout + result.stderr
+                  print(f"Device CLI exit: {result.returncode}")
+              except subprocess.TimeoutExpired as error:
+                  raw = (error.stdout or b"") + (error.stderr or b"")
+                  print("Device CLI still active after 45 seconds")
+              output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw.decode(errors="replace"))
+              urls = re.findall(r"https://[^\s<>\x1b]+", output)
+              expected = False
+              for candidate in urls:
+                  try:
+                      url = urlsplit(candidate)
+                      redirect = urlsplit(parse_qs(url.query).get("redirect_uri", [""])[0])
+                      expected |= (
+                          url.netloc == "cursor.com" and url.path == "/api/auth/login"
+                          and not redirect.netloc and not redirect.scheme and redirect.path == "/loginDeepControl"
+                      )
+                  except ValueError:
+                      continue
+              # Keep raw output and every URL out of public workflow logs.
+              print(f"Device CLI output bytes: {len(raw)}")
+              print(f"HTTPS URL present: {bool(urls)}; expected approval shape: {expected}")
+              for pattern in ("401", "403", "429", "denied", "forbidden", "certificate", "timed out", "network", "device flow"):
+                  if pattern in output.lower():
+                      print(f"Device CLI output mentions: {pattern}")
+          PY
+          for origin in https://cursor.com https://api2.cursor.sh; do
+            curl -sS -o /dev/null -w "$origin HTTP %{http_code}\n" --connect-timeout 5 --max-time 10 "$origin" || true
+          done
 
   record:
     needs: contract
