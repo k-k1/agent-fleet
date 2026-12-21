@@ -470,6 +470,8 @@ export interface SessionWorkLink {
 export interface SessionWorkLinkFacts {
   /** CI rollup of the head commit; absent when nothing ran — which is not green. */
   checks?: "success" | "failure" | "pending";
+  /** Every pending check is a workflow held for a maintainer's approval; only ever with `checks` "pending". */
+  awaitingApproval?: boolean;
   changesRequested?: boolean;
   conflict?: boolean;
   /** The Agent's own ready-to-merge verdict; never rebuild it from the other facts. */

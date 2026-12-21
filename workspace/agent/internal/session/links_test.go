@@ -329,6 +329,7 @@ func TestPRFactsDueOnlyForANewerOrChangedObservation(t *testing.T) {
 		{"same facts, refresh due", held, PRFacts{Checks: "pending", ObservedAt: at(10)}, true},
 		{"checks moved", held, PRFacts{Checks: "success", ObservedAt: at(2)}, true},
 		{"review moved", held, PRFacts{Checks: "pending", ChangesRequested: true, ObservedAt: at(2)}, true},
+		{"approval wait moved", held, PRFacts{Checks: "pending", AwaitingApproval: true, ObservedAt: at(2)}, true},
 		{"conflict moved", held, PRFacts{Checks: "pending", Conflict: true, ObservedAt: at(2)}, true},
 		{"ready moved", held, PRFacts{Checks: "pending", Ready: true, ObservedAt: at(2)}, true},
 		{"same read time, other facts", held, PRFacts{Checks: "success", ObservedAt: at(0)}, false},

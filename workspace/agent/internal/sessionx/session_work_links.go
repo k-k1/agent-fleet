@@ -698,7 +698,8 @@ func prLinkFacts(pr *branchpr.PR) *session.PRFacts {
 		return nil
 	}
 	return &session.PRFacts{
-		Checks: pr.Checks, ChangesRequested: pr.ChangesRequested, Conflict: pr.Conflict,
+		Checks: pr.Checks, AwaitingApproval: pr.AwaitingApproval && pr.Checks == "pending",
+		ChangesRequested: pr.ChangesRequested, Conflict: pr.Conflict,
 		// Sub-second, so two reads sent within one second still order (session.PRReadStale).
 		Ready: pr.Ready(), ObservedAt: pr.ObservedAt.UTC().Format(time.RFC3339Nano),
 	}

@@ -83,9 +83,12 @@ type WorkItemLink struct {
 type PRFacts struct {
 	// Checks is the head commit's CI rollup: "success", "failure", "pending", or "" when nothing
 	// ran, which must not read as green.
-	Checks           string `json:"checks,omitempty"`
-	ChangesRequested bool   `json:"changesRequested,omitempty"`
-	Conflict         bool   `json:"conflict,omitempty"`
+	Checks string `json:"checks,omitempty"`
+	// AwaitingApproval says every pending check is a workflow held for a maintainer's approval, so
+	// a card must not word the wait as running. Only ever set with Checks "pending".
+	AwaitingApproval bool `json:"awaitingApproval,omitempty"`
+	ChangesRequested bool `json:"changesRequested,omitempty"`
+	Conflict         bool `json:"conflict,omitempty"`
 	// Ready is the Agent's own branchpr.PR.Ready() verdict. A reader must not rebuild it from the
 	// other facts: that would be a second definition of "ready to merge".
 	Ready bool `json:"ready,omitempty"`
@@ -148,7 +151,7 @@ func PRFactsDue(held *PRFacts, f PRFacts) bool {
 	if !at.After(heldAt) {
 		return false
 	}
-	same := held.Checks == f.Checks && held.ChangesRequested == f.ChangesRequested &&
+	same := held.Checks == f.Checks && held.AwaitingApproval == f.AwaitingApproval && held.ChangesRequested == f.ChangesRequested &&
 		held.Conflict == f.Conflict && held.Ready == f.Ready
 	return !same || at.Sub(heldAt) >= PRFactsRefresh
 }
