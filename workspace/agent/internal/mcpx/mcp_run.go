@@ -47,17 +47,19 @@ func RunSubcommand(args []string) {
 		runAWSMCP(connID, extra)
 	case "zabbix":
 		runZabbixMCP(connID)
+	case "teams":
+		runTeamsMCP()
 	}
 }
 
 // parseMCPRunTarget splits `<provider>[:<connection id>]` and refuses what no provider can
-// serve: an unknown provider, an empty id, and an id for PagerDuty, which has one connection.
+// serve: an unknown provider, an empty id, and an id for PagerDuty or Teams, which have one connection.
 func parseMCPRunTarget(arg string) (provider, connID string, err error) {
 	provider, connID, hasID := strings.Cut(arg, ":")
 	switch provider {
-	case "pagerduty":
+	case "pagerduty", "teams":
 		if hasID {
-			return "", "", fmt.Errorf("pagerduty has one connection and takes no id")
+			return "", "", fmt.Errorf("%s has one connection and takes no id", provider)
 		}
 	case "grafana", "cloudwatch", "aws", "zabbix":
 		if hasID && connID == "" {

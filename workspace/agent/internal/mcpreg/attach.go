@@ -262,6 +262,10 @@ func builtinEnvVars(d ServerDef) []string {
 		// advertised tool set is still the boundary.
 		return []string{"AGENT_TOKEN", "AGENT_ADDR", "AF_SESSION_NAME", "AF_CP_BASE_URL", "AF_CP_INTERNAL_URL", "AF_MEMO_TOKEN"}
 	}
+	if d.ID == BuiltinTeams {
+		// It asks the Agent and opens no store, so it gets no store key.
+		return []string{"AGENT_TOKEN", "AGENT_ADDR"}
+	}
 	return []string{"AF_SECRET_KEY", "AF_SECRET_KEY_NEXT"}
 }
 

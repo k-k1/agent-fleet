@@ -161,7 +161,7 @@ export const chat = {
   "teams.return_id_token_invalid": "誰がサインインしたかを確認できなかったため、何も保存していません。",
   "teams.return_failed": "サインインに失敗しました。設定からやり直してください。",
   "teams.return_open": "設定を開く",
-  "teams.hint": "自分の Microsoft アカウントでサインインします。トークンはワークスペースに保存されます。ダイレクトメッセージとグループチャットの権限は要求しません。",
+  "teams.hint": "自分の Microsoft アカウントでサインインします。トークンはワークスペースに保存されます。接続したあとに始めたセッションは、あなたが見られるチャネルを読めます。ダイレクトメッセージとグループチャットの権限は要求しません。",
   "teams.connect": "Microsoft にサインイン",
   "teams.reconnect": "サインインし直す",
   "teams.sign_in_again": "再サインインが必要",

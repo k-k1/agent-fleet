@@ -1,0 +1,152 @@
+package teamsx
+
+import (
+	"encoding/json"
+	"strings"
+
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
+)
+
+// htmlText turns a message's HTML into plain text for the model: line breaks, link targets and what
+// a picture stands for are kept, everything else of the markup is dropped.
+func htmlText(src string) string {
+	var b strings.Builder
+	z := html.NewTokenizer(strings.NewReader(src))
+	pre, skip := 0, 0
+	var href string
+	var linkAt int
+	newline := func() {
+		if s := b.String(); s != "" && !strings.HasSuffix(s, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return strings.TrimSpace(b.String())
+		}
+		t := z.Token()
+		start := tt == html.StartTagToken || tt == html.SelfClosingTagToken
+		switch {
+		case tt == html.TextToken:
+			if skip > 0 {
+				continue
+			}
+			s := strings.ReplaceAll(t.Data, "\u00a0", " ")
+			if pre == 0 {
+				lead, trail := strings.TrimLeft(s, " \t\r\n") != s, strings.TrimRight(s, " \t\r\n") != s
+				s = strings.Join(strings.Fields(s), " ")
+				if cur := b.String(); lead && cur != "" && !strings.HasSuffix(cur, "\n") && !strings.HasSuffix(cur, " ") {
+					s = " " + s
+				}
+				if trail && s != "" && !strings.HasSuffix(s, " ") {
+					s += " "
+				}
+			}
+			b.WriteString(s)
+		case tt == html.CommentToken || tt == html.DoctypeToken:
+		case t.DataAtom == atom.Script || t.DataAtom == atom.Style:
+			if tt == html.StartTagToken {
+				skip++
+			} else if tt == html.EndTagToken && skip > 0 {
+				skip--
+			}
+		case t.DataAtom == atom.Br:
+			b.WriteByte('\n')
+		case t.DataAtom == atom.Pre || t.Data == "codeblock":
+			newline()
+			if tt == html.StartTagToken {
+				pre++
+			} else if tt == html.EndTagToken && pre > 0 {
+				pre--
+			}
+		case t.DataAtom == atom.Li && start:
+			newline()
+			b.WriteString("- ")
+		case t.DataAtom == atom.Td || t.DataAtom == atom.Th:
+			if tt == html.EndTagToken {
+				b.WriteString(" | ")
+			}
+		case t.Data == "at" && tt == html.StartTagToken:
+			b.WriteByte('@')
+		case t.DataAtom == atom.A && tt == html.StartTagToken:
+			href, linkAt = attr(t, "href"), b.Len()
+		case t.DataAtom == atom.A && tt == html.EndTagToken:
+			if href != "" && strings.TrimSpace(b.String()[linkAt:]) != href {
+				b.WriteString(" (" + href + ")")
+			}
+			href = ""
+		case (t.DataAtom == atom.Img || t.Data == "emoji") && start:
+			switch alt := attr(t, "alt"); {
+			case t.Data == "emoji":
+				b.WriteString(alt)
+			case alt != "":
+				b.WriteString("[image: " + alt + "]")
+			default:
+				b.WriteString("[image]")
+			}
+		case blockTags[t.DataAtom]:
+			newline()
+		}
+	}
+}
+
+var blockTags = map[atom.Atom]bool{
+	atom.P: true, atom.Div: true, atom.Ul: true, atom.Ol: true, atom.Li: true, atom.Tr: true, atom.Table: true,
+	atom.Blockquote: true, atom.H1: true, atom.H2: true, atom.H3: true, atom.H4: true, atom.H5: true, atom.H6: true, atom.Hr: true,
+}
+
+func attr(t html.Token, name string) string {
+	for _, a := range t.Attr {
+		if a.Key == name {
+			return a.Val
+		}
+	}
+	return ""
+}
+
+// The keys under which cards and quoted messages keep words, and those that lead to more of them.
+// Alerts often arrive as a card with an empty body, so a card must not read as an empty message.
+var (
+	cardWords = []string{"title", "activityTitle", "activitySubtitle", "subtitle", "messagePreview", "text", "activityText", "value"}
+	cardParts = []string{"sections", "facts", "body", "items", "columns", "rows", "cells", "inlines", "card"}
+)
+
+// cardText collects the words of an attachment's JSON content, one per line.
+func cardText(content string) string {
+	var v any
+	if json.Unmarshal([]byte(content), &v) != nil {
+		return ""
+	}
+	var lines []string
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		if depth > 20 {
+			return
+		}
+		switch v := v.(type) {
+		case []any:
+			for _, e := range v {
+				walk(e, depth+1)
+			}
+		case map[string]any:
+			// A fact is a title and its value: one line.
+			title, _ := v["title"].(string)
+			if value, ok := v["value"].(string); ok && title != "" {
+				lines = append(lines, htmlText(title)+": "+htmlText(value))
+				return
+			}
+			for _, k := range cardWords {
+				if s, ok := v[k].(string); ok && strings.TrimSpace(s) != "" {
+					lines = append(lines, htmlText(s))
+				}
+			}
+			for _, k := range cardParts {
+				walk(v[k], depth+1)
+			}
+		}
+	}
+	walk(v, 0)
+	return strings.Join(lines, "\n")
+}
