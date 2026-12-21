@@ -118,7 +118,8 @@ Tools the Workspace image downloads as release archives (gh, glab, mcp-grafana, 
 CLI, AWS Session Manager Plugin, and the Go and Rust toolchains) have the licence files from
 the top of their archives (LICENSE, NOTICE, COPYING and the like) installed unchanged at
 /usr/local/share/doc/<tool>/. The native rootfs is the lean build of the same image and holds
-only gh and glab of them; rtk is in images built with BAKE_AGENT_CLIS=1. The AWS CLI archive
+only gh and glab of them; rtk is in images built with BAKE_AGENT_CLIS=1 and BAKE_RTK=1,
+when the binary runs on the build host. The AWS CLI archive
 carries no licence file of its own, so that directory holds the project's LICENSE.txt and the
 Apache-2.0 text, with a SOURCE file naming where they come from. The Rust installer also
 places its components' notices under /usr/local/share/doc/. The notices of the modules inside

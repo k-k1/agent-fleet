@@ -62,6 +62,10 @@ run tool-f2 "$src" notice && bad "a required name matched in another case" || ok
 run tool-f3 "$src" NOTICE LICENSE && bad "one of two required files missing passed" || ok "every required file must be present"
 run tool-f4 "$src" && bad "no required file named passed" || ok "naming no required file is a usage error"
 
+# 3c. A trailing slash on the directory does not hide a file that is there.
+run tool-g "$T/a/" LICENSE && ok "a trailing slash on the directory is fine" || bad "trailing slash failed: $(cat "$T/out")"
+run tool-g2 "$T/a//" LICENSE && ok "several trailing slashes are fine" || bad "trailing slashes failed: $(cat "$T/out")"
+
 # 4. A second run for the same tool adds to its directory (a tool with two sources).
 src="$T/e"; mkdir -p "$src"; printf 'one' >"$src/NOTICE"
 run tool-e "$src" NOTICE; src2="$T/e2"; mkdir -p "$src2"; printf 'two' >"$src2/LICENSE"; run tool-e "$src2" LICENSE

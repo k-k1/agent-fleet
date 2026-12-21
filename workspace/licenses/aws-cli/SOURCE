@@ -11,3 +11,6 @@ one stand in for it:
 
 Licence as stated by the project's repository: https://github.com/aws/aws-cli (Apache-2.0).
 Not legal advice.
+
+If the archive itself carries a file of one of these names at its top, the Workspace image
+installs the archive's file in its place.

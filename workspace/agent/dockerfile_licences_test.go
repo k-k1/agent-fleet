@@ -10,24 +10,32 @@ import (
 	"testing"
 )
 
-// licenceShips is what workspace/Dockerfile must ship for each release download, keyed by a
-// substring of its URL: the tool directory under /usr/local/share/doc and the primary licence
-// file(s) its ship-licences.sh call must name (the build fails when the archive lacks one). One
-// download can unpack to more than one tool (the Session Manager plugin and the AWS CLI sit in
-// the same RUN), so each is checked by itself.
-var licenceShips = map[string]map[string][]string{
-	"github.com/grafana/mcp-grafana/releases":     {"mcp-grafana": {"LICENSE"}},
-	"awscli.amazonaws.com":                        {"aws-cli": {"THIRD_PARTY_LICENSES"}},
-	"s3.amazonaws.com/session-manager-downloads":  {"session-manager-plugin": {"LICENSE"}},
-	"github.com/cli/cli/releases":                 {"gh": {"LICENSE"}},
-	"gitlab.com/api/v4/projects/gitlab-org%2Fcli": {"glab": {"LICENSE"}},
-	"github.com/rtk-ai/rtk/releases":              {"rtk": {"LICENSE"}},
-	"go.dev/dl":                                   {"go": {"LICENSE"}},
-	"static.rust-lang.org/dist":                   {"rust": {"COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"}},
+// licenceRow is one known release download in workspace/Dockerfile: the tools its step must ship
+// (tool directory under /usr/local/share/doc, with the primary licence file(s) the
+// ship-licences.sh call must name, so the build fails when the archive lacks one), and how many
+// curl / wget commands the step may run for it (the archive and, for glab and rtk, its checksums).
+type licenceRow struct {
+	tools     map[string][]string
+	downloads int
+}
+
+// licenceShips maps a substring of the download URL to what the step must ship. One step can hold
+// more than one row (the Session Manager plugin and the AWS CLI share a RUN), and then each row is
+// checked by itself. The step may run exactly the downloads its rows and exemptions account for: a
+// further curl in a RUN that also downloads a known tool fails the check.
+var licenceShips = map[string]licenceRow{
+	"github.com/grafana/mcp-grafana/releases":     {map[string][]string{"mcp-grafana": {"LICENSE"}}, 1},
+	"awscli.amazonaws.com":                        {map[string][]string{"aws-cli": {"THIRD_PARTY_LICENSES"}}, 1},
+	"s3.amazonaws.com/session-manager-downloads":  {map[string][]string{"session-manager-plugin": {"LICENSE"}}, 1},
+	"github.com/cli/cli/releases":                 {map[string][]string{"gh": {"LICENSE"}}, 1},
+	"gitlab.com/api/v4/projects/gitlab-org%2Fcli": {map[string][]string{"glab": {"LICENSE"}}, 2},
+	"github.com/rtk-ai/rtk/releases":              {map[string][]string{"rtk": {"LICENSE"}}, 2},
+	"go.dev/dl":                                   {map[string][]string{"go": {"LICENSE"}}, 1},
+	"static.rust-lang.org/dist":                   {map[string][]string{"rust": {"COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"}}, 1},
 }
 
 // licenceExemptions are the release downloads in workspace/Dockerfile that ship no licence
-// directory, keyed by a substring of the download URL. Each is a vendor binary baked only with
+// directory, keyed by a substring of the download URL (each accounts for one download command). Each is a vendor binary baked only with
 // BAKE_AGENT_CLIS=1, which the distributed images never set. None has a licence file at the top of
 // its archive (a bare binary, or a README and a build stamp; cursor's tarball holds only the
 // bundled web-pack *.LICENSE.txt files, which stay beside it in the install directory). Their
@@ -47,7 +55,8 @@ var (
 	// A download in command position: curl or wget as the command, however its arguments are
 	// ordered and wherever the URL lives. An ADD of a URL is the third form Docker has.
 	downloadCmdRe = regexp.MustCompile(`(?:^RUN\s+|[;&|(]\s*|\bthen\s+|\bdo\s+)(?:curl|wget)\s`)
-	addURLRe      = regexp.MustCompile(`^ADD\s+(?:--\S+\s+)*https?://`)
+	addURLRe      = regexp.MustCompile(`^ADD\s.*://`)
+	execFormRe    = regexp.MustCompile(`^RUN\s+\[.*\b(?:curl|wget|ship\.sh)\b`)
 	textsDirRe    = regexp.MustCompile(`/opt/af-licences/licenses/([A-Za-z0-9_-]+)/`)
 	forFilesRe    = regexp.MustCompile(`for f in ([^;]+); do`)
 )
@@ -79,6 +88,40 @@ func dockerInstructions(df string) []string {
 	return out
 }
 
+// shellView returns a step as the shell reads its command positions: a command substitution starts
+// a command, and a separator inside quotes (an echo of "(...") is not a separator.
+func shellView(step string) string {
+	var out strings.Builder
+	var quote byte
+	escaped := false
+	for i := 0; i < len(step); i++ {
+		c := step[i]
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote == 0 && (c == '"' || c == '\''), quote != 0 && c == quote:
+			if quote == 0 {
+				quote = c
+			} else {
+				quote = 0
+			}
+		case c == '`' || (c == '$' && i+1 < len(step) && step[i+1] == '('):
+			// A command substitution starts a command even inside double quotes.
+			out.WriteString("; ")
+			if c == '$' {
+				i++
+			}
+			continue
+		case quote != 0 && strings.IndexByte(";&|(", c) >= 0:
+			c = ' '
+		}
+		out.WriteByte(c)
+	}
+	return out.String()
+}
+
 // shipCall is one ship-licences.sh call: the tool, its unpacked directory, the files it requires.
 type shipCall struct {
 	tool     string
@@ -87,7 +130,7 @@ type shipCall struct {
 
 func shipCalls(step string) []shipCall {
 	var calls []shipCall
-	for _, m := range shipCallRe.FindAllStringSubmatch(step, -1) {
+	for _, m := range shipCallRe.FindAllStringSubmatch(shellView(step), -1) {
 		f := strings.Fields(m[1])
 		if len(f) < 2 {
 			calls = append(calls, shipCall{tool: strings.Join(f, " ")})
@@ -148,7 +191,15 @@ func licenceProblems(df, licenceDir string) []string {
 				add("instruction #%d reads licenses/%s before they are copied in", i, m[1])
 			}
 		}
-		isDownload := (strings.HasPrefix(in, "RUN ") && downloadCmdRe.MatchString(in)) || addURLRe.MatchString(in)
+		if execFormRe.MatchString(in) {
+			add("a RUN in exec (JSON) form downloads or ships licences, which the check cannot read; write it in shell form: %.80s", in)
+		}
+		view := shellView(in)
+		nDownloads := len(downloadCmdRe.FindAllStringIndex(view, -1))
+		if addURLRe.MatchString(in) {
+			nDownloads++
+		}
+		isDownload := nDownloads > 0
 		if !isDownload {
 			if len(calls) > 0 && !strings.HasPrefix(in, "RUN ") {
 				add("ship.sh is called outside a RUN: %.80s", in)
@@ -156,13 +207,14 @@ func licenceProblems(df, licenceDir string) []string {
 			continue
 		}
 		downloads++
-		matched := false
-		for key, tools := range licenceShips {
+		matched, accounted := false, 0
+		for key, row := range licenceShips {
 			if !strings.Contains(in, key) {
 				continue
 			}
 			matched = true
-			for tool, required := range tools {
+			accounted += row.downloads
+			for tool, required := range row.tools {
 				usedShips[key] = true
 				found := false
 				for _, c := range calls {
@@ -190,10 +242,14 @@ func licenceProblems(df, licenceDir string) []string {
 				continue
 			}
 			matched = true
+			accounted++
 			usedExemptions[key] = true
 			if len(calls) > 0 {
 				add("%s is in licenceExemptions but its download step ships licences: drop the exemption", key)
 			}
+		}
+		if matched && nDownloads != accounted {
+			add("a step runs %d download commands but its known downloads account for %d: register the other (licenceShips / licenceExemptions) or move it to a step of its own: %.120s", nDownloads, accounted, in)
 		}
 		if !matched {
 			add("a download step is in neither licenceShips nor licenceExemptions (ship its licence files with /opt/af-licences/ship.sh and add a row, or add a reasoned exemption): %.120s", in)
@@ -315,6 +371,11 @@ func TestDownloadedToolsLicenceCheckCatches(t *testing.T) {
 		{"a new curl with the URL in a variable", "ARG TEA_VERSION\n", "RUN u=https://example.invalid/t.tgz; curl -fsSL \"$u\" -o /tmp/t.tgz\nARG TEA_VERSION\n"},
 		{"a new wget", "ARG TEA_VERSION\n", "RUN wget https://example.invalid/tool.tgz\nARG TEA_VERSION\n"},
 		{"a new ADD of a URL", "ARG TEA_VERSION\n", "ADD https://example.invalid/tool.tgz /tmp/\nARG TEA_VERSION\n"},
+		{"an unregistered download beside a known one", "/usr/local/libexec/gh --version", "curl -fsSL https://example.invalid/new -o /usr/local/bin/new-tool; chmod +x /usr/local/bin/new-tool; /usr/local/libexec/gh --version"},
+		{"a ship call turned into an echo with a bracket", ghCall, `echo "(" /opt/af-licences/ship.sh gh /tmp/x LICENSE; \\`},
+		{"a curl in a command substitution", "ARG TEA_VERSION\n", "RUN x=\"$(curl -fsSL https://example.invalid/t)\"\nARG TEA_VERSION\n"},
+		{"a new curl in exec form", "ARG TEA_VERSION\n", "RUN [\"curl\", \"-fsSL\", \"https://example.invalid/t\"]\nARG TEA_VERSION\n"},
+		{"a new ADD of a URL in exec form", "ARG TEA_VERSION\n", "ADD [\"https://example.invalid/t.tgz\", \"/tmp/\"]\nARG TEA_VERSION\n"},
 		{"the script copy removed", "COPY ship-licences.sh /opt/af-licences/ship.sh\n", ""},
 		{"the texts copy removed", "COPY licenses/ /opt/af-licences/licenses/\n", ""},
 		{"the cleanup removed", "RUN rm -rf /opt/af-licences\n", ""},

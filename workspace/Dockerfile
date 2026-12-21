@@ -468,7 +468,7 @@ ARG RUST_VERSION=1.100.1
 # below and rebuild.
 # The AWS CLI archive carries THIRD_PARTY_LICENSES but no licence file of its own, so the project's
 # LICENSE.txt and the Apache-2.0 text it refers to (licenses/aws-cli/, with their source) go beside it,
-# unless a later archive carries a file of the same name (the archive's own wins).
+# unless a later archive carries a file of the same name at its top (the archive's own wins).
 ARG AWSCLI_VERSION=2.44.5
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
@@ -485,7 +485,8 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     dpkg -i /tmp/smp.deb; \
     /opt/af-licences/ship.sh aws-cli /tmp/aws THIRD_PARTY_LICENSES; \
     for f in LICENSE.txt Apache-2.0.txt SOURCE; do \
-      [ -e "/usr/local/share/doc/aws-cli/$f" ] || install -m 0644 "/opt/af-licences/licenses/aws-cli/$f" /usr/local/share/doc/aws-cli/; \
+      if [ -f "/tmp/aws/$f" ]; then install -m 0644 "/tmp/aws/$f" /usr/local/share/doc/aws-cli/; \
+      else install -m 0644 "/opt/af-licences/licenses/aws-cli/$f" /usr/local/share/doc/aws-cli/; fi; \
     done; \
     /opt/af-licences/ship.sh session-manager-plugin /usr/local/sessionmanagerplugin LICENSE; \
     rm -rf /tmp/awscliv2.zip /tmp/aws /tmp/smp.deb; \

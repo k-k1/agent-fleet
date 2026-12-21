@@ -22,6 +22,7 @@ set -eu
 tool="$1"
 src="$2"
 shift 2
+while [ "${#src}" -gt 1 ] && [ "${src%/}" != "$src" ]; do src="${src%/}"; done
 case "$tool" in
   '' | *[!a-z0-9-]* | -*) echo "ship-licences: tool name must be lower-case letters, digits and '-': $tool" >&2; exit 2 ;;
 esac
