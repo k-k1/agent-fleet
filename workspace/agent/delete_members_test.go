@@ -982,6 +982,7 @@ func linkedReposSetup(t *testing.T) linkedRepos {
 	mux := trashMux()
 	mux.HandleFunc("GET /cleanup/archives", handleListCleanupArchives)
 	mux.HandleFunc("GET /repos/{name}/recreate", handleRecreatePlan)
+	mux.HandleFunc("POST /sessions/{name}/lock", sessionx.HandleSessionLock)
 	l.srv = httptest.NewServer(mux)
 	t.Cleanup(l.srv.Close)
 	l.parent = filepath.Join(l.repos, "app")
@@ -1111,6 +1112,9 @@ func TestDeletingAWorktreeUnderALinkedReposSettlesAndRestores(t *testing.T) {
 			if !gitx.SessionUnderDeletion("shlate1", l.wt) {
 				t.Error("a session spelt under ~/repos is not seen as under the delete")
 			}
+			if code := httpStatus(t, l.srv, "POST", "/sessions/shlate1/lock", map[string]any{"locked": true}); code != http.StatusConflict {
+				t.Errorf("a lock during the delete = %d, want 409", code)
+			}
 		}
 	})
 	defer restore()
@@ -1141,6 +1145,26 @@ func TestDeletingAWorktreeUnderALinkedReposSettlesAndRestores(t *testing.T) {
 	}
 	if m, _ := session.ReadMeta("aiordn1"); m.Archived {
 		t.Fatal("the worktree's AI session is still on the shelf")
+	}
+}
+
+// The guards see a session spelt under a linked ~/repos while the delete goes by the physical path:
+// one running there, or locked, refuses the delete with nothing changed.
+func TestDeletingAWorktreeUnderALinkedReposKeepsItsGuards(t *testing.T) {
+	l := linkedReposSetup(t)
+	path := "/repos/" + filepath.Base(l.wt) + "?force=true"
+	session.WriteMeta(session.Meta{Name: "aiguard", Dir: l.wt, Kind: session.KindClaude})
+	tmuxRunning(t, "aiguard")
+	if got := errCodeOf(t, l.srv, "DELETE", path, http.StatusConflict); got != errCodeSessionsRunningDelete {
+		t.Fatalf("running = %q", got)
+	}
+	session.WriteMeta(session.Meta{Name: "aiguard", Dir: l.wt, Kind: session.KindClaude, Locked: true})
+	tmuxSays(t, tmuxNoServer)
+	if got := errCodeOf(t, l.srv, "DELETE", path, http.StatusForbidden); got != errCodeLockedSessions {
+		t.Fatalf("locked = %q", got)
+	}
+	if m, _ := session.ReadMeta("aiguard"); m.Archived || !gitx.IsGitRepo(l.physical) || len(worktreeArchives(t, l.srv)) != 0 {
+		t.Fatal("a refused delete changed the worktree or its session")
 	}
 }
 
