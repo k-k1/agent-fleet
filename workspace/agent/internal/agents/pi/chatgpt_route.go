@@ -33,11 +33,13 @@ const chatGPTReadRetry = 300 * time.Millisecond
 // place, so reading it on the dispatch path would race with ordinary refresh.
 var chatGPTCurrent struct {
 	sync.RWMutex
-	root    string
-	login   chatGPTRegistration
-	err     error
-	changed chan struct{}
-	retryAt time.Time
+	root          string
+	login         chatGPTRegistration
+	err           error
+	changed       chan struct{}
+	retryAt       time.Time
+	catalogCtx    context.Context
+	cancelCatalog context.CancelFunc
 }
 
 func retryChatGPTRead(err error) bool {
@@ -95,6 +97,10 @@ func readChatGPTRegistrationDir(dir string) (chatGPTRegistration, error) {
 // storage mutex serializes callers, but dispatch only takes the state lock.
 func beginChatGPTChange(root string) func(chatGPTRegistration, error) {
 	chatGPTCurrent.Lock()
+	if chatGPTCurrent.cancelCatalog != nil {
+		chatGPTCurrent.cancelCatalog()
+		chatGPTCurrent.catalogCtx, chatGPTCurrent.cancelCatalog = nil, nil
+	}
 	if chatGPTCurrent.root != root {
 		chatGPTCurrent.root = root
 		chatGPTCurrent.login = chatGPTRegistration{}
@@ -107,6 +113,9 @@ func beginChatGPTChange(root string) func(chatGPTRegistration, error) {
 		chatGPTCurrent.Lock()
 		chatGPTCurrent.login, chatGPTCurrent.err = login, err
 		chatGPTCurrent.changed = nil
+		if err == nil && login.authFile != "" {
+			chatGPTCurrent.catalogCtx, chatGPTCurrent.cancelCatalog = context.WithCancel(context.Background())
+		}
 		chatGPTCurrent.retryAt = time.Time{}
 		if retryChatGPTRead(err) {
 			chatGPTCurrent.retryAt = time.Now().Add(chatGPTReadRetry)

@@ -30,9 +30,9 @@ export function modelInfoCompact(info: ModelInfo | null): string {
   return parts.join(" · ");
 }
 
-export function ModelInfoLine({ kind, model }: { kind: string; model: string }) {
+export function ModelInfoLine({ kind, model, catalogRoute }: { kind: string; model: string; catalogRoute?: string }) {
   const tr = useT();
-  const info = useModelInfo(kind, model);
+  const info = useModelInfo(kind, model, catalogRoute);
   if (!info) return null;
   const facts: string[] = [];
   if (info.context) facts.push(tr("ui.mi_context", { n: fmtContext(info.context) }));

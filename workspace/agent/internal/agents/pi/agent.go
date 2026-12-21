@@ -172,6 +172,8 @@ func (agentImpl) RouteOwnsModels(route string) bool {
 	return ok || route == routes.RouteChatGPTSubscription
 }
 
+func (a agentImpl) SupportsModelRoute(route string) bool { return a.RouteOwnsModels(route) }
+
 func (agentImpl) ExplicitRoutes(model string) []string {
 	var explicit []string
 	if chatGPTPreviewEnabled() && piOpenAIModelID.MatchString(model) {

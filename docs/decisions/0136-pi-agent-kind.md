@@ -253,7 +253,9 @@ it with both, and the Console launch dialog and MCP `create_session` send them.
 The ChatGPT preview requests the account catalog when the Console or MCP selects its route.
 It keeps the server's order after filtering to visible models supported by the pinned Pi.
 The answer carries the connection binding to use at launch. The Agent reuses the last catalog
-for that registration during a transient read failure.
+for that registration for up to five minutes during a transient read failure. If a model lookup
+is abandoned during token refresh, Pi can finish saving its credential. AF checks the active
+registration and policy again before using the bearer token or returning the list.
 
 **What isolation does not claim.** Every session runs as the same user. An agent in a session on `openai-api` that
 sets `PI_CODING_AGENT_DIR` to another directory, or reads the login file, reaches the subscription; `pi auth

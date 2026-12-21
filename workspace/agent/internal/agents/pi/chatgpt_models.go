@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,6 +93,35 @@ func admitChatGPTCatalog(ctx context.Context, expected chatGPTRegistration) erro
 	})
 }
 
+func resolveChatGPTAccess(ctx context.Context, login chatGPTRegistration, bin, dir, authDir string) (string, error) {
+	// Pi bounds the native OAuth exchange and saves the rotated token before
+	// releasing its lock. Once admitted, let that save finish even when the
+	// catalog caller or credential policy has already cancelled the request.
+	cmd := exec.Command(bin, "auth", "print-bearer-token", "--provider", "openai")
+	cmd.Dir, cmd.Env = dir, piLoginEnvironment(authDir)
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	if err := admitChatGPTCatalog(ctx, login); err != nil {
+		return "", err
+	}
+	// Starting the child can wait for its working directory. Keep it outside
+	// both locks; the child can only read the admitted registration's auth.
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	if err := cmd.Wait(); err != nil {
+		return "", errChatGPTCatalogUnauthorized
+	}
+	if err := admitChatGPTCatalog(ctx, login); err != nil {
+		return "", err
+	}
+	access := strings.TrimSpace(output.String())
+	if access == "" || strings.ContainsAny(access, "\r\n") {
+		return "", errChatGPTCatalogUnauthorized
+	}
+	return access, nil
+}
+
 func loadChatGPTModelChoices(ctx context.Context, login chatGPTRegistration, bin, endpoint string, client *http.Client) ([]agents.ModelChoice, error) {
 	ctx, call := routepolicy.Track(ctx, routes.RouteChatGPTSubscription)
 	defer call.Done()
@@ -112,16 +142,8 @@ func loadChatGPTModelChoices(ctx context.Context, login chatGPTRegistration, bin
 		return nil, err
 	}
 	defer cleanup()
-	// Let Pi refresh its own token using the same file lock as its session
-	// workers. The command's output is used only for the account catalog.
-	cmd := exec.CommandContext(ctx, bin, "auth", "print-bearer-token", "--provider", "openai")
-	cmd.Dir, cmd.Env = dir, piLoginEnvironment(authDir)
-	output, err := cmd.Output()
-	access := strings.TrimSpace(string(output))
-	if err != nil || access == "" || strings.ContainsAny(access, "\r\n") {
-		return nil, errors.New("Pi could not resolve an access token for the ChatGPT model catalog")
-	}
-	if err := admitChatGPTCatalog(ctx, login); err != nil {
+	access, err := resolveChatGPTAccess(ctx, login, bin, dir, authDir)
+	if err != nil {
 		return nil, err
 	}
 	catalog, err := queryChatGPTModels(ctx, endpoint, access, client)
@@ -159,11 +181,13 @@ func loadChatGPTModelChoices(ctx context.Context, login chatGPTRegistration, bin
 var chatGPTModelCache struct {
 	sync.Mutex
 	login   chatGPTRegistration
+	owner   context.Context
 	models  []agents.ModelChoice
 	err     error
 	retryAt time.Time
 	loaded  bool
 	loading chan struct{}
+	lastOK  time.Time
 }
 
 func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agents.ModelChoice, error) {
@@ -172,23 +196,15 @@ func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agen
 	if err := admitChatGPTCatalog(ctx, login); err != nil {
 		return nil, err
 	}
-	chatGPTModelCache.Lock()
-	if chatGPTModelCache.login != login {
-		chatGPTModelCache.login = login
-		chatGPTModelCache.models, chatGPTModelCache.err, chatGPTModelCache.loading = nil, nil, nil
-		chatGPTModelCache.loaded = false
-		chatGPTModelCache.retryAt = time.Time{}
+	ready, owner, err := chatGPTModelFlight(login)
+	if err != nil {
+		return nil, err
 	}
-	if chatGPTModelCache.loading == nil && !time.Now().Before(chatGPTModelCache.retryAt) {
-		ready := make(chan struct{})
-		chatGPTModelCache.loading = ready
-		go refreshChatGPTModelChoices(login, ready)
-	}
-	ready := chatGPTModelCache.loading
-	chatGPTModelCache.Unlock()
 	if ready != nil {
 		select {
 		case <-ready:
+		case <-owner.Done():
+			return nil, errChatGPTCatalogChanged
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -196,19 +212,48 @@ func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agen
 	if err := admitChatGPTCatalog(ctx, login); err != nil {
 		return nil, err
 	}
+	chatGPTCurrent.RLock()
+	defer chatGPTCurrent.RUnlock()
 	chatGPTModelCache.Lock()
 	defer chatGPTModelCache.Unlock()
-	if chatGPTModelCache.login != login {
+	if chatGPTCurrent.catalogCtx != owner || chatGPTModelCache.owner != owner {
 		return nil, errChatGPTCatalogChanged
 	}
-	if chatGPTModelCache.loaded {
+	if chatGPTModelCache.loaded && time.Since(chatGPTModelCache.lastOK) < 5*time.Minute {
 		return slices.Clone(chatGPTModelCache.models), nil
 	}
 	return nil, chatGPTModelCache.err
 }
 
-func refreshChatGPTModelChoices(login chatGPTRegistration, ready chan struct{}) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+// A login change and catalog admission share the same state lock. An old
+// request cannot start a flight or replace the current registration's cache.
+func chatGPTModelFlight(login chatGPTRegistration) (<-chan struct{}, context.Context, error) {
+	chatGPTCurrent.RLock()
+	defer chatGPTCurrent.RUnlock()
+	owner := chatGPTCurrent.catalogCtx
+	if chatGPTUnconfirmedLocked() || chatGPTCurrent.login != login || owner == nil {
+		return nil, nil, errChatGPTCatalogChanged
+	}
+	chatGPTModelCache.Lock()
+	defer chatGPTModelCache.Unlock()
+	if chatGPTModelCache.login != login || chatGPTModelCache.owner != owner {
+		chatGPTModelCache.login = login
+		chatGPTModelCache.owner = owner
+		chatGPTModelCache.models, chatGPTModelCache.err, chatGPTModelCache.loading = nil, nil, nil
+		chatGPTModelCache.loaded = false
+		chatGPTModelCache.lastOK = time.Time{}
+		chatGPTModelCache.retryAt = time.Time{}
+	}
+	if chatGPTModelCache.loading == nil && !time.Now().Before(chatGPTModelCache.retryAt) {
+		ready := make(chan struct{})
+		chatGPTModelCache.loading = ready
+		go refreshChatGPTModelChoices(owner, login, ready)
+	}
+	return chatGPTModelCache.loading, owner, nil
+}
+
+func refreshChatGPTModelChoices(owner context.Context, login chatGPTRegistration, ready chan struct{}) {
+	ctx, cancel := context.WithTimeout(owner, 8*time.Second)
 	defer cancel()
 	models, err := loadChatGPTModelChoices(ctx, login, executable, chatGPTModelsURL, chatGPTModelsClient)
 	if err == nil {
@@ -223,7 +268,8 @@ func refreshChatGPTModelChoices(login chatGPTRegistration, ready chan struct{}) 
 	chatGPTModelCache.loading, chatGPTModelCache.err = nil, err
 	if err == nil {
 		chatGPTModelCache.models, chatGPTModelCache.loaded = models, true
-		chatGPTModelCache.retryAt = time.Now().Add(time.Minute)
+		chatGPTModelCache.lastOK = time.Now()
+		chatGPTModelCache.retryAt = chatGPTModelCache.lastOK.Add(time.Minute)
 		return
 	}
 	if errors.Is(err, errChatGPTCatalogUnauthorized) || errors.Is(err, errChatGPTCatalogChanged) {

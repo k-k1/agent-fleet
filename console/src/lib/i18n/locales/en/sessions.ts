@@ -569,6 +569,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.effort_use_unspecified": "Use setting (unspecified)",
   "launch.field.start_mode": "Start mode",
   "launch.field.route": "Model route",
+  "launch.route_connection_changed": "The saved model connection has changed. Select the route to use the current connection.",
   "launch.route_default": "Default (as before)",
   "launch.route_hint": "Where this session's model calls go and which account they are billed to. Default keeps the agent's own behaviour.",
   "launch.field.bedrock_profile": "AWS profile for Bedrock",

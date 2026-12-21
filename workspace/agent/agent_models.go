@@ -150,6 +150,10 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 	}
 	var selection *agents.RouteSelection
 	if route := strings.TrimSpace(r.URL.Query().Get("route")); route != "" {
+		if scoped, ok := lister.(agents.ScopedModelLister); !ok || !scoped.SupportsModelRoute(route) {
+			httpx.WriteErr(w, http.StatusBadRequest, "model_route_scope_unsupported", "This catalog does not support the requested route")
+			return
+		}
 		if hiding && !hide.Allows(route) {
 			httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "route_policy"})
 			return

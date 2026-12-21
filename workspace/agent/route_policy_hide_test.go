@@ -187,6 +187,16 @@ func TestModelMenusHideWhatThePolicyForbids(t *testing.T) {
 	}
 }
 
+func TestAgentModelsRejectsUnsupportedRouteScope(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/agents/codex/models?route="+routes.RouteOpenAIAPI, nil)
+	req.SetPathValue("kind", session.KindCodex)
+	rec := httptest.NewRecorder()
+	handleAgentModels(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model_route_scope_unsupported") {
+		t.Fatalf("unsupported model scope: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestPiModelMenuHidesForbiddenExplicitRoutes(t *testing.T) {
 	t.Setenv("AF_PI_GEMINI_PREVIEW", "1")
 	t.Setenv("AF_PI_OPENAI_API_PREVIEW", "1")

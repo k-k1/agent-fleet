@@ -5,17 +5,38 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 )
 
+const piDisconnectPrefix = "disconnect-"
+
+func retiringPiLoginPath(dir string) string {
+	return filepath.Join(filepath.Dir(dir), piDisconnectPrefix+filepath.Base(dir))
+}
+
+func retiringPiLoginExists(dir string) bool {
+	info, err := os.Lstat(dir)
+	return err == nil && info.IsDir() && info.Mode().Perm()&0077 == 0
+}
+
 func piLoginState(context.Context) ([]string, string, agents.LoginState) {
 	root := loginRoot()
 	dir, err := activePiRegistrationDir(root)
 	if dir == "" && errors.Is(err, os.ErrNotExist) {
 		return nil, "", agents.LoginAbsent
+	}
+	if dir != "" && errors.Is(err, os.ErrNotExist) {
+		retiring := retiringPiLoginPath(dir)
+		if retiringPiLoginExists(retiring) {
+			stamp, readErr := os.ReadFile(filepath.Join(retiring, registrationBindingFile))
+			if readErr == nil && strings.HasPrefix(string(stamp), chatGPTLoginSlot+"@") {
+				return []string{routes.RouteChatGPTSubscription}, string(stamp), agents.LoginPresent
+			}
+		}
 	}
 	if err != nil {
 		return nil, "", agents.LoginUnknown
@@ -63,7 +84,7 @@ func clearPiLoginWith(admit func() bool, remove func(string) error) error {
 	defer loginStore.Unlock()
 	root := loginRoot()
 	dir, err := activePiRegistrationDir(root)
-	if err != nil && (dir != "" || !errors.Is(err, os.ErrNotExist)) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	// RemoveLogin can wait for its durable marker before calling here.
@@ -72,15 +93,39 @@ func clearPiLoginWith(admit func() bool, remove func(string) error) error {
 	}
 	finish := beginChatGPTChange(root)
 	defer func() { finish(readChatGPTRegistration(root)) }()
-	// Keep the active pointer until the credential has been removed. If storage
-	// fails or the Agent exits during removal, a retry can still find the directory.
+	retiring := ""
 	if dir != "" && dir != root {
-		if err := remove(dir); err != nil {
+		retiring = retiringPiLoginPath(dir)
+		if err == nil {
+			// An atomic move proves the target existed and prevents Pi's
+			// old workers from reopening it while disconnect removes it.
+			if retiringPiLoginExists(retiring) {
+				return errors.New("both the active and retiring Pi registrations are present")
+			}
+			if err := os.Rename(dir, retiring); err != nil {
+				return err
+			}
+		} else if !retiringPiLoginExists(retiring) {
+			return err // A lost mount is not evidence of a completed deletion.
+		}
+		entries, err := os.ReadDir(retiring)
+		if err != nil {
 			return err
+		}
+		for _, entry := range entries {
+			if entry.Name() == registrationBindingFile {
+				continue // Retain the non-secret binding for D14a retries.
+			}
+			if err := remove(filepath.Join(retiring, entry.Name())); err != nil {
+				return err
+			}
 		}
 	}
 	if err := os.Remove(filepath.Join(root, "auth.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if retiring != "" {
+		_ = os.RemoveAll(retiring)
 	}
 	loginClaims.Lock()
 	publishedLogin.id = ""

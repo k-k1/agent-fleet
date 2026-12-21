@@ -160,7 +160,10 @@ func prepareLogin() (stage string, err error) {
 		dir := filepath.Join(root, name)
 		staleRegistration := isPiRegistrationName(name) && dir != active &&
 			(activeErr == nil || errors.Is(activeErr, os.ErrNotExist))
-		if !entry.IsDir() || (!strings.HasPrefix(name, "attempt-") && !staleRegistration) {
+		retiredName, retired := strings.CutPrefix(name, piDisconnectPrefix)
+		staleRetirement := retired && isPiRegistrationName(retiredName) && filepath.Join(root, retiredName) != active &&
+			(activeErr == nil || errors.Is(activeErr, os.ErrNotExist))
+		if !entry.IsDir() || (!strings.HasPrefix(name, "attempt-") && !staleRegistration && !staleRetirement) {
 			continue
 		}
 		info, err := entry.Info()
@@ -534,8 +537,10 @@ func publishPiLogin(ctx context.Context, stage string, rename func(string, strin
 		Route: routes.RouteChatGPTSubscription, Connection: binding,
 	}}, nil)
 	if old != "" && old != root {
-		if err := os.RemoveAll(old); err != nil {
-			log.Print("pi: could not remove retired ChatGPT registration")
+		for _, retired := range []string{old, retiringPiLoginPath(old)} {
+			if err := os.RemoveAll(retired); err != nil {
+				log.Print("pi: could not remove retired ChatGPT registration")
+			}
 		}
 	}
 	return nil

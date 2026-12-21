@@ -1,10 +1,16 @@
 package pi
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 )
 
 func TestPiChatGPTCatalogKeepsOnlyVisibleNativeModelsInServerOrder(t *testing.T) {
@@ -23,5 +29,93 @@ func TestPiChatGPTCatalogKeepsOnlyVisibleNativeModelsInServerOrder(t *testing.T)
 	}
 	if got := selectedChatGPTModels(catalog, supported); !reflect.DeepEqual(got, want) {
 		t.Fatalf("catalog = %+v, want %+v", got, want)
+	}
+}
+
+func TestPiChatGPTCatalogCannotReopenAReplacedRegistration(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := loginRoot()
+	registration := func(name string) chatGPTRegistration {
+		return chatGPTRegistration{
+			authFile: filepath.Join(root, name, "auth.json"),
+			bound:    agents.RouteSelection{Route: routes.RouteChatGPTSubscription, Connection: name},
+		}
+	}
+	first, second := registration("first"), registration("second")
+	beginChatGPTChange(root)(first, nil)
+	firstOwner := chatGPTCurrent.catalogCtx
+	change := beginChatGPTChange(root)
+	select {
+	case <-firstOwner.Done():
+	default:
+		t.Fatal("the old catalog work was not cancelled at the start of the registration change")
+	}
+	change(second, nil)
+	t.Cleanup(func() { beginChatGPTChange(root)(chatGPTRegistration{}, os.ErrNotExist) })
+	chatGPTModelCache.Lock()
+	chatGPTModelCache.login, chatGPTModelCache.owner = second, chatGPTCurrent.catalogCtx
+	chatGPTModelCache.retryAt = time.Now().Add(time.Minute)
+	chatGPTModelCache.Unlock()
+	if _, _, err := chatGPTModelFlight(first); !errors.Is(err, errChatGPTCatalogChanged) {
+		t.Fatalf("old registration catalog admission: %v", err)
+	}
+	if ready, owner, err := chatGPTModelFlight(second); ready != nil || owner != chatGPTCurrent.catalogCtx || err != nil {
+		t.Fatalf("the new catalog was replaced: %v", err)
+	}
+}
+
+func TestPiCatalogCancellationLetsNativeTokenSaveFinish(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := loginRoot()
+	login := chatGPTRegistration{authFile: filepath.Join(root, "registration", "auth.json"), bound: agents.RouteSelection{
+		Route: routes.RouteChatGPTSubscription, Connection: "fixture",
+	}}
+	beginChatGPTChange(root)(login, nil)
+	t.Cleanup(func() { beginChatGPTChange(root)(chatGPTRegistration{}, os.ErrNotExist) })
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pi-fixture")
+	script := `#!/bin/sh
+touch started
+while [ ! -e finish ]; do sleep 0.01; done
+touch persisted
+printf '%s\n' fixture-access
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	finish := func() { _ = os.WriteFile(filepath.Join(dir, "finish"), nil, 0600) }
+	t.Cleanup(finish)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	resolved := make(chan error, 1)
+	go func() {
+		_, err := resolveChatGPTAccess(ctx, login, bin, dir, dir)
+		resolved <- err
+	}()
+	deadline := time.After(3 * time.Second)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatal("native refresh did not start")
+		}
+	}
+	cancel()
+	finish()
+	select {
+	case err := <-resolved:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled catalog got a token or the wrong error: %v", err)
+		}
+	case <-deadline:
+		t.Fatal("native refresh did not settle")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "persisted")); err != nil {
+		t.Fatalf("cancel interrupted the native credential save: %v", err)
 	}
 }

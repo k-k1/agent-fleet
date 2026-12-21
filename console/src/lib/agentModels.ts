@@ -103,8 +103,8 @@ const catalogConnections = new WeakMap<ModelOption[], string>();
 // the four. Cleared as soon as a list arrives.
 const emptyReasons = new Map<string, string>();
 
-export function modelCatalogReason(kind: string): string {
-  return emptyReasons.get(kind) || "";
+export function modelCatalogReason(kind: string, route = ""): string {
+  return emptyReasons.get(questionKey(questionFor(kind, route))) || "";
 }
 
 /** Retry intervals (ms) for a catalog fetch that could not reach the Agent — the same policy
@@ -233,9 +233,9 @@ function recordModelInfo(q: CatalogQuestion, models: unknown[]): void {
 
 /** modelInfoOf reads a model's info off the last answer for this kind under the current
  *  question, like modelProviderOf: any render that can see the row can see its info. */
-export function modelInfoOf(kind: string, id: string): ModelInfo | null {
+export function modelInfoOf(kind: string, id: string, route = ""): ModelInfo | null {
   if (!id) return null;
-  return modelInfos.get(questionKey(questionFor(kind)))?.get(id) ?? null;
+  return modelInfos.get(questionKey(questionFor(kind, route)))?.get(id) ?? null;
 }
 
 /** Is this model on its way out — the CLI's own retirement notice or models.dev's deprecated mark? */
@@ -248,28 +248,28 @@ const CLAUDE_ALIAS_IDS = new Set(CLAUDE_MODELS.map(([id]) => id));
 // useModelInfos asks for this kind's model info (when `wanted`) and re-renders once it lands,
 // returning everything known under the current question. claude has no live catalog, so its
 // answer rides on the recommendation's request.
-export function useModelInfos(kind: string, wanted = true): ReadonlyMap<string, ModelInfo> | undefined {
+export function useModelInfos(kind: string, wanted = true, route = ""): ReadonlyMap<string, ModelInfo> | undefined {
   useSettings(); // re-render on a settings change: the question below reads them
-  const key = questionKey(questionFor(kind));
+  const key = questionKey(questionFor(kind, route));
   const wants = wanted && (isDynamic(kind) || kind === "claude");
   const [, bump] = useState(0);
   useEffect(() => {
     if (!wants) return;
     let alive = true;
-    const p: Promise<unknown> = isDynamic(kind) ? fetchModels(kind) : fetchRecommended(questionFor(kind));
+    const p: Promise<unknown> = isDynamic(kind) ? fetchModels(kind, route) : fetchRecommended(questionFor(kind));
     void p.then(() => alive && bump((n) => n + 1));
     return () => {
       alive = false;
     };
-  }, [kind, key, wants]);
+  }, [kind, key, wants, route]);
   return wants ? modelInfos.get(key) : undefined;
 }
 
 // useModelInfo is one model's info, for the selected model's line under a picker. claude's tier
 // aliases are never priced (which model an alias runs is the installed CLI's business).
-export function useModelInfo(kind: string, id: string): ModelInfo | null {
+export function useModelInfo(kind: string, id: string, route = ""): ModelInfo | null {
   const wants = !!id && !(kind === "claude" && CLAUDE_ALIAS_IDS.has(id));
-  const infos = useModelInfos(kind, wants);
+  const infos = useModelInfos(kind, wants, route);
   return wants ? (infos?.get(id) ?? null) : null;
 }
 
@@ -311,7 +311,7 @@ function fetchModels(kind: string, route = ""): Promise<ModelOption[]> {
         if (attempt >= MODELS_RETRY_MS.length) {
           // Out of attempts. "Could not reach the Agent" is its own answer — the picker
           // must not fall back to naming the account's plan for it.
-          emptyReasons.set(kind, "unreachable");
+          emptyReasons.set(ident, "unreachable");
           throw new Error("empty");
         }
         await sleep(MODELS_RETRY_MS[attempt]);
@@ -339,13 +339,13 @@ function fetchModels(kind: string, route = ""): Promise<ModelOption[]> {
         if (!opts.length) {
           // The Agent answered, and the answer was "none" — a different fact from a fetch
           // that never landed, and the only path on which it says why.
-          emptyReasons.set(kind, typeof d?.reason === "string" ? d.reason : "catalog_empty");
+          emptyReasons.set(ident, typeof d?.reason === "string" ? d.reason : "catalog_empty");
           throw new Error("empty"); // workspace stopped / CLI absent — retry next open
         }
-        emptyReasons.delete(kind);
+        emptyReasons.delete(ident);
         const full = [...defaultOnly(kind), ...opts];
         if (route && typeof d?.connection === "string" && d?.route === route) catalogConnections.set(full, d.connection);
-        descriptors.set(kind, desc);
+        descriptors.set(ident, desc);
         if (cacheable) cache.set(kind, { ident, opts: full });
         else inflight.delete(flight);
         return full;
@@ -356,7 +356,7 @@ function fetchModels(kind: string, route = ""): Promise<ModelOption[]> {
         // A fetch that did not land tells us nothing about why the menu is empty, so the
         // previous answer must not be left standing as an explanation of this one. The
         // "empty" throw above is not that case — it IS the answer, reason and all.
-        if (!(e instanceof Error && e.message === "empty")) emptyReasons.delete(kind);
+        if (!(e instanceof Error && e.message === "empty")) emptyReasons.delete(ident);
         return defaultOnly(kind);
       });
     inflight.set(flight, p);
@@ -476,9 +476,9 @@ export function useRecommendedModels(kind: string): RecommendedModels | null {
 // rescued back into the list from a stored setting, or one the Agent could not place. The
 // caller must draw no mark then; there is no house default, because a wrong logo beside a
 // model someone is about to pay for is worse than a plain row.
-export function modelProviderOf(kind: string, id: string): string {
+export function modelProviderOf(kind: string, id: string, route = ""): string {
   if (!id) return "";
-  return descriptors.get(kind)?.find((m) => m.id === id)?.provider || "";
+  return descriptors.get(questionKey(questionFor(kind, route)))?.find((m) => m.id === id)?.provider || "";
 }
 
 const FALLBACK_EFFORTS: Record<string, string[]> = {
@@ -502,7 +502,7 @@ export function useEffortOptions(kind: string, model: string, emptyLabel?: strin
     };
   }, [kind]);
   void version;
-  const rows = descriptors.get(kind) || [];
+  const rows = descriptors.get(questionKey(questionFor(kind))) || [];
   const selected = rows.find((m) => m.id === model);
   // Haiku 4.x and older take no effort, whether named by id or registered full id; Haiku 5+ and
   // the bare `haiku` alias do. The Agent's claude.EffortsFor draws the same line.

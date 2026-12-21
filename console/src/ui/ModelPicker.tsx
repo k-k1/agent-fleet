@@ -66,7 +66,7 @@ export function ModelPicker({ kind, model, onChange, filter, catalogRoute }: Mod
     const noConcreteModels = !loading && !dynamicOptions?.some(([id]) => id);
     // A route that requires its own model rejects the default entry. The Agent's empty
     // reason describes the entire catalog, which may include models for other routes.
-    const reason = noConcreteModels ? modelCatalogReason(kind) : "";
+    const reason = noConcreteModels ? modelCatalogReason(kind, catalogRoute) : "";
     const note =
       filter && !filter("")
         ? "ui.model_none_selected_route"
@@ -81,8 +81,8 @@ export function ModelPicker({ kind, model, onChange, filter, catalogRoute }: Mod
                 : "ui.model_default_only";
     return (
       <div className="model-picker-dynamic">
-        <ModelCombo kind={kind} options={dynamicOptions ?? []} value={model} onChange={onChange} />
-        <ModelInfoLine kind={kind} model={model} />
+        <ModelCombo kind={kind} catalogRoute={catalogRoute} options={dynamicOptions ?? []} value={model} onChange={onChange} />
+        <ModelInfoLine kind={kind} model={model} catalogRoute={catalogRoute} />
         {loading && (
           <span className="ui-field-hint model-picker-loading">
             <Icon name="loading" spin /> {tr("ui.model_loading")}

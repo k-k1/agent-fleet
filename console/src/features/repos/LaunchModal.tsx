@@ -781,6 +781,17 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const catalogSettled = useModelCatalogSettled(kind, catalogRoute);
   const savedCatalogConnection = catalogRoute && savedRoute?.route === catalogRoute && !dirty.current.has("route")
     ? savedRoute.connection : undefined;
+  const oldCatalogConnection = !!(savedCatalogConnection && catalogConnection && savedCatalogConnection !== catalogConnection);
+  const [chooseCatalogConnection, setChooseCatalogConnection] = useState(false);
+  useEffect(() => {
+    if (!oldCatalogConnection) return;
+    // A late default refresh must not preselect the stale binding again.
+    dirty.current.add("route");
+    setRoute("");
+    setModel("");
+    setEffort("");
+    setChooseCatalogConnection(true);
+  }, [oldCatalogConnection]);
   const listedOnRoute = modelOptions?.some(([id]) => id === model);
   // The models the chosen route can run (opencode on bedrock: its amazon-bedrock models only). A
   // model the route cannot run is dropped when the route changes, and such a route does not
@@ -1278,7 +1289,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // A kind that requires a concrete model (lcpp) with none resolved yet — the catalog is
   // still loading, or came back empty — must not launch with an empty model (docs/log/109).
   const modelPending = hasModel && requiresConcreteModel(kind) && !model;
-  const canLaunch = kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
+  const canLaunch = kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
   // Updated in the commit that changes the gate, not after it: a composer's send key pressed
   // between that commit and a passive effect would otherwise run the previous render's closure,
   // whose gate was still open.
@@ -1308,11 +1319,13 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // The "run with" strip (ADR 0142 decision 7, dated note): agent and route on line 1, the model on
   // line 2, so what a launch will run with stands under the prompt rather than inside Details.
   // Everything that stops a launch for one of these choices is explained here, never behind a fold.
-  const routeProblem = prefsLoading || choiceSettling || savedUnusable || routeMissing || !!pickedExhausted || bedrockBlocked || routeModelBlocked;
+  const routeProblem = prefsLoading || choiceSettling || savedUnusable || routeMissing || !!pickedExhausted || bedrockBlocked || routeModelBlocked || oldCatalogConnection;
   // What blocks the launch on the current choice, most basic first; "" when nothing does. A saved
   // default route that cannot be used is not one of them: the member may pick another route.
   const blockingKey =
-    prefsLoading || choiceSettling
+    oldCatalogConnection || (chooseCatalogConnection && agentOf(kind).routeScopedModels && !chosenRoute)
+      ? "launch.route_connection_changed"
+      : prefsLoading || choiceSettling
       ? "launch.route_loading"
       : pickedExhausted
         ? "launch.route_used_up"
@@ -1362,6 +1375,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                   mark("route");
                   setRoute(e.target.value);
                   setPolicyErr(null);
+                  setChooseCatalogConnection(false);
                   // What was dropped for the old route no longer applies; a new drop sets it again.
                   setModelNotice("");
                 }}

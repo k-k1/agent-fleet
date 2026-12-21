@@ -963,6 +963,41 @@ it("launches the Pi ChatGPT model with the registration that supplied it", async
   }
 });
 
+it("lets a saved Pi route be selected again after the ChatGPT registration changes", async () => {
+  const { agentLaunchDefault, getSettings, setSettings } = await import("../../lib/settings.ts");
+  const scope = "chatgpt-subscription";
+  const defaults = getSettings().agentLaunchDefaults;
+  const piDefaults = agentLaunchDefault(getSettings(), "pi");
+  await act(async () => {
+    setKindCatalog(parseKindCatalog({
+      kinds: [{ kind: "pi", managedOnly: true, managedDefault: true, mcpClient: "no", routes: [scope] }],
+    }));
+    setSettings({ agentLaunchDefaults: { ...defaults, pi: { ...piDefaults, route: { route: scope, connection: "pi-chatgpt@old-member" } } } });
+  });
+  try {
+    await render(["pi"], { access: openAccess({ pi: { usableRoutes: [scope] } }) });
+    const route = must([...document.querySelectorAll("select")].find(
+      (s) => [...s.options].some((o) => o.value === scope),
+    ), "the ChatGPT route picker");
+    expect(route.value).toBe("");
+    expect(byText("Start in a worktree").disabled).toBe(true);
+    expect(document.body.textContent).toContain("The saved model connection has changed");
+    await act(async () => {
+      route.value = scope;
+      route.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(byText("Start in a worktree"));
+    expect(launchedWith()).toMatchObject({
+      kind: "pi", route: scope, routeConnection: "pi-chatgpt@fixture-member", model: "openai/fixture-account-model",
+    });
+  } finally {
+    await act(async () => {
+      setKindCatalog(null);
+      setSettings({ agentLaunchDefaults: defaults });
+    });
+  }
+});
+
 // The bedrock route (ADR 0128 P2b): offered only when the member has a Settings AWS profile marked
 // as a model route, and it goes out with the profile and the region as `<id>@<region>`.
 describe("LaunchModal bedrock route (ADR 0128 P2b)", () => {

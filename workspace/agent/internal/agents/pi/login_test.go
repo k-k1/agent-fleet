@@ -165,18 +165,29 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 		complete("unknown-flow", "fixture-state", http.StatusForbidden)
 	})
 	deleteErr := errors.New("fixture directory deletion failed")
-	if err := clearPiLoginWith(nil, func(dir string) error {
-		if dir != secondDir {
-			t.Fatalf("disconnect selected %q, want %q", dir, secondDir)
+	retiring := retiringPiLoginPath(secondDir)
+	retiringAuth := filepath.Join(retiring, "auth.json")
+	if err := clearPiLoginWith(nil, func(path string) error {
+		if path != retiringAuth {
+			t.Fatalf("disconnect selected %q, want %q", path, retiringAuth)
 		}
 		return deleteErr
 	}); !errors.Is(err, deleteErr) {
 		t.Fatalf("disconnect hid a deletion failure: %v", err)
 	}
-	if dir, err := activePiRegistrationDir(loginRoot()); err != nil || dir != secondDir {
+	if dir, err := activePiRegistrationDir(loginRoot()); !errors.Is(err, os.ErrNotExist) || dir != secondDir {
 		t.Fatalf("failed disconnect lost the registration path: %q %v", dir, err)
 	}
-	readRegistrationID("registered-second")
+	if id, err := readRegistration(retiring); err != nil || id != "registered-second" {
+		t.Fatalf("failed disconnect lost the credential to retry: %q, %v", id, err)
+	}
+	// Simulate exit after removing the token and before unlinking the pointer.
+	if err := os.Remove(retiringAuth); err != nil {
+		t.Fatal(err)
+	}
+	if _, binding, state := piLoginState(t.Context()); state != agents.LoginPresent || binding != current[0].Binding {
+		t.Fatalf("D14a cannot identify the pending deletion: %s, %v", binding, state)
+	}
 	w := httptest.NewRecorder()
 	HandleLoginDisconnect(w, httptest.NewRequest(http.MethodDelete, "/connections/pi", nil))
 	if w.Code != http.StatusOK {
@@ -187,6 +198,9 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	}
 	if _, err := os.Stat(secondDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("active credential directory survived disconnect")
+	}
+	if _, err := os.Stat(retiring); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("retirement directory survived successful disconnect")
 	}
 }
 
