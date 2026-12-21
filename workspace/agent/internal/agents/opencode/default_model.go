@@ -109,9 +109,13 @@ var launchDefaultModelOf = func(ctx context.Context, dir string) (model string, 
 
 // serveStillIs reports whether the process that answers on the shared serve's address is still
 // pid. Read after the session was created there, so a yes means pid served both the record and
-// the session: a replaced serve never comes back under its old pid.
-func serveStillIs(pid int) agents.LaunchCheck {
+// the session: a replaced serve never comes back under its old pid. release ends the launch's hold
+// on the serve once the read is made (launch_hold.go); nil holds nothing.
+func serveStillIs(pid int, release func()) agents.LaunchCheck {
 	return func() bool {
+		if release != nil {
+			defer release()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), serveCheckBudget)
 		defer cancel()
 		now, err := serveGeneration(ctx, serveAddr())
@@ -359,13 +363,18 @@ func resolveDefaultModelLaunch(m session.Meta, start time.Time) (routes.Launch, 
 	// engine is the serve's answer, which must list the built-in opencode provider on
 	// opencode.ai's own endpoint.
 	pref, acct := defaultModelAccount()
+	// Held from before the read: a serve that folds up right after answering is the one the
+	// record would be filed under. Released here unless a record is returned, whose check does it.
+	release := holdServeForLaunch()
 	model, pid := launchDefaultModelOf(ctx, m.CWD())
 	if model == "" {
+		release()
 		return routes.Launch{}, nil
 	}
 	l := resolveModel(model, keys, pref, acct, nil, nil)
 	if l != (routes.Launch{Route: routes.RouteOpencodeZen, Binding: FreeBinding}) {
+		release()
 		return routes.Launch{}, nil
 	}
-	return l, serveStillIs(pid)
+	return l, serveStillIs(pid, release)
 }

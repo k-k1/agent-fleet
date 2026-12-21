@@ -1337,24 +1337,23 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := mcpx.StartManagedSession(d, meta); err != nil {
-			discardUnpublishedFork(ag, meta)
+			discardUnpublishedLaunch(ag, meta)
 			writeRuntimeErr(w, err)
 			return
 		}
 		if ref := confirmLaunchRecord(&meta, check); ref != nil {
-			abandonLaunch(meta)
-			discardUnpublishedFork(ag, meta)
+			abandonLaunch(meta) // discards the launch state too
 			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 			return
 		}
 	} else if err := startSessionTmux(meta, false); err != nil {
-		discardUnpublishedFork(ag, meta)
+		discardUnpublishedLaunch(ag, meta)
 		writeTmuxLaunchErr(w, err)
 		return
 	}
 	stampLaunchRoot(&meta) // the process is up; the meta written is the one that names its root
+	// A failed write discards the launch state too (persistLaunchedMeta).
 	if err := persistLaunchedMeta(meta, session.WriteMetaChecked); err != nil {
-		discardUnpublishedFork(ag, meta)
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return
 	}
@@ -1965,7 +1964,11 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// deleted session would bring its slot back, so stop here.
 	// The shelf is provisional until the successor launches: the old slot's usage-limit booking
 	// is left alone until then.
+	// wasShelved is read on the meta being written, not on m: a recreate of a slot that was on the
+	// shelf already must not put it on the active list when its successor fails.
+	wasShelved := false
 	_, shelf, wrote, err := shelveProvisionally(m.Name, func(cur *session.Meta) bool {
+		wasShelved = cur.Archived
 		markArchived(cur)
 		return true
 	})
@@ -1978,7 +1981,8 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
-	agents.DropHeld(m.Name, agents.DropRecreated)
+	// The held inputs of the old slot stay on disk until the successor has launched: a failed
+	// launch puts the slot back on the active list, and its next start delivers them.
 	dropPendingPeers(m.Name, "recreated: the old session is archived")
 	fleetgraph.RecordArchived(m.Name, true) // write site ④, part 2: AFTER the death above, never before
 
@@ -2010,6 +2014,12 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		if newMeta.Studio != "" && imagegen.BindStudioSession != nil {
 			_, _ = imagegen.BindStudioSession(newMeta.Studio, m.Name, newMeta.Name)
 		}
+		// A slot that was on the shelf before the recreate stays there: the failure is not a reason
+		// to list it again. The deferred unmark releases the recreate's hold on the shelf.
+		if wasShelved {
+			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+			return
+		}
 		if err := unshelveProvisionally(m.Name, shelf); err != nil {
 			ref.Message += fmt.Sprintf("\nCould not automatically restore the old session %s: %v. Open Archived sessions (the shelf) and choose Restore for the old session.", m.Name, err)
 		}
@@ -2027,6 +2037,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := mcpx.StartManagedSession(d, newMeta); err != nil {
+			discardUnpublishedLaunchOf(newMeta)
 			writeFailure(runtimeFailure(err))
 			return
 		}
@@ -2036,6 +2047,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if err := launchTmuxFn(newMeta, false); err != nil {
+		discardUnpublishedLaunchOf(newMeta)
 		writeFailure(tmuxLaunchFailure(err))
 		return
 	}
@@ -2049,6 +2061,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// Only now that the old slot stays on the shelf: a failed launch above takes it off again,
 	// with its usage-limit booking intact.
 	confirmProvisionalShelf(m.Name, shelf)
+	agents.DropHeld(m.Name, agents.DropRecreated)
 	httpx.WriteJSON(w, http.StatusOK, wireSession(newMeta, true))
 }
 
