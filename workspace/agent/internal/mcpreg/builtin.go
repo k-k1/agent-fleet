@@ -23,6 +23,7 @@ const (
 	BuiltinCloudWatch = "cloudwatch"
 	BuiltinAWS        = "aws"
 	BuiltinZabbix     = "zabbix"
+	BuiltinTeams      = "teams"
 )
 
 // builtinSpec is the code half of a builtin: the mcp-run subcommand and the check
@@ -84,6 +85,15 @@ var builtinSpecs = map[string]builtinSpec{
 		ready: func(s *secrets.Data) bool {
 			return s.Zabbix != nil && s.Zabbix.URL != "" && s.Zabbix.User != "" && s.Zabbix.Password != ""
 		},
+		targets: Targets{Assistant: true, Session: true},
+	},
+	// teams reads Microsoft Teams channels as the member (ADR 0154). It holds no credential: the
+	// server asks the Agent, which has the grant. A sign-in that has ended keeps the server, so that
+	// its tools can say the member has to connect again.
+	BuiltinTeams: {
+		label:   "Microsoft Teams",
+		runArgs: []string{"mcp-run", "teams"},
+		ready:   func(s *secrets.Data) bool { return s.Teams != nil },
 		targets: Targets{Assistant: true, Session: true},
 	},
 }
@@ -241,7 +251,7 @@ func BuiltinReady(id string, s *secrets.Data) bool {
 // names keep the precedence they always had.
 func builtinDefs(s *secrets.Data, others map[string]bool) []ServerDef {
 	var out []ServerDef
-	for _, id := range []string{BuiltinAF, BuiltinPagerDuty, BuiltinGrafana, BuiltinCloudWatch, BuiltinAWS, BuiltinZabbix} {
+	for _, id := range []string{BuiltinAF, BuiltinPagerDuty, BuiltinGrafana, BuiltinCloudWatch, BuiltinAWS, BuiltinZabbix, BuiltinTeams} {
 		spec := builtinSpecs[id]
 		if d, ok := opsConnDefs(s, id, spec, others); ok {
 			out = append(out, d...)

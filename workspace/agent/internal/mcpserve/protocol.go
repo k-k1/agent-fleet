@@ -1,14 +1,14 @@
-package zabbixmcp
+package mcpserve
 
 import (
 	"bytes"
 	"encoding/json"
 )
 
-// The MCP framing this server needs, kept to what it answers. It mirrors the af server's
+// The MCP framing these servers need, kept to what they answer. It mirrors the af server's
 // (internal/mcpx/mcp_stdio.go) on purpose, including the stateless era's required list fields
 // (ttlMs, cacheScope): a client that misses one drops the whole server. It is a copy rather
-// than an import because mcpx launches this package.
+// than an import because mcpx launches the servers built on this package.
 
 const (
 	protocolLegacy = "2025-06-18" // echoed back to clients that send initialize

@@ -230,8 +230,8 @@ func LogRequests(next http.Handler) http.Handler {
 // carries the recipient's take token (issue #2040).
 //
 // The query of a preview relay request (/proxy/{port}/…) belongs to the app being previewed
-// (OAuth callbacks, reset links) and is never logged. Elsewhere the parameters named in
-// secretQueryKeys are redacted by name.
+// (OAuth callbacks, reset links) and is never logged. Nor is a Teams request's, whose
+// message link names the team and the channel. Elsewhere the parameters named in secretQueryKeys are redacted by name.
 func LogURI(u *url.URL) string {
 	p := u.EscapedPath()
 	segs := strings.Split(p, "/")
@@ -256,6 +256,9 @@ func LogURI(u *url.URL) string {
 			return p + "?…"
 		}
 		if len(dsegs) > 1 && dsegs[1] == "proxy" {
+			return p + "?<redacted>"
+		}
+		if strings.HasPrefix(u.Path, "/connections/teams/") {
 			return p + "?<redacted>"
 		}
 		return p + "?" + redactQuery(u.RawQuery)
