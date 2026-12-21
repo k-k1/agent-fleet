@@ -517,12 +517,8 @@ func persistLocked(sid string, s SessionStatus) string {
 	s.TS = time.Now().Format(time.RFC3339)
 	s.Rev = newRev()
 	noteFirstTurnWrite(sid, s)
-	savedAt := noteTurnStart(sid, s)
-	if write(sid, s) {
-		startWritten(sid)
-	} else if savedAt != "" {
-		startUnwritten(sid, savedAt)
-	}
+	noteTurnStart(sid, s)
+	write(sid, s)
 	return s.Rev
 }
 
@@ -550,12 +546,10 @@ func inTurn(state string) bool { return state == "working" || ModalState(state) 
 // clock or a per-process counter.
 func newRev() string { return strconv.FormatUint(rand.Uint64(), 36) }
 
-func write(sid string, s SessionStatus) bool {
+func write(sid string, s SessionStatus) {
 	if err := statusFiles.Write(sid, s); err != nil {
 		log.Printf("session-status: write %s: %v", statusFiles.Path(sid), err)
-		return false
 	}
-	return true
 }
 
 func Read(sid string) (SessionStatus, bool) { return statusFiles.Read(sid) }
@@ -579,6 +573,9 @@ func ModalState(state string) bool {
 func Remove(sid string) {
 	unlock, locked := lockSid(sid)
 	defer unlock()
+	// Before the record goes, and without the lock too: stopped between the two, what is left
+	// must never read as the absence an earlier start was saved over.
+	endAbsence(sid)
 	statusFiles.Remove(sid)
 	voidOpenFirstTurn(sid)
 	// Unlinking the lock file without holding it would let a second holder lock a fresh

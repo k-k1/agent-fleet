@@ -29,6 +29,7 @@ func lockPath(sid string) string { return filepath.Join(lockDir(), sid+".lock") 
 // One lock file per sid, removed with the record (Remove), which unlinks it only while
 // holding the lock. A waiter that opened the old inode re-checks, after locking, that the path
 // still names the file it holds and retries otherwise. Every retry path honours the deadline.
+// The file's content is no part of the lock (absenceID).
 func lockSid(sid string) (unlock func(), ok bool) {
 	deadline := time.Now().Add(lockWait)
 	if err := os.MkdirAll(lockDir(), 0o700); err != nil {
@@ -74,6 +75,44 @@ func sameFile(f *os.File, path string) (bool, error) {
 	}
 	return os.SameFile(a, b), nil
 }
+
+// The lock file also carries the id of the current absence of sid's record: what a turn start saved
+// over no record is compared with (retriedStart), as Rev is for one saved over a record. It lives
+// here because Remove unlinks this file with the record, an older Agent's Remove included, so
+// every deletion ends the absence without a second file to keep in step. An id is made only when a
+// start needs one; an empty or missing file is an absence nobody has named.
+
+// absenceID returns the id of the current absence, "" when it has none.
+func absenceID(sid string) string {
+	b, err := os.ReadFile(lockPath(sid))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// nameAbsence returns the id of the current absence, giving it one first if it has none, "" when
+// that fails. A writer that timed out on the lock may race another here: the ids then differ and
+// the start is counted again, never ruled out.
+func nameAbsence(sid string) string {
+	if id := absenceID(sid); id != "" {
+		return id
+	}
+	f, err := os.OpenFile(lockPath(sid), os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return ""
+	}
+	id := newRev()
+	_, err = f.WriteString(id)
+	if cerr := f.Close(); err != nil || cerr != nil {
+		return ""
+	}
+	return id
+}
+
+// endAbsence takes the id away, so that no start saved before it matches what follows. Truncating
+// leaves a lock another holder has on the file alone.
+func endAbsence(sid string) { _ = os.Truncate(lockPath(sid), 0) }
 
 // afterCheck runs inside PersistIf between its check and its write; tests stall it.
 var afterCheck = func() {}
