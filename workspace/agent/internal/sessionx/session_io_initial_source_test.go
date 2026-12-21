@@ -103,7 +103,7 @@ func TestInitialPromptStateBelongsToTheObservingDelivery(t *testing.T) {
 	}
 
 	// The later delivery ends first, and badly.
-	noteInitialPromptReason(m.Name, session.InitialPromptReasonNoPane)
+	noteInitialPromptReason(m.Name, session.InitialPromptReasonNoPane, "")
 	settleInitialPrompt(m.Name, session.InitialPromptFailed)
 	if st, _ := session.ReadMeta(m.Name); st.InitialPromptState != session.InitialPromptPending || st.InitialPromptReason != "" {
 		t.Fatalf("a later delivery touched the first one's state: %q %q", st.InitialPromptState, st.InitialPromptReason)
