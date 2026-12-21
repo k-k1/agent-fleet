@@ -673,20 +673,20 @@ esac
 			}
 			b, _ := os.ReadFile(logPath)
 			lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+			const paneCheck = "capture-pane -p -t %7"
 			if tc.want == "" {
-				// The text may itself hold no newline here, so the log is exactly two lines.
 				typed := tc.text
 				if tc.typed != "" {
 					typed = tc.typed
 				}
-				want := []string{"send-keys -t %7 -l -- " + typed, "send-keys -t %7 Enter"}
+				want := []string{"send-keys -t %7 -l -- " + typed, paneCheck, "send-keys -t %7 Enter"}
 				if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 					t.Fatalf("tmux = %q, want %q", lines, want)
 				}
 				return
 			}
-			if len(lines) != 3 {
-				t.Fatalf("want load-buffer, paste-buffer, Enter; tmux = %q", lines)
+			if len(lines) != 4 {
+				t.Fatalf("want load-buffer, paste-buffer, pane check, Enter; tmux = %q", lines)
 			}
 			load := strings.Fields(lines[0])
 			if len(load) != 4 || load[0] != "load-buffer" || load[1] != "-b" || load[3] != "-" {
@@ -695,8 +695,8 @@ esac
 			if want := "paste-buffer -p -d -b " + load[2] + " -t %7"; lines[1] != want {
 				t.Fatalf("paste argv = %q, want %q", lines[1], want)
 			}
-			if lines[2] != "send-keys -t %7 Enter" {
-				t.Fatalf("submit = %q", lines[2])
+			if lines[2] != paneCheck || lines[3] != "send-keys -t %7 Enter" {
+				t.Fatalf("check and submit = %q", lines[2:])
 			}
 			if got, _ := os.ReadFile(stdinPath); string(got) != tc.want {
 				t.Fatalf("pasted %d bytes, want %d (head %.40q)", len(got), len(tc.want), got)
