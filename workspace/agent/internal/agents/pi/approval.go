@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 const approvalPreviewEnv = "AF_PI_APPROVALS_PREVIEW"
@@ -21,6 +22,10 @@ const approvalPreviewEnv = "AF_PI_APPROVALS_PREVIEW"
 var approvalExtension []byte
 
 func approvalPreviewEnabled() bool { return os.Getenv(approvalPreviewEnv) == "1" }
+
+func (d driver) LiveInteractionHandle(m session.Meta) (agents.ThreadHandle, bool) {
+	return d.LiveHandle(m)
+}
 
 func (c *piRuntime) checkApprovalExtension(ctx context.Context) error {
 	var reply struct {
@@ -119,7 +124,17 @@ func (h *threadHandle) handleUIRequest(ctx context.Context, child *piRuntime, re
 	log.Print("pi: cancelled an unsupported extension UI request")
 	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return child.rpc.sendUIResponse(writeCtx, extensionUIResponse{Type: "extension_ui_response", ID: req.ID, Cancelled: true}, nil)
+	return child.rpc.sendUIResponse(writeCtx, extensionUIResponse{Type: "extension_ui_response", ID: req.ID, Cancelled: true}, func(write func() (bool, error)) error {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.child != child || !h.availableLocked() {
+			return agents.ErrInteractionNotPending
+		}
+		return h.guardUIResponseLocked(writeCtx, child, func() error {
+			_, err := write()
+			return err
+		})
+	})
 }
 
 func (h *threadHandle) Respond(reply agents.InteractionReply) error {
@@ -162,27 +177,35 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 			}
 			return nil
 		}
-		if !allowed {
-			return send()
+		err := h.guardUIResponseLocked(ctx, child, send)
+		// Any answer can resume the model after the tool call, including a
+		// denial. Abort the turn when admission refused the continuation.
+		if err != nil && !errors.Is(err, errChatGPTChanging) && h.cancel != nil {
+			h.setState(agents.TurnInterrupting)
+			h.cancel()
 		}
-		if child.route.Route == routes.RouteChatGPTSubscription {
-			return routepolicy.Dispatch(ctx, child.route.Route, func() error {
-				chatGPTCurrent.RLock()
-				defer chatGPTCurrent.RUnlock()
-				if chatGPTUnconfirmedLocked() {
-					return errChatGPTChanging
-				}
-				if ref := registrationRefusalLocked(child.authFile, child.route, h.meta.Model); ref != nil {
-					return ref
-				}
-				return send()
-			})
-		}
-		return secrets.Inspect(ctx, func(data *secrets.Data) error {
-			if err := checkPiRuntimeKey(data, child.route, h.meta.Model); err != nil {
-				return err
+		return err
+	})
+}
+
+func (h *threadHandle) guardUIResponseLocked(ctx context.Context, child *piRuntime, send func() error) error {
+	if child.route.Route == routes.RouteChatGPTSubscription {
+		return routepolicy.Dispatch(ctx, child.route.Route, func() error {
+			chatGPTCurrent.RLock()
+			defer chatGPTCurrent.RUnlock()
+			if chatGPTUnconfirmedLocked() {
+				return errChatGPTChanging
 			}
-			return routepolicy.Dispatch(ctx, child.route.Route, send)
+			if ref := registrationRefusalLocked(child.authFile, child.route, h.meta.Model); ref != nil {
+				return ref
+			}
+			return send()
 		})
+	}
+	return secrets.Inspect(ctx, func(data *secrets.Data) error {
+		if err := checkPiRuntimeKey(data, child.route, h.meta.Model); err != nil {
+			return err
+		}
+		return routepolicy.Dispatch(ctx, child.route.Route, send)
 	})
 }

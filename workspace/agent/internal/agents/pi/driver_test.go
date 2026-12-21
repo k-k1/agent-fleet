@@ -702,17 +702,7 @@ func TestManagedPiShowsAndAnswersToolApproval(t *testing.T) {
 		if err := h.Send(agents.TurnInput{Prompt: "fixture approval " + string(decision)}); err != nil {
 			t.Fatal(err)
 		}
-		var inter *agents.Interaction
-		timeout := time.NewTimer(6 * time.Second)
-		for inter == nil {
-			select {
-			case event := <-h.Events():
-				inter = event.Interaction
-			case <-timeout.C:
-				t.Fatal("no approval event")
-			}
-		}
-		timeout.Stop()
+		inter := waitForPiApproval(t, h)
 		snap, err := h.Snapshot()
 		transcript, _ := a.Transcript(meta)
 		if err != nil || snap.Interaction != inter || snap.TurnState != agents.TurnWaitingInteraction ||
@@ -744,6 +734,52 @@ func TestManagedPiShowsAndAnswersToolApproval(t *testing.T) {
 		if (decision == agents.DecisionAllow && err != nil) || (decision != agents.DecisionAllow && !errors.Is(err, os.ErrNotExist)) {
 			t.Fatalf("fixture write after %s: %v", decision, err)
 		}
+	}
+}
+
+func waitForPiApproval(t *testing.T, h agents.ThreadHandle) *agents.Interaction {
+	t.Helper()
+	timeout := time.NewTimer(6 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case event := <-h.Events():
+			if event.Interaction != nil {
+				return event.Interaction
+			}
+		case <-timeout.C:
+			t.Fatal("no approval event")
+		}
+	}
+}
+
+func TestManagedPiRejectsEveryApprovalReplyAfterAPIKeyReplacement(t *testing.T) {
+	for _, decision := range []agents.Decision{agents.DecisionAllow, agents.DecisionDeny, agents.DecisionCancel} {
+		t.Run(string(decision), func(t *testing.T) {
+			d, meta := managedPiFixture(t)
+			t.Setenv(approvalPreviewEnv, "1")
+			h, err := d.Resume(meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Send(agents.TurnInput{Prompt: "fixture approval on the first credential"}); err != nil {
+				t.Fatal(err)
+			}
+			inter := waitForPiApproval(t, h)
+			if err := secrets.UpdateContext(t.Context(), func(data *secrets.Data) error {
+				data.Opencode["GEMINI_API_KEY"] = "fixture-replacement"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Respond(agents.InteractionReply{ID: inter.ID, Decision: decision}); err == nil {
+				t.Fatal("turn continued after the credential changed")
+			}
+			waitForPiTurn(t, h, agents.TurnCancelled)
+			if _, err := os.Stat(filepath.Join(meta.CWD(), inter.ID+".txt")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("the tool ran after the credential changed")
+			}
+		})
 	}
 }
 

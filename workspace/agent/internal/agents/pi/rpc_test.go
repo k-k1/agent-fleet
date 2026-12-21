@@ -28,6 +28,40 @@ func rpcTestPeer(t *testing.T, onEvent func(string, json.RawMessage)) (*rpcClien
 	return client, peer
 }
 
+func TestRPCUIResponseReturnsWriteResultAfterTurnCancellation(t *testing.T) {
+	client, peer := rpcTestPeer(t, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	written, release := make(chan struct{}), make(chan struct{}, 1)
+	defer close(release)
+	result := make(chan error, 1)
+	go func() {
+		result <- client.sendUIResponse(ctx, extensionUIResponse{Type: "extension_ui_response", ID: "approval", Confirmed: true}, func(write func() (bool, error)) error {
+			_, err := write()
+			close(written)
+			<-release
+			return err
+		})
+	}()
+	var got extensionUIResponse
+	if err := json.NewDecoder(peer).Decode(&got); err != nil || got.ID != "approval" || !got.Confirmed {
+		t.Fatalf("answer frame = %+v, %v", got, err)
+	}
+	<-written
+	cancel()
+	select {
+	case err := <-result:
+		t.Fatalf("cancellation raced ahead of the writer: %v", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+	// Release the writer before checking the result. The deferred close
+	// also covers any earlier failure while the writer is still waiting.
+	release <- struct{}{}
+	if err := <-result; err != nil {
+		t.Fatalf("answer was written: %v", err)
+	}
+}
+
 func TestRPCDispatchesSettleBeforeAbortReply(t *testing.T) {
 	events := make(chan string, 2)
 	client, peer := rpcTestPeer(t, func(kind string, _ json.RawMessage) { events <- kind })

@@ -440,12 +440,21 @@ func HandleSessionRespond(w http.ResponseWriter, r *http.Request) {
 				msgDriverUnavailable)
 			return
 		}
-		h, err := resumeManaged(d, meta)
-		if err != nil {
-			writeRuntimeErr(w, err)
-			return
+		if live, onlyLive := d.(agents.LiveInteractionHandles); onlyLive {
+			h, ok := live.LiveInteractionHandle(meta)
+			if !ok || meta.Archived || isRetired(meta) {
+				httpx.WriteErr(w, http.StatusConflict, errCodeInteractionNotPending, agents.ErrInteractionNotPending.Error())
+				return
+			}
+			respond = h.Respond
+		} else {
+			h, err := resumeManaged(d, meta)
+			if err != nil {
+				writeRuntimeErr(w, err)
+				return
+			}
+			respond = h.Respond
 		}
-		respond = h.Respond
 	}
 	if err := respond(reply); err != nil {
 		if errors.Is(err, agents.ErrTerminalRespond) {

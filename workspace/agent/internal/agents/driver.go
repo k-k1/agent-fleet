@@ -260,6 +260,12 @@ type LiveHandles interface {
 	LiveHandle(m session.Meta) (ThreadHandle, bool)
 }
 
+// LiveInteractionHandles is implemented by drivers whose interactions belong
+// to a particular running process. Answering one must never start a new child.
+type LiveInteractionHandles interface {
+	LiveInteractionHandle(m session.Meta) (ThreadHandle, bool)
+}
+
 // DurableQueueRemover lets a session edit saved input without starting a child.
 type DurableQueueRemover interface {
 	RemoveDurableInput(m session.Meta, id string) (QueueItem, error)
