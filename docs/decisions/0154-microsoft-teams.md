@@ -26,10 +26,9 @@ What Microsoft Graph `v1.0` offers for channel threads (Microsoft's documentatio
 | List the member's teams, list channels | `Team.ReadBasic.All`, `Channel.ReadBasic.All` | not required |
 
 - The channel message APIs do not support personal Microsoft accounts.
-- For these two calls the only application permission that posts is the one for message import
-  (`Teamwork.Migrate.All`), so an ordinary post is made as a signed-in person. An app
-  installed in a team can have a permission of its own to send there (`ChannelMessage.Send.Group`), and
-  then posts as the app.
+- The permission tables of the two posting calls list one application permission, `Teamwork.Migrate.All`,
+  for message import. Separately, an app installed in a team can be allowed to send there as the app
+  (`ChannelMessage.Send.Group`). Posting as the member needs the delegated permission above.
 - Replies come in pages of at most 50.
 - Message search covers the signed-in person's chats as well as channels, and documents no filter for
   channels. Microsoft's pages disagree on its permission: the search overview lists
@@ -157,11 +156,12 @@ cookies of the gateways they know and forward others, so an app in a workspace c
 acts as the member.
 
 **Restoring a backup.** The Control Plane cannot tell a restored database from a restart, so a restore has
-a step of its own, run before the Control Plane serves. It deletes every Teams grant and open request and
-starts a new request epoch. The bundled restore runs it, and the guide requires it for a restore by other
-means. A request id from an earlier epoch is answered with "may have been posted", since its row may be
-missing.
-
+a step of its own, run before any Control Plane serves from it. It deletes every Teams grant and `open`
+request, and starts a new Teams epoch, a fresh one even when the same backup is restored twice. Request
+ids, callers' keys, unfinished sign-ins and the workspace's Teams token all belong to an epoch, and those
+of an earlier one are refused. A request from before the restore is answered with "may have been posted",
+since its row may be missing, and a repeat of it does not become a new card. The bundled restore runs the
+step, and the guide requires it for a restore by other means.
 ### 5. The Control Plane posts, after the member confirms in the Console
 
 A post tool creates a request in the Control Plane and polls for its outcome.
@@ -195,7 +195,7 @@ same key returns the existing request, whichever process it reaches, and never r
 - **A lost caller.** Each poll renews the short lease, on any process. When it runs out, or the CLI
   cancels, the request ends.
 - **A lost owner.** A deploy on ECS can briefly run two Control Planes. A process that stops cancels its
-  open requests. After a crash they expire, because nobody else has the text. An approval that reaches a
+  `open` requests. After a crash they expire, because nobody else has the text. An approval that reaches a
   process without the draft claims nothing.
 - **Time.** The overall limit must fit each CLI's own limit for a stdio tool call. Codex's default is
   300 s; the others are measured when this part is built.
@@ -310,6 +310,7 @@ Microsoft Learn, read on 2026-12-21:
 - [Search overview](https://learn.microsoft.com/en-us/graph/api/resources/search-api-overview?view=graph-rest-1.0),
   [search query](https://learn.microsoft.com/en-us/graph/api/search-query?view=graph-rest-1.0),
   [searching Teams messages](https://learn.microsoft.com/en-us/graph/search-concept-chat-messages)
+- [Permissions of an app installed in a team](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent)
 - [Deep links](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams)
 - [Authorization code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow),
   [refresh tokens](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)

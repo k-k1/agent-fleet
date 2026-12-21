@@ -26,9 +26,9 @@ Discord と Slack である。
 | 本人のチームの一覧、チャネルの一覧 | `Team.ReadBasic.All`、`Channel.ReadBasic.All` | 不要 |
 
 - チャネルのメッセージ API は個人用 Microsoft アカウントに対応していない。
-- この 2 つの呼び出しで投稿できるアプリケーション権限は、メッセージの移行用（`Teamwork.Migrate.All`）だけなので、
-  通常の投稿はサインインした人として行う。チームにインストールしたアプリは、そこへ送る独自の権限
-  （`ChannelMessage.Send.Group`）を持てるが、その場合はアプリとして投稿する。
+- 投稿の 2 つの呼び出しの権限表にあるアプリケーション権限は、メッセージの移行用の `Teamwork.Migrate.All` だけである。
+  これとは別に、チームにインストールしたアプリには、そこへアプリとして送ることを許可できる
+  （`ChannelMessage.Send.Group`）。本人として投稿するには、上の委任権限が要る。
 - 返信は 1 ページ最大 50 件で返る。
 - メッセージ検索はチャネルに加えて本人のチャットも対象にし、チャネルに絞る方法は資料に無い。必要な権限は
   Microsoft のページ同士で食い違う。検索の概要は `ChannelMessage.Read.All` を `Chat.Read` と並べて挙げ、
@@ -146,10 +146,11 @@ Control Plane は検証した ID から各 URL を組み立て、次ページの
 振る舞える Cookie を受け取りうるためである。
 
 **バックアップからの復元。** Control Plane は、復元したデータベースと単なる再起動を見分けられない。そこで復元には、
-Control Plane が応答を始める前に行う専用の手順を設ける。Teams の認可と終わっていない依頼をすべて削除し、依頼の
-新しい期を始める。付属の復元処理はこれを実行し、ほかの方法での復元についてはガイドが必須の手順とする。前の期の
-依頼の ID には、行が失われている可能性があるため、「投稿された可能性がある」と答える。
-
+どの Control Plane もそのデータベースで応答を始めないうちに行う、専用の手順を設ける。Teams の認可と `open` の依頼を
+すべて削除し、Teams の新しい期を始める。同じバックアップを 2 回復元しても、期は毎回新しくする。依頼の ID、呼び出し元の
+キー、途中のサインイン、ワークスペースの Teams 用トークンはいずれも期に属し、前の期のものは拒否する。復元より前の
+依頼には、行が失われている可能性があるため「投稿された可能性がある」と答え、それを繰り返しても新しいカードには
+しない。付属の復元処理はこの手順を実行し、ほかの方法での復元についてはガイドが必須の手順とする。
 ### 5. 本人が Console で確認したあと、Control Plane が投稿する
 
 投稿のツールは Control Plane に依頼を作り、結果を定期的に確かめる。
@@ -180,7 +181,7 @@ Control Plane が応答を始める前に行う専用の手順を設ける。Tea
 - **呼び出し元の消失。** 結果を確かめるたびに、どのプロセスでも、短い生存期限を延ばす。それが切れるか、CLI が
   取り消すと、依頼は終わる。
 - **受け持つプロセスの消失。** ECS での配備中は、Control Plane が短い間 2 つ動くことがある。止まるプロセスは、自分の
-  終わっていない依頼を取り消す。クラッシュのあとは、本文を持つ者がほかにいないので期限切れになる。下書きを持たない
+  `open` の依頼を取り消す。クラッシュのあとは、本文を持つ者がほかにいないので期限切れになる。下書きを持たない
   プロセスに届いた承認は、何も確保しない。
 - **時間。** 全体の上限は、各 CLI の stdio ツール呼び出しの上限に収める。Codex の既定は 300 秒で、ほかはこの部分を
   作るときに測る。
@@ -279,6 +280,7 @@ Microsoft Learn、2026-12-21 に確認:
 - [検索の概要](https://learn.microsoft.com/en-us/graph/api/resources/search-api-overview?view=graph-rest-1.0)、
   [検索クエリ](https://learn.microsoft.com/en-us/graph/api/search-query?view=graph-rest-1.0)、
   [Teams メッセージの検索](https://learn.microsoft.com/en-us/graph/search-concept-chat-messages)
+- [チームにインストールしたアプリの権限](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent)
 - [ディープリンク](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams)
 - [認可コードフロー](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)、
   [更新トークン](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)
