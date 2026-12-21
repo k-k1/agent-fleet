@@ -368,6 +368,111 @@ func TestSubagentLogsGroupsTheCopiesOfAThread(t *testing.T) {
 	}
 }
 
+// A line appended to a copy other than the newest, or a restore that keeps size and mtime, ends
+// the memoized answer even inside the TTL.
+func TestSubagentLogsMemoSeesAChangeInAnyCopy(t *testing.T) {
+	m := subagentFixture(t, true)
+	meta := metaLine(subChild, spawnSource(subParent), 0)
+	old := putSubRollout(t, "2026-12-20T22-57-47", subChild, meta, assistantSays("2026-12-20T13:57:48.000Z", "a"))
+	putSubRollout(t, "2026-12-20T22-57-48", subChild, meta, assistantSays("2026-12-20T13:57:48.000Z", "a"))
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 1 || len(got[0]) != 2 {
+		t.Fatalf("first sweep = %v", got)
+	}
+	// Removing the older copy changes nothing the parent can see; only its own stamp says so.
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 1 || len(got[0]) != 1 {
+		t.Fatalf("after the older copy went = %v, want one file", got)
+	}
+}
+
+// The restore of a child's first line that keeps size and mtime ends the memo too.
+func TestSubagentLogsMemoSeesARestoreThatKeptTheOldMtime(t *testing.T) {
+	m := subagentFixture(t, true)
+	p := putSubRollout(t, "2026-12-20T22-57-48", subChild, paddedMeta(subChild, subParent, 0))
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 1 {
+		t.Fatalf("first sweep = %v", got)
+	}
+	fi, _ := os.Stat(p)
+	time.Sleep(20 * time.Millisecond)
+	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := f.Write(append(paddedMeta(subChild, subOther, 0), '\n'))
+	f.Close()
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	for i := 0; ; i++ {
+		if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if now, _ := os.Stat(p); changeTimeOf(now) != changeTimeOf(fi) {
+			break
+		}
+		if i == 100 {
+			t.Fatal("the change time never moved")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 0 {
+		t.Fatalf("SubagentLogs = %v after the child was restored as someone else's", got)
+	}
+}
+
+// What SubagentLogs returns is the caller's: editing it does not change the next answer.
+func TestSubagentLogsReturnsACopyOfTheMemo(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	first := (agentImpl{}).SubagentLogs(m)
+	want := first[0][0]
+	first[0][0] = "scribbled"
+	first[1] = nil
+	again := (agentImpl{}).SubagentLogs(m)
+	if len(again) != 2 || again[0][0] != want {
+		t.Fatalf("SubagentLogs = %v after the caller edited its answer", again)
+	}
+}
+
+// When the sweep cannot be kept (a directory cannot be read), readers that waited for it sweep for
+// themselves and none is left hanging.
+func TestSubagentLogsWaitersSweepAloneWhenNothingWasMemoized(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	orig := listDir
+	t.Cleanup(func() { listDir = orig })
+	root := filepath.Join(os.Getenv("HOME"), ".codex", "sessions")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	listDir = func(dir string) ([]os.DirEntry, error) {
+		if dir == root {
+			once.Do(func() { close(entered); <-release })
+			return nil, syscall.EIO
+		}
+		return orig(dir)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); agentImpl{}.SubagentLogs(m) }()
+		if i == 0 {
+			<-entered
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a reader was left waiting")
+	}
+}
+
 // A copy that cannot be read does not hide the others.
 func TestSubagentTurnsKeepTheReadableCopies(t *testing.T) {
 	subagentFixture(t, true)
@@ -586,6 +691,10 @@ func TestReadSpawnMetaReadsAChangeBeyondTheHead(t *testing.T) {
 	}
 }
 
+func changeTimeOf(fi os.FileInfo) syscall.Timespec {
+	return fi.Sys().(*syscall.Stat_t).Ctim
+}
+
 // An in-place restore of the same size that puts the old mtime back (cp -p, rsync -t) still moves
 // the change time, so the remembered first line is not served for it.
 func TestReadSpawnMetaReadsARestoreThatKeptTheOldMtime(t *testing.T) {
@@ -606,8 +715,19 @@ func TestReadSpawnMetaReadsARestoreThatKeptTheOldMtime(t *testing.T) {
 	if werr != nil {
 		t.Fatal(werr)
 	}
-	if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
-		t.Fatal(err)
+	// Chtimes moves the change time too; on a filesystem that ticks coarsely it may land on the
+	// tick the file had before, so go again until it differs.
+	for i := 0; ; i++ {
+		if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if now, _ := os.Stat(p); changeTimeOf(now) != changeTimeOf(fi) {
+			break
+		}
+		if i == 100 {
+			t.Fatal("the change time never moved")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if now, _ := os.Stat(p); now.Size() != fi.Size() || !now.ModTime().Equal(fi.ModTime()) || !os.SameFile(now, fi) {
 		t.Fatalf("the restore changed more than the content: %v -> %v", fi, now)

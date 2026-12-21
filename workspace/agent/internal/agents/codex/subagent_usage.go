@@ -113,7 +113,17 @@ func (agentImpl) SubagentLogs(m session.Meta) [][]string {
 	if parentPath == "" || !spawnedAgent(parentPath, slot) {
 		return nil
 	}
-	return childRollouts(id, parentPath)
+	return cloneGroups(childRollouts(id, parentPath))
+}
+
+// cloneGroups copies what the memo holds, so a caller that sorts or edits its answer cannot
+// change the next one.
+func cloneGroups(groups [][]string) [][]string {
+	out := make([][]string, len(groups))
+	for i, g := range groups {
+		out[i] = slices.Clone(g)
+	}
+	return out
 }
 
 // SubagentID implements agents.SubagentUsageReader: the child's thread id, which its file name
@@ -133,7 +143,10 @@ func (agentImpl) SubagentID(paths []string) string {
 // along with the turns before it, which the fold uses without recording it as complete.
 //
 // Several files of one thread are copies of one agent: the lines they share are counted once (see
-// mergeChildCopies). One unreadable copy does not hide the others.
+// mergeChildCopies). One unreadable copy does not hide the others. The copies are taken to have
+// been made from the same history, so each one's own subagent_history_start_ordinal blanks the same
+// lines; copies that disagree on it are merged as they are, which can count a stretch of the
+// parent's history that only one copy blanked.
 //
 // Every assistant turn gets an id of its own from its line number. Turns that share a task id
 // would otherwise be read by the ledger as one turn that grew, which loses the usage of the part
@@ -301,13 +314,18 @@ func spawnedAgent(parentPath, slot string) bool {
 	return spawned
 }
 
-// fileStamp is what a rollout's size and mtime say about whether it changed.
+// fileStamp is what a rollout's size, mtime and change time say about whether it changed. The
+// change time is what shows a same-size restore that put the old mtime back (see sameStat).
 func fileStamp(p string) string {
 	fi, err := os.Stat(p)
 	if err != nil {
 		return "-"
 	}
-	return fmt.Sprintf("%d/%d", fi.Size(), fi.ModTime().UnixNano())
+	st := fmt.Sprintf("%d/%d", fi.Size(), fi.ModTime().UnixNano())
+	if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
+		st += fmt.Sprintf("/%d.%d", sys.Ctim.Sec, sys.Ctim.Nsec)
+	}
+	return st
 }
 
 func (s childSweep) current() bool {
@@ -349,10 +367,12 @@ func childRollouts(parentID, parentPath string) [][]string {
 	childFlights[key] = fl
 	childSweepsMu.Unlock()
 	defer func() {
+		// Closed before it is removed: a reader that arrives in between waits on a closed channel
+		// and goes on to the memo, instead of starting a sweep of its own.
+		close(fl.done)
 		childSweepsMu.Lock()
 		delete(childFlights, key)
 		childSweepsMu.Unlock()
-		close(fl.done)
 	}()
 	return sweepChildren(root, key, parentID, parentPath)
 }
