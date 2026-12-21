@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,7 +105,8 @@ type unreadableEgressStore struct {
 
 func (s *unreadableEgressStore) EffectiveAllowlist(ctx context.Context) ([]string, error) {
 	if s.listActiveErr != nil {
-		return nil, s.listActiveErr
+		// Like the SQL store's rows.Err() path: rows read so far, and the error.
+		return []string{"partial.example"}, s.listActiveErr
 	}
 	return s.egressStore.EffectiveAllowlist(ctx)
 }
@@ -177,6 +179,9 @@ func TestEgressPolicyServedWhenActiveEntriesUnreadable(t *testing.T) {
 	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || !body.Enforce || len(body.Allowlist) == 0 {
 		t.Fatalf("policy fallback: %d %s", w.Code, w.Body.String())
+	}
+	if slices.Contains(body.Allowlist, "partial.example") {
+		t.Fatalf("a partially read active list must not reach the proxy: %v", body.Allowlist)
 	}
 }
 

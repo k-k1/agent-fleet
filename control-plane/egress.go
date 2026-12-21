@@ -147,13 +147,17 @@ func (a egressAPI) effectivePolicy(ctx context.Context) (entries []string, enfor
 	return entries, enforce
 }
 
-// readEffectivePolicy is effectivePolicy plus the first read error. With err non-nil the
+// readEffectivePolicy is effectivePolicy plus the read errors, joined. With err non-nil the
 // result is the fallback for whatever could not be read (no active entries, log-only), not
 // the deployment's policy.
 func (a egressAPI) readEffectivePolicy(ctx context.Context) (entries []string, enforce bool, err error) {
 	entries = a.mgr.egressBuiltin()
 	extra, listErr := a.store.EffectiveAllowlist(ctx)
-	entries = append(entries, extra...)
+	// The store can return the rows read so far together with the error; a partial list is
+	// no policy, so it is dropped.
+	if listErr == nil {
+		entries = append(entries, extra...)
+	}
 	mode, modeErr := a.store.GetSetting(ctx, "egress_mode")
 	return entries, mode == "enforce", errors.Join(listErr, modeErr)
 }
