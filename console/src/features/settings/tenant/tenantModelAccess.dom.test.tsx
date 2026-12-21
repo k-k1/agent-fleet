@@ -581,7 +581,7 @@ describe("what members can use", () => {
     );
     await mount();
     const rows = Array.from(section().querySelectorAll<HTMLElement>("[data-owner]"));
-    expect(rows.length).toBe(21);
+    expect(rows.length).toBe(22);
     expect(row("kinds", "grok").dataset.usable).toBe("true");
     expect(rows.every((r) => r.dataset.usable === "true")).toBe(true);
   });
