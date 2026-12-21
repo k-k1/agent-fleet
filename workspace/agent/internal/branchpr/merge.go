@@ -120,6 +120,26 @@ func (c *Cache) Display(prs map[Key]*PR) map[Key]*PR {
 	return out
 }
 
+// HeldRead says whether the panel's newer read of pr's head found every pending check held for a
+// maintainer's approval, and when that read was sent. Display shows the same answer on the chip;
+// this one is for what is recorded (a link's facts), which must not take the rest of a panel read
+// (see NoteRead) but has no other source for this one fact: the list read cannot tell a held
+// workflow from a running check. Like Display it does not ask the snapshot's checks to be pending:
+// a held workflow makes no check run, so a fork's PR reads as no checks, or as the green of its
+// other checks, until the panel says otherwise. A snapshot newer than the read settles it.
+func (c *Cache) HeldRead(repo string, pr *PR) (time.Time, bool) {
+	if pr == nil || pr.State != "open" || pr.Head == "" {
+		return time.Time{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	o, ok := c.panel[panelKey{strings.ToLower(repo), pr.Number}]
+	if !ok || !o.At.After(pr.ObservedAt) || !o.ChecksRead || !o.ChecksHeld || o.Checks != "pending" || o.Head == "" || !sameHead(pr.Head, o.Head) {
+		return time.Time{}, false
+	}
+	return o.At, true
+}
+
 // sameHead compares commit IDs where either side may be abbreviated (Bitbucket reports a prefix).
 func sameHead(a, b string) bool {
 	a, b = strings.ToLower(a), strings.ToLower(b)

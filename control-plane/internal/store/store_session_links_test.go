@@ -69,6 +69,10 @@ func sessionMirrorLinksCase(t *testing.T, st *SQL) {
 	// A NUL from the Agent, through the same read the handler uses: Postgres refuses it in TEXT,
 	// and the whole workspace's write would roll back.
 	first = append(first, SessionLinksFromJSON([]byte(`[{"provider":"jira","key":"PROJ-9","role":"watching","title":"a\u0000b"}]`))...)
+	// The wait for approval alone on its own link, so no two boolean columns share a pattern and a
+	// swapped pair of columns shows.
+	first = append(first, SessionLink{Provider: "github", Key: "o/r#10", Role: "watching",
+		Facts: PRFacts{Checks: "pending", AwaitingApproval: true, ObservedAt: "2026-11-02T03:04:08Z"}})
 	if err := st.ReplaceSessions(ctx, ws.ID, []SessionRow{
 		{Name: "s1", Kind: "claude", State: "running", CreatedAt: "2", Links: first},
 		{Name: "s2", Kind: "claude", State: "stopped", CreatedAt: "1"},
@@ -84,10 +88,10 @@ func sessionMirrorLinksCase(t *testing.T, st *SQL) {
 		t.Fatalf("list links: %v", err)
 	}
 	got := byName["s1"]
-	if len(got) != 5 || got[0].Key != "PROJ-1" || got[1].Key != "O/R#45" || got[2].Key != "o/r#7" || got[4].Title != "ab" {
-		t.Fatalf("s1 links = %+v, want PROJ-1, O/R#45, o/r#7, o/r#8, PROJ-9 (titled ab) in the Agent's order", got)
+	if len(got) != 6 || got[0].Key != "PROJ-1" || got[1].Key != "O/R#45" || got[2].Key != "o/r#7" || got[4].Title != "ab" || got[5].Key != "o/r#10" {
+		t.Fatalf("s1 links = %+v, want PROJ-1, O/R#45, o/r#7, o/r#8, PROJ-9 (titled ab), o/r#10 in the Agent's order", got)
 	}
-	if got[1] != first[1] || got[2] != first[3] || got[3] != first[4] {
+	if got[1] != first[1] || got[2] != first[3] || got[3] != first[4] || got[5] != first[6] {
 		t.Errorf("s1 PR link = %+v, want every field kept", got[1])
 	}
 	if got[0].Facts != (PRFacts{}) || got[4].Facts != (PRFacts{}) {
@@ -165,11 +169,19 @@ func TestSessionLinksFromJSONBoundsWhatTheAgentSends(t *testing.T) {
 // one did (#5052); anything the Agent would not send reads as no observation, never as green.
 func TestSessionLinksMirrorThePRFacts(t *testing.T) {
 	in := `[{"provider":"github","key":"o/r#1","role":"working","state":"open","facts":{"checks":"success","changesRequested":true,"conflict":true,"ready":true,"observedAt":"2026-11-27T10:00:00Z"}},` +
-		`{"provider":"github","key":"o/r#2","role":"working","facts":{"checks":"pending","observedAt":"2026-11-27T10:00:00Z"}},` +
+		`{"provider":"github","key":"o/r#2","role":"working","facts":{"checks":"pending","awaitingApproval":true,"observedAt":"2026-11-27T10:00:00Z"}},` +
 		`{"provider":"jira","key":"P-1","role":"started"}]`
 	got := SessionLinksFromJSON(json.RawMessage(in))
 	if want := (PRFacts{Checks: "success", ChangesRequested: true, Conflict: true, Ready: true, ObservedAt: "2026-11-27T10:00:00Z"}); len(got) != 3 || got[0].Facts != want {
 		t.Fatalf("mirrored %+v, want o/r#1's facts kept whole", got)
+	}
+	if want := (PRFacts{Checks: "pending", AwaitingApproval: true, ObservedAt: "2026-11-27T10:00:00Z"}); got[1].Facts != want {
+		t.Fatalf("mirrored %+v, want o/r#2's wait for approval kept", got[1].Facts)
+	}
+	// A wait for approval is a kind of pending: with another rollup the flag is dropped.
+	stale := SessionLinksFromJSON([]byte(`[{"provider":"github","key":"o/r#3","role":"working","facts":{"checks":"success","awaitingApproval":true,"observedAt":"2026-11-27T10:00:00Z"}}]`))
+	if len(stale) != 1 || stale[0].Facts.AwaitingApproval {
+		t.Errorf("mirrored %+v, want the flag dropped from a rollup that is not pending", stale)
 	}
 	var back, sent []map[string]any
 	if err := json.Unmarshal(SessionLinksJSON(got), &back); err != nil {

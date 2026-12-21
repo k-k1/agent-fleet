@@ -18,7 +18,7 @@ import { isContextMenuKey, menuAnchor } from "../project/contextMenuKey.ts";
 import { openSessionFromList } from "../sessions/open.ts";
 import { SessionMenu } from "../sessions/SessionMenu.tsx";
 import type { SessionActions } from "../sessions/useSessionActions.tsx";
-import { CHECK_ICON, LINK_ROLE_ICON, PR_FLAG_ICON, PR_ICON } from "../sessions/sessionLinks.ts";
+import { CHECK_ICON, LINK_ROLE_ICON, PR_FLAG_ICON, PR_ICON, prChecksWordKey } from "../sessions/sessionLinks.ts";
 import type { PRFlag } from "../sessions/sessionLinks.ts";
 import { JiraWorkTypeIcon } from "../workitems/JiraWorkTypeIcon.tsx";
 import { openWorkItemRef } from "../workitems/openUrl.ts";
@@ -139,7 +139,7 @@ function PRRow({ pr, own, merge }: { pr: BoardPR; own: boolean; merge: boolean }
   const label =
     pr.key +
     (state ? ` — ${tr(`srow.pr_state.${state}`)}` : "") +
-    (ci ? tr(`srow.pr_checks.${ci}`) : "") +
+    (ci ? tr(prChecksWordKey(pr, ci)) : "") +
     flags.map((f) => tr(`srow.pr_flag.${f}`)).join("");
   const num = shortKey(pr.key);
   return (
