@@ -283,7 +283,7 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 	} else {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)
 		if err := typeLineAndSubmitGuarded(m.Name, pane, prompt, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
-			return false, fmt.Errorf("delivery retry: %v", err)
+			return false, fmt.Errorf("delivery retry: %w", err)
 		}
 	}
 	if st := awaitDeliveryEvidence(m, base, prompt, deliveryRetryWindow); st != claude.PromptAbsent {
