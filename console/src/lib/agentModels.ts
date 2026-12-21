@@ -614,13 +614,18 @@ export function useRouteModelOptions(
 // actually be sent (docs/log/109). A no-op for every other kind, and a no-op once `model` is
 // non-empty (a stored per-repo/global default, or an earlier auto-pick) — never overrides a
 // deliberate choice.
-export function useAutoConcreteModel(kind: string, model: string, onChange: (model: string) => void): void {
+export function useAutoConcreteModel(
+  kind: string,
+  model: string,
+  onChange: (model: string) => void,
+  accepts?: (id: string) => boolean,
+): void {
   const options = useModelOptions(kind);
   useEffect(() => {
     if (!requiresConcreteModel(kind) || model) return;
-    const first = options?.find(([id]) => id)?.[0];
+    const first = options?.find(([id]) => id && (!accepts || accepts(id)))?.[0];
     if (first) onChange(first);
-  }, [kind, model, options, onChange]);
+  }, [kind, model, options, onChange, accepts]);
 }
 
 // resolveQuickLaunchModel is quick launch's (RepoRowConnected's ▼ / right-click, which has no

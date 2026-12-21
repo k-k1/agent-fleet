@@ -23,6 +23,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/lcpp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/pi"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/shell"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/ssm"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -33,7 +34,7 @@ import (
 // A kind in the table without an entry here (or the reverse) fails registry_test.go.
 var constructors = []agents.Agent{
 	claude.New(), opencode.New(), codex.New(), cursor.New(), grok.New(), kiro.New(), agy.New(),
-	copilot.New(), shell.New(), ssm.New(), lcpp.New(), muse.New(),
+	copilot.New(), shell.New(), ssm.New(), lcpp.New(), muse.New(), pi.New(),
 }
 
 // registry is the kind → agents.Agent registry. Of falls back to claude for an unknown or

@@ -233,17 +233,17 @@ func TestKindLiteralBranchPattern(t *testing.T) {
 // it is in the kind set, its string and identifier branches are counted.
 func TestKindLiteralNewKindCounted(t *testing.T) {
 	dir := t.TempDir()
-	src := "package x\n\nfunc f(k string) {\n\tswitch k {\n\tcase \"pi\":\n\t}\n" +
-		"\tif k == session.KindPi {\n\t}\n}\n"
+	src := "package x\n\nfunc f(k string) {\n\tswitch k {\n\tcase \"futurekind\":\n\t}\n" +
+		"\tif k == session.KindFutureKind {\n\t}\n}\n"
 	if err := os.WriteFile(filepath.Join(dir, "x.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	kinds := agentKinds(t)
 	if n, _ := countKindLiteralBranches(t, dir, kindLiteralBranch(kinds)); n != 0 {
-		t.Fatalf("today's kinds counted %d branches on pi", n)
+		t.Fatalf("today's kinds counted %d branches on the fixture kind", n)
 	}
-	if n, _ := countKindLiteralBranches(t, dir, kindLiteralBranch(append(kinds, "pi"))); n != 2 {
-		t.Fatalf("with pi in the kind set: %d branches, want 2", n)
+	if n, _ := countKindLiteralBranches(t, dir, kindLiteralBranch(append(kinds, "futurekind"))); n != 2 {
+		t.Fatalf("with the fixture kind in the kind set: %d branches, want 2", n)
 	}
 }
 

@@ -141,7 +141,9 @@ func TestEveryCredentialPathHasARoute(t *testing.T) {
 	cat := buildRouteCatalog()
 	declared := map[string]bool{}
 	for _, k := range cat.Kinds {
-		if len(k.Fixed) == 0 && !slices.Contains(noModel, k.Kind) {
+		a, _ := sessionx.RegisteredAgent(k.Kind)
+		_, explicitOnly := a.(agents.ExplicitRouteRequired)
+		if len(k.Fixed) == 0 && !slices.Contains(noModel, k.Kind) && !(explicitOnly && len(k.Routes) > 0) {
 			t.Errorf("kind %q declares no fixed route; a policy could not see its sessions without a selection", k.Kind)
 		}
 		for _, id := range append(slices.Clone(k.Routes), k.Fixed...) {

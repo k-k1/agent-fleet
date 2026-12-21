@@ -26,8 +26,8 @@ const (
 )
 
 type conversation struct {
-	ID   string
-	File string // Relative to the native session directory.
+	ID   string `json:"id"`
+	File string `json:"file"` // Relative to the native session directory.
 }
 
 type runtimeConfig struct {
@@ -140,8 +140,7 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 }
 
 func resumeFilename(dir string, identity conversation) (string, error) {
-	if identity.ID == "" || !filepath.IsLocal(identity.File) ||
-		filepath.Clean(identity.File) != identity.File || filepath.Ext(identity.File) != ".jsonl" {
+	if !validConversation(identity) {
 		return "", errors.New("invalid pi conversation reference")
 	}
 	root, err := os.OpenRoot(dir)
@@ -157,6 +156,11 @@ func resumeFilename(dir string, identity conversation) (string, error) {
 		return "", errors.New("pi conversation file must be a regular file")
 	}
 	return filepath.Join(dir, identity.File), nil
+}
+
+func validConversation(identity conversation) bool {
+	return identity.ID != "" && filepath.IsLocal(identity.File) &&
+		filepath.Clean(identity.File) == identity.File && filepath.Ext(identity.File) == ".jsonl"
 }
 
 func (c *piRuntime) readIdentity(ctx context.Context, dir, model string) (conversation, error) {

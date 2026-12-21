@@ -639,6 +639,31 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
         !!c.conns?.opencode?.connected ||
         c.conns?.opencode?.usage === "free"),
   },
+  pi: {
+    id: "pi",
+    icon: "symbol-function",
+    label: "Pi",
+    assistantName: "Pi",
+    short: "pi",
+    cssClass: "pi",
+    launchHintKey: "agent.launch_hint.pi",
+    launchSuffix: "-pi",
+    routeModelPrefix: { "gemini-api": "google/" },
+    planCycleKey: "",
+    planEnterCmd: "",
+    defaultModeLabel: "",
+    skillTrigger: "",
+    tuiMemoryCost: "",
+    caps: caps({
+      liveModels: true,
+      concreteModel: true,
+      chat: true,
+      transcript: true,
+      runsInDir: true,
+      launchableFromRepo: true,
+    }),
+    available: (c) => c.conns?.pi?.supported !== false && !!c.conns?.pi?.connected,
+  },
   lcpp: {
     id: "lcpp",
     // No brand icon: the harness driving llama-server is ours, not a vendor CLI (ADR 0093

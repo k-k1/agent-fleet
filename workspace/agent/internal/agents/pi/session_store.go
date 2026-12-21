@@ -1,0 +1,186 @@
+package pi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
+)
+
+const stateDir = "pi-sessions"
+
+// The route cannot change within a native conversation. Record it from the
+// child that passed startup, so history still has evidence after a key is replaced.
+type storedConversation struct {
+	Identity conversation          `json:"identity"`
+	Route    agents.RouteSelection `json:"route"`
+	Model    string                `json:"model"`
+	Started  bool                  `json:"started,omitempty"`
+}
+
+type sessionStore struct{ dir string }
+
+func openStore(m session.Meta) sessionStore {
+	dir, _ := slotDir(session.UUID(m.Dir, m.Name))
+	return sessionStore{dir}
+}
+
+func slotDir(sid string) (string, bool) {
+	if !filepath.IsLocal(sid) || filepath.Base(sid) != sid || sid == "." {
+		return "", false
+	}
+	return filepath.Join(paths.AgentStateDir(), stateDir, sid), true
+}
+
+func (s sessionStore) load() (storedConversation, error) {
+	var record storedConversation
+	raw, err := os.ReadFile(filepath.Join(s.dir, "conversation.json"))
+	if err != nil {
+		return record, err
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return record, fmt.Errorf("read pi conversation reference: %w", err)
+	}
+	provider, _ := memberAPIRoute(record.Route.Route).provider()
+	if !validConversation(record.Identity) || provider == "" || record.Route.Connection == "" ||
+		!strings.HasPrefix(record.Model, provider+"/") {
+		return storedConversation{}, errors.New("invalid stored pi conversation")
+	}
+	return record, nil
+}
+
+func (s sessionStore) save(record storedConversation) error {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return agents.WriteFileAtomic(filepath.Join(s.dir, "conversation.json"), raw, 0600)
+}
+
+func (s sessionStore) markStarted() error {
+	record, err := s.load()
+	if err != nil || record.Started {
+		return err
+	}
+	record.Started = true
+	return s.save(record)
+}
+
+func (s sessionStore) readTurns(accounting bool) (agents.TranscriptData, error) {
+	record, err := s.load()
+	if err != nil {
+		return agents.TranscriptData{}, err
+	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return agents.TranscriptData{}, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(record.Identity.File)
+	if err != nil {
+		if record.Started && errors.Is(err, os.ErrNotExist) {
+			return agents.TranscriptData{}, errors.New("pi conversation file is missing after a prompt was submitted")
+		}
+		return agents.TranscriptData{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return agents.TranscriptData{}, errors.New("pi conversation is not a regular file")
+	}
+	file, err := root.Open(record.Identity.File)
+	if err != nil {
+		return agents.TranscriptData{}, err
+	}
+	defer file.Close()
+	turns, err := readTurns(file, record, accounting)
+	return agents.TranscriptData{Turns: turns, Path: filepath.Join(s.dir, record.Identity.File)}, err
+}
+
+func readTurns(r io.Reader, record storedConversation, accounting bool) ([]transcript.Turn, error) {
+	var turns []transcript.Turn
+	header := false
+	provider, _ := memberAPIRoute(record.Route.Route).provider()
+	err := scanSession(r, func(index int, entry sessionUsageLine) error {
+		if !header {
+			if entry.Type != "session" || entry.ID != record.Identity.ID {
+				return errors.New("pi conversation file belongs to another session")
+			}
+			header = true
+			return nil
+		}
+		role := entry.Message.Role
+		u, metered := entry.billableUsage()
+		message := entry.Type == "message" && (role == "user" || role == "assistant")
+		if !message && (!accounting || !metered) {
+			return nil
+		}
+		if accounting && role == "assistant" && !metered {
+			return nil
+		}
+		if !message {
+			role = "assistant"
+		}
+		turn := transcript.Turn{Role: role, Idx: index, TS: entry.Timestamp, AnchorID: entry.ID}
+		if message {
+			turn.Text, turn.Parts = readContent(entry.Message.Content)
+			if entry.Message.StopReason == "error" {
+				turn.Parts = append(turn.Parts, transcript.Part{Kind: "error", Text: "Pi reported a provider error"})
+			}
+		}
+		if metered {
+			turn.Model = u.Model
+			turn.InTok, turn.OutTok = u.Usage.Input, u.Usage.Output
+			turn.CacheRead, turn.CacheCreate = u.Usage.CacheRead, u.Usage.CacheWrite
+			turn.CostUSD = u.Usage.Cost.Total
+			if record.Route.Connection != "" && provider != "" && (u.Provider == "" || u.Provider == provider) {
+				turn.Route, turn.Connection = record.Route.Route, record.Route.Connection
+				turn.Billing = usagex.BillingMetered
+			}
+		}
+		turns = append(turns, turn)
+		if accounting && metered {
+			// Pi persists each billed call once. Close its accounting group
+			// so the fold records its full input and cache, including the
+			// last call of a settled turn, without changing the prompt's trigger.
+			turns = append(turns, transcript.Turn{Role: "user", Compact: true})
+		}
+		return nil
+	})
+	if err == nil && !header {
+		err = io.ErrUnexpectedEOF
+	}
+	return turns, err
+}
+
+func readContent(raw json.RawMessage) (string, []transcript.Part) {
+	var text string
+	if json.Unmarshal(raw, &text) == nil && text != "" {
+		return text, []transcript.Part{{Kind: "text", Text: text}}
+	}
+	var blocks []struct{ Type, Text, Thinking string }
+	_ = json.Unmarshal(raw, &blocks)
+	var combined strings.Builder
+	var parts []transcript.Part
+	for _, b := range blocks {
+		switch b.Type {
+		case "text":
+			if b.Text != "" {
+				combined.WriteString(b.Text)
+				parts = append(parts, transcript.Part{Kind: "text", Text: b.Text})
+			}
+		case "thinking":
+			if b.Thinking != "" {
+				parts = append(parts, transcript.Part{Kind: "thinking", Text: b.Thinking})
+			}
+		}
+	}
+	return combined.String(), parts
+}

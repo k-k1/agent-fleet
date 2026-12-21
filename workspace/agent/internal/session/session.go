@@ -33,6 +33,7 @@ const (
 	KindSSM      = "ssm"
 	KindLcpp     = "lcpp"
 	KindMuse     = "muse"
+	KindPi       = "pi"
 )
 
 // KindInfo is one registered kind in the table below.
@@ -64,6 +65,7 @@ var kindTable = [...]KindInfo{
 	{KindAgy, "Antigravity"},
 	{KindLcpp, ""},
 	{KindMuse, "Muse Code"},
+	{KindPi, "Pi"},
 	{KindShell, ""},
 	{KindSSM, ""},
 }

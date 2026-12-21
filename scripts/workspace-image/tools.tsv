@@ -27,6 +27,7 @@ cursor-agent	agent	cursor-agent	Cursor CLI (`cursor-agent`)	https://cursor.com/	
 grok	agent	grok	Grok Build (`grok`)	https://grok.com/	vendor	https://x.ai/legal/terms-of-service	arg:GROK_VERSION	Grok Build's coding agent	Grok Build のコーディングエージェント
 kiro-cli	agent	kiro-cli kiro-cli-chat kiro-cli-term	Kiro CLI (`kiro-cli`)	https://kiro.dev/cli/	vendor	https://kiro.dev/license/	arg:KIRO_VERSION	Kiro's coding agent, from AWS	AWS の Kiro のコーディングエージェント
 muse	agent	muse	Muse Code (`muse`)	https://dev.meta.ai/	vendor	https://dev.meta.ai/legal	arg:MUSE_VERSION	Meta's coding agent	Meta のコーディングエージェント
+pi	agent		Pi	https://github.com/earendil-works/pi	MIT	https://github.com/earendil-works/pi/blob/v{version}/LICENSE	arg:PI_VERSION	Managed agent with a Gemini API route	Gemini API 経由で動作するマネージドエージェント
 git	util		Git	https://git-scm.com/	GPL-2.0-only	https://github.com/git/git/blob/master/COPYING	apt:git	Version control with sign-in from the Git hosting connection	バージョン管理（Git ホスティング接続によるサインイン）
 git-lfs	util		Git LFS	https://git-lfs.com/	MIT	https://github.com/git-lfs/git-lfs/blob/main/LICENSE.md	apt:git-lfs	Large files in Git repositories	Git リポジトリ内の大容量ファイルの管理
 delta	util		delta	https://github.com/dandavison/delta	MIT	https://github.com/dandavison/delta/blob/main/LICENSE	apt:git-delta	Pager for readable diffs	差分を見やすく表示するページャー

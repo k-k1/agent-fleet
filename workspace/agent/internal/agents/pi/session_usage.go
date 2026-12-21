@@ -9,10 +9,11 @@ import (
 )
 
 type sessionTokens struct {
-	Input      int `json:"input"`
-	Output     int `json:"output"`
-	CacheRead  int `json:"cacheRead"`
-	CacheWrite int `json:"cacheWrite"`
+	Input      int                     `json:"input"`
+	Output     int                     `json:"output"`
+	CacheRead  int                     `json:"cacheRead"`
+	CacheWrite int                     `json:"cacheWrite"`
+	Cost       struct{ Total float64 } `json:"cost"`
 }
 
 type sessionUsageRecord struct {
@@ -35,7 +36,9 @@ type sessionUsageLine struct {
 	Timestamp string `json:"timestamp"`
 	sessionUsageFields
 	Message struct {
-		Role string `json:"role"`
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		StopReason string          `json:"stopReason"`
 		sessionUsageFields
 	} `json:"message"`
 }
@@ -45,6 +48,19 @@ type sessionUsageLine struct {
 // its valid prefix with an error so a ledger cannot advance past a partial row.
 func readSessionUsage(r io.Reader) ([]sessionUsageRecord, error) {
 	var records []sessionUsageRecord
+	err := scanSession(r, func(_ int, entry sessionUsageLine) error {
+		if usage, ok := entry.billableUsage(); ok {
+			records = append(records, sessionUsageRecord{
+				EntryID: entry.ID, Timestamp: entry.Timestamp, Provider: usage.Provider,
+				Model: usage.Model, Tokens: *usage.Usage,
+			})
+		}
+		return nil
+	})
+	return records, err
+}
+
+func scanSession(r io.Reader, visit func(int, sessionUsageLine) error) error {
 	seen := make(map[string]struct{})
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 64<<20)
@@ -56,25 +72,22 @@ func readSessionUsage(r io.Reader) ([]sessionUsageRecord, error) {
 		}
 		var entry sessionUsageLine
 		if err := json.Unmarshal(line, &entry); err != nil || entry.Type == "" {
-			return records, fmt.Errorf("invalid pi session record on line %d", lineNumber)
+			return fmt.Errorf("invalid pi session record on line %d", lineNumber)
 		}
-		usage, ok := entry.billableUsage()
-		if !ok {
-			continue
+		if _, billable := entry.billableUsage(); billable {
+			if _, duplicate := seen[entry.ID]; entry.ID == "" || duplicate {
+				return fmt.Errorf("missing or duplicate pi usage entry ID on line %d", lineNumber)
+			}
+			seen[entry.ID] = struct{}{}
 		}
-		if _, duplicate := seen[entry.ID]; entry.ID == "" || duplicate {
-			return records, fmt.Errorf("missing or duplicate pi usage entry ID on line %d", lineNumber)
+		if err := visit(lineNumber, entry); err != nil {
+			return err
 		}
-		seen[entry.ID] = struct{}{}
-		records = append(records, sessionUsageRecord{
-			EntryID: entry.ID, Timestamp: entry.Timestamp, Provider: usage.Provider,
-			Model: usage.Model, Tokens: *usage.Usage,
-		})
 	}
 	if err := scanner.Err(); err != nil {
-		return records, fmt.Errorf("read pi session usage: %w", err)
+		return fmt.Errorf("read pi session: %w", err)
 	}
-	return records, nil
+	return nil
 }
 
 func (e sessionUsageLine) billableUsage() (sessionUsageFields, bool) {

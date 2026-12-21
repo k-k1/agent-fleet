@@ -17,6 +17,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "agent.launch_hint.codex": "Launch Codex",
   "agent.launch_hint.cursor": "Launch Cursor",
   "agent.launch_hint.grok": "Launch Grok Build",
+  "agent.launch_hint.pi": "Launch Pi",
   "agent.launch_hint.kiro": "Launch Kiro",
   "agent.launch_hint.opencode": "Launch OpenCode",
   "agent.launch_hint.agy": "Launch Antigravity",

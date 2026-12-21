@@ -163,8 +163,8 @@ func TestCPManagedDefaultSnapshotMatchesRegistry(t *testing.T) {
 }
 
 // The live catalog (and only it) names the routes a harness accepts, so the Console offers a
-// route picker for claude and for no other kind while no route gateway runs (opencode's only route
-// is the gateway's); the checked-in snapshot stays free of them.
+// route picker for Claude and Pi while no route gateway runs. The checked-in snapshot stays
+// free of workspace-specific offerings.
 func TestKindCatalogLiveCarriesRoutes(t *testing.T) {
 	settleKindProbes(t)
 	// The route gate is this Agent's environment; a workspace running with it on must not change
@@ -173,7 +173,7 @@ func TestKindCatalogLiveCarriesRoutes(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	for _, e := range buildKindCatalog(true).Kinds {
-		want := e.Kind == "claude"
+		want := slices.Contains([]string{session.KindClaude, session.KindPi}, e.Kind)
 		if got := len(e.Routes) > 0; got != want {
 			t.Errorf("%s: routes %v, want some = %v", e.Kind, e.Routes, want)
 		}

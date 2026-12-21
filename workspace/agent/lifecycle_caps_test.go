@@ -67,13 +67,18 @@ func TestManagedLifecycleMatchesHandWiring(t *testing.T) {
 	for _, h := range handWiredLifecycle {
 		want = append(want, h.kind)
 	}
+	want = append(want, "pi")
 	if !reflect.DeepEqual(withCap, want) {
 		t.Fatalf("kinds with ManagedLifecycle, in kinds order = %v, hand wiring = %v", withCap, want)
 	}
 
 	got := managedLifecycles()
-	if len(got) != len(handWiredLifecycle) {
-		t.Fatalf("managedLifecycles() has %d entries, want %d", len(got), len(handWiredLifecycle))
+	if len(got) != len(want) {
+		t.Fatalf("managedLifecycles() has %d entries, want %d", len(got), len(want))
+	}
+	last := got[len(got)-1]
+	if last.Reconcile == nil || last.Abort == nil || last.Shutdown == nil {
+		t.Fatalf("Pi lifecycle is incomplete: %+v", last)
 	}
 	for i, h := range handWiredLifecycle {
 		lc := got[i]
@@ -130,6 +135,7 @@ func TestConnectionStatusMatchesHandWiring(t *testing.T) {
 	for _, c := range cases {
 		want := handWiredConnectionStatuses(c.s, c.gh)
 		got := agentConnectionStatuses(agents.StatusInputs{Secrets: c.s, GithubConnected: c.gh})
+		delete(got, "pi") // Pi was introduced after the status entries stopped being hand-wired.
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s:\n got  %v\n want %v", c.name, got, want)
 		}
@@ -169,7 +175,7 @@ func TestHandleConnectionsGetKeySet(t *testing.T) {
 		got = append(got, k)
 	}
 	sort.Strings(got)
-	want := []string{"agy", "aws", "bitbucket", "claude", "cloudwatch", "codex", "copilot", "cursor", "discord", "forges", "github", "grafana", "grok", "internal", "jira", "kiro", "lcpp", "muse", "opencode", "pagerduty", "provider_keys", "slack", "svn", "zabbix"}
+	want := []string{"agy", "aws", "bitbucket", "claude", "cloudwatch", "codex", "copilot", "cursor", "discord", "forges", "github", "grafana", "grok", "internal", "jira", "kiro", "lcpp", "muse", "opencode", "pagerduty", "pi", "provider_keys", "slack", "svn", "zabbix"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("GET /connections keys:\n got  %v\n want %v", got, want)
 	}

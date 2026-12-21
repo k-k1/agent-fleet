@@ -7,41 +7,41 @@ source_of_truth: "this table; the columns and the marked rows are checked agains
 
 English | [日本語](agents.ja.md)
 
-Agent Fleet provides 12 session kinds. Ten are for coding agents. lcpp and muse are Managed only (see footnote 9). `shell` and `ssm` are terminal sessions without an agent.
+Agent Fleet provides 13 session kinds. Eleven run agents. lcpp, muse and Pi use Managed execution (see footnote 9). `shell` and `ssm` are terminal sessions without an agent.
 
 ## Capabilities
 
 ✓ = supported, — = not supported or not applicable.
 
-| Capability | claude | codex | opencode | copilot | cursor | grok | kiro | agy | lcpp | muse | shell | ssm |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
-| Managed execution (no terminal) | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | — |
-| Terminal (CLI) execution | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | —⁹ | —⁹ | ✓ | ✓ |
-| Live chat mirror | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
-| Read-only history while stopped | ✓ | ✓ | ✓ | ✓ | —³ | —²⁷ | ✓ | ✓ | ✓ | ✓¹² | — | — |
-| Model choice at launch | ✓ | ✓ | ✓ | ✓¹ | ✓²² | ✓ | ✓²² | ✓ | ✓¹⁹ | ✓¹⁴ | — | — |
-| Reasoning effort | ✓ | ✓ | ✓ | ✓ | —² | — | —⁵ | —² | — | ✓ | — | — |
-| Plan mode | ✓ | ✓ | ✓ | ✓²¹ | ✓ | ✓ | — | — | ✓ | — | — | — |
-| Context usage gauge | ✓ | ✓ | ✓ | — | — | — | ✓ | — | ✓ | ✓ | — | — |
-| Image paste | ✓ | ✓ | ✓⁶ | — | — | — | — | ✓ | — | ✓ | — | — |
-| Copy the conversation into a new session | ✓ | ✓ | ✓ | ✓ | — | — | — | — | ✓ | ✓ | — | — |
-| Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | — | ✓ | ✓ | — | — |
-| Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ | ✓ | —¹³ | — | — |
-| Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | — | — |
-| Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | — |
-| Handoff to another session | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
-| Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| Scheduled (unattended) runs | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — |
-| Chat bridge (Discord / Slack) | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — |
-| Usable as the assistant chat | ✓ | ✓ | ✓ | — | ✓⁷ | — | — | ✓ | — | ✓¹¹ | — | — |
-| Usage / remaining-quota chip | ✓ | ✓ | — | ✓ | — | — | — | ✓ | — | ✓¹⁵ | — | — |
-| Receives your agent instructions | ✓ | ✓ | ✓ | ✓ | —⁸ | ✓ | ✓ | ✓ | ✓¹⁰ | ✓¹⁶ | — | — |
-| Receives integration (MCP) servers | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹⁸ | ✓¹⁷ | — | — |
-| Shares Agent Fleet memory (af memory tools) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
-| The agent's own memory is version-managed | ✓ | ✓ | — | — | — | — | — | — | — | — | — | — |
-| RTK (token savings) | ✓²³ | ✓²³ | ✓²³ | ✓²³ | — | ✓²³ | — | ✓²³ | — | — | — | — |
-| Starts child sessions and messages other sessions | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | — | — |
-| Bound to an image studio | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | — | — | — |
+| Capability | claude | codex | opencode | copilot | cursor | grok | kiro | agy | lcpp | muse | pi | shell | ssm |
+|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| Managed execution (no terminal) | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ | — | — |
+| Terminal (CLI) execution | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | —⁹ | —⁹ | —⁹ | ✓ | ✓ |
+| Live chat mirror | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
+| Read-only history while stopped | ✓ | ✓ | ✓ | ✓ | —³ | —²⁷ | ✓ | ✓ | ✓ | ✓¹² | ✓ | — | — |
+| Model choice at launch | ✓ | ✓ | ✓ | ✓¹ | ✓²² | ✓ | ✓²² | ✓ | ✓¹⁹ | ✓¹⁴ | ✓ | — | — |
+| Reasoning effort | ✓ | ✓ | ✓ | ✓ | —² | — | —⁵ | —² | — | ✓ | — | — | — |
+| Plan mode | ✓ | ✓ | ✓ | ✓²¹ | ✓ | ✓ | — | — | ✓ | — | — | — | — |
+| Context usage gauge | ✓ | ✓ | ✓ | — | — | — | ✓ | — | ✓ | ✓ | — | — | — |
+| Image paste | ✓ | ✓ | ✓⁶ | — | — | — | — | ✓ | — | ✓ | — | — | — |
+| Copy the conversation into a new session | ✓ | ✓ | ✓ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
+| Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
+| Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ | ✓ | —¹³ | — | — | — |
+| Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | — | — | — |
+| Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | — | — |
+| Handoff to another session | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | — |
+| Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| Scheduled (unattended) runs | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — | — |
+| Chat bridge (Discord / Slack) | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — | — |
+| Usable as the assistant chat | ✓ | ✓ | ✓ | — | ✓⁷ | — | — | ✓ | — | ✓¹¹ | — | — | — |
+| Usage / remaining-quota chip | ✓ | ✓ | — | ✓ | — | — | — | ✓ | — | ✓¹⁵ | — | — | — |
+| Receives your agent instructions | ✓ | ✓ | ✓ | ✓ | —⁸ | ✓ | ✓ | ✓ | ✓¹⁰ | ✓¹⁶ | — | — | — |
+| Receives integration (MCP) servers | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹⁸ | ✓¹⁷ | — | — | — |
+| Shares Agent Fleet memory (af memory tools) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | — |
+| The agent's own memory is version-managed | ✓ | ✓ | — | — | — | — | — | — | — | — | — | — | — |
+| RTK (token savings) | ✓²³ | ✓²³ | ✓²³ | ✓²³ | — | ✓²³ | — | ✓²³ | — | — | — | — | — |
+| Starts child sessions and messages other sessions | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | ✓²⁴ | — | — | — |
+| Bound to an image studio | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | ✓²⁵ | — | — | — | — |
 
 ¹ The copilot model list depends on the plan. Free offers only “Auto (Copilot picks)”.
 
@@ -61,7 +61,7 @@ The muse picker receives a list from the running session over its protocol. It i
 
 ⁸ Cursor stores User Rules in the Cursor account. With no local per-user instruction file, cursor is the only agent in the table that cannot receive agent instructions. Settings displays the reason.
 
-⁹ lcpp (the Agent Fleet llama.cpp harness) and muse (Meta's Muse Code) are Managed only. lcpp runs in the Agent process and has no vendor CLI for a pane. Muse Code has a CLI, and Agent Fleet uses its session protocol to access more information than a terminal pane provides. If the execution method is omitted, both default to Managed.
+⁹ lcpp (the Agent Fleet llama.cpp harness) and muse (Meta's Muse Code) are Managed only. lcpp runs in the Agent process and has no vendor CLI for a pane. Muse Code has a CLI, and Agent Fleet uses its session protocol to access more information than a terminal pane provides. Pi runs in Managed execution with the Gemini API route. If the execution method is omitted, these kinds default to Managed.
 
 ¹⁰ The lcpp harness applies the fleet, user, and project instruction layers to the system prompt for each turn. The lcpp entry under **Settings** → **Agent instructions** controls the user layer. It applies at the next turn, including in running sessions.
 
@@ -81,6 +81,7 @@ Open the agent's card under **Settings** → **Connections** → **Model credent
 | agy | Sign in from its card under **Model credentials**. |
 | lcpp | See [lcpp connection settings](#lcpp-connection-settings). |
 | muse | See [Muse Code installation and authentication](#muse-code-installation-and-authentication). |
+| pi | Add a Gemini API key in **Settings → Connections**, then choose **Pi**, **Gemini API** and **Gemini 4 Hydrogen** when starting a session. |
 | shell | No sign-in is required. |
 | ssm | Uses the workspace's AWS SSM connection. |
 

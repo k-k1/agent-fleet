@@ -74,6 +74,7 @@ export const KIND_TABLE = [
   // Not Meta's brand blue: agy and ssm hold that region, and this palette chooses
   // distinguishability over brand fidelity.
   { id: "muse", managedOnly: true, managedDefault: true, mcpClient: "yes", hue: { dark: "#dbabe6", light: "#6b2d7e" } },
+  { id: "pi", managedOnly: true, managedDefault: true, mcpClient: "no", hue: { dark: "#78c7bb", light: "#125f56" } },
   { id: "shell", managedOnly: false, managedDefault: false, mcpClient: "no", hue: { dark: "#46c9d0", light: "#0f676d" } },
   { id: "ssm", managedOnly: false, managedDefault: false, mcpClient: "no", hue: { dark: "#6d8bf5", light: "#2c39a3" } },
 ] as const satisfies readonly KindRow[];

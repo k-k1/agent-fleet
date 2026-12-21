@@ -587,6 +587,14 @@ RUN set -eux; \
     ln -sfn /usr/local/lib/confluence-cli/bin/confluence /usr/local/libexec/confluence; \
     test "$(/usr/local/libexec/confluence --version)" = "${CONFLUENCE_CLI_VERSION}"
 
+# Pi runs one Managed RPC child per session from this fixed prefix.
+ARG PI_VERSION=1.10.0
+RUN set -eux; \
+    npm install --ignore-scripts --no-audit --no-fund --prefix /usr/local/lib/agent-fleet/pi "@earendil-works/pi-coding-agent@${PI_VERSION}"; \
+    install -d /usr/local/share/doc/pi; \
+    curl -fsSL "https://raw.githubusercontent.com/earendil-works/pi/v${PI_VERSION}/LICENSE" -o /usr/local/share/doc/pi/LICENSE; \
+    test "$(PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 /usr/local/lib/agent-fleet/pi/node_modules/.bin/pi --version)" = "${PI_VERSION}"
+
 # rtk (token-saving claude Bash hook): fetched pinned at build time, but only when
 # both BAKE_RTK=1 and BAKE_AGENT_CLIS=1. In the default lean build (BAKE_AGENT_CLIS=0)
 # the entrypoint's boot-install puts the rtk pin from versions.json into ~/.local/bin
@@ -931,10 +939,10 @@ RUN set -eux; mkdir -p /usr/local/share/agent-fleet; \
       arm64) agy_sha="${AGY_SHA256_ARM64}"; cursor_sha="${CURSOR_SHA256_ARM64}"; grok_sha="${GROK_SHA256_ARM64}"; kiro_sha="${KIRO_SHA256_ARM64}"; muse_sha="${MUSE_SHA256_ARM64}"; pg_sha="${POSTGRES_SHA256_ARM64}"; mysql_sha="${MYSQL_SHA256_ARM64}"; gcloud_sha="${GCLOUD_SHA256_ARM64}" ;; \
       *) agy_sha=""; cursor_sha=""; grok_sha=""; kiro_sha=""; muse_sha=""; pg_sha=""; mysql_sha=""; gcloud_sha="" ;; \
     esac; \
-    printf '{"claude":"%s","opencode":"%s","codex":"%s","agy":"%s","agy_build":"%s","agy_sha256":"%s","copilot":"%s","cursor":"%s","cursor_sha256":"%s","kiro":"%s","kiro_sha256":"%s","muse":"%s","muse_sha256":"%s","postgres":"%s","postgres_sha256":"%s","mysql":"%s","mysql_sha256":"%s","rtk":"%s","go":"%s","rust":"%s","gh":"%s","bkt":"%s","jira":"%s","confluence":"%s","glab":"%s","tea":"%s","chromium":"%s","chromium_cft":"%s","chromium_dl":"%s","noto_cjk":"%s","mcp_grafana":"%s","cloudwatch_mcp":"%s","aws_mcp_proxy":"%s","awscli":"%s","session_manager_plugin":"%s","gitleaks":"%s","gcloud":"%s","gcloud_sha256":"%s","grok":"%s","grok_sha256":"%s"}\n' \
+    printf '{"claude":"%s","opencode":"%s","codex":"%s","agy":"%s","agy_build":"%s","agy_sha256":"%s","copilot":"%s","cursor":"%s","cursor_sha256":"%s","kiro":"%s","kiro_sha256":"%s","muse":"%s","muse_sha256":"%s","postgres":"%s","postgres_sha256":"%s","mysql":"%s","mysql_sha256":"%s","rtk":"%s","go":"%s","rust":"%s","gh":"%s","bkt":"%s","jira":"%s","confluence":"%s","glab":"%s","tea":"%s","chromium":"%s","chromium_cft":"%s","chromium_dl":"%s","noto_cjk":"%s","mcp_grafana":"%s","cloudwatch_mcp":"%s","aws_mcp_proxy":"%s","awscli":"%s","session_manager_plugin":"%s","gitleaks":"%s","gcloud":"%s","gcloud_sha256":"%s","grok":"%s","grok_sha256":"%s","pi":"%s"}\n' \
       "$CLAUDE_CODE_VERSION" "$OPENCODE_VERSION" "$CODEX_VERSION" "$AGY_VERSION" "$AGY_RELEASE_BUILD" "$agy_sha" "$COPILOT_VERSION" "$CURSOR_VERSION" "$cursor_sha" "$KIRO_VERSION" "$kiro_sha" "$MUSE_VERSION" "$muse_sha" "$POSTGRES_VERSION" "$pg_sha" "$MYSQL_VERSION" "$mysql_sha" "$RTK_VERSION" "$GO_VERSION" "$RUST_VERSION" "$GH_VERSION" "$BKT_VERSION" "$JIRA_CLI_VERSION" "$CONFLUENCE_CLI_VERSION" "$GLAB_VERSION" "$TEA_VERSION" "$CHROMIUM_VERSION" \
       "$CHROMIUM_CFT_VERSION" "$CHROMIUM_DL_VERSION" "$NOTO_CJK_VERSION" "$MCP_GRAFANA_VERSION" "$CLOUDWATCH_MCP_VERSION" "$AWS_MCP_PROXY_VERSION" "$AWSCLI_VERSION" "$SESSION_MANAGER_PLUGIN_VERSION" "$GITLEAKS_VERSION" \
-      "$GCLOUD_VERSION" "$gcloud_sha" "$GROK_VERSION" "$grok_sha" \
+      "$GCLOUD_VERSION" "$gcloud_sha" "$GROK_VERSION" "$grok_sha" "$PI_VERSION" \
       > /usr/local/share/agent-fleet/versions.json
 
 # The baked claude is a root-owned npm-global install run as the non-root `dev`

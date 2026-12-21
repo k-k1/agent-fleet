@@ -25,6 +25,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/lcpp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/pi"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -43,6 +44,7 @@ var managedDrivers = map[string]agents.Driver{
 	session.KindKiro:     kiro.NewDriver(),
 	session.KindLcpp:     lcpp.NewDriver(),
 	session.KindMuse:     muse.NewDriver(),
+	session.KindPi:       pi.NewDriver(),
 }
 
 // driverOf resolves the managed driver for a session's kind. codex's comes guarded against a

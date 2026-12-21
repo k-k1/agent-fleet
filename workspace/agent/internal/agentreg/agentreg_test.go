@@ -23,7 +23,7 @@ func TestRegistryMatchesTheKindsList(t *testing.T) {
 }
 
 func TestOfFallsBackToClaudeAndLookupDoesNot(t *testing.T) {
-	for _, k := range []string{"", "Claude", " codex", "kiro-cli", "pi"} {
+	for _, k := range []string{"", "Claude", " codex", "kiro-cli", "futurekind"} {
 		if got := Of(k).Kind(); got != session.KindClaude {
 			t.Errorf("Of(%q).Kind() = %q, want claude", k, got)
 		}
@@ -46,12 +46,12 @@ func TestSwapForTestRestores(t *testing.T) {
 		t.Fatal("restore did not put the previous agent back")
 	}
 
-	restore = SwapForTest("pi", fakeAgent{prev})
-	if !slices.Contains(Kinds(), "pi") {
+	restore = SwapForTest("futurekind", fakeAgent{prev})
+	if !slices.Contains(Kinds(), "futurekind") {
 		t.Fatal("a swapped-in new kind is not registered")
 	}
 	restore()
-	if _, ok := Lookup("pi"); ok || slices.Contains(Kinds(), "pi") {
+	if _, ok := Lookup("futurekind"); ok || slices.Contains(Kinds(), "futurekind") {
 		t.Fatal("restore left a new kind registered")
 	}
 }

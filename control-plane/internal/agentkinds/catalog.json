@@ -142,6 +142,20 @@
       }
     },
     {
+      "kind": "pi",
+      "managedOnly": true,
+      "managedDefault": true,
+      "mcpClient": "no",
+      "instructions": "unverified",
+      "caps": {
+        "canFork": false,
+        "canForkAt": false,
+        "canTranscript": true,
+        "usesLabel": false,
+        "permissionChoice": false
+      }
+    },
+    {
       "kind": "shell",
       "managedOnly": false,
       "managedDefault": false,
