@@ -109,6 +109,7 @@ func persistLaunchedMeta(m session.Meta, write func(session.Meta) error) error {
 			writeErr = errors.Join(writeErr, fmt.Errorf("could not stop unpublished session %s: %w", m.Name, stopErr))
 		}
 		log.Printf("launch %s: %v", m.Name, writeErr)
+		discardUnpublishedLaunchOf(m)
 		return writeErr
 	}
 	return nil
@@ -121,6 +122,7 @@ func abandonLaunch(m session.Meta) {
 		gitx.NoteUnpublishedLaunch(m)
 		log.Printf("launch %s: could not stop the refused session: %v", m.Name, err)
 	}
+	discardUnpublishedLaunchOf(m)
 }
 
 var stopUnpublishedLaunch = func(m session.Meta) error {
@@ -143,16 +145,28 @@ var stopUnpublishedLaunch = func(m session.Meta) error {
 	return nil
 }
 
-// discardUnpublishedFork removes what a fork's launch wrote under its slot when the fork failed
-// before its meta was saved. A retry allocates a new slug, so nothing would ever read or remove
-// those files again (claude's point fork leaves a transcript of the user's conversation and a
-// first-launch marker). It does nothing while a pane or runtime of the slot may still be alive
-// (a pane that could not be stopped): files under a live process are not ours to delete, and
-// the unpublished-pane tracking owns that case. A failure is logged only; the request already
-// reports the launch error.
-func discardUnpublishedFork(ag agents.Agent, m session.Meta) {
-	d, ok := ag.(agents.ForkDiscarder)
-	if !ok {
+// discardUnpublishedLaunchOf is discardUnpublishedLaunch for the kind's registered agent. Every
+// path that gives up a launch whose meta was never published calls it, a start that failed
+// included.
+func discardUnpublishedLaunchOf(m session.Meta) {
+	if ag, ok := RegisteredAgent(NormalizeKind(m.Kind)); ok {
+		discardUnpublishedLaunch(ag, m)
+	}
+}
+
+// discardUnpublishedLaunch removes what a launch wrote under its slot when it failed or was
+// refused before its meta was saved. A retry allocates a new slug, so nothing would ever read or
+// remove those again: claude's point fork leaves a transcript of the user's conversation and a
+// first-launch marker (agents.ForkDiscarder), and opencode leaves the conversation in its
+// database and the slot's pointer to it (agents.LaunchDiscarder). It does nothing while a pane or
+// runtime of the slot may still be alive (a pane that could not be stopped): files under a live
+// process are not ours to delete, and the unpublished-pane tracking owns that case. A failure is
+// logged only; the request already reports the launch error.
+func discardUnpublishedLaunch(ag agents.Agent, m session.Meta) {
+	fd, isFork := ag.(agents.ForkDiscarder)
+	isFork = isFork && m.ForkFrom != "" // a create or a recreate has no fork state to remove
+	ld, isLaunch := ag.(agents.LaunchDiscarder)
+	if !isFork && !isLaunch {
 		return
 	}
 	// Same probe as stopUnpublishedLaunch: a tmux that cannot answer counts as alive, because
@@ -165,10 +179,17 @@ func discardUnpublishedFork(ag agents.Agent, m session.Meta) {
 		alive = err != nil || live[m.Name]
 	}
 	if alive {
-		log.Printf("fork %s: not discarding its launch state, the process may still be running", m.Name)
+		log.Printf("launch %s: not discarding its launch state, the process may still be running", m.Name)
 		return
 	}
-	if err := d.DiscardForkLaunch(m); err != nil {
-		log.Printf("fork %s: could not discard the launch state of a fork that was never published: %v", m.Name, err)
+	if isFork {
+		if err := fd.DiscardForkLaunch(m); err != nil {
+			log.Printf("fork %s: could not discard the launch state of a fork that was never published: %v", m.Name, err)
+		}
+	}
+	if isLaunch {
+		if err := ld.DiscardUnpublishedLaunch(m); err != nil {
+			log.Printf("launch %s: could not discard the launch state of a launch that was never published: %v", m.Name, err)
+		}
 	}
 }

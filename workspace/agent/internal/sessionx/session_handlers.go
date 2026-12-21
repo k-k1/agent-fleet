@@ -1337,24 +1337,22 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := mcpx.StartManagedSession(d, meta); err != nil {
-			discardUnpublishedFork(ag, meta)
+			discardUnpublishedLaunch(ag, meta)
 			writeRuntimeErr(w, err)
 			return
 		}
 		if ref := confirmLaunchRecord(&meta, check); ref != nil {
-			abandonLaunch(meta)
-			discardUnpublishedFork(ag, meta)
+			abandonLaunch(meta) // discards the launch state too
 			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 			return
 		}
 	} else if err := startSessionTmux(meta, false); err != nil {
-		discardUnpublishedFork(ag, meta)
+		discardUnpublishedLaunch(ag, meta)
 		writeTmuxLaunchErr(w, err)
 		return
 	}
 	stampLaunchRoot(&meta) // the process is up; the meta written is the one that names its root
-	if err := persistLaunchedMeta(meta, session.WriteMetaChecked); err != nil {
-		discardUnpublishedFork(ag, meta)
+	if err := persistLaunchedMeta(meta, session.WriteMetaChecked); err != nil { // discards the launch state too
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return
 	}
@@ -2038,6 +2036,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := mcpx.StartManagedSession(d, newMeta); err != nil {
+			discardUnpublishedLaunchOf(newMeta)
 			writeFailure(runtimeFailure(err))
 			return
 		}
@@ -2047,6 +2046,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if err := launchTmuxFn(newMeta, false); err != nil {
+		discardUnpublishedLaunchOf(newMeta)
 		writeFailure(tmuxLaunchFailure(err))
 		return
 	}
