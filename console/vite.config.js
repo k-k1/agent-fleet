@@ -114,8 +114,7 @@ function afFsAllow() {
   return allow;
 }
 
-// One instance for both builds: the worker half of the plugin reports the packages a `?worker`
-// entry bundles, which the main build's generateBundle cannot see.
+// The worker and PostCSS companions report dependencies that the main bundle graph cannot see.
 const licenses = afThirdPartyLicenses({ components: pdfjsLicenseParts(fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url)), fileURLToPath(new URL("./vendor/liberation-sans", import.meta.url))) });
 
 // The Console is served as static files by the Control Plane and may live behind

@@ -14,13 +14,15 @@
 //     and Vite merges the stylesheet, so the chunk and the CSS asset name nothing),
 //   - emitted assets' `originalFileNames` (fonts referenced from CSS), which are relative to the
 //     project root and must be resolved before they name a package directory.
-// Two more places, because Vite hides a package from all three:
+// Vite also hides packages from all three when it processes these inputs:
 //   - a `?worker` entry is bundled by a separate worker build, and the main build re-emits it as an
 //     asset that names no module. The worker build runs `worker.plugins`, so the plugin has a second
 //     half (`workerPlugin()`) that reports the worker build's packages to the main one; vite.config.js
 //     wires it, so a new `?worker` import needs nothing else.
 //   - a font or image under `assetsInlineLimit` (4 kB) is inlined into the CSS as a data URI and is
 //     neither a module nor an asset, so the `url()` references of the stylesheets are read too.
+//   - CSS `@import` files are merged into the importing stylesheet. The PostCSS companion reports
+//     their resolved paths before the bundler loses them.
 import fs from "node:fs";
 import path from "node:path";
 

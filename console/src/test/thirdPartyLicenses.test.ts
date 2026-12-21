@@ -663,9 +663,13 @@ describe("the plugin in a real build", () => {
   });
 });
 
-it("wires the CSS import collector into the Console's PostCSS pipeline", () => {
-  const cfg = readFileSync(path.resolve(__dirname, "../../vite.config.js"), "utf8");
-  expect(cfg).toMatch(/\bpostcss:\s*\{\s*plugins:\s*\[\s*licenses\.postcssPlugin\(\)\s*,?\s*\]/);
+it("wires the CSS import collector into the Console's PostCSS pipeline", async () => {
+  const { default: config } = await import("../../vite.config.js");
+  const postcss = config.css?.postcss;
+  const plugins = typeof postcss === "object" ? postcss.plugins : undefined;
+  expect(plugins).toContainEqual(
+    expect.objectContaining({ postcssPlugin: "af-css-import-licenses" }),
+  );
 });
 
 // The real thing: what the production build ships from pdfjs-dist and from the vendored Liberation
