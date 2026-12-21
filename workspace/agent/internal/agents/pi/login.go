@@ -81,7 +81,7 @@ func activePiRegistrationDir(root string) (string, error) {
 	target := filepath.Join(root, name)
 	info, err := os.Lstat(target)
 	if err != nil {
-		return "", err
+		return target, err
 	}
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return "", errors.New("invalid Pi registration directory")

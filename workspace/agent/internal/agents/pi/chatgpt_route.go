@@ -52,6 +52,11 @@ func chatGPTUnconfirmedLocked() bool {
 func readChatGPTRegistration(root string) (chatGPTRegistration, error) {
 	dir, err := activePiRegistrationDir(root)
 	if err != nil {
+		if dir != "" && errors.Is(err, os.ErrNotExist) {
+			// An active pointer is still on disk. Its target can become
+			// readable again without a new sign-in.
+			return chatGPTRegistration{}, errors.New("Pi's active ChatGPT registration directory is unavailable")
+		}
 		return chatGPTRegistration{}, err
 	}
 	if dir == root {

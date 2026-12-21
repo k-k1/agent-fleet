@@ -312,6 +312,12 @@ func makePiStagedCredential(t *testing.T) string {
 }
 
 func TestPiChatGPTBindingRecoversAfterStorageReadFailure(t *testing.T) {
+	t.Run("binding read failure", func(t *testing.T) { testChatGPTStorageRecovery(t, false) })
+	t.Run("active target missing", func(t *testing.T) { testChatGPTStorageRecovery(t, true) })
+}
+
+func testChatGPTStorageRecovery(t *testing.T, missingTarget bool) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(chatGPTPreviewEnv, "1")
 	root := loginRoot()
@@ -329,6 +335,12 @@ func TestPiChatGPTBindingRecoversAfterStorageReadFailure(t *testing.T) {
 	if err := os.Mkdir(stamp, 0700); err != nil {
 		t.Fatal(err)
 	}
+	parked := filepath.Join(root, "restore-fixture")
+	if missingTarget {
+		if err := os.Rename(dir, parked); err != nil {
+			t.Fatal(err)
+		}
+	}
 	sel := agents.RouteSelection{Route: routes.RouteChatGPTSubscription, Connection: "pi-chatgpt@restored-binding"}
 	a := agentImpl{}
 	if _, ref := a.BindRoute(sel); ref == nil || ref.Status != http.StatusServiceUnavailable {
@@ -336,6 +348,11 @@ func TestPiChatGPTBindingRecoversAfterStorageReadFailure(t *testing.T) {
 	}
 	if ref := a.RouteHeld(session.Meta{Route: &sel}); ref != nil {
 		t.Fatalf("a temporary read failure should not stop a session: %v", ref)
+	}
+	if missingTarget {
+		if err := os.Rename(parked, dir); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Remove(stamp); err != nil {
 		t.Fatal(err)

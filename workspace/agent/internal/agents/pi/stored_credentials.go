@@ -14,7 +14,7 @@ import (
 func piLoginState(context.Context) ([]string, string, agents.LoginState) {
 	root := loginRoot()
 	dir, err := activePiRegistrationDir(root)
-	if errors.Is(err, os.ErrNotExist) {
+	if dir == "" && errors.Is(err, os.ErrNotExist) {
 		return nil, "", agents.LoginAbsent
 	}
 	if err != nil {
