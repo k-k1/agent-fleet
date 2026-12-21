@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
@@ -455,5 +456,82 @@ func TestWireMarksASessionStartedThroughAnAliasAsTheSpace(t *testing.T) {
 	p.meta(session.Meta{Name: "via-alias-live", Kind: session.KindClaude, Dir: alias})
 	if m, busy := spaceBusySession(sp.Dir); !busy || m.Name != "via-alias-live" {
 		t.Fatalf("spaceBusySession = %q, %v, want the alias session", m.Name, busy)
+	}
+}
+
+// A session with a Subdir enters the cleaned Dir, so its stored place and launch root are judged
+// there, while the wire's `space` is read from the raw Dir, where the kernel's `..` follows the
+// link. For `A/link/..` over a link into B the two differ on purpose: the Agent's delete rule
+// (gitx.SessionLivesIn) holds the row to both A (the Joined path) and B (the raw Dir), and the
+// Console names A for the handoff from the stored place and lists the row in B's delete
+// confirmation from `space`. Reading `space` from the cleaned Dir instead drops the row from B's
+// first confirmation, which then meets 409 space_sessions_changed (#5303).
+func TestSubdirSessionOverALinkDotDotBelongsToBothSpaces(t *testing.T) {
+	newCreateProbe(t)
+	a, err := spacex.Create("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := spacex.Create("beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(b.Dir, "child"), filepath.Join(a.Dir, "src")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(b.Dir, "child"), filepath.Join(a.Dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	// Concatenated, not Joined: Join would clean the `..` away before the code under test sees it.
+	m := session.Meta{Name: "sub", Kind: session.KindClaude, Dir: a.Dir + "/link/..", Subdir: "src"}
+	if pl := sessionPlaceOf(m.Dir, m.Subdir); pl.Kind != session.PlaceSpace || pl.ID != a.Folder {
+		t.Fatalf("stored place = %+v, want space %s: the launch root is the cleaned dir", pl, a.Folder)
+	}
+	if got := spaceWireOf(m); got == nil || *got != b.Folder {
+		t.Errorf("wire space = %v, want %q: the raw dir is where the kernel's `..` leads", got, b.Folder)
+	}
+	for _, sp := range []spacex.Space{a, b} {
+		if !gitx.SessionLivesIn(m, sp.Dir) {
+			t.Errorf("the delete of %s does not settle the row, so its confirmation must list it there", sp.Folder)
+		}
+	}
+}
+
+// A legacy row (its place was stored as space A before PlaceOf stopped filing a link as a space)
+// whose link now leads into space B is B's by the wire's `space` and by the Agent's delete rule
+// (gitx.SessionLivesIn), and no longer A's: the rule reads the row's paths, never its stored place.
+// The Console lists a space's rows from `space`, the Agent settles them by the rule, so the two have
+// to name the same space for the confirmation to match what the delete settles (#5303).
+func TestRepointedLinkRowIsTheNewSpacesByWireAndByDelete(t *testing.T) {
+	newCreateProbe(t)
+	a, err := spacex.Create("old-home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := spacex.Create("new-home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(paths.HomeDir(), "current")
+	if err := os.Symlink(a.Dir, link); err != nil {
+		t.Fatal(err)
+	}
+	m := session.Meta{Name: "moved", Kind: session.KindClaude, Dir: link, Place: &session.Place{Kind: session.PlaceSpace, ID: a.Folder}}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b.Dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := spaceWireOf(m); got == nil || *got != b.Folder {
+		t.Fatalf("wire space = %v, want %q", got, b.Folder)
+	}
+	if !gitx.SessionLivesIn(m, b.Dir) {
+		t.Errorf("the delete of %s does not settle the row the wire puts there", b.Folder)
+	}
+	if gitx.SessionLivesIn(m, a.Dir) {
+		t.Errorf("the delete of %s settles a row whose link leaves it", a.Folder)
 	}
 }

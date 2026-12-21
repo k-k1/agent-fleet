@@ -72,8 +72,12 @@ describe("sessionInSpace", () => {
     expect(sessionInSpace(row, "b", "/home/dev/spaces/b")).toBe(true);
     // a running row keeps its stored space: its process still sits there, and the delete must stay blocked
     expect(sessionInSpace({ ...row, alive: true } as Session, "a", "/home/dev/spaces/a")).toBe(true);
-    // a session started in a subdir keeps its stored place: its launch root is what it was judged on
-    expect(sessionInSpace({ ...row, subdir: "src" } as Session, "a", "/home/dev/spaces/a")).toBe(true);
+    // A session started in a subdir keeps its stored place (a) and is also in the space its `space`
+    // names (b): the Agent's delete holds such a row to both its Joined path and its raw dir, so each
+    // confirmation has to list it or the first delete meets space_sessions_changed (#5303).
+    const sub = { ...row, subdir: "src" } as Session;
+    expect(sessionInSpace(sub, "a", "/home/dev/spaces/a")).toBe(true);
+    expect(sessionInSpace(sub, "b", "/home/dev/spaces/b")).toBe(true);
   });
 
   it("drops a stopped row whose Agent states no space, and keeps one that says nothing (#5303)", () => {
