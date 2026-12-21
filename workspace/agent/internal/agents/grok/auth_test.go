@@ -212,13 +212,14 @@ func TestSignInStatusDiagnosticKeepsCLIOutputPrivate(t *testing.T) {
 	}{
 		{"process failure", "printf 'unauthorized fixture-account-detail' >&2\nexit 17", "exited with status 17"},
 		{"malformed reply", "printf 'fixture-account-detail'", "returned invalid JSON"},
+		{"incompatible field", `printf '%s' '{"userInfo":{"userId":12345678}}'`, `status field "userInfo.userId" has JSON type number, expected string`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.WriteFile(binary, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			_, err := readSignInStatus(t.TempDir())
-			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "fixture-account-detail") {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "fixture-account-detail") || strings.Contains(err.Error(), "12345678") {
 				t.Fatalf("expected a sanitized diagnostic containing %q, got %v", tc.want, err)
 			}
 		})

@@ -1,6 +1,7 @@
 package grok
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -101,8 +102,18 @@ func readSignInStatus(stage string) (signInStatus, error) {
 		return signInStatus{}, errors.New("Grok whoami could not start")
 	}
 	var st signInStatus
-	if json.Unmarshal(raw, &st) != nil {
-		return signInStatus{}, fmt.Errorf("Grok whoami returned invalid JSON (%d stdout bytes)", len(raw))
+	if err := json.Unmarshal(raw, &st); err != nil {
+		var mismatch *json.UnmarshalTypeError
+		if errors.As(err, &mismatch) {
+			// The decoder's Value can include a numeric account ID, so keep only the JSON type.
+			valueType, _, _ := strings.Cut(mismatch.Value, " ")
+			return signInStatus{}, fmt.Errorf("Grok whoami status field %q has JSON type %s, expected %s", mismatch.Field, valueType, mismatch.Type.Kind())
+		}
+		clean := agents.AnsiRe.ReplaceAll(raw, nil)
+		start, end := bytes.IndexByte(clean, '{'), bytes.LastIndexByte(clean, '}')
+		embedded := start >= 0 && end > start && json.Valid(clean[start:end+1])
+		return signInStatus{}, fmt.Errorf("Grok whoami returned invalid JSON (stdout bytes=%d, after ANSI removal=%t, embedded object=%t, status key present=%t)",
+			len(raw), json.Valid(clean), embedded, bytes.Contains(clean, []byte(`"isAuthenticated"`)))
 	}
 	return st, nil
 }
