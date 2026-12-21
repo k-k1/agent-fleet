@@ -15,8 +15,9 @@
   2026-11-14 に別セッション（codex `gpt-6.1-sol`）がレビューした。1 巡で指摘 8 件。どれもツリーと pi 1.5.2 の
   ソースに照らして確かめ、本文に取り込んだ。
 - Follow-ups: #4140、#4141、#4142、#4143（P0〜P3）。未決の問い #4139（#4138 は回答済み）
-- 2026-12-21、pi 1.10.0 の P0 ローカル検証（[実測記録](../log/142-pi-p0.md)）を受け、
-  登録への束縛、サインイン、Bedrock の通信方式を更新した。ChatGPT の実アカウント確認は #4140 で扱う。
+- 2026-12-21、pi 1.10.0 の P0（[実測記録](../log/142-pi-p0.md)）を受け、
+  登録への束縛、サインイン、モデル一覧、Bedrock の通信方式を更新した。
+  ChatGPT の `gpt-6-luna` で実ターンと別プロセスでの再開を確認した。実際の更新と再登録の確認は #4140 で扱う。
 - 参照: [0128](0128-harness-route-maker.ja.md)（ハーネス × ルート。pi はその P3）/
   [0129](0129-provided-model-routes.ja.md)（提供される Bedrock ルート）/
   [0095](0095-muse-agent-kind.ja.md)（最も近い先例: ベンダーのプロトコルで動く、マネージドのみ・セッションごとの子
@@ -203,11 +204,16 @@ pi には今日がない。作成時、空の選択はメンバーがサイン�
 
 **モデルはルートに属する。** `RouteModelOwner` は `<provider>/<id>` を検査する: 2 つの OpenAI のルートは `openai/…`、
 Bedrock は `amazon-bedrock/…`、`anthropic-api` は `anthropic/…`。プロバイダをまたぐ `set_model` は拒否する
-（ADR 0128 決定 6）。モデルのメニューはルートのもの: ルートと接続のために作った一時のエージェントディレクトリで
-短命の子プロセスを動かして `get_available_models` を取り、ルートと束縛した接続を含むキーでキャッシュし、失敗時は
-古いものを使う。今の一覧の契約ではそれを尋ねられない: `agents.ModelQuery`（`internal/agents/modellist.go:14`）には
+（ADR 0128 決定 6）。`chatgpt-subscription` では、そのルートの OAuth ログインで OpenAI の
+アカウント別 `GET /v1/models` を呼ぶ。表示対象のうち Pi のチャットモデルと ID が一致するものを
+サーバーの順序で並べる。P0 では Pi のローカル一覧にある `gpt-5.5` が、サインイン済みの接続では
+`model_not_found` になった。他のルートでは一時のエージェントディレクトリで短命の子プロセスを動かし、
+`get_available_models` を取る。キャッシュはルートと束縛した接続ごとに持ち、一時的な失敗時は
+その組み合わせで最後に取得できた一覧を使う。今の一覧の契約ではそれを尋ねられない。
+`agents.ModelQuery`（`internal/agents/modellist.go:14`）には
 ルートも接続もなく、モデルのエンドポイントもどちらも渡さない。P1 で両方を足し、Console の起動ダイアログと MCP の
 `create_session` がそれを送る。
+[OpenAI のモデル一覧仕様](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
 **隔離が主張しないこと。** すべてのセッションは同じユーザーで動く。`openai-api` のセッションのエージェントが
 `PI_CODING_AGENT_DIR` を別のディレクトリにしたり、ログインファイルを読んだりすれば、サブスクリプションに届く。

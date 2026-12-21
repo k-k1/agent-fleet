@@ -16,9 +16,10 @@ English | [日本語](0136-pi-agent-kind.ja.md)
   Reviewed 2026-11-14 by a separate session (codex `gpt-6.1-sol`), one round of eight findings; each was checked
   against the tree and pi 1.5.2's source and is folded into this text.
 - Follow-ups: #4140, #4141, #4142, #4143 (P0–P3); open question #4139 (#4138 answered)
-- 2026-12-21, pi 1.10.0 local P0 ([journal](../log/142-pi-p0.md)) updates the
-  registration binding, sign-in flow and Bedrock transport below. The hosted
-  ChatGPT check remains part of #4140.
+- 2026-12-21, pi 1.10.0 P0 ([journal](../log/142-pi-p0.md)) updates the
+  registration binding, sign-in flow, model listing and Bedrock transport.
+  A ChatGPT turn and fresh-process resume passed on `gpt-6-luna`. Live
+  refresh and re-registration checks remain in #4140.
 - See also: [0128](0128-harness-route-maker.md) (harness × route; pi is its P3) /
   [0129](0129-provided-model-routes.md) (provided Bedrock routes) /
   [0095](0095-muse-agent-kind.md) (the nearest precedent: a managed-only, per-session-child kind on a vendor
@@ -207,11 +208,18 @@ for the same account too. [OpenAI's registration model](https://developers.opena
 
 **The model belongs to the route.** `RouteModelOwner` checks `<provider>/<id>`: `openai/…` for the two OpenAI
 routes, `amazon-bedrock/…` for Bedrock, `anthropic/…` for `anthropic-api`. `set_model` across providers is refused
-(ADR 0128 decision 6). The model menu is the route's: `get_available_models` from a short-lived child on a
-temporary agent directory built for the route and connection, cached under a key that includes the route and the
-bound connection, stale-if-error. Today's listing contract cannot ask that: `agents.ModelQuery`
+(ADR 0128 decision 6). For `chatgpt-subscription`, list models from OpenAI's
+account-specific `GET /v1/models` using the OAuth login for that route. Keep
+the display entries in server order, intersected with Pi's chat models and
+matched by model ID. P0 measured `gpt-5.5` in Pi's local list followed by
+`model_not_found` on the signed-in connection. For the other routes, use
+`get_available_models` from a short-lived child on a temporary agent directory
+built for the route and connection. Cache by route and bound connection,
+and use that entry's last successful list during transient failures.
+Today's listing contract cannot ask that: `agents.ModelQuery`
 (`internal/agents/modellist.go:14`) carries no route or connection, and the models endpoint passes none. P1 extends
 it with both, and the Console launch dialog and MCP `create_session` send them.
+[OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
 **What isolation does not claim.** Every session runs as the same user. An agent in a session on `openai-api` that
 sets `PI_CODING_AGENT_DIR` to another directory, or reads the login file, reaches the subscription; `pi auth
