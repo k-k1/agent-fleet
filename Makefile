@@ -158,7 +158,7 @@ npm_console = (cd $(CONSOLE) && $(NPM) $(1))
 	vet vet-tags build build-arm64 test test-cp test-agent memoryx-smoke test-structural race race-full k8s-tests postgres-test \
 	console console-install console-deps console-lint console-typecheck console-oxlint console-i18n console-models console-css-dup console-test console-build console-audit console-browser console-pdf-check console-doc-check \
 	docs docs-tests docs-check docs-check-strict docs-stage docs-stage-test \
-	model-id-lint forbidden migration-versions ci-changes shell-syntax deploy-tests workspace-tests confluence-golden \
+	model-id-lint forbidden migration-versions ci-changes shell-syntax deploy-tests workspace-tests confluence-golden go-licenses \
 	secrets secret-controls secret-hook-controls secret-history \
 	ci-quick ci
 
@@ -482,6 +482,12 @@ confluence-golden: ## The pinned confluence-cli's Markdown goldens (installs tha
 	prefix="$$(mktemp -d)"; trap 'rm -rf "$$prefix"' EXIT
 	$(NPM) install -g --prefix "$$prefix" "confluence-cli@$$v"
 	AF_CONFLUENCE_REAL="$$prefix/bin/confluence" ./workspace/confluence-convert-golden-test.sh
+
+# Needs go-licenses and network access (the modules are downloaded). CI installs the version
+# workspace/Dockerfile pins; locally: go install github.com/google/go-licenses/v2@v<that version>.
+# The tools the Workspace image builds from source are checked on the image (e2e.yml), not here.
+go-licenses: ## The licence check over the Go modules af-cp, workspace-agent and af-ssh-helper link
+	@./workspace/go-licenses-sources.sh
 
 ##@ Secrets (need gitleaks)
 

@@ -398,6 +398,7 @@ npm --prefix console run build
   | `control-plane`, `workspace-agent` | `gofmt -l`, `go vet`, `go build` (also cross-compiled for arm64), `go test`, and `go vet` over the build-tagged files. The agent job also syntax-checks `entrypoint.sh` |
   | `console` | typecheck, lint, the i18n lint, the model-id lint, vitest, two real-browser checks (`pdf:check`, `doc:check`) and the production build |
   | `deploy-scripts` | the deployment scripts and the release watcher's decisions against stubbed `aws` / `npm` / `curl` / `gh`, and that the CloudFormation templates are ASCII-only |
+  | `go-licenses` | the Go modules linked into af-cp (both builds), workspace-agent and af-ssh-helper (six platforms) against the licence allowlist `workspace/go-licenses-allowlist.txt` (GPL and AGPL are forbidden, every id not on it fails), and that the helper's release build writes its `NOTICES` file. The CLIs built from source into the Workspace image are checked on the image in `e2e.yml`. `make go-licenses` runs it locally (needs go-licenses) |
   | `secret-scan` | credential leaks: what a PR's merge commit reaches on a PR, every ref on a push to `main` (below) |
   | `release-scan` | the forbidden-token gate over the tracked tree — the same scanner the pre-commit hook runs over staged content |
   | `model-id-lint` | no model-id-shaped string literal in either Go module outside `workspace/agent/internal/modelfallback`; `// model-id-lint:allow <reason>` marks one that chooses no model |

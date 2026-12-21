@@ -111,7 +111,9 @@ workspace-agent, and the CLIs the Workspace image builds from source: bkt, tea, 
 gitleaks) are under their own licenses. Each binary's modules, with version, license
 and copyright notice, are listed in modules.tsv beside the full license and NOTICE
 texts, at /usr/local/share/doc/<binary>/licenses/ in the container images and the
-native rootfs, and at share/doc/af-cp/licenses/ in the native package.
+native rootfs, and at share/doc/af-cp/licenses/ in the native package. The Workspace SSH
+helper (af-ssh-helper) ships from its own release, as bare binaries: the same list and the
+texts are the release file af-ssh-helper_<version>_NOTICES.txt, published beside them.
 
 --------------------------------------------------------------------------------
 Tools the Workspace image downloads as release archives (gh, glab, mcp-grafana, rtk, AWS

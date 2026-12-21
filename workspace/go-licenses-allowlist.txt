@@ -1,0 +1,38 @@
+# Licences the Go modules linked into our binaries may be under (#6679), read by
+# go-licenses-check.sh. The ids are the ones go-licenses puts in the `licence` column of
+# modules.tsv. GPL and AGPL are forbidden and the checker refuses them even here.
+#
+# Adding a line is a decision about what ships in a binary, not a way to turn a red check green:
+# read the licence, say why it is acceptable on the line, and name the PR or issue that decided it.
+# Not legal advice.
+
+# Permissive: the copyright and permission notice travel with the binary (the notices go-licenses-collect.sh ships).
+allow Apache-2.0
+allow BSD-2-Clause
+allow BSD-3-Clause
+allow MIT
+# go-licenses' name for 0BSD (github.com/mikelolasagasti/xz in gitleaks): no conditions at all.
+allow BSD-0-Clause
+
+# Weak copyleft, file level. Decided on #6679 (2026-12-21): the modules are linked unmodified and
+# their licence text and notices ship with the binary, which is what the licence asks of a binary
+# distribution. hashicorp/go-version, golang-lru/v2 and hcl.
+allow MPL-2.0
+# Decided on #6679 (2026-12-21): github.com/alecthomas/chroma/v2 (tea) carries the SIL Open Font
+# License next to MIT.
+allow OFL-1.1
+
+# Modules whose licence go-licenses cannot classify, each established from the module's own files and
+# its upstream repository (#6679, 2026-12-21). `Unknown` passes only for the modules named here.
+#
+# The whole LICENSE is the Apache-2.0 notice ("Licensed under the Apache License, Version 2.0 ...
+# http://www.apache.org/licenses/LICENSE-2.0"), without the licence's full text; the upstream
+# repository's LICENSE is the same file.
+unknown github.com/in-toto/in-toto-golang       # Apache-2.0 notice, Copyright 2018 New York University
+unknown github.com/in-toto/attestation          # Apache-2.0 notice, Copyright 2021 in-toto Developers
+unknown github.com/cyberphone/json-canonicalization # Apache-2.0 notice, Copyright 2018 Anders Rundgren
+# A classified licence plus extra files that are permissive or not code:
+unknown github.com/opencontainers/go-digest     # LICENSE is Apache-2.0; LICENSE.docs is CC-BY-SA-4.0 for the documentation only
+unknown modernc.org/libc                        # LICENSE is BSD-3-Clause; LICENSE-3RD-PARTY.md reproduces BSD-3-Clause (Go), MIT (musl, go-netdb, nixpkgs) and the BSD/permissive notices musl lists
+unknown modernc.org/memory                      # LICENSE is BSD-3-Clause; LICENSE-GO and LICENSE-MMAP-GO are BSD-3-Clause; LICENSE-LOGO is a link to a logo, no code
+unknown github.com/sorairolake/lzip-go          # LICENSE-APACHE is Apache-2.0; LICENSE-MIT is MIT (dual licensed)

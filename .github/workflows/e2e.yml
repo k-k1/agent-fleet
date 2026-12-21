@@ -95,6 +95,28 @@ jobs:
           cache-to: type=gha,mode=max
       - name: image smoke (L1)
         run: deploy/local/e2e-smoke.sh "$WS_IMAGE"
+      # The Go modules linked into the binaries the image builds (workspace-agent and the CLIs built
+      # from source: their module sets depend on the Dockerfile's version bumps, so they are read off
+      # the image) against the licence allowlist (#6679). ci.yml's go-licenses job covers our own
+      # binaries from source.
+      - name: licence check (Go modules in the image)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/image-licenses"
+          mkdir -p "$d"
+          # Every modules.tsv the image carries, not a list of names: a Go CLI added to the image
+          # later is checked too, and one that goes missing fails here instead of passing unseen.
+          docker run --rm --entrypoint find "$WS_IMAGE" /usr/local/share/doc -maxdepth 3 -path '*/licenses/modules.tsv' | LC_ALL=C sort > "$d/found"
+          printf '%s\n' /usr/local/share/doc/{bkt,gitleaks,jira,tea,workspace-agent}/licenses/modules.tsv > "$d/expected"
+          diff "$d/expected" "$d/found" || { echo "::error::the modules.tsv files in the image are not the expected five; update this step and the allowlist review together"; exit 1; }
+          cid="$(docker create "$WS_IMAGE")"
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          while IFS= read -r f; do
+            t="$(basename "$(dirname "$(dirname "$f")")")"
+            mkdir -p "$d/$t"
+            docker cp "$cid:$f" "$d/$t/modules.tsv"
+          done < "$d/found"
+          workspace/go-licenses-check.sh workspace/go-licenses-allowlist.txt "$d"/*/modules.tsv
       - name: vet e2e module
         working-directory: e2e
         run: go vet -tags e2e ./...
