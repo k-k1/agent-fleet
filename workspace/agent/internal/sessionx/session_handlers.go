@@ -1352,6 +1352,7 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		writeTmuxLaunchErr(w, err)
 		return
 	}
+	stampLaunchRoot(&meta) // the process is up; the meta written is the one that names its root
 	if err := persistLaunchedMeta(meta, session.WriteMetaChecked); err != nil {
 		discardUnpublishedFork(ag, meta)
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
@@ -2038,6 +2039,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		writeFailure(tmuxLaunchFailure(err))
 		return
 	}
+	stampLaunchRoot(&newMeta) // the new slot's process is up; its meta names the root it entered
 	if err := persistLaunchedMeta(newMeta, session.WriteMetaChecked); err != nil {
 		writeFailure(SpawnRefusal{http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error()})
 		return

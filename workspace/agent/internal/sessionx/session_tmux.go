@@ -74,6 +74,8 @@ func startSessionTmux(m session.Meta, ssmForce bool) error {
 	if out, err := tmuxx.Cmd(args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("%v: %s", err, out)
 	}
+	// The pane is up: the root it entered is recorded now, before a link can be re-pointed under it.
+	recordProcessStarted(m)
 	// The pane is up: the launch is no longer retryable as a first launch. If the bookkeeping
 	// cannot be completed the pane is torn down and the launch reported as failed, because a
 	// leftover first-launch state would make a later resume override what the user chose in
@@ -167,6 +169,7 @@ func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, sn
 			log.Printf("managed resume %s: %v", name, err)
 			return err
 		}
+		recordProcessStarted(m) // not alive above, so this start is a new process
 		// Resuming clears the stopped marking. The next list poll would clear it too, but a
 		// pre-halt StoppedAt surviving right after the /start response is confusing. Cleared on
 		// the meta as it is now: the launch above takes seconds, and m written back would roll

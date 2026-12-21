@@ -183,6 +183,9 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 	if err != nil {
 		return nil, err
 	}
+	if !alive {
+		recordProcessStarted(m) // an input to a live runtime starts nothing, and records nothing
+	}
 	if retired {
 		if err := clearRetired(m.Name); err != nil {
 			return nil, fmt.Errorf("%w: %v", errRetireClearFailed, err)

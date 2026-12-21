@@ -1283,6 +1283,7 @@ func (c *createRun) launch(meta session.Meta) {
 			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return
 		}
+		stampLaunchRoot(&meta) // the process is up; the meta published is the one that names its root
 		if !c.publish(meta) {
 			dropLedger()
 			unbindStudioAfterFailedLaunch(c.studio, name)
@@ -1323,6 +1324,7 @@ func (c *createRun) launch(meta session.Meta) {
 		writeTmuxLaunchErr(c.w, err)
 		return
 	}
+	stampLaunchRoot(&meta)
 	if !c.publish(meta) {
 		dropLedger()
 		unbindStudioAfterFailedLaunch(c.studio, name)

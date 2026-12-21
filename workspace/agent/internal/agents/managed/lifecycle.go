@@ -161,6 +161,11 @@ var reconcileGateWait = 30 * time.Second
 // in (a kind's own tests), reserves nothing.
 var ReserveLaunch = func(m session.Meta) (release func(), err error) { return func() {}, nil }
 
+// RecordProcessStarted is the seam package sessionx fills with its record of the root a started
+// process entered (Meta.LaunchRoot). Reconcile calls it after it brought a session back that was not
+// running; a kind's own tests leave it nil.
+var RecordProcessStarted func(m session.Meta)
+
 // Reconcile reattaches the kind's managed sessions after an Agent boot or a runtime death. It
 // covers every managed meta of the kind that is not archived and not deliberately stopped. On
 // failure the session stays stopped and the member's resume click retries it.
@@ -212,12 +217,18 @@ func (l *Lifecycle[H]) reconcileOne(name, reason string) {
 		}
 		defer releaseClaim()
 	}
+	wasUp := l.Alive(name) // a registered handle of a dead thread is not up: its Resume is a start
 	if err := l.Resume(cur); err != nil {
 		if l.LogReconcile != nil {
 			l.LogReconcile(cur, reason, err)
 		} else {
 			log.Printf("%s managed: reconcile %s (%s): %v", l.Name, name, reason, err)
 		}
+		return
+	}
+	// A thread that was already up keeps the root it entered; only a start is recorded.
+	if !wasUp && RecordProcessStarted != nil {
+		RecordProcessStarted(cur)
 	}
 }
 

@@ -770,7 +770,13 @@ type Meta struct {
 	// grouping, the Console's per-repo grouping — keeps working unchanged; only the
 	// launched process starts deeper (see CWD). "" = start at Dir, the default.
 	Subdir string `json:"subdir,omitempty"`
-	Model  string `json:"model"`
+	// LaunchRoot is the physical working-copy root the session's process entered at its latest
+	// launch (sessionx.resolveLaunchRoot), recorded once so a link re-pointed under a running
+	// session cannot move it. Only a live session is judged by it: a stopped one enters whatever
+	// Dir resolves to at its next launch. "" = never recorded (a row from before the field, or a
+	// shell), and the root is then derived from Dir as it resolves now.
+	LaunchRoot string `json:"launchRoot,omitempty"`
+	Model      string `json:"model"`
 	// Effort / Mode are the desired thread settings. They live beside Model so a change
 	// survives Agent/workspace restarts and is inherited by fork/recreate: a Managed change
 	// is written here by the settings endpoint, a switch made in a TUI is read back from the

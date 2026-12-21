@@ -76,6 +76,7 @@ func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *Spaw
 // A Managed kind's reconcile after a boot or a runtime death calls the kind's Resume itself, not
 // resumeManagedAs, so it takes its reservation through this seam.
 func init() {
+	managed.RecordProcessStarted = recordProcessStarted
 	managed.ReserveLaunch = func(m session.Meta) (func(), error) {
 		release, ref := reserveLaunch(m, &m)
 		if ref != nil {

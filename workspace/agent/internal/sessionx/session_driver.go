@@ -212,6 +212,7 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 			writeRuntimeErr(w, err)
 			return
 		}
+		recordProcessStarted(m) // the old runtime was stopped above: this is a new process
 	} else {
 		if err := startSessionTmux(m, false); err != nil {
 			if !writeCodexReleasingErr(w, err) {
