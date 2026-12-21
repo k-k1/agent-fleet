@@ -17,6 +17,7 @@ func TestSessionWireKeepsEmptySpaceApartFromAbsent(t *testing.T) {
 		{"stated none", `{"name":"a","space":""}`, true, ""},
 		{"stated space", `{"name":"a","space":"notes"}`, true, "notes"},
 		{"not judged", `{"name":"a"}`, false, ""},
+		{"null", `{"name":"a","space":null}`, false, ""},
 	} {
 		var w sessionWire
 		if err := json.Unmarshal([]byte(tc.in), &w); err != nil {

@@ -91,11 +91,21 @@ func spaceFolderOf(m session.Meta) string {
 	return spacex.FolderOfReal(sessionRootKey(m))
 }
 
-// spaceWireOf is spaceFolderOf as the wire carries it: always a value, "" included. Dropping an
-// empty folder (omitempty on a string) left the Console unable to tell "now outside every space"
-// from "not judged", and it then trusted a stored place a re-pointed link had made stale.
+// spaceWireOf is spaceFolderOf as the wire carries it: a value, "" included, wherever the Agent
+// judged the row. Dropping an empty folder (omitempty on a string) left the Console unable to tell
+// "now outside every space" from "not judged", and it then trusted a stored place a re-pointed
+// link had made stale.
+//
+// A directory that does not resolve (a link now dangling, or a path that is gone) is not judged: it
+// says nothing about where the session lives, so the field stays absent and the stored place
+// stands, as before. With a Subdir the process root is the cleaned dir, which needs no resolving.
 func spaceWireOf(m session.Meta) *string {
 	f := spaceFolderOf(m)
+	if f == "" && m.Subdir == "" && filepath.IsAbs(m.Dir) {
+		if _, err := filepath.EvalSymlinks(m.Dir); err != nil {
+			return nil
+		}
+	}
 	return &f
 }
 
