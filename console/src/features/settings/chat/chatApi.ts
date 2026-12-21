@@ -8,6 +8,7 @@
 import { apiJSON } from "../../../core/api/client.ts";
 import type { ProviderConn } from "../../../types/session.ts";
 import type { Rep } from "../workspace/workspaceApi.ts";
+import type { Reply } from "../api.ts";
 
 /** A chat connection's status as GET /api/connections and the PUT answers carry it: the shared
  *  ProviderConn fields plus what the card edits. `testError` rides only the answer to a connect. */
@@ -59,3 +60,23 @@ export const listSlackChannels = (botToken: string, email: string): Promise<Rep<
   apiJSON("api/connections/slack/channels", "POST", { botToken, email });
 export const putSlackConn = (body: ChatConnBody): Promise<Rep<ChatConn> | null> =>
   apiJSON("api/connections/slack", "PUT", body);
+
+// --- Microsoft Teams (ADR 0154): the member's own sign-in, through the tenant's app ----------
+
+export type TeamsAccount = { name?: string; username?: string };
+
+/** The `teams` entry of GET /connections (workspace/agent/internal/teamsx Status). Never a token. */
+export type TeamsConn = ProviderConn & {
+  signInAgain?: boolean;
+  account?: TeamsAccount;
+  canPost?: boolean;
+  /** A finished sign-in whose account the member has not confirmed; it is not in use. */
+  pending?: { signInId: string; account?: TeamsAccount };
+};
+
+export const startTeamsOAuth = (): Promise<Reply<{ authorize_url?: string }> | null> =>
+  apiJSON("api/connections/teams/oauth/start", "POST");
+export const confirmTeams = (signInId: string): Promise<Reply<TeamsConn> | null> =>
+  apiJSON("api/connections/teams/confirm", "POST", { signInId });
+export const discardTeams = (): Promise<Reply<TeamsConn> | null> => apiJSON("api/connections/teams/pending", "DELETE");
+export const deleteTeams = (): Promise<Reply<TeamsConn> | null> => apiJSON("api/connections/teams", "DELETE");

@@ -27,7 +27,9 @@ type TenantGitOAuth struct {
 	InstallURL             string
 	// ScopeGroups is the comma-separated optional scope groups the administrator confirmed
 	// the app grants (migration 0100); "" is none.
-	ScopeGroups          string
+	ScopeGroups string
+	// DirectoryID is the Entra directory of a Teams app (migration 0210); "" otherwise.
+	DirectoryID          string
 	UpdatedBy            string
 	CreatedAt, UpdatedAt string
 }
@@ -53,13 +55,13 @@ type TenantGitOAuthStore interface {
 // --- tenant-owned git provider OAuth apps (docs/log/71 + ADR0052) ------------------
 
 const tenantGitOAuthCols = `SELECT id, tenant_id, provider, client_id, secret_enc, key_ref,
-       source, app_type, app_type_by, install_url, scope_groups,
+       source, app_type, app_type_by, install_url, scope_groups, directory_id,
        updated_by, created_at, updated_at FROM tenant_git_oauth`
 
 func scanTenantGitOAuth(sc scanner) (TenantGitOAuth, error) {
 	var g TenantGitOAuth
 	err := sc.Scan(&g.ID, &g.TenantID, &g.Provider, &g.ClientID, &g.SecretEnc, &g.KeyRef,
-		&g.Source, &g.AppType, &g.AppTypeBy, &g.InstallURL, &g.ScopeGroups,
+		&g.Source, &g.AppType, &g.AppTypeBy, &g.InstallURL, &g.ScopeGroups, &g.DirectoryID,
 		&g.UpdatedBy, &g.CreatedAt, &g.UpdatedAt)
 	return g, err
 }
@@ -95,16 +97,16 @@ func (s *SQL) GetTenantGitOAuth(ctx context.Context, tenantID, provider string) 
 func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO tenant_git_oauth(id, tenant_id, provider, client_id, secret_enc, key_ref,
-		   source, app_type, app_type_by, install_url, scope_groups,
+		   source, app_type, app_type_by, install_url, scope_groups, directory_id,
 		   updated_by, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(tenant_id, provider) DO UPDATE SET
 		   client_id=excluded.client_id, secret_enc=excluded.secret_enc, key_ref=excluded.key_ref,
 		   source=excluded.source, app_type=excluded.app_type, app_type_by=excluded.app_type_by,
-		   install_url=excluded.install_url, scope_groups=excluded.scope_groups,
+		   install_url=excluded.install_url, scope_groups=excluded.scope_groups, directory_id=excluded.directory_id,
 		   updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
 		g.ID, g.TenantID, g.Provider, g.ClientID, g.SecretEnc, g.KeyRef,
-		g.Source, g.AppType, g.AppTypeBy, g.InstallURL, g.ScopeGroups,
+		g.Source, g.AppType, g.AppTypeBy, g.InstallURL, g.ScopeGroups, g.DirectoryID,
 		g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
 	return err
 }

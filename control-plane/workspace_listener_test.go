@@ -274,6 +274,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 		{"POST", "/internal/mcp-servers/m1/oauth/revoke"},
 		{"POST", "/internal/git-oauth/bitbucket/refresh"},
 		{"POST", "/internal/git-oauth/jira/refresh"},
+		{"POST", "/internal/teams/oauth/token"},
 		{"POST", "/internal/engine/token"},
 		{"GET", "/internal/engine/catalog"},
 		{"GET", "/engine/llm/props"},

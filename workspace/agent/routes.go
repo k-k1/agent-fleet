@@ -17,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sshx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagesvc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/workitems"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/wtoutput"
@@ -842,6 +843,13 @@ func buildMux() *http.ServeMux {
 	// sites.
 	mux.HandleFunc("PUT /connections/jira/oauth", handleJiraOAuthStore)
 	mux.HandleFunc("PUT /connections/jira/site", handlePutJiraSite)
+	// Microsoft Teams (ADR 0154). The CP calls the two oauth routes; the confirmation takes only
+	// the member's own request, because a session holds the Agent's token too.
+	mux.HandleFunc("POST /connections/teams/oauth/start", teamsx.HandleOAuthStart)
+	mux.HandleFunc("POST /connections/teams/oauth/callback", teamsx.HandleOAuthCallback)
+	mux.Handle("POST /connections/teams/confirm", memberorigin.Require(teamsx.ConfirmMaxRequest, http.HandlerFunc(teamsx.HandleConfirm)))
+	mux.HandleFunc("DELETE /connections/teams/pending", teamsx.HandleDiscard)
+	mux.HandleFunc("DELETE /connections/teams", teamsx.HandleDisconnect)
 	// llama.cpp member connection (docs/log/107): a member's own LAN llama-server, stored in
 	// the encrypted secrets store like every other connection here — never in ui-prefs.json
 	// (plaintext). check dials the STORED connection live (build_info + n_ctx + model ids);

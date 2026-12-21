@@ -925,6 +925,8 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("GET /api/connections/git/bitbucket/oauth/start", cfg.handleBitbucketOAuthStart)
 	mux.HandleFunc("GET /api/oauth/bitbucket/callback", cfg.handleBitbucketOAuthCallback)
 	mux.HandleFunc("GET /api/oauth/jira/callback", cfg.handleJiraOAuthCallback)
+	mux.HandleFunc("POST /api/connections/teams/oauth/start", withRes(cfg.handleTeamsOAuthStart))
+	mux.HandleFunc("GET "+teamsOAuthCallbackPath, cfg.handleTeamsOAuthCallback)
 	// Which OAuth buttons this member's tenant can offer (docs/log/71 §71.4). CP-native and
 	// separate from GET /api/connections on purpose: that one is proxied to the Agent
 	// and answers 502 while the workspace is stopped, which is exactly when this tab is
@@ -938,6 +940,7 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	gob := newGitOAuthBridgeAPI(cfg.mgr)
 	mux.HandleFunc("POST /internal/git-oauth/bitbucket/refresh", gob.withGitOAuthToken(gob.refreshBitbucket))
 	mux.HandleFunc("POST /internal/git-oauth/jira/refresh", gob.withGitOAuthToken(gob.refreshJira))
+	mux.HandleFunc("POST /internal/teams/oauth/token", gob.withGitOAuthToken(gob.teamsToken))
 	mux.HandleFunc("POST /api/connections/claude/start", restLogin)
 	mux.HandleFunc("POST /api/connections/claude/complete", restLogin)
 	// agy (Antigravity CLI, docs/log/32) — claude-style flow: start returns the

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 )
 
 // Admin API for the tenant's git provider OAuth apps (docs/log/71 §71.4 + ADR0052).
@@ -34,6 +35,12 @@ type gitOAuthScopeList struct {
 // gitOAuthScopeLists is what the app has to be given for provider: the always-requested base
 // scopes (offline_access is left out, it is not configurable) and each optional group.
 func gitOAuthScopeLists(provider string) []gitOAuthScopeList {
+	if provider == gitOAuthTeams {
+		return []gitOAuthScopeList{
+			{Group: "base", Classic: teamsauth.ReadScopes},
+			{Group: scopeGroupTeamsPost, Classic: []string{teamsauth.PostScope}},
+		}
+	}
 	if provider != gitOAuthJira {
 		return nil
 	}
@@ -57,6 +64,8 @@ type gitOAuthBody struct {
 	Provider     string `json:"provider"`
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret,omitempty"`
+	// DirectoryID is writable and required for Teams: the Entra directory of the app.
+	DirectoryID string `json:"directory_id,omitempty"`
 	// Read-only.
 	HasSecret   bool   `json:"has_secret"`
 	NeedsSecret bool   `json:"needs_secret"`
@@ -140,7 +149,7 @@ func (a tenantGitOAuthAPI) list(w http.ResponseWriter, r *http.Request) {
 	for _, p := range gitOAuthProviders {
 		row := byProvider[p]
 		card := gitOAuthBody{
-			Provider: p, ClientID: row.ClientID,
+			Provider: p, ClientID: row.ClientID, DirectoryID: row.DirectoryID,
 			HasSecret: row.SecretEnc != "", NeedsSecret: gitOAuthNeedsSecret(p),
 			UpdatedBy: row.UpdatedBy, UpdatedAt: row.UpdatedAt,
 			RedirectURI: a.mgr.gitOAuthRedirectURI(p),
@@ -186,6 +195,14 @@ func (a tenantGitOAuthAPI) save(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "client_id is required"})
 		return
 	}
+	b.DirectoryID = strings.ToLower(strings.TrimSpace(b.DirectoryID))
+	if provider != gitOAuthTeams {
+		b.DirectoryID = ""
+	} else if !teamsauth.ValidDirectoryID(b.DirectoryID) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_directory_id",
+			"directory_id must be the Directory (tenant) ID of the app, a GUID"})
+		return
+	}
 	for _, g := range b.ScopeGroups {
 		if !validScopeGroup(provider, g) {
 			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_scope_group", "unknown scope group for " + provider + ": " + g})
@@ -224,7 +241,7 @@ func (a tenantGitOAuthAPI) save(w http.ResponseWriter, r *http.Request) {
 		ID: prev.ID, TenantID: t.ID, Provider: provider, ClientID: b.ClientID,
 		SecretEnc: secretEnc, KeyRef: keyRef, UpdatedBy: ident.ID,
 		Source: gh.source, AppType: gh.appType, AppTypeBy: gh.appTypeBy, InstallURL: gh.installURL,
-		ScopeGroups: groups, CreatedAt: prev.CreatedAt, UpdatedAt: now,
+		ScopeGroups: groups, DirectoryID: b.DirectoryID, CreatedAt: prev.CreatedAt, UpdatedAt: now,
 	}
 	if !existed {
 		row.ID, row.CreatedAt = store.NewID(), now
@@ -238,10 +255,10 @@ func (a tenantGitOAuthAPI) save(w http.ResponseWriter, r *http.Request) {
 	_ = a.mgr.store.InsertAudit(r.Context(), store.AuditLog{
 		ID: store.NewID(), TenantID: t.ID, ActorKind: "user", ActorID: ident.ID,
 		Action: "tenant.git_oauth_save", Target: provider,
-		Detail: "client_id=" + b.ClientID + " secret=" + boolWord(secretEnc != "") + scopeGroupsAudit(groups) + gh.auditDetail(), At: now,
+		Detail: "client_id=" + b.ClientID + " secret=" + boolWord(secretEnc != "") + scopeGroupsAudit(groups) + directoryAudit(b.DirectoryID) + gh.auditDetail(), At: now,
 	})
 	out := gitOAuthBody{
-		Provider: provider, ClientID: row.ClientID, HasSecret: secretEnc != "",
+		Provider: provider, ClientID: row.ClientID, DirectoryID: row.DirectoryID, HasSecret: secretEnc != "",
 		NeedsSecret: gitOAuthNeedsSecret(provider), UpdatedBy: ident.ID, UpdatedAt: now,
 		RedirectURI: a.mgr.gitOAuthRedirectURI(provider),
 		ScopeGroups: parseScopeGroups(provider, groups), ScopeGroupsAvailable: gitOAuthScopeGroupsFor[provider], ScopeGroupScopes: gitOAuthScopeLists(provider),
@@ -383,8 +400,17 @@ func (m *manager) gitOAuthRedirectURI(provider string) string {
 	switch provider {
 	case gitOAuthBitbucket, gitOAuthJira:
 		return strings.TrimRight(m.publicBaseURL, "/") + "/api/oauth/" + provider + "/callback"
+	case gitOAuthTeams:
+		return strings.TrimRight(m.publicBaseURL, "/") + teamsOAuthCallbackPath
 	}
 	return ""
+}
+
+func directoryAudit(id string) string {
+	if id == "" {
+		return ""
+	}
+	return " directory=" + id
 }
 
 func boolWord(b bool) string {

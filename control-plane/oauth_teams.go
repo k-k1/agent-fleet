@@ -1,0 +1,337 @@
+package main
+
+// Microsoft Teams sign-in (ADR 0154 decision 4).
+//
+//	Console ──POST /api/connections/teams/oauth/start──► CP: mint state, ask the Agent for a PKCE
+//	                                                     challenge, return the directory's URL
+//	member's browser ──► the tenant's Entra directory ──► GET /oauth2/teams/callback
+//	CP: consume the state once, require the browser to be the member who started it, forward the
+//	    code to that workspace's Agent
+//	Agent ──POST /internal/teams/oauth/token──► CP: add the app's secret, exchange, check the ID
+//	                                            token, answer with the tokens and the account
+//
+// It is the MCP sign-in's split (oauth_mcp_client.go) with a bridge of its own: Entra needs scopes
+// instead of a resource URL, and the account has to come from a checked ID token. The verifier and
+// the grant stay in the workspace; the code and the tokens pass through here and are neither
+// stored nor logged.
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
+)
+
+const (
+	teamsOAuthCallbackPath = "/oauth2/teams/callback"
+	teamsOAuthAudit        = "teams.oauth"
+	// teamsStateServerID marks a Teams sign-in in the MCP sign-in state table. The colon keeps it
+	// out of mcpServerIDRe, so no registered server can share it.
+	teamsStateServerID = ":teams"
+)
+
+func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App, bool, error) {
+	id, secret, ok, err := m.gitOAuthApp(ctx, tenantID, gitOAuthTeams)
+	if err != nil || !ok {
+		return teamsauth.App{}, false, err
+	}
+	row, found, err := m.store.GetTenantGitOAuth(ctx, tenantID, gitOAuthTeams)
+	// The two reads must describe one app: a save between them would pair a secret with another
+	// app's directory.
+	if err != nil || !found || row.ClientID != id || !teamsauth.ValidDirectoryID(row.DirectoryID) {
+		return teamsauth.App{}, false, err
+	}
+	post := false
+	for _, g := range parseScopeGroups(gitOAuthTeams, row.ScopeGroups) {
+		post = post || g == scopeGroupTeamsPost
+	}
+	return teamsauth.App{ClientID: id, Secret: secret, DirectoryID: row.DirectoryID, Post: post}, true, nil
+}
+
+func (c config) auditTeamsOAuth(ctx context.Context, st store.MCPClientOAuthState, event, reason string) {
+	detail := "event=" + event + " directory=" + st.Issuer + " client_id=" + clipAudit(st.Registration)
+	if reason != "" {
+		detail += " reason=" + reason
+	}
+	if err := c.mgr.store.InsertAudit(ctx, store.AuditLog{
+		ID: store.NewID(), TenantID: st.TenantID, ActorKind: "user", ActorID: st.IdentityID,
+		Action: teamsOAuthAudit, Target: "teams", Detail: detail, HTTPStatus: http.StatusOK, At: store.NowTS(),
+	}); err != nil {
+		log.Printf("teams oauth: audit %s: %v", event, err)
+	}
+}
+
+type teamsStartWire struct {
+	AuthorizeURL string `json:"authorize_url"`
+}
+
+// handleTeamsOAuthStart (POST /api/connections/teams/oauth/start) returns the URL to open.
+func (c config) handleTeamsOAuthStart(w http.ResponseWriter, r *http.Request, res *resolved) {
+	app, ok, err := c.mgr.teamsApp(r.Context(), res.mv.TenantID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	if !ok {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "not_configured",
+			"this tenant has no Microsoft Teams app (a tenant administrator registers it in tenant settings)"})
+		return
+	}
+	redirect := c.mgr.gitOAuthRedirectURI(gitOAuthTeams)
+	if redirect == "" {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "no_public_base_url",
+			"signing in to Microsoft needs a callback URL, but this deployment has no PUBLIC_BASE_URL set — ask the operator"})
+		return
+	}
+	state := randHex(32)
+	status, raw, err := c.callAgentOAuth(r.Context(), res, http.MethodPost, "/connections/teams/oauth/start", teamsAgentStart{State: state})
+	if err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadGateway, "workspace_unreachable", "workspace agent unreachable (is the workspace running?)"})
+		return
+	}
+	if status == http.StatusNotFound {
+		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_outdated", "this workspace started before the update; restart it, then connect again"})
+		return
+	}
+	var out struct {
+		CodeChallenge string `json:"codeChallenge"`
+	}
+	if status != http.StatusOK || json.Unmarshal(raw, &out) != nil || out.CodeChallenge == "" {
+		writeAgentOAuthError(w, status, raw)
+		return
+	}
+	now := time.Now()
+	st := store.MCPClientOAuthState{
+		IdentityID: res.ident.ID, MembershipID: res.mv.MembershipID, TenantID: res.mv.TenantID, WorkspaceID: res.ws.ID,
+		ServerID: teamsStateServerID, ServerName: "Microsoft Teams", Issuer: app.DirectoryID, Registration: app.ClientID,
+		ExpiresAt: now.Add(mcpClientOAuthTTL).Unix(),
+	}
+	if err := c.mgr.store.PutMCPClientOAuthState(r.Context(), state, st, now.Unix()); err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	c.auditTeamsOAuth(r.Context(), st, "started", "")
+	q := url.Values{
+		"client_id": {app.ClientID}, "response_type": {"code"}, "response_mode": {"query"},
+		"redirect_uri": {redirect}, "scope": {app.Scopes()}, "state": {state}, "nonce": {teamsauth.Nonce(state)},
+		"code_challenge": {out.CodeChallenge}, "code_challenge_method": {"S256"}, "prompt": {"select_account"},
+	}
+	writeJSON(w, http.StatusOK, teamsStartWire{AuthorizeURL: app.Endpoint("/oauth2/v2.0/authorize") + "?" + q.Encode()})
+}
+
+type teamsAgentStart struct {
+	State string `json:"state"`
+}
+
+// teamsAgentCallback carries the code, or Error when the sign-in ended without one.
+type teamsAgentCallback struct {
+	State string `json:"state"`
+	Code  string `json:"code,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// teamsOAuthReasons is the closed set the callback may put in the address bar.
+var teamsOAuthReasons = map[string]bool{
+	"state_unknown": true, "state_expired": true, "session": true, "workspace_unreachable": true, "internal": true,
+	"app_changed": true, "authorization_denied": true, "admin_consent_required": true, "app_credentials": true,
+	"token_exchange_failed": true, "id_token_invalid": true, "failed": true,
+}
+
+func teamsConsoleRedirect(w http.ResponseWriter, r *http.Request, reason string) {
+	q := url.Values{"teams_oauth": {"ok"}}
+	if reason != "" {
+		if !teamsOAuthReasons[reason] {
+			reason = "failed"
+		}
+		q = url.Values{"teams_oauth": {"failed"}, "reason": {reason}}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	http.Redirect(w, r, "/?"+q.Encode(), http.StatusFound)
+}
+
+// handleTeamsOAuthCallback (GET /oauth2/teams/callback) finishes a sign-in. /oauth2/ is
+// auth-exempt, so it checks the browser itself. "ok" means the Agent holds the grant and waits for
+// the member to confirm the account.
+func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	state, code := q.Get("state"), q.Get("code")
+	if state == "" || len(state) > maxCallbackParam {
+		teamsConsoleRedirect(w, r, "state_unknown")
+		return
+	}
+	st, ok, expired, err := c.mgr.store.TakeMCPClientOAuthState(r.Context(), state, time.Now().Unix())
+	if err != nil {
+		log.Printf("teams oauth: take state: %v", err)
+		teamsConsoleRedirect(w, r, "internal")
+		return
+	}
+	if st.ServerID != teamsStateServerID {
+		teamsConsoleRedirect(w, r, "state_unknown")
+		return
+	}
+	fail := func(reason string) {
+		c.auditTeamsOAuth(r.Context(), st, "failed", reason)
+		teamsConsoleRedirect(w, r, reason)
+	}
+	if !ok {
+		if expired {
+			fail("state_expired")
+			return
+		}
+		teamsConsoleRedirect(w, r, "state_unknown")
+		return
+	}
+	ident, ok := c.mcpClientCallbackCaller(r)
+	if !ok || ident.ID != st.IdentityID {
+		fail("session")
+		return
+	}
+	rs, aerr := c.mgr.resolveByMembership(r.Context(), st.IdentityID, st.MembershipID)
+	if aerr != nil || rs.ws.ID != st.WorkspaceID {
+		fail("workspace_unreachable")
+		return
+	}
+	app, ok, err := c.mgr.teamsApp(r.Context(), st.TenantID)
+	if err != nil || !ok || app.ClientID != st.Registration || app.DirectoryID != st.Issuer {
+		fail("app_changed")
+		return
+	}
+	body := teamsAgentCallback{State: state, Code: code}
+	reason := ""
+	if e := q.Get("error"); e != "" || code == "" || len(code) > maxCallbackParam {
+		reason = "authorization_denied"
+		// AADSTS90094 / AADSTS65001: an administrator has not consented for the directory. The
+		// member cannot fix it, so it gets its own message.
+		if d := q.Get("error_description"); strings.Contains(d, "AADSTS90094") || strings.Contains(d, "AADSTS65001") {
+			reason = "admin_consent_required"
+		}
+		body = teamsAgentCallback{State: state, Error: "abandoned"}
+	}
+	status, raw, err := c.callAgentOAuth(r.Context(), rs, http.MethodPost, "/connections/teams/oauth/callback", body)
+	if reason != "" {
+		fail(reason)
+		return
+	}
+	if err != nil {
+		fail("workspace_unreachable")
+		return
+	}
+	if status != http.StatusOK {
+		var e agentOAuthError
+		_ = json.Unmarshal(raw, &e)
+		if !teamsOAuthReasons[e.Error.Code] {
+			e.Error.Code = "failed"
+		}
+		fail(e.Error.Code)
+		return
+	}
+	c.auditTeamsOAuth(r.Context(), st, "completed", "")
+	teamsConsoleRedirect(w, r, "")
+}
+
+// teamsTokenIn is the Agent's request. The directory, the endpoints and the scopes are the
+// tenant's app's and cannot be named. ClientID and DirectoryID on a renewal say which app the
+// grant came from.
+type teamsTokenIn struct {
+	GrantType    string `json:"grantType"`
+	State        string `json:"state"`
+	Code         string `json:"code"`
+	CodeVerifier string `json:"codeVerifier"`
+	RefreshToken string `json:"refreshToken"`
+	ClientID     string `json:"clientId"`
+	DirectoryID  string `json:"directoryId"`
+}
+
+// teamsTokenOut is what the Agent stores. Account is present after a code exchange only.
+type teamsTokenOut struct {
+	AccessToken  string             `json:"accessToken"`
+	RefreshToken string             `json:"refreshToken,omitempty"`
+	ExpiresIn    int64              `json:"expiresIn"`
+	Scope        string             `json:"scope"`
+	ClientID     string             `json:"clientId"`
+	DirectoryID  string             `json:"directoryId"`
+	Account      *teamsauth.Account `json:"account,omitempty"`
+}
+
+// teamsToken (POST /internal/teams/oauth/token) runs the code exchange or a renewal with the app
+// of the caller's own tenant. Nothing in the request chooses where the secret goes.
+func (a gitOAuthBridgeAPI) teamsToken(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	w.Header().Set("Cache-Control", "no-store")
+	var in teamsTokenIn
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid json"})
+		return
+	}
+	app, ok, err := a.mgr.teamsApp(r.Context(), mv.TenantID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	if !ok {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "not_configured", "this tenant no longer has a Microsoft Teams app"})
+		return
+	}
+	form := url.Values{"client_id": {app.ClientID}, "client_secret": {app.Secret}, "scope": {app.Scopes()}, "grant_type": {in.GrantType}}
+	switch in.GrantType {
+	case "authorization_code":
+		if in.Code == "" || in.CodeVerifier == "" || in.State == "" {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "code, codeVerifier and state are required"})
+			return
+		}
+		form.Set("code", in.Code)
+		form.Set("code_verifier", in.CodeVerifier)
+		form.Set("redirect_uri", a.mgr.gitOAuthRedirectURI(gitOAuthTeams))
+	case "refresh_token":
+		if in.RefreshToken == "" {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "refreshToken is required"})
+			return
+		}
+		if in.ClientID != app.ClientID || in.DirectoryID != app.DirectoryID {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "app_changed", "the tenant's Microsoft Teams app was replaced; connect again"})
+			return
+		}
+		form.Set("refresh_token", in.RefreshToken)
+	default:
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "unknown grantType"})
+		return
+	}
+	tok, terr := teamsauth.RequestToken(r.Context(), app, form)
+	if terr != nil {
+		writeAPIErr(w, teamsTokenAPIErr(terr))
+		return
+	}
+	out := teamsTokenOut{
+		AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, ExpiresIn: tok.ExpiresIn, Scope: tok.Scope,
+		ClientID: app.ClientID, DirectoryID: app.DirectoryID,
+	}
+	if in.GrantType == "authorization_code" {
+		acct, err := teamsauth.VerifyIDToken(r.Context(), app, tok.IDToken, teamsauth.Nonce(in.State), time.Now())
+		if err != nil {
+			log.Printf("teams oauth: tenant %s: id token refused: %v", mv.TenantID, err)
+			writeAPIErr(w, &apiError{http.StatusBadGateway, "id_token_invalid", "Microsoft's answer did not prove who signed in"})
+			return
+		}
+		out.Account = &acct
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// teamsTokenAPIErr maps a failed token request: 400 for a refusal, which the Agent does not retry.
+func teamsTokenAPIErr(e *teamsauth.Error) *apiError {
+	switch {
+	case e.Refused:
+		return &apiError{http.StatusBadRequest, e.Code, e.Error()}
+	case e.Code == teamsauth.CodeInternal:
+		return internalErr(e.Err)
+	case e.Code == teamsauth.CodeUnreachable:
+		return upstreamTokenErr(e.Code, "microsoft", e.Err)
+	}
+	return &apiError{http.StatusBadGateway, e.Code, e.Error()}
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
 	"log"
 	"maps"
 	"net/http"
@@ -62,6 +63,7 @@ func handleConnectionsGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jirax.BackfillForStatus(s)
+	teamsx.DropExpiredPending(s)
 	github := gitConnStatus(s, "github.com")
 	ghConnected, _ := github["connected"].(bool)
 	out := map[string]any{
@@ -77,6 +79,7 @@ func handleConnectionsGet(w http.ResponseWriter, r *http.Request) {
 		"zabbix":     zabbixStatus(s),
 		"discord":    discordStatus(s),
 		"slack":      slackStatus(s),
+		"teams":      teamsx.StatusOf(s),
 		"svn":        svnx.ConnStatus(s), // saved SVN servers (urlPrefix + username; docs/log/41)
 	}
 	// One entry per agent kind, under its kind name (agents.ConnectionStatuser). copilot rides on
