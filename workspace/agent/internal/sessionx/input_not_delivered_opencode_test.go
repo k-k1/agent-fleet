@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -166,76 +168,64 @@ func TestOpencodeInitialSlashCommandIsNotJudged(t *testing.T) {
 }
 
 func TestConfirmSourceSubmit(t *testing.T) {
-	prev := sourceConfirmWindow
-	sourceConfirmWindow = 50 * time.Millisecond
-	t.Cleanup(func() { sourceConfirmWindow = prev })
-	ctx := context.Background()
-
-	t.Run("lost", func(t *testing.T) {
-		_, m, sid, _ := ocSession(t, "oc_confirm_lost")
-		sent := sentNow(t, m)
-		wantConfirm(t, ctx, m, sent, "lost")
-		// The wait is shorter than the poll's: it flags nothing itself.
-		if st, _ := status.Read(sid); st.State != "working" || st.InputNotDelivered {
-			t.Fatalf("record = %+v", st)
-		}
-		pastWindow(t)
-		if got := wireSession(m, true); !got.InputNotDelivered {
-			t.Fatal("the poll did not flag it")
-		}
-	})
-	t.Run("accepted", func(t *testing.T) {
-		_, m, _, db := ocSession(t, "oc_confirm_ok")
-		sent := sentNow(t, m)
-		ocAccept(t, db, m.CWD(), "reply OK")
-		wantConfirm(t, ctx, m, sent, "seen")
-	})
-	t.Run("another prompt is not this one", func(t *testing.T) {
-		_, m, _, db := ocSession(t, "oc_confirm_other_prompt")
-		sent := sentNow(t, m)
-		ocAccept(t, db, m.CWD(), "typed by hand instead")
-		wantConfirm(t, ctx, m, sent, "lost")
-	})
-	// No turn mark (a turn was running at the send): the text still finds the queued input.
-	t.Run("sent behind a running turn", func(t *testing.T) {
-		_, m, _, db := ocSession(t, "oc_confirm_queued")
-		sent := typedSend{prompt: "reply OK", at: time.Now()}
-		ocAccept(t, db, m.CWD(), "reply OK")
-		wantConfirm(t, ctx, m, sent, "seen")
-	})
-	// The previous turn's late idle, or a second send's "working", is not this prompt.
-	t.Run("another write is no evidence", func(t *testing.T) {
-		for _, state := range []string{"idle", "working"} {
-			_, m, sid, _ := ocSession(t, "oc_confirm_other_"+state)
-			sent := sentNow(t, m)
-			status.Persist(sid, state)
-			wantConfirm(t, ctx, m, sent, "lost")
-		}
-	})
-	t.Run("the store cannot be read", func(t *testing.T) {
-		_, m, _, db := ocSession(t, "oc_confirm_unreadable")
-		sent := sentNow(t, m)
-		if _, err := db.Exec(`DROP TABLE session_inbox`); err != nil {
-			t.Fatal(err)
-		}
-		wantConfirm(t, ctx, m, sent, "unjudged")
-	})
-	t.Run("nothing to judge by", func(t *testing.T) {
-		_, m, _, _ := ocSession(t, "oc_confirm_slash")
-		wantConfirm(t, ctx, m, typedSend{}, "seen")
-	})
-	t.Run("caller gave up", func(t *testing.T) {
-		_, m, _, _ := ocSession(t, "oc_confirm_cancel")
-		sent := sentNow(t, m)
-		// The window is looked at before the context, so a store read slower than it answers
-		// "lost" whoever gave up. A window no read outlasts leaves only the context to end it.
-		short := sourceConfirmWindow
-		sourceConfirmWindow = time.Minute
-		defer func() { sourceConfirmWindow = short }()
-		cancelled, cancel := context.WithCancel(ctx)
-		cancel()
-		wantConfirm(t, cancelled, m, sent, "unjudged")
-	})
+	for _, c := range []struct {
+		name       string
+		prompt     string
+		known      bool
+		seen       bool
+		atDeadline bool
+		cancelAt   time.Duration
+		want       string
+		elapsed    time.Duration
+	}{
+		{name: "lost", prompt: "reply OK", known: true, atDeadline: true, want: "lost"},
+		{name: "source cannot tell", prompt: "reply OK", atDeadline: true, want: "unjudged"},
+		{name: "accepted at once", prompt: "reply OK", known: true, seen: true, want: "seen"},
+		{name: "accepted on retry", prompt: "reply OK", known: true, seen: true, want: "seen", elapsed: deliveryPoll},
+		{name: "nothing to judge by", want: "seen"},
+		{name: "caller gave up", prompt: "reply OK", known: true, cancelAt: deliveryPoll / 2, want: "unjudged", elapsed: deliveryPoll / 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := session.Meta{Kind: session.KindOpencode, Name: "oc_confirm"}
+				sent := typedSend{prompt: c.prompt, at: time.Now()}
+				editLiveStateTraits(t, m.Kind, func(tr *agents.LiveStateTraits) {
+					tr.PromptSeen = func(meta session.Meta, since time.Time, prompt string) (bool, bool) {
+						if c.prompt == "" {
+							t.Fatal("probed the source without a prompt")
+						}
+						if meta.Name != m.Name || meta.Kind != m.Kind || !since.Equal(sent.at) || prompt != sent.prompt {
+							t.Fatalf("PromptSeen got (%q, %q, %v, %q), want (%q, %q, %v, %q)",
+								meta.Name, meta.Kind, since, prompt, m.Name, m.Kind, sent.at, sent.prompt)
+						}
+						elapsed := time.Since(sent.at)
+						known := c.known
+						if c.atDeadline && elapsed < sourceConfirmWindow {
+							// Earlier evidence disagrees so the verdict must use the last probe.
+							known = !known
+						}
+						return c.seen && elapsed >= c.elapsed, known
+					}
+				})
+				ctx := context.Background()
+				if c.cancelAt > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, c.cancelAt)
+					defer cancel()
+				}
+				wantConfirm(t, ctx, m, sent, c.want)
+				elapsed := time.Since(sent.at)
+				if c.atDeadline {
+					// The first poll at or after the deadline makes the verdict.
+					if elapsed < sourceConfirmWindow || elapsed >= sourceConfirmWindow+deliveryPoll {
+						t.Fatalf("returned after %s, want a poll in [%s, %s)", elapsed, sourceConfirmWindow, sourceConfirmWindow+deliveryPoll)
+					}
+				} else if elapsed != c.elapsed {
+					t.Fatalf("returned after %s, want %s", elapsed, c.elapsed)
+				}
+			})
+		})
+	}
 }
 
 // The pane inherits the tmux server's XDG_DATA_HOME, not the Agent's: opencode in it then writes a
@@ -288,7 +278,7 @@ func TestConfirmedSendToOpencodePane(t *testing.T) {
 			unreadable: true, want: http.StatusOK, reply: `"submit_confirmed":false`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p, m, _, db := ocSession(t, "oc_send_"+strings.ReplaceAll(c.name, " ", "_"))
+			p, m, sid, db := ocSession(t, "oc_send_"+strings.ReplaceAll(c.name, " ", "_"))
 			if c.unreadable {
 				if _, err := db.Exec(`DROP TABLE session_inbox`); err != nil {
 					t.Fatal(err)
@@ -318,6 +308,11 @@ func TestConfirmedSendToOpencodePane(t *testing.T) {
 			<-done
 			if w.Code != c.want || !strings.Contains(w.Body.String(), c.reply) {
 				t.Fatalf("status %d %s, want %d with %q", w.Code, w.Body, c.want, c.reply)
+			}
+			if c.flagged {
+				if st, _ := status.Read(sid); st.State != "working" || st.InputNotDelivered {
+					t.Fatalf("after synchronous confirmation: state=%q notDelivered=%v, want working and unflagged", st.State, st.InputNotDelivered)
+				}
 			}
 			pastWindow(t)
 			if got := wireSession(m, true).InputNotDelivered; got != c.flagged {
