@@ -981,6 +981,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		} `json:"turn"`
 	}
 	_ = json.Unmarshal(res, &tr)
+	// Ahead of the generation check: a turn that started runs on after a reconnect, and its
+	// completion looks for the baseline.
+	bindTurnChanges(changes, tid, tr.Turn.ID)
 	h.mu.Lock()
 	if h.gen != gen {
 		if h.turnEnd == end {
@@ -997,7 +1000,6 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	if tr.Turn.ID != "" {
 		status.ConfirmTurnStart(h.slotSid, in.ClientMessageID)
 	}
-	bindTurnChanges(changes, tid, tr.Turn.ID)
 	if stop {
 		h.setState(agents.TurnInterrupting)
 		if _, err := cl.call("turn/interrupt", map[string]any{"threadId": tid, "turnId": tr.Turn.ID}, 15*time.Second); err != nil {

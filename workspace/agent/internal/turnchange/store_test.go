@@ -2,6 +2,8 @@ package turnchange
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -126,6 +128,37 @@ func TestTurnsSurvivesATornAndARepeatedLine(t *testing.T) {
 	turns := turnsOf(t, "slot")
 	if len(turns) != 2 || turns[0].Turn != "t1" || turns[0].Root != r.dir || turns[1].Turn != "t2" {
 		t.Errorf("turns = %+v, want the first t1, then t2", turns)
+	}
+}
+
+func TestOversizedWorkingCopyIsPaused(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	r := newRepo(t)
+	for i := range maxDirty + 1 {
+		r.write(fmt.Sprintf("many/%d", i), "")
+	}
+	if _, err := Begin(context.Background(), "large", r.dir); !errors.Is(err, ErrTooManyChanges) {
+		t.Fatalf("err = %v, want ErrTooManyChanges", err)
+	}
+	if s, err := Begin(context.Background(), "large", r.dir); s != nil || err != nil {
+		t.Errorf("Begin = %v, %v; want nothing while paused", s, err)
+	}
+}
+
+// A record that cannot be written is lost. Keeping the turn open instead would let a later call
+// compare with whatever the working copy holds by then.
+func TestUnwritableRecordClosesTheTurn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	r := newRepo(t)
+	begin(t, "slot", r, "thr", "t1")
+	if err := os.Mkdir(logPath("slot"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Finish(context.Background(), "slot", "thr", "t1"); err == nil {
+		t.Error("no error for a record that was not written")
+	}
+	if _, ok := openTurns.Read("slot"); ok {
+		t.Error("the turn stayed open")
 	}
 }
 

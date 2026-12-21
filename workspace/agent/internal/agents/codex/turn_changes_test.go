@@ -136,18 +136,71 @@ func TestTakenOverTurnIsStillRecorded(t *testing.T) {
 	wantTurn(t, waitRecordedTurns(t, h, 1)[0], "turn_before", turnchange.Change{Path: "new.txt", Verb: "add"})
 }
 
-// A lost connection does not end the turn: its record waits for the completion.
-func TestLostConnectionKeepsTheTurnOpen(t *testing.T) {
-	_, cl := newMockCodexServer(t)
+// takeOver puts the handle where Resume leaves it when the thread's turn is still running.
+func takeOver(h *threadHandle, turn string) {
+	h.mu.Lock()
+	h.gen++
+	h.alive, h.running, h.turnID, h.state = true, true, turn, agents.TurnRunning
+	h.mu.Unlock()
+}
+
+func waitPumpStopped(t *testing.T, h *threadHandle) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		h.mu.Lock()
+		pumping := h.pumping
+		h.mu.Unlock()
+		if !pumping {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the pump is still running")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A lost connection does not end the turn: its record waits for the completion that arrives after
+// the reconnect.
+func TestTurnOutlivingItsConnectionIsRecordedAtItsEnd(t *testing.T) {
+	m, cl := newMockCodexServer(t)
 	h := newTurnChangesHandle(t, cl, "codex-turn-changes-lost")
 	t.Setenv(turnChangesEnv, "1")
-	bindTurnChanges(h.beginTurnChanges(), h.tid, "turn_1")
-	h.finishTurnChanges(h.tid, "turn_1", agents.TurnUnknown)
+	if err := h.Send(agents.TurnInput{Prompt: "hello", ClientMessageID: "af_one"}); err != nil {
+		t.Fatal(err)
+	}
+	waitCodexState(t, h, agents.TurnRunning)
+	writeInTurn(t, h.dir, "edited.txt", "two\n")
+	h.runtimeLost()
+	waitPumpStopped(t, h)
 	if turns, _ := turnchange.Turns(h.slotSid); len(turns) != 0 {
 		t.Fatalf("recorded while the turn may still run: %+v", turns)
 	}
+	takeOver(h, "turn_1")
 	writeInTurn(t, h.dir, "new.txt", "x\n")
-	h.finishTurnChanges(h.tid, "turn_1", agents.TurnCompleted)
+	m.complete("completed")
+	wantTurn(t, waitRecordedTurns(t, h, 1)[0], "turn_1",
+		turnchange.Change{Path: "edited.txt", Verb: "edit"}, turnchange.Change{Path: "new.txt", Verb: "add"})
+}
+
+// The answer to turn/start can arrive after a reconnect replaced the handle's generation. The turn
+// it names is running all the same.
+func TestTurnAnsweredAcrossAReconnectIsRecorded(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	hold := make(chan struct{})
+	m.holdStart = hold
+	h := newTurnChangesHandle(t, cl, "codex-turn-changes-gen")
+	t.Setenv(turnChangesEnv, "1")
+	if err := h.Send(agents.TurnInput{Prompt: "hello", ClientMessageID: "af_one"}); err != nil {
+		t.Fatal(err)
+	}
+	waitCodexCalls(t, m, "turn/start", 1)
+	takeOver(h, "")
+	close(hold)
+	waitPumpStopped(t, h)
+	writeInTurn(t, h.dir, "new.txt", "x\n")
+	m.complete("completed")
 	wantTurn(t, waitRecordedTurns(t, h, 1)[0], "turn_1", turnchange.Change{Path: "new.txt", Verb: "add"})
 }
 

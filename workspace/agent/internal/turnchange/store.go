@@ -19,9 +19,9 @@ import (
 const (
 	beginBudget  = 2 * time.Second
 	finishBudget = 10 * time.Second
-	// slowPause is how long a slot goes without comparisons after its start ran out of time, so a
-	// working copy that is always too slow does not delay every turn.
-	slowPause = 10 * time.Minute
+	// pause is how long a slot goes without comparisons after its working copy proved too slow or too
+	// large, so that one that always is does not delay every turn.
+	pause = 10 * time.Minute
 )
 
 // Turn is the stored result of one turn.
@@ -49,8 +49,8 @@ var openTurns = fstore.JSON[openTurn](paths.AgentStateDir, "turn-changes", ".ope
 func logPath(slot string) string { return filepath.Join(openTurns.Dir(), slot+".jsonl") }
 
 var (
-	mu        sync.Mutex // the files above and slowUntil; never held while git runs
-	slowUntil = map[string]time.Time{}
+	mu          sync.Mutex // the files above and pausedUntil; never held while git runs
+	pausedUntil = map[string]time.Time{}
 )
 
 // Start is a baseline taken for a turn whose id is not known yet.
@@ -64,7 +64,7 @@ type Start struct {
 func Begin(ctx context.Context, slot, dir string) (*Start, error) {
 	mu.Lock()
 	err := openTurns.Delete(slot)
-	paused := time.Now().Before(slowUntil[slot])
+	paused := time.Now().Before(pausedUntil[slot])
 	mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -76,9 +76,9 @@ func Begin(ctx context.Context, slot, dir string) (*Start, error) {
 	defer cancel()
 	base, err := Take(ctx, dir)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTooManyChanges) {
 			mu.Lock()
-			slowUntil[slot] = time.Now().Add(slowPause)
+			pausedUntil[slot] = time.Now().Add(pause)
 			mu.Unlock()
 		}
 		return nil, err
@@ -115,6 +115,8 @@ func Finish(ctx context.Context, slot, thread, turn string) error {
 	if cur, ok := openTurns.Read(slot); !ok || cur.Thread != thread || cur.Turn != turn {
 		return nil
 	}
+	// The turn is closed even when its record could not be written: comparing again on a later call
+	// would count what was edited after the end.
 	if cmpErr == nil {
 		cmpErr = appendTurn(slot, Turn{
 			Thread: thread, Turn: turn, Root: open.Base.Root,
@@ -171,7 +173,7 @@ func Turns(slot string) ([]Turn, error) {
 func Remove(slot string) error {
 	mu.Lock()
 	defer mu.Unlock()
-	delete(slowUntil, slot)
+	delete(pausedUntil, slot)
 	err := os.Remove(logPath(slot))
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
