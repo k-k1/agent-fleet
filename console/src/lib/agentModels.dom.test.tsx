@@ -166,6 +166,15 @@ describe("resolveQuickLaunchModel", () => {
     expect(api).not.toHaveBeenCalled();
   });
 
+  it("validates a routed Pi model against the live options", async () => {
+    const id = "google/gemini-4-hydrogen";
+    api.mockResolvedValueOnce({ models: [{ id, label: id }] });
+    const acceptsGoogle = (model: string) => model.startsWith("google/");
+    await expect(resolveQuickLaunchModel("pi", "", acceptsGoogle)).resolves.toBe(id);
+    await expect(resolveQuickLaunchModel("pi", "google/retired", acceptsGoogle)).resolves.toBe("");
+    await expect(resolveQuickLaunchModel("pi", id, () => false)).resolves.toBe("");
+  });
+
   it("is a no-op for a kind with a real CLI-picked default (negative control)", async () => {
     api.mockClear();
     await expect(resolveQuickLaunchModel("codex", "")).resolves.toBe("");

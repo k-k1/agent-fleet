@@ -658,6 +658,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
       liveModels: true,
       concreteModel: true,
       chat: true,
+      model: true,
       transcript: true,
       runsInDir: true,
       launchableFromRepo: true,

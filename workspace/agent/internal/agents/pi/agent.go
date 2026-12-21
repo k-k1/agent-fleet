@@ -20,6 +20,7 @@ import (
 
 const executable = "/usr/local/lib/agent-fleet/pi/node_modules/.bin/pi"
 const geminiModel = "google/gemini-4-hydrogen"
+const previewEnv = "AF_PI_GEMINI_PREVIEW"
 
 type agentImpl struct{}
 
@@ -61,6 +62,11 @@ func (agentImpl) PurgeSlot(m session.Meta, trashed []session.Meta) {
 
 func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
 	t, _ := openStore(m).readTurns(false)
+	if h, ok := lifecycle.Get(m.Name); ok {
+		h.mu.Lock()
+		t.Queued, t.QueuedItems, t.Discards = h.q.Texts(), h.q.Items(), h.q.Discards()
+		h.mu.Unlock()
+	}
 	return t, true
 }
 
@@ -71,10 +77,7 @@ func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn {
 
 func (agentImpl) SettleUsage(m session.Meta) ([]transcript.Turn, bool) {
 	t, err := openStore(m).readTurns(true)
-	if err != nil {
-		return nil, errors.Is(err, os.ErrNotExist)
-	}
-	return t.Turns, true
+	return t.Turns, err == nil || errors.Is(err, os.ErrNotExist)
 }
 
 func (a agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
@@ -87,11 +90,23 @@ func (agentImpl) NoHeadlessChat()       {}
 func (agentImpl) Routes() []string       { return []string{routes.RouteGeminiAPI} }
 func (agentImpl) RequiresExplicitRoute() {}
 
+func (a agentImpl) OfferedRoutes() []string {
+	if !previewEnabled() {
+		return nil
+	}
+	return a.Routes()
+}
+
+func previewEnabled() bool { return os.Getenv(previewEnv) == "1" }
+
 func (agentImpl) RouteOwnsModels(route string) bool {
 	return route == routes.RouteGeminiAPI
 }
 
 func (agentImpl) ListModels(agents.ModelQuery) agents.ModelListing {
+	if !previewEnabled() {
+		return agents.ModelListing{Enumerated: -1}
+	}
 	return agents.ModelListing{Models: []agents.ModelChoice{
 		{ID: geminiModel, Label: "Gemini 4 Hydrogen", Provider: "google"},
 	}, Enumerated: -1}
@@ -111,8 +126,9 @@ func (agentImpl) UsableRoutes() []string {
 func (agentImpl) ConnectionStatus(in agents.StatusInputs) map[string]any {
 	_, err := os.Stat(executable)
 	_, variable := geminiAPI.provider()
-	connected := err == nil && in.Secrets != nil && strings.TrimSpace(in.Secrets.Opencode[variable]) != ""
-	return map[string]any{"supported": err == nil, "connected": connected}
+	supported := err == nil && previewEnabled()
+	connected := supported && in.Secrets != nil && strings.TrimSpace(in.Secrets.Opencode[variable]) != ""
+	return map[string]any{"supported": supported, "connected": connected}
 }
 
 // Pi requires an explicit selection. ResolveLaunch therefore has no implicit route to report.
@@ -124,6 +140,14 @@ func selectedKey(ctx context.Context, sel agents.RouteSelection) (memberAPIKey, 
 			Status: http.StatusBadRequest, Code: routes.CodePolicyRequired, Message: "Select the Gemini API route for Pi",
 		}
 	}
+	if !previewEnabled() {
+		return memberAPIKey{}, &agents.RouteRefusal{
+			Status: http.StatusConflict, Code: routes.CodeRouteUnavailable,
+			Message: "Pi's Gemini API preview is disabled on this workspace",
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	_, variable := geminiAPI.provider()
 	stored, err := secrets.LoadContext(ctx)
 	if err != nil || strings.TrimSpace(stored.Opencode[variable]) == "" {

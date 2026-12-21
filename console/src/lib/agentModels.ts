@@ -635,7 +635,15 @@ export function useAutoConcreteModel(
 // unchanged for every other kind, and "" (never a fabricated id) when the catalog itself turns
 // out empty — the caller's own POST then reaches the server's create-time guard, which is the
 // authoritative refusal for that case (docs/log/109).
-export async function resolveQuickLaunchModel(kind: string, resolved: string): Promise<string> {
+export async function resolveQuickLaunchModel(
+  kind: string,
+  resolved: string,
+  accepts?: (id: string) => boolean,
+): Promise<string> {
+  if (accepts && requiresConcreteModel(kind)) {
+    const options = (await fetchModels(kind)).filter(([id]) => id && accepts(id));
+    return resolved ? options.find(([id]) => id === resolved)?.[0] ?? "" : options[0]?.[0] ?? "";
+  }
   if (resolved || !requiresConcreteModel(kind)) return resolved;
   const options = await fetchModels(kind);
   return options.find(([id]) => id)?.[0] || "";

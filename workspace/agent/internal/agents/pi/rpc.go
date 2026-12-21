@@ -33,6 +33,10 @@ type rpcResponse struct {
 	Data    json.RawMessage `json:"data"`
 }
 
+type rpcRefusal struct{ command, detail string }
+
+func (e *rpcRefusal) Error() string { return fmt.Sprintf("pi RPC %s: %s", e.command, e.detail) }
+
 type rpcWrite struct {
 	ctx     context.Context
 	request rpcRequest
@@ -118,7 +122,7 @@ func (r rpcResponse) decode(command string, dst any) error {
 		return fmt.Errorf("pi RPC response does not match %s", command)
 	}
 	if !r.Success {
-		return fmt.Errorf("pi RPC %s: %s", command, r.Error)
+		return &rpcRefusal{command, r.Error}
 	}
 	if dst != nil {
 		if err := json.Unmarshal(r.Data, dst); err != nil {

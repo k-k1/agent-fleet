@@ -551,6 +551,18 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 		}
 	}
 	for i, t := range turns {
+		if t.UsageKey != "" {
+			fold()
+			flush()
+			rows = append(rows, usageTurnRow{
+				Orphan: true, OrphanKey: t.UsageKey, TS: t.TS, Model: t.Model, Trigger: trigger,
+				Sidechain: t.Sidechain, LastIdx: t.Idx,
+				Route: t.Route, Billing: t.Billing, Connection: t.Connection, routeMixed: t.Route == "",
+				Tokens:  usagex.Tokens{In: t.InTok, Out: t.OutTok, CacheRead: t.CacheRead, CacheCreate: t.CacheCreate},
+				CostUSD: t.CostUSD,
+			})
+			continue
+		}
 		if t.CostOnly {
 			if inGroup && cur.Sidechain == t.Sidechain {
 				cur.covered = cur.covered || covered[i]
@@ -1182,7 +1194,7 @@ func usageRecordOf(m session.Meta, r usageTurnRow, agent string) usagex.Record {
 		OK:       true,
 		Measured: MeasuredForKind(m.Kind),
 	}
-	if agent == "" && !r.Orphan {
+	if agent == "" && (!r.Orphan || rec.In+rec.CacheRead+rec.CacheCreate > 0) {
 		// The row's input is one call's snapshot (replace, not sum; see foldTurnRows), so it
 		// is that call's input size. A subagent row is a delta against what was written before,
 		// which is not a size, so it stays unknown (priced at the base tier).
@@ -1305,10 +1317,15 @@ func rebaseKeyedMark(mark usageFoldMark, rows []usageTurnRow) usageFoldMark {
 // A logical turn made only of calls a keyed row already recorded is not taken (dropKeyedCosts).
 func unfoldedTurnRows(rows []usageTurnRow, mark usageFoldMark) []usageTurnRow {
 	var out []usageTurnRow
+	foldedKeys := make(map[string]struct{}, len(mark.OrphanKeys))
+	for _, key := range mark.OrphanKeys {
+		foldedKeys[key] = struct{}{}
+	}
 	for _, r := range rows {
 		if r.Orphan {
-			if !slices.Contains(mark.OrphanKeys, r.OrphanKey) {
+			if _, seen := foldedKeys[r.OrphanKey]; !seen {
 				out = append(out, r)
+				foldedKeys[r.OrphanKey] = struct{}{}
 			}
 			continue
 		}

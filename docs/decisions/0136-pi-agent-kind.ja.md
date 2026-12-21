@@ -209,6 +209,9 @@ Pi の会話ファイルは別のディレクトリに保ち、子プロセス�
 | `anthropic-subscription` | — | **決してしない**（背景） | — |
 | pi のその他のプロバイダ（GitHub Copilot、OpenCode Zen/Go、OpenRouter など） | — | 提供しない。どれもそれぞれの規約の確認と行が要る | — |
 
+マネージドの Gemini 候補は、Agent の起動時に `AF_PI_GEMINI_PREVIEW=1` を指定した検証用 Workspace で利用できる。
+一般公開の前に、実リクエストの応答と台帳への記録、キーがないときの拒否を #6763 で確認する。
+
 **モデルはルートに属する。** `RouteModelOwner` は `<provider>/<id>` を検査する: 2 つの OpenAI のルートは `openai/…`、
 Gemini API の候補は `google/…`、Bedrock は `amazon-bedrock/…`、`anthropic-api` は `anthropic/…`。
 プロバイダをまたぐ `set_model` は拒否する

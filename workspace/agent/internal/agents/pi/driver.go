@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -48,6 +49,7 @@ type threadHandle struct {
 	mu       sync.Mutex
 	meta     session.Meta
 	child    *piRuntime
+	revoked  bool
 	settled  <-chan agents.TurnState
 	retired  bool
 	pumping  bool
@@ -67,9 +69,10 @@ func (d driver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 		return nil, agents.DirGoneErr(m.CWD())
 	}
 	h := lifecycle.GetOrAdd(m.Name, func() *threadHandle {
+		queue := agents.NewTurnQueue(m.Name, ledger, agents.LedgerAtTake)
+		queue.PersistAllInputs()
 		return &threadHandle{
-			meta: m, state: agents.TurnUnknown, events: make(chan agents.Event, 32),
-			q: agents.NewTurnQueue(m.Name, ledger, agents.LedgerAtTake),
+			meta: m, state: agents.TurnUnknown, events: make(chan agents.Event, 32), q: queue,
 		}
 	})
 	h.launchMu.Lock()
@@ -79,16 +82,28 @@ func (d driver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 		return nil, err
 	}
 	agents.DeliverHeld(m.Name, h)
+	h.mu.Lock()
+	h.startPumpLocked()
+	h.mu.Unlock()
 	return h, nil
 }
 
 func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	key, _, ref := checkedKey(ctx, *m.Route, m.Model)
 	h.mu.Lock()
 	if h.retired {
 		h.mu.Unlock()
 		return errors.New("Pi session is stopping")
 	}
-	if childAlive(h.child) {
+	if ref != nil {
+		child := h.revokeLocked()
+		h.mu.Unlock()
+		stopRevoked(child)
+		return ref
+	}
+	if h.availableLocked() {
 		current := h.child.route
 		h.mu.Unlock()
 		if current != *m.Route {
@@ -108,12 +123,6 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	key, _, ref := checkedKey(ctx, *m.Route, m.Model)
-	if ref != nil {
-		return ref
-	}
 	store := openStore(m)
 	child, settled, err := store.start(ctx, runtimeConfig{
 		Name: m.Name, Dir: m.CWD(), Bin: bin, SessionDir: store.dir, AgentDir: store.dir,
@@ -127,7 +136,7 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 		h.mu.Unlock()
 		return errors.Join(errors.New("Pi session is stopping"), child.stop())
 	}
-	h.child, h.settled = child, settled
+	h.child, h.settled, h.revoked = child, settled, false
 	h.mu.Unlock()
 	return nil
 }
@@ -143,7 +152,7 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 		}
 		if _, err := resumeFilename(s.dir, record.Identity); err == nil {
 			config.Resume = &record.Identity
-		} else if record.Started || !errors.Is(err, os.ErrNotExist) {
+		} else if record.Persisted || !errors.Is(err, os.ErrNotExist) {
 			return nil, nil, err
 		}
 	case !os.IsNotExist(err):
@@ -184,7 +193,7 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 		return nil, nil, err
 	}
 	record = storedConversation{
-		Identity: child.conversation, Route: child.route, Model: config.Model, Started: record.Started,
+		Identity: child.conversation, Route: child.route, Model: config.Model, Persisted: config.Resume != nil,
 	}
 	if err := s.save(record); err != nil {
 		return nil, nil, errors.Join(err, child.stop())
@@ -209,7 +218,30 @@ func childAlive(child *piRuntime) bool {
 func (h *threadHandle) Alive() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return !h.retired && childAlive(h.child)
+	return h.availableLocked()
+}
+
+func (h *threadHandle) availableLocked() bool {
+	return !h.retired && !h.revoked && childAlive(h.child)
+}
+
+func (h *threadHandle) routeRefusal(ctx context.Context) *agents.RouteRefusal {
+	_, _, ref := checkedKey(ctx, *h.meta.Route, h.meta.Model)
+	return ref
+}
+
+func (h *threadHandle) revokeLocked() *piRuntime {
+	h.revoked = true
+	if h.cancel != nil {
+		h.cancel()
+	}
+	return h.child
+}
+
+func stopRevoked(child *piRuntime) {
+	if child != nil {
+		_ = child.stop()
+	}
 }
 
 func (h *threadHandle) Busy() bool {
@@ -297,24 +329,40 @@ func (h *threadHandle) SendQueued(in agents.TurnInput) (bool, error) {
 	if strings.TrimSpace(in.Prompt) == "" || len(in.Attachments) != 0 {
 		return false, errors.New("Pi requires a text prompt without attachments")
 	}
+	if in.Origin.Kind == "" {
+		in.Origin.Kind = agents.OriginMember
+	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.retired || !childAlive(h.child) {
+	if !h.availableLocked() {
+		h.mu.Unlock()
 		return false, errors.New("Pi session is stopped")
 	}
+	if ref := h.routeRefusal(context.Background()); ref != nil {
+		child := h.revokeLocked()
+		h.mu.Unlock()
+		stopRevoked(child)
+		return false, ref
+	}
 	if _, dup := h.q.Accept(in); dup {
+		h.mu.Unlock()
 		return false, nil
 	}
 	queued := h.pumping
-	if !queued {
-		h.pumping = true
-		h.pumpDone = make(chan struct{})
-		ctx, cancel := context.WithCancel(context.Background())
-		h.stopPump = cancel
-		h.setState(agents.TurnQueued)
-		go h.pump(ctx, h.pumpDone)
-	}
+	h.startPumpLocked()
+	h.mu.Unlock()
 	return queued, nil
+}
+
+func (h *threadHandle) startPumpLocked() {
+	if h.pumping || h.q.Len() == 0 || !h.availableLocked() {
+		return
+	}
+	h.pumping = true
+	h.pumpDone = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	h.stopPump = cancel
+	h.setState(agents.TurnQueued)
+	go h.pump(ctx, h.pumpDone)
 }
 
 func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
@@ -322,12 +370,23 @@ func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
 	for {
 		lease, err := lifegate.Enter(pumpCtx, h.meta.Name)
 		h.mu.Lock()
-		if err != nil || h.retired || !childAlive(h.child) {
+		if err != nil || pumpCtx.Err() != nil || !h.availableLocked() || h.q.Len() == 0 {
 			h.pumping = false
 			h.mu.Unlock()
 			if lease != nil {
 				lease.Release()
 			}
+			return
+		}
+		if ref := h.routeRefusal(pumpCtx); ref != nil {
+			var revoked *piRuntime
+			if pumpCtx.Err() == nil {
+				revoked = h.revokeLocked()
+			}
+			h.pumping = false
+			h.mu.Unlock()
+			lease.Release()
+			stopRevoked(revoked)
 			return
 		}
 		t := h.q.Take()
@@ -360,10 +419,12 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	defer policy.Done()
 	state := agents.TurnCancelled
 	if ctx.Err() == nil {
-		if openStore(h.meta).markStarted() == nil {
-			state = h.prompt(ctx, child, settled, lease, t, sid)
-		} else {
-			state = agents.TurnFailed
+		state = h.prompt(ctx, child, settled, lease, t, sid)
+		// No durable transcript is expected if the first prompt was refused or
+		// the process exited before recording it. The take ledger still blocks
+		// resending a command whose reply was lost.
+		if err := openStore(h.meta).markPersisted(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("pi: record persisted conversation: %v", err)
 		}
 	}
 	lease.Release()
@@ -383,6 +444,10 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 	var reply struct{ Disposition string }
 	err := child.rpc.call(sendCtx, rpcCommand{Type: "prompt", Message: &t.In.Prompt}, &reply)
 	lease.Release()
+	var refused *rpcRefusal
+	if errors.As(err, &refused) {
+		return agents.TurnFailed
+	}
 	if err != nil || reply.Disposition != "started" {
 		// A lost or unexpected reply can leave work queued in the child.
 		_ = child.stop()
@@ -472,7 +537,11 @@ func (h *threadHandle) Steer(agents.TurnInput) error {
 	return errors.New("Pi steering is unavailable")
 }
 
-func (h *threadHandle) UpdateSettings(agents.ThreadSettings) error {
+func (h *threadHandle) UpdateSettings(settings agents.ThreadSettings) error {
+	if !settings.ClearModel && !settings.ClearEffort && settings.Effort == "" && settings.Mode == "" &&
+		(settings.Model == "" || settings.Model == h.meta.Model) {
+		return nil
+	}
 	return fmt.Errorf("Pi uses its launch model %s", h.meta.Model)
 }
 

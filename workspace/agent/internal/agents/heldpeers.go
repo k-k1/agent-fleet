@@ -459,7 +459,7 @@ func DeliverHeld(name string, h ThreadHandle) {
 func restoredInput(hp heldPeer) TurnInput {
 	origin := hp.origin()
 	prompt := hp.Prompt
-	if hp.Unconfirmed == nil {
+	if hp.Unconfirmed == nil && isHeldOrigin(origin) {
 		prompt = MarkHeldEnvelope(prompt, hp.QueuedAt)
 		if origin != OriginPeer {
 			prompt = MarkHeldInstruction(prompt, hp.QueuedAt)

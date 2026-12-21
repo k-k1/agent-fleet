@@ -213,6 +213,9 @@ for the same account too. [OpenAI's registration model](https://developers.opena
 | `anthropic-subscription` | — | **Never** (Context) | — |
 | pi's other providers (GitHub Copilot, OpenCode Zen/Go, OpenRouter, …) | — | Not offered; each would need its own terms check and row | — |
 
+The Managed Gemini candidate is available only in a test Workspace whose Agent starts with
+`AF_PI_GEMINI_PREVIEW=1`. The live turn, ledger and no-key check in #6763 gate public availability.
+
 **The model belongs to the route.** `RouteModelOwner` checks `<provider>/<id>`: `openai/…` for the two OpenAI
 routes, `google/…` for the Gemini API candidate, `amazon-bedrock/…` for Bedrock and `anthropic/…` for
 `anthropic-api`. `set_model` across providers is refused

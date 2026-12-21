@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -44,8 +45,8 @@ type sessionUsageLine struct {
 }
 
 // readSessionUsage reads all billable entries, including those that compaction
-// and branch summaries hide from the conversation. An incomplete read returns
-// its valid prefix with an error so a ledger cannot advance past a partial row.
+// and branch summaries hide from the conversation. Damage is reported beside
+// the valid committed rows. An unterminated line is deferred until the next read.
 func readSessionUsage(r io.Reader) ([]sessionUsageRecord, error) {
 	var records []sessionUsageRecord
 	err := scanSession(r, func(_ int, entry sessionUsageLine) error {
@@ -56,12 +57,13 @@ func readSessionUsage(r io.Reader) ([]sessionUsageRecord, error) {
 			})
 		}
 		return nil
-	})
+	}, nil)
 	return records, err
 }
 
-func scanSession(r io.Reader, visit func(int, sessionUsageLine) error) error {
+func scanSession(r io.Reader, visit func(int, sessionUsageLine) error, onCorrupt func(int)) error {
 	seen := make(map[string]struct{})
+	var damage error
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 64<<20)
 	scanner.Split(scanSessionLine)
@@ -72,11 +74,23 @@ func scanSession(r io.Reader, visit func(int, sessionUsageLine) error) error {
 		}
 		var entry sessionUsageLine
 		if err := json.Unmarshal(line, &entry); err != nil || entry.Type == "" {
-			return fmt.Errorf("invalid pi session record on line %d", lineNumber)
+			if damage == nil {
+				damage = fmt.Errorf("invalid pi session record on line %d", lineNumber)
+			}
+			if onCorrupt != nil {
+				onCorrupt(lineNumber)
+			}
+			continue
 		}
 		if _, billable := entry.billableUsage(); billable {
 			if _, duplicate := seen[entry.ID]; entry.ID == "" || duplicate {
-				return fmt.Errorf("missing or duplicate pi usage entry ID on line %d", lineNumber)
+				if damage == nil {
+					damage = fmt.Errorf("missing or duplicate pi usage entry ID on line %d", lineNumber)
+				}
+				if onCorrupt != nil {
+					onCorrupt(lineNumber)
+				}
+				continue
 			}
 			seen[entry.ID] = struct{}{}
 		}
@@ -85,9 +99,9 @@ func scanSession(r io.Reader, visit func(int, sessionUsageLine) error) error {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("read pi session: %w", err)
+		return errors.Join(damage, fmt.Errorf("read pi session: %w", err))
 	}
-	return nil
+	return damage
 }
 
 func (e sessionUsageLine) billableUsage() (sessionUsageFields, bool) {

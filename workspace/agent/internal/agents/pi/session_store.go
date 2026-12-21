@@ -21,10 +21,10 @@ const stateDir = "pi-sessions"
 // The route cannot change within a native conversation. Record it from the
 // child that passed startup, so history still has evidence after a key is replaced.
 type storedConversation struct {
-	Identity conversation          `json:"identity"`
-	Route    agents.RouteSelection `json:"route"`
-	Model    string                `json:"model"`
-	Started  bool                  `json:"started,omitempty"`
+	Identity  conversation          `json:"identity"`
+	Route     agents.RouteSelection `json:"route"`
+	Model     string                `json:"model"`
+	Persisted bool                  `json:"persisted,omitempty"`
 }
 
 type sessionStore struct{ dir string }
@@ -66,12 +66,24 @@ func (s sessionStore) save(record storedConversation) error {
 	return agents.WriteFileAtomic(filepath.Join(s.dir, "conversation.json"), raw, 0600)
 }
 
-func (s sessionStore) markStarted() error {
+func (s sessionStore) markPersisted() error {
 	record, err := s.load()
-	if err != nil || record.Started {
+	if err != nil || record.Persisted {
 		return err
 	}
-	record.Started = true
+	file, err := s.openNative(record.Identity)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	var header sessionUsageLine
+	if err := json.NewDecoder(file).Decode(&header); err != nil {
+		return err
+	}
+	if header.Type != "session" || header.ID != record.Identity.ID {
+		return errors.New("pi conversation file belongs to another session")
+	}
+	record.Persisted = true
 	return s.save(record)
 }
 
@@ -80,28 +92,32 @@ func (s sessionStore) readTurns(accounting bool) (agents.TranscriptData, error) 
 	if err != nil {
 		return agents.TranscriptData{}, err
 	}
-	root, err := os.OpenRoot(s.dir)
+	file, err := s.openNative(record.Identity)
 	if err != nil {
-		return agents.TranscriptData{}, err
-	}
-	defer root.Close()
-	info, err := root.Lstat(record.Identity.File)
-	if err != nil {
-		if record.Started && errors.Is(err, os.ErrNotExist) {
-			return agents.TranscriptData{}, errors.New("pi conversation file is missing after a prompt was submitted")
+		if record.Persisted && errors.Is(err, os.ErrNotExist) {
+			return agents.TranscriptData{}, errors.New("pi conversation file is missing")
 		}
-		return agents.TranscriptData{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return agents.TranscriptData{}, errors.New("pi conversation is not a regular file")
-	}
-	file, err := root.Open(record.Identity.File)
-	if err != nil {
 		return agents.TranscriptData{}, err
 	}
 	defer file.Close()
 	turns, err := readTurns(file, record, accounting)
 	return agents.TranscriptData{Turns: turns, Path: filepath.Join(s.dir, record.Identity.File)}, err
+}
+
+func (s sessionStore) openNative(identity conversation) (*os.File, error) {
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(identity.File)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("pi conversation is not a regular file")
+	}
+	return root.Open(identity.File)
 }
 
 func readTurns(r io.Reader, record storedConversation, accounting bool) ([]transcript.Turn, error) {
@@ -110,7 +126,7 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 	provider, _ := memberAPIRoute(record.Route.Route).provider()
 	err := scanSession(r, func(index int, entry sessionUsageLine) error {
 		if !header {
-			if entry.Type != "session" || entry.ID != record.Identity.ID {
+			if index != 1 || entry.Type != "session" || entry.ID != record.Identity.ID {
 				return errors.New("pi conversation file belongs to another session")
 			}
 			header = true
@@ -136,6 +152,9 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 			}
 		}
 		if metered {
+			if accounting {
+				turn.UsageKey = record.Identity.ID + "/" + entry.ID
+			}
 			turn.Model = u.Model
 			turn.InTok, turn.OutTok = u.Usage.Input, u.Usage.Output
 			turn.CacheRead, turn.CacheCreate = u.Usage.CacheRead, u.Usage.CacheWrite
@@ -153,6 +172,13 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 			turns = append(turns, transcript.Turn{Role: "user", Compact: true})
 		}
 		return nil
+	}, func(index int) {
+		if header && !accounting {
+			turns = append(turns, transcript.Turn{
+				Role: "assistant", Idx: index,
+				Parts: []transcript.Part{{Kind: "error", Text: "Skipped a damaged Pi history record"}},
+			})
+		}
 	})
 	if err == nil && !header {
 		err = io.ErrUnexpectedEOF

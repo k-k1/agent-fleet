@@ -178,10 +178,11 @@ type UnconfirmedStart struct {
 
 // TurnQueue: see the file comment. The zero value is not usable; use NewTurnQueue.
 type TurnQueue struct {
-	name   string
-	ledger *MsgLedger
-	at     LedgerPoint
-	now    func() time.Time
+	name       string
+	ledger     *MsgLedger
+	at         LedgerPoint
+	now        func() time.Time
+	persistAll bool
 
 	queue         []TurnInput
 	steering      string          // one queue entry reserved for a native steer
@@ -210,6 +211,10 @@ var QueuedTurnGate func(session string) bool
 func NewTurnQueue(name string, ledger *MsgLedger, at LedgerPoint) *TurnQueue {
 	return &TurnQueue{name: name, ledger: ledger, at: at, now: time.Now}
 }
+
+// PersistAllInputs keeps queued member prompts across a runtime or credential stop.
+// Call it before accepting input. Commit still claims the file before sending.
+func (q *TurnQueue) PersistAllInputs() { q.persistAll = true }
 
 // Accept queues in and returns its id (ClientMessageID, minted when empty). dup reports a
 // resend: an id the ledger has seen, or (LedgerAtTake) one still queued or taken. It is not
@@ -279,7 +284,7 @@ func (q *TurnQueue) adoptHeld() {
 // (heldpeers.go). Written at accept rather than at teardown, so a crash that runs no teardown
 // does not lose it.
 func (q *TurnQueue) holdInput(in *TurnInput) {
-	if !isHeld(*in) || in.restored {
+	if (!q.persistAll && !isHeld(*in)) || in.restored {
 		return
 	}
 	if in.queuedAt.IsZero() {
@@ -524,7 +529,7 @@ func (q *TurnQueue) Requeue(t *Taken) bool {
 		return false
 	}
 	q.queue = append([]TurnInput{t.In}, q.queue...)
-	if isHeld(t.In) && !t.In.onDisk {
+	if (q.persistAll || isHeld(t.In)) && !t.In.onDisk {
 		q.queue[0].onDisk = putHeld(q.name, t.In) // Commit released it; it waits again
 	}
 	if q.at == LedgerAtTake {

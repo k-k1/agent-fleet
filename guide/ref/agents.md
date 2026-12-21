@@ -81,7 +81,7 @@ Open the agent's card under **Settings** → **Connections** → **Model credent
 | agy | Sign in from its card under **Model credentials**. |
 | lcpp | See [lcpp connection settings](#lcpp-connection-settings). |
 | muse | See [Muse Code installation and authentication](#muse-code-installation-and-authentication). |
-| pi | Add a Gemini API key in **Settings → Connections**, then choose **Pi**, **Gemini API** and **Gemini 4 Hydrogen** when starting a session. |
+| pi | In a test Workspace with the Pi preview enabled, add a Gemini API key in **Settings → Connections**. Choose **Pi**, **Gemini API** and **Gemini 4 Hydrogen** when starting a session. |
 | shell | No sign-in is required. |
 | ssm | Uses the workspace's AWS SSM connection. |
 
