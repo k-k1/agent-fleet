@@ -56,7 +56,9 @@ The allowlist is versioned, and each entry is active, proposed or retired. AI on
 - Cursor is moving its sign-in to `accounts.spacexsi.com`. That host is not in the defaults yet; until it is, add it when a workspace uses Cursor in enforce.
 - Antigravity's side traffic (`www.gstatic.com`, `lh3.googleusercontent.com`, `play.googleapis.com`, `antigravity-unleash.goog`: assets, avatar, telemetry, feature flags) is left out on purpose. If Antigravity fails in enforce, add the host the Egress records show.
 - Only the hosts marked measured in that list were seen on a live gateway; the rest come from vendor docs and have not been run in enforce yet.
-- `storage.googleapis.com` is not in the defaults: it is general-purpose storage anyone can upload to. Add it when a workspace uses Antigravity (it downloads from there on first install and every update) or installs Chromium on x64.
+- `storage.googleapis.com` is not in the defaults: anyone can upload to it, and a default could not be retired by an admin who needs it closed. Add it when a workspace uses Antigravity (first install and every update) or installs Chromium on x64.
+- Without it in enforce, the failure names the host: the install at start records "blocked by the egress policy" (Settings › Toolchains), the Chromium install error says which host to add, and this tab suggests it while Antigravity is enabled.
+- Behind the AWS egress gateway such a refusal can still read as a network error, because that gateway decides after the connection is open.
 - A built-in entry allows the whole host (any port, any path). Give the Control Plane a host name it shares with no other service.
 - A built-in entry does not lift the gateway's other refusals (other ports, internal addresses).
 

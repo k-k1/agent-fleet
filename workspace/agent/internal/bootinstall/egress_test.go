@@ -205,3 +205,54 @@ func TestEgressHost(t *testing.T) {
 		t.Fatalf("host %q for a non-egress error", h)
 	}
 }
+
+// RefusedHost names the host the proxy refuses, including one reached by a redirect: that is how
+// cdn.playwright.dev (allowed) sends an x64 Chromium download to storage.googleapis.com (not).
+func TestRefusedHostFollowsRedirectsAndOnlyBlamesTheAllowlist(t *testing.T) {
+	for name, c := range map[string]struct {
+		connectStatus int
+		connectBody   string
+		want          string
+	}{
+		"allowlist refusal": {http.StatusForbidden, "egress blocked by policy", "storage.googleapis.com"},
+		"internal address":  {http.StatusForbidden, "egress to an internal address is not allowed", ""},
+		"foreign proxy 403": {http.StatusForbidden, "<html>denied</html>", ""},
+		"proxy failure":     {http.StatusBadGateway, "dial failed", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var heads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodConnect {
+					http.Error(w, c.connectBody, c.connectStatus)
+					return
+				}
+				heads.Add(1)
+				// The allowed first hop, sent on to the refused host.
+				http.Redirect(w, r, "https://storage.googleapis.com/chrome-for-testing-public/x.zip", http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			pu, _ := url.Parse(srv.URL)
+			tr := egressTransport()
+			tr.Proxy = http.ProxyURL(pu)
+			got := refusedHost(t.Context(), tr, "http://cdn.playwright.dev/builds/cft/1/linux64/chrome-linux64.zip")
+			if got != c.want {
+				t.Fatalf("host %q, want %q", got, c.want)
+			}
+			if heads.Load() != 1 {
+				t.Fatalf("the first hop was asked %d times, want 1: the probe did not follow the redirect", heads.Load())
+			}
+		})
+	}
+}
+
+// Nothing refused: the probe answers "" and the download's own error stands.
+func TestRefusedHostEmptyWhenReachable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	t.Cleanup(srv.Close)
+	pu, _ := url.Parse(srv.URL)
+	tr := egressTransport()
+	tr.Proxy = http.ProxyURL(pu)
+	if got := refusedHost(t.Context(), tr, "http://cdn.playwright.dev/x"); got != "" {
+		t.Fatalf("host %q for a reachable URL", got)
+	}
+}

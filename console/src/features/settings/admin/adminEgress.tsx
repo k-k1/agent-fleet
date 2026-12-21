@@ -7,6 +7,9 @@ import { getEgressAllowlist, getEgressStats, isOk, type EgressAllowEntry, type E
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { MAX_TCP_RANGE, isTcpEntry, parseTcpParts, tcpEntryParts } from "./egressTcp.ts";
+import { suggestedEgressHosts } from "./egressSuggest.ts";
+import { getAgentKinds } from "../credentials/credentialsApi.ts";
+import { parseMemberCatalog } from "../credentials/memberCatalog.ts";
 
 const TCP_ERR_KEY = {
   format: "admin.egress_tcp_err_format",
@@ -36,6 +39,10 @@ export function EgressView() {
   const [list, setList] = useState<EgressAllowEntry[] | null>(null);
   // The CP's own hosts: the server always admits them, outside the editable list.
   const [builtin, setBuiltin] = useState<string[]>([]);
+  // The product defaults, which also admit hosts (the allowlist answer's `defaults`).
+  const [defaults, setDefaults] = useState<string[]>([]);
+  // The agent kinds enabled for this admin; null until the Agent answers (or when it cannot).
+  const [kinds, setKinds] = useState<Set<string> | null>(null);
   const [err, setErr] = useState("");
   const [days, setDays] = useState(7);
   const [entry, setEntry] = useState("");
@@ -62,6 +69,7 @@ export function EgressView() {
       const alOk = isOk(al) ? al : null;
       setList(alOk?.allowlist || []);
       setBuiltin(alOk?.builtin || []);
+      setDefaults(alOk?.defaults || []);
     } catch {
       setErr(tr("admin.load_error"));
     }
@@ -69,6 +77,20 @@ export function EgressView() {
   useEffect(() => {
     load();
   }, [load]);
+  // Which kinds are enabled decides the suggestion below. A stopped workspace or an older Agent
+  // gives no confirmed catalogue, and then nothing is suggested.
+  useEffect(() => {
+    let live = true;
+    getAgentKinds()
+      .then((raw) => {
+        const cat = parseMemberCatalog(raw);
+        if (live) setKinds(cat?.kinds ? new Set(cat.kinds.keys()) : null);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const setMode = async (enforce: boolean) => {
     setBusy(true);
@@ -111,6 +133,20 @@ export function EgressView() {
       setBusy(false);
     }
   };
+  const suggestAdd = async (host: string) => {
+    setBusy(true);
+    setAddErr("");
+    try {
+      const d = await addEgressEntry(host, tr("admin.egress_suggest_reason"));
+      if (!isOk(d)) {
+        setAddErr(tr("admin.egress_add_failed", { msg: errText(d.error) }));
+        return;
+      }
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
   const setState = async (id: string, state: string) => {
     setBusy(true);
     try {
@@ -125,6 +161,7 @@ export function EgressView() {
   const proposed = (list || []).filter((e) => e.state === "proposed");
   const active = (list || []).filter((e) => e.state === "active");
   const stats = data?.egress || [];
+  const suggested = suggestedEgressHosts(kinds, [...active.map((e) => e.entry), ...builtin, ...defaults]);
 
   return (
     <div className="admin-stage egress-view">
@@ -189,6 +226,22 @@ export function EgressView() {
               </div>
             )}
             </Fragment>
+          ))}
+        </section>
+      )}
+
+      {/* hosts an enabled agent needs that the product leaves to the admin */}
+      {suggested.length > 0 && (
+        <section className="admin-panel" data-testid="egress-suggest">
+          <h4>{tr("admin.egress_suggest_title")}</h4>
+          {suggested.map((h) => (
+            <div key={h} className="adm-allow-row">
+              <span className="as-name mono" title={h}>{h}</span>
+              <span className="as-repo muted">{tr("admin.egress_suggest_agy")}</span>
+              <span className="allow-acts">
+                <button type="button" className="btn xs" disabled={busy} onClick={() => void suggestAdd(h)}>{tr("admin.add")}</button>
+              </span>
+            </div>
           ))}
         </section>
       )}

@@ -18,13 +18,21 @@ import { EgressView } from "./adminEgress.tsx";
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
-function serve(allowlist: Record<string, unknown>) {
+function serve(allowlist: Record<string, unknown>, kinds?: unknown) {
   api.mockImplementation(async (path: string) =>
     path.startsWith("api/admin/egress/allowlist")
       ? allowlist
-      : { egress: [], days: 7, mode: "enforce", enforce: true },
+      : path.startsWith("api/agents/kinds")
+        ? kinds ?? {}
+        : { egress: [], days: 7, mode: "enforce", enforce: true },
   );
 }
+
+// A GET /agents/kinds answer the Agent vouches for (policyConfirmed), listing the enabled kinds.
+const kindsAnswer = (...names: string[]) => ({
+  kinds: names.map((kind) => ({ kind })),
+  access: { policyConfirmed: true },
+});
 
 async function mount() {
   host = document.createElement("div");
@@ -183,5 +191,46 @@ describe("EgressView TCP entries", () => {
     await type(input(t("admin.egress_tcp_ports_ph")), "22");
     await act(async () => submit().click());
     expect(host!.querySelector(".egress-add-err")?.textContent).toContain(t("admin.egress_add_failed", { msg: "" }).replace(/\s*$/, ""));
+  });
+});
+
+describe("EgressView suggestion", () => {
+  const suggest = () => host!.querySelector('[data-testid="egress-suggest"]');
+
+  it("suggests storage.googleapis.com while Antigravity is enabled, and adds it on request", async () => {
+    serve({ allowlist: [], defaults: ["github.com"], builtin: [] }, kindsAnswer("claude", "agy"));
+    apiJSON.mockResolvedValue({ id: "n1" });
+    await mount();
+    expect(suggest()?.textContent).toContain("storage.googleapis.com");
+    const add = suggest()!.querySelector("button")!;
+    await act(async () => {
+      add.click();
+    });
+    expect(apiJSON).toHaveBeenCalledWith(
+      expect.stringContaining("egress"),
+      "POST",
+      expect.objectContaining({ entry: "storage.googleapis.com" }),
+    );
+  });
+
+  it("stays away when Antigravity is not enabled, the Agent cannot say, or the host is admitted", async () => {
+    serve({ allowlist: [], defaults: [], builtin: [] }, kindsAnswer("claude"));
+    await mount();
+    expect(suggest()).toBeNull();
+    act(() => root?.unmount());
+    host?.remove();
+
+    serve({ allowlist: [], defaults: [], builtin: [] }); // no confirmed catalogue
+    await mount();
+    expect(suggest()).toBeNull();
+    act(() => root?.unmount());
+    host?.remove();
+
+    serve(
+      { allowlist: [{ id: "a1", entry: "storage.googleapis.com", state: "active", reason: "", added_by: "admin" }], defaults: [], builtin: [] },
+      kindsAnswer("agy"),
+    );
+    await mount();
+    expect(suggest()).toBeNull();
   });
 });

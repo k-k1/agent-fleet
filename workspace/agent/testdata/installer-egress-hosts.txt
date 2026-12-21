@@ -14,7 +14,10 @@
 #
 # A "!" line is a host the product needs but deliberately leaves to the admin: a
 # general-purpose storage endpoint anyone can upload to, which a builtin entry would stop
-# the admin from blocking. The operator guide's egress section names these.
+# the admin from blocking. The operator guide's egress section names these. Such a host is
+# neither a builtin nor a retirable default; the failure names it instead: the boot install
+# records the reason "egress" (bootinstall), the Chromium install error says which host to add
+# (install_tools.go), and the Admin egress tab suggests it while Antigravity is enabled.
 # A "~" line is a host the sources name but the installers never fetch (a JSON "$schema" URL); neither
 # test asks anything of it.
 #

@@ -44,7 +44,7 @@ func (e egressRefusedError) Is(target error) bool { return target == ErrEgressRe
 // (it answers inside the tunnel), and any other CONNECT failure stays the plain transport
 // error, so it is still recorded as "network". Without the hook the refusal is a transport
 // error that names no host.
-func egressTransport() http.RoundTripper {
+func egressTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.OnProxyConnectResponse = func(ctx context.Context, _ *url.URL, req *http.Request, res *http.Response) error {
 		if res.StatusCode != http.StatusForbidden || res.Body == nil {
@@ -85,5 +85,35 @@ func EgressHost(err error) string {
 	if errors.As(err, &e) {
 		return e.host
 	}
+	return ""
+}
+
+// egressProbeTimeout bounds one RefusedHost probe: a refusal is answered at the CONNECT, so a
+// probe that takes longer is not going to learn anything.
+const egressProbeTimeout = 10 * time.Second
+
+// RefusedHost says which host the Fleet egress proxy refuses on the way to rawURL (the URL's own
+// host, or a redirect hop such as cdn.playwright.dev to storage.googleapis.com), "" when
+// nothing is refused or the failure is some other. It is for an installer that downloads with
+// curl, which reports a refused CONNECT as a bare exit status and cannot tell an allowlist
+// refusal from any other 403: call it after the download has failed, not before.
+func RefusedHost(ctx context.Context, rawURL string) string {
+	return refusedHost(ctx, egressTransport(), rawURL)
+}
+
+func refusedHost(ctx context.Context, tr *http.Transport, rawURL string) string {
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, egressProbeTimeout)
+	defer cancel()
+	// HEAD: a tunnel that opens is all the probe needs, and it moves no body.
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
+	if err != nil {
+		return ""
+	}
+	res, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		return EgressHost(err)
+	}
+	res.Body.Close()
 	return ""
 }

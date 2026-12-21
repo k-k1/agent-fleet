@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -94,5 +96,45 @@ func TestGoOptions(t *testing.T) {
 		if !slices.Contains(got, want) {
 			t.Errorf("goOptions = %v missing %s", got, want)
 		}
+	}
+}
+
+// A Chromium download that fails because the Fleet egress proxy refused a host says which host to
+// add; curl alone reports a bare exit status. The probe is stubbed: its own tests are in
+// internal/bootinstall.
+func TestInstallChromiumNamesTheRefusedHost(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte("#!/bin/sh\nexit 56\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	probed := []string{}
+	old := egressRefusedHost
+	t.Cleanup(func() { egressRefusedHost = old })
+	egressRefusedHost = func(_ context.Context, u string) string {
+		probed = append(probed, u)
+		return "storage.googleapis.com"
+	}
+	err := installChromium("149.0.1")
+	if err == nil {
+		t.Fatal("want the download failure")
+	}
+	for _, want := range []string{"add storage.googleapis.com to the egress allowlist", "Admin > Egress", "exit status 56"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	if len(probed) == 0 {
+		t.Error("the failed download was never probed")
+	}
+
+	// No refusal found (another failure, or another proxy): the download's own error, unchanged.
+	egressRefusedHost = func(context.Context, string) string { return "" }
+	err = installChromium("149.0.1")
+	if err == nil || strings.Contains(err.Error(), "egress") {
+		t.Fatalf("error %v must not mention egress when nothing was refused", err)
 	}
 }
