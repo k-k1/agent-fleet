@@ -64,6 +64,8 @@ func TestTerminalTraitsBelongToTheirKinds(t *testing.T) {
 			func(k string) any { return exact(k).RemembersMode }, nil},
 		{"sessionInputReady screens", func(k string) bool { return k == session.KindClaude || k == session.KindCodex },
 			func(k string) any { return exact(k).TerminalScreen }, nil},
+		{"connector sign-in before sending keys", func(k string) bool { return k == session.KindClaude },
+			func(k string) any { return exact(k).ConnectorSignIn }, claude.ConnectorSignIn},
 	}
 	kinds := append(RegisteredKinds(), "", "Claude", " codex", "pi")
 	for _, s := range sites {

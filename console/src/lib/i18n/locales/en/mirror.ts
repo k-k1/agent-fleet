@@ -155,6 +155,7 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.folder_missing_history": "Can't resume: the working folder no longer exists (history only)",
   "mirror.viewing_history_ws_stopped": "Viewing history (workspace stopped)",
   "mirror.select_in_terminal": "Choose in the terminal",
+  "mirror.connector_sign_in_hint": "Claude Code is waiting for a claude.ai connector sign-in choice.",
   "mirror.resume_choice_hint": "Waiting to choose how to resume (“2” keeps the context)",
   "mirror.skip_until_next": "Skip until the next version",
   "mirror.update_choice_hint": "Waiting to choose on the update prompt",

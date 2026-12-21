@@ -78,6 +78,7 @@ func (agentImpl) TerminalTraits() agents.TerminalTraits {
 		HookPending:       true,
 		TranscriptLines:   true,
 		TerminalScreen:    func(pane string) string { st, _ := ClassifyPane(pane); return st },
+		ConnectorSignIn:   ConnectorSignIn,
 		HealIdle:          HealIdle,
 		InterruptedPrompt: LastUserPrompt,
 	}

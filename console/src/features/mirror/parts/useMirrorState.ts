@@ -60,7 +60,7 @@ export function useMirrorState({
   const [handoffs, setHandoffs] = useHandoffProposals(session);
   const updateHandoff = (id: string, next: HandoffProposalT | null) =>
     setHandoffs(next ? handoffs.map((h) => (h.id === id ? next : h)) : handoffs.filter((h) => h.id !== id));
-  const [termState, setTermState] = useState(""); // terminal-only state: "resume" | "compacting" | "update" | ""
+  const [termState, setTermState] = useState(""); // State detected from the live terminal.
   // Compaction progress (parsed from the pane) so the "compacting" block shows a bar, not just a spinner.
   const [compactProg, setCompactProg] = useState<{ pct: number; elapsed?: string } | null>(null);
   // A provider error the agent is retrying (or gave up on): shown as a band above the transcript.

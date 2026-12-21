@@ -149,7 +149,7 @@ export function useMirrorActions({
     composer?: { wire: string; draft?: string },
   ): Promise<"sent" | "unconfirmed" | "refused"> => {
     const trimmed = text.trim();
-    if ((!trimmed && !paths?.length) || sendingRef.current || wsDown()) return "refused";
+    if ((!trimmed && !paths?.length) || sendingRef.current || wsDown() || st.termState === "connector_sign_in") return "refused";
 
     const id = nextEchoId();
     const echo: SendEcho = {
@@ -178,7 +178,8 @@ export function useMirrorActions({
   };
 
   const resendBlocked = !allowResend || stateSession !== session || !running || !st.loaded || !st.alive ||
-    st.composerLocked || sending || st.termState === "resume" || st.termState === "update";
+    st.composerLocked || sending || st.termState === "resume" || st.termState === "update" ||
+    st.termState === "connector_sign_in";
   const resendPrompt = async (id: number) => {
     if (resendBlocked || sendingRef.current) return;
     const echo = getSendEchoes(echoKey).find((e) => e.id === id);
