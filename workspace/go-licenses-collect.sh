@@ -18,8 +18,9 @@
 # *.go) and NOTICE file from each linked package's directory up to its module root, plus whatever
 # file go-licenses settled on. go-licenses names one file per package tree and drops one it cannot
 # classify, so taken alone it would lose a sub-package's own licence and a root NOTICE.
-# Which licence: the ids go-licenses gives those files. A module with a licence file go-licenses
-# did not classify gets "Unknown" too, as does one with no licence file at all.
+# Which licence: the ids go-licenses gives those files, or gives a file with identical content.
+# A module with a licence file that has no classification gets "Unknown" too, as does one with no
+# licence file at all.
 #
 # Env: GO_LICENSES (default go-licenses), the pinned github.com/google/go-licenses/v2 binary;
 # GO_LICENSES_IGNORE, space-separated module-path prefixes to leave out (our own module, whose
@@ -114,25 +115,33 @@ while IFS=$'\x1f' read -r pkgdir mpath mver mdir; do
 done <"$work/deps.tsv"
 [ "${#mod_dir[@]}" -gt 0 ] || die "no third-party module is linked by: $* (wrong package, or everything ignored?)"
 
+# Use the whole digest as the name so identical bytes share one text across labels and builds.
+text_name() {
+  local sum
+  sum="$(sha256sum <"$1")"
+  printf '%s.txt' "${sum%% *}"
+}
+
 # go-licenses may settle on a file the name patterns above do not catch: keep it with its module.
-# A file under nested module roots belongs to the deepest one.
-for path in "${!ids_of[@]}"; do
+# A file under nested module roots belongs to the deepest one. Index only those linked files so
+# unreported copies can inherit their ids regardless of the order in which modules are written.
+declare -A name_of=() ids_by_text=()
+printf '%s\n' "${!ids_of[@]}" | LC_ALL=C sort >"$work/classified.list"
+while IFS= read -r path; do
+  [ -n "$path" ] || continue
   best='' bestlen=0
   for m in "${!mod_dir[@]}"; do
     case "$path" in "${mod_dir[$m]}"/*) [ "${#mod_dir[$m]}" -le "$bestlen" ] || { best="$m"; bestlen="${#mod_dir[$m]}"; } ;; esac
   done
-  [ -z "$best" ] || add_file "$best" "$path"
-done
-
-# Stores a text under texts/ as <label>-<first 12 hex of its sha256>.txt and prints the name. The
-# same bytes always land in the same file, so a text shared by many modules is kept once.
-store() {
-  local src="$1" label="$2" sum name
-  sum="$(sha256sum "$src" | cut -c1-12)"
-  name="$(printf '%s' "$label" | tr -c 'A-Za-z0-9.+-' '_')-$sum.txt"
-  [ -e "$stage/texts/$name" ] || cp "$src" "$stage/texts/$name"
-  printf '%s' "$name"
-}
+  [ -n "$best" ] || continue
+  add_file "$best" "$path"
+  name="$(text_name "$path")"
+  name_of[$path]="$name"
+  ids="${ids_of[$path]}"
+  for id in ${ids//, / }; do
+    case ", ${ids_by_text[$name]:-}, " in *", $id, "*) ;; *) ids_by_text[$name]="${ids_by_text[$name]:+${ids_by_text[$name]}, }$id" ;; esac
+  done
+done <"$work/classified.list"
 
 # Prints the copyright notices of a licence or NOTICE file, joined with " | ", for the row's
 # copyright column. The texts themselves are always stored whole: a notice line can carry terms of
@@ -189,25 +198,28 @@ unknown=0
       mapfile -t files <"$work/files.list"
     fi
     for f in "${files[@]}"; do
-      ids="${ids_of[$f]:-}"
+      name="${name_of[$f]:-}"
+      [ -n "$name" ] || name="$(text_name "$f")"
+      [ -e "$stage/texts/$name" ] || cp "$f" "$stage/texts/$name"
+      ids="${ids_of[$f]:-${ids_by_text[$name]:-}}"
       if isnotice "$f"; then
-        notices+="${notices:+ }$(store "$f" NOTICE)"
-        # A NOTICE go-licenses recognised as a licence is the module's licence text as well.
+        case " $notices " in *" $name "*) ;; *) notices+="${notices:+ }$name" ;; esac
+        # A classified NOTICE is also the module's licence text.
         [ -n "$ids" ] || continue
       fi
       if [ -z "$ids" ]; then ids=Unknown; unclassified=1; fi
       for id in ${ids//, / }; do
         case ", $licence, " in *", $id, "*) ;; *) licence="${licence:+$licence, }$id" ;; esac
       done
+      case " $texts " in *" $name "*) continue ;; esac
       c="$(copyright_lines "$f")"
       [ -z "$c" ] || copyright="${copyright:+$copyright | }$c"
-      texts+="${texts:+ }$(store "$f" "${ids//, /+}")"
+      texts+="${texts:+ }$name"
     done
     if [ -z "$texts" ]; then licence=Unknown; unclassified=1; fi
     if [ -z "$copyright" ]; then
-      for f in "${files[@]}"; do
-        isnotice "$f" || continue
-        c="$(copyright_lines "$f")"
+      for name in $notices; do
+        c="$(copyright_lines "$stage/texts/$name")"
         [ -z "$c" ] || copyright="${copyright:+$copyright | }$c"
       done
     fi
