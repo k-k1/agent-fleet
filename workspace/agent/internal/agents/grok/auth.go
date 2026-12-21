@@ -1,7 +1,6 @@
 package grok
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,13 +26,31 @@ import (
 // Grok uses the Cursor subscription route, with its own local login and binding.
 const loginBindingSlot = "grok-login"
 
+// Grok returns the account ID in string and numeric forms. Keep numeric IDs
+// as text so the credential binding preserves every digit.
+type signInUserID string
+
+func (id *signInUserID) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*id = signInUserID(text)
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err != nil {
+		return err
+	}
+	*id = signInUserID(number.String())
+	return nil
+}
+
 type signInStatus struct {
 	Authenticated   bool `json:"isAuthenticated"`
 	HasAccessToken  bool `json:"hasAccessToken"`
 	HasRefreshToken bool `json:"hasRefreshToken"`
 	UserInfo        struct {
-		Email  string `json:"email"`
-		UserID string `json:"userId"`
+		Email  string       `json:"email"`
+		UserID signInUserID `json:"userId"`
 	} `json:"userInfo"`
 }
 
@@ -47,7 +64,7 @@ func (agentImpl) FixedRoutes() []string { return []string{routes.RouteCursorLogi
 func (agentImpl) ResolveLaunch(session.Meta) routes.Launch {
 	launch := routes.Launch{Route: routes.RouteCursorLogin}
 	if st, ok := statusProbe.Peek(); ok && st.Authenticated {
-		launch.Binding = credbind.AccountOrGeneration(loginBindingSlot, st.UserInfo.UserID)
+		launch.Binding = credbind.AccountOrGeneration(loginBindingSlot, string(st.UserInfo.UserID))
 	}
 	return launch
 }
@@ -109,11 +126,7 @@ func readSignInStatus(stage string) (signInStatus, error) {
 			valueType, _, _ := strings.Cut(mismatch.Value, " ")
 			return signInStatus{}, fmt.Errorf("Grok whoami status field %q has JSON type %s, expected %s", mismatch.Field, valueType, mismatch.Type.Kind())
 		}
-		clean := agents.AnsiRe.ReplaceAll(raw, nil)
-		start, end := bytes.IndexByte(clean, '{'), bytes.LastIndexByte(clean, '}')
-		embedded := start >= 0 && end > start && json.Valid(clean[start:end+1])
-		return signInStatus{}, fmt.Errorf("Grok whoami returned invalid JSON (stdout bytes=%d, after ANSI removal=%t, embedded object=%t, status key present=%t)",
-			len(raw), json.Valid(clean), embedded, bytes.Contains(clean, []byte(`"isAuthenticated"`)))
+		return signInStatus{}, fmt.Errorf("Grok whoami returned invalid JSON (%d stdout bytes)", len(raw))
 	}
 	return st, nil
 }

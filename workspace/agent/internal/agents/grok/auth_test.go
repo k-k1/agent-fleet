@@ -212,7 +212,7 @@ func TestSignInStatusDiagnosticKeepsCLIOutputPrivate(t *testing.T) {
 	}{
 		{"process failure", "printf 'unauthorized fixture-account-detail' >&2\nexit 17", "exited with status 17"},
 		{"malformed reply", "printf 'fixture-account-detail'", "returned invalid JSON"},
-		{"incompatible field", `printf '%s' '{"userInfo":{"userId":12345678}}'`, `status field "userInfo.userId" has JSON type number, expected string`},
+		{"incompatible field", `printf '%s' '{"userInfo":{"email":12345678}}'`, `status field "userInfo.email" has JSON type number, expected string`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.WriteFile(binary, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700); err != nil {
@@ -221,6 +221,30 @@ func TestSignInStatusDiagnosticKeepsCLIOutputPrivate(t *testing.T) {
 			_, err := readSignInStatus(t.TempDir())
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "fixture-account-detail") || strings.Contains(err.Error(), "12345678") {
 				t.Fatalf("expected a sanitized diagnostic containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestProbeSignInAcceptsStringAndNumericUserIDs(t *testing.T) {
+	const accountID = "9007199254740993"
+	binary := filepath.Join(t.TempDir(), "grok")
+	t.Setenv("AGENT_GROK_BIN", binary)
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{
+		{"string", `"` + accountID + `"`},
+		{"number", accountID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := "#!/bin/sh\nprintf '%s' '{\"isAuthenticated\":true,\"userInfo\":{\"userId\":" + tc.id + "}}'\n"
+			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			status, ok := probeSignIn(t.TempDir())
+			if !ok || !status.Authenticated || string(status.UserInfo.UserID) != accountID {
+				t.Fatalf("expected authenticated status and exact user ID, got %+v, ok=%v", status, ok)
 			}
 		})
 	}
