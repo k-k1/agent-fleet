@@ -1854,11 +1854,11 @@
             "type": "string"
           },
           "route": {
-            "description": "Optional model route. For Pi ChatGPT use chatgpt-subscription and pass the returned connection as route_connection at launch.",
+            "description": "Optional Pi model route. For chatgpt-subscription, pass the returned connection as route_connection at launch.",
             "type": "string"
           },
           "route_connection": {
-            "description": "Optional existing connection binding to check with route.",
+            "description": "Optional existing Pi ChatGPT registration binding to check with chatgpt-subscription.",
             "type": "string"
           }
         },

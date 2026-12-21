@@ -241,18 +241,16 @@ routes, `google/…` for the Gemini API candidate, `amazon-bedrock/…` for Bedr
 account-specific `GET /v1/models` using the OAuth login for that route. Keep
 the display entries in server order, intersected with Pi's chat models and
 matched by model ID. P0 measured `gpt-5.5` in Pi's local list followed by
-`model_not_found` on the signed-in connection. For the other routes, use
+`model_not_found` on the signed-in connection. For dynamic catalogs on the other routes, use
 `get_available_models` from a short-lived child on a temporary agent directory
 built for the route and connection. Cache by route and bound connection,
 and use that entry's last successful list during transient failures.
-Today's listing contract cannot ask that: `agents.ModelQuery`
-(`internal/agents/modellist.go:14`) carries no route or connection, and the models endpoint passes none. P1 extends
-it with both, and the Console launch dialog and MCP `create_session` send them.
 [OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
 The ChatGPT preview requests the account catalog when the Console or MCP selects its route.
 It keeps the server's order after filtering to visible models supported by the pinned Pi.
-The answer carries the connection binding to use at launch. The Agent reuses the last catalog
+The answer carries the connection binding to use at launch. A request can also name an existing
+ChatGPT binding to check. The static API previews accept a route scope only. The Agent reuses the last catalog
 for that registration for up to five minutes during a transient read failure. If a model lookup
 is abandoned during token refresh, Pi can finish saving its credential. AF checks the active
 registration and policy again before using the bearer token or returning the list.

@@ -192,8 +192,8 @@ func fleetSpawnTools() []toolSpec {
 						"type": "object", "additionalProperties": false,
 						"properties": map[string]any{
 							"kind":             map[string]any{"type": "string", "description": joinKinds(modelKinds(), " | ", "")},
-							"route":            map[string]any{"type": "string", "description": "Optional model route. For Pi ChatGPT use chatgpt-subscription and pass the returned connection as route_connection at launch."},
-							"route_connection": map[string]any{"type": "string", "description": "Optional existing connection binding to check with route."},
+							"route":            map[string]any{"type": "string", "description": "Optional Pi model route. For chatgpt-subscription, pass the returned connection as route_connection at launch."},
+							"route_connection": map[string]any{"type": "string", "description": "Optional existing Pi ChatGPT registration binding to check with chatgpt-subscription."},
 						},
 						"required": []string{"kind"},
 					},

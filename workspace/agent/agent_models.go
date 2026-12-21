@@ -135,6 +135,18 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "unknown_kind", "no model catalog for this kind")
 		return
 	}
+	routeScope := agents.RouteSelection{
+		Route:      strings.TrimSpace(r.URL.Query().Get("route")),
+		Connection: strings.TrimSpace(r.URL.Query().Get("connection")),
+	}
+	var selection *agents.RouteSelection
+	if routeScope.Route != "" || routeScope.Connection != "" {
+		if scoped, ok := lister.(agents.ScopedModelLister); !ok || !scoped.SupportsModelScope(routeScope) {
+			httpx.WriteErr(w, http.StatusBadRequest, "model_route_scope_unsupported", "This catalog does not support the requested route or connection scope")
+			return
+		}
+		selection = &routeScope
+	}
 	// A harness the credential policy forbids altogether offers nothing, and its CLI is not asked
 	// (ADR 0138 D10a).
 	hide, hiding := routepolicy.Hiding()
@@ -148,17 +160,9 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "switched_off"})
 		return
 	}
-	var selection *agents.RouteSelection
-	if route := strings.TrimSpace(r.URL.Query().Get("route")); route != "" {
-		if scoped, ok := lister.(agents.ScopedModelLister); !ok || !scoped.SupportsModelRoute(route) {
-			httpx.WriteErr(w, http.StatusBadRequest, "model_route_scope_unsupported", "This catalog does not support the requested route")
-			return
-		}
-		if hiding && !hide.Allows(route) {
-			httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "route_policy"})
-			return
-		}
-		selection = &agents.RouteSelection{Route: route, Connection: strings.TrimSpace(r.URL.Query().Get("connection"))}
+	if selection != nil && hiding && !hide.Allows(selection.Route) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "route_policy"})
+		return
 	}
 	ml := lister.ListModels(agents.ModelQuery{Ctx: r.Context(), CustomModels: claudeCustom, CatalogPref: catalogPref, Selection: selection})
 	if selection != nil && ml.CatalogUnavailable {

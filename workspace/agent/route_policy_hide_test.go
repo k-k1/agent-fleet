@@ -188,12 +188,21 @@ func TestModelMenusHideWhatThePolicyForbids(t *testing.T) {
 }
 
 func TestAgentModelsRejectsUnsupportedRouteScope(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/agents/codex/models?route="+routes.RouteOpenAIAPI, nil)
-	req.SetPathValue("kind", session.KindCodex)
-	rec := httptest.NewRecorder()
-	handleAgentModels(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model_route_scope_unsupported") {
-		t.Fatalf("unsupported model scope: %d %s", rec.Code, rec.Body.String())
+	t.Setenv("AF_PI_OPENAI_API_PREVIEW", "1")
+	for _, tc := range []struct{ name, kind, query string }{
+		{"unscoped kind", session.KindCodex, "route=" + routes.RouteOpenAIAPI},
+		{"connection on a static Pi catalog", session.KindPi, "route=" + routes.RouteOpenAIAPI + "&connection=fixture"},
+		{"connection without a route", session.KindPi, "connection=fixture"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/agents/"+tc.kind+"/models?"+tc.query, nil)
+			req.SetPathValue("kind", tc.kind)
+			rec := httptest.NewRecorder()
+			handleAgentModels(rec, req)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model_route_scope_unsupported") {
+				t.Fatalf("unsupported model scope: %d %s", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 

@@ -172,7 +172,12 @@ func (agentImpl) RouteOwnsModels(route string) bool {
 	return ok || route == routes.RouteChatGPTSubscription
 }
 
-func (a agentImpl) SupportsModelRoute(route string) bool { return a.RouteOwnsModels(route) }
+func (a agentImpl) SupportsModelScope(selection agents.RouteSelection) bool {
+	if selection.Connection != "" {
+		return selection.Route == routes.RouteChatGPTSubscription
+	}
+	return a.RouteOwnsModels(selection.Route)
+}
 
 func (agentImpl) ExplicitRoutes(model string) []string {
 	var explicit []string

@@ -9,10 +9,10 @@ type ModelLister interface {
 	ListModels(ModelQuery) ModelListing
 }
 
-// ScopedModelLister declares which routes its model menu can list independently.
+// ScopedModelLister declares the route and connection scopes its menu honors.
 type ScopedModelLister interface {
 	ModelLister
-	SupportsModelRoute(route string) bool
+	SupportsModelScope(RouteSelection) bool
 }
 
 // ModelQuery is what a ModelLister may shape its menu by. Each field is meaningful to the kinds
