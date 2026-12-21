@@ -12,12 +12,11 @@ import (
 )
 
 // moveRefusals are the registered kinds that are deliberately not move targets, and the reason
-// each is refused. Every other registered kind must declare agents.MoveTarget (answer "" or
-// moveTargetNotMeasured), which is where the measurement lives, so adding a measured kind edits
+// each is refused. Every other registered kind must declare agents.MoveTarget, which is where
+// the measurement lives, so adding a measured kind edits
 // only its own package. A kind on no declaration and not here is a kind
 // nobody has classified, and fails TestEveryKindIsClassifiedForMove.
 var moveRefusals = map[string]string{
-	session.KindLcpp:  moveTargetCannotRead,
 	session.KindShell: moveTargetNotAnAgent,
 	session.KindSSM:   moveTargetNotAnAgent,
 }
@@ -74,6 +73,8 @@ func TestEveryKindIsClassifiedForMove(t *testing.T) {
 			want = ""
 		case slices.Contains(moveUnmeasuredTargets(), k):
 			want = moveTargetNotMeasured
+		case moveTargetStateOf(k) == agents.MoveTargetCannotRead:
+			want = moveTargetCannotRead
 		case !refused:
 			t.Errorf("kind %q is registered but not classified as a move target: measure it and declare agents.MoveTarget in its package, or refuse it with a reason in moveRefusals", k)
 			continue
@@ -199,6 +200,10 @@ func TestMoveTargetDeclaredKindsAreConsistent(t *testing.T) {
 			if got != "" || !slices.Contains(measured, k) || slices.Contains(unmeasured, k) {
 				t.Errorf("%s declares a measured target but reports %q", k, got)
 			}
+		case m.MoveTarget() == agents.MoveTargetCannotRead:
+			if got != moveTargetCannotRead || slices.Contains(measured, k) || slices.Contains(unmeasured, k) {
+				t.Errorf("%s cannot read a handoff but reports %q", k, got)
+			}
 		case m.MoveTarget() == agents.MoveTargetUnmeasured:
 			if got != moveTargetNotMeasured || !slices.Contains(unmeasured, k) || slices.Contains(measured, k) {
 				t.Errorf("%s declares an unmeasured target but reports %q, want %q", k, got, moveTargetNotMeasured)
@@ -207,7 +212,7 @@ func TestMoveTargetDeclaredKindsAreConsistent(t *testing.T) {
 	}
 }
 
-// A declaration must be one of the two defined states: zero or an out-of-range value would make
+// A declaration must be one of the defined states: zero or an out-of-range value would make
 // the kind silently "not a target", and a kind cannot be both by construction of one method.
 func TestMoveTargetDeclarationIsAKnownState(t *testing.T) {
 	for _, k := range RegisteredKinds() {
@@ -216,8 +221,8 @@ func TestMoveTargetDeclarationIsAKnownState(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if st := m.MoveTarget(); st != agents.MoveTargetMeasured && st != agents.MoveTargetUnmeasured {
-			t.Errorf("%s declares MoveTarget %d, which is neither measured nor unmeasured", k, st)
+		if st := m.MoveTarget(); st != agents.MoveTargetMeasured && st != agents.MoveTargetUnmeasured && st != agents.MoveTargetCannotRead {
+			t.Errorf("%s declares MoveTarget %d, which is not a known move target state", k, st)
 		}
 		if _, refused := moveRefusals[k]; refused {
 			t.Errorf("%s both declares MoveTarget and is on moveRefusals", k)

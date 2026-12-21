@@ -1054,7 +1054,8 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
 	mark = rebaseCappedMark(m, mark, rows)
-	assigned := seedStableUsageKeys(m, &mark, turns, rows)
+	_, migratesPositional := sessionx.AgentOf(m.Kind).(agents.PositionalUsageMigrator)
+	assigned := migratesPositional && seedStableUsageKeys(m, &mark, turns, rows)
 	// Once per watermark: the keys stay, so every later reading covers them again, and moving
 	// Groups again would swallow a turn recorded no later than the newest one. A mark with no key
 	// yet has nothing from an earlier Agent; keys it gets from here on call for no renumbering.
@@ -1096,7 +1097,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 			groups++
 		}
 	}
-	if groups < mark.Groups && m.Kind != session.KindPi {
+	if groups < mark.Groups && !migratesPositional {
 		// Flipped to a shorter transcript. A count-only delta stopped here forever.
 		log.Printf("usage: fold %s: transcript flipped from %d to %d logical turns (taking the delta by timestamp)",
 			m.Name, mark.Groups, groups)
@@ -1141,7 +1142,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 // positional index. Compare the charged fields, not a prefix of today's
 // transcript, because replay can recover an older record in the middle.
 func seedStableUsageKeys(m session.Meta, mark *usageFoldMark, turns []transcript.Turn, rows []usageTurnRow) bool {
-	if m.Kind != session.KindPi || mark.PiLegacy != nil ||
+	if mark.PiLegacy != nil ||
 		!slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.UsageKey != "" }) {
 		return false
 	}

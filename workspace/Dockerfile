@@ -591,8 +591,10 @@ RUN set -eux; \
 ARG PI_VERSION=1.10.0
 RUN set -eux; \
     npm install --ignore-scripts --no-audit --no-fund --prefix /usr/local/lib/agent-fleet/pi "@earendil-works/pi-coding-agent@${PI_VERSION}"; \
-    install -d /usr/local/share/doc/pi; \
-    curl -fsSL "https://raw.githubusercontent.com/earendil-works/pi/v${PI_VERSION}/LICENSE" -o /usr/local/share/doc/pi/LICENSE; \
+    install -d /tmp/pi-license; \
+    curl -fsSL "https://raw.githubusercontent.com/earendil-works/pi/v${PI_VERSION}/LICENSE" -o /tmp/pi-license/LICENSE; \
+    /opt/af-licences/ship.sh pi /tmp/pi-license LICENSE; \
+    rm -r /tmp/pi-license; \
     test "$(PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 /usr/local/lib/agent-fleet/pi/node_modules/.bin/pi --version)" = "${PI_VERSION}"
 
 # rtk (token-saving claude Bash hook): fetched pinned at build time, but only when
