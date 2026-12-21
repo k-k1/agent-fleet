@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/k-k1/agent-fleet/control-plane/internal/egressallow"
+	"github.com/k-k1/agent-fleet/control-plane/internal/errref"
 	"net"
 	"net/http"
 	"regexp"
@@ -41,6 +42,8 @@ const (
 	codeEgressEntryInvalid = "egress_entry_invalid"
 	codeEgressEntryBroad   = "egress_entry_too_broad"
 	codeEgressTooMany      = "egress_too_many_proposals"
+	// codeEgressPolicyUnavailable: the check could not read the policy it answers from.
+	codeEgressPolicyUnavailable = "egress_policy_unavailable"
 )
 
 // maxEgressCheckHosts bounds one check request. The Console asks about the hosts on one
@@ -113,6 +116,12 @@ func normalizeEgressHost(raw string) string {
 	return strings.TrimSuffix(h, ".")
 }
 
+// egressPolicyUnavailable is the 503 for a check that could not read the policy. The cause
+// goes to the log, not the wire.
+func egressPolicyUnavailable(err error) *apiError {
+	return &apiError{http.StatusServiceUnavailable, codeEgressPolicyUnavailable, errref.Message(errref.Log(err))}
+}
+
 // egressHostVerdict is one destination's answer.
 type egressHostVerdict struct {
 	Host    string `json:"host"`    // the normalized host the verdict is about
@@ -129,17 +138,28 @@ type egressHostVerdict struct {
 // ships the container wiring OFF), nothing is constrained and the Console must stay quiet
 // rather than warn about a restriction that does not exist in this deployment.
 func (a egressAPI) checkHosts(w http.ResponseWriter, r *http.Request, _ store.Identity, _ store.MembershipView) {
-	entries, enforce := a.effectivePolicy(r.Context())
+	// A failed read is an error, not a verdict: the fallback policy (defaults only) would
+	// answer allowed=false for a host an active entry admits, and the Console would offer to
+	// request it again. The Console treats a failed check as "nothing to say".
+	entries, enforce, err := a.readEffectivePolicy(r.Context())
+	if err != nil {
+		writeAPIErr(w, egressPolicyUnavailable(err))
+		return
+	}
 	// The check answers for HTTP(S) destinations; a tcp: entry is no host rule.
 	entries, _ = egressallow.SplitTCP(entries)
 	pol := newEgressPolicy(entries)
 	// Pending requests are matched with the same policy machinery, so a proposed
 	// ".example.com" correctly covers "mcp.example.com".
 	var pending []string
-	if rows, err := a.store.ListAllowlist(r.Context(), "proposed", 500); err == nil {
-		for _, e := range rows {
-			pending = append(pending, e.Entry)
-		}
+	rows, err := a.store.ListAllowlist(r.Context(), "proposed", 500)
+	if err != nil {
+		// Without the pending set, proposed=false would be a guess as well.
+		writeAPIErr(w, egressPolicyUnavailable(err))
+		return
+	}
+	for _, e := range rows {
+		pending = append(pending, e.Entry)
 	}
 	pendingPol := newEgressPolicy(pending)
 
