@@ -203,6 +203,11 @@ export function CredentialsTab() {
   const bedrockShown = usableBy(CREDENTIAL_USE["amazon-bedrock"], kinds).length > 0;
   const profiles = useModelRouteProfiles(known && bedrockShown, identity);
 
+  const piStatus = piLogin?.identity === identity ? piLogin.status : null;
+  const previewCards: Record<string, ReactNode> = {
+    pi: piStatus?.supported ? <PiChatGPTCard connected={piStatus.connected} reload={reloadAll} /> : null,
+  };
+
   /** The card for id, or null when it is not to be drawn (D10a). */
   const card = (id: string): ReactNode => {
     let node: ReactNode = null;
@@ -224,10 +229,9 @@ export function CredentialsTab() {
           restartPending={!!(conns?.opencode as { restart_required?: boolean } | undefined)?.restart_required}
         />
       );
-    } else if (id === "pi") {
-      const status = piLogin?.identity === identity ? piLogin.status : null;
-      if (!status?.supported) return null;
-      node = <PiChatGPTCard connected={status.connected} reload={reloadAll} />;
+    } else if (Object.hasOwn(previewCards, id)) {
+      node = previewCards[id];
+      if (!node) return null;
     } else if (id === "amazon-bedrock") {
       if (!bedrockShown || profiles === null) return null;
       node = <BedrockCard profiles={profiles} />;
