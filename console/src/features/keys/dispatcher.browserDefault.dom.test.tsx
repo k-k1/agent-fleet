@@ -19,6 +19,7 @@ vi.mock("../../lib/device.ts", async (orig) => ({
 }));
 
 import { useEscLayer } from "../../lib/escLayer.ts";
+import { subscribeDialogOpen } from "../../lib/focusTrap.ts";
 import { setSetting, defaultSetting } from "../../lib/settings.ts";
 import { pressGatewayChord, wireKeys } from "./dispatcher.ts";
 import { useKeysStore } from "./store.ts";
@@ -149,6 +150,37 @@ describe("gateway chords never reach the browser's own action", () => {
 
     expect(press("KeyK", { ctrl: true }).prevented).toBe(true);
     expect(useKeysStore.getState().leaderPending).toBe(true);
+  });
+
+  it("restores focus and shortcuts after dismissing a dialog whose open listener throws", () => {
+    const error = new Error("dialog-open listener failed");
+    const unsubscribeThrowing = subscribeDialogOpen(() => { throw error; });
+    const onOpen = vi.fn();
+    const unsubscribeOpen = subscribeDialogOpen(onOpen);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+
+    try {
+      openOverlay(<Modal onClose={() => root!.render(null)} backClose={false} />);
+      const dialog = document.querySelector(".ui-modal")!;
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(onOpen).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith("[focusTrap] dialog-open listener failed", error);
+      press("KeyP", { ctrl: true });
+      expect(useKeysStore.getState().paletteOpen).toBe(false);
+
+      act(() => dialog.querySelector("button")!.click());
+      expect(dialog.isConnected).toBe(false);
+      expect(document.activeElement).toBe(opener);
+      expect(press("KeyP", { ctrl: true }).prevented).toBe(true);
+      expect(useKeysStore.getState().paletteOpen).toBe(true);
+    } finally {
+      unsubscribeThrowing();
+      unsubscribeOpen();
+      warn.mockRestore();
+    }
   });
 
   it("on macOS cancels ⌘P but leaves Ctrl+P / Ctrl+K to the text field (line up / kill line)", () => {
