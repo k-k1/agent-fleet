@@ -436,7 +436,7 @@ for a in 'pipeline logs 42' 'pipeline --workspace w logs 42' '--json pipeline --
 done
 for a in 'pipeline list --workspace logs --repo r' 'pipeline --workspace logs list' 'pipeline view logs' \
   '--workspace w pipeline list' '--json pr list' '-cwork pr list' \
-  '-Rapp variable list' '-R app variable list' '-m=x pr list'; do
+  '-Rapp variable list' '-R app variable list' '-m=x pr decline 42'; do
   # shellcheck disable=SC2086 # one word per argument
   run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- $a
   hinted "$a" 503 "$e"
