@@ -9,8 +9,8 @@ import (
 
 func TestEntriesParse(t *testing.T) {
 	es := Entries()
-	if len(es) != 23 {
-		t.Fatalf("entries = %d, want 23 (9 agent CLIs, rtk and 13 image tools)", len(es))
+	if len(es) != 24 {
+		t.Fatalf("entries = %d, want 24 (10 agent CLIs, rtk and 13 image tools)", len(es))
 	}
 	claude, ok := Lookup("claude")
 	if !ok || claude.Arg != "CLAUDE_CODE_VERSION" || claude.Contract != "claude-tui-contract.yml" ||
@@ -22,6 +22,10 @@ func TestEntriesParse(t *testing.T) {
 	}
 	if g, ok := Lookup("grok"); !ok || g.Contract != "grok-contract.yml" || g.Dispatch != "manual" {
 		t.Fatalf("grok = %+v", g)
+	}
+	if pi, ok := Lookup("pi"); !ok || pi.Arg != "PI_VERSION" || pi.Locator != "@earendil-works/pi-coding-agent" ||
+		pi.Contract != "" || pi.Dispatch != "" {
+		t.Fatalf("pi preview should watch the npm pin without dispatching a release check: %+v", pi)
 	}
 	if rtk, _ := Lookup("rtk"); rtk.Contract != "" || rtk.Dispatch != "" {
 		t.Fatalf("rtk has no contract: %+v", rtk)

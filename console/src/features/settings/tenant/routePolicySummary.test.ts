@@ -105,22 +105,22 @@ describe("memberUse, on the CP's answers", () => {
   it.each([
     [
       "open",
-      "agy:Y:1/1: claude:Y:4/4: codex:Y:2/2: copilot:Y:1/1: cursor:Y:1/1: grok:Y:1/1: kiro:Y:1/1: lcpp:Y:2/2: muse:Y:2/2: opencode:Y:11/11:",
+      "agy:Y:1/1: claude:Y:4/4: codex:Y:2/2: copilot:Y:1/1: cursor:Y:1/1: grok:Y:1/1: kiro:Y:1/1: lcpp:Y:2/2: muse:Y:2/2: opencode:Y:11/11: pi:Y:1/1:",
       "agy:Y:1/1: claude:Y:1/1: codex:Y:2/2: cursor:Y:1/1: lcpp:Y:2/2: muse:Y:2/2: opencode:Y:10/10:",
     ],
     [
       "restricted",
-      "agy:N:0/1:tenant claude:Y:3/4:tenant codex:Y:1/2:tenant copilot:Y:1/1: cursor:N:0/1:tenant_cap+tenant grok:N:0/1:tenant_cap+tenant kiro:N:0/1:tenant lcpp:Y:2/2: muse:Y:1/2:tenant opencode:Y:7/11:ceiling+tenant_cap+tenant",
+      "agy:N:0/1:tenant claude:Y:3/4:tenant codex:Y:1/2:tenant copilot:Y:1/1: cursor:N:0/1:tenant_cap+tenant grok:N:0/1:tenant_cap+tenant kiro:N:0/1:tenant lcpp:Y:2/2: muse:Y:1/2:tenant opencode:Y:7/11:ceiling+tenant_cap+tenant pi:Y:1/1:",
       "agy:N:0/1:tenant claude:N:0/1:tenant codex:Y:1/2:tenant cursor:N:0/1:tenant_cap+tenant lcpp:Y:2/2: muse:Y:1/2:tenant opencode:Y:6/10:ceiling+tenant_cap+tenant",
     ],
     [
       "bedrockonly",
-      "agy:N:0/1:ceiling claude:Y:2/4:ceiling codex:N:0/2:ceiling copilot:N:0/1:ceiling cursor:N:0/1:ceiling grok:N:0/1:ceiling kiro:N:0/1:ceiling lcpp:N:0/2:ceiling muse:N:0/2:ceiling opencode:Y:1/11:ceiling",
+      "agy:N:0/1:ceiling claude:Y:2/4:ceiling codex:N:0/2:ceiling copilot:N:0/1:ceiling cursor:N:0/1:ceiling grok:N:0/1:ceiling kiro:N:0/1:ceiling lcpp:N:0/2:ceiling muse:N:0/2:ceiling opencode:Y:1/11:ceiling pi:N:0/1:ceiling",
       "agy:N:0/1:ceiling claude:N:0/1:ceiling codex:N:0/2:ceiling cursor:N:0/1:ceiling lcpp:N:0/2:ceiling muse:N:0/2:ceiling opencode:N:0/10:ceiling",
     ],
     [
       "nosubs",
-      "agy:N:0/1:deployment claude:Y:3/4:deployment codex:Y:1/2:deployment copilot:N:0/1:deployment cursor:N:0/1:deployment grok:N:0/1:deployment kiro:N:0/1:deployment lcpp:Y:2/2: muse:Y:1/2:deployment opencode:Y:8/11:deployment+tenant",
+      "agy:N:0/1:deployment claude:Y:3/4:deployment codex:Y:1/2:deployment copilot:N:0/1:deployment cursor:N:0/1:deployment grok:N:0/1:deployment kiro:N:0/1:deployment lcpp:Y:2/2: muse:Y:1/2:deployment opencode:Y:8/11:deployment+tenant pi:Y:1/1:",
       "agy:N:0/1:deployment claude:N:0/1:deployment codex:Y:1/2:deployment cursor:N:0/1:deployment lcpp:Y:2/2: muse:Y:1/2:deployment opencode:Y:7/10:deployment+tenant",
     ],
   ])("%s", (name, kinds, chat) => {
