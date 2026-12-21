@@ -101,23 +101,32 @@ permission granted earlier, so an administrator who turns posting off for good a
 
 ### 4. The member's grant is kept the way a registered MCP server's is
 
-Teams follows ADR 0119, with the tenant's confidential client:
+Teams takes ADR 0119's split for a tenant's confidential client: the Control Plane has the app's secret and the
+callback, the workspace has the tokens. The bridge is one of its own. The existing one asks for an MCP server's
+URL as the resource and drops the ID token, and Entra needs scopes and a check of who signed in.
 
-- The sign-in starts in the Console, at the directory's own endpoint, with PKCE and a single-use state. The
-  Control Plane owns the callback and requires the browser's session to be the member who started it.
+- The sign-in starts in the Console, at the directory's own endpoint, with PKCE, a nonce and a single-use state
+  bound to the member, the workspace and the app. The Control Plane owns the callback and requires the browser's
+  session to be the member who started it.
 - The Agent sends the code exchange, and later each renewal, through the Control Plane, which adds the client
-  secret. The tokens cross it and are neither stored nor logged there.
-- The grant is stored in the workspace's encrypted store. One renewal runs at a time, and the new refresh token
-  is stored before its access token is used. A refusal that needs the person shows as "sign in again".
+  secret. The bridge takes the tenant from the caller's membership, and the directory, client, endpoints and
+  Graph scopes from the tenant's app, never from the request. The tokens cross it and are neither stored nor
+  logged there.
+- The Control Plane checks the ID token (signature, issuer, audience, nonce, directory) and passes on only the
+  account's ids and name. The member confirms that account before the grant is used.
+- The grant is stored in the workspace's store, encrypted when the deployment has a key, as for every
+  connection. One renewal runs at a time, and the new refresh token is stored before its access token is used. A
+  refusal that needs the person shows as "sign in again".
 - The Agent calls Graph. No tool, prompt, CLI configuration or log carries the token.
 
-Settings and every card show the account that signed in, taken from the ID token, and never matched to the
-member by email address. Connecting another account replaces the grant.
+Settings and every card show the account, which is never matched to the member by email address. Connecting
+another account replaces the grant and closes the cards that wait on the old one. When posting is turned on
+later, a member whose grant cannot send is asked to reconnect.
 
 Disconnecting deletes the grant. Entra documents no way for an app to revoke one sign-in, so the guide says how
 to withdraw the consent there. When the app is removed or its client or directory id changes, or the member is
-removed, the Control Plane refuses to renew. An access token already issued works until it expires, 60 to 90
-minutes by default.
+removed, the Control Plane refuses to renew. An access token already issued works until it expires, commonly 60
+to 90 minutes.
 
 ### 5. The Agent posts, after the member approves in the Console
 
@@ -132,10 +141,13 @@ minutes by default.
   member (0113). An agent's bearer cannot answer.
 - **Every post needs a card,** in every permission mode and for every agent kind, because the Agent asks and not
   the CLI. The exception is a permission given beforehand (decision 8).
-- **One ending.** Approve, decline, closing the card, the time limit, a CLI that gave up or an Agent restart: the
-  first one wins, and only an approval sends.
-- **Unknown is never retried.** Graph documents no idempotency for these calls. When the outcome of a send is
-  not known, the agent and the member are told it may have been posted, with a link to look.
+- **One ending for a card.** Approve, decline, closing the card, the time limit, a CLI that gave up or an Agent
+  restart: the first one wins, and only an approval sends. The card holds the text, the destination and the
+  account. Before sending, the Agent checks that the same grant is still there and that posting is still on.
+- **One send.** An approval starts one request, without retries or redirects.
+- **Unknown is never retried.** Graph documents no idempotency for these calls. After a timeout, a reset or a
+  crash the post is "possibly posted", and never "declined". The agent is told, and so is the member by a
+  notification, also when the CLI is gone, with a link to look.
 - **Time.** The limit must fit each CLI's own limit for a stdio tool call. Codex's default is 300 s; the others
   are measured when this part is built.
 - **What is shown is what is sent.** The card shows the text as inert text, with hidden and direction-changing
@@ -143,15 +155,16 @@ minutes by default.
 
 ### 6. The audit names the act, not the text
 
-The Control Plane writes ADR 0146's row for each answer, with the team, channel and root ids added. For a post
-without a card it writes the row of decision 8. Neither carries message text, and notifications and logs do not
+The Control Plane writes ADR 0146's row for each answer, with the team, channel and root ids added. It records
+what the member chose, after the Agent took the answer; it does not prove that the message arrived, and a crash
+between the two can lose it. For a post without a card the row of decision 8 is written before the send. Neither carries message text, and notifications and logs do not
 either. Reads are not audited one by one, like the other built-ins.
 
 ### 7. The workspace needs `graph.microsoft.com`, and it is not opened by default
 
 That host also accepts file uploads, and the default allowlist leaves general upload endpoints to the
-administrator. The connection names the host when the egress gateway refuses it. The token exchange runs in the
-Control Plane, so the workspace does not need `login.microsoftonline.com`.
+administrator. A gateway that only logs lets it through; one that enforces needs the administrator to add it, and
+the connection then names the host. The token exchange and the ID token check run in the Control Plane, so the workspace does not need `login.microsoftonline.com`.
 
 ### 8. A member can permit a schedule's posts beforehand
 
@@ -161,7 +174,8 @@ run that reviews the project's commits and posts the review. For these a member 
 that fit it are sent without a card.
 
 **What it fixes.** Permissions are a tenant setting of their own, off by default. The member creates one in the
-Console for an approved schedule. A session has no operation that creates, widens or extends one.
+Console for an approved schedule, bound to the version shown, and sees the most it can post, from the schedule's
+frequency and the count per run. It belongs to the account connected then. A session has no operation that creates, widens or extends one.
 
 | Part | Choice |
 |---|---|
@@ -175,14 +189,23 @@ Reused sessions, the assistant and gated schedules come later if needed. An agen
 tell which session called and when its turn ended.
 
 **The Control Plane decides, the Agent sends.** The permission is stored with the schedule in the Control Plane,
-which is where the schedule is fired. Before each post without a card, the Agent claims it there, naming the run
-and the destination and never the text. In one transaction the Control Plane checks the permission, both tenant
-settings, the schedule and the run, counts the post, and writes the audit row. Only then does the Agent send, and
-it reports the outcome. A claim that cannot be confirmed is not sent.
+which is where the schedule is fired. Before each post without a card, the Agent claims it there, naming the run,
+an id it gave this post, and the destination, and never the text.
+
+- In one transaction the Control Plane checks the membership, the permission, both tenant settings, the schedule
+  and the run, counts the post, and writes the claim and the audit row. An edit, a pause and a stop take the same
+  lock. A permission has one claim open at a time.
+- The Agent sends only after a confirmed claim, once, and reports the outcome. Asking again with the same id
+  returns the recorded state: it neither counts nor allows a second send.
+- A claim without a report, because the Agent or the Control Plane stopped, is settled as unknown after a time
+  limit. That frees the place. A late report does not change a permission given since.
+- A reply under the permission's own posts needs a root the Agent reported as posted under it, in that channel.
+  The ids are kept as long as the permission. Giving a suspended one again keeps them; a new one starts with
+  none.
 
 **It follows what the member saw.** An edit to what the schedule runs, when, where or its gate suspends the
 permission, whoever makes the edit, until the member gives it again. Pausing, resuming or hiding the schedule
-does not. Approving a schedule that a session wrote (0021) does not approve posting.
+does not, but a pause closes the open run for posting. Approving a schedule that a session wrote (0021) does not approve posting.
 
 **Only the timed run opens it, once.**
 
@@ -200,11 +223,15 @@ does not. Approving a schedule that a session wrote (0021) does not approve post
 
 | Event | Effect |
 |---|---|
-| The member stops it, the schedule is deleted, the member disconnects or connects another account, or either tenant setting is turned off | The permission is deleted. Turning a setting on again does not bring it back |
-| Graph refuses for want of access, or the destination is gone | Suspended until the member gives it again |
+| The member stops it, the schedule is deleted, the member is removed, disconnects or connects another account, the tenant's app is removed or replaced, or either tenant setting is turned off | The permission is deleted. Turning a setting on again does not bring it back |
+| Graph refuses for want of access, the destination is gone, or the Control Plane's database is restored | Suspended until the member gives it again |
 | A send that ends as unknown | Counted and notified. A second one in a row suspends it, so that one network fault does not silence a monitor |
 
-**A silent run is visible.** The schedule's history shows what came of the posting: posted, possibly posted, not
+"In a row" counts claims settled as unknown, once each. A confirmed post or a refusal starts the count again; a run
+that sends nothing leaves it.
+
+**A silent run is visible.** The schedule's history is derived from the run and its claims, and shows what came of
+the posting: posted, possibly posted, not
 posted with the reason, or "nothing to post", which the agent states with a tool. A failed post stays visible
 beside a successful one. A run that ends without a post and without that statement is a failure. Every post,
 failure and unknown outcome files a notification. A request that does not fit gets the reason and no card.
@@ -213,10 +240,11 @@ failure and unknown outcome files a notification. A request that does not fit ge
 
 - **The card and the permission guard the tool, not the token.** Sessions run as the Agent's user and can read
   the key of the credential store. A process that sets out to can take the token and call Graph itself, without a
-  card, a count or an audit row, for anything the app was granted. The same holds for every grant 0119 keeps,
-  and for the confirmations of 0146. The normal path does not expose the token, so this takes a deliberate act,
+  card, a count or an audit row, for anything the token allows. A copied refresh token stays useful through the
+  bridge while the member, the app and the consent do, also after a disconnect. The other grants kept in the
+  workspace (0119) and the confirmations of 0146 share this weakness. The normal path does not expose the token, so this takes a deliberate act,
   which includes an agent following planted instructions. A tenant that cannot accept it leaves posting off and
-  does not grant the app `ChannelMessage.Send`; reading then remains.
+  makes sure in Entra that the app has no consent to send, also from earlier; reading then remains.
 - **A permission lets text out that nobody read first.** What an agent writes can be wrong, and what it read can
   steer it. An attacker writes part of an audit log, and anyone who can commit writes part of a review's input.
   They can try to have a finding left out, or a false one posted. A posted assessment is an addition to the
@@ -225,8 +253,9 @@ failure and unknown outcome files a notification. A request that does not fit ge
   and a report reaches everyone in the channel, secrets and personal data included. The setup screens say so.
 - **What a thread says is untrusted input.** A message can carry instructions aimed at the agent. The approval
   covers posts to Teams, not what the agent does elsewhere with what it read.
-- **A restored Control Plane database can bring back a permission** that was stopped after the backup. The guide
-  tells the operator to have them reviewed.
+- **A restored workspace can bring back a grant** the member had disconnected. The guide tells the operator. A
+  restored Control Plane database would do the same to a permission, so the restore steps suspend all of them
+  before the schedules run.
 
 ## Rejected
 
@@ -257,14 +286,18 @@ failure and unknown outcome files a notification. A request that does not fit ge
 ## Consequences
 
 - **Control Plane:** a fourth provider in the tenant's OAuth apps, with the directory id; the sign-in, callback
-  and token bridge; later the permissions, the opened runs, the origin of a fire and the schedule's run version.
+  and token bridge; later the permissions, the opened runs, the claims, the origin of a fire, the schedule's run
+  version, and the restore step, also in the bundled restore.
   Migrations are for both databases.
 - **Agent:** the grant, the Graph client, the stdio server, and a second way into the held-call list, which is
   written for the relay's HTTP calls today.
 - **Console:** the tenant's app form, the member's connection, and a card that shows a destination and a message
   rather than a table of arguments; later the permissions.
 - **Order:** sign-in, reading, posting with a card, then permissions, each a change of its own.
-- **Verification:** development runs against a fake Graph server. The live check needs a Microsoft 365 tenant with
+- **Verification:** development runs against a fake Entra and Graph server. Before posting ships: a changed account
+  and a closed card against an approval, a caller that is gone, and a timeout after Graph took the post. Before
+  permissions ship: a lost answer to a claim, an Agent that stops after the send, a repeated fire of one due time,
+  a pause and resume, and a restore. The live check needs a Microsoft 365 tenant with
   Teams and an administrator, and a one-month business trial should be enough, once its terms and Teams licence
   are checked. It checks that the reply count matches Teams, that a reply lands under its root, and both scheduled
   uses, with a finding and without one.
