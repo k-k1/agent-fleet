@@ -28,7 +28,16 @@ import {
   type SessionFile,
 } from "./sessionFiles.ts";
 
-function FileChangeStripImpl({ session, files }: { session: string; files: SessionFile[] }) {
+function FileChangeStripImpl({
+  session,
+  files,
+  partial = false,
+}: {
+  session: string;
+  files: SessionFile[];
+  /** A turn's comparison is known to have left files out. */
+  partial?: boolean;
+}) {
   const tr = useT();
   const filesTick = useFilesStore((s) => s.tick);
   const [changes, setChanges] = useState<FsChange[]>([]);
@@ -43,7 +52,7 @@ function FileChangeStripImpl({ session, files }: { session: string; files: Sessi
   // or when they switch sessions. `newest` re-runs the load as soon as a new edit lands,
   // without adding a second timer that could show a different moment than the strip's own
   // list — the list itself rides the transcript poll.
-  const newest = files.length ? files[0].lastIdx + ":" + files.length : "";
+  const newest = files.length ? files[0].lastIdx + ":" + files[0].lastTs + ":" + files.length : "";
   useRetryLoad(
     async (signal) => {
       try {
@@ -172,6 +181,11 @@ function FileChangeStripImpl({ session, files }: { session: string; files: Sessi
                       <Icon name="tools" />
                     </span>
                   )}
+                  {r.compared && (
+                    <span className="mfl-sub muted" title={tr("mirror.files.compared_hint")}>
+                      <Icon name="git-compare" />
+                    </span>
+                  )}
                   {/* Always rendered, even with nothing in it: this span carries the
                       margin-left:auto that pushes the badge to the right edge. Making it
                       conditional moved the badge of every count-less row (a delete, or a
@@ -186,6 +200,13 @@ function FileChangeStripImpl({ session, files }: { session: string; files: Sessi
             );
           })}
         </ul>
+        {/* Written out, not only on each row's tooltip: a touch screen shows no tooltip. */}
+        {rows.some((r) => r.compared) && (
+          <p className="mfl-note muted">
+            <Icon name="git-compare" /> {tr("mirror.files.compared_hint")}
+          </p>
+        )}
+        {partial && <p className="mfl-note muted">{tr("mirror.files.partial")}</p>}
       </DisclosureContent>
     </section>
   );
@@ -193,8 +214,8 @@ function FileChangeStripImpl({ session, files }: { session: string; files: Sessi
 
 /**
  * Memoized: the strip is a row per file a session touched (dozens on a long one) and it hangs in
- * the mirror, which re-renders on every keystroke in the composer. Both props are stable while
- * nothing moves — `files` is only replaced when the poll actually brings a new aggregate
+ * the mirror, which re-renders on every keystroke in the composer. The props are stable while
+ * nothing moves (`partial` is a boolean) — `files` is only replaced when the poll actually brings a new aggregate
  * (aggSame, session_transcript_agg.go), so the default shallow comparison is enough.
  */
 export const FileChangeStrip = memo(FileChangeStripImpl);

@@ -2,7 +2,8 @@
 // agent edited, joined with the working tree's current git state.
 //
 // Two sources, deliberately:
-//   - the population comes from the transcript (`files` on GET /sessions/{name}/messages),
+//   - the population comes from the transcript (plus, for codex Managed, what the Agent found by
+//     comparing the working copy across each turn: `compared`) (`files` on GET /sessions/{name}/messages),
 //     which is the only thing that knows the session axis. It is aggregated over the
 //     WHOLE transcript server-side — the turns the mirror holds are a tail window, so
 //     anything counted here would undercount and then grow as the reader scrolls up.
@@ -37,6 +38,9 @@ export interface SessionFile {
   // "memory" is a file an agent memory root versions.
   scope?: "workdir" | "other-repo" | "memory";
   memoryKind?: string; // whose memory a "memory" row is ("claude" | "codex")
+  // No edit call names it: only a comparison of the working copy across a turn does, so it may be
+  // somebody else's concurrent edit. Say so wherever the row is shown.
+  compared?: boolean;
 }
 
 /** One working-tree change from GET /fs/changes. */

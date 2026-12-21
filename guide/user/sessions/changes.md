@@ -36,6 +36,16 @@ Each entry displays a badge indicating the file's status.
 - A file in another working copy shows that working copy's name and is not part of this session's working-copy diff.
 - Files edited only by a subagent carry an indicator marking that fact.
 
+## Files changed by a shell command
+
+For Codex sessions in Managed execution, the list also includes files that a shell command, a script or a generator changed, even when the agent never named them and even when it committed them in the same turn. Agent Fleet finds them by comparing the working copy before and after each turn.
+
+- These files carry a comparison icon in the list. In the conversation they appear below the answer, after **"Also changed in the working copy during this turn (may include other edits)"**.
+- **The comparison covers the whole working copy, not only the agent.** If you or another session edit a file there while the turn runs, that file can appear too. Start sessions in their own worktree to keep them apart.
+- Files that only a pull, merge or rebase brought in are not listed. Neither are ignored files, files in submodules, and edits undone before the turn ended.
+- **"Some changed files may be missing from this list"** appears when a turn changed too many files to list, or when Git could not tell which commits the turn made.
+- A turn that was not compared shows only the files the agent named. This applies to turns from before this feature, to a folder that is not a Git repository, to a working copy too large to compare quickly, and to a turn whose end was not observed. A forked session does not take over the comparisons of the session it came from.
+
 ## Related
 
 - [Reply to a session](reply.md): using the chat view

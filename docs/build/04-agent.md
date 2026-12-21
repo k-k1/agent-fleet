@@ -950,6 +950,12 @@ branches on the display locale when **a person reads what it produces**.
   (`GET /sessions/{name}/messages`, [decisions/0009](../decisions/0009-transcript-paging.md)).
 - Each kind has a reader for its own storage format, and they all normalise to a common
   turn shape. **The parsers are deliberately not merged.**
+- **The files a turn changed** come from the edit calls in the transcript
+  (`transcript.FileEditsInTurn`). The Managed codex driver also compares the working copy across
+  each turn (`internal/turnchange`), because a codex rollout does not name what a shell command
+  wrote; `internal/sessionx/session_turnchanges.go` joins the two
+  ([decisions/0049](../decisions/0049-session-changed-files.md)). `AF_CODEX_TURN_CHANGES=0` in the
+  agent's environment turns the comparison off.
 - Usage per kind has its own source:
   - `GET /claude/usage` and `/codex/usage`: the CLIs' local records, plus claude's
     captured status line;

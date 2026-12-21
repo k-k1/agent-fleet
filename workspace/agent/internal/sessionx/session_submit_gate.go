@@ -294,8 +294,12 @@ func eraseComposer(g agents.SubmitGate, pane, text, held string, by time.Time) (
 
 // nudgeDraft is a launch prompt's second Enter for a kind with a submit gate: pressed only while
 // the composer of the same launch still shows the prompt, so that it reaches no dialog, no turn
-// and nobody else's text, and under the terminal lock.
-func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint64) {
+// and nobody else's text, and under the terminal lock. taken (nil for a kind whose source cannot
+// tell) reports that the kind's own source already holds this very prompt: a composer that shows
+// the same text again is then somebody's later paste, not the prompt the Enter swallowed. It is
+// asked last, after the screen, and only a positive answer holds the Enter back: when in doubt the
+// nudge is pressed, as it always was.
+func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint64, taken func() bool) {
 	unlock, err := lockSend(name)
 	if err != nil {
 		return
@@ -310,7 +314,7 @@ func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint6
 	if !ok || g.TurnRunning(s) || g.SubmitHeld(s) || stopAsked(name, mark) {
 		return
 	}
-	if draft, read := g.ComposerDraft(s); read && g.OwnDraft(text, draft) {
+	if draft, read := g.ComposerDraft(s); read && g.OwnDraft(text, draft) && (taken == nil || !taken()) {
 		_ = pressKeys(pane, keyTimeout, "Enter")
 	}
 }

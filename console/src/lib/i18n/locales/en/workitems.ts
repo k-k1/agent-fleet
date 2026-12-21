@@ -58,6 +58,7 @@ export const workitems: Record<keyof typeof jaWorkitems, string> = {
   "wi.report_note_ph": "What you did, in one line",
   "wi.report_body": "Comment body",
   "wi.report_hint": "Posted exactly as written. af fills in the branch and the changed files only and does not generate a summary.",
+  "wi.report_compared_hint": "Some files were found by comparing the working copy across a turn, and can include edits made by you or another session. Check the list before posting.",
   "wi.report_loading_files": "Loading the changed files…",
   "wi.report_post": "Post",
   "wi.report_posting": "Posting…",

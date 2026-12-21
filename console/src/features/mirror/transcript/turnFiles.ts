@@ -6,7 +6,7 @@
 // traces, and edits to one file spread over several calls looked like several things.
 //
 // Folded per file so a turn that rewrites one file five times shows one chip.
-import type { Part } from "./types.ts";
+import type { Group, Part, TurnChange } from "./types.ts";
 
 export interface TurnFile {
   file: string; // the path as the agent wrote it (display + the diff pane's title)
@@ -50,3 +50,54 @@ export const chipPart = (f: TurnFile): Part => ({
   file: f.file,
   edits: f.edits,
 });
+
+/** A file a turn changed that no edit call of it names (TurnChange). */
+export interface ComparedFile {
+  path: string; // browse-root relative, what the file view opens
+  name: string;
+  verb: string;
+}
+
+/**
+ * For each block, the turns whose TurnChange it shows: the last answer block holding a row of
+ * that turn. A prompt sent into a running turn splits it over several blocks, and the comparison
+ * is of the whole turn. Joined into one string, so that a memoized block sees it unchanged.
+ */
+export function changedTurnsByBlock(groups: Group[], changes: ReadonlyMap<string, TurnChange> | undefined): Map<number, string> {
+  const out = new Map<number, string>();
+  if (!changes?.size) return out;
+  const placed = new Set<string>();
+  for (let i = groups.length - 1; i >= 0; i--) {
+    if (groups[i].role === "user" || groups[i].compact) continue;
+    const mine = (groups[i].anchors || []).filter((a) => changes.has(a) && !placed.has(a));
+    for (const a of mine) placed.add(a);
+    if (mine.length) out.set(i, mine.join(" "));
+  }
+  return out;
+}
+
+/**
+ * The files to show for those turns, each once. The Agent leaves out what the SAME turn's edits
+ * name; a block can hold two turns, so what its own chips already show is left out here too.
+ */
+export function comparedFiles(changes: TurnChange[], edited: TurnFile[], cwd: string): ComparedFile[] {
+  const named = edited.map((f) => (f.file.startsWith("/") ? f.file : cwd + "/" + f.file));
+  const byPath = new Map<string, ComparedFile>();
+  for (const c of changes)
+    for (const f of c.files || []) {
+      if (named.some((n) => n === f.path || n.endsWith("/" + f.path))) continue;
+      byPath.set(f.path, { path: f.path, name: baseName(f.path), verb: f.verb });
+    }
+  return [...byPath.values()];
+}
+
+/**
+ * The well-formed entries of a `turnChanges` payload, or `prev` itself when they say the same:
+ * every block reads them through caps, so a new array repaints the whole transcript.
+ */
+export function nextTurnChanges(prev: TurnChange[], v: unknown): TurnChange[] {
+  const next = (Array.isArray(v) ? v : []).filter(
+    (c): c is TurnChange => !!c && typeof c === "object" && typeof (c as TurnChange).turn === "string",
+  );
+  return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+}

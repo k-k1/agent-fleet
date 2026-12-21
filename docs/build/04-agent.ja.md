@@ -779,6 +779,12 @@ tmux 3.5a で実測: 素の OSC も tmux のパススルー包み（`ESC P tmux;
   [decisions/0009](../decisions/0009-transcript-paging.ja.md)）。
 - kind ごとに自分の保存形式を読むリーダーがあり、どれも共通のターン形に揃える。**パーサは意図して
   統合しない。**
+- **ターンが変えたファイル**は、転写の編集呼び出しから取る（`transcript.FileEditsInTurn`）。codex の
+  rollout はシェルコマンドが書いたファイルの名前を残さないので、マネージドの codex ドライバは
+  ターンの前後で作業コピーも比べる（`internal/turnchange`）。両者は
+  `internal/sessionx/session_turnchanges.go` で合わせる
+  （[decisions/0049](../decisions/0049-session-changed-files.ja.md)）。Agent の環境変数
+  `AF_CODEX_TURN_CHANGES=0` で比較を止められる。
 - 使用量の出どころは kind ごとに違う。
   - `GET /claude/usage` と `/codex/usage`: CLI のローカル記録と、claude は捕捉したステータスライン
   - `/copilot/usage`: GitHub の API

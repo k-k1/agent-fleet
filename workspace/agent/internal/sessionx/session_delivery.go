@@ -479,8 +479,8 @@ var initialSourceWindow = 15 * time.Second
 
 // initialPromptReader returns the read that settles a create's initial prompt from the kind's own
 // source, for a kind that has no conversation log to diff (deliveryBaseline): the prompt's text in
-// the source (opencode's store, codex's rollout) or the input's own line after the mark taken
-// before typing (copilot). It is nil when there is nothing to read: a kind without one, or a slash
+// the source (opencode's store, codex's rollout, copilot's events.jsonl) or the input's own line
+// after the mark taken before typing. It is nil when there is nothing to read: a kind without one, or a slash
 // command, which starts no turn and leaves nothing to find. The read returns true once the source
 // shows the prompt; false is "cannot tell" as much as "not seen", so the caller settles unknown
 // then, never failed: typing succeeded and a later turn may still show.
@@ -518,6 +518,24 @@ func initialSourceRead(t agents.LiveStateTraits, m session.Meta, pre turnMarkBas
 		return func() (bool, bool) { return t.InputSeen(m, pre.mark) }
 	}
 	return nil
+}
+
+// initialPromptTaken is the one-shot read of a launch prompt's own text in the kind's source, for the
+// launch nudge: nil for a kind that has none (its nudge then rests on the composer alone). Only the
+// text-matching read (InitialPromptSeen) counts: InputSeen is any user line after the mark, which a
+// member's later input is as well, so it must not hold a nudge back.
+func initialPromptTaken(m session.Meta, metaOK bool, typedAt time.Time, prompt string) func() bool {
+	if !metaOK || typedAt.IsZero() || prompt == "" || slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
+		return nil
+	}
+	read := liveStateTraits(m.Kind).InitialPromptSeen
+	if read == nil {
+		return nil
+	}
+	return func() bool {
+		seen, _ := read(m, typedAt, prompt)
+		return seen
+	}
 }
 
 // awaitInitialPromptInSource polls the source for up to initialSourceWindow.

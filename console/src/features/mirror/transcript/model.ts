@@ -402,6 +402,7 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
       last.origins.push(...originsOf(t, parts));
       last.partTs?.push(...parts.map(() => t.ts));
       last.folded++;
+      if (t.anchorId && !last.anchors?.includes(t.anchorId)) last.anchors = [...(last.anchors || []), t.anchorId];
       if (typeof t.idx === "number") last.endIdx = t.idx; // the block's last row (useStableBlockIds)
       if (typeof t.idx === "number" && !t.pending && !t.queued) last.lastRow = t.idx;
       // Once two or more rows are folded, the block's text is a string that depends on how
@@ -448,6 +449,7 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
         lastRow: t.pending || t.queued ? undefined : t.idx,
         firstIdx: t.idx,
         anchorId: t.anchorId,
+        anchors: t.anchorId ? [t.anchorId] : undefined,
         origins: originsOf(t, parts),
         partTs: parts.map(() => t.ts),
         bodyRoot: turnKey(t) ? markRootKey(turnKey(t), BODY_PART) : "",
