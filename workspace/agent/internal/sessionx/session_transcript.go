@@ -487,16 +487,31 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 				}
 			}
 		}
-		if files := sessionFileTouches(meta.Name, meta.Dir, path, head, total, stable,
+		var lastIdx map[string]int
+		if len(td.TurnChanges) > 0 {
+			lastIdx = lastTurnIdx(all)
+		}
+		files, turnChanges := sessionFilesWithChanges(meta.Name, meta.Dir, path, head, total, stable,
 			func(from, to int) []transcript.FileEdit {
 				var out []transcript.FileEdit
 				for i := from; i < to; i++ {
 					out = append(out, transcript.FileEditsInTurn(all[i])...)
 				}
 				return out
-			},
-		); len(files) > 0 {
+			}, td.TurnChanges, lastIdx)
+		if len(files) > 0 {
 			resp["files"] = files
+		}
+		if len(turnChanges) > 0 {
+			sig := aggDigest(td.Tasks, files, turnChanges)
+			resp["aggSig"] = sig
+			if aggHeldIsCurrent(r, reset, sig) {
+				resp["aggSame"] = true
+				delete(resp, "tasks")
+				delete(resp, "files")
+			} else {
+				resp["turnChanges"] = turnChanges
+			}
 		}
 	}
 	// A currently-awaiting agent question (codex request_user_input / opencode question

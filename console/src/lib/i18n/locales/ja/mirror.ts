@@ -204,6 +204,12 @@ export const mirror = {
   "mirror.files.sort_to_recent": "新しい順に並べ替える",
   "mirror.files.open_scm": "ソース管理を開く",
   "mirror.files.sidechain": "サブエージェントだけが編集しました",
+  "mirror.files.compared_hint":
+    "エージェントがファイル名を示さなかったため、ターンの前後で作業ディレクトリを比べて見つけたファイルです。ターン中に自分や別のセッションが行った編集も含まれることがあります",
+  "mirror.files.compared_short": "作業ディレクトリの比較で検出",
+  "mirror.files.turn_compared": "ほかにこのターン中に作業ディレクトリで変わったファイル（ほかの編集を含む場合があります）:",
+  "mirror.files.turn_more": "ほか {count} 件",
+  "mirror.files.partial": "変更されたファイルの一部がこの一覧に出ていない可能性があります",
   "mirror.attach_file": "ファイルを添付（ドラッグ&ドロップも可）",
   "mirror.ph_plan_wait": "プラン承認待ち：上のカードで承認 / 却下してください",
   "mirror.ph_perm_wait": "許可待ち：上のカードで応答してください",

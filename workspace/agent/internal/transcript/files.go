@@ -1,5 +1,7 @@
 package transcript
 
+import "time"
+
 // Vocabulary and helpers shared by the "files this session changed" list (docs/log/68).
 //
 // The population comes from the transcript — the record that an agent called an edit
@@ -24,6 +26,26 @@ type FileEdit struct {
 	Idx       int    // transcript index of the line/turn this call sits in
 	TS        string // RFC3339 of that line/turn ("" if the transcript has none)
 	Sidechain bool   // the call happened inside a subagent sidechain
+	// Turn is the agent's own turn id (Turn.AnchorID), what a TurnChange is matched on.
+	Turn string
+}
+
+// TurnChange is what one turn left changed in its working copy, for a kind that compares the
+// copy at the two ends of a turn because its transcript does not name every file it writes
+// (internal/turnchange). It is an account of the working copy: an edit something else made there
+// during the turn is in it, and whatever shows one has to say so.
+type TurnChange struct {
+	Turn    string    // the agent's own turn id (Turn.AnchorID)
+	Root    string    // the working copy's top directory, symlinks resolved
+	EndedAt time.Time // when the turn's end was compared
+	Files   []TurnChangeFile
+	Partial bool // the comparison knows it left paths out
+}
+
+// TurnChangeFile is one file of a TurnChange.
+type TurnChangeFile struct {
+	Path string // relative to TurnChange.Root, slash-separated
+	Verb string // "edit" | "add" | "delete"
 }
 
 // FileTouch is one FILE, folded over the whole session (docs/log/68 §68.8.1). JSON tags are
@@ -49,6 +71,9 @@ type FileTouch struct {
 	// MemoryKind names whose memory a FileScopeMemory row is ("claude" | "codex"), so the
 	// Console can badge it as that agent's memory rather than a stray edit outside ~/repos.
 	MemoryKind string `json:"memoryKind,omitempty"`
+	// Compared marks a file no edit call names: only a TurnChange does, so it may be somebody
+	// else's concurrent edit.
+	Compared bool `json:"compared,omitempty"`
 }
 
 // Where a touched file sits relative to the session. "" makes no claim: the session's own
@@ -176,7 +201,7 @@ func FileEditsInTurn(t Turn) []FileEdit {
 		out = append(out, FileEdit{
 			Path: p.File, Cwd: t.Cwd, Verb: EditVerb(p.Verb, p.Edits),
 			Added: added, Removed: removed,
-			Idx: t.Idx, TS: t.TS, Sidechain: t.Sidechain,
+			Idx: t.Idx, TS: t.TS, Sidechain: t.Sidechain, Turn: t.AnchorID,
 		})
 	}
 	return out

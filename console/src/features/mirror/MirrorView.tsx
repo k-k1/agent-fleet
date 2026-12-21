@@ -188,7 +188,7 @@ function MirrorViewBody({
   const st = useMirrorState({ session, sessionMeta, settings });
   const {
     turns, pendingSends, applyEchoes, loaded, handoffs, updateHandoff, termState, compactProg, retry, status, bgBusy,
-    bgBusyReason, finalizing, busy, tasks, files, queuedPrompts, pendingPeers, cloudRuns, queueShown, discardView, alive,
+    bgBusyReason, finalizing, busy, tasks, files, turnChanges, queuedPrompts, pendingPeers, cloudRuns, queueShown, discardView, alive,
     dirGone, pending, liveText, pendingPlan, pendingPerm, pendingApproval, carried, restoredAt, mode, agentCtx,
     suggestedTitle, titleActing, setManagedSettingsOpen, managedSettings, setForkAtTarget, draft, setDraft,
     dragging, setHistIdx, hasMore, loadingOlder, topSentinelRef, statusRef, tickRef, inputRef,
@@ -496,6 +496,8 @@ function MirrorViewBody({
     };
   }, [placedRuns]);
 
+  const turnChangesById = useMemo(() => new Map(turnChanges.map((c) => [c.turn, c])), [turnChanges]);
+
   const caps = useTranscriptCaps({
     session,
     sessionMeta,
@@ -514,6 +516,7 @@ function MirrorViewBody({
     toolCard,
     toolNote,
     workNote,
+    turnChanges: turnChangesById,
     maxSpend,
   });
 
@@ -619,7 +622,12 @@ function MirrorViewBody({
           previous session's ToDo strips (dev warns "two children with the same key", a
           production build is silent). Hence the prefixes. */}
       {tasks.length > 0 && <TaskChecklist key={"todo-" + session} tasks={tasks} session={session} />}
-      <FileChangeStrip key={"files-" + session} session={session} files={files} />
+      <FileChangeStrip
+        key={"files-" + session}
+        session={session}
+        files={files}
+        partial={turnChanges.some((c) => c.partial)}
+      />
       <MarkStrip key={"marks-" + session} marks={marks} storageKey={session} />
       <MirrorBanners
         isPlan={isPlan}

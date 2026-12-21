@@ -23,7 +23,8 @@ import { authResolved, footTime } from "../turnTime.ts";
 import { canBranchFrom } from "../forkAt.ts";
 import { foldParts, mcpViaOf, noticeKindOf, peerIntentOf, peerSenderOf, spawnParentOf, spendOf, splitSessionEnvelope } from "./model.ts";
 import { paintTurnMarks } from "./markPaint.ts";
-import { chipPart, turnFiles } from "./turnFiles.ts";
+import { chipPart, comparedFiles, turnFiles } from "./turnFiles.ts";
+import { ComparedFiles } from "./ComparedFiles.tsx";
 import type { Group, Part } from "./types.ts";
 import type { TranscriptCaps } from "./capabilities.ts";
 import {
@@ -64,6 +65,7 @@ function TranscriptTurnImpl({
   defaultWorkOpen,
   settled = foldWork,
   autoTranslate = false,
+  changedTurns,
 }: {
   turn: Group;
   caps: TranscriptCaps;
@@ -73,6 +75,8 @@ function TranscriptTurnImpl({
    *  exchange unfolded (TranscriptView turnWorking). What translation waits for. */
   settled?: boolean;
   autoTranslate?: boolean;
+  /** Turn ids whose caps.turnChanges entry this block shows (changedTurnsByBlock). */
+  changedTurns?: string;
 }) {
   // This component is memoised on its props, so a region format / time zone change (which alters
   // no prop) would leave every existing turn's time stale. useT also subscribes to that revision.
@@ -138,6 +142,7 @@ function TranscriptTurnImpl({
   }
   const workOpen = work.current.open;
   const edited = isUser ? [] : turnFiles(turn.parts);
+  const changed = changedTurns ? changedTurns.split(" ").flatMap((id) => caps.turnChanges?.get(id) ?? []) : [];
   // Peer origin (docs/log/58 / ADR 0041): ANOTHER SESSION typed into this one. Neither the
   // user nor the operator sent it, and this badge is its ONLY visualisation — the
   // sender's name exists nowhere else on this side except the server-built envelope
@@ -742,6 +747,14 @@ function TranscriptTurnImpl({
             </button>
           ))}
         </div>
+      )}
+      {!isUser && caps.openFile && changed.length > 0 && (
+        <ComparedFiles
+          key={workId}
+          files={comparedFiles(changed, edited, turn.cwd)}
+          partial={changed.some((c) => c.partial)}
+          onOpen={caps.openFile}
+        />
       )}
       <div className="mirror-turn-foot">
         {/* The block's END: when this reply landed, not when the agent started working on

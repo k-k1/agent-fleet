@@ -15,6 +15,7 @@ import { emptyDiscardNotices } from "../stopQueue.ts";
 import type { Turn } from "../transcript/types.ts";
 import { isPendingApproval } from "../transcript/types.ts";
 import { mergeTurns } from "../transcript/model.ts";
+import { nextTurnChanges } from "../transcript/turnFiles.ts";
 import { parsePendingPeers } from "./PendingPeersNotice.tsx";
 import { parseBackgroundShells } from "./BackgroundShellsPanel.tsx";
 import { parseWatches, sameWatches } from "./WatchesPanel.tsx";
@@ -55,7 +56,7 @@ export function useTranscriptPoll({
   const {
     setTurns, setStateSession, echoKey, applyEchoes, setLoaded, setTermState,
     setCompactProg, setRetry, setStatus, setBgBusy, setBgBusyReason, setBgShells, setWatches, setFinalizing, finalizingRef, wasWorkingRef,
-    setTasks, setFiles, setQueuedPrompts, setQueuedItems, setDiscards, setDiscardNotices, setPendingPeers, setCloudRuns,
+    setTasks, setFiles, setTurnChanges, setQueuedPrompts, setQueuedItems, setDiscards, setDiscardNotices, setPendingPeers, setCloudRuns,
     queueOpsRef, setAlive, setPending, setPendingText, liveOnRef, setLiveText, setPendingPlan, setPendingPlanToken, setPendingPerm,
     setPendingApproval, setCarried, setRestoredAt, setLogId, rejectedPlansRef, setMode, lastNonPlanMode, setAgentCtx,
     setSuggestedTitle, setTitleActing, setManagedSettingsOpen, setManagedSettings, setPasting, setLightbox,
@@ -97,6 +98,7 @@ export function useTranscriptPoll({
     wasWorkingRef.current = false;
     setTasks([]);
     setFiles([]);
+    setTurnChanges([]);
     setQueuedPrompts([]);
     setQueuedItems(null);
     setDiscards([]);
@@ -296,6 +298,7 @@ export function useTranscriptPoll({
             if (d.aggSame !== true) {
               setTasks(Array.isArray(d.tasks) ? d.tasks : []);
               setFiles(Array.isArray(d.files) ? d.files : []);
+              setTurnChanges((prev) => nextTurnChanges(prev, d.turnChanges));
             }
             setQueuedPrompts(Array.isArray(d.queuedPrompts) ? d.queuedPrompts : []);
             setQueuedItems(parseQueueItems(d.queuedItems));

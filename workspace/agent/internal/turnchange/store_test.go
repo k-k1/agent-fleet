@@ -198,3 +198,25 @@ func TestRemove(t *testing.T) {
 		t.Errorf("second Remove: %v", err)
 	}
 }
+
+// Turns answers every poll of the mirror from its last read, which must not outlive the log.
+func TestTurnsFollowsTheLog(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	r := newRepo(t)
+	for i, id := range []string{"t1", "t2"} {
+		begin(t, "slot", r, "thr", id)
+		finish(t, "slot", "thr", id)
+		if turns := turnsOf(t, "slot"); len(turns) != i+1 || turns[i].Turn != id {
+			t.Fatalf("after %s: %+v", id, turns)
+		}
+	}
+	if a, b := turnsOf(t, "slot"), turnsOf(t, "slot"); &a[0] != &b[0] {
+		t.Error("an unchanged log was parsed again")
+	}
+	if err := Remove("slot"); err != nil {
+		t.Fatal(err)
+	}
+	if turns := turnsOf(t, "slot"); len(turns) != 0 {
+		t.Errorf("after the removal: %+v", turns)
+	}
+}

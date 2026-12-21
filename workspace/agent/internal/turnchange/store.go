@@ -49,9 +49,18 @@ var openTurns = fstore.JSON[openTurn](paths.AgentStateDir, "turn-changes", ".ope
 func logPath(slot string) string { return filepath.Join(openTurns.Dir(), slot+".jsonl") }
 
 var (
-	mu          sync.Mutex // the files above and pausedUntil; never held while git runs
+	mu          sync.Mutex // the files above and the maps below; never held while git runs
 	pausedUntil = map[string]time.Time{}
+	// parsed is each slot's log as last read: the mirror asks for it on every poll.
+	parsed = map[string]parsedLog{}
 )
+
+// parsedLog is identified by the file's size and mtime. The log only grows or is removed.
+type parsedLog struct {
+	size  int64
+	mtime time.Time
+	turns []Turn
+}
 
 // Start is a baseline taken for a turn whose id is not known yet.
 type Start struct {
@@ -141,14 +150,22 @@ func appendTurn(slot string, t Turn) error {
 	return errors.Join(err, f.Close())
 }
 
-// Turns returns slot's finished turns, oldest first.
+// Turns returns slot's finished turns, oldest first. The slice is shared: read it only.
 func Turns(slot string) ([]Turn, error) {
 	mu.Lock()
-	b, err := os.ReadFile(logPath(slot))
-	mu.Unlock()
+	defer mu.Unlock()
+	fi, err := os.Stat(logPath(slot))
 	if errors.Is(err, os.ErrNotExist) {
+		delete(parsed, slot)
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if p, ok := parsed[slot]; ok && p.size == fi.Size() && p.mtime.Equal(fi.ModTime()) {
+		return p.turns, nil
+	}
+	b, err := os.ReadFile(logPath(slot))
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +183,7 @@ func Turns(slot string) ([]Turn, error) {
 			turns = append(turns, t)
 		}
 	}
+	parsed[slot] = parsedLog{size: fi.Size(), mtime: fi.ModTime(), turns: turns}
 	return turns, nil
 }
 
@@ -174,6 +192,7 @@ func Remove(slot string) error {
 	mu.Lock()
 	defer mu.Unlock()
 	delete(pausedUntil, slot)
+	delete(parsed, slot)
 	err := os.Remove(logPath(slot))
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
