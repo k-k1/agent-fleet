@@ -9,6 +9,7 @@ import { placeFixed } from "../../lib/placeFixed.ts";
 import { shellPlaceKey } from "../../lib/project.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
+import { useViewShown } from "../../lib/viewShown.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useFilesStore } from "../files/store.ts";
@@ -38,6 +39,7 @@ type RowMenu = { kind: "quick" | "actions"; opener: HTMLElement; point?: { x: nu
 export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickLaunch, onRename, onDelete }: SpaceRowProps) {
   const tr = useT();
   const toast = useToast();
+  const shown = useViewShown();
   const rowRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -49,8 +51,8 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
   const hasAgents = kinds.some((kind) => agentOf(kind).caps.runsInDir);
   const canChange = ctx.running && !!space;
   const canQuick = canChange && !launching && (kinds.length > 0 || usedUp.length > 0);
-  const quickOpen = menu?.kind === "quick" && canQuick;
-  const actionsOpen = menu?.kind === "actions";
+  const quickOpen = shown && menu?.kind === "quick" && canQuick;
+  const actionsOpen = shown && menu?.kind === "actions";
   const open = quickOpen || actionsOpen;
   const stillHere = () => !!rowRef.current && spacesOwner() === owner;
   const menuLabel = tr("pj.space_actions", { name: label });
@@ -69,11 +71,12 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
     placeFixed(el, x, y, rowRef.current?.closest<HTMLElement>(".app-rail"));
   });
   useLayoutEffect(() => {
-    if (menu?.kind === "quick" && !canQuick) {
-      if (document.activeElement === document.body) rowRef.current?.focus({ preventScroll: true });
+    // The rail can hide this row without unmounting it. Drop its portal and its open state.
+    if (menu && !open) {
+      if (shown && document.activeElement === document.body) rowRef.current?.focus({ preventScroll: true });
       setMenu(null);
     }
-  }, [menu, canQuick]);
+  }, [menu, open, shown]);
 
   const openLaunch = (kind?: string) => {
     if (!stillHere() || useWorkspaceStore.getState().state !== "running" || useSpaceHandoff.getState().offerId) return;

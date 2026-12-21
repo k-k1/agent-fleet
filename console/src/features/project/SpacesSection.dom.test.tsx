@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Session } from "../../types/session.ts";
+import { ViewShownContext } from "../../lib/viewShown.ts";
 
 const copyText = vi.fn(async (_value: string) => true);
 vi.mock("../../lib/clipboard.ts", () => ({ copyText: (value: string) => copyText(value) }));
@@ -53,6 +54,8 @@ const { useProjectFilter } = await import("./filter.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useLaunchSeed } = await import("../repos/store.ts");
 const { useFilesStore } = await import("../files/store.ts");
+const { getSettings, setSetting } = await import("../../lib/settings.ts");
+const { activeWorkingSet, setActiveWorkingSet } = await import("../../lib/workingSetsStore.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -69,12 +72,14 @@ const tick = () =>
     await new Promise((r) => setTimeout(r, 5));
   });
 
-async function render(): Promise<void> {
+async function render(shown = true): Promise<void> {
   await act(async () => {
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
-          <SpacesSection />
+          <ViewShownContext.Provider value={shown}>
+            <SpacesSection />
+          </ViewShownContext.Provider>
         </ConfirmProvider>
       </ToastProvider>,
     );
@@ -128,6 +133,8 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  setActiveWorkingSet("");
+  setSetting("workingSets", []);
   root = null;
   host.remove();
 });
@@ -299,6 +306,16 @@ describe("Spaces section", () => {
     expect(openChat).toHaveBeenCalledWith("created-session");
   });
 
+  it("keeps a quick-launched space session in the active working set", async () => {
+    setSetting("workingSets", [{ id: "report", name: "Report", repos: [], convs: [], sessions: ["s1"], schedules: [] }]);
+    setActiveWorkingSet("report");
+    useSessionsStore.setState({ sessions: [{ ...inSpace("s1", "q3-abcdef"), alive: false }] });
+    await render();
+    await openQuick();
+    await act(async () => item("Claude").click());
+    expect(activeWorkingSet(getSettings())?.sessions).toEqual(["s1", "created-session"]);
+  });
+
   it("opens the pinned form on the selected agent when the space is busy", async () => {
     useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
     const tick = useSessionsStore.getState().startTick;
@@ -346,6 +363,17 @@ describe("Spaces section", () => {
     expect(item("Delete this space")).toBeDefined();
     tenant = "other";
     await act(async () => useSpacesStore.getState().clear());
+    expect(item("Delete this space")).toBeUndefined();
+  });
+
+  it("closes the context menu when the Sessions view is hidden without unmounting", async () => {
+    useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
+    await render();
+    await openActions();
+    expect(item("Delete this space")).toBeDefined();
+    await render(false);
+    expect(item("Delete this space")).toBeUndefined();
+    await render();
     expect(item("Delete this space")).toBeUndefined();
   });
 

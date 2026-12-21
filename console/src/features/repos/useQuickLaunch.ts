@@ -7,6 +7,7 @@ import { agentOf } from "../../agents/registry.ts";
 import { resolveEffortChoice, resolveEffortOverride, writeRepoLast, resolveModel, resolveStartMode } from "../../lib/repoLast.ts";
 import { agentLaunchDefault, useSettings } from "../../lib/settings.ts";
 import { resolveQuickLaunchModel } from "../../lib/agentModels.ts";
+import { autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { openSessionTerminal, openSessionTerminalSplit, openSessionChat, openSessionChatSplit } from "../sessions/open.ts";
 import { quickLaunchRoute } from "../../agents/launchAccess.ts";
@@ -96,7 +97,9 @@ export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
       toast(tr("rp.launch_failed", { err: errDetail(res.error) }));
       return;
     }
-    writeRepoLast(repo, kind, hasModel ? model : undefined, effortChoice, startMode);
+    // Space sessions have no repository membership to inherit.
+    if (space) autoAddToActiveWorkingSet("sessions", res.name);
+    else writeRepoLast(repo, kind, hasModel ? model : undefined, effortChoice, startMode);
     void refreshSessions();
     const chat = agentOf(kind).caps.chat;
     (chat
