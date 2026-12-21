@@ -542,7 +542,7 @@ func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	register := func(id string) {
+	stageRegistration := func(id string) string {
 		t.Helper()
 		stage := t.TempDir()
 		body, err := json.Marshal(map[string]any{"openai": map[string]any{
@@ -555,7 +555,11 @@ func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(stage, "auth.json"), body, 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := publishPiLogin(t.Context(), stage, os.Rename); err != nil {
+		return stage
+	}
+	register := func(id string) {
+		t.Helper()
+		if err := publishPiLogin(t.Context(), stageRegistration(id), os.Rename); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -595,7 +599,75 @@ func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	register("second-registration")
+	active, err := activePiRegistrationDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(active, "auth.json")
+	credential, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The native refresh rewrites auth.json inside its own lock. The Agent
+	// can observe that file between truncate and write, including at boot.
+	if err := os.WriteFile(authPath, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cold, err := readChatGPTRegistration(root); err != nil || cold.bound != first {
+		t.Fatalf("reload during native refresh: %+v, %v", cold.bound, err)
+	}
+	if ref := a.RouteHeld(meta); ref != nil {
+		t.Fatalf("the route monitor treated a refresh as revocation: %v", ref)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "while tokens refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	if err := os.WriteFile(authPath, credential, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stage := stageRegistration("second-registration")
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	published := make(chan error, 1)
+	go func() {
+		published <- publishPiLogin(t.Context(), stage, func(from, to string) error {
+			close(entered)
+			<-release
+			return os.Rename(from, to)
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replacement did not reach the filesystem")
+	}
+	checked := make(chan error, 1)
+	go func() {
+		if ref := a.RouteHeld(meta); ref != nil {
+			checked <- ref
+			return
+		}
+		if err := h.Send(agents.TurnInput{ClientMessageID: "during-replacement", Prompt: "kept while the login changes"}); err != nil {
+			checked <- err
+			return
+		}
+		_, err := h.RemoveQueued("during-replacement")
+		checked <- err
+	}()
+	select {
+	case err := <-checked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a blocked rename delayed the route monitor or queue cancellation")
+	}
+	unblock()
+	if err := <-published; err != nil {
+		t.Fatal(err)
+	}
 	if err := h.Send(agents.TurnInput{Prompt: "must stay out of the old conversation"}); err == nil {
 		t.Fatal("a live session accepted a prompt on a different registration")
 	}
@@ -613,7 +685,7 @@ func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
 		t.Fatal("the subscription route resolved without a registration")
 	}
 	usage = a.UsageTurns(meta)
-	if len(usage) != 6 || usage[1].Connection != first.Connection {
+	if len(usage) != 9 || usage[1].Connection != first.Connection {
 		t.Fatalf("registration change affected earlier usage: %+v", usage)
 	}
 }

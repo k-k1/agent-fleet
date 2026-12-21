@@ -260,10 +260,10 @@ func TestPiChatGPTLoginPublishDoesNotBlockPolicy(t *testing.T) {
 	}
 	stage := makePiStagedCredential(t)
 	go func() {
-		published <- publishPiLogin(context.Background(), stage, func(string, string) error {
+		published <- publishPiLogin(context.Background(), stage, func(from, to string) error {
 			close(started)
 			<-release
-			return nil
+			return os.Rename(from, to)
 		})
 	}()
 	select {
@@ -303,7 +303,8 @@ func TestPiChatGPTLoginPublishDoesNotBlockPolicy(t *testing.T) {
 func makePiStagedCredential(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{}"), 0600); err != nil {
+	const credential = `{"openai":{"type":"oauth","clientId":"staged-registration","access":"fixture-access","refresh":"fixture-refresh","expires":1,"scopes":["chatgpt.tokens.use.direct"]}}`
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(credential), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return dir

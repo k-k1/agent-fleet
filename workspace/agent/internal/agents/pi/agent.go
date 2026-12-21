@@ -359,6 +359,15 @@ func (agentImpl) RouteHeld(m session.Meta) *agents.RouteRefusal {
 	if m.Route == nil {
 		return nil
 	}
+	if m.Route.Route == routes.RouteChatGPTSubscription {
+		chatGPTCurrent.RLock()
+		defer chatGPTCurrent.RUnlock()
+		if chatGPTCurrent.root != loginRoot() || chatGPTCurrent.changed != nil {
+			return nil // A cold or staged state has no confirmed revocation to report.
+		}
+		_, ref := checkChatGPTRouteLocked(*m.Route, m.Model)
+		return ref
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return (agentImpl{}).CheckRoute(ctx, *m.Route, m.Model)

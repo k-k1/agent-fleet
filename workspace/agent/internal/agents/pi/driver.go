@@ -123,6 +123,10 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 		return errors.New("Pi session is stopping")
 	}
 	if ref != nil {
+		if ref.Status == http.StatusServiceUnavailable {
+			h.mu.Unlock()
+			return ref
+		}
 		child := h.revokeLocked()
 		h.mu.Unlock()
 		stopRevoked(child)
@@ -153,8 +157,12 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 		return err
 	}
 	if config.ChatGPT != nil {
-		if ref := registrationStillHeld(ctx, config.ChatGPT.authFile, *m.Route, m.Model); ref != nil {
+		current, ref := checkChatGPTRoute(ctx, *m.Route, m.Model)
+		if ref != nil {
 			return errors.Join(ref, child.stop())
+		}
+		if current.authFile != child.authFile {
+			return errors.Join(errors.New("Pi's ChatGPT registration changed during launch"), child.stop())
 		}
 	}
 	h.mu.Lock()
@@ -259,14 +267,16 @@ func (h *threadHandle) availableLocked() bool {
 
 func (h *threadHandle) routeRefusal(ctx context.Context) *agents.RouteRefusal {
 	if h.meta.Route.Route == routes.RouteChatGPTSubscription {
-		return registrationStillHeld(ctx, h.child.authFile, *h.meta.Route, h.meta.Model)
+		chatGPTCurrent.RLock()
+		defer chatGPTCurrent.RUnlock()
+		return registrationRefusalLocked(h.child.authFile, *h.meta.Route, h.meta.Model)
 	}
 	_, _, ref := checkedKey(ctx, *h.meta.Route, h.meta.Model)
 	return ref
 }
 
-func registrationStillHeld(ctx context.Context, authFile string, sel agents.RouteSelection, model string) *agents.RouteRefusal {
-	r, ref := checkChatGPTRoute(ctx, sel, model)
+func registrationRefusalLocked(authFile string, sel agents.RouteSelection, model string) *agents.RouteRefusal {
+	r, ref := checkChatGPTRouteLocked(sel, model)
 	if ref != nil {
 		return ref
 	}
@@ -429,7 +439,13 @@ func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
 			}
 			return
 		}
-		if opened := routepolicy.Active().WhenGateOpens(); opened != nil {
+		opened := routepolicy.Active().WhenGateOpens()
+		if opened == nil && h.child.route.Route == routes.RouteChatGPTSubscription {
+			chatGPTCurrent.RLock()
+			opened = chatGPTCurrent.changed
+			chatGPTCurrent.RUnlock()
+		}
+		if opened != nil {
 			child := h.child
 			h.mu.Unlock()
 			lease.Release()
@@ -560,7 +576,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 		return agents.TurnFailed
 	}
 	if !attempted {
-		attempt.waitGate = errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded)
+		attempt.waitGate = errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded) || errors.Is(err, errChatGPTChanging)
 		if revoked || routepolicy.Cancelled(ctx) || errors.Is(err, routepolicy.ErrCancelled) {
 			stopRevoked(child)
 		}
@@ -612,18 +628,23 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 			return errors.New("Pi could not preserve the input before dispatch")
 		}
 		return routepolicy.Dispatch(lock, child.route.Route, func() error {
+			if child.route.Route == routes.RouteChatGPTSubscription {
+				chatGPTCurrent.RLock()
+				defer chatGPTCurrent.RUnlock()
+				if chatGPTCurrent.changed != nil {
+					return errChatGPTChanging
+				}
+				if ref := registrationRefusalLocked(child.authFile, child.route, h.meta.Model); ref != nil {
+					h.revokeLocked()
+					return ref
+				}
+			}
 			var err error
 			attempt.attempted, err = write()
 			return err
 		})
 	}
 	if child.route.Route == routes.RouteChatGPTSubscription {
-		loginStore.Lock()
-		defer loginStore.Unlock()
-		if ref := registrationStillHeld(lock, child.authFile, child.route, h.meta.Model); ref != nil {
-			h.revokeLocked()
-			return ref
-		}
 		return commit()
 	}
 	return secrets.Inspect(lock, func(data *secrets.Data) error {

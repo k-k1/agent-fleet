@@ -12,12 +12,20 @@ import (
 )
 
 func piLoginState(context.Context) ([]string, string, agents.LoginState) {
-	dir, err := activePiRegistrationDir(loginRoot())
+	root := loginRoot()
+	dir, err := activePiRegistrationDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "", agents.LoginAbsent
 	}
 	if err != nil {
 		return nil, "", agents.LoginUnknown
+	}
+	if dir != root {
+		login, err := readChatGPTRegistrationDir(dir)
+		if err != nil {
+			return nil, "", agents.LoginUnknown
+		}
+		return []string{routes.RouteChatGPTSubscription}, login.bound.Connection, agents.LoginPresent
 	}
 	id, err := readRegistration(dir)
 	if err != nil {
@@ -62,6 +70,8 @@ func clearPiLoginWith(admit func() bool, remove func(string) error) error {
 	if admit != nil && !admit() {
 		return agents.ErrCredentialChanged
 	}
+	finish := beginChatGPTChange(root)
+	defer func() { finish(readChatGPTRegistration(root)) }()
 	// Keep the active pointer until the credential has been removed. If storage
 	// fails or the Agent exits during removal, a retry can still find the directory.
 	if dir != "" && dir != root {

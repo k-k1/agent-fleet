@@ -203,6 +203,9 @@ A token refresh preserves the registration. The active login points to a
 registration-specific directory. A session resolves that directory when it starts and keeps
 its direct path across refreshes. Re-login switches the active pointer and retires the
 previous directory, so an existing child cannot follow the new credential.
+AF stores the validated binding alongside the login and keeps the active binding in memory.
+It pauses dispatch while a replacement or removal is being committed. Route monitoring and
+prompt dispatch can check the binding while Pi is rewriting its tokens or the login store is slow.
 A changed key or registration
 produces a visible refusal at start and resume, and the route guard sweep
 stops a running session. This applies when re-login issues a new registration

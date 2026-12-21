@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -479,6 +480,14 @@ func publishPiLogin(ctx context.Context, stage string, rename func(string, strin
 	defer loginStore.Unlock()
 	root := loginRoot()
 	old, _ := activePiRegistrationDir(root)
+	clientID, err := readRegistration(stage)
+	if err != nil {
+		return err
+	}
+	binding := credbind.Account(chatGPTLoginSlot, clientID)
+	if binding == "" {
+		return errors.New("Pi could not bind the ChatGPT registration")
+	}
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return err
@@ -498,6 +507,9 @@ func publishPiLogin(ctx context.Context, stage string, rename func(string, strin
 	if err := os.Rename(filepath.Join(stage, credential), filepath.Join(dir, credential)); err != nil {
 		return err
 	}
+	if err := os.WriteFile(filepath.Join(dir, registrationBindingFile), []byte(binding), 0600); err != nil {
+		return err
+	}
 	pointer := filepath.Join(stage, "active")
 	target := filepath.Join(filepath.Base(dir), credential)
 	if err := os.Symlink(target, pointer); err != nil {
@@ -506,16 +518,21 @@ func publishPiLogin(ctx context.Context, stage string, rename func(string, strin
 	if err := routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, nil); err != nil {
 		return err
 	}
+	finish := beginChatGPTChange(root)
 	path := filepath.Join(root, credential)
 	if err := rename(pointer, path); err != nil {
 		// A remote rename can commit and still lose its acknowledgment.
 		actual, readErr := os.Readlink(path)
 		if actual != target {
 			keep = readErr != nil && !errors.Is(readErr, os.ErrNotExist) && !errors.Is(readErr, syscall.EINVAL)
+			finish(readChatGPTRegistration(root))
 			return err
 		}
 	}
 	keep = true
+	finish(chatGPTRegistration{authFile: filepath.Join(dir, credential), bound: agents.RouteSelection{
+		Route: routes.RouteChatGPTSubscription, Connection: binding,
+	}}, nil)
 	if old != "" && old != root {
 		if err := os.RemoveAll(old); err != nil {
 			log.Print("pi: could not remove retired ChatGPT registration")
