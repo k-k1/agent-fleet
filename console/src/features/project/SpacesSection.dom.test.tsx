@@ -4,20 +4,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Session } from "../../types/session.ts";
+import type { LiveKinds } from "../../agents/launchAccess.ts";
 import { ViewShownContext } from "../../lib/viewShown.ts";
 
 const copyText = vi.fn(async (_value: string) => true);
 vi.mock("../../lib/clipboard.ts", () => ({ copyText: (value: string) => copyText(value) }));
 const openChat = vi.fn();
+const openTerminal = vi.fn();
 vi.mock("../sessions/open.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../sessions/open.ts")>(),
   openSessionChat: (name: string) => openChat(name),
+  openSessionTerminal: (name: string) => openTerminal(name),
 }));
+const liveKinds: LiveKinds = new Map([["claude", { kind: "claude" }], ["shell", { kind: "shell" }]]);
+let catalog: LiveKinds | null = liveKinds;
 vi.mock("../repos/useRepoRail.ts", () => ({
   useRepoRailContext: () => ({
     running: useWorkspaceStore((s) => s.state) === "running",
-    launchKinds: ["claude", "shell"],
-    access: { kinds: new Map([["claude", { kind: "claude" }], ["shell", { kind: "shell" }]]), refresh: async () => {} },
+    launchKinds: catalog ? ["claude", "shell"] : ["shell"],
+    access: { kinds: catalog, refresh: async () => {} },
   }),
 }));
 
@@ -117,6 +122,8 @@ beforeEach(() => {
   apiJSON.mockClear();
   copyText.mockClear();
   openChat.mockClear();
+  openTerminal.mockClear();
+  catalog = liveKinds;
   launchAnswer = { name: "created-session" };
   patchAnswer = () => ({});
   deleteAnswer = () => ({ deleted: "x" });
@@ -304,6 +311,20 @@ describe("Spaces section", () => {
     expect(body).not.toHaveProperty("dir");
     expect(body).not.toHaveProperty("space.allow_busy");
     expect(openChat).toHaveBeenCalledWith("created-session");
+  });
+
+  it("quick launches a shell in a busy space while the model catalogue is unavailable", async () => {
+    catalog = null;
+    useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
+    const tick = useSessionsStore.getState().startTick;
+    await render();
+    await openQuick();
+    await act(async () => item("Shell").click());
+    expect(createCalls()).toHaveLength(1);
+    expect(createCalls()[0][2]).toMatchObject({ kind: "shell", space: { folder: "q3-abcdef" } });
+    expect(createCalls()[0][2]).not.toHaveProperty("route");
+    expect(useSessionsStore.getState().startTick).toBe(tick);
+    expect(openTerminal).toHaveBeenCalledWith("created-session");
   });
 
   it("keeps a quick-launched space session in the active working set", async () => {

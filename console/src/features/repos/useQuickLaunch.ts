@@ -54,7 +54,9 @@ export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
     // The route follows the member's saved default, the same rules as the dialog's preselect
     // (ADR 0138 D11b). A default that cannot be used, or a kind that cannot launch without a
     // route choice, opens the dialog instead of running on a route the member did not choose.
-    const plan = quickLaunchRoute(kind, access.kinds, settings.agentLaunchDefaults[kind]?.route);
+    // A space's shell needs no credential route, and the space form only offers agents.
+    const plan: ReturnType<typeof quickLaunchRoute> =
+      space && kind === "shell" ? {} : quickLaunchRoute(kind, access.kinds, settings.agentLaunchDefaults[kind]?.route);
     if (plan === "dialog") return "dialog";
     const body: Record<string, unknown> = "space" in target ? { space: { folder: space }, kind } : { dir: target.path, kind };
     if (plan.route) body.route = routeSelectionBody(plan.route.route, plan.route.connection);
