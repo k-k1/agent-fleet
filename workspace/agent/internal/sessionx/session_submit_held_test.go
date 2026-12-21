@@ -559,6 +559,9 @@ func TestHeldInitialPromptLeftInTheBoxIsReported(t *testing.T) {
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
 		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
 	}
+	if m, _ := session.ReadMeta(p.name); m.InitialPromptDetail != "" {
+		t.Errorf("detail = %q, want none: the text was only not erased", m.InitialPromptDetail)
+	}
 	got := p.keys()
 	if strings.Count(got, heldPrompt) != 1 || strings.Count(got, keyEnter) != 1 {
 		t.Errorf("keys = %q, want the prompt and one Enter", got)
@@ -1028,10 +1031,10 @@ func TestHeldSubmitThenModelLoadFailureKeepsTheTextAndSaysWhy(t *testing.T) {
 	}
 }
 
-// The launch prompt gets the same ending as a chat send: the held text stays and the metadata names
-// the model load, in a reason of its own that the Console keys its line on (the code a chat send
-// keeps, prompt_left_in_box, would not tell it from a held text that was simply not erased).
-func TestHeldInitialPromptThenModelLoadFailureHasItsOwnReason(t *testing.T) {
+// The launch prompt gets the same ending as a chat send: the held text stays, the reason stays
+// prompt_left_in_box (a Console from before the detail existed must still tell a member to look in
+// the terminal, not to send it again), and a detail names the model load for the Console that knows it.
+func TestHeldInitialPromptThenModelLoadFailureNamesItInTheDetail(t *testing.T) {
 	failed := failedAfterHold(t)
 	screen := heldUntil(t, 0)
 	p := newHeldPane(t, "held-launch-then-failed", func(keys string) string {
@@ -1043,8 +1046,14 @@ func TestHeldInitialPromptThenModelLoadFailureHasItsOwnReason(t *testing.T) {
 	submitCheckWindow = 600 * time.Millisecond
 	deliverInitialPrompt(p.name, heldPrompt)
 	state, reason := initialState(t, p.name)
-	if state != session.InitialPromptFailed || reason != session.InitialPromptReasonLeftModelLoadFailed {
-		t.Errorf("initial prompt = %q / %q, want failed / %q", state, reason, session.InitialPromptReasonLeftModelLoadFailed)
+	if state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
+		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
+	}
+	m, _ := session.ReadMeta(p.name)
+	if m.InitialPromptDetail != session.InitialPromptDetailModelLoadFailed ||
+		wireSession(m, false).InitialPromptDetail != session.InitialPromptDetailModelLoadFailed {
+		t.Errorf("detail = %q, wire %q, want %q on both", m.InitialPromptDetail,
+			wireSession(m, false).InitialPromptDetail, session.InitialPromptDetailModelLoadFailed)
 	}
 	if got, want := p.keys(), heldPrompt+strings.Repeat(keyEnter, 2); got != want {
 		t.Errorf("keys = %q, want %q: two Enters and no erase", got, want)

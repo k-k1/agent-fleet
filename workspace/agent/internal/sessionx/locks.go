@@ -372,8 +372,8 @@ func settleInitialPromptNow(name, state string) {
 
 // noteInitialPromptReason records why a pending initial prompt is about to settle failed. Like
 // settleInitialPrompt it acts only while the state is pending, so a prompt that is not a
-// create's initial one never grows a reason.
-func noteInitialPromptReason(name, reason string) {
+// create's initial one never grows a reason. detail narrows the reason, "" for none.
+func noteInitialPromptReason(name, reason, detail string) {
 	if initialPromptObserved(name) {
 		return // another delivery's reason must not land on the owner's prompt
 	}
@@ -381,7 +381,7 @@ func noteInitialPromptReason(name, reason string) {
 		if m.InitialPromptState != session.InitialPromptPending {
 			return false
 		}
-		m.InitialPromptReason = reason
+		m.InitialPromptReason, m.InitialPromptDetail = reason, detail
 		return true
 	})
 }
@@ -400,7 +400,7 @@ func RecoverPendingInitialPrompts() int {
 			continue
 		}
 		m.InitialPromptState = session.InitialPromptUnknown
-		m.InitialPromptReason = "" // a reason noted just before the crash belongs to no failure
+		m.InitialPromptReason, m.InitialPromptDetail = "", "" // a reason noted just before the crash belongs to no failure
 		session.WriteMeta(m)
 		n++
 	}

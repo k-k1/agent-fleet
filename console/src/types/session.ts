@@ -170,9 +170,11 @@ export interface Session {
   initialPromptState?: "pending" | "delivered" | "failed" | "unknown";
   // Why a failed initial prompt failed, when known: "auth_expired" = the Claude login has expired,
   // "copilot_sign_in" = Copilot could not sign in or load its models, "prompt_left_in_box" =
-  // the CLI did not take it and it may still be in the terminal's input box,
-  // "prompt_left_model_load_failed" = the same, and Copilot's model load failed after the hold.
+  // the CLI did not take it and it may still be in the terminal's input box.
   initialPromptReason?: string;
+  // Narrows the reason: "model_load_failed" under "prompt_left_in_box" = Copilot's model load
+  // failed after the hold. The reason alone is always a complete answer.
+  initialPromptDetail?: string;
   // A move to another agent kind (ADR 0115 decision 11): `moving` names the target while the
   // move runs or waits for retry / cancel, `movedTo` once the target exists. Either closes the
   // session's input; only "resume here anyway" (POST …/move/reopen) clears movedTo.

@@ -297,6 +297,9 @@ type Session struct {
 	InitialPromptState string `json:"initialPromptState,omitempty"`
 	// InitialPromptReason says why InitialPromptState is failed when the Agent knows (Meta's).
 	InitialPromptReason string `json:"initialPromptReason,omitempty"`
+	// InitialPromptDetail narrows InitialPromptReason (Meta's). A Console that does not know it
+	// reads the reason alone, so the reason must stay a complete answer.
+	InitialPromptDetail string `json:"initialPromptDetail,omitempty"`
 	Repo                string `json:"repo"` // working dir basename (display)
 	// Space is the space folder the session runs in (ADR 0142), decided by the Agent from Dir's
 	// root, because a space and a repository can share a folder name and Repo alone cannot tell
@@ -999,11 +1002,16 @@ type Meta struct {
 	// never finish — RecoverPendingInitialPrompts turns it into unknown at start.
 	InitialPromptState string `json:"initialPromptState,omitempty"`
 	// InitialPromptReason names why the state is failed, when it is known: one of
-	// InitialPromptReasonAuthExpired, InitialPromptReasonNoPane and
-	// InitialPromptReasonLeftModelLoadFailed, or the code of a kind's agents.SubmitGate. Empty for every other failure and for any other state;
+	// InitialPromptReasonAuthExpired and InitialPromptReasonNoPane, or the code of a kind's
+	// agents.SubmitGate. Empty for every other failure and for any other state;
 	// it is written just before the state settles to failed and cleared whenever a delivery
 	// starts again, so a stale reason never outlives its failure.
 	InitialPromptReason string `json:"initialPromptReason,omitempty"`
+	// InitialPromptDetail says more about InitialPromptReason, when the Agent knows (one of the
+	// InitialPromptDetail* constants). Written and cleared with the reason. It is a field of its
+	// own, not a reason value, because a Console from before it existed reads an unknown reason
+	// as "not sent, send it again", which is wrong for a prompt left in the input box.
+	InitialPromptDetail string `json:"initialPromptDetail,omitempty"`
 	// QueueDelivery is the id of the queue delivery whose create started this session (ADR 0137
 	// §6), "" for every other session. Recreate and fork do not inherit it: one delivery names
 	// one session.
@@ -1152,11 +1160,9 @@ const InitialPromptReasonAuthExpired = "auth_expired"
 // the session never showed a terminal to type into within the wait.
 const InitialPromptReasonNoPane = "no_pane"
 
-// InitialPromptReasonLeftModelLoadFailed is Meta.InitialPromptReason for a prompt the CLI held at
-// startup and left in the input box because its model load then failed. It says what
-// "prompt_left_in_box" does (the text may still be there, so sending it again can run it twice)
-// and why, so a reader needs no message text to tell the two apart.
-const InitialPromptReasonLeftModelLoadFailed = "prompt_left_model_load_failed"
+// InitialPromptDetailModelLoadFailed is Meta.InitialPromptDetail of a "prompt_left_in_box" reason
+// whose held text stayed because the CLI's model load failed after the hold.
+const InitialPromptDetailModelLoadFailed = "model_load_failed"
 
 // SSMMeta is the persisted, non-secret description of an SSM login target.
 type SSMMeta struct {

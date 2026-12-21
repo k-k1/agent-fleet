@@ -28,8 +28,15 @@ const REASON_TEXT = {
   [REASON_NO_PANE]: "start.initial_prompt_no_pane",
   copilot_sign_in: "start.initial_prompt_copilot_sign_in",
   prompt_left_in_box: "start.initial_prompt_left_in_box",
-  prompt_left_model_load_failed: "start.initial_prompt_left_model_load_failed",
 } as const;
+
+// A detail that sharpens one reason's line. A reason this Console knows keeps its own line when the
+// detail is one it does not.
+const DETAIL_TEXT = {
+  prompt_left_in_box: { model_load_failed: "start.initial_prompt_left_model_load_failed" },
+} as const;
+const detailText = (reason: string, detail: string) =>
+  (DETAIL_TEXT as Record<string, Partial<Record<string, "start.initial_prompt_left_model_load_failed">>>)[reason]?.[detail];
 
 const scopeNow = () => `${getUser()}\u0000${getTenant()}`;
 
@@ -70,7 +77,11 @@ export function noteInitialPromptFailures(list: Session[]): void {
         toastInitialPromptAuthExpired(toast, now, s.name, initialPromptAuthExpiredText(tr, s.name, s.kind), s.kind);
       } else {
         // A reason this Console does not know (an older or newer Agent) reads as the generic text.
-        const key = REASON_TEXT[s.initialPromptReason as keyof typeof REASON_TEXT] ?? "start.initial_prompt_failed";
+        const reason = s.initialPromptReason ?? "";
+        const key =
+          detailText(reason, s.initialPromptDetail ?? "") ??
+          REASON_TEXT[reason as keyof typeof REASON_TEXT] ??
+          "start.initial_prompt_failed";
         toastInitialPromptFailed(toast, now, s.name, tr(key, { name: s.name }));
       }
     }

@@ -375,7 +375,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 					return false
 				}
 				m.InitialPromptState = session.InitialPromptPending
-				m.InitialPromptReason = ""
+				m.InitialPromptReason, m.InitialPromptDetail = "", ""
 				return true
 			})
 		}
@@ -1449,7 +1449,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		} else {
 			log.Printf("initial prompt NOT typed for %s: the claude login has expired", name)
 		}
-		noteInitialPromptReason(name, session.InitialPromptReasonAuthExpired)
+		noteInitialPromptReason(name, session.InitialPromptReasonAuthExpired, "")
 		return session.InitialPromptFailed
 	}
 	tn := session.TmuxName(name)
@@ -1469,7 +1469,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	}
 	if pane == "" {
 		log.Printf("initial prompt NOT typed for %s: no tmux pane appeared in 30s", name)
-		noteInitialPromptReason(name, session.InitialPromptReasonNoPane)
+		noteInitialPromptReason(name, session.InitialPromptReasonNoPane, "")
 		return session.InitialPromptFailed
 	}
 	// Alive ≠ ready to type: text sent into the boot screen is simply eaten (verified
@@ -1712,11 +1712,11 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
 		var refused *sendRefused
 		if errors.As(err, &refused) && refused.gate {
-			reason := refused.code
+			detail := ""
 			if errors.Is(err, errSubmitLeftModelFailed) {
-				reason = session.InitialPromptReasonLeftModelLoadFailed
+				detail = session.InitialPromptDetailModelLoadFailed
 			}
-			noteInitialPromptReason(name, reason)
+			noteInitialPromptReason(name, refused.code, detail)
 		}
 		return session.InitialPromptFailed
 	}

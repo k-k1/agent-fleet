@@ -22,8 +22,14 @@ const dismissMock = vi.fn();
 const { noteInitialPromptFailures, resetInitialPromptFailuresForTest } = await import("./initialPromptFailure.ts");
 import type { Session } from "../../types/session.ts";
 
-const s = (state: Session["initialPromptState"], reason?: string, name = "child-1", kind = "claude"): Session =>
-  ({ name, kind, alive: true, initialPromptState: state, initialPromptReason: reason }) as Session;
+const s = (
+  state: Session["initialPromptState"],
+  reason?: string,
+  name = "child-1",
+  kind = "claude",
+  detail?: string,
+): Session =>
+  ({ name, kind, alive: true, initialPromptState: state, initialPromptReason: reason, initialPromptDetail: detail }) as Session;
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -135,12 +141,22 @@ describe("noteInitialPromptFailures", () => {
 
   it("names the model load failure of a first prompt left in the input box, and does not ask to send again", () => {
     noteInitialPromptFailures([s("pending", undefined, "box")]);
-    noteInitialPromptFailures([s("failed", "prompt_left_model_load_failed", "box")]);
+    noteInitialPromptFailures([s("failed", "prompt_left_in_box", "box", "copilot", "model_load_failed")]);
     expect(toastMock).toHaveBeenCalledTimes(1);
     const [node] = toastMock.mock.calls[0] as [ReactNode];
     expect(String(node)).toContain("モデル一覧を取得できない");
     expect(String(node)).toContain("入力欄に残っている可能性があります");
     expect(String(node)).not.toContain("もう一度指示を送ってください");
+  });
+
+  it("keeps the reason's own line for a detail it does not know", () => {
+    noteInitialPromptFailures([s("pending", undefined, "box")]);
+    noteInitialPromptFailures([s("failed", "prompt_left_in_box", "box", "copilot", "from_the_future")]);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    const [node] = toastMock.mock.calls[0] as [ReactNode];
+    expect(String(node)).toContain("入力欄に残っている可能性があります");
+    expect(String(node)).not.toContain("もう一度指示を送ってください");
+    expect(String(node)).not.toContain("モデル一覧を取得できない");
   });
 
   it("toasts a failure with an unknown or missing reason with the generic text", () => {
