@@ -25,6 +25,7 @@ vi.mock("../../lib/device.ts", async (orig) => ({
 
 const { SessionMenu } = await import("./SessionMenu.tsx");
 const { useReposStore } = await import("../repos/store.ts");
+const { useSessionsStore } = await import("./store.ts");
 const { setPopoutMode } = await import("../../lib/popoutMode.ts");
 const { setSetting } = await import("../../lib/settings.ts");
 const { t } = await import("../../lib/i18n/index.ts");
@@ -67,6 +68,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  useSessionsStore.setState({ sessions: [] });
   host.remove();
   document.body.innerHTML = "";
   setPopoutMode(null);
@@ -82,6 +84,24 @@ describe("session menu → repository menu", () => {
     expect(closed).toBe(1);
     expect(revealed).toEqual(["app@wip-sab"]);
     expect(toasts).toHaveLength(0);
+  });
+
+  it("offers the repository menu and folders when the member works in the run's copy through a link", async () => {
+    const copy = "app@wip-sab";
+    const run: Session = { name: "run", kind: "claude", origin: "queue", repo: copy };
+    const linked: Session = { name: "linked", kind: "claude", origin: "user", place: { kind: "other" }, workingCopyId: "wc_app" };
+    useReposStore.setState({ repos: [repo("app"), repo(copy, { worktree: true, parent: "app", workingCopyId: "wc_app" })] });
+    useSessionsStore.setState({ sessions: [run] });
+    await render(run);
+    expect(item()).toBeNull();
+
+    act(() => useSessionsStore.setState({ sessions: [run, linked] }));
+    expect(item()?.textContent?.trim()).toBe(t("srow.repo_menu", { name: copy }));
+    const menu = document.querySelector(".sess-menu")!;
+    expect(menu.textContent).toContain(t("srow.open_workcopy"));
+    expect(menu.textContent).toContain(t("srow.open_workdir"));
+    await press();
+    expect(revealed).toEqual([copy]);
   });
 
   it("is not offered for a session outside any known working copy", async () => {

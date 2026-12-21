@@ -476,6 +476,15 @@ export function childNodes(n: RepoTreeNode): RepoTreeNode[] {
   return n.children;
 }
 
+/** Find a working copy in the display tree. Detached copies still belong to bulk action scope. */
+export function findRepoNode(nodes: RepoTreeNode[], folder: string): RepoTreeNode | undefined {
+  for (const node of nodes) {
+    if (node.repo.name === folder) return node;
+    const child = findRepoNode(childNodes(node), folder);
+    if (child) return child;
+  }
+}
+
 /** Display plus detached: what a bulk action on this node acts on. Walkers must dedupe by
  *  folder (a detached copy is also displayed under the root). */
 export function lineageNodes(n: RepoTreeNode): RepoTreeNode[] {
@@ -523,17 +532,10 @@ export function withoutUnattended(sessions: Session[], shown?: ReadonlySet<strin
   return sessions.filter((s) => !sessionAutoKind(s, byName, shown));
 }
 
-/** A worktree that only unattended work lives in: the tree keeps it out of sight. A base clone an
- *  unattended run reused stays a row of the tree, so it is never one of these. */
+/** Whether the unfiltered tree hides a listed worktree in an unattended group. */
 export function isUnattendedOnlyFolder(sessions: Session[], repo: Repo | undefined, repos: Repo[], shown?: ReadonlySet<string>): boolean {
-  // A worktree whose base clone is not listed is a root of its own in the tree, so it is shown.
-  if (!repo?.worktree || !repo.parent || !repos.some((r) => r.worktree !== true && r.name === repo.parent)) return false;
-  const here = sessionsInFolder(sessions, repo.name);
-  if (here.length === 0) return false;
-  const byName = new Map(sessions.map((s) => [s.name, s]));
-  // The tree's own rule for a mixed copy: sessions of two unattended kinds keep the row in the tree.
-  const kinds = new Set(here.map((s) => sessionAutoKind(s, byName, shown)));
-  return kinds.size === 1 && !kinds.has("");
+  return !!repo?.worktree && repos.some((r) => r.name === repo.name) &&
+    !findRepoNode(repoTree(repos, sessions, shown), repo.name);
 }
 
 /** Sessions of a subtree in the order the rail draws them: the node's own sessions, then its
