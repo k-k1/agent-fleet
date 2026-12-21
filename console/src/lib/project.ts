@@ -27,6 +27,20 @@ export function sessionSpace(s: Pick<Session, "place" | "space">): string {
   return s.space || "";
 }
 
+/** The space a LIVE row's process is in, when the Agent judged it on the root the process entered
+ *  (`spaceFromRoot`): `space` as stated, "" (none) included; undefined when it makes no such
+ *  statement. A link re-pointed since the launch moved the stored place, not the process, so
+ *  grouping, the busy mark and the delete list all follow this first. */
+export function rootSpace(s: Pick<Session, "space" | "spaceFromRoot">): string | undefined {
+  return s.spaceFromRoot && s.space !== undefined ? s.space : undefined;
+}
+
+/** The space s is listed under (the Spaces section, its tree and the "other" catch-all): the
+ *  process's own root when the Agent stated it (rootSpace), else the stored place (sessionSpace). */
+export function listedSpace(s: Pick<Session, "place" | "space" | "spaceFromRoot">): string {
+  return rootSpace(s) ?? sessionSpace(s);
+}
+
 /** The space an action on a session (handoff launch) targets: the Agent's current `space` first,
  *  since a stored place is judged once and a link re-pointed since leaves it naming the old space
  *  (#5278). An empty `space` is the Agent saying "no space now" (the link was re-pointed out of
@@ -725,7 +739,7 @@ export function orphanSessions(rawSessions: Session[], repos: Repo[], terminals 
   const names = new Set(repos.map((r) => r.name));
   return withoutUnattended(sessions, shown)
     .filter((s) => {
-      if (sessionSpace(s)) return false; // the Spaces section's (spaceGroups)
+      if (listedSpace(s)) return false; // the Spaces section's (spaceGroups)
       if (!terminals && isTerminalSession(s)) return false; // the Terminal view's
       const f = sessionFolder(s);
       return !f || !names.has(f);
@@ -745,7 +759,7 @@ export interface SpaceGroup {
 export function spaceGroups(sessions: Session[], terminals = false, shown?: ReadonlySet<string>): SpaceGroup[] {
   const by = new Map<string, Session[]>();
   for (const s of withoutUnattended(sessions, shown)) {
-    const space = sessionSpace(s);
+    const space = listedSpace(s);
     if (!space || (!terminals && isTerminalSession(s))) continue; // a space's shells are the Terminal view's
     const list = by.get(space);
     if (list) list.push(s);
@@ -784,7 +798,7 @@ export type SpaceTreeNode<G extends SpaceGroup> = G & {
 export function spaceTree<G extends SpaceGroup>(groups: G[], all: Session[]): SpaceTreeNode<G>[] {
   const makers = new Map<string, Session>();
   for (const s of all) {
-    const f = sessionSpace(s);
+    const f = listedSpace(s);
     if (!f || isTerminalSession(s)) continue;
     const cur = makers.get(f);
     if (!cur || olderSession(s, cur)) makers.set(f, s);
@@ -796,7 +810,7 @@ export function spaceTree<G extends SpaceGroup>(groups: G[], all: Session[]): Sp
   for (const g of groups) {
     const maker = makers.get(g.folder);
     const parent = maker?.originSession ? byName.get(maker.originSession) : undefined;
-    const p = parent ? sessionSpace(parent) : "";
+    const p = parent ? listedSpace(parent) : "";
     if (p && p !== g.folder && listed.has(p)) parentOf.set(g.folder, p);
   }
   // A corrupted originSession can close a loop, which would leave every space on it out of the

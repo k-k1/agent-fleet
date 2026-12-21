@@ -2,7 +2,7 @@
 // work into, so a second agent started there edits the same files as the first; the Start hub
 // marks those spaces and asks before launching into one. The Agent refuses the same launch with
 // 409 space_busy, so this is the early, friendly half of the guard, not the guard itself.
-import { isTerminalSession, sessionSpace } from "../../lib/project.ts";
+import { isTerminalSession, rootSpace, sessionSpace } from "../../lib/project.ts";
 import type { Session } from "../../types/session.ts";
 
 /** The space the busy guard counts s in. A stored space place stands as it is. A session stored
@@ -14,7 +14,8 @@ import type { Session } from "../../types/session.ts";
  *  none included, whatever place was stored: a link re-pointed since the launch moved the place,
  *  not the process. */
 function busySpaceOf(s: Session): string {
-  if (s.spaceFromRoot && s.space !== undefined) return s.space;
+  const root = rootSpace(s);
+  if (root !== undefined) return root;
   if (!s.place || s.place.kind === "other") return s.space || "";
   return sessionSpace(s);
 }

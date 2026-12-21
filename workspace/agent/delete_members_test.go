@@ -96,8 +96,17 @@ func TestDeleteSpaceSettlesEverySpellingOfItsSessions(t *testing.T) {
 	// Running: each spelling blocks the delete on its own.
 	for _, name := range []string{"aihome1", "ailink1"} {
 		tmuxSays(t, "echo "+session.TmuxPrefix+name+"\n")
-		if got := errCodeOf(t, e.srv, "DELETE", "/spaces/"+sp.Folder, http.StatusConflict); got != errCodeSpaceSessionsRunning {
-			t.Fatalf("%s running = %q", name, got)
+		var body struct {
+			Error struct {
+				Code     string
+				Sessions []string
+			}
+		}
+		do(t, e.srv, "DELETE", "/spaces/"+sp.Folder, nil, http.StatusConflict, &body)
+		// The refusal names the running session by its session name, which the dialog matches
+		// against its own list (a display name would match nothing).
+		if body.Error.Code != errCodeSpaceSessionsRunning || strings.Join(body.Error.Sessions, ",") != name {
+			t.Fatalf("%s running = %+v", name, body)
 		}
 	}
 	// Locked: likewise.

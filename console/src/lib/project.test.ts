@@ -444,6 +444,20 @@ describe("spaces", () => {
     expect(spaceGroups([sessions[0], sessions[4]])).toEqual([]);
   });
 
+  it("lists a running row under the space its process entered, not its stored place", () => {
+    const row = { name: "moved", kind: "claude", alive: true, space: "b", spaceFromRoot: true, place: { kind: "space", id: "a" }, createdAt: "2026-01-01T00:00:00Z" } as Session;
+    expect(spaceGroups([row]).map((g) => [g.folder, g.sessions.map((s) => s.name)])).toEqual([["b", ["moved"]]]);
+    // Stated none: in no group, and Other takes it.
+    const none = { ...row, space: "" } as Session;
+    expect(spaceGroups([none])).toEqual([]);
+    expect(orphanSessions([none], []).map((s) => s.name)).toEqual(["moved"]);
+    expect(orphanSessions([row], [])).toEqual([]);
+    // Without the statement (an older Agent) the stored place stands.
+    expect(spaceGroups([{ ...row, spaceFromRoot: undefined } as Session]).map((g) => g.folder)).toEqual(["a"]);
+    // A statement without a `space` key says nothing: the stored place stands.
+    expect(spaceGroups([{ ...row, space: undefined } as Session]).map((g) => g.folder)).toEqual(["a"]);
+  });
+
   it("puts the Spaces section between the repositories and Other in rail order", () => {
     expect(railOrder(sessions, repos, null).map((s) => s.name)).toEqual([
       "in-repo",
