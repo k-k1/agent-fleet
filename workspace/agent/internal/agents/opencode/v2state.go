@@ -730,18 +730,52 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 		s.turn.Idx = i
 		out[i] = s.turn
 	}
+	// The conversation's own newest answer can still be written while a subagent's turn created
+	// after it is already there. Without the mark the fold would close that answer's row at what it
+	// shows now and never record the steps it adds. The daemon has to list the conversation as
+	// running too: a step the daemon lost mid-way never completes, and would hold every later row
+	// back for good.
+	if p := lastMainTurn(out); c.Running && p >= 0 && p < len(out)-1 && out[p].Role == "assistant" && writing(c.Msgs) {
+		out[p].Open = true
+	}
 	return out
 }
 
+// v2Child is a subagent session the conversation started, and the creation time (unix ms) of the
+// message whose tool call started it.
+type v2Child struct {
+	ID string
+	At int64
+}
+
+// writing is whether the newest message of a conversation is an assistant step that has not
+// completed.
+func writing(msgs []v2Msg) bool {
+	if len(msgs) == 0 {
+		return false
+	}
+	last := msgs[len(msgs)-1]
+	return last.Type == "assistant" && last.Time.Completed == 0
+}
+
+// lastMainTurn is the position of the newest turn that is not a subagent's, -1 when there is none.
+func lastMainTurn(turns []transcript.Turn) int {
+	i := len(turns) - 1
+	for i >= 0 && turns[i].Sidechain {
+		i--
+	}
+	return i
+}
+
 // v2Children lists the subagent sessions the conversation's subagent tool calls started.
-func v2Children(msgs []v2Msg) []string {
+func v2Children(msgs []v2Msg) []v2Child {
 	seen := map[string]bool{}
-	var out []string
+	var out []v2Child
 	for _, m := range msgs {
 		for _, c := range m.Content {
 			if id := c.State.Metadata.SessionID; c.Type == "tool" && c.Name == "subagent" && id != "" && !seen[id] {
 				seen[id] = true
-				out = append(out, id)
+				out = append(out, v2Child{ID: id, At: m.Time.Created})
 			}
 		}
 	}
