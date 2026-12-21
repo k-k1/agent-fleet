@@ -606,9 +606,7 @@ func TestSSHRelayTwoReplicasRefuseAnUnusedSignatureAfterRevocation(t *testing.T)
 		t.Fatalf("revoke: %v %v", ok, err)
 	}
 	refused("a revoked device", unused, http.StatusUnauthorized)
-	if !ends(live, 3*time.Second) {
-		t.Error("the stream on the other replica outlived the revocation")
-	}
+	checkSSHRevokedClose(t, live, 3*time.Second)
 
 	// The tenant's switch goes off: forbidden, and a deny on record, on both replicas.
 	d1, k1 := r.registerDevice(t)

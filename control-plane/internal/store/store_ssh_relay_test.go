@@ -100,7 +100,7 @@ func TestSSHAdmissionRefuses(t *testing.T) {
 			if ok, err := r.st.RevokeSSHDeviceOf(ctx, r.dev.ID, r.mem.ID, r.mem.IdentityID, "lost", 1050); err != nil || !ok {
 				t.Fatal(err)
 			}
-		}, allowAll, 1100, ErrSSHDeviceGone},
+		}, allowAll, 1100, ErrSSHDeviceRevoked},
 		{"a device past its idle deadline", func(*testing.T, relayFix) {}, allowAll, 1600, ErrSSHDeviceGone},
 		{"the tenant opted out", func(t *testing.T, r relayFix) {
 			if _, err := r.st.db.ExecContext(ctx, `UPDATE tenant SET ssh_enabled=0 WHERE id=?`, r.tenant); err != nil {
@@ -185,11 +185,14 @@ func TestSSHReauthorizeSeesWhatAdmissionLookedAt(t *testing.T) {
 			t.Errorf("%s: past the idle deadline: %v", name, err)
 		}
 	}
-	for _, c := range []struct{ what, sql string }{
-		{"a revoked device", `UPDATE ssh_device SET revoked_at=1 WHERE id=?`},
-		{"an opt-out", `UPDATE tenant SET ssh_enabled=0 WHERE id=?`},
-		{"an inactive member", `UPDATE membership SET status='inactive' WHERE id=?`},
-		{"a suspended tenant", `UPDATE tenant SET status='suspended' WHERE id=?`},
+	for _, c := range []struct {
+		what, sql string
+		want      error
+	}{
+		{"a revoked device", `UPDATE ssh_device SET revoked_at=1 WHERE id=?`, ErrSSHDeviceRevoked},
+		{"an opt-out", `UPDATE tenant SET ssh_enabled=0 WHERE id=?`, ErrSSHDeviceGone},
+		{"an inactive member", `UPDATE membership SET status='inactive' WHERE id=?`, ErrSSHDeviceGone},
+		{"a suspended tenant", `UPDATE tenant SET status='suspended' WHERE id=?`, ErrSSHDeviceGone},
 	} {
 		for name, st := range homeOpStores(t) {
 			r := newRelayFix(t, st)
@@ -200,8 +203,8 @@ func TestSSHReauthorizeSeesWhatAdmissionLookedAt(t *testing.T) {
 			if _, err := st.db.ExecContext(ctx, c.sql, id); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.ReauthorizeSSHStream(ctx, r.dev.ID, "inc-1", 1100, allowAll); !errors.Is(err, ErrSSHDeviceGone) {
-				t.Errorf("%s / %s: %v, want it refused", name, c.what, err)
+			if err := st.ReauthorizeSSHStream(ctx, r.dev.ID, "inc-1", 1100, allowAll); !errors.Is(err, c.want) {
+				t.Errorf("%s / %s: %v, want %v", name, c.what, err, c.want)
 			}
 		}
 	}
@@ -332,8 +335,8 @@ func TestSSHAdmissionRacingAnIndividualRevocationIsRefused(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; !errors.Is(err, ErrSSHDeviceGone) {
-		t.Fatalf("an admission behind a revocation: %v, want ErrSSHDeviceGone", err)
+	if err := <-done; !errors.Is(err, ErrSSHDeviceRevoked) {
+		t.Fatalf("an admission behind a revocation: %v, want ErrSSHDeviceRevoked", err)
 	}
 	var used int
 	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ssh_nonce WHERE nonce=?`, n).Scan(&used); err != nil || used != 0 {
