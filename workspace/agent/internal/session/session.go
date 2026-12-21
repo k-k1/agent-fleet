@@ -305,6 +305,14 @@ type Session struct {
 	// a row the Agent did not judge (an older Agent, a stopped Workspace's mirror), where it falls
 	// back to the stored Place. The Control Plane's sessionWire has to carry it too.
 	Space *string `json:"space,omitempty"`
+	// SpaceFromRoot is true when Space was judged on the root the session's process entered at its
+	// launch (Meta.LaunchRoot) rather than on what Dir resolves to now. Only a live row without a
+	// Subdir says so. A client then trusts Space as where the process is, "" included, over the
+	// place stored at create; without it a running row's stored place has to stand, since a link
+	// re-pointed under the process cannot be told from one re-pointed before it resumed. Absent
+	// from an older Agent, which leaves that fallback in force. The Control Plane's sessionWire
+	// has to carry it too.
+	SpaceFromRoot bool `json:"spaceFromRoot,omitempty"`
 	// Place is Meta's Place: where the session runs, decided once at create. nil for a session
 	// created before the field existed; a client then falls back to Space and the folder name.
 	// The Control Plane's sessionWire has to carry it too.

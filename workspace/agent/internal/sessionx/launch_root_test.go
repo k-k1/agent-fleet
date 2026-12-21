@@ -130,6 +130,34 @@ func TestWireSpaceOfARunningRowIsTheEnteredRoot(t *testing.T) {
 	}
 }
 
+// The wire states that a row's space came from the process's own root, so the Console can trust it
+// over the stored place. Only a live row without a Subdir whose launch recorded a root says so.
+func TestWireStatesWhenSpaceIsTheEnteredRoot(t *testing.T) {
+	newCreateProbe(t)
+	f := newRepointFixture(t)
+	m := session.Meta{Name: "held", Kind: session.KindClaude, Dir: f.link}
+	stampLaunchRoot(&m)
+	f.repoint(t)
+
+	if got := wireSession(m, true); !got.SpaceFromRoot || got.Space == nil || *got.Space != f.a.Folder {
+		t.Errorf("running row: spaceFromRoot=%v space=%v, want true and %q", got.SpaceFromRoot, got.Space, f.a.Folder)
+	}
+	// A stopped row's space is read from where Dir leads now: not the root any process entered.
+	if got := wireSession(m, false); got.SpaceFromRoot {
+		t.Error("a stopped row states spaceFromRoot")
+	}
+	// A running row from before the field has no recorded root, so its space is only derived from Dir.
+	old := session.Meta{Name: "old", Kind: session.KindClaude, Dir: f.link}
+	if got := wireSession(old, true); got.SpaceFromRoot {
+		t.Error("a running row with no recorded root states spaceFromRoot")
+	}
+	// A Subdir row's space is read from the raw dir, not from the recorded root.
+	sub := session.Meta{Name: "sub", Kind: session.KindClaude, Dir: f.b.Dir, Subdir: "x", LaunchRoot: realOf(t, f.a.Dir)}
+	if got := wireSession(sub, true); got.SpaceFromRoot {
+		t.Error("a subdir row states spaceFromRoot")
+	}
+}
+
 func TestStampLaunchRootSkipsTerminals(t *testing.T) {
 	newCreateProbe(t)
 	for _, kind := range []string{session.KindShell, session.KindSSM} {

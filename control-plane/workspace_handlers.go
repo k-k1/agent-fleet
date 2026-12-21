@@ -918,6 +918,11 @@ type sessionWire struct {
 	// and the live value follows the directory's current root, which the stored place does not.
 	// The stopped list carries Place for the Console to group by instead (and no `space`).
 	Space *string `json:"space,omitempty"`
+	// SpaceFromRoot: the Agent judged Space on the root the session's process entered at launch,
+	// so the Console reads it as where the process is, not as a guess from the stored place.
+	// Same relay caveat as Space: dropped here, a running row's stale stored place keeps it in
+	// the old space's busy mark and delete list. Absent while stopped (no DB-mirror column).
+	SpaceFromRoot bool `json:"spaceFromRoot,omitempty"`
 	// Place: where the session runs (repository, worktree, space or home), as the Agent stored it
 	// once at create (#5219); absent for a session created before that. Same relay caveat as its
 	// neighbours. Mirrored in the nullable session.place column, so a stopped Workspace's list
