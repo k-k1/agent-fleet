@@ -257,7 +257,7 @@ can ask for a permission in words, but has no operation that creates, widens or 
 | Part | Choice |
 |---|---|
 | Schedule | One, and it has at most one permission |
-| Destination | One channel, for new posts and for replies under posts this permission made; or one thread, for replies |
+| Destination | One channel, for new posts and for replies under this permission's own posts; or one thread, for replies |
 | How much | Posts per run and per day (UTC). One per run unless the member raises it, up to a fixed ceiling |
 | How long a run may post | One hour unless the member raises it, at most six |
 | Until when | An end date, at most 90 days ahead |
@@ -272,18 +272,28 @@ schedule that a session wrote (0021) does not approve posting.
 
 **Only the timed run opens it.** The Control Plane records what each fire came from, which it does not do
 today: the approved time, the Console's "run now", or a session's. Only the first opens the permission. The
-member who presses "run now" is at the Console and gets cards. A session's "run now" is refused while the
-schedule has a permission, because it would also move the next timed run. A fire of unknown origin opens
-nothing.
+member who presses "run now" is at the Console and gets cards. A fire of unknown origin opens nothing.
+
+A session cannot move the approved time. While the schedule has a permission, "run now" and "resume" from the
+workspace are refused, since both set the next run anew. A pause, from either side, closes the open run for
+posting and keeps the permission. A resume in the Console keeps it too and shows the next time.
 
 **One budget per occurrence.** Opening writes a row whose key is the schedule and the approved time it was due,
-in a transaction that checks the run version and that the schedule is enabled and approved. A retry, a restart
+in a transaction that reads the schedule again and checks the run version, that it is enabled and approved, and
+that this time is still the one booked. A retry, a restart
 or a second Control Plane finds that row and gets no new posts and no more time. A duplicate delivery of the
 prompt shares the one budget.
 
 **How the run gets it.** Once the workspace is awake, the Control Plane sends a token with the request that
 creates the session, and the time starts then. The Agent gives it to that session's Teams server and not to the
-prompt. It ends with the session, the time, the posts or the permission, whichever is first.
+prompt.
+
+**It covers the scheduled task, not the session.** The task is the session's first turn. The permission closes
+when that turn completes, fails or is cancelled, and before the session takes any other input. A member who
+opens the session later and asks for a post gets a card. The time and the posts are outer limits. The workspace
+can close it early and cannot extend it, so an agent kind qualifies only if the Agent can tell when that turn
+ends. A task that leaves its post to work in the background after the turn does not post, and the history says
+why.
 
 **The claim.** It is decision 5's, with the permission in place of the approval. One transaction takes the
 same locks as every change below, and checks: the membership and the tenant, both tenant settings, the grant
@@ -291,20 +301,39 @@ and sending account, the Teams epoch, the permission and its end, the schedule's
 its time, the operation and the exact destination, and both counts. The same transaction counts the post, once
 per request, whatever its outcome. A permission has one post in flight at a time.
 
+**Replies under its own posts.** The parent must be a message the Control Plane recorded as posted under this
+permission, in that channel. The message ids are kept as long as the permission, so a later run can add to an
+earlier report. Giving the permission again for the same schedule and destination keeps them. An unknown post,
+or one the member made, does not count.
+
 **What stops it.**
 
 | Event | Effect |
 |---|---|
 | The member stops it; the schedule is deleted; a grant ends (decision 4); either tenant setting is turned off; a restore | The permission is deleted. Turning a setting on again does not bring it back |
 | Graph refuses for want of access, or the destination is gone | Suspended until the member gives it again |
-| An unknown outcome | Counted and notified. A second one in a row suspends it, so that one network fault does not silence a monitor |
+| A send that ends as unknown | Counted and notified. A second one in a row suspends it, so that one network fault does not silence a monitor |
 
-**A silent run is visible.** The schedule's history shows the outcome of the posting and not only that the run
-started: posted, nothing to post, not posted with the reason, or possibly posted. The agent says "nothing to
-post" with a tool. A run that ends without a post and without saying so is a failure. Every post, failure and
-unknown outcome files a notification, with a link to the message, or to the channel when it is unknown. A
-request that does not fit gets the reason and no card, and the member can open the session and post from
-there. The audit row names the permission and its version, who gave it, and the run.
+"In a row" counts sends the Control Plane claimed and settled as `unknown`, once each. A status that could not
+be read is not one. A confirmed post or a refusal starts the count again; a run that sends nothing leaves it.
+Settling a claim also frees the place in flight, and the process that made it can no longer start the send. An
+outcome that arrives late does not touch a permission given since. The next run may post a new report; the
+unknown one is never sent again.
+
+**A silent run is visible.** The schedule's history shows what came of the posting and not only that the run
+started. It is derived from the run's row and its requests, so a failed or possibly posted one stays visible
+beside a success.
+
+- The agent says "nothing to post" with a tool, in a run that made no request. The history shows it as the
+  agent's statement. It does not prove that the log was clean or the review sound.
+- A run that ends, or runs out of time, with neither a post nor that statement is a failure, also after a
+  crash.
+- Every post, failure and unknown outcome files a notification, with a link to the message, or to the channel
+  when it is unknown.
+- A request that does not fit gets the reason and no card, and the member can open the session and post from
+  there.
+
+The audit row names the permission and its version, who gave it, and the run.
 
 ## Limits this accepts
 
@@ -312,8 +341,8 @@ there. The audit row names the permission and its version, who gave it, and the 
   steer it. That matters most for the uses above: an attacker writes part of an audit log, and anyone who can
   commit writes part of a review's input. They can try to have a finding left out, or a false one posted. The
   permission bounds where, how often and until when, not what. A posted assessment is an addition to the
-  alerts a system already has, not a replacement, and log content reaches everyone in the channel. The Console
-  and the guide say so.
+  alerts a system already has, not a replacement, and what a report quotes, secrets and personal data
+  included, reaches everyone in the channel. The Console and the guide say so.
 - **A permission guards against the wrong place and amount, not against the workspace.** The run's token is a
   short-lived credential that any process there can read, since sessions share one user. It does not prove which
   process or prompt made the post. The files, skills and instructions a run reads can change without the
@@ -382,8 +411,10 @@ there. The audit row names the permission and its version, who gave it, and the 
   refused by the approval route; an approval races against decline, an expiring lease, disconnect, and
   posting turned off and on; a create whose response was lost is repeated on another process; a crash
   between the claim and the result; and a restore from before a disconnect and before a send.
-  Before permissions ship: a fire from each origin, a repeated and an overlapping fire of one occurrence, and
-  a post against an edit, a stop and an expiry.
+  Before permissions ship: a fire from each origin, a repeated and an overlapping fire of one occurrence, a
+  pause and resume between listing and opening, input after the scheduled turn, a second unknown outcome across
+  a restart, and a post against an edit, a stop and an expiry. The live check runs both uses, with a finding
+  and without one.
 - **Order:** permissions are built after posting with a card has shipped, as a change of their own.
 - **Console:** the tenant's app form, the member's connection, and a card that shows a destination and a
   message rather than a table of arguments, and later the permissions.
