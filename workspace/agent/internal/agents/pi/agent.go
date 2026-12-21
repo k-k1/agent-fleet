@@ -150,6 +150,15 @@ func (agentImpl) RouteOwnsModels(route string) bool {
 	return ok
 }
 
+func (agentImpl) ExplicitRoute(model string) string {
+	for _, p := range apiPreviews {
+		if p.model == model && p.enabled() {
+			return string(p.route)
+		}
+	}
+	return ""
+}
+
 func (agentImpl) ListModels(agents.ModelQuery) agents.ModelListing {
 	list := agents.ModelListing{Enumerated: -1}
 	for _, p := range apiPreviews {

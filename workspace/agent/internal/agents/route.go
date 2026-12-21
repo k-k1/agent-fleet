@@ -130,7 +130,7 @@ type ModelRouteLister interface {
 	ModelRoutes(model string) []string
 }
 
-// ExplicitRouteModels is an optional capability of a PerCallRouter: the route a model can run on
+// ExplicitRouteModels is an optional Agent capability: the route a model can run on
 // only by naming it in the selection (opencode's amazon-bedrock models), "" for any other model.
 // ResolveLaunch is empty for such a model, as it must be with no selection, so a policy filter of
 // the launch menu would drop it; the menu keeps it when the policy allows the route it names.

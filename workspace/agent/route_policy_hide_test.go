@@ -18,6 +18,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -183,6 +184,28 @@ func TestModelMenusHideWhatThePolicyForbids(t *testing.T) {
 	ids, reason := agentModels(t, session.KindAgy)
 	if len(ids) != 0 || reason != "route_policy" {
 		t.Errorf("agy under the policy offers %v (reason %q), want nothing, said", ids, reason)
+	}
+}
+
+func TestPiModelMenuHidesForbiddenExplicitRoutes(t *testing.T) {
+	t.Setenv("AF_PI_GEMINI_PREVIEW", "1")
+	t.Setenv("AF_PI_OPENAI_API_PREVIEW", "1")
+	writeUIPrefs(t, `{"hiddenModels":{}}`)
+	if ids, _ := agentModels(t, session.KindPi); !slices.Equal(ids, []string{
+		modelfallback.PiGeminiPreview, modelfallback.PiOpenAIPreview,
+	}) {
+		t.Fatalf("Pi with both previews offered %v", ids)
+	}
+	for _, tc := range []struct{ route, model string }{
+		{routes.RouteGeminiAPI, modelfallback.PiGeminiPreview},
+		{routes.RouteOpenAIAPI, modelfallback.PiOpenAIPreview},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{tc.route}})
+			if ids, _ := agentModels(t, session.KindPi); !slices.Equal(ids, []string{tc.model}) {
+				t.Fatalf("Pi under the route restriction offered %v, want %s", ids, tc.model)
+			}
+		})
 	}
 }
 

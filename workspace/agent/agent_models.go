@@ -222,13 +222,8 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// policyVisibleModels is list narrowed to what p lets the kind launch (ADR 0138 D10a). A kind none
-// of whose routes p allows offers nothing (the handler answers it before listing). A kind whose
-// route follows its model
-// (agents.PerCallRouter, unless it resolves one route per connection) offers the models whose
-// route its resolver proves allowed; one whose route cannot be told is not offered either, since
-// a launch on it would be refused (D11). Every other kind keeps its list: its route does not
-// depend on the model.
+// policyVisibleModels narrows a menu to models whose implicit or explicit route
+// can be used under the credential policy (ADR 0138 D10a and D11).
 func policyVisibleModels(kind string, p routepolicy.Policy, list []agents.ModelChoice) []agents.ModelChoice {
 	if p.HidesKind(kindRoutesOf(kind)) {
 		return nil
@@ -237,19 +232,21 @@ func policyVisibleModels(kind string, p routepolicy.Policy, list []agents.ModelC
 	cr, resolves := a.(agents.CredentialResolver)
 	_, perCall := a.(agents.PerCallRouter)
 	_, oneRoute := a.(agents.OneRouteResolver)
-	if !resolves || !perCall || oneRoute {
+	explicit, _ := a.(agents.ExplicitRouteModels)
+	resolveByModel := resolves && perCall && !oneRoute
+	if !resolveByModel && explicit == nil {
 		return list
 	}
-	explicit, _ := a.(agents.ExplicitRouteModels)
 	var out []agents.ModelChoice
 	for _, m := range list {
-		l := cr.ResolveLaunch(session.Meta{Kind: kind, Model: m.ID})
-		if l.Route == "" && explicit != nil {
-			// A model that runs only on a route named at the create (opencode's Bedrock models):
-			// no selection resolves it, so it stays when the policy allows that route.
-			l.Route = explicit.ExplicitRoute(m.ID)
+		route := ""
+		if resolveByModel {
+			route = cr.ResolveLaunch(session.Meta{Kind: kind, Model: m.ID}).Route
 		}
-		if l.Route != "" && p.Allows(l.Route) {
+		if route == "" && explicit != nil {
+			route = explicit.ExplicitRoute(m.ID)
+		}
+		if route != "" && p.Allows(route) {
 			out = append(out, m)
 		}
 	}
