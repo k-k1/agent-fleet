@@ -134,6 +134,7 @@ export default defineConfig({
   define: { __AF_BUILD__: JSON.stringify(AF_BUILD), __AF_PDFJS_VERSION__: JSON.stringify(pdfjsVersion) },
   plugins: [react(), afKindTokens(), afVersionManifest(AF_BUILD), afDrawioFrames(), afPdfjsAssets(pdfjsVersion), licenses],
   worker: { plugins: () => [licenses.workerPlugin()] },
+  css: { postcss: { plugins: [licenses.postcssPlugin()] } },
   server: { fs: { allow: afFsAllow() } },
   resolve: {
     alias: [
