@@ -1,3 +1,4 @@
+import { teamsChannelUrl } from "./teamsLink.ts";
 import { create } from "zustand";
 import { api, apiJSON, chatGet, isTransientErr } from "../../core/api/client.ts";
 import { pushHealthy } from "../../core/push/events.ts";
@@ -196,6 +197,13 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
   // profile name is read, and the modal opens only if the Agent lists that profile as expiring.
   if (n.kind === "aws-sso-expiring" && typeof n.payload.profile === "string" && n.payload.profile) {
     void useAwsLoginStore.getState().openProfile(n.payload.profile);
+    return { opened: true };
+  }
+  // A Teams post that may or may not have arrived (ADR 0154): the channel is where to look.
+  if (n.kind === "teams-post-unknown") {
+    const url = teamsChannelUrl(n.payload);
+    if (!url) return { opened: false, noDestination: true };
+    window.open(url, "_blank", "noopener,noreferrer");
     return { opened: true };
   }
   // A handoff received from another member (docs/log/77). Its destination is the shared view,

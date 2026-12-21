@@ -90,6 +90,38 @@ const radio = (label: string) =>
   [...host.querySelectorAll("label")].find((l) => l.textContent === label)!.querySelector("input")!;
 const click = async (el: HTMLElement) => act(async () => el.click());
 
+describe("the Teams post card", () => {
+  const post = {
+    teamId: "t", channelId: "c", rootId: "1", team: "Ops", channel: "General", shared: true, rootFrom: "Adele",
+    rootText: "Deploy <b>now</b>?", account: "Megan (megan@contoso.example)", text: "Done.\n<at>all</at> \u202Etxt",
+  };
+  beforeEach(async () => {
+    listed = [{ ...held, serverId: "teams", tool: "reply_to_thread", inputs: [], post }];
+    await useMcpElicitStore.getState().refresh();
+  });
+
+  it("shows the destination, the account and the exact text, inert", async () => {
+    await render("s1");
+    const text = host.textContent!;
+    for (const part of ["Ops", "General", "Adele: Deploy <b>now</b>?", "Megan (megan@contoso.example)", t("teamspost.shared")]) expect(text).toContain(part);
+    expect(host.querySelector("pre")!.textContent).toBe("Done.\n<at>all</at> ⟨U+202E⟩txt");
+    expect(host.querySelector("pre")!.children.length).toBe(0);
+  });
+
+  it("posts only on the member's own press", async () => {
+    await render("s1");
+    expect(posts).toEqual([]);
+    await click(button(t("teamspost.send")));
+    expect(posts).toEqual([{ id: "e1", action: "accept", choices: {} }]);
+  });
+
+  it("can be declined", async () => {
+    await render("s1");
+    await click(button(t("teamspost.decline")));
+    expect(posts).toEqual([{ id: "e1", action: "decline" }]);
+  });
+});
+
 describe("the MCP confirmation card", () => {
   it("shows the call as the Agent lists it", async () => {
     await render("s1");

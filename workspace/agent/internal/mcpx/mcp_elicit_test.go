@@ -172,6 +172,17 @@ func TestElicitationAnswerHandsTheChoiceToTheRelay(t *testing.T) {
 	}
 }
 
+// The audit learns where a Teams post goes, never what it says.
+func TestElicitationAnswerNamesTheDestinationOfAPost(t *testing.T) {
+	fakeAnswer(t, mcpreg.PendingElicitation{ID: "e1", ServerID: "teams", Tool: "reply_to_thread",
+		Post: &mcpreg.HeldPost{TeamID: "t", ChannelID: "c", RootID: "1", Team: "Ops", Text: "secret"}}, nil)
+	s := memberorigintest.Install(t)
+	w := postAnswer(t, s, `{"id":"e1","action":"accept"}`)
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"id":"e1","serverId":"teams","tool":"reply_to_thread","action":"accept","post":{"team":"t","channel":"c","root":"1"}}` {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
 // A session name the Agent could not match to the caller stays on the card and out of the audit's
 // answer; the shape of the answer is otherwise the same.
 func TestElicitationAnswerLeavesAClaimedSessionOutOfTheAudit(t *testing.T) {

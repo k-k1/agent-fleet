@@ -3,6 +3,7 @@ package mcpx
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,7 +18,8 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer synthetic-agent" {
 			t.Error("no Agent token")
 		}
-		asked = append(asked, r.Method+" "+r.URL.String())
+		b, _ := io.ReadAll(r.Body)
+		asked = append(asked, strings.TrimSpace(r.Method+" "+r.URL.String()+" "+string(b)))
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(answer))
 	}))
@@ -61,11 +63,29 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	if got := strings.Join(asked, "|"); got != want {
 		t.Errorf("asked %s", got)
 	}
-	if got := call("post_message", `{}`); !strings.HasPrefix(got, "refused: unknown tool") {
+	if got := call("delete_message", `{}`); !strings.HasPrefix(got, "refused: unknown tool") {
 		t.Errorf("an unknown tool = %q", got)
+	}
+
+	answer, asked = `{"post":true}`, nil
+	if got := call("reply_to_thread", `{"link":"https://t/","text":"hi <b>"}`); got != answer {
+		t.Errorf("reply = %q", got)
+	}
+	if got := strings.Join(asked, "|"); got != `POST /connections/teams/post {"tool":"reply_to_thread","link":"https://t/","text":"hi \u003cb\u003e"}` {
+		t.Errorf("asked %s", got)
+	}
+	if !teamsPostOffered(context.Background()) {
+		t.Error("the posting tools are not offered")
 	}
 	status, answer = 409, `{"error":{"code":"teams_not_connected","message":"connect first"}}`
 	if got := call("list_teams", `{}`); got != "error: connect first" {
 		t.Errorf("refusal = %q", got)
+	}
+	if teamsPostOffered(context.Background()) {
+		t.Error("the posting tools are offered though the Agent did not say so")
+	}
+	srv.Close()
+	if _, err := askTeams(context.Background(), http.MethodPost, "/connections/teams/post", []byte("{}")); err == nil || !strings.Contains(err.Error(), "Do NOT send it again") {
+		t.Errorf("a lost answer to a post = %v", err)
 	}
 }

@@ -23,7 +23,7 @@ func TestTeamsAttachesOnceConfirmedAndGetsNoStoreKey(t *testing.T) {
 	if d == nil || !reflect.DeepEqual(d.Args, []string{"mcp-run", "teams"}) || d.Targets != (Targets{Assistant: true, Session: true}) {
 		t.Fatalf("definition = %+v", d)
 	}
-	if got := builtinEnvVars(*d); !reflect.DeepEqual(got, []string{"AGENT_TOKEN", "AGENT_ADDR"}) {
+	if got := builtinEnvVars(*d); !reflect.DeepEqual(got, []string{"AGENT_TOKEN", "AGENT_ADDR", "AF_SESSION_NAME"}) {
 		t.Errorf("environment = %v", got)
 	}
 }

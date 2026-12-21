@@ -257,25 +257,11 @@ func getThread(ctx context.Context, g *graph, q url.Values) (any, error) {
 		return nil, inputError("after must be the nextAfter of the previous answer")
 	}
 
-	rootID := cmp.Or(ref.Parent, ref.Message)
-	base := channelPath(ref.Team, ref.Channel) + "/messages/"
-	var root graphMessage
-	if err := g.get(ctx, base+rootID, &root); err != nil {
+	root, err := findRoot(ctx, g, ref)
+	if err != nil {
 		return nil, err
 	}
-	if root.ReplyToID != "" && root.ReplyToID != root.ID {
-		// The parent a link claims has to be a root; an id given alone may be a reply's.
-		if ref.Parent != "" || !messageRE.MatchString(root.ReplyToID) {
-			return nil, inputError("the link's parent message is itself a reply, so the link does not fit the thread")
-		}
-		rootID, root = root.ReplyToID, graphMessage{}
-		if err := g.get(ctx, base+rootID, &root); err != nil {
-			return nil, err
-		}
-	}
-	if root.ID != rootID {
-		return nil, errors.New("Microsoft Graph answered with another message than the one asked for")
-	}
+	rootID, base := root.ID, channelPath(ref.Team, ref.Channel)+"/messages/"
 
 	items, more, readErr := readReplies(ctx, g, base+rootID+"/replies")
 	var linkedOut *messageOut
@@ -339,6 +325,29 @@ func getThread(ctx context.Context, g *graph, q url.Values) (any, error) {
 	out.End = !more && n == len(replies)
 	out.Complete = out.End && after == ""
 	return out, nil
+}
+
+// findRoot reads the first message of the thread ref is in.
+func findRoot(ctx context.Context, g *graph, ref messageRef) (root graphMessage, _ error) {
+	rootID := cmp.Or(ref.Parent, ref.Message)
+	base := channelPath(ref.Team, ref.Channel) + "/messages/"
+	if err := g.get(ctx, base+rootID, &root); err != nil {
+		return root, err
+	}
+	if root.ReplyToID != "" && root.ReplyToID != root.ID {
+		// The parent a link claims has to be a root; an id given alone may be a reply's.
+		if ref.Parent != "" || !messageRE.MatchString(root.ReplyToID) {
+			return root, inputError("the link's parent message is itself a reply, so the link does not fit the thread")
+		}
+		rootID, root = root.ReplyToID, graphMessage{}
+		if err := g.get(ctx, base+rootID, &root); err != nil {
+			return root, err
+		}
+	}
+	if root.ID != rootID {
+		return root, errors.New("Microsoft Graph answered with another message than the one asked for")
+	}
+	return root, nil
 }
 
 const errOutsideThread = inputError("the linked reply is not in the thread the link names")

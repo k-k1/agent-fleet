@@ -33,6 +33,23 @@ export interface McpElicitInput {
   fields: McpElicitField[];
 }
 
+/** A Microsoft Teams post the Agent holds: the names are Microsoft's, the text is what is sent. */
+export interface McpHeldPost {
+  teamId: string;
+  channelId: string;
+  /** The thread's first message, for a reply. */
+  rootId?: string;
+  team: string;
+  channel: string;
+  /** People outside the team can read the channel. */
+  shared?: boolean;
+  rootFrom?: string;
+  rootText?: string;
+  account: string;
+  subject?: string;
+  text: string;
+}
+
 /** One held call. `session` is a label for where to show it, "" when the relay could not tell. */
 export interface McpElicitation {
   id: string;
@@ -50,6 +67,7 @@ export interface McpElicitation {
   /** The tool's parameters, absent when the Agent could not read them. */
   toolParams?: McpElicitToolParam[];
   inputs: McpElicitInput[];
+  post?: McpHeldPost;
   createdAt: string;
   deadline: string;
   /** Milliseconds left until the relay declines the call, as of the Agent's answer. */

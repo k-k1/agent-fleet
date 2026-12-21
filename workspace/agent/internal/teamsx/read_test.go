@@ -28,12 +28,12 @@ type fakeGraph struct {
 	url    string
 	asked  []string
 	routes map[string]http.HandlerFunc
+	bridge *bridge
 }
 
 func newFakeGraph(t *testing.T) *fakeGraph {
 	t.Helper()
-	setup(t)
-	f := &fakeGraph{routes: map[string]http.HandlerFunc{}}
+	f := &fakeGraph{routes: map[string]http.HandlerFunc{}, bridge: setup(t)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.asked = append(f.asked, r.Method+" "+r.URL.Path)
 		if r.Header.Get("Authorization") != "Bearer synthetic-access" {
