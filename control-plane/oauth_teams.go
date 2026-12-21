@@ -66,6 +66,32 @@ func (c config) auditTeamsOAuth(ctx context.Context, st store.MCPClientOAuthStat
 	}
 }
 
+// teamsStateKey keeps the two sign-ins that share the state table apart: an MCP sign-in's state is
+// not found, and so not spent, at the Teams callback, nor the reverse.
+func teamsStateKey(state string) string { return teamsStateServerID + "/" + state }
+
+// abandonTeamsOAuth tells the Agent, best effort, to drop the verifier of a sign-in whose callback
+// it never saw.
+func (c config) abandonTeamsOAuth(ctx context.Context, st store.MCPClientOAuthState, state string) {
+	rs, aerr := c.mgr.resolveByMembership(ctx, st.IdentityID, st.MembershipID)
+	if aerr != nil || rs.ws.ID != st.WorkspaceID {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, mcpClientOAuthAbandonTimeout)
+	defer cancel()
+	_, _, _ = c.callAgentOAuth(ctx, rs, http.MethodPost, "/connections/teams/oauth/callback", teamsAgentCallback{State: state, Error: "abandoned"})
+}
+
+// teamsDisconnect ends the sign-ins still open in a browser tab, then relays the disconnect.
+func (c config) teamsDisconnect(relay http.HandlerFunc) func(http.ResponseWriter, *http.Request, *resolved) {
+	return func(w http.ResponseWriter, r *http.Request, res *resolved) {
+		if err := c.mgr.store.DeleteMCPClientOAuthStates(r.Context(), res.mv.MembershipID, teamsStateServerID); err != nil {
+			log.Printf("teams oauth: drop open sign-ins: %v", err)
+		}
+		relay(w, r)
+	}
+}
+
 type teamsStartWire struct {
 	AuthorizeURL string `json:"authorize_url"`
 }
@@ -89,6 +115,7 @@ func (c config) handleTeamsOAuthStart(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	state := randHex(32)
+	w.Header().Set("Cache-Control", "no-store")
 	status, raw, err := c.callAgentOAuth(r.Context(), res, http.MethodPost, "/connections/teams/oauth/start", teamsAgentStart{State: state})
 	if err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadGateway, "workspace_unreachable", "workspace agent unreachable (is the workspace running?)"})
@@ -111,7 +138,7 @@ func (c config) handleTeamsOAuthStart(w http.ResponseWriter, r *http.Request, re
 		ServerID: teamsStateServerID, ServerName: "Microsoft Teams", Issuer: app.DirectoryID, Registration: app.ClientID,
 		ExpiresAt: now.Add(mcpClientOAuthTTL).Unix(),
 	}
-	if err := c.mgr.store.PutMCPClientOAuthState(r.Context(), state, st, now.Unix()); err != nil {
+	if err := c.mgr.store.PutMCPClientOAuthState(r.Context(), teamsStateKey(state), st, now.Unix()); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -165,7 +192,7 @@ func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request)
 		teamsConsoleRedirect(w, r, "state_unknown")
 		return
 	}
-	st, ok, expired, err := c.mgr.store.TakeMCPClientOAuthState(r.Context(), state, time.Now().Unix())
+	st, ok, expired, err := c.mgr.store.TakeMCPClientOAuthState(r.Context(), teamsStateKey(state), time.Now().Unix())
 	if err != nil {
 		log.Printf("teams oauth: take state: %v", err)
 		teamsConsoleRedirect(w, r, "internal")
@@ -175,8 +202,13 @@ func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request)
 		teamsConsoleRedirect(w, r, "state_unknown")
 		return
 	}
+	// forwarded is true once the Agent has answered the callback and so spent its verifier.
+	forwarded := false
 	fail := func(reason string) {
 		c.auditTeamsOAuth(r.Context(), st, "failed", reason)
+		if !forwarded {
+			c.abandonTeamsOAuth(r.Context(), st, state)
+		}
 		teamsConsoleRedirect(w, r, reason)
 	}
 	if !ok {
@@ -214,6 +246,7 @@ func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request)
 		body = teamsAgentCallback{State: state, Error: "abandoned"}
 	}
 	status, raw, err := c.callAgentOAuth(r.Context(), rs, http.MethodPost, "/connections/teams/oauth/callback", body)
+	forwarded = err == nil
 	if reason != "" {
 		fail(reason)
 		return

@@ -157,6 +157,7 @@ type idClaims struct {
 	TID               string `json:"tid"`
 	OID               string `json:"oid"`
 	Nonce             string `json:"nonce"`
+	AZP               string `json:"azp"`
 	Name              string `json:"name"`
 	PreferredUsername string `json:"preferred_username"`
 }
@@ -165,8 +166,8 @@ type idClaims struct {
 // account. The keys are read on each sign-in: it is rare, and a cache would have to follow Entra's
 // key rotation.
 func VerifyIDToken(ctx context.Context, app App, raw, nonce string, now time.Time) (Account, error) {
-	if raw == "" {
-		return Account{}, errors.New("no id_token")
+	if raw == "" || nonce == "" || app.ClientID == "" {
+		return Account{}, errors.New("no id_token, nonce or client id")
 	}
 	tok, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{jose.RS256})
 	if err != nil {
@@ -197,6 +198,11 @@ func VerifyIDToken(ctx context.Context, app App, raw, nonce string, now time.Tim
 		Issuer: app.Endpoint("/v2.0"), AnyAudience: jwt.Audience{app.ClientID}, Time: now,
 	}, time.Minute); err != nil {
 		return Account{}, err
+	}
+	// Entra issues an ID token to one application. One that names others too, or another authorized
+	// party, was not made for this sign-in.
+	if len(std.Audience) != 1 || own.AZP != "" && own.AZP != app.ClientID {
+		return Account{}, errors.New("issued to another application")
 	}
 	if subtle.ConstantTimeCompare([]byte(own.Nonce), []byte(nonce)) != 1 {
 		return Account{}, errors.New("nonce mismatch")

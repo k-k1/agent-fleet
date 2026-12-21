@@ -216,6 +216,24 @@ func TestTeamsOAuthCallback(t *testing.T) {
 	if got := reason(f.teamsCallback(f.alice.session, "code=synthetic-code&state="+mcpState)); got != "state_unknown" {
 		t.Errorf("mcp state: %q", got)
 	}
+	// It was not spent by that, and a Teams state does nothing at the MCP callback, however spelled.
+	if _, ok, _, _ := f.st.TakeMCPClientOAuthState(context.Background(), mcpState, time.Now().Unix()); !ok {
+		t.Error("the Teams callback spent an MCP sign-in's state")
+	}
+	for _, spell := range []func(string) string{func(s string) string { return s }, teamsStateKey} {
+		r := httptest.NewRequest(http.MethodGet, "/oauth2/mcp/callback?code=synthetic-code&state="+url.QueryEscape(spell(begin())), nil)
+		r.AddCookie(f.alice.session)
+		w := httptest.NewRecorder()
+		f.cfg.handleMCPClientOAuthCallback(w, r)
+		if got := mcpClientLocation(t, w).Query().Get("reason"); got != "state_unknown" {
+			t.Errorf("teams state at the MCP callback: %q", got)
+		}
+	}
+	for _, c := range f.alice.agent.callsTo("/oauth/callback") {
+		if c.body["code"] != "" {
+			t.Error("a Teams code reached the Agent's MCP callback")
+		}
+	}
 	if got := reason(f.teamsCallback(f.alice.session, "error=access_denied&error_description=AADSTS65001:+x&state="+begin())); got != "admin_consent_required" {
 		t.Errorf("no admin consent: %q", got)
 	}
@@ -227,6 +245,19 @@ func TestTeamsOAuthCallback(t *testing.T) {
 	putTeamsApp(t, f, teamsTestClient, "")
 	if delivered(f.alice)+delivered(f.bob) != 0 {
 		t.Fatal("a refused callback delivered the code")
+	}
+	last := f.alice.agent.callsTo("/connections/teams/oauth/callback")
+	if n := len(last); n == 0 || last[n-1].body["state"] != st || last[n-1].body["error"] != "abandoned" {
+		t.Error("the Agent was not told to drop the refused sign-in")
+	}
+	// A disconnect ends the sign-in still open in a tab.
+	st = begin()
+	relayed := false
+	w := httptest.NewRecorder()
+	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.teamsDisconnect(func(http.ResponseWriter, *http.Request) { relayed = true }))(
+		w, f.asMember(httptest.NewRequest(http.MethodDelete, "/api/connections/teams", nil), f.alice))
+	if got := reason(f.teamsCallback(f.alice.session, "code=synthetic-code&state="+st)); got != "state_unknown" || !relayed {
+		t.Errorf("after a disconnect: %q, relayed %v", got, relayed)
 	}
 	if got := reason(f.teamsCallback(f.alice.session, "code=synthetic-code&state="+begin())); got != "ok" {
 		t.Errorf("own browser: %q", got)
@@ -276,6 +307,8 @@ func TestTeamsTokenBridgeExchange(t *testing.T) {
 		"nonce":     func(m map[string]any) { m["nonce"] = teamsauth.Nonce("s2") },
 		"issuer":    func(m map[string]any) { m["iss"] = "https://login.example.com/x/v2.0" },
 		"audience":  func(m map[string]any) { m["aud"] = "another-app" },
+		"audiences": func(m map[string]any) { m["aud"] = []string{teamsTestClient, "another-app"} },
+		"azp":       func(m map[string]any) { m["azp"] = "another-app" },
 		"expired":   func(m map[string]any) { m["exp"] = time.Now().Add(-time.Hour).Unix() },
 		"no expiry": func(m map[string]any) { delete(m, "exp") },
 		"directory": func(m map[string]any) { m["tid"] = "99999999-2222-3333-4444-555555555555" },

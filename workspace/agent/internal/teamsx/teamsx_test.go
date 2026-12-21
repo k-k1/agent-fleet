@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
@@ -90,6 +92,17 @@ func call(h http.HandlerFunc, body string) *httptest.ResponseRecorder {
 	return w
 }
 
+// confirm sends what the Control Plane signs for the member.
+func confirm(t *testing.T, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, "/connections/teams/confirm", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	memberorigintest.Install(t).Sign(r, []byte(body))
+	w := httptest.NewRecorder()
+	memberorigin.Require(ConfirmMaxRequest, http.HandlerFunc(HandleConfirm)).ServeHTTP(w, r)
+	return w
+}
+
 func signIn(t *testing.T, state, code string) *httptest.ResponseRecorder {
 	t.Helper()
 	if w := call(HandleOAuthStart, `{"state":"`+state+`"}`); w.Code != 200 || !strings.Contains(w.Body.String(), "codeChallenge") {
@@ -114,10 +127,13 @@ func TestSignInWaitsForTheMember(t *testing.T) {
 	if st.Connected || st.Pending == nil || st.Pending.Account.Username != "alice@example.com" {
 		t.Fatalf("status = %+v", st)
 	}
-	if w := call(HandleConfirm, `{"signInId":"another"}`); w.Code != http.StatusConflict {
+	if w := call(HandleConfirm, `{"signInId":"`+st.Pending.SignInID+`"}`); w.Code != http.StatusForbidden || load(t).Teams != nil {
+		t.Errorf("an unsigned confirmation: %d", w.Code)
+	}
+	if w := confirm(t, `{"signInId":"another"}`); w.Code != http.StatusConflict {
 		t.Errorf("another id: %d", w.Code)
 	}
-	if w := call(HandleConfirm, `{"signInId":"`+st.Pending.SignInID+`"}`); w.Code != 200 {
+	if w := confirm(t, `{"signInId":"`+st.Pending.SignInID+`"}`); w.Code != 200 {
 		t.Fatalf("confirm: %d %s", w.Code, w.Body.String())
 	}
 	if g, err := Token(context.Background()); err != nil || g.ObjectID != "o-one" {
@@ -255,7 +271,7 @@ func TestUnconfirmedSignInExpires(t *testing.T) {
 	if StatusOf(s).Pending != nil {
 		t.Error("an expired sign-in is still offered")
 	}
-	if w := call(HandleConfirm, `{"signInId":"p"}`); w.Code != http.StatusConflict {
+	if w := confirm(t, `{"signInId":"p"}`); w.Code != http.StatusConflict {
 		t.Errorf("confirm after expiry: %d", w.Code)
 	}
 	DropExpiredPending(s)

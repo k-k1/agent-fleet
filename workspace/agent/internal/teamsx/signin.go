@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
@@ -191,6 +192,9 @@ type confirmIn struct {
 // theirs, and the grant replaces the one in use. The route takes only the member's own request
 // (memberorigin.Require).
 func HandleConfirm(w http.ResponseWriter, r *http.Request) {
+	if !memberorigin.RefuseUnverified(w, r) {
+		return
+	}
 	var in confirmIn
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.SignInID == "" {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "signInId is required")

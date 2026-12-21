@@ -354,6 +354,10 @@ func (c config) handleMCPClientOAuthCallback(w http.ResponseWriter, r *http.Requ
 		consoleRedirect(w, r, false, "", "internal", "")
 		return
 	}
+	if st.ServerID == teamsStateServerID {
+		consoleRedirect(w, r, false, "", "state_unknown", "") // not an MCP sign-in (oauth_teams.go)
+		return
+	}
 	if !ok {
 		if expired {
 			c.auditMCPClientOAuth(r.Context(), st, "failed", "state_expired")

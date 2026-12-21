@@ -101,7 +101,8 @@ var connectionRelays = []agentRelay{
 	// account is signed: a session must not confirm one for its member.
 	{route: "POST /api/connections/teams/confirm", audit: auditConnection("teams", "confirm", nil), sign: signBody},
 	{route: "DELETE /api/connections/teams/pending", audit: auditConnection("teams", "discard", nil)},
-	{route: "DELETE /api/connections/teams", audit: auditConnection("teams", "delete", nil)},
+	// Wrapped: it also ends the sign-ins still open (teamsDisconnect).
+	{route: "DELETE /api/connections/teams", audit: auditConnection("teams", "delete", nil), wrapped: true},
 	// llama.cpp member connection (docs/log/107): a member's own LAN llama-server URL + key,
 	// stored in the Agent's encrypted secrets like Jira/Grafana above — the CP only proxies,
 	// same as those, and never sees the key. Once saved it BYPASSES the CP entirely for the
