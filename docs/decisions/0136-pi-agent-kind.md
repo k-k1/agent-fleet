@@ -340,6 +340,11 @@ headers as `${VAR}` references, which pi expands *(docs)*. `exposure: "direct"` 
 pi's default `codemode` runs scripts in workers of up to 256 MB each *(docs)*, a cost the shared host does not need
 for a handful of tools. `Caps().MCPClient = "yes"` after P1's gate.
 
+In a test Workspace with `AF_PI_APPROVALS_PREVIEW=1`, `AF_PI_MCP_PREVIEW=1` writes the built-in
+Agent Fleet server to the private runtime directory. Tool calls go through the approval card.
+The pinned contract runs Pi and `workspace-agent mcp-stdio` together against loopback fixtures,
+and checks that two sessions in the same working copy report with distinct session names.
+
 ### 11. Instructions and skills
 
 The fleet's instructions go to `AGENTS.md` in the session's agent directory, which pi reads as user-level

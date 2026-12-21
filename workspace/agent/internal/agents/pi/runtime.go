@@ -44,6 +44,7 @@ type runtimeConfig struct {
 	Resume       *conversation
 	NoTools      bool
 	ApproveTools bool
+	FleetMCP     bool
 }
 
 type piRuntime struct {
@@ -77,6 +78,9 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 	}
 	if config.Model == "" || config.Env == nil {
 		return nil, errors.New("pi launch requires a model and prepared environment")
+	}
+	if config.FleetMCP && (!config.ApproveTools || config.NoTools) {
+		return nil, errors.New("Pi's Agent Fleet MCP requires tool approvals")
 	}
 	sessionDir, err := filepath.EvalSymlinks(config.SessionDir)
 	if err != nil {
@@ -119,6 +123,15 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 		agentDir, removeAgentDir, err = privatePiAgentDir(agentDir, authFile)
 		if err != nil {
 			return nil, err
+		}
+	}
+	if config.FleetMCP {
+		env, err = prepareFleetMCP(agentDir, config.Name, config.Env, env)
+		if err != nil {
+			if removeAgentDir != nil {
+				removeAgentDir()
+			}
+			return nil, fmt.Errorf("configure Pi Agent Fleet MCP: %w", err)
 		}
 	}
 	var ui chan extensionUIRequest

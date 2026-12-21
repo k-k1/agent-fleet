@@ -7,6 +7,8 @@ on:
       - workspace/Dockerfile
       - workspace/agent/internal/agents/pi/**
       - workspace/agent/internal/agents/turnqueue*.go
+      - workspace/agent/internal/mcpx/**
+      - workspace/agent/internal/mcpreg/**
       - workspace/agent/internal/routepolicy/**
   workflow_dispatch:
 
@@ -55,6 +57,12 @@ jobs:
           bin="$prefix/node_modules/.bin/pi"
           test "$("$bin" --version)" = "$PI_VERSION"
           echo "AGENT_PI_BIN=$bin" >> "$GITHUB_ENV"
-      - name: Managed RPC and credential route contracts
+      - name: Build the Agent Fleet stdio server
+        working-directory: workspace/agent
+        run: |
+          bin="$RUNNER_TEMP/workspace-agent-pi-contract"
+          go build -o "$bin" .
+          echo "AGENT_PI_MCP_TEST_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Run Managed Pi contracts
         working-directory: workspace/agent
         run: go test -race -tags contract -count=1 -timeout 3m ./internal/agents/pi
