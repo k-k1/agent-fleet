@@ -81,12 +81,17 @@ func TestPiFleetMCPReportsFromEachSessionInSharedWorktree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, child := range children {
+	for name, child := range children {
 		select {
 		case approval := <-child.ui:
 			inter := approval.approval()
 			if inter == nil || !strings.HasSuffix(inter.Approval.Tool, "af_report") {
 				t.Fatal("the real MCP call did not require approval")
+			}
+			select {
+			case unexpected := <-reports:
+				t.Fatalf("MCP request ran before approval: %q", unexpected)
+			default:
 			}
 			if err := child.rpc.sendUIResponse(ctx, extensionUIResponse{
 				Type: "extension_ui_response", ID: approval.ID, Confirmed: true,
@@ -96,15 +101,11 @@ func TestPiFleetMCPReportsFromEachSessionInSharedWorktree(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("Pi did not find the Agent Fleet completion tool")
 		}
-	}
-	seen := make(map[string]bool, len(children))
-	for range children {
 		select {
-		case name := <-reports:
-			if seen[name] || children[name] == nil {
-				t.Fatalf("unexpected report attribution: %q", name)
+		case reported := <-reports:
+			if reported != name {
+				t.Fatalf("session %q reported on behalf of %q", name, reported)
 			}
-			seen[name] = true
 		case <-ctx.Done():
 			t.Fatal("Agent Fleet's real stdio server did not reach the fixture endpoint")
 		}

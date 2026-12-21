@@ -5,10 +5,13 @@ on:
     paths:
       - .github/workflows/pi-contract.yml
       - workspace/Dockerfile
+      - workspace/agent/cli.go
       - workspace/agent/internal/agents/pi/**
+      - workspace/agent/internal/agents/sessionenv.go
       - workspace/agent/internal/agents/turnqueue*.go
       - workspace/agent/internal/mcpx/**
       - workspace/agent/internal/mcpreg/**
+      - workspace/agent/internal/paths/**
       - workspace/agent/internal/routepolicy/**
   workflow_dispatch:
 
