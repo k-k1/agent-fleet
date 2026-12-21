@@ -248,3 +248,18 @@ func TestSubmitGateDoesNotWatchSlashCommands(t *testing.T) {
 	p := newGatePane(t, "gateslash", "list-failed", "load-failed")
 	p.want(p.input("/login"), http.StatusOK, "/login")
 }
+
+// The Console adds its model-load line to a prompt_left_in_box error by finding this phrase in the
+// message (console/src/core/api/client.ts, MODEL_LOAD_FAILED_RE): the code stays the one every
+// sender treats as possibly typed, and the reason rides in the message.
+func TestSubmitLeftModelFailedKeepsTheCodeAndTheConsolePhrase(t *testing.T) {
+	if errSubmitLeftModelFailed.code != "prompt_left_in_box" {
+		t.Errorf("code = %q, want prompt_left_in_box", errSubmitLeftModelFailed.code)
+	}
+	if !strings.Contains(errSubmitLeftModelFailed.msg, "cannot load its models") {
+		t.Errorf("message %q lacks the phrase the Console looks for", errSubmitLeftModelFailed.msg)
+	}
+	if strings.Contains(errSubmitLeft.msg, "cannot load its models") {
+		t.Errorf("the plain refusal names a model-load failure: %q", errSubmitLeft.msg)
+	}
+}

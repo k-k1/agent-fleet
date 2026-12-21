@@ -33,6 +33,25 @@ describe("errText for Go-built error codes", () => {
   });
 });
 
+describe("errText for a prompt left in the box", () => {
+  it("adds the model-load reason when the Agent's message carries it", () => {
+    const plain = client.errText({ code: "prompt_left_in_box", message: "the CLI did not take the prompt" });
+    const failed = client.errText({
+      code: "prompt_left_in_box",
+      message: "the CLI did not take the prompt / Copilot also cannot load its models, so check its sign-in",
+    });
+    expect(plain).toBe(client.errText({ code: "prompt_left_in_box" }));
+    expect(failed.startsWith(plain)).toBe(true);
+    expect(failed).not.toBe(plain);
+    expect(failed).toContain(client.errText({ code: "prompt_left_in_box_model_failed" }));
+  });
+
+  it("does not add it under another code", () => {
+    const text = client.errText({ code: "session_starting", message: "Copilot also cannot load its models" });
+    expect(text).toBe(client.errText({ code: "session_starting" }));
+  });
+});
+
 describe("errDetail", () => {
   it("appends the server's message even for a code that has a translation", () => {
     const head = client.errText({ code: "memory_import_failed" });

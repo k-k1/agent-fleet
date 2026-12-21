@@ -1623,7 +1623,8 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	initialNudgePause()
 	if gated {
 		// Such a CLI's dialogs reach no status record, so the composer itself is read.
-		nudgeDraft(gate, name, pane, shapedPrompt(name, prompt), boot.launch, mark)
+		shaped := shapedPrompt(name, prompt)
+		nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, shaped))
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		if !connectorSignInOnPane(kind, pane) {
