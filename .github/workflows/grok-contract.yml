@@ -59,6 +59,7 @@ jobs:
           [[ "$rest" == *'[unified]' ]]
           echo "AGENT_GROK_BIN=$bin" >> "$GITHUB_ENV"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "Testing Grok Build $ver"
       - name: Terminal, ACP, MCP and device approval contracts
         working-directory: workspace/agent
         run: |
@@ -68,6 +69,7 @@ jobs:
             go test -tags contract -count=1 -timeout 5m \
               -run '^(TestTerminalContract|TestManagedContract|TestGrokNativeMCPContract|TestDeviceApprovalContract)$' ./internal/agents/grok
       - name: hosted turn with the dedicated Grok account
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: workspace/agent
         env:
           E2E_GROK_AUTH_JSON: ${{ secrets.E2E_GROK_AUTH_JSON }}

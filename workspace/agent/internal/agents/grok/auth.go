@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,11 +26,31 @@ import (
 // Grok uses the Cursor subscription route, with its own local login and binding.
 const loginBindingSlot = "grok-login"
 
+// Grok returns the account ID in string and numeric forms. Keep numeric IDs
+// as text so the credential binding preserves every digit.
+type signInUserID string
+
+func (id *signInUserID) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*id = signInUserID(text)
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err != nil {
+		return err
+	}
+	*id = signInUserID(number.String())
+	return nil
+}
+
 type signInStatus struct {
-	Authenticated bool `json:"isAuthenticated"`
-	UserInfo      struct {
-		Email  string `json:"email"`
-		UserID string `json:"userId"`
+	Authenticated   bool `json:"isAuthenticated"`
+	HasAccessToken  bool `json:"hasAccessToken"`
+	HasRefreshToken bool `json:"hasRefreshToken"`
+	UserInfo        struct {
+		Email  string       `json:"email"`
+		UserID signInUserID `json:"userId"`
 	} `json:"userInfo"`
 }
 
@@ -43,7 +64,7 @@ func (agentImpl) FixedRoutes() []string { return []string{routes.RouteCursorLogi
 func (agentImpl) ResolveLaunch(session.Meta) routes.Launch {
 	launch := routes.Launch{Route: routes.RouteCursorLogin}
 	if st, ok := statusProbe.Peek(); ok && st.Authenticated {
-		launch.Binding = credbind.AccountOrGeneration(loginBindingSlot, st.UserInfo.UserID)
+		launch.Binding = credbind.AccountOrGeneration(loginBindingSlot, string(st.UserInfo.UserID))
 	}
 	return launch
 }
@@ -70,6 +91,11 @@ func (agentImpl) ConnectionStatus(agents.StatusInputs) map[string]any {
 }
 
 func probeSignIn(stage string) (signInStatus, bool) {
+	status, err := readSignInStatus(stage)
+	return status, err == nil
+}
+
+func readSignInStatus(stage string) (signInStatus, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin(), disableAutoUpdate, "whoami", "--format", "json")
@@ -81,13 +107,44 @@ func probeSignIn(stage string) (signInStatus, bool) {
 	}
 	raw, err := cmd.Output()
 	if err != nil {
-		return signInStatus{}, false
+		if ctx.Err() != nil {
+			return signInStatus{}, errors.New("Grok whoami timed out")
+		}
+		var exited *exec.ExitError
+		if errors.As(err, &exited) {
+			// CLI output can contain account details. Report only a fixed category and sizes.
+			return signInStatus{}, fmt.Errorf("Grok whoami exited with status %d (stdout bytes=%d, stderr bytes=%d, %s)",
+				exited.ExitCode(), len(raw), len(exited.Stderr), signInStatusErrorHint(raw, exited.Stderr))
+		}
+		return signInStatus{}, errors.New("Grok whoami could not start")
 	}
 	var st signInStatus
-	if json.Unmarshal(raw, &st) != nil {
-		return signInStatus{}, false
+	if err := json.Unmarshal(raw, &st); err != nil {
+		var mismatch *json.UnmarshalTypeError
+		if errors.As(err, &mismatch) {
+			// The decoder's Value can include a numeric account ID, so keep only the JSON type.
+			valueType, _, _ := strings.Cut(mismatch.Value, " ")
+			return signInStatus{}, fmt.Errorf("Grok whoami status field %q has JSON type %s, expected %s", mismatch.Field, valueType, mismatch.Type.Kind())
+		}
+		return signInStatus{}, fmt.Errorf("Grok whoami returned invalid JSON (%d stdout bytes)", len(raw))
 	}
-	return st, true
+	return st, nil
+}
+
+func signInStatusErrorHint(stdout, stderr []byte) string {
+	output := strings.ToLower(string(stdout) + "\n" + string(stderr))
+	for _, marker := range []string{
+		"not logged in", "invalid credentials", "unauthorized", "forbidden", "rate limit",
+		"certificate", "failed to resolve", "network", "timed out", "permission denied", "panic",
+	} {
+		if strings.Contains(output, marker) {
+			return "output mentions " + marker
+		}
+	}
+	if json.Valid(stdout) {
+		return "stdout contains JSON"
+	}
+	return "no recognized error category"
 }
 
 func cliEnv(home string) []string {
@@ -132,7 +189,9 @@ func startDeviceFlow() (*agents.Flow, string, error) {
 	}
 	cmd := exec.Command(bin(), disableAutoUpdate, "login", "--device-auth")
 	cmd.Env = stageEnv(stage)
-	flow, err := agents.StartFlow(cmd)
+	// Device auth prints the approval URL and polls on a pipe. On Actions the
+	// PTY flow timed out waiting for the URL on both tested CLI versions.
+	flow, err := agents.StartPipeFlow(cmd)
 	if err != nil {
 		_ = os.RemoveAll(stage)
 		return nil, "", err
