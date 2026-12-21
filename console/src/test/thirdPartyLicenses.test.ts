@@ -1,14 +1,14 @@
 // The Console's third-party licence file (scripts/afLicenses.js). The plugin is what makes the
 // shipped bundle carry its dependencies' notices and what stops a GPL package from shipping, so the
 // pieces that decide those are tested directly and the plugin through real builds.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { build } from "vite";
 import * as lic from "../../scripts/afLicenses.js";
-import { pdfjsLicenseParts } from "../../scripts/pdfjsLicenseParts.js";
+import { isPdfjsLiberationFile, LIBERATION_SANS_FILES, pdfjsLicenseParts } from "../../scripts/pdfjsLicenseParts.js";
 
 // The standard MIT text, grant through disclaimer, as a LICENSE file has it.
 const MIT_TERMS = `Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
@@ -82,6 +82,9 @@ describe("licence classification", () => {
     ["GPL-3.0-only WITH made-up-exception", "forbidden"],
     ["SSPL-1.0 WITH Classpath-exception-2.0", "forbidden"],
     ["GPL-2.0-only WITH Liberation-exception-1.1", "review"],
+    // The SIL Open Font License is permitted (decided on #6679); a GPL font exception stays a review.
+    ["OFL-1.1", "permitted"],
+    ["MIT AND OFL-1.1", "permitted"],
     ["MIT MIT", "review"],
     ["", "review"],
   ])("%j is %s", (expr, want) => {
@@ -480,11 +483,13 @@ describe("the plugin in a real build", () => {
   });
 });
 
-// The real thing: what the production build ships from pdfjs-dist, through the same definition the
-// build reads (scripts/pdfjsLicenseParts.js) and the same plugin code path.
+// The real thing: what the production build ships from pdfjs-dist and from the vendored Liberation
+// Sans, through the same definition the build reads (scripts/pdfjsLicenseParts.js) and the same
+// plugin code path.
 describe("pdfjs-dist's copied assets", () => {
   const dir = path.resolve(__dirname, "../../node_modules/pdfjs-dist");
-  const [{ parts }] = pdfjsLicenseParts(dir);
+  const liberationDir = path.resolve(__dirname, "../../vendor/liberation-sans");
+  const components = pdfjsLicenseParts(dir, liberationDir) as Array<{ packageDir: string; parts: Array<{ name: string; file: string; license: string; notice: string[] }> }>;
   const squash = (t: string) =>
     t
       .split("\n")
@@ -497,28 +502,58 @@ describe("pdfjs-dist's copied assets", () => {
     expect(cfg).toMatch(/afThirdPartyLicenses\(\{ components: pdfjsLicenseParts\(/);
   });
 
-  it("lists the three parts with their own ids, notices and texts, and files only Liberation for review", () => {
-    expect(parts.map((p: { name: string }) => p.name)).toEqual(["cMaps", "standard fonts, Foxit", "standard fonts, Liberation"]);
-    const ps = lic.readPackages([], pdfjsLicenseParts(dir));
+  it("lists the parts with their own ids, notices and texts, and files nothing for review", () => {
+    expect(components.flatMap((c) => c.parts.map((p) => p.name))).toEqual(["cMaps", "standard fonts, Foxit", "Liberation Sans, standard fonts"]);
+    const ps = lic.readPackages([], components);
     expect(ps).toHaveLength(3);
     const byName = Object.fromEntries(ps.map((p: { name: string }) => [p.name, p]));
     expect(byName["pdfjs-dist (cMaps)"]).toMatchObject({ license: "BSD-3-Clause", class: "permitted" });
     expect(byName["pdfjs-dist (standard fonts, Foxit)"]).toMatchObject({ license: "BSD-3-Clause", class: "permitted" });
-    expect(byName["pdfjs-dist (standard fonts, Liberation)"]).toMatchObject({ class: "review" });
-    expect(lic.judge(ps).review).toEqual([expect.stringContaining("Liberation")]);
+    expect(byName["liberation-fonts (Liberation Sans, standard fonts)"]).toMatchObject({ version: "2.1.5", license: "OFL-1.1", class: "permitted" });
+    // No "pdfjs-dist (standard fonts, Liberation)" and no GPL entry: the build lists nothing for review (#6704).
+    expect(ps.map((p: { name: string }) => p.name).filter((n: string) => /GPL|pdfjs-dist \(standard fonts, Liberation\)/.test(n))).toEqual([]);
+    expect(lic.judge(ps).review).toEqual([]);
+    expect(lic.judge(ps).forbidden).toEqual([]);
     const md = lic.renderMarkdown(ps);
     for (const p of ps) expect(p.noText, p.name).toBe(false);
     // Each entry carries its own holder, not "not stated" and not the GPL's.
     expect(md).toContain("Copyright 1990-2009 Adobe Systems Incorporated. All rights reserved.");
     expect(md).toContain("Copyright 2014 PDFium Authors. All rights reserved.");
-    expect(md).toContain("Copyright © 2007-2011 Red Hat, Inc. All rights reserved.");
+    expect(md).toContain("Copyright (c) 2012 Red Hat, Inc.");
+    expect(md).toContain("SIL OPEN FONT LICENSE Version 1.1");
+    expect(md).not.toContain("GNU GENERAL PUBLIC LICENSE");
     expect(md).not.toContain("not stated in the package");
   });
 
   it("states only notices that its file still contains (a pdf.js upgrade that changes one fails here)", () => {
-    for (const part of parts as Array<{ file: string; notice: string[] }>) {
-      const text = squash(readFileSync(path.join(dir, part.file), "utf8"));
-      for (const n of part.notice) expect(text, part.file).toContain(n);
+    for (const c of components) {
+      for (const part of c.parts) {
+        const text = squash(readFileSync(path.join(c.packageDir, part.file), "utf8"));
+        for (const n of part.notice) expect(text, part.file).toContain(n);
+      }
     }
+  });
+
+  // The build leaves out every Liberation file pdfjs-dist ships and serves the vendored ones. If a
+  // pdf.js upgrade adds another Liberation face (or drops one), the vendored set has to follow:
+  // a face that is filtered out and not replaced would be a 404 for pdf.js, and one that is
+  // replaced and no longer asked for is a dead file.
+  it("replaces exactly the Liberation files pdf.js ships, under the same names", () => {
+    const shipped = readdirSync(path.join(dir, "standard_fonts")).filter(isPdfjsLiberationFile).filter((n: string) => n.endsWith(".ttf"));
+    expect([...shipped].sort()).toEqual([...LIBERATION_SANS_FILES].sort());
+    const vendored = readdirSync(liberationDir).filter((n: string) => n.endsWith(".ttf"));
+    expect([...vendored].sort()).toEqual([...LIBERATION_SANS_FILES].sort());
+  });
+
+  it("vendors the SIL OFL build: TrueType files, with a licence that names the family and the Reserved Font Name", () => {
+    for (const name of LIBERATION_SANS_FILES) {
+      const head = readFileSync(path.join(liberationDir, name)).subarray(0, 4);
+      // 0x00010000 is the sfnt version of a TrueType-flavoured font; "OTTO" would be CFF.
+      expect([...head], name).toEqual([0, 1, 0, 0]);
+    }
+    const text = squash(readFileSync(path.join(liberationDir, "LICENSE"), "utf8"));
+    expect(text).toContain("This Font Software is licensed under the SIL Open Font License, Version 1.1.");
+    expect(text).toContain("with Reserved Font Name Liberation");
+    expect(text).not.toContain("GNU General Public License");
   });
 });

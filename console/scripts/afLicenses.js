@@ -33,6 +33,9 @@ const PERMITTED = new Set([
   "isc",
   "mit",
   "mit-0",
+  // Decided on #6679 / #6704: the SIL Open Font License covers the Liberation Sans files served for
+  // PDFs without embedded fonts. It lets the fonts be bundled and redistributed unmodified.
+  "ofl-1.1",
   "python-2.0",
   "unicode-3.0",
   "unlicense",
