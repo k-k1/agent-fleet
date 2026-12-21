@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -947,5 +948,257 @@ func TestRestoreOfAPhysicalTombstoneStaysOnItsPath(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(diskB, filepath.Base(wt))); !os.IsNotExist(err) {
 		t.Fatalf("a worktree was made on the other disk: %v", err)
+	}
+}
+
+// linkedReposSetup is a home whose ~/repos is a link to disk-a, holding the clone app and its
+// worktree, with a second worktree of the same clone and folder name on disk-b that holds
+// uncommitted work. repoint moves ~/repos over to disk-b.
+type linkedRepos struct {
+	srv                  *httptest.Server
+	repos, diskA, diskB  string
+	parent, wt, physical string // parent and wt as spelt under ~/repos; physical is wt on disk-a
+	other                string // the worktree on disk-b
+}
+
+func linkedReposSetup(t *testing.T) linkedRepos {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(home, "sessions"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude"))
+	l := linkedRepos{repos: filepath.Join(home, "repos"), diskA: filepath.Join(home, "disk-a"), diskB: filepath.Join(home, "disk-b")}
+	for _, d := range []string{l.diskA, l.diskB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(l.diskA, l.repos); err != nil {
+		t.Fatal(err)
+	}
+	mux := trashMux()
+	mux.HandleFunc("GET /cleanup/archives", handleListCleanupArchives)
+	mux.HandleFunc("GET /repos/{name}/recreate", handleRecreatePlan)
+	mux.HandleFunc("POST /sessions/{name}/lock", sessionx.HandleSessionLock)
+	l.srv = httptest.NewServer(mux)
+	t.Cleanup(l.srv.Close)
+	l.parent = filepath.Join(l.repos, "app")
+	gitInit(t, l.parent)
+	wt, err := gitx.EnsureWorktree(l.parent, "main", "wt-x", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.wt, l.physical = wt, filepath.Join(l.diskA, filepath.Base(wt))
+	l.other = filepath.Join(l.diskB, filepath.Base(wt))
+	gitAt(t, l.parent, "worktree", "add", "-q", "-b", "wt-b", l.other)
+	if err := os.WriteFile(filepath.Join(l.other, "work.txt"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func (l linkedRepos) repoint(t *testing.T) {
+	t.Helper()
+	if err := os.Remove(l.repos); err != nil {
+		t.Error(err)
+	}
+	if err := os.Symlink(l.diskB, l.repos); err != nil {
+		t.Error(err)
+	}
+}
+
+// An ordinary delete of ~/repos/<name> resolves its path once, at the start: ~/repos re-pointed to a
+// disk holding another worktree of the same clone and name, at any step after that, sends no later
+// step there. The first worktree goes, into the trash; the other one keeps its uncommitted work, which
+// would otherwise refuse the unforced delete or be lost with the forced one.
+func TestDeletingAWorktreeIgnoresTheReposRootRepointed(t *testing.T) {
+	for _, step := range []string{"pre-gate", "pre-mark", "status", "tombstone", "trash-shell", "git-remove"} {
+		t.Run(step, func(t *testing.T) {
+			l := linkedReposSetup(t)
+			tmuxSays(t, tmuxNoServer)
+			moved := false
+			restore := gitx.SetDeleteStepHook(func(s, _ string) {
+				if s == step && !moved {
+					moved = true
+					l.repoint(t)
+				}
+			})
+			defer restore()
+			query := "" // the status runs without force only
+			if step == "git-remove" {
+				query = "?force=true"
+			}
+			code := httpStatus(t, l.srv, "DELETE", "/repos/"+filepath.Base(l.wt)+query, nil)
+			if !moved {
+				t.Fatalf("the %s step was not reached (delete = %d)", step, code)
+			}
+			if b, _ := os.ReadFile(filepath.Join(l.other, "work.txt")); string(b) != "mine" || !gitx.IsGitRepo(l.other) {
+				t.Fatalf("the worktree on the other disk was touched (delete = %d)", code)
+			}
+			if code != http.StatusOK {
+				t.Fatalf("delete = %d, want 200", code)
+			}
+			if _, err := os.Lstat(l.physical); !os.IsNotExist(err) {
+				t.Fatalf("the worktree the delete began on is still there: %v", err)
+			}
+			arcs := worktreeArchives(t, l.srv)
+			if len(arcs) != 1 || arcs[0].Worktree == nil || arcs[0].Worktree.Path != l.physical {
+				t.Fatalf("archives = %+v, want one of %q", arcs, l.physical)
+			}
+		})
+	}
+}
+
+// A plain clone is removed as a folder, with no git to refuse the wrong one: it too goes by the path
+// resolved first, whether the disk ~/repos leads to by then holds a clone of that name or none.
+func TestDeletingACloneIgnoresTheReposRootRepointed(t *testing.T) {
+	for _, tc := range []struct {
+		step  string
+		other bool
+	}{{"remove", true}, {"pre-mark", false}} {
+		t.Run(tc.step, func(t *testing.T) {
+			l := linkedReposSetup(t)
+			solo := filepath.Join(l.diskA, "solo")
+			other := filepath.Join(l.diskB, "solo")
+			gitInit(t, solo)
+			if tc.other {
+				gitInit(t, other)
+			}
+			tmuxSays(t, tmuxNoServer)
+			moved := false
+			restore := gitx.SetDeleteStepHook(func(s, _ string) {
+				if s == tc.step && !moved {
+					moved = true
+					l.repoint(t)
+				}
+			})
+			defer restore()
+			do(t, l.srv, "DELETE", "/repos/solo", nil, http.StatusOK, nil)
+			if !moved {
+				t.Fatalf("the %s step was not reached", tc.step)
+			}
+			if gitx.IsGitRepo(other) != tc.other {
+				t.Fatal("the clone on the other disk was removed")
+			}
+			if _, err := os.Lstat(solo); !os.IsNotExist(err) {
+				t.Fatalf("the clone the delete began on is still there: %v", err)
+			}
+		})
+	}
+}
+
+// With ~/repos a link that stays put, sessions are spelt under it while the delete runs on the
+// physical path: every one of them is settled (one that came into the folder while the delete ran
+// included), a lock on that one is refused meanwhile, and the restore and the recreate plan find the
+// worktree by its name.
+func TestDeletingAWorktreeUnderALinkedReposSettlesAndRestores(t *testing.T) {
+	l := linkedReposSetup(t)
+	if err := os.WriteFile(filepath.Join(l.wt, "committed.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, l.wt, "add", "-A")
+	gitAt(t, l.wt, "commit", "-q", "-m", "x")
+	session.WriteMeta(session.Meta{Name: "aiordn1", Dir: l.wt, Kind: session.KindClaude})
+	session.WriteMeta(session.Meta{Name: "shordn1", Dir: l.wt, Kind: session.KindShell})
+	tmuxSays(t, tmuxNoServer)
+	ran := false
+	restore := gitx.SetDeleteStepHook(func(s, _ string) {
+		if s == "git-remove" {
+			ran = true
+			session.WriteMeta(session.Meta{Name: "shlate1", Dir: l.wt, Kind: session.KindShell})
+			if !gitx.SessionUnderDeletion("shlate1", l.wt) {
+				t.Error("a session spelt under ~/repos is not seen as under the delete")
+			}
+			if code := httpStatus(t, l.srv, "POST", "/sessions/shlate1/lock", map[string]any{"locked": true}); code != http.StatusConflict {
+				t.Errorf("a lock during the delete = %d, want 409", code)
+			}
+		}
+	})
+	defer restore()
+	do(t, l.srv, "DELETE", "/repos/"+filepath.Base(l.wt)+"?force=true", nil, http.StatusOK, nil)
+	if !ran {
+		t.Fatal("the remove step was not reached")
+	}
+	for _, n := range []string{"shordn1", "shlate1"} {
+		if _, ok := session.ReadMeta(n); ok {
+			t.Errorf("the removed worktree's shell %s was left listed", n)
+		}
+	}
+	if m, _ := session.ReadMeta("aiordn1"); !m.Archived {
+		t.Error("the removed worktree's AI session was left listed")
+	}
+	arcs := worktreeArchives(t, l.srv)
+	if len(arcs) != 1 || arcs[0].Worktree == nil || arcs[0].Worktree.Path != l.physical || !slices.Contains(arcs[0].Worktree.Shelved, "aiordn1") {
+		t.Fatalf("archives = %+v, want one of %q with the AI session on its shelf list", arcs, l.physical)
+	}
+	var plan recreatePlan
+	do(t, l.srv, "GET", "/repos/"+filepath.Base(l.wt)+"/recreate", nil, http.StatusOK, &plan)
+	if len(plan.Candidates) == 0 || plan.Candidates[0].Source != gitx.RecreateDeleted {
+		t.Fatalf("recreate plan = %+v, want the deleted state first", plan)
+	}
+	do(t, l.srv, "POST", "/cleanup/archives/"+arcs[0].ID+"/restore", nil, http.StatusOK, nil)
+	if !gitx.IsGitRepo(l.wt) {
+		t.Fatal("the worktree did not come back")
+	}
+	if m, _ := session.ReadMeta("aiordn1"); m.Archived {
+		t.Fatal("the worktree's AI session is still on the shelf")
+	}
+}
+
+// The guards see a session spelt under a linked ~/repos while the delete goes by the physical path:
+// one running there, or locked, refuses the delete with nothing changed.
+func TestDeletingAWorktreeUnderALinkedReposKeepsItsGuards(t *testing.T) {
+	l := linkedReposSetup(t)
+	path := "/repos/" + filepath.Base(l.wt) + "?force=true"
+	session.WriteMeta(session.Meta{Name: "aiguard", Dir: l.wt, Kind: session.KindClaude})
+	tmuxRunning(t, "aiguard")
+	if got := errCodeOf(t, l.srv, "DELETE", path, http.StatusConflict); got != errCodeSessionsRunningDelete {
+		t.Fatalf("running = %q", got)
+	}
+	session.WriteMeta(session.Meta{Name: "aiguard", Dir: l.wt, Kind: session.KindClaude, Locked: true})
+	tmuxSays(t, tmuxNoServer)
+	if got := errCodeOf(t, l.srv, "DELETE", path, http.StatusForbidden); got != errCodeLockedSessions {
+		t.Fatalf("locked = %q", got)
+	}
+	if m, _ := session.ReadMeta("aiguard"); m.Archived || !gitx.IsGitRepo(l.physical) || len(worktreeArchives(t, l.srv)) != 0 {
+		t.Fatal("a refused delete changed the worktree or its session")
+	}
+}
+
+// A link that is not to a worktree, under a linked ~/repos, goes as the link alone, and the
+// sessions spelt through it are settled, one the client asked to stop among them.
+func TestDeletingAPlainLinkUnderALinkedReposSettlesItsSessions(t *testing.T) {
+	l := linkedReposSetup(t)
+	target := filepath.Join(l.diskB, "elsewhere")
+	gitInit(t, target)
+	alias := filepath.Join(l.repos, "plain")
+	if err := os.Symlink(target, alias); err != nil {
+		t.Fatal(err)
+	}
+	session.WriteMeta(session.Meta{Name: "shplain", Dir: alias, Kind: session.KindShell})
+	session.WriteMeta(session.Meta{Name: "shtargt", Dir: target, Kind: session.KindShell})
+	session.WriteMeta(session.Meta{Name: "aiplain", Dir: alias, Kind: session.KindClaude})
+	running := tmuxRunning(t, "aiplain")
+	do(t, l.srv, "DELETE", "/repos/plain?stop=aiplain", nil, http.StatusOK, nil)
+	if running("aiplain") {
+		t.Fatal("the session named in stop still runs")
+	}
+	if m, _ := session.ReadMeta("aiplain"); !m.Archived {
+		t.Fatal("the stopped session spelt through the link was left listed")
+	}
+	if _, err := os.Lstat(alias); !os.IsNotExist(err) {
+		t.Fatalf("the link is still there: %v", err)
+	}
+	if !gitx.IsGitRepo(target) {
+		t.Fatal("what the link pointed at was removed")
+	}
+	if _, ok := session.ReadMeta("shplain"); ok {
+		t.Fatal("the session spelt through the link was left listed")
+	}
+	if _, ok := session.ReadMeta("shtargt"); !ok {
+		t.Fatal("the session of what the link pointed at was trashed")
 	}
 }
