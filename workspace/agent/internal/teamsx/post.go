@@ -1,0 +1,400 @@
+package teamsx
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptrace"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+)
+
+// Posting to a channel (ADR 0154 decision 5). The member approves each post on a card, and an
+// approval starts exactly one request: Graph has no idempotency for these calls, so nothing here
+// ever sends a second one, and an outcome that is not known is reported as such.
+
+const (
+	postMaxRequest = 256 << 10
+	// postMaxUnits is the text's limit in UTF-16 units. Teams refuses a message of about 28 KB,
+	// counted in UTF-16 with what it adds itself.
+	postMaxUnits   = 12_000
+	postMaxSubject = 200
+	postTimeout    = 30 * time.Second
+	postPrepare    = 45 * time.Second
+	rootExcerpt    = 300
+)
+
+// postClient sends a post once: no redirect, and no pooled connection, whose loss would leave it
+// open whether the request arrived.
+var postClient = &http.Client{
+	Timeout:       postTimeout,
+	Transport:     postTransport(),
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func postTransport() http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	return t
+}
+
+type postIn struct {
+	Tool    string `json:"tool"`
+	Link    string `json:"link"`
+	Team    string `json:"team"`
+	Channel string `json:"channel"`
+	Message string `json:"message"`
+	Subject string `json:"subject"`
+	Text    string `json:"text"`
+}
+
+type postOut struct {
+	Posted bool   `json:"posted"`
+	ID     string `json:"id"`
+	Link   string `json:"link,omitempty"`
+}
+
+// The tools that post. The name decides what is allowed in the request, so a reply that lost its
+// thread cannot become a new post.
+const (
+	ToolPost  = "post_message"
+	ToolReply = "reply_to_thread"
+)
+
+// postError is an ending without a post, or without knowing of one.
+type postError refusal
+
+func (e postError) Error() string { return e.msg }
+
+var (
+	errPostingOff = postError{http.StatusForbidden, "teams_posting_off", "posting to Teams is switched off for this tenant. Only a tenant administrator can allow it. Nothing was posted"}
+	errNoPost     = postError{http.StatusForbidden, "teams_posting_not_granted", "the member's Teams sign-in does not include posting. If the tenant allows posting, the member has to connect Teams again in Settings. Nothing was posted"}
+	errDeclined   = postError{http.StatusConflict, "teams_post_declined", "the member declined this post. Nothing was posted. Do not ask again unless the member tells you to"}
+	errNoAnswer   = postError{http.StatusConflict, "teams_post_unanswered", "nobody answered the confirmation in time. Nothing was posted"}
+	errClosed     = postError{http.StatusConflict, "teams_post_closed", "the Teams connection changed while the post waited for confirmation. Nothing was posted"}
+	errGone       = postError{http.StatusRequestTimeout, "teams_post_cancelled", "the call was cancelled while the post waited for confirmation. Nothing was posted"}
+	errTwice      = postError{http.StatusConflict, "teams_post_waiting", "the same post is already waiting for the member's confirmation"}
+	errUnknown    = postError{http.StatusBadGateway, "teams_post_unknown", "the post may or may not have arrived: Microsoft's answer was lost. Do NOT send it again. Tell the member to look in the channel"}
+)
+
+// holdPost puts the card to the member; a test replaces it.
+var holdPost = mcpreg.HoldPost
+
+// waiting are the posts on a card now, so a client that gave up on a call and repeats it does not
+// put the same post to the member twice.
+var waiting sync.Map
+
+// HandlePost — POST /connections/teams/post, for `mcp-run teams`. It answers once the post was sent
+// or the card ended another way.
+func HandlePost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, postMaxRequest)
+	var in postIn
+	if !httpx.DecodeJSON(w, r, &in) {
+		return
+	}
+	// The body is read to its end here, or the server would not notice the caller leaving.
+	_, _ = io.Copy(io.Discard, r.Body)
+	out, err := post(r, in)
+	if err != nil {
+		var pe postError
+		e := refusal{}
+		if errors.As(err, &pe) {
+			e = refusal(pe)
+		} else {
+			e = describe(err)
+		}
+		httpx.WriteErr(w, e.status, e.code, e.msg)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func post(r *http.Request, in postIn) (postOut, error) {
+	subject, text, err := checkText(in)
+	if err != nil {
+		return postOut{}, err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), postPrepare)
+	defer cancel()
+	g, err := newGraph(ctx)
+	if err != nil {
+		return postOut{}, err
+	}
+	if err := mayPost(ctx, g.grant); err != nil {
+		return postOut{}, err
+	}
+	ref, err := postTarget(in, g.grant.DirectoryID)
+	if err != nil {
+		return postOut{}, err
+	}
+	card, err := describeTarget(ctx, g, ref)
+	if err != nil {
+		return postOut{}, err
+	}
+	acct := accountOf(&g.grant)
+	card.Account = strings.TrimSpace(acct.Name + " " + acct.Username)
+	if acct.Name != "" && acct.Username != "" {
+		card.Account = acct.Name + " (" + acct.Username + ")"
+	}
+	card.Subject, card.Text = subject, text
+
+	key := strings.Join([]string{card.TeamID, card.ChannelID, card.RootID, subject, text}, "\x00")
+	if _, dup := waiting.LoadOrStore(key, true); dup {
+		return postOut{}, errTwice
+	}
+	defer waiting.Delete(key)
+	args, err := json.Marshal(struct {
+		Team    string `json:"team"`
+		Channel string `json:"channel"`
+		ReplyTo string `json:"replyTo,omitempty"`
+		Subject string `json:"subject,omitempty"`
+		Text    string `json:"text"`
+	}{card.Team, card.Channel, card.RootID, subject, text})
+	if err != nil {
+		return postOut{}, err
+	}
+	server := mcpreg.ServerDef{ID: mcpreg.BuiltinTeams, Name: mcpreg.BuiltinTeams, Label: "Microsoft Teams"}
+	end, held, err := holdPost(r, server, in.Tool, args, card)
+	if err != nil {
+		return postOut{}, postError{http.StatusConflict, "teams_post_not_asked", err.Error()}
+	}
+	switch end {
+	case mcpreg.HoldApproved:
+	case mcpreg.HoldDeclined:
+		return postOut{}, errDeclined
+	case mcpreg.HoldTimedOut:
+		return postOut{}, errNoAnswer
+	case mcpreg.HoldClosed:
+		return postOut{}, errClosed
+	default:
+		return postOut{}, errGone
+	}
+
+	// Approved: the caller leaving no longer stops it, or the member's yes would be lost unsaid.
+	ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), renewBudget+postTimeout+20*time.Second)
+	defer cancel()
+	now, err := Token(ctx)
+	if err != nil {
+		return postOut{}, err
+	}
+	if now.SignInID != g.grant.SignInID {
+		return postOut{}, errClosed
+	}
+	if err := mayPost(ctx, now); err != nil {
+		return postOut{}, err
+	}
+	return send(ctx, now, card, held.ID)
+}
+
+func checkText(in postIn) (subject, text string, _ error) {
+	text = strings.TrimSpace(strings.ReplaceAll(in.Text, "\r\n", "\n"))
+	subject = strings.TrimSpace(in.Subject)
+	bad := func(s string, breaks bool) bool {
+		return !utf8.ValidString(s) || strings.ContainsFunc(s, func(r rune) bool {
+			return unicode.IsControl(r) && !(breaks && (r == '\n' || r == '\t'))
+		})
+	}
+	switch {
+	case text == "":
+		return "", "", inputError("text is empty")
+	case bad(text, true) || bad(subject, false):
+		return "", "", inputError("text and subject must not contain control characters")
+	case len(utf16.Encode([]rune(text))) > postMaxUnits:
+		return "", "", inputError(fmt.Sprintf("text is too long for one Teams message; keep it under %d characters", postMaxUnits))
+	case utf8.RuneCountInString(subject) > postMaxSubject:
+		return "", "", inputError(fmt.Sprintf("subject must be at most %d characters", postMaxSubject))
+	}
+	return subject, text, nil
+}
+
+func postTarget(in postIn, directory string) (messageRef, error) {
+	ref := messageRef{Team: in.Team, Channel: in.Channel, Message: in.Message}
+	switch in.Tool {
+	case ToolPost:
+		if in.Link != "" || in.Message != "" {
+			return ref, inputError("post_message starts a new thread and takes no message; to answer in a thread use reply_to_thread")
+		}
+		if err := checkTeam(ref.Team); err != nil {
+			return ref, err
+		}
+		return ref, checkChannel(ref.Channel)
+	case ToolReply:
+		if in.Subject != "" {
+			return ref, inputError("a reply has no subject")
+		}
+		if in.Link == "" {
+			return ref, ref.check()
+		}
+		if ref != (messageRef{}) {
+			return ref, inputError("give either link, or team, channel and message")
+		}
+		return parseLink(in.Link, directory)
+	}
+	return ref, inputError("unknown tool")
+}
+
+// mayPost checks the grant and the tenant's switch, which a grant given earlier does not follow.
+func mayPost(ctx context.Context, g secrets.TeamsGrant) error {
+	if !canPost(g.Scope) {
+		return errNoPost
+	}
+	var app struct {
+		ClientID    string `json:"clientId"`
+		DirectoryID string `json:"directoryId"`
+		Post        bool   `json:"post"`
+	}
+	err := callBridge(ctx, http.MethodGet, "/internal/teams/app", nil, &app)
+	var be *BridgeError
+	switch {
+	case errors.As(err, &be) && be.Code == "not_configured":
+		return errPostingOff
+	case err != nil:
+		return postError{http.StatusBadGateway, "teams_post_not_checked", "Agent Fleet could not check whether posting is allowed. Nothing was posted"}
+	case !app.Post:
+		return errPostingOff
+	case app.ClientID != g.ClientID || app.DirectoryID != g.DirectoryID:
+		return ErrSignInAgain
+	}
+	return nil
+}
+
+// describeTarget reads the names the member decides on from Graph, never from the caller. A reply
+// always goes to the root of its thread.
+func describeTarget(ctx context.Context, g *graph, ref messageRef) (mcpreg.HeldPost, error) {
+	card := mcpreg.HeldPost{TeamID: ref.Team, ChannelID: ref.Channel}
+	var team, channel struct {
+		Name       string `json:"displayName"`
+		Membership string `json:"membershipType"`
+	}
+	if err := g.get(ctx, "/teams/"+ref.Team+"?$select=id,displayName", &team); err != nil {
+		return card, err
+	}
+	if err := g.get(ctx, channelPath(ref.Team, ref.Channel)+"?$select=id,displayName,membershipType", &channel); err != nil {
+		return card, err
+	}
+	card.Team, card.Channel = clip(team.Name, 300), clip(channel.Name, 300)
+	// An unfamiliar kind is shown as shared too: that is the careful reading of it.
+	card.Shared = channel.Membership != "standard" && channel.Membership != "private"
+	if ref.Message == "" {
+		return card, nil
+	}
+	root, err := findRoot(ctx, g, ref)
+	if err != nil {
+		return card, err
+	}
+	if root.Deleted != "" {
+		return card, inputError("the thread's first message was deleted, so there is nothing to reply to")
+	}
+	m := root.out()
+	card.RootID, card.RootFrom = root.ID, clip(m.From, 300)
+	card.RootText = clip(strings.TrimSpace(m.Subject+"\n"+m.Text), rootExcerpt)
+	if card.RootText == "" {
+		card.RootText = "—"
+	}
+	return card, nil
+}
+
+// send starts the one request of an approval. The record comes first: without it a crash during
+// the request would leave nobody knowing that a post may be there.
+func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id string) (postOut, error) {
+	var content struct {
+		Subject string `json:"subject,omitempty"`
+		Body    struct {
+			ContentType string `json:"contentType"`
+			Content     string `json:"content"`
+		} `json:"body"`
+	}
+	// Plain text: nothing in it becomes a mention, a link or markup the card did not show.
+	content.Subject, content.Body.ContentType, content.Body.Content = card.Subject, "text", card.Text
+	body, err := json.Marshal(content)
+	if err != nil {
+		return postOut{}, err
+	}
+	u := graphBase + channelPath(card.TeamID, card.ChannelID) + "/messages"
+	if card.RootID != "" {
+		u += "/" + card.RootID + "/replies"
+	}
+	rec := postRecord{ID: id, Account: g.ObjectID, Directory: g.DirectoryID, Team: card.TeamID, Channel: card.ChannelID, Root: card.RootID, At: time.Now().Unix(), State: postOpen}
+	if err := putRecord(rec); err != nil {
+		log.Printf("teams post: the record could not be stored: %v", err)
+		return postOut{}, postError{http.StatusInternalServerError, "teams_post_not_recorded", "the workspace could not store its record of the post. Nothing was posted"}
+	}
+	out, state, err := sendOnce(ctx, g.AccessToken, u, body)
+	rec.State, rec.MessageID = state, out.ID
+	if perr := putRecord(rec); perr != nil {
+		log.Printf("teams post: the outcome could not be stored: %v", perr)
+	}
+	if state == postUnknown {
+		noticeUnknown(rec)
+	}
+	return out, err
+}
+
+func sendOnce(ctx context.Context, token, u string, body []byte) (postOut, string, error) {
+	// Until a connection is up nothing can have left; from then on it may have.
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
+	if err != nil {
+		return postOut{}, postFailed, err
+	}
+	// Without GetBody the transport cannot send the body a second time on its own.
+	req.GetBody = nil
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := postClient.Do(req)
+	if err != nil {
+		if connected.Load() {
+			return postOut{}, postUnknown, errUnknown
+		}
+		return postOut{}, postFailed, errUnreachable
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	switch {
+	case resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK:
+		// The status alone says it is there; an answer cut short only costs the link.
+		var m graphMessage
+		_ = json.Unmarshal(b, &m)
+		return postOut{Posted: true, ID: m.ID, Link: m.WebURL}, postSent, nil
+	case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout:
+		var e struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(b, &e)
+		return postOut{}, postFailed, postError{http.StatusBadGateway, "teams_post_refused",
+			fmt.Sprintf("Microsoft refused the post (%d %s). Nothing was posted", resp.StatusCode, clip(e.Error.Code, 100))}
+	}
+	// A server error can come after the message was stored.
+	return postOut{}, postUnknown, errUnknown
+}
+
+type toolsOut struct {
+	Post bool `json:"post"`
+}
+
+// HandleTools — GET /connections/teams/tools: whether to offer the tools that post. A tenant that
+// does not allow posting never shows them to a session.
+func HandleTools(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	data, err := secrets.LoadContext(ctx)
+	ok := err == nil && data.Teams != nil && !data.Teams.SignInAgain && mayPost(ctx, *data.Teams) == nil
+	httpx.WriteJSON(w, http.StatusOK, toolsOut{Post: ok})
+}

@@ -63,6 +63,7 @@ const KIND_ROW: Record<string, NotifyRow> = {
   "plan-approval": "needs-input",
   "permission-request": "needs-input",
   "mcp-elicitation": "needs-input",
+  "teams-post-unknown": "needs-input",
   "carried-interaction": "needs-input",
   "usage-reset": "usage-reset",
   "session-report": "session-report",

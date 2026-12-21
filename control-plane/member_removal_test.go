@@ -163,6 +163,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"POST", "/internal/git-oauth/bitbucket/refresh"},
 		{"POST", "/internal/git-oauth/jira/refresh"},
 		{"POST", "/internal/teams/oauth/token"},
+		{"GET", "/internal/teams/app"},
 		{"POST", "/internal/engine/token"},
 		{"GET", "/internal/engine/catalog"},
 		{"GET", "/engine/llm/props"},

@@ -300,6 +300,8 @@ var Entries = []string{
 	// never under .config, so run() no-ops on them.
 	"aws-exec",
 	"aws-settings.json",
+	// The record of Teams posts (ADR 0154). Never existed under .config either.
+	"teams-posts.json",
 }
 
 // markerName records which entries are finished, so an entry whose source could not be

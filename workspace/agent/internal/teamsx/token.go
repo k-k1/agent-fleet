@@ -65,32 +65,44 @@ type tokenOut struct {
 }
 
 func bridgeToken(ctx context.Context, in tokenIn) (tokenOut, error) {
-	data, err := secrets.LoadContext(ctx)
-	if err != nil {
-		return tokenOut{}, err
-	}
-	b := data.GitOAuthBridge
-	if b == nil || b.BaseURL == "" || b.Token == "" {
-		return tokenOut{}, errors.New("this workspace has no token bridge to the Control Plane; restart it")
-	}
 	body, err := json.Marshal(in)
 	if err != nil {
 		return tokenOut{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(b.BaseURL, "/")+"/internal/teams/oauth/token", bytes.NewReader(body))
-	if err != nil {
+	var out tokenOut
+	if err := callBridge(ctx, http.MethodPost, "/internal/teams/oauth/token", body, &out); err != nil {
 		return tokenOut{}, err
+	}
+	if out.AccessToken == "" {
+		return tokenOut{}, errors.New("token bridge: the answer carries no access token")
+	}
+	return out, nil
+}
+
+// callBridge sends one request to the Control Plane as this workspace.
+func callBridge(ctx context.Context, method, path string, body []byte, out any) error {
+	data, err := secrets.LoadContext(ctx)
+	if err != nil {
+		return err
+	}
+	b := data.GitOAuthBridge
+	if b == nil || b.BaseURL == "" || b.Token == "" {
+		return errors.New("this workspace has no token bridge to the Control Plane; restart it")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(b.BaseURL, "/")+path, bytes.NewReader(body))
+	if err != nil {
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+b.Token)
 	resp, err := bridgeClient.Do(req)
 	if err != nil {
-		return tokenOut{}, err
+		return err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return tokenOut{}, err
+		return err
 	}
 	if resp.StatusCode != http.StatusOK {
 		var e struct {
@@ -100,13 +112,12 @@ func bridgeToken(ctx context.Context, in tokenIn) (tokenOut, error) {
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		return tokenOut{}, &BridgeError{Status: resp.StatusCode, Code: e.Error.Code, Msg: e.Error.Message}
+		return &BridgeError{Status: resp.StatusCode, Code: e.Error.Code, Msg: e.Error.Message}
 	}
-	var out tokenOut
-	if err := json.Unmarshal(raw, &out); err != nil || out.AccessToken == "" {
-		return tokenOut{}, errors.New("token bridge: the answer carries no access token")
+	if json.Unmarshal(raw, out) != nil {
+		return errors.New("token bridge: the answer is not valid JSON")
 	}
-	return out, nil
+	return nil
 }
 
 // Token returns the confirmed grant with an access token good for freshWindow, renewing it first

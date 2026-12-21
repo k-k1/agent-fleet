@@ -46,6 +46,7 @@ export const NOTIFICATION_KIND_LABELS: Record<string, MsgKey> = {
   "aws-sso-expiring": "noti.kind_aws_sso_expiring",
   "aws-use-confirm": "noti.kind_aws_use_confirm",
   "mcp-elicitation": "noti.kind_mcp_elicitation",
+  "teams-post-unknown": "noti.kind_teams_post_unknown",
   "gcp-login-required": "noti.kind_gcp_login_required",
   "terminal-notification": "noti.kind_terminal_notification",
   "pr-ready": "noti.kind_pr_ready",
@@ -404,6 +405,10 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
       body: t("notif.mcp_elicitation.body"),
       speech: t("notif.mcp_elicitation.speech"),
     };
+  }
+  if (n.kind === "teams-post-unknown") {
+    // Fixed text: any agent can write a notification, so nothing of the payload is shown.
+    return { title: t("notif.teams_post_unknown.title"), body: t("notif.teams_post_unknown.body"), speech: t("notif.teams_post_unknown.speech") };
   }
   if (n.kind === "aws-sso-expiring") {
     // Fixed text for the same reason: the profile, account and role come from the Agent's list.

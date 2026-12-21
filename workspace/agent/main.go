@@ -43,6 +43,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sshx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/statemig"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
@@ -220,6 +221,7 @@ func serve() {
 		defer stopRelay()
 		mcpreg.OnGrantChange = mcpx.MaterializeAll
 	}
+	teamsx.RecoverPosts()
 	// Write the MCP registry into each CLI's own config (docs/log/48 P3) so the servers a
 	// user registered are live from container start — including for a CLI they launch
 	// by hand in a terminal, which never passes through the session launch hook.

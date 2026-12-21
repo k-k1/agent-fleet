@@ -274,6 +274,11 @@ func elicitationAnswered(body []byte) (target, detail string) {
 		Tool     string `json:"tool"`
 		Session  string `json:"session"`
 		Action   string `json:"action"`
+		Post     *struct {
+			Team    string `json:"team"`
+			Channel string `json:"channel"`
+			Root    string `json:"root"`
+		} `json:"post"`
 	}
 	if json.Unmarshal(body, &out) != nil {
 		// A half-read answer is not evidence of the choice.
@@ -298,8 +303,19 @@ func elicitationAnswered(body []byte) (target, detail string) {
 	if auditSessionNameRe.MatchString(out.Session) {
 		detail += " session=" + out.Session
 	}
+	// Where a Teams post goes (ADR 0154 decision 6).
+	if p := out.Post; p != nil {
+		for _, f := range [][2]string{{"team", p.Team}, {"channel", p.Channel}, {"root", p.Root}} {
+			if teamsPlaceRe.MatchString(f[1]) {
+				detail += " " + f[0] + "=" + f[1]
+			}
+		}
+	}
 	return target, detail
 }
+
+// teamsPlaceRe fits the ids of a Teams team, channel and message.
+var teamsPlaceRe = regexp.MustCompile(`^[A-Za-z0-9:@._-]{1,250}$`)
 
 // storedSignin reads a sign-in step's answer: the Agent says {"stored": true} only for the call
 // that consumed a live flow. "connected" alone is not enough: an already-signed-in workspace

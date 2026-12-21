@@ -12,6 +12,7 @@ import { argTable } from "./argsTable.ts";
 import { MessageText } from "./MessageText.tsx";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { live, ownerKey, useMcpElicitStore, type McpElicitChoices, type McpElicitation } from "./store.ts";
+import { TeamsPostCard } from "./TeamsPostCard.tsx";
 import "./mcpElicit.css";
 
 /** Chosen is the card's answer so far: input key → field name → value. Maps, because the keys
@@ -107,6 +108,8 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
   // such a call can only be declined here.
   const argsUnreadable = e.arguments !== undefined && (typeof e.arguments !== "string" || typeof e.expiresInMs !== "number");
   const deadline = until === undefined ? new Date(NaN) : new Date(Date.now() + until - performance.now());
+  const time = isNaN(deadline.getTime()) ? "" : deadline.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (e.post) return <TeamsPostCard e={e} post={e.post} showSession={showSession} busy={busy} until={time} go={(ok) => void go(ok)} />;
   const tool = <b className="mcp-elicit-name">{visible(e.tool)}</b>;
   const host = (
     <b className="mcp-elicit-name">
@@ -223,7 +226,7 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
         </div>
       ))}
       <div className="mcp-elicit-sub">
-        {tr("mcpelicit.deadline", { time: isNaN(deadline.getTime()) ? "" : deadline.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) })}
+        {tr("mcpelicit.deadline", { time })}
       </div>
       <div className="mcp-elicit-actions">
         <button type="button" className="primary" disabled={busy || argsUnreadable || !complete(e, chosen)} onClick={() => void go(true)}>

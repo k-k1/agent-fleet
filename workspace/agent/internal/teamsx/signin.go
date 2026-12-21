@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
@@ -216,6 +217,8 @@ func HandleConfirm(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 	default:
+		// A card shows the account it posts as, and that one was just replaced.
+		mcpreg.CloseHeld(mcpreg.BuiltinTeams)
 		httpx.WriteJSON(w, http.StatusOK, st)
 	}
 }
@@ -243,6 +246,7 @@ func HandleDiscard(w http.ResponseWriter, r *http.Request) {
 func HandleDisconnect(w http.ResponseWriter, r *http.Request) {
 	dropLogins()
 	remove(w, func(s *secrets.Data) { s.Teams, s.TeamsPending = nil, nil })
+	mcpreg.CloseHeld(mcpreg.BuiltinTeams)
 }
 
 func remove(w http.ResponseWriter, fn func(*secrets.Data)) {

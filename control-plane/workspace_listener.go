@@ -91,6 +91,7 @@ var workspaceRoutes = map[string]bool{
 	"POST /internal/git-oauth/bitbucket/refresh": true,
 	"POST /internal/git-oauth/jira/refresh":      true,
 	"POST /internal/teams/oauth/token":           true,
+	"GET /internal/teams/app":                    true,
 	// Self-hosted engines (AF_ENGINE_ISSUE_TOKEN, then the session token). Registered only
 	// when the deployment runs an engine; absent, they 404 here as they do on the main port.
 	"POST /internal/engine/token":  true,
