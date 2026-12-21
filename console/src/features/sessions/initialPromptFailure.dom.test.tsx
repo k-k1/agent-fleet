@@ -149,14 +149,25 @@ describe("noteInitialPromptFailures", () => {
     expect(String(node)).not.toContain("もう一度指示を送ってください");
   });
 
-  it("keeps the reason's own line for a detail it does not know", () => {
-    noteInitialPromptFailures([s("pending", undefined, "box")]);
-    noteInitialPromptFailures([s("failed", "prompt_left_in_box", "box", "copilot", "from_the_future")]);
+  it("keeps the reason's own line for a detail it does not know, inherited property names included", () => {
+    // Names an object's inherited properties carry: a plain lookup would answer them.
+    const details = ["from_the_future", "constructor", "__proto__", "toString"];
+    noteInitialPromptFailures(details.map((_, i) => s("pending", undefined, `box${i}`)));
+    noteInitialPromptFailures(details.map((d, i) => s("failed", "prompt_left_in_box", `box${i}`, "copilot", d)));
+    expect(toastMock).toHaveBeenCalledTimes(details.length);
+    for (const c of toastMock.mock.calls) {
+      const text = String(c[0]);
+      expect(text).toContain("入力欄に残っている可能性があります");
+      expect(text).not.toContain("もう一度指示を送ってください");
+      expect(text).not.toContain("モデル一覧を取得できない");
+    }
+  });
+
+  it("does not take a reason's own table row for an inherited property name", () => {
+    noteInitialPromptFailures([s("pending", undefined, "a")]);
+    noteInitialPromptFailures([s("failed", "constructor", "a")]);
     expect(toastMock).toHaveBeenCalledTimes(1);
-    const [node] = toastMock.mock.calls[0] as [ReactNode];
-    expect(String(node)).toContain("入力欄に残っている可能性があります");
-    expect(String(node)).not.toContain("もう一度指示を送ってください");
-    expect(String(node)).not.toContain("モデル一覧を取得できない");
+    expect(String(toastMock.mock.calls[0][0])).toContain("もう一度指示を送ってください");
   });
 
   it("toasts a failure with an unknown or missing reason with the generic text", () => {

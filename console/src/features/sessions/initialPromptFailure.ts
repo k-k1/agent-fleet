@@ -30,13 +30,7 @@ const REASON_TEXT = {
   prompt_left_in_box: "start.initial_prompt_left_in_box",
 } as const;
 
-// A detail that sharpens one reason's line. A reason this Console knows keeps its own line when the
-// detail is one it does not.
-const DETAIL_TEXT = {
-  prompt_left_in_box: { model_load_failed: "start.initial_prompt_left_model_load_failed" },
-} as const;
-const detailText = (reason: string, detail: string) =>
-  (DETAIL_TEXT as Record<string, Partial<Record<string, "start.initial_prompt_left_model_load_failed">>>)[reason]?.[detail];
+const DETAIL_MODEL_LOAD_FAILED = "model_load_failed";
 
 const scopeNow = () => `${getUser()}\u0000${getTenant()}`;
 
@@ -78,10 +72,14 @@ export function noteInitialPromptFailures(list: Session[]): void {
       } else {
         // A reason this Console does not know (an older or newer Agent) reads as the generic text.
         const reason = s.initialPromptReason ?? "";
+        // The detail sharpens one reason's line, and only for the pair named here: any other
+        // detail, known or not, leaves the reason's own line (a table lookup would answer an
+        // inherited property such as "constructor").
         const key =
-          detailText(reason, s.initialPromptDetail ?? "") ??
-          REASON_TEXT[reason as keyof typeof REASON_TEXT] ??
-          "start.initial_prompt_failed";
+          reason === "prompt_left_in_box" && s.initialPromptDetail === DETAIL_MODEL_LOAD_FAILED
+            ? "start.initial_prompt_left_model_load_failed"
+            : (Object.hasOwn(REASON_TEXT, reason) ? REASON_TEXT[reason as keyof typeof REASON_TEXT] : undefined) ??
+              "start.initial_prompt_failed";
         toastInitialPromptFailed(toast, now, s.name, tr(key, { name: s.name }));
       }
     }
