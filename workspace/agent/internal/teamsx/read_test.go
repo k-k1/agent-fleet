@@ -164,7 +164,7 @@ func TestThreadSaysWhatIsMissing(t *testing.T) {
 		var out threadOut
 		q.Set("after", after)
 		ask(t, HandleThread, q, &out)
-		if out.Complete || (out.NextAfter != "") != strings.Contains(out.Missing, "with after") {
+		if out.Complete || out.End != (out.NextAfter == "") || (out.NextAfter != "") != strings.Contains(out.Missing, "with after") {
 			t.Fatalf("part after %q: complete=%v next=%q missing=%q", after, out.Complete, out.NextAfter, out.Missing)
 		}
 		got = append(got, out.Replies...)
@@ -172,6 +172,12 @@ func TestThreadSaysWhatIsMissing(t *testing.T) {
 	}
 	if ids(got) != "101 102 103 104 105 106 107 108" {
 		t.Errorf("the parts hold %s", ids(got))
+	}
+	// A linked reply the size limit leaves out is given on its own.
+	var cut threadOut
+	ask(t, HandleThread, url.Values{"link": {link("108", "&parentMessageId=100")}}, &cut)
+	if cut.LinkedMessage == nil || cut.LinkedMessage.ID != "108" || cut.NextAfter == "" {
+		t.Errorf("the linked reply of a large thread: %+v next=%q", cut.LinkedMessage != nil, cut.NextAfter)
 	}
 	q.Set("after", "999")
 	refused(t, HandleThread, q, "teams_bad_request", "again without after")
@@ -214,7 +220,7 @@ func TestThreadSaysWhatIsMissing(t *testing.T) {
 	f.json(testMessages+"/100/replies/50", msg("50", 1, "100", "linked"))
 	out = threadOut{}
 	ask(t, HandleThread, link, &out)
-	if ids(out.Replies) != "50 108" || out.Complete {
+	if ids(out.Replies) != "108" || out.LinkedMessage == nil || out.LinkedMessage.Text != "linked" || out.Complete || out.End {
 		t.Errorf("with the linked reply = %+v", out)
 	}
 	f.routes[testMessages+"/100/replies/50"] = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
@@ -257,12 +263,28 @@ func TestAThreadThatMovesIsReadAgain(t *testing.T) {
 	if out.Complete || reads != 2 || !strings.Contains(out.Missing, "changed while") {
 		t.Errorf("a thread that keeps moving, after %d reads: %+v", reads, out)
 	}
+
+	// The second read fails at once: the first one's replies are kept.
+	moving := f.routes[testMessages+"/100/replies"]
+	f.routes[testMessages+"/100/replies"] = func(w http.ResponseWriter, req *http.Request) {
+		if reads == 1 && req.URL.Query().Get("$skiptoken") == "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		moving(w, req)
+	}
+	reads, out = 0, threadOut{}
+	ask(t, HandleThread, q, &out)
+	if ids(out.Replies) != "101 103 104" || out.Complete {
+		t.Errorf("a failed second read = %+v", out)
+	}
 }
 
 func TestCardText(t *testing.T) {
 	for in, want := range map[string]string{
 		`{"body":[{"type":"TextBlock","text":"- one\n- two <3"}]}`:                                "- one\n- two <3",
 		`{"body":[{"type":"CodeBlock","codeSnippet":"if x {\n  y\n}"}]}`:                          "if x {\n  y\n}",
+		`{"body":[{"type":"CodeBlock","codeSnippet":"<div>Healthy</div>"}]}`:                      "<div>Healthy</div>",
 		`{"body":[{"type":"RichTextBlock","inlines":["plain",{"type":"TextRun","text":"run"}]}]}`: "plain\nrun",
 		`{"title":"T","text":"a<br>b","sections":[{"facts":[{"name":"k","value":"v"}]}]}`:         "T\na\nb\nk: v",
 		`not json`: "",

@@ -222,13 +222,17 @@ type threadOut struct {
 	Team    string `json:"team"`
 	Channel string `json:"channel"`
 	// Linked is the message the request named, when that is a reply.
-	Linked  string       `json:"linkedReply,omitempty"`
-	Root    messageOut   `json:"root"`
-	Replies []messageOut `json:"replies"`
+	Linked string `json:"linkedReply,omitempty"`
+	// LinkedMessage is that reply itself when Replies does not hold it.
+	LinkedMessage *messageOut  `json:"linkedMessage,omitempty"`
+	Root          messageOut   `json:"root"`
+	Replies       []messageOut `json:"replies"`
 	// RepliesRead counts what was read at Microsoft, in this answer or not.
 	RepliesRead int `json:"repliesRead"`
 	// Complete says this answer holds every reply of the thread.
 	Complete bool `json:"complete"`
+	// End says nothing of the thread follows this answer: with the parts before it, it is whole.
+	End bool `json:"end"`
 	// NextAfter is the id to read on after. An id holds its place when a reply is added; a number
 	// would not.
 	NextAfter string `json:"nextAfter,omitempty"`
@@ -274,7 +278,11 @@ func getThread(ctx context.Context, g *graph, q url.Values) (any, error) {
 	}
 
 	items, more, readErr := readReplies(ctx, g, base+rootID+"/replies")
-	if ref.Message != rootID && !slices.ContainsFunc(items, func(m graphMessage) bool { return m.ID == ref.Message }) {
+	var linkedOut *messageOut
+	if i := slices.IndexFunc(items, func(m graphMessage) bool { return m.ID == ref.Message }); i >= 0 {
+		o := items[i].out()
+		linkedOut = &o
+	} else if ref.Message != rootID {
 		if !more {
 			return nil, errOutsideThread
 		}
@@ -286,7 +294,8 @@ func getThread(ctx context.Context, g *graph, q url.Values) (any, error) {
 			return nil, errOutsideThread
 		}
 		if err == nil {
-			items = append(items, linked)
+			o := linked.out()
+			linkedOut = &o
 		}
 	}
 	// Graph does not document the order of replies.
@@ -310,6 +319,9 @@ func getThread(ctx context.Context, g *graph, q url.Values) (any, error) {
 	rootSize, _ := json.Marshal(out.Root)
 	n := fit(replies, maxAnswer-len(rootSize))
 	out.Replies = replies[:n]
+	if after == "" && linkedOut != nil && !slices.ContainsFunc(out.Replies, func(m messageOut) bool { return m.ID == linkedOut.ID }) {
+		out.LinkedMessage = linkedOut
+	}
 	var missing []string
 	if n < len(replies) {
 		out.NextAfter = replies[n-1].ID
@@ -324,7 +336,8 @@ func getThread(ctx context.Context, g *graph, q url.Values) (any, error) {
 		missing = append(missing, fmt.Sprintf("The thread has more replies than the %d that are read, and any may be missing. Say so in any summary.", maxReplies))
 	}
 	out.Missing = strings.Join(missing, " ")
-	out.Complete = !more && after == "" && n == len(replies)
+	out.End = !more && n == len(replies)
+	out.Complete = out.End && after == ""
 	return out, nil
 }
 
@@ -335,14 +348,20 @@ var errMoved = errors.New("the thread changed while it was read")
 // readReplies reads every page of replies. A reply met twice means the pages moved in between, which
 // can also hide one, so the thread is read again, once.
 func readReplies(ctx context.Context, g *graph, path string) (items []graphMessage, more bool, err error) {
+	var first []graphMessage
 	for range 2 {
 		items, more, err = collect[graphMessage](ctx, g, path+"?$top=50", maxReplies)
 		n := len(items)
-		if items = unique(items); err != nil || len(items) == n {
+		if items = unique(items); err == nil && len(items) == n {
+			return items, more, nil
+		}
+		if err != nil && first == nil {
 			return items, more, err
 		}
+		// The second read may have failed early, so what the first one got is kept.
+		first = unique(append(items, first...))
 	}
-	return items, true, errMoved
+	return first, true, errMoved
 }
 
 func sentAt(m graphMessage) time.Time {

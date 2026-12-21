@@ -110,7 +110,7 @@ func attr(t html.Token, name string) string {
 // The keys under which cards and quoted messages keep words, and those that lead to more of them.
 // Alerts often arrive as a card with an empty body, so a card must not read as an empty message.
 var (
-	cardWords = []string{"title", "activityTitle", "activitySubtitle", "subtitle", "messagePreview", "text", "activityText", "value", "codeSnippet"}
+	cardWords = []string{"title", "activityTitle", "activitySubtitle", "subtitle", "messagePreview", "text", "activityText", "value"}
 	cardParts = []string{"sections", "facts", "body", "items", "columns", "rows", "cells", "inlines", "card"}
 )
 
@@ -159,6 +159,9 @@ func cardText(content string) string {
 				if s, ok := v[k].(string); ok {
 					add(s)
 				}
+			}
+			if code, ok := v["codeSnippet"].(string); ok && code != "" {
+				lines = append(lines, code) // as written: markup in it is the content
 			}
 			for _, k := range cardParts {
 				walk(v[k], depth+1)
