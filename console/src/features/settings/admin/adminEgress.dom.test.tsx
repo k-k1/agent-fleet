@@ -305,6 +305,22 @@ describe("EgressView suggestion", () => {
     expect(apiJSON).toHaveBeenCalledTimes(1);
   });
 
+  it("a slow catalogue does not hold the mode toggle", async () => {
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("api/admin/egress/allowlist")) return empty;
+      if (path.startsWith("api/agents/kinds")) return new Promise(() => {}); // the Agent never answers
+      return { egress: [], days: 7, mode: "log-only", enforce: false };
+    });
+    apiJSON.mockResolvedValue({ ok: true });
+    await mount();
+    const enforce = [...host!.querySelectorAll<HTMLButtonElement>(".seg-btn")].find((b) => b.textContent === "enforce")!;
+    await act(async () => { enforce.click(); });
+    await flush();
+    await flush();
+    expect(apiJSON).toHaveBeenCalledWith("api/admin/egress/mode", "PUT", { enforce: true });
+    expect(enforce.disabled).toBe(false);
+  });
+
   it("asks again on the refresh button: enabling Antigravity shows the suggestion without reopening", async () => {
     serve(empty, kindsAnswer("claude"), { allowed: false });
     await mount();

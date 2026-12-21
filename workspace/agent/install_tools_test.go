@@ -107,8 +107,9 @@ func TestInstallChromiumNamesTheRefusedHost(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	bin := t.TempDir()
 	tried := filepath.Join(bin, "tried")
+	t.Setenv("TRIED_LOG", tried) // passed by environment: a path with a space needs no quoting here
 	// Records the URL (the last argument) of every download curl is asked for, then fails.
-	script := "#!/bin/sh\nfor a; do u=$a; done\necho \"$u\" >> " + tried + "\nexit 56\n"
+	script := "#!/bin/sh\nfor a; do u=$a; done\necho \"$u\" >> \"$TRIED_LOG\"\nexit 56\n"
 	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

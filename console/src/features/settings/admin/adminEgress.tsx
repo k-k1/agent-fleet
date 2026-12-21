@@ -55,6 +55,8 @@ export function EgressView() {
   const [tcpPorts, setTcpPorts] = useState("");
   const [addErr, setAddErr] = useState("");
   const [suggestErr, setSuggestErr] = useState("");
+  // The suggestion's Add stays held until the policy has been asked again; the rest of the tab is not.
+  const [suggestBusy, setSuggestBusy] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -82,11 +84,12 @@ export function EgressView() {
     }
   }, []);
 
-  const load = useCallback(async () => {
+  // `asked` is the suggestion's own request. load() never waits for it: a slow Agent must not hold
+  // the mode toggle and the list actions, which depend only on the stats and the list. Only the
+  // suggestion's Add waits for it (suggestAdd).
+  const load = useCallback(async (asked: Promise<void> = loadSuggest()) => {
+    void asked;
     setErr("");
-    // Awaited before load() resolves: a caller that releases its busy state afterwards (Add) must
-    // not act on the policy's previous answer.
-    const asked = loadSuggest();
     try {
       const [d, al] = await Promise.all([
         getEgressStats(days),
@@ -102,8 +105,6 @@ export function EgressView() {
       setBuiltin(alOk?.builtin || []);
     } catch {
       setErr(tr("admin.load_error"));
-    } finally {
-      await asked;
     }
   }, [days, tr, loadSuggest]);
   useEffect(() => {
@@ -152,12 +153,14 @@ export function EgressView() {
     }
   };
   // Adds a suggested host. The suggestion is withdrawn once the request may have landed (it
-  // succeeded, or its answer was lost) and comes back only if the policy, asked again before the
-  // button is released, still refuses the host: a second press cannot store the host twice. The
-  // error is kept outside the suggestion, which may be gone by then.
+  // succeeded, or its answer was lost) and comes back only if the policy, asked again, still
+  // refuses the host; its Add stays held until that answer is in, so a second press cannot store
+  // the host twice. The error is kept outside the suggestion, which may be gone by then.
   const suggestAdd = async (host: string) => {
     setBusy(true);
+    setSuggestBusy(true);
     setSuggestErr("");
+    let asked: Promise<void> = Promise.resolve();
     try {
       const d = await addEgressEntry(host, tr("admin.egress_suggest_reason"));
       if (!isOk(d)) setSuggestErr(tr("admin.egress_add_failed", { msg: errText(d.error) }));
@@ -166,11 +169,14 @@ export function EgressView() {
       setSuggestErr(tr("admin.egress_add_failed", { msg: tr("admin.load_error") }));
       setCheck(null);
     } finally {
+      asked = loadSuggest();
       try {
-        await load();
+        await load(asked);
       } finally {
         setBusy(false);
       }
+      await asked;
+      setSuggestBusy(false);
     }
   };
   const setState = async (id: string, state: string) => {
@@ -216,7 +222,7 @@ export function EgressView() {
               enforce
             </button>
           </span>
-          <button type="button" className="ghost" title={tr("admin.refresh")} onClick={load}>
+          <button type="button" className="ghost" title={tr("admin.refresh")} onClick={() => void load()}>
             <Icon name="refresh" />
           </button>
         </div>
@@ -265,7 +271,7 @@ export function EgressView() {
               <span className="as-name mono" title={h}>{h}</span>
               <span className="as-repo muted">{tr("admin.egress_suggest_agy")}</span>
               <span className="allow-acts">
-                <button type="button" className="btn xs" disabled={busy} onClick={() => void suggestAdd(h)}>{tr("admin.add")}</button>
+                <button type="button" className="btn xs" disabled={busy || suggestBusy} onClick={() => void suggestAdd(h)}>{tr("admin.add")}</button>
               </span>
             </div>
           ))}
