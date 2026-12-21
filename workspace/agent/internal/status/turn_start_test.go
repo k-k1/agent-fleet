@@ -356,8 +356,8 @@ func TestRetriedStartStillConfirmsTheTurn(t *testing.T) {
 	}
 }
 
-// #6685: the same failed status write when no record existed (a Stop deleted it). Nothing in the
-// record names the start, so the removal generation tells the retry from a real start.
+// #6685: the same failed status write when no record existed (a Stop deleted it). There is no Rev
+// to compare, so the retry is told by no status write having succeeded since the start was saved.
 func TestTurnStartNotCountedTwiceAfterAFailedWriteWithNoRecord(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "ts-failed-write-norecord"
@@ -369,8 +369,8 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteWithNoRecord(t *testing.T) {
 	if _, ok := Read(sid); ok {
 		t.Fatal("the status write did not fail")
 	}
-	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.OverNone || cur.OverGen == "" {
-		t.Fatalf("the failed hook did not save P1's start over no record: %+v", cur)
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.Unwritten {
+		t.Fatalf("the failed hook did not save P1's start as unwritten: %+v", cur)
 	}
 	start := LastTurnStart(sid)
 	if !startAfter(t, start, p0) {
@@ -384,6 +384,9 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteWithNoRecord(t *testing.T) {
 	if st, _ := Read(sid); st.State != "working" || st.PromptID != "P1" || st.Rev == "" {
 		t.Fatalf("the retry did not record the turn: %+v", st)
 	}
+	if cur, _ := turnStarts.Read(sid); cur.Unwritten {
+		t.Fatalf("the retry's write left the start unwritten: %+v", cur)
+	}
 	time.Sleep(5 * time.Millisecond)
 	PersistOpen(sid, "working", "P2")
 	if LastTurnStart(sid) == start {
@@ -391,56 +394,30 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteWithNoRecord(t *testing.T) {
 	}
 }
 
-// #6685: a record deleted after the failed start is a Stop that happened since, so the same
-// prompt id after it is a start again, as an idle written since is.
-func TestTurnStartCountedAgainAfterARecordDeletedSinceTheStart(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	const sid = "ts-removed-since-start"
-	PersistOpen(sid, "working", "P0")
-	Remove(sid)
-	time.Sleep(5 * time.Millisecond)
-	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
-	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.OverNone {
-		t.Fatalf("the failed hook did not save P1's start over no record: %+v", cur)
-	}
-	start := LastTurnStart(sid)
-	Remove(sid) // a Stop after the failed start
-	time.Sleep(5 * time.Millisecond)
-	PersistOpen(sid, "working", "P1")
-	if !startAfter(t, LastTurnStart(sid), start) {
-		t.Fatal("a start after a deletion since the failed one was ruled out")
-	}
-	if st, _ := Read(sid); st.State != "working" || st.PromptID != "P1" {
-		t.Fatalf("the start did not record the turn: %+v", st)
-	}
-}
-
-// #6685 review: the first P1 hook wrote its record, a Stop deleted it, and the same prompt id
-// comes again. The deletion must count even when the new generation cannot be written: the old
-// one is dropped instead, so the start is counted and not taken for a retry.
-func TestTurnStartCountedAgainAfterAStopDeletedTheStartedRecord(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		genWriteOut bool
-	}{{"generation written", false}, {"generation write failed", true}} {
-		t.Run(tc.name, func(t *testing.T) {
+// #6685: once the start's record was written, a Stop that deletes it makes the same prompt id a
+// start again, whether the first write failed (and a retry wrote it) or went through.
+func TestTurnStartCountedAgainAfterAStopDeletedTheWrittenRecord(t *testing.T) {
+	for _, failFirst := range []bool{false, true} {
+		name := "first write ok"
+		if failFirst {
+			name = "first write failed"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
-			const sid = "ts-stop-after-start"
-			PersistOpen(sid, "working", "P1") // saved over no record, and written
-			if cur, _ := turnStarts.Read(sid); !cur.OverNone {
-				t.Fatalf("the start was not saved over no record: %+v", cur)
+			const sid = "ts-stop-after-written"
+			if failFirst {
+				failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+				if _, ok := Read(sid); ok {
+					t.Fatal("the status write did not fail")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			PersistOpen(sid, "working", "P1") // the write that goes through
+			if st, _ := Read(sid); st.State != "working" {
+				t.Fatalf("the record was not written: %+v", st)
 			}
 			start := LastTurnStart(sid)
-			if tc.genWriteOut {
-				restore := blockStaging(t, turnStarts.Dir())
-				Remove(sid)
-				restore()
-				if _, ok := removalGens.Read(sid); ok {
-					t.Fatal("a generation outlived a Remove whose new one could not be written")
-				}
-			} else {
-				Remove(sid)
-			}
+			Remove(sid)
 			time.Sleep(5 * time.Millisecond)
 			PersistOpen(sid, "working", "P1")
 			if !startAfter(t, LastTurnStart(sid), start) {
@@ -450,45 +427,26 @@ func TestTurnStartCountedAgainAfterAStopDeletedTheStartedRecord(t *testing.T) {
 	}
 }
 
-// #6685 review: a record that cannot be read is not "no record". Nothing may be ruled out then.
-func TestTurnStartCountedAgainWhenTheRecordCannotBeRead(t *testing.T) {
+// #6685: a status write that went through after the failed start (an idle here) settles it, so the
+// same prompt id after that idle is a start again.
+func TestTurnStartCountedAgainAfterAWriteSinceTheFailedStartOverNoRecord(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	const sid = "ts-unreadable-record"
-	PersistOpen(sid, "working", "P1") // saved over no record, and written
-	Persist(sid, "idle")
+	const sid = "ts-write-since-norecord"
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+	if _, ok := Read(sid); ok {
+		t.Fatal("the status write did not fail")
+	}
 	start := LastTurnStart(sid)
-	if err := os.WriteFile(statusFiles.Path(sid), []byte("{broken"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := Load(sid); ok || err == nil {
-		t.Fatalf("the damaged record loads: ok=%v err=%v", ok, err)
-	}
+	Persist(sid, "idle") // a reset that did write
 	time.Sleep(5 * time.Millisecond)
 	PersistOpen(sid, "working", "P1")
 	if !startAfter(t, LastTurnStart(sid), start) {
-		t.Fatal("a start was ruled out because the record could not be read")
-	}
-}
-
-// #6685 review: Remove records a deletion without rewriting the start file, so it cannot undo a
-// confirmation or a completion that another writer saved while it held no lock.
-func TestRemoveLeavesTheTurnStartFileAlone(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	const sid = "ts-remove-keeps-file"
-	PersistOpen(sid, "working", "P0")
-	before, err := os.ReadFile(turnStarts.Path(sid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	Remove(sid)
-	after, err := os.ReadFile(turnStarts.Path(sid))
-	if err != nil || string(after) != string(before) {
-		t.Fatalf("Remove rewrote the start file: %q -> %q (%v)", before, after, err)
+		t.Fatal("a start after an idle written since the failed one was ruled out")
 	}
 }
 
 // #6685: a record written before Rev existed has no Rev to compare. A failed write leaves it as it
-// is, so the retry is told by the start having been saved over one such record.
+// is, so the retry is told by no status write having succeeded since the start was saved.
 func TestTurnStartNotCountedTwiceAfterAFailedWriteOverARecordWithNoRev(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "ts-failed-write-norev"
@@ -498,9 +456,6 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteOverARecordWithNoRev(t *testin
 	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
 	if st, _ := Read(sid); st.State != "idle" || st.Rev != "" {
 		t.Fatalf("the status write did not fail: %+v", st)
-	}
-	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.OverBare {
-		t.Fatalf("the failed hook did not save P1's start over a record with no Rev: %+v", cur)
 	}
 	start := LastTurnStart(sid)
 	time.Sleep(5 * time.Millisecond)
@@ -513,143 +468,36 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteOverARecordWithNoRev(t *testin
 	}
 }
 
-// #6685 review: the orphan sweep takes the removal generation with the start file, and one that
-// outlived its start file (a Remove of a session that never saved a start).
-func TestSweepOrphanTurnStartsTakesTheRemovalGeneration(t *testing.T) {
+// #6685: a start file written before Unwritten existed (it has none) rules nothing out over no
+// record, as before.
+func TestTurnStartWithoutUnwrittenRulesNothingOutOverNoRecord(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	PersistOpen("ts-sweep-both", "working", "P0")
-	Remove("ts-sweep-both")
-	Persist("ts-sweep-alone", "idle")
-	Remove("ts-sweep-alone")
-	for _, sid := range []string{"ts-sweep-both", "ts-sweep-alone"} {
-		if _, ok := removalGens.Read(sid); !ok {
-			t.Fatalf("%s: Remove kept no generation", sid)
-		}
-	}
-	if n := SweepOrphanTurnStarts(map[string]bool{}, time.Hour, time.Now()); n != 0 {
-		t.Fatalf("young files swept: %d", n)
-	}
-	if n := SweepOrphanTurnStarts(map[string]bool{}, time.Hour, time.Now().Add(2*time.Hour)); n != 2 {
-		t.Fatalf("swept %d, want 2", n)
-	}
-	for _, sid := range []string{"ts-sweep-both", "ts-sweep-alone"} {
-		if _, ok := removalGens.Read(sid); ok {
-			t.Fatalf("%s: the generation survived the sweep", sid)
-		}
-	}
-}
-
-// #6685 review: a start saved while the record could not be read does not claim "no record", so a
-// record that is gone afterwards cannot make the same prompt a retry.
-func TestTurnStartSavedOverAnUnreadableRecordRulesNothingOut(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	const sid = "ts-start-over-unreadable"
-	PersistOpen(sid, "working", "P0")
-	if err := os.WriteFile(statusFiles.Path(sid), []byte("{broken"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(5 * time.Millisecond)
-	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
-	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || cur.OverNone || cur.OverBare || cur.OverRev != "" {
-		t.Fatalf("a start over an unreadable record names what it was saved over: %+v", cur)
-	}
-	if err := os.Remove(statusFiles.Path(sid)); err != nil {
+	const sid = "ts-legacy-start-file"
+	if err := turnStarts.Write(sid, TurnStart{At: time.Now().Format(time.RFC3339Nano), PromptID: "P1"}); err != nil {
 		t.Fatal(err)
 	}
 	start := LastTurnStart(sid)
 	time.Sleep(5 * time.Millisecond)
 	PersistOpen(sid, "working", "P1")
 	if !startAfter(t, LastTurnStart(sid), start) {
-		t.Fatal("a start saved over an unreadable record ruled out a later one")
+		t.Fatal("a start file from before Unwritten ruled a start out")
 	}
 }
 
-// #6685 review: when the old generation can neither be replaced nor dropped, the record stays. A
-// deletion that went through would leave a start saved over no record matching the old generation.
-func TestRemoveKeepsTheRecordWhenTheGenerationCannotBeChanged(t *testing.T) {
+// #6665: a start file written before Unwritten existed still says its start was saved over a Rev,
+// and a record that still has it is a retry (the file survives an upgrade of the Agent).
+func TestTurnStartFileWithOnlyOverRevStillRecognisesARetry(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	const sid = "ts-remove-keeps-record"
-	PersistOpen(sid, "working", "P1") // saved over no record, and written
-	gen := removalGens.Path(sid)
-	if err := os.Remove(gen); err != nil {
+	const sid = "ts-legacy-overrev"
+	PersistOpen(sid, "working", "P0")
+	idleRev := PersistRev(sid, "idle")
+	if err := turnStarts.Write(sid, TurnStart{At: time.Now().Format(time.RFC3339Nano), PromptID: "P1", OverRev: idleRev}); err != nil {
 		t.Fatal(err)
 	}
-	// A directory that is not empty can be neither renamed over nor removed, for root as well.
-	if err := os.MkdirAll(filepath.Join(gen, "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	Remove(sid)
-	if st, ok := Read(sid); !ok || st.State != "working" {
-		t.Fatalf("the record went although its generation could not be changed: %+v", st)
-	}
-	if err := os.RemoveAll(gen); err != nil {
-		t.Fatal(err)
-	}
-	Remove(sid)
-	if _, ok := Read(sid); ok {
-		t.Fatal("the record stayed after the generation could be changed")
-	}
-}
-
-// #6685 review: a Remove stalled between changing the generation and deleting the record lets a
-// start in once the lock wait is over (the lock is not exclusive past it). That start's working
-// record is then deleted, and the same prompt after the Stop is a start, not a retry.
-func TestTurnStartCountedAgainAfterAStalledRemove(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	const sid = "ts-stalled-remove"
-	old := lockWait
-	lockWait = 20 * time.Millisecond
-	var start string
-	afterRemovalBump = func() {
-		afterRemovalBump = nil
-		PersistOpen(sid, "working", "P1") // waits out the lock, then writes without it
-		start = LastTurnStart(sid)
-	}
-	defer func() { lockWait, afterRemovalBump = old, nil }()
-	Remove(sid)
-	if start == "" {
-		t.Fatal("the start during the Remove was not saved")
-	}
-	if _, ok := Read(sid); ok {
-		t.Fatal("the Remove left the record the stalled start wrote")
-	}
+	start := LastTurnStart(sid)
 	time.Sleep(5 * time.Millisecond)
-	PersistOpen(sid, "working", "P1")
-	if !startAfter(t, LastTurnStart(sid), start) {
-		t.Fatal("a start after the Stop was ruled out by the one saved during the Remove")
-	}
-}
-
-// #6685 review: a start file that is old is swept with its generation even when a Remove wrote the
-// generation recently; a generation that stands alone goes by its own age.
-func TestSweepOrphanTurnStartsGoesByTheStartFilesAge(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	now := time.Now()
-	age := func(path string, d time.Duration) {
-		t.Helper()
-		if err := os.Chtimes(path, now.Add(-d), now.Add(-d)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	PersistOpen("ts-aged-json", "working", "P0")
-	Remove("ts-aged-json") // the generation is young
-	age(turnStarts.Path("ts-aged-json"), 3*time.Hour)
-	Persist("ts-young-gen", "idle")
-	Remove("ts-young-gen") // a generation alone, young
-	PersistOpen("ts-old-gen", "working", "P0")
-	Remove("ts-old-gen")
-	turnStarts.Remove("ts-old-gen")
-	age(removalGens.Path("ts-old-gen"), 3*time.Hour)
-	if n := SweepOrphanTurnStarts(map[string]bool{}, time.Hour, now); n != 2 {
-		t.Fatalf("swept %d, want 2", n)
-	}
-	if _, ok := removalGens.Read("ts-aged-json"); ok {
-		t.Fatal("the old start file's generation survived")
-	}
-	if _, ok := removalGens.Read("ts-old-gen"); ok {
-		t.Fatal("the old generation survived")
-	}
-	if _, ok := removalGens.Read("ts-young-gen"); !ok {
-		t.Fatal("a young generation was swept")
+	PersistHeartbeat(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the retry of a start saved by the Agent before Unwritten counted as a new start")
 	}
 }
