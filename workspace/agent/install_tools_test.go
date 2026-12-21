@@ -106,7 +106,10 @@ func TestGoOptions(t *testing.T) {
 func TestInstallChromiumNamesTheRefusedHost(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte("#!/bin/sh\nexit 56\n"), 0o755); err != nil {
+	tried := filepath.Join(bin, "tried")
+	// Records the URL (the last argument) of every download curl is asked for, then fails.
+	script := "#!/bin/sh\nfor a; do u=$a; done\necho \"$u\" >> " + tried + "\nexit 56\n"
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -127,14 +130,14 @@ func TestInstallChromiumNamesTheRefusedHost(t *testing.T) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
-	// Every candidate download URL, in the order they were tried, goes to the probe.
-	if len(probed) < 2 {
-		t.Fatalf("probed %v, want every candidate URL", probed)
+	// The probe gets exactly the URLs curl tried, in the same order.
+	raw, rerr := os.ReadFile(tried)
+	if rerr != nil {
+		t.Fatal(rerr)
 	}
-	for _, u := range probed {
-		if !strings.Contains(u, "149.0.1") {
-			t.Errorf("probed %q, not a download URL of the pin", u)
-		}
+	want := strings.Fields(string(raw))
+	if len(want) < 2 || !slices.Equal(probed, want) {
+		t.Fatalf("probed %v, curl tried %v", probed, want)
 	}
 }
 

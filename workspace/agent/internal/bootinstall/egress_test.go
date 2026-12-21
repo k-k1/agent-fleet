@@ -221,6 +221,10 @@ func newProbeRig(t *testing.T, redirect string, status int, body string, stall b
 	t.Helper()
 	r := &probeRig{}
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodHead {
+			// A probe moves no body: anything but HEAD would be the download itself.
+			t.Errorf("origin got %s %s, want HEAD", req.Method, req.URL)
+		}
 		r.heads.Add(1)
 		if redirect != "" {
 			http.Redirect(w, req, redirect, http.StatusFound)
@@ -356,5 +360,27 @@ func TestRefusedHostIsBoundedAndSkipsDirectConnections(t *testing.T) {
 		if got := refusedHost(t.Context(), direct.tr, []string{direct.origin}); got != "" || direct.connects.Load() != 0 || direct.heads.Load() != 0 {
 			t.Fatalf("%s: host %q, %d CONNECTs, %d HEADs: a direct connection must not be probed", name, got, direct.connects.Load(), direct.heads.Load())
 		}
+	}
+}
+
+// A redirect hop that the proxy would not carry (NO_PROXY) is not followed: the probe never
+// talks to anything but the proxy.
+func TestRefusedHostDoesNotFollowAHopTheProxyWouldSkip(t *testing.T) {
+	var direct atomic.Int32
+	hop := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { direct.Add(1) }))
+	t.Cleanup(hop.Close)
+	r := newProbeRig(t, hop.URL+"/x.zip", http.StatusForbidden, "egress blocked by policy", false)
+	viaProxyURL, _ := r.tr.Proxy(nil)
+	r.tr.Proxy = func(req *http.Request) (*url.URL, error) {
+		if req.URL.Host == strings.TrimPrefix(hop.URL, "https://") {
+			return nil, nil // as ProxyFromEnvironment does for a NO_PROXY or loopback host
+		}
+		return viaProxyURL, nil
+	}
+	if got := refusedHost(t.Context(), r.tr, []string{probeFirst}); got != "" {
+		t.Fatalf("host %q", got)
+	}
+	if direct.Load() != 0 {
+		t.Fatalf("the hop was reached directly %d times", direct.Load())
 	}
 }

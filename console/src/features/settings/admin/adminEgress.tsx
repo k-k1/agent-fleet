@@ -84,7 +84,9 @@ export function EgressView() {
 
   const load = useCallback(async () => {
     setErr("");
-    void loadSuggest();
+    // Awaited before load() resolves: a caller that releases its busy state afterwards (Add) must
+    // not act on the policy's previous answer.
+    const asked = loadSuggest();
     try {
       const [d, al] = await Promise.all([
         getEgressStats(days),
@@ -100,6 +102,8 @@ export function EgressView() {
       setBuiltin(alOk?.builtin || []);
     } catch {
       setErr(tr("admin.load_error"));
+    } finally {
+      await asked;
     }
   }, [days, tr, loadSuggest]);
   useEffect(() => {
@@ -147,17 +151,20 @@ export function EgressView() {
       setBusy(false);
     }
   };
-  // Adds a suggested host. A request that fails, or whose answer is lost, says so and re-reads the
-  // policy: the suggestion stays only while the policy still refuses the host, so a second press
-  // cannot store the same host twice once the first one landed.
+  // Adds a suggested host. The suggestion is withdrawn once the request may have landed (it
+  // succeeded, or its answer was lost) and comes back only if the policy, asked again before the
+  // button is released, still refuses the host: a second press cannot store the host twice. The
+  // error is kept outside the suggestion, which may be gone by then.
   const suggestAdd = async (host: string) => {
     setBusy(true);
     setSuggestErr("");
     try {
       const d = await addEgressEntry(host, tr("admin.egress_suggest_reason"));
       if (!isOk(d)) setSuggestErr(tr("admin.egress_add_failed", { msg: errText(d.error) }));
+      else setCheck(null);
     } catch {
       setSuggestErr(tr("admin.egress_add_failed", { msg: tr("admin.load_error") }));
+      setCheck(null);
     } finally {
       try {
         await load();
@@ -262,9 +269,9 @@ export function EgressView() {
               </span>
             </div>
           ))}
-          {suggestErr && <p className="form-err">{suggestErr}</p>}
         </section>
       )}
+      {suggestErr && <p className="form-err" data-testid="egress-suggest-err">{suggestErr}</p>}
 
       {/* active allowlist + add */}
       <section className="admin-panel">

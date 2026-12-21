@@ -116,8 +116,10 @@ func refusedHost(ctx context.Context, tr *http.Transport, urls []string) string 
 	client := &http.Client{
 		Transport: tr,
 		// Like the installers' curl (--proto-redir =https): never follow a hop onto plain HTTP.
+		// A hop the proxy would not carry (NO_PROXY) is not followed either: the probe only
+		// ever talks to the proxy.
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if req.URL.Scheme != "https" {
+			if req.URL.Scheme != "https" || !viaProxy(tr, req) {
 				return http.ErrUseLastResponse
 			}
 			if len(via) >= egressProbeMaxRedirects {
@@ -132,10 +134,7 @@ func refusedHost(ctx context.Context, tr *http.Transport, urls []string) string 
 		if err != nil || req.URL.Scheme != "https" {
 			continue
 		}
-		if tr.Proxy == nil {
-			continue
-		}
-		if p, err := tr.Proxy(req); err != nil || p == nil {
+		if !viaProxy(tr, req) {
 			continue
 		}
 		res, err := client.Do(req)
@@ -148,4 +147,14 @@ func refusedHost(ctx context.Context, tr *http.Transport, urls []string) string 
 		res.Body.Close()
 	}
 	return ""
+}
+
+// viaProxy reports whether tr would send req through a proxy. With none (no proxy configured, or
+// the host excluded by NO_PROXY) there is no refusal to find, and the probe must not dial.
+func viaProxy(tr *http.Transport, req *http.Request) bool {
+	if tr.Proxy == nil {
+		return false
+	}
+	p, err := tr.Proxy(req)
+	return err == nil && p != nil
 }

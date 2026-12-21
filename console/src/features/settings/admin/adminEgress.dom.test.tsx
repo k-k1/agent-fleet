@@ -254,15 +254,55 @@ describe("EgressView suggestion", () => {
     expect(suggest()).toBeNull();
   });
 
-  it("a lost answer shows an error and keeps the suggestion while the policy still refuses the host", async () => {
+  it("a lost answer shows an error, and the error outlives the suggestion when the outage lasts", async () => {
+    serve(empty, kindsAnswer("agy"), { allowed: false });
+    apiJSON.mockRejectedValue(new Error("network"));
+    await mount();
+    serve(empty, kindsAnswer("agy"), "fail"); // the policy cannot be asked again either
+    await act(async () => { suggest()!.querySelector("button")!.click(); });
+    await flush();
+    await flush();
+    expect(suggest()).toBeNull();
+    expect(host!.querySelector('[data-testid="egress-suggest-err"]')?.textContent).toContain(t("admin.load_error"));
+  });
+
+  it("a lost answer with the policy still refusing keeps the suggestion and the error", async () => {
     serve(empty, kindsAnswer("agy"), { allowed: false });
     apiJSON.mockRejectedValue(new Error("network"));
     await mount();
     await act(async () => { suggest()!.querySelector("button")!.click(); });
     await flush();
     await flush();
-    expect(suggest()?.querySelector(".form-err")?.textContent).toContain(t("admin.load_error"));
+    expect(host!.querySelector('[data-testid="egress-suggest-err"]')).not.toBeNull();
     expect(suggest()!.querySelector("button")!.disabled).toBe(false);
+  });
+
+  it("cannot press Add again while the policy is still being asked after a successful POST", async () => {
+    let checks = 0;
+    let releaseCheck: (v: unknown) => void = () => {};
+    const h = "storage.googleapis.com";
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("api/admin/egress/allowlist")) return empty;
+      if (path.startsWith("api/agents/kinds")) return kindsAnswer("agy");
+      if (path.startsWith("api/egress/check")) {
+        if (++checks === 1) return { configured: true, mode: "enforce", enforce: true, hosts: { [h]: { host: h, allowed: false, proposed: false } } };
+        return new Promise((res) => { releaseCheck = res; }); // the re-check, held open
+      }
+      return { egress: [], days: 7, mode: "enforce", enforce: true };
+    });
+    apiJSON.mockResolvedValue({ ok: true });
+    await mount();
+    const add = suggest()!.querySelector("button")!;
+    await act(async () => { add.click(); });
+    await flush();
+    await flush();
+    // The POST landed and the stats and list are back; the policy answer is not.
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+    expect(suggest()?.querySelector("button")?.disabled ?? true).toBe(true);
+    await act(async () => { releaseCheck({ configured: true, mode: "enforce", enforce: true, hosts: { [h]: { host: h, allowed: true, proposed: false } } }); });
+    await flush();
+    expect(suggest()).toBeNull();
+    expect(apiJSON).toHaveBeenCalledTimes(1);
   });
 
   it("asks again on the refresh button: enabling Antigravity shows the suggestion without reopening", async () => {
