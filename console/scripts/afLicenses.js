@@ -589,7 +589,10 @@ export function afThirdPartyLicenses(opts = {}) {
   // arrive earlier, while the main build transforms the `?worker` import, and are kept per worker
   // entry: Vite reuses a cached worker bundle without running its plugins, so clearing them on every
   // main rebuild would lose the packages of a worker that did not change, and a changed worker
-  // replaces its own set instead of adding to it.
+  // replaces its own set instead of adding to it. A worker whose import is removed while watching
+  // keeps its entry until the watcher restarts: its packages stay listed (never dropped), because a
+  // `new Worker(new URL(...))` worker is not a module id of the main build, so nothing here can tell
+  // a removed worker from one that is merely cached.
   const workers = new Map();
   const collect = (ctx, bundle, dirs) => {
     const add = (file) => {
@@ -633,7 +636,7 @@ export function afThirdPartyLicenses(opts = {}) {
           const dirs = new Set();
           collect(this, bundle, dirs);
           const entry = Object.values(bundle).find((c) => c.type === "chunk" && c.isEntry);
-          workers.set(entry?.facadeModuleId ?? [...dirs].sort().join("\n"), dirs);
+          if (entry?.facadeModuleId) workers.set(entry.facadeModuleId, dirs);
         },
       };
     },

@@ -505,6 +505,12 @@ describe("the plugin in a real build", () => {
     const third = await run(entry("rb-main-b"), { worker: true, plugin });
     expect(third.md()).toContain("### rb-worker-b 2.0.0");
     expect(third.md()).not.toContain("rb-worker-a");
+    // The worker bundle is cached by Vite and its plugins do not run (a main-only rebuild stands in for
+    // that): the packages it reported earlier must stay listed while the main entry still imports it.
+    const cached = await run(entry("rb-main-a"), { worker: false, plugin });
+    expect(cached.md()).toContain("### rb-main-a 2.0.0");
+    expect(cached.md()).not.toContain("rb-main-b");
+    expect(cached.md()).toContain("### rb-worker-b 2.0.0");
   });
 
   it("lists a package whose font or image a stylesheet inlines (under assetsInlineLimit), and not one it only mentions in a comment", async () => {
