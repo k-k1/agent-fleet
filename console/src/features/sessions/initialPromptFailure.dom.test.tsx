@@ -163,6 +163,15 @@ describe("noteInitialPromptFailures", () => {
     }
   });
 
+  it("keeps another reason's line when the detail is the model-load one", () => {
+    noteInitialPromptFailures([s("pending", undefined, "cp")]);
+    noteInitialPromptFailures([s("failed", "copilot_sign_in", "cp", "copilot", "model_load_failed")]);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    const text = String(toastMock.mock.calls[0][0]);
+    expect(text).toContain("サインインできていない");
+    expect(text).not.toContain("入力欄に残っている可能性があります");
+  });
+
   it("does not take a reason's own table row for an inherited property name", () => {
     noteInitialPromptFailures([s("pending", undefined, "a")]);
     noteInitialPromptFailures([s("failed", "constructor", "a")]);
