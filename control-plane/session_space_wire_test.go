@@ -37,3 +37,33 @@ func TestSessionWireKeepsEmptySpaceApartFromAbsent(t *testing.T) {
 		}
 	}
 }
+
+// The Agent's statement that a row's space was judged on its process's own root has to survive the
+// relay, or the Console keeps a running row in the space its stored place names.
+func TestSessionWireRelaysSpaceFromRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name, in string
+		present  bool
+	}{
+		{"stated", `{"name":"a","space":"notes","spaceFromRoot":true}`, true},
+		{"stated with no space", `{"name":"a","space":"","spaceFromRoot":true}`, true},
+		{"absent", `{"name":"a","space":"notes"}`, false},
+	} {
+		var w sessionWire
+		if err := json.Unmarshal([]byte(tc.in), &w); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		out, err := json.Marshal(w)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var back map[string]any
+		if err := json.Unmarshal(out, &back); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		v, ok := back["spaceFromRoot"]
+		if ok != tc.present || (ok && v != true) {
+			t.Errorf("%s: relayed spaceFromRoot = %v (present %v), want present %v", tc.name, v, ok, tc.present)
+		}
+	}
+}

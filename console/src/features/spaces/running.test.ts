@@ -89,6 +89,32 @@ describe("sessionInSpace", () => {
     // A running row keeps its stored space, as for a re-pointed link.
     expect(sessionInSpace({ ...row, space: "", alive: true } as Session, "a", "/home/dev/spaces/a")).toBe(true);
   });
+
+  it("trusts the space of a running row the Agent judged on its process's own root", () => {
+    const row = { name: "r", space: "b", spaceFromRoot: true, place: { kind: "space", id: "a" }, dir: "/home/dev/links/current", alive: true } as Session;
+    // The process entered b: the link was re-pointed before it started, so a's delete need not wait for it.
+    expect(sessionInSpace(row, "a", "/home/dev/spaces/a")).toBe(false);
+    expect(sessionInSpace(row, "b", "/home/dev/spaces/b")).toBe(true);
+    // Stated "no space": the process is in none, whatever place was stored.
+    expect(sessionInSpace({ ...row, space: "" } as Session, "a", "/home/dev/spaces/a")).toBe(false);
+    // The same row without the statement (an older Agent) keeps its stored space.
+    expect(sessionInSpace({ ...row, spaceFromRoot: undefined } as Session, "a", "/home/dev/spaces/a")).toBe(true);
+    // The process is in a and the stored place names a: listed in a.
+    expect(sessionInSpace({ ...row, space: "a" } as Session, "a", "/home/dev/spaces/a")).toBe(true);
+    // A directory at or under a's own still settles by the Agent's dir rule, which the process's root does not change.
+    expect(sessionInSpace({ ...row, dir: "/home/dev/spaces/a/link" } as Session, "a", "/home/dev/spaces/a")).toBe(true);
+  });
+
+  it("marks the space a running row's process is in, not the one its stored place names", () => {
+    const row = { name: "r", kind: "claude", alive: true, space: "b", spaceFromRoot: true, place: { kind: "space", id: "a" } } as Session;
+    expect(runningInSpace([row], "b")).toBe(row);
+    expect(runningInSpace([row], "a")).toBeUndefined();
+    expect([...busySpaces([row])]).toEqual(["b"]);
+    // Stated none: busy nowhere.
+    expect(busySpaces([{ ...row, space: "" } as Session]).size).toBe(0);
+    // Without the statement the stored place stands, as before.
+    expect([...busySpaces([{ ...row, spaceFromRoot: undefined } as Session])]).toEqual(["a"]);
+  });
 });
 
 describe("cleanPath", () => {

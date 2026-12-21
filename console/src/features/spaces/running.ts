@@ -9,8 +9,12 @@ import type { Session } from "../../types/session.ts";
  *  as `other`, or one with no place at all, falls back to the Agent's `space`: the Agent marks a
  *  session started through an alias of a space (~/alias -> ~/spaces/<f>) with that space while the
  *  place it stored for it stays `other`, because a link is never filed as a space, and its own
- *  busy check already treats the alias as the space. A stored repo, worktree or home place is none. */
+ *  busy check already treats the alias as the space. A stored repo, worktree or home place is none.
+ *  A row the Agent judged on its process's own root (`spaceFromRoot`) is in the space it states,
+ *  none included, whatever place was stored: a link re-pointed since the launch moved the place,
+ *  not the process. */
 function busySpaceOf(s: Session): string {
+  if (s.spaceFromRoot && s.space !== undefined) return s.space;
   if (!s.place || s.place.kind === "other") return s.space || "";
   return sessionSpace(s);
 }
@@ -40,12 +44,14 @@ export function busySpaces(sessions: Session[]): Set<string> {
  *  its row here whatever it points at, and a session started at home in a subfolder of the space is
  *  counted). A stored place is judged once, so a link re-pointed since leaves it stale: when the
  *  Agent's current `space` names another space, or states none (""), a STOPPED row is not counted
- *  for the stored one (#5278); an absent `space` leaves it standing. A running row keeps its stored space, since its process still holds the directory it
- *  started in and the delete must stay blocked; a subdir session keeps it too, as its launch root is
- *  what the place was judged on. A directory reaching into the space through a link below its top
+ *  for the stored one (#5278); an absent `space` leaves it standing. A running row keeps its stored
+ *  space unless the Agent says its `space` is the root the process entered (`spaceFromRoot`): then
+ *  the process is not in the stored one and only its own space counts. Without that statement the
+ *  delete must stay blocked, since the process may still hold the directory it started in. A subdir
+ *  session keeps its stored space too, as its launch root is what the place was judged on. A directory reaching into the space through a link below its top
  *  is not seen here: the Agent resolves it, the Console cannot. */
 export function sessionInSpace(s: Session, folder: string, dir: string): boolean {
-  const stale = s.space !== undefined && s.space !== folder && !s.subdir && !s.alive;
+  const stale = s.space !== undefined && s.space !== folder && !s.subdir && (!s.alive || !!s.spaceFromRoot);
   const stored = sessionSpace(s) === folder && !stale;
   if (stored || (!!folder && s.space === folder)) return true;
   if (!dir || !s.dir) return false;

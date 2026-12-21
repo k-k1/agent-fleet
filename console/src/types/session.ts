@@ -74,6 +74,10 @@ export interface Session {
    *  did not judge the row (an older Agent, the stopped mirror, a directory that no longer
    *  resolves, a pane with no meta) and the stored `place` is all there is. */
   space?: string;
+  /** True when the Agent judged `space` on the root the session's process entered at launch (a
+   *  live row without a subdir). `space` is then where the process is, "" included, and wins over
+   *  the place stored at create; absent from an older Agent and on every other row. */
+  spaceFromRoot?: boolean;
   /** Where the session runs, as the Agent stored it at create; absent for a session created
    *  before the Agent stored it, which only the folder-name fallbacks can place. A space and a
    *  repository that share a folder name differ here. */
