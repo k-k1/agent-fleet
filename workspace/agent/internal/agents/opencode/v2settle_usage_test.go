@@ -211,3 +211,59 @@ func TestV2SettleKeepsAPartTheDaemonServed(t *testing.T) {
 		t.Fatalf("ok = %v, %d turns, want the daemon's %d", ok, len(got), len(turns))
 	}
 }
+
+// A store that left out a row it could not decode lacks that row's spend and numbers the turns
+// without it, so the settle leaves what the daemon answered, as it does for a store that fails.
+func TestV2SettleIgnoresAStoreThatSkippedARow(t *testing.T) {
+	for name, damage := range map[string]func(t *testing.T, child string){
+		"a conversation message": func(t *testing.T, child string) {
+			if _, err := openTestStore(t).Exec(`UPDATE session_message SET data = '{broken' WHERE session_id = 'ses_a' AND type = 'assistant'`); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a part": func(t *testing.T, child string) {
+			addStorePart(t, openTestStore(t), "ses_a", "msg_none", 0, `{broken`)
+		},
+		"a subagent's message": func(t *testing.T, child string) {
+			if _, err := openTestStore(t).Exec(`UPDATE session_message SET data = '{broken' WHERE session_id = ? AND type = 'assistant'`, child); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			d, m, parent, child := subagentConversation(t, settleChild)
+			storeSubagentConversation(t, parent, child, settleChild)
+			damage(t, child)
+			failRequests(d, 500, onPath("/api/session/ses_a/message"))
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			defer log.SetOutput(os.Stderr)
+			if got, ok := settle(t, m); !ok || len(got) != 0 {
+				t.Fatalf("ok = %v, %v, want the daemon's empty reading", ok, got)
+			}
+			if !strings.Contains(logged.String(), "usage: settle v2slot:") {
+				t.Fatalf("not logged: %q", logged.String())
+			}
+		})
+	}
+}
+
+// A row that does not decode is no reason to hold back what an ordinary pass over the store reads:
+// it is not Partial, which would keep a standalone session's usage out of the ledger for as long as
+// the row stays.
+func TestV2StoreSkippedRowIsNotPartial(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, m, parent, child := subagentConversation(t, settleChild)
+	storeSubagentConversation(t, parent, child, settleChild)
+	if _, err := openTestStore(t).Exec(`UPDATE session_message SET data = '{broken' WHERE session_id = ? AND type = 'assistant' AND id = 'msg_c2'`, child); err != nil {
+		t.Fatal(err)
+	}
+	c, err := storeConversation("ses_a")
+	if err != nil || !c.Skipped || c.Partial {
+		t.Fatalf("Skipped = %v, Partial = %v, %v", c.Skipped, c.Partial, err)
+	}
+	if turns, ok := usageOfConv(c, nil, m); !ok || len(turns) == 0 {
+		t.Fatalf("ok = %v, %d turns", ok, len(turns))
+	}
+}
