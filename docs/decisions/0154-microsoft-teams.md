@@ -235,62 +235,89 @@ nothing to the workspace's allowlist. Teams is therefore a way out of the worksp
 gateway does not see. The tenant administrator opens it by registering the app. Text leaves through it only
 as a post the member approved or permitted beforehand.
 
-### 8. A member can permit posts beforehand
+### 8. A member can permit a schedule's posts beforehand
 
-A scheduled run has nobody at the Console, so its post would wait for a card and expire. A member can give a
-permission instead: posts that fit it are sent without a card. It is a grant to an agent to write in the
-member's name unread, so it is narrow, it ends, and only the member can give it.
+A scheduled run has nobody at the Console, so its post would wait for a card and expire. Two uses the owner
+named: a run that analyses a production audit log and posts its assessment when something looks wrong, and a
+run that reviews the project's commits and posts the review. For these a member can give a permission: posts
+that fit it are sent without a card. It lets an agent write in the member's name unread, so it is narrow, it
+ends, and only the member can give it.
 
-**Two switches.** Permissions are a tenant setting of their own, off by default and separate from posting.
-A member then creates one in the Console, on a route with decision 5's conditions. An agent can ask for one
-in words, but has no operation that creates, widens or extends it.
+**Which schedules.** The first version covers schedules that run at a time and start a new session each
+time (`session_mode=new`, no gate), with an agent kind whose Teams server process belongs to that one session.
+The Console offers the permission only there. Reused sessions, the assistant and gated schedules are left out:
+a running session cannot be handed a credential for one turn, and a gate reads a saved query that can change
+without the schedule changing.
 
-**What a permission fixes.** The Console shows all of it before the member gives it.
+**Giving it.** Permissions are a tenant setting of their own, off by default and separate from posting. The
+member creates one in the Console, on a route with decision 5's conditions, for a schedule that is already
+approved. The Console shows all of the following, and the permission is bound to the version shown. An agent
+can ask for a permission in words, but has no operation that creates, widens or extends one.
 
 | Part | Choice |
 |---|---|
-| Destination | One channel, for new posts, or one thread, for replies. Never "any channel" |
-| Who may use it | The runs of one schedule, or any session of the workspace |
-| How much | Posts per run and per day. One per run unless the member raises it, up to a fixed ceiling |
-| Until when | An end date. At most 90 days for a schedule, 24 hours for any session |
+| Schedule | One, and it has at most one permission |
+| Destination | One channel, for new posts and for replies under posts this permission made; or one thread, for replies |
+| How much | Posts per run and per day (UTC). One per run unless the member raises it, up to a fixed ceiling |
+| How long a run may post | One hour unless the member raises it, at most six |
+| Until when | An end date, at most 90 days ahead |
 
-**A schedule's permission belongs to the version the member saw.**
+It needs a connection that already carries `ChannelMessage.Send`; without it the Console asks for a reconnect
+first, not the run at night.
 
-- It names the schedule and its generation. An edit that changes what the schedule runs, when, or where
-  suspends the permission, whoever made the edit, until the member gives it again. A schedule that a session
-  wrote or changed is already held for approval (0021); approving the schedule does not also approve
-  posting.
-- The Control Plane fires the schedule, so it opens the permission itself, for that run and for at most one
-  hour. A run that a session started with "run now" does not open it. One the member started in the Console
-  does.
-- The run gets a token of its own, and the post must carry it. The token is worthless when the run's time or
-  its posts are used up.
+**It follows what the member saw.** The schedule gets a run version, which advances when what it runs, when,
+where or its gate changes, whoever makes the edit. The permission is suspended then, and the Console says so,
+until the member gives it again. Pausing, resuming or hiding the schedule does not advance it. Approving a
+schedule that a session wrote (0021) does not approve posting.
 
-**The same path as a card.** The request gets its row, and the claim of decision 5 is made under the
-permission in place of an approval. The same transaction locks the permission, checks its generation, its
-end and the destination, and counts the post, so parallel requests cannot exceed the count. An unknown
-outcome counts as a post. All of decision 5 on sending once and on unknown outcomes holds. A post that does
-not fit the permission gets a card as usual, and the agent is told why.
+**Only the timed run opens it.** The Control Plane records what each fire came from, which it does not do
+today: the approved time, the Console's "run now", or a session's. Only the first opens the permission. The
+member who presses "run now" is at the Console and gets cards. A session's "run now" is refused while the
+schedule has a permission, because it would also move the next timed run. A fire of unknown origin opens
+nothing.
 
-**The member can see and stop it.**
+**One budget per occurrence.** Opening writes a row whose key is the schedule and the approved time it was due,
+in a transaction that checks the run version and that the schedule is enabled and approved. A retry, a restart
+or a second Control Plane finds that row and gets no new posts and no more time. A duplicate delivery of the
+prompt shares the one budget.
 
-- Each such post files a notification with a link to the message. Its audit row names the permission, and who
-  gave it, in place of an approval.
-- Settings lists the permissions with their use, and stops one at once. An unknown outcome or a refusal by
-  Graph suspends it.
-- Whatever ends a grant (decision 4), turning either tenant setting off, and a restore delete the permissions
-  concerned. Turning a setting on again brings none back.
+**How the run gets it.** Once the workspace is awake, the Control Plane sends a token with the request that
+creates the session, and the time starts then. The Agent gives it to that session's Teams server and not to the
+prompt. It ends with the session, the time, the posts or the permission, whichever is first.
+
+**The claim.** It is decision 5's, with the permission in place of the approval. One transaction takes the
+same locks as every change below, and checks: the membership and the tenant, both tenant settings, the grant
+and sending account, the Teams epoch, the permission and its end, the schedule's run version, the open run and
+its time, the operation and the exact destination, and both counts. The same transaction counts the post, once
+per request, whatever its outcome. A permission has one post in flight at a time.
+
+**What stops it.**
+
+| Event | Effect |
+|---|---|
+| The member stops it; the schedule is deleted; a grant ends (decision 4); either tenant setting is turned off; a restore | The permission is deleted. Turning a setting on again does not bring it back |
+| Graph refuses for want of access, or the destination is gone | Suspended until the member gives it again |
+| An unknown outcome | Counted and notified. A second one in a row suspends it, so that one network fault does not silence a monitor |
+
+**A silent run is visible.** The schedule's history shows the outcome of the posting and not only that the run
+started: posted, nothing to post, not posted with the reason, or possibly posted. The agent says "nothing to
+post" with a tool. A run that ends without a post and without saying so is a failure. Every post, failure and
+unknown outcome files a notification, with a link to the message, or to the channel when it is unknown. A
+request that does not fit gets the reason and no card, and the member can open the session and post from
+there. The audit row names the permission and its version, who gave it, and the run.
 
 ## Limits this accepts
 
-- **A permission lets text out that nobody read first.** What an agent writes can be wrong, and a thread it
-  read can steer it. The permission bounds where, how often and until when, not what. A schedule that reads
-  one channel and posts to another can carry text across, and the Console says so when the permission is
-  given.
-- **A permission guards against the wrong place and amount, not against the workspace.** Sessions share one
-  user, so while a run is open another process there could use its token, for that destination and count. The
-  files, skills and instructions a run reads can change without the schedule changing.
-
+- **A permission lets text out that nobody read first.** What an agent writes can be wrong, and what it read can
+  steer it. That matters most for the uses above: an attacker writes part of an audit log, and anyone who can
+  commit writes part of a review's input. They can try to have a finding left out, or a false one posted. The
+  permission bounds where, how often and until when, not what. A posted assessment is an addition to the
+  alerts a system already has, not a replacement, and log content reaches everyone in the channel. The Console
+  and the guide say so.
+- **A permission guards against the wrong place and amount, not against the workspace.** The run's token is a
+  short-lived credential that any process there can read, since sessions share one user. It does not prove which
+  process or prompt made the post. The files, skills and instructions a run reads can change without the
+  schedule changing.
 - **The Control Plane gathers grants.** Someone who takes both its database and its master key gets the
   Teams access of every connected member, for as long as Entra honours the refresh tokens. That is
   limited to reading only where the app was never granted `ChannelMessage.Send`.
@@ -332,6 +359,8 @@ not fit the permission gets a card as usual, and the agent is told why.
   every member out of Teams.
 - **Application permissions or a bot.** A bot would post as itself and needs a public endpoint. It is
   the way to react to mentions, which is a different feature.
+- **A permission for any session, for a day.** It has no run to bound it, and any process in the workspace could
+  use it the whole time. The uses above do not need it, so it waits for one that does.
 - **A standing "always allow".** Without a destination, a count and an end, one careless press would give every
   later session the member's voice.
 - **Letting an approved schedule post without a permission of its own.** The member would approve a prompt and
@@ -345,14 +374,16 @@ not fit the permission gets a card as usual, and the agent is told why.
 
 - **Control Plane:** a fourth provider in the tenant's OAuth apps; a migration (both databases) for the
   directory id, the grants and the request rows; the sign-in, the Graph client, the drafts and the
-  approval route; the permissions, and a token for each scheduled run; and the restore step, also in the
-  bundled restore.
+  approval route; the permissions, the opened runs, and in the scheduler the origin of a fire and the run
+  version; and the restore step, also in the bundled restore.
 - **Agent:** the stdio server and a relay for the fixed operations. A workspace started before the
   upgrade has no token for them until it is restarted.
 - **Tests that must exist before posting ships:** each credential a workspace or a remote client holds is
   refused by the approval route; an approval races against decline, an expiring lease, disconnect, and
   posting turned off and on; a create whose response was lost is repeated on another process; a crash
   between the claim and the result; and a restore from before a disconnect and before a send.
+  Before permissions ship: a fire from each origin, a repeated and an overlapping fire of one occurrence, and
+  a post against an edit, a stop and an expiry.
 - **Order:** permissions are built after posting with a card has shipped, as a change of their own.
 - **Console:** the tenant's app form, the member's connection, and a card that shows a destination and a
   message rather than a table of arguments, and later the permissions.
