@@ -67,9 +67,12 @@ export interface Session {
   color?: string; // terminal background hue (hex); SSM sessions carry their host color
   label?: string; // claude --name (with an "[AF] " tag); absent for shell
   repo?: string | null; // working-copy folder the (agent) session runs in
-  /** The space folder (~/spaces/<folder>, ADR 0142) the session runs in; absent outside a
-   *  space. Decided by the Agent from the directory's root, so a space never passes for the
-   *  repository that shares its folder name. */
+  /** The space folder (~/spaces/<folder>, ADR 0142) the session runs in. Decided by the Agent
+   *  from the directory's root, so a space never passes for the repository that shares its folder
+   *  name. A live Agent states it on every row it judged: "" means the directory is outside every
+   *  space NOW (a link re-pointed since create), which is not the same as absent, where the Agent
+   *  did not judge the row (an older Agent, the stopped mirror, a directory that no longer
+   *  resolves, a pane with no meta) and the stored `place` is all there is. */
   space?: string;
   /** Where the session runs, as the Agent stored it at create; absent for a session created
    *  before the Agent stored it, which only the folder-name fallbacks can place. A space and a

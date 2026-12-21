@@ -98,6 +98,16 @@ describe("handoffLaunchTarget", () => {
       expect(handoffLaunchTarget(row, [], false)).toMatchObject({ space: "notes-b" });
     });
 
+    it("leaves the space when the Agent states none, but keeps the stored one when it says nothing (#5303)", () => {
+      // The link was re-pointed out of every space: the Agent states "" and the launch must not
+      // go back to the stale stored space.
+      const gone = sess({ space: "", place: { kind: "space", id: "notes-a" }, dir: "/home/dev/links/current" });
+      expect("space" in handoffLaunchTarget(gone, [], false)).toBe(false);
+      // An absent `space` (an older Agent, the stopped mirror) is "not judged": the stored place stands.
+      const unjudged = sess({ place: { kind: "space", id: "notes-a" }, dir: "/home/dev/links/current" });
+      expect(handoffLaunchTarget(unjudged, [], false)).toMatchObject({ space: "notes-a" });
+    });
+
     it("keeps a stored repo place, and the stored space for a session started in a subdir (#5278)", () => {
       const repo = sess({ space: "x", place: { kind: "repo", id: "r" }, repo: "r", dir: "/home/dev/repos/r" });
       expect("space" in handoffLaunchTarget(repo, [GIT], false)).toBe(false);

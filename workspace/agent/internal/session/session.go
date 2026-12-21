@@ -298,10 +298,13 @@ type Session struct {
 	// InitialPromptReason says why InitialPromptState is failed when the Agent knows (Meta's).
 	InitialPromptReason string `json:"initialPromptReason,omitempty"`
 	Repo                string `json:"repo"` // working dir basename (display)
-	// Space is the space folder the session runs in (ADR 0142), "" outside ~/spaces. The Agent
-	// decides it from Dir's root, because a space and a repository can share a folder name and
-	// Repo alone cannot tell them apart. The Control Plane's sessionWire has to carry it too.
-	Space string `json:"space,omitempty"`
+	// Space is the space folder the session runs in (ADR 0142), decided by the Agent from Dir's
+	// root, because a space and a repository can share a folder name and Repo alone cannot tell
+	// them apart. A pointer so "no space" is stated: a live row carries "" when the directory
+	// resolves outside ~/spaces now (a link re-pointed away), which a client must tell from nil,
+	// a row the Agent did not judge (an older Agent, a stopped Workspace's mirror), where it falls
+	// back to the stored Place. The Control Plane's sessionWire has to carry it too.
+	Space *string `json:"space,omitempty"`
 	// Place is Meta's Place: where the session runs, decided once at create. nil for a session
 	// created before the field existed; a client then falls back to Space and the folder name.
 	// The Control Plane's sessionWire has to carry it too.

@@ -60,8 +60,8 @@ func TestCreateInANewSpace(t *testing.T) {
 	if made == nil {
 		t.Fatalf("no session runs in %s", sps[0].Dir)
 	}
-	if got := wireSession(*made, false).Space; got != sps[0].Folder {
-		t.Fatalf("wire space = %q, want %q", got, sps[0].Folder)
+	if got := wireSession(*made, false).Space; got == nil || *got != sps[0].Folder {
+		t.Fatalf("wire space = %v, want %q", got, sps[0].Folder)
 	}
 }
 
@@ -411,19 +411,38 @@ func TestWireMarksASessionStartedThroughAnAliasAsTheSpace(t *testing.T) {
 		name string
 		m    session.Meta
 		want string
+		// unjudged: the directory does not resolve, so the field stays absent and a client keeps
+		// the stored place instead of reading "now outside every space".
+		unjudged bool
 	}{
-		{"the space itself", session.Meta{Name: "direct", Kind: session.KindClaude, Dir: sp.Dir}, sp.Folder},
-		{"an alias of the space", session.Meta{Name: "via-alias", Kind: session.KindClaude, Dir: alias}, sp.Folder},
-		{"an alias with a subdir", session.Meta{Name: "via-alias-sub", Kind: session.KindClaude, Dir: alias, Subdir: "notes"}, sp.Folder},
-		{"an alias of a repository", session.Meta{Name: "via-repo-alias", Kind: session.KindClaude, Dir: other}, ""},
-		{"a link to nothing", session.Meta{Name: "via-dangling", Kind: session.KindClaude, Dir: dangling}, ""},
-		{"no directory", session.Meta{Name: "nodir", Kind: session.KindClaude}, ""},
+		{"the space itself", session.Meta{Name: "direct", Kind: session.KindClaude, Dir: sp.Dir}, sp.Folder, false},
+		{"an alias of the space", session.Meta{Name: "via-alias", Kind: session.KindClaude, Dir: alias}, sp.Folder, false},
+		{"an alias with a subdir", session.Meta{Name: "via-alias-sub", Kind: session.KindClaude, Dir: alias, Subdir: "notes"}, sp.Folder, false},
+		{"an alias of a repository", session.Meta{Name: "via-repo-alias", Kind: session.KindClaude, Dir: other}, "", false},
+		{"a link to nothing", session.Meta{Name: "via-dangling", Kind: session.KindClaude, Dir: dangling}, "", true},
+		{"a directory that is gone", session.Meta{Name: "gone", Kind: session.KindClaude, Dir: filepath.Join(p.home, "gone")}, "", true},
+		{"no directory", session.Meta{Name: "nodir", Kind: session.KindClaude}, "", false},
 	} {
-		if got := wireSession(tc.m, false).Space; got != tc.want {
-			t.Errorf("%s: wireSession Space = %q, want %q", tc.name, got, tc.want)
+		for what, got := range map[string]*string{"wireSession": wireSession(tc.m, false).Space, "wireArchivedRow": wireArchivedRow(tc.m).Space} {
+			switch {
+			case tc.unjudged && got != nil:
+				t.Errorf("%s: %s Space = %q, want it absent", tc.name, what, *got)
+			case !tc.unjudged && (got == nil || *got != tc.want):
+				// A nil here reads as "not judged" to the Console, which then trusts a stored
+				// place a re-pointed link has made stale.
+				t.Errorf("%s: %s Space = %v, want %q stated", tc.name, what, got, tc.want)
+			}
 		}
-		if got := wireArchivedRow(tc.m).Space; got != tc.want {
-			t.Errorf("%s: wireArchivedRow Space = %q, want %q", tc.name, got, tc.want)
+		raw, err := json.Marshal(wireSession(tc.m, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back map[string]any
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := back["space"]; tc.unjudged == ok || (ok && v != tc.want) {
+			t.Errorf("%s: JSON space = %v (present %v), want %q stated=%v", tc.name, v, ok, tc.want, !tc.unjudged)
 		}
 	}
 	// The stored place stays `other`: a link is never filed as a space (the guards go by it), so the
