@@ -10,24 +10,46 @@ import (
 	"testing"
 )
 
+// licenceShips is what workspace/Dockerfile must ship for each release download, keyed by a
+// substring of its URL: the tool directory under /usr/local/share/doc and the primary licence
+// file(s) its ship-licences.sh call must name (the build fails when the archive lacks one). One
+// download can unpack to more than one tool (the Session Manager plugin and the AWS CLI sit in
+// the same RUN), so each is checked by itself.
+var licenceShips = map[string]map[string][]string{
+	"github.com/grafana/mcp-grafana/releases":     {"mcp-grafana": {"LICENSE"}},
+	"awscli.amazonaws.com":                        {"aws-cli": {"THIRD_PARTY_LICENSES"}},
+	"s3.amazonaws.com/session-manager-downloads":  {"session-manager-plugin": {"LICENSE"}},
+	"github.com/cli/cli/releases":                 {"gh": {"LICENSE"}},
+	"gitlab.com/api/v4/projects/gitlab-org%2Fcli": {"glab": {"LICENSE"}},
+	"github.com/rtk-ai/rtk/releases":              {"rtk": {"LICENSE"}},
+	"go.dev/dl":                                   {"go": {"LICENSE"}},
+	"static.rust-lang.org/dist":                   {"rust": {"COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"}},
+}
+
 // licenceExemptions are the release downloads in workspace/Dockerfile that ship no licence
 // directory, keyed by a substring of the download URL. Each is a vendor binary baked only with
-// BAKE_AGENT_CLIS=1, which the distributed images never set, and whose archive carries no licence
-// file (a bare binary, or a README and a build stamp). Their terms are the vendor's own and are
-// not ours to copy; NOTICE says they are not distributed. A new download needs a ship-licences.sh
-// call or an entry here with its reason.
+// BAKE_AGENT_CLIS=1, which the distributed images never set. None has a licence file at the top of
+// its archive (a bare binary, or a README and a build stamp; cursor's tarball holds only the
+// bundled web-pack *.LICENSE.txt files, which stay beside it in the install directory). Their
+// terms are the vendor's own and are not ours to copy; NOTICE says they are not distributed.
 var licenceExemptions = map[string]string{
-	"storage.googleapis.com/antigravity-public": "agy: the archive holds the bare binary; proprietary, baked only with BAKE_AGENT_CLIS=1",
-	"downloads.cursor.com":                      "cursor-agent: no licence file at the top of the archive (only the bundled web-pack *.LICENSE.txt, which stay beside it); proprietary, baked only with BAKE_AGENT_CLIS=1",
-	"x.ai/cli/unified":                          "grok: a bare binary download; proprietary, baked only with BAKE_AGENT_CLIS=1",
-	"prod.download.cli.kiro.dev":                "kiro-cli: the zip holds the binary, install.sh, README and BUILD-INFO, no licence file; baked only with BAKE_AGENT_CLIS=1",
-	"lookaside.facebook.com":                    "muse: a bare binary download; proprietary, baked only with BAKE_AGENT_CLIS=1",
+	"storage.googleapis.com/antigravity-public": "agy: the archive holds the bare binary; proprietary",
+	"downloads.cursor.com":                      "cursor-agent: no licence file of the tool at the top of the archive; proprietary",
+	"x.ai/cli/unified":                          "grok: a bare binary download; proprietary",
+	"prod.download.cli.kiro.dev":                "kiro-cli: the zip holds the binary, install.sh, README and BUILD-INFO; no licence file",
+	"lookaside.facebook.com":                    "muse: a bare binary download; proprietary",
 }
 
 var (
-	shipCallRe  = regexp.MustCompile(`/opt/af-licences/ship\.sh\s+([A-Za-z0-9_-]+)\s+(\S+)`)
-	curlCallRe  = regexp.MustCompile(`\bcurl\s+-`)
-	urlInStepRe = regexp.MustCompile(`https?://`)
+	// A ship call in command position: the start of the step, after `;` / `&&` / `then`, not an
+	// argument of echo or a word in a comment.
+	shipCallRe = regexp.MustCompile(`(?:^RUN\s+|[;&|(]\s*|\bthen\s+|\bdo\s+)/opt/af-licences/ship\.sh\s+([^;&|)]+)`)
+	// A download in command position: curl or wget as the command, however its arguments are
+	// ordered and wherever the URL lives. An ADD of a URL is the third form Docker has.
+	downloadCmdRe = regexp.MustCompile(`(?:^RUN\s+|[;&|(]\s*|\bthen\s+|\bdo\s+)(?:curl|wget)\s`)
+	addURLRe      = regexp.MustCompile(`^ADD\s+(?:--\S+\s+)*https?://`)
+	textsDirRe    = regexp.MustCompile(`/opt/af-licences/licenses/([A-Za-z0-9_-]+)/`)
+	forFilesRe    = regexp.MustCompile(`for f in ([^;]+); do`)
 )
 
 // dockerInstructions returns the instructions of a Dockerfile as Docker reads them: continuation
@@ -57,9 +79,29 @@ func dockerInstructions(df string) []string {
 	return out
 }
 
+// shipCall is one ship-licences.sh call: the tool, its unpacked directory, the files it requires.
+type shipCall struct {
+	tool     string
+	required []string
+}
+
+func shipCalls(step string) []shipCall {
+	var calls []shipCall
+	for _, m := range shipCallRe.FindAllStringSubmatch(step, -1) {
+		f := strings.Fields(m[1])
+		if len(f) < 2 {
+			calls = append(calls, shipCall{tool: strings.Join(f, " ")})
+			continue
+		}
+		calls = append(calls, shipCall{tool: f[0], required: f[2:]})
+	}
+	return calls
+}
+
 // licenceProblems lists what is wrong with how the Dockerfile ships the licence files of the
 // release archives it downloads. licenceDir is workspace/licenses (the texts of tools whose archive
-// carries none).
+// carries none). The forms of download it understands are curl or wget as a command, and ADD of a
+// URL; a step in one of those forms must be a row of licenceShips or licenceExemptions.
 func licenceProblems(df, licenceDir string) []string {
 	var problems []string
 	add := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
@@ -86,52 +128,84 @@ func licenceProblems(df, licenceDir string) []string {
 		add("no `RUN rm -rf /opt/af-licences` after the last download: the build script would stay in the image")
 	}
 
-	downloads, usedExemptions, usedTexts := 0, map[string]bool{}, map[string]bool{}
+	downloads, usedShips, usedExemptions, usedTexts := 0, map[string]bool{}, map[string]bool{}, map[string]string{}
 	for i, in := range ins {
-		if !strings.HasPrefix(in, "RUN ") {
-			continue
-		}
-		ships := shipCallRe.FindAllStringSubmatch(in, -1)
-		for _, m := range ships {
+		calls := shipCalls(in)
+		for _, c := range calls {
 			if copyShip < 0 || i < copyShip {
-				add("RUN #%d calls ship.sh for %s before the script is copied in", i, m[1])
+				add("instruction #%d calls ship.sh for %s before the script is copied in", i, c.tool)
 			}
 			if cleanup >= 0 && i >= cleanup {
-				add("RUN #%d calls ship.sh for %s after it was removed", i, m[1])
+				add("instruction #%d calls ship.sh for %s after it was removed", i, c.tool)
+			}
+			if len(c.required) == 0 {
+				add("the ship.sh call for %q names no required licence file", c.tool)
 			}
 		}
-		for _, m := range regexp.MustCompile(`/opt/af-licences/licenses/([A-Za-z0-9_-]+)/`).FindAllStringSubmatch(in, -1) {
-			usedTexts[m[1]] = true
+		for _, m := range textsDirRe.FindAllStringSubmatch(in, -1) {
+			usedTexts[m[1]] = in
 			if copyTexts < 0 || i < copyTexts {
-				add("RUN #%d reads licenses/%s before they are copied in", i, m[1])
+				add("instruction #%d reads licenses/%s before they are copied in", i, m[1])
 			}
 		}
-		// The URL may sit in a variable (base=...; curl ... "${base}/${asset}"), so a step is a
-		// download when it calls curl and names a URL anywhere.
-		if !curlCallRe.MatchString(in) || !urlInStepRe.MatchString(in) {
-			if len(ships) > 0 {
-				add("RUN #%d calls ship.sh but downloads nothing: %.80s", i, in)
+		isDownload := (strings.HasPrefix(in, "RUN ") && downloadCmdRe.MatchString(in)) || addURLRe.MatchString(in)
+		if !isDownload {
+			if len(calls) > 0 && !strings.HasPrefix(in, "RUN ") {
+				add("ship.sh is called outside a RUN: %.80s", in)
 			}
 			continue
 		}
 		downloads++
-		exempt := ""
-		for key := range licenceExemptions {
-			if strings.Contains(in, key) {
-				exempt = key
+		matched := false
+		for key, tools := range licenceShips {
+			if !strings.Contains(in, key) {
+				continue
+			}
+			matched = true
+			for tool, required := range tools {
+				usedShips[key] = true
+				found := false
+				for _, c := range calls {
+					if c.tool != tool {
+						continue
+					}
+					found = true
+					have := map[string]bool{}
+					for _, r := range c.required {
+						have[r] = true
+					}
+					for _, r := range required {
+						if !have[r] {
+							add("the ship.sh call for %s must require %s", tool, r)
+						}
+					}
+				}
+				if !found {
+					add("the download from %s ships no licence files for %s (call /opt/af-licences/ship.sh %s <unpacked dir> %s)", key, tool, tool, strings.Join(required, " "))
+				}
 			}
 		}
-		switch {
-		case exempt != "" && len(ships) > 0:
-			add("%s is in licenceExemptions but its download step ships licences: drop the exemption", exempt)
-		case exempt != "":
-			usedExemptions[exempt] = true
-		case len(ships) == 0:
-			add("a download step ships no licence files (call /opt/af-licences/ship.sh <tool> <unpacked dir>, or add a reasoned entry to licenceExemptions): %.120s", in)
+		for key := range licenceExemptions {
+			if !strings.Contains(in, key) {
+				continue
+			}
+			matched = true
+			usedExemptions[key] = true
+			if len(calls) > 0 {
+				add("%s is in licenceExemptions but its download step ships licences: drop the exemption", key)
+			}
+		}
+		if !matched {
+			add("a download step is in neither licenceShips nor licenceExemptions (ship its licence files with /opt/af-licences/ship.sh and add a row, or add a reasoned exemption): %.120s", in)
 		}
 	}
 	if downloads == 0 {
 		add("found no download step: the parser sees nothing")
+	}
+	for key := range licenceShips {
+		if !usedShips[key] {
+			add("licenceShips lists %s, which no download step matches any more; drop the row", key)
+		}
 	}
 	for key, reason := range licenceExemptions {
 		if reason == "" {
@@ -142,7 +216,8 @@ func licenceProblems(df, licenceDir string) []string {
 		}
 	}
 
-	// Texts for a tool whose archive carries none: complete, and used by a download step.
+	// Texts for a tool whose archive carries none: complete, named file by file in the step that
+	// copies them, and used by a download step.
 	dirs, _ := filepath.Glob(filepath.Join(licenceDir, "*"))
 	sort.Strings(dirs)
 	for _, d := range dirs {
@@ -151,7 +226,8 @@ func licenceProblems(df, licenceDir string) []string {
 			add("licenses/%s is not a directory", tool)
 			continue
 		}
-		if !usedTexts[tool] {
+		step, used := usedTexts[tool]
+		if !used {
 			add("licenses/%s is not copied by any download step", tool)
 		}
 		if _, err := os.Stat(filepath.Join(d, "SOURCE")); err != nil {
@@ -162,6 +238,30 @@ func licenceProblems(df, licenceDir string) []string {
 		}
 		if b, err := os.ReadFile(filepath.Join(d, "SOURCE")); err == nil && !strings.Contains(string(b), "https://") {
 			add("licenses/%s/SOURCE has no source link", tool)
+		}
+		if !used {
+			continue
+		}
+		// The step names each file; a file removed from the directory, or one the step does not
+		// name, must not go unnoticed (a wildcard would copy whatever is there).
+		listed := map[string]bool{}
+		for _, m := range forFilesRe.FindAllStringSubmatch(step, -1) {
+			for _, f := range strings.Fields(m[1]) {
+				listed[f] = true
+			}
+		}
+		entries, _ := os.ReadDir(d)
+		onDisk := map[string]bool{}
+		for _, e := range entries {
+			onDisk[e.Name()] = true
+			if !listed[e.Name()] {
+				add("licenses/%s/%s is not named in the step that copies licenses/%s", tool, e.Name(), tool)
+			}
+		}
+		for f := range listed {
+			if !onDisk[f] {
+				add("the step copies licenses/%s/%s, which does not exist", tool, f)
+			}
 		}
 	}
 	for tool := range usedTexts {
@@ -174,7 +274,8 @@ func licenceProblems(df, licenceDir string) []string {
 
 // Every release archive the workspace image downloads ships the licence files it carries under
 // /usr/local/share/doc/<tool>/ (#6680), so the build fails the day a download is added without
-// them, and the day an archive stops carrying them (ship-licences.sh exits non-zero then).
+// them, and the day an archive stops carrying its primary licence file (ship-licences.sh exits
+// non-zero then).
 func TestDownloadedToolsShipLicences(t *testing.T) {
 	raw, err := os.ReadFile("../Dockerfile")
 	if err != nil {
@@ -194,15 +295,33 @@ func TestDownloadedToolsLicenceCheckCatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	df := string(raw)
-	ghLine := `/opt/af-licences/ship.sh gh "/tmp/gh_${GH_VERSION}_linux_${gharch}"; \`
+	const (
+		ghCall   = `/opt/af-licences/ship.sh gh "/tmp/gh_${GH_VERSION}_linux_${gharch}" LICENSE; \`
+		smpCall  = `/opt/af-licences/ship.sh session-manager-plugin /usr/local/sessionmanagerplugin LICENSE; \`
+		awsCall  = `/opt/af-licences/ship.sh aws-cli /tmp/aws THIRD_PARTY_LICENSES; \`
+		goCall   = `/opt/af-licences/ship.sh go /usr/local/go LICENSE; \`
+		rustCall = `ship.sh rust /tmp/rust-dist COPYRIGHT LICENSE-APACHE LICENSE-MIT;`
+	)
 	cases := []struct{ name, from, to string }{
-		{"a download without a ship call", ghLine, `true; \`},
-		{"a new download without a ship call", "ARG TEA_VERSION\n", "RUN curl -fsSL https://example.invalid/tool.tgz -o /tmp/t.tgz\nARG TEA_VERSION\n"},
+		{"a download without a ship call", ghCall, `true; \`},
+		{"a ship call turned into an echo", ghCall, `echo /opt/af-licences/ship.sh gh /tmp/x LICENSE; \`},
+		{"one of two downloads in a step loses its ship call", smpCall, `true; \`},
+		{"the other of the two loses its ship call", awsCall, `true; \`},
+		{"a ship call without a required file", goCall, `/opt/af-licences/ship.sh go /usr/local/go; \`},
+		{"a ship call that no longer requires the primary file", goCall, `/opt/af-licences/ship.sh go /usr/local/go PATENTS; \`},
+		{"a rust call that requires less", rustCall, `ship.sh rust /tmp/rust-dist COPYRIGHT;`},
+		{"a new curl download", "ARG TEA_VERSION\n", "RUN curl -fsSL https://example.invalid/tool.tgz -o /tmp/t.tgz\nARG TEA_VERSION\n"},
+		{"a new curl with the URL first", "ARG TEA_VERSION\n", "RUN curl https://example.invalid/tool.tgz -fsSL -o /tmp/t.tgz\nARG TEA_VERSION\n"},
+		{"a new curl with the URL in a variable", "ARG TEA_VERSION\n", "RUN u=https://example.invalid/t.tgz; curl -fsSL \"$u\" -o /tmp/t.tgz\nARG TEA_VERSION\n"},
+		{"a new wget", "ARG TEA_VERSION\n", "RUN wget https://example.invalid/tool.tgz\nARG TEA_VERSION\n"},
+		{"a new ADD of a URL", "ARG TEA_VERSION\n", "ADD https://example.invalid/tool.tgz /tmp/\nARG TEA_VERSION\n"},
 		{"the script copy removed", "COPY ship-licences.sh /opt/af-licences/ship.sh\n", ""},
 		{"the texts copy removed", "COPY licenses/ /opt/af-licences/licenses/\n", ""},
 		{"the cleanup removed", "RUN rm -rf /opt/af-licences\n", ""},
 		{"a stale exemption", "https://x.ai/cli/unified/", "https://example.invalid/unified/"},
-		{"a ship call without a download", "ARG TEA_VERSION\n", "RUN /opt/af-licences/ship.sh tea /src\nARG TEA_VERSION\n"},
+		{"a ship call without a download", "ARG TEA_VERSION\n", "RUN /opt/af-licences/ship.sh tea /src LICENSE\nARG TEA_VERSION\n"},
+		{"a supplement file dropped from the step", "for f in LICENSE.txt Apache-2.0.txt SOURCE; do", "for f in LICENSE.txt SOURCE; do"},
+		{"a supplement file that does not exist", "for f in LICENSE.txt Apache-2.0.txt SOURCE; do", "for f in LICENSE.txt Apache-2.0.txt SOURCE Missing.txt; do"},
 	}
 	for _, c := range cases {
 		if strings.Count(df, c.from) < 1 {
@@ -213,11 +332,24 @@ func TestDownloadedToolsLicenceCheckCatches(t *testing.T) {
 			t.Errorf("%s: not caught", c.name)
 		}
 	}
+
+	// A file in licenses/<tool> that the copying step does not name, and a directory no step uses.
 	dir := t.TempDir()
+	for _, f := range []string{"LICENSE.txt", "Apache-2.0.txt", "SOURCE", "Extra.txt"} {
+		if err := os.MkdirAll(filepath.Join(dir, "aws-cli"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "aws-cli", f), []byte("https://example.invalid\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "orphan"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := licenceProblems(df, dir); len(got) < 2 {
-		t.Errorf("a licenses/ directory no step copies, with no SOURCE or LICENSE: want problems, got %v", got)
+	got := strings.Join(licenceProblems(df, dir), "\n")
+	for _, want := range []string{"Extra.txt is not named", "licenses/orphan is not copied"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the problems lack %q:\n%s", want, got)
+		}
 	}
 }

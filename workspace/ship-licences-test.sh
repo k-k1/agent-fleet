@@ -24,7 +24,7 @@ done
 chmod 0666 "$src/LICENSE"
 printf 'x' >"$src/README.md"; printf 'x' >"$src/CHANGELOG.md"; printf 'x' >"$src/sub/LICENSE"; printf 'x' >"$src/bin/tool"
 ln -s LICENSE "$src/LICENSE-link"
-if run tool-a "$src"; then
+if run tool-a "$src" LICENSE; then
   miss=""
   for n in LICENSE LICENSE.txt License-MIT LICENCE COPYING COPYING.LESSER NOTICE notice.md COPYRIGHT PATENTS \
            THIRD_PARTY_LICENSES THIRD-PARTY UNLICENSE; do
@@ -41,19 +41,30 @@ fi
 
 # 2. No licence file: fails, and creates nothing.
 src="$T/b"; mkdir -p "$src/sub"; printf 'x' >"$src/README.md"; printf 'x' >"$src/sub/LICENSE"
-if run tool-b "$src"; then bad "a directory without a licence file passed"; else
+if run tool-b "$src" LICENSE; then bad "a directory without a licence file passed"; else
   [ ! -e "$root/tool-b" ] && ok "no licence file: fails, creates nothing" || bad "created $root/tool-b on failure"
 fi
 
 # 3. Bad arguments and a missing directory fail.
-run tool-c "$T/missing" && bad "a missing directory passed" || ok "a missing directory fails"
-run 'Bad Name' "$T/a" && bad "an invalid tool name passed" || ok "an invalid tool name fails"
-run '../x' "$T/a" && bad "a path in the tool name passed" || ok "a path in the tool name fails"
+run tool-c "$T/missing" LICENSE && bad "a missing directory passed" || ok "a missing directory fails"
+run 'Bad Name' "$T/a" LICENSE && bad "an invalid tool name passed" || ok "an invalid tool name fails"
+run '../x' "$T/a" LICENSE && bad "a path in the tool name passed" || ok "a path in the tool name fails"
 run tool-d && bad "a missing argument passed" || ok "a missing argument fails"
+
+# 3b. Only auxiliary notices present: the named primary file is missing, so it fails and creates
+# nothing; naming the files that are there passes; a required name is exact (case matters).
+src="$T/f"; mkdir -p "$src"; printf 'n' >"$src/NOTICE"; printf 'p' >"$src/PATENTS"
+if run tool-f "$src" LICENSE; then bad "NOTICE and PATENTS alone satisfied a required LICENSE"; else
+  [ ! -e "$root/tool-f" ] && ok "a missing primary licence fails even when notices exist" || bad "created $root/tool-f on failure"
+fi
+run tool-f "$src" NOTICE PATENTS && ok "named files that are present pass" || bad "present files failed: $(cat "$T/out")"
+run tool-f2 "$src" notice && bad "a required name matched in another case" || ok "a required name is exact"
+run tool-f3 "$src" NOTICE LICENSE && bad "one of two required files missing passed" || ok "every required file must be present"
+run tool-f4 "$src" && bad "no required file named passed" || ok "naming no required file is a usage error"
 
 # 4. A second run for the same tool adds to its directory (a tool with two sources).
 src="$T/e"; mkdir -p "$src"; printf 'one' >"$src/NOTICE"
-run tool-e "$src"; src2="$T/e2"; mkdir -p "$src2"; printf 'two' >"$src2/LICENSE"; run tool-e "$src2"
+run tool-e "$src" NOTICE; src2="$T/e2"; mkdir -p "$src2"; printf 'two' >"$src2/LICENSE"; run tool-e "$src2" LICENSE
 [ -f "$root/tool-e/NOTICE" ] && [ -f "$root/tool-e/LICENSE" ] && ok "a second run adds to the tool's directory" || bad "second run lost a file"
 
 if [ "$fails" -gt 0 ]; then echo "ship-licences-test: $fails failure(s)" >&2; exit 1; fi

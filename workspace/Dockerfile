@@ -329,8 +329,9 @@ ARG BAKE_OPTIONAL_TOOLS=1
 
 # The release archives downloaded below carry their own LICENSE / NOTICE files, and BSD, MIT and
 # Apache-2.0 ask for them to travel with the binary (#6419, #6680). Each download step unpacks into
-# a directory of its own and runs ship-licences.sh on it, which copies those files as they are to
-# /usr/local/share/doc/<tool>/ and fails the build when there are none. The script is a build tool,
+# a directory of its own and runs ship-licences.sh on it, naming the archive's primary licence
+# file(s). The script copies the licence files as they are to /usr/local/share/doc/<tool>/ and fails
+# the build when a named one is missing. The script is a build tool,
 # removed again after the last download. TestDownloadedToolsShipLicences (workspace/agent) holds
 # every download to this, or to a reasoned exception. licenses/<tool>/ holds the licence texts of a
 # tool whose archive carries none; the download step of that tool copies them in.
@@ -350,7 +351,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     mkdir /tmp/mcp-grafana-x; \
     tar -C /tmp/mcp-grafana-x -xzf /tmp/mcp-grafana.tgz; \
     install -m 0755 /tmp/mcp-grafana-x/mcp-grafana /usr/local/bin/mcp-grafana; \
-    /opt/af-licences/ship.sh mcp-grafana /tmp/mcp-grafana-x; \
+    /opt/af-licences/ship.sh mcp-grafana /tmp/mcp-grafana-x LICENSE; \
     rm -rf /tmp/mcp-grafana.tgz /tmp/mcp-grafana-x; \
     mcp-grafana --version; \
     fi
@@ -466,7 +467,8 @@ ARG RUST_VERSION=1.100.1
 # Versions are pinned by ARG through versioned URLs (docs/log/35 §35.9-7(c)); bump the ARGs
 # below and rebuild.
 # The AWS CLI archive carries THIRD_PARTY_LICENSES but no licence file of its own, so the project's
-# LICENSE.txt and the Apache-2.0 text it refers to (licenses/aws-cli/, with their source) go beside it.
+# LICENSE.txt and the Apache-2.0 text it refers to (licenses/aws-cli/, with their source) go beside it,
+# unless a later archive carries a file of the same name (the archive's own wins).
 ARG AWSCLI_VERSION=2.44.5
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
@@ -481,9 +483,11 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     /tmp/aws/install; \
     curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://s3.amazonaws.com/session-manager-downloads/plugin/${SESSION_MANAGER_PLUGIN_VERSION}/ubuntu_${smparch}/session-manager-plugin.deb" -o /tmp/smp.deb; \
     dpkg -i /tmp/smp.deb; \
-    /opt/af-licences/ship.sh aws-cli /tmp/aws; \
-    install -m 0644 /opt/af-licences/licenses/aws-cli/* /usr/local/share/doc/aws-cli/; \
-    /opt/af-licences/ship.sh session-manager-plugin /usr/local/sessionmanagerplugin; \
+    /opt/af-licences/ship.sh aws-cli /tmp/aws THIRD_PARTY_LICENSES; \
+    for f in LICENSE.txt Apache-2.0.txt SOURCE; do \
+      [ -e "/usr/local/share/doc/aws-cli/$f" ] || install -m 0644 "/opt/af-licences/licenses/aws-cli/$f" /usr/local/share/doc/aws-cli/; \
+    done; \
+    /opt/af-licences/ship.sh session-manager-plugin /usr/local/sessionmanagerplugin LICENSE; \
     rm -rf /tmp/awscliv2.zip /tmp/aws /tmp/smp.deb; \
     aws --version && session-manager-plugin --version; \
     fi
@@ -502,7 +506,7 @@ RUN set -eux; \
     curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${gharch}.tar.gz" -o /tmp/gh.tgz; \
     tar -C /tmp -xzf /tmp/gh.tgz; \
     install -D -m 0755 "/tmp/gh_${GH_VERSION}_linux_${gharch}/bin/gh" /usr/local/libexec/gh; \
-    /opt/af-licences/ship.sh gh "/tmp/gh_${GH_VERSION}_linux_${gharch}"; \
+    /opt/af-licences/ship.sh gh "/tmp/gh_${GH_VERSION}_linux_${gharch}" LICENSE; \
     rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_${gharch}"; \
     /usr/local/libexec/gh --version
 
@@ -539,7 +543,7 @@ RUN set -eux; \
     mkdir /tmp/glab/x; \
     tar -C /tmp/glab/x -xzf "/tmp/glab/${asset}"; \
     install -D -m 0755 /tmp/glab/x/bin/glab /usr/local/libexec/glab; \
-    /opt/af-licences/ship.sh glab /tmp/glab/x; \
+    /opt/af-licences/ship.sh glab /tmp/glab/x LICENSE; \
     rm -rf /tmp/glab; \
     /usr/local/libexec/glab --version
 ARG TEA_VERSION
@@ -630,7 +634,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
       mkdir rtk-x; \
       tar -xzf "${asset}" -C rtk-x; \
       install -m 0755 rtk-x/rtk /usr/local/bin/rtk; \
-      /opt/af-licences/ship.sh rtk /tmp/rtk-x; \
+      /opt/af-licences/ship.sh rtk /tmp/rtk-x LICENSE; \
       rm -rf "${asset}" checksums.txt rtk-x; \
       if ! err="$(/usr/local/bin/rtk --version 2>&1)"; then \
         mkdir -p /usr/local/share/agent-fleet; \
@@ -1058,7 +1062,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ] && [ "${BAKE_LANGUAGE_TOOLCHAINS}" = "
     case "$arch" in amd64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
     curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://go.dev/dl/go${GO_VERSION}.linux-${goarch}.tar.gz" -o /tmp/go.tgz; \
     tar -C /usr/local -xzf /tmp/go.tgz; \
-    /opt/af-licences/ship.sh go /usr/local/go; \
+    /opt/af-licences/ship.sh go /usr/local/go LICENSE; \
     rm /tmp/go.tgz; \
     /usr/local/go/bin/go version; \
     fi
@@ -1075,7 +1079,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ] && [ "${BAKE_LANGUAGE_TOOLCHAINS}" = "
     mkdir /tmp/rust-dist; tar -xJf /tmp/rust.tar.xz -C /tmp/rust-dist --strip-components=1; \
     /tmp/rust-dist/install.sh --prefix=/usr/local --disable-ldconfig \
       --components="rustc,rust-std-${triple},cargo,rustfmt-preview,clippy-preview"; \
-    /opt/af-licences/ship.sh rust /tmp/rust-dist; \
+    /opt/af-licences/ship.sh rust /tmp/rust-dist COPYRIGHT LICENSE-APACHE LICENSE-MIT; \
     rm -rf /tmp/rust-dist /tmp/rust.tar.xz; \
     rustc --version; cargo --version; \
     fi
