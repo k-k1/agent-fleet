@@ -251,6 +251,9 @@ func restartInMemory() {
 	rotatedMu.Lock()
 	rotated = map[string]rotation{}
 	rotatedMu.Unlock()
+	spentMu.Lock()
+	clear(spent)
+	spentMu.Unlock()
 	refusedMu.Lock()
 	refused = map[string]map[string]bool{}
 	refusedMu.Unlock()
@@ -263,6 +266,25 @@ func restartInMemory() {
 	stalePin = map[string]uint64{}
 	pinStoredAt = map[string]uint64{}
 	staleMu.Unlock()
+}
+
+func TestRestartInMemoryClearsSpentRotations(t *testing.T) {
+	t.Cleanup(restartInMemory)
+	// Use a fixed credential so the check doesn't depend on a fake server getting the same port.
+	grant := &secrets.MCPOAuthGrant{
+		Issuer:       "https://issuer.example",
+		ClientID:     "test-client",
+		RefreshToken: "rt-0",
+	}
+	rememberSpent(credKey(grant, grant.RefreshToken), "rt-1")
+	if got := successorOf(grant); got != "rt-1" {
+		t.Fatalf("successor before restart = %q, want rt-1", got)
+	}
+
+	restartInMemory()
+	if got := successorOf(grant); got != "" {
+		t.Errorf("successor after restart = %q, want none", got)
+	}
 }
 
 func TestStartBuildsTheAuthorizationRequest(t *testing.T) {
