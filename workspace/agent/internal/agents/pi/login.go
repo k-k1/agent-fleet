@@ -38,6 +38,7 @@ var (
 	completingLogin string
 	publishedLogin  struct {
 		id      string
+		event   string
 		expires time.Time
 	}
 	// Pi's pinned OAuth callback port is shared by all login attempts in the Workspace.
@@ -209,6 +210,8 @@ func handleLoginStart(w http.ResponseWriter, r *http.Request, bin string) {
 		httpx.WriteErr(w, http.StatusConflict, "login_in_progress", "A Pi sign-in is already running")
 		return
 	}
+	ctx, track := routepolicy.Track(r.Context(), routes.RouteChatGPTSubscription)
+	defer track.Done()
 	stage, err := prepareLogin()
 	if err != nil {
 		loginPTY.Unlock()
@@ -222,14 +225,14 @@ func handleLoginStart(w http.ResponseWriter, r *http.Request, bin string) {
 	cmd := exec.Command(bin, "auth", "login", "openai", "--no-browser")
 	cmd.Dir = stage
 	cmd.Env = piLoginEnvironment(stage)
-	ctx, track := routepolicy.Track(r.Context(), routes.RouteChatGPTSubscription)
-	defer track.Done()
-	var f *agents.Flow
-	err = routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, func() error {
-		var err error
-		f, err = agents.StartFlow(cmd)
-		return err
-	})
+	// Starting Pi can wait on its working directory or executable. The child stays
+	// staged until its URL is accepted under the current policy below.
+	if err := routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, nil); err != nil {
+		cleanup()
+		httpx.WriteErr(w, http.StatusConflict, routes.CodePolicyForbidden, "The ChatGPT route is no longer available")
+		return
+	}
+	f, err := agents.StartFlow(cmd)
 	if err != nil {
 		cleanup()
 		httpx.WriteErr(w, http.StatusBadGateway, "login_start_failed", "Pi could not start ChatGPT sign-in")
@@ -309,8 +312,9 @@ func HandleLoginComplete(w http.ResponseWriter, r *http.Request) {
 	loginFlows.Reap()
 	loginClaims.Lock()
 	if publishedLogin.id != "" && publishedLogin.id == req.FlowID && time.Now().Before(publishedLogin.expires) {
+		event := publishedLogin.event
 		loginClaims.Unlock()
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": true, "stored": false})
+		writePiLoginReceipt(w, event)
 		return
 	}
 	if req.FlowID != "" && completingLogin == req.FlowID {
@@ -387,24 +391,44 @@ func HandleLoginComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer op.Finish()
-	loginStore.Lock()
-	err := routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, func() error {
-		return os.Rename(filepath.Join(f.Dir, "auth.json"), filepath.Join(loginRoot(), "auth.json"))
-	})
-	loginStore.Unlock()
-	if errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded) ||
-		errors.Is(err, routepolicy.ErrCancelled) || err != nil && ctx.Err() != nil {
-		httpx.WriteErr(w, http.StatusConflict, routes.CodePolicyForbidden, "The ChatGPT route is no longer available")
+	event, err := uuid.NewRandom()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "login_store_failed", "Pi could not prepare a sign-in receipt")
 		return
 	}
-	if err != nil {
+	if err := publishPiLogin(ctx, f.Dir, os.Rename); err != nil {
+		if errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded) ||
+			errors.Is(err, routepolicy.ErrCancelled) || errors.Is(err, context.Canceled) ||
+			errors.Is(err, context.DeadlineExceeded) {
+			httpx.WriteErr(w, http.StatusConflict, routes.CodePolicyForbidden, "The ChatGPT route is no longer available")
+			return
+		}
 		httpx.WriteErr(w, http.StatusInternalServerError, "login_store_failed", "Pi could not save the ChatGPT registration")
 		return
 	}
 	loginClaims.Lock()
-	publishedLogin.id, publishedLogin.expires = req.FlowID, time.Now().Add(loginTTL)
+	publishedLogin.id = req.FlowID
+	publishedLogin.event = event.String()
+	publishedLogin.expires = time.Now().Add(loginTTL)
 	loginClaims.Unlock()
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": true, "stored": true})
+	writePiLoginReceipt(w, event.String())
+}
+
+// Admission orders the commit against policy changes without taking the policy
+// lock across EFS. Once admitted, an atomic rename may complete after the
+// request ends. D12 keeps credentials written by an admitted sign-in inactive
+// while the route is forbidden.
+func publishPiLogin(ctx context.Context, stage string, rename func(string, string) error) error {
+	loginStore.Lock()
+	defer loginStore.Unlock()
+	if err := routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, nil); err != nil {
+		return err
+	}
+	return rename(filepath.Join(stage, "auth.json"), filepath.Join(loginRoot(), "auth.json"))
+}
+
+func writePiLoginReceipt(w http.ResponseWriter, event string) {
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": true, "stored": true, "audit_receipt": event})
 }
 
 // HandleLoginCancel cleans up a sign-in attempt without changing the saved login.
@@ -432,7 +456,7 @@ func HandleLoginCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleLoginDisconnect removes only the Pi connection and leaves its host ID stable.
-func HandleLoginDisconnect(w http.ResponseWriter, r *http.Request) {
+func HandleLoginDisconnect(w http.ResponseWriter, _ *http.Request) {
 	loginFlows.CloseAll()
 	if !loginPTY.TryLock() {
 		httpx.WriteErr(w, http.StatusConflict, "login_in_progress", "A Pi sign-in is completing")
@@ -444,7 +468,7 @@ func HandleLoginDisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer op.Finish()
-	if err := clearPiLogin(r.Context()); err != nil {
+	if err := clearPiLogin(nil); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "logout_failed", "Pi could not remove the ChatGPT connection")
 		return
 	}

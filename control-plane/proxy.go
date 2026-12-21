@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -141,9 +143,10 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 		defer u.Close() // the transport closes it too; this covers a request that never goes out
 	}
 	storedGate := auditGated(r)
-	answerAudit := auditFromAnswer(r)
+	relay, _ := relayFor(r)
+	answerAudit := relay.auditAnswer
 	reqCtx := r.Context()
-	if answerAudit != nil {
+	if auditKeepsAnswer(r) {
 		// The Agent hands the answer to the held call as soon as it reads it, so a browser that
 		// goes away mid-round-trip would otherwise cancel the read of the 2xx the row waits for:
 		// the call proceeds and nothing is recorded. Removing the member still cancels it, and
@@ -159,7 +162,7 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 	}
 	req.Header = r.Header.Clone()
 	stripAgentRelayCredentials(req, r, a.mgr.emailHeader)
-	if storedGate != nil || answerAudit != nil {
+	if storedGate != nil || answerAudit != nil || relay.auditReceipt {
 		// The audit reads this answer, so it must come back readable: the Agent gzips a JSON 200
 		// for a client that accepts it, and the transport does not undo an Accept-Encoding it
 		// did not add itself.
@@ -195,7 +198,7 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 	var fsPutOutcome string
 	// One error envelope decides the audit: a file write that may have landed.
 	fsPut := r.Method == http.MethodPut && r.URL.Path == "/api/fs/file"
-	if fsPut || storedGate != nil || answerAudit != nil {
+	if fsPut || storedGate != nil || answerAudit != nil || relay.auditReceipt {
 		// These errors are deliberately small JSON envelopes. Read only a bounded
 		// prefix before the audit decision so the outcome cannot be lost,
 		// while still forwarding an unexpectedly larger upstream response.
@@ -212,12 +215,16 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 		}
 	}
 
+	var receipt string
+	if relay.auditReceipt && len(bufferedResponse) <= 64<<10 {
+		receipt = auditReceiptFromAnswer(bufferedResponse)
+	}
 	// M1 audit (docs/log/20): record a successful change operation. actor/tenant come from
 	// the resolved request; best-effort with a detached context so a client disconnect
 	// during the body copy below can't cancel the write.
 	// A sign-in step audits only the answer that says it stored the credential, not a pending
 	// poll; a failed call (non-2xx) is not audited, as for every other row.
-	if action, target, ok := auditActionTarget(r); ok &&
+	if action, target, ok := auditActionTarget(r); ok && (!relay.auditReceipt || receipt != "") &&
 		(storedGate == nil || (resp.StatusCode >= 200 && resp.StatusCode < 300 && len(bufferedResponse) <= 64<<10 && storedGate(bufferedResponse))) &&
 		((resp.StatusCode >= 200 && resp.StatusCode < 300) ||
 			(resp.StatusCode == http.StatusInternalServerError && fsPutOutcome == errCodeFSWriteStateUnknown)) {
@@ -235,8 +242,12 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 			// Agent's log has the same hint (X-AF-Relay), which an agent could also set.
 			detail = "via relay"
 		}
+		id := store.NewID()
+		if receipt != "" {
+			id = relayAuditReceiptID(res.ws.TenantID, res.ws.ID, action, receipt)
+		}
 		_ = a.mgr.store.InsertAudit(context.Background(), store.AuditLog{
-			ID: store.NewID(), TenantID: res.ws.TenantID, ActorKind: "user", ActorID: res.ident.ID,
+			ID: id, TenantID: res.ws.TenantID, ActorKind: "user", ActorID: res.ident.ID,
 			Action: action, Target: target, Detail: detail, HTTPStatus: resp.StatusCode, At: store.NowTS(),
 		})
 	}
@@ -251,6 +262,11 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 		_, _ = io.Copy(w, bytes.NewReader(bufferedResponse))
 	}
 	_, _ = io.Copy(w, resp.Body)
+}
+
+func relayAuditReceiptID(tenant, workspace, action, receipt string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{tenant, workspace, action, receipt}, "\x00")))
+	return hex.EncodeToString(sum[:16])
 }
 
 // restLoginFlow wraps rest for the agent-CLI login endpoints (Claude/agy/cursor/

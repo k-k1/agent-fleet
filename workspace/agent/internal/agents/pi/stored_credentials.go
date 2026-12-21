@@ -35,14 +35,21 @@ func (agentImpl) RemoveCredential(ctx context.Context, id, binding string, forbi
 		return agents.ErrUnknownCredential
 	}
 	return agents.RemoveLogin(ctx, agents.LoginRemoval{
-		Login: chatGPTLoginSlot, Current: piLoginState, Remove: clearPiLogin,
+		Login: chatGPTLoginSlot, Current: piLoginState,
+		Remove: func(context.Context) error {
+			return clearPiLogin(func() bool { return forbidden([]string{routes.RouteChatGPTSubscription}, "") })
+		},
 	}, binding, forbidden)
 }
 
-func clearPiLogin(context.Context) error {
+func clearPiLogin(admit func() bool) error {
 	loginStore.Lock()
+	defer loginStore.Unlock()
+	// RemoveLogin can wait for its durable marker before calling here.
+	if admit != nil && !admit() {
+		return agents.ErrCredentialChanged
+	}
 	err := os.Remove(filepath.Join(loginRoot(), "auth.json"))
-	loginStore.Unlock()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

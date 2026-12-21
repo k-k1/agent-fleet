@@ -86,7 +86,7 @@ func (a memberAuth) withResolved(h func(http.ResponseWriter, *http.Request, *res
 		// terminal or event stream opened before the removal (member_removal.go).
 		// A relay that must outlive a disconnect but not a removal (an answer whose audit is
 		// held for the Agent) gets a second context, filed in the same step as the first.
-		detached := auditFromAnswer(r) != nil
+		detached := auditKeepsAnswer(r)
 		ctx, kept, untrack := a.mgr.memberConns.trackBoth(r.Context(), detached, res.mv.MembershipID)
 		defer untrack()
 		if detached {

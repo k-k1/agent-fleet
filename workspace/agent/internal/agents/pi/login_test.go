@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -8,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
@@ -59,7 +62,7 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 		})
 		return flow.ID
 	}
-	complete := func(id, state string, status int) {
+	complete := func(id, state string, status int) string {
 		t.Helper()
 		redirect := "http://127.0.0.1:1455/auth/callback?state=" + state + "&code=fixture-code&client_id=fixture-client"
 		data, _ := json.Marshal(map[string]string{"flow_id": id, "code": redirect})
@@ -70,6 +73,7 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("complete: %d %s", w.Code, w.Body.String())
 		}
+		return w.Body.String()
 	}
 	readRegistrationID := func(expected string) {
 		t.Helper()
@@ -82,8 +86,11 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	if _, err := readRegistration(loginRoot()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("unrelated callback published a registration")
 	}
-	complete(first, "fixture-state", http.StatusOK)
-	complete(first, "fixture-state", http.StatusOK)
+	receipt := complete(first, "fixture-state", http.StatusOK)
+	if replay := complete(first, "fixture-state", http.StatusOK); replay != receipt ||
+		!strings.Contains(receipt, `"audit_receipt":`) {
+		t.Fatal("duplicate completion changed or lost its audit receipt")
+	}
 	readRegistrationID("registered-first")
 	a := agentImpl{}
 	found := a.StoredCredentials(t.Context())
@@ -98,6 +105,15 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	readRegistrationID("registered-second")
 	if err := a.RemoveCredential(t.Context(), found[0].ID, found[0].Binding, func([]string, string) bool { return true }); !errors.Is(err, agents.ErrCredentialChanged) {
 		t.Fatalf("confirmation for the old login removed its replacement: %v", err)
+	}
+	readRegistrationID("registered-second")
+	current := a.StoredCredentials(t.Context())
+	checks := 0
+	if err := a.RemoveCredential(t.Context(), current[0].ID, current[0].Binding, func([]string, string) bool {
+		checks++
+		return checks == 1
+	}); !errors.Is(err, agents.ErrCredentialChanged) || checks != 2 {
+		t.Fatalf("policy loosened before removal: %v after %d checks", err, checks)
 	}
 	readRegistrationID("registered-second")
 	w := httptest.NewRecorder()
@@ -159,5 +175,61 @@ func TestPiChatGPTLoginRejectsOversizedJSON(t *testing.T) {
 				t.Fatalf("got %d %s", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestPiChatGPTLoginPublishDoesNotBlockPolicy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store := routepolicy.Open(filepath.Join(t.TempDir(), "policy.json"), "")
+	old := routepolicy.Active
+	routepolicy.Active = func() *routepolicy.Store { return store }
+	defer func() {
+		routepolicy.WaitListeners()
+		routepolicy.Active = old
+	}()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	published := make(chan error, 1)
+	stage := t.TempDir()
+	go func() {
+		published <- publishPiLogin(context.Background(), stage, func(string, string) error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("publish did not reach the filesystem")
+	}
+	accepted := make(chan error, 1)
+	go func() {
+		_, err := store.Accept(routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}})
+		accepted <- err
+	}()
+	select {
+	case err := <-accepted:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		unblock()
+		<-published
+		<-accepted
+		t.Fatal("a blocked Pi rename held the policy lock")
+	}
+	unblock()
+	if err := <-published; err != nil {
+		t.Fatal(err)
+	}
+	err := publishPiLogin(t.Context(), t.TempDir(), func(string, string) error {
+		t.Error("a publish under the denied policy reached the filesystem")
+		return nil
+	})
+	if !errors.Is(err, routepolicy.ErrCancelled) {
+		t.Fatalf("publish under denied policy: %v", err)
 	}
 }

@@ -98,10 +98,10 @@ internal/agents/opencode/oauth.go HandleOAuthPoll x1 {connected,message,status,s
 internal/agents/opencode/oauth.go HandleOAuthStart x1 {expires,flow_id,instructions,mode,url,user_code}
 internal/agents/opencode/workspaceid.go HandlePutWorkspace x1 {workspace_id,workspace_url}
 internal/agents/pi/login.go HandleLoginCancel x1 {cancelled}
-internal/agents/pi/login.go HandleLoginComplete x2 {connected,stored}
 internal/agents/pi/login.go HandleLoginDisconnect x1 {disconnected}
 internal/agents/pi/login.go HandleLoginStatus x1 {connected,supported}
 internal/agents/pi/login.go handleLoginStart x1 {flow_id,url}
+internal/agents/pi/login.go writePiLoginReceipt x1 {audit_receipt,connected,stored}
 internal/agents/staging.go StagedPoll.Serve x1 {connected,detail,failed}
 internal/agents/staging.go StagedPoll.Serve x2 {connected,stored}
 internal/agents/staging.go StagedPoll.Serve x3 {connected}

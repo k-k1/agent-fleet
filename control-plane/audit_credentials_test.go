@@ -53,7 +53,7 @@ func TestSignInStepsAuditOnlyWhenStored(t *testing.T) {
 			}
 		}
 	}
-	stored := probeRelaysWith(t, only, agentPaths(`{"connected":true,"stored":true}`))
+	stored := probeRelaysWith(t, only, agentPaths(`{"connected":true,"stored":true,"audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`))
 	if len(stored) != len(signInSteps) {
 		t.Fatalf("probed %d sign-in steps, want %d", len(stored), len(signInSteps))
 	}
@@ -61,6 +61,17 @@ func TestSignInStepsAuditOnlyWhenStored(t *testing.T) {
 		if len(p.audits) != 1 || p.audits[0] != signInSteps[p.route] {
 			t.Errorf("%s stored: audits %v, want [%s]", p.route, p.audits, signInSteps[p.route])
 		}
+	}
+}
+
+func TestPiSigninAuditDeduplicatesCompletionReceipt(t *testing.T) {
+	const relay = "POST /api/connections/pi/complete"
+	response := `{"connected":true,"stored":true,"audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`
+	probes := probeRelaysRepeated(t, func(route string) bool { return route == relay },
+		map[string]string{"POST /connections/pi/complete": response}, 2)
+	if len(probes) != 1 || len(probes[0].hits) != 2 || len(probes[0].audits) != 1 ||
+		probes[0].audits[0] != "connection.pi.signin" {
+		t.Fatalf("two sign-in receipts should record one audit event: %+v", probes)
 	}
 }
 

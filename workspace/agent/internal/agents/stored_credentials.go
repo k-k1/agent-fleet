@@ -123,6 +123,9 @@ func RemoveLogin(ctx context.Context, r LoginRemoval, binding string, forbidden 
 	// Only a login proven absent is removed: one still there, or one whose state the read cannot
 	// tell, is a failure.
 	rmErr := r.Remove(ctx)
+	if errors.Is(rmErr, ErrCredentialChanged) {
+		return rmErr
+	}
 	switch _, _, after := r.Current(ctx); after {
 	case LoginAbsent:
 		return nil
