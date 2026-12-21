@@ -125,6 +125,7 @@ export function CliInstall({ kind, running, supported }: { kind: CliInstallKind;
   if (!known) return null;
   // installed is absent only while an install runs and nothing earlier was seen: that is a first install.
   const missing = known.installed === false || (known.installed === undefined && known.state === "installing");
+  // Grok Build reports presence only. Version-aware updates are tracked in #6712.
   const updateKind = kind !== "grok" && !missing ? kind : null;
   const update = updateKind !== null && known.installed === true && !!known.updateAvailable;
   if (!missing && !update && installing === null) return null;
