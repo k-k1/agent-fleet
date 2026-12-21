@@ -345,3 +345,97 @@ func TestRetriedStartStillConfirmsTheTurn(t *testing.T) {
 		t.Fatalf("the retry did not record the turn: %+v", st)
 	}
 }
+
+// #6685: the same failed status write when no record existed (a Stop deleted it). Nothing in the
+// record names the start, so the start file's count of deletions tells the retry from a real start.
+func TestTurnStartNotCountedTwiceAfterAFailedWriteWithNoRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-failed-write-norecord"
+	PersistOpen(sid, "working", "P0")
+	p0 := LastTurnStart(sid)
+	Remove(sid)
+	time.Sleep(5 * time.Millisecond)
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+	if _, ok := Read(sid); ok {
+		t.Skip("the status write did not fail (running as root?)")
+	}
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.OverNone {
+		t.Fatalf("the failed hook did not save P1's start over no record: %+v", cur)
+	}
+	start := LastTurnStart(sid)
+	if !startAfter(t, start, p0) {
+		t.Fatalf("the first P1 hook saved no new start: P0 %q, now %q", p0, start)
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the same prompt's retry with no record counted as a new start")
+	}
+	if st, _ := Read(sid); st.State != "working" || st.PromptID != "P1" {
+		t.Fatalf("the retry did not record the turn: %+v", st)
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P2")
+	if LastTurnStart(sid) == start {
+		t.Fatal("the next prompt recorded no start")
+	}
+}
+
+// #6685: a record deleted after the failed start is a Stop that happened since, so the same
+// prompt id after it is a start again, as an idle written since is.
+func TestTurnStartCountedAgainAfterARecordDeletedSinceTheStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-removed-since-start"
+	PersistOpen(sid, "working", "P0")
+	Remove(sid)
+	time.Sleep(5 * time.Millisecond)
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+	if _, ok := Read(sid); ok {
+		t.Skip("the status write did not fail (running as root?)")
+	}
+	start := LastTurnStart(sid)
+	Remove(sid) // a reset that deleted the (absent) record again
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P1")
+	if !startAfter(t, LastTurnStart(sid), start) {
+		t.Fatal("a start after a deletion since the failed one was ruled out")
+	}
+}
+
+// #6685: a start whose write succeeded over no record, then a Stop deleting the record, then the
+// same prompt id again: the deletion is counted, so it is a start, not a retry.
+func TestTurnStartCountedAgainAfterAStopDeletedTheStartedRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-stop-after-start"
+	PersistOpen(sid, "working", "P1") // saved over no record, and written
+	start := LastTurnStart(sid)
+	Remove(sid)
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P1")
+	if !startAfter(t, LastTurnStart(sid), start) {
+		t.Fatal("a start after the Stop that deleted its record was ruled out")
+	}
+}
+
+// #6685: a record written before Rev existed has no Rev to compare. A failed write leaves it as it
+// is, so the retry is told by the start having been saved over one such record.
+func TestTurnStartNotCountedTwiceAfterAFailedWriteOverARecordWithNoRev(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-failed-write-norev"
+	PersistOpen(sid, "working", "P0")
+	write(sid, SessionStatus{State: "idle", TS: time.Now().Format(time.RFC3339)})
+	time.Sleep(5 * time.Millisecond)
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+	if st, _ := Read(sid); st.State != "idle" || st.Rev != "" {
+		t.Skipf("the status write did not fail (running as root?): %+v", st)
+	}
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.OverBare {
+		t.Fatalf("the failed hook did not save P1's start over a record with no Rev: %+v", cur)
+	}
+	start := LastTurnStart(sid)
+	time.Sleep(5 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the same prompt's retry over a record with no Rev counted as a new start")
+	}
+}

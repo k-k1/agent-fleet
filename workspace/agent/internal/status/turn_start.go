@@ -27,6 +27,14 @@ type TurnStart struct {
 	ConfirmedAt      string `json:"confirmedAt,omitempty"`
 	ConfirmedStartAt string `json:"confirmedStartAt,omitempty"`
 	CompletedStartAt string `json:"completedStartAt,omitempty"`
+	// What the start was saved over when the status record had no Rev to name: OverNone for no
+	// record (a Stop deleted it), OverBare for a record written before Rev existed. OverRemovals
+	// is Removals then; Removals counts the deletions of the record, the one generation that
+	// outlives it.
+	OverNone     bool `json:"overNone,omitempty"`
+	OverBare     bool `json:"overBare,omitempty"`
+	OverRemovals int  `json:"overRemovals,omitempty"`
+	Removals     int  `json:"removals,omitempty"`
 }
 
 var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start", ".json")
@@ -38,7 +46,8 @@ var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start
 // answer to a question or a permission are the same turn, and so is a driver's second mark of the
 // same input (at send, and again on the CLI's own start): moving the time then would drop a
 // hand-back made in between. A start whose status write failed is not counted again by the retry,
-// from a plain idle as well as from a turn before (retriedStart).
+// from a plain idle, from no record or from a record with no Rev as well as from a turn before
+// (retriedStart).
 func noteTurnStart(sid string, s SessionStatus) {
 	if s.managedCompleted {
 		cur, ok := turnStarts.Read(sid)
@@ -67,9 +76,10 @@ func noteTurnStart(sid string, s SessionStatus) {
 			// id in it never stands for the current turn.
 			newPrompt = false
 		}
-		if had && retriedStart(cur, hasCur, prev, s.PromptID) {
-			// The same failed write seen from a plain idle: the record is still the one this
-			// prompt's start was saved over, so no Stop or reset has written since. A hook that
+		if retriedStart(cur, hasCur, prev, had, s.PromptID) {
+			// The same failed write seen from a plain idle, no record or a record with no Rev: the
+			// record is still what this prompt's start was saved over, so no Stop or reset has
+			// written or deleted it since. A hook that
 			// confirms the start still confirms it: the earlier one only saved it.
 			if s.startConfirmed && cur.StartKey == "" {
 				confirmTurnStart(sid, cur)
@@ -85,8 +95,12 @@ func noteTurnStart(sid string, s SessionStatus) {
 		}
 	}
 	cur.At, cur.PromptID, cur.StartKey = time.Now().Format(time.RFC3339Nano), s.PromptID, s.startKey
-	cur.OverRev = ""
-	if prev, ok := Read(sid); ok {
+	cur.OverRev, cur.OverNone, cur.OverBare, cur.OverRemovals = "", false, false, cur.Removals
+	if prev, ok := Read(sid); !ok {
+		cur.OverNone = true
+	} else if prev.Rev == "" {
+		cur.OverBare = true
+	} else {
 		cur.OverRev = prev.Rev
 	}
 	if s.startConfirmed {
@@ -96,13 +110,34 @@ func noteTurnStart(sid string, s SessionStatus) {
 }
 
 // retriedStart reports that a working write naming promptID repeats a start that was saved but
-// whose status write failed. The start file remembers the Rev of the record it was saved over
-// (OverRev); a record still carrying that Rev has not been written since, so no Stop or reset
-// established the idle after the start, and the same prompt cannot be starting again. Any write
-// gives the record a fresh Rev, so a real idle after the start never matches. Records from before
-// OverRev existed carry none, and then nothing is ruled out.
-func retriedStart(cur TurnStart, hasCur bool, prev SessionStatus, promptID string) bool {
-	return hasCur && promptID != "" && cur.PromptID == promptID && cur.OverRev != "" && cur.OverRev == prev.Rev
+// whose status write failed. The start file remembers what the record was when the start was saved
+// over it: its Rev (OverRev), no record (OverNone) or a record with no Rev (OverBare). The same
+// record now means that nothing has written or deleted it since, so no Stop or reset established
+// the idle after the start, and the same prompt cannot be starting again. Every write gives the
+// record a fresh Rev, so a real idle after the start never matches; every deletion counts in
+// Removals, which is what tells no record then from no record now. A file from before these
+// fields carries none of them and rules nothing out.
+func retriedStart(cur TurnStart, hasCur bool, prev SessionStatus, had bool, promptID string) bool {
+	if !hasCur || promptID == "" || cur.PromptID != promptID {
+		return false
+	}
+	switch {
+	case !had:
+		return cur.OverNone && cur.OverRemovals == cur.Removals
+	case prev.Rev == "":
+		return cur.OverBare
+	default:
+		return cur.OverRev != "" && cur.OverRev == prev.Rev
+	}
+}
+
+// noteRecordRemoved counts a deletion of sid's status record, under the lock status.Remove holds.
+// Without a start file there is nothing to compare, and a start saved later is saved over no record.
+func noteRecordRemoved(sid string) {
+	if cur, ok := turnStarts.Read(sid); ok {
+		cur.Removals++
+		_ = turnStarts.Write(sid, cur)
+	}
 }
 
 // ConfirmTurnStart promotes the driver's latest starting record when the runtime accepts that input.
