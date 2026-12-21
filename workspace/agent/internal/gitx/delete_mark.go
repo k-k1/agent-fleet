@@ -29,8 +29,8 @@ var deleteMarks = struct {
 	// so a path that reaches the copy through a symlink (inside it or outside it), or that no
 	// longer resolves once the folder is gone, cannot make a lock slip past.
 	sessions map[string][]string
-	// raw maps a copy being deleted to the path the delete request named it by, which is what a
-	// session's own Meta.Dir is matched against (string prefix) the way the delete's guards do.
+	// raw maps a copy being deleted to the path the delete runs on, as given, which is what a
+	// session's own Meta.Dir is matched against as spelt.
 	raw map[string]string
 }{m: map[string]string{}, sessions: map[string][]string{}, raw: map[string]string{}}
 
@@ -154,19 +154,24 @@ func underMarkLocked(p string) bool {
 
 // SessionUnderDeletion reports whether the session is one a delete in flight is settling: one
 // recorded by name when the delete decided, or one whose own Meta.Dir (dir, as stored) lies under
-// the path the delete was asked for, so a session that came back after the names were taken
-// (restored from the trash on its own) is covered too.
+// the copy, so a session that came back after the names were taken (restored from the trash on
+// its own) is covered too.
 //
-// dir is matched both as stored and cleaned. The delete's guards match the stored string, and
-// cleaning alone is not enough: `<copy>/link/../../kept` with link -> `<copy>/a/b` cleans to a
-// path outside the copy while the OS resolves it to `<copy>/kept`.
+// dir is matched as stored, cleaned, and by the folders the kernel passes through (launchPath).
+// Cleaning alone is not enough: `<copy>/link/../../kept` with link -> `<copy>/a/b` cleans to a
+// path outside the copy while the OS resolves it to `<copy>/kept`. Nor is the spelling: the delete
+// runs on the physical path, and with ~/repos a link the session's is another.
 func SessionUnderDeletion(name, dir string) bool {
+	var lp launchPath
+	if dir != "" {
+		lp = newLaunchPath(dir)
+	}
 	deleteMarks.mu.Lock()
 	defer deleteMarks.mu.Unlock()
 	if dir != "" {
 		clean := filepath.Clean(dir)
-		for _, raw := range deleteMarks.raw {
-			if underPath(dir, raw) || underPath(clean, raw) {
+		for key, raw := range deleteMarks.raw {
+			if underPath(dir, raw) || underPath(clean, raw) || lp.under(raw, key) {
 				return true
 			}
 		}

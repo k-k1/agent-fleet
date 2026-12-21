@@ -2685,7 +2685,7 @@ func HandleRepoFetch(w http.ResponseWriter, r *http.Request) {
 // (tombstone, trash, `git worktree remove`) runs after the gate is released, so deletes of
 // different copies overlap.
 func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
-	dir, ok := RepoAnyDirFromPath(w, r)
+	named, ok := RepoAnyDirFromPath(w, r)
 	if !ok {
 		return
 	}
@@ -2693,15 +2693,28 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tm := newDeleteTimer(dir)
+	tm := newDeleteTimer(named)
 	defer tm.log()
 
+	// The physical path is taken here, once, and the whole delete runs on it (guards, mark, status,
+	// tombstone, sessions, the remove): ~/repos is resolved first and the entry looked up in what it
+	// resolved to, so ~/repos or a link above it re-pointed meanwhile sends no step to another folder
+	// of the same name. A restore accepts this spelling too (IsReposEntryPath).
+	root, err := filepath.EvalSymlinks(ReposRoot())
+	if err != nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+			"could not resolve the repositories folder, so this working copy was left as it is; try again in a moment")
+		return
+	}
+	dir := filepath.Join(root, filepath.Base(named))
+
 	// An entry that is itself a link. One to a linked worktree deletes the worktree it points at
-	// (`git worktree remove` would follow it anyway): its physical path is taken here, once, and the
-	// whole delete runs on it (guards, mark, status, tombstone, sessions, the remove), so neither
-	// the link nor ~/repos re-pointed meanwhile can send a step elsewhere. It must be an entry of the
-	// repositories folder (reposEntryOf), which a restore finds it by (IsReposEntryPath). Any other
-	// link is removed as the link alone, and only what is spelt through it is settled (linkOnly).
+	// (`git worktree remove` would follow it anyway), by that worktree's physical path, so the link
+	// re-pointed meanwhile changes nothing either. It must be an entry of the repositories folder
+	// (reposEntryOf), which a restore finds it by. Any other link is removed as the link alone, and
+	// only what is spelt through it is settled (linkOnly): that one keeps the spelling it was named
+	// by, which is the only way a session's path names the link itself, and os.Remove takes no folder
+	// with work in it wherever ~/repos leads by then.
 	linkOnly, ofWorktree := false, false
 	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		real, err := filepath.EvalSymlinks(dir)
@@ -2720,7 +2733,7 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 			}
 			dir, ofWorktree = real, true
 		default:
-			linkOnly = true
+			dir, linkOnly = named, true
 		}
 	}
 	fireDeleteHook("pre-gate", dir)
@@ -2845,7 +2858,7 @@ func reposEntryOf(real string) (string, bool) {
 }
 
 // IsReposEntryPath reports whether p is the entry name of the repositories folder, spelt under
-// ReposRoot or under its resolved path: a delete through a link records the physical one.
+// ReposRoot or under its resolved path: a delete records the physical one.
 func IsReposEntryPath(p, name string) bool {
 	entry, ok := ResolveRepoDir(name)
 	if !ok {
@@ -2884,8 +2897,10 @@ func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string
 	// before the mark was taken has taken the folder with it, and this one answers 404 as it did
 	// before the gate was narrowed. Read before the mark, that delete could finish in between and
 	// both would answer 200. (The kind of copy was read before the mark; a gone folder reads as
-	// neither, which the recheck then turns into the 404.)
-	if _, ok := RepoAnyDirFromPath(w, r); !ok {
+	// neither, which the recheck then turns into the 404.) It is read at dir, never looked up by
+	// name again: ~/repos may name another folder by now.
+	if !IsGitRepo(dir) && !isSvnRepo(dir) {
+		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such repo: "+r.PathValue("name"))
 		return nil
 	}
 	handedOver = true

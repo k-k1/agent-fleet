@@ -160,6 +160,16 @@ settled all the same (the mark keeps every launch out). The space delete dialog 
 which the dialog reads the list again for and shows; its own count follows the rule as far as it can without
 resolving links.
 
+*Amended 2026-12-21 (#5327): an ordinary delete is pinned the same way.* A delete of `~/repos/<name>` passed that
+spelling to every step, so `~/repos` re-pointed while it ran sent `git worktree remove` (or the plain removal of a
+clone) to another folder of the same name, whose uncommitted work was in no tombstone. `~/repos` is now resolved
+once, at the start, and the guards, mark, status, tombstone, sessions and removal all run on the physical path under
+it. With `~/repos` a real folder nothing changes. With it a link, the tombstone holds the physical path, which a
+restore and the recreate plan already accept, and a session spelt under `~/repos` is still matched as living in the
+copy, for as long as that spelling leads there. A tombstone therefore restores to the disk it was deleted from: once
+`~/repos` leads elsewhere for good, the restore is refused. Only a link that is not to a worktree keeps the spelling
+it was named by, since that is what its sessions are matched by and nothing but the link is removed.
+
 A session whose working folder is gone can still be read, on the shelf or in the list, but not resumed
 ("Folder missing").
 
