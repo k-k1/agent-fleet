@@ -37,7 +37,7 @@ func newAgentProxyAPI(m *manager) agentProxyAPI { return agentProxyAPI{memberAut
 var agentRelayClient = newAgentClient(0, newAnswerTransport())
 
 // detachedAnswerBudget bounds the Agent round trip of a route that holds its audit for the
-// Agent's answer (auditAnswer), which runs on a context the browser cannot cancel.
+// Agent's answer on a context the browser cannot cancel.
 const detachedAnswerBudget = 30 * time.Second
 
 // unsafeRelayPath reports whether a decoded request path (or path suffix) contains a
@@ -146,13 +146,13 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 	relay, _ := relayFor(r)
 	answerAudit := relay.auditAnswer
 	reqCtx := r.Context()
-	if auditKeepsAnswer(r) {
+	if budget := relay.detachedBudget(); budget > 0 {
 		// The Agent hands the answer to the held call as soon as it reads it, so a browser that
 		// goes away mid-round-trip would otherwise cancel the read of the 2xx the row waits for:
 		// the call proceeds and nothing is recorded. Removing the member still cancels it, and
 		// the deadline bounds the Agent round trip (not the audit write that follows).
 		var cancel context.CancelFunc
-		reqCtx, cancel = context.WithTimeout(removalOnlyContext(r), detachedAnswerBudget)
+		reqCtx, cancel = context.WithTimeout(removalOnlyContext(r), budget)
 		defer cancel()
 	}
 	req, err := http.NewRequestWithContext(reqCtx, r.Method, target, body)

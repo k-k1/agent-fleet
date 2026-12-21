@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 // connectionRelays are the member's connections, all stored and used inside the Workspace: the
 // MCP registry, git providers, agent CLI credentials, ops and chat-bridge credentials. The login
 // legs whose state lives only in the Agent process take restLoginFlow and stay in
@@ -15,7 +17,9 @@ var connectionRelays = []agentRelay{
 	{route: "POST /api/connections/codex/device/poll", audit: auditConnection("codex", "signin", nil), auditIf: storedSignin, wrapped: true},
 	{route: "POST /api/connections/cursor/poll", audit: auditConnection("cursor", "signin", nil), auditIf: storedSignin, wrapped: true},
 	{route: "POST /api/connections/grok/poll", audit: auditConnection("grok", "signin", nil), auditIf: storedSignin, wrapped: true},
-	{route: "POST /api/connections/pi/complete", audit: auditConnection("pi", "signin", nil), auditIf: storedSignin, auditReceipt: true, wrapped: true},
+	// Pi allows 35 seconds for the browser callback exchange and registration.
+	{route: "POST /api/connections/pi/complete", audit: auditConnection("pi", "signin", nil), auditIf: storedSignin,
+		auditReceipt: true, auditAnswerBudget: 45 * time.Second, wrapped: true},
 	{route: "POST /api/connections/kiro/poll", audit: auditConnection("kiro", "signin", nil), auditIf: storedSignin, wrapped: true},
 	{route: "POST /api/connections/muse/poll", audit: auditConnection("muse", "signin", nil), auditIf: storedSignin, wrapped: true},
 	{route: "POST /api/connections/opencode/oauth/poll", audit: auditConnection("opencode", "signin", nil), auditIf: storedSignin, wrapped: true},

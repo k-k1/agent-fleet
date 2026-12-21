@@ -101,7 +101,7 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 
 	second := start(loginFixture(t, "registered-second"))
 	readRegistrationID("registered-first")
-	complete(second, "fixture-state", http.StatusOK)
+	secondReceipt := complete(second, "fixture-state", http.StatusOK)
 	readRegistrationID("registered-second")
 	if err := a.RemoveCredential(t.Context(), found[0].ID, found[0].Binding, func([]string, string) bool { return true }); !errors.Is(err, agents.ErrCredentialChanged) {
 		t.Fatalf("confirmation for the old login removed its replacement: %v", err)
@@ -116,6 +116,21 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 		t.Fatalf("policy loosened before removal: %v after %d checks", err, checks)
 	}
 	readRegistrationID("registered-second")
+	t.Run("receipt survives policy revocation", func(t *testing.T) {
+		store := routepolicy.Open(filepath.Join(t.TempDir(), "policy.json"), "")
+		if _, err := store.Accept(routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}}); err != nil {
+			t.Fatal(err)
+		}
+		routepolicy.WaitListeners()
+		old := routepolicy.Active
+		routepolicy.Active = func() *routepolicy.Store { return store }
+		t.Cleanup(func() { routepolicy.Active = old })
+		replay := complete(second, "fixture-state", http.StatusOK)
+		if want := strings.Replace(secondReceipt, `"connected":true`, `"connected":false`, 1); replay != want {
+			t.Fatal("revoked route must replay the original audit event with connected false")
+		}
+		complete("unknown-flow", "fixture-state", http.StatusForbidden)
+	})
 	w := httptest.NewRecorder()
 	HandleLoginDisconnect(w, httptest.NewRequest(http.MethodDelete, "/connections/pi", nil))
 	if w.Code != http.StatusOK {

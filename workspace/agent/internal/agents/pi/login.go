@@ -157,13 +157,16 @@ func prepareLogin() (stage string, err error) {
 	return stage, nil
 }
 
-func loginAllowed(w http.ResponseWriter) bool {
+func piLoginRefusal() *agents.RouteRefusal {
 	if !chatGPTPreviewEnabled() || !uiprefs.AgentEnabled(session.KindPi) {
-		httpx.WriteErr(w, http.StatusConflict, routes.CodeRouteUnavailable, "Pi ChatGPT sign-in preview is disabled")
-		return false
+		return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable, Message: "Pi ChatGPT sign-in preview is disabled"}
 	}
-	if r := agents.CredentialEntryRefusal(routes.RouteChatGPTSubscription); r != nil {
-		httpx.WriteErr(w, r.Status, r.Code, r.Message)
+	return agents.CredentialEntryRefusal(routes.RouteChatGPTSubscription)
+}
+
+func loginAllowed(w http.ResponseWriter) bool {
+	if refusal := piLoginRefusal(); refusal != nil {
+		httpx.WriteErr(w, refusal.Status, refusal.Code, refusal.Message)
 		return false
 	}
 	return true
@@ -298,9 +301,6 @@ func validCallback(raw, state string) bool {
 
 // HandleLoginComplete gives Pi the validated redirect and publishes the staged registration.
 func HandleLoginComplete(w http.ResponseWriter, r *http.Request) {
-	if !loginAllowed(w) {
-		return
-	}
 	var req struct {
 		FlowID string `json:"flow_id"`
 		Code   string `json:"code"`
@@ -309,12 +309,20 @@ func HandleLoginComplete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, err.Status, err.Code, err.Message)
 		return
 	}
+	refusal := piLoginRefusal()
 	loginFlows.Reap()
 	loginClaims.Lock()
 	if publishedLogin.id != "" && publishedLogin.id == req.FlowID && time.Now().Before(publishedLogin.expires) {
 		event := publishedLogin.event
 		loginClaims.Unlock()
-		writePiLoginReceipt(w, event)
+		// A historical receipt records the completed action even when the
+		// member can no longer use its route.
+		writePiLoginReceipt(w, event, refusal == nil)
+		return
+	}
+	if refusal != nil {
+		loginClaims.Unlock()
+		httpx.WriteErr(w, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
 	if req.FlowID != "" && completingLogin == req.FlowID {
@@ -411,7 +419,7 @@ func HandleLoginComplete(w http.ResponseWriter, r *http.Request) {
 	publishedLogin.event = event.String()
 	publishedLogin.expires = time.Now().Add(loginTTL)
 	loginClaims.Unlock()
-	writePiLoginReceipt(w, event.String())
+	writePiLoginReceipt(w, event.String(), piLoginRefusal() == nil)
 }
 
 // Admission orders the commit against policy changes without taking the policy
@@ -427,8 +435,8 @@ func publishPiLogin(ctx context.Context, stage string, rename func(string, strin
 	return rename(filepath.Join(stage, "auth.json"), filepath.Join(loginRoot(), "auth.json"))
 }
 
-func writePiLoginReceipt(w http.ResponseWriter, event string) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": true, "stored": true, "audit_receipt": event})
+func writePiLoginReceipt(w http.ResponseWriter, event string, connected bool) {
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"connected": connected, "stored": true, "audit_receipt": event})
 }
 
 // HandleLoginCancel cleans up a sign-in attempt without changing the saved login.

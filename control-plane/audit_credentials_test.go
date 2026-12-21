@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // signInSteps are the token-storing steps of the agent sign-in flows, each audited as
@@ -64,9 +65,26 @@ func TestSignInStepsAuditOnlyWhenStored(t *testing.T) {
 	}
 }
 
+func TestPiSigninRelayWaitsForAgentCallbackBudget(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		want time.Duration
+	}{
+		{"/api/connections/pi/complete", 45 * time.Second},
+		{"/api/connections/pi/cancel", 0},
+		{"/api/mcp-elicitations/answer", detachedAnswerBudget},
+	} {
+		r := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		relay, found := relayFor(r)
+		if !found || relay.detachedBudget() != tc.want {
+			t.Errorf("%s: detached budget %v, want %v", tc.path, relay.detachedBudget(), tc.want)
+		}
+	}
+}
+
 func TestPiSigninAuditDeduplicatesCompletionReceipt(t *testing.T) {
 	const relay = "POST /api/connections/pi/complete"
-	response := `{"connected":true,"stored":true,"audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`
+	response := `{"connected":false,"stored":true,"audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`
 	probes := probeRelaysRepeated(t, func(route string) bool { return route == relay },
 		map[string]string{"POST /connections/pi/complete": response}, 2)
 	if len(probes) != 1 || len(probes[0].hits) != 2 || len(probes[0].audits) != 1 ||

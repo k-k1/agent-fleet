@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
@@ -61,8 +62,10 @@ type agentRelay struct {
 	auditAnswer relayAnswerAudit
 	// auditReceipt deduplicates a committed action when the Agent replays its answer.
 	auditReceipt bool
-	sign         relaySigning // the method and path must be literal: signing looks the request path up
-	wrapped      bool         // registered by hand in routes.go; the row only declares audit and signing
+	// auditAnswerBudget can extend a detached answer for a longer Agent operation.
+	auditAnswerBudget time.Duration
+	sign              relaySigning // the method and path must be literal: signing looks the request path up
+	wrapped           bool         // registered by hand in routes.go; the row only declares audit and signing
 }
 
 // relayTables is every relay table. A table missing here is neither registered nor consulted.
@@ -140,7 +143,17 @@ func auditGated(r *http.Request) relayOutcome {
 // auditKeepsAnswer holds the Agent round trip across a browser disconnect.
 func auditKeepsAnswer(r *http.Request) bool {
 	rl, found := relayFor(r)
-	return found && (rl.auditAnswer != nil || rl.auditReceipt)
+	return found && rl.detachedBudget() > 0
+}
+
+func (rl agentRelay) detachedBudget() time.Duration {
+	if rl.auditAnswer == nil && !rl.auditReceipt {
+		return 0
+	}
+	if rl.auditAnswerBudget > 0 {
+		return rl.auditAnswerBudget
+	}
+	return detachedAnswerBudget
 }
 
 var auditReceiptID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
