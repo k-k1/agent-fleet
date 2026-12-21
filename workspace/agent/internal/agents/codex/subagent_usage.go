@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -62,26 +63,45 @@ type spawnMeta struct {
 	start int
 }
 
-// spawnEntry is a remembered first line. While the file's identity, size and mtime are as they
-// were it is served as it is; once any differs (an append, or a restore over the path, which may
-// keep the inode) the whole first line is read again and compared by hash before it is trusted.
+// spawnEntry is a remembered first line. While the file's identity, size, mtime and ctime are as
+// they were it is served as it is; once any differs (an append, or a restore over the path, which
+// may keep the inode) the whole first line is read again and compared by hash before it is trusted.
 type spawnEntry struct {
 	meta spawnMeta
 	fi   os.FileInfo
 	sum  [sha256.Size]byte // of the first line
+	used time.Time         // last time a sweep asked for this path; see pruneSpawnMetas
 }
 
 var spawnMetas sync.Map // rollout path -> spawnEntry; only a complete first line is stored
 
+const (
+	// spawnMetaIdle is how long an entry may go unasked before a prune drops it: a rollout that
+	// no sweep lists any more (archived, deleted, a finished session's) would otherwise stay for
+	// the life of the Agent.
+	spawnMetaIdle = time.Hour
+	// spawnMetaTouch bounds how often a hit rewrites its entry to note the use.
+	spawnMetaTouch = time.Minute
+	// spawnMetaPruneEvery bounds how often a sweep walks the whole map.
+	spawnMetaPruneEvery = 10 * time.Minute
+)
+
+var spawnMetasPrunedAt atomic.Int64 // unix nanoseconds of the last prune
+
+// childSweep is one memoized answer: the groups SubagentLogs returns, one per child thread.
 type childSweep struct {
 	at     time.Time
 	stamps map[string]string // rollout path -> size and mtime when the sweep was taken
-	paths  []string
+	groups [][]string
 }
+
+// childFlight is a sweep in progress for one key; done is closed when it ends.
+type childFlight struct{ done chan struct{} }
 
 var (
 	childSweepsMu sync.Mutex
-	childSweeps   = map[string]childSweep{} // sessions root + "\x00" + parent id
+	childSweeps   = map[string]childSweep{}   // sessions root + "\x00" + parent id
+	childFlights  = map[string]*childFlight{} // the same keys, while a sweep is running
 )
 
 // SubagentLogs implements agents.SubagentUsageReader: one group per child thread (descendants
@@ -93,11 +113,7 @@ func (agentImpl) SubagentLogs(m session.Meta) [][]string {
 	if parentPath == "" || !spawnedAgent(parentPath, slot) {
 		return nil
 	}
-	var out [][]string
-	for _, p := range childRollouts(id, parentPath) {
-		out = append(out, []string{p})
-	}
-	return out
+	return childRollouts(id, parentPath)
 }
 
 // SubagentID implements agents.SubagentUsageReader: the child's thread id, which its file name
@@ -116,30 +132,46 @@ func (agentImpl) SubagentID(paths []string) string {
 // the child's own and is not cached with the chat's: a read that fails midway returns an error
 // along with the turns before it, which the fold uses without recording it as complete.
 //
+// Several files of one thread are copies of one agent: the lines they share are counted once (see
+// mergeChildCopies). One unreadable copy does not hide the others.
+//
 // Every assistant turn gets an id of its own from its line number. Turns that share a task id
 // would otherwise be read by the ledger as one turn that grew, which loses the usage of the part
 // after a compaction that happens inside a task.
 func (agentImpl) SubagentTurns(paths []string) ([]transcript.Turn, error) {
-	var out []transcript.Turn
-	var firstErr error
+	var copies [][][]byte
+	var readErr error
 	for _, p := range paths {
-		turns, err := readChildTurns(p)
-		if err != nil && firstErr == nil {
-			firstErr = err
+		lines, err := readChildLines(p)
+		readErr = errors.Join(readErr, err)
+		if len(lines) > 0 {
+			copies = append(copies, lines)
 		}
-		out = append(out, turns...)
 	}
-	return out, firstErr
+	rp := newRolloutParser()
+	for _, ln := range mergeChildCopies(copies) {
+		rp.feed(ln)
+	}
+	turns, _, _, _ := rp.snapshot(time.Time{})
+	for i := range turns {
+		turns[i].Sidechain = true
+		turns[i].AnchorID = fmt.Sprintf("L%d", turns[i].Idx)
+	}
+	return turns, readErr
 }
 
-func readChildTurns(p string) ([]transcript.Turn, error) {
+// readChildLines reads one rollout's complete lines, the copied history blanked out. The boundary
+// comes from the same read as the body, so a failure to read the first line cannot leave the copied
+// history counted. A partial last line is left for the next read; a read that fails midway returns
+// the lines before it along with the error.
+func readChildLines(p string) ([][]byte, error) {
 	f, _, err := openRegular(p)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	rp := newRolloutParser()
 	r := bufio.NewReaderSize(f, 256<<10)
+	var lines [][]byte
 	var readErr error
 	start := 0
 	for idx := 0; ; {
@@ -154,8 +186,6 @@ func readChildTurns(p string) ([]transcript.Turn, error) {
 			continue
 		}
 		if idx == 0 {
-			// The boundary comes from the same read as the body, so a failure to read the first
-			// line cannot leave the copied history counted.
 			meta, ok := parseSpawnMeta(ln)
 			if !ok {
 				return nil, errors.New("codex subagent rollout has no session_meta first line: " + filepath.Base(p))
@@ -165,18 +195,60 @@ func readChildTurns(p string) ([]transcript.Turn, error) {
 		if idx < start {
 			ln = []byte("{}")
 		}
-		rp.feed(ln)
+		lines = append(lines, ln)
 		idx++
 	}
-	if rp.next == 0 && readErr == nil {
+	if len(lines) == 0 && readErr == nil {
 		readErr = errors.New("codex subagent rollout has no complete first line yet: " + filepath.Base(p))
 	}
-	turns, _, _, _ := rp.snapshot(time.Time{})
-	for i := range turns {
-		turns[i].Sidechain = true
-		turns[i].AnchorID = fmt.Sprintf("L%d", turns[i].Idx)
+	return lines, readErr
+}
+
+// mergeChildCopies joins copies of one thread's rollout. A line a copy has as often as an earlier
+// copy had it is a common event and is dropped: lines are compared whole (their timestamp is part
+// of the line), and a line that repeats inside one copy is kept as many times as the copy
+// repeats it. The rest are stable-sorted by timestamp, a line without one taking the previous
+// line's in its own copy so it stays where its copy put it. A single copy is returned as read.
+func mergeChildCopies(copies [][][]byte) [][]byte {
+	switch len(copies) {
+	case 0:
+		return nil
+	case 1:
+		return copies[0]
 	}
-	return turns, readErr
+	type keyed struct {
+		line []byte
+		at   time.Time
+	}
+	have := map[[sha256.Size]byte]int{} // occurrences kept from the copies before this one
+	var out []keyed
+	for _, lines := range copies {
+		seen := map[[sha256.Size]byte]int{}
+		var last time.Time
+		for _, ln := range lines {
+			var ev struct {
+				Timestamp string `json:"timestamp"`
+			}
+			_ = json.Unmarshal(ln, &ev)
+			if at, err := time.Parse(time.RFC3339Nano, ev.Timestamp); err == nil {
+				last = at
+			}
+			k := sha256.Sum256(ln)
+			seen[k]++
+			if seen[k] > have[k] {
+				out = append(out, keyed{ln, last})
+			}
+		}
+		for k, n := range seen {
+			have[k] = max(have[k], n)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].at.Before(out[j].at) })
+	merged := make([][]byte, len(out))
+	for i, k := range out {
+		merged[i] = k.line
+	}
+	return merged
 }
 
 // openRegular opens a rollout without following a link and without waiting for a writer, and
@@ -250,9 +322,52 @@ func (s childSweep) current() bool {
 	return true
 }
 
-// childRollouts lists the rollout of every descendant of parentID, oldest name first. Only
-// regular files created no earlier than a day before the parent are opened. When one thread id
-// has more than one file, the newest wins, the way rolloutPath picks a parent's.
+// childRollouts lists the rollouts of every descendant of parentID, one group per child thread
+// holding every file of that thread (oldest name first), the groups ordered by their first name.
+// Only regular files created no earlier than a day before the parent are opened.
+//
+// A caller that finds the memo stale while a sweep of the same parent is running waits for it and
+// uses its answer when that still holds, rather than each reading the tree.
+func childRollouts(parentID, parentPath string) [][]string {
+	root := filepath.Join(paths.HomeDir(), ".codex", "sessions")
+	key := root + "\x00" + parentID
+	if groups, ok := memoizedSweep(key); ok {
+		return groups
+	}
+	childSweepsMu.Lock()
+	if fl, busy := childFlights[key]; busy {
+		childSweepsMu.Unlock()
+		<-fl.done
+		if groups, ok := memoizedSweep(key); ok {
+			return groups
+		}
+		// The sweep we waited for left no answer that still holds (it met a fault, or the parent
+		// grew since it started): read the tree ourselves, unshared.
+		return sweepChildren(root, key, parentID, parentPath)
+	}
+	fl := &childFlight{done: make(chan struct{})}
+	childFlights[key] = fl
+	childSweepsMu.Unlock()
+	defer func() {
+		childSweepsMu.Lock()
+		delete(childFlights, key)
+		childSweepsMu.Unlock()
+		close(fl.done)
+	}()
+	return sweepChildren(root, key, parentID, parentPath)
+}
+
+func memoizedSweep(key string) ([][]string, bool) {
+	childSweepsMu.Lock()
+	s, ok := childSweeps[key]
+	childSweepsMu.Unlock()
+	if ok && s.current() {
+		return s.groups, true
+	}
+	return nil, false
+}
+
+// sweepChildren reads the sessions tree for the descendants of parentID.
 //
 // A sweep is memoized only when nothing it could have missed happened while it ran: the parent's
 // rollout and the listing are read before the files are, and the listing is taken again after the
@@ -261,23 +376,17 @@ func (s childSweep) current() bool {
 // rollout whose first line was not readable yet (codex is still creating it), also keeps the
 // answer from being memoized: nothing watches what was missed. Otherwise the answer is returned
 // but not kept.
-func childRollouts(parentID, parentPath string) []string {
-	root := filepath.Join(paths.HomeDir(), ".codex", "sessions")
-	key := root + "\x00" + parentID
-	childSweepsMu.Lock()
-	s, ok := childSweeps[key]
-	childSweepsMu.Unlock()
-	if ok && s.current() {
-		return s.paths
-	}
-
+//
+// A new copy of a thread that is already known is not an append to the parent, so it is seen at
+// the latest when the TTL ends.
+func sweepChildren(root, key, parentID, parentPath string) [][]string {
 	since := ""
 	var from time.Time
 	if at, err := time.Parse(stampLayout, rolloutStamp(parentPath)); err == nil {
 		from = at.Add(-startedWithin)
 		since = from.Format(stampLayout)
 	}
-	var out []string
+	var out [][]string
 	for range 3 {
 		stamps := map[string]string{parentPath: fileStamp(parentPath)}
 		listed, listedOK := listRollouts(root, from)
@@ -285,13 +394,35 @@ func childRollouts(parentID, parentPath string) []string {
 		out, pending = descendants(parentID, parentPath, since, listed, stamps)
 		again, againOK := listRollouts(root, from)
 		if listedOK && againOK && !pending && slices.Equal(listed, again) {
+			now := time.Now()
 			childSweepsMu.Lock()
-			childSweeps[key] = childSweep{at: time.Now(), stamps: stamps, paths: out}
+			for k, old := range childSweeps {
+				if now.Sub(old.at) >= childSweepTTL {
+					delete(childSweeps, k) // never served again: current() refuses it
+				}
+			}
+			childSweeps[key] = childSweep{at: now, stamps: stamps, groups: out}
 			childSweepsMu.Unlock()
+			pruneSpawnMetas(now)
 			return out
 		}
 	}
 	return out
+}
+
+// pruneSpawnMetas drops the remembered first lines no sweep has asked for in spawnMetaIdle, at
+// most once per spawnMetaPruneEvery.
+func pruneSpawnMetas(now time.Time) {
+	last := spawnMetasPrunedAt.Load()
+	if now.UnixNano()-last < int64(spawnMetaPruneEvery) || !spawnMetasPrunedAt.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	spawnMetas.Range(func(k, v any) bool {
+		if now.Sub(v.(spawnEntry).used) >= spawnMetaIdle {
+			spawnMetas.Delete(k)
+		}
+		return true
+	})
 }
 
 // listDir is the directory read the sweep lists the sessions tree with; tests make it fail.
@@ -301,34 +432,36 @@ var listDir = os.ReadDir
 // of them when from is zero), sorted. The present time is no bound: a machine clock that ran ahead
 // leaves rollouts in directories of days that have not come yet. ok is false when a directory
 // that exists could not be read, so the list may be short: filepath.Glob would drop that error
-// and hand back a list that looks complete.
+// and hand back a list that looks complete. A directory that its parent listed and that is gone
+// when it is read also makes ok false: only a missing root means there is nothing, and the caller
+// lists again to settle the other.
 func listRollouts(root string, from time.Time) (all []string, ok bool) {
 	ok = true
 	floorY, floorM, floorD := "", "", ""
 	if !from.IsZero() {
 		floorY, floorM, floorD = from.Format("2006"), from.Format("2006/01"), from.Format("2006/01/02")
 	}
-	read := func(dir string) []os.DirEntry {
+	read := func(dir string, listed bool) []os.DirEntry {
 		ents, err := listDir(dir)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil && (listed || !errors.Is(err, fs.ErrNotExist)) {
 			ok = false
 		}
 		return ents
 	}
-	for _, y := range read(root) {
+	for _, y := range read(root, false) {
 		if !y.IsDir() || y.Name() < floorY {
 			continue
 		}
-		for _, m := range read(filepath.Join(root, y.Name())) {
+		for _, m := range read(filepath.Join(root, y.Name()), true) {
 			if !m.IsDir() || y.Name()+"/"+m.Name() < floorM {
 				continue
 			}
-			for _, d := range read(filepath.Join(root, y.Name(), m.Name())) {
+			for _, d := range read(filepath.Join(root, y.Name(), m.Name()), true) {
 				if !d.IsDir() || y.Name()+"/"+m.Name()+"/"+d.Name() < floorD {
 					continue
 				}
 				dir := filepath.Join(root, y.Name(), m.Name(), d.Name())
-				for _, f := range read(dir) {
+				for _, f := range read(dir, true) {
 					if n := f.Name(); strings.HasPrefix(n, "rollout-") && strings.HasSuffix(n, ".jsonl") {
 						all = append(all, filepath.Join(dir, n))
 					}
@@ -340,15 +473,15 @@ func listRollouts(root string, from time.Time) (all []string, ok bool) {
 	return all, ok
 }
 
-// descendants walks the parent→child links of the listed rollouts from parentID. The stamp of
-// every file found is taken before its first line is read.
-func descendants(parentID, parentPath, since string, listed []string, stamps map[string]string) (found []string, pending bool) {
+// descendants walks the parent→child links of the listed rollouts from parentID. A child thread
+// is one group holding every file of that thread whose first line names the same parent. The stamp
+// of every file found is taken before its first line is read.
+func descendants(parentID, parentPath, since string, listed []string, stamps map[string]string) (found [][]string, pending bool) {
 	type kid struct {
-		path  string
-		mod   time.Time
-		stamp string
+		paths  []string // listed order, so oldest name first
+		stamps []string
 	}
-	byParent := map[string]map[string]kid{} // parent thread id -> child thread id -> newest file
+	byParent := map[string]map[string]*kid{} // parent thread id -> child thread id -> its files
 	for _, p := range listed {
 		if p == parentPath || rolloutStamp(p) < since {
 			continue
@@ -365,18 +498,18 @@ func descendants(parentID, parentPath, since string, listed []string, stamps map
 		if child == "" {
 			continue
 		}
-		var mod time.Time
-		if fi, err := os.Stat(p); err == nil {
-			mod = fi.ModTime()
-		}
 		if byParent[meta.parent] == nil {
-			byParent[meta.parent] = map[string]kid{}
+			byParent[meta.parent] = map[string]*kid{}
 		}
-		if old, dup := byParent[meta.parent][child]; !dup || mod.After(old.mod) {
-			byParent[meta.parent][child] = kid{p, mod, stamp}
+		k := byParent[meta.parent][child]
+		if k == nil {
+			k = &kid{}
+			byParent[meta.parent][child] = k
 		}
+		k.paths = append(k.paths, p)
+		k.stamps = append(k.stamps, stamp)
 	}
-	var out []string
+	var out [][]string
 	seen := map[string]bool{parentID: true}
 	queue := []string{parentID}
 	for len(queue) > 0 {
@@ -387,12 +520,14 @@ func descendants(parentID, parentPath, since string, listed []string, stamps map
 				continue
 			}
 			seen[child] = true
-			out = append(out, k.path)
-			stamps[k.path] = k.stamp
+			out = append(out, k.paths)
+			for i, p := range k.paths {
+				stamps[p] = k.stamps[i]
+			}
 			queue = append(queue, child)
 		}
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
 	return out, pending
 }
 
@@ -444,9 +579,14 @@ func inspectSpawn(p string) (spawnMeta, spawnState) {
 		return spawnMeta{}, spawnPending
 	}
 	defer f.Close()
+	now := time.Now()
 	cached, have := spawnMetas.Load(p)
 	if have {
 		if e := cached.(spawnEntry); sameStat(e.fi, fi) {
+			if now.Sub(e.used) >= spawnMetaTouch {
+				e.used = now
+				spawnMetas.Store(p, e)
+			}
 			return e.meta, spawnOK
 		}
 	}
@@ -458,7 +598,7 @@ func inspectSpawn(p string) (spawnMeta, spawnState) {
 	sum := sha256.Sum256(line)
 	if have {
 		if e := cached.(spawnEntry); e.sum == sum {
-			spawnMetas.Store(p, spawnEntry{meta: e.meta, fi: fi, sum: sum})
+			spawnMetas.Store(p, spawnEntry{meta: e.meta, fi: fi, sum: sum, used: now})
 			return e.meta, spawnOK
 		}
 	}
@@ -466,12 +606,21 @@ func inspectSpawn(p string) (spawnMeta, spawnState) {
 	if !ok {
 		return spawnMeta{}, spawnForeign
 	}
-	spawnMetas.Store(p, spawnEntry{meta: meta, fi: fi, sum: sum})
+	spawnMetas.Store(p, spawnEntry{meta: meta, fi: fi, sum: sum, used: now})
 	return meta, spawnOK
 }
 
+// sameStat is true when b is the file a was, unchanged. The change time is part of it: it moves
+// on every write and cannot be set from userspace, so an in-place restore of the same size that
+// puts the old mtime back (cp -p, rsync -t, touch -r) still differs. Where it is not available the
+// comparison falls back to inode, size and mtime.
 func sameStat(a, b os.FileInfo) bool {
-	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+	if !os.SameFile(a, b) || a.Size() != b.Size() || !a.ModTime().Equal(b.ModTime()) {
+		return false
+	}
+	as, aok := a.Sys().(*syscall.Stat_t)
+	bs, bok := b.Sys().(*syscall.Stat_t)
+	return !aok || !bok || as.Ctim == bs.Ctim
 }
 
 // parseSpawnMeta reads a session_meta line.

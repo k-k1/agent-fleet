@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -331,23 +333,181 @@ func TestSubagentLogsIgnoresSpecialFiles(t *testing.T) {
 	}
 }
 
-// Two files for one thread are one agent: the newest is read, not whichever sorts first.
-func TestSubagentLogsPrefersTheNewestCopyOfAThread(t *testing.T) {
+// Two files for one thread are one agent: SubagentLogs returns them as one group, oldest name
+// first, and SubagentTurns counts what they share once.
+func TestSubagentLogsGroupsTheCopiesOfAThread(t *testing.T) {
 	m := subagentFixture(t, true)
-	old := putSubRollout(t, "2026-12-20T22-57-47", subChild,
-		metaLine(subChild, spawnSource(subParent), 0), assistantSays("2026-12-20T13:57:48.000Z", "a"))
-	_ = old
-	newer := putSubRollout(t, "2026-12-20T22-57-48", subChild,
-		metaLine(subChild, spawnSource(subParent), 0), assistantSays("2026-12-20T13:57:48.000Z", "a"),
-		tokens("2026-12-20T13:57:49.000Z", 10, 0, 1))
-	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(old, past, past); err != nil {
+	meta := metaLine(subChild, spawnSource(subParent), 0)
+	say := assistantSays("2026-12-20T13:57:48.000Z", "a")
+	first := tokens("2026-12-20T13:57:49.000Z", 10, 0, 1)
+	old := putSubRollout(t, "2026-12-20T22-57-47", subChild, meta, say, first)
+	newer := putSubRollout(t, "2026-12-20T22-57-48", subChild, meta, say, first,
+		assistantSays("2026-12-20T13:57:50.000Z", "b"), tokens("2026-12-20T13:57:51.000Z", 20, 0, 2))
+	got := agentImpl{}.SubagentLogs(m)
+	if len(got) != 1 || !slices.Equal(got[0], []string{old, newer}) {
+		t.Fatalf("SubagentLogs = %v, want one group of both copies, oldest first", got)
+	}
+	if id := (agentImpl{}).SubagentID(got[0]); id != subChild {
+		t.Fatalf("SubagentID = %q", id)
+	}
+
+	turns, err := agentImpl{}.SubagentTurns(got[0])
+	if err != nil {
 		t.Fatal(err)
 	}
-	got := agentImpl{}.SubagentLogs(m)
-	if len(got) != 1 || got[0][0] != newer {
-		t.Fatalf("SubagentLogs = %v, want only the newest copy %s", got, newer)
+	var in, out int
+	for _, tn := range turns {
+		in, out = in+tn.InTok, out+tn.OutTok
 	}
+	if in != 30 || out != 3 { // 10/1 once, not twice, and 20/2
+		t.Fatalf("usage of the grouped copies in=%d out=%d, want 30/3", in, out)
+	}
+	one, err := agentImpl{}.SubagentTurns([]string{newer})
+	if err != nil || len(one) != len(turns) {
+		t.Fatalf("the longer copy alone = %d turns (err %v), the group = %d", len(one), err, len(turns))
+	}
+}
+
+// A copy that cannot be read does not hide the others.
+func TestSubagentTurnsKeepTheReadableCopies(t *testing.T) {
+	subagentFixture(t, true)
+	meta := metaLine(subChild, spawnSource(subParent), 0)
+	good := putSubRollout(t, "2026-12-20T22-57-48", subChild, meta,
+		assistantSays("2026-12-20T13:57:48.000Z", "a"), tokens("2026-12-20T13:57:49.000Z", 10, 0, 1))
+	gone := filepath.Join(filepath.Dir(good), "rollout-2026-12-20T22-57-47-"+subChild+".jsonl")
+	turns, err := agentImpl{}.SubagentTurns([]string{gone, good})
+	if err == nil {
+		t.Fatal("a missing copy was not reported")
+	}
+	if len(turns) == 0 || turns[len(turns)-1].InTok != 10 {
+		t.Fatalf("turns = %+v, want the readable copy's", turns)
+	}
+}
+
+func TestMergeChildCopies(t *testing.T) {
+	a := []byte(`{"timestamp":"2026-12-20T13:00:01.000Z","n":"a"}`)
+	b := []byte(`{"timestamp":"2026-12-20T13:00:02.000Z","n":"b"}`)
+	c := []byte(`{"timestamp":"2026-12-20T13:00:03.000Z","n":"c"}`)
+	str := func(ls [][]byte) string {
+		var out []string
+		for _, l := range ls {
+			out = append(out, string(l[len(l)-3]))
+		}
+		return strings.Join(out, ",")
+	}
+	// A line a copy repeats on its own is not a common event; only what an earlier copy had is.
+	if got := str(mergeChildCopies([][][]byte{{a, b, b}, {a, b, c}})); got != `a,b,b,c` {
+		t.Fatalf("merged %s", got)
+	}
+	// Lines are put in the order of their time, whichever copy they came from.
+	if got := str(mergeChildCopies([][][]byte{{a, c}, {a, b, c}})); got != `a,b,c` {
+		t.Fatalf("merged %s", got)
+	}
+	if got := mergeChildCopies([][][]byte{{a, b}}); len(got) != 2 {
+		t.Fatalf("a single copy is returned as it is, got %d lines", len(got))
+	}
+}
+
+// A day directory that vanishes between the listing of its parent and its own read is not an empty
+// day: the sweep lists again instead of memoizing a short answer.
+func TestSubagentLogsListAgainWhenADayDirectoryVanishes(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	orig := listDir
+	t.Cleanup(func() { listDir = orig })
+	gone := 2 // the first listing and the one that checks it both meet the missing directory
+	listDir = func(dir string) ([]os.DirEntry, error) {
+		if gone > 0 && strings.HasSuffix(filepath.ToSlash(dir), "/2026/12/20") {
+			gone--
+			return nil, &os.PathError{Op: "open", Path: dir, Err: syscall.ENOENT}
+		}
+		return orig(dir)
+	}
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 2 {
+		t.Fatalf("SubagentLogs = %v, want both children after the re-list", got)
+	}
+}
+
+// With no sessions directory at all there is nothing to find, and that is a complete answer.
+func TestListRolloutsOfAMissingRootIsComplete(t *testing.T) {
+	all, ok := listRollouts(filepath.Join(t.TempDir(), "nope"), time.Time{})
+	if len(all) != 0 || !ok {
+		t.Fatalf("listRollouts = %v ok=%t", all, ok)
+	}
+}
+
+// Readers of one parent that find the memo stale share a sweep.
+func TestSubagentLogsShareOneSweepAmongConcurrentReaders(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	root := filepath.Join(os.Getenv("HOME"), ".codex", "sessions")
+	orig := listDir
+	t.Cleanup(func() { listDir = orig })
+	var rootReads atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	listDir = func(dir string) ([]os.DirEntry, error) {
+		if dir == root && rootReads.Add(1) == 1 {
+			close(entered)
+			<-release // hold the first sweep while the others arrive
+		}
+		return orig(dir)
+	}
+	const readers = 6
+	var wg sync.WaitGroup
+	results := make([][][]string, readers)
+	run := func(i int) {
+		defer wg.Done()
+		results[i] = agentImpl{}.SubagentLogs(m)
+	}
+	wg.Add(1)
+	go run(0)
+	<-entered
+	for i := 1; i < readers; i++ {
+		wg.Add(1)
+		go run(i)
+	}
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	for i, got := range results {
+		if len(got) != 2 {
+			t.Fatalf("reader %d got %v", i, got)
+		}
+	}
+	// One sweep lists the root twice (the listing and its check); a second sweep would make four.
+	if n := rootReads.Load(); n != 2 {
+		t.Fatalf("the root was listed %d times, want 2 (one sweep)", n)
+	}
+}
+
+// A memo nobody can be served from any more is dropped when the next one is stored, and a first
+// line no sweep has asked for in an hour is forgotten.
+func TestSweepBookkeepingIsTrimmed(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	childSweepsMu.Lock()
+	childSweeps["stale-key"] = childSweep{at: time.Now().Add(-time.Hour)}
+	childSweepsMu.Unlock()
+	spawnMetas.Store("/gone/rollout-x.jsonl", spawnEntry{used: time.Now().Add(-2 * spawnMetaIdle)})
+	spawnMetas.Store("/kept/rollout-y.jsonl", spawnEntry{used: time.Now()})
+	spawnMetasPrunedAt.Store(0)
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 2 {
+		t.Fatalf("SubagentLogs = %v", got)
+	}
+	childSweepsMu.Lock()
+	_, stale := childSweeps["stale-key"]
+	childSweepsMu.Unlock()
+	if stale {
+		t.Fatal("an expired sweep was kept")
+	}
+	if _, ok := spawnMetas.Load("/gone/rollout-x.jsonl"); ok {
+		t.Fatal("a first line unused for an hour was kept")
+	}
+	if _, ok := spawnMetas.Load("/kept/rollout-y.jsonl"); !ok {
+		t.Fatal("a recently used first line was dropped")
+	}
+	spawnMetas.Delete("/kept/rollout-y.jsonl")
 }
 
 // A file restored over a path is a different file: its first line is read again.
@@ -423,6 +583,37 @@ func TestReadSpawnMetaReadsAChangeBeyondTheHead(t *testing.T) {
 	}
 	if meta, ok := readSpawnMeta(p); !ok || meta.parent != subOther || meta.start != 5 {
 		t.Fatalf("after the in-place restore: %+v ok=%t, want the new parent and ordinal", meta, ok)
+	}
+}
+
+// An in-place restore of the same size that puts the old mtime back (cp -p, rsync -t) still moves
+// the change time, so the remembered first line is not served for it.
+func TestReadSpawnMetaReadsARestoreThatKeptTheOldMtime(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	spawnMetas.Range(func(k, _ any) bool { spawnMetas.Delete(k); return true })
+	p := putSubRollout(t, "2026-12-20T22-59-00", subChild, paddedMeta(subChild, subParent, 3))
+	if meta, ok := readSpawnMeta(p); !ok || meta.parent != subParent {
+		t.Fatalf("first read = %+v ok=%t", meta, ok)
+	}
+	fi, _ := os.Stat(p)
+	time.Sleep(20 * time.Millisecond) // the kernel's change time ticks coarsely
+	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := f.Write(append(paddedMeta(subChild, subOther, 5), '\n'))
+	f.Close()
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := os.Stat(p); now.Size() != fi.Size() || !now.ModTime().Equal(fi.ModTime()) || !os.SameFile(now, fi) {
+		t.Fatalf("the restore changed more than the content: %v -> %v", fi, now)
+	}
+	if meta, ok := readSpawnMeta(p); !ok || meta.parent != subOther || meta.start != 5 {
+		t.Fatalf("after the restore: %+v ok=%t, want the new parent and ordinal", meta, ok)
 	}
 }
 
