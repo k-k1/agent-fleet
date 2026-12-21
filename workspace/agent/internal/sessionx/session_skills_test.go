@@ -812,11 +812,11 @@ func layoutOf(t *testing.T, kind string) agents.SkillsLayout {
 }
 
 // Every agent kind declares where its skills come from; shell and ssm run no chat and declare
-// nothing. A kind registered without a layout would silently offer an empty picker.
+// nothing. Pi also has no picker while its preview runtime disables file tools.
 func TestSkillsLayoutCoversEveryAgentKind(t *testing.T) {
 	for _, k := range RegisteredKinds() {
 		_, ok := skillsLayoutOf(k)
-		if want := k != session.KindShell && k != session.KindSSM; ok != want {
+		if want := k != session.KindShell && k != session.KindSSM && k != session.KindPi; ok != want {
 			t.Errorf("%s: has a SkillsLayout = %v, want %v", k, ok, want)
 		}
 	}

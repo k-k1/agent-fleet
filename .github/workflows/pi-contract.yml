@@ -1,0 +1,60 @@
+name: pi-contract
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pi-contract.yml
+      - workspace/Dockerfile
+      - workspace/agent/internal/agents/pi/**
+      - workspace/agent/internal/agents/turnqueue*.go
+      - workspace/agent/internal/routepolicy/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-contract-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Read Workspace pins
+        id: pins
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^ARG PI_VERSION=//p' workspace/Dockerfile)"
+          node="$(sed -nE 's/^FROM node:([0-9]+)-[^ ]+.*/\1/p' workspace/Dockerfile)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$node" =~ ^[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "node=$node" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.pins.outputs.node }}
+          package-manager-cache: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: workspace/agent/go.mod
+          cache-dependency-path: workspace/agent/go.sum
+      - name: Install the pinned Pi
+        env:
+          PI_VERSION: ${{ steps.pins.outputs.version }}
+          PI_SKIP_VERSION_CHECK: "1"
+          PI_TELEMETRY: "0"
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/pi-candidate"
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$prefix" \
+            "@earendil-works/pi-coding-agent@$PI_VERSION"
+          bin="$prefix/node_modules/.bin/pi"
+          test "$("$bin" --version)" = "$PI_VERSION"
+          echo "AGENT_PI_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Managed RPC and credential route contracts
+        working-directory: workspace/agent
+        run: go test -race -tags contract -count=1 -timeout 3m ./internal/agents/pi

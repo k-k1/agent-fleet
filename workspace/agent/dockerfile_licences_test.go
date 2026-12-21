@@ -24,14 +24,15 @@ type licenceRow struct {
 // checked by itself. The step may run exactly the downloads its rows and exemptions account for: a
 // further curl in a RUN that also downloads a known tool fails the check.
 var licenceShips = map[string]licenceRow{
-	"github.com/grafana/mcp-grafana/releases":     {map[string][]string{"mcp-grafana": {"LICENSE"}}, 1},
-	"awscli.amazonaws.com":                        {map[string][]string{"aws-cli": {"THIRD_PARTY_LICENSES"}}, 1},
-	"s3.amazonaws.com/session-manager-downloads":  {map[string][]string{"session-manager-plugin": {"LICENSE"}}, 1},
-	"github.com/cli/cli/releases":                 {map[string][]string{"gh": {"LICENSE"}}, 1},
-	"gitlab.com/api/v4/projects/gitlab-org%2Fcli": {map[string][]string{"glab": {"LICENSE"}}, 2},
-	"github.com/rtk-ai/rtk/releases":              {map[string][]string{"rtk": {"LICENSE"}}, 2},
-	"go.dev/dl":                                   {map[string][]string{"go": {"LICENSE"}}, 1},
-	"static.rust-lang.org/dist":                   {map[string][]string{"rust": {"COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"}}, 1},
+	"raw.githubusercontent.com/earendil-works/pi/": {map[string][]string{"pi": {"LICENSE"}}, 1},
+	"github.com/grafana/mcp-grafana/releases":      {map[string][]string{"mcp-grafana": {"LICENSE"}}, 1},
+	"awscli.amazonaws.com":                         {map[string][]string{"aws-cli": {"THIRD_PARTY_LICENSES"}}, 1},
+	"s3.amazonaws.com/session-manager-downloads":   {map[string][]string{"session-manager-plugin": {"LICENSE"}}, 1},
+	"github.com/cli/cli/releases":                  {map[string][]string{"gh": {"LICENSE"}}, 1},
+	"gitlab.com/api/v4/projects/gitlab-org%2Fcli":  {map[string][]string{"glab": {"LICENSE"}}, 2},
+	"github.com/rtk-ai/rtk/releases":               {map[string][]string{"rtk": {"LICENSE"}}, 2},
+	"go.dev/dl":                                    {map[string][]string{"go": {"LICENSE"}}, 1},
+	"static.rust-lang.org/dist":                    {map[string][]string{"rust": {"COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"}}, 1},
 }
 
 // licenceExemptions are the release downloads in workspace/Dockerfile that ship no licence

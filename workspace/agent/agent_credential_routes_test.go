@@ -16,14 +16,16 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
-// Every kind that declares fixed routes resolves which one it runs on at launch (ADR 0138 D2,
-// D11): without a resolver its sessions would be recorded on nothing.
+// Fixed routes need a resolver to attribute a launch, and an explicit-only adapter needs one
+// to report usable credentials before the member chooses a route (ADR 0138 D2, D11).
 func TestEveryKindWithFixedRoutesResolves(t *testing.T) {
 	for _, k := range sessionx.RegisteredKinds() {
 		a, _ := sessionx.RegisteredAgent(k)
 		_, resolves := a.(agents.CredentialResolver)
-		if fixed := agents.FixedRoutesOf(a); len(fixed) > 0 != resolves {
-			t.Errorf("kind %q: fixed routes %v, CredentialResolver %v; a kind with fixed routes resolves among them", k, fixed, resolves)
+		fixed := agents.FixedRoutesOf(a)
+		_, explicit := a.(agents.ExplicitRouteRequired)
+		if want := len(fixed) > 0 || explicit; resolves != want {
+			t.Errorf("kind %q: fixed routes %v, explicit-only %t, CredentialResolver %t; want resolver %t", k, fixed, explicit, resolves, want)
 		}
 	}
 }

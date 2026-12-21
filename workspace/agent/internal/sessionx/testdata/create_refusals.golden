@@ -1,15 +1,15 @@
 == bad_kind
 status 400
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"bad_kind\",\"message\":\"unknown kind \\\"Codex\\\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)\"}}\n"
+body "{\"error\":{\"code\":\"bad_kind\",\"message\":\"unknown kind \\\"Codex\\\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, pi, shell, ssm (empty means claude)\"}}\n"
 == bad_kind_under_done_key
 status 400
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"bad_kind\",\"message\":\"unknown kind \\\"Codex\\\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)\"}}\n"
+body "{\"error\":{\"code\":\"bad_kind\",\"message\":\"unknown kind \\\"Codex\\\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, pi, shell, ssm (empty means claude)\"}}\n"
 == bad_kind_under_reserved_durable_key
 status 400
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"bad_kind\",\"message\":\"unknown kind \\\"Codex\\\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, shell, ssm (empty means claude)\"}}\n"
+body "{\"error\":{\"code\":\"bad_kind\",\"message\":\"unknown kind \\\"Codex\\\"; accepted kinds: agy, claude, codex, copilot, cursor, grok, kiro, lcpp, muse, opencode, pi, shell, ssm (empty means claude)\"}}\n"
 == replay_done
 status 200
 header Content-Type: application/json
