@@ -499,10 +499,11 @@ func TestSubdirSessionOverALinkDotDotBelongsToBothSpaces(t *testing.T) {
 	}
 }
 
-// A row stored at space A whose link now leads into space B is B's by the wire's `space` and by the
-// Agent's own delete rule (gitx.SessionLivesIn), and no longer A's. The Console lists a space's rows
-// from the first and the Agent settles them by the second, so the two have to name the same space
-// for the delete confirmation to match what the delete settles (#5303).
+// A legacy row (its place was stored as space A before PlaceOf stopped filing a link as a space)
+// whose link now leads into space B is B's by the wire's `space` and by the Agent's delete rule
+// (gitx.SessionLivesIn), and no longer A's: the rule reads the row's paths, never its stored place.
+// The Console lists a space's rows from `space`, the Agent settles them by the rule, so the two have
+// to name the same space for the confirmation to match what the delete settles (#5303).
 func TestRepointedLinkRowIsTheNewSpacesByWireAndByDelete(t *testing.T) {
 	newCreateProbe(t)
 	a, err := spacex.Create("old-home")
@@ -517,7 +518,7 @@ func TestRepointedLinkRowIsTheNewSpacesByWireAndByDelete(t *testing.T) {
 	if err := os.Symlink(a.Dir, link); err != nil {
 		t.Fatal(err)
 	}
-	m := session.Meta{Name: "moved", Kind: session.KindClaude, Dir: link, Place: &session.Place{Kind: session.PlaceOther}}
+	m := session.Meta{Name: "moved", Kind: session.KindClaude, Dir: link, Place: &session.Place{Kind: session.PlaceSpace, ID: a.Folder}}
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
