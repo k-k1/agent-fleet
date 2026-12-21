@@ -261,10 +261,10 @@ func TestAThreadThatMovesIsReadAgain(t *testing.T) {
 
 func TestCardText(t *testing.T) {
 	for in, want := range map[string]string{
-		`{"body":[{"type":"TextBlock","text":"- one\n- two <3"}]}`:                                    "- one\n- two <3",
-		`{"body":[{"type":"CodeBlock","codeSnippet":"if x {\n  y\n}"}]}`:                              "if x {\n  y\n}",
-		`{"body":[{"type":"RichTextBlock","inlines":["plain",{"type":"TextRun","text":"run"}]}]}`:     "plain\nrun",
-		`{"title":"T","text":"a<br>b","sections":[{"facts":[{"name":"k","value":"v"}]}]}`: "T\na\nb\nk: v",
+		`{"body":[{"type":"TextBlock","text":"- one\n- two <3"}]}`:                                "- one\n- two <3",
+		`{"body":[{"type":"CodeBlock","codeSnippet":"if x {\n  y\n}"}]}`:                          "if x {\n  y\n}",
+		`{"body":[{"type":"RichTextBlock","inlines":["plain",{"type":"TextRun","text":"run"}]}]}`: "plain\nrun",
+		`{"title":"T","text":"a<br>b","sections":[{"facts":[{"name":"k","value":"v"}]}]}`:         "T\na\nb\nk: v",
 		`not json`: "",
 	} {
 		if got := cardText(in); got != want {
