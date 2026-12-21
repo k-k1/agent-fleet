@@ -208,10 +208,8 @@ var egressRefusedHost = bootinstall.RefusedHost
 // admin enforcing egress has nothing to act on. err comes back unchanged when no URL was
 // refused, which is also the case behind any other proxy.
 func withEgressHint(err error, urls []string) error {
-	for _, u := range urls {
-		if host := egressRefusedHost(context.Background(), u); host != "" {
-			return fmt.Errorf("%w; the egress policy blocked %s: ask an administrator to add %s to the egress allowlist (Admin > Egress), then try again", err, host, host)
-		}
+	if host := egressRefusedHost(context.Background(), urls); host != "" {
+		return fmt.Errorf("%w; the egress policy blocked %s: ask an administrator to add %s to the egress allowlist (Admin > Egress), then try again", err, host, host)
 	}
 	return err
 }

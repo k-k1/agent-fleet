@@ -19,6 +19,8 @@ var ErrEgressRefused = errors.New("egress policy refused the connection")
 
 // egressDeniedBody is what the Fleet proxy writes with its 403 when the allowlist refuses a
 // host (control-plane/egress_proxy.go, pinned by TestEgressProxyDenialBodyIsTheAgentsMarker).
+// It is matched whole, so another proxy whose own reason merely starts with these words is not
+// taken for the Fleet's.
 // The status alone is not enough: the same proxy answers 403 for a destination that resolves
 // to an internal address, which adding the host to the allowlist does not fix, and any other
 // proxy in front of the workspace may use 403 for its own reasons.
@@ -59,7 +61,7 @@ func egressTransport() *http.Transport {
 		}()
 		select {
 		case body := <-got:
-			if strings.HasPrefix(strings.TrimSpace(body), egressDeniedBody) {
+			if strings.TrimSpace(body) == egressDeniedBody {
 				return egressRefusedError{host: connectHost(req)}
 			}
 		case <-time.After(egressBodyWait):
@@ -88,32 +90,62 @@ func EgressHost(err error) string {
 	return ""
 }
 
-// egressProbeTimeout bounds one RefusedHost probe: a refusal is answered at the CONNECT, so a
-// probe that takes longer is not going to learn anything.
-const egressProbeTimeout = 10 * time.Second
+// egressProbeTimeout (a var so a test can shorten it) bounds one RefusedHost call across all its URLs: a refusal is answered at
+// the CONNECT, so a probe that takes longer is not going to learn anything, and the caller is
+// waiting to report a failure.
+var egressProbeTimeout = 10 * time.Second
 
-// RefusedHost says which host the Fleet egress proxy refuses on the way to rawURL (the URL's own
-// host, or a redirect hop such as cdn.playwright.dev to storage.googleapis.com), "" when
-// nothing is refused or the failure is some other. It is for an installer that downloads with
-// curl, which reports a refused CONNECT as a bare exit status and cannot tell an allowlist
-// refusal from any other 403: call it after the download has failed, not before.
-func RefusedHost(ctx context.Context, rawURL string) string {
-	return refusedHost(ctx, egressTransport(), rawURL)
+// egressProbeMaxRedirects is the redirect limit of a probe; the same as net/http's default.
+const egressProbeMaxRedirects = 10
+
+// RefusedHost says which host the Fleet egress proxy refuses on the way to the first of urls
+// that it refuses (the URL's own host, or a redirect hop such as cdn.playwright.dev to
+// storage.googleapis.com), "" when nothing is refused or the failure is some other. It is for an
+// installer that downloads with curl, which reports a refused CONNECT as a bare exit status and
+// cannot tell an allowlist refusal from any other 403: call it after the download has failed,
+// not before. One deadline covers all the urls, and a URL that would not go through a proxy is
+// skipped: with no proxy there is no refusal to find.
+func RefusedHost(ctx context.Context, urls []string) string {
+	return refusedHost(ctx, egressTransport(), urls)
 }
 
-func refusedHost(ctx context.Context, tr *http.Transport, rawURL string) string {
+func refusedHost(ctx context.Context, tr *http.Transport, urls []string) string {
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, egressProbeTimeout)
 	defer cancel()
-	// HEAD: a tunnel that opens is all the probe needs, and it moves no body.
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
-	if err != nil {
-		return ""
+	client := &http.Client{
+		Transport: tr,
+		// Like the installers' curl (--proto-redir =https): never follow a hop onto plain HTTP.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != "https" {
+				return http.ErrUseLastResponse
+			}
+			if len(via) >= egressProbeMaxRedirects {
+				return errors.New("stopped after too many redirects")
+			}
+			return nil
+		},
 	}
-	res, err := (&http.Client{Transport: tr}).Do(req)
-	if err != nil {
-		return EgressHost(err)
+	for _, u := range urls {
+		// HEAD: a tunnel that opens is all the probe needs, and it moves no body.
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
+		if err != nil || req.URL.Scheme != "https" {
+			continue
+		}
+		if tr.Proxy == nil {
+			continue
+		}
+		if p, err := tr.Proxy(req); err != nil || p == nil {
+			continue
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			if h := EgressHost(err); h != "" {
+				return h
+			}
+			continue
+		}
+		res.Body.Close()
 	}
-	res.Body.Close()
 	return ""
 }

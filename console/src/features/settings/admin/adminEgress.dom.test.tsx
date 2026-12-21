@@ -18,14 +18,22 @@ import { EgressView } from "./adminEgress.tsx";
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
-function serve(allowlist: Record<string, unknown>, kinds?: unknown) {
-  api.mockImplementation(async (path: string) =>
-    path.startsWith("api/admin/egress/allowlist")
-      ? allowlist
-      : path.startsWith("api/agents/kinds")
-        ? kinds ?? {}
-        : { egress: [], days: 7, mode: "enforce", enforce: true },
-  );
+function serve(allowlist: Record<string, unknown>, kinds?: unknown, verdict?: { allowed: boolean; proposed?: boolean } | "fail") {
+  api.mockImplementation(async (path: string) => {
+    if (path.startsWith("api/admin/egress/allowlist")) return allowlist;
+    if (path.startsWith("api/agents/kinds")) return kinds ?? {};
+    if (path.startsWith("api/egress/check")) {
+      if (verdict === "fail") throw new Error("down");
+      const h = "storage.googleapis.com";
+      return {
+        configured: true,
+        mode: "enforce",
+        enforce: true,
+        hosts: verdict ? { [h]: { host: h, allowed: verdict.allowed, proposed: !!verdict.proposed } } : {},
+      };
+    }
+    return { egress: [], days: 7, mode: "enforce", enforce: true };
+  });
 }
 
 // A GET /agents/kinds answer the Agent vouches for (policyConfirmed), listing the enabled kinds.
@@ -196,41 +204,75 @@ describe("EgressView TCP entries", () => {
 
 describe("EgressView suggestion", () => {
   const suggest = () => host!.querySelector('[data-testid="egress-suggest"]');
+  const empty = { allowlist: [], defaults: [], builtin: [] };
+  const flush = () => act(async () => { await Promise.resolve(); });
 
-  it("suggests storage.googleapis.com while Antigravity is enabled, and adds it on request", async () => {
-    serve({ allowlist: [], defaults: ["github.com"], builtin: [] }, kindsAnswer("claude", "agy"));
-    apiJSON.mockResolvedValue({ id: "n1" });
+  it("suggests storage.googleapis.com while Antigravity is enabled and the policy refuses it", async () => {
+    serve(empty, kindsAnswer("claude", "agy"), { allowed: false });
     await mount();
     expect(suggest()?.textContent).toContain("storage.googleapis.com");
-    const add = suggest()!.querySelector("button")!;
-    await act(async () => {
-      add.click();
-    });
-    expect(apiJSON).toHaveBeenCalledWith(
-      expect.stringContaining("egress"),
-      "POST",
-      expect.objectContaining({ entry: "storage.googleapis.com" }),
-    );
   });
 
-  it("stays away when Antigravity is not enabled, the Agent cannot say, or the host is admitted", async () => {
-    serve({ allowlist: [], defaults: [], builtin: [] }, kindsAnswer("claude"));
-    await mount();
-    expect(suggest()).toBeNull();
-    act(() => root?.unmount());
-    host?.remove();
+  it("stays away when Antigravity is off, the policy admits the host, a request is pending, or there is no verdict", async () => {
+    for (const [kinds, verdict] of [
+      [kindsAnswer("claude"), { allowed: false }],
+      [undefined, { allowed: false }],
+      [kindsAnswer("agy"), { allowed: true }],
+      [kindsAnswer("agy"), { allowed: false, proposed: true }],
+      [kindsAnswer("agy"), "fail"],
+    ] as const) {
+      serve(empty, kinds, verdict);
+      await mount();
+      expect(suggest()).toBeNull();
+      act(() => root?.unmount());
+      host?.remove();
+    }
+  });
 
-    serve({ allowlist: [], defaults: [], builtin: [] }); // no confirmed catalogue
+  it("Add posts the entry, disables itself meanwhile, and the suggestion goes once the policy admits the host", async () => {
+    let admitted = false;
+    let release: (v: unknown) => void = () => {};
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("api/admin/egress/allowlist")) return empty;
+      if (path.startsWith("api/agents/kinds")) return kindsAnswer("agy");
+      if (path.startsWith("api/egress/check")) {
+        const h = "storage.googleapis.com";
+        return { configured: true, mode: "enforce", enforce: true, hosts: { [h]: { host: h, allowed: admitted, proposed: false } } };
+      }
+      return { egress: [], days: 7, mode: "enforce", enforce: true };
+    });
+    apiJSON.mockImplementation(() => new Promise((res) => { release = res; }));
     await mount();
+    const add = suggest()!.querySelector("button")!;
+    await act(async () => { add.click(); });
+    expect(apiJSON).toHaveBeenCalledWith("api/admin/egress/allowlist", "POST", expect.objectContaining({ entry: "storage.googleapis.com" }));
+    expect(add.disabled).toBe(true);
+    admitted = true;
+    await act(async () => { release({ ok: true }); await Promise.resolve(); });
+    await flush();
+    await flush();
     expect(suggest()).toBeNull();
-    act(() => root?.unmount());
-    host?.remove();
+  });
 
-    serve(
-      { allowlist: [{ id: "a1", entry: "storage.googleapis.com", state: "active", reason: "", added_by: "admin" }], defaults: [], builtin: [] },
-      kindsAnswer("agy"),
-    );
+  it("a lost answer shows an error and keeps the suggestion while the policy still refuses the host", async () => {
+    serve(empty, kindsAnswer("agy"), { allowed: false });
+    apiJSON.mockRejectedValue(new Error("network"));
+    await mount();
+    await act(async () => { suggest()!.querySelector("button")!.click(); });
+    await flush();
+    await flush();
+    expect(suggest()?.querySelector(".form-err")?.textContent).toContain(t("admin.load_error"));
+    expect(suggest()!.querySelector("button")!.disabled).toBe(false);
+  });
+
+  it("asks again on the refresh button: enabling Antigravity shows the suggestion without reopening", async () => {
+    serve(empty, kindsAnswer("claude"), { allowed: false });
     await mount();
     expect(suggest()).toBeNull();
+    serve(empty, kindsAnswer("claude", "agy"), { allowed: false });
+    await act(async () => { host!.querySelector<HTMLButtonElement>('button[title="' + t("admin.refresh") + '"]')!.click(); });
+    await flush();
+    await flush();
+    expect(suggest()?.textContent).toContain("storage.googleapis.com");
   });
 });

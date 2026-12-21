@@ -1,13 +1,15 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import type { FormEvent } from "react";
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { addEgressEntry, putEgressMode, setEgressEntryState } from "./adminApi.ts";
 import { getEgressAllowlist, getEgressStats, isOk, type EgressAllowEntry, type EgressStats } from "../api.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { MAX_TCP_RANGE, isTcpEntry, parseTcpParts, tcpEntryParts } from "./egressTcp.ts";
-import { suggestedEgressHosts } from "./egressSuggest.ts";
+import { hostsForKinds, suggestedEgressHosts } from "./egressSuggest.ts";
+import { checkEgress } from "../mcp/mcpApi.ts";
+import type { EgressCheck } from "../mcp/egressCheck.ts";
 import { getAgentKinds } from "../credentials/credentialsApi.ts";
 import { parseMemberCatalog } from "../credentials/memberCatalog.ts";
 
@@ -39,10 +41,11 @@ export function EgressView() {
   const [list, setList] = useState<EgressAllowEntry[] | null>(null);
   // The CP's own hosts: the server always admits them, outside the editable list.
   const [builtin, setBuiltin] = useState<string[]>([]);
-  // The product defaults, which also admit hosts (the allowlist answer's `defaults`).
-  const [defaults, setDefaults] = useState<string[]>([]);
-  // The agent kinds enabled for this admin; null until the Agent answers (or when it cannot).
+  // The agent kinds enabled for this admin and the policy's verdict on the hosts they need; null
+  // until answered, and again when the request fails: nothing is suggested without both.
   const [kinds, setKinds] = useState<Set<string> | null>(null);
+  const [check, setCheck] = useState<EgressCheck | null>(null);
+  const suggestSeq = useRef(0);
   const [err, setErr] = useState("");
   const [days, setDays] = useState(7);
   const [entry, setEntry] = useState("");
@@ -51,11 +54,37 @@ export function EgressView() {
   const [tcpHost, setTcpHost] = useState("");
   const [tcpPorts, setTcpPorts] = useState("");
   const [addErr, setAddErr] = useState("");
+  const [suggestErr, setSuggestErr] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // Asked afresh on every load (the refresh button included): enabling Antigravity, or adding the
+  // host elsewhere, must show without reopening the tab. The newest request wins.
+  const loadSuggest = useCallback(async () => {
+    const id = ++suggestSeq.current;
+    let k: Set<string> | null = null;
+    let c: EgressCheck | null = null;
+    try {
+      const cat = parseMemberCatalog(await getAgentKinds());
+      k = cat?.kinds ? new Set(cat.kinds.keys()) : null;
+      const hosts = hostsForKinds(k);
+      if (hosts.length) {
+        const r = await checkEgress(hosts.map((h) => "host=" + encodeURIComponent(h)).join("&"));
+        c = r && isOk(r) ? r : null;
+      }
+    } catch {
+      k = null;
+      c = null;
+    }
+    if (id === suggestSeq.current) {
+      setKinds(k);
+      setCheck(c);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     setErr("");
+    void loadSuggest();
     try {
       const [d, al] = await Promise.all([
         getEgressStats(days),
@@ -69,28 +98,13 @@ export function EgressView() {
       const alOk = isOk(al) ? al : null;
       setList(alOk?.allowlist || []);
       setBuiltin(alOk?.builtin || []);
-      setDefaults(alOk?.defaults || []);
     } catch {
       setErr(tr("admin.load_error"));
     }
-  }, [days, tr]);
+  }, [days, tr, loadSuggest]);
   useEffect(() => {
     load();
   }, [load]);
-  // Which kinds are enabled decides the suggestion below. A stopped workspace or an older Agent
-  // gives no confirmed catalogue, and then nothing is suggested.
-  useEffect(() => {
-    let live = true;
-    getAgentKinds()
-      .then((raw) => {
-        const cat = parseMemberCatalog(raw);
-        if (live) setKinds(cat?.kinds ? new Set(cat.kinds.keys()) : null);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, []);
 
   const setMode = async (enforce: boolean) => {
     setBusy(true);
@@ -133,18 +147,23 @@ export function EgressView() {
       setBusy(false);
     }
   };
+  // Adds a suggested host. A request that fails, or whose answer is lost, says so and re-reads the
+  // policy: the suggestion stays only while the policy still refuses the host, so a second press
+  // cannot store the same host twice once the first one landed.
   const suggestAdd = async (host: string) => {
     setBusy(true);
-    setAddErr("");
+    setSuggestErr("");
     try {
       const d = await addEgressEntry(host, tr("admin.egress_suggest_reason"));
-      if (!isOk(d)) {
-        setAddErr(tr("admin.egress_add_failed", { msg: errText(d.error) }));
-        return;
-      }
-      await load();
+      if (!isOk(d)) setSuggestErr(tr("admin.egress_add_failed", { msg: errText(d.error) }));
+    } catch {
+      setSuggestErr(tr("admin.egress_add_failed", { msg: tr("admin.load_error") }));
     } finally {
-      setBusy(false);
+      try {
+        await load();
+      } finally {
+        setBusy(false);
+      }
     }
   };
   const setState = async (id: string, state: string) => {
@@ -161,7 +180,7 @@ export function EgressView() {
   const proposed = (list || []).filter((e) => e.state === "proposed");
   const active = (list || []).filter((e) => e.state === "active");
   const stats = data?.egress || [];
-  const suggested = suggestedEgressHosts(kinds, [...active.map((e) => e.entry), ...builtin, ...defaults]);
+  const suggested = suggestedEgressHosts(kinds, check);
 
   return (
     <div className="admin-stage egress-view">
@@ -243,6 +262,7 @@ export function EgressView() {
               </span>
             </div>
           ))}
+          {suggestErr && <p className="form-err">{suggestErr}</p>}
         </section>
       )}
 
