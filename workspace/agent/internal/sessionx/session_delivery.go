@@ -495,20 +495,6 @@ func initialPromptReader(m session.Meta, pre turnMarkBaseline, typedAt time.Time
 	return func() bool { return awaitInitialPromptInSource(t, m, pre, typedAt, prompt) }
 }
 
-// initialPromptSeenNow reads the kind's own source once and reports that it already shows the
-// launch prompt: the first Enter took it. False is "cannot tell" as much as "not seen".
-func initialPromptSeenNow(m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) bool {
-	if slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
-		return false
-	}
-	read := initialSourceRead(initialPromptTraits(m.Kind), m, pre, typedAt, prompt)
-	if read == nil {
-		return false
-	}
-	seen, known := read()
-	return known && seen
-}
-
 // initialPromptTraits is the kind's live-state traits narrowed to the reads checked against a
 // create's first prompt. InputSeen counts any user line after the mark, which is the prompt's only
 // where the session is new and its source was seen to behave so (InputSeenFirstPrompt); another kind's mark can

@@ -158,7 +158,7 @@ type submitResult int
 
 const (
 	submitWent      submitResult = iota // taken, or nothing on screen says it was not
-	submitStuck                         // kept in the composer under a sign-in failure
+	submitStuck                         // kept in the composer under a sign-in failure (draft: after a hold)
 	submitHeld                          // still held by a CLI that is starting up
 	submitAbandoned                     // held, and a stop was asked for: no further Enter may go
 	submitLeft                          // held once, and what the composer holds now cannot be told
@@ -223,9 +223,10 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 		if last {
 			switch {
 			// A model load that failed after a startup hold: the composer still shows the held
-			// text and the screen now says the sign-in is why it stays.
+			// text and the screen now says the sign-in is why it stays. draft is that text, to be
+			// erased before the send is called a sign-in failure.
 			case held != "" && ok && read && now == held && g.PromptStuck(s):
-				return submitStuck, ""
+				return submitStuck, held
 			// Once refused, only a composer read empty with a turn after the refusal (or the
 			// refusal gone) says it went.
 			case (held != "" || refused) && (!read || now != "" || g.Refused(s)):
@@ -255,7 +256,8 @@ func eraseComposer(g agents.SubmitGate, pane, text, held string, by time.Time) (
 	case g.TurnRunning(s):
 		return false, true
 	}
-	if draft, _ := g.ComposerDraft(s); !g.SubmitHeld(s) || draft != held || time.Until(by) < minKey {
+	// Held, or kept by a model load that failed after the hold: the text is the same either way.
+	if draft, _ := g.ComposerDraft(s); !(g.SubmitHeld(s) || g.PromptStuck(s)) || draft != held || time.Until(by) < minKey {
 		return false, false
 	}
 	if pressKeys(pane, time.Until(by), keys...) != nil {
@@ -275,7 +277,7 @@ func eraseComposer(g agents.SubmitGate, pane, text, held string, by time.Time) (
 		case !read:
 			return false, false
 		case draft == "":
-			return g.Refused(s), false
+			return g.Refused(s) || g.SubmitDoubtful(s), false
 		case draft != held:
 			return false, false
 		}

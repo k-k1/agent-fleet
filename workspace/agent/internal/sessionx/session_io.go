@@ -1175,7 +1175,7 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 		return nil
 	}
 	erased := false
-	if result == submitHeld || result == submitAbandoned {
+	if result == submitHeld || result == submitAbandoned || (result == submitStuck && held != "") {
 		var taken bool
 		if erased, taken = eraseComposer(gate, pane, typed, held, eraseBy(entered)); taken {
 			return nil
@@ -1185,7 +1185,9 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 		forgetSubmitted(name, *mine)
 	}
 	switch {
-	case result == submitStuck:
+	// A stuck prompt after a hold is a sign-in failure only once its text is out of the composer: a
+	// sender told so may send it again.
+	case result == submitStuck && (held == "" || erased):
 		return fmt.Errorf("%w: %w", errPromptNotTyped, gateRefusal(gate))
 	case !erased:
 		log.Printf("send to %s: the unsubmitted prompt may still be in the composer", name)
@@ -1614,12 +1616,8 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	// A second Enter after the window closes is a no-op if the first already submitted.
 	initialNudgePause()
 	if gated {
-		// Such a CLI's dialogs reach no status record, so the composer itself is read. Not once
-		// its own source shows the prompt: a draft there then is somebody else's, which
-		// looks the same by line count or ending.
-		if !metaOK || !initialPromptSeenNow(meta, pre, typedAt, shapedPrompt(name, prompt)) {
-			nudgeDraft(gate, name, pane, shapedPrompt(name, prompt), boot.launch, mark)
-		}
+		// Such a CLI's dialogs reach no status record, so the composer itself is read.
+		nudgeDraft(gate, name, pane, shapedPrompt(name, prompt), boot.launch, mark)
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
