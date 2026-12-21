@@ -269,6 +269,9 @@ func (h *threadHandle) routeRefusal(ctx context.Context) *agents.RouteRefusal {
 	if h.meta.Route.Route == routes.RouteChatGPTSubscription {
 		chatGPTCurrent.RLock()
 		defer chatGPTCurrent.RUnlock()
+		if chatGPTUnconfirmedLocked() {
+			return nil // Keep the input queued while the registration is being read.
+		}
 		return registrationRefusalLocked(h.child.authFile, *h.meta.Route, h.meta.Model)
 	}
 	_, _, ref := checkedKey(ctx, *h.meta.Route, h.meta.Model)
@@ -440,17 +443,22 @@ func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
 			return
 		}
 		opened := routepolicy.Active().WhenGateOpens()
+		var retryDelay time.Duration
 		if opened == nil && h.child.route.Route == routes.RouteChatGPTSubscription {
-			chatGPTCurrent.RLock()
-			opened = chatGPTCurrent.changed
-			chatGPTCurrent.RUnlock()
+			opened, retryDelay = startChatGPTRead()
 		}
-		if opened != nil {
+		if opened != nil || retryDelay > 0 {
 			child := h.child
 			h.mu.Unlock()
 			lease.Release()
+			var retry <-chan time.Time
+			if retryDelay > 0 {
+				retry = time.After(retryDelay)
+			}
 			select {
 			case <-opened:
+				continue
+			case <-retry:
 				continue
 			case <-pumpCtx.Done():
 			case <-child.done:
@@ -631,7 +639,7 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 			if child.route.Route == routes.RouteChatGPTSubscription {
 				chatGPTCurrent.RLock()
 				defer chatGPTCurrent.RUnlock()
-				if chatGPTCurrent.changed != nil {
+				if chatGPTUnconfirmedLocked() {
 					return errChatGPTChanging
 				}
 				if ref := registrationRefusalLocked(child.authFile, child.route, h.meta.Model); ref != nil {

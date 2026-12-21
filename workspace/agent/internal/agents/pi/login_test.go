@@ -16,6 +16,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 func loginFixture(t *testing.T, registration string) string {
@@ -308,4 +309,52 @@ func makePiStagedCredential(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestPiChatGPTBindingRecoversAfterStorageReadFailure(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(chatGPTPreviewEnv, "1")
+	root := loginRoot()
+	dir := filepath.Join(root, "registration-7df32b2f-4e1c-4a13-8c18-6c82d6c978a0")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(makePiStagedCredential(t), "auth.json"), filepath.Join(dir, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(filepath.Base(dir), "auth.json"), filepath.Join(root, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	stamp := filepath.Join(dir, registrationBindingFile)
+	if err := os.Mkdir(stamp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sel := agents.RouteSelection{Route: routes.RouteChatGPTSubscription, Connection: "pi-chatgpt@restored-binding"}
+	a := agentImpl{}
+	if _, ref := a.BindRoute(sel); ref == nil || ref.Status != http.StatusServiceUnavailable {
+		t.Fatalf("a transient read should make the binding temporarily unavailable: %v", ref)
+	}
+	if ref := a.RouteHeld(session.Meta{Route: &sel}); ref != nil {
+		t.Fatalf("a temporary read failure should not stop a session: %v", ref)
+	}
+	if err := os.Remove(stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stamp, []byte(sel.Connection), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if bound, ref := a.BindRoute(sel); ref == nil && bound == sel {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatal("the same registration stayed unavailable after the storage recovered")
+		}
+	}
 }

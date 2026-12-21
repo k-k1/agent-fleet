@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
@@ -22,7 +23,12 @@ type chatGPTRegistration struct {
 
 const registrationBindingFile = "binding"
 
-var errChatGPTChanging = errors.New("Pi ChatGPT sign-in is changing")
+var (
+	errChatGPTChanging = errors.New("Pi ChatGPT registration is being checked")
+	errChatGPTLegacy   = errors.New("sign in again to Pi ChatGPT to enable Managed sessions")
+)
+
+const chatGPTReadRetry = 300 * time.Millisecond
 
 // Only Agent login operations switch registrations. Pi refreshes auth.json in
 // place, so reading it on the dispatch path would race with ordinary refresh.
@@ -32,6 +38,15 @@ var chatGPTCurrent struct {
 	login   chatGPTRegistration
 	err     error
 	changed chan struct{}
+	retryAt time.Time
+}
+
+func retryChatGPTRead(err error) bool {
+	return err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errChatGPTLegacy)
+}
+
+func chatGPTUnconfirmedLocked() bool {
+	return chatGPTCurrent.changed != nil || retryChatGPTRead(chatGPTCurrent.err)
 }
 
 func readChatGPTRegistration(root string) (chatGPTRegistration, error) {
@@ -40,7 +55,7 @@ func readChatGPTRegistration(root string) (chatGPTRegistration, error) {
 		return chatGPTRegistration{}, err
 	}
 	if dir == root {
-		return chatGPTRegistration{}, errors.New("sign in again to Pi ChatGPT to enable Managed sessions")
+		return chatGPTRegistration{}, errChatGPTLegacy
 	}
 	return readChatGPTRegistrationDir(dir)
 }
@@ -57,7 +72,7 @@ func readChatGPTRegistrationDir(dir string) (chatGPTRegistration, error) {
 		// Inspect the OAuth record once, before starting any Managed worker.
 		id, err := readRegistration(dir)
 		if err != nil {
-			return chatGPTRegistration{}, err
+			return chatGPTRegistration{}, errors.New("Pi could not read the previous registration layout")
 		}
 		stamp = []byte(credbind.Account(chatGPTLoginSlot, id))
 	} else if err != nil {
@@ -88,56 +103,72 @@ func beginChatGPTChange(root string) func(chatGPTRegistration, error) {
 		chatGPTCurrent.Lock()
 		chatGPTCurrent.login, chatGPTCurrent.err = login, err
 		chatGPTCurrent.changed = nil
+		chatGPTCurrent.retryAt = time.Time{}
+		if retryChatGPTRead(err) {
+			chatGPTCurrent.retryAt = time.Now().Add(chatGPTReadRetry)
+		}
 		close(changed)
 		chatGPTCurrent.Unlock()
 	}
 }
 
-func loadChatGPTRegistration(ctx context.Context) error {
-	root := loginRoot()
+func chatGPTReadState(root string) (read bool, changed <-chan struct{}, retryAfter time.Duration) {
 	chatGPTCurrent.RLock()
-	loaded := chatGPTCurrent.root == root
-	chatGPTCurrent.RUnlock()
-	if loaded {
-		return ctx.Err()
+	defer chatGPTCurrent.RUnlock()
+	if chatGPTCurrent.changed != nil {
+		return false, chatGPTCurrent.changed, 0
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	if chatGPTCurrent.root != root {
+		return true, nil, 0
+	}
+	if retryChatGPTRead(chatGPTCurrent.err) {
+		if delay := time.Until(chatGPTCurrent.retryAt); delay > 0 {
+			return false, nil, delay
+		}
+		return true, nil, 0
+	}
+	return false, nil, 0
+}
+
+// startChatGPTRead is also safe from the route sweep and from a queue pump
+// holding its session lock. Neither waits for a read or for the login writer.
+func startChatGPTRead() (<-chan struct{}, time.Duration) {
+	root := loginRoot()
+	read, changed, delay := chatGPTReadState(root)
+	if !read {
+		return changed, delay
 	}
 	if !loginStore.TryLock() {
-		return errChatGPTChanging
+		return nil, chatGPTReadRetry
 	}
-	chatGPTCurrent.RLock()
-	loaded = chatGPTCurrent.root == root
-	chatGPTCurrent.RUnlock()
-	if loaded {
+	read, changed, delay = chatGPTReadState(root)
+	if !read {
 		loginStore.Unlock()
-		return ctx.Err()
+		return changed, delay
 	}
-	// One cold read may outlive its caller if the shared volume stalls.
 	finish := beginChatGPTChange(root)
-	done := make(chan struct{})
+	_, changed, _ = chatGPTReadState(root)
 	go func() {
-		defer close(done)
 		defer loginStore.Unlock()
 		finish(readChatGPTRegistration(root))
 	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
-	return ctx.Err()
+	return changed, 0
 }
 
 func checkChatGPTRoute(ctx context.Context, sel agents.RouteSelection, model string) (chatGPTRegistration, *agents.RouteRefusal) {
 	if chatGPTPreviewEnabled() {
-		if err := loadChatGPTRegistration(ctx); err != nil {
-			return chatGPTRegistration{}, &agents.RouteRefusal{Status: http.StatusServiceUnavailable, Code: routes.CodeRouteUnavailable, Message: "Pi's ChatGPT registration is not available"}
+		if changed, _ := startChatGPTRead(); changed != nil {
+			wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			select {
+			case <-changed:
+			case <-wait.Done():
+			}
 		}
 	}
 	chatGPTCurrent.RLock()
 	defer chatGPTCurrent.RUnlock()
-	if chatGPTCurrent.changed != nil {
+	if ctx.Err() != nil || (chatGPTPreviewEnabled() && (chatGPTCurrent.root != loginRoot() || chatGPTUnconfirmedLocked())) {
 		return chatGPTRegistration{}, &agents.RouteRefusal{Status: http.StatusServiceUnavailable, Code: routes.CodeRouteUnavailable, Message: errChatGPTChanging.Error()}
 	}
 	return checkChatGPTRouteLocked(sel, model)
@@ -161,7 +192,7 @@ func checkChatGPTRouteLocked(sel agents.RouteSelection, model string) (chatGPTRe
 	if errors.Is(err, os.ErrNotExist) || (err == nil && login.authFile == "") {
 		return refuse("Sign in to Pi ChatGPT in Settings → Connections")
 	}
-	if err != nil {
+	if errors.Is(err, errChatGPTLegacy) {
 		return refuse("Sign in again to Pi ChatGPT to enable Managed sessions")
 	}
 	if sel.Connection != "" && sel.Connection != login.bound.Connection {

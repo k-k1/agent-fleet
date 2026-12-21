@@ -360,9 +360,12 @@ func (agentImpl) RouteHeld(m session.Meta) *agents.RouteRefusal {
 		return nil
 	}
 	if m.Route.Route == routes.RouteChatGPTSubscription {
+		if chatGPTPreviewEnabled() {
+			startChatGPTRead()
+		}
 		chatGPTCurrent.RLock()
 		defer chatGPTCurrent.RUnlock()
-		if chatGPTCurrent.root != loginRoot() || chatGPTCurrent.changed != nil {
+		if chatGPTPreviewEnabled() && (chatGPTCurrent.root != loginRoot() || chatGPTUnconfirmedLocked()) {
 			return nil // A cold or staged state has no confirmed revocation to report.
 		}
 		_, ref := checkChatGPTRouteLocked(*m.Route, m.Model)
