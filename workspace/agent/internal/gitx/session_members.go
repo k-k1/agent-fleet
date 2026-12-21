@@ -188,23 +188,42 @@ func (s DirSessions) Running() []string { return s.RunningExcept(nil) }
 // delete may stop (haltNamed). One that only may run in it (a link onto a folder it uses by
 // another path, say) is not passed: deleting the link would stop it and settle nothing.
 func (s DirSessions) RunningExcept(stop map[string]bool) []string {
+	var out []string
+	for _, m := range s.runningMetas(stop) {
+		out = append(out, session.Display(m))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RunningNames is the session names (not display names) of Running, sorted: what a client matches
+// against its own session list.
+func (s DirSessions) RunningNames() []string {
+	var out []string
+	for _, m := range s.runningMetas(nil) {
+		out = append(out, m.Name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s DirSessions) runningMetas(stop map[string]bool) []session.Meta {
 	member := map[string]bool{}
 	for _, m := range s.members {
 		member[m.Name] = true
 	}
-	var out []string
+	var out []session.Meta
 	for _, m := range s.guarded {
 		if m.Archived {
 			// Archive can detach a child before it exits, and an archived row
 			// cannot be halted by a working-copy delete.
 			if deps.ManagedChildRunning(m.Name) {
-				out = append(out, session.Display(m))
+				out = append(out, m)
 			}
 		} else if !(stop[m.Name] && member[m.Name]) && s.alive(m) {
-			out = append(out, session.Display(m))
+			out = append(out, m)
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 

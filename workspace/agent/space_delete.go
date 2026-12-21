@@ -268,8 +268,9 @@ func moveSpaceToTrash(trash *os.Root, folder string, now time.Time, man *cleanup
 	return nil
 }
 
-// spaceSessionsChanged is the 409 space_sessions_changed body: the usual error, and the names of
-// the sessions the request's expect list left out.
+// spaceSessionsChanged is the 409 body of space_sessions_changed (the names the request's expect
+// list left out) and of a space_sessions_running that names the running sessions: the usual error,
+// and the sessions it is about, so the dialog can list a row its own rule did not.
 type spaceSessionsChanged struct {
 	Error struct {
 		Code     string   `json:"code"`
@@ -311,8 +312,11 @@ func decideDeleteSpace(w http.ResponseWriter, folder, dir string) (end func()) {
 			return nil
 		}
 		if running := sessions.Running(); len(running) > 0 {
-			httpx.WriteErr(w, http.StatusConflict, errCodeSpaceSessionsRunning,
-				fmt.Sprintf("%d session(s) are running in this space (%s); stop them first", len(running), strings.Join(running, ", ")))
+			var body spaceSessionsChanged
+			body.Error.Code = errCodeSpaceSessionsRunning
+			body.Error.Message = fmt.Sprintf("%d session(s) are running in this space (%s); stop them first", len(running), strings.Join(running, ", "))
+			body.Error.Sessions = sessions.RunningNames()
+			httpx.WriteJSON(w, http.StatusConflict, body)
 			return nil
 		}
 		if locked := sessions.Locked(); len(locked) > 0 {

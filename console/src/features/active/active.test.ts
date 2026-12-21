@@ -77,6 +77,15 @@ describe("activeGroups", () => {
   ];
   const spaces: Space[] = [{ folder: "s1", name: "Research", dir: "/home/dev/spaces/s1" }];
 
+  it("groups a running row under the space its process entered, not its stored place", () => {
+    const moved = s("mv", { space: "s1", spaceFromRoot: true, place: { kind: "space", id: "old" } });
+    const groups = activeGroups([moved], repos, spaces, null);
+    expect(groups.map((g) => [g.kind, g.label])).toEqual([["space", "Research"]]);
+    // Without the statement the stored place stands.
+    const plain = activeGroups([{ ...moved, spaceFromRoot: undefined } as Session], repos, spaces, null);
+    expect(plain.map((g) => [g.kind, g.label])).toEqual([["space", "old"]]);
+  });
+
   it("orders repositories, then spaces, then other, and draws no empty group", () => {
     const list = [
       s("home"),

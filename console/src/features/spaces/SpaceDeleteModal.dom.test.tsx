@@ -85,6 +85,86 @@ describe("SpaceDeleteModal", () => {
     expect(deleteSpace).toHaveBeenLastCalledWith("c", "o", expect.arrayContaining(["aishow1", "shhide1", "shnew01"]));
   });
 
+  it("adds a running session the refusal names and the dialog did not list", async () => {
+    const dir = "/home/dev/spaces/c";
+    const owner = spacesOwner();
+    useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });
+    // The row's process root moved to space b, so the dialog dropped it as stale; the Agent's guard
+    // resolves Dir and still holds it.
+    const stale = { name: "airun01", title: "runner", kind: "claude", alive: true, dir: "/home/dev/links/current", space: "b", spaceFromRoot: true, place: { kind: "space", id: "c" } } as Session;
+    useSessionsStore.setState({ sessions: [{ name: "aishow1", kind: "claude", dir } as Session, stale] });
+    const reread = vi.fn(async () => true);
+    useSessionsStore.setState({ reread });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <SpaceDeleteModal folder="c" label="c" owner={owner} onClose={() => {}} />
+        </ToastProvider>,
+      );
+    });
+    deleteSpace.mockResolvedValueOnce({
+      error: { code: "space_sessions_running", message: "x", sessions: ["airun01"] },
+    });
+    await click(t("pj.space_delete_do"));
+    expect(deleteSpace).toHaveBeenLastCalledWith("c", owner, ["aishow1"]);
+    expect(reread).toHaveBeenCalled();
+    // The running row is part of the space as shown now: the button waits for a second look, and
+    // then the running row blocks it.
+    expect(button(t("pj.space_delete_do"))?.disabled).toBe(true);
+    await click(t("pj.space_delete_review"));
+    expect(document.body.textContent).toContain(t("pj.space_delete_running", { names: "runner" }));
+    expect(button(t("pj.space_delete_do"))?.disabled).toBe(true);
+  });
+
+  it("keeps the plain refusal for a running answer that names nothing new", async () => {
+    const dir = "/home/dev/spaces/c";
+    const owner = spacesOwner();
+    useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });
+    useSessionsStore.setState({ sessions: [{ name: "aishow1", kind: "claude", dir } as Session] });
+    const reread = vi.fn(async () => true);
+    useSessionsStore.setState({ reread });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <SpaceDeleteModal folder="c" label="c" owner={owner} onClose={() => {}} />
+        </ToastProvider>,
+      );
+    });
+    deleteSpace.mockResolvedValueOnce({ error: { code: "space_sessions_running", message: "x" } });
+    await click(t("pj.space_delete_do"));
+    expect(reread).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(t("pj.space_delete_running_error"));
+  });
+
+  it("keeps the plain refusal for a running answer naming only sessions the dialog listed", async () => {
+    const dir = "/home/dev/spaces/c";
+    const owner = spacesOwner();
+    useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });
+    useSessionsStore.setState({ sessions: [{ name: "aishow1", kind: "claude", dir } as Session] });
+    const reread = vi.fn(async () => true);
+    useSessionsStore.setState({ reread });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <SpaceDeleteModal folder="c" label="c" owner={owner} onClose={() => {}} />
+        </ToastProvider>,
+      );
+    });
+    deleteSpace.mockResolvedValueOnce({ error: { code: "space_sessions_running", message: "x", sessions: ["aishow1"] } });
+    await click(t("pj.space_delete_do"));
+    expect(reread).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(t("pj.space_delete_running_error"));
+  });
+
   it("asks for another read, not another delete, when the list could not be read again", async () => {
     const dir = "/home/dev/spaces/c";
     const owner = spacesOwner();
