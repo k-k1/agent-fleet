@@ -332,8 +332,15 @@ const v2PageSize = 200
 
 // messages reads a whole conversation, oldest first.
 func (t apiTarget) messages(ses string) ([]v2Msg, error) {
+	msgs, _, err := t.messagesRead(ses)
+	return msgs, err
+}
+
+// messagesRead is messages with whether the store left a row out (v2Conv.Skipped); the daemon
+// answers whole or with an error.
+func (t apiTarget) messagesRead(ses string) ([]v2Msg, bool, error) {
 	if t.offline {
-		return storeMessages(ses)
+		return storeRead(ses)
 	}
 	var all []v2Msg
 	path := sessionPath(ses) + "/message?order=asc&limit=" + fmt.Sprint(v2PageSize)
@@ -345,7 +352,7 @@ func (t apiTarget) messages(ses string) ([]v2Msg, error) {
 			} `json:"cursor"`
 		}
 		if err := t.get(path, &w); err != nil {
-			return all, err
+			return all, false, err
 		}
 		all = append(all, w.Data...)
 		if len(w.Data) < v2PageSize || w.Cursor.Next == "" {
@@ -353,7 +360,7 @@ func (t apiTarget) messages(ses string) ([]v2Msg, error) {
 		}
 		path = sessionPath(ses) + "/message?limit=" + fmt.Sprint(v2PageSize) + "&cursor=" + url.QueryEscape(w.Cursor.Next)
 	}
-	return all, nil
+	return all, false, nil
 }
 
 // v2ActiveTTL keeps the session list's several readers (one per opencode session, every poll)
@@ -579,6 +586,9 @@ func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 // fail — it is read from the store, under the slot's recorded id only: a conversation the daemon
 // found by directory can be another session's.
 //
+// A store that left out a row it could not decode is not taken either: it lacks that row's spend,
+// and its turns are numbered without it.
+//
 // Nothing else is taken from the store, so that the two are never compared or mixed. Where the
 // daemon served a part (later pages, or all but a subagent), that part stands: the store can hold
 // less of it, and turns recorded so far can have been numbered without that subagent, which the
@@ -597,6 +607,9 @@ func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	if none && id != "" {
 		var st v2Conv
 		st, serr = storeConversation(id)
+		if serr == nil && st.Skipped {
+			serr = errStoreSkipped
+		}
 		if serr == nil && !st.Partial {
 			if stored, _ := usageOfConv(st, nil, m); len(stored) > 0 {
 				return stored, true

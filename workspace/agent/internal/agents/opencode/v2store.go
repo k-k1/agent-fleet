@@ -28,6 +28,9 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
+// errStoreSkipped is why a settle did not take a store reading (settleUsageV2).
+var errStoreSkipped = errors.New("opencode store: a row could not be decoded")
+
 var errV2Offline = errors.New("opencode api: reading from the store, no daemon")
 
 // daemonGone: err is a failure to reach the daemon, or a connection cut while its answer was being
@@ -65,6 +68,11 @@ type v2Conv struct {
 	// subagent's record or messages, with an error. Only a settle looks at them (settleUsageV2): it
 	// reads the store for the first and logs the second.
 	Unread, KidUnread bool
+	// Skipped: the store left out a message or part row it could not decode. Unlike Partial it
+	// does not hide the reading from a reader that shows it, and an ordinary pass may account it
+	// (a row that never decodes would otherwise block a standalone session's usage for good); a
+	// settle does not take the store's reading on it (settleUsageV2).
+	Skipped bool
 }
 
 // readConv reads info's messages and its subagents' through t. Only an unreachable daemon is an
@@ -72,9 +80,11 @@ type v2Conv struct {
 func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	c := v2Conv{T: t, Info: info}
 	var err error
-	if c.Msgs, err = t.messages(info.ID); daemonGone(err) {
+	var skipped bool
+	if c.Msgs, skipped, err = t.messagesRead(info.ID); daemonGone(err) {
 		return c, err
 	}
+	c.Skipped = skipped
 	c.Partial = t.offline && err != nil
 	c.Unread = !t.offline && err != nil
 	children := v2Children(c.Msgs)
@@ -97,10 +107,11 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		// A child whose record is gone is not a failed read: it stays gone.
 		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		c.KidUnread = c.KidUnread || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
-		cm, err := t.messages(child)
+		cm, skipped, err := t.messagesRead(child)
 		if daemonGone(err) {
 			return c, err
 		}
+		c.Skipped = c.Skipped || skipped
 		c.Partial = c.Partial || (t.offline && err != nil)
 		c.KidUnread = c.KidUnread || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		if err != nil && len(cm) == 0 {
@@ -208,33 +219,43 @@ func storeSession(m session.Meta) (*v2SessionInfo, error) {
 
 // storeMessages reads a whole conversation, oldest first, as the API returns it.
 func storeMessages(ses string) ([]v2Msg, error) {
+	msgs, _, err := storeRead(ses)
+	return msgs, err
+}
+
+// storeRead is storeMessages with whether it left a row out because it could not decode it. Such a
+// row costs only itself to a reader that shows the conversation; a reader that accounts it has to
+// know the reading lacks something (v2Conv.Skipped).
+func storeRead(ses string) (msgs []v2Msg, skipped bool, err error) {
 	db, err := openV2Store()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer db.Close()
 	// One read transaction, so a write between the two queries cannot show a part twice or not at
 	// all while opencode moves a message's inline content into rows.
 	tx, err := db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	parts, partsErr := storeParts(tx, ses)
+	parts, partsSkipped, partsErr := storeParts(tx, ses)
+	skipped = partsSkipped
 	rows, err := tx.Query(`SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY seq`, ses)
 	if err != nil {
-		return nil, err
+		return nil, skipped, err
 	}
 	defer rows.Close()
 	var out []v2Msg
 	for rows.Next() {
 		var id, typ, data string
 		if err := rows.Scan(&id, &typ, &data); err != nil {
-			return out, err
+			return out, skipped, err
 		}
 		var msg v2Msg
 		if json.Unmarshal([]byte(data), &msg) != nil {
-			continue // a payload this reader does not parse is skipped, not a reason to show nothing
+			skipped = true // not a reason to show nothing, but a reason not to account the rest
+			continue
 		}
 		msg.ID, msg.Type = id, typ
 		if typ == "assistant" {
@@ -243,37 +264,38 @@ func storeMessages(ses string) ([]v2Msg, error) {
 		out = append(out, msg)
 	}
 	if err := rows.Err(); err != nil {
-		return out, err
+		return out, skipped, err
 	}
-	return out, partsErr
+	return out, skipped, partsErr
 }
 
 // storeParts is the conversation's session_part rows as content, by message id, in one query: the
 // pollers read long conversations. A store without the table (an opencode that keeps content
-// inline) has none. A row that does not parse is left out.
-func storeParts(tx *sql.Tx, ses string) (map[string][]v2Content, error) {
+// inline) has none. A row that does not parse is left out, and skipped says so.
+func storeParts(tx *sql.Tx, ses string) (out map[string][]v2Content, skipped bool, err error) {
 	var n int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_part'`).Scan(&n); err != nil || n == 0 {
-		return nil, err
+		return nil, false, err
 	}
 	rows, err := tx.Query(`SELECT message_id, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal`, ses)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
-	out := map[string][]v2Content{}
+	out = map[string][]v2Content{}
 	for rows.Next() {
 		var id, data string
 		if err := rows.Scan(&id, &data); err != nil {
-			return out, err
+			return out, skipped, err
 		}
 		var c v2Content
 		if json.Unmarshal([]byte(data), &c) != nil {
+			skipped = true
 			continue
 		}
 		out[id] = append(out[id], c)
 	}
-	return out, rows.Err()
+	return out, skipped, rows.Err()
 }
 
 // joinContent is a message's content from its rows and what is still inline: the rows first, then
