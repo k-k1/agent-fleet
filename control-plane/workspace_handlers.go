@@ -1171,6 +1171,10 @@ type sessionWire struct {
 	// ("auth_expired": the Claude login has expired). The Console toasts it once, on seeing the
 	// state move from pending to failed. No DB-mirror column, like the state.
 	InitialPromptReason string `json:"initialPromptReason,omitempty"`
+	// InitialPromptDetail narrows the reason ("model_load_failed" under "prompt_left_in_box":
+	// the held text stayed because Copilot's model load failed). Dropped here, the Console falls
+	// back to the reason's own line. No DB-mirror column, like the reason.
+	InitialPromptDetail string `json:"initialPromptDetail,omitempty"`
 	// Moving / MovedTo: the session this one is being moved to, or was moved to (ADR 0115
 	// decision 11.7). Dropped here, a moved source's row cannot say where the conversation
 	// went or offer "resume here anyway", and a pending move offers neither retry nor cancel.

@@ -1275,8 +1275,10 @@ func TestLostFirstPromptIsReportedAndDeliverable(t *testing.T) {
 func TestTerminalRedeliveryNeedsEvidence(t *testing.T) {
 	moveRunEnv(t, "mvtdl-unused")
 	target := "mvtdl"
+	// A failure's reason and detail from the earlier attempt must not outlive the redelivery.
 	session.WriteMeta(session.Meta{Name: target, Dir: t.TempDir(), Kind: session.KindCodex,
-		InitialPromptState: session.InitialPromptUnknown})
+		InitialPromptState: session.InitialPromptFailed, InitialPromptReason: "prompt_left_in_box",
+		InitialPromptDetail: session.InitialPromptDetailModelLoadFailed})
 	if err := moveDeliveries.Write(target, moveDelivery{Source: "gone", File: "/f", Prompt: "read /f"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1322,6 +1324,9 @@ func TestTerminalRedeliveryNeedsEvidence(t *testing.T) {
 	}
 	if p := <-typed; p != "read /f" {
 		t.Fatalf("typed %q", p)
+	}
+	if m := mustMeta(t, target); m.InitialPromptReason != "" || m.InitialPromptDetail != "" {
+		t.Errorf("reason/detail = %q/%q while pending, want both dropped", m.InitialPromptReason, m.InitialPromptDetail)
 	}
 	outcome <- session.InitialPromptUnknown // typed, no turn seen
 	if st := settled(); st != session.InitialPromptUnknown {

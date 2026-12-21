@@ -128,6 +128,7 @@ var sessionWireBinding = map[string]string{
 	"Studio":               "studio",
 	"InitialPromptState":   "initialPromptState",
 	"InitialPromptReason":  "initialPromptReason",
+	"InitialPromptDetail":  "initialPromptDetail",
 	"Moving":               "moving",
 	"QueueSuccessor":       "queueSuccessor",
 	"QueueReplaces":        "queueReplaces",
@@ -214,7 +215,7 @@ func sessionContractFamily() contractFamily {
 			"currentBranch", "branchDrift", "worktree", "exitReason", "exitCode", "exitSignal",
 			"carried", "handoffPending", "locked", "keepAwakeUntil", "stopAfterTurnAt",
 			"spendCapUsd", "spendCapHitAt", "originSession", "origin", "scheduleId", "queueCategoryId", "lastSay", "lastAnswerAt", "lastAnswerModel", "selectedModel", "tokenSpends", "pr", "ports", "links", "generatedImages", "generatedImagesPath",
-			"studio", "initialPromptState", "initialPromptReason", "moving", "movedTo", "retired", "queueReplaces", "queueSuccessor", "inboxOrigin", "inputNotDelivered"),
+			"studio", "initialPromptState", "initialPromptReason", "initialPromptDetail", "moving", "movedTo", "retired", "queueReplaces", "queueSuccessor", "inboxOrigin", "inputNotDelivered"),
 		tsOnly: consoleOnlyExempt,
 		goOnly: goOnlyExempt,
 	}
