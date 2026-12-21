@@ -304,6 +304,14 @@ describe("reading packages from disk", () => {
     expect(byName["infer-mixed"].files.map((f: { label: string }) => f.label).sort()).toEqual(["LICENSE", "LICENSE-DATA"]);
   });
 
+  it("does not infer an id for an undeclared package that ships no licence file", () => {
+    // `[].every(...)` is true: without the explicit non-empty check, no files would read as "all MIT".
+    const dirs = [make("infer-none", {}, {}), make("infer-notice-only", {}, { NOTICE: "Thanks to Third Party.\n" })];
+    for (const p of lic.readPackages(dirs)) {
+      expect(p).toMatchObject({ license: "UNKNOWN", class: "review", noText: true });
+    }
+  });
+
   it("falls back to the entry file's header when the licence files carry no copyright line", () => {
     const apache = "Apache License\nVersion 2.0, January 2004\n\nTERMS AND CONDITIONS\n";
     const purify = make("purify-like", { license: "(MPL-2.0 OR Apache-2.0)", module: "./dist/p.mjs", author: "Someone <a@b.c>" }, {
