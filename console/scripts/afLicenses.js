@@ -14,13 +14,15 @@
 //     and Vite merges the stylesheet, so the chunk and the CSS asset name nothing),
 //   - emitted assets' `originalFileNames` (fonts referenced from CSS), which are relative to the
 //     project root and must be resolved before they name a package directory.
-// Two more places, because Vite hides a package from all three:
+// Vite also hides packages from all three when it processes these inputs:
 //   - a `?worker` entry is bundled by a separate worker build, and the main build re-emits it as an
 //     asset that names no module. The worker build runs `worker.plugins`, so the plugin has a second
 //     half (`workerPlugin()`) that reports the worker build's packages to the main one; vite.config.js
 //     wires it, so a new `?worker` import needs nothing else.
 //   - a font or image under `assetsInlineLimit` (4 kB) is inlined into the CSS as a data URI and is
 //     neither a module nor an asset, so the `url()` references of the stylesheets are read too.
+//   - CSS `@import` files are merged into the importing stylesheet. The PostCSS companion reports
+//     their resolved paths before the bundler loses them.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -576,8 +578,8 @@ export function stylesheetPackageFiles(id, root) {
 /**
  * @param {{components?: Parameters<typeof readPackages>[1]}} [opts] `components`: parts of a package
  *   that the build copies into dist/ outside the bundle graph, with their own licence file.
- * @returns a Vite plugin with an extra `workerPlugin()`: put it in `worker.plugins` (a function there,
- *   `() => [licenses.workerPlugin()]`) so the packages only a `?worker` entry imports are listed too.
+ * @returns a Vite plugin with companions for `worker.plugins` and `css.postcss.plugins`, which
+ *   report packages used by worker bundles and CSS `@import` respectively.
  */
 export function afThirdPartyLicenses(opts = {}) {
   let root = process.cwd();
@@ -591,18 +593,23 @@ export function afThirdPartyLicenses(opts = {}) {
   // `new Worker(new URL(...))` worker is not a module id of the main build, so nothing here can tell
   // a removed worker from one that is merely cached.
   const workers = new Map();
+  const cssImports = new Map();
   const collect = (ctx, bundle, dirs) => {
     const add = (file) => {
       const d = packageDirOf(file);
       if (d) dirs.add(d);
+    };
+    const addStylesheet = (id) => {
+      for (const f of stylesheetPackageFiles(id, root)) add(f);
+      for (const f of cssImports.get(id) ?? []) add(f);
     };
     for (const item of Object.values(bundle)) {
       if (item.type === "chunk") {
         for (const [id, mod] of Object.entries(item.modules ?? {})) {
           if (id.startsWith("\0") || mod.renderedLength <= 0) continue;
           add(id);
-          // A used `?inline` stylesheet is a JS string; its url()s were inlined into it.
-          if (resolvesUrls(id)) for (const f of stylesheetPackageFiles(id, root)) add(f);
+          // A used `?inline` stylesheet ships its resolved imports and inlined URLs as a JS string.
+          if (resolvesUrls(id)) addStylesheet(id);
         }
       } else {
         // Relative to the project root; a bare "node_modules/x/y" does not match "/node_modules/".
@@ -612,7 +619,7 @@ export function afThirdPartyLicenses(opts = {}) {
     for (const id of ctx.getModuleIds()) {
       if (id.startsWith("\0") || !isStylesheet(id)) continue;
       add(id);
-      for (const f of stylesheetPackageFiles(id, root)) add(f);
+      addStylesheet(id);
     }
   };
   const track = {
@@ -624,6 +631,21 @@ export function afThirdPartyLicenses(opts = {}) {
   return {
     name: "af-third-party-licenses",
     ...track,
+    postcssPlugin() {
+      return {
+        postcssPlugin: "af-css-import-licenses",
+        OnceExit(_css, { result }) {
+          // Vite inlines CSS imports before bundling. These messages retain the actual resolved
+          // paths, including nested imports. Key them by stylesheet ID so unused ?inline
+          // modules can be ignored and a retransform replaces its previous dependencies.
+          const files = result.messages
+            .filter((m) => m.type === "dependency" && m.plugin === "postcss-import")
+            .map((m) => m.file);
+          if (files.length) cssImports.set(result.opts.from, files);
+          else cssImports.delete(result.opts.from);
+        },
+      };
+    },
     /** The half for `worker.plugins`: reports a worker build's packages, writes nothing. */
     workerPlugin() {
       return {
