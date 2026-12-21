@@ -398,15 +398,16 @@ git -C <残したクローン> diff --cached -- . ':!control-plane/internal/agen
    設定画面からインストールできるようになったのは有効化後でした。
    [共通 ACP の変更](https://github.com/k-k1/agent-fleet/pull/6645) · [Grok の有効化](https://github.com/k-k1/agent-fleet/pull/6683) · [Grok の設定画面からのインストール](https://github.com/k-k1/agent-fleet/pull/6708)
 4. **次の版上げでも同じ検証を回せるようにする。** §20.5 に沿って配布物、contract ワークフロー、
-   リリース監視をつなぎます。再現性のあるテストと実機確認は結果を個別に確認できるようにし、
-   必要な確認を通った版だけを検証済みとして記録します。lean Workspace に CLI が残る場合は、イメージの
+   リリース監視をつなぎます。テスト用の資格情報をどう供給するかに応じて自動実行か手動実行かを選びます。
+   再現性のあるテストと実機確認は結果を個別に確認できるようにし、必要な確認を通った版を版上げ
+   ワークフローに渡すために記録します。lean Workspace に CLI が残る場合は、イメージの
    ピンが変わったときに導入済みの CLI がどうなるかを確認します。初回導入と導入済みの版の更新は
    別の経路です。先送りした確認はレビューで追える場所に記録します。
    [Grok の contract ワークフロー](../../.github/workflows/grok-contract.yml) · [導入済みの版の更新 Issue](https://github.com/k-k1/agent-fleet/issues/6712)
 
-pi にはこの流れを ADR 0136 のマネージド用 JSONL RPC に適用します。P1 で種別を公開する前に、
-P0 で候補版の `agent_settled` と abort の順序、`auth.json` の更新と ChatGPT サインイン・OpenAI API
-キーの分離、コンパクションをまたぐネイティブ JSONL の使用量を測ります。P1 では同じ作業コピーの
+pi にはこの流れをマネージド用 JSONL RPC に適用します。P1 で種別を公開する前に P0 で候補版を測ります。
+項目には `agent_settled` と abort の順序、`auth.json` の更新、ChatGPT サインインと OpenAI API キーの
+分離、コンパクションをまたぐネイティブ JSONL の使用量が含まれます。P1 では同じ作業コピーの
 2 セッションから呼んだ af MCP がそれぞれのセッションに帰属することを確かめます。
-contract ではターン送信と合わせ、配布する CLI と実際のサインイン経路も確認します。
-[ADR 0136](../decisions/0136-pi-agent-kind.ja.md) · [pi の P0](https://github.com/k-k1/agent-fleet/issues/4140)
+contract では配布する CLI、サインイン、ターン送信を確認し、ピンを更新するたびに資格情報の環境変数も確認します。
+[ADR 0136 の各段階の条件](../decisions/0136-pi-agent-kind.ja.md#段階) · [pi の P0](https://github.com/k-k1/agent-fleet/issues/4140)

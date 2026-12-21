@@ -445,17 +445,19 @@ git -C <kept clone> diff --cached -- . ':!control-plane/internal/agentkinds/cata
    Settings action arrived afterward.
    [Shared ACP change](https://github.com/k-k1/agent-fleet/pull/6645) · [Grok activation](https://github.com/k-k1/agent-fleet/pull/6683) · [Grok Settings install](https://github.com/k-k1/agent-fleet/pull/6708)
 4. **Make the next version bump repeat the same checks.** Wire the artifact, the contract
-   workflow and the release watcher through §20.5. Keep deterministic and live results
-   separately visible, and advance the tested version only when its required checks pass.
+   workflow and the release watcher through §20.5. Choose automatic or manual dispatch
+   based on how the test credential is supplied. Keep deterministic and live results
+   separately visible, and record the tested version for the pin-bump workflow once its
+   required checks pass.
    For a CLI that persists in a lean Workspace, establish what happens to the installed copy
    when the image pin changes. Initial install and upgrading an existing copy are distinct
    paths. Record any deferred check where the reviewer can see it.
    [Grok contract workflow](../../.github/workflows/grok-contract.yml) · [Installed-copy update follow-up](https://github.com/k-k1/agent-fleet/issues/6712)
 
-For pi, apply this sequence to the Managed JSONL RPC contract in ADR 0136. P0 measures
-the candidate pin before P1 exposes the kind. The probes cover `agent_settled` and abort
-ordering, `auth.json` refresh and the boundary between ChatGPT sign-in and the OpenAI API
-key, and native JSONL usage across compaction. In P1, verify that two sessions in one
-working copy each attribute af MCP calls to their own session. Include the packaged CLI
-and the actual sign-in path in the contract alongside turn delivery.
-[ADR 0136](../decisions/0136-pi-agent-kind.md) · [pi P0](https://github.com/k-k1/agent-fleet/issues/4140)
+For pi, apply this sequence to the Managed JSONL RPC contract. P0 measures the candidate
+pin before P1 exposes the kind. Examples include `agent_settled` and abort ordering,
+`auth.json` refresh, credential isolation between ChatGPT sign-in and the OpenAI API key,
+and native JSONL usage across compaction. In P1, verify that two sessions in one working
+copy each attribute af MCP calls to their own session. The contract covers the packaged
+CLI, sign-in and turn delivery, and checks the credential environment on each pin bump.
+[Full phase criteria in ADR 0136](../decisions/0136-pi-agent-kind.md#phases) · [pi P0](https://github.com/k-k1/agent-fleet/issues/4140)
