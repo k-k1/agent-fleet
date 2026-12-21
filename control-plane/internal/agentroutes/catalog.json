@@ -370,7 +370,8 @@
     {
       "kind": "pi",
       "routes": [
-        "gemini-api"
+        "gemini-api",
+        "openai-api"
       ],
       "fixed": []
     },

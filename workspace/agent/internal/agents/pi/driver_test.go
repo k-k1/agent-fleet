@@ -19,8 +19,18 @@ import (
 
 func managedPiFixture(t *testing.T) (driver, session.Meta) {
 	t.Helper()
+	return memberAPIFixture(t, geminiAPI)
+}
+
+func memberAPIFixture(t *testing.T, route memberAPIRoute) (driver, session.Meta) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(previewEnv, "1")
+	p, ok := apiPreviewFor(string(route))
+	if !ok {
+		t.Fatal("route has no Pi preview")
+	}
+	t.Setenv(p.flag, "1")
+	_, variable := route.provider()
 	if _, err := os.Stat("/usr/bin/python3"); err != nil {
 		t.Skip("Python 3 is required for the stdio fixture")
 	}
@@ -28,12 +38,12 @@ func managedPiFixture(t *testing.T) (driver, session.Meta) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data.Opencode = map[string]string{"GEMINI_API_KEY": "gemini-test-fixture"}
+	data.Opencode = map[string]string{variable: string(route) + "-test-fixture"}
 	if err := data.Save(); err != nil {
 		t.Fatal(err)
 	}
-	m := session.Meta{Name: "pi-test", Dir: t.TempDir(), Kind: session.KindPi, Driver: session.DriverManaged, Model: geminiModel}
-	bound, refusal := (agentImpl{}).BindRoute(agents.RouteSelection{Route: routes.RouteGeminiAPI})
+	m := session.Meta{Name: "pi-test", Dir: t.TempDir(), Kind: session.KindPi, Driver: session.DriverManaged, Model: p.model}
+	bound, refusal := (agentImpl{}).BindRoute(agents.RouteSelection{Route: string(route)})
 	if refusal != nil {
 		t.Fatal(refusal)
 	}
@@ -67,8 +77,24 @@ func waitForPiTurn(t *testing.T, h agents.ThreadHandle, want agents.TurnState) {
 	}
 }
 
-func TestManagedGeminiTurnAndResume(t *testing.T) {
-	d, m := managedPiFixture(t)
+func TestManagedPiMemberAPITurnAndResume(t *testing.T) {
+	for _, route := range []memberAPIRoute{geminiAPI, openAIAPI} {
+		t.Run(string(route), func(t *testing.T) { testManagedPiMemberAPITurnAndResume(t, route) })
+	}
+}
+
+func testManagedPiMemberAPITurnAndResume(t *testing.T, route memberAPIRoute) {
+	t.Helper()
+	d, m := memberAPIFixture(t, route)
+	if route == openAIAPI {
+		if err := os.MkdirAll(loginRoot(), 0700); err != nil {
+			t.Fatal(err)
+		}
+		const registered = `{"openai":{"type":"oauth","clientId":"fixture-registration","access":"fixture-access","refresh":"fixture-refresh","expires":1,"scopes":["chatgpt.tokens.use.direct"]}}`
+		if err := os.WriteFile(filepath.Join(loginRoot(), "auth.json"), []byte(registered), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	turn := func(message string) {
 		t.Helper()
 		h, err := d.Resume(m)
@@ -97,16 +123,27 @@ func TestManagedGeminiTurnAndResume(t *testing.T) {
 		t.Fatalf("unexpected resumed history: %+v", history.Turns)
 	}
 	usage := (agentImpl{}).UsageTurns(m)
-	if len(usage) != 6 || usage[1].Route != routes.RouteGeminiAPI ||
+	if len(usage) != 6 || usage[1].Route != m.Route.Route ||
 		usage[1].Connection != m.Route.Connection || usage[1].OutTok != 3 {
-		t.Fatalf("incorrect usage for the bound Gemini route: %+v", usage)
+		t.Fatalf("incorrect usage for the bound API route: %+v", usage)
 	}
 	dropHandle(m.Name)
 	data, err := secrets.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	data.Opencode["GEMINI_API_KEY"] = "gemini-replacement-fixture"
+	_, variable := route.provider()
+	delete(data.Opencode, variable)
+	if err := data.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Resume(m); err == nil {
+		t.Fatal("Pi resumed the API conversation without its key")
+	}
+	if _, ref := (agentImpl{}).BindRoute(agents.RouteSelection{Route: string(route)}); ref == nil {
+		t.Fatal("Pi bound a fresh session without the selected API key")
+	}
+	data.Opencode[variable] = "replacement-fixture"
 	if err := data.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +460,7 @@ func TestPiRejectsRotatedKeyAndKeepsPendingInput(t *testing.T) {
 				t.Fatalf("unexpected history or pending input: %+v", history)
 			}
 			dropHandle(m.Name)
-			setKey("gemini-test-fixture")
+			setKey("gemini-api-test-fixture")
 			handle, err = d.Resume(m)
 			if err != nil {
 				t.Fatal(err)
@@ -439,8 +476,9 @@ func TestPiRejectsRotatedKeyAndKeepsPendingInput(t *testing.T) {
 
 func TestPiPreviewRequiresOptIn(t *testing.T) {
 	t.Setenv(previewEnv, "")
+	t.Setenv(openAIAPIPreviewEnv, "")
 	a := agentImpl{}
-	if len(a.Routes()) != 1 || len(a.OfferedRoutes()) != 0 || len(a.ListModels(agents.ModelQuery{}).Models) != 0 {
+	if len(a.Routes()) != 2 || len(a.OfferedRoutes()) != 0 || len(a.ListModels(agents.ModelQuery{}).Models) != 0 {
 		t.Fatal("the declared route was offered outside the preview")
 	}
 	sel := agents.RouteSelection{Route: routes.RouteGeminiAPI}
@@ -451,8 +489,13 @@ func TestPiPreviewRequiresOptIn(t *testing.T) {
 		t.Fatal("binding a disabled preview succeeded")
 	}
 	t.Setenv(previewEnv, "1")
-	if len(a.OfferedRoutes()) != 1 {
-		t.Fatal("the route is missing from the preview catalog")
+	if offered := a.OfferedRoutes(); len(offered) != 1 || offered[0] != routes.RouteGeminiAPI {
+		t.Fatalf("the Gemini preview offered %v", offered)
+	}
+	t.Setenv(previewEnv, "")
+	t.Setenv(openAIAPIPreviewEnv, "1")
+	if offered := a.OfferedRoutes(); len(offered) != 1 || offered[0] != routes.RouteOpenAIAPI {
+		t.Fatalf("the OpenAI API preview offered %v", offered)
 	}
 }
 
@@ -492,8 +535,11 @@ from pathlib import Path
 
 args = sys.argv
 assert "--no-tools" in args
-assert os.environ["GEMINI_API_KEY"] == "gemini-test-fixture"
-assert "OPENAI_API_KEY" not in os.environ
+provider, model = args[args.index("--model") + 1].split("/", 1)
+selected = {"google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}[provider]
+assert os.environ[selected] == {"google": "gemini-api-test-fixture", "openai": "openai-api-test-fixture"}[provider]
+assert not ({"OPENAI_API_KEY", "GEMINI_API_KEY"} - {selected}) & os.environ.keys()
+assert not (Path(os.environ["PI_CODING_AGENT_DIR"]) / "auth.json").exists()
 session_path = Path(args[args.index("--session") + 1]) if "--session" in args else Path(args[args.index("--session-dir") + 1]) / "fixture.jsonl"
 if "--session" in args:
     assert session_path.is_file()
@@ -511,7 +557,7 @@ for line in sys.stdin:
     typ = req["type"]
     reply = {"type": "response", "command": typ, "id": req["id"], "success": True}
     if typ == "get_state":
-        reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": "google", "id": "gemini-4-hydrogen"}}
+        reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": provider, "id": model}}
         emit(reply)
     elif typ == "prompt":
         if req["message"] == "lose reply":
@@ -526,7 +572,7 @@ for line in sys.stdin:
             if count == 0:
                 print(json.dumps({"type": "session", "id": session_id}), file=out)
             print(json.dumps({"type": "message", "id": f"user-{count}", "message": {"role": "user", "content": req["message"]}}), file=out)
-            print(json.dumps({"type": "message", "id": f"assistant-{count}", "message": {"role": "assistant", "content": [{"type": "text", "text": "fixture reply"}], "provider": "google", "model": "gemini-4-hydrogen", "usage": {"input": 12, "output": 3}}}), file=out)
+            print(json.dumps({"type": "message", "id": f"assistant-{count}", "message": {"role": "assistant", "content": [{"type": "text", "text": "fixture reply"}], "provider": provider, "model": model, "usage": {"input": 12, "output": 3}}}), file=out)
         if req["message"] == "record then lose reply":
             sys.exit(0)
         reply["data"] = {"disposition": "started"}

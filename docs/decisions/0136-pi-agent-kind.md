@@ -217,6 +217,10 @@ for the same account too. [OpenAI's registration model](https://developers.opena
 
 The Managed Gemini candidate is available only in a test Workspace whose Agent starts with
 `AF_PI_GEMINI_PREVIEW=1`. The live turn, ledger and no-key check in #6763 gate public availability.
+The OpenAI API candidate is available in a test Workspace with
+`AF_PI_OPENAI_API_PREVIEW=1` and lists GPT-6 Luna from the pinned RPC contract. Its account
+entitlement, model response and ledger attribution require the live check in #4141. The separate
+`AF_PI_CHATGPT_PREVIEW=1` enables the ChatGPT connection flow.
 
 Before rolling a preview Workspace back to an Agent without durable Pi cancellation, quiesce
 Pi and finish its pending removals on the current Agent, including any held by a restorable trash
@@ -339,8 +343,8 @@ URL emitted by `pi auth login openai --no-browser`. The pinned pi accepts the
 callback on `127.0.0.1:1455` and supports returning the browser's final redirect
 URL to the waiting process. The Agent drives that flow with the callback kept in
 the member's Workspace. Decision 6's API keys are member keys. Connection status
-comes from `pi auth check --provider openai --json` on the
-login file. Login and status routes are relayed by the Control Plane like codex's (`restLogin`). The login file and
+comes from `pi auth check --provider openai --json --no-refresh` on the durable login file.
+Reading this card does not refresh the OAuth token. Login and status routes are relayed by the Control Plane like codex's (`restLogin`). The login file and
 every session agent directory are added to the file browser's denylist. Whether the ChatGPT route is offered on a
 multi-member deployment was open question 1; the owner's answer is yes, on every deployment, each member signing in
 with their own account (it is individual use: the login is the member's and never leaves their Workspace, exactly as

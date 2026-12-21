@@ -64,7 +64,7 @@ type threadHandle struct {
 
 func (d driver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 	if m.Kind != session.KindPi || m.Route == nil || m.Route.Connection == "" {
-		return nil, errors.New("Pi requires a bound Gemini API route")
+		return nil, errors.New("Pi requires a bound API route")
 	}
 	if !session.DirExists(m.CWD()) {
 		return nil, agents.DirGoneErr(m.CWD())
@@ -567,13 +567,18 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 	lock, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return secrets.Inspect(lock, func(data *secrets.Data) error {
-		key, err := keyFromStore(data, child.route)
+		p, _ := apiPreviewFor(child.route.Route)
+		if !p.enabled() {
+			h.revokeLocked()
+			return errors.New("The selected Pi API preview is disabled on this workspace")
+		}
+		key, err := p.keyFromStore(data, child.route)
 		if err == nil {
 			_, err = key.bind(h.meta.Model, false)
 		}
-		if err != nil || !previewEnabled() {
+		if err != nil {
 			h.revokeLocked()
-			return errors.New("Pi's bound Gemini key is no longer available")
+			return errors.New("Pi's bound API key is no longer available")
 		}
 		if err := lock.Err(); err != nil {
 			return err

@@ -650,7 +650,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
     cssClass: "pi",
     launchHintKey: "agent.launch_hint.pi",
     launchSuffix: "-pi",
-    routeModelPrefix: { "gemini-api": "google/" },
+    routeModelPrefix: { "gemini-api": "google/", "openai-api": "openai/" },
     planCycleKey: "",
     planEnterCmd: "",
     defaultModeLabel: "",
