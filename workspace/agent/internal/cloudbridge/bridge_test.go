@@ -179,3 +179,39 @@ func TestHostsRideTheListAndItsCache(t *testing.T) {
 		t.Fatalf("the cache of an answer without hosts has hosts: %s", p.Hosts)
 	}
 }
+
+// A rollback to a Control Plane that predates the bridge version keeps the last versioned
+// profiles (ErrOlderCP) but not the extra data a newer one wrote: it is dropped from the answer and
+// from the cache, so neither this pull nor a later offline one lists what that CP may have deleted.
+func TestAnOlderCPDoesNotRevivePastHosts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_CP_INTERNAL_URL", "")
+	var sawHeader string
+	body, versioned := `{"profiles":[{"name":"prod"}],"hosts":[{"alias":"web"}]}`, true
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawHeader = r.Header.Get("X-Test-Hosts")
+		if versioned {
+			w.Header().Set("X-Test-Version", "2")
+		}
+		w.Write([]byte(body))
+	}))
+	defer cp.Close()
+	t.Setenv("AF_CP_BASE_URL", cp.URL)
+	t.Setenv("AF_TEST_PROFILES_TOKEN", "tok-a")
+	b := testBridge()
+	b.VersionHeader, b.Version = "X-Test-Version", "2"
+	b.Headers = map[string]string{"X-Test-Hosts": "1"}
+	apply := func(List[testProfile]) error { return nil }
+
+	if p, err := b.Pull(noLock, apply); err != nil || string(p.Hosts) == "" || sawHeader != "1" {
+		t.Fatalf("v2 with hosts: %+v, %v, capability header %q", p, err, sawHeader)
+	}
+	versioned, body = false, `{"profiles":[{"name":"prod"}]}`
+	p, err := b.Pull(noLock, apply)
+	if !errors.Is(err, ErrOlderCP) || !p.FromCache || len(p.Profiles) != 1 || p.Hosts != nil {
+		t.Fatalf("rolled back: %+v, %v", p, err)
+	}
+	if cached, ok := b.Cached(); !ok || cached.Hosts != nil || len(cached.Profiles) != 1 {
+		t.Fatalf("the cache still has hosts: %+v", cached)
+	}
+}

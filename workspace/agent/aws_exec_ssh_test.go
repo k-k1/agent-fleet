@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -53,6 +54,13 @@ type sshRig struct {
 	// hosts is what the CP lists as the member's SSM hosts; nil leaves the key out, as an older
 	// Control Plane does.
 	hosts []map[string]any
+	// profileAccount overrides the account Settings gives the profile ("" = the one STS reports);
+	// hostsUnavailable has the CP report that it could not read the hosts.
+	profileAccount   string
+	hostsUnavailable bool
+	// hits counts the pulls the CP answered.
+	hits atomic.Int32
+	cp   *httptest.Server
 }
 
 func newSSHRig(t *testing.T, serveAgent bool) *sshRig {
@@ -70,17 +78,29 @@ func newSSHRig(t *testing.T, serveAgent bool) *sshRig {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
 		}
+		rig.hits.Add(1)
 		w.Header().Set("X-AF-AWS-Profiles", "2")
+		account := "123456789012"
+		if rig.profileAccount != "" {
+			account = rig.profileAccount
+		}
 		body := map[string]any{"profiles": []map[string]any{{
 			"id": "p1", "name": "prod", "label": "prod", "startUrl": "https://example.awsapps.com/start",
-			"ssoRegion": "ap-northeast-1", "accountId": "123456789012", "roleName": "Dev", "region": "us-west-2",
+			"ssoRegion": "ap-northeast-1", "accountId": account, "roleName": "Dev", "region": "us-west-2",
 		}}}
-		if rig.hosts != nil {
-			body["hosts"] = rig.hosts
+		// Hosts go only to an Agent that asks for them, as the CP does.
+		if r.Header.Get("X-AF-AWS-Hosts") == "1" {
+			switch {
+			case rig.hostsUnavailable:
+				body["hostsUnavailable"] = true
+			case rig.hosts != nil:
+				body["hosts"] = rig.hosts
+			}
 		}
 		json.NewEncoder(w).Encode(body)
 	}))
 	t.Cleanup(cp.Close)
+	rig.cp = cp
 	// The Agent's own environment; the wrapper child below gets none of it.
 	t.Setenv("AF_CP_BASE_URL", cp.URL)
 	t.Setenv("AF_AWS_PROFILES_TOKEN", "bridge-token")

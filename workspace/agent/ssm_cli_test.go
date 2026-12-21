@@ -141,6 +141,81 @@ func TestSSMNoLoginNeverPromptsAndStartsNothing(t *testing.T) {
 }
 
 // An older Control Plane sends no hosts key: say so, which is not the same as "you have none".
+// The profile Settings names when the host is picked must still be that account when the
+// credentials are fetched: a relabel in between (the profile now another account) refuses.
+func TestSSMPinsTheRunToTheProfilesAccount(t *testing.T) {
+	rig := newSSHRig(t, true)
+	rig.hosts = ssmTestHosts()
+	rig.profileAccount = "999999999999" // Settings says this; the login is 123456789012
+	os.WriteFile(filepath.Join(rig.home, "loggedIn"), nil, 0o600)
+	code, out := rig.ssm(t, true, "web")
+	if code == 0 || readSSMArgs(t, rig) != "" || !strings.Contains(out, "999999999999") {
+		t.Fatalf("exit %d, session %q:\n%s", code, readSSMArgs(t, rig), out)
+	}
+}
+
+// The CP could not read the hosts but the profiles are good: say so, which is neither "none"
+// nor "an older Control Plane".
+func TestSSMTheControlPlaneCouldNotReadTheHosts(t *testing.T) {
+	rig := newSSHRig(t, true)
+	rig.hostsUnavailable = true
+	code, out := rig.ssm(t, false, "--list")
+	if code != 1 || !strings.Contains(out, "could not read your SSM hosts this time") || strings.Contains(out, "does not send SSM hosts yet") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+// --help, --version and a bad option answer before anything pulls Settings, for af-aws-exec and
+// af-ssm alike: a Control Plane that is down must not delay them, and nothing is rewritten.
+func TestHelpAndVersionPullNothing(t *testing.T) {
+	rig := newSSHRig(t, true)
+	for _, args := range [][]string{{"--help"}, {"--version"}, {"--bogus"}} {
+		rig.hits.Store(0)
+		rig.run(t, false, nil, args...)
+		rig.ssm(t, false, args...)
+		if n := rig.hits.Load(); n != 0 {
+			t.Errorf("%v pulled Settings %d time(s)", args, n)
+		}
+	}
+	rig.hits.Store(0)
+	if code, out := rig.ssm(t, false, "--list"); code != 1 && code != 0 || rig.hits.Load() == 0 {
+		t.Fatalf("control: --list did not pull (exit %d):\n%s", code, out)
+	}
+}
+
+// In a Console shell the process has the Agent's environment and pulls itself. A Control Plane that
+// is down must not put its address or the transport's words on the terminal, from af-ssm or from the
+// af-aws-exec it hands the pull to.
+func TestSSMInAConsoleShellPrintsNoControlPlaneDetails(t *testing.T) {
+	rig := newSSHRig(t, false)
+	rig.hosts = ssmTestHosts()
+	env := []string{"AF_CP_BASE_URL=" + rig.cp.URL, "AF_AWS_PROFILES_TOKEN=bridge-token"}
+	if code, out := rig.runChild(t, ssmChildEnv, false, env, "--list"); code != 0 || !strings.Contains(out, "web\t") {
+		t.Fatalf("online list: exit %d:\n%s", code, out)
+	}
+	os.WriteFile(filepath.Join(rig.home, "loggedIn"), nil, 0o600)
+	cpURL := rig.cp.URL
+	rig.cp.Close()
+	host := strings.TrimPrefix(cpURL, "http://")
+	for name, args := range map[string][]string{"list": {"--list"}, "open": {"web"}} {
+		code, out := rig.runChild(t, ssmChildEnv, true, env, args...)
+		if code != 0 {
+			t.Fatalf("%s from the last copy: exit %d:\n%s", name, code, out)
+		}
+		for _, leak := range []string{host, "127.0.0.1", "connection refused", "dial tcp", "/internal/aws-profiles"} {
+			if strings.Contains(out, leak) {
+				t.Errorf("%s printed %q:\n%s", name, leak, out)
+			}
+		}
+		if !strings.Contains(out, "using the last copy") {
+			t.Errorf("%s did not say it used the last copy:\n%s", name, out)
+		}
+	}
+	if readSSMArgs(t, rig) == "" {
+		t.Error("the open from the last copy started nothing")
+	}
+}
+
 func TestSSMAnOlderControlPlaneSendsNoHosts(t *testing.T) {
 	rig := newSSHRig(t, true)
 	code, out := rig.ssm(t, false, "--list")

@@ -75,6 +75,7 @@ func TestPickSSMHost(t *testing.T) {
 		{ID: "1", Alias: "web", ProfileID: "p1"}, {ID: "2", Alias: "Web", ProfileID: "p2"},
 		{ID: "3", Alias: "db", ProfileID: "p1"}, {ID: "4", Alias: "list", ProfileID: "p1"},
 		{ID: "5", Alias: "batch-db", ProfileID: "p1"},
+		{ID: "6", Alias: "aσ", ProfileID: "p1"}, {ID: "7", Alias: "aς", ProfileID: "p2"},
 	}, hostsProfiles())
 	cases := map[string]struct {
 		alias, profile string
@@ -90,8 +91,9 @@ func TestPickSSMHost(t *testing.T) {
 		"narrowed by profile label": {"web", "Prod", true, false, "1", 0},
 		"narrowed to nothing":       {"web", "other", false, false, "", 2}, // the two hosts called web
 		"unknown, near ones":        {"d", "", false, false, "", 2},        // db, batch-db
-		"unknown, none near":        {"zzz", "", false, false, "", 5},
-		"empty":                     {"", "", false, false, "", 5},
+		"unknown, none near":        {"zzz", "", false, false, "", 7},
+		"empty":                     {"", "", false, false, "", 7},
+		"the Console's folding":     {"aσ", "", false, true, "", 2}, // σ and ς fold together, as for strings.EqualFold
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -126,7 +128,7 @@ func TestSSMStartArgs(t *testing.T) {
 			t.Errorf("%s: accepted %q", name, args)
 		}
 	}
-	for region, want := range map[string]bool{"us-west-2": true, "ap-northeast-1": true, "us-gov-west-1": true, "": false, "--x": false, "us west": false, "eu-west-1\n": false} {
+	for region, want := range map[string]bool{"us-west-2": true, "ap-northeast-1": true, "us-gov-west-1": true, "": false, "--x": false, "us west": false, "eu-west-1\n": false, "eusc-de-east-1": true, "cn-north-1": true, "us-iso-east-1": true, "e": false, "eu-west": false} {
 		if SSMRegionOK(region) != want {
 			t.Errorf("SSMRegionOK(%q) = %v", region, !want)
 		}

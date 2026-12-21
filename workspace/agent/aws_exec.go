@@ -90,13 +90,20 @@ var awsExec = cloudexec.Wrapper{Name: "af-aws-exec", Usage: awsExecUsage, Versio
 // runAWSExec is `workspace-agent aws-exec`, reached through the af-aws-exec PATH shim.
 // Exit codes: 2 usage, 3 SSO login required but not attempted, 4 confirmation before use not
 // given, 1 anything else.
-func runAWSExec(args []string) { runAWSExecWith(args, pullSettings()) }
+func runAWSExec(args []string) {
+	// --help, --version and a bad option end here, before anything pulls Settings.
+	parseAWSExecArgs(args)
+	runAWSExecWith(args, pullSettings())
+}
 
 // runSSM is `workspace-agent ssm`: af-ssm, which borrows af-aws-exec's pull and code path.
 func runSSM(args []string) {
 	awsx.RunSSM(args, awsx.SSMDeps{
 		Pull: func() awsx.SSMPulled {
 			p := pullSettings()
+			// af-aws-exec prints the error it is handed again, and this is af-ssm's: neither shows
+			// the Control Plane's address or the server's words.
+			p.err = awsx.SafeSyncError(p.err)
 			return awsx.SSMPulled{Res: p.res, Err: p.err, Opaque: p}
 		},
 		ExecAWS: func(awsArgs []string, p awsx.SSMPulled) { runAWSExecWith(awsArgs, p.Opaque.(settingsPulled)) },

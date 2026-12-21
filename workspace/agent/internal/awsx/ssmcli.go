@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudbridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudexec"
 )
 
@@ -27,8 +29,8 @@ just now.
 
   <alias>            the host's alias in Settings, compared whole and ignoring case. An unknown
                      alias prints the hosts near it (all of them when none is) and exits 2.
-  --profile <name>   when several hosts share the alias: the profile name or label whose host
-                     you mean (--list shows both)
+  --profile <name>   when several hosts share the alias: the profile name --list shows (or its
+                     Settings label) of the host you mean
   --list             pull your hosts from Settings now and list them, one per line and tab
                      separated: alias, instance id, region, profile, run-as document ("-" when
                      there is none). A flag, not a subcommand, so a host called "list" can be
@@ -104,9 +106,27 @@ type ssmView struct {
 	// problem is why there is no usable host list ("" when there is one); notice is a line to
 	// print first (the last copy is in use).
 	problem, notice string
+	// listOnly is true when the hosts and the profiles come from different reads (the pull failed
+	// before it had a list, and the last copy of each was read separately). Good for --list; a
+	// host is not opened from it, because the profile it names may have changed in between.
+	listOnly bool
+}
+
+// SafeSyncError is err without what it may carry of the Control Plane (its address and the
+// transport's or the server's own words) and of local paths: af-ssm prints it on a terminal.
+// The classes a caller acts on keep their own fixed text.
+func SafeSyncError(err error) error {
+	switch {
+	case err == nil, errors.Is(err, ErrBridgeOff), errors.Is(err, ErrAgentNoAnswer), errors.Is(err, cloudbridge.ErrOlderCP):
+		return err
+	case err.Error() == agentSyncFailed:
+		return err
+	}
+	return errors.New("the Control Plane could not be reached, refused the request, or the local copy could not be updated; the Agent's log has the reason")
 }
 
 func viewSSM(p SSMPulled) ssmView {
+	p.Err = SafeSyncError(p.Err)
 	v := ssmView{settings: p.Res.Settings}
 	if errors.Is(p.Err, ErrBridgeOff) {
 		v.problem = "this deployment does not export Settings profiles, so there are no registered hosts to open"
@@ -126,10 +146,15 @@ func viewSSM(p SSMPulled) ssmView {
 				v.settings = m
 			}
 			v.notice = fmt.Sprintf("could not refresh from Settings (%v); using the last copy", p.Err)
+			v.listOnly = true
 		} else {
 			v.problem = fmt.Sprintf("could not read your hosts from Settings (%v) and there is no earlier copy", p.Err)
 			return v
 		}
+	}
+	if p.Res.SSMHostsUnavailable {
+		v.problem = "the Control Plane could not read your SSM hosts this time (your profiles are fine); try again, or open the host from the Console's SSM screen"
+		return v
 	}
 	if !known {
 		v.problem = "this Control Plane does not send SSM hosts yet (it is older than this workspace); open the host from the Console's SSM screen"
@@ -154,6 +179,18 @@ func ssmRow(t SSMTarget) string {
 	return row
 }
 
+var accountRe = regexp.MustCompile(`^[0-9]{12}$`)
+
+// sameProfile reports whether every target uses one profile, so --profile cannot tell them apart.
+func sameProfile(ts []SSMTarget) bool {
+	for _, t := range ts[1:] {
+		if t.Profile != ts[0].Profile {
+			return false
+		}
+	}
+	return true
+}
+
 // RunSSM is `workspace-agent ssm`, reached through the af-ssm PATH shim. It exits.
 func RunSSM(args []string, d SSMDeps) {
 	ssmCmd := ssmCmd(d)
@@ -173,6 +210,9 @@ func RunSSM(args []string, d SSMDeps) {
 		ssmCmd.Fail(cloudexec.ExitRefused, v.problem)
 	}
 	targets := SSMTargets(v.hosts, v.settings)
+	if v.listOnly && !a.list {
+		ssmCmd.Fail(cloudexec.ExitRefused, "the Control Plane could not be reached, and the last copy of your hosts and of your profiles were read separately, so a host is not opened from it; run it again, or use --list to see the last copy")
+	}
 	if a.list {
 		for _, t := range targets {
 			fmt.Println(ssmRow(t))
@@ -188,6 +228,8 @@ func RunSSM(args []string, d SSMDeps) {
 	if !ok {
 		var msg string
 		switch {
+		case pick.Ambiguous && sameProfile(pick.Candidates):
+			msg = fmt.Sprintf("several hosts are called %q and use the same profile, so af-ssm cannot tell them apart; rename one of them in Settings", PrintableText(alias))
 		case pick.Ambiguous:
 			msg = fmt.Sprintf("several hosts are called %q; choose one with --profile <name>", PrintableText(alias))
 		case len(targets) == 0:
@@ -214,6 +256,11 @@ func RunSSM(args []string, d SSMDeps) {
 		ssmCmd.Fail(cloudexec.ExitRefused, err.Error())
 	}
 	argv := []string{"--profile", t.Profile, "--region", t.Region}
+	if accountRe.MatchString(t.Account) {
+		// The profile Settings named when the host was picked must still be that account when the
+		// credentials are fetched: a relabel in between refuses instead of running as another one.
+		argv = append(argv, "--account", t.Account)
+	}
 	if a.login != "" {
 		argv = append(argv, a.login)
 	}

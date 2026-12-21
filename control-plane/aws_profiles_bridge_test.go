@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -70,15 +71,31 @@ func TestAWSProfilesBridgeListsOwnProfilesWithSessionNames(t *testing.T) {
 	}
 }
 
-// The answer carries the member's SSM hosts for af-ssm: only the caller's own, by profile id, in a
-// stable order, and the key is there (empty) for a member with none, so an Agent can tell "no
-// hosts" from an older Control Plane's answer without the key.
+func awsProfilesCallHosts(mgr *manager, token string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "/internal/aws-profiles", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set(awsHostsHeader, "1")
+	w := httptest.NewRecorder()
+	newAWSProfilesBridgeAPI(mgr).list(w, r)
+	return w
+}
+
+// failingHosts is a store whose host list fails.
+type failingHosts struct{ store.Store }
+
+func (failingHosts) ListSSMHosts(context.Context, string) ([]store.SSMHost, error) {
+	return nil, errors.New("hosts table is down")
+}
+
+// The answer carries the member's SSM hosts for af-ssm, to an Agent that asks: only the caller's
+// own, by profile id, in a stable order, and the key is there (empty) for a member with none, so
+// an Agent can tell "no hosts" from an older Control Plane's answer without the key.
 func TestAWSProfilesBridgeCarriesTheMembersHosts(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, mv := bridgeEnv(t)
 	tok := mintAWSProfilesToken(awsProfilesSignKey(mgr.tokenSignMaster()), mv.MembershipID)
 
-	w := awsProfilesCall(mgr, tok)
+	w := awsProfilesCallHosts(mgr, tok)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"hosts":[]`) {
 		t.Fatalf("a member without hosts: %d %s", w.Code, w.Body.String())
 	}
@@ -109,21 +126,61 @@ func TestAWSProfilesBridgeCarriesTheMembersHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w = awsProfilesCall(mgr, tok)
+	w = awsProfilesCallHosts(mgr, tok)
 	var got awsProfilesResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v (%s)", err, w.Body.String())
 	}
-	if len(got.Hosts) != 2 || got.Hosts[0].Alias != "db" || got.Hosts[1].Alias != "web" {
+	if got.Hosts == nil || len(*got.Hosts) != 2 || (*got.Hosts)[0].Alias != "db" || (*got.Hosts)[1].Alias != "web" {
 		t.Fatalf("hosts = %+v", got.Hosts)
 	}
-	web := got.Hosts[1]
+	web := (*got.Hosts)[1]
 	if web.ProfileID != profs[0].ID || web.InstanceID != "i-0123456789abcdef0" || web.Region != "eu-west-1" || web.DocumentName != "AF-RunAs" || got.Profiles[0].ID != web.ProfileID {
 		t.Fatalf("web = %+v (profile %q)", web, got.Profiles[0].ID)
 	}
 	if strings.Contains(w.Body.String(), "intruder") {
 		t.Fatalf("another member's host is in the answer: %s", w.Body.String())
 	}
+
+	// An Agent that does not ask for them gets the answer it always had, however many there are.
+	w = awsProfilesCall(mgr, tok)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "hosts") || strings.Contains(w.Body.String(), "i-0123456789abcdef0") {
+		t.Fatalf("an Agent that did not ask: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The hosts never cost the profiles: a failing host read, or more hosts than fit, is reported as
+// unavailable beside a complete profile list.
+func TestAWSProfilesBridgeKeepsTheProfilesWhenTheHostsFail(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, mv := bridgeEnv(t)
+	seedSSMProfile(t, st, mv.MembershipID, "sandbox")
+	profs, _ := st.ListSSMProfiles(ctx, mv.MembershipID)
+	tok := mintAWSProfilesToken(awsProfilesSignKey(mgr.tokenSignMaster()), mv.MembershipID)
+
+	check := func(name string) {
+		t.Helper()
+		w := awsProfilesCallHosts(mgr, tok)
+		var got awsProfilesResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+		if len(got.Profiles) != 1 || got.Profiles[0].Name != "sandbox" || !got.HostsUnavailable || got.Hosts != nil || strings.Contains(w.Body.String(), `"hosts"`) {
+			t.Fatalf("%s: %s", name, w.Body.String())
+		}
+	}
+
+	big := strings.Repeat("a", 1000)
+	for i := 0; i < 300; i++ {
+		if err := st.CreateSSMHost(ctx, store.SSMHost{ID: store.NewID(), MembershipID: mv.MembershipID, Alias: big + string(rune('a'+i%26)) + store.NewID(),
+			ProfileID: profs[0].ID, InstanceID: "i-0123456789abcdef0", CreatedAt: store.NowTS()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("too many bytes")
+
+	mgr.store = failingHosts{mgr.store}
+	check("a failing host read")
 }
 
 // A forged or foreign-prefixed token is refused outright.

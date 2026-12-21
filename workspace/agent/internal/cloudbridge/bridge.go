@@ -48,6 +48,9 @@ type List[P any] struct {
 	// sent no such key, which an older Control Plane does not: the backend tells that from an
 	// empty list.
 	Hosts json.RawMessage `json:"hosts,omitempty"`
+	// HostsUnavailable is the CP saying it has the extra data but could not read or fit it this
+	// time, the profiles being unaffected. That is neither "none" nor "an older CP".
+	HostsUnavailable bool `json:"hostsUnavailable,omitempty"`
 	// Versioned is true when the CP answered with the bridge's Version (never on the wire).
 	Versioned bool `json:"-"`
 }
@@ -77,6 +80,9 @@ type Bridge[P any] struct {
 	// one (an older CP after a rollback) is never applied: it may lack fields whose absence
 	// loosens what the list allows (ADR 0126 decision 8), and it is answered from the cache.
 	VersionHeader, Version string
+	// Headers are sent with every pull besides the version: capabilities this Agent has, which
+	// make the CP add data an older Agent is not sent.
+	Headers map[string]string
 }
 
 // Configured reports whether the deployment injects the bridge: a CP URL and a token.
@@ -106,6 +112,9 @@ func (b *Bridge[P]) FetchContext(ctx context.Context) (List[P], error) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	if b.Version != "" {
 		req.Header.Set(b.VersionHeader, b.Version)
+	}
+	for k, v := range b.Headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := fetchClient.Do(req)
 	if err != nil {
@@ -181,6 +190,14 @@ func (b *Bridge[P]) PullContext(ctx context.Context, lock func() (func(), error)
 		cached, ok := b.Cached()
 		if !ok {
 			return Pulled[P]{}, err
+		}
+		if errors.Is(err, ErrOlderCP) && cached.Hosts != nil {
+			// The profile defence keeps the last versioned list, but the extra data was written by a
+			// newer Control Plane than the one answering now: what it lists may have been deleted or
+			// moved there, and an older CP is not asked. Dropped from the answer and the cache, so no
+			// later offline pull brings it back.
+			cached.Hosts = nil
+			_ = b.SaveCache(cached)
 		}
 		p := Pulled[P]{List: cached, Have: true}
 		if aerr := apply(cached); aerr != nil {

@@ -54,6 +54,7 @@ type SSMTarget struct {
 	Profile string // the aws profile name af-aws-exec takes
 	Label   string // the profile's Settings label
 	Region  string // what the Console's SSM session uses: the host's, else the profile's, else its SSO region
+	Account string // the profile's AWS account, which af-ssm pins the run to
 }
 
 // SSMTargets joins hosts with the Settings profiles by profile id and orders them by alias, then
@@ -69,7 +70,7 @@ func SSMTargets(hosts []SSMHost, settings map[string]Profile) []SSMTarget {
 	for _, h := range hosts {
 		t := SSMTarget{Host: h, Region: h.Region}
 		if p, ok := byID[h.ProfileID]; ok {
-			t.Profile, t.Label = p.Name, p.Label
+			t.Profile, t.Label, t.Account = p.Name, p.Label, p.AccountID
 			if t.Region == "" {
 				t.Region = profileRegionFor(p, settings)
 			}
@@ -123,10 +124,12 @@ type SSMPick struct {
 // of that profile name or Settings label. ok is false for no host or several; Candidates then
 // says which.
 func PickSSMHost(targets []SSMTarget, alias, profile string) (SSMPick, bool) {
-	want := strings.ToLower(strings.TrimSpace(alias))
+	want := strings.TrimSpace(alias)
 	var hit []SSMTarget
 	for _, t := range targets {
-		if strings.ToLower(strings.TrimSpace(t.Host.Alias)) != want {
+		// The Console's own comparison (strings.EqualFold on trimmed aliases), not a lower-casing
+		// of both: they disagree for letters with several cases (a final and a medial sigma).
+		if !strings.EqualFold(strings.TrimSpace(t.Host.Alias), want) {
 			continue
 		}
 		if profile != "" && t.Profile != profile && t.Label != profile {
@@ -140,8 +143,8 @@ func PickSSMHost(targets []SSMTarget, alias, profile string) (SSMPick, bool) {
 	case 0:
 		var near []SSMTarget
 		for _, t := range targets {
-			a := strings.ToLower(t.Host.Alias)
-			if want != "" && (strings.Contains(a, want) || strings.Contains(want, a)) {
+			a, w := strings.ToLower(t.Host.Alias), strings.ToLower(want)
+			if w != "" && (strings.Contains(a, w) || strings.Contains(w, a)) {
 				near = append(near, t)
 			}
 		}
@@ -159,7 +162,10 @@ func PickSSMHost(targets []SSMTarget, alias, profile string) (SSMPick, bool) {
 // ids, document names and ARNs); a value starting with "-" would read as an option, and the
 // arguments are passed in the "--name=value" form besides.
 var ssmArgRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$`)
-var ssmRegionRe = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
+
+// A region is lower-case ASCII words and a number ("eusc-de-east-1" has a four-letter first word,
+// "us-gov-west-1" three words); nothing else reaches the aws CLI.
+var ssmRegionRe = regexp.MustCompile(`^[a-z]{2,}(-[a-z]+)+-[0-9]+$`)
 
 // SSMStartArgs is the aws CLI command af-aws-exec runs for t: the same start-session the
 // Console's SSM session execs, with the host's run-as document when it has one. An error says

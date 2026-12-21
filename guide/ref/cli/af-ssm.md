@@ -25,7 +25,7 @@ The listing is a flag, not a subcommand, so a host whose alias is `list` can sti
 | Option | Meaning |
 |---|---|
 | `<alias>` | The host's alias in Settings, compared as a whole and ignoring case. |
-| `--profile <name>` | When several hosts share the alias: the name or the Settings label of the profile whose host you mean. |
+| `--profile <name>` | When several hosts share the alias: the profile name that `--list` shows, or its Settings label, of the host you mean. |
 | `--login` | When the SSO login is not usable, run the device-code login in this terminal, wherever the command runs. |
 | `--no-login` | Never prompt: print the login command and exit with status 3. |
 | `--list` | Pull your hosts from Settings now and list them. |
@@ -47,6 +47,7 @@ Everything af-aws-exec does applies, so you do not log in twice:
 - A missing or expired login follows [Login prompts](af-aws-exec.md#login-prompts). At a Workspace SSH terminal the device-code login runs in that terminal. Approve only a code you started yourself just now.
 - A profile set to "confirm before use" asks in the Console as for `af-aws-exec`. A direct SSH login has no session to ask for, so it exits with status 4.
 - The run is recorded under "Recent runs" like any `af-aws-exec` run.
+- The run is pinned to the profile's AWS account (`--account`), so a profile that Settings has since changed to another account is refused instead of opening the host as the wrong one.
 
 The region is the host's own when it has one, otherwise the profile's, otherwise its SSO region.
 
@@ -63,7 +64,9 @@ Only your own hosts are listed. A host whose profile is not among your exported 
 
 The hosts come with the profiles from the Control Plane, through the workspace's Agent, and are cached with them, so `--list` also works while the Control Plane is down (it then says it is using the last copy). A Workspace SSH terminal has none of the Agent's environment and reads them through the running Agent, as `af-aws-exec` does. Neither a token nor a credential is ever printed.
 
-An alias that matches no host prints the hosts near it, or all of them when none is near, and exits with status 2. An alias shared by several hosts does the same and asks for `--profile`.
+An alias that matches no host prints the hosts near it, or all of them when none is near, and exits with status 2. An alias is compared the way the Console compares them (ignoring case, Unicode included). An alias shared by several hosts does the same and asks for `--profile`; two hosts with the same alias and the same profile cannot be told apart, so rename one in Settings.
+
+When the Control Plane cannot be reached and no list was chosen, `--list` shows the last copy of your hosts and profiles, and `af-ssm <alias>` refuses: a host is only opened from one consistent list. When the Control Plane could not read your hosts this time, both say so and your profiles are unaffected. Neither prints the Control Plane's address or its error text; the Agent's log has them.
 
 ## Exit status
 
