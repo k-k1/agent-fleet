@@ -2,6 +2,7 @@
 // shipped bundle carry its dependencies' notices and what stops a GPL package from shipping, so the
 // pieces that decide those are tested directly and the plugin through real builds.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -550,6 +551,19 @@ describe("pdfjs-dist's copied assets", () => {
       const head = readFileSync(path.join(liberationDir, name)).subarray(0, 4);
       // 0x00010000 is the sfnt version of a TrueType-flavoured font; "OTTO" would be CFF.
       expect([...head], name).toEqual([0, 1, 0, 0]);
+    }
+    // The bytes themselves, not just their shape: a GPL 1.x file committed under the same name would
+    // pass every check above and the rendering check's comparison with the GPL files. The README
+    // table is the record of what was taken from the upstream release; the name table of each file
+    // carries the version and the licence statement.
+    const readme = readFileSync(path.join(liberationDir, "README.md"), "utf8");
+    const recorded = Object.fromEntries([...readme.matchAll(/\|\s*`(LiberationSans-[A-Za-z]+\.ttf)`\s*\|\s*`([0-9a-f]{64})`/g)].map((m) => [m[1], m[2]]));
+    expect(Object.keys(recorded).sort()).toEqual([...LIBERATION_SANS_FILES].sort());
+    for (const name of LIBERATION_SANS_FILES) {
+      const bytes = readFileSync(path.join(liberationDir, name));
+      expect(createHash("sha256").update(bytes).digest("hex"), name).toBe(recorded[name]);
+      expect(bytes.includes("Version 2.1.5"), `${name} says Version 2.1.5`).toBe(true);
+      expect(bytes.includes("SIL Open Font License"), `${name} carries the OFL statement`).toBe(true);
     }
     const text = squash(readFileSync(path.join(liberationDir, "LICENSE"), "utf8"));
     expect(text).toContain("This Font Software is licensed under the SIL Open Font License, Version 1.1.");

@@ -271,9 +271,9 @@ async function bundle() {
       filter: (file) => !isPdfjsLiberationFile(path.basename(file)),
     });
   }
+  fs.mkdirSync(path.join(www, "gpl-fonts"), { recursive: true });
   for (const name of LIBERATION_SANS_FILES) {
     fs.copyFileSync(path.join(CONSOLE, "vendor/liberation-sans", name), path.join(www, "assets/pdfjs", version, "standard_fonts", name));
-    fs.mkdirSync(path.join(www, "gpl-fonts"), { recursive: true });
     fs.copyFileSync(path.join(PDFJS, "standard_fonts", name), path.join(www, "gpl-fonts", name));
   }
   // A page of its own for check 7: pdf.js called directly, because PdfView keeps the default
@@ -670,7 +670,8 @@ try {
   // moves the extent or the ink share. Two controls keep a green from meaning "nothing ran": the
   // GPL set must draw ink too, and the fonts must have been requested from the vendored URL.
   await b.goto(`http://127.0.0.1:${port}/faces.html`);
-  await until(b.evaluate, "!!window.__facesReady", (v) => v === true, PDF_LOAD_TRIES);
+  const facesReady = await until(b.evaluate, "!!window.__facesReady", (v) => v === true, PDF_LOAD_TRIES);
+  check(facesReady === true, "the faces page (pdf.js with useSystemFonts: false) loads", `ready=${facesReady}`);
   const fontsUrl = `${ASSET_PREFIX}standard_fonts/`;
   const mine = await b.evaluate(`window.__faces(${JSON.stringify(fontsUrl)})`);
   const gpl = await b.evaluate(`window.__faces("/gpl-fonts/")`);
