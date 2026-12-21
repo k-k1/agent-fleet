@@ -132,7 +132,20 @@ af-aws-exec --profile Staging -- aws s3 ls
 af-aws-exec --list   # List available profiles
 ```
 
-Options, exit statuses, and notes for build tools and SDKs are documented in [af-aws-exec](../../ref/cli/af-aws-exec.md).
+If the login has expired, the command asks you in the Console, as for an agent. When you are in a terminal that came in over [Workspace SSH](../workspace/ssh.md), you are not at the Console, so it runs the device-code login in that terminal instead:
+
+```
+af-aws-exec: SSO login needed. Approve only a code you started yourself just now.
+af-aws-exec: this terminal came in over Workspace SSH, so the login runs here and the Agent Fleet Console is not asked (--no-login never prompts)
+…
+https://device.sso.<region>.amazonaws.com/
+…
+ABCD-EFGH
+```
+
+Open the URL in the browser on your own computer (it is a link in terminals that support them), check that the code on the page is the one printed, and approve. The command then continues, without the Console open. The login is shared with the SSM sessions of the same profile. Approve only a code you started yourself just now. `--no-login` never prompts, and `--login` runs this login in any terminal.
+
+Options, exit statuses, and notes for build tools and SDKs are documented in [af-aws-exec](../../ref/cli/af-aws-exec.md); [Login prompts](../../ref/cli/af-aws-exec.md#login-prompts) says which terminal gets which login.
 
 ## Use the same profiles on your own computer
 

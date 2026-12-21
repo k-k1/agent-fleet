@@ -150,6 +150,40 @@ describe("git provider OAuth", () => {
     });
   });
 
+  it("asks Teams for a directory id, sends it, and leaves posting unticked", async () => {
+    api.mockResolvedValue({
+      providers: [
+        {
+          provider: "teams",
+          client_id: "",
+          needs_secret: true,
+          redirect_uri: "https://af.example/oauth2/teams/callback",
+          scope_groups_available: ["teams_post"],
+          scope_group_scopes: [
+            { group: "base", classic: ["ChannelMessage.Read.All"] },
+            { group: "teams_post", classic: ["ChannelMessage.Send"] },
+          ],
+        },
+      ],
+    });
+    apiJSON.mockResolvedValue({ provider: "teams" });
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    expect(card.textContent).toContain("https://af.example/oauth2/teams/callback");
+    expect(card.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
+    const [client, directory] = card.querySelectorAll<HTMLInputElement>('input[type="text"]');
+    await typeInto(client, "cid-1");
+    expect(buttonIn(card, "保存").disabled).toBe(true);
+    await typeInto(directory, " 11111111-2222-3333-4444-555555555555 ");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(apiJSON).toHaveBeenCalledWith("api/admin/tenants/acme/git-oauth/teams", "PUT", {
+      client_id: "cid-1",
+      client_secret: "",
+      scope_groups: [],
+      directory_id: "11111111-2222-3333-4444-555555555555",
+    });
+  });
+
   it("offers the Confluence scope group next to Jira Software and saves each independently", async () => {
     api.mockResolvedValue({
       providers: [

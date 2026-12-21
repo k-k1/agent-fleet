@@ -444,6 +444,10 @@ L2（エージェントを誰として動かすか）はユーザー本人のサ
   グループ・OIDC のヘッダーなど）は捨てる。捨てたヘッダーの名前（値は出さない）をプロセスごとに 1 回ログに出し
   （`relay: dropped request header`）、アプリが必要とする名前は `AF_RELAY_EXTRA_HEADERS`（カンマ区切り、
   末尾 `*` で接頭辞）で足せる。
+- **プレビュー中のアプリが受け取る cookie。** パス形式では何も渡さない。アプリの `Set-Cookie` はそこで捨てるので、
+  届くものは Console か前段のゲートウェイの cookie である。プレビュー用ホストはアプリ自身の cookie を渡すので、
+  ログイン cookie を名前で捨てる（`sensitiveBrowserCookie`）。CP 自身のもの、よくあるゲートウェイの既定の名前、
+  `AF_PREVIEW_GATEWAY_COOKIES` が対象。別の名前を使い、cookie がプレビュー用ドメインにも届くゲートウェイでは設定が要る。
 - **別のページのためには署名しない。** 署名の前に CP は `application/json`、送られていれば `Sec-Fetch-Site:
   same-origin`、送られていれば Console 自身のホストの `Origin` を求めるので、same-site のプレビューアプリが
   ブラウザーに署名付きのメンバー書き込みをさせることはできない。JSON を受ける署名ハンドラーはどれもこの検査

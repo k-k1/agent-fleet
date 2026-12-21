@@ -87,11 +87,10 @@ export function EgressView() {
     }
   }, []);
 
-  // `asked` is the suggestion's own request. load() never waits for it: a slow Agent must not hold
-  // the mode toggle and the list actions, which depend only on the stats and the list. Only the
-  // suggestion's Add waits for it (suggestAdd).
-  const load = useCallback(async (asked: Promise<void> = loadSuggest()) => {
-    void asked;
+  // load() never waits for the suggestion request, so a slow Agent cannot hold the mode toggle
+  // or list actions. suggestAsking disables the suggestion's Add while the request is pending.
+  const load = useCallback(async () => {
+    void loadSuggest();
     setErr("");
     try {
       const [d, al] = await Promise.all([

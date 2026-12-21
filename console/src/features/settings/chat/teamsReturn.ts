@@ -1,0 +1,63 @@
+// The browser coming back from Microsoft's sign-in: `/?teams_oauth=ok|failed&reason=`, written by
+// the Control Plane's callback (control-plane/oauth_teams.go teamsOAuthReasons).
+
+export const TEAMS_REASONS = [
+  "state_unknown",
+  "state_expired",
+  "session",
+  "workspace_unreachable",
+  "internal",
+  "app_changed",
+  "authorization_denied",
+  "admin_consent_required",
+  "app_credentials",
+  "token_exchange_failed",
+  "id_token_invalid",
+  "failed",
+] as const;
+export type TeamsReason = (typeof TEAMS_REASONS)[number];
+export type TeamsOutcome = "ok" | TeamsReason;
+
+// The other Console tabs learn that the connection changed, or that a sign-in failed. Every script
+// on the origin can read the channel, so it carries an outcome code and nothing else. Without
+// BroadcastChannel the waiting card still finds a success by polling.
+const CHANNEL = "af-teams-oauth";
+
+const asOutcome = (raw: unknown): TeamsOutcome | null =>
+  raw === "ok" ? "ok" : (TEAMS_REASONS.find((r) => r === raw) ?? null);
+
+export function announceTeams(outcome: TeamsOutcome): void {
+  if (typeof BroadcastChannel === "undefined") return;
+  const ch = new BroadcastChannel(CHANNEL);
+  ch.postMessage(outcome);
+  ch.close();
+}
+
+export function onTeams(cb: (o: TeamsOutcome) => void): () => void {
+  if (typeof BroadcastChannel === "undefined") return () => {};
+  const ch = new BroadcastChannel(CHANNEL);
+  ch.onmessage = (e: MessageEvent) => {
+    const o = asOutcome(e.data);
+    if (o) cb(o);
+  };
+  return () => ch.close();
+}
+
+// parseTeamsReturn reads the outcome, or null when the URL is not a return. An unknown reason reads
+// as "failed": nothing in the query is shown as received.
+export function parseTeamsReturn(search: string): TeamsOutcome | null {
+  const q = new URLSearchParams(search);
+  const outcome = q.get("teams_oauth");
+  if (outcome === "ok") return "ok";
+  if (outcome !== "failed") return null;
+  return TEAMS_REASONS.find((r) => r === q.get("reason")) ?? "failed";
+}
+
+// stripTeamsReturn removes the return's parameters so a reload does not replay the notice.
+export function stripTeamsReturn(search: string): string {
+  const q = new URLSearchParams(search);
+  q.delete("teams_oauth");
+  q.delete("reason");
+  const s = q.toString();
+  return s ? "?" + s : "";
+}

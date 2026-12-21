@@ -108,6 +108,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"/internal/schedules", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
 		{"/internal/wakes", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
 		{"/internal/git-oauth/", bearer(func() string { return mintGitOAuthToken(k(gitOAuthSignKey(master)), mem.ID) })},
+		{"/internal/teams/", bearer(func() string { return mintGitOAuthToken(k(gitOAuthSignKey(master)), mem.ID) })},
 		{"/internal/engine/", bearer(func() string { return mintEngineIssueToken(k(engineSignKey(master)), mem.ID) })},
 		{"/engine/llm/", bearer(func() string {
 			return mintEngineSessionToken(k(engineSignKey(master)), mem.ID, "s1", "llm", time.Now().Add(time.Hour))
@@ -161,6 +162,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"DELETE", "/internal/wakes/w1"},
 		{"POST", "/internal/git-oauth/bitbucket/refresh"},
 		{"POST", "/internal/git-oauth/jira/refresh"},
+		{"POST", "/internal/teams/oauth/token"},
 		{"POST", "/internal/engine/token"},
 		{"GET", "/internal/engine/catalog"},
 		{"GET", "/engine/llm/props"},

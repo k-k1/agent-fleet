@@ -21,6 +21,7 @@ export const BADGE_SHORT: Record<string, string> = {
   pagerduty: "pd",
   discord: "dc",
   slack: "sl",
+  teams: "te",
   grafana: "gf",
   jira: "ji",
   cloudwatch: "cw",

@@ -17,29 +17,13 @@ import { confirmCatalogIssuer, getCatalogVerdict } from "./mcpCatalogApi.ts";
 import { BadgeView } from "./mcpCatalogBadge.tsx";
 import { issuerHostOf, verdictIsFor } from "./mcpCatalogWire.ts";
 import { isOk } from "../api.ts";
+import { openSignInTab } from "../parts/signInTab.ts";
 import type { ErrorReply } from "../api.ts";
 
-// openSignInTab opens the tab the authorization server will be shown in. It has to run in the
-// click's own task: the authorization URL only exists after an async start call, and a window
-// opened after that await is popup-blocked (Safari in particular). The tab starts blank and is
-// pointed at the URL later; opener is cut by hand because noopener would make window.open
-// return null, leaving nothing to navigate. Null means the browser blocked it.
-function openSignInTab(): Window | null {
+// The marker belongs to the previous attempt, and a new tab would copy it.
+function openTab(): Window | null {
   clearSameTab();
-  let w: Window | null = null;
-  try {
-    w = window.open("about:blank", "_blank");
-  } catch {
-    return null;
-  }
-  if (w) {
-    try {
-      w.opener = null;
-    } catch {
-      /* cross-origin opener is read-only in some engines; the tab still works */
-    }
-  }
-  return w;
+  return openSignInTab();
 }
 
 // The Agent's refusal of an action aimed at a grant group the server has left (409).
@@ -292,7 +276,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       }
       inFlight.current = true;
       setFailedCimd(false);
-      const tab = pre === undefined ? openSignInTab() : pre;
+      const tab = pre === undefined ? openTab() : pre;
       setBusy(true);
       try {
         if (guardGroup && boardLoad) {
@@ -456,7 +440,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         return;
       }
       inFlight.current = true;
-      const tab = openSignInTab(); // still inside the click: the save below would outlive it
+      const tab = openTab(); // still inside the click: the save below would outlive it
       setBusy(true);
       let saved = false;
       try {

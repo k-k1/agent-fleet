@@ -183,6 +183,7 @@ var cpOwnedResolvedRoutes = routeReasons(
 		"POST /api/memo-queues/{categoryId}/fire/{memoId}",
 		"POST /api/ssm/instances",
 		"POST /api/mcp-servers/{id}/oauth/start",
+		"POST /api/connections/teams/oauth/start",
 	}},
 	routeGroup{"work items, assembled by the CP from the tenant's trackers", []string{
 		"GET /api/work-items",

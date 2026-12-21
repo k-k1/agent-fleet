@@ -623,10 +623,13 @@ type Data struct {
 	// mcpOAuthBase is MCPOAuth and MCPOAuthClients as loaded (JSON), nil for a Data that never
 	// came from load; Save compares against it.
 	mcpOAuthBase []byte
-	Git          map[string]GitEntry    `json:"git"`                   // host -> https cred
-	GitIdentity  map[string]GitIdentity `json:"gitIdentity,omitempty"` // host -> explicit commit identity
-	Claude       string                 `json:"claude"`                // CLAUDE_CODE_OAUTH_TOKEN
-	Bitbucket    *BitbucketCreds        `json:"bitbucket"`             // OAuth refresh creds (bitbucket.org)
+	// teamsBase is Teams and TeamsPending as loaded (JSON), nil for a Data that never came from
+	// load; Save compares against it.
+	teamsBase   []byte
+	Git         map[string]GitEntry    `json:"git"`                   // host -> https cred
+	GitIdentity map[string]GitIdentity `json:"gitIdentity,omitempty"` // host -> explicit commit identity
+	Claude      string                 `json:"claude"`                // CLAUDE_CODE_OAUTH_TOKEN
+	Bitbucket   *BitbucketCreds        `json:"bitbucket"`             // OAuth refresh creds (bitbucket.org)
 	// GitOAuthBridge points at the CP endpoint that runs the git OAuth refresh grant on
 	// this workspace's behalf (docs/log/71 §71.8). Not a provider credential — it is how the
 	// cred helper reaches the CP without holding the tenant's client secret.
@@ -652,6 +655,10 @@ type Data struct {
 	// and the client identities they were made with (ADR 0119).
 	MCPOAuth        []MCPOAuthGrant  `json:"mcpOAuth,omitempty"`
 	MCPOAuthClients []MCPOAuthClient `json:"mcpOAuthClients,omitempty"`
+	// Teams is the member's Microsoft Teams sign-in. TeamsPending is one the member has not yet
+	// confirmed the account of; nothing calls Microsoft with it.
+	Teams        *TeamsGrant `json:"teams,omitempty"`
+	TeamsPending *TeamsGrant `json:"teamsPending,omitempty"`
 	// InternalGitStaleEnv is the sha256 (hex) of the AF_INTERNAL_GIT_TOKEN this
 	// container was started with, once the CP pushed a rotated token over it (issue
 	// #1199). An Agent restart in the same container skips seeding that env token, which
@@ -1073,6 +1080,10 @@ func (s *Data) Save() error {
 			// reads them as untouched.
 			s.mcpOAuthBase = cur.mcpOAuthBase
 		}
+		// The same for the Teams sign-in: one replaced or removed meanwhile must not come back.
+		if s.teamsBase != nil && string(teamsJSON(s)) == string(s.teamsBase) {
+			s.Teams, s.TeamsPending, s.teamsBase = cur.Teams, cur.TeamsPending, cur.teamsBase
+		}
 		// The same for the Grafana, CloudWatch, AWS and Zabbix connections, one tool at a time: a caller
 		// that loaded, called an API and saved would otherwise put back a list another writer has
 		// since added to or removed from (#5778).
@@ -1093,6 +1104,7 @@ func (s *Data) setOAuthBase() {
 	s.jiraBase, s.bbBase = cloneJira(s.Jira), cloneBB(s.Bitbucket)
 	s.customBase = cloneCustom(s.CustomAPI)
 	s.mcpOAuthBase = mcpOAuthJSON(s)
+	s.teamsBase = teamsJSON(s)
 	s.setOpsBase()
 }
 

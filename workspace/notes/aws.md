@@ -50,9 +50,15 @@ plain `--profile` cannot:
   cannot read an SSO profile (older SDKs such as the AWS SDK for Java v1, common in Gradle/Maven
   plugins) works.
 - A missing SSO login is requested in the user's Console (exit 3 while it waits, below), instead of
-  an SSO token error you cannot fix. This holds for the user's own terminal in a workspace too: it
+  an SSO token error you cannot fix. This holds for the user's own terminal in the Console too: it
   waits up to ten minutes for them to approve and Ctrl-C ends it with exit 3; `--login` is the
-  in-terminal device-code login.
+  in-terminal device-code login. A terminal that arrived over Workspace SSH (stdin and stderr are
+  terminals, `SSH_CONNECTION` / `SSH_CLIENT` / `SSH_TTY` set) runs that in-terminal login by default
+  and does not ask the Console, because that member is not at the Console; `--no-login` never
+  prompts anywhere. Your own runs have no terminal, so `SSH_*` variables in your environment
+  change nothing for you. (An SSH login has none of the Agent's environment; `af-aws-exec` there reads the
+  Settings profiles through the running Agent's socket. Any session's run that has a terminal logs in in
+  that terminal, whatever the agent kind; `AF_AWS_EXEC_NO_HYPERLINKS` turns the OSC 8 links off.)
 - It refuses a profile name that means different identities to different tools (keys or a role
   beside the SSO settings, a conflicting definition in `~/.aws`).
 - `--region` pins the region against a stale `AWS_REGION` in the shell, and `AWS_ENDPOINT_URL*`

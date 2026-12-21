@@ -309,6 +309,7 @@ export const errors = {
     "許可リストにはホスト名か .suffix.example.com の形式を指定してください（スキーム・ポート・パスは使えません）",
   "err.egress_entry_too_broad": "TLD 全体（.com など）は申請できません。ドメイン単位で指定してください",
   "err.egress_too_many_proposals": "承認待ちの申請が多すぎます。管理者に処理を依頼してください",
+  "err.egress_policy_unavailable": "egress の許可リストを読み込めませんでした。しばらくしてからもう一度お試しください",
   "err.mcp_tenant_bridge_off": "テナント配布はこの環境では利用できません（CP の公開 URL/トークンが設定されていません）",
   "err.mcp_tenant_fetch_failed": "テナント配布を取得できませんでした",
   "err.assistant_not_found": "アシスタントが見つかりません",

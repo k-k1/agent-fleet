@@ -65,6 +65,9 @@ func TestAuditActionTarget(t *testing.T) {
 			"0123456789abcdef01234567 (profile hint: prod-admin, session hint: s1)", true},
 		{"GET", "/api/aws-confirm", "", "", "", false},
 		{"POST", "/api/connections/unusable/remove", "", "connection.unusable.remove", "", true},
+		{"POST", "/api/connections/teams/confirm", "", "connection.teams.confirm", "", true},
+		{"DELETE", "/api/connections/teams/pending", "", "connection.teams.discard", "", true},
+		{"DELETE", "/api/connections/teams", "", "connection.teams.delete", "", true},
 		{"GET", "/api/connections/unusable", "", "", "", false},
 		// ADR 0142 decisions 1 and 3: making and renaming a space are audited; listing them is a read.
 		{"POST", "/api/spaces", "", "space.create", "", true},

@@ -245,6 +245,11 @@ POST /connections/slack/channels
 POST /connections/slack/inspect
 DELETE /connections/svn
 PUT /connections/svn
+DELETE /connections/teams
+POST /connections/teams/confirm
+POST /connections/teams/oauth/callback
+POST /connections/teams/oauth/start
+DELETE /connections/teams/pending
 GET /connections/unusable
 POST /connections/unusable/remove
 DELETE /connections/zabbix

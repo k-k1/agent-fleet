@@ -311,6 +311,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
     "An allowlist entry must be a host or a .suffix.example.com, with no scheme, port or path.",
   "err.egress_entry_too_broad": "A whole TLD (.com and the like) cannot be requested. Name a domain.",
   "err.egress_too_many_proposals": "Too many pending requests. Ask an administrator to work through the queue.",
+  "err.egress_policy_unavailable": "Could not read the egress allowlist. Try again in a moment.",
   "err.mcp_tenant_bridge_off":
     "Tenant distribution is unavailable in this deployment (the CP public URL / token is unset).",
   "err.mcp_tenant_fetch_failed": "Could not fetch the tenant set.",

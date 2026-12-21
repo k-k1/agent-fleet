@@ -194,7 +194,10 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
   - **Hand-back** (ADR 0137, addendum 2026-11-19, part B). `GET /sessions` carries `"queueDefer": 1`
     (`queueDeferVersion`, read with `>=`) and every row `lastTurnStartAt`: when the session's latest turn started,
     by this host's clock (`status.TurnStart`, file `session-turn-start/<sid>.json`, written under the per-sid lock
-    by the first-turn ledger's start rule, kept across a stop, swept with the first-turn orphans). The MCP tool
+    by the first-turn ledger's start rule, kept across a stop, swept with the first-turn orphans). Only a start writes
+    that file: its later confirmation and completion go to files of their own, named after the start
+    (`session-turn-outcome/<sid>@<start>.confirmed` / `.completed`), so a stalled writer cannot put back an older
+    start, and the next start copies them into its file for an older Agent to read after a rollback. The MCP tool
     `defer_queue_item(reason, not_before, cancel)` is advertised only to a session whose meta carries
     `queueDelivery`; it calls `POST /memos/defer` (`memorelay.HandleDefer`) with the session's own name, which
     relays `{session, reason, notBefore, cancel, at}` to the Control Plane's

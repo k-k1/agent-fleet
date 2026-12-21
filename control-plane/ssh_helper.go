@@ -7,6 +7,7 @@ package main
 // same on all of them.
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/binary"
@@ -358,8 +359,10 @@ type sshSignedSpec struct {
 // other work), spends the source's budget, reads the headers, judges the expiry window, finds the
 // device, verifies the signature and spends the device's budget. Nothing is written, and an
 // unknown device, a wrong signature and a malformed request answer alike, headers included.
-// seen is the one reading of the clock the caller took; ok is false once the answer is given.
-func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSignedSpec, seen time.Time) (store.SSHDevice, sshSignedRequest, bool) {
+// seen is the one reading of the clock the caller took, and begun the reading of the monotonic
+// clock beside it, which the device read's deadline is measured from; ok is false once the answer
+// is given.
+func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSignedSpec, seen, begun time.Time) (store.SSHDevice, sshSignedRequest, bool) {
 	w.Header().Set("X-AF-Server-Time", strconv.FormatInt(seen.Unix(), 10))
 	a.helper.announce(w)
 	if a.helper.tooOld(r.Header.Get(sshHelperHeader)) {
@@ -381,7 +384,13 @@ func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSig
 		a.refuse(w, http.StatusUnauthorized, "invalid_request") // the server's time rides in X-AF-Server-Time
 		return store.SSHDevice{}, sshSignedRequest{}, false
 	}
-	dev, found, err := a.mgr.store.GetSSHDevice(r.Context(), req.device)
+	// The read is bounded by the request's own expiry: a database that accepts the connection and
+	// never answers would otherwise hold this handler and its pool slot until the client gives up.
+	// The window check above caps the expiry at sshRequestTTL+sshRequestSkew from seen, so that is
+	// also the ceiling.
+	rctx, rcancel := context.WithDeadline(r.Context(), sshRequestDeadline(begun, seen, req.expires))
+	dev, found, err := a.mgr.store.GetSSHDevice(rctx, req.device)
+	rcancel()
 	if err != nil {
 		log.Printf("ssh %s: read device: %v", spec.route, err)
 		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
@@ -407,6 +416,13 @@ func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSig
 	return dev, req, true
 }
 
+// sshRequestDeadline is the instant a signed request's expiry falls at, on the monotonic clock:
+// begun is the reading taken together with seen, so the lookups made after it neither shorten nor
+// lengthen the signature's life.
+func sshRequestDeadline(begun, seen time.Time, expires int64) time.Time {
+	return begun.Add(time.Unix(expires, 0).Sub(seen))
+}
+
 func (a *sshRelayAPI) reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
@@ -424,8 +440,8 @@ type sshLogoutWire struct {
 // repeating a logout with a fresh nonce is safe; an unknown device, a wrong signature and a replay
 // answer alike. This replica's streams of the device end only after the revocation has committed.
 func (a *sshRelayAPI) logout(w http.ResponseWriter, r *http.Request) {
-	seen := a.now()
-	dev, req, ok := a.signed(w, r, sshSignedSpec{sshLogoutPrefix, "POST " + sshLogoutPath, a.helperSources, a.helperDevices}, seen)
+	seen, begun := a.now(), time.Now()
+	dev, req, ok := a.signed(w, r, sshSignedSpec{sshLogoutPrefix, "POST " + sshLogoutPath, a.helperSources, a.helperDevices}, seen, begun)
 	if !ok {
 		return
 	}
@@ -459,8 +475,8 @@ type sshHostKeyWire struct {
 // the member's Workspace and creates, starts and writes nothing about it. A held key is never
 // returned.
 func (a *sshRelayAPI) hostKey(w http.ResponseWriter, r *http.Request) {
-	seen := a.now()
-	dev, req, ok := a.signed(w, r, sshSignedSpec{sshTrustPrefix, "GET " + sshHostKeyPath, a.helperSources, a.helperDevices}, seen)
+	seen, begun := a.now(), time.Now()
+	dev, req, ok := a.signed(w, r, sshSignedSpec{sshTrustPrefix, "GET " + sshHostKeyPath, a.helperSources, a.helperDevices}, seen, begun)
 	if !ok {
 		return
 	}

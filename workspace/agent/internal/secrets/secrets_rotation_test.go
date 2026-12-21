@@ -220,3 +220,26 @@ func TestOAuthBaseKeepsEmptySlices(t *testing.T) {
 		t.Fatal("clone turned an empty slice into nil")
 	}
 }
+
+// A snapshot loaded before the Teams sign-in was renewed, replaced or removed must not put the
+// old one back.
+func TestSaveKeepsTheStoredTeamsSignIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	keyEnv(t, "", "")
+	for name, next := range map[string]*TeamsGrant{"renewed": {SignInID: "a", RefreshToken: "new"}, "removed": nil} {
+		if err := Update(func(s *Data) error { s.Teams = &TeamsGrant{SignInID: "a", RefreshToken: "old"}; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		stale := mustLoad(t)
+		if err := Update(func(s *Data) error { s.Teams = next; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		stale.Claude = "unrelated-edit"
+		if err := stale.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if got := mustLoad(t).Teams; (got == nil) != (next == nil) || got != nil && got.RefreshToken != "new" {
+			t.Errorf("%s: rolled back to %+v", name, got)
+		}
+	}
+}

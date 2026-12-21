@@ -231,6 +231,8 @@ var frozenMemberOriginRoutes = map[string]bool{
 	// The member's removal of stored credentials the policy forbids (ADR 0138 D14a), added after
 	// the freeze.
 	"POST /api/connections/unusable/remove": true,
+	// ADR 0154 decision 4: the member confirms the Teams account.
+	"POST /api/connections/teams/confirm": true,
 	// ADR 0146 decision 6: the member's answer to a held MCP call's confirmation.
 	"POST /api/mcp-elicitations/answer": true,
 	// The list of held calls carries their raw arguments, so the read is the member's too (#5315).
@@ -420,6 +422,10 @@ var auditedAfterTheFreeze = map[string]bool{
 	"POST /api/agents/memory-consolidation/run":               true, // #3702
 	// ADR 0138 D14a: the member's removal of stored credentials the policy forbids.
 	"POST /api/connections/unusable/remove": true,
+	// ADR 0154 decision 4: the Teams sign-in.
+	"POST /api/connections/teams/confirm":   true,
+	"DELETE /api/connections/teams/pending": true,
+	"DELETE /api/connections/teams":         true,
 	// ADR 0146 decision 6: the member's answer to a held MCP call's confirmation.
 	"POST /api/mcp-elicitations/answer": true,
 	// ADR 0150 decision 5: the member's confirmation of a catalog definition's new issuer.

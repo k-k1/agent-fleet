@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // connectWith runs `connect` with the given stdin text, closing stdin after the first echo.
@@ -52,6 +54,35 @@ func TestConnectRelaysSSHBytesAndNothingElse(t *testing.T) {
 	}
 	if ahead := time.Until(time.Unix(reqs[0].expires, 0)); ahead < 10*time.Second || ahead > 25*time.Second {
 		t.Fatalf("the expiry is %v ahead, want about 20 s", ahead)
+	}
+}
+
+func TestConnectReportsRevocationDuringAStreamAndOnReconnect(t *testing.T) {
+	f := newFake(t, false)
+	a, out, errOut := testApp(t, f)
+	d := loginOK(t, a, f)
+	f.mu.Lock()
+	f.stream = func(c *websocket.Conn) {
+		if _, _, err := c.ReadMessage(); err != nil {
+			t.Errorf("read open stream: %v", err)
+			return
+		}
+		f.mu.Lock()
+		f.revoked[d.DeviceID] = true
+		f.mu.Unlock()
+		if err := c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4403, "device_revoked"), time.Now().Add(time.Second)); err != nil {
+			t.Errorf("send revocation: %v", err)
+		}
+	}
+	f.mu.Unlock()
+
+	want := "af-ssh-helper: this device was revoked. Run af-ssh-helper logout --local " + f.origin + ", then af-ssh-helper login " + f.origin + "\n"
+	for _, phase := range []string{"open stream", "reconnect"} {
+		out.Reset()
+		errOut.Reset()
+		if rc := connectOnce(t, a, f.origin, "SSH-2.0-x\r\n"); rc != exitRefused || errOut.String() != want || out.Len() != 0 {
+			t.Errorf("%s: rc=%d stderr=%q stdout=%q, want rc=%d stderr=%q and no stdout", phase, rc, errOut, out, exitRefused, want)
+		}
 	}
 }
 

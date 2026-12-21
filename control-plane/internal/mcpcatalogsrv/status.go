@@ -125,6 +125,8 @@ type Checker struct {
 	limit   *rate.Limiter
 	workers int
 	wakeGap time.Duration
+	// memo holds the mcporigin lookups a later check may reuse (status_origin.go).
+	memo originMemo
 }
 
 // NewChecker returns the checker of cat's definitions, nil when the catalog is off.
@@ -212,6 +214,7 @@ func (c *Checker) checkDue(ctx context.Context) {
 			statusTenantRows)
 	}
 	done := map[store.MCPCatalogStatusKey]bool{}
+	listed := false
 	sem := make(chan struct{}, c.workers)
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -220,6 +223,11 @@ func (c *Checker) checkDue(ctx context.Context) {
 		if err != nil {
 			log.Printf("mcp catalog status: due rows: %v", err)
 			return
+		}
+		if len(rows) > 0 && !listed {
+			// Once a day's reads begin, not on every tick: a catalog with nothing to check reads nothing.
+			listed = true
+			c.refreshChanges(ctx)
 		}
 		fresh := 0
 		for _, row := range rows {
@@ -316,7 +324,8 @@ func (c *Checker) upstream(ctx context.Context) error {
 }
 
 // read makes one check: the exact version, the latest version unless this one is it (a missing
-// version included, whose name may have others), and mcporigin's entry. started is when the
+// version included, whose name may have others), and mcporigin's entry, which the memo may
+// answer (status_origin.go). started is when the
 // exact version's read was sent; ver is that read once it succeeded, whatever happens after.
 // Any later read that fails, mcporigin included, fails the check: a verdict missing for a day
 // would show every definition of the name as Not judged, and the last whole check stands until
@@ -342,28 +351,29 @@ func (c *Checker) readFrom(ctx context.Context, name, version string) (snap []by
 		return nil, nil, fmt.Errorf("registry: %w", err)
 	}
 	var latest *mcpcatalog.RegistryServer
-	if found == nil || !found.IsLatest {
+	// latestVersion is the Registry's latest version of the name, "" when it is not known.
+	latestVersion := ""
+	if found != nil && found.IsLatest {
+		latestVersion = found.Version
+	} else {
 		if err := c.upstream(ctx); err != nil {
 			return nil, ver, err
 		}
 		l, err := c.cat.Latest(ctx, name)
 		switch {
-		case err == nil && l.Version != version:
-			latest = &l
-		case err != nil && !errors.Is(err, mcpcatalog.ErrNotFound):
+		case err == nil:
+			latestVersion = l.Version
+			if l.Version != version {
+				latest = &l
+			}
+		case !errors.Is(err, mcpcatalog.ErrNotFound):
 			return nil, ver, fmt.Errorf("registry latest: %w", err)
 		}
 	}
 	var origin *mcpcatalog.OriginLookup
 	if (found != nil && found.Official) || (latest != nil && latest.Official) {
-		if err := c.upstream(ctx); err != nil {
-			return nil, ver, err
-		}
-		info, e, err := c.cat.Lookup(ctx, name)
-		switch {
-		case err == nil:
-			origin = &mcpcatalog.OriginLookup{Info: info, Entry: e}
-		case !errors.Is(err, mcpcatalog.ErrNotFound):
+		var err error
+		if origin, err = c.originLookup(ctx, name, latestVersion); err != nil {
 			return nil, ver, fmt.Errorf("mcporigin: %w", err)
 		}
 	}

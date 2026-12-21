@@ -24,6 +24,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // The provider slugs. They are the same strings the connection routes already use
@@ -44,10 +46,13 @@ const (
 	// consumer vs an Atlassian 3LO app on developer.atlassian.com), so one client_id
 	// cannot authorize the other's scopes.
 	gitOAuthJira = "jira"
+	// gitOAuthTeams is the tenant's Entra app for Microsoft Teams (ADR 0154), here for the same
+	// reason as Jira's. Its row also names the directory.
+	gitOAuthTeams = "teams"
 )
 
 // gitOAuthProviders is the closed set, in display order.
-var gitOAuthProviders = []string{gitOAuthGitHub, gitOAuthBitbucket, gitOAuthJira}
+var gitOAuthProviders = []string{gitOAuthGitHub, gitOAuthBitbucket, gitOAuthJira, gitOAuthTeams}
 
 // gitOAuthNeedsSecret reports whether the provider's flow needs a client_secret.
 //
@@ -56,7 +61,7 @@ var gitOAuthProviders = []string{gitOAuthGitHub, gitOAuthBitbucket, gitOAuthJira
 // GitHub row look half-finished. Bitbucket's is the authorization code grant, whose
 // token exchange is Basic-authenticated with key:secret.
 func gitOAuthNeedsSecret(provider string) bool {
-	return provider == gitOAuthBitbucket || provider == gitOAuthJira
+	return provider == gitOAuthBitbucket || provider == gitOAuthJira || provider == gitOAuthTeams
 }
 
 // validGitOAuthProvider keeps the path segment inside the closed set.
@@ -93,14 +98,21 @@ func (m *manager) gitOAuthApp(ctx context.Context, tenantID, provider string) (c
 	if !found || strings.TrimSpace(row.ClientID) == "" {
 		return "", "", false, nil
 	}
-	secret, err = m.openTenantSecret(ctx, row.SecretEnc, row.KeyRef)
-	if err != nil {
+	if secret, err = m.openGitOAuthSecret(ctx, row); err != nil {
 		return "", "", false, err
 	}
-	if gitOAuthNeedsSecret(provider) && secret == "" {
-		return "", "", false, errors.New("the stored client secret is empty")
-	}
 	return row.ClientID, secret, true, nil
+}
+
+func (m *manager) openGitOAuthSecret(ctx context.Context, row store.TenantGitOAuth) (string, error) {
+	secret, err := m.openTenantSecret(ctx, row.SecretEnc, row.KeyRef)
+	if err != nil {
+		return "", err
+	}
+	if gitOAuthNeedsSecret(row.Provider) && secret == "" {
+		return "", errors.New("the stored client secret is empty")
+	}
+	return secret, nil
 }
 
 // gitOAuthConfigured answers only "is there a usable app", for the member-facing
@@ -118,13 +130,17 @@ const scopeGroupJiraSoftware = "jira_software"
 // then also serves the Confluence CLI.
 const scopeGroupConfluence = "confluence"
 
+// scopeGroupTeamsPost lets sessions post to Teams (ADR 0154 decision 3). Off by default.
+const scopeGroupTeamsPost = "teams_post"
+
 // gitOAuthScopeGroupsFor is the closed set of optional scope groups per provider.
 //
 // A group is opt-in rather than always requested because Atlassian refuses an authorize
 // request naming a scope the app was not given in the developer console, and that would
 // break connecting for every member of a tenant whose administrator has not added it yet.
 var gitOAuthScopeGroupsFor = map[string][]string{
-	gitOAuthJira: {scopeGroupJiraSoftware, scopeGroupConfluence},
+	gitOAuthJira:  {scopeGroupJiraSoftware, scopeGroupConfluence},
+	gitOAuthTeams: {scopeGroupTeamsPost},
 }
 
 // parseScopeGroups splits the stored column, dropping anything outside the provider's set.
