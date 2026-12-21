@@ -106,16 +106,16 @@ callback, the workspace has the tokens. The bridge is one of its own. The existi
 URL as the resource and drops the ID token, and Entra needs scopes and a check of who signed in.
 
 - The sign-in starts in the Console, at the directory's own endpoint, with PKCE, a nonce and a single-use state
-  bound to the member, the workspace and the app. The Control Plane owns the callback and requires the browser's
-  session to be the member who started it.
+  bound to the member, the workspace and the app. The Control Plane owns the callback and requires the browser to
+  be the member who started it, as the deployment's sign-in tells it.
 - The Agent sends the code exchange, and later each renewal, through the Control Plane, which adds the client
   secret. The bridge takes the tenant from the caller's membership, and the directory, client, endpoints and
   Graph scopes from the tenant's app, never from the request. The tokens cross it and are neither stored nor
   logged there.
 - The Control Plane checks the ID token (signature, issuer, audience, nonce, directory) and passes on only the
   account's ids and name. The member confirms that account before the grant is used.
-- The grant is stored in the workspace's store, encrypted when the deployment has a key, as for every
-  connection. One renewal runs at a time, and the new refresh token is stored before its access token is used. A
+- The grant is stored in the workspace's store, as for every connection: encrypted when the deployment has a key,
+  in plain text when it has none. The app's secret in the Control Plane is the same. One renewal runs at a time, and the new refresh token is stored before its access token is used. A
   refusal that needs the person shows as "sign in again".
 - The Agent calls Graph. No tool, prompt, CLI configuration or log carries the token.
 
@@ -125,8 +125,8 @@ later, a member whose grant cannot send is asked to reconnect.
 
 Disconnecting deletes the grant. Entra documents no way for an app to revoke one sign-in, so the guide says how
 to withdraw the consent there. When the app is removed or its client or directory id changes, or the member is
-removed, the Control Plane refuses to renew. An access token already issued works until it expires, commonly 60
-to 90 minutes.
+removed, the Control Plane refuses to renew. An access token already issued can go on working until it expires,
+commonly after 60 to 90 minutes, or until Graph refuses it.
 
 ### 5. The Agent posts, after the member approves in the Console
 
@@ -138,15 +138,19 @@ to 90 minutes.
 3. on approval, sends that same text once.
 
 - **Only the member can approve.** The answer route accepts only a request the Control Plane signed for the
-  member (0113). An agent's bearer cannot answer.
+  member (0113). An agent's bearer cannot answer. How sure "the member" is depends on the
+  deployment's sign-in, as everywhere in the Console: `AUTH=proxy` trusts its gateway, and `AUTH=dev` takes every
+  visitor for the one user.
 - **Every post needs a card,** in every permission mode and for every agent kind, because the Agent asks and not
   the CLI. The exception is a permission given beforehand (decision 8).
 - **One ending for a card.** Approve, decline, closing the card, the time limit, a CLI that gave up or an Agent
   restart: the first one wins, and only an approval sends. The card holds the text, the destination and the
   account. Before sending, the Agent checks that the same grant is still there and that posting is still on.
-- **One send.** An approval starts one request, without retries or redirects.
-- **Unknown is never retried.** Graph documents no idempotency for these calls. After a timeout, a reset or a
-  crash the post is "possibly posted", and never "declined". The agent is told, and so is the member by a
+- **One send.** An approval starts one request, without retries or redirects. Just before it, the Agent stores a
+  record without the text: the destination, the account and the time. The outcome completes it.
+- **Unknown is never retried.** Graph documents no idempotency for these calls. When a request may
+  have left and its outcome is not known, the post is "possibly posted", and never "declined". After a crash the
+  Agent finds the open record when it starts again. The agent is told, and so is the member by a
   notification, also when the CLI is gone, with a link to look.
 - **Time.** The limit must fit each CLI's own limit for a stdio tool call. Codex's default is 300 s; the others
   are measured when this part is built.
@@ -195,7 +199,9 @@ an id it gave this post, and the destination, and never the text.
 - In one transaction the Control Plane checks the membership, the permission, both tenant settings, the schedule
   and the run, counts the post, and writes the claim and the audit row. An edit, a pause and a stop take the same
   lock. A permission has one claim open at a time.
-- The Agent sends only after a confirmed claim, once, and reports the outcome. Asking again with the same id
+- The Agent sends only after a confirmed claim, once, and reports the outcome. The claim allows the call that made
+  it to start the send for a short time, which ends before the claim is settled. An Agent that restarts cannot use
+  it. Asking again with the same id
   returns the recorded state: it neither counts nor allows a second send.
 - A claim without a report, because the Agent or the Control Plane stopped, is settled as unknown after a time
   limit. That frees the place. A late report does not change a permission given since.
@@ -240,8 +246,8 @@ failure and unknown outcome files a notification. A request that does not fit ge
 
 - **The card and the permission guard the tool, not the token.** Sessions run as the Agent's user and can read
   the key of the credential store. A process that sets out to can take the token and call Graph itself, without a
-  card, a count or an audit row, for anything the token allows. A copied refresh token stays useful through the
-  bridge while the member, the app and the consent do, also after a disconnect. The other grants kept in the
+  card, a count or an audit row, for anything the token allows. A copied refresh token can still be
+  redeemed through the bridge after a disconnect, as long as the member and the app are there and Entra accepts it. The other grants kept in the
   workspace (0119) and the confirmations of 0146 share this weakness. The normal path does not expose the token, so this takes a deliberate act,
   which includes an agent following planted instructions. A tenant that cannot accept it leaves posting off and
   makes sure in Entra that the app has no consent to send, also from earlier; reading then remains.
@@ -255,7 +261,7 @@ failure and unknown outcome files a notification. A request that does not fit ge
   covers posts to Teams, not what the agent does elsewhere with what it read.
 - **A restored workspace can bring back a grant** the member had disconnected. The guide tells the operator. A
   restored Control Plane database would do the same to a permission, so the restore steps suspend all of them
-  before the schedules run.
+  and close every open run and claim before the schedules run.
 
 ## Rejected
 
