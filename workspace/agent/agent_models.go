@@ -148,7 +148,19 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "switched_off"})
 		return
 	}
-	ml := lister.ListModels(agents.ModelQuery{Ctx: r.Context(), CustomModels: claudeCustom, CatalogPref: catalogPref})
+	var selection *agents.RouteSelection
+	if route := strings.TrimSpace(r.URL.Query().Get("route")); route != "" {
+		if hiding && !hide.Allows(route) {
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "route_policy"})
+			return
+		}
+		selection = &agents.RouteSelection{Route: route, Connection: strings.TrimSpace(r.URL.Query().Get("connection"))}
+	}
+	ml := lister.ListModels(agents.ModelQuery{Ctx: r.Context(), CustomModels: claudeCustom, CatalogPref: catalogPref, Selection: selection})
+	if selection != nil && ml.CatalogUnavailable {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "model_catalog_unavailable", "The selected model catalog is temporarily unavailable")
+		return
+	}
 	// enumerated is what the CLI/daemon answered before the kind's own shaping (opencode's
 	// billing route), -1 for a kind that does none; route is the route the menu was actually
 	// shaped by, "" for every other kind.
@@ -213,6 +225,9 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 	}
 	if route != "" {
 		out["route"] = route
+	}
+	if ml.Connection != "" {
+		out["connection"] = ml.Connection
 	}
 	if reason := emptyReason(enumerated, offered, len(list)); reason != "" {
 		out["reason"] = reason

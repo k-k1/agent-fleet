@@ -207,10 +207,26 @@ func TestPiModelMenuHidesForbiddenExplicitRoutes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an explicit catalog scope only returns models on that route", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/agents/pi/models?route="+routes.RouteOpenAIAPI, nil)
+		req.SetPathValue("kind", session.KindPi)
+		rec := httptest.NewRecorder()
+		handleAgentModels(rec, req)
+		var response struct{ Models []agents.ModelChoice }
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Models) != 1 || response.Models[0].ID != modelfallback.PiOpenAIPreview {
+			t.Fatalf("scoped Pi catalog: %d %s", rec.Code, rec.Body.String())
+		}
+		useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}})
+		rec = httptest.NewRecorder()
+		handleAgentModels(rec, req)
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Models) != 0 || !strings.Contains(rec.Body.String(), "route_policy") {
+			t.Fatalf("forbidden Pi catalog: %d %s", rec.Code, rec.Body.String())
+		}
+	})
 	t.Setenv("AF_PI_CHATGPT_PREVIEW", "1")
-	t.Run("Luna remains available through the subscription route", func(t *testing.T) {
+	t.Run("the API model does not imply subscription entitlement", func(t *testing.T) {
 		useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteChatGPTSubscription}})
-		if ids, _ := agentModels(t, session.KindPi); !slices.Equal(ids, []string{modelfallback.PiOpenAIPreview}) {
+		if ids, _ := agentModels(t, session.KindPi); len(ids) != 0 {
 			t.Fatalf("Pi under the subscription-only policy offered %v", ids)
 		}
 	})

@@ -191,18 +191,19 @@ interface RunModelRowProps {
   onChange: (model: string) => void;
   /** Narrows the choices to what the chosen route can run. */
   filter?: (id: string) => boolean;
+  catalogRoute?: string;
 }
 
 // RunModelRow is line 2: one single-choice row, exactly one active button. claude: the tier
 // aliases, a divider, then the registered full ids most recently launched with (at most
 // RECENT_MODELS_MAX, the picked one included) and "+N" for the rest — a pick from "+N" joins the
 // row. The other agents' catalogs are live and unbounded, so they keep the searchable picker.
-export function RunModelRow({ kind, model, onChange, filter }: RunModelRowProps) {
+export function RunModelRow({ kind, model, onChange, filter, catalogRoute }: RunModelRowProps) {
   // A live catalog is unbounded; the fixed-tier agent (no live models) gets the row below.
   if (agentOf(kind).caps.liveModels) {
     return (
       <div className="run-model run-model--catalog" role="group">
-        <ModelPicker kind={kind} model={model} filter={filter} onChange={onChange} />
+        <ModelPicker kind={kind} model={model} filter={filter} catalogRoute={catalogRoute} onChange={onChange} />
       </div>
     );
   }

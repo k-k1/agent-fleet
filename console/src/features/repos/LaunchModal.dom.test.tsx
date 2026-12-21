@@ -43,6 +43,10 @@ const apiMock = vi.fn(async (url: string) => {
     return { models: opencodeModels };
   }
   if (url.includes("agents/pi/models")) {
+    const route = new URLSearchParams(url.split("?")[1]).get("route");
+    if (route === "chatgpt-subscription") {
+      return { route, connection: "pi-chatgpt@fixture-member", models: [{ id: "openai/fixture-account-model", label: "Account model" }] };
+    }
     return { models: [{ id: "google/gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }] };
   }
   if (url.includes("fs/tree")) {
@@ -923,6 +927,37 @@ it("starts Pi Managed with the explicitly selected Gemini API route", async () =
     ), "Gemini 4 Hydrogen"));
     await click(byText("Start in a worktree"));
     expect(launchedWith()).toMatchObject({ kind: "pi", driver: "managed", route: "gemini-api", model: "google/gemini-4-hydrogen" });
+  } finally {
+    await act(async () => setKindCatalog(null));
+  }
+});
+
+it("launches the Pi ChatGPT model with the registration that supplied it", async () => {
+  const scope = "chatgpt-subscription";
+  await act(async () => setKindCatalog(parseKindCatalog({
+    kinds: [{ kind: "pi", managedOnly: true, managedDefault: true, mcpClient: "no", routes: [scope] }],
+  })));
+  try {
+    await render(["pi"], { access: openAccess({ pi: { usableRoutes: [scope] } }) });
+    const route = must([...document.querySelectorAll("select")].find(
+      (s) => [...s.options].some((o) => o.value === scope),
+    ), "the ChatGPT route picker");
+    await act(async () => {
+      route.value = scope;
+      route.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const picker = must(document.querySelector<HTMLInputElement>('input[role="combobox"]'), "the Pi model picker");
+    await act(async () => {
+      picker.focus();
+      picker.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(options.some((row) => row.textContent?.includes("Gemini"))).toBe(false);
+    await click(must(options.find((o) => o.textContent?.includes("Account model")), "the account model"));
+    await click(byText("Start in a worktree"));
+    expect(launchedWith()).toMatchObject({
+      kind: "pi", driver: "managed", route: scope, routeConnection: "pi-chatgpt@fixture-member", model: "openai/fixture-account-model",
+    });
   } finally {
     await act(async () => setKindCatalog(null));
   }

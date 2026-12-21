@@ -22,11 +22,12 @@ interface ModelPickerProps {
   onChange: (model: string) => void;
   /** Narrows the live catalog to the ids a chosen model route can run ("" is the default entry). */
   filter?: (id: string) => boolean;
+  catalogRoute?: string;
 }
 
-export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps) {
+export function ModelPicker({ kind, model, onChange, filter, catalogRoute }: ModelPickerProps) {
   const tr = useT();
-  const { options: fetched, awaiting } = useRouteModelOptions(kind, filter);
+  const { options: fetched, awaiting } = useRouteModelOptions(kind, catalogRoute ? undefined : filter, catalogRoute);
   const options = useMemo(() => (fetched && filter ? fetched.filter(([v]) => filter(v)) : fetched), [fetched, filter]);
   // claude's registered full ids: asked for whenever there is one, not only once one is chosen,
   // because the retiring mark on the <option> is there to warn BEFORE the pick.
@@ -39,9 +40,9 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
   }, [kind]);
 
   const hidden = useHiddenModel(kind, model);
-  const settled = useModelCatalogSettled(kind);
+  const settled = useModelCatalogSettled(kind, catalogRoute);
   const dynamicOptions = useMemo(() => {
-    if (!options || kind === "claude") return options;
+    if (!options || kind === "claude" || catalogRoute) return options;
     // A stored last-used model can be missing from the fetched list (deprecated /
     // provider since disconnected, or the list hasn't loaded yet): keep it in the
     // full catalog rather than showing "default" while actually sending it. EXCEPT when the
@@ -55,7 +56,7 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
     // (useAutoConcreteModel) — appending ["", ""] here would flash a blank row in the combo.
     if (hidden || !model || (filter && !filter(model))) return options;
     return options.some(([v]) => v === model) ? options : [...options, [model, model] as ModelOption];
-  }, [kind, model, options, hidden, filter]);
+  }, [kind, model, options, hidden, filter, catalogRoute]);
 
   if (!options) return null;
   if (kind !== "claude") {

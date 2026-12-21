@@ -37,6 +37,12 @@ type ExplicitRouteRequired interface {
 	RequiresExplicitRoute()
 }
 
+// RouteModelBinder binds a selection and checks the model against that same
+// credential. A provider's catalog can differ between two connections.
+type RouteModelBinder interface {
+	BindModelRoute(ctx context.Context, sel RouteSelection, model string) (RouteSelection, *RouteRefusal)
+}
+
 // FixedRouter is an optional Agent capability (ADR 0138 D2): the routes a session of this kind
 // runs on WITHOUT an explicit selection, which is what its own rules resolve to (a CLI-locked
 // login, the provider keys a shared daemon carries). A kind with no RouteAdapter declares these

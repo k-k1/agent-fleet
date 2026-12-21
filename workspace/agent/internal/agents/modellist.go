@@ -19,6 +19,9 @@ type ModelQuery struct {
 	// CatalogPref is the billing-route preference (the opencodeCatalog setting, normalized),
 	// for a kind whose menu is shaped by route.
 	CatalogPref string
+	// Selection is the route and optional connection a route-aware picker
+	// is asking about. A generic menu omits it.
+	Selection *RouteSelection
 }
 
 // ModelListing is one kind's menu before the handler drops the models the user hides.
@@ -34,4 +37,8 @@ type ModelListing struct {
 	// Route is the billing route the menu was actually shaped by; "" for a kind without
 	// routes.
 	Route string
+	// Connection identifies the credential instance that supplied a scoped menu.
+	Connection string
+	// CatalogUnavailable reports a temporary failure to fetch a scoped menu.
+	CatalogUnavailable bool
 }

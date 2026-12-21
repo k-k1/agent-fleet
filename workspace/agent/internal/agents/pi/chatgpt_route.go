@@ -12,7 +12,6 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 )
 
@@ -188,9 +187,9 @@ func checkChatGPTRouteLocked(sel agents.RouteSelection, model string) (chatGPTRe
 	if !chatGPTPreviewEnabled() {
 		return refuse("The Pi ChatGPT preview is disabled on this workspace")
 	}
-	if model != modelfallback.PiOpenAIPreview {
+	if model != "" && !piOpenAIModelID.MatchString(model) {
 		return chatGPTRegistration{}, &agents.RouteRefusal{
-			Status: http.StatusBadRequest, Code: routes.CodeRouteModel, Message: "Select GPT-6 Luna for this Pi route",
+			Status: http.StatusBadRequest, Code: routes.CodeRouteModel, Message: "Select an OpenAI model on the Pi ChatGPT route",
 		}
 	}
 	login, err := chatGPTCurrent.login, chatGPTCurrent.err

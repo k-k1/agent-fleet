@@ -243,6 +243,8 @@ Gemini API の候補は `google/…`、Bedrock は `amazon-bedrock/…`、`anthr
 `create_session` がそれを送る。
 [OpenAI のモデル一覧仕様](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
+ChatGPT プレビューでは、Console または MCP でその経路を選ぶとアカウントのモデル一覧を取得する。固定版 Pi で扱える表示対象のモデルを絞り込み、サーバーが返した順に並べる。取得結果に起動時の接続の参照を含める。一時的に取得できないときは、同じ登録で最後に取得した一覧を使う。
+
 **隔離が主張しないこと。** すべてのセッションは同じユーザーで動く。`openai-api` のセッションのエージェントが
 `PI_CODING_AGENT_DIR` を別のディレクトリにしたり、ログインファイルを読んだりすれば、サブスクリプションに届く。
 `pi auth print-bearer-token` はそれをコマンド 1 つで表示する。サブスクリプションのログインの露出は、今日の codex の

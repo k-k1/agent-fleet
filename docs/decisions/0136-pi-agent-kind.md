@@ -250,6 +250,11 @@ Today's listing contract cannot ask that: `agents.ModelQuery`
 it with both, and the Console launch dialog and MCP `create_session` send them.
 [OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
+The ChatGPT preview requests the account catalog when the Console or MCP selects its route.
+It keeps the server's order after filtering to visible models supported by the pinned Pi.
+The answer carries the connection binding to use at launch. The Agent reuses the last catalog
+for that registration during a transient read failure.
+
 **What isolation does not claim.** Every session runs as the same user. An agent in a session on `openai-api` that
 sets `PI_CODING_AGENT_DIR` to another directory, or reads the login file, reaches the subscription; `pi auth
 print-bearer-token` prints it in one command. The subscription login has the exposure codex's `auth.json` has
