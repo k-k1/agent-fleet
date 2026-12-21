@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -223,9 +224,9 @@ func sandboxPathFormResponse(h http.Header) {
 
 // sensitiveBrowserCookie reports whether a cookie carries a login the previewed
 // app must not see: the CP's own cookies, plus the session cookies a FRONT auth
-// gateway sets on the same host (oauth2-proxy `_oauth2_proxy*` incl. chunked
-// variants, ALB OIDC `AWSELBAuthSessionCookie-*`) — replaying either lets the
-// app act as the signed-in user against the gateway-protected origin.
+// gateway sets on the same host (gatewayCookies and the operator's additions) —
+// replaying one lets the app act as the signed-in user against the gateway-protected
+// origin. It decides for the preview hosts only: the path form forwards no cookie.
 // af_pv_tenant is AF's own preview-tenant resolution (this file's cookie), not a
 // login, but it must not leak to the app either — the app must stay ignorant of
 // AF's tenant-selection mechanism, same as it never sees ?tenant= itself.
@@ -237,8 +238,55 @@ func sensitiveBrowserCookie(name string) bool {
 	if name == sessionCookie || name == stateCookie || name == previewTenantCookie || name == previewAuthCookie {
 		return true
 	}
-	return strings.HasPrefix(name, "_oauth2_proxy") ||
-		strings.HasPrefix(name, "AWSELBAuthSessionCookie")
+	for _, e := range gatewayCookies {
+		if matchCookieName(e, name) {
+			return true
+		}
+	}
+	for _, e := range extraGatewayCookies {
+		if matchCookieName(e, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// gatewayCookies are the default names of the login cookies common gateways set; a trailing
+// "*" makes an entry a prefix (these cookies are split into numbered chunks when large).
+// Only names an app would not choose for itself belong here.
+var gatewayCookies = []string{
+	"_oauth2_proxy*", "__Secure-_oauth2_proxy*", "__Host-_oauth2_proxy*",
+	"AWSELBAuthSessionCookie*",
+	"CF_Authorization", "CF_AppSession",
+	"GCP_IAAP_AUTH_TOKEN_*", "__Host-GCP_IAP_AUTH_TOKEN_*",
+	"mod_auth_openidc_session*",
+	"authelia_session",
+}
+
+// extraGatewayCookies is AF_PREVIEW_GATEWAY_COOKIES: comma-separated names the operator adds,
+// for a gateway whose cookie has a name of its own. The list above cannot be complete, and on a
+// preview host every cookie not named is taken for the app's.
+var extraGatewayCookies = parseCookieNames(os.Getenv("AF_PREVIEW_GATEWAY_COOKIES"))
+
+// parseCookieNames parses an AF_PREVIEW_GATEWAY_COOKIES value. A bare "*" would drop every
+// app's cookies, so it is ignored.
+func parseCookieNames(s string) []string {
+	var out []string
+	for _, n := range strings.Split(s, ",") {
+		if n = strings.TrimSpace(n); n != "" && n != "*" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// matchCookieName reports whether name is entry, or starts with it when entry ends in "*".
+// Cookie names are case-sensitive.
+func matchCookieName(entry, name string) bool {
+	if p, ok := strings.CutSuffix(entry, "*"); ok {
+		return strings.HasPrefix(name, p)
+	}
+	return entry == name
 }
 
 // setCookieName extracts the cookie name from a Set-Cookie header line.

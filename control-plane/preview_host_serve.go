@@ -590,6 +590,12 @@ func relayPreview(w http.ResponseWriter, r *http.Request, rt runtime.Runtime, o 
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = target.Host
 			stripConsoleCredentials(pr.Out, r, o.identityHeader)
+			if o.sandbox {
+				// The sandboxed page has an opaque origin and its Set-Cookie is dropped, so no
+				// cookie here is the app's: they are the Console's, or a front gateway's login
+				// under a name no list anticipates.
+				pr.Out.Header.Del("Cookie")
+			}
 			// Only the CP may name a listener: whatever the browser sent is dropped on both
 			// the host and the path form, then the grant's own value is set.
 			pr.Out.Header.Del(previewListenerHeader)
