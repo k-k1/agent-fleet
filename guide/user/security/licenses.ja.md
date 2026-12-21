@@ -23,7 +23,15 @@ npm からではなくリポジトリに取り込んだもの（draw.io ビュ�
 ## ワークスペースイメージとネイティブ rootfs
 
 - イメージに入っているツールとそのライセンスは、[ワークスペースイメージ](../../ref/workspace-image.ja.md)に一覧しています。
-- `bkt` と `tea` の `LICENSE` は `/usr/local/share/doc/<ツール名>/copyright` に入っています。
+- 自前のライセンスファイルを持つツールには、`/usr/local/share/doc/<ツール名>/` というディレクトリがあります。コンテナーイメージとネイティブ rootfs は同じ Dockerfile から作るので、配置も同じです。rootfs は軽量版（オプションのツールも、焼き込みのエージェント CLI もなし）なので、下のダウンロード版のうち入っているのは `gh` と `glab` だけです。`rtk` は `BAKE_AGENT_CLIS=1` と `BAKE_RTK=1` で作ったイメージに、ビルド環境で動く場合に入ります。
+- リリースアーカイブをダウンロードして入れるツール（`gh`、`glab`、`mcp-grafana`、`rtk`、AWS CLI、Session Manager plugin、Go と Rust のツールチェーン）では、アーカイブの最上位にある `LICENSE`、`NOTICE`、`COPYING` などをそのまま置いています。
+  - ツールの中に含まれるモジュールのライセンス表示は、各ツールの配布元の管理です。
+  - Rust のインストーラーは、各コンポーネントの表示も `/usr/local/share/doc/` に置きます。
+- AWS CLI のアーカイブには自前のライセンスファイルがないため、そのディレクトリにはプロジェクトの `LICENSE.txt` と Apache License 2.0 の全文、出所を書いた `SOURCE` ファイルも置いています。
+- ソースからビルドする Go 製ツール（`bkt`、`tea`、`jira`、`gitleaks`）と `workspace-agent` には、`/usr/local/share/doc/<ツール名>/licenses/` もあります。バイナリーにリンクされた Go モジュールのライセンスと `NOTICE` の全文、それを一覧にした `modules.tsv` が入っています。`bkt` と `tea` の `LICENSE` は `/usr/local/share/doc/<ツール名>/copyright` にも置いています。
+- 自分でビルドするイメージに `BAKE_AGENT_CLIS=1` を指定したときだけ入るエージェント CLI（Antigravity、Cursor、Grok、Kiro、Muse）は、提供元の条件に従うソフトウェアです。アーカイブの最上位にそのツールのライセンスファイルがないため、それらの分は置いていません。アーカイブの中に同梱された表示は、インストール先に残ります。配布している Docker イメージには入っていません。
 - ソースツリー直下の `NOTICE` に、Agent Fleet が同梱するコンポーネントと、その全文の場所を記載しています。
 
-これらのバイナリーにリンクされた Go モジュールのライセンス表示は、まだ集めていません。集め終えたら、このページに場所を載せます。
+Debian のパッケージのライセンスは、Debian が置く場所の `/usr/share/doc/<パッケージ名>/copyright` にあります。
+
+コントロールプレーン: `af-cp` にリンクされた Go モジュールのライセンス表示は、コントロールプレーンのイメージでは `/usr/local/share/doc/af-cp/licenses/`、ネイティブパッケージでは `share/doc/af-cp/licenses/` にあります。

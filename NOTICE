@@ -114,6 +114,21 @@ texts, at /usr/local/share/doc/<binary>/licenses/ in the container images and th
 native rootfs, and at share/doc/af-cp/licenses/ in the native package.
 
 --------------------------------------------------------------------------------
+Tools the Workspace image downloads as release archives (gh, glab, mcp-grafana, rtk, AWS
+CLI, AWS Session Manager Plugin, and the Go and Rust toolchains) have the licence files from
+the top of their archives (LICENSE, NOTICE, COPYING and the like) installed unchanged at
+/usr/local/share/doc/<tool>/. The native rootfs is the lean build of the same image and holds
+only gh and glab of them; rtk is in images built with BAKE_AGENT_CLIS=1 and BAKE_RTK=1,
+when the binary runs on the build host. The AWS CLI archive
+carries no licence file of its own, so that directory holds the project's LICENSE.txt and the
+Apache-2.0 text, with a SOURCE file naming where they come from. The Rust installer also
+places its components' notices under /usr/local/share/doc/. The notices of the modules inside
+such a tool stay with its upstream. The vendor agent CLIs that only an image built with
+BAKE_AGENT_CLIS=1 contains (Antigravity, Cursor, Grok, Kiro, Muse) come under their vendors'
+own terms and have no licence file of the tool at the top of their archives, so none is
+shipped for them; notices bundled inside an archive stay in its install directory.
+
+--------------------------------------------------------------------------------
 Statically linked binaries bundled in the native package (agent-fleet-native-*,
 docs/log/35 §35.7.2). Each is built unmodified from the upstream release tarball at
 the version pinned in deploy/release/native/Dockerfile.tools:
