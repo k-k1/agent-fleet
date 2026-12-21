@@ -1234,7 +1234,7 @@ func unsubmitted(gate agents.SubmitGate, name, pane, typed string, entered time.
 // before, and it shows the text unchanged), and then a retry cannot run it twice
 // (errPromptNotTyped, errSubmitStopped); otherwise it stays in the box, as errSubmitLeft says.
 func holdEnterForStop(g agents.SubmitGate, name, pane, typed string, look submitLook) error {
-	if look.emptyBox && eraseUnsent(g, pane, typed, eraseBy(time.Now())) {
+	if look.emptyBox && eraseUnsent(g, pane, typed, time.Now().Add(eraseBudget)) {
 		return fmt.Errorf("%w: %w", errPromptNotTyped, errSubmitStopped)
 	}
 	log.Printf("send to %s: stopped before its Enter; the prompt may still be in the composer", name)
@@ -1654,8 +1654,12 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		case !time.Now().Before(until):
 			return &heldInBox{draft: draft}
 		}
+		// The Enter goes now, on the draft just read, and the watch starts from that sight.
+		if pressKeys(pane, keyTimeout, "Enter") != nil {
+			return errSubmitLeft
+		}
 		entered := time.Now()
-		result, now := watchSubmit(gate, name, pane, typed, submitLook{emptyBox: true, refused: true}, mark)
+		result, now := watchSubmitFrom(gate, name, pane, typed, submitLook{emptyBox: true, refused: true}, mark, draft)
 		if result == submitWent {
 			return nil
 		}
@@ -1678,6 +1682,11 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		lease.Release()
 		bootPause(waiting, initialHeldPause)
 		if stopAsked(name, mark) {
+			if heldBox(err) != nil {
+				// The text is still in the box: say so, as a stop a moment later does.
+				err = errSubmitLeft
+				break
+			}
 			log.Printf("initial prompt NOT typed for %s: the session was stopped while it waited", name)
 			return session.InitialPromptFailed
 		}

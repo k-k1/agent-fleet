@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -28,7 +29,8 @@ func stopInThePause(t *testing.T, name string) {
 	t.Helper()
 	prev := submitPause
 	t.Cleanup(func() { submitPause = prev })
-	submitPause = func(time.Duration) { noteStopAsked(name) }
+	// After the real wait: the pane has read the text by then, also on a loaded host.
+	submitPause = func(d time.Duration) { prev(d); noteStopAsked(name) }
 }
 
 // A stop asked between the paste and the Enter keeps the Enter back and takes the text out again.
@@ -73,14 +75,14 @@ func TestStopBeforeEnterReportsATextThatStays(t *testing.T) {
 		}
 		return empty
 	})
-	eraseBudget = 200 * time.Millisecond
+	eraseBudget = 450 * time.Millisecond // above minErase, or no key is tried at all
 	stopInThePause(t, p.name)
 	err := typeLineAndSubmit(p.name, p.pane, heldPrompt)
 	if !errors.Is(err, errSubmitLeft) || errors.Is(err, errPromptNotTyped) {
 		t.Errorf("err = %v, want the text reported as left in the composer", err)
 	}
-	if got := p.keys(); strings.Contains(got, keyEnter) {
-		t.Errorf("keys = %q: an Enter went after the stop", got)
+	if got, want := p.keys(), heldPrompt+keyErase; got != want {
+		t.Errorf("keys = %q, want the text and one erase that did not take, no Enter (%q)", got, want)
 	}
 }
 
@@ -187,8 +189,8 @@ func TestHeldInitialPromptOfSeveralLinesIsDroppedByAStop(t *testing.T) {
 	})
 	submitCheckWindow = 400 * time.Millisecond
 	deliverInitialPrompt(p.name, linesPrompt)
-	if state, _ := initialState(t, p.name); state != session.InitialPromptFailed {
-		t.Errorf("initial prompt = %q, want failed", state)
+	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
+		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
 	}
 	if n := entersAfterText(p.keys()); n != int(after.Load()) {
 		t.Errorf("%d Enters after the stop, want the %d before it", n, after.Load())
@@ -206,5 +208,142 @@ func TestHeldInitialPromptOfSeveralLinesGivesUpWithItsText(t *testing.T) {
 	}
 	if got := p.keys(); strings.Count(got, linesTail) != 1 || strings.Contains(got, keyErase) {
 		t.Errorf("keys = %q: want the text typed once and nothing erased", got)
+	}
+}
+
+// Several lines cannot be erased by one key: a stop before the Enter leaves them, and presses
+// nothing.
+func TestStopBeforeEnterLeavesSeveralLinesAlone(t *testing.T) {
+	empty, shown := startupFrame(t, "erased-after-refusal"), typedAs(t, linesShown)
+	p := newHeldPane(t, "stop-before-enter-lines", func(keys string) string {
+		if strings.Contains(keys, linesTail) {
+			return shown
+		}
+		return empty
+	})
+	stopInThePause(t, p.name)
+	err := typeLineAndSubmit(p.name, p.pane, linesPrompt)
+	if !errors.Is(err, errSubmitLeft) || errors.Is(err, errPromptNotTyped) {
+		t.Errorf("err = %v, want the text reported as left in the composer", err)
+	}
+	// The line break inside the text reads as a carriage return on the pane; nothing follows it.
+	if got, want := p.keys(), strings.ReplaceAll(linesPrompt, "\n", keyEnter); got != want {
+		t.Errorf("keys = %q, want the text alone (%q)", got, want)
+	}
+}
+
+// A turn on screen is somebody else's: no key goes to a composer under it.
+func TestStopBeforeEnterPressesNothingUnderARunningTurn(t *testing.T) {
+	empty, running := startupFrame(t, "erased-after-refusal"), startupFrame(t, "taken-after-refusal")
+	p := newHeldPane(t, "stop-before-enter-turn", func(keys string) string {
+		if strings.Contains(keys, heldPrompt) {
+			return running
+		}
+		return empty
+	})
+	stopInThePause(t, p.name)
+	err := typeLineAndSubmit(p.name, p.pane, heldPrompt)
+	if !errors.Is(err, errSubmitLeft) || errors.Is(err, errPromptNotTyped) {
+		t.Errorf("err = %v, want the text reported as left in the composer", err)
+	}
+	if got := p.keys(); got != heldPrompt {
+		t.Errorf("keys = %q, want the text alone", got)
+	}
+}
+
+// typedAs is typedFrame with draft in the composer.
+func typedAs(t *testing.T, draft string) string {
+	t.Helper()
+	typed := typedFrame(t)
+	out := strings.Replace(typed, "❯ "+heldPrompt, "❯ "+draft, 1)
+	if out == typed {
+		t.Fatal("the frame does not hold the prompt")
+	}
+	return out
+}
+
+// A retry that finds the pane changed since the first attempt (emptied by hand, the model load
+// failed, unreadable) ends as left, with no further Enter.
+func TestHeldInitialPromptOfSeveralLinesEndsAsLeftWhenThePaneChanged(t *testing.T) {
+	empty := startupFrame(t, "erased-after-refusal")
+	for _, c := range []struct {
+		name  string
+		after func(keys string) string // the screen once the retry's Enter is the 2nd or later
+	}{
+		{"emptied-by-hand", func(string) string { return empty }},
+		{"model-load-failed", func(string) string {
+			return strings.Replace(heldAs(t, linesShown),
+				" ! Managed account policy is still loading. Please wait a moment and try again.",
+				" ✗ Failed to load models: Error: no token", 1)
+		}},
+		{"unreadable", func(string) string { return "" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			held := linesHeldUntil(t, 1000, nil)
+			var retry atomic.Bool
+			p := retried(t, "lines-retry-"+c.name, func(keys string) string {
+				if retry.Load() && entersAfterText(keys) >= 2 {
+					return c.after(keys)
+				}
+				return held(keys)
+			}, func(*heldPane) { retry.Store(true) })
+			submitCheckWindow, submitSettle = 400*time.Millisecond, 100*time.Millisecond
+			initialHeldBudget = 3 * time.Second
+			deliverInitialPrompt(p.name, linesPrompt)
+			if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
+				t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
+			}
+		})
+	}
+}
+
+// The retry presses nothing when the pane now belongs to another launch.
+func TestHeldInitialPromptOfSeveralLinesIsNotEnteredIntoAnotherLaunch(t *testing.T) {
+	var moved atomic.Bool
+	p := retried(t, "lines-relaunch", linesHeldUntil(t, 1000, nil), func(*heldPane) { moved.Store(true) })
+	submitCheckWindow = 400 * time.Millisecond
+	real := paneLaunch
+	var calls atomic.Int32
+	paneLaunch = func(ctx context.Context, tn string) (string, time.Time, bool) {
+		id, at, ok := real(ctx, tn)
+		if moved.Load() && calls.Add(1) > 0 {
+			id += "-next"
+		}
+		return id, at, ok
+	}
+	deliverInitialPrompt(p.name, linesPrompt)
+	if state, _ := initialState(t, p.name); state != session.InitialPromptFailed {
+		t.Errorf("initial prompt = %q, want failed", state)
+	}
+	if n := entersAfterText(p.keys()); n > 5 {
+		t.Errorf("%d Enters, want only the first attempt's", n)
+	}
+}
+
+// The retry's watch starts from the held draft it just read: whatever the screen shows after its
+// Enter, a composer emptied by hand under the refusal, a failed model load and a screen that
+// cannot be read are each left or stuck, never a prompt that went.
+func TestWatchSubmitFromAHeldDraftNeverReportsItSent(t *testing.T) {
+	empty := startupFrame(t, "erased-after-refusal")
+	failed := strings.Replace(heldAs(t, linesShown), " ! Managed account policy is still loading. Please wait a moment and try again.",
+		" ✗ Failed to load models: Error: no token", 1)
+	for _, c := range []struct {
+		name, screen string
+		want         submitResult
+	}{
+		{"emptied-by-hand", empty, submitLeft},
+		{"model-load-failed", failed, submitStuckHeld},
+		{"unreadable", "", submitLeft},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newHeldPane(t, "watch-from-"+c.name, func(string) string { return c.screen })
+			submitCheckWindow, submitSettle = 600*time.Millisecond, 100*time.Millisecond
+			gate, _ := submitGate(session.KindCopilot)
+			look := submitLook{emptyBox: true, refused: true}
+			draft := "reply with OK only\n  and never delete anything"
+			if got, _ := watchSubmitFrom(gate, p.name, p.pane, linesPrompt, look, stopMark(p.name), draft); got != c.want {
+				t.Errorf("result = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
