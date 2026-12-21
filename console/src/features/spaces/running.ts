@@ -40,12 +40,14 @@ export function busySpaces(sessions: Session[]): Set<string> {
  *  its row here whatever it points at, and a session started at home in a subfolder of the space is
  *  counted). A stored place is judged once, so a link re-pointed since leaves it stale: when the
  *  Agent's current `space` names another space, or states none (""), a STOPPED row is not counted
- *  for the stored one (#5278); an absent `space` leaves it standing. A running row keeps its stored space, since its process still holds the directory it
- *  started in and the delete must stay blocked; a subdir session keeps it too, as its launch root is
- *  what the place was judged on. A directory reaching into the space through a link below its top
- *  is not seen here: the Agent resolves it, the Console cannot. */
+ *  for the stored one (#5278); an absent `space` leaves it standing. A running row keeps its stored
+ *  space, since its process still holds the directory it started in and the delete must stay
+ *  blocked. A session started in a subdir is judged like any other: the Agent reads its `space` from
+ *  the cleaned directory its launch root and stored place come from (#5303). A directory reaching
+ *  into the space through a link below its top is not seen here: the Agent resolves it, the Console
+ *  cannot. */
 export function sessionInSpace(s: Session, folder: string, dir: string): boolean {
-  const stale = s.space !== undefined && s.space !== folder && !s.subdir && !s.alive;
+  const stale = s.space !== undefined && s.space !== folder && !s.alive;
   const stored = sessionSpace(s) === folder && !stale;
   if (stored || (!!folder && s.space === folder)) return true;
   if (!dir || !s.dir) return false;

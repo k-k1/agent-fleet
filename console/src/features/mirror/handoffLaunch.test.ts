@@ -108,11 +108,15 @@ describe("handoffLaunchTarget", () => {
       expect(handoffLaunchTarget(unjudged, [], false)).toMatchObject({ space: "notes-a" });
     });
 
-    it("keeps a stored repo place, and the stored space for a session started in a subdir (#5278)", () => {
+    it("keeps a stored repo place, and follows the Agent's space for a session started in a subdir (#5303)", () => {
       const repo = sess({ space: "x", place: { kind: "repo", id: "r" }, repo: "r", dir: "/home/dev/repos/r" });
       expect("space" in handoffLaunchTarget(repo, [GIT], false)).toBe(false);
-      const sub = sess({ space: "notes-b", subdir: "src", place: { kind: "space", id: "notes-a" }, dir: "/home/dev/spaces/notes-a/current/.." });
-      expect(handoffLaunchTarget(sub, [], false)).toMatchObject({ space: "notes-a" });
+      // The Agent reads a subdir row's `space` from the cleaned directory its launch root and stored
+      // place come from, so a re-pointed link moves it like any other row.
+      const sub = sess({ space: "notes-b", subdir: "src", place: { kind: "space", id: "notes-a" }, dir: "/home/dev/links/current" });
+      expect(handoffLaunchTarget(sub, [], false)).toMatchObject({ space: "notes-b" });
+      const away = sess({ space: "", subdir: "src", place: { kind: "space", id: "notes-a" }, dir: "/home/dev/links/current" });
+      expect("space" in handoffLaunchTarget(away, [], false)).toBe(false);
     });
 
     it("takes the space from the stored place on a row that carries no space (#5219)", () => {
