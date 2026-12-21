@@ -163,6 +163,7 @@ oauth_jira.go
 oauth_jira_retry.go
 oauth_link.go
 oauth_mcp_client.go
+oauth_teams.go
 pat.go
 plaintext_sealed.go
 preview.go

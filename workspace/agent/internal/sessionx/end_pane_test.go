@@ -16,7 +16,10 @@ import (
 // once cfg/answered is there. Hung up before that, it goes without the save, as the real one does.
 func refreshingPane(t *testing.T, name, cfg string) session.Meta {
 	t.Helper()
+	// TERM is ignored, and so by rm and rmdir too: a held stop ends the claude's children, and one
+	// of those two ended in time would leave the lock behind. The real one releases it itself.
 	script := `#!/bin/sh
+trap '' TERM
 cd "` + cfg + `"
 set -- $(cat /proc/$$/stat)
 mkdir .oauth_refresh.lock

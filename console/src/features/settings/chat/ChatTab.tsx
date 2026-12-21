@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useWorkspaceStore, wsStartBusy } from "../../../core/store/workspace.ts";
 import { EmptyState } from "../../../ui/EmptyState.tsx";
 import { Button } from "../../../ui/Button.tsx";
@@ -6,6 +6,10 @@ import { useConnections } from "../parts/useConnections.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { DiscordCard } from "./DiscordCard.tsx";
 import { SlackCard } from "./SlackCard.tsx";
+import { TeamsCard } from "./TeamsCard.tsx";
+import type { TeamsConn } from "./chatApi.ts";
+import { getGitOAuthAvailability } from "../connect/connectApi.ts";
+import { isOk } from "../api.ts";
 
 // ChatTab (the chat integrations tab) — the chat-bridge CONNECTIONS (Discord / Slack,
 // docs/log/37), split out of ops monitoring into their own connections tab: these are
@@ -22,6 +26,16 @@ export function ChatTab() {
   const running = wsState === "running";
   const startWs = useWorkspaceStore((s) => s.start);
   const { conns, reload } = useConnections();
+  // Teams has no way in but the tenant's app, so without one the card is not drawn at all.
+  const [teamsApp, setTeamsApp] = useState(false);
+  useEffect(() => {
+    getGitOAuthAvailability()
+      .then((d) => {
+        if (isOk(d)) setTeamsApp(d.teams?.configured === true);
+      })
+      .catch(() => {});
+  }, []);
+  const teams = conns?.teams as TeamsConn | undefined;
   useEffect(() => {
     if (running) reload();
   }, [running, reload]);
@@ -41,6 +55,7 @@ export function ChatTab() {
           <p className="muted ds-note">{tr("chat.intro")}</p>
           <DiscordCard st={conns.discord} reload={reload} />
           <SlackCard st={conns.slack} reload={reload} />
+          {(teamsApp || teams?.connected || teams?.pending) && <TeamsCard st={teams} reload={reload} available={teamsApp} />}
         </>
       )}
     </div>

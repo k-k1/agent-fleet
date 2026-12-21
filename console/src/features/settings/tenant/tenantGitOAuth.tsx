@@ -32,6 +32,8 @@ export interface GitOAuthApp {
   needs_secret?: boolean;
   updated_at?: string;
   redirect_uri?: string;
+  // Teams only: the Microsoft Entra directory (tenant) id members sign in to.
+  directory_id?: string;
   // Optional scope groups the admin confirms the app grants, and the ones this provider offers.
   scope_groups?: string[];
   scope_groups_available?: string[];
@@ -50,7 +52,7 @@ export interface GitOAuthApp {
 
 type GitHubSource = "builtin_oauth" | "builtin_app" | "custom" | "none";
 
-const PROVIDER_LABEL: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira" };
+const PROVIDER_LABEL: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira", teams: "Microsoft Teams" };
 
 // Where to register: without a destination an admin is stuck on "where do I get a client_id".
 // Bitbucket's OAuth consumers live under a workspace (/{workspace}/workspace/settings/api) and
@@ -62,6 +64,7 @@ const REGISTER_URL: Record<string, string> = {
   // Jira is Atlassian like Bitbucket but registers elsewhere: 3LO apps live in the Developer
   // Console, and a Bitbucket consumer cannot be reused (docs/log/80 §80.17).
   jira: "https://developer.atlassian.com/console/myapps/",
+  teams: "https://entra.microsoft.com/",
 };
 
 // The optional scope groups this screen knows how to explain. A group the server offers but this
@@ -74,6 +77,10 @@ const SCOPE_GROUP_TEXT = {
   confluence: {
     label: "tenant.git_oauth_scope_group_confluence",
     hint: "tenant.git_oauth_scope_group_confluence_hint",
+  },
+  teams_post: {
+    label: "tenant.git_oauth_scope_group_teams_post",
+    hint: "tenant.git_oauth_scope_group_teams_post_hint",
   },
 } as const;
 type ScopeGroup = keyof typeof SCOPE_GROUP_TEXT;
@@ -161,20 +168,23 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
   const toast = useToast();
   const [clientID, setClientID] = useState(app.client_id || "");
   const [secret, setSecret] = useState("");
+  const [directoryID, setDirectoryID] = useState(app.directory_id || "");
   const [groups, setGroups] = useState<string[]>(app.scope_groups || []);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const storedGroups = (app.scope_groups || []).join(",");
   useEffect(() => {
     setClientID(app.client_id || "");
+    setDirectoryID(app.directory_id || "");
     setSecret("");
-  }, [app.client_id, app.provider]);
+  }, [app.client_id, app.directory_id, app.provider]);
   useEffect(() => {
     setGroups(storedGroups ? storedGroups.split(",") : []);
   }, [storedGroups]);
 
   const base = `api/admin/tenants/${encodeURIComponent(slug)}/git-oauth/${encodeURIComponent(app.provider)}`;
   const registered = !!app.client_id;
+  const isTeams = app.provider === "teams";
 
   const save = async () => {
     setBusy(true);
@@ -183,6 +193,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
         client_id: clientID.trim(),
         client_secret: secret.trim(),
         scope_groups: groups,
+        ...(isTeams ? { directory_id: directoryID.trim() } : {}),
       });
       if (res && !isOk(res)) {
         toast(errText(res.error), { kind: "warn" });
@@ -217,6 +228,12 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
           <span className="af-cap">{tr("tenant.git_oauth_client_id")}</span>
           <input {...NO_AUTOFILL} type="text" value={clientID} onChange={(e) => setClientID(e.target.value)} />
         </label>
+        {isTeams && (
+          <label className="admin-fld wide">
+            <span className="af-cap">{tr("tenant.git_oauth_directory_id")}</span>
+            <input {...NO_AUTOFILL} type="text" value={directoryID} onChange={(e) => setDirectoryID(e.target.value)} />
+          </label>
+        )}
         {/* GitHub uses the device flow and has no secret. Omit the field entirely rather than
             greying it out: never show a field whose contents nobody can guess. */}
         {app.needs_secret && (
@@ -262,6 +279,13 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
           <p className="admin-hint">{tr("tenant.git_oauth_jira_sharing")}</p>
         </>
       )}
+      {isTeams && (
+        <>
+          <p className="admin-hint">{tr("tenant.git_oauth_teams_app")}</p>
+          <p className="admin-hint">{tr("tenant.git_oauth_teams_scopes")}</p>
+          <ScopeList app={app} group="base" />
+        </>
+      )}
       {/* A scope group is ticked only after the app has it: Atlassian refuses an authorize request
           naming a scope the app was never given, so ticking first breaks connecting for everyone. */}
       {(app.scope_groups_available || []).filter(isScopeGroup).map((g) => (
@@ -285,7 +309,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
         </a>
       </p>
       <div className="le-actions">
-        <button className="primary" disabled={busy || !clientID.trim()} onClick={save}>
+        <button className="primary" disabled={busy || !clientID.trim() || (isTeams && !directoryID.trim())} onClick={save}>
           {tr("common.save")}
         </button>
         {registered && (
