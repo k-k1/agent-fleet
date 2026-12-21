@@ -117,8 +117,8 @@ func noteTurnStart(sid string, s SessionStatus) {
 
 // retriedStart reports that a working write naming promptID repeats the start cur, whose status
 // write failed: the store still holds exactly what that start was saved over. Any write gives the
-// record a fresh Rev, and a deletion, a Stop's that finds nothing to delete included, ends the
-// absence it was saved over, so a start after either is a start again. In doubt it answers false:
+// record a fresh Rev, and Remove (a stop, a heal) ends the absence it was saved over even when it
+// finds no record to delete, so a start after either is a start again. In doubt it answers false:
 // a start counted twice only drops a hand-back, one not counted has the work done twice. A start
 // file that names nothing (an older Agent's, or an unreadable store) therefore rules nothing out.
 func retriedStart(sid string, cur TurnStart, prev SessionStatus, had bool, promptID string) bool {

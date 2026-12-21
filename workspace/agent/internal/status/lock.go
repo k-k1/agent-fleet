@@ -92,13 +92,13 @@ func absenceID(sid string) string {
 }
 
 // nameAbsence returns the id of the current absence, giving it one first if it has none, "" when
-// that fails. A writer that timed out on the lock may race another here: the ids then differ and
-// the start is counted again, never ruled out.
+// that fails. A writer that timed out on the lock may race another here: the last id stands whole
+// (O_TRUNC), and a start saved over the other one is counted again, never ruled out.
 func nameAbsence(sid string) string {
 	if id := absenceID(sid); id != "" {
 		return id
 	}
-	f, err := os.OpenFile(lockPath(sid), os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(lockPath(sid), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return ""
 	}
