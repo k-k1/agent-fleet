@@ -61,11 +61,10 @@ interface StartModalProps {
   /** "Launch an agent at home" was picked — the host opens the start-work dialog in its
    * repo-less (home) form on top of this hub. */
   onPickHome: () => void;
-  /** A launch seeded by a session that runs in a space (its folder) continues in a space: the hub
-   *  opens on that space's form with the title the seed proposed, and the repository and Other
-   *  sections are closed to it, because their launches would take the seed's text, lineage and
-   *  completion callbacks to a place the seed was not written for. "" opens as usual. */
+  /** A launch targeted at an existing space opens on its locked space form. For a continuation,
+   *  this keeps the seed's text, lineage and completion callback with the space it was written for. */
   seedSpace?: string;
+  seedKind?: string;
   seedTitle?: string;
 }
 
@@ -88,7 +87,7 @@ function HubSection({ open, icon, label, disabled, onOpen, children }: { open: b
   );
 }
 
-export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, pickPending = false, seedSpace = "", seedTitle = "" }: StartModalProps) {
+export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, pickPending = false, seedSpace = "", seedKind, seedTitle = "" }: StartModalProps) {
   useKindCatalogVersion(); // effort / start-mode rows and the driver sent depend on the catalog's facts
   const toast = useToast();
   const tr = useT();
@@ -286,6 +285,7 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
               launchBlocked={spaceSupport !== "yes" || pickPending}
               submitRef={spaceSubmit}
               initialSpaceFolder={seedSpace || undefined}
+              initialKind={seedKind}
               spaceLocked={!!seedSpace}
               initialTitle={(seedSpace && seedTitle) || undefined}
               onClose={onClose}

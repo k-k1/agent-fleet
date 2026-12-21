@@ -21,6 +21,6 @@ export function menuAnchor(el: Element): { x: number; y: number } {
 export function synthContextMenu(el: HTMLElement): void {
   const { x, y } = menuAnchor(el);
   el.dispatchEvent(
-    new MouseEvent("contextmenu", { bubbles: true, cancelable: true, view: window, button: 2, clientX: x, clientY: y }),
+    new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: x, clientY: y }),
   );
 }

@@ -4,6 +4,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Session } from "../../types/session.ts";
+import type { LiveKinds } from "../../agents/launchAccess.ts";
+import { ViewShownContext } from "../../lib/viewShown.ts";
+
+const copyText = vi.fn(async (_value: string) => true);
+vi.mock("../../lib/clipboard.ts", () => ({ copyText: (value: string) => copyText(value) }));
+const openChat = vi.fn();
+const openTerminal = vi.fn();
+vi.mock("../sessions/open.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../sessions/open.ts")>(),
+  openSessionChat: (name: string) => openChat(name),
+  openSessionTerminal: (name: string) => openTerminal(name),
+}));
+const liveKinds: LiveKinds = new Map([["claude", { kind: "claude" }], ["shell", { kind: "shell" }]]);
+let catalog: LiveKinds | null = liveKinds;
+vi.mock("../repos/useRepoRail.ts", () => ({
+  useRepoRailContext: () => ({
+    running: useWorkspaceStore((s) => s.state) === "running",
+    launchKinds: catalog ? ["claude", "shell"] : ["shell"],
+    access: { kinds: catalog, refresh: async () => {} },
+  }),
+}));
 
 const LIST = { root: "/home/dev/spaces", spaces: [{ folder: "q3-abcdef", name: "Q3 report", dir: "/home/dev/spaces/q3-abcdef" }] };
 let spacesAnswer: () => unknown = () => LIST;
@@ -11,7 +32,9 @@ const api = vi.fn(async (url: string): Promise<unknown> => (url.startsWith("api/
 let tenant = "";
 let patchAnswer: (folder: string, body: { name: string }) => unknown = () => ({});
 let deleteAnswer: (folder: string) => unknown = () => ({ deleted: "x" });
+let launchAnswer: unknown = { name: "created-session" };
 const apiJSON = vi.fn(async (path: string, method: string, body?: unknown): Promise<unknown> => {
+  if (path === "api/sessions") return launchAnswer;
   const m = /^api\/spaces\/([^/]+)$/.exec(path);
   if (m && method === "DELETE") return deleteAnswer(decodeURIComponent(m[1]));
   return m && method === "PATCH" ? patchAnswer(decodeURIComponent(m[1]), body as { name: string }) : {};
@@ -20,6 +43,7 @@ const apiJSON = vi.fn(async (path: string, method: string, body?: unknown): Prom
 vi.mock("../../core/api/client.ts", () => ({
   apiJSON: (path: string, method: string, body?: unknown) => apiJSON(path, method, body),
   errText: (e: { message?: string } | string) => (typeof e === "string" ? e : (e?.message ?? "error")),
+  errDetail: (e: { message?: string }) => e?.message ?? "error",
   api: (url: string) => api(url),
   isTransientErr: (d: { error?: { status?: number } }) => (d?.error?.status ?? 0) >= 500,
   getTenant: () => tenant,
@@ -32,6 +56,11 @@ const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { useProjectFilter } = await import("./filter.ts");
+const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+const { useLaunchSeed } = await import("../repos/store.ts");
+const { useFilesStore } = await import("../files/store.ts");
+const { getSettings, setSetting } = await import("../../lib/settings.ts");
+const { activeWorkingSet, setActiveWorkingSet } = await import("../../lib/workingSetsStore.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -48,12 +77,14 @@ const tick = () =>
     await new Promise((r) => setTimeout(r, 5));
   });
 
-async function render(): Promise<void> {
+async function render(shown = true): Promise<void> {
   await act(async () => {
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
-          <SpacesSection />
+          <ViewShownContext.Provider value={shown}>
+            <SpacesSection />
+          </ViewShownContext.Provider>
         </ConfirmProvider>
       </ToastProvider>,
     );
@@ -68,15 +99,38 @@ const inSpace = (name: string, folder: string) => sess(name, { repo: folder, dir
 const inSpaceAt = (name: string, folder: string, createdAt: string, extra: Partial<Session> = {}) =>
   ({ ...inSpace(name, folder), createdAt, ...extra });
 const heads = () => [...host.querySelectorAll(".space-group-name")].map((e) => e.textContent);
+const row = () => host.querySelector<HTMLElement>(".space-group-row")!;
+const actionButton = () => row().querySelector<HTMLButtonElement>(".space-group-actions")!;
+const item = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(".ui-menu [role=menuitem]")]
+  .find((button) => button.textContent?.trim() === label)!;
+const openActions = async (label?: string) => {
+  await act(async () => {
+    actionButton().focus();
+    actionButton().click();
+  });
+  if (label) await act(async () => item(label).click());
+};
+const createCalls = () => apiJSON.mock.calls.filter(([path]) => path === "api/sessions");
+const mainLaunch = () => row().querySelector<HTMLButtonElement>(".launch-main")!;
+const openQuick = async () => {
+  await act(async () => row().querySelector<HTMLButtonElement>(".launch-caret")!.click());
+};
 
 beforeEach(() => {
   localStorage.clear();
   api.mockClear();
   apiJSON.mockClear();
+  copyText.mockClear();
+  openChat.mockClear();
+  openTerminal.mockClear();
+  catalog = liveKinds;
+  launchAnswer = { name: "created-session" };
   patchAnswer = () => ({});
   deleteAnswer = () => ({ deleted: "x" });
   spacesAnswer = () => LIST;
   tenant = "";
+  useWorkspaceStore.setState({ state: "running" });
+  useLaunchSeed.getState().clear();
   useSpacesStore.getState().clear();
   useProjectFilter.setState({ q: "" });
   host = document.createElement("div");
@@ -86,6 +140,8 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  setActiveWorkingSet("");
+  setSetting("workingSets", []);
   root = null;
   host.remove();
 });
@@ -208,7 +264,7 @@ describe("Spaces section", () => {
       sessions: [inSpace("s1", "q3-abcdef"), inSpace("s2", "q3-abcdef"), inSpace("s3", "notes-ghijkl")],
     });
     await render();
-    const parents = [...host.querySelectorAll<HTMLElement>("[role=tree] [aria-expanded]")];
+    const parents = [...host.querySelectorAll<HTMLElement>("[role=treeitem][aria-expanded]")];
     expect(parents.length).toBe(2);
     const owned = parents.map((p) => {
       const id = p.getAttribute("aria-owns") ?? "";
@@ -219,6 +275,127 @@ describe("Spaces section", () => {
     // Two ids, one per space, each naming that space's own sessions.
     expect(new Set(parents.map((p) => p.getAttribute("aria-owns"))).size).toBe(2);
     expect(owned.sort()).toEqual([1, 2]);
+  });
+
+  it("opens a clean launch locked to the nested space that was clicked", async () => {
+    spacesAnswer = () => ({ spaces: [
+      ...LIST.spaces, { folder: "kid-aaaaaa", name: "Child space", dir: "/home/dev/spaces/kid-aaaaaa" },
+    ] });
+    useSessionsStore.setState({ sessions: [
+      inSpaceAt("lead", "q3-abcdef", "2026-12-01T00:00:00Z"),
+      inSpaceAt("helper", "kid-aaaaaa", "2026-12-01T01:00:00Z", { originSession: "lead" }),
+    ] });
+    const seed = useLaunchSeed.getState();
+    seed.set("other prompt", "other title", "other-session");
+    seed.setInboxItem("other-request");
+    const tick = useSessionsStore.getState().startTick;
+    await render();
+    const childLaunch = host.querySelector<HTMLButtonElement>(".space-child .launch-main")!;
+    expect(childLaunch.getAttribute("aria-label")).toBe("Launch in Child space");
+    await act(async () => childLaunch.click());
+    expect(useSessionsStore.getState().startTick).toBe(tick + 1);
+    expect(useLaunchSeed.getState()).toMatchObject({
+      space: "kid-aaaaaa", prompt: "", title: "", handoffSession: "", inboxItemId: "",
+    });
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it("quick launches by folder without a directory or a busy-space override", async () => {
+    useSessionsStore.setState({ sessions: [{ ...inSpace("s1", "q3-abcdef"), alive: false }] });
+    await render();
+    await openQuick();
+    await act(async () => item("Claude").click());
+    expect(createCalls()).toHaveLength(1);
+    const body = createCalls()[0][2];
+    expect(body).toMatchObject({ kind: "claude", space: { folder: "q3-abcdef" } });
+    expect(body).not.toHaveProperty("dir");
+    expect(body).not.toHaveProperty("space.allow_busy");
+    expect(openChat).toHaveBeenCalledWith("created-session");
+  });
+
+  it("quick launches a shell in a busy space while the model catalogue is unavailable", async () => {
+    catalog = null;
+    useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
+    const tick = useSessionsStore.getState().startTick;
+    await render();
+    await openQuick();
+    await act(async () => item("Shell").click());
+    expect(createCalls()).toHaveLength(1);
+    expect(createCalls()[0][2]).toMatchObject({ kind: "shell", space: { folder: "q3-abcdef" } });
+    expect(createCalls()[0][2]).not.toHaveProperty("route");
+    expect(useSessionsStore.getState().startTick).toBe(tick);
+    expect(openTerminal).toHaveBeenCalledWith("created-session");
+  });
+
+  it("keeps a quick-launched space session in the active working set", async () => {
+    setSetting("workingSets", [{ id: "report", name: "Report", repos: [], convs: [], sessions: ["s1"], schedules: [] }]);
+    setActiveWorkingSet("report");
+    useSessionsStore.setState({ sessions: [{ ...inSpace("s1", "q3-abcdef"), alive: false }] });
+    await render();
+    await openQuick();
+    await act(async () => item("Claude").click());
+    expect(activeWorkingSet(getSettings())?.sessions).toEqual(["s1", "created-session"]);
+  });
+
+  it("opens the pinned form on the selected agent when the space is busy", async () => {
+    useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
+    const tick = useSessionsStore.getState().startTick;
+    await render();
+    await openQuick();
+    await act(async () => item("Claude").click());
+    expect(createCalls()).toHaveLength(0);
+    expect(useSessionsStore.getState().startTick).toBe(tick + 1);
+    expect(useLaunchSeed.getState()).toMatchObject({ space: "q3-abcdef", spaceKind: "claude" });
+  });
+
+  it("also defers to the pinned form if the Agent rejects a quick launch as busy", async () => {
+    launchAnswer = { error: { code: "space_busy", session: "s2" } };
+    useSessionsStore.setState({ sessions: [{ ...inSpace("s1", "q3-abcdef"), alive: false }] });
+    const tick = useSessionsStore.getState().startTick;
+    await render();
+    await openQuick();
+    await act(async () => item("Claude").click());
+    expect(createCalls()).toHaveLength(1);
+    expect(openChat).not.toHaveBeenCalled();
+    expect(useSessionsStore.getState().startTick).toBe(tick + 1);
+    expect(useLaunchSeed.getState()).toMatchObject({ space: "q3-abcdef", spaceKind: "claude" });
+  });
+
+  it("copies the space root by right-click and reveals the folder from the keyboard menu", async () => {
+    useSessionsStore.setState({ sessions: [inSpaceAt("s1", "q3-abcdef", "", { dir: "/home/dev/spaces/q3-abcdef/sub" })] });
+    await render();
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 30 });
+    await act(async () => row().dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    await act(async () => item("Copy the path").click());
+    expect(copyText).toHaveBeenCalledWith(LIST.spaces[0].dir);
+    await act(async () => {
+      row().focus();
+      row().dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    await act(async () => item("Open the folder").click());
+    expect(useFilesStore.getState().reveal).toMatchObject({ path: "spaces/q3-abcdef", focus: true });
+  });
+
+  it("closes the context menu when the workspace changes", async () => {
+    useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
+    await render();
+    await openActions();
+    expect(item("Delete this space")).toBeDefined();
+    tenant = "other";
+    await act(async () => useSpacesStore.getState().clear());
+    expect(item("Delete this space")).toBeUndefined();
+  });
+
+  it("closes the context menu when the Sessions view is hidden without unmounting", async () => {
+    useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
+    await render();
+    await openActions();
+    expect(item("Delete this space")).toBeDefined();
+    await render(false);
+    expect(item("Delete this space")).toBeUndefined();
+    await render();
+    expect(item("Delete this space")).toBeUndefined();
   });
 
   // ADR 0142 decision 10: the Sessions view lists no shell, so a space that only has shells keeps
@@ -256,13 +433,7 @@ describe("Spaces section", () => {
     const open = async () => {
       useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
       await render();
-      const btn = host.querySelector<HTMLButtonElement>(".space-group-rename");
-      expect(btn).not.toBeNull();
-      // A real click focuses the button first; jsdom's click() does not.
-      await act(async () => {
-        btn!.focus();
-        btn!.click();
-      });
+      await openActions("Rename this space");
     };
     const dialog = () => document.querySelector<HTMLElement>(".ui-modal, [role=dialog]");
     const input = () => document.querySelector<HTMLInputElement>("input[type=text]")!;
@@ -318,13 +489,16 @@ describe("Spaces section", () => {
       expect(heads()).toEqual(["Q3 report"]);
     });
 
-    it("keeps the pencil off until the list names the space, so an unknown name is never saved as empty", async () => {
+    it("waits for the space list before allowing actions that need the current space", async () => {
       let answer: (v: unknown) => void = () => {};
       spacesAnswer = () => new Promise((r) => (answer = r));
       useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
       await render();
-      const btn = () => host.querySelector<HTMLButtonElement>(".space-group-rename")!;
+      await openActions();
+      const btn = () => item("Rename this space");
       expect(btn().disabled).toBe(true);
+      expect(item("Delete this space").disabled).toBe(true);
+      expect(mainLaunch().disabled).toBe(true);
       await act(async () => btn().click());
       expect(dialog()).toBeNull();
       await act(async () => answer(LIST));
@@ -390,11 +564,7 @@ describe("Spaces section", () => {
       });
       await tick();
       patchAnswer = () => ({});
-      const btn = host.querySelector<HTMLButtonElement>(".space-group-rename")!;
-      await act(async () => {
-        btn.focus();
-        btn.click();
-      });
+      await openActions("Rename this space");
       expect(dialog()).not.toBeNull();
       await act(async () => {
         answer({ error: { code: "space_not_found", message: "no such space" } });
@@ -424,11 +594,7 @@ describe("Spaces section", () => {
       });
       await tick();
       patchAnswer = () => ({});
-      const btn = host.querySelector<HTMLButtonElement>(".space-group-rename")!;
-      await act(async () => {
-        btn.focus();
-        btn.click();
-      });
+      await openActions("Rename this space");
       await act(async () => {
         fail(new Error("offline"));
       });
@@ -456,7 +622,7 @@ describe("Spaces section", () => {
       expect(apiJSON).not.toHaveBeenCalled();
     });
 
-    it("words the Agent's refusals in the dialog and returns the focus to the pencil on Escape", async () => {
+    it("words the Agent's refusals in the dialog and returns focus to the menu button on Escape", async () => {
       patchAnswer = () => ({ error: { code: "space_not_found", message: "no such space" } });
       await open();
       await type("x");
@@ -466,7 +632,7 @@ describe("Spaces section", () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       });
       expect(dialog()).toBeNull();
-      expect(document.activeElement).toBe(host.querySelector(".space-group-rename"));
+      expect(document.activeElement).toBe(actionButton());
     });
 
     it("does not bring the dialog back when the first workspace is on screen again", async () => {
@@ -478,7 +644,7 @@ describe("Spaces section", () => {
       });
       await flush();
       expect(dialog()).toBeNull();
-      // Back in the first workspace, whose list is still on its way: nobody pressed the pencil.
+      // Back in the first workspace, whose list is still on its way: no new edit was opened.
       spacesAnswer = () => new Promise(() => {});
       tenant = "";
       await act(async () => {
@@ -524,12 +690,7 @@ describe("Spaces section", () => {
     const open = async (sessions: Session[]) => {
       useSessionsStore.setState({ sessions });
       await render();
-      const btn = host.querySelector<HTMLButtonElement>(".space-group-delete");
-      expect(btn).not.toBeNull();
-      await act(async () => {
-        btn!.focus();
-        btn!.click();
-      });
+      await openActions("Delete this space");
     };
     const dialog = () => document.querySelector<HTMLElement>(".ui-modal, [role=dialog]");
     const confirmBtn = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Move to trash")!;

@@ -193,6 +193,16 @@ describe("Start hub — seeded by a session that runs in a space", () => {
     expect(hubBox().value).toBe("引き継ぎの本文");
   });
 
+  it("preselects the requested kind when handing a quick launch to the space form", async () => {
+    launchKinds = ["claude", "codex"];
+    useLaunchSeed.getState().setSpace("old-aaa", "codex");
+    await openHub("repo");
+    expect(chip().textContent).toContain("Budget");
+    expect(chip().disabled).toBe(true);
+    await click(spaceGo());
+    expect(createCalls()[0]?.[2]).toMatchObject({ kind: "codex", space: { folder: "old-aaa" } });
+  });
+
   it("starts the successor in that space by its folder, keeps the handoff lineage and badges the proposal", async () => {
     seedFromSpaceSession();
     await openHub();
