@@ -184,7 +184,7 @@ and the strip's implementation needs to know nothing about it.
 Decision 1 takes the rows from the transcript alone. A codex rollout records a shell command but not
 the files it wrote, so a file written by a redirection, a script or a generator was in neither the
 strip nor the turn's chips, even when the turn committed it. A per-command write observer was tried
-first (#5398, #5402) and has no safe place to start from in Managed.
+first (#5398, #5402); it had no safe place to start from in Managed and has been removed.
 
 - **Source.** The Managed driver compares the working copy at the two ends of each turn
   (`internal/turnchange`) and stores the result under the slot, thread and turn id. It is on by
