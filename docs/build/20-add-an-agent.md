@@ -12,6 +12,7 @@ are the same every time. So are the mistakes. This chapter is both lists.
 
 Before writing code, read [04 §4.3](04-agent.md) for the shape and
 [ref/agents.md](../../guide/ref/agents.md) for what the existing kinds actually support.
+Use [§20.9](#209-from-candidate-to-release) to plan the probes and split the implementation.
 
 ## 20.1 Decide three things first
 
@@ -408,3 +409,55 @@ git -C <kept clone> diff --cached -- . ':!control-plane/internal/agentkinds/cata
   ':!control-plane/internal/mcpsrv/testdata' ':!workspace/agent/internal/mcpx/testdata' \
   ':!guide/ref/agents.md' ':!guide/ref/agents.ja.md' > scripts/stub-kind/zz.patch
 ```
+
+## 20.9 From candidate to release
+
+1. **Probe the intended artifact before settling the design.** Install an exact candidate
+   version and run it by absolute path with an isolated home, configuration and working
+   directory. Pass only the environment and credentials the probe requires. Record the
+   distribution channel, effective version, platform and launch command. For each
+   proposed execution method, drive a new turn, resume it in a fresh
+   process, interrupt it during a tool call, and check the native history and usage. Exercise
+   approvals, MCP and project configuration where the proposed support depends on them.
+   Grok's candidate-pin probe confirmed ACP's permanent-first approval order and
+   showed that a single run could emit both a turn-end and a teardown hook.
+   Record each observed behavior, documented assumption and
+   outstanding check in the journal, then use that evidence to settle the design.
+   [Grok investigation PR](https://github.com/k-k1/agent-fleet/pull/6570) · [Grok design](../decisions/0153-grok-agent-kind.md)
+2. **Keep the verification layers runnable independently.** Use deterministic tests for
+   event ordering, parsing, cancellation and concurrent state changes. Drive the real
+   pinned CLI against a loopback fixture where the provider allows it. Use a dedicated
+   account to check sign-in, a real answer and fresh-process resume on each supported
+   execution method. For a model route, verify the selected credential and ledger entry,
+   and remove the intended credential to check that the turn fails visibly. Run the
+   sign-in check with the same process I/O as the shipping path, including on the CI runner
+   if it runs there. Grok's hosted CI exposed a PTY timeout and an account ID with a
+   different JSON type. Independent results made it clear which checks still passed.
+   [Model route acceptance](../decisions/0128-harness-route-maker.md) · [Grok hosted CI findings](https://github.com/k-k1/agent-fleet/pull/6730)
+3. **Land shared changes and runtime contracts before exposing the kind.** When a shared
+   driver changes, exercise existing callers in the same change. Build the runtime and
+   the native readers first, then connect the Control Plane and Console, regenerate the
+   catalog and goldens, and cross-check the flags with the guide. Before activation, walk
+   the member's path from a fresh supported Workspace through install, sign-in, model
+   selection, first turn, stop and resume. Include the lean install path when the CLI is
+   optional. Test installation or first start on the platforms and image layouts the
+   support claim covers. Grok's lean CLI installer was available before activation, but its
+   Settings action arrived afterward.
+   [Shared ACP change](https://github.com/k-k1/agent-fleet/pull/6645) · [Grok activation](https://github.com/k-k1/agent-fleet/pull/6683) · [Grok Settings install](https://github.com/k-k1/agent-fleet/pull/6708)
+4. **Make the next version bump repeat the same checks.** Wire the artifact, the contract
+   workflow and the release watcher through §20.5. Choose automatic or manual dispatch
+   based on how the test credential is supplied. Keep deterministic and live results
+   separately visible, and record the tested version for the pin-bump workflow once its
+   required checks pass.
+   For a CLI that persists in a lean Workspace, establish what happens to the installed copy
+   when the image pin changes. Initial install and upgrading an existing copy are distinct
+   paths. Record any deferred check where the reviewer can see it.
+   [Grok contract workflow](../../.github/workflows/grok-contract.yml) · [Installed-copy update follow-up](https://github.com/k-k1/agent-fleet/issues/6712)
+
+For pi, apply this sequence to the Managed JSONL RPC contract. P0 measures the candidate
+pin before P1 exposes the kind. Examples include `agent_settled` and abort ordering,
+`auth.json` refresh, credential isolation between ChatGPT sign-in and the OpenAI API key,
+and native JSONL usage across compaction. In P1, verify that two sessions in one working
+copy each attribute af MCP calls to their own session. The contract covers the packaged
+CLI, sign-in and turn delivery, and checks the credential environment on each pin bump.
+[Full phase criteria in ADR 0136](../decisions/0136-pi-agent-kind.md#phases) · [pi P0](https://github.com/k-k1/agent-fleet/issues/4140)
