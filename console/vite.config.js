@@ -97,6 +97,10 @@ function afFsAllow() {
   return allow;
 }
 
+// One instance for both builds: the worker half of the plugin reports the packages a `?worker`
+// entry bundles, which the main build's generateBundle cannot see.
+const licenses = afThirdPartyLicenses({ components: pdfjsLicenseParts(fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url))) });
+
 // The Console is served as static files by the Control Plane and may live behind
 // a path-stripping proxy (Tailscale Funnel + Caddy strips /agent-fleet). All asset
 // URLs must therefore be *relative*, so we set base:'./'. The app additionally
@@ -111,7 +115,8 @@ export default defineConfig({
   base: "./",
   // Build id available to the client as a compile-time constant (src/lib/version.ts).
   define: { __AF_BUILD__: JSON.stringify(AF_BUILD), __AF_PDFJS_VERSION__: JSON.stringify(pdfjsVersion) },
-  plugins: [react(), afKindTokens(), afVersionManifest(AF_BUILD), afDrawioFrames(), afPdfjsAssets(pdfjsVersion), afThirdPartyLicenses({ components: pdfjsLicenseParts(fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url))) })],
+  plugins: [react(), afKindTokens(), afVersionManifest(AF_BUILD), afDrawioFrames(), afPdfjsAssets(pdfjsVersion), licenses],
+  worker: { plugins: () => [licenses.workerPlugin()] },
   server: { fs: { allow: afFsAllow() } },
   resolve: {
     alias: [
