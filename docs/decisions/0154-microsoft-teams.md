@@ -280,7 +280,8 @@ posting and keeps the permission. A resume in the Console keeps it too and shows
 
 **One budget per occurrence.** Opening writes a row whose key is the schedule and the approved time it was due,
 in a transaction that reads the schedule again and checks the run version, that it is enabled and approved, and
-that this time is still the one booked. A retry, a restart
+that the same timed booking is still live. The time alone does not show that: a "run now" can book the same
+second. Giving a permission, pausing and re-arming take the same lock. A retry, a restart
 or a second Control Plane finds that row and gets no new posts and no more time. A duplicate delivery of the
 prompt shares the one budget.
 
@@ -288,8 +289,9 @@ prompt shares the one budget.
 creates the session, and the time starts then. The Agent gives it to that session's Teams server and not to the
 prompt.
 
-**It covers the scheduled task, not the session.** The task is the session's first turn. The permission closes
-when that turn completes, fails or is cancelled, and before the session takes any other input. A member who
+**It covers the scheduled task, not the session.** The task is the turn that delivers the
+schedule's prompt, and it must be the session's first. If the prompt was not delivered, or other input came
+first, nothing is posted and the history says so. The permission closes when that turn completes, fails or is cancelled, and before the session takes any other input. A member who
 opens the session later and asks for a post gets a card. The time and the posts are outer limits. The workspace
 can close it early and cannot extend it, so an agent kind qualifies only if the Agent can tell when that turn
 ends. A task that leaves its post to work in the background after the turn does not post, and the history says
@@ -303,7 +305,8 @@ per request, whatever its outcome. A permission has one post in flight at a time
 
 **Replies under its own posts.** The parent must be a message the Control Plane recorded as posted under this
 permission, in that channel. The message ids are kept as long as the permission, so a later run can add to an
-earlier report. Giving the permission again for the same schedule and destination keeps them. An unknown post,
+earlier report. Giving a suspended permission again for the same schedule and destination
+keeps them; a new permission after a deleted one starts with none. An unknown post,
 or one the member made, does not count.
 
 **What stops it.**
