@@ -78,3 +78,49 @@ func TestConsoleLoginWaitForATerminal(t *testing.T) {
 		t.Errorf("terminal wait = %s", consoleLoginTerminalWait)
 	}
 }
+
+// Issue #6774: at a terminal that reached the Workspace over sshd the member is not at the
+// Console, so the default login is the device-code login in that terminal. The rows are
+// who is running (a Shell pane or a login with no session, an agent), whether it has a
+// terminal, whether the environment shows an sshd login, and which flag was given.
+func TestAWSLoginRouteMatrix(t *testing.T) {
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
+	session.WriteMeta(session.Meta{Name: "c1", Kind: session.KindClaude})
+	session.WriteMeta(session.Meta{Name: "s1", Kind: session.KindShell})
+	sshEnv := []string{"PATH=/bin", "SSH_CONNECTION=UNKNOWN 65535 UNKNOWN 65535", "SSH_TTY=/dev/pts/5"}
+	sshNoTTYEnv := []string{"PATH=/bin", "SSH_CONNECTION=UNKNOWN 65535 UNKNOWN 65535", "SSH_CLIENT=UNKNOWN 65535 65535"}
+	plainEnv := []string{"PATH=/bin", "TERM=xterm-256color"}
+	for _, tc := range []struct {
+		name        string
+		session     string
+		interactive bool
+		env         []string
+		login       string
+		terminal    bool // ask the Console from a terminal (the old default)
+		ssh         bool // log in here because the terminal is an SSH one
+		wait        time.Duration
+	}{
+		// A member's terminal.
+		{"ssh, tty, default", "", true, sshEnv, "auto", false, true, consoleLoginTerminalWait},
+		{"ssh, tty, default, in a Shell pane", "s1", true, sshEnv, "auto", false, true, consoleLoginTerminalWait},
+		{"ssh, tty, --login", "", true, sshEnv, "always", false, false, consoleLoginTerminalWait},
+		{"ssh, tty, --no-login", "", true, sshEnv, "never", false, false, consoleLoginTerminalWait},
+		{"not ssh, tty, default", "", true, plainEnv, "auto", true, false, consoleLoginTerminalWait},
+		{"not ssh, tty, --login", "", true, plainEnv, "always", true, false, consoleLoginTerminalWait},
+		// No terminal: plain `ssh host cmd`, a script, an agent's tool call. The Console request stays.
+		{"ssh, no tty, default", "", false, sshNoTTYEnv, "auto", false, false, consoleLoginUnmeasuredWait},
+		{"ssh, no tty, in a Shell pane", "s1", false, sshNoTTYEnv, "auto", false, false, consoleLoginUnmeasuredWait},
+		{"not ssh, no tty", "", false, plainEnv, "auto", false, false, consoleLoginUnmeasuredWait},
+		// An agent's session keeps its own path, with or without the sshd variables.
+		{"agent, no tty", "c1", false, plainEnv, "auto", false, false, 90 * time.Second},
+		{"agent, no tty, ssh env", "c1", false, sshNoTTYEnv, "auto", false, false, 90 * time.Second},
+		{"agent, tty, ssh env", "c1", true, sshEnv, "auto", false, false, 90 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wait, terminal, ssh := awsLoginRoute(tc.session, tc.interactive, tc.login, tc.env)
+			if wait != tc.wait || terminal != tc.terminal || ssh != tc.ssh {
+				t.Fatalf("(%s, terminal=%v, ssh=%v), want (%s, %v, %v)", wait, terminal, ssh, tc.wait, tc.terminal, tc.ssh)
+			}
+		})
+	}
+}

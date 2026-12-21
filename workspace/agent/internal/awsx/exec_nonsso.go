@@ -408,7 +408,7 @@ func planNonSSO(awsBin string, env []string, keys, origin map[string]string, ste
 				ErrLoginRequired, o.Profile, ssoRoot, first, hint)
 		}
 		terminal := func() error {
-			if lerr := deviceLogin(awsBin, aws.env, ssoRoot, o.Stderr); lerr != nil {
+			if lerr := deviceLogin(awsBin, aws.env, ssoRoot, o); lerr != nil {
 				return fmt.Errorf("aws sso login for profile %s: %w", ssoRoot, lerr)
 			}
 			creds, err = exportLocked(aws, o.Profile, rootSession)

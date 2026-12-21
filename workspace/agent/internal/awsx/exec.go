@@ -75,6 +75,15 @@ type ExecOptions struct {
 	// Set only for a terminal that is not an agent's (an agent's run keeps its own path).
 	// --login still forces the in-terminal login.
 	TerminalConsole bool
+	// SSHTerminal marks a run at a terminal that reached the Workspace over sshd and so did
+	// not get the Console request TerminalConsole would have made: its in-terminal login says
+	// why the Console is not asked. Set by the caller only when that choice was made for the
+	// member, never for --login.
+	SSHTerminal bool
+	// Hyperlinks makes the in-terminal login print its URLs as OSC 8 hyperlinks (with the
+	// plain URL as the link text). Set by the caller when stderr is a terminal whose TERM
+	// suggests it understands them.
+	Hyperlinks bool
 
 	// GatedConfig, when set, is the config the profile is read from instead of the member's
 	// ~/.aws/config: a profile the sync withheld from the managed block (GatedConfigPath).
@@ -952,7 +961,7 @@ func exportCreds(aws awsRunner, profile string) (processCreds, error) {
 // terminalLogin runs the device-code login in the person's terminal and then reads the
 // credentials it produced.
 func terminalLogin(aws awsRunner, awsBin string, sso ssoInfo, o ExecOptions) (processCreds, error) {
-	if lerr := deviceLogin(awsBin, aws.env, ssoOnlyProfile, o.Stderr); lerr != nil {
+	if lerr := deviceLogin(awsBin, aws.env, ssoOnlyProfile, o); lerr != nil {
 		return processCreds{}, fmt.Errorf("aws sso login for profile %s: %w", o.Profile, lerr)
 	}
 	creds, err := exportSSOCreds(aws, sso.Session)
@@ -966,13 +975,29 @@ func terminalLogin(aws awsRunner, awsBin string, sso ssoInfo, o ExecOptions) (pr
 // stdout goes to stderr so the wrapped command's stdout stays clean for pipes. The
 // default authorization-code flow redirects the browser to a 127.0.0.1 listener inside
 // this container, which the person's browser cannot reach.
-func deviceLogin(awsBin string, env []string, profile string, stderr io.Writer) error {
+func deviceLogin(awsBin string, env []string, profile string, o ExecOptions) error {
+	stderr := o.Stderr
 	if stderr == nil {
 		stderr = os.Stderr
 	}
 	fmt.Fprintln(stderr, "af-aws-exec: SSO login needed. Approve only a code you started yourself just now.")
+	if o.SSHTerminal {
+		fmt.Fprintln(stderr, "af-aws-exec: this terminal came in over Workspace SSH, so the login runs here and the Agent Fleet Console is not asked "+
+			"(--no-login never prompts)")
+	}
+	out := stderr
+	var links io.WriteCloser
+	if o.Hyperlinks {
+		links = cloudexec.LinkURLs(stderr)
+		out = links
+	}
 	cmd := exec.Command(awsBin, "sso", "login", "--profile", profile, "--use-device-code", "--no-browser")
 	cmd.Env = env
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stderr, stderr
-	return cmd.Run()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, out
+	err := cmd.Run()
+	if links != nil {
+		// Writes the line `aws` left unfinished, if any.
+		_ = links.Close()
+	}
+	return err
 }

@@ -42,14 +42,24 @@ credential_source, web identity and mfa_serial are refused.
   --login            always run the device-code login in this terminal when the SSO login is
                      not usable
   --no-login         never prompt; exit 3 with the login command instead
-                     (default: inside a workspace, ask the Agent Fleet Console to show the
-                     login and wait for the member to approve it there, at a terminal too;
-                     Ctrl-C stops waiting with exit 3. Outside a workspace: the device-code
-                     login in the terminal when stdin and stderr are one)
   --list             pull the profiles from Settings now and list them with account and role
   -q                 do not print the principal the command runs as
   -h, --help         print this help
   --version          print the version (the workspace-agent build it belongs to)
+
+Without --login or --no-login, a missing or expired SSO login is handled by where the
+command runs:
+  - a terminal that arrived over Workspace SSH (stdin and stderr are terminals and sshd's
+    SSH_CONNECTION, SSH_CLIENT or SSH_TTY is set): the device-code login in that terminal,
+    URL and code printed there, the Console is not asked. The URL is also a clickable link
+    where TERM suggests the terminal draws them.
+  - any other terminal inside a workspace: the Agent Fleet Console is asked to show the login,
+    and the member approves it there; Ctrl-C stops waiting with exit 3.
+  - no terminal inside a workspace (an agent's run, a script): the same Console request, for a
+    shorter time; exit 3 if nobody approved it.
+  - outside a workspace: the device-code login in the terminal when stdin and stderr are
+    terminals, otherwise exit 3 with the login command.
+Approve only a code you started yourself just now.
 
 Each run leaves one line in the calling session's conversation (Settings > AWS
 profiles/SSM lists them all under "Recent runs"): the profile, account, role, region,
@@ -217,11 +227,12 @@ func runAWSExec(args []string) {
 		awsExec.Fail(cloudexec.ExitRefused, err.Error())
 	}
 	o.Interactive = interactive
+	o.Hyperlinks = interactive && cloudexec.HyperlinkTerm(os.Environ())
 	// Inside a workspace the Agent can show the login in the Console (ADR 0102).
 	if os.Getenv("AF_CP_BASE_URL") != "" {
 		name := os.Getenv("AF_SESSION_NAME")
 		o.ConsoleLogin = true
-		o.ConsoleWait, o.TerminalConsole = consoleLoginWaitFor(name, o.Interactive)
+		o.ConsoleWait, o.TerminalConsole, o.SSHTerminal = awsLoginRoute(name, o.Interactive, o.Login, os.Environ())
 		// Named as on the confirmation card: "aws <service> <operation>" from known names only.
 		o.Waiter = awsx.LoginWaiter{Session: name, Command: cloudruns.Describe(o.Argv), Profile: o.Profile}
 	}
@@ -319,6 +330,24 @@ func consoleLoginWaitFor(sessionName string, interactive bool) (time.Duration, b
 		return consoleLoginTerminalWait, true
 	}
 	return consoleLoginWait(sessionName), false
+}
+
+// awsLoginRoute is consoleLoginWaitFor for af-aws-exec's default login: a run at a terminal
+// that reached the Workspace over sshd does not ask the Console either. The member at an SSH
+// terminal is not at the Console, so nothing would tell them a request is waiting; the
+// in-terminal device-code login (the --login path) is the default there instead.
+//
+// login is the parsed flag ("auto", "always", "never"). An explicit flag wins over the
+// detection: awsx reads --login and --no-login before it reads terminalConsole, and
+// sshTerminal (which only makes the login say why it ran here) is set just for "auto", when
+// the detection changed the answer. An agent's own run is not a member's terminal, so
+// consoleLoginWaitFor has already left terminalConsole false for it.
+func awsLoginRoute(sessionName string, interactive bool, login string, env []string) (wait time.Duration, terminalConsole, sshTerminal bool) {
+	wait, terminalConsole = consoleLoginWaitFor(sessionName, interactive)
+	if terminalConsole && cloudexec.SSHLogin(env) {
+		return wait, false, login == "auto"
+	}
+	return wait, terminalConsole, false
 }
 
 // agentSession reports whether the session is of a kind with a measured wait, an agent.
