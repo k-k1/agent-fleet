@@ -214,6 +214,16 @@ func TestAWSProfilesBridgeLeavesTheHostsOutWhenTheWholeAnswerWouldNotFit(t *test
 	if len(got.Profiles) != 1 || got.Profiles[0].Name != "sandbox" || !got.HostsUnavailable || got.Hosts != nil || strings.Contains(w.Body.String(), "web") {
 		t.Fatalf("answer = %s", w.Body.String())
 	}
+
+	// With the profiles alone one flag short of what an Agent reads, the flag is left out too: the
+	// answer is exactly the profiles', as for an Agent that never asked.
+	oldMax := awsAnswerHardMax
+	awsAnswerHardMax = withoutHosts + 5
+	t.Cleanup(func() { awsAnswerHardMax = oldMax })
+	w = awsProfilesCallHosts(mgr, tok)
+	if w.Body.Len() > awsAnswerHardMax || strings.Contains(w.Body.String(), "hosts") || !strings.Contains(w.Body.String(), `"name":"sandbox"`) {
+		t.Fatalf("answer at the limit = %d bytes (%d max): %s", w.Body.Len(), awsAnswerHardMax, w.Body.String())
+	}
 }
 
 // A forged or foreign-prefixed token is refused outright.

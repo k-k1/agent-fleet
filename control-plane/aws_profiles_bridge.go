@@ -161,6 +161,10 @@ const (
 
 var awsAnswerBudget = 1<<20 - 16<<10
 
+// awsAnswerHardMax is what an Agent reads of an answer, newline included. Past it the answer is cut
+// and fails as JSON. A variable for the test.
+var awsAnswerHardMax = 1 << 20
+
 // awsHostsWire maps the member's host rows to the wire, ordered by alias then id so the bytes
 // do not move between pulls.
 func awsHostsWire(rows []store.SSMHost) []awsHostWire {
@@ -226,6 +230,11 @@ func (a awsProfilesBridgeAPI) list(w http.ResponseWriter, r *http.Request) {
 		resp.HostsUnavailable = unavailable
 		if !unavailable {
 			resp.Hosts = &hosts
+		}
+		// Even the "hostsUnavailable" field must not tip a profile list that is itself near the
+		// limit over it: then nothing about the hosts is said and the profiles go out as before.
+		if b, merr := json.Marshal(resp); merr == nil && len(b)+1 > awsAnswerHardMax {
+			resp.Hosts, resp.HostsUnavailable = nil, false
 		}
 	}
 	w.Header().Set(awsProfilesVersionHeader, awsProfilesVersion)
