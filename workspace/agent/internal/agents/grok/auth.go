@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -72,6 +73,11 @@ func (agentImpl) ConnectionStatus(agents.StatusInputs) map[string]any {
 }
 
 func probeSignIn(stage string) (signInStatus, bool) {
+	status, err := readSignInStatus(stage)
+	return status, err == nil
+}
+
+func readSignInStatus(stage string) (signInStatus, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin(), disableAutoUpdate, "whoami", "--format", "json")
@@ -83,13 +89,38 @@ func probeSignIn(stage string) (signInStatus, bool) {
 	}
 	raw, err := cmd.Output()
 	if err != nil {
-		return signInStatus{}, false
+		if ctx.Err() != nil {
+			return signInStatus{}, errors.New("Grok whoami timed out")
+		}
+		var exited *exec.ExitError
+		if errors.As(err, &exited) {
+			// CLI output can contain account details. Report only a fixed category and sizes.
+			return signInStatus{}, fmt.Errorf("Grok whoami exited with status %d (stdout bytes=%d, stderr bytes=%d, %s)",
+				exited.ExitCode(), len(raw), len(exited.Stderr), signInStatusErrorHint(raw, exited.Stderr))
+		}
+		return signInStatus{}, errors.New("Grok whoami could not start")
 	}
 	var st signInStatus
 	if json.Unmarshal(raw, &st) != nil {
-		return signInStatus{}, false
+		return signInStatus{}, fmt.Errorf("Grok whoami returned invalid JSON (%d stdout bytes)", len(raw))
 	}
-	return st, true
+	return st, nil
+}
+
+func signInStatusErrorHint(stdout, stderr []byte) string {
+	output := strings.ToLower(string(stdout) + "\n" + string(stderr))
+	for _, marker := range []string{
+		"not logged in", "invalid credentials", "unauthorized", "forbidden", "rate limit",
+		"certificate", "failed to resolve", "network", "timed out", "permission denied", "panic",
+	} {
+		if strings.Contains(output, marker) {
+			return "output mentions " + marker
+		}
+	}
+	if json.Valid(stdout) {
+		return "stdout contains JSON"
+	}
+	return "no recognized error category"
 }
 
 func cliEnv(home string) []string {

@@ -201,3 +201,26 @@ func TestDeviceApprovalURLRejectsUnexpectedRedirect(t *testing.T) {
 		}
 	}
 }
+
+func TestSignInStatusDiagnosticKeepsCLIOutputPrivate(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "grok")
+	t.Setenv("AGENT_GROK_BIN", binary)
+	for _, tc := range []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{"process failure", "printf 'unauthorized fixture-account-detail' >&2\nexit 17", "exited with status 17"},
+		{"malformed reply", "printf 'fixture-account-detail'", "returned invalid JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(binary, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, err := readSignInStatus(t.TempDir())
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "fixture-account-detail") {
+				t.Fatalf("expected a sanitized diagnostic containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
