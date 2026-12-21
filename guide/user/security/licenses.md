@@ -23,7 +23,12 @@ Components copied into the repository rather than installed from npm, such as th
 ## Workspace image and native rootfs
 
 - The tools in the image and their licences are listed in [Workspace image](../../ref/workspace-image.md).
-- The `LICENSE` of the `bkt` and `tea` binaries is installed at `/usr/local/share/doc/<tool>/copyright`.
+- Every tool that ships its own licence files has a directory `/usr/local/share/doc/<tool>/`. The layout is the same in the container image and in the native rootfs, which are built from the same Dockerfile. The rootfs is the lean variant (no optional tools, no baked agent CLIs), so of the downloaded tools below it holds only `gh` and `glab`; `rtk` is in images built with `BAKE_AGENT_CLIS=1`.
+- For a tool downloaded as a release archive (`gh`, `glab`, `mcp-grafana`, `rtk`, the AWS CLI, the Session Manager plugin, the Go and Rust toolchains), the directory holds the `LICENSE`, `NOTICE`, `COPYING` and similar files the archive carries, unchanged. The notices of the modules inside such a tool stay with its upstream. The AWS CLI archive carries no licence file of its own, so the directory holds the project's `LICENSE.txt` and the Apache License 2.0 text, with a `SOURCE` file that says where they come from.
+- The Go tools built from source (`bkt`, `tea`, `jira`, `gitleaks`) and `workspace-agent` have `/usr/local/share/doc/<tool>/licenses/` as well, with the licence and `NOTICE` texts of the Go modules linked into the binary and a `modules.tsv` that lists them. The `LICENSE` of `bkt` and `tea` is also installed at `/usr/local/share/doc/<tool>/copyright`.
+- The agent CLIs that are only baked into an image you build yourself with `BAKE_AGENT_CLIS=1` (Antigravity, Cursor, Grok, Kiro, Muse) are vendor software under the vendor's own terms. Their archives carry no licence file, so none is shipped for them. The Docker images that are distributed do not contain them.
 - `NOTICE` at the root of the source tree names the components Agent Fleet bundles and where their full texts are.
 
-The licence notices of the Go modules linked into these binaries are not collected yet. This page will give their location when they are.
+The packages Debian installs keep their licences where Debian puts them, in `/usr/share/doc/<package>/copyright`.
+
+Control Plane: the licence notices of the Go modules linked into `af-cp` are at `/usr/local/share/doc/af-cp/licenses/` in the Control Plane image and at `share/doc/af-cp/licenses/` in the native package.

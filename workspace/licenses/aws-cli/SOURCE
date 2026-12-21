@@ -1,0 +1,13 @@
+AWS CLI v2 (aws/aws-cli), Apache License 2.0.
+
+The release archive (awscli-exe-linux-<arch>-<version>.zip) carries THIRD_PARTY_LICENSES, the
+notices of what is bundled with it, but no licence file of its own. The two files next to this
+one stand in for it:
+
+  LICENSE.txt     the project's LICENSE.txt as published at tag 2.44.5, unchanged:
+                  https://github.com/aws/aws-cli/blob/2.44.5/LICENSE.txt
+  Apache-2.0.txt  the full text of the Apache License 2.0 that file refers to:
+                  https://www.apache.org/licenses/LICENSE-2.0.txt
+
+Licence as stated by the project's repository: https://github.com/aws/aws-cli (Apache-2.0).
+Not legal advice.
