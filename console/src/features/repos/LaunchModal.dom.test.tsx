@@ -47,7 +47,7 @@ const apiMock = vi.fn(async (url: string) => {
     if (route === "chatgpt-subscription") {
       return { route, connection: "pi-chatgpt@fixture-member", models: [{ id: "openai/fixture-account-model", label: "Account model" }] };
     }
-    return { models: [{ id: "google/gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }] };
+    return { route, models: [{ id: "google/gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }] };
   }
   if (url.includes("fs/tree")) {
     const path = decodeURIComponent(new URLSearchParams(url.split("?")[1]).get("path") || "");

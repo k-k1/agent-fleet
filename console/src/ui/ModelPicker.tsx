@@ -64,21 +64,22 @@ export function ModelPicker({ kind, model, onChange, filter, catalogRoute }: Mod
     const loading = !settled || awaiting;
     // Check model IDs because the route can remove the default entry.
     const noConcreteModels = !loading && !dynamicOptions?.some(([id]) => id);
-    // A route that requires its own model rejects the default entry. The Agent's empty
-    // reason describes the entire catalog, which may include models for other routes.
+    // An unscoped list's reason cannot explain what a local route filter removed.
     const reason = noConcreteModels ? modelCatalogReason(kind, catalogRoute) : "";
+    const routeNote = catalogRoute ? "ui.model_none_selected_route" : "";
     const note =
-      filter && !filter("")
-        ? "ui.model_none_selected_route"
+      !catalogRoute && filter && !filter("") ? "ui.model_none_selected_route"
         : reason === "hidden"
           ? "ui.model_none_hidden"
-          : reason === "route"
-            ? "ui.model_none_route"
-            : reason === "unreachable"
-              ? "ui.model_unreachable"
-              : requiresConcreteModel(kind)
-                ? "ui.model_none_concrete"
-                : "ui.model_default_only";
+          : reason === "route_policy"
+            ? "ui.model_none_route_policy"
+            : reason === "route_scope_unsupported"
+              ? "ui.model_none_route_scope_unsupported"
+              : reason === "route"
+                ? "ui.model_none_route"
+                : reason === "unreachable"
+                  ? "ui.model_unreachable"
+                  : routeNote || (requiresConcreteModel(kind) ? "ui.model_none_concrete" : "ui.model_default_only");
     return (
       <div className="model-picker-dynamic">
         <ModelCombo kind={kind} catalogRoute={catalogRoute} options={dynamicOptions ?? []} value={model} onChange={onChange} />

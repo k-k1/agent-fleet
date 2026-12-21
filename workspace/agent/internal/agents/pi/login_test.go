@@ -164,10 +164,14 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 		}
 		complete("unknown-flow", "fixture-state", http.StatusForbidden)
 	})
+	// Registrations from before binding sidecars still need a durable DELETE retry.
+	if err := os.Remove(filepath.Join(secondDir, registrationBindingFile)); err != nil {
+		t.Fatal(err)
+	}
 	deleteErr := errors.New("fixture directory deletion failed")
 	retiring := retiringPiLoginPath(secondDir)
 	retiringAuth := filepath.Join(retiring, "auth.json")
-	if err := clearPiLoginWith(nil, func(path string) error {
+	if err := clearPiLoginWith(func() bool { return true }, func(path string) error {
 		if path != retiringAuth {
 			t.Fatalf("disconnect selected %q, want %q", path, retiringAuth)
 		}
@@ -188,10 +192,10 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	if _, binding, state := piLoginState(t.Context()); state != agents.LoginPresent || binding != current[0].Binding {
 		t.Fatalf("D14a cannot identify the pending deletion: %s, %v", binding, state)
 	}
-	w := httptest.NewRecorder()
-	HandleLoginDisconnect(w, httptest.NewRequest(http.MethodDelete, "/connections/pi", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("disconnect: %d %s", w.Code, w.Body.String())
+	if err := a.RemoveCredential(t.Context(), current[0].ID, current[0].Binding, func([]string, string) bool {
+		return true
+	}); err != nil {
+		t.Fatalf("D14a retry: %v", err)
 	}
 	if _, err := activePiRegistrationDir(loginRoot()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("Pi login survived disconnect")

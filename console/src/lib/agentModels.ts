@@ -173,6 +173,7 @@ async function requestModels(q: CatalogQuestion): Promise<Record<string, unknown
   if (q.route) params.set("route", q.route);
   const d = await api(`api/agents/${q.kind}/models?${params}`).catch(() => null);
   if (!d || isTransientErr(d) || !Array.isArray(d.models) || !stillAsker(q)) return null;
+  if (q.route && d.route !== q.route) return { models: [], reason: "route_scope_unsupported" };
   recordModelInfo(q, d.models);
   return d;
 }

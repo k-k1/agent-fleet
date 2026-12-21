@@ -147,21 +147,24 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 		}
 		selection = &routeScope
 	}
+	writeEmpty := func(reason string) {
+		empty := map[string]any{"models": []agents.ModelChoice{}, "reason": reason}
+		if selection != nil {
+			empty["route"] = selection.Route
+		}
+		httpx.WriteJSON(w, http.StatusOK, empty)
+	}
 	// A harness the credential policy forbids altogether offers nothing, and its CLI is not asked
 	// (ADR 0138 D10a).
 	hide, hiding := routepolicy.Hiding()
-	if hiding && hide.HidesKind(kindRoutesOf(r.PathValue("kind"))) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "route_policy"})
+	if hiding && (hide.HidesKind(kindRoutesOf(r.PathValue("kind"))) || (selection != nil && !hide.Allows(selection.Route))) {
+		writeEmpty("route_policy")
 		return
 	}
 	// One the member switched off is hidden the same way (the member layer, ADR 0138 D16), so a
 	// switched-off kind's models are not offered anywhere a picker asks.
 	if sessionx.KindSwitchedOff(r.PathValue("kind")) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "switched_off"})
-		return
-	}
-	if selection != nil && hiding && !hide.Allows(selection.Route) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "route_policy"})
+		writeEmpty("switched_off")
 		return
 	}
 	ml := lister.ListModels(agents.ModelQuery{Ctx: r.Context(), CustomModels: claudeCustom, CatalogPref: catalogPref, Selection: selection})
@@ -173,6 +176,9 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 	// billing route), -1 for a kind that does none; route is the route the menu was actually
 	// shaped by, "" for every other kind.
 	list, enumerated, route := ml.Models, ml.Enumerated, ml.Route
+	if selection != nil {
+		route = selection.Route
+	}
 	// How many the kind itself offered, before this handler narrows it. An empty menu has
 	// several causes that look identical on screen, and the Console has never been able to
 	// tell them apart ("only the default model is available — check the connection and the

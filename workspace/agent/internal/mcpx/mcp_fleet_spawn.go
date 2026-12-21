@@ -229,6 +229,12 @@ func fleetSpawnTools() []toolSpec {
 				if err != nil {
 					return mcpToolErr(req.ID, "モデル一覧の取得に失敗しました: "+err.Error())
 				}
+				if route != "" {
+					var scope struct{ Route, Connection string }
+					if err := json.Unmarshal([]byte(out), &scope); err != nil || scope.Route != route || (binding != "" && scope.Connection != binding) {
+						return mcpToolErr(req.ID, "指定したルートまたは接続のモデル一覧を確認できませんでした")
+					}
+				}
 				return mcpTextResult(req.ID, out)
 			}),
 		},

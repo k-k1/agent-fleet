@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-type CatalogAnswer = { models: { id: string; label: string; provider?: string }[]; reason?: string };
+type CatalogAnswer = { models: { id: string; label: string; provider?: string }[]; reason?: string; route?: string };
 const api = vi.fn(async (_path: string): Promise<CatalogAnswer> => ({ models: [{ id: "m1", label: "m1" }] }));
 vi.mock("../core/api/client.ts", async (orig) => {
   const real = (await orig()) as Record<string, unknown>;
@@ -84,19 +84,25 @@ describe("model catalog caching", () => {
     let answerEmpty!: (value: CatalogAnswer) => void;
     api.mockReturnValueOnce(new Promise((resolve) => { answerOlder = resolve; }));
     api.mockReturnValueOnce(new Promise((resolve) => { answerEmpty = resolve; }));
-    api.mockResolvedValueOnce({ models: [{ id, label: "Current", provider: "openai" }] });
+    api.mockResolvedValueOnce({ route: "chatgpt-subscription", models: [{ id, label: "Current", provider: "openai" }] });
     const older = resolveQuickLaunchRouteModel("pi", "gemini-api", "");
     const empty = resolveQuickLaunchRouteModel("pi", "openai-api", "");
     await expect(resolveQuickLaunchRouteModel("pi", "chatgpt-subscription", "")).resolves.toMatchObject({ model: id });
     expect(api.mock.calls.map(([path]) => new URL(path, "https://example.test/").searchParams.get("route")))
       .toEqual(["gemini-api", "openai-api", "chatgpt-subscription"]);
-    answerOlder({ models: [{ id, label: "Other route", provider: "google" }] });
-    answerEmpty({ models: [], reason: "hidden" });
+    answerOlder({ route: "gemini-api", models: [{ id, label: "Other route", provider: "google" }] });
+    answerEmpty({ route: "openai-api", models: [], reason: "hidden" });
     await Promise.all([older, empty]);
     expect(modelProviderOf("pi", id, "chatgpt-subscription")).toBe("openai");
     expect(modelProviderOf("pi", id, "gemini-api")).toBe("google");
     expect(modelCatalogReason("pi", "chatgpt-subscription")).toBe("");
     expect(modelCatalogReason("pi", "openai-api")).toBe("hidden");
+  });
+
+  it("refuses an unscoped list from an older Agent for a specific route", async () => {
+    api.mockResolvedValueOnce({ models: [{ id: "openai/fixture-model", label: "Unscoped" }] });
+    await expect(resolveQuickLaunchRouteModel("pi", "chatgpt-subscription", "")).resolves.toEqual({ model: "" });
+    expect(modelCatalogReason("pi", "chatgpt-subscription")).toBe("route_scope_unsupported");
   });
 
   // lcpp offers no "let the CLI decide" entry (docs/log/109): the mocked catalog above never

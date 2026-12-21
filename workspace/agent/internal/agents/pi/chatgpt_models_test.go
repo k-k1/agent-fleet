@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,6 +76,8 @@ func TestPiCatalogCancellationLetsNativeTokenSaveFinish(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "pi-fixture")
 	script := `#!/bin/sh
+printf R >&3
+[ "$(head -c 1 <&4)" = Y ] || exit 1
 touch started
 while [ ! -e finish ]; do sleep 0.01; done
 touch persisted
@@ -117,5 +120,38 @@ printf '%s\n' fixture-access
 	}
 	if _, err := os.Stat(filepath.Join(dir, "persisted")); err != nil {
 		t.Fatalf("cancel interrupted the native credential save: %v", err)
+	}
+}
+
+func TestPiCatalogDoesNotAdmitARefreshAfterRegistrationChanges(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := loginRoot()
+	login := chatGPTRegistration{authFile: filepath.Join(root, "registration", "auth.json")}
+	beginChatGPTChange(root)(login, nil)
+	t.Cleanup(func() { beginChatGPTChange(root)(chatGPTRegistration{}, os.ErrNotExist) })
+
+	requests, requestFD, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer requests.Close()
+	defer requestFD.Close()
+	answerFD, answers, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer answerFD.Close()
+	defer answers.Close()
+
+	// A child can already be running while it waits for Pi's auth lock.
+	var started atomic.Bool
+	done := make(chan error, 1)
+	go func() { done <- waitForCatalogRefresh(t.Context(), login, requests, answers, &started) }()
+	beginChatGPTChange(root)(chatGPTRegistration{}, os.ErrNotExist)
+	if _, err := requestFD.Write([]byte{'R'}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, errChatGPTCatalogChanged) || started.Load() {
+		t.Fatalf("old registration refresh was admitted: %v", err)
 	}
 }

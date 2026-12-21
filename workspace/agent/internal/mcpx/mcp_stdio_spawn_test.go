@@ -483,6 +483,38 @@ func TestListModelsAcceptsLcpp(t *testing.T) {
 	}
 }
 
+func TestListModelsChecksTheReturnedScope(t *testing.T) {
+	withFleetSpawn(t, true)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
+	const route, binding = "chatgpt-subscription", "pi-chatgpt@fixture"
+	for _, tc := range []struct {
+		name, answer string
+		wantError    bool
+	}{
+		{"scoped", `{"route":"chatgpt-subscription","connection":"pi-chatgpt@fixture","models":[]}`, false},
+		{"old agent", `{"models":[]}`, true},
+		{"different registration", `{"route":"chatgpt-subscription","connection":"pi-chatgpt@other","models":[]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("route") != route || r.URL.Query().Get("connection") != binding {
+					t.Errorf("model scope was not forwarded: %s", r.URL)
+				}
+				_, _ = w.Write([]byte(tc.answer))
+			}))
+			defer srv.Close()
+			u, _ := url.Parse(srv.URL)
+			t.Setenv("AGENT_ADDR", u.Host)
+			params := json.RawMessage(`{"name":"list_models","arguments":{"kind":"pi","route":"chatgpt-subscription","route_connection":"pi-chatgpt@fixture"}}`)
+			resp := string(mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: params}))
+			if gotError := strings.Contains(resp, `"isError":true`); gotError != tc.wantError {
+				t.Fatalf("unexpected model list result: %s", resp)
+			}
+		})
+	}
+}
+
 // A child the user archived is out of the parent's hands. Reviving one would put a live agent on
 // the host with no row in the active list — and would make archiving a way around ADR 0073
 // decision 13, which keeps archive and delete closed even for one's own children.

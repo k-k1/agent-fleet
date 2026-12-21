@@ -102,6 +102,9 @@ func clearPiLoginWith(admit func() bool, remove func(string) error) error {
 			if retiringPiLoginExists(retiring) {
 				return errors.New("both the active and retiring Pi registrations are present")
 			}
+			if err := preservePiRemovalBinding(dir, admit != nil); err != nil {
+				return err
+			}
 			if err := os.Rename(dir, retiring); err != nil {
 				return err
 			}
@@ -131,4 +134,21 @@ func clearPiLoginWith(admit func() bool, remove func(string) error) error {
 	publishedLogin.id = ""
 	loginClaims.Unlock()
 	return nil
+}
+
+func preservePiRemovalBinding(dir string, checked bool) error {
+	stamp := filepath.Join(dir, registrationBindingFile)
+	if _, err := os.Lstat(stamp); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// A pre-stamp registration can be identified from its OAuth record until
+	// removal. Preserve that binding before deleting the last readable copy.
+	id, err := readRegistration(dir)
+	if err != nil {
+		if checked {
+			return err
+		}
+		return nil // An explicit disconnect can also remove a corrupt credential.
+	}
+	return agents.WriteFileAtomic(stamp, []byte(credbind.Account(chatGPTLoginSlot, id)), 0600)
 }

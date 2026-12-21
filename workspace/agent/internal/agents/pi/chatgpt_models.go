@@ -3,6 +3,7 @@ package pi
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,10 +11,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -24,6 +27,9 @@ import (
 )
 
 const chatGPTModelsURL = "https://api.openai.com/v1/models"
+
+//go:embed catalog-oauth.mjs
+var catalogOAuthGate []byte
 
 var errChatGPTCatalogUnauthorized = errors.New("Pi ChatGPT model catalog rejected the credential")
 var errChatGPTCatalogChanged = errors.New("Pi's ChatGPT registration changed while listing models")
@@ -83,22 +89,42 @@ func selectedChatGPTModels(catalog []chatGPTModelEntry, supported map[string]boo
 }
 
 func admitChatGPTCatalog(ctx context.Context, expected chatGPTRegistration) error {
+	return withChatGPTCatalogAdmission(ctx, expected, func() error { return nil })
+}
+
+func withChatGPTCatalogAdmission(ctx context.Context, expected chatGPTRegistration, admit func() error) error {
 	return routepolicy.Dispatch(ctx, routes.RouteChatGPTSubscription, func() error {
 		chatGPTCurrent.RLock()
 		defer chatGPTCurrent.RUnlock()
 		if chatGPTUnconfirmedLocked() || chatGPTCurrent.login != expected {
 			return errChatGPTCatalogChanged
 		}
-		return nil
+		return admit()
 	})
 }
 
 func resolveChatGPTAccess(ctx context.Context, login chatGPTRegistration, bin, dir, authDir string) (string, error) {
-	// Pi bounds the native OAuth exchange and saves the rotated token before
-	// releasing its lock. Once admitted, let that save finish even when the
-	// catalog caller or credential policy has already cancelled the request.
+	const gateName = "catalog-oauth.mjs"
+	if err := os.WriteFile(filepath.Join(dir, gateName), catalogOAuthGate, 0600); err != nil {
+		return "", err
+	}
+	requests, requestFD, err := os.Pipe()
+	if err != nil {
+		return "", err
+	}
+	defer requests.Close()
+	defer requestFD.Close()
+	answerFD, answers, err := os.Pipe()
+	if err != nil {
+		return "", err
+	}
+	defer answerFD.Close()
+	defer answers.Close()
+
 	cmd := exec.Command(bin, "auth", "print-bearer-token", "--provider", "openai")
-	cmd.Dir, cmd.Env = dir, piLoginEnvironment(authDir)
+	cmd.Dir = dir
+	cmd.Env = append(piLoginEnvironment(authDir), "NODE_OPTIONS=--import=./"+gateName)
+	cmd.ExtraFiles = []*os.File{requestFD, answerFD}
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	if err := admitChatGPTCatalog(ctx, login); err != nil {
@@ -109,17 +135,64 @@ func resolveChatGPTAccess(ctx context.Context, login chatGPTRegistration, bin, d
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
-	if err := cmd.Wait(); err != nil {
-		return "", errChatGPTCatalogUnauthorized
+	requestFD.Close()
+	answerFD.Close()
+
+	// A refresh admitted at the network boundary may have rotated the
+	// credential. Kill only a child that has not reached that boundary.
+	var startedOrCancelled atomic.Bool
+	stop := context.AfterFunc(ctx, func() {
+		if startedOrCancelled.CompareAndSwap(false, true) {
+			_ = cmd.Process.Kill()
+		}
+	})
+	defer stop()
+	gate := make(chan error, 1)
+	go func() {
+		gate <- waitForCatalogRefresh(ctx, login, requests, answers, &startedOrCancelled)
+	}()
+	waitErr := cmd.Wait()
+	if err := <-gate; err != nil {
+		return "", err
 	}
 	if err := admitChatGPTCatalog(ctx, login); err != nil {
 		return "", err
 	}
+	if waitErr != nil {
+		return "", errors.New("Pi could not resolve its ChatGPT credential")
+	}
 	access := strings.TrimSpace(output.String())
 	if access == "" || strings.ContainsAny(access, "\r\n") {
-		return "", errChatGPTCatalogUnauthorized
+		return "", errors.New("Pi returned an invalid ChatGPT credential")
 	}
 	return access, nil
+}
+
+func waitForCatalogRefresh(ctx context.Context, login chatGPTRegistration, requests, answers *os.File, startedOrCancelled *atomic.Bool) error {
+	defer answers.Close()
+	var command [1]byte
+	if _, err := io.ReadFull(requests, command[:]); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil // A valid cached access token needs no exchange.
+		}
+		return err
+	}
+	if command[0] != 'R' {
+		return errors.New("invalid Pi catalog refresh request")
+	}
+	if err := withChatGPTCatalogAdmission(ctx, login, func() error {
+		if !startedOrCancelled.CompareAndSwap(false, true) {
+			return context.Cause(ctx)
+		}
+		_, err := answers.Write([]byte{'Y'})
+		return err
+	}); err != nil {
+		return err
+	}
+	if _, err := io.ReadFull(requests, command[:]); err == nil && command[0] == 'U' {
+		return errChatGPTCatalogUnauthorized
+	}
+	return nil
 }
 
 func loadChatGPTModelChoices(ctx context.Context, login chatGPTRegistration, bin, endpoint string, client *http.Client) ([]agents.ModelChoice, error) {
@@ -191,7 +264,7 @@ var chatGPTModelCache struct {
 }
 
 func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agents.ModelChoice, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	wait, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if err := admitChatGPTCatalog(ctx, login); err != nil {
 		return nil, err
@@ -200,13 +273,14 @@ func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agen
 	if err != nil {
 		return nil, err
 	}
+	var waitErr error
 	if ready != nil {
 		select {
 		case <-ready:
 		case <-owner.Done():
 			return nil, errChatGPTCatalogChanged
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-wait.Done():
+			waitErr = wait.Err()
 		}
 	}
 	if err := admitChatGPTCatalog(ctx, login); err != nil {
@@ -221,6 +295,9 @@ func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agen
 	}
 	if chatGPTModelCache.loaded && time.Since(chatGPTModelCache.lastOK) < 5*time.Minute {
 		return slices.Clone(chatGPTModelCache.models), nil
+	}
+	if waitErr != nil {
+		return nil, waitErr
 	}
 	return nil, chatGPTModelCache.err
 }
