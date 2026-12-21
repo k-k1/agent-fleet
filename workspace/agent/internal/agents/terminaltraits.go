@@ -68,6 +68,9 @@ type TerminalTraits struct {
 	// TerminalScreen classifies a terminal-only screen in a captured pane (a startup menu,
 	// compaction, an update prompt) that keystrokes go to instead of a prompt; "" for none.
 	TerminalScreen func(pane string) string
+	// ConnectorSignIn detects a connector authorization choice that the CLI draws without
+	// publishing a tool permission hook. Enter would confirm the selected row.
+	ConnectorSignIn func(pane string) bool
 	// HealIdle clears a stale non-idle live state the way the kind needs (claude reports a
 	// turn that died on an API error); without it the marker is just removed.
 	HealIdle func(sid string)

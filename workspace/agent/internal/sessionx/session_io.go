@@ -929,7 +929,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	if !boot.waited {
 		st = guardBlocker(name)
 	}
-	if st == "" && meta.Kind == session.KindClaude && claudeConnectorSignInOnPane(pane) {
+	if st == "" && connectorSignInOnPane(meta.Kind, pane) {
 		st = claude.ConnectorSignInState
 	}
 	if plan == "" {
@@ -1148,7 +1148,7 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 		if err := beforeEnter(); err != nil {
 			return err
 		}
-	} else if kind == session.KindClaude && claudeConnectorSignInOnPane(pane) {
+	} else if connectorSignInOnPane(kind, pane) {
 		return enterBehindDialog(name, claude.ConnectorSignInState)
 	}
 	// Remembered before the Enter, not after: a stop that lands right after the Enter (the
@@ -1621,7 +1621,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		nudgeDraft(gate, name, pane, shapedPrompt(name, prompt), boot.launch, mark)
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
-		if kind != session.KindClaude || !claudeConnectorSignInOnPane(pane) {
+		if !connectorSignInOnPane(kind, pane) {
 			_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
 		}
 	}

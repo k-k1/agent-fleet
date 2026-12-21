@@ -53,11 +53,8 @@ func dialogBeforeEnter(name, pane, plan string) error {
 	case <-time.After(enterLookTimeout):
 		// Left to finish on its own limits, as bootWatch.blocker leaves it.
 	}
-	if kind == session.KindClaude {
-		if claudeConnectorSignInOnPane(pane) {
-			return enterBehindDialog(name, claude.ConnectorSignInState)
-		}
-		return nil
+	if connectorSignInOnPane(kind, pane) {
+		return enterBehindDialog(name, claude.ConnectorSignInState)
 	}
 	p, probes := bootProbe(kind)
 	if !probes {
@@ -75,14 +72,15 @@ func dialogBeforeEnter(name, pane, plan string) error {
 	return nil
 }
 
-func claudeConnectorSignInOnPane(pane string) bool {
-	if pane == "" {
+func connectorSignInOnPane(kind, pane string) bool {
+	match := terminalTraits(kind).ConnectorSignIn
+	if match == nil || pane == "" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), enterLookTimeout)
 	defer cancel()
 	screen, err := captureBootPane(ctx, pane)
-	return err == nil && claude.ConnectorSignIn(screen)
+	return err == nil && match(screen)
 }
 
 // storedDialog is promptBlocker for a kind whose dialogs reach the status store through its

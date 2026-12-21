@@ -184,7 +184,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 				return err
 			}
 		}
-		if meta.Kind == session.KindClaude && claudeConnectorSignInOnPane(pane) {
+		if connectorSignInOnPane(meta.Kind, pane) {
 			return errInjectDecisionPending
 		}
 		// A boot that outlasted the wait, or a launch still installing the CLI: the text would be
