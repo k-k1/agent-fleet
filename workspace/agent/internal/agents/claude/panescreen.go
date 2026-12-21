@@ -21,19 +21,18 @@ var (
 	// line appears in the live menu but in none of that prose (the FE quotes only option 2;
 	// the comment has no numeric prefix).
 	resumeMenuRe      = regexp.MustCompile(`\d+\.\s+Resume from summary`)
-	connectorSignInRe = regexp.MustCompile(`(?m)^[ \t]*─{20,}\s+Sign in to claude\.ai\s+([^?]+?)\?\s+` +
+	connectorSignInRe = regexp.MustCompile(`(?m)^[ \t]*─{20,}\s+Sign in to claude\.ai\s+(\S[\s\S]*?)\?\s+` +
 		`Sign\s+in\s+with\s+your\s+browser\.\s+Claude\s+then\s+continues\s+your\s+request\s+here\.\s+` +
-		`(❯\s*)?Yes, sign in\s+(❯\s*)?Not now\s+enter to confirm\s+·\s+esc\s+to\s+continue\s+without\s+claude\.ai\s+(\S[\s\S]*?)\s*\z`)
+		`(?:❯\s*)?Yes, sign in\s+(?:❯\s*)?Not now\s+enter to confirm\s+·\s+esc\s+to\s+continue\s+without\s+claude\.ai\s+(\S[\s\S]*?)\s*\z`)
 )
 
 const ConnectorSignInState = "connector_sign_in"
 
-// ConnectorSignIn requires the live menu at the bottom of the pane. Its selected
-// row and repeated connector name distinguish it from a sign-in mention in output.
+// ConnectorSignIn requires the menu at the bottom of the pane, with the same
+// connector in its title and footer. A redraw can temporarily hide the selection.
 func ConnectorSignIn(pane string) bool {
 	match := connectorSignInRe.FindStringSubmatch(pane)
-	return match != nil && (match[2] == "") != (match[3] == "") &&
-		strings.Join(strings.Fields(match[1]), " ") == strings.Join(strings.Fields(match[4]), " ")
+	return match != nil && strings.Join(strings.Fields(match[1]), " ") == strings.Join(strings.Fields(match[2]), " ")
 }
 
 // CompactProgress is the parsed state of a running auto-compaction: the CLI draws a

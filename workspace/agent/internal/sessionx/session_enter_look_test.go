@@ -100,6 +100,27 @@ const connectorSignInFrame = `────────────────�
  enter to confirm · esc to continue without claude.ai Example CRM
 `
 
+func TestClaudeConnectorSignInTerminalShapes(t *testing.T) {
+	f := newEnterLookFake(t)
+	for _, tc := range []struct {
+		name  string
+		frame string
+		want  string
+	}{
+		{"missing selection indicator", strings.Replace(connectorSignInFrame, "❯ ", "", 1), "connector_sign_in"},
+		{"two selection indicators", strings.Replace(connectorSignInFrame, "   Not now", " ❯ Not now", 1), "connector_sign_in"},
+		{"question mark in the name", strings.ReplaceAll(connectorSignInFrame, "Example CRM", "Example? CRM"), "connector_sign_in"},
+		{"different name in footer", strings.Replace(connectorSignInFrame, "without claude.ai Example CRM", "without claude.ai Other", 1), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.setFrame(tc.frame)
+			if state, _ := sessionTerminalState("connector_sign_in"); state != tc.want {
+				t.Errorf("terminal state = %q, want %q", state, tc.want)
+			}
+		})
+	}
+}
+
 func TestClaudeConnectorSignInBlocksFreeText(t *testing.T) {
 	f := newEnterLookFake(t)
 	const name = "connector_sign_in"
