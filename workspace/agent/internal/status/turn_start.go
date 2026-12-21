@@ -9,6 +9,7 @@ package status
 // first-turn ledger counts starts by, and removed only when its session is gone.
 
 import (
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -157,14 +158,35 @@ func removalGen(sid string) (gen string, saved bool) {
 	return gen, true
 }
 
-// noteRemoval is called by Remove, with the per-sid lock held and before the record is deleted:
-// the generation changes first, so a deletion that goes through never leaves the old one behind.
-// When the new one cannot be written, the old one is dropped; a start saved over no record kept a
-// generation, and a missing one never equals it.
-func noteRemoval(sid string) {
-	if removalGens.Write(sid, newRev()) != nil {
-		removalGens.Remove(sid)
+// bumpRemovalGen replaces sid's removal generation, or drops it when a new one cannot be written (a
+// missing generation never equals the one a start kept). It reports whether the old one is gone.
+func bumpRemovalGen(sid string) bool {
+	if removalGens.Write(sid, newRev()) == nil {
+		return true
 	}
+	return removalGens.Delete(sid) == nil
+}
+
+// afterRemovalBump is a test seam: it runs in Remove between the generation change and the
+// deletion, where a stalled Remove lets another writer in once the lock wait is over.
+var afterRemovalBump func()
+
+// removeRecord deletes sid's status record, called by Remove with the per-sid lock held (or timed
+// out). The generation changes before the deletion, so a deletion that goes through never leaves
+// the old one behind, and again after it, so that a start saved in between (by a writer whose lock
+// wait ran out) is not taken for one saved over the record that is now gone. When the old
+// generation cannot be given up the record stays, as it does when its unlink fails: Remove is
+// best-effort, and a record left over is the safe side of it.
+func removeRecord(sid string) {
+	if !bumpRemovalGen(sid) {
+		log.Printf("session-status: keep %s: its removal generation could not be changed", statusFiles.Path(sid))
+		return
+	}
+	if afterRemovalBump != nil {
+		afterRemovalBump()
+	}
+	statusFiles.Remove(sid)
+	bumpRemovalGen(sid)
 }
 
 // ConfirmTurnStart promotes the driver's latest starting record when the runtime accepts that input.
@@ -245,14 +267,13 @@ func SweepOrphanTurnStarts(live map[string]bool, minAge time.Duration, now time.
 			continue // not serialised with a status write: the next start retries
 		}
 		// Looked at again under the lock: a start written since the listing is young.
-		young, found := false, false
-		for _, p := range []string{turnStarts.Path(sid), removalGens.Path(sid)} {
-			if info, err := os.Stat(p); err == nil {
-				found = true
-				young = young || now.Sub(info.ModTime()) <= minAge
-			}
+		// The start file's age rules when there is one; the generation of a Remove, which a
+		// start file written long ago must not wait for, only when it stands alone.
+		info, err := os.Stat(turnStarts.Path(sid))
+		if err != nil {
+			info, err = os.Stat(removalGens.Path(sid))
 		}
-		if found && !young {
+		if err == nil && now.Sub(info.ModTime()) > minAge {
 			turnStarts.Remove(sid)
 			removalGens.Remove(sid)
 			n++

@@ -218,7 +218,7 @@ func TestTurnStartNotCountedTwiceAfterAFailedStatusWrite(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
 	if st, _ := Read(sid); st.PromptID != "P0" {
-		t.Skipf("the status write did not fail (running as root?): %+v", st)
+		t.Fatalf("the status write did not fail: %+v", st)
 	}
 	start := LastTurnStart(sid)
 	if !startAfter(t, start, p0) {
@@ -277,7 +277,7 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteFromIdle(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
 	if st, _ := Read(sid); st.State != "idle" || st.Rev != idleRev {
-		t.Skipf("the status write did not fail (running as root?): %+v", st)
+		t.Fatalf("the status write did not fail: %+v", st)
 	}
 	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || cur.OverRev != idleRev {
 		t.Fatalf("the failed hook did not save P1's start over the idle: %+v", cur)
@@ -311,7 +311,7 @@ func TestTurnStartCountedAgainAfterAnIdleWrittenSinceTheStart(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
 	if st, _ := Read(sid); st.State != "idle" || st.Rev != idleRev {
-		t.Skipf("the status write did not fail (running as root?): %+v", st)
+		t.Fatalf("the status write did not fail: %+v", st)
 	}
 	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || cur.OverRev != idleRev {
 		t.Fatalf("the failed hook did not save P1's start over the idle: %+v", cur)
@@ -336,7 +336,7 @@ func TestRetriedStartStillConfirmsTheTurn(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistHeartbeat(sid, "working", "P1") })
 	if st, _ := Read(sid); st.State != "idle" || st.Rev != idleRev {
-		t.Skipf("the status write did not fail (running as root?): %+v", st)
+		t.Fatalf("the status write did not fail: %+v", st)
 	}
 	start := LastTurnStart(sid)
 	confirmed := LastConfirmedTurnStart(sid)
@@ -561,5 +561,95 @@ func TestTurnStartSavedOverAnUnreadableRecordRulesNothingOut(t *testing.T) {
 	PersistOpen(sid, "working", "P1")
 	if !startAfter(t, LastTurnStart(sid), start) {
 		t.Fatal("a start saved over an unreadable record ruled out a later one")
+	}
+}
+
+// #6685 review: when the old generation can neither be replaced nor dropped, the record stays. A
+// deletion that went through would leave a start saved over no record matching the old generation.
+func TestRemoveKeepsTheRecordWhenTheGenerationCannotBeChanged(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-remove-keeps-record"
+	PersistOpen(sid, "working", "P1") // saved over no record, and written
+	gen := removalGens.Path(sid)
+	if err := os.Remove(gen); err != nil {
+		t.Fatal(err)
+	}
+	// A directory that is not empty can be neither renamed over nor removed, for root as well.
+	if err := os.MkdirAll(filepath.Join(gen, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	Remove(sid)
+	if st, ok := Read(sid); !ok || st.State != "working" {
+		t.Fatalf("the record went although its generation could not be changed: %+v", st)
+	}
+	if err := os.RemoveAll(gen); err != nil {
+		t.Fatal(err)
+	}
+	Remove(sid)
+	if _, ok := Read(sid); ok {
+		t.Fatal("the record stayed after the generation could be changed")
+	}
+}
+
+// #6685 review: a Remove stalled between changing the generation and deleting the record lets a
+// start in once the lock wait is over (the lock is not exclusive past it). That start's working
+// record is then deleted, and the same prompt after the Stop is a start, not a retry.
+func TestTurnStartCountedAgainAfterAStalledRemove(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-stalled-remove"
+	old := lockWait
+	lockWait = 20 * time.Millisecond
+	var start string
+	afterRemovalBump = func() {
+		afterRemovalBump = nil
+		PersistOpen(sid, "working", "P1") // waits out the lock, then writes without it
+		start = LastTurnStart(sid)
+	}
+	defer func() { lockWait, afterRemovalBump = old, nil }()
+	Remove(sid)
+	if start == "" {
+		t.Fatal("the start during the Remove was not saved")
+	}
+	if _, ok := Read(sid); ok {
+		t.Fatal("the Remove left the record the stalled start wrote")
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P1")
+	if !startAfter(t, LastTurnStart(sid), start) {
+		t.Fatal("a start after the Stop was ruled out by the one saved during the Remove")
+	}
+}
+
+// #6685 review: a start file that is old is swept with its generation even when a Remove wrote the
+// generation recently; a generation that stands alone goes by its own age.
+func TestSweepOrphanTurnStartsGoesByTheStartFilesAge(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	now := time.Now()
+	age := func(path string, d time.Duration) {
+		t.Helper()
+		if err := os.Chtimes(path, now.Add(-d), now.Add(-d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	PersistOpen("ts-aged-json", "working", "P0")
+	Remove("ts-aged-json") // the generation is young
+	age(turnStarts.Path("ts-aged-json"), 3*time.Hour)
+	Persist("ts-young-gen", "idle")
+	Remove("ts-young-gen") // a generation alone, young
+	PersistOpen("ts-old-gen", "working", "P0")
+	Remove("ts-old-gen")
+	turnStarts.Remove("ts-old-gen")
+	age(removalGens.Path("ts-old-gen"), 3*time.Hour)
+	if n := SweepOrphanTurnStarts(map[string]bool{}, time.Hour, now); n != 2 {
+		t.Fatalf("swept %d, want 2", n)
+	}
+	if _, ok := removalGens.Read("ts-aged-json"); ok {
+		t.Fatal("the old start file's generation survived")
+	}
+	if _, ok := removalGens.Read("ts-old-gen"); ok {
+		t.Fatal("the old generation survived")
+	}
+	if _, ok := removalGens.Read("ts-young-gen"); !ok {
+		t.Fatal("a young generation was swept")
 	}
 }

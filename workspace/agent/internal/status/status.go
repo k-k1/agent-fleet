@@ -573,8 +573,7 @@ func ModalState(state string) bool {
 func Remove(sid string) {
 	unlock, locked := lockSid(sid)
 	defer unlock()
-	noteRemoval(sid)
-	statusFiles.Remove(sid)
+	removeRecord(sid)
 	voidOpenFirstTurn(sid)
 	// Unlinking the lock file without holding it would let a second holder lock a fresh
 	// inode alongside the first; on timeout the file stays until the next Remove.
