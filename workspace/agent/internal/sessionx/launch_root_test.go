@@ -312,7 +312,6 @@ func otherMetas(known ...string) []session.Meta {
 // the root it entered.
 func TestRecreateAndForkPublishTheRoot(t *testing.T) {
 	home := writebackEnv(t)
-	t.Cleanup(WaitListBackground) // the wire row of a created session refreshes its overview in the background
 	want := realOf(t, home)
 	orig := launchTmuxFn
 	launchTmuxFn = func(session.Meta, bool) error { return nil }
@@ -330,6 +329,9 @@ func TestRecreateAndForkPublishTheRoot(t *testing.T) {
 	usePolicy(t, zenOnly)
 	swapDefaultOpencode(t, freeLaunch)
 	useLockingDriver(t, session.KindOpencode, &lockingDriver{})
+	// Registered after every swap above, so it runs before they are restored: the refresh the fork's
+	// wire row starts reads the kind registry, which swapDefaultOpencode writes back.
+	t.Cleanup(WaitListBackground)
 	session.WriteMeta(session.Meta{Name: "rootfork1", Dir: home, Kind: session.KindOpencode, Driver: session.DriverManaged})
 	rec := callHandler(HandleForkSession, http.MethodPost, "rootfork1", "")
 	if rec.Code != http.StatusCreated {
