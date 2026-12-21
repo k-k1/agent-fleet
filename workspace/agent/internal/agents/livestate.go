@@ -69,15 +69,18 @@ type LiveStateTraits struct {
 	PromptSeen func(m session.Meta, since time.Time, prompt string) (seen, known bool)
 	// InitialPromptSeen is PromptSeen for a create's initial prompt on a kind whose source gives no
 	// per-input mark to diff (codex's rollout is found through a session id the first turn
-	// brings): whether the source holds prompt, as typed, written at or after since, the clock
-	// taken before the keys went in. known=false when the source cannot say (no id yet, unreadable);
+	// brings), or whose mark cannot tell the prompt from a later input (copilot's InputSeen):
+	// whether the source holds prompt, as typed, written at or after since, the clock taken before
+	// the keys went in. known=false when the source cannot say (no id yet, unreadable);
 	// the prompt then stays unknown, never called delivered or lost. It is separate from PromptSeen
-	// because that one makes every later send wait on the source (confirmSourceSubmit).
+	// because that one makes every later send wait on the source (confirmSourceSubmit). It also
+	// keeps a gated kind's launch nudge back once the source holds the prompt (nudgeDraft).
 	InitialPromptSeen func(m session.Meta, since time.Time, prompt string) (seen, known bool)
 	// InputSeenFirstPrompt says InputSeen has been checked against a create's first prompt: the mark
 	// belongs to the new session, so the first user line after it is that prompt's. Without it the
 	// initial prompt does not read InputSeen, because another kind's mark can belong to a resumed
-	// conversation (#6639).
+	// conversation (#6639). A kind that also has InitialPromptSeen is read by text first; InputSeen
+	// is then only the fallback for a create with no typing time to compare against.
 	InputSeenFirstPrompt bool
 	// InputWindow is how long after the working write the user line may still be missing
 	// before the input counts as not delivered. It only bounds a transient: an input that lands
