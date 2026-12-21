@@ -47,8 +47,9 @@ func daemonGone(err error) bool {
 	return errors.Is(err, errV2Down) || errors.As(err, &ue) || errors.As(err, &ne) || errors.As(err, &be)
 }
 
-// v2Kid is a subagent's conversation: when it was created (messages older than that are copies),
-// what it said, and whether the daemon listed it as running.
+// v2Kid is a subagent's conversation: when it was created (messages older than that are copies;
+// with its record gone, the time of the message that called it stands in), what it said, and
+// whether the daemon listed it as running.
 type v2Kid struct {
 	Born    int64
 	Msgs    []v2Msg
@@ -68,6 +69,9 @@ type v2Conv struct {
 	// subagent's record or messages, with an error. Only a settle looks at them (settleUsageV2): it
 	// reads the store for the first and logs the second.
 	Unread, KidUnread bool
+	// Running: the daemon listed the conversation itself as running when its subagents were read.
+	// Only asked when it has subagents, and never from the store, which says nothing about it.
+	Running bool
 	// Skipped: the store left out a message or part row it could not decode. Unlike Partial it
 	// does not hide the reading from a reader that shows it, and an ordinary pass may account it
 	// (a row that never decodes would otherwise block a standalone session's usage for good); a
@@ -95,7 +99,9 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	if len(children) > 0 && !t.offline {
 		running, _ = t.activeNow()
 	}
-	for _, child := range children {
+	c.Running = running[info.ID]
+	for _, call := range children {
+		child := call.ID
 		k := v2Kid{Running: running[child]}
 		ci, err := t.sessionInfo(child)
 		if daemonGone(err) {
@@ -103,6 +109,12 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		}
 		if err == nil {
 			k.Born = ci.Time.Created
+		} else {
+			// Without the record there is no creation time, and a message copied from the parent
+			// would be counted as the child's own. The child was created while the message that
+			// called it ran, so nothing of its own is older than that message: what is, is a
+			// copy. A copy made later than the call goes on being counted, as it was.
+			k.Born = call.At + 1
 		}
 		// A child whose record is gone is not a failed read: it stays gone.
 		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
