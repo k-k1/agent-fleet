@@ -28,14 +28,20 @@ type TurnStart struct {
 	ConfirmedStartAt string `json:"confirmedStartAt,omitempty"`
 	CompletedStartAt string `json:"completedStartAt,omitempty"`
 	// What the start was saved over when the status record had no Rev to name: OverNone for no
-	// record (a Stop deleted it), OverBare for a record written before Rev existed. OverRemovals
-	// is Removals then; Removals counts the deletions of the record, the one generation that
-	// outlives it.
-	OverNone     bool `json:"overNone,omitempty"`
-	OverBare     bool `json:"overBare,omitempty"`
-	OverRemovals int  `json:"overRemovals,omitempty"`
-	Removals     int  `json:"removals,omitempty"`
+	// record at all (a Stop deleted it) with OverGen, the removal generation then (noteRemoval);
+	// OverBare for a record written before Rev existed.
+	OverNone bool   `json:"overNone,omitempty"`
+	OverGen  string `json:"overGen,omitempty"`
+	OverBare bool   `json:"overBare,omitempty"`
 }
+
+// removalGens holds, per session, the generation of the status record's deletions: a nonce that
+// status.Remove replaces before it deletes the record. A start saved over no record keeps the
+// nonce, so the same nonce later means that no deletion happened in between. A store of its own,
+// next to the start file and under the same directory, because Remove and the writers of the
+// start file do not exclude one another when the per-sid lock times out, and a read-modify-write
+// of the start file from Remove could then undo a confirmation or a completion.
+var removalGens = fstore.Strings(paths.AgentStateDir, "session-turn-start", ".gen")
 
 var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start", ".json")
 
@@ -68,7 +74,7 @@ func noteTurnStart(sid string, s SessionStatus) {
 		return
 	}
 	if !s.turnStart {
-		prev, had := Read(sid)
+		prev, had, prevErr := Load(sid)
 		newPrompt := s.PromptID != "" && prev.PromptID != "" && s.PromptID != prev.PromptID
 		if newPrompt && hasCur && cur.PromptID == s.PromptID {
 			// Its start is the latest one already: the status write after it failed, and the
@@ -76,10 +82,10 @@ func noteTurnStart(sid string, s SessionStatus) {
 			// id in it never stands for the current turn.
 			newPrompt = false
 		}
-		if retriedStart(cur, hasCur, prev, had, s.PromptID) {
-			// The same failed write seen from a plain idle, no record or a record with no Rev: the
-			// record is still what this prompt's start was saved over, so no Stop or reset has
-			// written or deleted it since. A hook that
+		if retriedStart(sid, cur, hasCur, prev, had, prevErr, s.PromptID) {
+			// The same failed write seen from a plain idle, from no record or from a record with
+			// no Rev: the record is still what this prompt's start was saved over, so no Stop or
+			// reset has written or deleted it since. A hook that
 			// confirms the start still confirms it: the earlier one only saved it.
 			if s.startConfirmed && cur.StartKey == "" {
 				confirmTurnStart(sid, cur)
@@ -95,12 +101,17 @@ func noteTurnStart(sid string, s SessionStatus) {
 		}
 	}
 	cur.At, cur.PromptID, cur.StartKey = time.Now().Format(time.RFC3339Nano), s.PromptID, s.startKey
-	cur.OverRev, cur.OverNone, cur.OverBare, cur.OverRemovals = "", false, false, cur.Removals
-	if prev, ok := Read(sid); !ok {
-		cur.OverNone = true
-	} else if prev.Rev == "" {
+	cur.OverRev, cur.OverNone, cur.OverGen, cur.OverBare = "", false, "", false
+	switch prev, ok, err := Load(sid); {
+	case err != nil:
+		// A record that cannot be read now is not "no record": nothing is ruled out later.
+	case !ok:
+		if gen, saved := removalGen(sid); saved {
+			cur.OverNone, cur.OverGen = true, gen
+		}
+	case prev.Rev == "":
 		cur.OverBare = true
-	} else {
+	default:
 		cur.OverRev = prev.Rev
 	}
 	if s.startConfirmed {
@@ -111,19 +122,21 @@ func noteTurnStart(sid string, s SessionStatus) {
 
 // retriedStart reports that a working write naming promptID repeats a start that was saved but
 // whose status write failed. The start file remembers what the record was when the start was saved
-// over it: its Rev (OverRev), no record (OverNone) or a record with no Rev (OverBare). The same
-// record now means that nothing has written or deleted it since, so no Stop or reset established
-// the idle after the start, and the same prompt cannot be starting again. Every write gives the
-// record a fresh Rev, so a real idle after the start never matches; every deletion counts in
-// Removals, which is what tells no record then from no record now. A file from before these
-// fields carries none of them and rules nothing out.
-func retriedStart(cur TurnStart, hasCur bool, prev SessionStatus, had bool, promptID string) bool {
-	if !hasCur || promptID == "" || cur.PromptID != promptID {
+// over it: its Rev (OverRev), no record (OverNone, with the removal generation then) or a record
+// with no Rev (OverBare). The same record now means that nothing has written or deleted it since,
+// so no Stop or reset established the idle after the start, and the same prompt cannot be starting
+// again. Every write gives the record a fresh Rev, so a real idle after the start never matches,
+// and every deletion changes the generation, which is what tells no record then from no record
+// now. A record that cannot be read (prevErr) is neither: nothing is ruled out. A file from
+// before these fields carries none of them and rules nothing out.
+func retriedStart(sid string, cur TurnStart, hasCur bool, prev SessionStatus, had bool, prevErr error, promptID string) bool {
+	if !hasCur || promptID == "" || cur.PromptID != promptID || prevErr != nil {
 		return false
 	}
 	switch {
 	case !had:
-		return cur.OverNone && cur.OverRemovals == cur.Removals
+		gen, ok := removalGens.Read(sid)
+		return cur.OverNone && cur.OverGen != "" && ok && gen == cur.OverGen
 	case prev.Rev == "":
 		return cur.OverBare
 	default:
@@ -131,12 +144,26 @@ func retriedStart(cur TurnStart, hasCur bool, prev SessionStatus, had bool, prom
 	}
 }
 
-// noteRecordRemoved counts a deletion of sid's status record, under the lock status.Remove holds.
-// Without a start file there is nothing to compare, and a start saved later is saved over no record.
-func noteRecordRemoved(sid string) {
-	if cur, ok := turnStarts.Read(sid); ok {
-		cur.Removals++
-		_ = turnStarts.Write(sid, cur)
+// removalGen is the removal generation of sid's status record, minted when none was kept. saved is
+// false when it cannot be kept: the start then rules nothing out.
+func removalGen(sid string) (gen string, saved bool) {
+	if gen, ok := removalGens.Read(sid); ok && gen != "" {
+		return gen, true
+	}
+	gen = newRev()
+	if removalGens.Write(sid, gen) != nil {
+		return "", false
+	}
+	return gen, true
+}
+
+// noteRemoval is called by Remove, with the per-sid lock held and before the record is deleted:
+// the generation changes first, so a deletion that goes through never leaves the old one behind.
+// When the new one cannot be written, the old one is dropped; a start saved over no record kept a
+// generation, and a missing one never equals it.
+func noteRemoval(sid string) {
+	if removalGens.Write(sid, newRev()) != nil {
+		removalGens.Remove(sid)
 	}
 }
 
@@ -180,6 +207,7 @@ func RemoveTurnStart(sid string) {
 	unlock, _ := lockSid(sid)
 	defer unlock()
 	turnStarts.Remove(sid)
+	removalGens.Remove(sid)
 }
 
 // LastTurnStart is when sid's latest turn started (RFC 3339), "" when none was seen.
@@ -200,21 +228,33 @@ func SweepOrphanTurnStarts(live map[string]bool, minAge time.Duration, now time.
 		return 0
 	}
 	n := 0
+	seen := map[string]bool{}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+		// The start file and the removal generation (a Remove of a session whose start was never
+		// saved leaves the latter alone) go together.
+		sid, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok {
+			sid, ok = strings.CutSuffix(e.Name(), ".gen")
+		}
+		if e.IsDir() || !ok || live[sid] || seen[sid] {
 			continue
 		}
-		sid := strings.TrimSuffix(e.Name(), ".json")
-		if live[sid] {
-			continue
-		}
+		seen[sid] = true
 		unlock, locked := lockSid(sid)
 		if !locked {
 			continue // not serialised with a status write: the next start retries
 		}
 		// Looked at again under the lock: a start written since the listing is young.
-		if info, err := os.Stat(turnStarts.Path(sid)); err == nil && now.Sub(info.ModTime()) > minAge {
+		young, found := false, false
+		for _, p := range []string{turnStarts.Path(sid), removalGens.Path(sid)} {
+			if info, err := os.Stat(p); err == nil {
+				found = true
+				young = young || now.Sub(info.ModTime()) <= minAge
+			}
+		}
+		if found && !young {
 			turnStarts.Remove(sid)
+			removalGens.Remove(sid)
 			n++
 		}
 		unlock()
