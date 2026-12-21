@@ -176,12 +176,24 @@ func TestOutcomeInAnOlderAgentsStartFile(t *testing.T) {
 	if got := LastCompletedTurnStart(sid); got != at {
 		t.Fatalf("the completion after the upgrade was not recorded: %q", got)
 	}
-	old.CompletedStartAt = at
+}
+
+// #6737, upgrade: a completion that stands only in the older Agent's start file is not recorded
+// again, and the next start carries it on.
+func TestCompletionInAnOlderAgentsStartFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "to-upgrade-completed"
+	at, confirmed := "2026-12-21T00:00:00.5Z", "2026-12-21T00:00:01.5Z"
+	old := TurnStart{At: at, StartKey: "k1", ConfirmedAt: confirmed, ConfirmedStartAt: at, CompletedStartAt: at}
 	if err := turnStarts.Write(sid, old); err != nil {
 		t.Fatal(err)
 	}
+	PersistManagedTurnCompleted(sid)
+	if got := outcomeFiles(t); LastCompletedTurnStart(sid) != at || len(got) != 0 {
+		t.Fatalf("a start completed by the older Agent was completed again: %q %v", LastCompletedTurnStart(sid), got)
+	}
 	PersistTurnStarting(sid, "k2")
-	if LastConfirmedTurnStart(sid) != confirmed || LastCompletedTurnStart(sid) != at {
+	if LastTurnStart(sid) == at || LastConfirmedTurnStart(sid) != confirmed || LastCompletedTurnStart(sid) != at {
 		t.Fatalf("the next start lost the older Agent's outcome: %q %q", LastConfirmedTurnStart(sid), LastCompletedTurnStart(sid))
 	}
 }
