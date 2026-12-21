@@ -47,23 +47,33 @@ func (agentImpl) RemoveCredential(ctx context.Context, id, binding string, forbi
 }
 
 func clearPiLogin(admit func() bool) error {
+	return clearPiLoginWith(admit, os.RemoveAll)
+}
+
+func clearPiLoginWith(admit func() bool, remove func(string) error) error {
 	loginStore.Lock()
 	defer loginStore.Unlock()
+	root := loginRoot()
+	dir, err := activePiRegistrationDir(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	// RemoveLogin can wait for its durable marker before calling here.
 	if admit != nil && !admit() {
 		return agents.ErrCredentialChanged
 	}
-	root := loginRoot()
-	dir, _ := activePiRegistrationDir(root)
-	err := os.Remove(filepath.Join(root, "auth.json"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	// Keep the active pointer until the credential has been removed. If storage
+	// fails or the Agent exits during removal, a retry can still find the directory.
+	if dir != "" && dir != root {
+		if err := remove(dir); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "auth.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	loginClaims.Lock()
 	publishedLogin.id = ""
 	loginClaims.Unlock()
-	if dir != "" && dir != root {
-		return os.RemoveAll(dir)
-	}
 	return nil
 }

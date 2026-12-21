@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -126,37 +128,44 @@ func (agentImpl) MigratesPositionalUsage() {}
 func (agentImpl) MoveTarget() agents.MoveTargetState { return agents.MoveTargetCannotRead }
 
 func (agentImpl) Routes() []string {
-	var routes []string
+	ids := []string{routes.RouteChatGPTSubscription}
 	for _, p := range apiPreviews {
-		routes = append(routes, string(p.route))
+		ids = append(ids, string(p.route))
 	}
-	return routes
+	return ids
 }
 
 func (agentImpl) RequiresExplicitRoute() {}
 
 func (agentImpl) OfferedRoutes() []string {
-	var routes []string
+	var offered []string
+	if chatGPTPreviewEnabled() {
+		offered = append(offered, routes.RouteChatGPTSubscription)
+	}
 	for _, p := range apiPreviews {
 		if p.enabled() {
-			routes = append(routes, string(p.route))
+			offered = append(offered, string(p.route))
 		}
 	}
-	return routes
+	return offered
 }
 
 func (agentImpl) RouteOwnsModels(route string) bool {
 	_, ok := apiPreviewFor(route)
-	return ok
+	return ok || route == routes.RouteChatGPTSubscription
 }
 
-func (agentImpl) ExplicitRoute(model string) string {
+func (agentImpl) ExplicitRoutes(model string) []string {
+	var explicit []string
+	if chatGPTPreviewEnabled() && model == modelfallback.PiOpenAIPreview {
+		explicit = append(explicit, routes.RouteChatGPTSubscription)
+	}
 	for _, p := range apiPreviews {
 		if p.model == model && p.enabled() {
-			return string(p.route)
+			explicit = append(explicit, string(p.route))
 		}
 	}
-	return ""
+	return explicit
 }
 
 func (agentImpl) ListModels(agents.ModelQuery) agents.ModelListing {
@@ -166,6 +175,10 @@ func (agentImpl) ListModels(agents.ModelQuery) agents.ModelListing {
 			provider, _ := p.route.provider()
 			list.Models = append(list.Models, agents.ModelChoice{ID: p.model, Label: p.label, Provider: provider})
 		}
+	}
+	openai, _ := apiPreviewFor(routes.RouteOpenAIAPI)
+	if chatGPTPreviewEnabled() && !openai.enabled() {
+		list.Models = append(list.Models, agents.ModelChoice{ID: modelfallback.PiOpenAIPreview, Label: "GPT-6 Luna", Provider: "openai"})
 	}
 	return list
 }
@@ -180,13 +193,24 @@ func (a agentImpl) UsableRoutes() []string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	var usable []string
+	if chatGPTPreviewEnabled() {
+		if _, ref := checkChatGPTRoute(ctx, agents.RouteSelection{Route: routes.RouteChatGPTSubscription}, modelfallback.PiOpenAIPreview); ref == nil {
+			usable = append(usable, routes.RouteChatGPTSubscription)
+		}
+		if len(offered) == 1 {
+			return usable
+		}
+	}
 	data, err := secrets.LoadContext(ctx)
 	if err != nil {
-		return nil
+		return usable
 	}
-	var usable []string
 	for _, route := range offered {
-		p, _ := apiPreviewFor(route)
+		p, ok := apiPreviewFor(route)
+		if !ok {
+			continue
+		}
 		key, err := p.keyFromStore(data, agents.RouteSelection{Route: route})
 		if err == nil && key.checkModel(p.model) == nil {
 			usable = append(usable, route)
@@ -198,11 +222,23 @@ func (a agentImpl) UsableRoutes() []string {
 func (a agentImpl) ConnectionStatus(in agents.StatusInputs) map[string]any {
 	_, err := os.Stat(executable)
 	offered := a.OfferedRoutes()
+	if policy, hides := routepolicy.Hiding(); hides {
+		offered = policy.Filter(offered)
+	}
 	supported := err == nil && len(offered) > 0
 	connected := false
-	if supported && in.Secrets != nil {
+	if supported && slices.Contains(offered, routes.RouteChatGPTSubscription) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, ref := checkChatGPTRoute(ctx, agents.RouteSelection{Route: routes.RouteChatGPTSubscription}, modelfallback.PiOpenAIPreview)
+		cancel()
+		connected = ref == nil
+	}
+	if supported && !connected && in.Secrets != nil {
 		for _, route := range offered {
-			p, _ := apiPreviewFor(route)
+			p, ok := apiPreviewFor(route)
+			if !ok {
+				continue
+			}
 			if key, err := p.keyFromStore(in.Secrets, agents.RouteSelection{Route: route}); err == nil && key.checkModel(p.model) == nil {
 				connected = true
 				break
@@ -274,7 +310,12 @@ func checkedKey(ctx context.Context, sel agents.RouteSelection, model string) (m
 }
 
 func (agentImpl) CheckRoute(ctx context.Context, sel agents.RouteSelection, model string) *agents.RouteRefusal {
-	_, _, ref := checkedKey(ctx, sel, model)
+	var ref *agents.RouteRefusal
+	if sel.Route == routes.RouteChatGPTSubscription {
+		_, ref = checkChatGPTRoute(ctx, sel, model)
+	} else {
+		_, _, ref = checkedKey(ctx, sel, model)
+	}
 	if ref != nil {
 		return ref
 	}
@@ -290,6 +331,10 @@ func (agentImpl) CheckRoute(ctx context.Context, sel agents.RouteSelection, mode
 func (agentImpl) BindRoute(sel agents.RouteSelection) (agents.RouteSelection, *agents.RouteRefusal) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if sel.Route == routes.RouteChatGPTSubscription {
+		login, ref := checkChatGPTRoute(ctx, sel, modelfallback.PiOpenAIPreview)
+		return login.bound, ref
+	}
 	p, _ := apiPreviewFor(sel.Route)
 	_, bound, refusal := checkedKey(ctx, sel, p.model)
 	return bound, refusal

@@ -11,6 +11,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
@@ -50,12 +51,20 @@ func (s sessionStore) load() (storedConversation, error) {
 	if err := json.Unmarshal(raw, &record); err != nil {
 		return record, fmt.Errorf("read pi conversation reference: %w", err)
 	}
-	provider, _ := memberAPIRoute(record.Route.Route).provider()
+	provider, _ := storedPiProvider(record.Route.Route)
 	if !validConversation(record.Identity) || provider == "" || record.Route.Connection == "" ||
 		!strings.HasPrefix(record.Model, provider+"/") {
 		return storedConversation{}, errors.New("invalid stored pi conversation")
 	}
 	return record, nil
+}
+
+func storedPiProvider(route string) (provider, billing string) {
+	if route == routes.RouteChatGPTSubscription {
+		return "openai", usagex.BillingUnknown
+	}
+	provider, _ = memberAPIRoute(route).provider()
+	return provider, usagex.BillingMetered
 }
 
 func (s sessionStore) save(record storedConversation) error {
@@ -187,7 +196,7 @@ func (s sessionStore) openNative(identity conversation) (*os.File, error) {
 func readTurns(r io.Reader, record storedConversation, accounting bool) ([]transcript.Turn, error) {
 	var turns []transcript.Turn
 	header := false
-	provider, _ := memberAPIRoute(record.Route.Route).provider()
+	provider, billing := storedPiProvider(record.Route.Route)
 	err := scanSession(r, func(index int, entry sessionUsageLine) error {
 		if !header {
 			if index != 1 || entry.Type != "session" || entry.ID != record.Identity.ID {
@@ -222,10 +231,12 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 			turn.Model = u.Model
 			turn.InTok, turn.OutTok = u.Usage.Input, u.Usage.Output
 			turn.CacheRead, turn.CacheCreate = u.Usage.CacheRead, u.Usage.CacheWrite
-			turn.CostUSD = u.Usage.Cost.Total
+			if billing == usagex.BillingMetered {
+				turn.CostUSD = u.Usage.Cost.Total
+			}
 			if record.Route.Connection != "" && provider != "" && (u.Provider == "" || u.Provider == provider) {
 				turn.Route, turn.Connection = record.Route.Route, record.Route.Connection
-				turn.Billing = usagex.BillingMetered
+				turn.Billing = billing
 			}
 		}
 		turns = append(turns, turn)

@@ -2,6 +2,7 @@ package pi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,10 +12,12 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
 func managedPiFixture(t *testing.T) (driver, session.Meta) {
@@ -477,8 +480,9 @@ func TestPiRejectsRotatedKeyAndKeepsPendingInput(t *testing.T) {
 func TestPiPreviewRequiresOptIn(t *testing.T) {
 	t.Setenv(previewEnv, "")
 	t.Setenv(openAIAPIPreviewEnv, "")
+	t.Setenv(chatGPTPreviewEnv, "")
 	a := agentImpl{}
-	if len(a.Routes()) != 2 || len(a.OfferedRoutes()) != 0 || len(a.ListModels(agents.ModelQuery{}).Models) != 0 {
+	if len(a.Routes()) != 3 || len(a.OfferedRoutes()) != 0 || len(a.ListModels(agents.ModelQuery{}).Models) != 0 {
 		t.Fatal("the declared route was offered outside the preview")
 	}
 	sel := agents.RouteSelection{Route: routes.RouteGeminiAPI}
@@ -527,6 +531,93 @@ func TestPiResumesPendingQueueAfterChildExit(t *testing.T) {
 	}
 }
 
+func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(chatGPTPreviewEnv, "1")
+	t.Setenv("OPENAI_API_KEY", "ambient-api-fixture")
+	if _, err := os.Stat("/usr/bin/python3"); err != nil {
+		t.Skip("Python 3 is required for the stdio fixture")
+	}
+	root := loginRoot()
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	register := func(id string) {
+		t.Helper()
+		stage := t.TempDir()
+		body, err := json.Marshal(map[string]any{"openai": map[string]any{
+			"type": "oauth", "clientId": id, "access": "fixture-access",
+			"refresh": "fixture-refresh", "expires": 1, "scopes": []string{"chatgpt.tokens.use.direct"},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stage, "auth.json"), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := publishPiLogin(t.Context(), stage, os.Rename); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(t.TempDir(), "pi-fixture")
+	if err := os.WriteFile(bin, []byte(piDriverFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d := driver{bin: bin}
+	a := agentImpl{}
+	sel := agents.RouteSelection{Route: routes.RouteChatGPTSubscription}
+	register("first-registration")
+	first, ref := a.BindRoute(sel)
+	if ref != nil || first.Connection == "" {
+		t.Fatalf("first binding: %+v %v", first, ref)
+	}
+	meta := session.Meta{Name: "pi-chatgpt-runtime", Dir: t.TempDir(), Kind: session.KindPi,
+		Driver: session.DriverManaged, Model: modelfallback.PiOpenAIPreview, Route: &first}
+	t.Cleanup(func() { dropHandle(meta.Name) })
+	for _, prompt := range []string{"first request", "resumed request"} {
+		h, err := d.Resume(meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Send(agents.TurnInput{Prompt: prompt}); err != nil {
+			t.Fatal(err)
+		}
+		waitForPiTurn(t, h, agents.TurnCompleted)
+		dropHandle(meta.Name)
+	}
+	usage := a.UsageTurns(meta)
+	if len(usage) != 6 || usage[1].Route != first.Route || usage[1].Connection != first.Connection ||
+		usage[1].Billing != usagex.BillingUnknown || usage[1].CostUSD != 0 {
+		t.Fatalf("usage did not retain the bound ChatGPT route: %+v", usage)
+	}
+
+	h, err := d.Resume(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	register("second-registration")
+	if err := h.Send(agents.TurnInput{Prompt: "must stay out of the old conversation"}); err == nil {
+		t.Fatal("a live session accepted a prompt on a different registration")
+	}
+	if _, err := d.Resume(meta); err == nil {
+		t.Fatal("the replacement login resumed the old session")
+	}
+	second, ref := a.BindRoute(sel)
+	if ref != nil || second.Connection == "" || second.Connection == first.Connection {
+		t.Fatalf("replacement binding: %+v %v", second, ref)
+	}
+	if err := clearPiLogin(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ref := a.BindRoute(sel); ref == nil {
+		t.Fatal("the subscription route resolved without a registration")
+	}
+	usage = a.UsageTurns(meta)
+	if len(usage) != 6 || usage[1].Connection != first.Connection {
+		t.Fatalf("registration change affected earlier usage: %+v", usage)
+	}
+}
+
 const piDriverFixture = `#!/usr/bin/python3
 import json
 import os
@@ -537,9 +628,16 @@ args = sys.argv
 assert "--no-tools" in args
 provider, model = args[args.index("--model") + 1].split("/", 1)
 selected = {"google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}[provider]
-assert os.environ[selected] == {"google": "gemini-api-test-fixture", "openai": "openai-api-test-fixture"}[provider]
-assert not ({"OPENAI_API_KEY", "GEMINI_API_KEY"} - {selected}) & os.environ.keys()
-assert not (Path(os.environ["PI_CODING_AGENT_DIR"]) / "auth.json").exists()
+auth = Path(os.environ["PI_CODING_AGENT_DIR"]) / "auth.json"
+if auth.is_symlink():
+    assert provider == "openai"
+    assert not {"OPENAI_API_KEY", "GEMINI_API_KEY"} & os.environ.keys()
+    assert auth.readlink().parent.name.startswith("registration-")
+    assert json.loads(auth.read_text())["openai"]["type"] == "oauth"
+else:
+    assert os.environ[selected] == {"google": "gemini-api-test-fixture", "openai": "openai-api-test-fixture"}[provider]
+    assert not ({"OPENAI_API_KEY", "GEMINI_API_KEY"} - {selected}) & os.environ.keys()
+    assert not auth.exists()
 session_path = Path(args[args.index("--session") + 1]) if "--session" in args else Path(args[args.index("--session-dir") + 1]) / "fixture.jsonl"
 if "--session" in args:
     assert session_path.is_file()
@@ -572,7 +670,7 @@ for line in sys.stdin:
             if count == 0:
                 print(json.dumps({"type": "session", "id": session_id}), file=out)
             print(json.dumps({"type": "message", "id": f"user-{count}", "message": {"role": "user", "content": req["message"]}}), file=out)
-            print(json.dumps({"type": "message", "id": f"assistant-{count}", "message": {"role": "assistant", "content": [{"type": "text", "text": "fixture reply"}], "provider": provider, "model": model, "usage": {"input": 12, "output": 3}}}), file=out)
+            print(json.dumps({"type": "message", "id": f"assistant-{count}", "message": {"role": "assistant", "content": [{"type": "text", "text": "fixture reply"}], "provider": provider, "model": model, "usage": {"input": 12, "output": 3, "cost": {"total": 0.01}}}}), file=out)
         if req["message"] == "record then lose reply":
             sys.exit(0)
         reply["data"] = {"disposition": "started"}

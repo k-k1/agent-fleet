@@ -163,6 +163,19 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 		}
 		complete("unknown-flow", "fixture-state", http.StatusForbidden)
 	})
+	deleteErr := errors.New("fixture directory deletion failed")
+	if err := clearPiLoginWith(nil, func(dir string) error {
+		if dir != secondDir {
+			t.Fatalf("disconnect selected %q, want %q", dir, secondDir)
+		}
+		return deleteErr
+	}); !errors.Is(err, deleteErr) {
+		t.Fatalf("disconnect hid a deletion failure: %v", err)
+	}
+	if dir, err := activePiRegistrationDir(loginRoot()); err != nil || dir != secondDir {
+		t.Fatalf("failed disconnect lost the registration path: %q %v", dir, err)
+	}
+	readRegistrationID("registered-second")
 	w := httptest.NewRecorder()
 	HandleLoginDisconnect(w, httptest.NewRequest(http.MethodDelete, "/connections/pi", nil))
 	if w.Code != http.StatusOK {

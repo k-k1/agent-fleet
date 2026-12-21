@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -243,10 +244,11 @@ func policyVisibleModels(kind string, p routepolicy.Policy, list []agents.ModelC
 		if resolveByModel {
 			route = cr.ResolveLaunch(session.Meta{Kind: kind, Model: m.ID}).Route
 		}
+		allowed := route != "" && p.Allows(route)
 		if route == "" && explicit != nil {
-			route = explicit.ExplicitRoute(m.ID)
+			allowed = slices.ContainsFunc(explicit.ExplicitRoutes(m.ID), p.Allows)
 		}
-		if route != "" && p.Allows(route) {
+		if allowed {
 			out = append(out, m)
 		}
 	}

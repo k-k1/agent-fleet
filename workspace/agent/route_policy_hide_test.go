@@ -207,6 +207,13 @@ func TestPiModelMenuHidesForbiddenExplicitRoutes(t *testing.T) {
 			}
 		})
 	}
+	t.Setenv("AF_PI_CHATGPT_PREVIEW", "1")
+	t.Run("Luna remains available through the subscription route", func(t *testing.T) {
+		useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteChatGPTSubscription}})
+		if ids, _ := agentModels(t, session.KindPi); !slices.Equal(ids, []string{modelfallback.PiOpenAIPreview}) {
+			t.Fatalf("Pi under the subscription-only policy offered %v", ids)
+		}
+	})
 }
 
 // A member's own endpoint (member-llamacpp) is not added while the policy forbids it, and nothing

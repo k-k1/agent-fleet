@@ -105,13 +105,13 @@ func routeUnavailable() *agents.RouteRefusal {
 	return nil
 }
 
-// ExplicitRoute implements agents.ExplicitRouteModels: an amazon-bedrock model runs on the
+// ExplicitRoutes implements agents.ExplicitRouteModels: an amazon-bedrock model runs on the
 // bedrock route only.
-func (agentImpl) ExplicitRoute(model string) string {
+func (agentImpl) ExplicitRoutes(model string) []string {
 	if bedrockModel(model) {
-		return RouteBedrock
+		return []string{RouteBedrock}
 	}
-	return ""
+	return nil
 }
 
 // RouteOwnsModels implements agents.RouteModelOwner: a bedrock session's model is checked by

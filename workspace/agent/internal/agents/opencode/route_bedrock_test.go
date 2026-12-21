@@ -528,7 +528,7 @@ func TestBedrockRouteNeedsAGatewayWithALoopback(t *testing.T) {
 			}
 		})
 	}
-	if a.ExplicitRoute(bedrockID) != RouteBedrock || a.ExplicitRoute("opencode/big-pickle") != "" {
+	if !slices.Equal(a.ExplicitRoutes(bedrockID), []string{RouteBedrock}) || len(a.ExplicitRoutes("opencode/big-pickle")) != 0 {
 		t.Error("ExplicitRoute does not name the bedrock route for exactly the bedrock models")
 	}
 }

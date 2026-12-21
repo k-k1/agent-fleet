@@ -224,7 +224,7 @@ The Managed Gemini candidate is available only in a test Workspace whose Agent s
 The OpenAI API candidate is available in a test Workspace with
 `AF_PI_OPENAI_API_PREVIEW=1` and lists GPT-6 Luna from the pinned RPC contract. Its account
 entitlement, model response and ledger attribution require the live check in #4141. The separate
-`AF_PI_CHATGPT_PREVIEW=1` enables the ChatGPT connection flow.
+`AF_PI_CHATGPT_PREVIEW=1` enables the ChatGPT connection and Managed route in a test Workspace. The Managed path requires a registration-specific login file. The live subscription check is tracked in #4141.
 
 Before rolling a preview Workspace back to an Agent without durable Pi cancellation, quiesce
 Pi and finish its pending removals on the current Agent, including any held by a restorable trash
