@@ -75,6 +75,16 @@ describe("sessionInSpace", () => {
     // a session started in a subdir keeps its stored place: its launch root is what it was judged on
     expect(sessionInSpace({ ...row, subdir: "src" } as Session, "a", "/home/dev/spaces/a")).toBe(true);
   });
+
+  it("drops a stopped row whose Agent states no space, and keeps one that says nothing (#5303)", () => {
+    const row = { name: "g", place: { kind: "space", id: "a" }, dir: "/home/dev/links/current", alive: false } as Session;
+    // The link now leaves every space: the Agent states "" and the stored place is stale.
+    expect(sessionInSpace({ ...row, space: "" } as Session, "a", "/home/dev/spaces/a")).toBe(false);
+    // No `space` at all (an older Agent, the stopped mirror): nothing contradicts the stored place.
+    expect(sessionInSpace(row, "a", "/home/dev/spaces/a")).toBe(true);
+    // A running row keeps its stored space, as for a re-pointed link.
+    expect(sessionInSpace({ ...row, space: "", alive: true } as Session, "a", "/home/dev/spaces/a")).toBe(true);
+  });
 });
 
 describe("cleanPath", () => {

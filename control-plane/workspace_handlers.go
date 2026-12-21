@@ -909,14 +909,15 @@ type sessionWire struct {
 	// absent while stopped.
 	Subdir string `json:"subdir,omitempty"`
 	Repo   string `json:"repo"`
-	// Space: the space folder the session runs in (ADR 0142), "" outside ~/spaces. Same relay
-	// caveat as its neighbours: absent here, the Console files a space session under the
-	// repository that happens to share its folder name. No DB-mirror column, and the mirror
-	// fallback does not derive it from Place: a space reported while stopped sends the Console
-	// asking a stopped Agent for space names, and the live value follows the directory's
-	// current root, which the stored place does not. The stopped list carries Place for the
-	// Console to group by instead.
-	Space string `json:"space,omitempty"`
+	// Space: the space folder the session runs in (ADR 0142). Same relay caveat as its
+	// neighbours: absent here, the Console files a space session under the repository that
+	// happens to share its folder name. A pointer because a live Agent states "" when the
+	// directory now resolves outside every space, which must reach the Console apart from
+	// absent. No DB-mirror column, and the mirror fallback does not derive it from Place: a
+	// space reported while stopped sends the Console asking a stopped Agent for space names,
+	// and the live value follows the directory's current root, which the stored place does not.
+	// The stopped list carries Place for the Console to group by instead (and no `space`).
+	Space *string `json:"space,omitempty"`
 	// Place: where the session runs (repository, worktree, space or home), as the Agent stored it
 	// once at create (#5219); absent for a session created before that. Same relay caveat as its
 	// neighbours. Mirrored in the nullable session.place column, so a stopped Workspace's list

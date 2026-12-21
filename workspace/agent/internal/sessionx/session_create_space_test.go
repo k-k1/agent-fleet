@@ -60,8 +60,8 @@ func TestCreateInANewSpace(t *testing.T) {
 	if made == nil {
 		t.Fatalf("no session runs in %s", sps[0].Dir)
 	}
-	if got := wireSession(*made, false).Space; got != sps[0].Folder {
-		t.Fatalf("wire space = %q, want %q", got, sps[0].Folder)
+	if got := wireSession(*made, false).Space; got == nil || *got != sps[0].Folder {
+		t.Fatalf("wire space = %v, want %q", got, sps[0].Folder)
 	}
 }
 
@@ -419,11 +419,24 @@ func TestWireMarksASessionStartedThroughAnAliasAsTheSpace(t *testing.T) {
 		{"a link to nothing", session.Meta{Name: "via-dangling", Kind: session.KindClaude, Dir: dangling}, ""},
 		{"no directory", session.Meta{Name: "nodir", Kind: session.KindClaude}, ""},
 	} {
-		if got := wireSession(tc.m, false).Space; got != tc.want {
-			t.Errorf("%s: wireSession Space = %q, want %q", tc.name, got, tc.want)
+		// Always a value, "" included: a nil here is "not judged" to the Console, which then
+		// trusts a stored place a re-pointed link has made stale.
+		if got := wireSession(tc.m, false).Space; got == nil || *got != tc.want {
+			t.Errorf("%s: wireSession Space = %v, want %q", tc.name, got, tc.want)
 		}
-		if got := wireArchivedRow(tc.m).Space; got != tc.want {
-			t.Errorf("%s: wireArchivedRow Space = %q, want %q", tc.name, got, tc.want)
+		if got := wireArchivedRow(tc.m).Space; got == nil || *got != tc.want {
+			t.Errorf("%s: wireArchivedRow Space = %v, want %q", tc.name, got, tc.want)
+		}
+		raw, err := json.Marshal(wireSession(tc.m, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back map[string]any
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := back["space"]; !ok || v != tc.want {
+			t.Errorf("%s: JSON space = %v (present %v), want %q stated", tc.name, v, ok, tc.want)
 		}
 	}
 	// The stored place stays `other`: a link is never filed as a space (the guards go by it), so the

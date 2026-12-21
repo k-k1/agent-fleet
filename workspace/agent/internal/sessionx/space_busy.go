@@ -91,6 +91,14 @@ func spaceFolderOf(m session.Meta) string {
 	return spacex.FolderOfReal(sessionRootKey(m))
 }
 
+// spaceWireOf is spaceFolderOf as the wire carries it: always a value, "" included. Dropping an
+// empty folder (omitempty on a string) left the Console unable to tell "now outside every space"
+// from "not judged", and it then trusted a stored place a re-pointed link had made stale.
+func spaceWireOf(m session.Meta) *string {
+	f := spaceFolderOf(m)
+	return &f
+}
+
 // writeSpaceBusy answers 409 space_busy naming m, with hint as the next step.
 func writeSpaceBusy(w http.ResponseWriter, folder string, m session.Meta, hint string) {
 	who := m.Name
