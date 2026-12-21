@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
@@ -71,6 +72,10 @@ func TestFetchRateLimitOutcomeMapsTheAnswers(t *testing.T) {
 }
 
 func TestRateLimitSweepSharesOutcomeReadBudget(t *testing.T) {
+	// Gates are keyed by session name across tests. Keep their channels inside the bubble
+	// that creates them, even when a test outside the bubble reuses a fixture name.
+	lifegate.ResetForTest()
+	t.Cleanup(lifegate.ResetForTest)
 	synctest.Test(t, func(t *testing.T) {
 		f := newRateLimitFixture(t)
 		setRateLimitPref(t, false)
