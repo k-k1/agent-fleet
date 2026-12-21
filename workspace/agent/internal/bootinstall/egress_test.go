@@ -205,3 +205,182 @@ func TestEgressHost(t *testing.T) {
 		t.Fatalf("host %q for a non-egress error", h)
 	}
 }
+
+// probeRig is a proxy in front of a TLS origin. A CONNECT to the allowed host is tunnelled to
+// the origin, which answers every HEAD with `redirect` (or 200 when empty); a CONNECT to the
+// refused host gets the given status and body, and any other CONNECT hangs when stall is set.
+type probeRig struct {
+	tr       *http.Transport
+	origin   string       // https://host:port of the TLS origin, reachable without the proxy
+	heads    atomic.Int32 // HEADs the origin saw
+	plain    atomic.Int32 // non-CONNECT requests the proxy saw (a plaintext hop)
+	connects atomic.Int32
+}
+
+func newProbeRig(t *testing.T, redirect string, status int, body string, stall bool) *probeRig {
+	t.Helper()
+	r := &probeRig{}
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodHead {
+			// A probe moves no body: anything but HEAD would be the download itself.
+			t.Errorf("origin got %s %s, want HEAD", req.Method, req.URL)
+		}
+		r.heads.Add(1)
+		if redirect != "" {
+			http.Redirect(w, req, redirect, http.StatusFound)
+		}
+	}))
+	t.Cleanup(origin.Close)
+	r.origin = origin.URL
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodConnect {
+			r.plain.Add(1)
+			http.Error(w, "plain", http.StatusTeapot)
+			return
+		}
+		r.connects.Add(1)
+		switch {
+		case strings.HasPrefix(req.Host, "example.com:"):
+			dst, err := net.Dial("tcp", origin.Listener.Addr().String())
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			src, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				dst.Close()
+				return
+			}
+			io.WriteString(src, "HTTP/1.1 200 Connection Established\r\n\r\n")
+			go func() { io.Copy(dst, src); dst.Close() }()
+			io.Copy(src, dst)
+			src.Close()
+		case stall:
+			<-req.Context().Done()
+		default:
+			http.Error(w, body, status)
+		}
+	}))
+	t.Cleanup(proxy.Close)
+	pu, _ := url.Parse(proxy.URL)
+	pool := x509.NewCertPool()
+	pool.AddCert(origin.Certificate())
+	r.tr = egressTransport()
+	r.tr.Proxy = http.ProxyURL(pu)
+	r.tr.TLSClientConfig = &tls.Config{RootCAs: pool}
+	return r
+}
+
+const (
+	probeFirst   = "https://example.com/builds/cft/1/linux64/chrome-linux64.zip" // the allowed hop
+	probeRefused = "https://storage.googleapis.com/chrome-for-testing-public/x.zip"
+)
+
+// RefusedHost names the host the proxy refuses, including one reached by a redirect: that is how
+// cdn.playwright.dev (allowed) sends an x64 Chromium download to storage.googleapis.com (not).
+// Only the Fleet allowlist refusal counts.
+func TestRefusedHostFollowsRedirectsAndOnlyBlamesTheAllowlist(t *testing.T) {
+	for name, c := range map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"allowlist refusal": {http.StatusForbidden, "egress blocked by policy\n", "storage.googleapis.com"},
+		"internal address":  {http.StatusForbidden, "egress to an internal address is not allowed", ""},
+		"foreign proxy 403": {http.StatusForbidden, "<html>denied</html>", ""},
+		"foreign prefix":    {http.StatusForbidden, "egress blocked by policy: contact the help desk", ""},
+		"proxy failure":     {http.StatusBadGateway, "dial failed", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newProbeRig(t, probeRefused, c.status, c.body, false)
+			if got := refusedHost(t.Context(), r.tr, []string{probeFirst}); got != c.want {
+				t.Fatalf("host %q, want %q", got, c.want)
+			}
+			if r.heads.Load() != 1 {
+				t.Fatalf("the allowed hop was asked %d times, want 1: the probe did not go through the tunnel with a HEAD", r.heads.Load())
+			}
+		})
+	}
+}
+
+// With several candidate URLs the first that is reachable does not end the probe: a later one
+// is the refused one (the playwright CDN answers, the direct bucket URL is refused).
+func TestRefusedHostProbesEveryUrlInOrder(t *testing.T) {
+	r := newProbeRig(t, "", http.StatusForbidden, "egress blocked by policy", false)
+	if got := refusedHost(t.Context(), r.tr, []string{probeFirst, probeRefused}); got != "storage.googleapis.com" {
+		t.Fatalf("host %q", got)
+	}
+	if r.heads.Load() != 1 || r.connects.Load() != 2 {
+		t.Fatalf("%d HEADs, %d CONNECTs, want 1 and 2", r.heads.Load(), r.connects.Load())
+	}
+	if got := refusedHost(t.Context(), r.tr, []string{probeFirst}); got != "" {
+		t.Fatalf("host %q for a reachable URL", got)
+	}
+}
+
+// A redirect onto plain HTTP is never followed, as the installers' curl (--proto-redir =https)
+// would not, and a plain-HTTP URL is not probed at all.
+func TestRefusedHostNeverSpeaksPlainHTTP(t *testing.T) {
+	r := newProbeRig(t, "http://storage.googleapis.com/x.zip", http.StatusForbidden, "egress blocked by policy", false)
+	if got := refusedHost(t.Context(), r.tr, []string{probeFirst, "http://example.com/x"}); got != "" {
+		t.Fatalf("host %q", got)
+	}
+	if r.plain.Load() != 0 || r.connects.Load() != 1 {
+		t.Fatalf("%d plain requests, %d CONNECTs, want 0 and 1", r.plain.Load(), r.connects.Load())
+	}
+}
+
+// One stalled proxy costs one deadline, not one per URL, and with no proxy in play nothing is
+// dialled at all.
+func TestRefusedHostIsBoundedAndSkipsDirectConnections(t *testing.T) {
+	old := egressProbeTimeout
+	egressProbeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { egressProbeTimeout = old })
+
+	r := newProbeRig(t, "", 0, "", true)
+	var urls []string
+	for i := 0; i < 8; i++ {
+		urls = append(urls, fmt.Sprintf("%s?%d", probeRefused, i))
+	}
+	start := time.Now()
+	if got := refusedHost(t.Context(), r.tr, urls); got != "" {
+		t.Fatalf("host %q", got)
+	}
+	if d := time.Since(start); d > 1500*time.Millisecond { // eight deadlines would be 2.4s
+		t.Fatalf("took %v for %d urls against a stalled proxy, want about one deadline", d, len(urls))
+	}
+
+	// No proxy function, or one that answers "direct": the origin must not be touched.
+	for name, proxy := range map[string]func(*http.Request) (*url.URL, error){
+		"nil":    nil,
+		"direct": func(*http.Request) (*url.URL, error) { return nil, nil },
+	} {
+		direct := newProbeRig(t, "", 0, "", false)
+		direct.tr.Proxy = proxy
+		if got := refusedHost(t.Context(), direct.tr, []string{direct.origin}); got != "" || direct.connects.Load() != 0 || direct.heads.Load() != 0 {
+			t.Fatalf("%s: host %q, %d CONNECTs, %d HEADs: a direct connection must not be probed", name, got, direct.connects.Load(), direct.heads.Load())
+		}
+	}
+}
+
+// A redirect hop that the proxy would not carry (NO_PROXY) is not followed: the probe never
+// talks to anything but the proxy.
+func TestRefusedHostDoesNotFollowAHopTheProxyWouldSkip(t *testing.T) {
+	var direct atomic.Int32
+	hop := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { direct.Add(1) }))
+	t.Cleanup(hop.Close)
+	r := newProbeRig(t, hop.URL+"/x.zip", http.StatusForbidden, "egress blocked by policy", false)
+	viaProxyURL, _ := r.tr.Proxy(nil)
+	r.tr.Proxy = func(req *http.Request) (*url.URL, error) {
+		if req.URL.Host == strings.TrimPrefix(hop.URL, "https://") {
+			return nil, nil // as ProxyFromEnvironment does for a NO_PROXY or loopback host
+		}
+		return viaProxyURL, nil
+	}
+	if got := refusedHost(t.Context(), r.tr, []string{probeFirst}); got != "" {
+		t.Fatalf("host %q", got)
+	}
+	if direct.Load() != 0 {
+		t.Fatalf("the hop was reached directly %d times", direct.Load())
+	}
+}

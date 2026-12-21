@@ -19,6 +19,8 @@ var ErrEgressRefused = errors.New("egress policy refused the connection")
 
 // egressDeniedBody is what the Fleet proxy writes with its 403 when the allowlist refuses a
 // host (control-plane/egress_proxy.go, pinned by TestEgressProxyDenialBodyIsTheAgentsMarker).
+// It is matched whole, so another proxy whose own reason merely starts with these words is not
+// taken for the Fleet's.
 // The status alone is not enough: the same proxy answers 403 for a destination that resolves
 // to an internal address, which adding the host to the allowlist does not fix, and any other
 // proxy in front of the workspace may use 403 for its own reasons.
@@ -44,7 +46,7 @@ func (e egressRefusedError) Is(target error) bool { return target == ErrEgressRe
 // (it answers inside the tunnel), and any other CONNECT failure stays the plain transport
 // error, so it is still recorded as "network". Without the hook the refusal is a transport
 // error that names no host.
-func egressTransport() http.RoundTripper {
+func egressTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.OnProxyConnectResponse = func(ctx context.Context, _ *url.URL, req *http.Request, res *http.Response) error {
 		if res.StatusCode != http.StatusForbidden || res.Body == nil {
@@ -59,7 +61,7 @@ func egressTransport() http.RoundTripper {
 		}()
 		select {
 		case body := <-got:
-			if strings.HasPrefix(strings.TrimSpace(body), egressDeniedBody) {
+			if strings.TrimSpace(body) == egressDeniedBody {
 				return egressRefusedError{host: connectHost(req)}
 			}
 		case <-time.After(egressBodyWait):
@@ -86,4 +88,73 @@ func EgressHost(err error) string {
 		return e.host
 	}
 	return ""
+}
+
+// egressProbeTimeout (a var so a test can shorten it) bounds one RefusedHost call across all its URLs: a refusal is answered at
+// the CONNECT, so a probe that takes longer is not going to learn anything, and the caller is
+// waiting to report a failure.
+var egressProbeTimeout = 10 * time.Second
+
+// egressProbeMaxRedirects is the redirect limit of a probe; the same as net/http's default.
+const egressProbeMaxRedirects = 10
+
+// RefusedHost says which host the Fleet egress proxy refuses on the way to the first of urls
+// that it refuses (the URL's own host, or a redirect hop such as cdn.playwright.dev to
+// storage.googleapis.com), "" when nothing is refused or the failure is some other. It is for an
+// installer that downloads with curl, which reports a refused CONNECT as a bare exit status and
+// cannot tell an allowlist refusal from any other 403: call it after the download has failed,
+// not before. One deadline covers all the urls, and a URL that would not go through a proxy is
+// skipped: with no proxy there is no refusal to find.
+func RefusedHost(ctx context.Context, urls []string) string {
+	return refusedHost(ctx, egressTransport(), urls)
+}
+
+func refusedHost(ctx context.Context, tr *http.Transport, urls []string) string {
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, egressProbeTimeout)
+	defer cancel()
+	client := &http.Client{
+		Transport: tr,
+		// Like the installers' curl (--proto-redir =https): never follow a hop onto plain HTTP.
+		// A hop the proxy would not carry (NO_PROXY) is not followed either: the probe only
+		// ever talks to the proxy.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != "https" || !viaProxy(tr, req) {
+				return http.ErrUseLastResponse
+			}
+			if len(via) >= egressProbeMaxRedirects {
+				return errors.New("stopped after too many redirects")
+			}
+			return nil
+		},
+	}
+	for _, u := range urls {
+		// HEAD: a tunnel that opens is all the probe needs, and it moves no body.
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
+		if err != nil || req.URL.Scheme != "https" {
+			continue
+		}
+		if !viaProxy(tr, req) {
+			continue
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			if h := EgressHost(err); h != "" {
+				return h
+			}
+			continue
+		}
+		res.Body.Close()
+	}
+	return ""
+}
+
+// viaProxy reports whether tr would send req through a proxy. With none (no proxy configured, or
+// the host excluded by NO_PROXY) there is no refusal to find, and the probe must not dial.
+func viaProxy(tr *http.Transport, req *http.Request) bool {
+	if tr.Proxy == nil {
+		return false
+	}
+	p, err := tr.Proxy(req)
+	return err == nil && p != nil
 }

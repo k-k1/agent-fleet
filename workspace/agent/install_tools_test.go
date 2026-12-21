@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -94,5 +97,58 @@ func TestGoOptions(t *testing.T) {
 		if !slices.Contains(got, want) {
 			t.Errorf("goOptions = %v missing %s", got, want)
 		}
+	}
+}
+
+// A Chromium download that fails because the Fleet egress proxy refused a host says which host to
+// add; curl alone reports a bare exit status. The probe is stubbed: its own tests are in
+// internal/bootinstall.
+func TestInstallChromiumNamesTheRefusedHost(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	bin := t.TempDir()
+	tried := filepath.Join(bin, "tried")
+	t.Setenv("TRIED_LOG", tried) // passed by environment: a path with a space needs no quoting here
+	// Records the URL (the last argument) of every download curl is asked for, then fails.
+	script := "#!/bin/sh\nfor a; do u=$a; done\necho \"$u\" >> \"$TRIED_LOG\"\nexit 56\n"
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var probed []string
+	old := egressRefusedHost
+	t.Cleanup(func() { egressRefusedHost = old })
+	egressRefusedHost = func(_ context.Context, urls []string) string {
+		probed = urls
+		return "storage.googleapis.com"
+	}
+	err := installChromium("149.0.1")
+	if err == nil {
+		t.Fatal("want the download failure")
+	}
+	for _, want := range []string{"add storage.googleapis.com to the egress allowlist", "Admin > Egress", "exit status 56"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	// The probe gets exactly the URLs curl tried, in the same order.
+	raw, rerr := os.ReadFile(tried)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	want := strings.Fields(string(raw))
+	if len(want) < 2 || !slices.Equal(probed, want) {
+		t.Fatalf("probed %v, curl tried %v", probed, want)
+	}
+}
+
+// Nothing refused (another failure, or another proxy): the download's own error comes back as it was.
+func TestWithEgressHintReturnsTheOriginalErrorWhenNothingIsRefused(t *testing.T) {
+	old := egressRefusedHost
+	t.Cleanup(func() { egressRefusedHost = old })
+	egressRefusedHost = func(context.Context, []string) string { return "" }
+	orig := errors.New("download: exit status 56")
+	if got := withEgressHint(orig, []string{"https://example.com/a", "https://example.org/b"}); got != orig {
+		t.Fatalf("got %v, want the original error untouched", got)
 	}
 }

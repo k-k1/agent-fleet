@@ -18,13 +18,29 @@ import { EgressView } from "./adminEgress.tsx";
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
-function serve(allowlist: Record<string, unknown>) {
-  api.mockImplementation(async (path: string) =>
-    path.startsWith("api/admin/egress/allowlist")
-      ? allowlist
-      : { egress: [], days: 7, mode: "enforce", enforce: true },
-  );
+function serve(allowlist: Record<string, unknown>, kinds?: unknown, verdict?: { allowed: boolean; proposed?: boolean } | "fail") {
+  api.mockImplementation(async (path: string) => {
+    if (path.startsWith("api/admin/egress/allowlist")) return allowlist;
+    if (path.startsWith("api/agents/kinds")) return kinds ?? {};
+    if (path.startsWith("api/egress/check")) {
+      if (verdict === "fail") throw new Error("down");
+      const h = "storage.googleapis.com";
+      return {
+        configured: true,
+        mode: "enforce",
+        enforce: true,
+        hosts: verdict ? { [h]: { host: h, allowed: verdict.allowed, proposed: !!verdict.proposed } } : {},
+      };
+    }
+    return { egress: [], days: 7, mode: "enforce", enforce: true };
+  });
 }
+
+// A GET /agents/kinds answer the Agent vouches for (policyConfirmed), listing the enabled kinds.
+const kindsAnswer = (...names: string[]) => ({
+  kinds: names.map((kind) => ({ kind })),
+  access: { policyConfirmed: true },
+});
 
 async function mount() {
   host = document.createElement("div");
@@ -183,5 +199,165 @@ describe("EgressView TCP entries", () => {
     await type(input(t("admin.egress_tcp_ports_ph")), "22");
     await act(async () => submit().click());
     expect(host!.querySelector(".egress-add-err")?.textContent).toContain(t("admin.egress_add_failed", { msg: "" }).replace(/\s*$/, ""));
+  });
+});
+
+describe("EgressView suggestion", () => {
+  const suggest = () => host!.querySelector('[data-testid="egress-suggest"]');
+  const empty = { allowlist: [], defaults: [], builtin: [] };
+  const flush = () => act(async () => { await Promise.resolve(); });
+
+  it("suggests storage.googleapis.com while Antigravity is enabled and the policy refuses it", async () => {
+    serve(empty, kindsAnswer("claude", "agy"), { allowed: false });
+    await mount();
+    expect(suggest()?.textContent).toContain("storage.googleapis.com");
+  });
+
+  it("stays away when Antigravity is off, the policy admits the host, a request is pending, or there is no verdict", async () => {
+    for (const [kinds, verdict] of [
+      [kindsAnswer("claude"), { allowed: false }],
+      [undefined, { allowed: false }],
+      [kindsAnswer("agy"), { allowed: true }],
+      [kindsAnswer("agy"), { allowed: false, proposed: true }],
+      [kindsAnswer("agy"), "fail"],
+    ] as const) {
+      serve(empty, kinds, verdict);
+      await mount();
+      expect(suggest()).toBeNull();
+      act(() => root?.unmount());
+      host?.remove();
+    }
+  });
+
+  it("Add posts the entry, disables itself meanwhile, and the suggestion goes once the policy admits the host", async () => {
+    let admitted = false;
+    let release: (v: unknown) => void = () => {};
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("api/admin/egress/allowlist")) return empty;
+      if (path.startsWith("api/agents/kinds")) return kindsAnswer("agy");
+      if (path.startsWith("api/egress/check")) {
+        const h = "storage.googleapis.com";
+        return { configured: true, mode: "enforce", enforce: true, hosts: { [h]: { host: h, allowed: admitted, proposed: false } } };
+      }
+      return { egress: [], days: 7, mode: "enforce", enforce: true };
+    });
+    apiJSON.mockImplementation(() => new Promise((res) => { release = res; }));
+    await mount();
+    const add = suggest()!.querySelector("button")!;
+    await act(async () => { add.click(); });
+    expect(apiJSON).toHaveBeenCalledWith("api/admin/egress/allowlist", "POST", expect.objectContaining({ entry: "storage.googleapis.com" }));
+    expect(add.disabled).toBe(true);
+    admitted = true;
+    await act(async () => { release({ ok: true }); await Promise.resolve(); });
+    await flush();
+    await flush();
+    expect(suggest()).toBeNull();
+  });
+
+  it("a lost answer shows an error, and the error outlives the suggestion when the outage lasts", async () => {
+    serve(empty, kindsAnswer("agy"), { allowed: false });
+    apiJSON.mockRejectedValue(new Error("network"));
+    await mount();
+    serve(empty, kindsAnswer("agy"), "fail"); // the policy cannot be asked again either
+    await act(async () => { suggest()!.querySelector("button")!.click(); });
+    await flush();
+    await flush();
+    expect(suggest()).toBeNull();
+    expect(host!.querySelector('[data-testid="egress-suggest-err"]')?.textContent).toContain(t("admin.load_error"));
+  });
+
+  it("a lost answer with the policy still refusing keeps the suggestion and the error", async () => {
+    serve(empty, kindsAnswer("agy"), { allowed: false });
+    apiJSON.mockRejectedValue(new Error("network"));
+    await mount();
+    await act(async () => { suggest()!.querySelector("button")!.click(); });
+    await flush();
+    await flush();
+    expect(host!.querySelector('[data-testid="egress-suggest-err"]')).not.toBeNull();
+    expect(suggest()!.querySelector("button")!.disabled).toBe(false);
+  });
+
+  it("cannot press Add again while the policy is still being asked after a successful POST", async () => {
+    let checks = 0;
+    let releaseCheck: (v: unknown) => void = () => {};
+    const h = "storage.googleapis.com";
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("api/admin/egress/allowlist")) return empty;
+      if (path.startsWith("api/agents/kinds")) return kindsAnswer("agy");
+      if (path.startsWith("api/egress/check")) {
+        if (++checks === 1) return { configured: true, mode: "enforce", enforce: true, hosts: { [h]: { host: h, allowed: false, proposed: false } } };
+        return new Promise((res) => { releaseCheck = res; }); // the re-check, held open
+      }
+      return { egress: [], days: 7, mode: "enforce", enforce: true };
+    });
+    apiJSON.mockResolvedValue({ ok: true });
+    await mount();
+    const add = suggest()!.querySelector("button")!;
+    await act(async () => { add.click(); });
+    await flush();
+    await flush();
+    // The POST landed and the stats and list are back; the policy answer is not.
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+    expect(suggest()?.querySelector("button")?.disabled ?? true).toBe(true);
+    await act(async () => { releaseCheck({ configured: true, mode: "enforce", enforce: true, hosts: { [h]: { host: h, allowed: true, proposed: false } } }); });
+    await flush();
+    expect(suggest()).toBeNull();
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds the suggestion's Add, and only it, while the policy is being asked again", async () => {
+    let checks = 0;
+    let releaseCheck: (v: unknown) => void = () => {};
+    const h = "storage.googleapis.com";
+    const verdict = { configured: true, mode: "enforce", enforce: true, hosts: { [h]: { host: h, allowed: false, proposed: false } } };
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("api/admin/egress/allowlist")) return empty;
+      if (path.startsWith("api/agents/kinds")) return kindsAnswer("agy");
+      if (path.startsWith("api/egress/check")) {
+        if (++checks === 1) return verdict;
+        return new Promise((res) => { releaseCheck = res; }); // the re-ask, held open
+      }
+      return { egress: [], days: 7, mode: "enforce", enforce: true };
+    });
+    await mount();
+    expect(suggest()!.querySelector("button")!.disabled).toBe(false);
+    // Anything that reloads the tab asks the policy again (here: the refresh button, as a manual
+    // add of the same host would): the old verdict may already be out of date.
+    await act(async () => { host!.querySelector<HTMLButtonElement>('button[title="' + t("admin.refresh") + '"]')!.click(); });
+    await flush();
+    await flush();
+    expect(suggest()!.querySelector("button")!.disabled).toBe(true);
+    const enforce = [...host!.querySelectorAll<HTMLButtonElement>(".seg-btn")].find((b) => b.textContent === "enforce")!;
+    expect(enforce.disabled).toBe(false); // the rest of the tab is not held
+    await act(async () => { releaseCheck(verdict); });
+    await flush();
+    expect(suggest()!.querySelector("button")!.disabled).toBe(false);
+  });
+
+  it("a slow catalogue does not hold the mode toggle", async () => {
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("api/admin/egress/allowlist")) return empty;
+      if (path.startsWith("api/agents/kinds")) return new Promise(() => {}); // the Agent never answers
+      return { egress: [], days: 7, mode: "log-only", enforce: false };
+    });
+    apiJSON.mockResolvedValue({ ok: true });
+    await mount();
+    const enforce = [...host!.querySelectorAll<HTMLButtonElement>(".seg-btn")].find((b) => b.textContent === "enforce")!;
+    await act(async () => { enforce.click(); });
+    await flush();
+    await flush();
+    expect(apiJSON).toHaveBeenCalledWith("api/admin/egress/mode", "PUT", { enforce: true });
+    expect(enforce.disabled).toBe(false);
+  });
+
+  it("asks again on the refresh button: enabling Antigravity shows the suggestion without reopening", async () => {
+    serve(empty, kindsAnswer("claude"), { allowed: false });
+    await mount();
+    expect(suggest()).toBeNull();
+    serve(empty, kindsAnswer("claude", "agy"), { allowed: false });
+    await act(async () => { host!.querySelector<HTMLButtonElement>('button[title="' + t("admin.refresh") + '"]')!.click(); });
+    await flush();
+    await flush();
+    expect(suggest()?.textContent).toContain("storage.googleapis.com");
   });
 });
