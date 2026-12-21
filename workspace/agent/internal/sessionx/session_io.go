@@ -1175,7 +1175,7 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 		return nil
 	}
 	erased := false
-	if result == submitHeld || result == submitAbandoned || (result == submitStuck && held != "") {
+	if result == submitHeld || result == submitAbandoned {
 		var taken bool
 		if erased, taken = eraseComposer(gate, pane, typed, held, eraseBy(entered)); taken {
 			return nil
@@ -1185,10 +1185,11 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 		forgetSubmitted(name, *mine)
 	}
 	switch {
-	// A stuck prompt after a hold is a sign-in failure only once its text is out of the composer: a
-	// sender told so may send it again.
-	case result == submitStuck && (held == "" || erased):
+	case result == submitStuck:
 		return fmt.Errorf("%w: %w", errPromptNotTyped, gateRefusal(gate))
+	case result == submitStuckHeld:
+		log.Printf("send to %s: the held prompt stays in the composer: the model load failed", name)
+		return fmt.Errorf("%w: %w", errSubmitLeftModelFailed, errSubmitLeft)
 	case !erased:
 		log.Printf("send to %s: the unsubmitted prompt may still be in the composer", name)
 		return errSubmitLeft

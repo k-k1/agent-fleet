@@ -1005,49 +1005,43 @@ func failedAfterHold(t *testing.T) string {
 	return failed
 }
 
-// A model load that fails after a startup hold is the sign-in's failure, once the held text is
-// out of the composer: the sender may send it again.
-func TestHeldSubmitThenModelLoadFailureIsASignInFailure(t *testing.T) {
+// A model load that fails after a startup hold leaves the held text where it is, and says why: no
+// key goes to a composer that a member may have added to since it was read, and a sender is still
+// told not to send the text again.
+func TestHeldSubmitThenModelLoadFailureKeepsTheTextAndSaysWhy(t *testing.T) {
 	failed := failedAfterHold(t)
-	emptied := strings.Replace(failed, "❯ "+heldPrompt, "❯", 1)
-	if emptied == failed {
-		t.Fatal("the frame does not hold the prompt")
-	}
 	screen := heldUntil(t, 0)
 	p := newHeldPane(t, "held-then-failed", func(keys string) string {
-		switch {
-		case strings.Contains(keys, keyErase):
-			return emptied
-		case strings.Count(keys, keyEnter) >= 2:
-			return failed
-		}
-		return screen(keys)
-	})
-	submitCheckWindow = 500 * time.Millisecond
-	w := p.input(heldPrompt)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "copilot_sign_in") {
-		t.Errorf("/input = %d %s, want 409 copilot_sign_in", w.Code, w.Body.String())
-	}
-	if got := p.keys(); !strings.HasSuffix(got, keyErase) || strings.Count(got, keyErase) != 1 {
-		t.Errorf("keys = %q, want the held text erased once", got)
-	}
-}
-
-// Text that stays in the composer is still reported as left there, so a sender does not send it
-// again over a draft the member can still submit.
-func TestHeldSubmitThenModelLoadFailureKeepsAnUnerasedDraftReported(t *testing.T) {
-	failed := failedAfterHold(t)
-	screen := heldUntil(t, 0)
-	p := newHeldPane(t, "held-then-failed-left", func(keys string) string {
 		if strings.Count(keys, keyEnter) >= 2 {
 			return failed
 		}
 		return screen(keys)
 	})
-	submitCheckWindow = 500 * time.Millisecond
+	submitCheckWindow = 600 * time.Millisecond
 	w := p.input(heldPrompt)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "prompt_left_in_box") {
-		t.Errorf("/input = %d %s, want 409 prompt_left_in_box", w.Code, w.Body.String())
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "prompt_left_in_box") ||
+		!strings.Contains(w.Body.String(), "models") {
+		t.Errorf("/input = %d %s, want 409 prompt_left_in_box naming the model load", w.Code, w.Body.String())
+	}
+	if got, want := p.keys(), heldPrompt+strings.Repeat(keyEnter, 2); got != want {
+		t.Errorf("keys = %q, want %q: two Enters and no erase", got, want)
+	}
+}
+
+// The model load fails between the last watched frame and the erase's own look: the screen is no
+// longer a held one, so no key goes to it.
+func TestHeldEraseGivesNoKeyOnceTheModelLoadFailed(t *testing.T) {
+	p := newHeldPane(t, "held-erase-failed", func(string) string { return failedAfterHold(t) })
+	gate, ok := submitGate(session.KindCopilot)
+	if !ok {
+		t.Fatal("no gate")
+	}
+	erased, taken := eraseComposer(gate, p.pane, heldPrompt, heldPrompt, time.Now().Add(time.Second))
+	if erased || taken {
+		t.Errorf("eraseComposer = %v, %v, want it to leave the text", erased, taken)
+	}
+	if got := p.keys(); got != "" {
+		t.Errorf("keys = %q, want none", got)
 	}
 }
 
