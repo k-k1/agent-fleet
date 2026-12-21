@@ -335,11 +335,12 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id st
 	}
 	out, state, err := sendOnce(ctx, g.AccessToken, u, body)
 	rec.State, rec.MessageID = state, out.ID
+	// The member is told first: a record still open is told again at the next start, a closed one never.
+	if state == postUnknown && noticeUnknown(rec) != nil {
+		return out, err
+	}
 	if perr := putRecord(rec); perr != nil {
 		log.Printf("teams post: the outcome could not be stored: %v", perr)
-	}
-	if state == postUnknown {
-		noticeUnknown(rec)
 	}
 	return out, err
 }

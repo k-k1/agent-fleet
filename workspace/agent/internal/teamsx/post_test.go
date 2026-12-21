@@ -2,6 +2,7 @@ package teamsx
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -273,6 +274,25 @@ func TestAPostLeftOpenIsReportedOnce(t *testing.T) {
 	}
 	if rs, _ := readRecords(); len(rs) != maxRecords || rs[len(rs)-1].ID != fmt.Sprintf("n%d", maxRecords+4) {
 		t.Errorf("%d records", len(rs))
+	}
+}
+
+// A notification that could not be filed leaves the record open, so the next start tries again.
+func TestTheMemberIsToldOfAnUnknownPostEventually(t *testing.T) {
+	p := newPoster(t)
+	p.status = 500
+	old := putNotice
+	defer func() { putNotice = old }()
+	putNotice = func(string, notice.Event) error { return errors.New("full") }
+	p.want(t, newPost, "teams_post_unknown", 1)
+	RecoverPosts()
+	if got := states(t); got != postOpen {
+		t.Errorf("states %q", got)
+	}
+	putNotice = old
+	RecoverPosts()
+	if got := states(t); got != postUnknown || unknownNotices() != 1 {
+		t.Errorf("states %q, %d notifications", got, unknownNotices())
 	}
 }
 

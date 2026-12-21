@@ -89,18 +89,14 @@ func RecoverPosts() {
 		log.Printf("teams post: the record of posts is unreadable: %v", err)
 		return
 	}
-	var lost []postRecord
+	told := false
 	for i := range rs {
-		if rs[i].State == postOpen {
-			rs[i].State = postUnknown
-			lost = append(lost, rs[i])
+		if rs[i].State == postOpen && noticeUnknown(rs[i]) == nil {
+			rs[i].State, told = postUnknown, true
 		}
 	}
-	if len(lost) == 0 {
+	if !told {
 		return
-	}
-	for _, r := range lost {
-		noticeUnknown(r)
 	}
 	if err := writeRecords(rs); err != nil {
 		log.Printf("teams post: the record of posts could not be stored: %v", err)
@@ -111,12 +107,17 @@ func RecoverPosts() {
 // it means updating the Console's notification tables at the same time.
 const NoticeKindUnknown = "teams-post-unknown"
 
+// putNotice files a notification once; a test replaces it.
+var putNotice = notice.PutOnce
+
 // noticeUnknown tells the member where to look. The ids are what the Console builds its link from.
-func noticeUnknown(r postRecord) {
+func noticeUnknown(r postRecord) error {
 	ev := notice.New(NoticeKindUnknown, "", "", "")
 	ev.TargetType = "workspace"
 	ev.Payload["directory"], ev.Payload["team"], ev.Payload["channel"] = r.Directory, r.Team, r.Channel
-	if err := notice.PutOnce("teams-post-unknown:"+r.ID, ev); err != nil {
+	err := putNotice("teams-post-unknown:"+r.ID, ev)
+	if err != nil {
 		log.Printf("teams post: the notification could not be stored: %v", err)
 	}
+	return err
 }
