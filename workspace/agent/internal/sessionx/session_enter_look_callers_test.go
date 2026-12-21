@@ -63,27 +63,30 @@ func TestInputConfirmResendChecksForDialog(t *testing.T) {
 // The delivery retry retypes a prompt that vanished without a turn. A dialog may be what took
 // it, so the retype looks again before its Enter, as a send does: a dialog opened during the
 // wait gets no Enter, and the refusal is the retry's error, not a delivered turn.
-func TestDeliveryRetypeSkipsTheEnterForADialogOpenedWhileTyping(t *testing.T) {
-	for _, dialog := range []bool{true, false} {
-		name := map[bool]string{true: "retype_dialog", false: "retype_free"}[dialog]
-		t.Run(name, func(t *testing.T) {
+func TestInputConfirmRetypeChecksForDialog(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		dialog     bool
+		wantEnters int
+		wantStatus int
+		wantCode   string
+	}{
+		{"dialog", true, 1, http.StatusConflict, "prompt_left_in_box"},
+		{"free", false, 2, http.StatusBadGateway, "delivery_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newEnterLookFake(t)
-			cfg := t.TempDir()
-			t.Setenv("CLAUDE_CONFIG_DIR", cfg)
-			m := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude}
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			const prompt = "a vanished prompt"
+			m := session.Meta{Name: "retype_" + tc.name, Dir: t.TempDir(), Kind: session.KindClaude}
 			session.WriteMeta(m)
-			proj := filepath.Join(cfg, "projects", "-retype")
-			if err := os.MkdirAll(proj, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			log := filepath.Join(proj, session.UUID(m.Dir, m.Name)+".jsonl")
-			if err := os.WriteFile(log, []byte(`{"type":"assistant","message":{"content":[]}}`+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			// An empty composer: the prompt vanished, so it is typed again.
 			rule := strings.Repeat("─", 40)
 			f.setFrame(rule + "\n❯ \n" + rule + "\n  ⏸ manual mode on · ← for agents\n")
-			f.openDialog.Store(dialog)
+			typings := 0
+			f.onPause = func() {
+				typings++
+				f.dialog.Store(tc.dialog && typings == 2)
+			}
 			enterBlocker = func(string, string) string {
 				if f.dialog.Load() {
 					return "permission"
@@ -91,24 +94,20 @@ func TestDeliveryRetypeSkipsTheEnterForADialogOpenedWhileTyping(t *testing.T) {
 				return ""
 			}
 			prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
-			deliveryConfirmWindow, deliveryRetryWindow = 100*time.Millisecond, 100*time.Millisecond
+			deliveryConfirmWindow, deliveryRetryWindow = 0, 0
 			t.Cleanup(func() { deliveryConfirmWindow, deliveryRetryWindow = prevConfirm, prevRetry })
 
-			_, err := confirmPromptDelivery(m, "%7", "a vanished prompt", deliveryBaseline(m), "")
-			if !f.typed() {
-				t.Fatalf("the prompt was not retyped: err %v, tmux %q", err, f.logged())
+			rec := postInput(t, m.Name, `{"prompt":"`+prompt+`","confirm":true}`)
+			keys := f.logged()
+			if n := strings.Count(keys, "send-keys -t %7 Enter\n"); typings != 2 || n != tc.wantEnters {
+				t.Errorf("typed %d time(s), Enter sent %d time(s), want 2 and %d; tmux %q", typings, n, tc.wantEnters, keys)
 			}
-			if dialog {
-				if err == nil || !strings.Contains(err.Error(), "prompt_left_in_box") {
-					t.Fatalf("err = %v, want the retry refused with prompt_left_in_box", err)
-				}
-				if f.entered() {
-					t.Fatalf("an Enter went to the dialog: %q", f.logged())
-				}
-				return
+			body := rec.Body.String()
+			if rec.Code != tc.wantStatus || !strings.Contains(body, `"code":"`+tc.wantCode+`"`) {
+				t.Errorf("status = %d, body = %s, want %d %s", rec.Code, body, tc.wantStatus, tc.wantCode)
 			}
-			if !f.entered() {
-				t.Fatalf("a free composer got no Enter: %q", f.logged())
+			if tc.dialog && !strings.Contains(body, "answer the dialog in the terminal, then submit or clear the text there") {
+				t.Errorf("body = %s, want terminal guidance for the draft", body)
 			}
 		})
 	}
