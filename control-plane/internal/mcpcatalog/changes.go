@@ -130,9 +130,10 @@ func decodeChanges(r io.Reader) (OriginChanges, error) {
 		return OriginChanges{}, malformedChanges(err)
 	}
 	var (
-		out       = OriginChanges{Names: map[string]struct{}{}}
-		info      *wireChangesInfo
-		omittedIn bool
+		out        = OriginChanges{Names: map[string]struct{}{}}
+		info       *wireChangesInfo
+		omittedIn  bool
+		sawChanges bool
 	)
 	for dec.More() {
 		kt, err := dec.Token()
@@ -162,6 +163,7 @@ func decodeChanges(r io.Reader) (OriginChanges, error) {
 			}
 			omittedIn = omittedIn || omittedFlag(raw)
 		case "changes":
+			sawChanges = true
 			if err := decodeChangeRows(dec, out.Names); err != nil {
 				return OriginChanges{}, err
 			}
@@ -174,6 +176,14 @@ func decodeChanges(r io.Reader) (OriginChanges, error) {
 	}
 	if _, err := dec.Token(); err != nil {
 		return OriginChanges{}, malformedChanges(err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return OriginChanges{}, fmt.Errorf("%w: changes: data after the object", ErrMalformed)
+	}
+	// A file with no rows says "changes":[]; a missing key is a file this client does not
+	// understand, and must not read as a complete list of nothing.
+	if !sawChanges {
+		return OriginChanges{}, fmt.Errorf("%w: changes without a changes list", ErrMalformed)
 	}
 	if info == nil {
 		return OriginChanges{}, fmt.Errorf("%w: changes without info", ErrMalformed)

@@ -72,6 +72,9 @@ func newFetcher(base string) (*fetcher, error) {
 // redirect refusal is installed here on a copy of hc, so it holds whatever client is given.
 func newFetcherWith(base *url.URL, hc *http.Client) *fetcher {
 	c := *hc
+	// The deadline of a request is the context's (open): a Client.Timeout shorter than a
+	// caller's own would cut it, as it would a 60 s read of changes.json at 10 s.
+	c.Timeout = 0
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &fetcher{base: base, hc: &c, timeout: DefaultTimeout, maxBytes: DefaultMaxBytes}
 }

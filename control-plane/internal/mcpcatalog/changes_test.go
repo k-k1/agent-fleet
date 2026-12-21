@@ -120,6 +120,8 @@ func TestChangesRefusesWhatItCannotVouchFor(t *testing.T) {
 		"changes not array": []byte(`{"info":` + changesInfo + `,"changes":{"a":1}}`),
 		"row not object":    []byte(`{"info":` + changesInfo + `,"changes":[7]}`),
 		"bad previous time": changesBody(strings.Replace(changesInfo, `2026-12-20T03:26:24Z`, `yesterday`, 1), changesRows),
+		"no changes key":    []byte(`{"info":` + changesInfo + `,"summary":{"added":10}}`),
+		"data after":        append(changesBody(changesInfo, changesRows), []byte(` {"x":1}`)...),
 	}
 	for name, body := range cases {
 		if _, err := serveChanges(t, body).Changes(context.Background()); !errors.Is(err, ErrMalformed) {
@@ -195,5 +197,25 @@ func TestChangesRequestIsTheStaticFile(t *testing.T) {
 	}
 	if got := fs.requests(); len(got) != 1 || got[0] != "/v0/changes.json" {
 		t.Fatalf("requests %q", got)
+	}
+}
+
+// The deadline of the read is the request's own (changesTimeout), not the Client.Timeout the
+// production client carries for its short requests: a read longer than that must go through.
+func TestChangesIsNotCutByTheClientTimeout(t *testing.T) {
+	fs := newFakeServer(t)
+	fs.handle("/v0/changes.json", func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		_, _ = w.Write(changesBody(changesInfo, changesRows))
+	})
+	u, err := parseBase(fs.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := *fs.Client()
+	hc.Timeout = 20 * time.Millisecond
+	c := &OriginClient{f: newFetcherWith(u, &hc)}
+	if _, err := c.Changes(context.Background()); err != nil {
+		t.Fatalf("a read inside changesTimeout failed: %v", err)
 	}
 }

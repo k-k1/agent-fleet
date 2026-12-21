@@ -155,6 +155,9 @@ func (m *originMemo) put(epoch uint64, name string, lk *mcpcatalog.OriginLookup,
 	if lk != nil {
 		b, err := json.Marshal(lk)
 		if err != nil || len(b) > statusMemoEntryBytes {
+			m.mu.Lock()
+			m.remove(name)
+			m.mu.Unlock()
 			return
 		}
 		size = len(b)
@@ -169,6 +172,7 @@ func (m *originMemo) put(epoch uint64, name string, lk *mcpcatalog.OriginLookup,
 		old = e.size
 	}
 	if m.bytes-old+size > statusMemoBytes {
+		m.remove(name)
 		return
 	}
 	if m.entries == nil {
@@ -178,8 +182,13 @@ func (m *originMemo) put(epoch uint64, name string, lk *mcpcatalog.OriginLookup,
 	m.bytes += size - old
 }
 
-// refreshChanges reads changes.json when it is due, if the catalog can.
+// refreshChanges reads changes.json when it is due, if the catalog can and reads the registry
+// mcporigin judges. For another registry nothing is looked up at mcporigin (Official is never
+// set), so nothing is read of it here either.
 func (c *Checker) refreshChanges(ctx context.Context) {
+	if c.cat.Registry() != mcpcatalog.DefaultRegistryURL {
+		return
+	}
 	if src, ok := c.cat.(changeSource); ok {
 		c.memo.refresh(ctx, src, c.now())
 	}
@@ -203,7 +212,8 @@ func (c *Checker) originLookup(ctx context.Context, name, latest string) (*mcpca
 		c.memo.put(epoch, name, lk, c.now())
 		return lk, nil
 	case errors.Is(err, mcpcatalog.ErrNotFound):
-		c.memo.put(epoch, name, nil, c.now())
+		// Not kept: a 404 carries no publication time, so a stale one answered just after a
+		// list named the name could not be told from a true one, and would stand for a week.
 		return nil, nil
 	}
 	return nil, err

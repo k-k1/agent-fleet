@@ -205,16 +205,26 @@ func TestStatusChangesReadOnlyWhenDueAndNotOften(t *testing.T) {
 	if cc.calls.Load() != 1 {
 		t.Fatalf("reads = %d, want 1", cc.calls.Load())
 	}
-	// Rows due again within the interval do not read it again.
-	rg.clock = rg.clock.Add(statusChangesEvery - time.Minute)
-	rg.chk.checkDue(context.Background())
-	if cc.calls.Load() != 1 {
-		t.Fatalf("reads = %d, want still 1", cc.calls.Load())
-	}
 	rg.clock = rg.clock.Add(statusCheckEvery)
 	rg.check()
 	if cc.calls.Load() != 2 {
 		t.Fatalf("reads = %d, want 2", cc.calls.Load())
+	}
+}
+
+// A list read is not repeated within statusChangesEvery, however many ticks come.
+func TestStatusChangesIsNotReadWithinTheInterval(t *testing.T) {
+	var m originMemo
+	src := &changingCatalog{fakeCatalog: &fakeCatalog{}, next: mcpcatalog.OriginChanges{GeneratedAt: pub(0)}}
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	m.refresh(context.Background(), src, now)
+	m.refresh(context.Background(), src, now.Add(statusChangesEvery-time.Minute))
+	if src.calls.Load() != 1 {
+		t.Fatalf("reads = %d, want 1", src.calls.Load())
+	}
+	m.refresh(context.Background(), src, now.Add(statusChangesEvery))
+	if src.calls.Load() != 2 {
+		t.Fatalf("reads = %d, want 2", src.calls.Load())
 	}
 }
 
@@ -277,15 +287,51 @@ func TestOriginMemoGetsOnlyTheLatestVersion(t *testing.T) {
 	}
 }
 
-func TestOriginMemoKeepsAnAbsentName(t *testing.T) {
-	m := startedMemo(t)
-	m.put(m.begin(), "a/none", nil, pub(1))
-	if lk, ok := m.get("a/none", "9.9.9", pub(1)); !ok || lk != nil {
-		t.Fatalf("absent name: %v %v", lk, ok)
+// A name mcporigin has no entry for is asked about again each day: a 404 has no publication
+// time, so a stale one could not be told from a true one.
+func TestStatusMemoDoesNotKeepAnAbsentName(t *testing.T) {
+	rg, cc := memoRig(t)
+	delete(cc.origin, notionName)
+	rg.nextDay(cc, list(1, notionName), nil) // read again, and it is not there
+	rg.nextDay(cc, list(2), nil)
+	rg.nextDay(cc, list(3), nil)
+	if got := cc.lookupCalls.Load(); got != 4 {
+		t.Fatalf("lookups = %d, want one a day for a name that is absent", got)
 	}
-	m.apply(list(1, "a/none")) // it was added to mcporigin
-	if _, ok := m.get("a/none", "9.9.9", pub(1)); ok {
-		t.Fatal("an added name still answers as absent")
+}
+
+// The Registry's latest moved to another version and mcporigin's tier did not change, so the list
+// does not name it: the kept lookup is of the old version and is read again, whether versions/latest
+// answers the new version or nothing.
+func TestStatusMemoReadsAgainWhenTheLatestVersionMoved(t *testing.T) {
+	for name, latestAnswer := range map[string]string{"latest moved": "2.0.0", "latest not found": "9.9.9"} {
+		rg, cc := memoRig(t)
+		old := cc.servers[notionName+"@1.0.0"]
+		old.IsLatest = false
+		cc.servers[notionName+"@1.0.0"] = old
+		next := old
+		next.Version, next.IsLatest = "2.0.0", true
+		cc.servers[notionName+"@2.0.0"] = next
+		cc.latest = map[string]string{notionName: latestAnswer}
+		rg.nextDay(cc, list(1), nil)
+		if got := cc.lookupCalls.Load(); got != 2 {
+			t.Errorf("%s: lookups = %d, want 2", name, got)
+		}
+	}
+}
+
+// Another registry than the official one is not judged by mcporigin, so changes.json is not read
+// for it.
+func TestStatusChangesNotReadForAnotherRegistry(t *testing.T) {
+	fake := fresh(latestOnly("1.0.0", mcpcatalog.StatusActive, official(), notionURL))
+	fake.registry = "https://registry.example.com"
+	cc := &changingCatalog{fakeCatalog: fake, next: mcpcatalog.OriginChanges{GeneratedAt: pub(0)}}
+	rg := newStatusRig(t, fake)
+	rg.chk.cat = cc
+	rg.add()
+	rg.check()
+	if cc.calls.Load() != 0 {
+		t.Fatalf("changes.json was read %d times for another registry", cc.calls.Load())
 	}
 }
 
@@ -336,6 +382,17 @@ func TestOriginMemoKeepsNothingWithoutARun(t *testing.T) {
 
 func TestOriginMemoBounds(t *testing.T) {
 	m := startedMemo(t)
+	// An entry that no longer fits does not leave the older one of the name behind.
+	m.put(m.begin(), "a/big", lookupOf("a/big", "0.9.0", pub(0)), pub(1))
+	if _, ok := m.get("a/big", "0.9.0", pub(1)); !ok {
+		t.Fatal("setup: the small entry was not stored")
+	}
+	grown := lookupOf("a/big", "1.0.0", pub(0))
+	grown.Entry.Status = mcpcatalog.RegistryStatus(strings.Repeat("x", statusMemoEntryBytes))
+	m.put(m.begin(), "a/big", grown, pub(1))
+	if _, ok := m.get("a/big", "0.9.0", pub(1)); ok || m.bytes != 0 {
+		t.Fatalf("the older entry stayed: bytes %d", m.bytes)
+	}
 	big := lookupOf("a/big", "1.0.0", pub(0))
 	big.Entry.Status = mcpcatalog.RegistryStatus(strings.Repeat("x", statusMemoEntryBytes))
 	m.put(m.begin(), "a/big", big, pub(1))
