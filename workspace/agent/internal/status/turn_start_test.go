@@ -548,3 +548,61 @@ func TestStartUnwrittenMarksOnlyTheStartItNames(t *testing.T) {
 		t.Fatalf("the start was not marked: %+v", got)
 	}
 }
+
+// #6685 review round 5: a record that existed when the failed start was saved, and that a Stop
+// then deleted for real, makes the same prompt id a start again, with a Rev or without one.
+func TestTurnStartCountedAgainAfterAStopDeletedTheRecordItWasSavedOver(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(sid string)
+	}{
+		{"idle with a Rev", func(sid string) { Persist(sid, "idle") }},
+		{"idle with no Rev", func(sid string) {
+			write(sid, SessionStatus{State: "idle", TS: time.Now().Format(time.RFC3339)})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			const sid = "ts-stop-deleted-existing"
+			PersistOpen(sid, "working", "P0")
+			tc.setup(sid)
+			time.Sleep(5 * time.Millisecond)
+			failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+			if st, _ := Read(sid); st.State != "idle" {
+				t.Fatalf("the status write did not fail: %+v", st)
+			}
+			start := LastTurnStart(sid)
+			Remove(sid) // a Stop that deletes the record that was there
+			if _, ok := Read(sid); ok {
+				t.Fatal("Remove left the record")
+			}
+			time.Sleep(5 * time.Millisecond)
+			PersistOpen(sid, "working", "P1")
+			if !startAfter(t, LastTurnStart(sid), start) {
+				t.Fatal("a start after a Stop that deleted the record it was saved over was ruled out")
+			}
+		})
+	}
+}
+
+// #6685 review round 5: a start whose status write is still to come is saved without the flag, and
+// a status write that goes through does not replace the start file (the rename would change it).
+func TestAStartIsSavedWithoutTheFlagAndASuccessfulWriteLeavesItBe(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-saved-once"
+	if at := noteTurnStart(sid, SessionStatus{State: "working", PromptID: "P1", startConfirmed: true}); at == "" {
+		t.Fatal("the start was not saved")
+	}
+	before, err := os.Stat(turnStarts.Path(sid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := turnStarts.Read(sid); cur.Unwritten {
+		t.Fatalf("the start was saved already marked unwritten: %+v", cur)
+	}
+	startWritten(sid) // what persistLocked does after a write that went through
+	after, err := os.Stat(turnStarts.Path(sid))
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("a successful write replaced the start file (%v)", err)
+	}
+}

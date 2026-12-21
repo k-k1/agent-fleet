@@ -33,6 +33,9 @@ type TurnStart struct {
 	// record, or over a record written before Rev existed. A start whose write went through
 	// never has it, so the common path writes the file once, as before.
 	Unwritten bool `json:"unwritten,omitempty"`
+	// OverAbsent is set when the start was saved with no status record there. With OverRev it
+	// says what the record was: absent, present with that Rev, or (neither) present with none.
+	OverAbsent bool `json:"overAbsent,omitempty"`
 }
 
 var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start", ".json")
@@ -74,7 +77,7 @@ func noteTurnStart(sid string, s SessionStatus) string {
 			// id in it never stands for the current turn.
 			newPrompt = false
 		}
-		if retriedStart(cur, hasCur, prev, s.PromptID) {
+		if retriedStart(cur, hasCur, prev, had, s.PromptID) {
 			// The same failed write seen from a plain idle, from no record or from a record with
 			// no Rev: no status write has succeeded since the start was saved, so no Stop or reset
 			// has written the record since. A hook that
@@ -93,9 +96,11 @@ func noteTurnStart(sid string, s SessionStatus) string {
 		}
 	}
 	cur.At, cur.PromptID, cur.StartKey = time.Now().Format(time.RFC3339Nano), s.PromptID, s.startKey
-	cur.OverRev, cur.Unwritten = "", false
+	cur.OverRev, cur.Unwritten, cur.OverAbsent = "", false, false
 	if prev, ok := Read(sid); ok {
 		cur.OverRev = prev.Rev
+	} else {
+		cur.OverAbsent = true
 	}
 	if s.startConfirmed {
 		cur.ConfirmedAt, cur.ConfirmedStartAt = cur.At, cur.At
@@ -105,18 +110,23 @@ func noteTurnStart(sid string, s SessionStatus) string {
 }
 
 // retriedStart reports that a working write naming promptID repeats a start that was saved but
-// whose status write failed. Two things say that nothing has written the record since the start
-// was saved: its write failed and no status write has succeeded since (Unwritten, which covers no
-// record at all and a record with no Rev, where there is nothing to compare), or the record still
-// carries the Rev the start was saved over (OverRev, which also reads files from before Unwritten
-// existed). Any write gives the record a fresh Rev and clears Unwritten, so a real idle after the
-// start, a Stop's included, never matches. Unwritten does not see a Stop that found nothing to
-// delete after a failed start; the prompt id would have to come again as well.
-func retriedStart(cur TurnStart, hasCur bool, prev SessionStatus, promptID string) bool {
+// whose status write failed. A start saved over a record with a Rev (OverRev) is a retry while
+// the record still carries that Rev: any write gives the record a fresh Rev, and a deletion
+// leaves none, so a real idle after the start, a Stop's included, never matches. A start saved
+// over no record, or over one with no Rev, has no Rev to compare: it is a retry when its status
+// write failed (Unwritten) and the record is still what it was, absent or present, since a
+// status write that went through clears Unwritten and a Stop that deleted the record changes
+// what is there. It does not see a Stop that found nothing to delete after a failed start; the
+// prompt id would have to come again as well. A start file from before OverAbsent and Unwritten
+// carries neither and rules nothing out over such a record.
+func retriedStart(cur TurnStart, hasCur bool, prev SessionStatus, had bool, promptID string) bool {
 	if !hasCur || promptID == "" || cur.PromptID != promptID {
 		return false
 	}
-	return cur.Unwritten || (cur.OverRev != "" && cur.OverRev == prev.Rev)
+	if cur.OverRev != "" {
+		return cur.OverRev == prev.Rev
+	}
+	return cur.Unwritten && cur.OverAbsent == !had
 }
 
 // startUnwritten is called by persistLocked when the status write that followed noteTurnStart's
