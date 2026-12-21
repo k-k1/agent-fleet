@@ -73,13 +73,15 @@ export function ModelPicker({ kind, model, onChange, filter, catalogRoute }: Mod
           ? "ui.model_none_hidden"
           : reason === "route_policy"
             ? "ui.model_none_route_policy"
-            : reason === "route_scope_unsupported"
-              ? "ui.model_none_route_scope_unsupported"
-              : reason === "route"
-                ? "ui.model_none_route"
-                : reason === "unreachable"
-                  ? "ui.model_unreachable"
-                  : routeNote || (requiresConcreteModel(kind) ? "ui.model_none_concrete" : "ui.model_default_only");
+            : reason === "reconnect_required"
+              ? "ui.model_reconnect_chatgpt"
+              : reason === "route_scope_unsupported"
+                ? "ui.model_none_route_scope_unsupported"
+                : reason === "route"
+                  ? "ui.model_none_route"
+                  : reason === "unreachable"
+                    ? "ui.model_unreachable"
+                    : routeNote || (requiresConcreteModel(kind) ? "ui.model_none_concrete" : "ui.model_default_only");
     return (
       <div className="model-picker-dynamic">
         <ModelCombo kind={kind} catalogRoute={catalogRoute} options={dynamicOptions ?? []} value={model} onChange={onChange} />

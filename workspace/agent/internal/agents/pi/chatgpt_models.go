@@ -26,13 +26,18 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 )
 
-const chatGPTModelsURL = "https://api.openai.com/v1/models"
+const (
+	chatGPTModelsURL   = "https://api.openai.com/v1/models"
+	chatGPTCatalogWait = 8 * time.Second
+	chatGPTSaveGrace   = 30 * time.Second
+)
 
 //go:embed catalog-oauth.mjs
 var catalogOAuthGate []byte
 
 var errChatGPTCatalogUnauthorized = errors.New("Pi ChatGPT model catalog rejected the credential")
 var errChatGPTCatalogChanged = errors.New("Pi's ChatGPT registration changed while listing models")
+var errChatGPTCatalogSaveUnconfirmed = errors.New("Pi could not confirm that the refreshed credential was saved")
 var piOpenAIModelID = regexp.MustCompile(`^openai/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
 var chatGPTModelsClient = &http.Client{
@@ -261,10 +266,11 @@ var chatGPTModelCache struct {
 	loaded  bool
 	loading chan struct{}
 	lastOK  time.Time
+	started time.Time
 }
 
 func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agents.ModelChoice, error) {
-	wait, cancel := context.WithTimeout(ctx, 8*time.Second)
+	wait, cancel := context.WithTimeout(ctx, chatGPTCatalogWait)
 	defer cancel()
 	if err := admitChatGPTCatalog(ctx, login); err != nil {
 		return nil, err
@@ -292,6 +298,9 @@ func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agen
 	defer chatGPTModelCache.Unlock()
 	if chatGPTCurrent.catalogCtx != owner || chatGPTModelCache.owner != owner {
 		return nil, errChatGPTCatalogChanged
+	}
+	if chatGPTSaveOverdueLocked() {
+		return nil, errChatGPTCatalogSaveUnconfirmed
 	}
 	if chatGPTModelCache.loaded && time.Since(chatGPTModelCache.lastOK) < 5*time.Minute {
 		return slices.Clone(chatGPTModelCache.models), nil
@@ -324,13 +333,23 @@ func chatGPTModelFlight(login chatGPTRegistration) (<-chan struct{}, context.Con
 	if chatGPTModelCache.loading == nil && !time.Now().Before(chatGPTModelCache.retryAt) {
 		ready := make(chan struct{})
 		chatGPTModelCache.loading = ready
+		chatGPTModelCache.started = time.Now()
 		go refreshChatGPTModelChoices(owner, login, ready)
+	}
+	if chatGPTSaveOverdueLocked() {
+		// Keep the flight until the child exits. A second refresh could race
+		// a delayed save. Reconnecting creates an independent registration.
+		return nil, owner, nil
 	}
 	return chatGPTModelCache.loading, owner, nil
 }
 
+func chatGPTSaveOverdueLocked() bool {
+	return chatGPTModelCache.loading != nil && time.Since(chatGPTModelCache.started) >= chatGPTSaveGrace
+}
+
 func refreshChatGPTModelChoices(owner context.Context, login chatGPTRegistration, ready chan struct{}) {
-	ctx, cancel := context.WithTimeout(owner, 8*time.Second)
+	ctx, cancel := context.WithTimeout(owner, chatGPTCatalogWait)
 	defer cancel()
 	models, err := loadChatGPTModelChoices(ctx, login, executable, chatGPTModelsURL, chatGPTModelsClient)
 	if err == nil {

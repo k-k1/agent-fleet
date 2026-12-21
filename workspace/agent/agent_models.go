@@ -168,8 +168,9 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ml := lister.ListModels(agents.ModelQuery{Ctx: r.Context(), CustomModels: claudeCustom, CatalogPref: catalogPref, Selection: selection})
-	if selection != nil && ml.CatalogUnavailable {
-		httpx.WriteErr(w, http.StatusServiceUnavailable, "model_catalog_unavailable", "The selected model catalog is temporarily unavailable")
+	if selection != nil && ml.CatalogRefusal != nil {
+		ref := ml.CatalogRefusal
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
 	// enumerated is what the CLI/daemon answered before the kind's own shaping (opencode's

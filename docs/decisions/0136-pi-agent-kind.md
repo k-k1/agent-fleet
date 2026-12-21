@@ -255,6 +255,9 @@ for that registration for up to five minutes during a transient read failure. AF
 active registration and policy after Pi acquires the credential lock and before it starts the
 OAuth exchange. An admitted refresh may finish saving its credential after a catalog caller
 leaves. AF rechecks admission before using the bearer token and returning the list.
+The picker waits up to eight seconds. A lookup still active after 30 seconds stops offering models
+and asks the member to reconnect. The original task retains the registration's refresh slot until
+it exits so a second exchange cannot race a delayed save.
 
 **What isolation does not claim.** Every session runs as the same user. An agent in a session on `openai-api` that
 sets `PI_CODING_AGENT_DIR` to another directory, or reads the login file, reaches the subscription; `pi auth

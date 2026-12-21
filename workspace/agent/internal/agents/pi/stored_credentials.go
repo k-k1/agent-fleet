@@ -87,29 +87,33 @@ func clearPiLoginWith(admit func() bool, remove func(string) error) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// RemoveLogin can wait for its durable marker before calling here.
-	if admit != nil && !admit() {
-		return agents.ErrCredentialChanged
-	}
-	finish := beginChatGPTChange(root)
-	defer func() { finish(readChatGPTRegistration(root)) }()
 	retiring := ""
 	if dir != "" && dir != root {
 		retiring = retiringPiLoginPath(dir)
 		if err == nil {
-			// An atomic move proves the target existed and prevents Pi's
-			// old workers from reopening it while disconnect removes it.
 			if retiringPiLoginExists(retiring) {
 				return errors.New("both the active and retiring Pi registrations are present")
 			}
 			if err := preservePiRemovalBinding(dir, admit != nil); err != nil {
 				return err
 			}
+		} else if !retiringPiLoginExists(retiring) {
+			return err // A lost mount is not evidence of a completed deletion.
+		}
+	}
+	// The binding stamp may block on storage. Recheck policy after preparing
+	// it and before the rename commits the removal.
+	if admit != nil && !admit() {
+		return agents.ErrCredentialChanged
+	}
+	finish := beginChatGPTChange(root)
+	defer func() { finish(readChatGPTRegistration(root)) }()
+	if retiring != "" {
+		if err == nil {
+			// The move prevents old workers from reopening the credential.
 			if err := os.Rename(dir, retiring); err != nil {
 				return err
 			}
-		} else if !retiringPiLoginExists(retiring) {
-			return err // A lost mount is not evidence of a completed deletion.
 		}
 		entries, err := os.ReadDir(retiring)
 		if err != nil {

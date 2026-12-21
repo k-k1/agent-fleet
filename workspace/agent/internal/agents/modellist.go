@@ -45,6 +45,6 @@ type ModelListing struct {
 	Route string
 	// Connection identifies the credential instance that supplied a scoped menu.
 	Connection string
-	// CatalogUnavailable reports a temporary failure to fetch a scoped menu.
-	CatalogUnavailable bool
+	// CatalogRefusal reports why a scoped menu could not be fetched.
+	CatalogRefusal *RouteRefusal
 }

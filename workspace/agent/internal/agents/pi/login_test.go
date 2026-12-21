@@ -168,6 +168,19 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	if err := os.Remove(filepath.Join(secondDir, registrationBindingFile)); err != nil {
 		t.Fatal(err)
 	}
+	if err := clearPiLoginWith(func() bool {
+		stamp, err := os.ReadFile(filepath.Join(secondDir, registrationBindingFile))
+		if err != nil || string(stamp) != current[0].Binding {
+			t.Fatalf("policy recheck ran before the binding was durable: %v", err)
+		}
+		return false
+	}, func(path string) error {
+		t.Fatalf("relaxed policy still removed %s", path)
+		return nil
+	}); !errors.Is(err, agents.ErrCredentialChanged) {
+		t.Fatalf("relaxed policy did not stop disconnect: %v", err)
+	}
+	readRegistrationID("registered-second")
 	deleteErr := errors.New("fixture directory deletion failed")
 	retiring := retiringPiLoginPath(secondDir)
 	retiringAuth := filepath.Join(retiring, "auth.json")

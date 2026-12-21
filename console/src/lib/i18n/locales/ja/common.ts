@@ -459,6 +459,7 @@ export const common = {
   "ui.model_none_selected_route": "選択した経路で利用できるモデルはありません。",
   "ui.model_none_route_policy": "ワークスペースのポリシーで選択した経路が許可されていません。",
   "ui.model_none_route_scope_unsupported": "ワークスペースから選択した経路のモデル一覧を取得できませんでした。",
+  "ui.model_reconnect_chatgpt": "Pi が ChatGPT の認証情報の更新を確認できませんでした。設定 → 接続で ChatGPT に再接続してください。",
   // 原因が分かっている 2 つ。どちらもこのワークスペース自身の設定なので、接続やプランを
   // 見に行かせるのは誤誘導になる——名指してよい。
   "ui.model_none_hidden": "選べるモデルを設定ですべて除外しています（設定 > エージェント > 使わないモデル）",

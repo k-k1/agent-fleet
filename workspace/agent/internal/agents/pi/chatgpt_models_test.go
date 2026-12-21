@@ -155,3 +155,34 @@ func TestPiCatalogDoesNotAdmitARefreshAfterRegistrationChanges(t *testing.T) {
 		t.Fatalf("old registration refresh was admitted: %v", err)
 	}
 }
+
+func TestPiCatalogStopsOfferingModelsWhileAnOldSaveIsUnconfirmed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(chatGPTPreviewEnv, "1")
+	root := loginRoot()
+	login := chatGPTRegistration{
+		authFile: filepath.Join(root, "registration", "auth.json"),
+		bound:    agents.RouteSelection{Route: routes.RouteChatGPTSubscription, Connection: "pi-chatgpt@fixture"},
+	}
+	beginChatGPTChange(root)(login, nil)
+	t.Cleanup(func() { beginChatGPTChange(root)(chatGPTRegistration{}, os.ErrNotExist) })
+	stalled := make(chan struct{})
+	chatGPTModelCache.Lock()
+	chatGPTModelCache.login, chatGPTModelCache.owner = login, chatGPTCurrent.catalogCtx
+	chatGPTModelCache.loading = stalled
+	chatGPTModelCache.started = time.Now().Add(-chatGPTSaveGrace)
+	chatGPTModelCache.models = []agents.ModelChoice{{ID: "openai/fixture"}}
+	chatGPTModelCache.loaded, chatGPTModelCache.lastOK = true, time.Now()
+	chatGPTModelCache.Unlock()
+
+	query := agents.ModelQuery{Ctx: t.Context(), Selection: &login.bound}
+	got := (agentImpl{}).ListModels(query)
+	if len(got.Models) > 0 || got.CatalogRefusal == nil || got.CatalogRefusal.Code != "model_catalog_reconnect_required" {
+		t.Fatalf("stalled save offered models or hid the reconnect action: %+v", got)
+	}
+	chatGPTModelCache.Lock()
+	defer chatGPTModelCache.Unlock()
+	if chatGPTModelCache.loading != stalled {
+		t.Fatal("a second lookup replaced a refresh that could still save")
+	}
+}

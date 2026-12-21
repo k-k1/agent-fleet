@@ -203,12 +203,23 @@ func (agentImpl) ListModels(query agents.ModelQuery) agents.ModelListing {
 		list.Route = query.Selection.Route
 		login, ref := checkChatGPTRoute(ctx, *query.Selection, "")
 		if ref != nil {
-			list.CatalogUnavailable = ref.Status == http.StatusServiceUnavailable
+			if ref.Status == http.StatusServiceUnavailable {
+				list.CatalogRefusal = ref
+			}
 			return list
 		}
 		models, err := chatGPTModelChoices(ctx, login)
 		if err != nil {
-			list.CatalogUnavailable = true
+			list.CatalogRefusal = &agents.RouteRefusal{
+				Status: http.StatusServiceUnavailable, Code: "model_catalog_unavailable",
+				Message: "The selected model catalog is temporarily unavailable",
+			}
+			if errors.Is(err, errChatGPTCatalogSaveUnconfirmed) {
+				list.CatalogRefusal = &agents.RouteRefusal{
+					Status: http.StatusConflict, Code: "model_catalog_reconnect_required",
+					Message: "Pi could not confirm the ChatGPT credential update. Reconnect ChatGPT in Settings to list models.",
+				}
+			}
 			return list
 		}
 		list.Models, list.Connection = models, login.bound.Connection

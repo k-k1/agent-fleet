@@ -172,8 +172,15 @@ async function requestModels(q: CatalogQuestion): Promise<Record<string, unknown
   if (q.kind === "claude") params.set("custom", q.custom);
   if (q.route) params.set("route", q.route);
   const d = await api(`api/agents/${q.kind}/models?${params}`).catch(() => null);
-  if (!d || isTransientErr(d) || !Array.isArray(d.models) || !stillAsker(q)) return null;
+  if (!d || !stillAsker(q)) return null;
+  if (q.route && d.error?.code === "model_route_scope_unsupported") return { models: [], reason: "route_scope_unsupported" };
+  if (q.route && d.error?.code === "model_catalog_reconnect_required") return { models: [], reason: "reconnect_required" };
+  if (isTransientErr(d) || !Array.isArray(d.models)) return null;
   if (q.route && d.route !== q.route) return { models: [], reason: "route_scope_unsupported" };
+  if (q.kind === "pi" && q.route === "chatgpt-subscription" && d.models.length &&
+      (typeof d.connection !== "string" || !d.connection.trim())) {
+    return { models: [], reason: "route_scope_unsupported" };
+  }
   recordModelInfo(q, d.models);
   return d;
 }

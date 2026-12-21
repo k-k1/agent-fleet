@@ -456,6 +456,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "ui.model_none_selected_route": "No models are available for the selected route.",
   "ui.model_none_route_policy": "The workspace policy disallows the selected route.",
   "ui.model_none_route_scope_unsupported": "The workspace could not provide a catalog for the selected route.",
+  "ui.model_reconnect_chatgpt": "Pi could not confirm the ChatGPT sign-in update. Reconnect ChatGPT in Settings → Connections to list models.",
   // The two the Agent can name. Both are this workspace's own settings, so sending the user
   // to check the connection or the plan would point at something that was never wrong.
   "ui.model_none_hidden": "Every model is excluded in settings (Settings → Agents → models you don't use).",

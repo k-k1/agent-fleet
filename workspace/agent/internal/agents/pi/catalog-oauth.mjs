@@ -15,7 +15,12 @@ async function catalogFetch(input, options) {
     throw new Error("Pi catalog token refresh is no longer allowed");
   }
   const response = await nativeFetch(input, { ...options, redirect: "error" });
-  if (response.status === 401 || response.status === 403) writeSync(3, "U");
+  let rejected = response.status === 401 || response.status === 403;
+  if (response.status === 400) {
+    const detail = await response.clone().json().catch(() => null);
+    rejected = detail?.error === "invalid_grant";
+  }
+  if (rejected) writeSync(3, "U");
   return response;
 }
 

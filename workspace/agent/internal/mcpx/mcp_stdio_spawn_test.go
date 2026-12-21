@@ -489,16 +489,18 @@ func TestListModelsChecksTheReturnedScope(t *testing.T) {
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
 	const route, binding = "chatgpt-subscription", "pi-chatgpt@fixture"
 	for _, tc := range []struct {
-		name, answer string
-		wantError    bool
+		name, answer, requested string
+		wantError               bool
 	}{
-		{"scoped", `{"route":"chatgpt-subscription","connection":"pi-chatgpt@fixture","models":[]}`, false},
-		{"old agent", `{"models":[]}`, true},
-		{"different registration", `{"route":"chatgpt-subscription","connection":"pi-chatgpt@other","models":[]}`, true},
+		{"scoped", `{"route":"chatgpt-subscription","connection":"pi-chatgpt@fixture","models":[]}`, binding, false},
+		{"old agent", `{"models":[]}`, binding, true},
+		{"different registration", `{"route":"chatgpt-subscription","connection":"pi-chatgpt@other","models":[]}`, binding, true},
+		{"missing registration", `{"route":"chatgpt-subscription","models":[{"id":"openai/fixture"}]}`, "", true},
+		{"empty with reason", `{"route":"chatgpt-subscription","models":[],"reason":"route_policy"}`, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("route") != route || r.URL.Query().Get("connection") != binding {
+				if r.URL.Query().Get("route") != route || r.URL.Query().Get("connection") != tc.requested {
 					t.Errorf("model scope was not forwarded: %s", r.URL)
 				}
 				_, _ = w.Write([]byte(tc.answer))
@@ -506,7 +508,9 @@ func TestListModelsChecksTheReturnedScope(t *testing.T) {
 			defer srv.Close()
 			u, _ := url.Parse(srv.URL)
 			t.Setenv("AGENT_ADDR", u.Host)
-			params := json.RawMessage(`{"name":"list_models","arguments":{"kind":"pi","route":"chatgpt-subscription","route_connection":"pi-chatgpt@fixture"}}`)
+			params, _ := json.Marshal(map[string]any{"name": "list_models", "arguments": map[string]string{
+				"kind": "pi", "route": route, "route_connection": tc.requested,
+			}})
 			resp := string(mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: params}))
 			if gotError := strings.Contains(resp, `"isError":true`); gotError != tc.wantError {
 				t.Fatalf("unexpected model list result: %s", resp)

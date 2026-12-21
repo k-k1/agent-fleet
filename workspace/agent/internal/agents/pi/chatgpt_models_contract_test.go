@@ -5,6 +5,7 @@ package pi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -64,6 +65,17 @@ func TestPiChatGPTCatalogUsesTheRegisteredOAuthCredential(t *testing.T) {
 }
 
 func TestPiChatGPTCatalogAdmitsNativeRefreshAndKeepsItsSave(t *testing.T) {
+	t.Run("rotated credential", func(t *testing.T) {
+		testPiCatalogNativeRefresh(t, `Response.json({ access_token: "fixture-new-access", refresh_token: "fixture-new-refresh",
+    expires_in: 3600, scope: "chatgpt.tokens.use.direct" })`, nil)
+	})
+	t.Run("invalid grant", func(t *testing.T) {
+		testPiCatalogNativeRefresh(t, `Response.json({ error: "invalid_grant" }, { status: 400 })`, errChatGPTCatalogUnauthorized)
+	})
+}
+
+func testPiCatalogNativeRefresh(t *testing.T, response string, wantErr error) {
+	t.Helper()
 	bin := os.Getenv("AGENT_PI_BIN")
 	if bin == "" {
 		t.Skip("set AGENT_PI_BIN to exercise the installed Pi catalog contract")
@@ -95,15 +107,14 @@ func TestPiChatGPTCatalogAdmitsNativeRefreshAndKeepsItsSave(t *testing.T) {
 	defer cleanup()
 	for name, contents := range map[string]string{
 		"fixture-pi-path": bin,
-		"mock-oauth.mjs": `
+		"mock-oauth.mjs": fmt.Sprintf(`
 globalThis.fetch = async (url, options) => {
   if (url !== "https://auth.openai.com/api/accounts/oauth/token" || options.body.get("grant_type") !== "refresh_token") {
     throw new Error("Unexpected fixture request");
   }
-  return Response.json({ access_token: "fixture-new-access", refresh_token: "fixture-new-refresh",
-    expires_in: 3600, scope: "chatgpt.tokens.use.direct" });
+  return %s;
 };
-`,
+`, response),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
 			t.Fatal(err)
@@ -117,6 +128,12 @@ exec "$(cat fixture-pi-path)" "$@"
 		t.Fatal(err)
 	}
 	access, err := resolveChatGPTAccess(ctx, login, wrapper, dir, authDir)
+	if wantErr != nil {
+		if access != "" || !errors.Is(err, wantErr) {
+			t.Fatalf("Pi did not report the refresh rejection: %v", err)
+		}
+		return
+	}
 	if err != nil || access != "fixture-new-access" {
 		t.Fatalf("Pi did not complete the admitted refresh: %v", err)
 	}
