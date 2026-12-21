@@ -11,6 +11,7 @@ import (
 	"go/parser"
 	"go/token"
 	"html"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -172,7 +173,7 @@ func (r *relayEnv) probe(t *testing.T, id string) *streamProbe {
 	t.Helper()
 	p := &streamProbe{}
 	inner := r.mgr.store
-	cancel := func() {
+	cancel := func(error) {
 		d, _, _ := inner.GetSSHDevice(context.Background(), id)
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -904,15 +905,33 @@ func TestSSHDevicesRevokeIsScopedToTheMember(t *testing.T) {
 		t.Error("a refused revocation was audited as one")
 	}
 	// Their own: 204, audited, and the streams on this replica end. A repeat is not an error.
+	r.relay.reauthEvery = time.Hour
 	c := r.open(t)
+	echoes(t, c, "before revocation")
 	if rec := r.console(http.MethodDelete, sshDevicesPath+"/"+r.device); rec.Code != http.StatusNoContent {
 		t.Fatalf("own device: %d %s", rec.Code, rec.Body)
 	}
 	if r.deviceRow(t).RevokedAt == 0 || r.auditCount(t, "ssh.device.revoke") != 1 {
 		t.Error("the device was not revoked and audited")
 	}
-	if !ends(c, 2*time.Second) {
-		t.Error("a stream outlived the revocation")
+	checkSSHRevokedClose(t, c, 2*time.Second)
+
+	for _, valid := range []bool{true, false} {
+		s := r.signed()
+		want := `{"error":"device_revoked"}`
+		if !valid {
+			s.key = newSSHKey(t).priv
+			want = `{"error":"invalid_request"}`
+		}
+		_, resp, err := r.dial(s.header())
+		if err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("connect after revocation (valid signature %v): %v %v", valid, resp, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || strings.TrimSpace(string(body)) != want {
+			t.Errorf("connect after revocation (valid signature %v): %q %v, want %s", valid, body, err, want)
+		}
 	}
 	if rec := r.console(http.MethodDelete, sshDevicesPath+"/"+r.device); rec.Code != http.StatusNoContent {
 		t.Errorf("revoking twice: %d", rec.Code)

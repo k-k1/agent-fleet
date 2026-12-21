@@ -7,8 +7,10 @@ import (
 )
 
 var (
-	// ErrSSHDeviceGone: no such device, or it is revoked, expired or past its idle deadline.
+	// ErrSSHDeviceGone also covers expiry and other failures to reauthorise a stream.
 	ErrSSHDeviceGone = errors.New("ssh: device unknown, revoked or expired")
+	// ErrSSHDeviceRevoked means the device's row records a revocation.
+	ErrSSHDeviceRevoked = errors.New("ssh: device revoked")
 	// ErrSSHReplay: this device has used this nonce already.
 	ErrSSHReplay = errors.New("ssh: nonce already used")
 	// ErrSSHNoWorkspace: the member has no Workspace that admission is open for.
@@ -82,6 +84,16 @@ func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceE
 	if n, err := res.RowsAffected(); err != nil {
 		return SSHAdmission{}, err
 	} else if n == 0 {
+		// A revocation may have committed while the lock waited. Check the current
+		// row so a pruned device still receives the generic refusal.
+		var revokedAt int64
+		err := tx.QueryRowContext(ctx, `SELECT revoked_at FROM ssh_device WHERE id=?`, deviceID).Scan(&revokedAt)
+		if err == nil && revokedAt != 0 {
+			return SSHAdmission{}, ErrSSHDeviceRevoked
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return SSHAdmission{}, err
+		}
 		return SSHAdmission{}, ErrSSHDeviceGone
 	}
 	res, err = tx.ExecContext(ctx, `INSERT INTO ssh_nonce(device_id, nonce, expires_at) VALUES(?, ?, ?) ON CONFLICT(device_id, nonce) DO NOTHING`,
@@ -159,21 +171,25 @@ func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceE
 func (s *SQL) ReauthorizeSSHStream(ctx context.Context, deviceID, incarnation string, now int64, check SSHRuleCheck) error {
 	var r SSHTenantRules
 	var on int
+	var revokedAt int64
 	// One statement is one snapshot: device, membership, tenant, rules and incarnation are read
 	// together, so the answer is not a mixture of before and after a change.
 	err := s.db.QueryRowContext(ctx,
-		`SELECT t.slug, t.ssh_enabled, t.allowed_providers, t.allowed_cidrs
+		`SELECT t.slug, t.ssh_enabled, t.allowed_providers, t.allowed_cidrs, d.revoked_at
 		 FROM ssh_device d
 		 JOIN membership m ON m.id=d.membership_id AND m.status='active' AND m.tenant_id=d.tenant_id AND m.identity_id=d.identity_id
 		 JOIN tenant t ON t.id=d.tenant_id AND t.ssh_enabled<>0 AND t.status='active'
 		 JOIN ssh_workspace w ON w.membership_id=d.membership_id AND w.incarnation=? AND w.incarnation<>''
-		 WHERE d.id=? AND d.revoked_at=0 AND d.idle_expires_at>? AND d.abs_expires_at>?`,
-		incarnation, deviceID, now, now).Scan(&r.Slug, &on, &r.AllowedProviders, &r.AllowedCIDRs)
+		 WHERE d.id=? AND (d.revoked_at<>0 OR (d.idle_expires_at>? AND d.abs_expires_at>?))`,
+		incarnation, deviceID, now, now).Scan(&r.Slug, &on, &r.AllowedProviders, &r.AllowedCIDRs, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrSSHDeviceGone
 	}
 	if err != nil {
 		return err
+	}
+	if revokedAt != 0 {
+		return ErrSSHDeviceRevoked
 	}
 	r.Enabled = on != 0
 	if check != nil && !check(r) {
