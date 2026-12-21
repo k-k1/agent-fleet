@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
@@ -963,5 +965,100 @@ func TestHeldInitialPromptReadsTheLaunchBriefly(t *testing.T) {
 	deliverInitialPrompt(p.name, heldPrompt)
 	if longest == 0 || longest > lockedRead {
 		t.Errorf("launch read given %v, want at most %v", longest, lockedRead)
+	}
+}
+
+// The retry's screen read runs on the context of the launch check before it, not on a timer of
+// its own.
+func TestHeldInitialPromptReadsTheScreenOnTheLaunchChecksContext(t *testing.T) {
+	p := retried(t, "held-screen-read", secondAttemptTakes(t, startupFrame(t, "taken-after-refusal")), func(*heldPane) {})
+	initialHeldBudget = time.Hour
+	real, capture := paneLaunch, captureBootPane
+	launchBy := map[time.Time]bool{}
+	paneLaunch = func(ctx context.Context, tn string) (string, time.Time, bool) {
+		if d, ok := ctx.Deadline(); ok {
+			launchBy[d] = true
+		}
+		return real(ctx, tn)
+	}
+	shared := false
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		if d, ok := ctx.Deadline(); ok && launchBy[d] {
+			shared = true
+		}
+		return capture(ctx, pane)
+	}
+	deliverInitialPrompt(p.name, heldPrompt)
+	if !shared {
+		t.Error("no screen read ran on a launch check's context")
+	}
+}
+
+// A model load that fails after a startup hold is the sign-in's failure, not text left in the box.
+func TestHeldSubmitThenModelLoadFailureIsASignInFailure(t *testing.T) {
+	held := startupFrame(t, "held")
+	const refusal = " ! Managed account policy is still loading. Please wait a moment and try again."
+	failed := strings.Replace(held, refusal, " ✗ Failed to load models: Error: no token", 1)
+	if failed == held {
+		t.Fatal("the frame has no refusal row")
+	}
+	screen := heldUntil(t, 0)
+	p := newHeldPane(t, "held-then-failed", func(keys string) string {
+		if strings.Count(keys, keyEnter) >= 2 {
+			return failed
+		}
+		return screen(keys)
+	})
+	submitCheckWindow = 500 * time.Millisecond
+	w := p.input(heldPrompt)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "copilot_sign_in") {
+		t.Errorf("/input = %d %s, want 409 copilot_sign_in", w.Code, w.Body.String())
+	}
+	if got := p.keys(); strings.Contains(got, keyErase) || strings.Count(got, keyEnter) != 2 {
+		t.Errorf("keys = %q, want two Enters and no erase", got)
+	}
+}
+
+// A prompt whose own source already shows it was taken: a draft in the composer after that is
+// somebody else's, and the launch's second Enter does not go to it.
+func TestHeldInitialPromptIsNotNudgedOnceItsSourceShowsIt(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		seen   bool
+		enters int
+	}{{"source silent", false, 2}, {"source shows it", true, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			// What a taken first Enter leaves while somebody else's text of the same ending sits in
+			// the composer: no refusal row, the draft there.
+			held := startupFrame(t, "held")
+			standing := strings.Replace(held, " ! Managed account policy is still loading. Please wait a moment and try again.", "", 1)
+			if standing == held {
+				t.Fatal("the frame has no refusal row")
+			}
+			p := newHeldPane(t, "held-nudge-"+strings.ReplaceAll(c.name, " ", "-"), func(string) string { return standing })
+			m, _ := session.ReadMeta(p.name)
+			if _, err := AgentOf(session.KindCopilot).BuildLaunch(m, agents.LaunchOpts{}); err != nil {
+				t.Fatal(err)
+			}
+			events := copilot.EventsPath(copilot.SessionID(m))
+			if err := os.MkdirAll(filepath.Dir(events), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(events, []byte(`{"type":"session.start"}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			prev := initialNudgePause
+			t.Cleanup(func() { initialNudgePause = prev })
+			initialNudgePause = func() {
+				if c.seen {
+					appendEvents(t, m, `{"type":"user.message"}`)
+				}
+			}
+			submitCheckWindow = 100 * time.Millisecond
+			deliverInitialPrompt(p.name, heldPrompt)
+			if got := strings.Count(p.keys(), keyEnter); got != c.enters {
+				t.Errorf("%d Enters, want %d", got, c.enters)
+			}
+		})
 	}
 }

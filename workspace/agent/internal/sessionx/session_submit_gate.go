@@ -222,6 +222,10 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 		}
 		if last {
 			switch {
+			// A model load that failed after a startup hold: the composer still shows the held
+			// text and the screen now says the sign-in is why it stays.
+			case held != "" && ok && read && now == held && g.PromptStuck(s):
+				return submitStuck, ""
 			// Once refused, only a composer read empty with a turn after the refusal (or the
 			// refusal gone) says it went.
 			case (held != "" || refused) && (!read || now != "" || g.Refused(s)):

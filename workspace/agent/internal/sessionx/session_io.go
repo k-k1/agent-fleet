@@ -1507,8 +1507,10 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		if st, read := boot.blocker(ctx); !read || st != "" {
 			return errSubmitHeld
 		}
-		s, ok := gatePaneWithin(pane, within)
-		if !ok {
+		// On the same context as the two checks above: a read of its own would start a new timer
+		// (at least minLook) under the terminal lock and the lifecycle lease.
+		s, err := captureBootPane(ctx, pane)
+		if err != nil || s == "" {
 			return errSubmitHeld
 		}
 		if draft, read := gate.ComposerDraft(s); !read || draft != "" {
@@ -1612,8 +1614,12 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	// A second Enter after the window closes is a no-op if the first already submitted.
 	initialNudgePause()
 	if gated {
-		// Such a CLI's dialogs reach no status record, so the composer itself is read.
-		nudgeDraft(gate, name, pane, shapedPrompt(name, prompt), boot.launch, mark)
+		// Such a CLI's dialogs reach no status record, so the composer itself is read. Not once
+		// its own source shows the prompt: a draft there then is somebody else's, which
+		// looks the same by line count or ending.
+		if !metaOK || !initialPromptSeenNow(meta, pre, typedAt, shapedPrompt(name, prompt)) {
+			nudgeDraft(gate, name, pane, shapedPrompt(name, prompt), boot.launch, mark)
+		}
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
