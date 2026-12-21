@@ -128,9 +128,17 @@ describe("splitNotice", () => {
     expect(body).toBe("Permission is granted.");
   });
 
-  it("recognises an MIT text across line wraps", () => {
-    expect(lic.looksLikeMit(MIT("X"))).toBe(true);
-    expect(lic.looksLikeMit("Do what you like.")).toBe(false);
+  it("recognises the standard MIT text across line wraps, and nothing less", () => {
+    const wrapped = `MIT License\n\nCopyright (c) X\n\n${MIT_TERMS.replace(/ /g, "\n")}\n`;
+    expect(lic.isFullMit(MIT("X"))).toBe(true);
+    expect(lic.isExactMit(MIT("X"))).toBe(true);
+    expect(lic.isFullMit(wrapped)).toBe(true);
+    expect(lic.isExactMit(wrapped)).toBe(true);
+    expect(lic.isFullMit("Do what you like.")).toBe(false);
+    expect(lic.isExactMit("Do what you like.")).toBe(false);
+    // Extra terms: still contains the standard text, but is not exactly it.
+    expect(lic.isFullMit(MIT("X") + "\nNo evil.\n")).toBe(true);
+    expect(lic.isExactMit(MIT("X") + "\nNo evil.\n")).toBe(false);
   });
 });
 
@@ -280,6 +288,28 @@ describe("reading packages from disk", () => {
     expect(byName["infer-modified"]).toMatchObject({ license: "UNKNOWN", class: "review" });
     // ...but its text is still listed, not hidden.
     expect(byName["infer-modified"].files[0].body).toContain("evil");
+  });
+
+  it("infers an id for a package with several licence files only when every one is exactly MIT", () => {
+    const worded = "Copyright (c) 2020 Other\n\nYou may use this software for anything except evil.\n";
+    const dirs = [
+      make("infer-two-mit", {}, { LICENSE: MIT("One Authors"), "LICENSE-CODE": MIT("Two Authors") }),
+      // An exact MIT file next to a differently worded one: the second file's terms must not be hidden
+      // behind a confident "MIT".
+      make("infer-mixed", {}, { LICENSE: MIT("One Authors"), "LICENSE-DATA": worded }),
+    ];
+    const byName = Object.fromEntries(lic.readPackages(dirs).map((p: { name: string; files: Array<{ label: string }> }) => [p.name, p]));
+    expect(byName["infer-two-mit"]).toMatchObject({ license: "MIT", class: "permitted" });
+    expect(byName["infer-mixed"]).toMatchObject({ license: "UNKNOWN", class: "review" });
+    expect(byName["infer-mixed"].files.map((f: { label: string }) => f.label).sort()).toEqual(["LICENSE", "LICENSE-DATA"]);
+  });
+
+  it("does not infer an id for an undeclared package that ships no licence file", () => {
+    // `[].every(...)` is true: without the explicit non-empty check, no files would read as "all MIT".
+    const dirs = [make("infer-none", {}, {}), make("infer-notice-only", {}, { NOTICE: "Thanks to Third Party.\n" })];
+    for (const p of lic.readPackages(dirs)) {
+      expect(p).toMatchObject({ license: "UNKNOWN", class: "review", noText: true });
+    }
   });
 
   it("falls back to the entry file's header when the licence files carry no copyright line", () => {

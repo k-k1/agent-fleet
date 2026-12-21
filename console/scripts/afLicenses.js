@@ -306,14 +306,6 @@ export function headerNotices(dir, pkg) {
   return out.slice(0, 3);
 }
 
-export const looksLikeMit = (text) => {
-  const t = text.replace(/\s+/g, " ");
-  return (
-    /permission is hereby granted, free of charge, to any person obtaining a copy/i.test(t) &&
-    /the software is provided ["']as is["']/i.test(t)
-  );
-};
-
 const MIT_BODY =
   'permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "software"), to deal in the software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software, and to permit persons to whom the software is furnished to do so, subject to the following conditions: the above copyright notice and this permission notice shall be included in all copies or substantial portions of the software. the software is provided "as is", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and noninfringement. in no event shall the authors or copyright holders be liable for any claim, damages or other liability, whether in an action of contract, tort or otherwise, arising from, out of or in connection with the software or the use or other dealings in the software.';
 const squashText = (t) => t.replace(/["'`\u2018\u2019\u201c\u201d]/g, "").replace(/\s+/g, " ").toLowerCase();
@@ -404,9 +396,11 @@ export function readPackages(dirs, components = []) {
     let notice = [...new Set(entries.flatMap((e) => e.notice))];
     if (notice.length === 0) notice = headerNotices(dir, pkg);
     notice = [...new Set([...notice, ...noticeFiles.flatMap((e) => e.notice)])];
-    // A package with no `license` field but an unmistakable MIT file: say MIT rather than make a
-    // person re-derive it. Anything less clear stays UNKNOWN and is listed for review.
-    if (!license && files.some((f) => isExactMit(f.text))) license = "MIT";
+    // A package with no `license` field whose every licence file is exactly the standard MIT text:
+    // say MIT rather than make a person re-derive it. One file with other terms next to an MIT one
+    // (a dual licence, an added condition) would be misnamed by "any", so the package stays UNKNOWN
+    // and all its files are listed for review, as does anything less clear.
+    if (!license && files.length > 0 && files.every((f) => isExactMit(f.text))) license = "MIT";
     if (notice.length === 0 && authorOf(pkg)) notice = [`by ${authorOf(pkg)} (as named in package.json)`];
     out.set(`${pkg.name}@${pkg.version}`, {
       name: pkg.name,
