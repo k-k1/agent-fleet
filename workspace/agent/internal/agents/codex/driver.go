@@ -923,6 +923,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	h.turnStartedAt = time.Now()
 	h.mu.Unlock()
 	h.setState(agents.TurnStarting)
+	changes := h.beginTurnChanges() // before turn/start: nothing of the turn has run yet
 	h.mu.Lock()
 	cl, tid := h.client, h.tid
 	end := make(chan agents.TurnState, 1)
@@ -980,6 +981,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		} `json:"turn"`
 	}
 	_ = json.Unmarshal(res, &tr)
+	// Ahead of the generation check: a turn that started runs on after a reconnect, and its
+	// completion looks for the baseline.
+	bindTurnChanges(changes, tid, tr.Turn.ID)
 	h.mu.Lock()
 	if h.gen != gen {
 		if h.turnEnd == end {
@@ -1019,6 +1023,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	if sameGen {
 		h.setState(final)
 	}
+	// Here rather than in the dispatcher, so the pump cannot start the next turn before this one's
+	// end has been read.
+	h.finishTurnChanges(tid, tr.Turn.ID, final)
 }
 
 // Interrupt is the Console's stop (ADR 0105): the queue decides what the stop is and what
@@ -1552,7 +1559,15 @@ func dispatchNotification(msg rpcMsg) {
 				// A completion no pump is waiting for, e.g. a turn taken over across an Agent restart.
 				h.setState(st)
 			}
-			if startQueued {
+			switch {
+			case !pumpDriven && turnChangesOn():
+				go func() {
+					h.finishTurnChanges(p.ThreadID, p.Turn.ID, st)
+					if startQueued {
+						h.pump()
+					}
+				}()
+			case startQueued:
 				go h.pump()
 			}
 		}
