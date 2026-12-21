@@ -142,6 +142,29 @@ describe("SpaceDeleteModal", () => {
     expect(document.body.textContent).toContain(t("pj.space_delete_running_error"));
   });
 
+  it("keeps the plain refusal for a running answer naming only sessions the dialog listed", async () => {
+    const dir = "/home/dev/spaces/c";
+    const owner = spacesOwner();
+    useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });
+    useSessionsStore.setState({ sessions: [{ name: "aishow1", kind: "claude", dir } as Session] });
+    const reread = vi.fn(async () => true);
+    useSessionsStore.setState({ reread });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <SpaceDeleteModal folder="c" label="c" owner={owner} onClose={() => {}} />
+        </ToastProvider>,
+      );
+    });
+    deleteSpace.mockResolvedValueOnce({ error: { code: "space_sessions_running", message: "x", sessions: ["aishow1"] } });
+    await click(t("pj.space_delete_do"));
+    expect(reread).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(t("pj.space_delete_running_error"));
+  });
+
   it("asks for another read, not another delete, when the list could not be read again", async () => {
     const dir = "/home/dev/spaces/c";
     const owner = spacesOwner();

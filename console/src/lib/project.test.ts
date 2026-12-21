@@ -1019,6 +1019,16 @@ describe("spaceTree", () => {
     expect(tree[0].spine).toBe("");
   });
 
+  it("follows a running maker's process root, not its stored place", () => {
+    // "helper" was stored in space "kid" but its process is in "moved": it made that space, and its
+    // spawn parent "lead" is the parent of "moved".
+    const all = [
+      sp("lead", "main", at(1)),
+      sp("helper", "moved", at(2), { originSession: "lead", spaceFromRoot: true, place: { kind: "space", id: "kid" } }),
+    ];
+    expect(shape(spaceTree(spaceGroups(all), all))).toEqual([["main", [["moved", []]]]]);
+  });
+
   it("judges by the space's oldest session, not by a later child started in it", () => {
     const all = [
       sp("lead", "main", at(1)),
