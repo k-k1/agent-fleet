@@ -14,6 +14,13 @@
 //     and Vite merges the stylesheet, so the chunk and the CSS asset name nothing),
 //   - emitted assets' `originalFileNames` (fonts referenced from CSS), which are relative to the
 //     project root and must be resolved before they name a package directory.
+// Two more places, because Vite hides a package from all three:
+//   - a `?worker` entry is bundled by a separate worker build, and the main build re-emits it as an
+//     asset that names no module. The worker build runs `worker.plugins`, so the plugin has a second
+//     half (`workerPlugin()`) that reports the worker build's packages to the main one; vite.config.js
+//     wires it, so a new `?worker` import needs nothing else.
+//   - a font or image under `assetsInlineLimit` (4 kB) is inlined into the CSS as a data URI and is
+//     neither a module nor an asset, so the `url()` references of the stylesheets are read too.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -530,37 +537,96 @@ const isStylesheet = (id) => {
   return /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)$/i.test(file) && !/(?:^|&)(?:inline|raw|url)(?:&|=|$)/.test(query);
 };
 
+/** A stylesheet whose `url()` references Vite resolves (not `?raw` / `?url`, which keep the text or the path as it is). */
+const resolvesUrls = (id) => {
+  const [file, query = ""] = id.split("?");
+  return /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)$/i.test(file) && !/(?:^|&)(?:raw|url)(?:&|=|$)/.test(query);
+};
+
+const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
+const CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s][^)]*?))\s*\)/gi;
+
+/**
+ * The files under `node_modules` that a stylesheet's `url()` references name, as absolute paths.
+ * Read from the source file, because by the time the bundle exists a small font is a data URI.
+ * References that are not files on disk (`data:`, `http(s):`, `#fragment`, a public-dir path that
+ * does not exist) name nothing; a query or fragment (`f.woff2?v=1#x`) is not part of the path.
+ */
+export function stylesheetPackageFiles(id, root) {
+  const file = id.split("?")[0];
+  let css;
+  try {
+    css = fs.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const m of css.replace(CSS_COMMENT, "").matchAll(CSS_URL)) {
+    const ref = (m[1] ?? m[2] ?? m[3] ?? "").trim().split(/[?#]/)[0];
+    if (ref === "" || /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith("//")) continue;
+    // Vite resolves a root-absolute reference against the project root.
+    const abs = ref.startsWith("/") ? path.join(root, ref) : path.resolve(path.dirname(file), ref);
+    if (packageDirOf(abs) && fs.existsSync(abs)) out.push(abs);
+  }
+  return out;
+}
+
 /**
  * @param {{components?: Parameters<typeof readPackages>[1]}} [opts] `components`: parts of a package
  *   that the build copies into dist/ outside the bundle graph, with their own licence file.
+ * @returns a Vite plugin with an extra `workerPlugin()`: put it in `worker.plugins` (a function there,
+ *   `() => [licenses.workerPlugin()]`) so the packages only a `?worker` entry imports are listed too.
  */
 export function afThirdPartyLicenses(opts = {}) {
   let root = process.cwd();
-  return {
-    name: "af-third-party-licenses",
+  // Package directories seen so far, shared by the main build and every worker build. The worker
+  // build runs while the main build transforms the `?worker` import, before its generateBundle.
+  const dirs = new Set();
+  const add = (file) => {
+    const d = packageDirOf(file);
+    if (d) dirs.add(d);
+  };
+  const collect = (ctx, bundle) => {
+    for (const item of Object.values(bundle)) {
+      if (item.type === "chunk") {
+        for (const [id, mod] of Object.entries(item.modules ?? {})) {
+          if (id.startsWith("\0") || mod.renderedLength <= 0) continue;
+          add(id);
+          // A used `?inline` stylesheet is a JS string; its url()s were inlined into it.
+          if (resolvesUrls(id)) for (const f of stylesheetPackageFiles(id, root)) add(f);
+        }
+      } else {
+        // Relative to the project root; a bare "node_modules/x/y" does not match "/node_modules/".
+        for (const f of item.originalFileNames ?? []) add(path.resolve(root, f));
+      }
+    }
+    for (const id of ctx.getModuleIds()) {
+      if (id.startsWith("\0") || !isStylesheet(id)) continue;
+      add(id);
+      for (const f of stylesheetPackageFiles(id, root)) add(f);
+    }
+  };
+  const track = {
     apply: "build",
     configResolved(config) {
       root = config.root;
     },
-    generateBundle(_options, bundle) {
-      const dirs = new Set();
-      const add = (file) => {
-        const d = packageDirOf(file);
-        if (d) dirs.add(d);
+  };
+  return {
+    name: "af-third-party-licenses",
+    ...track,
+    /** The half for `worker.plugins`: reports a worker build's packages, writes nothing. */
+    workerPlugin() {
+      return {
+        name: "af-third-party-licenses:worker",
+        ...track,
+        generateBundle(_options, bundle) {
+          collect(this, bundle);
+        },
       };
-      for (const item of Object.values(bundle)) {
-        if (item.type === "chunk") {
-          for (const [id, mod] of Object.entries(item.modules ?? {})) {
-            if (!id.startsWith("\0") && mod.renderedLength > 0) add(id);
-          }
-        } else {
-          // Relative to the project root; a bare "node_modules/x/y" does not match "/node_modules/".
-          for (const f of item.originalFileNames ?? []) add(path.resolve(root, f));
-        }
-      }
-      for (const id of this.getModuleIds()) {
-        if (!id.startsWith("\0") && isStylesheet(id)) add(id);
-      }
+    },
+    generateBundle(_options, bundle) {
+      collect(this, bundle);
       for (const c of opts.components ?? []) add(c.packageDir);
 
       const packages = readPackages(dirs, opts.components);

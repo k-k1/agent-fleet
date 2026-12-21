@@ -1,7 +1,7 @@
 // The Console's third-party licence file (scripts/afLicenses.js). The plugin is what makes the
 // shipped bundle carry its dependencies' notices and what stops a GPL package from shipping, so the
 // pieces that decide those are tested directly and the plugin through real builds.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -368,7 +368,9 @@ describe("the plugin in a real build", () => {
     for (const [f, body] of Object.entries(extra)) writeFileSync(path.join(dir, f), body);
   }
 
-  async function run(entry: string, opts: { components?: unknown[] } = {}) {
+  // `inline`: keep Vite's default `assetsInlineLimit` (4 kB) instead of 0, so a small file is inlined into the CSS.
+  // `worker`: pass the plugin's worker half to `worker.plugins`, the way vite.config.js does.
+  async function run(entry: string, opts: { components?: unknown[]; inline?: boolean; worker?: boolean } = {}) {
     const out = path.join(root, "dist-" + Math.random().toString(36).slice(2));
     writeFileSync(path.join(root, "index.html"), '<script type="module" src="/main.js"></script>');
     writeFileSync(path.join(root, "main.js"), entry);
@@ -383,13 +385,15 @@ describe("the plugin in a real build", () => {
       hasErrorLogged: () => false,
       hasWarned: false,
     };
+    const licenses = afThirdPartyLicenses({ components: opts.components });
     await build({
       root,
       configFile: false,
       customLogger: logger,
-      plugins: [afThirdPartyLicenses(opts)],
+      plugins: [licenses],
+      worker: opts.worker ? { plugins: () => [licenses.workerPlugin()] } : undefined,
       // 0: a fixture font is a few bytes, and Vite inlines anything under 4 kB into the CSS instead of emitting it.
-      build: { outDir: out, emptyOutDir: true, minify: true, assetsInlineLimit: 0 },
+      build: { outDir: out, emptyOutDir: true, minify: true, ...(opts.inline ? {} : { assetsInlineLimit: 0 }) },
     });
     return { out, warnings, md: () => readFileSync(path.join(out, "third-party-licenses.md"), "utf8") };
   }
@@ -427,6 +431,47 @@ describe("the plugin in a real build", () => {
     const r = await run('import "./src/app.css";\nconsole.log(1);\n');
     expect(r.md()).toContain("### font-only 2.0.0");
     expect(r.md()).toContain("Copyright (c) Font Authors");
+  });
+
+  it("lists a package that only a ?worker entry imports, once the worker build reports its modules", async () => {
+    fakePkg("worker-only", "MIT", MIT("Worker Authors"));
+    fakePkg("worker-gpl", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE");
+    writeFileSync(path.join(root, "w.js"), 'import d from "worker-only";\nself.postMessage(d);\n');
+    const entry = 'import W from "./w.js?worker";\nconsole.log(W);\n';
+    // The worker is bundled by its own build and the main build re-emits it as an asset that names no
+    // module: without the worker half of the plugin the package is silently absent.
+    const without = await run(entry);
+    expect(without.md()).not.toContain("worker-only");
+    const r = await run(entry, { worker: true });
+    expect(r.md()).toContain("### worker-only 2.0.0");
+    expect(r.md()).toContain("Copyright (c) Worker Authors");
+    // And the forbidden-licence gate sees it too.
+    writeFileSync(path.join(root, "w.js"), 'import d from "worker-gpl";\nself.postMessage(d);\n');
+    await expect(run(entry, { worker: true })).rejects.toThrow(/forbidden licence.*worker-gpl@2\.0\.0/);
+  });
+
+  it("lists a package whose font or image a stylesheet inlines (under assetsInlineLimit), and not one it only mentions in a comment", async () => {
+    fakePkg("inlined-font", "MIT", MIT("Inlined Authors"), { "f.woff2": "wOF2-tiny", "g.png": "png-tiny" });
+    fakePkg("inlined-img", "ISC", ISC, { "i.svg": "<svg/>" });
+    fakePkg("commented-out", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE", { "c.woff2": "wOF2-tiny" });
+    mkdirSync(path.join(root, "src"), { recursive: true });
+    writeFileSync(
+      path.join(root, "src", "inline.css"),
+      [
+        '/* url("../node_modules/commented-out/c.woff2") */',
+        '@font-face{font-family:F;src:url("../node_modules/inlined-font/f.woff2?v=1#x") format("woff2")}',
+        "body{background:url(../node_modules/inlined-img/i.svg)}",
+        'i{background:url("data:image/png;base64,AAAA");cursor:url(https://example.invalid/c.cur)}',
+        "",
+      ].join("\n"),
+    );
+    const r = await run('import "./src/inline.css";\nconsole.log(1);\n', { inline: true });
+    // Inlined: no asset was emitted for the font, so only the stylesheet's own url() names it.
+    expect(readdirSync(path.join(r.out, "assets")).filter((f) => !f.endsWith(".js") && !f.endsWith(".css"))).toEqual([]);
+    expect(r.md()).toContain("### inlined-font 2.0.0");
+    expect(r.md()).toContain("Copyright (c) Inlined Authors");
+    expect(r.md()).toContain("### inlined-img 2.0.0");
+    expect(r.md()).not.toContain("commented-out");
   });
 
   it("does not list, or fail on, a package whose only trace is a loaded JSON file that tree-shaking dropped", async () => {
@@ -495,6 +540,12 @@ describe("pdfjs-dist's copied assets", () => {
   it("is what vite.config.js passes to the plugin", () => {
     const cfg = readFileSync(path.resolve(__dirname, "../../vite.config.js"), "utf8");
     expect(cfg).toMatch(/afThirdPartyLicenses\(\{ components: pdfjsLicenseParts\(/);
+  });
+
+  it("is also what vite.config.js puts in worker.plugins, so a new ?worker import needs no other step", () => {
+    const cfg = readFileSync(path.resolve(__dirname, "../../vite.config.js"), "utf8");
+    expect(cfg).toMatch(/plugins: \[[^\]]*\blicenses\]/);
+    expect(cfg).toMatch(/worker: \{ plugins: \(\) => \[licenses\.workerPlugin\(\)\] \}/);
   });
 
   it("lists the three parts with their own ids, notices and texts, and files only Liberation for review", () => {
