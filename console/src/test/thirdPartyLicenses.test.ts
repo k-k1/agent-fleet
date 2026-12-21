@@ -356,6 +356,39 @@ describe("rendering", () => {
   });
 });
 
+describe("stylesheetPackageFiles", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "af-css-urls-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const nm = (p: string) => path.join(dir, "node_modules", p);
+  mkdirSync(nm("a"), { recursive: true });
+  mkdirSync(nm("b/sub"), { recursive: true });
+  mkdirSync(path.join(dir, "src"), { recursive: true });
+  for (const f of ["a/f.woff2", "a/g.png", "b/sub/i.svg"]) writeFileSync(nm(f), "x");
+  const css = path.join(dir, "src", "app.css");
+  const refs = (source: string) => {
+    writeFileSync(css, source);
+    return lic.stylesheetPackageFiles(css, dir).map((f: string) => path.relative(dir, f).replace(/\\/g, "/"));
+  };
+
+  it.each([
+    ["quoted, single-quoted and bare", `a{b:url("../node_modules/a/f.woff2")}c{d:url('../node_modules/a/g.png')}e{f:url(../node_modules/b/sub/i.svg)}`, ["node_modules/a/f.woff2", "node_modules/a/g.png", "node_modules/b/sub/i.svg"]],
+    ["upper case and inner spaces", `a{b:URL( "../node_modules/a/f.woff2" )}`, ["node_modules/a/f.woff2"]],
+    ["several in one src list and image-set()", `@font-face{src:url(../node_modules/a/f.woff2) format("woff2"),url(../node_modules/a/g.png)}i{background:image-set(url(../node_modules/b/sub/i.svg) 1x)}`, ["node_modules/a/f.woff2", "node_modules/a/g.png", "node_modules/b/sub/i.svg"]],
+    ["query and fragment", `a{b:url(../node_modules/a/f.woff2?v=1#iefix)}`, ["node_modules/a/f.woff2"]],
+    ["root-absolute resolves against the project root", `a{b:url(/node_modules/a/g.png)}`, ["node_modules/a/g.png"]],
+    ["data:, http(s):, protocol-relative and fragment-only name nothing", `a{b:url(data:image/png;base64,AAAA)}c{d:url(https://x.invalid/node_modules/a/f.woff2)}e{f:url(//x.invalid/node_modules/a/f.woff2)}g{h:url(#frag)}`, []],
+    ["a file that does not exist, and a directory, name nothing", `a{b:url(../node_modules/a/missing.woff2)}c{d:url(../node_modules/b)}e{f:url(../node_modules/b/sub)}`, []],
+    ["a reference that is not under node_modules names nothing", `a{b:url(./local.png)}`, []],
+    ["a commented-out reference names nothing", `/* a{b:url(../node_modules/a/f.woff2)} */`, []],
+  ])("%s", (_name, source, want) => {
+    expect(refs(source as string)).toEqual(want);
+  });
+
+  it("returns nothing for a stylesheet that is not on disk", () => {
+    expect(lic.stylesheetPackageFiles(path.join(dir, "gone.css"), dir)).toEqual([]);
+  });
+});
+
 describe("the plugin in a real build", () => {
   const root = mkdtempSync(path.join(tmpdir(), "af-licenses-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -372,7 +405,9 @@ describe("the plugin in a real build", () => {
     for (const [f, body] of Object.entries(extra)) writeFileSync(path.join(dir, f), body);
   }
 
-  async function run(entry: string, opts: { components?: unknown[] } = {}) {
+  // `inline`: keep Vite's default `assetsInlineLimit` (4 kB) instead of 0, so a small file is inlined into the CSS.
+  // `worker`: pass the plugin's worker half to `worker.plugins`, the way vite.config.js does.
+  async function run(entry: string, opts: { components?: unknown[]; inline?: boolean; worker?: boolean; plugin?: any } = {}) {
     const out = path.join(root, "dist-" + Math.random().toString(36).slice(2));
     writeFileSync(path.join(root, "index.html"), '<script type="module" src="/main.js"></script>');
     writeFileSync(path.join(root, "main.js"), entry);
@@ -387,13 +422,15 @@ describe("the plugin in a real build", () => {
       hasErrorLogged: () => false,
       hasWarned: false,
     };
+    const licenses = opts.plugin ?? afThirdPartyLicenses({ components: opts.components });
     await build({
       root,
       configFile: false,
       customLogger: logger,
-      plugins: [afThirdPartyLicenses(opts)],
+      plugins: [licenses],
+      worker: opts.worker ? { plugins: () => [licenses.workerPlugin()] } : undefined,
       // 0: a fixture font is a few bytes, and Vite inlines anything under 4 kB into the CSS instead of emitting it.
-      build: { outDir: out, emptyOutDir: true, minify: true, assetsInlineLimit: 0 },
+      build: { outDir: out, emptyOutDir: true, minify: true, ...(opts.inline ? {} : { assetsInlineLimit: 0 }) },
     });
     return { out, warnings, md: () => readFileSync(path.join(out, "third-party-licenses.md"), "utf8") };
   }
@@ -431,6 +468,86 @@ describe("the plugin in a real build", () => {
     const r = await run('import "./src/app.css";\nconsole.log(1);\n');
     expect(r.md()).toContain("### font-only 2.0.0");
     expect(r.md()).toContain("Copyright (c) Font Authors");
+  });
+
+  it("lists a package that only a ?worker entry imports, once the worker build reports its modules", async () => {
+    fakePkg("worker-only", "MIT", MIT("Worker Authors"));
+    fakePkg("worker-gpl", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE");
+    writeFileSync(path.join(root, "w.js"), 'import d from "worker-only";\nself.postMessage(d);\n');
+    const entry = 'import W from "./w.js?worker";\nconsole.log(W);\n';
+    // The worker is bundled by its own build and the main build re-emits it as an asset that names no
+    // module: without the worker half of the plugin the package is silently absent.
+    const without = await run(entry);
+    expect(without.md()).not.toContain("worker-only");
+    const r = await run(entry, { worker: true });
+    expect(r.md()).toContain("### worker-only 2.0.0");
+    expect(r.md()).toContain("Copyright (c) Worker Authors");
+    // And the forbidden-licence gate sees it too.
+    writeFileSync(path.join(root, "w.js"), 'import d from "worker-gpl";\nself.postMessage(d);\n');
+    await expect(run(entry, { worker: true })).rejects.toThrow(/forbidden licence.*worker-gpl@2\.0\.0/);
+  });
+
+  it("one plugin instance rebuilt (build --watch): a removed package, main or worker, leaves the list; an unchanged worker's stays", async () => {
+    const { afThirdPartyLicenses } = await import(pathToFileURL(path.resolve(__dirname, "../../scripts/afLicenses.js")).href);
+    fakePkg("rb-main-a", "MIT", MIT("Main A"));
+    fakePkg("rb-main-b", "MIT", MIT("Main B"));
+    fakePkg("rb-worker-a", "MIT", MIT("Worker A"));
+    fakePkg("rb-worker-b", "MIT", MIT("Worker B"));
+    const plugin = afThirdPartyLicenses();
+    writeFileSync(path.join(root, "w.js"), 'import d from "rb-worker-a";\nself.postMessage(d);\n');
+    const entry = (m: string) => `import W from "./w.js?worker";\nimport d from "${m}";\nconsole.log(W, d);\n`;
+    const first = await run(entry("rb-main-a"), { worker: true, plugin });
+    expect(first.md()).toContain("### rb-main-a 2.0.0");
+    expect(first.md()).toContain("### rb-worker-a 2.0.0");
+    // The main entry changes, the worker does not.
+    const second = await run(entry("rb-main-b"), { worker: true, plugin });
+    expect(second.md()).toContain("### rb-main-b 2.0.0");
+    expect(second.md()).not.toContain("rb-main-a");
+    expect(second.md()).toContain("### rb-worker-a 2.0.0");
+    // The worker changes: its old package is replaced, not kept.
+    writeFileSync(path.join(root, "w.js"), 'import d from "rb-worker-b";\nself.postMessage(d);\n');
+    const third = await run(entry("rb-main-b"), { worker: true, plugin });
+    expect(third.md()).toContain("### rb-worker-b 2.0.0");
+    expect(third.md()).not.toContain("rb-worker-a");
+    // The worker bundle is cached by Vite and its plugins do not run (a main-only rebuild stands in for
+    // that): the packages it reported earlier must stay listed while the main entry still imports it.
+    const cached = await run(entry("rb-main-a"), { worker: false, plugin });
+    expect(cached.md()).toContain("### rb-main-a 2.0.0");
+    expect(cached.md()).not.toContain("rb-main-b");
+    expect(cached.md()).toContain("### rb-worker-b 2.0.0");
+  });
+
+  it("lists a package whose font or image a stylesheet inlines (under assetsInlineLimit), and not one it only mentions in a comment", async () => {
+    fakePkg("inlined-font", "MIT", MIT("Inlined Authors"), { "f.woff2": "wOF2-tiny" });
+    fakePkg("inlined-img", "ISC", ISC, { "i.svg": "<svg/>" });
+    fakePkg("commented-out", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE", { "c.woff2": "wOF2-tiny" });
+    mkdirSync(path.join(root, "src"), { recursive: true });
+    writeFileSync(
+      path.join(root, "src", "inline.css"),
+      [
+        '/* url("../node_modules/commented-out/c.woff2") */',
+        '@font-face{font-family:F;src:url("../node_modules/inlined-font/f.woff2?v=1#x") format("woff2")}',
+        "body{background:url(../node_modules/inlined-img/i.svg)}",
+        'i{background:url("data:image/png;base64,AAAA");cursor:url(https://example.invalid/c.cur)}',
+        "",
+      ].join("\n"),
+    );
+    const r = await run('import "./src/inline.css";\nconsole.log(1);\n', { inline: true });
+    // Inlined: no asset was emitted for the font and the CSS carries it as a data URI, so only the
+    // stylesheet's own url() names the package.
+    const assets = readdirSync(path.join(r.out, "assets"));
+    expect(assets.filter((f) => !f.endsWith(".js") && !f.endsWith(".css"))).toEqual([]);
+    const css = assets.filter((f) => f.endsWith(".css")).map((f) => readFileSync(path.join(r.out, "assets", f), "utf8")).join("\n");
+    expect(css).toContain("data:");
+    expect(css).not.toContain("node_modules");
+    // Control: with inlining off the same stylesheet is found through the emitted asset instead.
+    const emitted = await run('import "./src/inline.css";\nconsole.log(1);\n');
+    expect(readdirSync(path.join(emitted.out, "assets")).some((f) => f.endsWith(".woff2"))).toBe(true);
+    expect(emitted.md()).toContain("### inlined-font 2.0.0");
+    expect(r.md()).toContain("### inlined-font 2.0.0");
+    expect(r.md()).toContain("Copyright (c) Inlined Authors");
+    expect(r.md()).toContain("### inlined-img 2.0.0");
+    expect(r.md()).not.toContain("commented-out");
   });
 
   it("does not list, or fail on, a package whose only trace is a loaded JSON file that tree-shaking dropped", async () => {
@@ -501,6 +618,12 @@ describe("pdfjs-dist's copied assets", () => {
   it("is what vite.config.js passes to the plugin", () => {
     const cfg = readFileSync(path.resolve(__dirname, "../../vite.config.js"), "utf8");
     expect(cfg).toMatch(/afThirdPartyLicenses\(\{ components: pdfjsLicenseParts\(/);
+  });
+
+  it("is also what vite.config.js puts in worker.plugins, so a new ?worker import needs no other step", () => {
+    const cfg = readFileSync(path.resolve(__dirname, "../../vite.config.js"), "utf8");
+    expect(cfg).toMatch(/\bplugins:\s*\[[^\]]*\blicenses\s*,?\s*\]/);
+    expect(cfg).toMatch(/\bworker:\s*\{\s*plugins:\s*\(\)\s*=>\s*\[\s*licenses\.workerPlugin\(\)\s*,?\s*\]/);
   });
 
   it("lists the parts with their own ids, notices and texts, and files nothing for review", () => {

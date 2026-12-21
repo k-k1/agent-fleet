@@ -130,7 +130,8 @@ var supervisor = &Supervisor{}
 // (sharedTerminals): the idle stop must not pull the server out from under its TUI. The OAuth
 // device flow is the one more exception: it is the only path that starts the daemon while still
 // unconnected, so unless it counts as demand for its duration, the daemon gets folded up from
-// under a login in progress.
+// under a login in progress. A launch whose record was read from the serve counts until it has
+// confirmed the record (launch_hold.go).
 //
 // Counting REGISTERED rather than live handles is for the same reason as on the codex
 // side: when the daemon dies runtimeLost clears alive, so counting live would make the
@@ -147,6 +148,8 @@ func dependents() int {
 	if oauthBusy() {
 		n++
 	}
+	// A default-model record read from the serve and not yet confirmed (launch_hold.go).
+	n += launchHolding()
 	return n + sharedTerminals()
 }
 

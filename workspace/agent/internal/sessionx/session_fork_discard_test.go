@@ -171,7 +171,7 @@ func TestDiscardUnpublishedForkSkipsASlotWhosePaneMayBeAlive(t *testing.T) {
 			}
 			var got []string
 			ag := discardRecorderAgent{Agent: AgentOf(session.KindClaude), discarded: &got}
-			discardUnpublishedFork(ag, session.Meta{Name: "fork-live", Dir: t.TempDir(), Kind: session.KindClaude})
+			discardUnpublishedLaunch(ag, session.Meta{Name: "fork-live", Dir: t.TempDir(), Kind: session.KindClaude, ForkFrom: "src"})
 			if tc.discard != (len(got) == 1) {
 				t.Errorf("discarded = %v, want discard=%v", got, tc.discard)
 			}
