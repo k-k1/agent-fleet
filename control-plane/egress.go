@@ -138,13 +138,28 @@ func (a egressAPI) auditAdmin(ctx context.Context, ident store.Identity, action,
 // effectivePolicy is what the proxy enforces: the built-in product-critical defaults
 // (docs/log/20 §B.5), the CP's own hosts, every ACTIVE allowlist entry, and the deployment
 // egress mode (log-only unless set to enforce).
+//
+// When the active entries cannot be read it still answers, with the defaults alone, so the
+// proxy keeps a working policy; a caller that reports a verdict to a person must use
+// readEffectivePolicy instead, because a verdict built on that fallback is a guess.
 func (a egressAPI) effectivePolicy(ctx context.Context) (entries []string, enforce bool) {
+	entries, enforce, _ = a.readEffectivePolicy(ctx)
+	return entries, enforce
+}
+
+// readEffectivePolicy is effectivePolicy plus the read errors, joined. With err non-nil the
+// result is the fallback for whatever could not be read (no active entries, log-only), not
+// the deployment's policy.
+func (a egressAPI) readEffectivePolicy(ctx context.Context) (entries []string, enforce bool, err error) {
 	entries = a.mgr.egressBuiltin()
-	if extra, err := a.store.EffectiveAllowlist(ctx); err == nil {
+	extra, listErr := a.store.EffectiveAllowlist(ctx)
+	// The store can return the rows read so far together with the error; a partial list is
+	// no policy, so it is dropped.
+	if listErr == nil {
 		entries = append(entries, extra...)
 	}
-	mode, _ := a.store.GetSetting(ctx, "egress_mode")
-	return entries, mode == "enforce"
+	mode, modeErr := a.store.GetSetting(ctx, "egress_mode")
+	return entries, mode == "enforce", errors.Join(listErr, modeErr)
 }
 
 // policy (GET /internal/egress/policy) serves the effective allowlist +
