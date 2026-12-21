@@ -132,6 +132,16 @@ if [ "${1:-}" = "--inner" ]; then
   check_file x /usr/local/bin/glab              # the GitLab CLI
   check_file x /usr/local/bin/tea               # the Gitea / Forgejo CLI
   check_file x /usr/local/bin/jira              # and the Jira CLI
+  # The linked Go modules' licence notices travel with every Go binary we build (NOTICE): a list
+  # with module rows, and every text it names present.
+  for t in workspace-agent bkt tea jira gitleaks; do
+    d="/usr/local/share/doc/$t/licenses"
+    rows="$(awk -F'\t' '$1 !~ /^#/ && $1 != "module" && NF == 6' "$d/modules.tsv" 2>/dev/null | wc -l)"
+    missing="$(awk -F'\t' '$1 !~ /^#/ && $1 != "module" { n = split($5 " " $6, f, " "); for (i = 1; i <= n; i++) if (f[i] != "-") print f[i] }' \
+      "$d/modules.tsv" 2>/dev/null | sort -u | while read -r f; do [ -f "$d/texts/$f" ] || echo "$f"; done)"
+    if [ "$rows" -gt 0 ] && [ -z "$missing" ]; then echo "ok  $d ($rows modules)"
+    else echo "NG  $d: $rows module rows, missing texts: ${missing:-none}"; fail=1; fi
+  done
   check_file f /etc/claude-code/CLAUDE.md
   check_file f /etc/tmux.conf
   check_file d /usr/local/share/agent-fleet/opencode-plugin

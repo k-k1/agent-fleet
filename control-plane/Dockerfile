@@ -34,6 +34,9 @@
 # Same Go as every go.mod `go` directive and the Workspace image's GO_VERSION: bump them together.
 # Declared before the first FROM so the `build` stage's FROM line can read it.
 ARG GO_VERSION=1.27.5
+# go-licenses collects the linked modules' licence notices; same pin as workspace/Dockerfile
+# (workspace/go-licenses-dockerfile-test.sh).
+ARG GO_LICENSES_VERSION=2.0.1
 FROM --platform=$BUILDPLATFORM node:22-trixie AS console
 WORKDIR /src/console
 COPY console/package.json console/package-lock.json ./
@@ -48,6 +51,12 @@ ARG AF_BUILD_SHA=
 RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build   # -> /src/console/dist
 
 # --- 2. control-plane (Go) ---------------------------------------------------
+# go-licenses is a build-time tool only (see workspace/Dockerfile's golicenses stage).
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS golicenses
+ARG GO_LICENSES_VERSION
+ENV GOTOOLCHAIN=local
+RUN GOBIN=/out go install "github.com/google/go-licenses/v2@v${GO_LICENSES_VERSION}"
+
 # Native on the builder, cross-compiling to the target: see the header.
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS build
 WORKDIR /src/control-plane
@@ -68,6 +77,14 @@ ARG TARGETARCH
 # its HTTP one): measured, -13 MB on the stripped binary.
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
     go build -trimpath -tags=disable_grpc_modules -ldflags="-s -w -X main.buildVersion=${VERSION}" -o /out/af-cp .
+# The linked Go modules' licence notices, collected with the build's GOARCH and tag (they pick the
+# module graph). Our own packages are left out: their licence is the product's (LICENSE, NOTICE).
+# The script lives in workspace/ and is the one file of it in this context (.dockerignore).
+COPY --from=golicenses /out/go-licenses /opt/go-licenses/go-licenses
+COPY workspace/go-licenses-collect.sh /opt/go-licenses/collect.sh
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" GOFLAGS=-tags=disable_grpc_modules \
+    GO_LICENSES=/opt/go-licenses/go-licenses GO_LICENSES_IGNORE=github.com/k-k1/agent-fleet \
+    /opt/go-licenses/collect.sh /out/licenses .
 
 # --- 3. the user guide -------------------------------------------------------
 # The tree a workspace receives: guide/ plus the runbooks and the release history,
@@ -125,6 +142,7 @@ RUN apt-get update --error-on=any \
 # `docker` inside the arm64 image and fail with `Exec format error` at first use.
 COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=build         /out/af-cp            /usr/local/bin/af-cp
+COPY --from=build         /out/licenses         /usr/local/share/doc/af-cp/licenses
 COPY --from=console       /src/console/dist     /app/console
 # The user guide, baked so the CP can stage it into each Workspace container at start
 # (workspace_docs.go).

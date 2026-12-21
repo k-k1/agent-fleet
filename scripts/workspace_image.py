@@ -51,6 +51,7 @@ UNSHOWN_ARGS = {
     "CHROMIUM_DL_VERSION": "on-demand Chromium for images built without the browser",
     "NOTO_CJK_VERSION": "on-demand fonts for images built without the browser",
     "NPM_TAR_VERSION": "a patch over the tar inside npm's own bundle; the npm row shows npm's version",
+    "GO_LICENSES_VERSION": "a build-stage tool that collects licence notices; never in the image",
 }
 # Files the Dockerfile puts in /usr/local/bin that are not tools a member runs.
 UNSHOWN_BINS = {"entrypoint.sh"}

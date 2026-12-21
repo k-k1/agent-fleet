@@ -16,6 +16,8 @@ workspace/agent/agent
 # context makes that structural. What ships is guide/, staged by the `docs` stage.
 phase0
 workspace
+# …except the licence collector, which the CP's build stage runs too (go-licenses-collect.sh).
+!workspace/go-licenses-collect.sh
 docs
 
 # Per-deployment secrets (never bake into an image).

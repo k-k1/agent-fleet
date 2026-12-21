@@ -119,6 +119,9 @@ if [ "$DO_NATIVE" = 1 ]; then
   docker build -f "$NATIVE_DIR/Dockerfile.afcp" --build-arg "VERSION=$VERSION" \
     --output "type=local,dest=$WORK/afcp" "$ROOT"
   install -m 0755 "$WORK/afcp/af-cp" "$OUT/bin/af-cp"
+  # The linked Go modules' licence notices travel with the binary (NOTICE says where).
+  mkdir -p "$OUT/share/doc/af-cp"
+  cp -R "$WORK/afcp/licenses" "$OUT/share/doc/af-cp/licenses"
 
   # (ii) console dist (node container).
   echo "==> [native] build console dist"

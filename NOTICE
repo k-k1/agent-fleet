@@ -106,6 +106,14 @@ from the official registries in the lean distribution variant):
   rtk (the Apache-2.0 edition, rtk-oss) — Apache-2.0 (https://github.com/rtk-ai/rtk)
 
 --------------------------------------------------------------------------------
+Go modules linked into the Go binaries built for the distribution (af-cp,
+workspace-agent, and the CLIs the Workspace image builds from source: bkt, tea, jira,
+gitleaks) are under their own licenses. Each binary's modules, with version, license
+and copyright notice, are listed in modules.tsv beside the full license and NOTICE
+texts, at /usr/local/share/doc/<binary>/licenses/ in the container images and the
+native rootfs, and at share/doc/af-cp/licenses/ in the native package.
+
+--------------------------------------------------------------------------------
 Statically linked binaries bundled in the native package (agent-fleet-native-*,
 docs/log/35 §35.7.2). Each is built unmodified from the upstream release tarball at
 the version pinned in deploy/release/native/Dockerfile.tools:
