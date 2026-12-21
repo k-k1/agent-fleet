@@ -172,14 +172,16 @@ func TestConfirmSourceSubmit(t *testing.T) {
 		name       string
 		prompt     string
 		known      bool
-		seenOnPoll bool
+		seen       bool
+		atDeadline bool
 		cancelAt   time.Duration
 		want       string
 		elapsed    time.Duration
 	}{
-		{name: "lost", prompt: "reply OK", known: true, want: "lost", elapsed: sourceConfirmWindow},
-		{name: "source cannot tell", prompt: "reply OK", want: "unjudged", elapsed: sourceConfirmWindow},
-		{name: "accepted on retry", prompt: "reply OK", known: true, seenOnPoll: true, want: "seen", elapsed: deliveryPoll},
+		{name: "lost", prompt: "reply OK", known: true, atDeadline: true, want: "lost"},
+		{name: "source cannot tell", prompt: "reply OK", atDeadline: true, want: "unjudged"},
+		{name: "accepted at once", prompt: "reply OK", known: true, seen: true, want: "seen"},
+		{name: "accepted on retry", prompt: "reply OK", known: true, seen: true, want: "seen", elapsed: deliveryPoll},
 		{name: "nothing to judge by", want: "seen"},
 		{name: "caller gave up", prompt: "reply OK", known: true, cancelAt: deliveryPoll / 2, want: "unjudged", elapsed: deliveryPoll / 2},
 	} {
@@ -196,7 +198,13 @@ func TestConfirmSourceSubmit(t *testing.T) {
 							t.Fatalf("PromptSeen got (%q, %q, %v, %q), want (%q, %q, %v, %q)",
 								meta.Name, meta.Kind, since, prompt, m.Name, m.Kind, sent.at, sent.prompt)
 						}
-						return c.seenOnPoll && time.Since(sent.at) >= deliveryPoll, c.known
+						elapsed := time.Since(sent.at)
+						known := c.known
+						if c.atDeadline && elapsed < sourceConfirmWindow {
+							// Earlier evidence disagrees so the verdict must use the last probe.
+							known = !known
+						}
+						return c.seen && elapsed >= c.elapsed, known
 					}
 				})
 				ctx := context.Background()
@@ -207,10 +215,10 @@ func TestConfirmSourceSubmit(t *testing.T) {
 				}
 				wantConfirm(t, ctx, m, sent, c.want)
 				elapsed := time.Since(sent.at)
-				if c.elapsed == sourceConfirmWindow {
+				if c.atDeadline {
 					// The first poll at or after the deadline makes the verdict.
-					if elapsed < c.elapsed || elapsed >= c.elapsed+deliveryPoll {
-						t.Fatalf("returned after %s, want a poll in [%s, %s)", elapsed, c.elapsed, c.elapsed+deliveryPoll)
+					if elapsed < sourceConfirmWindow || elapsed >= sourceConfirmWindow+deliveryPoll {
+						t.Fatalf("returned after %s, want a poll in [%s, %s)", elapsed, sourceConfirmWindow, sourceConfirmWindow+deliveryPoll)
 					}
 				} else if elapsed != c.elapsed {
 					t.Fatalf("returned after %s, want %s", elapsed, c.elapsed)
@@ -270,7 +278,7 @@ func TestConfirmedSendToOpencodePane(t *testing.T) {
 			unreadable: true, want: http.StatusOK, reply: `"submit_confirmed":false`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p, m, _, db := ocSession(t, "oc_send_"+strings.ReplaceAll(c.name, " ", "_"))
+			p, m, sid, db := ocSession(t, "oc_send_"+strings.ReplaceAll(c.name, " ", "_"))
 			if c.unreadable {
 				if _, err := db.Exec(`DROP TABLE session_inbox`); err != nil {
 					t.Fatal(err)
@@ -300,6 +308,11 @@ func TestConfirmedSendToOpencodePane(t *testing.T) {
 			<-done
 			if w.Code != c.want || !strings.Contains(w.Body.String(), c.reply) {
 				t.Fatalf("status %d %s, want %d with %q", w.Code, w.Body, c.want, c.reply)
+			}
+			if c.flagged {
+				if st, _ := status.Read(sid); st.State != "working" || st.InputNotDelivered {
+					t.Fatalf("after synchronous confirmation: state=%q notDelivered=%v, want working and unflagged", st.State, st.InputNotDelivered)
+				}
 			}
 			pastWindow(t)
 			if got := wireSession(m, true).InputNotDelivered; got != c.flagged {
