@@ -512,6 +512,7 @@ export const tools = {
   "env.boot_reason_no_space": "ホームディスク満杯",
   "env.boot_reason_network": "ネットワークエラー",
   "env.boot_reason_checksum": "チェックサム不一致",
+  "env.boot_reason_egress": "通信ポリシーで遮断",
   "env.boot_reason_other": "ワークスペースのログを確認",
   "machine.home_disk_fs": "ディスク全体",
   "machine.src_measured": "実測",

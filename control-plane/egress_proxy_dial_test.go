@@ -130,6 +130,51 @@ func TestEgressProxyRefusesAtDialTime(t *testing.T) {
 	}
 }
 
+// The Agent tells an allowlist refusal from every other CONNECT 403 by this body
+// (workspace/agent/internal/bootinstall/egress.go, egressDeniedBody): it says "add the host",
+// and an internal-address refusal from the same proxy must not say that. Changing either
+// body means changing the Agent's marker.
+func TestEgressProxyDenialBodyIsTheAgentsMarker(t *testing.T) {
+	// connect answers the status and the first bytes of the body of a CONNECT to host.
+	connect := func(p *egressProxy, host string) (int, string) {
+		ps := httptest.NewServer(http.HandlerFunc(p.handle))
+		defer ps.Close()
+		conn, err := net.Dial("tcp", ps.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = io.WriteString(conn, "CONNECT "+host+" HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		return resp.StatusCode, string(b)
+	}
+
+	denied := &egressProxy{batch: newEgressBatcher("", "")}
+	denied.cur.Store(&proxyPolicy{policy: newEgressPolicy([]string{"allowed.example"}), enforce: true})
+	// The Agent's test is a prefix match on the trimmed body.
+	status, body := connect(denied, "storage.googleapis.com:443")
+	if status != http.StatusForbidden || !strings.HasPrefix(strings.TrimSpace(body), "egress blocked by policy") {
+		t.Fatalf("allowlist refusal: got %d %q", status, body)
+	}
+
+	d := newEgressDialer()
+	d.Resolver = fakeDNS(t, [4]byte{127, 0, 0, 1})
+	rt := newEgressTransport()
+	rt.DialContext = d.DialContext
+	internal := &egressProxy{batch: newEgressBatcher("", ""), dial: d, rt: rt}
+	internal.cur.Store(&proxyPolicy{policy: newEgressPolicy([]string{"*"}), enforce: false})
+	status, body = connect(internal, "rebind.example.test:443")
+	if status != http.StatusForbidden || strings.HasPrefix(strings.TrimSpace(body), "egress blocked by policy") {
+		t.Fatalf("internal-address refusal: got %d %q, want a 403 that is not the allowlist marker", status, body)
+	}
+}
+
 // The relay plumbing itself still works for a destination the control hook lets through
 // (the hook is lifted here only so a loopback listener can stand in for a public host).
 func TestEgressProxyRelaysAllowedDestination(t *testing.T) {

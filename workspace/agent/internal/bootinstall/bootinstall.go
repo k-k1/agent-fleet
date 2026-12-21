@@ -46,6 +46,7 @@ const (
 	ReasonNoSpace  = "no_space"
 	ReasonChecksum = "checksum"
 	ReasonNetwork  = "network"
+	ReasonEgress   = "egress"
 	ReasonOther    = "other"
 )
 
@@ -99,7 +100,7 @@ func DefaultEnv(repin bool) Env {
 		AgyBaseURL: "https://storage.googleapis.com/antigravity-public/antigravity-cli",
 		CursorURL:  "https://downloads.cursor.com/lab",
 		FreeMiB:    freeMiB,
-		Client:     &http.Client{Timeout: 10 * time.Minute},
+		Client:     &http.Client{Timeout: 10 * time.Minute, Transport: egressTransport()},
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
 		RunTimeout: 30 * time.Second,
@@ -263,6 +264,8 @@ func classify(err error) string {
 		return ReasonNoSpace
 	case errors.Is(err, ErrChecksum):
 		return ReasonChecksum
+	case errors.Is(err, ErrEgressRefused): // before ErrNetwork: a refused download is wrapped in it too
+		return ReasonEgress
 	case errors.Is(err, ErrNetwork):
 		return ReasonNetwork
 	}
@@ -289,6 +292,9 @@ func (e Env) get(ctx context.Context, u, dest string) error {
 			return last // a local write failure will not heal by asking again, and is not the network's
 		}
 		last = fmt.Errorf("%w: %w", ErrNetwork, last)
+		if errors.Is(last, ErrEgressRefused) {
+			return last // the policy will not change between retries
+		}
 		var hs httpStatusError
 		if errors.As(last, &hs) && hs >= 400 && hs < 500 && hs != 429 && hs != 408 {
 			return last // a 404 will not heal
