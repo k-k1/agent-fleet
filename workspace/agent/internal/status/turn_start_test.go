@@ -2,8 +2,11 @@ package status
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 )
 
 // startAfter reports whether turn start a (RFC 3339 with a fraction of varying length) is later
@@ -213,16 +216,9 @@ func TestTurnStartNotCountedTwiceAfterAFailedStatusWrite(t *testing.T) {
 	PersistOpen(sid, "working", "P0")
 	p0 := LastTurnStart(sid)
 	time.Sleep(5 * time.Millisecond)
-	dir := statusFiles.Dir()
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	PersistOpen(sid, "working", "P1")
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
 	if st, _ := Read(sid); st.PromptID != "P0" {
-		t.Skipf("the status write did not fail (running as root?): %+v", st)
+		t.Fatalf("the status write did not fail: %+v", st)
 	}
 	start := LastTurnStart(sid)
 	if !startAfter(t, start, p0) {
@@ -240,19 +236,33 @@ func TestTurnStartNotCountedTwiceAfterAFailedStatusWrite(t *testing.T) {
 	}
 }
 
-// failStatusWrite runs f with the status directory read-only, so that the status write inside it
-// fails while the turn-start file (another directory) is still written.
-func failStatusWrite(t *testing.T, f func()) {
+// blockStaging makes the writes of the store at dir fail by putting a regular file where its staging
+// directory goes. Unlike a read-only directory it also fails for root, and it leaves the other
+// operations on the directory (unlink, read) alone. The returned func puts the directory back.
+func blockStaging(t *testing.T, dir string) func() {
 	t.Helper()
-	dir := statusFiles.Dir()
-	if err := os.Chmod(dir, 0o500); err != nil {
+	staging := filepath.Join(dir, fstore.StagingSubdir)
+	if err := os.RemoveAll(staging); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if err := os.Chmod(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staging, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Remove(staging); err != nil {
 			t.Fatal(err)
 		}
-	}()
+	}
+}
+
+// failStatusWrite runs f with the status write failing while the turn-start file (another
+// directory) is still written.
+func failStatusWrite(t *testing.T, f func()) {
+	t.Helper()
+	defer blockStaging(t, statusFiles.Dir())()
 	f()
 }
 
@@ -267,7 +277,7 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteFromIdle(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
 	if st, _ := Read(sid); st.State != "idle" || st.Rev != idleRev {
-		t.Skipf("the status write did not fail (running as root?): %+v", st)
+		t.Fatalf("the status write did not fail: %+v", st)
 	}
 	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || cur.OverRev != idleRev {
 		t.Fatalf("the failed hook did not save P1's start over the idle: %+v", cur)
@@ -301,7 +311,7 @@ func TestTurnStartCountedAgainAfterAnIdleWrittenSinceTheStart(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
 	if st, _ := Read(sid); st.State != "idle" || st.Rev != idleRev {
-		t.Skipf("the status write did not fail (running as root?): %+v", st)
+		t.Fatalf("the status write did not fail: %+v", st)
 	}
 	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || cur.OverRev != idleRev {
 		t.Fatalf("the failed hook did not save P1's start over the idle: %+v", cur)
@@ -326,7 +336,7 @@ func TestRetriedStartStillConfirmsTheTurn(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistHeartbeat(sid, "working", "P1") })
 	if st, _ := Read(sid); st.State != "idle" || st.Rev != idleRev {
-		t.Skipf("the status write did not fail (running as root?): %+v", st)
+		t.Fatalf("the status write did not fail: %+v", st)
 	}
 	start := LastTurnStart(sid)
 	confirmed := LastConfirmedTurnStart(sid)
@@ -343,5 +353,256 @@ func TestRetriedStartStillConfirmsTheTurn(t *testing.T) {
 	}
 	if st, _ := Read(sid); st.State != "working" || st.PromptID != "P1" {
 		t.Fatalf("the retry did not record the turn: %+v", st)
+	}
+}
+
+// #6685: the same failed status write when no record existed (a Stop deleted it). There is no Rev
+// to compare, so the retry is told by no status write having succeeded since the start was saved.
+func TestTurnStartNotCountedTwiceAfterAFailedWriteWithNoRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-failed-write-norecord"
+	PersistOpen(sid, "working", "P0")
+	p0 := LastTurnStart(sid)
+	Remove(sid)
+	time.Sleep(5 * time.Millisecond)
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+	if _, ok := Read(sid); ok {
+		t.Fatal("the status write did not fail")
+	}
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.Unwritten {
+		t.Fatalf("the failed hook did not save P1's start as unwritten: %+v", cur)
+	}
+	start := LastTurnStart(sid)
+	if !startAfter(t, start, p0) {
+		t.Fatalf("the first P1 hook saved no new start: P0 %q, now %q", p0, start)
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the same prompt's retry with no record counted as a new start")
+	}
+	if st, _ := Read(sid); st.State != "working" || st.PromptID != "P1" || st.Rev == "" {
+		t.Fatalf("the retry did not record the turn: %+v", st)
+	}
+	if cur, _ := turnStarts.Read(sid); cur.Unwritten {
+		t.Fatalf("the retry's write left the start unwritten: %+v", cur)
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P2")
+	if LastTurnStart(sid) == start {
+		t.Fatal("the next prompt recorded no start")
+	}
+}
+
+// #6685: once the start's record was written, a Stop that deletes it makes the same prompt id a
+// start again, whether the first write failed (and a retry wrote it) or went through.
+func TestTurnStartCountedAgainAfterAStopDeletedTheWrittenRecord(t *testing.T) {
+	for _, failFirst := range []bool{false, true} {
+		name := "first write ok"
+		if failFirst {
+			name = "first write failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			const sid = "ts-stop-after-written"
+			if failFirst {
+				failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+				if _, ok := Read(sid); ok {
+					t.Fatal("the status write did not fail")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			PersistOpen(sid, "working", "P1") // the write that goes through
+			if st, _ := Read(sid); st.State != "working" {
+				t.Fatalf("the record was not written: %+v", st)
+			}
+			start := LastTurnStart(sid)
+			Remove(sid)
+			time.Sleep(5 * time.Millisecond)
+			PersistOpen(sid, "working", "P1")
+			if !startAfter(t, LastTurnStart(sid), start) {
+				t.Fatal("a start after the Stop that deleted its record was ruled out")
+			}
+		})
+	}
+}
+
+// #6685: a status write that went through after the failed start (an idle here) settles it, so the
+// same prompt id after that idle is a start again.
+func TestTurnStartCountedAgainAfterAWriteSinceTheFailedStartOverNoRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-write-since-norecord"
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+	if _, ok := Read(sid); ok {
+		t.Fatal("the status write did not fail")
+	}
+	start := LastTurnStart(sid)
+	Persist(sid, "idle") // a reset that did write
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P1")
+	if !startAfter(t, LastTurnStart(sid), start) {
+		t.Fatal("a start after an idle written since the failed one was ruled out")
+	}
+}
+
+// #6685: a record written before Rev existed has no Rev to compare. A failed write leaves it as it
+// is, so the retry is told by no status write having succeeded since the start was saved.
+func TestTurnStartNotCountedTwiceAfterAFailedWriteOverARecordWithNoRev(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-failed-write-norev"
+	PersistOpen(sid, "working", "P0")
+	p0 := LastTurnStart(sid)
+	write(sid, SessionStatus{State: "idle", TS: time.Now().Format(time.RFC3339)})
+	time.Sleep(5 * time.Millisecond)
+	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+	if st, _ := Read(sid); st.State != "idle" || st.Rev != "" {
+		t.Fatalf("the status write did not fail: %+v", st)
+	}
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.Unwritten {
+		t.Fatalf("the failed hook did not save P1's start as unwritten: %+v", cur)
+	}
+	start := LastTurnStart(sid)
+	if !startAfter(t, start, p0) {
+		t.Fatalf("the first P1 hook saved no new start: P0 %q, now %q", p0, start)
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the same prompt's retry over a record with no Rev counted as a new start")
+	}
+	if st, _ := Read(sid); st.State != "working" || st.PromptID != "P1" || st.Rev == "" {
+		t.Fatalf("the retry did not record the turn: %+v", st)
+	}
+}
+
+// #6685: a start file written before Unwritten existed (it has none) rules nothing out over no
+// record, as before.
+func TestTurnStartWithoutUnwrittenRulesNothingOutOverNoRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-legacy-start-file"
+	if err := turnStarts.Write(sid, TurnStart{At: time.Now().Format(time.RFC3339Nano), PromptID: "P1"}); err != nil {
+		t.Fatal(err)
+	}
+	start := LastTurnStart(sid)
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P1")
+	if !startAfter(t, LastTurnStart(sid), start) {
+		t.Fatal("a start file from before Unwritten ruled a start out")
+	}
+}
+
+// #6665: a start file written before Unwritten existed still says its start was saved over a Rev,
+// and a record that still has it is a retry (the file survives an upgrade of the Agent).
+func TestTurnStartFileWithOnlyOverRevStillRecognisesARetry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-legacy-overrev"
+	PersistOpen(sid, "working", "P0")
+	idleRev := PersistRev(sid, "idle")
+	if err := turnStarts.Write(sid, TurnStart{At: time.Now().Format(time.RFC3339Nano), PromptID: "P1", OverRev: idleRev}); err != nil {
+		t.Fatal(err)
+	}
+	start := LastTurnStart(sid)
+	time.Sleep(5 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P1")
+	if LastTurnStart(sid) != start {
+		t.Fatal("the retry of a start saved by the Agent before Unwritten counted as a new start")
+	}
+}
+
+// #6685 review: a status write that went through leaves the start file alone, so the common path
+// writes it once and cannot undo a confirmation or a completion another writer saved meanwhile.
+func TestSuccessfulStatusWritesLeaveTheTurnStartFileAlone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-write-leaves-file"
+	PersistOpen(sid, "working", "P0")
+	before, err := os.ReadFile(turnStarts.Path(sid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(turnStarts.Path(sid))
+	time.Sleep(20 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P0") // the same turn: no new start
+	Persist(sid, "idle")
+	Remove(sid)
+	after, err := os.ReadFile(turnStarts.Path(sid))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("a status write rewrote the start file: %q -> %q (%v)", before, after, err)
+	}
+	if now, _ := os.Stat(turnStarts.Path(sid)); !now.ModTime().Equal(info.ModTime()) {
+		t.Fatal("a status write touched the start file")
+	}
+}
+
+// #6685 review: only the start whose status write failed is marked unwritten, never a later one.
+func TestStartUnwrittenMarksOnlyTheStartItNames(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-unwritten-identity"
+	PersistOpen(sid, "working", "P1")
+	cur, _ := turnStarts.Read(sid)
+	startUnwritten(sid, "an earlier start")
+	if got, _ := turnStarts.Read(sid); got.Unwritten {
+		t.Fatalf("a start was marked by another start's failure: %+v", got)
+	}
+	startUnwritten(sid, cur.At)
+	if got, _ := turnStarts.Read(sid); !got.Unwritten {
+		t.Fatalf("the start was not marked: %+v", got)
+	}
+}
+
+// #6685 review round 5: a record that existed when the failed start was saved, and that a Stop
+// then deleted for real, makes the same prompt id a start again, with a Rev or without one.
+func TestTurnStartCountedAgainAfterAStopDeletedTheRecordItWasSavedOver(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(sid string)
+	}{
+		{"idle with a Rev", func(sid string) { Persist(sid, "idle") }},
+		{"idle with no Rev", func(sid string) {
+			write(sid, SessionStatus{State: "idle", TS: time.Now().Format(time.RFC3339)})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			const sid = "ts-stop-deleted-existing"
+			PersistOpen(sid, "working", "P0")
+			tc.setup(sid)
+			time.Sleep(5 * time.Millisecond)
+			failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+			if st, _ := Read(sid); st.State != "idle" {
+				t.Fatalf("the status write did not fail: %+v", st)
+			}
+			start := LastTurnStart(sid)
+			Remove(sid) // a Stop that deletes the record that was there
+			if _, ok := Read(sid); ok {
+				t.Fatal("Remove left the record")
+			}
+			time.Sleep(5 * time.Millisecond)
+			PersistOpen(sid, "working", "P1")
+			if !startAfter(t, LastTurnStart(sid), start) {
+				t.Fatal("a start after a Stop that deleted the record it was saved over was ruled out")
+			}
+		})
+	}
+}
+
+// #6685 review round 5: a start whose status write is still to come is saved without the flag, and
+// a status write that goes through does not replace the start file (the rename would change it).
+func TestAStartIsSavedWithoutTheFlagAndASuccessfulWriteLeavesItBe(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-saved-once"
+	if at := noteTurnStart(sid, SessionStatus{State: "working", PromptID: "P1", startConfirmed: true}); at == "" {
+		t.Fatal("the start was not saved")
+	}
+	before, err := os.Stat(turnStarts.Path(sid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := turnStarts.Read(sid); cur.Unwritten {
+		t.Fatalf("the start was saved already marked unwritten: %+v", cur)
+	}
+	startWritten(sid) // what persistLocked does after a write that went through
+	after, err := os.Stat(turnStarts.Path(sid))
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("a successful write replaced the start file (%v)", err)
 	}
 }
