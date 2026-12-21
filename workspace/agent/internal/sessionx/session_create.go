@@ -1244,7 +1244,6 @@ func (c *createRun) launch(meta session.Meta) {
 	}
 	// Held until the process and the meta are published (reserveLaunch); a delete deciding
 	// before then is refused.
-	stampLaunchRoot(&meta)
 	releaseLaunch, ref := reserveLaunch(meta, nil)
 	if ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)
@@ -1284,6 +1283,7 @@ func (c *createRun) launch(meta session.Meta) {
 			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return
 		}
+		stampLaunchRoot(&meta) // the process is up; the meta published is the one that names its root
 		if !c.publish(meta) {
 			dropLedger()
 			unbindStudioAfterFailedLaunch(c.studio, name)
@@ -1324,6 +1324,7 @@ func (c *createRun) launch(meta session.Meta) {
 		writeTmuxLaunchErr(c.w, err)
 		return
 	}
+	stampLaunchRoot(&meta)
 	if !c.publish(meta) {
 		dropLedger()
 		unbindStudioAfterFailedLaunch(c.studio, name)

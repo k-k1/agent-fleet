@@ -279,3 +279,32 @@ func TestReconcileReservesTheFolderAroundResume(t *testing.T) {
 		x.Unlock()
 	}
 }
+
+// Reconcile records the process it started, after Resume returned, and only for a thread that was
+// not up: one that already runs keeps the root it entered (Meta.LaunchRoot).
+func TestReconcileRecordsTheProcessItStarted(t *testing.T) {
+	lifegate.ResetForTest()
+	t.Cleanup(lifegate.ResetForTest)
+	l, _ := newLife[*fakeHandle](t)
+	for _, name := range []string{"down", "up", "fails"} {
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged})
+	}
+	l.GetOrAdd("up", func() *fakeHandle { return &fakeHandle{alive: true} })
+	var events []string
+	prev := RecordProcessStarted
+	t.Cleanup(func() { RecordProcessStarted = prev })
+	RecordProcessStarted = func(m session.Meta) { events = append(events, "record "+m.Name) }
+	l.Resume = func(m session.Meta) error {
+		events = append(events, "resume "+m.Name)
+		if m.Name == "fails" {
+			return errors.New("boom")
+		}
+		return nil
+	}
+	l.Reconcile("daemon death")
+	slices.Sort(events)
+	want := []string{"record down", "resume down", "resume fails", "resume up"}
+	if !slices.Equal(events, want) {
+		t.Errorf("events = %v, want %v", events, want)
+	}
+}

@@ -1,11 +1,13 @@
 package sessionx
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
@@ -139,32 +141,6 @@ func TestStampLaunchRootSkipsTerminals(t *testing.T) {
 	}
 }
 
-// A start of an existing session records the root it is about to enter, through reserveLaunch, and
-// leaves a running one alone: its process keeps the root it entered whatever a later start sees.
-func TestReserveLaunchRecordsTheRootOfAStoppedSessionOnly(t *testing.T) {
-	newCreateProbe(t)
-	f := newRepointFixture(t)
-	session.WriteMeta(session.Meta{Name: "again", Kind: session.KindClaude, Dir: f.link, LaunchRoot: "/stale"})
-	session.WriteMeta(session.Meta{Name: "up", Kind: session.KindClaude, Dir: f.link, LaunchRoot: realOf(t, f.a.Dir)})
-	f.repoint(t)
-	sessionAliveFn = func(m session.Meta) bool { return m.Name == "up" }
-
-	for _, name := range []string{"again", "up"} {
-		m, _ := session.ReadMeta(name)
-		release, ref := reserveLaunch(m, &m)
-		if ref != nil {
-			t.Fatalf("reserve %s refused: %+v", name, ref)
-		}
-		release()
-	}
-	if m, _ := session.ReadMeta("again"); m.LaunchRoot != realOf(t, f.b.Dir) {
-		t.Errorf("stopped session root = %q, want %q (where Dir leads now)", m.LaunchRoot, realOf(t, f.b.Dir))
-	}
-	if m, _ := session.ReadMeta("up"); m.LaunchRoot != realOf(t, f.a.Dir) {
-		t.Errorf("running session root = %q, want %q (unchanged)", m.LaunchRoot, realOf(t, f.a.Dir))
-	}
-}
-
 // A pane that has just started records its root even though the session was running when the
 // switch that restarted it began (a route switch stops the pane first, then starts it).
 func TestProcessStartedRecordsTheRootOfARunningSession(t *testing.T) {
@@ -187,8 +163,78 @@ func TestProcessStartedRecordsTheRootOfARunningSession(t *testing.T) {
 	}
 }
 
-// A new session publishes its meta from the value its create launched, so that value carries the
-// root: the meta on disk after a create names the folder the process entered.
+// The root is the one the process entered when it came up, not the one Dir led to when the start
+// began: a start takes seconds, and a link re-pointed meanwhile is what the thread entered. Each
+// Managed start path of a session on disk resolves it after Resume returned (#5303).
+func TestManagedStartRecordsTheRootAfterResume(t *testing.T) {
+	newCreateProbe(t)
+	f := newRepointFixture(t)
+	want := realOf(t, f.b.Dir)
+	repointDuringResume := &lockingDriver{onResume: func() { f.repoint(t) }}
+	useLockingDriver(t, session.KindCodex, repointDuringResume)
+	fresh := func(name string) {
+		session.WriteMeta(session.Meta{Name: name, Kind: session.KindCodex, Driver: session.DriverManaged, Dir: f.link, LaunchRoot: "/stale"})
+		if err := os.Remove(f.link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(f.a.Dir, f.link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rootOf := func(name string) string {
+		m, _ := session.ReadMeta(name)
+		return m.LaunchRoot
+	}
+	prev := managedAlive
+	t.Cleanup(func() { managedAlive = prev })
+	managedAlive = func(session.Meta) bool { return false }
+
+	fresh("ensure1")
+	if err := ensureSessionTmux(testLease(t, "ensure1"), "ensure1", false); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if got := rootOf("ensure1"); got != want {
+		t.Errorf("/start recorded %q, want %q", got, want)
+	}
+
+	fresh("input1")
+	m, _ := session.ReadMeta("input1")
+	if _, err := resumeManagedAs(repointDuringResume, m, true, true); err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if got := rootOf("input1"); got != want {
+		t.Errorf("an input that started the runtime recorded %q, want %q", got, want)
+	}
+
+	// An input to a runtime that is up starts nothing, so it must not move the root.
+	fresh("input2")
+	managedAlive = func(session.Meta) bool { return true }
+	m, _ = session.ReadMeta("input2")
+	if _, err := resumeManagedAs(&lockingDriver{}, m, true, true); err != nil {
+		t.Fatalf("input to a live runtime: %v", err)
+	}
+	if got := rootOf("input2"); got != "/stale" {
+		t.Errorf("an input to a live runtime moved the root to %q", got)
+	}
+}
+
+// A switch to Managed stops the old runtime and starts a new thread; the root recorded is the one
+// that thread entered, even when the link moved while it started.
+func TestDriverSwitchRecordsTheRootTheNewThreadEntered(t *testing.T) {
+	newCreateProbe(t)
+	f := newRepointFixture(t)
+	session.WriteMeta(session.Meta{Name: "flip1", Kind: session.KindCodex, Dir: f.link, LaunchRoot: realOf(t, f.a.Dir)})
+	useLockingDriver(t, session.KindCodex, &lockingDriver{onResume: func() { f.repoint(t) }})
+	if w := callHandler(HandleSessionDriver, http.MethodPost, "flip1", `{"driver":"managed"}`); w.Code != http.StatusOK {
+		t.Fatalf("driver switch = %d %s", w.Code, w.Body)
+	}
+	if m, _ := session.ReadMeta("flip1"); m.LaunchRoot != realOf(t, f.b.Dir) {
+		t.Errorf("root after the switch = %q, want %q", m.LaunchRoot, realOf(t, f.b.Dir))
+	}
+}
+
+// A new session publishes its meta from the value its caller holds, so that value is stamped once
+// the process is up: the meta on disk after a create names the folder the process entered.
 func TestCreatePublishesTheRootItLaunchedIn(t *testing.T) {
 	p := newCreateProbe(t)
 	var launched session.Meta
@@ -201,36 +247,90 @@ func TestCreatePublishesTheRootItLaunchedIn(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
-	want := realOf(t, sp.Dir)
-	if launched.LaunchRoot != want {
-		t.Errorf("launched meta root = %q, want %q", launched.LaunchRoot, want)
-	}
-	if got, _ := session.ReadMeta(launched.Name); got.LaunchRoot != want {
-		t.Errorf("published meta root = %q, want %q", got.LaunchRoot, want)
+	if got, _ := session.ReadMeta(launched.Name); got.LaunchRoot != realOf(t, sp.Dir) {
+		t.Errorf("published meta root = %q, want %q", got.LaunchRoot, realOf(t, sp.Dir))
 	}
 }
 
-// A recreate and a fork start a new process under a new name, so each stamps the value it launches.
-func TestRecreateAndForkLaunchWithTheRoot(t *testing.T) {
+// A Managed create publishes through its own branch, which stamps the value after the thread started.
+func TestManagedCreatePublishesTheRoot(t *testing.T) {
+	p := newCreateProbe(t)
+	useLockingDriver(t, session.KindCodex, &lockingDriver{})
+	sp, err := spacex.Create("managed-fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := p.post(map[string]any{"kind": "codex", "driver": "managed", "space": map[string]any{"folder": sp.Folder}}, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	var made session.Session
+	if err := json.Unmarshal(rec.Body.Bytes(), &made); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := session.ReadMeta(made.Name); got.LaunchRoot != realOf(t, sp.Dir) {
+		t.Errorf("published meta root = %q, want %q", got.LaunchRoot, realOf(t, sp.Dir))
+	}
+}
+
+// A Managed kind's own reconcile reaches the record through the seam sessionx fills at start-up.
+func TestManagedReconcileSeamIsWired(t *testing.T) {
+	newCreateProbe(t)
+	if managed.RecordProcessStarted == nil {
+		t.Fatal("managed.RecordProcessStarted is not wired: a reconciled thread would keep a stale root")
+	}
+	f := newRepointFixture(t)
+	session.WriteMeta(session.Meta{Name: "recon1", Kind: session.KindCodex, Driver: session.DriverManaged, Dir: f.link, LaunchRoot: "/stale"})
+	m, _ := session.ReadMeta("recon1")
+	managed.RecordProcessStarted(m)
+	if got, _ := session.ReadMeta("recon1"); got.LaunchRoot != realOf(t, f.a.Dir) {
+		t.Errorf("root = %q, want %q", got.LaunchRoot, realOf(t, f.a.Dir))
+	}
+}
+
+// otherMetas is every meta on disk except those named in known.
+func otherMetas(known ...string) []session.Meta {
+	skip := map[string]bool{}
+	for _, k := range known {
+		skip[k] = true
+	}
+	var out []session.Meta
+	for _, m := range session.ListMetas() {
+		if !skip[m.Name] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// A recreate and a fork start a new process under a new name, so each publishes a meta that names
+// the root it entered.
+func TestRecreateAndForkPublishTheRoot(t *testing.T) {
 	home := writebackEnv(t)
 	want := realOf(t, home)
 	orig := launchTmuxFn
-	var launched session.Meta
-	launchTmuxFn = func(m session.Meta, _ bool) error { launched = m; return http.ErrAbortHandler }
+	launchTmuxFn = func(session.Meta, bool) error { return nil }
 	t.Cleanup(func() { launchTmuxFn = orig })
 
 	session.WriteMeta(session.Meta{Name: "rootrec1", Dir: home, Kind: session.KindClaude})
-	callHandler(HandleRecreateSession, http.MethodPost, "rootrec1", "")
-	if launched.Name == "" || launched.Name == "rootrec1" || launched.LaunchRoot != want {
-		t.Errorf("recreate launched %q with root %q, want a new name and %q", launched.Name, launched.LaunchRoot, want)
+	if rec := callHandler(HandleRecreateSession, http.MethodPost, "rootrec1", ""); rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("recreate = %d %s", rec.Code, rec.Body)
+	}
+	metas := otherMetas("rootrec1")
+	if len(metas) != 1 || metas[0].LaunchRoot != want {
+		t.Fatalf("recreate published %+v, want one new meta with root %q", metas, want)
 	}
 
 	usePolicy(t, zenOnly)
 	swapDefaultOpencode(t, freeLaunch)
-	got := useLaunchProbe(t)
+	useLockingDriver(t, session.KindOpencode, &lockingDriver{})
 	session.WriteMeta(session.Meta{Name: "rootfork1", Dir: home, Kind: session.KindOpencode, Driver: session.DriverManaged})
 	rec := callHandler(HandleForkSession, http.MethodPost, "rootfork1", "")
-	if got.Name == "" || got.Name == "rootfork1" || got.LaunchRoot != want {
-		t.Errorf("fork (%d %s) launched %q with root %q, want a new name and %q", rec.Code, rec.Body, got.Name, got.LaunchRoot, want)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("fork = %d %s", rec.Code, rec.Body)
+	}
+	forks := otherMetas("rootrec1", "rootfork1", metas[0].Name)
+	if len(forks) != 1 || forks[0].LaunchRoot != want {
+		t.Fatalf("fork published %+v, want one new meta with root %q", forks, want)
 	}
 }

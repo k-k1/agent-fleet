@@ -169,6 +169,7 @@ func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, sn
 			log.Printf("managed resume %s: %v", name, err)
 			return err
 		}
+		recordProcessStarted(m) // not alive above, so this start is a new process
 		// Resuming clears the stopped marking. The next list poll would clear it too, but a
 		// pre-halt StoppedAt surviving right after the /start response is confusing. Cleared on
 		// the meta as it is now: the launch above takes seconds, and m written back would roll

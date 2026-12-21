@@ -68,10 +68,6 @@ func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *Spaw
 	if release == nil {
 		return nil, ref
 	}
-	// A create (src == nil) has no meta on disk: its caller stamps the value it publishes.
-	if src != nil {
-		recordLaunchRoot(m)
-	}
 	held := release
 	var once sync.Once
 	return func() { once.Do(func() { gitx.WithLaunchGate(held) }) }, nil
@@ -80,6 +76,7 @@ func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *Spaw
 // A Managed kind's reconcile after a boot or a runtime death calls the kind's Resume itself, not
 // resumeManagedAs, so it takes its reservation through this seam.
 func init() {
+	managed.RecordProcessStarted = recordProcessStarted
 	managed.ReserveLaunch = func(m session.Meta) (func(), error) {
 		release, ref := reserveLaunch(m, &m)
 		if ref != nil {

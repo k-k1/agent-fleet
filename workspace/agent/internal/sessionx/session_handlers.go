@@ -1323,7 +1323,6 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Held until the meta is written (reserveLaunch).
-	stampLaunchRoot(&meta)
 	releaseLaunch, lref := reserveLaunch(meta, &src)
 	if lref != nil {
 		httpx.WriteErr(w, lref.Status, lref.Code, lref.Message)
@@ -1353,6 +1352,7 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		writeTmuxLaunchErr(w, err)
 		return
 	}
+	stampLaunchRoot(&meta) // the process is up; the meta written is the one that names its root
 	if err := persistLaunchedMeta(meta, session.WriteMetaChecked); err != nil {
 		discardUnpublishedFork(ag, meta)
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
@@ -2015,8 +2015,6 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 	}
-	// The new slot is a new process: it records the root it enters (the old slot's meta is shelved).
-	stampLaunchRoot(&newMeta)
 	// At the handoff, the credential must still be the one the policy judged before the archive.
 	if ref := handoffRefusal(newMeta); ref != nil {
 		writeFailure(SpawnRefusal{ref.Status, ref.Code, ref.Message})
@@ -2041,6 +2039,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		writeFailure(tmuxLaunchFailure(err))
 		return
 	}
+	stampLaunchRoot(&newMeta) // the new slot's process is up; its meta names the root it entered
 	if err := persistLaunchedMeta(newMeta, session.WriteMetaChecked); err != nil {
 		writeFailure(SpawnRefusal{http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error()})
 		return
