@@ -376,6 +376,16 @@ func TestRecordPRReadRecordsOnTheHeldLinkOrTheLaunchItem(t *testing.T) {
 	if child[0].Facts == nil || child[0].Facts.Checks != "success" {
 		t.Fatalf("inherited facts=%+v, want the parent's later observation not to reach the child", child[0].Facts)
 	}
+	// A wait for approval is a kind of pending: the stored facts never keep it with another rollup.
+	later1 := time.Date(2026, 11, 27, 10, 2, 0, 0, time.UTC).Format(time.RFC3339)
+	RecordPRRead(&m, "github", "o/r#2", "open", &PRFacts{Checks: "success", AwaitingApproval: true, Ready: true, ObservedAt: later1})
+	if m.Links[0].Facts.AwaitingApproval {
+		t.Fatalf("facts=%+v, want the wait dropped from a rollup that is not pending", m.Links[0].Facts)
+	}
+	RecordPRRead(&m, "github", "o/r#2", "open", &PRFacts{Checks: "pending", AwaitingApproval: true, ObservedAt: time.Date(2026, 11, 27, 10, 3, 0, 0, time.UTC).Format(time.RFC3339)})
+	if !m.Links[0].Facts.AwaitingApproval {
+		t.Fatalf("facts=%+v, want the wait kept with pending checks", m.Links[0].Facts)
+	}
 }
 
 // State and facts are one observation: a late answer from an older call writes neither, and a

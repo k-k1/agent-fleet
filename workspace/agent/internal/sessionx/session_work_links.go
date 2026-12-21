@@ -697,12 +697,37 @@ func prLinkFacts(pr *branchpr.PR) *session.PRFacts {
 	if pr.ObservedAt.IsZero() {
 		return nil
 	}
-	return &session.PRFacts{
+	f := &session.PRFacts{
 		Checks: pr.Checks, AwaitingApproval: pr.AwaitingApproval && pr.Checks == "pending",
 		ChangesRequested: pr.ChangesRequested, Conflict: pr.Conflict,
 		// Sub-second, so two reads sent within one second still order (session.PRReadStale).
 		Ready: pr.Ready(), ObservedAt: pr.ObservedAt.UTC().Format(time.RFC3339Nano),
 	}
+	// The snapshots recording reads are never the chip's displayed copy, so whether every pending
+	// check is held (known only from the work-item panel's read) is asked of the cache here. The
+	// facts are then as of that read: its time is later than the snapshot's, and a fact with no
+	// later time would never be written (session.PRFactsDue).
+	if at, held := heldPanelRead(pr); held {
+		f.AwaitingApproval, f.ObservedAt = true, at.UTC().Format(time.RFC3339Nano)
+	}
+	return f
+}
+
+// heldPanelRead is the panel read that found pr's pending checks all held, when the cache of pr's
+// provider has a newer one; replaced in tests like displayPR.
+var heldPanelRead = func(pr *branchpr.PR) (time.Time, bool) {
+	provider, key, ok := prLinkKey(pr)
+	if !ok {
+		return time.Time{}, false
+	}
+	repo, _, _ := strings.Cut(key, "#")
+	switch provider {
+	case "github":
+		return sessionPRs.HeldRead(repo, pr)
+	case "bitbucket":
+		return sessionBBPRs.HeldRead(repo, pr)
+	}
+	return time.Time{}, false
 }
 
 // prLinkState is the state a PR link records: the provider's state, with an open draft told apart as

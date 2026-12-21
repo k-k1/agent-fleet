@@ -173,6 +173,7 @@ func heldFacts(m Meta, provider, key string) (*PRFacts, bool) {
 // links are copied between metas by value, and an edit through the shared pointer would change
 // the other meta's facts too.
 func setLinkFacts(m *Meta, provider, key string, f PRFacts) {
+	f.AwaitingApproval = f.AwaitingApproval && f.Checks == "pending" // a wait is a kind of pending
 	if m.WorkItem != nil && sameItem(WorkItemLink{Provider: m.WorkItem.Provider, Key: m.WorkItem.Key}, provider, key) {
 		m.WorkItemFacts = &f
 		return

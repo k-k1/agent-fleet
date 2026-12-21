@@ -201,9 +201,10 @@ additive, defaulted columns (#5052).
   0119 did.
 - **`awaitingApproval`** (#6660) says every pending check is a workflow held for a maintainer's
   approval. It is sent only with `checks` `pending`, and the card words it as waiting for approval
-  rather than running, like the session row's chip. An inbox row cannot tell the two apart, so the
-  card takes the flag from the Agent read only while that read is the newest observation of the
-  checks.
+  rather than running, like the session row's chip. Only a work-item panel's read can tell the two
+  apart, so the flag comes from the Agent's facts (the cache's panel read, as of its time) or from an
+  inbox row that panel read wrote (all pending checks held), and only while that observation is the
+  newest of the checks; a later list refresh reads as running.
 
 ### 5. Observing a held PR is separate from notifying about it.
 

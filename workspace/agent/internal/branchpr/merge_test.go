@@ -192,3 +192,35 @@ func TestAFullReadSentBeforeAPanelReadStillLands(t *testing.T) {
 		t.Errorf("displayed %+v", got)
 	}
 }
+
+// What a link records of a panel read is only whether every pending check is held, and only while
+// the snapshot's own checks are pending, the read is newer and both name one head.
+func TestHeldReadAnswersOnlyForANewerHeldReadOfTheSameHead(t *testing.T) {
+	c, t0 := heldPR()
+	snap := c.entries[chipKey].pr
+	held := Read{At: t0.Add(time.Second), State: "open", Head: "ABC1234DEF", ChecksRead: true, Checks: "pending", ChecksPending: true, ChecksHeld: true}
+	if _, ok := c.HeldRead("o/r", snap); ok {
+		t.Fatal("answered with no panel read")
+	}
+	c.NoteRead("o/r", 7, held)
+	if at, ok := c.HeldRead("O/R", snap); !ok || !at.Equal(held.At) {
+		t.Fatalf("HeldRead = %v, %v, want the read's time", at, ok)
+	}
+	for name, mod := range map[string]func(*Read, *PR){
+		"running, not held":    func(r *Read, _ *PR) { r.ChecksHeld = false },
+		"another head":         func(r *Read, _ *PR) { r.Head = "fff0000" },
+		"checks not read":      func(r *Read, _ *PR) { r.ChecksRead = false },
+		"read settled":         func(r *Read, _ *PR) { r.Checks = "success" },
+		"snapshot settled":     func(_ *Read, p *PR) { p.Checks = "success" },
+		"snapshot is newer":    func(r *Read, p *PR) { p.ObservedAt = r.At.Add(time.Second) },
+		"snapshot is not open": func(_ *Read, p *PR) { p.State = "merged" },
+	} {
+		cc, _ := heldPR()
+		p, r := *cc.entries[chipKey].pr, held
+		mod(&r, &p)
+		cc.NoteRead("o/r", 7, r)
+		if _, ok := cc.HeldRead("o/r", &p); ok {
+			t.Errorf("%s: answered held", name)
+		}
+	}
+}

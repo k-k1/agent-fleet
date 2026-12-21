@@ -64,11 +64,15 @@ func sessionMirrorLinksCase(t *testing.T, st *SQL) {
 		{Provider: "GitHub", Key: "o/r#45", Role: "watching"},
 		// Each boolean column true on one link and false on another, so swapped columns show.
 		{Provider: "github", Key: "o/r#7", Role: "watching", Kind: "pull_request", Facts: PRFacts{Checks: "success", Ready: true, ObservedAt: "2026-11-02T03:04:06Z"}},
-		{Provider: "github", Key: "o/r#8", Role: "watching", Facts: PRFacts{Checks: "pending", AwaitingApproval: true, Conflict: true, ObservedAt: "2026-11-02T03:04:07Z"}},
+		{Provider: "github", Key: "o/r#8", Role: "watching", Facts: PRFacts{Checks: "pending", Conflict: true, ObservedAt: "2026-11-02T03:04:07Z"}},
 	}
 	// A NUL from the Agent, through the same read the handler uses: Postgres refuses it in TEXT,
 	// and the whole workspace's write would roll back.
 	first = append(first, SessionLinksFromJSON([]byte(`[{"provider":"jira","key":"PROJ-9","role":"watching","title":"a\u0000b"}]`))...)
+	// The wait for approval alone on its own link, so no two boolean columns share a pattern and a
+	// swapped pair of columns shows.
+	first = append(first, SessionLink{Provider: "github", Key: "o/r#10", Role: "watching",
+		Facts: PRFacts{Checks: "pending", AwaitingApproval: true, ObservedAt: "2026-11-02T03:04:08Z"}})
 	if err := st.ReplaceSessions(ctx, ws.ID, []SessionRow{
 		{Name: "s1", Kind: "claude", State: "running", CreatedAt: "2", Links: first},
 		{Name: "s2", Kind: "claude", State: "stopped", CreatedAt: "1"},
@@ -84,10 +88,10 @@ func sessionMirrorLinksCase(t *testing.T, st *SQL) {
 		t.Fatalf("list links: %v", err)
 	}
 	got := byName["s1"]
-	if len(got) != 5 || got[0].Key != "PROJ-1" || got[1].Key != "O/R#45" || got[2].Key != "o/r#7" || got[4].Title != "ab" {
-		t.Fatalf("s1 links = %+v, want PROJ-1, O/R#45, o/r#7, o/r#8, PROJ-9 (titled ab) in the Agent's order", got)
+	if len(got) != 6 || got[0].Key != "PROJ-1" || got[1].Key != "O/R#45" || got[2].Key != "o/r#7" || got[4].Title != "ab" || got[5].Key != "o/r#10" {
+		t.Fatalf("s1 links = %+v, want PROJ-1, O/R#45, o/r#7, o/r#8, PROJ-9 (titled ab), o/r#10 in the Agent's order", got)
 	}
-	if got[1] != first[1] || got[2] != first[3] || got[3] != first[4] {
+	if got[1] != first[1] || got[2] != first[3] || got[3] != first[4] || got[5] != first[6] {
 		t.Errorf("s1 PR link = %+v, want every field kept", got[1])
 	}
 	if got[0].Facts != (PRFacts{}) || got[4].Facts != (PRFacts{}) {
