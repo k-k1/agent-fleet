@@ -317,7 +317,7 @@ func claimHeldLocked(name, id string) (bool, error) {
 	return err == nil, err
 }
 
-func claimHeldDrop(name string, hp *heldPeer, reason string) bool {
+func claimHeldDrop(name string, hp *heldPeer, purge bool) bool {
 	heldClaimMu.Lock()
 	defer heldClaimMu.Unlock()
 	// An input may have crossed into dispatch since the folder was listed.
@@ -327,7 +327,7 @@ func claimHeldDrop(name string, hp *heldPeer, reason string) bool {
 	} else if !os.IsNotExist(err) {
 		return false
 	}
-	if hp.cancelPending() && reason != DropGone && reason != DropTrashed && reason != DropRecreated {
+	if hp.cancelPending() && !purge {
 		return false
 	}
 	claimed, _ := claimHeldLocked(name, hp.ID)
@@ -534,12 +534,14 @@ func finishDurableCancellation(name, path string, hp *heldPeer, reason string, l
 		if !unsent {
 			reason = heldDropOf(name, *hp, reason).Reason
 		}
-		hp.Origin = hp.origin()
+		marked := *hp
+		marked.Origin = hp.origin()
 		// Older Agents already skip a held receipt carrying a refusal.
-		hp.Unconfirmed = &UnconfirmedStart{Refusal: "cancellation_pending", CancelReason: reason}
-		if err := saveHeldPeer(path, *hp); err != nil {
+		marked.Unconfirmed = &UnconfirmedStart{Refusal: "cancellation_pending", CancelReason: reason}
+		if err := saveHeldPeer(path, marked); err != nil {
 			return err
 		}
+		*hp = marked
 	}
 	if ledger == nil {
 		return errors.New("a durable cancellation requires an input ID ledger")
@@ -568,6 +570,15 @@ func ResolveDurableStarts(name string, received func(string, UnconfirmedStart) b
 // the Drop* reasons. A peer message's drop is logged; an operator or scheduled prompt's is
 // reported (OnHeldDropped).
 func DropHeld(name, reason string) {
+	dropHeld(name, reason, false)
+}
+
+// PurgeHeld discards cancellation records once no session or trash archive can be restored.
+func PurgeHeld(name string) {
+	dropHeld(name, DropTrashed, true)
+}
+
+func dropHeld(name, reason string, purge bool) {
 	if !heldName(name) {
 		return
 	}
@@ -576,7 +587,7 @@ func DropHeld(name, reason string) {
 		if hp.steering {
 			claimed = os.Remove(heldFile(name, hp.ID)+unconfirmedSteerExt) == nil
 		} else {
-			claimed = claimHeldDrop(name, &hp, reason)
+			claimed = claimHeldDrop(name, &hp, purge)
 		}
 		if !claimed {
 			continue // handed to the runtime meanwhile: it runs, and is not reported
@@ -619,7 +630,7 @@ func DropHeldOrigin(name, kind, reason string) {
 		return
 	}
 	for _, hp := range loadHeld(name) {
-		if hp.origin() != kind || !claimHeldDrop(name, &hp, reason) {
+		if hp.origin() != kind || !claimHeldDrop(name, &hp, false) {
 			continue
 		}
 		reportDropped(heldDropOf(name, hp, reason))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -269,9 +270,9 @@ func TestPiPolicyChangeAfterSavingAnInputPreventsTheWrite(t *testing.T) {
 		t.Fatalf("dispatch = %v, attempted=%v", err, attempt.attempted)
 	}
 	h.mu.Lock()
-	requeued, requeueErr := h.q.RequeueDurableStart(head)
+	requeued, cancelled, requeueErr := h.q.RequeueDurableStart(head)
 	h.mu.Unlock()
-	if items := agents.DurableQueueItems(m.Name); requeueErr != nil || !requeued || len(items) != 1 || items[0].State != agents.EntryQueued {
+	if items := agents.DurableQueueItems(m.Name); requeueErr != nil || !requeued || cancelled || len(items) != 1 || items[0].State != agents.EntryQueued {
 		t.Fatalf("unwritten input was not preserved: %+v", items)
 	}
 }
@@ -289,7 +290,12 @@ func TestPiKeepsQueuedInputUntilItsPolicyIsConfirmed(t *testing.T) {
 	}
 	routepolicy.WaitListeners()
 	old := routepolicy.Active
-	routepolicy.Active = func() *routepolicy.Store { return store }
+	checked := make(chan struct{})
+	var once sync.Once
+	routepolicy.Active = func() *routepolicy.Store {
+		once.Do(func() { close(checked) })
+		return store
+	}
 	t.Cleanup(func() {
 		routepolicy.WaitListeners()
 		routepolicy.Active = old
@@ -299,16 +305,17 @@ func TestPiKeepsQueuedInputUntilItsPolicyIsConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForPiTurn(t, h, agents.TurnCancelled)
+	select {
+	case <-checked:
+	case <-time.After(6 * time.Second):
+		t.Fatal("Pi did not check policy confirmation for the restored input")
+	}
 	history, _ := (agentImpl{}).Transcript(m)
 	if len(history.Turns) != 0 || len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryQueued {
 		t.Fatalf("stale policy consumed the unsent input: %+v", history)
 	}
 
 	if _, err := store.Accept(policy); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Resume(m); err != nil {
 		t.Fatal(err)
 	}
 	waitForPiTurn(t, h, agents.TurnCompleted)

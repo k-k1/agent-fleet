@@ -239,6 +239,8 @@ type Store struct {
 	// holding: see State.Holding. Set by Open, cleared by releaseLocked.
 	holding bool
 	now     func() time.Time
+	// gateOpening is allocated only while a dispatcher is waiting for confirmation.
+	gateOpening chan struct{}
 }
 
 // Path is where the Agent keeps its copy, in the durable config directory.
@@ -419,6 +421,7 @@ func (s *Store) release(why string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.releaseLocked(why)
+	s.signalGateOpeningLocked()
 }
 
 // Accept takes a live answer from the CP (a pull). A strictly higher revision, the first answer
@@ -480,6 +483,7 @@ func (s *Store) take(p Policy, confirmedAt int64, live bool) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.signalGateOpeningLocked()
 	cur := s.h
 	var replace bool
 	switch {
@@ -616,6 +620,28 @@ func (s *Store) Gate() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.gateLocked()
+}
+
+// WhenGateOpens returns nil if the policy admits new work now. Otherwise it
+// returns a channel closed when confirmation permits new work again, even if
+// the confirming answer has the same revision.
+func (s *Store) WhenGateOpens() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gateLocked() == nil {
+		return nil
+	}
+	if s.gateOpening == nil {
+		s.gateOpening = make(chan struct{})
+	}
+	return s.gateOpening
+}
+
+func (s *Store) signalGateOpeningLocked() {
+	if s.gateOpening != nil && s.gateLocked() == nil {
+		close(s.gateOpening)
+		s.gateOpening = nil
+	}
 }
 
 func (s *Store) gateLocked() error {

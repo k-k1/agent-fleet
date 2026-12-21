@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,8 +11,10 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 // ledgerFixture is an isolated home with one session's leftovers of each kind a purge drops:
@@ -27,6 +30,8 @@ func ledgerFixture(t *testing.T, name, kind string) (m session.Meta, leftover st
 		const conv = "00010203-0405-4607-8809-0a0b0c0d0e0f"
 		agents.NewSidStore("agy-sid").Write(session.UUID(m.Dir, m.Name), conv)
 		leftover = filepath.Join(paths.AgentStateDir(), "agy-command-steps", conv, "4.txt")
+	} else if kind == session.KindPi {
+		leftover = filepath.Join(paths.AgentStateDir(), "pi-msgledger", name+".json")
 	}
 	if err := os.MkdirAll(filepath.Dir(leftover), 0o700); err != nil {
 		t.Fatal(err)
@@ -35,6 +40,43 @@ func ledgerFixture(t *testing.T, name, kind string) (m session.Meta, leftover st
 		t.Fatal(err)
 	}
 	return m, leftover
+}
+
+func TestPiCancellationMarkerSurvivesUntilTheLastTrashArchiveIsPurged(t *testing.T) {
+	m, ledgerPath := ledgerFixture(t, "pitrash01", session.KindPi)
+	m.Driver = session.DriverManaged
+	staging := filepath.Join(filepath.Dir(ledgerPath), fstore.StagingSubdir)
+	if err := os.WriteFile(staging, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	q := agents.NewTurnQueue(m.Name, agents.NewMsgLedger("pi-msgledger"), agents.LedgerAtTake)
+	q.PersistAllInputs()
+	id, _ := q.Accept(agents.TurnInput{
+		ClientMessageID: "cm_cancelled", Prompt: "discard this", Origin: agents.Origin{Kind: agents.OriginMember},
+	})
+	if _, err := q.Remove(id); !errors.Is(err, agents.ErrQueueStorage) {
+		t.Fatalf("fixture could not interrupt cancellation cleanup: %v", err)
+	}
+	first, last := writeSessionArchive(t, m, 0), writeSessionArchive(t, m, 1)
+	sessionx.ForgetRuntime(m)
+	agents.SweepHeld()
+	if items := agents.DurableQueueItems(m.Name); len(items) != 1 || items[0].State != agents.EntryCancelPending {
+		t.Fatalf("moving to the trash or boot cleanup lost the marker: %+v", items)
+	}
+	if _, err := purgeCleanupArchive(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	dropPurgedLedgers([]cleanupManifest{first})
+	if !agents.HeldWaiting(m.Name, id) {
+		t.Fatal("a surviving trash archive lost the cancellation marker")
+	}
+	if _, err := purgeCleanupArchive(last.ID); err != nil {
+		t.Fatal(err)
+	}
+	dropPurgedLedgers([]cleanupManifest{last})
+	if agents.HeldWaiting(m.Name, id) {
+		t.Fatal("permanent purge left the cancellation marker")
+	}
 }
 
 func writeSessionArchive(t *testing.T, m session.Meta, sec int) cleanupManifest {

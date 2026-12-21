@@ -391,6 +391,26 @@ func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
 			}
 			return
 		}
+		if opened := routepolicy.Active().WhenGateOpens(); opened != nil {
+			child := h.child
+			h.mu.Unlock()
+			lease.Release()
+			select {
+			case <-opened:
+				continue
+			case <-pumpCtx.Done():
+			case <-child.done:
+			case <-child.rpc.done:
+			}
+			h.mu.Lock()
+			if pumpCtx.Err() == nil && h.child != child && h.availableLocked() {
+				h.mu.Unlock()
+				continue
+			}
+			h.pumping = false
+			h.mu.Unlock()
+			return
+		}
 		if ref := h.routeRefusal(pumpCtx); ref != nil {
 			var revoked *piRuntime
 			if pumpCtx.Err() == nil {
@@ -426,6 +446,7 @@ type promptAttempt struct {
 	start     agents.UnconfirmedStart
 	attempted bool // The pipe write began, so delivery may have happened.
 	refused   bool
+	waitGate  bool
 }
 
 func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken) bool {
@@ -451,20 +472,11 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	failure := ""
 	switch {
 	case !attempt.attempted:
-		stopped := h.q.StopPending()
-		_, err := h.q.RequeueDurableStart(t)
+		requeued, cancelled, err := h.q.RequeueDurableStart(t)
 		if err != nil {
 			state, failure = agents.TurnFailed, err.Error()
 		}
-		if stopped {
-			advance = err == nil
-			for _, item := range agents.DurableQueueItems(h.meta.Name) {
-				if item.ID == t.ID() && item.State == agents.EntryCancelPending {
-					advance = true
-					break
-				}
-			}
-		}
+		advance = cancelled || requeued && attempt.waitGate
 	case attempt.refused:
 		attempt.start.Refusal = "prompt_declined"
 		h.q.RefuseDurableStart(t, &attempt.start)
@@ -510,6 +522,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 		return agents.TurnFailed
 	}
 	if !attempted {
+		attempt.waitGate = errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded)
 		if revoked || routepolicy.Cancelled(ctx) || errors.Is(err, routepolicy.ErrCancelled) {
 			stopRevoked(child)
 		}
@@ -591,12 +604,15 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
-	if out.Err != nil && h.stopPump != nil {
+	if out.PauseQueue && h.stopPump != nil {
 		h.stopPump()
 	}
 	switch out.Head {
 	case agents.HeadCancelled:
 		h.setState(agents.TurnCancelled)
+		if !out.PauseQueue {
+			h.startPumpLocked()
+		}
 	case agents.HeadStopNow, agents.HeadStopPending:
 		h.setState(agents.TurnInterrupting)
 		if h.cancel != nil {

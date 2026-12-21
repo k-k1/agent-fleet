@@ -216,6 +216,11 @@ for the same account too. [OpenAI's registration model](https://developers.opena
 The Managed Gemini candidate is available only in a test Workspace whose Agent starts with
 `AF_PI_GEMINI_PREVIEW=1`. The live turn, ledger and no-key check in #6763 gate public availability.
 
+Before rolling a preview Workspace back to an Agent without durable Pi cancellation, quiesce
+Pi and finish its pending removals on the current Agent, including any held by a restorable trash
+entry. Resolve those by restoring the session and retrying removal. Keep the current Agent if
+storage is still preventing cleanup. Start the older Agent with `AF_PI_GEMINI_PREVIEW` unset.
+
 **The model belongs to the route.** `RouteModelOwner` checks `<provider>/<id>`: `openai/…` for the two OpenAI
 routes, `google/…` for the Gemini API candidate, `amazon-bedrock/…` for Bedrock and `anthropic/…` for
 `anthropic-api`. `set_model` across providers is refused

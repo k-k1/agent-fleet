@@ -212,6 +212,11 @@ Pi の会話ファイルは別のディレクトリに保ち、子プロセス�
 マネージドの Gemini 候補は、Agent の起動時に `AF_PI_GEMINI_PREVIEW=1` を指定した検証用 Workspace で利用できる。
 一般公開の前に、実リクエストの応答と台帳への記録、キーがないときの拒否を #6763 で確認する。
 
+Pi の永続的な入力取り消しに対応していない Agent へ検証用 Workspace を戻す前に、Pi を停止し、
+現行 Agent で削除待ちの入力を処理する。ゴミ箱にあるセッションは復元して削除を再試行する。
+ストレージ障害で処理を終えられない場合は、現行 Agent を使用する。
+旧版の Agent は `AF_PI_GEMINI_PREVIEW` を設定せずに起動する。
+
 **モデルはルートに属する。** `RouteModelOwner` は `<provider>/<id>` を検査する: 2 つの OpenAI のルートは `openai/…`、
 Gemini API の候補は `google/…`、Bedrock は `amazon-bedrock/…`、`anthropic-api` は `anthropic/…`。
 プロバイダをまたぐ `set_model` は拒否する
