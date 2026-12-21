@@ -2,7 +2,7 @@
 
 English | [日本語](0154-microsoft-teams.ja.md)
 
-- Status: **proposed** (2026-12-21)
+- Status: **accepted** (proposed 2026-12-21, accepted 2026-12-22). Not built yet
 - Follow-ups: #6766
 - Related: [0061](0061-work-item-inbox.md) (the Control Plane holds no member token) /
   [0052](0052-tenant-git-oauth.md) (the tenant's own OAuth app) /

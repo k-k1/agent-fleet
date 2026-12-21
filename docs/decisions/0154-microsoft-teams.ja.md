@@ -2,7 +2,7 @@
 
 [English](0154-microsoft-teams.md) | 日本語
 
-- 状態: **提案中**（2026-12-21）
+- 状態: **採択済み**（2026-12-21 に提案、2026-12-22 に採択）。実装はこれから
 - Follow-ups: #6766
 - 関連: [0061](0061-work-item-inbox.ja.md)（Control Plane はメンバーのトークンを持たない） /
   [0052](0052-tenant-git-oauth.ja.md)（テナント自身の OAuth アプリ） /
