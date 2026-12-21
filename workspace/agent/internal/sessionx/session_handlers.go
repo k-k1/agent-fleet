@@ -1352,7 +1352,8 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stampLaunchRoot(&meta) // the process is up; the meta written is the one that names its root
-	if err := persistLaunchedMeta(meta, session.WriteMetaChecked); err != nil { // discards the launch state too
+	// A failed write discards the launch state too (persistLaunchedMeta).
+	if err := persistLaunchedMeta(meta, session.WriteMetaChecked); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return
 	}
