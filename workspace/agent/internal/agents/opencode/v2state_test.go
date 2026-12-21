@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -869,37 +869,54 @@ func TestV2TurnWithUnreadableOutcomeIsUnknown(t *testing.T) {
 // The session list polls state for every slot in turn: a daemon that hangs on one endpoint must
 // cost the whole list one timeout, not one per slot.
 func TestV2HungDaemonCostsOneTimeoutNotOnePerSlot(t *testing.T) {
-	d := newV2Daemon(t)
-	d.addSession(t, "ses_a", "", "1000", "")
-	inner := d.f.srv.Config.Handler
-	var hits atomic.Int32 // requests that reached the hung endpoint
-	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/active") {
-			hits.Add(1)
-			// Hang until the client gives up; the cap only bounds a broken client.
-			select {
-			case <-r.Context().Done():
-			case <-time.After(5 * time.Second):
+	const addr = "http://hung-daemon.invalid"
+	m := v2Meta(t, "ses_a")
+	t.Cleanup(func() {
+		v2Down.mu.Lock()
+		delete(v2Down.until, addr)
+		v2Down.mu.Unlock()
+		v2ActiveCache.mu.Lock()
+		if v2ActiveCache.addr == addr {
+			v2ActiveCache.addr = ""
+		}
+		v2ActiveCache.mu.Unlock()
+	})
+	synctest.Test(t, func(t *testing.T) {
+		var lookups, active int
+		client := &http.Client{Transport: v2TestTransport(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/api/session/ses_a":
+				lookups++
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":{"id":"ses_a"}}`)),
+				}, nil
+			case "/api/session/active":
+				active++
+				// Virtual time advances to the deadline only once this request blocks.
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			default:
+				return nil, fmt.Errorf("unexpected request to %s", r.URL.Path)
+			}
+		})}
+		useTarget(t, apiTarget{Addr: addr, Client: client})
+		for i := 0; i < 5; i++ {
+			if got := LiveState(m); got != "" {
+				t.Fatalf("read %d from hung daemon = %q, want unknown", i+1, got)
 			}
 		}
-		inner.ServeHTTP(w, r)
-	})
-	pt, pd := v2StateTimeout, v2DownFor
-	// Generous on purpose: the timeout also covers the session lookup that precedes /active, and a
-	// stall longer than it on a loaded runner would mark the daemon down before /active is reached.
-	v2StateTimeout, v2DownFor = 500*time.Millisecond, time.Minute
-	t.Cleanup(func() { v2StateTimeout, v2DownFor = pt, pd })
-	m := v2Meta(t, "ses_a")
-	// Count requests instead of elapsed time: the first read pays the timeout and marks the daemon
-	// down, the other four must not reach it. Wall clock would depend on the host's speed.
-	for i := 0; i < 5; i++ {
-		if got := LiveState(m); got != "" {
-			t.Fatalf("hung daemon read %q, want unknown", got)
+		// Count lookups too: the active cache alone could suppress subsequent /active requests.
+		if lookups != 1 || active != 1 {
+			t.Fatalf("over 5 reads, got %d session lookups and %d active requests, want one of each", lookups, active)
 		}
-	}
-	if n := hits.Load(); n != 1 {
-		t.Fatalf("%d requests reached the hung endpoint over 5 reads, want 1: each reader paid the timeout", n)
-	}
+	})
+}
+
+type v2TestTransport func(*http.Request) (*http.Response, error)
+
+func (f v2TestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }
 
 // Failed outcome reads are counted on their own: a next execution that keeps the session running
