@@ -1,10 +1,10 @@
-# 0154. Microsoft Teams: a built-in MCP server that acts as the member, and posts only what the member confirmed
+# 0154. Microsoft Teams: a built-in MCP server whose Graph calls, tokens and confirmed posts stay in the Control Plane
 
 English | [日本語](0154-microsoft-teams.ja.md)
 
 - Status: **proposed** (2026-12-21)
 - Follow-ups: #6766
-- Related: [0061](0061-work-item-inbox.md) (the member's token lives in their workspace) /
+- Related: [0061](0061-work-item-inbox.md) (the rule this departs from: the Control Plane holds no member token) /
   [0052](0052-tenant-git-oauth.md) (the tenant's own OAuth app) /
   [0031](0031-mcp-registry.md) (built-in servers in the registry) /
   [0113](0113-member-origin-mark.md) (proof that a request came from the member) /
@@ -42,8 +42,11 @@ What Agent Fleet already has:
 - **A member sign-in through the tenant's own app.** For Jira the Control Plane holds the client secret
   and the callback, and the member's tokens live in their workspace.
 - **A confirmation only a person can give.** ADR 0146's card is answered through a route that accepts
-  only a request the Control Plane signed for the member. Its held-call list is in the Agent process,
-  and today only the HTTP relay files calls in it.
+  only a request the Control Plane signed for the member. Its held-call list is in the Agent process.
+
+A credential in the workspace store is not out of a session's reach. Sessions run as the Agent's user
+and can read `AF_SECRET_KEY`, so a process in the workspace can open the store. With a Teams token in
+it, such a process could post as the member without any confirmation.
 
 Work IQ, Microsoft's remote MCP server, names `https://login.microsoftonline.com/organizations/v2.0`
 as its authorization server, whose metadata states the issuer
@@ -52,11 +55,12 @@ as its authorization server, whose metadata states the issuer
 
 ## Decision
 
-### 1. A built-in server, `mcp-run teams`
+### 1. A built-in server, `mcp-run teams`, that holds nothing
 
 Teams is a built-in like Zabbix: a stdio MCP server inside `workspace-agent`, listed in the registry
-and given to sessions and the assistant of a member who connected it. The model does the summarising;
-the server only fetches and posts.
+and given to sessions and the assistant of a member who connected it. Unlike Zabbix it has no
+credential and does not call the service. It asks the Agent, and the Agent asks the Control Plane, which
+calls Graph. The model does the summarising.
 
 ### 2. Channel threads only
 
@@ -84,51 +88,75 @@ directory id added, and sign-in goes to that directory's endpoint and not to `co
 optional scope group, off by default. Without it `ChannelMessage.Send` is not requested and the post
 tools are not listed.
 
-### 4. The member signs in, and the token stays in their workspace
+### 4. The Control Plane keeps the member's grant and makes the Graph calls
 
-The flow is Jira's: the Control Plane starts it, owns the callback, exchanges the code and hands the
-tokens to the Agent without storing them. The Agent renews them through the Control Plane, which adds
-the client secret. Graph applies the member's own access to teams and channels; Agent Fleet adds no
-access of its own. Disconnecting deletes the stored tokens and does not withdraw the consent in Entra,
-which the guide says.
+The member signs in from Settings, and the Control Plane exchanges the code. It keeps the refresh token
+in its database, sealed with the tenant key like the app's client secret, one row per membership.
+Neither token is ever sent to the workspace, the browser or a log.
 
-### 5. The Agent posts, after the member confirms
+This departs from 0052, 0061 and 0119, where a member's token lives in their workspace. The reason is
+decision 5: a confirmation is worth only as much as the difficulty of posting without it. The departure
+is for Teams alone. The rest of the rule stands: message text passes through the Control Plane's memory
+and is never stored or logged there.
 
-`mcp-run teams` cannot post. It hands the call to the Agent process, which:
+- The workspace reaches a fixed set of operations, those of decision 2, with a per-membership token of
+  their own (`/internal/teams/...`). It cannot name a Graph path. The Control Plane builds each URL from
+  validated ids and follows only next-page links on Graph's own origin.
+- Graph applies the member's own access to teams and channels.
+- Disconnecting deletes the row and so ends access at once. So does removing the member or the tenant's
+  app. The consent in Entra remains, which the guide says.
+- A deployment without a master key stores sealed columns in plaintext, so Teams cannot be connected
+  there.
+
+### 5. The Control Plane posts, after the member confirms in the Console
+
+A post tool creates a request in the Control Plane and waits for its outcome. The Control Plane:
 
 1. reads the names of the team and the channel, and the root message for a reply, from Graph itself,
    never from the call's arguments;
-2. holds the call in ADR 0146's list, and the Console shows the destination and the exact text;
+2. holds the request in memory, and the Console shows the destination and the exact text, read from the
+   Control Plane and not from the Agent;
 3. on approval, sends that same text once.
 
-- A decline, a closed card, the time limit, or a CLI that gave up before the approval posts nothing.
-- There is no "always allow". Every post is confirmed, in every permission mode.
-- The Agent, not the CLI, asks for the confirmation, so it does not depend on the CLI supporting
-  elicitation. Codex did not when ADR 0146 measured it.
+- **Only the member's Console sign-in can approve,** for the same membership, with the same-origin check
+  of other Console writes. A workspace token, a personal access token and the `/mcp` connection cannot.
+- The workspace can create, poll and cancel a request. It has no operation that approves or sends.
+- A decline, a closed card, the time limit, a waiting call that went away, or a Control Plane restart
+  before the approval posts nothing.
+- There is no "always allow". Every post is confirmed, in every permission mode and for every agent
+  kind, because the CLI takes no part in it.
+- The wait is a poll and not one long request, so it does not depend on an ingress timeout. The time
+  limit must fit each CLI's own tool-call limit. Codex cuts a call at 300 s unless its definition says
+  otherwise; the other kinds are measured when this part is built.
 - Text is sent as plain text, without mentions or attachments.
 - A send whose outcome is unknown is not repeated. The result says the message may have been posted and
   tells the agent to read the thread first.
-- The time limit must fit each CLI's own tool-call limit. Codex cuts a call at 300 s unless its
-  definition says otherwise; the other kinds are measured when this part is built.
+- The number of requests waiting per member is bounded, so a session cannot bury the member in cards.
 
 ### 6. The audit names the act, not the text
 
-A confirmation writes ADR 0146's audit row: who, the server, the tool, the choice, and the session when
-the Agent could verify it. For Teams it also carries the team and channel ids and, once posted, the
-message id. It never carries message text. Reads are not audited one by one, like the other built-ins.
+The Control Plane writes a row for each answer and for its outcome: who, the tool, the team and channel
+ids, the choice, and the message id once posted. It performs the send itself, so no post it makes lacks a
+row. The session is recorded as reported by the workspace, not as proven. The row never carries message
+text. Reads are not audited one by one, like the other built-ins.
 
-### 7. The egress allowlist is not widened by default
+### 7. The Control Plane needs Microsoft's hosts, the workspace does not
 
-The workspace needs `graph.microsoft.com`. That host also accepts file uploads, and the default list
-leaves general upload endpoints to the administrator. The connection names the host when the egress
-gateway refuses it. The token exchange runs in the Control Plane, so the workspace does not need
-`login.microsoftonline.com`.
+The Control Plane reaches `login.microsoftonline.com` and `graph.microsoft.com`. Nothing is added to the
+workspace's allowlist, and `graph.microsoft.com`, which also accepts file uploads, stays closed to
+sessions. Teams is therefore a way out of the workspace that the egress gateway does not see. The tenant
+administrator opens it by registering the app, and what leaves through it is a confirmed post.
 
 ## Limits this accepts
 
-- **The confirmation guards the tool, not the token.** A session runs as the same user as the Agent, so
-  a process that took the token out of the store could call Graph without the card. An administrator who
-  cannot accept that leaves posting off, and then no token can post through `ChannelMessage.Send`.
+- **The Control Plane gathers grants.** Someone who takes both its database and its master key gets the
+  Teams access of every connected member, for as long as Entra honours the refresh tokens. A tenant that
+  leaves posting off limits that to reading channels.
+- **Reading needs no confirmation.** Any process in the member's workspace can read, through the fixed
+  operations, the channels the member can read. It can do so only while the connection exists, and it
+  cannot take the token away.
+- **The approval is as strong as the member's Console sign-in.** Someone who controls that browser
+  session can approve.
 - **What a thread says is untrusted input.** A message can carry instructions aimed at the agent. The
   confirmation covers posts to Teams, not what the agent does elsewhere with what it read.
 - **Session transcripts keep what was read.** The same question is open for Google Workspace (#5177).
@@ -140,6 +168,15 @@ gateway refuses it. The token exchange runs in the Control Plane, so the workspa
 - **A hosted Teams MCP from a third party.** The organisation's messages would pass through another
   company.
 - **A separately operated MCP server.** It adds a service to run and a second place that holds tokens.
+- **The token in the workspace, as for Jira.** This was the first draft. The confirmation would guard the
+  tool only: a process that opened the store could call Graph itself.
+- **A read-only token in the workspace and posting in the Control Plane.** Entra's documentation does not
+  say that a token requested with fewer scopes carries only those, so it would take two app
+  registrations and two sign-ins to be sure.
+- **The refresh token in the workspace, sealed under a key only the Control Plane has.** The Control
+  Plane would then hold no grant at rest. But one grant would live in two places, so disconnecting, key
+  rotation and a wiped home would each need their own handling, to help only when the database and the
+  key leak and the workspaces do not.
 - **An Entra app owned by Agent Fleet.** One consent and one publisher identity for every customer's
   messages, as rejected for Google in ADR 0146.
 - **Application permissions or a bot.** A bot would post as itself and needs a public endpoint. It is
@@ -149,10 +186,12 @@ gateway refuses it. The token exchange runs in the Control Plane, so the workspa
 
 ## Consequences
 
-- **Control Plane:** a fourth provider in the tenant's OAuth apps, a migration for the directory id, the
-  sign-in, callback and renewal routes, and the added audit fields.
-- **Agent:** the connection, the Graph client, the stdio server, and a second way into the held-call
-  list. Today that path is written for the relay's HTTP calls.
+- **Control Plane:** a fourth provider in the tenant's OAuth apps, a migration for the directory id and
+  the members' grants (included in key rotation), the sign-in, the Graph client, the held posts, and the
+  audit rows. The held posts live in one process, so an answer that reaches another replica finds
+  nothing and posts nothing. The shipped deployments run one.
+- **Agent:** the stdio server and a relay for the fixed operations. A workspace started before the
+  upgrade has no token for them until it is restarted.
 - **Console:** the tenant's app form, the member's connection, and a card that shows a destination and a
   message rather than a table of arguments.
 - **Verification:** development runs against a fake Graph server. The live check needs a Microsoft 365
