@@ -350,6 +350,9 @@ func testChatGPTStorageRecovery(t *testing.T, missingTarget bool) {
 		t.Fatalf("a temporary read failure should not stop a session: %v", ref)
 	}
 	if missingTarget {
+		if err := clearPiLogin(nil); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("disconnect did not preserve the active pointer: %v", err)
+		}
 		if err := os.Rename(parked, dir); err != nil {
 			t.Fatal(err)
 		}

@@ -63,7 +63,7 @@ func clearPiLoginWith(admit func() bool, remove func(string) error) error {
 	defer loginStore.Unlock()
 	root := loginRoot()
 	dir, err := activePiRegistrationDir(root)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil && (dir != "" || !errors.Is(err, os.ErrNotExist)) {
 		return err
 	}
 	// RemoveLogin can wait for its durable marker before calling here.
