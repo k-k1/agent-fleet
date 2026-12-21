@@ -133,6 +133,9 @@ func TestClaudeConnectorSignInBlocksFreeText(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "connector_sign_in_pending") || f.typed() || f.entered() {
 		t.Fatalf("sent behind a sign-in menu: %d %s, tmux %q", rec.Code, rec.Body.String(), f.logged())
 	}
+	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); !errors.Is(err, errInjectDecisionPending) || f.typed() || f.entered() {
+		t.Fatalf("notice behind a sign-in menu: %v, tmux %q", err, f.logged())
+	}
 	// A dismissed menu in scrollback followed by the composer must not block the next send.
 	f.setFrame(connectorSignInFrame + "────────────────────────────────────────\n❯ \n────────────────────────────────────────\n")
 	if state, _ := sessionTerminalState(name); state != "" {

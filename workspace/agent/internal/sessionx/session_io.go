@@ -929,6 +929,9 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	if !boot.waited {
 		st = guardBlocker(name)
 	}
+	if st == "" && meta.Kind == session.KindClaude && claudeConnectorSignInOnPane(pane) {
+		st = claude.ConnectorSignInState
+	}
 	if plan == "" {
 		plan = pendingPlanOf(name)
 	}
@@ -1770,18 +1773,9 @@ var promptFreeStates = map[string]bool{"idle": true, "working": true}
 func promptBlocker(name string) string {
 	blocked := storedPromptBlocker(name)
 	if blocked == "plan" && planDialogDismissed(name) {
-		blocked = ""
+		return ""
 	}
-	if blocked != "" {
-		return blocked
-	}
-	if m, ok := session.ReadMeta(name); ok && m.Kind == session.KindClaude && m.DriverKind() != session.DriverManaged {
-		pane := tmuxx.SessionPaneID(session.TmuxName(name))
-		if claudeConnectorSignInOnPane(pane) {
-			return claude.ConnectorSignInState
-		}
-	}
-	return ""
+	return blocked
 }
 
 // storedPromptBlocker reads the underlying interaction state. The before-Enter
