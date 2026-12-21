@@ -14,6 +14,13 @@
 //     and Vite merges the stylesheet, so the chunk and the CSS asset name nothing),
 //   - emitted assets' `originalFileNames` (fonts referenced from CSS), which are relative to the
 //     project root and must be resolved before they name a package directory.
+// Two more places, because Vite hides a package from all three:
+//   - a `?worker` entry is bundled by a separate worker build, and the main build re-emits it as an
+//     asset that names no module. The worker build runs `worker.plugins`, so the plugin has a second
+//     half (`workerPlugin()`) that reports the worker build's packages to the main one; vite.config.js
+//     wires it, so a new `?worker` import needs nothing else.
+//   - a font or image under `assetsInlineLimit` (4 kB) is inlined into the CSS as a data URI and is
+//     neither a module nor an asset, so the `url()` references of the stylesheets are read too.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -33,6 +40,9 @@ const PERMITTED = new Set([
   "isc",
   "mit",
   "mit-0",
+  // Decided on #6679 / #6704: the SIL Open Font License covers the Liberation Sans files served for
+  // PDFs without embedded fonts. It lets the fonts be bundled and redistributed unmodified.
+  "ofl-1.1",
   "python-2.0",
   "unicode-3.0",
   "unlicense",
@@ -299,14 +309,6 @@ export function headerNotices(dir, pkg) {
   return out.slice(0, 3);
 }
 
-export const looksLikeMit = (text) => {
-  const t = text.replace(/\s+/g, " ");
-  return (
-    /permission is hereby granted, free of charge, to any person obtaining a copy/i.test(t) &&
-    /the software is provided ["']as is["']/i.test(t)
-  );
-};
-
 const MIT_BODY =
   'permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "software"), to deal in the software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software, and to permit persons to whom the software is furnished to do so, subject to the following conditions: the above copyright notice and this permission notice shall be included in all copies or substantial portions of the software. the software is provided "as is", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and noninfringement. in no event shall the authors or copyright holders be liable for any claim, damages or other liability, whether in an action of contract, tort or otherwise, arising from, out of or in connection with the software or the use or other dealings in the software.';
 const squashText = (t) => t.replace(/["'`\u2018\u2019\u201c\u201d]/g, "").replace(/\s+/g, " ").toLowerCase();
@@ -397,9 +399,11 @@ export function readPackages(dirs, components = []) {
     let notice = [...new Set(entries.flatMap((e) => e.notice))];
     if (notice.length === 0) notice = headerNotices(dir, pkg);
     notice = [...new Set([...notice, ...noticeFiles.flatMap((e) => e.notice)])];
-    // A package with no `license` field but an unmistakable MIT file: say MIT rather than make a
-    // person re-derive it. Anything less clear stays UNKNOWN and is listed for review.
-    if (!license && files.some((f) => isExactMit(f.text))) license = "MIT";
+    // A package with no `license` field whose every licence file is exactly the standard MIT text:
+    // say MIT rather than make a person re-derive it. One file with other terms next to an MIT one
+    // (a dual licence, an added condition) would be misnamed by "any", so the package stays UNKNOWN
+    // and all its files are listed for review, as does anything less clear.
+    if (!license && files.length > 0 && files.every((f) => isExactMit(f.text))) license = "MIT";
     if (notice.length === 0 && authorOf(pkg)) notice = [`by ${authorOf(pkg)} (as named in package.json)`];
     out.set(`${pkg.name}@${pkg.version}`, {
       name: pkg.name,
@@ -530,38 +534,116 @@ const isStylesheet = (id) => {
   return /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)$/i.test(file) && !/(?:^|&)(?:inline|raw|url)(?:&|=|$)/.test(query);
 };
 
+/** A stylesheet whose `url()` references Vite resolves (not `?raw` / `?url`, which keep the text or the path as it is). */
+const resolvesUrls = (id) => {
+  const [file, query = ""] = id.split("?");
+  return /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)$/i.test(file) && !/(?:^|&)(?:raw|url)(?:&|=|$)/.test(query);
+};
+
+const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
+const CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s][^)]*?))\s*\)/gi;
+
+/**
+ * The files under `node_modules` that a stylesheet's `url()` references name, as absolute paths.
+ * Read from the source file, because by the time the bundle exists a small font is a data URI.
+ * References that are not files on disk (`data:`, `http(s):`, `#fragment`, a public-dir path that
+ * does not exist) name nothing; a query or fragment (`f.woff2?v=1#x`) is not part of the path.
+ */
+export function stylesheetPackageFiles(id, root) {
+  const file = id.split("?")[0];
+  let css;
+  try {
+    css = fs.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const m of css.replace(CSS_COMMENT, "").matchAll(CSS_URL)) {
+    const ref = (m[1] ?? m[2] ?? m[3] ?? "").trim().split(/[?#]/)[0];
+    if (ref === "" || /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith("//")) continue;
+    // Vite resolves a root-absolute reference against the project root.
+    const abs = ref.startsWith("/") ? path.join(root, ref) : path.resolve(path.dirname(file), ref);
+    if (!packageDirOf(abs)) continue;
+    try {
+      if (fs.statSync(abs).isFile()) out.push(abs);
+    } catch {
+      /* not a file on disk: Vite leaves such a reference alone, and so does the notice */
+    }
+  }
+  return out;
+}
+
 /**
  * @param {{components?: Parameters<typeof readPackages>[1]}} [opts] `components`: parts of a package
  *   that the build copies into dist/ outside the bundle graph, with their own licence file.
+ * @returns a Vite plugin with an extra `workerPlugin()`: put it in `worker.plugins` (a function there,
+ *   `() => [licenses.workerPlugin()]`) so the packages only a `?worker` entry imports are listed too.
  */
 export function afThirdPartyLicenses(opts = {}) {
   let root = process.cwd();
-  return {
-    name: "af-third-party-licenses",
+  // The main build starts from an empty set on every generateBundle, so a rebuild of the same plugin
+  // instance (`vite build --watch`) drops a package that was removed. A worker build's packages
+  // arrive earlier, while the main build transforms the `?worker` import, and are kept per worker
+  // entry: Vite reuses a cached worker bundle without running its plugins, so clearing them on every
+  // main rebuild would lose the packages of a worker that did not change, and a changed worker
+  // replaces its own set instead of adding to it. A worker whose import is removed while watching
+  // keeps its entry until the watcher restarts: its packages stay listed (never dropped), because a
+  // `new Worker(new URL(...))` worker is not a module id of the main build, so nothing here can tell
+  // a removed worker from one that is merely cached.
+  const workers = new Map();
+  const collect = (ctx, bundle, dirs) => {
+    const add = (file) => {
+      const d = packageDirOf(file);
+      if (d) dirs.add(d);
+    };
+    for (const item of Object.values(bundle)) {
+      if (item.type === "chunk") {
+        for (const [id, mod] of Object.entries(item.modules ?? {})) {
+          if (id.startsWith("\0") || mod.renderedLength <= 0) continue;
+          add(id);
+          // A used `?inline` stylesheet is a JS string; its url()s were inlined into it.
+          if (resolvesUrls(id)) for (const f of stylesheetPackageFiles(id, root)) add(f);
+        }
+      } else {
+        // Relative to the project root; a bare "node_modules/x/y" does not match "/node_modules/".
+        for (const f of item.originalFileNames ?? []) add(path.resolve(root, f));
+      }
+    }
+    for (const id of ctx.getModuleIds()) {
+      if (id.startsWith("\0") || !isStylesheet(id)) continue;
+      add(id);
+      for (const f of stylesheetPackageFiles(id, root)) add(f);
+    }
+  };
+  const track = {
     apply: "build",
     configResolved(config) {
       root = config.root;
     },
-    generateBundle(_options, bundle) {
-      const dirs = new Set();
-      const add = (file) => {
-        const d = packageDirOf(file);
-        if (d) dirs.add(d);
+  };
+  return {
+    name: "af-third-party-licenses",
+    ...track,
+    /** The half for `worker.plugins`: reports a worker build's packages, writes nothing. */
+    workerPlugin() {
+      return {
+        name: "af-third-party-licenses:worker",
+        ...track,
+        generateBundle(_options, bundle) {
+          const dirs = new Set();
+          collect(this, bundle, dirs);
+          const entry = Object.values(bundle).find((c) => c.type === "chunk" && c.isEntry);
+          if (entry?.facadeModuleId) workers.set(entry.facadeModuleId, dirs);
+        },
       };
-      for (const item of Object.values(bundle)) {
-        if (item.type === "chunk") {
-          for (const [id, mod] of Object.entries(item.modules ?? {})) {
-            if (!id.startsWith("\0") && mod.renderedLength > 0) add(id);
-          }
-        } else {
-          // Relative to the project root; a bare "node_modules/x/y" does not match "/node_modules/".
-          for (const f of item.originalFileNames ?? []) add(path.resolve(root, f));
-        }
+    },
+    generateBundle(_options, bundle) {
+      const dirs = new Set([...workers.values()].flatMap((w) => [...w]));
+      collect(this, bundle, dirs);
+      for (const c of opts.components ?? []) {
+        const d = packageDirOf(c.packageDir);
+        if (d) dirs.add(d);
       }
-      for (const id of this.getModuleIds()) {
-        if (!id.startsWith("\0") && isStylesheet(id)) add(id);
-      }
-      for (const c of opts.components ?? []) add(c.packageDir);
 
       const packages = readPackages(dirs, opts.components);
       const { forbidden, review, noText } = judge(packages);

@@ -819,6 +819,8 @@ export const sessions = {
     "{name} への最初の指示は送られませんでした。Copilot がサインインできていないか、モデル一覧を取得できません。GitHub 接続と Copilot のプランを確認し、セッションを停止して再開してから、もう一度指示を送ってください。",
   "start.initial_prompt_left_in_box":
     "{name} への最初の指示は送信されておらず、端末の入力欄に残っている可能性があります。端末で確認して、送信するか消してください。",
+  "start.initial_prompt_left_model_load_failed":
+    "{name} への最初の指示は送信されておらず、Copilot がモデル一覧を取得できないため、端末の入力欄に残っている可能性があります。GitHub 接続と Copilot のプランを確認してから、端末で送信するか消してください。",
   "start.initial_prompt_failed": "{name} への最初の指示は送られませんでした。もう一度指示を送ってください。",
   "start.claude_expired": "このワークスペースの Claude のログインが期限切れのため、今送った指示ではターンが始まりません。起動してペインで /login を実行することもできます。または ",
   "start.ssm_search_ph": "ホスト名・インスタンス ID で検索…",

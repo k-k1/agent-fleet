@@ -18,7 +18,7 @@ import { useHandoffProposals, type Proposal as HandoffProposalT } from "../Hando
 import type { ForkAtTarget } from "../ForkAtModal.tsx";
 import { emptyDiscardNotices, queueEntries, visibleDiscards, type DiscardNoticeState } from "../stopQueue.ts";
 import type { SessionFile } from "../sessionFiles.ts";
-import type { PendingApproval, Question, TaskItem, Turn } from "../transcript/types.ts";
+import type { PendingApproval, Question, TaskItem, Turn, TurnChange } from "../transcript/types.ts";
 import { sendEchoKey, updateSendEchoes, useSendEchoes, type SendEcho } from "./sendEcho.ts";
 import type { RetryNote } from "./retryNote.ts";
 import type { CloudRun } from "../../cloudruns/cloudRunsModel.ts";
@@ -60,7 +60,7 @@ export function useMirrorState({
   const [handoffs, setHandoffs] = useHandoffProposals(session);
   const updateHandoff = (id: string, next: HandoffProposalT | null) =>
     setHandoffs(next ? handoffs.map((h) => (h.id === id ? next : h)) : handoffs.filter((h) => h.id !== id));
-  const [termState, setTermState] = useState(""); // terminal-only state: "resume" | "compacting" | "update" | ""
+  const [termState, setTermState] = useState(""); // State detected from the live terminal.
   // Compaction progress (parsed from the pane) so the "compacting" block shows a bar, not just a spinner.
   const [compactProg, setCompactProg] = useState<{ pct: number; elapsed?: string } | null>(null);
   // A provider error the agent is retrying (or gave up on): shown as a band above the transcript.
@@ -98,6 +98,9 @@ export function useMirrorState({
   // transcript and delivered on this same poll — deriving it from `turns` would count
   // only the window the mirror happens to hold and grow as the reader scrolls up.
   const [files, setFiles] = useState<SessionFile[]>([]);
+  // What each turn changed without naming it (nextTurnChanges), next to `files`, which has the
+  // same changes folded over the session.
+  const [turnChanges, setTurnChanges] = useState<TurnChange[]>([]);
   // Prompts claude reports queued into the RUNNING turn (queue-operation events) — sent
   // mid-run from this composer or typed in the raw terminal, not yet injected. Matching
   // echoes get a "queued" badge; the rest render as synthetic queued bubbles.
@@ -255,7 +258,7 @@ export function useMirrorState({
     applyEchoes, loaded, setLoaded, handoffs, setHandoffs, updateHandoff, termState, setTermState,
     compactProg, setCompactProg, retry, setRetry, status, setStatus, bgBusy, setBgBusy, bgBusyReason, setBgBusyReason,
     bgShells, setBgShells, bgStopping, setBgStopping, watches, setWatches, watchEnding, setWatchEnding,
-    finalizing, setFinalizing, finalizingRef, wasWorkingRef, busy, turnBusy, tasks, setTasks, files, setFiles,
+    finalizing, setFinalizing, finalizingRef, wasWorkingRef, busy, turnBusy, tasks, setTasks, files, setFiles, turnChanges, setTurnChanges,
     queuedPrompts, setQueuedPrompts, queuedItems, setQueuedItems, discards, setDiscards, discardNotices,
     setDiscardNotices, pendingPeers, setPendingPeers, cloudRuns, setCloudRuns, queueOpsRef, queueShown, queuedCount, discardView,
     alive, setAlive, dirGone, pending, setPending, pendingText, setPendingText, liveMode, liveOn, liveOnRef,

@@ -190,8 +190,12 @@ func TestInitialPromptNoPaneGiveUpCarriesReasonAndClears(t *testing.T) {
 		t.Errorf("list wire reason = %q, want it carried", got)
 	}
 
-	// A resend with a pane now present moves failed back to pending, which drops the reason; the
-	// delivery then ends in a state other than failed, so a surviving reason is the old one.
+	// A resend with a pane now present moves failed back to pending, which drops the reason and
+	// its detail; the delivery then ends in a state other than failed, so a survivor is the old one.
+	UpdateSessionMeta(name, func(m *session.Meta) bool {
+		m.InitialPromptReason, m.InitialPromptDetail = "prompt_left_in_box", session.InitialPromptDetailModelLoadFailed
+		return true
+	})
 	if err := os.WriteFile(up, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -200,8 +204,9 @@ func TestInitialPromptNoPaneGiveUpCarriesReasonAndClears(t *testing.T) {
 	}
 	WaitInitialDeliveries()
 	m, _ = session.ReadMeta(name)
-	if m.InitialPromptState == session.InitialPromptFailed || m.InitialPromptReason != "" {
-		t.Errorf("after the resend state/reason = %q/%q, want a settled non-failed state with no reason", m.InitialPromptState, m.InitialPromptReason)
+	if m.InitialPromptState == session.InitialPromptFailed || m.InitialPromptReason != "" || m.InitialPromptDetail != "" {
+		t.Errorf("after the resend state/reason/detail = %q/%q/%q, want a settled non-failed state with neither",
+			m.InitialPromptState, m.InitialPromptReason, m.InitialPromptDetail)
 	}
 }
 
@@ -209,12 +214,14 @@ func TestInitialPromptNoPaneGiveUpCarriesReasonAndClears(t *testing.T) {
 func TestRecoverPendingInitialPromptsDropsReason(t *testing.T) {
 	isolateAgentState(t)
 	session.WriteMeta(session.Meta{Name: "recover_reason", Dir: t.TempDir(), Kind: session.KindClaude,
-		InitialPromptState: session.InitialPromptPending, InitialPromptReason: session.InitialPromptReasonNoPane})
+		InitialPromptState: session.InitialPromptPending, InitialPromptReason: "prompt_left_in_box",
+		InitialPromptDetail: session.InitialPromptDetailModelLoadFailed})
 	if n := RecoverPendingInitialPrompts(); n != 1 {
 		t.Fatalf("recovered %d, want 1", n)
 	}
 	m, _ := session.ReadMeta("recover_reason")
-	if m.InitialPromptState != session.InitialPromptUnknown || m.InitialPromptReason != "" {
-		t.Errorf("state/reason = %q/%q, want unknown with no reason", m.InitialPromptState, m.InitialPromptReason)
+	if m.InitialPromptState != session.InitialPromptUnknown || m.InitialPromptReason != "" || m.InitialPromptDetail != "" {
+		t.Errorf("state/reason/detail = %q/%q/%q, want unknown with neither",
+			m.InitialPromptState, m.InitialPromptReason, m.InitialPromptDetail)
 	}
 }

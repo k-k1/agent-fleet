@@ -52,6 +52,23 @@ func TestCLIInstallRefusalNamesTheReason(t *testing.T) {
 	}
 }
 
+// An egress refusal says what an admin has to add: the host for a CLI that has a known one,
+// the generic instruction for the others.
+func TestCLIInstallRefusalForEgressNamesTheHost(t *testing.T) {
+	isolateCLIs(t)
+	writeBootStatus(t, "agy\tfailed\tegress\ncodex\tfailed\tegress\n")
+	ref := cliInstallRefusal("agy")
+	if ref == nil || ref.Code != "cli_install_egress" || !strings.Contains(ref.Message, "storage.googleapis.com") ||
+		!strings.Contains(ref.Message, "egress policy") {
+		t.Errorf("agy: refusal = %+v, want cli_install_egress naming storage.googleapis.com", ref)
+	}
+	ref = cliInstallRefusal("codex")
+	if ref == nil || ref.Code != "cli_install_egress" || strings.Contains(ref.Message, "storage.googleapis.com") ||
+		!strings.Contains(ref.Message, "Admin > Egress") {
+		t.Errorf("codex: refusal = %+v, want the generic egress hint without a host", ref)
+	}
+}
+
 // An upgrade skipped for lack of space leaves the old CLI in use: never a start refusal, even
 // when the binary is not found (the refusal is for failed, which entrypoint.sh writes only when
 // nothing usable is installed).

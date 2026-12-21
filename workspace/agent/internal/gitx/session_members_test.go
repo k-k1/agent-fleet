@@ -208,3 +208,35 @@ func TestRemoveWithShellTrashPassesOnlyTerminalSessionsAndCurrentMembership(t *t
 		t.Fatalf("remove returned (%q, %v), want the folder error", failed, err)
 	}
 }
+
+// RunningNames selects the rows Running does, an archived row whose managed child still runs
+// included, and names them by session name where Running uses display names.
+func TestRunningNamesMatchRunningIncludingAnArchivedManagedChild(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(home, "sessions"))
+	dir := filepath.Join(home, "app")
+	mkdirs(t, dir)
+	session.WriteMeta(session.Meta{Name: "run0001", Title: "Runner", Dir: dir, Kind: session.KindShell})
+	session.WriteMeta(session.Meta{Name: "arch001", Title: "Archived", Dir: dir, Kind: session.KindClaude, Archived: true})
+	session.WriteMeta(session.Meta{Name: "idle001", Dir: dir, Kind: session.KindClaude})
+	fakeTmuxIn(t, "echo "+session.TmuxPrefix+"run0001\n")
+
+	old := deps.ManagedChildRunning
+	t.Cleanup(func() { deps.ManagedChildRunning = old })
+	deps.ManagedChildRunning = func(name string) bool { return name == "arch001" }
+
+	s, err := ReadDirSessions(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.RunningNames(), []string{"arch001", "run0001"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("RunningNames = %v, want %v", got, want)
+	}
+	if got, want := s.Running(), []string{"Archived", "Runner"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Running = %v, want %v", got, want)
+	}
+	deps.ManagedChildRunning = func(string) bool { return false }
+	if got, want := s.RunningNames(), []string{"run0001"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("RunningNames with the child gone = %v, want %v", got, want)
+	}
+}

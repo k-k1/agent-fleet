@@ -54,7 +54,8 @@ export function SpaceDeleteModal({
   );
   const all = useSessionsStore((s) => s.sessions);
   // Sessions the Agent found in the space that the Console's own rule did not (a path through a
-  // link it cannot resolve): named by a space_sessions_changed refusal, and shown from then on.
+  // link it cannot resolve, or a running row whose stored place the Console judged stale): named by
+  // a space_sessions_changed or space_sessions_running refusal, and shown from then on.
   const [extra, setExtra] = useState<ReadonlySet<string>>(() => new Set());
   // A named session may have no row yet (made since the last poll): the press waits for the list
   // to be read again, so it is shown, or known gone, before the next request.
@@ -141,16 +142,20 @@ export function SpaceDeleteModal({
             ? (err.code as keyof typeof DELETE_ERRORS)
             : undefined;
         const key = code ? DELETE_ERRORS[code] : undefined;
-        if (code === "space_sessions_changed") {
-          const named = (err as { sessions?: unknown }).sessions;
-          const names = Array.isArray(named)
-            ? named.filter((n): n is string => typeof n === "string")
-            : [];
+        const named = err && typeof err === "object" ? (err as { sessions?: unknown }).sessions : undefined;
+        const names = Array.isArray(named)
+          ? named.filter((n): n is string => typeof n === "string")
+          : [];
+        // A running refusal that names sessions is the same news when the dialog did not list
+        // one: it is added and the list read again, so the next press is blocked by the row the
+        // member can see. An older Agent names none, and the refusal toast stands.
+        const unlisted = code === "space_sessions_running" && names.some((n) => !reviewed.some((s) => s.name === n));
+        if (code === "space_sessions_changed" || unlisted) {
           setExtra((prev) => new Set([...prev, ...names]));
           // Said after the read: what to do next depends on whether it arrived.
           void relist(names).then((shown) => {
             if (!open.current || spacesOwner() !== owner) return;
-            toast(tr(shown ? "pj.space_delete_changed_agent" : "pj.space_delete_unread"));
+            toast(tr(shown ? (unlisted ? "pj.space_delete_running_error" : "pj.space_delete_changed_agent") : "pj.space_delete_unread"));
           });
           return;
         }

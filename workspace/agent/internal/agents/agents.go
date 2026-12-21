@@ -325,6 +325,9 @@ type TranscriptData struct {
 	Turns []transcript.Turn
 	Path  string
 	Tasks []transcript.Task
+	// TurnChanges are the working-copy comparisons recorded for this conversation's turns,
+	// oldest first. Shared with a cache: read-only.
+	TurnChanges []transcript.TurnChange
 	// MissingPrefix means a fork's local turns are available but its inherited
 	// history is not. A turn-count cursor must reset when the prefix returns.
 	MissingPrefix bool
@@ -627,6 +630,15 @@ type Forker interface {
 // it belongs to the failed attempt. The caller guarantees no pane or runtime of m is alive.
 type ForkDiscarder interface {
 	DiscardForkLaunch(m session.Meta) error
+}
+
+// LaunchDiscarder is implemented by a kind whose launch leaves state of its own that nothing lists
+// once the launch failed or was refused before its meta was saved (opencode: the conversation on
+// the serve, and the slot's pointer to it). The launch handlers call it for a create, a fork and a
+// recreate; the slot is brand new, so everything it names belongs to the failed attempt. The
+// caller guarantees no pane or runtime of m is alive. A failure is only logged.
+type LaunchDiscarder interface {
+	DiscardUnpublishedLaunch(m session.Meta) error
 }
 
 // ForkAtResolver is the optional "fork at a point" capability behind Caps().CanForkAt

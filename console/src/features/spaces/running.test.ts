@@ -114,6 +114,9 @@ describe("sessionInSpace", () => {
     expect(busySpaces([{ ...row, space: "" } as Session]).size).toBe(0);
     // Without the statement the stored place stands, as before.
     expect([...busySpaces([{ ...row, spaceFromRoot: undefined } as Session])]).toEqual(["a"]);
+    // A statement without a `space` key says nothing (a mixed-version list): the stored place stands.
+    expect([...busySpaces([{ ...row, space: undefined } as Session])]).toEqual(["a"]);
+    expect(sessionInSpace({ ...row, space: undefined } as Session, "a", "/home/dev/spaces/a")).toBe(true);
   });
 });
 

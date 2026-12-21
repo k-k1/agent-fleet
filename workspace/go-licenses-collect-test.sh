@@ -88,13 +88,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM.'
 # a, a2: the same MIT terms under different holders. b: a title and a two-line notice.
 mkdir -p "$M/a@v1.0.0" "$M/a2@v1.2.0" "$M/b@v2.0.0/inner"
 printf 'Copyright (c) 2019 Alice\n\n%s\n' "$mit_terms" >"$M/a@v1.0.0/LICENSE"
+cp "$M/a@v1.0.0/LICENSE" "$M/a@v1.0.0/COPYING"
 printf '\nCopyright (c) 2023 \342\200\223 2025 Zed. All rights reserved.\n\n\n%s\n' "$mit_terms" >"$M/a2@v1.2.0/LICENSE"
 printf 'MIT License\n\nCopyright (c) 2020 Bob\nAll rights reserved.\n\n%s\n' "$mit_terms" >"$M/b@v2.0.0/LICENSE"
 printf 'package x\n// license.go is source, not a licence\n' >"$M/b@v2.0.0/inner/license.go"
 deps "$M/a@v1.0.0" x/a v1.0.0 "$M/a@v1.0.0"
 deps "$M/a2@v1.2.0" x/a2 v1.2.0 "$M/a2@v1.2.0"
 deps "$M/b@v2.0.0/inner" x/b v2.0.0 "$M/b@v2.0.0"
-lib x/a v1.0.0 MIT "$M/a@v1.0.0/LICENSE"
+lib x/a v1.0.0 MIT "$M/a@v1.0.0/COPYING"
 lib x/a2 v1.2.0 MIT "$M/a2@v1.2.0/LICENSE"
 lib x/b/inner v2.0.0 MIT "$M/b@v2.0.0/LICENSE"
 
@@ -125,14 +126,14 @@ printf 'Dee project\nCopyright 2021 Dee Authors\n' >"$M/d@v0.3.0/NOTICE"
 printf 'Licensed under the Apache License, Version 2.0 (short form).\n' >"$M/d@v0.3.0/sub/LICENSE"
 deps "$M/d@v0.3.0/sub" x/d v0.3.0 "$M/d@v0.3.0"
 lib x/d/sub v0.3.0 Apache-2.0 "$M/d@v0.3.0/LICENSE"
-# e: the same Apache text, no NOTICE, no holder.
+# e: the same Apache text, unreported in this module, no NOTICE or holder.
 mkdir -p "$M/e@v0.1.0"
 cp "$M/d@v0.3.0/LICENSE" "$M/e@v0.1.0/LICENSE"
 deps "$M/e@v0.1.0" x/e v0.1.0 "$M/e@v0.1.0"
-lib x/e v0.1.0 Apache-2.0 "$M/e@v0.1.0/LICENSE"
-# f: one file classified as two licences.
+# f: one file classified as two licences, with an unreported copy sorted before it.
 mkdir -p "$M/f@v1.0.0"
 printf 'Copyright 2022 Fay\n\nMIT or Apache-2.0, at your option.\n' >"$M/f@v1.0.0/LICENSE"
+cp "$M/f@v1.0.0/LICENSE" "$M/f@v1.0.0/COPYING"
 deps "$M/f@v1.0.0" x/f v1.0.0 "$M/f@v1.0.0"
 lib x/f v1.0.0 MIT "$M/f@v1.0.0/LICENSE"
 lib x/f v1.0.0 Apache-2.0 "$M/f@v1.0.0/LICENSE"
@@ -193,9 +194,9 @@ deps "$M/k@v1.0.0" x/k v1.0.0 "$M/k@v1.0.0"
 lib x/k v1.0.0 Apache-2.0 "$M/k@v1.0.0/COPYING-APACHE"
 # n: the licence is in the NOTICE file alone, and go-licenses recognised it.
 mkdir -p "$M/n@v1.0.0"
-printf 'Copyright 2019 Enn\n\nRedistribution and use in source and binary forms are permitted.\n' >"$M/n@v1.0.0/NOTICE"
+printf 'Copyright 2019 Enn\n\n%s\n' "$mit_terms" >"$M/n@v1.0.0/NOTICE"
 deps "$M/n@v1.0.0" x/n v1.0.0 "$M/n@v1.0.0"
-lib x/n v1.0.0 BSD-3-Clause "$M/n@v1.0.0/NOTICE"
+lib x/n v1.0.0 MIT "$M/n@v1.0.0/NOTICE"
 # p, p/child: a module root inside another (a local replacement); the file go-licenses chose in
 # the child belongs to the child.
 mkdir -p "$T/nest/child"
@@ -229,11 +230,13 @@ check "package passed" "$(tail -1 "$T/args")" ./cmd/tool
 check "stale result replaced" "$(test -e "$out/texts/stale.txt" && echo left || echo gone)" gone
 
 check "a: notice" "$(row x/a 4)" "Copyright (c) 2019 Alice"
+check "a: unreported LICENSE inherits COPYING's classification" "$(row x/a 3)" MIT
+check "a: identical COPYING and LICENSE share one reference" "$(row x/a 5 | wc -w)" 1
 check "a2: own notice, a year range, same line" "$(row x/a2 4)" "Copyright (c) 2023 – 2025 Zed. All rights reserved."
 # Every text is a file shipped byte for byte.
 check "a: text is the file, whole" "$(cmp -s "$out/texts/$(row x/a 5)" "$M/a@v1.0.0/LICENSE" && echo whole)" whole
 if [ "$(row x/a 5)" != "$(row x/a2 5)" ]; then ok "a, a2: other holders, other texts"; else ng "a, a2 share a text"; fi
-case "$(row x/a 5)" in MIT-????????????.txt) ok "text named by licence and hash" ;; *) ng "text name: $(row x/a 5)" ;; esac
+check "a: name is the full content hash" "$(row x/a 5)" "$(sha256sum <"$M/a@v1.0.0/LICENSE" | cut -c1-64).txt"
 check "b: two-line notice" "$(row x/b 4)" "Copyright (c) 2020 Bob All rights reserved."
 check "b: text whole" "$(cmp -s "$out/texts/$(row x/b 5)" "$M/b@v2.0.0/LICENSE" && echo whole)" whole
 check "b: a source file named license.go is not a licence" "$(row x/b 5 | wc -w)" 1
@@ -249,14 +252,14 @@ check "d: classified root and unclassified sub-package licence" "$(row x/d 3)" "
 check "d: both texts shipped" "$(row x/d 5 | wc -w)" 2
 check "d: the sub-package's own text" "$(for f in $(row x/d 5); do txt "$f"; done | grep -c 'short form')" 1
 check "d: boilerplate is not a notice; the root NOTICE supplies it" "$(row x/d 4)" "Copyright 2021 Dee Authors"
-case "$(row x/d 6)" in NOTICE-????????????.txt) ok "d: root NOTICE shipped" ;; *) ng "d: notice column: $(row x/d 6)" ;; esac
 check "d: NOTICE kept whole" "$(txt "$(row x/d 6)")" "$(cat "$M/d@v0.3.0/NOTICE")"
 check "e: no notice anywhere" "$(row x/e 4) $(row x/e 6)" "- -"
+check "e: unreported licence inherits classification across modules" "$(row x/e 3)" Apache-2.0
 check "d, e: identical Apache text stored once" "$(row x/d 5 | tr ' ' '\n' | grep -c "^$(row x/e 5)$")" 1
 check "e: Apache text kept whole" "$(txt "$(row x/e 5)")" "$(cat "$M/e@v0.1.0/LICENSE")"
 
 check "f: two licences on one row" "$(row x/f 3)" "MIT, Apache-2.0"
-case "$(row x/f 5)" in MIT+Apache-2.0-????????????.txt) ok "f: dual label" ;; *) ng "f: text name $(row x/f 5)" ;; esac
+check "f: the earlier copy inherits both ids and shares one reference" "$(row x/f 5 | wc -w)" 1
 check "g: unclassified is Unknown" "$(row x/g 3)" Unknown
 check "g: unrecognised licence at the module root, kept whole" "$(txt "$(row x/g 5)")" "$(cat "$M/g@v0.9.0/LICENSE.txt")"
 check "g: notice from the found file" "$(row x/g 4)" "Copyright 2018 Gee University"
@@ -275,7 +278,10 @@ check "c6: a clause in parentheses stays in a recognised licence" "$(txt "$(row 
 if [ "$(row x/c5 5)" != "$(row x/c6 5)" ]; then ok "c5, c6: different terms, different texts"; else ng "c5, c6 share a text"; fi
 check "c6: the notice line listed" "$(row x/c6 4)" "Copyright 2024 Holder (use is free solely in schools)"
 check "k: both COPYING files" "$(row x/k 3) $(for f in $(row x/k 5); do txt "$f"; done | grep -c 'terms')" "Apache-2.0, Unknown 2"
-check "n: a NOTICE that is the licence" "$(row x/n 3) $(txt "$(row x/n 5)" | grep -c Redistribution) $(row x/n 6 | grep -c NOTICE-)" "BSD-3-Clause 1 1"
+check "n: a NOTICE that is the licence" "$(row x/n 3)" MIT
+check "n: text and notice columns share one reference" "$(row x/n 6)" "$(row x/n 5)"
+check "n: the shared reference contains the whole NOTICE" "$(cmp -s "$out/texts/$(row x/n 5)" "$M/n@v1.0.0/NOTICE" && echo whole)" whole
+check "no duplicate stored contents" "$(sha256sum "$out"/texts/* | cut -c1-64 | sort | uniq -d)" ""
 check "p/child: its file stays with it" "$(row x/p/child 3) $(txt "$(row x/p/child 5)" | tail -1)" "BSD-3-Clause BSD terms."
 check "p: not given the child's file" "$(row x/p 3) $(row x/p 4)" "MIT Copyright 2010 Parent"
 

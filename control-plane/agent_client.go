@@ -58,12 +58,12 @@ const agentStatsMaxBytes = 64 << 10
 
 // Bounds on the boot-install failures taken from an Agent. The Agent writes a closed set, but
 // the status file is the member's own and the CP persists and serves what it is given, so the
-// CP accepts only a short CLI-name-shaped key, one of the four reasons, and a handful of entries.
+// CP accepts only a short CLI-name-shaped key, one of the known reasons, and a handful of entries.
 const bootFailedMaxTools = 16
 
 // skipped_no_space is not a failure: the upgrade was skipped for lack of space and the installed
 // copy still runs (the Console shows it as such and does not flag the member).
-var bootFailedReasons = map[string]bool{"skipped_no_space": true, "no_space": true, "network": true, "checksum": true, "other": true}
+var bootFailedReasons = map[string]bool{"skipped_no_space": true, "no_space": true, "network": true, "checksum": true, "egress": true, "other": true}
 
 func validBootTool(s string) bool {
 	if s == "" || len(s) > 32 {

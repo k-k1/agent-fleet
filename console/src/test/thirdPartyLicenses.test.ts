@@ -1,14 +1,15 @@
 // The Console's third-party licence file (scripts/afLicenses.js). The plugin is what makes the
 // shipped bundle carry its dependencies' notices and what stops a GPL package from shipping, so the
 // pieces that decide those are tested directly and the plugin through real builds.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { build } from "vite";
 import * as lic from "../../scripts/afLicenses.js";
-import { pdfjsLicenseParts } from "../../scripts/pdfjsLicenseParts.js";
+import { isPdfjsLiberationFile, LIBERATION_SANS_FILES, pdfjsLicenseParts } from "../../scripts/pdfjsLicenseParts.js";
 
 // The standard MIT text, grant through disclaimer, as a LICENSE file has it.
 const MIT_TERMS = `Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
@@ -82,6 +83,9 @@ describe("licence classification", () => {
     ["GPL-3.0-only WITH made-up-exception", "forbidden"],
     ["SSPL-1.0 WITH Classpath-exception-2.0", "forbidden"],
     ["GPL-2.0-only WITH Liberation-exception-1.1", "review"],
+    // The SIL Open Font License is permitted (decided on #6679); a GPL font exception stays a review.
+    ["OFL-1.1", "permitted"],
+    ["MIT AND OFL-1.1", "permitted"],
     ["MIT MIT", "review"],
     ["", "review"],
   ])("%j is %s", (expr, want) => {
@@ -128,9 +132,17 @@ describe("splitNotice", () => {
     expect(body).toBe("Permission is granted.");
   });
 
-  it("recognises an MIT text across line wraps", () => {
-    expect(lic.looksLikeMit(MIT("X"))).toBe(true);
-    expect(lic.looksLikeMit("Do what you like.")).toBe(false);
+  it("recognises the standard MIT text across line wraps, and nothing less", () => {
+    const wrapped = `MIT License\n\nCopyright (c) X\n\n${MIT_TERMS.replace(/ /g, "\n")}\n`;
+    expect(lic.isFullMit(MIT("X"))).toBe(true);
+    expect(lic.isExactMit(MIT("X"))).toBe(true);
+    expect(lic.isFullMit(wrapped)).toBe(true);
+    expect(lic.isExactMit(wrapped)).toBe(true);
+    expect(lic.isFullMit("Do what you like.")).toBe(false);
+    expect(lic.isExactMit("Do what you like.")).toBe(false);
+    // Extra terms: still contains the standard text, but is not exactly it.
+    expect(lic.isFullMit(MIT("X") + "\nNo evil.\n")).toBe(true);
+    expect(lic.isExactMit(MIT("X") + "\nNo evil.\n")).toBe(false);
   });
 });
 
@@ -282,6 +294,28 @@ describe("reading packages from disk", () => {
     expect(byName["infer-modified"].files[0].body).toContain("evil");
   });
 
+  it("infers an id for a package with several licence files only when every one is exactly MIT", () => {
+    const worded = "Copyright (c) 2020 Other\n\nYou may use this software for anything except evil.\n";
+    const dirs = [
+      make("infer-two-mit", {}, { LICENSE: MIT("One Authors"), "LICENSE-CODE": MIT("Two Authors") }),
+      // An exact MIT file next to a differently worded one: the second file's terms must not be hidden
+      // behind a confident "MIT".
+      make("infer-mixed", {}, { LICENSE: MIT("One Authors"), "LICENSE-DATA": worded }),
+    ];
+    const byName = Object.fromEntries(lic.readPackages(dirs).map((p: { name: string; files: Array<{ label: string }> }) => [p.name, p]));
+    expect(byName["infer-two-mit"]).toMatchObject({ license: "MIT", class: "permitted" });
+    expect(byName["infer-mixed"]).toMatchObject({ license: "UNKNOWN", class: "review" });
+    expect(byName["infer-mixed"].files.map((f: { label: string }) => f.label).sort()).toEqual(["LICENSE", "LICENSE-DATA"]);
+  });
+
+  it("does not infer an id for an undeclared package that ships no licence file", () => {
+    // `[].every(...)` is true: without the explicit non-empty check, no files would read as "all MIT".
+    const dirs = [make("infer-none", {}, {}), make("infer-notice-only", {}, { NOTICE: "Thanks to Third Party.\n" })];
+    for (const p of lic.readPackages(dirs)) {
+      expect(p).toMatchObject({ license: "UNKNOWN", class: "review", noText: true });
+    }
+  });
+
   it("falls back to the entry file's header when the licence files carry no copyright line", () => {
     const apache = "Apache License\nVersion 2.0, January 2004\n\nTERMS AND CONDITIONS\n";
     const purify = make("purify-like", { license: "(MPL-2.0 OR Apache-2.0)", module: "./dist/p.mjs", author: "Someone <a@b.c>" }, {
@@ -352,6 +386,39 @@ describe("rendering", () => {
   });
 });
 
+describe("stylesheetPackageFiles", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "af-css-urls-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const nm = (p: string) => path.join(dir, "node_modules", p);
+  mkdirSync(nm("a"), { recursive: true });
+  mkdirSync(nm("b/sub"), { recursive: true });
+  mkdirSync(path.join(dir, "src"), { recursive: true });
+  for (const f of ["a/f.woff2", "a/g.png", "b/sub/i.svg"]) writeFileSync(nm(f), "x");
+  const css = path.join(dir, "src", "app.css");
+  const refs = (source: string) => {
+    writeFileSync(css, source);
+    return lic.stylesheetPackageFiles(css, dir).map((f: string) => path.relative(dir, f).replace(/\\/g, "/"));
+  };
+
+  it.each([
+    ["quoted, single-quoted and bare", `a{b:url("../node_modules/a/f.woff2")}c{d:url('../node_modules/a/g.png')}e{f:url(../node_modules/b/sub/i.svg)}`, ["node_modules/a/f.woff2", "node_modules/a/g.png", "node_modules/b/sub/i.svg"]],
+    ["upper case and inner spaces", `a{b:URL( "../node_modules/a/f.woff2" )}`, ["node_modules/a/f.woff2"]],
+    ["several in one src list and image-set()", `@font-face{src:url(../node_modules/a/f.woff2) format("woff2"),url(../node_modules/a/g.png)}i{background:image-set(url(../node_modules/b/sub/i.svg) 1x)}`, ["node_modules/a/f.woff2", "node_modules/a/g.png", "node_modules/b/sub/i.svg"]],
+    ["query and fragment", `a{b:url(../node_modules/a/f.woff2?v=1#iefix)}`, ["node_modules/a/f.woff2"]],
+    ["root-absolute resolves against the project root", `a{b:url(/node_modules/a/g.png)}`, ["node_modules/a/g.png"]],
+    ["data:, http(s):, protocol-relative and fragment-only name nothing", `a{b:url(data:image/png;base64,AAAA)}c{d:url(https://x.invalid/node_modules/a/f.woff2)}e{f:url(//x.invalid/node_modules/a/f.woff2)}g{h:url(#frag)}`, []],
+    ["a file that does not exist, and a directory, name nothing", `a{b:url(../node_modules/a/missing.woff2)}c{d:url(../node_modules/b)}e{f:url(../node_modules/b/sub)}`, []],
+    ["a reference that is not under node_modules names nothing", `a{b:url(./local.png)}`, []],
+    ["a commented-out reference names nothing", `/* a{b:url(../node_modules/a/f.woff2)} */`, []],
+  ])("%s", (_name, source, want) => {
+    expect(refs(source as string)).toEqual(want);
+  });
+
+  it("returns nothing for a stylesheet that is not on disk", () => {
+    expect(lic.stylesheetPackageFiles(path.join(dir, "gone.css"), dir)).toEqual([]);
+  });
+});
+
 describe("the plugin in a real build", () => {
   const root = mkdtempSync(path.join(tmpdir(), "af-licenses-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -368,7 +435,9 @@ describe("the plugin in a real build", () => {
     for (const [f, body] of Object.entries(extra)) writeFileSync(path.join(dir, f), body);
   }
 
-  async function run(entry: string, opts: { components?: unknown[] } = {}) {
+  // `inline`: keep Vite's default `assetsInlineLimit` (4 kB) instead of 0, so a small file is inlined into the CSS.
+  // `worker`: pass the plugin's worker half to `worker.plugins`, the way vite.config.js does.
+  async function run(entry: string, opts: { components?: unknown[]; inline?: boolean; worker?: boolean; plugin?: any } = {}) {
     const out = path.join(root, "dist-" + Math.random().toString(36).slice(2));
     writeFileSync(path.join(root, "index.html"), '<script type="module" src="/main.js"></script>');
     writeFileSync(path.join(root, "main.js"), entry);
@@ -383,13 +452,15 @@ describe("the plugin in a real build", () => {
       hasErrorLogged: () => false,
       hasWarned: false,
     };
+    const licenses = opts.plugin ?? afThirdPartyLicenses({ components: opts.components });
     await build({
       root,
       configFile: false,
       customLogger: logger,
-      plugins: [afThirdPartyLicenses(opts)],
+      plugins: [licenses],
+      worker: opts.worker ? { plugins: () => [licenses.workerPlugin()] } : undefined,
       // 0: a fixture font is a few bytes, and Vite inlines anything under 4 kB into the CSS instead of emitting it.
-      build: { outDir: out, emptyOutDir: true, minify: true, assetsInlineLimit: 0 },
+      build: { outDir: out, emptyOutDir: true, minify: true, ...(opts.inline ? {} : { assetsInlineLimit: 0 }) },
     });
     return { out, warnings, md: () => readFileSync(path.join(out, "third-party-licenses.md"), "utf8") };
   }
@@ -427,6 +498,86 @@ describe("the plugin in a real build", () => {
     const r = await run('import "./src/app.css";\nconsole.log(1);\n');
     expect(r.md()).toContain("### font-only 2.0.0");
     expect(r.md()).toContain("Copyright (c) Font Authors");
+  });
+
+  it("lists a package that only a ?worker entry imports, once the worker build reports its modules", async () => {
+    fakePkg("worker-only", "MIT", MIT("Worker Authors"));
+    fakePkg("worker-gpl", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE");
+    writeFileSync(path.join(root, "w.js"), 'import d from "worker-only";\nself.postMessage(d);\n');
+    const entry = 'import W from "./w.js?worker";\nconsole.log(W);\n';
+    // The worker is bundled by its own build and the main build re-emits it as an asset that names no
+    // module: without the worker half of the plugin the package is silently absent.
+    const without = await run(entry);
+    expect(without.md()).not.toContain("worker-only");
+    const r = await run(entry, { worker: true });
+    expect(r.md()).toContain("### worker-only 2.0.0");
+    expect(r.md()).toContain("Copyright (c) Worker Authors");
+    // And the forbidden-licence gate sees it too.
+    writeFileSync(path.join(root, "w.js"), 'import d from "worker-gpl";\nself.postMessage(d);\n');
+    await expect(run(entry, { worker: true })).rejects.toThrow(/forbidden licence.*worker-gpl@2\.0\.0/);
+  });
+
+  it("one plugin instance rebuilt (build --watch): a removed package, main or worker, leaves the list; an unchanged worker's stays", async () => {
+    const { afThirdPartyLicenses } = await import(pathToFileURL(path.resolve(__dirname, "../../scripts/afLicenses.js")).href);
+    fakePkg("rb-main-a", "MIT", MIT("Main A"));
+    fakePkg("rb-main-b", "MIT", MIT("Main B"));
+    fakePkg("rb-worker-a", "MIT", MIT("Worker A"));
+    fakePkg("rb-worker-b", "MIT", MIT("Worker B"));
+    const plugin = afThirdPartyLicenses();
+    writeFileSync(path.join(root, "w.js"), 'import d from "rb-worker-a";\nself.postMessage(d);\n');
+    const entry = (m: string) => `import W from "./w.js?worker";\nimport d from "${m}";\nconsole.log(W, d);\n`;
+    const first = await run(entry("rb-main-a"), { worker: true, plugin });
+    expect(first.md()).toContain("### rb-main-a 2.0.0");
+    expect(first.md()).toContain("### rb-worker-a 2.0.0");
+    // The main entry changes, the worker does not.
+    const second = await run(entry("rb-main-b"), { worker: true, plugin });
+    expect(second.md()).toContain("### rb-main-b 2.0.0");
+    expect(second.md()).not.toContain("rb-main-a");
+    expect(second.md()).toContain("### rb-worker-a 2.0.0");
+    // The worker changes: its old package is replaced, not kept.
+    writeFileSync(path.join(root, "w.js"), 'import d from "rb-worker-b";\nself.postMessage(d);\n');
+    const third = await run(entry("rb-main-b"), { worker: true, plugin });
+    expect(third.md()).toContain("### rb-worker-b 2.0.0");
+    expect(third.md()).not.toContain("rb-worker-a");
+    // The worker bundle is cached by Vite and its plugins do not run (a main-only rebuild stands in for
+    // that): the packages it reported earlier must stay listed while the main entry still imports it.
+    const cached = await run(entry("rb-main-a"), { worker: false, plugin });
+    expect(cached.md()).toContain("### rb-main-a 2.0.0");
+    expect(cached.md()).not.toContain("rb-main-b");
+    expect(cached.md()).toContain("### rb-worker-b 2.0.0");
+  });
+
+  it("lists a package whose font or image a stylesheet inlines (under assetsInlineLimit), and not one it only mentions in a comment", async () => {
+    fakePkg("inlined-font", "MIT", MIT("Inlined Authors"), { "f.woff2": "wOF2-tiny" });
+    fakePkg("inlined-img", "ISC", ISC, { "i.svg": "<svg/>" });
+    fakePkg("commented-out", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE", { "c.woff2": "wOF2-tiny" });
+    mkdirSync(path.join(root, "src"), { recursive: true });
+    writeFileSync(
+      path.join(root, "src", "inline.css"),
+      [
+        '/* url("../node_modules/commented-out/c.woff2") */',
+        '@font-face{font-family:F;src:url("../node_modules/inlined-font/f.woff2?v=1#x") format("woff2")}',
+        "body{background:url(../node_modules/inlined-img/i.svg)}",
+        'i{background:url("data:image/png;base64,AAAA");cursor:url(https://example.invalid/c.cur)}',
+        "",
+      ].join("\n"),
+    );
+    const r = await run('import "./src/inline.css";\nconsole.log(1);\n', { inline: true });
+    // Inlined: no asset was emitted for the font and the CSS carries it as a data URI, so only the
+    // stylesheet's own url() names the package.
+    const assets = readdirSync(path.join(r.out, "assets"));
+    expect(assets.filter((f) => !f.endsWith(".js") && !f.endsWith(".css"))).toEqual([]);
+    const css = assets.filter((f) => f.endsWith(".css")).map((f) => readFileSync(path.join(r.out, "assets", f), "utf8")).join("\n");
+    expect(css).toContain("data:");
+    expect(css).not.toContain("node_modules");
+    // Control: with inlining off the same stylesheet is found through the emitted asset instead.
+    const emitted = await run('import "./src/inline.css";\nconsole.log(1);\n');
+    expect(readdirSync(path.join(emitted.out, "assets")).some((f) => f.endsWith(".woff2"))).toBe(true);
+    expect(emitted.md()).toContain("### inlined-font 2.0.0");
+    expect(r.md()).toContain("### inlined-font 2.0.0");
+    expect(r.md()).toContain("Copyright (c) Inlined Authors");
+    expect(r.md()).toContain("### inlined-img 2.0.0");
+    expect(r.md()).not.toContain("commented-out");
   });
 
   it("does not list, or fail on, a package whose only trace is a loaded JSON file that tree-shaking dropped", async () => {
@@ -480,11 +631,13 @@ describe("the plugin in a real build", () => {
   });
 });
 
-// The real thing: what the production build ships from pdfjs-dist, through the same definition the
-// build reads (scripts/pdfjsLicenseParts.js) and the same plugin code path.
+// The real thing: what the production build ships from pdfjs-dist and from the vendored Liberation
+// Sans, through the same definition the build reads (scripts/pdfjsLicenseParts.js) and the same
+// plugin code path.
 describe("pdfjs-dist's copied assets", () => {
   const dir = path.resolve(__dirname, "../../node_modules/pdfjs-dist");
-  const [{ parts }] = pdfjsLicenseParts(dir);
+  const liberationDir = path.resolve(__dirname, "../../vendor/liberation-sans");
+  const components = pdfjsLicenseParts(dir, liberationDir) as Array<{ packageDir: string; parts: Array<{ name: string; file: string; license: string; notice: string[] }> }>;
   const squash = (t: string) =>
     t
       .split("\n")
@@ -497,28 +650,77 @@ describe("pdfjs-dist's copied assets", () => {
     expect(cfg).toMatch(/afThirdPartyLicenses\(\{ components: pdfjsLicenseParts\(/);
   });
 
-  it("lists the three parts with their own ids, notices and texts, and files only Liberation for review", () => {
-    expect(parts.map((p: { name: string }) => p.name)).toEqual(["cMaps", "standard fonts, Foxit", "standard fonts, Liberation"]);
-    const ps = lic.readPackages([], pdfjsLicenseParts(dir));
+  it("is also what vite.config.js puts in worker.plugins, so a new ?worker import needs no other step", () => {
+    const cfg = readFileSync(path.resolve(__dirname, "../../vite.config.js"), "utf8");
+    expect(cfg).toMatch(/\bplugins:\s*\[[^\]]*\blicenses\s*,?\s*\]/);
+    expect(cfg).toMatch(/\bworker:\s*\{\s*plugins:\s*\(\)\s*=>\s*\[\s*licenses\.workerPlugin\(\)\s*,?\s*\]/);
+  });
+
+  it("lists the parts with their own ids, notices and texts, and files nothing for review", () => {
+    expect(components.flatMap((c) => c.parts.map((p) => p.name))).toEqual(["cMaps", "standard fonts, Foxit", "Liberation Sans, standard fonts"]);
+    const ps = lic.readPackages([], components);
     expect(ps).toHaveLength(3);
     const byName = Object.fromEntries(ps.map((p: { name: string }) => [p.name, p]));
     expect(byName["pdfjs-dist (cMaps)"]).toMatchObject({ license: "BSD-3-Clause", class: "permitted" });
     expect(byName["pdfjs-dist (standard fonts, Foxit)"]).toMatchObject({ license: "BSD-3-Clause", class: "permitted" });
-    expect(byName["pdfjs-dist (standard fonts, Liberation)"]).toMatchObject({ class: "review" });
-    expect(lic.judge(ps).review).toEqual([expect.stringContaining("Liberation")]);
+    expect(byName["liberation-fonts (Liberation Sans, standard fonts)"]).toMatchObject({ version: "2.1.5", license: "OFL-1.1", class: "permitted" });
+    // No "pdfjs-dist (standard fonts, Liberation)" and no GPL entry: the build lists nothing for review (#6704).
+    expect(ps.map((p: { name: string }) => p.name).filter((n: string) => /GPL|pdfjs-dist \(standard fonts, Liberation\)/.test(n))).toEqual([]);
+    expect(lic.judge(ps).review).toEqual([]);
+    expect(lic.judge(ps).forbidden).toEqual([]);
     const md = lic.renderMarkdown(ps);
     for (const p of ps) expect(p.noText, p.name).toBe(false);
     // Each entry carries its own holder, not "not stated" and not the GPL's.
     expect(md).toContain("Copyright 1990-2009 Adobe Systems Incorporated. All rights reserved.");
     expect(md).toContain("Copyright 2014 PDFium Authors. All rights reserved.");
-    expect(md).toContain("Copyright © 2007-2011 Red Hat, Inc. All rights reserved.");
+    expect(md).toContain("Copyright (c) 2012 Red Hat, Inc.");
+    expect(md).toContain("SIL OPEN FONT LICENSE Version 1.1");
+    expect(md).not.toContain("GNU GENERAL PUBLIC LICENSE");
     expect(md).not.toContain("not stated in the package");
   });
 
   it("states only notices that its file still contains (a pdf.js upgrade that changes one fails here)", () => {
-    for (const part of parts as Array<{ file: string; notice: string[] }>) {
-      const text = squash(readFileSync(path.join(dir, part.file), "utf8"));
-      for (const n of part.notice) expect(text, part.file).toContain(n);
+    for (const c of components) {
+      for (const part of c.parts) {
+        const text = squash(readFileSync(path.join(c.packageDir, part.file), "utf8"));
+        for (const n of part.notice) expect(text, part.file).toContain(n);
+      }
     }
+  });
+
+  // The build leaves out every Liberation file pdfjs-dist ships and serves the vendored ones. If a
+  // pdf.js upgrade adds another Liberation face (or drops one), the vendored set has to follow:
+  // a face that is filtered out and not replaced would be a 404 for pdf.js, and one that is
+  // replaced and no longer asked for is a dead file.
+  it("replaces exactly the Liberation files pdf.js ships, under the same names", () => {
+    const shipped = readdirSync(path.join(dir, "standard_fonts")).filter(isPdfjsLiberationFile).filter((n: string) => n.endsWith(".ttf"));
+    expect([...shipped].sort()).toEqual([...LIBERATION_SANS_FILES].sort());
+    const vendored = readdirSync(liberationDir).filter((n: string) => n.endsWith(".ttf"));
+    expect([...vendored].sort()).toEqual([...LIBERATION_SANS_FILES].sort());
+  });
+
+  it("vendors the SIL OFL build: TrueType files, with a licence that names the family and the Reserved Font Name", () => {
+    for (const name of LIBERATION_SANS_FILES) {
+      const head = readFileSync(path.join(liberationDir, name)).subarray(0, 4);
+      // 0x00010000 is the sfnt version of a TrueType-flavoured font; "OTTO" would be CFF.
+      expect([...head], name).toEqual([0, 1, 0, 0]);
+    }
+    // The bytes themselves, not just their shape: a GPL 1.x file committed under the same name would
+    // pass every check above and the rendering check's comparison with the GPL files. The README
+    // table is the record of what was taken from the upstream release; the name table of each file
+    // carries the version and the licence statement.
+    const readme = readFileSync(path.join(liberationDir, "README.md"), "utf8");
+    const recorded = Object.fromEntries([...readme.matchAll(/\|\s*`(LiberationSans-[A-Za-z]+\.ttf)`\s*\|\s*`([0-9a-f]{64})`/g)].map((m) => [m[1], m[2]]));
+    expect(Object.keys(recorded).sort()).toEqual([...LIBERATION_SANS_FILES].sort());
+    for (const name of LIBERATION_SANS_FILES) {
+      const bytes = readFileSync(path.join(liberationDir, name));
+      expect(createHash("sha256").update(bytes).digest("hex"), name).toBe(recorded[name]);
+      expect(bytes.includes("Version 2.1.5"), `${name} says Version 2.1.5`).toBe(true);
+      expect(bytes.includes("SIL Open Font License"), `${name} carries the OFL statement`).toBe(true);
+    }
+    const text = squash(readFileSync(path.join(liberationDir, "LICENSE"), "utf8"));
+    expect(text).toContain("This Font Software is licensed under the SIL Open Font License, Version 1.1.");
+    expect(text).toContain("with Reserved Font Name Liberation");
+    expect(text).not.toContain("GNU General Public License");
   });
 });

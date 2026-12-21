@@ -67,6 +67,17 @@ export function TerminalResumeNotice({ onOpenTerminal }: { onOpenTerminal: () =>
   );
 }
 
+export function TerminalConnectorSignInNotice({ onOpenTerminal }: { onOpenTerminal: () => void }) {
+  return (
+    <div className="mirror-compose mirror-compose-resume">
+      <button type="button" className="btn primary mirror-resume" onClick={onOpenTerminal}>
+        <Icon name="terminal" /> {tr("mirror.open_terminal")}
+      </button>
+      <span className="muted mirror-resume-hint" role="status">{tr("mirror.connector_sign_in_hint")}</span>
+    </div>
+  );
+}
+
 /** codex's update menu is up. A single digit key both selects and confirms, so the two skip
  *  choices are offered directly. */
 export function TerminalUpdateNotice({ onSkip, onSkipUntilNext }: { onSkip: () => void; onSkipUntilNext: () => void }) {

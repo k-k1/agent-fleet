@@ -56,6 +56,7 @@ export const workitems = {
   "wi.report_note_ph": "何をしたかを 1 行で",
   "wi.report_body": "投稿する本文",
   "wi.report_hint": "そのまま投稿されます。af が書くのはブランチと変更ファイルだけで、要約は生成しません。",
+  "wi.report_compared_hint": "ターンの前後で作業ディレクトリを比べて見つけたファイルが含まれています。自分や別のセッションの編集も入ることがあるので、投稿前に一覧を確認してください。",
   "wi.report_loading_files": "変更ファイルを読み込んでいます…",
   "wi.report_post": "投稿する",
   "wi.report_posting": "投稿中…",

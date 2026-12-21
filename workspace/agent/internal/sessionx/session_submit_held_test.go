@@ -559,6 +559,9 @@ func TestHeldInitialPromptLeftInTheBoxIsReported(t *testing.T) {
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
 		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
 	}
+	if m, _ := session.ReadMeta(p.name); m.InitialPromptDetail != "" {
+		t.Errorf("detail = %q, want none: the text was only not erased", m.InitialPromptDetail)
+	}
 	got := p.keys()
 	if strings.Count(got, heldPrompt) != 1 || strings.Count(got, keyEnter) != 1 {
 		t.Errorf("keys = %q, want the prompt and one Enter", got)
@@ -963,5 +966,155 @@ func TestHeldInitialPromptReadsTheLaunchBriefly(t *testing.T) {
 	deliverInitialPrompt(p.name, heldPrompt)
 	if longest == 0 || longest > lockedRead {
 		t.Errorf("launch read given %v, want at most %v", longest, lockedRead)
+	}
+}
+
+// The retry's screen read runs on the context of the launch check before it, not on a timer of
+// its own.
+func TestHeldInitialPromptReadsTheScreenOnTheLaunchChecksContext(t *testing.T) {
+	p := retried(t, "held-screen-read", secondAttemptTakes(t, startupFrame(t, "taken-after-refusal")), func(*heldPane) {})
+	initialHeldBudget = time.Hour
+	real, capture := paneLaunch, captureBootPane
+	launchBy := map[time.Time]bool{}
+	paneLaunch = func(ctx context.Context, tn string) (string, time.Time, bool) {
+		if d, ok := ctx.Deadline(); ok {
+			launchBy[d] = true
+		}
+		return real(ctx, tn)
+	}
+	shared := false
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		if d, ok := ctx.Deadline(); ok && launchBy[d] {
+			shared = true
+		}
+		return capture(ctx, pane)
+	}
+	deliverInitialPrompt(p.name, heldPrompt)
+	if !shared {
+		t.Error("no screen read ran on a launch check's context")
+	}
+}
+
+// failedAfterHold is the held frame once copilot's model load has failed under the hold: the
+// composer still holds the prompt, and the sign-in is why.
+func failedAfterHold(t *testing.T) string {
+	t.Helper()
+	held := startupFrame(t, "held")
+	const refusal = " ! Managed account policy is still loading. Please wait a moment and try again."
+	failed := strings.Replace(held, refusal, " ✗ Failed to load models: Error: no token", 1)
+	if failed == held {
+		t.Fatal("the frame has no refusal row")
+	}
+	return failed
+}
+
+// A model load that fails after a startup hold leaves the held text where it is, and says why: no
+// key goes to a composer that a member may have added to since it was read, and a sender is still
+// told not to send the text again.
+func TestHeldSubmitThenModelLoadFailureKeepsTheTextAndSaysWhy(t *testing.T) {
+	failed := failedAfterHold(t)
+	screen := heldUntil(t, 0)
+	p := newHeldPane(t, "held-then-failed", func(keys string) string {
+		if strings.Count(keys, keyEnter) >= 2 {
+			return failed
+		}
+		return screen(keys)
+	})
+	submitCheckWindow = 600 * time.Millisecond
+	w := p.input(heldPrompt)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "prompt_left_in_box") ||
+		!strings.Contains(w.Body.String(), "models") {
+		t.Errorf("/input = %d %s, want 409 prompt_left_in_box naming the model load", w.Code, w.Body.String())
+	}
+	if got, want := p.keys(), heldPrompt+strings.Repeat(keyEnter, 2); got != want {
+		t.Errorf("keys = %q, want %q: two Enters and no erase", got, want)
+	}
+}
+
+// The launch prompt gets the same ending as a chat send: the held text stays, the reason stays
+// prompt_left_in_box (a Console from before the detail existed must still tell a member to look in
+// the terminal, not to send it again), and a detail names the model load for the Console that knows it.
+func TestHeldInitialPromptThenModelLoadFailureNamesItInTheDetail(t *testing.T) {
+	failed := failedAfterHold(t)
+	screen := heldUntil(t, 0)
+	p := newHeldPane(t, "held-launch-then-failed", func(keys string) string {
+		if strings.Count(keys, keyEnter) >= 2 {
+			return failed
+		}
+		return screen(keys)
+	})
+	submitCheckWindow = 600 * time.Millisecond
+	deliverInitialPrompt(p.name, heldPrompt)
+	state, reason := initialState(t, p.name)
+	if state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
+		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
+	}
+	m, _ := session.ReadMeta(p.name)
+	if m.InitialPromptDetail != session.InitialPromptDetailModelLoadFailed ||
+		wireSession(m, false).InitialPromptDetail != session.InitialPromptDetailModelLoadFailed {
+		t.Errorf("detail = %q, wire %q, want %q on both", m.InitialPromptDetail,
+			wireSession(m, false).InitialPromptDetail, session.InitialPromptDetailModelLoadFailed)
+	}
+	if got, want := p.keys(), heldPrompt+strings.Repeat(keyEnter, 2); got != want {
+		t.Errorf("keys = %q, want %q: two Enters and no erase", got, want)
+	}
+}
+
+// The model load fails between the last watched frame and the erase's own look: the screen is no
+// longer a held one, so no key goes to it.
+func TestHeldEraseGivesNoKeyOnceTheModelLoadFailed(t *testing.T) {
+	p := newHeldPane(t, "held-erase-failed", func(string) string { return failedAfterHold(t) })
+	gate, ok := submitGate(session.KindCopilot)
+	if !ok {
+		t.Fatal("no gate")
+	}
+	erased, taken := eraseComposer(gate, p.pane, heldPrompt, heldPrompt, time.Now().Add(time.Second))
+	if erased || taken {
+		t.Errorf("eraseComposer = %v, %v, want it to leave the text", erased, taken)
+	}
+	if got := p.keys(); got != "" {
+		t.Errorf("keys = %q, want none", got)
+	}
+}
+
+// The retry's pane read ends with the launch checks' budget: a read that outlasts it types nothing,
+// and the next attempt is made.
+func TestHeldInitialPromptRetryReadOutlastingTheSharedBudgetTypesNothing(t *testing.T) {
+	p := retried(t, "held-slow-read", secondAttemptTakes(t, startupFrame(t, "taken-after-refusal")), func(*heldPane) {})
+	initialHeldBudget = time.Minute
+	prevRead, realLaunch, capture := lockedRead, paneLaunch, captureBootPane
+	t.Cleanup(func() { lockedRead = prevRead })
+	lockedRead = 300 * time.Millisecond
+	launchBy := map[time.Time]bool{}
+	paneLaunch = func(ctx context.Context, tn string) (string, time.Time, bool) {
+		if d, ok := ctx.Deadline(); ok {
+			launchBy[d] = true
+		}
+		return realLaunch(ctx, tn)
+	}
+	// Only the first retry's read is slow, and it honours its context, as tmux's does.
+	slow := 1
+	var expired atomic.Int32
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		if d, ok := ctx.Deadline(); ok && launchBy[d] && slow > 0 {
+			slow--
+			select {
+			case <-ctx.Done():
+				expired.Add(1)
+				return "", ctx.Err()
+			case <-time.After(5 * time.Second):
+			}
+		}
+		return capture(ctx, pane)
+	}
+	deliverInitialPrompt(p.name, heldPrompt)
+	if expired.Load() != 1 {
+		t.Errorf("%d reads ended with the budget, want 1", expired.Load())
+	}
+	if state, reason := initialState(t, p.name); state == session.InitialPromptFailed {
+		t.Errorf("initial prompt = %q / %q, want it delivered by a later attempt", state, reason)
+	}
+	if got := strings.Count(p.keys(), heldPrompt); got != 2 {
+		t.Errorf("typed %d times, want 2 (the slow read typed nothing)", got)
 	}
 }

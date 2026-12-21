@@ -61,7 +61,7 @@ type Supervision struct {
 }
 
 // betweenHandlers lets a test act after Supervise's own handler is in and before Asked is.
-var betweenHandlers = func() {}
+var betweenHandlers = func(<-chan os.Signal) {}
 
 // endRequest reports whether sig asks this process to end.
 func endRequest(sig os.Signal) bool {
@@ -138,25 +138,24 @@ func Supervise(s Supervision) (Outcome, error) {
 		signal.Notify(sigs, caught...)
 	}
 	defer signal.Stop(sigs)
-	betweenHandlers()
+	betweenHandlers(sigs)
+	var early []os.Signal
 	if s.Asked != nil {
 		for _, sig := range caught {
 			if endRequest(sig) {
 				signal.Notify(s.Asked, sig)
 			}
 		}
-		// What came before that is only in sigs. Tell Asked, and keep it for the command.
-		for n := len(sigs); n > 0; n-- {
+		// What came before that is only in sigs. Keep a snapshot outside the channel
+		// so a burst of new arrivals cannot displace signals we already received.
+		for range len(sigs) {
 			sig := <-sigs
+			early = append(early, sig)
 			if endRequest(sig) {
 				select {
 				case s.Asked <- sig:
 				default:
 				}
-			}
-			select {
-			case sigs <- sig:
-			default:
 			}
 		}
 	}
@@ -165,6 +164,25 @@ func Supervise(s Supervision) (Outcome, error) {
 		return Outcome{}, err
 	}
 	pid := cmd.Process.Pid
+
+	forward := func(sig os.Signal) {
+		switch sig {
+		case syscall.SIGINT, syscall.SIGQUIT:
+			if !s.ForwardAll && foregroundOfTerminal() {
+				return
+			}
+		case syscall.SIGCONT:
+			// Continued after the command stopped itself and stopped this process.
+			if childStopped(pid) {
+				_ = cmd.Process.Signal(syscall.SIGCONT)
+			}
+			return
+		}
+		_ = cmd.Process.Signal(sig)
+	}
+	for _, sig := range early {
+		forward(sig)
+	}
 
 	ctx, ended := context.WithCancel(context.Background())
 	defer ended()
@@ -226,19 +244,7 @@ loop:
 				break loop
 			}
 		case sig := <-sigs:
-			switch sig {
-			case syscall.SIGINT, syscall.SIGQUIT:
-				if !s.ForwardAll && foregroundOfTerminal() {
-					continue
-				}
-			case syscall.SIGCONT:
-				// Continued after the command stopped itself and stopped this process.
-				if childStopped(pid) {
-					_ = cmd.Process.Signal(syscall.SIGCONT)
-				}
-				continue
-			}
-			_ = cmd.Process.Signal(sig)
+			forward(sig)
 		case st := <-stopCh:
 			if stopped == nil {
 				stopped = &st

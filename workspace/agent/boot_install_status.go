@@ -88,11 +88,11 @@ func readBootInstallFile(path string) ([]byte, bool) {
 // bootInstall is one CLI's outcome.
 type bootInstall struct {
 	Status string `json:"status"`           // ok | skipped | failed
-	Reason string `json:"reason,omitempty"` // no_space | network | checksum | other (failed; skipped only no_space)
+	Reason string `json:"reason,omitempty"` // no_space | network | checksum | egress | other (failed; skipped only no_space)
 }
 
 var bootInstallStatuses = map[string]bool{"ok": true, "skipped": true, "failed": true}
-var bootInstallReasons = map[string]bool{"no_space": true, "network": true, "checksum": true, "other": true}
+var bootInstallReasons = map[string]bool{"no_space": true, "network": true, "checksum": true, "egress": true, "other": true}
 
 // readBootInstallStatus parses the file; unknown statuses and reasons are dropped rather than
 // passed on, so the Console only ever sees the closed set it has strings for.
@@ -178,6 +178,7 @@ var bootInstallRefusalMsg = map[string]string{
 	"no_space": "the home disk is full",
 	"network":  "a network error occurred",
 	"checksum": "the download did not match its checksum",
+	"egress":   "the egress policy blocked the download",
 	"other":    "an error occurred (see the workspace log)",
 }
 
@@ -185,7 +186,15 @@ var bootInstallRefusalHint = map[string]string{
 	"no_space": "Free some space and restart the workspace to try again.",
 	"network":  "Restart the workspace to try again.",
 	"checksum": "Restart the workspace to try again.",
+	"egress":   "Ask an administrator to allow the host in the egress allowlist (Admin > Egress), then restart the workspace.",
 	"other":    "See Settings > Toolchains and the workspace log.",
+}
+
+// bootInstallEgressHost is the host an admin has to allow for kind's CLI download, for the CLIs
+// whose host is not in the default allowlist. It names the host in the refusal, because the
+// reason alone ("egress") is all the status file carries.
+var bootInstallEgressHost = map[string]string{
+	"agy": "storage.googleapis.com",
 }
 
 // bakedBinDir is where the image bakes CLIs; a var only so tests can point it elsewhere.
@@ -252,11 +261,15 @@ func cliInstallRefusal(kind string) *sessionx.SpawnRefusal {
 		if _, known := bootInstallRefusalMsg[reason]; !known {
 			reason = "other"
 		}
+		hint := bootInstallRefusalHint[reason]
+		if host := bootInstallEgressHost[kind]; reason == "egress" && host != "" {
+			hint = fmt.Sprintf("Ask an administrator to add %s to the egress allowlist (Admin > Egress), then restart the workspace.", host)
+		}
 		return &sessionx.SpawnRefusal{
 			Status: http.StatusConflict,
 			Code:   "cli_install_" + reason,
 			Message: fmt.Sprintf("%s could not be installed when this workspace started because %s. %s",
-				kind, bootInstallRefusalMsg[reason], bootInstallRefusalHint[reason]),
+				kind, bootInstallRefusalMsg[reason], hint),
 		}
 	}
 	return nil

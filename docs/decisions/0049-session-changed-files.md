@@ -3,6 +3,7 @@
 English | [日本語](0049-session-changed-files.ja.md)
 
 - Status: **adopted** (2026-08-17). The record of the investigation is [docs/68](../log/68-session-changed-files.md).
+  Amended 2026-12-21 (#5333): codex Managed adds a second population, see the amendment at the end.
 - See also: [0046-drawio-viewer.md](0046-drawio-viewer.md) (**add a surface to an existing pane rather than a new PaneKind**) /
   [0039-fork-at-message.md](0039-fork-at-message.md) (the transcript's anchor) /
   [docs/59](../log/59-session-sharing.md) §3 (the shared DTO drops coordinates)
@@ -177,3 +178,34 @@ and the strip's implementation needs to know nothing about it.
   (`openDiff` / `sessionFiles`), one mode in `CommandPalette.tsx`, and i18n in both en and ja.
 - The existing surfaces (`FilesChanges` / `ChangesView` / the palette's `changed`) are **unchanged**.
   They coexist as things on a different axis.
+
+## Amendment (2026-12-21, #5333) — for codex Managed, a comparison of the working copy joins the population
+
+Decision 1 takes the rows from the transcript alone. A codex rollout records a shell command but not
+the files it wrote, so a file written by a redirection, a script or a generator was in neither the
+strip nor the turn's chips, even when the turn committed it. A per-command write observer was tried
+first (#5398, #5402); it had no safe place to start from in Managed and has been removed.
+
+- **Source.** The Managed driver compares the working copy at the two ends of each turn
+  (`internal/turnchange`) and stores the result under the slot, thread and turn id. It is on by
+  default; `AF_CODEX_TURN_CHANGES=0` turns it off.
+- **Join.** By the native turn id and the resolved path. A file that an edit call of the same turn
+  names stays one change: the row keeps the count and the `+N −M` of the call and takes only the
+  verb of the comparison, which saw the file at the end of the turn. Any other file counts once per
+  turn and has no `+N −M`. The comparison is laid over the fold of decision 11 on every poll instead
+  of being folded in, because it arrives after its turn's lines.
+- **The claim is weaker, and the display says so.** The comparison is an account of the working copy.
+  An edit made there by the member or another session during the turn is included, and nothing can
+  tell them apart. A row that only a comparison names is marked (`compared`), the strip spells the
+  limit out below the list, and a turn shows such files in a labelled row of their own. A tooltip
+  alone would not reach a touch screen.
+- **Incomplete and missing.** A record that knows it left paths out (Git's history could not be read,
+  or too many files) shows "some changed files may be missing", even with no file to list. A turn
+  with no record shows what its transcript names and nothing else: "not compared" must not read as
+  "changed nothing", but it is also the state of every older turn, so it gets no notice.
+- **Wire.** `/messages` carries `turnChanges` next to `files`, for the whole session, because a
+  comparison lands after the client already holds the turn. It uses the `aggSig` exchange, so an
+  unchanged list is not sent again. The shared view gets none of it (decision 6).
+- **Limits.** Records stay with the slot: a fork does not have those of its source, and a session
+  moved to another workspace starts without them. The move handover still lists only the files the
+  transcript names.

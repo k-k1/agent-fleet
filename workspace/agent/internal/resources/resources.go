@@ -62,7 +62,7 @@ type Stats struct {
 	Load1 *float64 `json:"load1,omitempty"`
 	Ncpu  *int     `json:"ncpu,omitempty"`
 	// BootInstallFailed maps each CLI whose install failed on this start to the reason
-	// (no_space, network, checksum, other), or "skipped_no_space" for an upgrade skipped for
+	// (no_space, network, checksum, egress, other), or "skipped_no_space" for an upgrade skipped for
 	// lack of space whose installed copy still runs. It is filled by the caller, not by Read: the
 	// status file belongs to the entrypoint, not to the cgroup. Absent when nothing failed
 	// or the outcome is unknown, so the admin view never flags on a guess.

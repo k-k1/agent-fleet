@@ -40,6 +40,7 @@ export function useTranscriptCaps({
   toolCard,
   toolNote,
   workNote,
+  turnChanges,
   maxSpend,
 }: {
   session: string;
@@ -59,6 +60,7 @@ export function useTranscriptCaps({
   toolCard?: TranscriptCaps["toolCard"];
   toolNote?: TranscriptCaps["toolNote"];
   workNote?: TranscriptCaps["workNote"];
+  turnChanges?: TranscriptCaps["turnChanges"];
   maxSpend: number;
 }) {
   const { setLightbox, rejectedPlansRef, rejectedGen } = st;
@@ -148,6 +150,8 @@ export function useTranscriptCaps({
       // Likewise: a new one exactly when a run lands or a call it could belong to does.
       toolNote,
       workNote,
+      // Likewise: a new one only when a turn's comparison lands.
+      turnChanges,
       // Only the owner of a Managed session can edit its queue; a Terminal (CLI) session's
       // queue lives in the CLI (ADR 0105 decision 6).
       queue:
@@ -180,6 +184,7 @@ export function useTranscriptCaps({
       toolCard,
       toolNote,
       workNote,
+      turnChanges,
       canRemoveQueue,
       readOnly,
       resendBlocked,

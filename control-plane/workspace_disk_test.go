@@ -541,7 +541,7 @@ func TestClearWorkspaceDiskWithdrawsTheBootOutcome(t *testing.T) {
 	}
 }
 
-// What the Agent says is untrusted: only CLI-name-shaped keys, the four reasons, a few entries.
+// What the Agent says is untrusted: only CLI-name-shaped keys, the known reasons, a few entries.
 func TestSanitizeBootFailed(t *testing.T) {
 	long := strings.Repeat("a", 33)
 	in := map[string]string{
@@ -555,6 +555,10 @@ func TestSanitizeBootFailed(t *testing.T) {
 	got := sanitizeBootFailed(in)
 	if len(got) != 2 || got["claude"] != "no_space" || got["codex"] != "other" {
 		t.Errorf("got %v, want claude=no_space and codex=other only", got)
+	}
+	// An egress refusal keeps its own reason: the Console words it differently from a network error.
+	if got := sanitizeBootFailed(map[string]string{"agy": "egress"}); got["agy"] != "egress" {
+		t.Errorf("egress was rewritten: %v", got)
 	}
 	// A skipped upgrade keeps its own reason; it must not degrade to a failure of class "other".
 	if got := sanitizeBootFailed(map[string]string{"claude": "skipped_no_space"}); got["claude"] != "skipped_no_space" {

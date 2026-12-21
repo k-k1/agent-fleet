@@ -9,6 +9,7 @@ package main
 // rename, so a failed download never corrupts an existing install.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/bootinstall"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/installx"
 )
 
@@ -172,7 +174,7 @@ func installChromium(pin string) error {
 		break
 	}
 	if !ok {
-		return lastErr
+		return withEgressHint(lastErr, urls)
 	}
 	staging, err := os.MkdirTemp(root, ".install-"+pin+"-")
 	if err != nil {
@@ -196,6 +198,20 @@ func installChromium(pin string) error {
 	fmt.Fprintf(os.Stderr, "[install-chromium] installed build %s at %s\n", pin, dest)
 	installNotoCJK()
 	return nil
+}
+
+// egressRefusedHost is bootinstall.RefusedHost; a var so a test can stand in for the proxy.
+var egressRefusedHost = bootinstall.RefusedHost
+
+// withEgressHint says which host to add when a failed download was refused by the Fleet egress
+// proxy. curl reports that refusal as a bare exit status, so the error names no host and an
+// admin enforcing egress has nothing to act on. err comes back unchanged when no URL was
+// refused, which is also the case behind any other proxy.
+func withEgressHint(err error, urls []string) error {
+	if host := egressRefusedHost(context.Background(), urls); host != "" {
+		return fmt.Errorf("%w; the egress policy blocked %s: ask an administrator to add %s to the egress allowlist (Admin > Egress), then try again", err, host, host)
+	}
+	return err
 }
 
 // installNotoCJK drops the pinned Noto Sans CJK font into the fontconfig user

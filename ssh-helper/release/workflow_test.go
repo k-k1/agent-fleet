@@ -212,3 +212,45 @@ func TestWorkflowURLsFollowTheDistRepo(t *testing.T) {
 		t.Errorf("UPDATE_URL is %q, want %q", update, want)
 	}
 }
+
+// build.sh writes the licence notices of the helper's Go modules next to the binaries (#6679) and
+// cannot do it without go-licenses, so both jobs that run it install the version the images pin
+// (workspace/Dockerfile) in an earlier step. A job that lost the step would fail at the build; one
+// that installed an unpinned version would collect with a tool nobody reviewed.
+func TestWorkflowInstallsThePinnedGoLicensesBeforeBuilding(t *testing.T) {
+	d := readWorkflow(t)
+	for _, job := range []string{"dry-run", "build"} {
+		install, build := -1, -1
+		for i, s := range d.steps {
+			if s.job != job {
+				continue
+			}
+			if strings.Contains(s.text, "github.com/google/go-licenses/v2@v$v") && install < 0 {
+				install = i
+				if !strings.Contains(s.text, "ARG GO_LICENSES_VERSION=") || !strings.Contains(s.text, "workspace/Dockerfile") {
+					t.Errorf("job %s: the go-licenses version is not read from workspace/Dockerfile:\n%s", job, s.text)
+				}
+				if !strings.Contains(s.text, `>> "$GITHUB_PATH"`) {
+					t.Errorf("job %s: go-licenses is not put on the PATH of later steps", job)
+				}
+			}
+			if strings.Contains(s.text, "release/build.sh") && build < 0 {
+				build = i
+			}
+		}
+		if install < 0 || build < 0 {
+			t.Fatalf("job %s: install step at %d, build step at %d", job, install, build)
+		}
+		if install > build {
+			t.Errorf("job %s installs go-licenses after the step that runs build.sh", job)
+		}
+	}
+	// The pin the workflow reads exists.
+	b, err := os.ReadFile("../../workspace/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^ARG GO_LICENSES_VERSION=\d+\.\d+\.\d+$`).Match(b) {
+		t.Error("workspace/Dockerfile has no ARG GO_LICENSES_VERSION=<x.y.z>")
+	}
+}

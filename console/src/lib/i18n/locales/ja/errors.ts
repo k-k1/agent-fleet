@@ -97,6 +97,7 @@ export const errors = {
   "err.plan_pending":
     "エージェントがプランの承認待ちです。プランカード（ないときは端末）から承認・却下してから送信してください（テキストは承認ダイアログに取り込まれ、そのまま承認になります）。",
   "err.permission_pending": "メッセージを送る前に、ターミナルで許可リクエストの内容を確認して回答してください。",
+  "err.connector_sign_in_pending": "メッセージを送る前に、ターミナルで claude.ai コネクターのサインインを選択してください。",
   "err.interaction_pending":
     "エージェントが対話中のプロンプトを表示しています。カード（ないときは端末）から回答してから送信してください。",
   "err.auth_expired":
@@ -133,6 +134,7 @@ export const errors = {
   "err.session_starting": "CLI がまだ起動中か、モデルのプロバイダーが未設定のため、送信していません。少し待ってから送り直してください。",
   "err.copilot_sign_in": "Copilot がサインインできていないか、モデル一覧を取得できないため、送信していません。GitHub 接続と Copilot のプランを確認してから、セッションを停止して再開してください（端末で /login も使えます）。",
   "err.prompt_left_in_box": "CLI が送信を受け付けず、文面が端末の入力欄に残っている可能性があります。端末で確認して、送信するか消してください。ここから送り直すと二重に実行されることがあります。",
+  "err.prompt_left_in_box_model_failed": "Copilot がモデル一覧を取得できていません。GitHub 接続と Copilot のプランを確認し、端末で /login も試してください。",
   "err.send_stopped": "送信を待っている間に停止されたため、送信していません。",
   "err.terminal_busy": "このセッションへの送信がまだ終わっていません。少し待ってから停止し直してください。",
   "err.member_origin_required": "この操作は Console からのみ行えます。ログイン中のセッションから送られた要求ではありません。",
@@ -143,6 +145,7 @@ export const errors = {
   "err.cli_install_no_space": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。ホームディスクが満杯です。空きを作ってからワークスペースを再起動してください。",
   "err.cli_install_network": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。ネットワークエラーです。ワークスペースを再起動してもう一度お試しください。",
   "err.cli_install_checksum": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。ダウンロードがチェックサムと一致しませんでした。ワークスペースを再起動してもう一度お試しください。",
+  "err.cli_install_egress": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。通信ポリシー（エグレス制限）でダウンロードが遮断されました。管理者に、管理 › 通信の許可リストへダウンロード元のホスト（Antigravity は storage.googleapis.com）を追加してもらい、ワークスペースを再起動してください。",
   "err.cli_install_other": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。設定 › ツールチェーンとワークスペースのログを確認してください。",
   // Appended by errDetail() after a launch failure whose message is copilot's "Model … is not available".
   "err.model_not_available_hint": "Copilot のプランにこのモデルが含まれていない可能性があります（Free プランは Auto のみ）。モデルを「デフォルト」にして起動し直してください（トラブルシューティング › エージェント を参照）。",

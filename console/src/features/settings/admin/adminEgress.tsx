@@ -1,12 +1,17 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import type { FormEvent } from "react";
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { addEgressEntry, putEgressMode, setEgressEntryState } from "./adminApi.ts";
 import { getEgressAllowlist, getEgressStats, isOk, type EgressAllowEntry, type EgressStats } from "../api.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { MAX_TCP_RANGE, isTcpEntry, parseTcpParts, tcpEntryParts } from "./egressTcp.ts";
+import { hostsForKinds, suggestedEgressHosts } from "./egressSuggest.ts";
+import { checkEgress } from "../mcp/mcpApi.ts";
+import type { EgressCheck } from "../mcp/egressCheck.ts";
+import { getAgentKinds } from "../credentials/credentialsApi.ts";
+import { parseMemberCatalog } from "../credentials/memberCatalog.ts";
 
 const TCP_ERR_KEY = {
   format: "admin.egress_tcp_err_format",
@@ -36,6 +41,11 @@ export function EgressView() {
   const [list, setList] = useState<EgressAllowEntry[] | null>(null);
   // The CP's own hosts: the server always admits them, outside the editable list.
   const [builtin, setBuiltin] = useState<string[]>([]);
+  // The agent kinds enabled for this admin and the policy's verdict on the hosts they need; null
+  // until answered, and again when the request fails: nothing is suggested without both.
+  const [kinds, setKinds] = useState<Set<string> | null>(null);
+  const [check, setCheck] = useState<EgressCheck | null>(null);
+  const suggestSeq = useRef(0);
   const [err, setErr] = useState("");
   const [days, setDays] = useState(7);
   const [entry, setEntry] = useState("");
@@ -44,10 +54,44 @@ export function EgressView() {
   const [tcpHost, setTcpHost] = useState("");
   const [tcpPorts, setTcpPorts] = useState("");
   const [addErr, setAddErr] = useState("");
+  const [suggestErr, setSuggestErr] = useState("");
+  // The policy is being asked: the verdict on show may be stale, so the suggestion's Add is held
+  // (and only it: the rest of the tab does not wait for this).
+  const [suggestAsking, setSuggestAsking] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
+  // Asked afresh on every load (the refresh button included): enabling Antigravity, or adding the
+  // host elsewhere, must show without reopening the tab. The newest request wins.
+  const loadSuggest = useCallback(async () => {
+    const id = ++suggestSeq.current;
+    setSuggestAsking(true);
+    let k: Set<string> | null = null;
+    let c: EgressCheck | null = null;
+    try {
+      const cat = parseMemberCatalog(await getAgentKinds());
+      k = cat?.kinds ? new Set(cat.kinds.keys()) : null;
+      const hosts = hostsForKinds(k);
+      if (hosts.length) {
+        const r = await checkEgress(hosts.map((h) => "host=" + encodeURIComponent(h)).join("&"));
+        c = r && isOk(r) ? r : null;
+      }
+    } catch {
+      k = null;
+      c = null;
+    }
+    if (id === suggestSeq.current) {
+      setKinds(k);
+      setCheck(c);
+      setSuggestAsking(false);
+    }
+  }, []);
+
+  // `asked` is the suggestion's own request. load() never waits for it: a slow Agent must not hold
+  // the mode toggle and the list actions, which depend only on the stats and the list. Only the
+  // suggestion's Add waits for it (suggestAdd).
+  const load = useCallback(async (asked: Promise<void> = loadSuggest()) => {
+    void asked;
     setErr("");
     try {
       const [d, al] = await Promise.all([
@@ -65,7 +109,7 @@ export function EgressView() {
     } catch {
       setErr(tr("admin.load_error"));
     }
-  }, [days, tr]);
+  }, [days, tr, loadSuggest]);
   useEffect(() => {
     load();
   }, [load]);
@@ -111,6 +155,28 @@ export function EgressView() {
       setBusy(false);
     }
   };
+  // Adds a suggested host. The suggestion is withdrawn once the request may have landed (it
+  // succeeded, or its answer was lost) and comes back only if the policy, asked again, still
+  // refuses the host; its Add stays held while the policy is being asked (suggestAsking), so a
+  // second press cannot store the host twice. The error is kept outside the suggestion, which may be gone by then.
+  const suggestAdd = async (host: string) => {
+    setBusy(true);
+    setSuggestErr("");
+    try {
+      const d = await addEgressEntry(host, tr("admin.egress_suggest_reason"));
+      if (!isOk(d)) setSuggestErr(tr("admin.egress_add_failed", { msg: errText(d.error) }));
+      else setCheck(null);
+    } catch {
+      setSuggestErr(tr("admin.egress_add_failed", { msg: tr("admin.load_error") }));
+      setCheck(null);
+    } finally {
+      try {
+        await load();
+      } finally {
+        setBusy(false);
+      }
+    }
+  };
   const setState = async (id: string, state: string) => {
     setBusy(true);
     try {
@@ -125,6 +191,7 @@ export function EgressView() {
   const proposed = (list || []).filter((e) => e.state === "proposed");
   const active = (list || []).filter((e) => e.state === "active");
   const stats = data?.egress || [];
+  const suggested = suggestedEgressHosts(kinds, check);
 
   return (
     <div className="admin-stage egress-view">
@@ -153,7 +220,7 @@ export function EgressView() {
               enforce
             </button>
           </span>
-          <button type="button" className="ghost" title={tr("admin.refresh")} onClick={load}>
+          <button type="button" className="ghost" title={tr("admin.refresh")} onClick={() => void load()}>
             <Icon name="refresh" />
           </button>
         </div>
@@ -192,6 +259,23 @@ export function EgressView() {
           ))}
         </section>
       )}
+
+      {/* hosts an enabled agent needs that the product leaves to the admin */}
+      {suggested.length > 0 && (
+        <section className="admin-panel" data-testid="egress-suggest">
+          <h4>{tr("admin.egress_suggest_title")}</h4>
+          {suggested.map((h) => (
+            <div key={h} className="adm-allow-row">
+              <span className="as-name mono" title={h}>{h}</span>
+              <span className="as-repo muted">{tr("admin.egress_suggest_agy")}</span>
+              <span className="allow-acts">
+                <button type="button" className="btn xs" disabled={busy || suggestAsking} onClick={() => void suggestAdd(h)}>{tr("admin.add")}</button>
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+      {suggestErr && <p className="form-err" data-testid="egress-suggest-err">{suggestErr}</p>}
 
       {/* active allowlist + add */}
       <section className="admin-panel">

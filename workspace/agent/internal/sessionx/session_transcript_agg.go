@@ -15,6 +15,9 @@ package sessionx
 // So the client carries the digest of what it already holds (`?agg=`), and a poll whose
 // aggregates hash the same is answered with `aggSame: true` and none of the three.
 //
+// The other kinds' /messages use the same exchange for tasks, files and turnChanges, and only when
+// the session has turnChanges: that one grows with every turn, up to hundreds of KiB.
+//
 // COMPATIBILITY runs both ways without a version check: a client that sends no `agg` gets the
 // aggregates as before, and an Agent that does not know the parameter simply sends them too —
 // the client applies whatever arrives and only holds its state when it is told `aggSame`.
@@ -24,9 +27,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
-
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // aggHeldIsCurrent reports whether the client already holds these aggregates — i.e. it sent
@@ -45,14 +45,14 @@ func aggHeldIsCurrent(r *http.Request, reset bool, sig string) bool {
 	return q.Get("since") != "" && q.Get("since") != "0" && q.Get("before") == "" && q.Get("tail") == ""
 }
 
-// aggDigest is FNV-1a over the three marshalled aggregates. Only ever compared against a value
+// aggDigest is FNV-1a over the marshalled aggregates. Only ever compared against a value
 // this same code produced, so the hash needs to be stable and cheap, not cryptographic — and it
 // is computed from the JSON that would have been sent, so it cannot drift from what it stands
 // for. A marshalling error (impossible for these types) degrades to a digest that never
 // matches, i.e. to sending everything.
-func aggDigest(answers map[string]claude.InteractionAnswer, tasks []transcript.Task, files []transcript.FileTouch) string {
+func aggDigest(aggregates ...any) string {
 	h := fnv.New64a()
-	for _, v := range []any{answers, tasks, files} {
+	for _, v := range aggregates {
 		b, err := json.Marshal(v)
 		if err != nil {
 			return ""

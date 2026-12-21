@@ -91,9 +91,19 @@ func (d dirMatch) has(m session.Meta) bool {
 }
 
 // spelt reports whether m's Meta.Dir, as written, lies in dir: the rule a delete settled by before
-// SessionLivesIn, kept for what appears in the folder while a delete runs.
+// SessionLivesIn, kept for what appears in the folder while a delete runs. dir is the physical path
+// of a working copy, while a session's Meta.Dir is spelt under ReposRoot, so with ~/repos a link
+// that spelling counts too, as long as it still leads into dir: ~/repos re-pointed during the delete
+// names another folder.
 func (d dirMatch) spelt(m session.Meta) bool {
-	return m.Dir != "" && underPath(m.Dir, d.raw)
+	if m.Dir == "" {
+		return false
+	}
+	if underPath(m.Dir, d.raw) {
+		return true
+	}
+	entry, ok := ResolveRepoDir(filepath.Base(d.raw))
+	return ok && underPath(m.Dir, entry) && d.has(m)
 }
 
 func (d dirMatch) mayRun(m session.Meta) bool {
@@ -188,23 +198,42 @@ func (s DirSessions) Running() []string { return s.RunningExcept(nil) }
 // delete may stop (haltNamed). One that only may run in it (a link onto a folder it uses by
 // another path, say) is not passed: deleting the link would stop it and settle nothing.
 func (s DirSessions) RunningExcept(stop map[string]bool) []string {
+	var out []string
+	for _, m := range s.runningMetas(stop) {
+		out = append(out, session.Display(m))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RunningNames is the session names (not display names) of Running, sorted: what a client matches
+// against its own session list.
+func (s DirSessions) RunningNames() []string {
+	var out []string
+	for _, m := range s.runningMetas(nil) {
+		out = append(out, m.Name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s DirSessions) runningMetas(stop map[string]bool) []session.Meta {
 	member := map[string]bool{}
 	for _, m := range s.members {
 		member[m.Name] = true
 	}
-	var out []string
+	var out []session.Meta
 	for _, m := range s.guarded {
 		if m.Archived {
 			// Archive can detach a child before it exits, and an archived row
 			// cannot be halted by a working-copy delete.
 			if deps.ManagedChildRunning(m.Name) {
-				out = append(out, session.Display(m))
+				out = append(out, m)
 			}
 		} else if !(stop[m.Name] && member[m.Name]) && s.alive(m) {
-			out = append(out, session.Display(m))
+			out = append(out, m)
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 
@@ -283,7 +312,7 @@ func RemoveWithShellTrash(dir string, settle []session.Meta, remove func() error
 // The sessions the delete decided before the removal (before) are taken as their meta is now and
 // only while they still live in dir (a link into the folder is followed even once it dangles), so
 // one re-pointed elsewhere meanwhile stays where it is. Beyond them, unless onlyDecided, a session
-// whose Meta.Dir is spelt inside dir is taken (one restored into the folder while the delete ran,
+// whose Meta.Dir is spelt inside dir (dirMatch.spelt) is taken (one restored into the folder while the delete ran,
 // say), as before: a link re-pointed into the folder after the decision is not a session anyone
 // decided to settle. onlyDecided is for a delete whose client was shown the sessions (a space
 // dialog's expect): nothing it was not shown is settled. When tmux cannot be asked, the decided

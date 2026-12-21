@@ -49,6 +49,7 @@ export const mirror = {
   "mirror.resume_choice_note":
     "ターミナルで再開方法の選択待ちです。コンテキストをそのまま維持するには「2. Resume full session as-is」を選んでください。",
   "mirror.open_terminal": "ターミナルを開く",
+  "mirror.connector_sign_in_hint": "Claude Code が claude.ai コネクターのサインイン確認を待っています。",
   "mirror.codex_update_note":
     "codex のアップデート確認待ちです。「1. Update now」を選ぶとプロセスが終了しセッションが切れるため、スキップを推奨します（更新はイメージ再ビルドで反映されます）。",
   "mirror.skip_continue": "スキップして続行",
@@ -203,6 +204,12 @@ export const mirror = {
   "mirror.files.sort_to_recent": "新しい順に並べ替える",
   "mirror.files.open_scm": "ソース管理を開く",
   "mirror.files.sidechain": "サブエージェントだけが編集しました",
+  "mirror.files.compared_hint":
+    "エージェントがファイル名を示さなかったため、ターンの前後で作業ディレクトリを比べて見つけたファイルです。ターン中に自分や別のセッションが行った編集も含まれることがあります",
+  "mirror.files.compared_short": "作業ディレクトリの比較で検出",
+  "mirror.files.turn_compared": "ほかにこのターン中に作業ディレクトリで変わったファイル（ほかの編集を含む場合があります）:",
+  "mirror.files.turn_more": "ほか {count} 件",
+  "mirror.files.partial": "変更されたファイルの一部がこの一覧に出ていない可能性があります",
   "mirror.attach_file": "ファイルを添付（ドラッグ&ドロップも可）",
   "mirror.ph_plan_wait": "プラン承認待ち：上のカードで承認 / 却下してください",
   "mirror.ph_perm_wait": "許可待ち：上のカードで応答してください",

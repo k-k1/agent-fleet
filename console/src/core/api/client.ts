@@ -165,10 +165,21 @@ export const isTransientErr = (d: unknown): boolean => {
   return typeof err.code === "string" && /^http_5\d\d$/.test(err.code);
 };
 
+// The Agent's prompt_left_in_box message says why a Copilot prompt stayed when its model load
+// failed after a startup hold ("Copilot also cannot load its models", errSubmitLeftModelFailed in
+// workspace/agent/internal/sessionx/session_submit_gate.go; a Go test pins the phrase). The code
+// stays the same one so every sender still treats the text as possibly typed; the reason rides in
+// the message, and errText adds its catalogue line when the message carries it. A miss only drops
+// the hint.
+const MODEL_LOAD_FAILED_RE = /cannot load its models/;
+
 // errText turns a `res.error` ({code, message}) into a user-facing string.
 export const errText = (error: ApiError | string | null | undefined): string => {
   if (error && typeof error === "object") {
     const localized = error.code ? tMaybe("err." + error.code) : undefined;
+    if (localized && error.code === "prompt_left_in_box" && MODEL_LOAD_FAILED_RE.test(error.message ?? "")) {
+      return localized + " " + t("err.prompt_left_in_box_model_failed");
+    }
     // String() on an object without a message yields "[object Object]" — use the generic text.
     return localized ?? error.message ?? t("err.unknown");
   }

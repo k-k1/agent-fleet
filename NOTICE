@@ -34,6 +34,17 @@ console/vendor/drawio/viewer-static.min.js and shipped inside the Console bundle
   Source: https://github.com/jgraph/drawio
 
 --------------------------------------------------------------------------------
+This product bundles Liberation Sans 2.1.5, served by the Console's PDF pane as the font for
+Helvetica / Arial text in PDFs that do not embed one. The four files are vendored unmodified at
+console/vendor/liberation-sans/:
+
+  Liberation Sans — Copyright (c) 2012 Red Hat, Inc. (with Reserved Font Name Liberation);
+  digitized data copyright (c) 2010 Google Corporation. Licensed under the SIL Open Font
+  License, Version 1.1. Full text: console/vendor/liberation-sans/LICENSE
+  Version, checksums and update procedure: console/vendor/liberation-sans/README.md
+  Source: https://github.com/liberationfonts/liberation-fonts
+
+--------------------------------------------------------------------------------
 This product bundles icon artwork inside the Console bundle. Only the icons actually
 referenced are vendored, not the upstream sets; the per-file mapping and notes are in
 the ATTRIBUTION.md beside each folder:
@@ -111,7 +122,9 @@ workspace-agent, and the CLIs the Workspace image builds from source: bkt, tea, 
 gitleaks) are under their own licenses. Each binary's modules, with version, license
 and copyright notice, are listed in modules.tsv beside the full license and NOTICE
 texts, at /usr/local/share/doc/<binary>/licenses/ in the container images and the
-native rootfs, and at share/doc/af-cp/licenses/ in the native package.
+native rootfs, and at share/doc/af-cp/licenses/ in the native package. The Workspace SSH
+helper (af-ssh-helper) ships from its own release, as bare binaries: the same list and the
+texts are the release file af-ssh-helper_<version>_NOTICES.txt, published beside them.
 
 --------------------------------------------------------------------------------
 Tools the Workspace image downloads as release archives (gh, glab, mcp-grafana, rtk, AWS

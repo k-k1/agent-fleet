@@ -1271,6 +1271,7 @@ func (c *createRun) launch(meta session.Meta) {
 		d, _ := driverOf(meta)
 		h, err := mcpx.StartManagedSession(d, meta)
 		if err != nil {
+			discardUnpublishedLaunchOf(meta)
 			dropLedger()
 			unbindStudioAfterFailedLaunch(c.studio, name)
 			writeRuntimeErr(c.w, err)
@@ -1319,6 +1320,7 @@ func (c *createRun) launch(meta session.Meta) {
 		return
 	}
 	if err := launchTmuxFn(meta, req.SSMForceLogin); err != nil {
+		discardUnpublishedLaunchOf(meta)
 		dropLedger()
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		writeTmuxLaunchErr(c.w, err)

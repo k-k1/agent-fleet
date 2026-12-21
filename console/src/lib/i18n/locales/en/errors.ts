@@ -99,6 +99,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.plan_pending":
     "The agent is waiting for a plan decision. Approve or reject it from the plan card (or in the terminal when there is none) before sending, because typed text would be swallowed by the dialog and approve the plan.",
   "err.permission_pending": "Review and answer the permission request in the terminal before sending.",
+  "err.connector_sign_in_pending": "Answer the claude.ai connector sign-in prompt in the terminal before sending.",
   "err.interaction_pending":
     "The agent is showing an interactive prompt. Answer it from its card (or in the terminal when there is none) before sending.",
   "err.auth_expired":
@@ -134,6 +135,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.session_starting": "The CLI is still starting, or has no model provider, so nothing was sent. Send again in a moment.",
   "err.copilot_sign_in": "Copilot is not signed in or cannot load its models, so the prompt was not submitted. Check the GitHub connection and your Copilot plan, then stop and resume the session (or run /login in the terminal).",
   "err.prompt_left_in_box": "The CLI did not take the prompt, and it may still be in the terminal's input box. Check the terminal and submit or clear it there; sending it again from here can run it twice.",
+  "err.prompt_left_in_box_model_failed": "Copilot also cannot load its models, so check the GitHub connection and the Copilot plan, and try /login in the terminal.",
   "err.send_stopped": "The session was stopped while the message was waiting, so it was not sent.",
   "err.terminal_busy": "A message is still being typed into this session. Stop again in a moment.",
   "err.member_origin_required": "Only the Console can do this. It was not sent from your signed-in session.",
@@ -144,6 +146,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.cli_install_no_space": "This agent's CLI could not be installed when the workspace started because the home disk is full. Free some space, then restart the workspace.",
   "err.cli_install_network": "This agent's CLI could not be installed when the workspace started because of a network error. Restart the workspace to try again.",
   "err.cli_install_checksum": "This agent's CLI could not be installed when the workspace started because the download did not match its checksum. Restart the workspace to try again.",
+  "err.cli_install_egress": "This agent's CLI could not be installed when the workspace started because the egress policy blocked the download. Ask an administrator to add the download host (storage.googleapis.com for Antigravity) to the allowlist in Admin › Egress, then restart the workspace.",
   "err.cli_install_other": "This agent's CLI could not be installed when the workspace started. See Settings › Toolchains and the workspace log.",
   // Appended by errDetail() after a launch failure whose message is copilot's "Model … is not available".
   "err.model_not_available_hint": "Your Copilot plan may not include this model (the Free plan offers Auto only). Start the session again with the model set to \"Default\"; see Troubleshooting › Agents.",

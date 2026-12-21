@@ -284,6 +284,39 @@ func TestPublishResumesAfterAnInterruptedChannelUpload(t *testing.T) {
 	}
 }
 
+// The licence notices of the Go modules the binaries link (#6679) are a sibling asset of the binaries
+// named af-ssh-helper_<version>_NOTICES.txt, which build.sh writes: publish.sh takes everything
+// named af-ssh-helper_* and must carry it into the release of its tag, unchanged, without it
+// reaching the manifest or the channel.
+func TestPublishCarriesTheNoticesFile(t *testing.T) {
+	e := newPublishEnv(t)
+	d := e.dist("1.0.0")
+	notices := []byte("af-ssh-helper 1.0.0\n\nthird-party notices\n")
+	if err := os.WriteFile(filepath.Join(d, "af-ssh-helper_1.0.0_NOTICES.txt"), notices, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.publish("1.0.0", d); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got, err := os.ReadFile(filepath.Join(e.state, "ssh-helper-v1.0.0", "af-ssh-helper_1.0.0_NOTICES.txt"))
+	if err != nil {
+		t.Fatalf("the notices file is not in the release: %v", err)
+	}
+	if !bytes.Equal(got, notices) {
+		t.Errorf("the published notices differ: %q", got)
+	}
+	if bytes.Contains(e.channelFile("manifest.json"), []byte("NOTICES")) {
+		t.Error("the manifest lists the notices file")
+	}
+	if !e.channelVerifies() {
+		t.Error("the channel does not verify")
+	}
+	// A re-run of a published tag still verifies: the extra file is not part of the signed set.
+	if out, err := e.publish("1.0.0", d); err != nil {
+		t.Fatalf("re-run: %v\n%s", err, out)
+	}
+}
+
 func TestPublishNeverReusesInstallersFromAnExistingRelease(t *testing.T) {
 	e := newPublishEnv(t)
 	d := e.dist("1.0.0")

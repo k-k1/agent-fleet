@@ -352,6 +352,7 @@ npm --prefix console run build
   | `control-plane`・`workspace-agent` | `gofmt -l`・`go vet`・`go build`（arm64 へのクロスコンパイルも）・`go test`、build tag 付きファイルの `go vet`。Agent 側は `entrypoint.sh` の構文も検査する |
   | `console` | 型検査・lint・i18n lint・モデル ID lint・vitest・実ブラウザの検査 2 つ（`pdf:check`・`doc:check`）・本番ビルド |
   | `deploy-scripts` | デプロイ用スクリプトとリリース監視の判断を、スタブの `aws` / `npm` / `curl` / `gh` に当てて検査。CloudFormation テンプレートが ASCII のみであることも |
+  | `go-licenses` | af-cp（2 通りのビルド）・workspace-agent・af-ssh-helper（6 プラットフォーム）にリンクされる Go モジュールのライセンスを、許可リスト `workspace/go-licenses-allowlist.txt` に照らす（GPL と AGPL は禁止、リストにない id はすべて失敗）。あわせて、ヘルパーのリリースビルドが `NOTICES` ファイルを書くことも確かめる。Workspace イメージにソースからビルドして入れる CLI は、`e2e.yml` でイメージを使って検査する。ローカルでは `make go-licenses`（go-licenses が要る） |
   | `secret-scan` | 資格情報の混入検知。PR では PR のマージコミットから辿れる範囲、`main` への push では全 ref（後述）|
   | `release-scan` | 追跡ツリーに対する禁止トークンのゲート——pre-commit フックがステージ内容にかけるのと同じスキャナ |
   | `model-id-lint` | 両 Go モジュールで `workspace/agent/internal/modelfallback` の外にモデル ID の形の文字列リテラルが無いこと。モデルを選ばないものは `// model-id-lint:allow <理由>` で印を付ける |

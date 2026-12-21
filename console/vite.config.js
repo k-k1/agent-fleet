@@ -9,7 +9,7 @@ import react from "@vitejs/plugin-react";
 import { afKindTokens } from "./scripts/afKindTokens.js";
 import { afDrawioFrames } from "./scripts/afDrawioFrames.js";
 import { afThirdPartyLicenses } from "./scripts/afLicenses.js";
-import { pdfjsLicenseParts } from "./scripts/pdfjsLicenseParts.js";
+import { isPdfjsLiberationFile, LIBERATION_SANS_FILES, pdfjsLicenseParts } from "./scripts/pdfjsLicenseParts.js";
 
 // marp-core statically requires mathjax-full (~43MB) and katex for its math
 // feature. We render with { math: false } and verified those modules are never
@@ -59,8 +59,14 @@ function afVersionManifest(build) {
 //   URL ごと変わるので、古い cMap が居座らない。
 const pdfjsVersion = createRequire(import.meta.url)("pdfjs-dist/package.json").version;
 
+// The four LiberationSans-*.ttf that pdf.js ships are GPL-2.0 with a font exception. The
+// Console serves the SIL OFL 1.1 build of the same family from vendor/liberation-sans/ under the
+// same file names, which is where pdf.js looks for them (vendor/liberation-sans/README.md, #6704).
+// The copy from pdfjs-dist is skipped, together with its licence file, so no GPL text or font
+// reaches dist/.
 function afPdfjsAssets(version) {
   const from = fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url));
+  const liberation = fileURLToPath(new URL("./vendor/liberation-sans", import.meta.url));
   return {
     name: "af-pdfjs-assets",
     apply: "build",
@@ -72,7 +78,18 @@ function afPdfjsAssets(version) {
           this.warn(`pdfjs-dist/${dir} is missing — PDFs without embedded fonts will render wrong`);
           continue;
         }
-        fs.cpSync(src, path.join(to, dir), { recursive: true });
+        fs.cpSync(src, path.join(to, dir), {
+          recursive: true,
+          filter: (file) => !isPdfjsLiberationFile(path.basename(file)),
+        });
+      }
+      // A missing font is a build error, not a warning: without it Helvetica / Arial text in a
+      // PDF with no embedded face is drawn from nothing.
+      fs.mkdirSync(path.join(to, "standard_fonts"), { recursive: true });
+      for (const name of LIBERATION_SANS_FILES) {
+        const file = path.join(liberation, name);
+        if (!fs.existsSync(file)) this.error(`vendor/liberation-sans/${name} is missing — see vendor/liberation-sans/README.md`);
+        fs.cpSync(file, path.join(to, "standard_fonts", name));
       }
     },
   };
@@ -97,6 +114,10 @@ function afFsAllow() {
   return allow;
 }
 
+// One instance for both builds: the worker half of the plugin reports the packages a `?worker`
+// entry bundles, which the main build's generateBundle cannot see.
+const licenses = afThirdPartyLicenses({ components: pdfjsLicenseParts(fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url)), fileURLToPath(new URL("./vendor/liberation-sans", import.meta.url))) });
+
 // The Console is served as static files by the Control Plane and may live behind
 // a path-stripping proxy (Tailscale Funnel + Caddy strips /agent-fleet). All asset
 // URLs must therefore be *relative*, so we set base:'./'. The app additionally
@@ -111,7 +132,8 @@ export default defineConfig({
   base: "./",
   // Build id available to the client as a compile-time constant (src/lib/version.ts).
   define: { __AF_BUILD__: JSON.stringify(AF_BUILD), __AF_PDFJS_VERSION__: JSON.stringify(pdfjsVersion) },
-  plugins: [react(), afKindTokens(), afVersionManifest(AF_BUILD), afDrawioFrames(), afPdfjsAssets(pdfjsVersion), afThirdPartyLicenses({ components: pdfjsLicenseParts(fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url))) })],
+  plugins: [react(), afKindTokens(), afVersionManifest(AF_BUILD), afDrawioFrames(), afPdfjsAssets(pdfjsVersion), licenses],
+  worker: { plugins: () => [licenses.workerPlugin()] },
   server: { fs: { allow: afFsAllow() } },
   resolve: {
     alias: [

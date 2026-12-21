@@ -375,7 +375,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 					return false
 				}
 				m.InitialPromptState = session.InitialPromptPending
-				m.InitialPromptReason = ""
+				m.InitialPromptReason, m.InitialPromptDetail = "", ""
 				return true
 			})
 		}
@@ -929,6 +929,9 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	if !boot.waited {
 		st = guardBlocker(name)
 	}
+	if st == "" && connectorSignInOnPane(meta.Kind, pane) {
+		st = claude.ConnectorSignInState
+	}
 	if plan == "" {
 		plan = pendingPlanOf(name)
 	}
@@ -1114,7 +1117,8 @@ var submitPause = time.Sleep
 // whose guard refuses on a pending dialog passes dialogBeforeEnter). Its error skips the Enter and
 // is returned as it is, without errPromptNotTyped: the text may be in the composer.
 func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func() error) error {
-	gate, gated := submitGate(promptKind(name))
+	kind := promptKind(name)
+	gate, gated := submitGate(kind)
 	var look submitLook
 	var mark uint64
 	if gated {
@@ -1144,6 +1148,13 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 		if err := beforeEnter(); err != nil {
 			return err
 		}
+	} else if connectorSignInOnPane(kind, pane) {
+		return enterBehindDialog(name, claude.ConnectorSignInState)
+	}
+	// A stop asked since before the text went in is meant for whatever this send would start: the
+	// Enter is held back, and the text taken out of the box when that is certain.
+	if gated && stopAsked(name, mark) {
+		return holdEnterForStop(gate, name, pane, shapedPrompt(name, text), look)
 	}
 	// Remembered before the Enter, not after: a stop that lands right after the Enter (the
 	// initial prompt and retries do not hold the terminal lock) must find the entry to consume,
@@ -1174,6 +1185,25 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 	if result == submitWent {
 		return nil
 	}
+	err := unsubmitted(gate, name, pane, typed, entered, result, held)
+	if err != nil && mine != nil {
+		forgetSubmitted(name, *mine)
+	}
+	return err
+}
+
+// heldInBox is errSubmitLeft for a prompt the CLI is still holding while it starts up, which no
+// single key press can erase (several lines): draft is what the composer shows. Its text is still
+// there, and only the launch prompt, which nobody sends again, presses Enter on it later
+// (resubmitHeld).
+type heldInBox struct{ draft string }
+
+func (*heldInBox) Error() string { return errSubmitLeft.Error() }
+func (*heldInBox) Unwrap() error { return errSubmitLeft }
+
+// unsubmitted is how a send ends whose watch did not see the prompt taken (result is not
+// submitWent): nil when erasing it showed a turn running after all.
+func unsubmitted(gate agents.SubmitGate, name, pane, typed string, entered time.Time, result submitResult, held string) error {
 	erased := false
 	if result == submitHeld || result == submitAbandoned {
 		var taken bool
@@ -1181,19 +1211,34 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 			return nil
 		}
 	}
-	if mine != nil {
-		forgetSubmitted(name, *mine)
-	}
 	switch {
 	case result == submitStuck:
 		return fmt.Errorf("%w: %w", errPromptNotTyped, gateRefusal(gate))
+	case result == submitStuckHeld:
+		log.Printf("send to %s: the held prompt stays in the composer: the model load failed", name)
+		return fmt.Errorf("%w: %w", errSubmitLeftModelFailed, errSubmitLeft)
 	case !erased:
 		log.Printf("send to %s: the unsubmitted prompt may still be in the composer", name)
+		if result == submitHeld && gate.EraseKeys(typed, held) == nil {
+			return &heldInBox{draft: held}
+		}
 		return errSubmitLeft
 	case result == submitAbandoned:
 		return fmt.Errorf("%w: %w", errPromptNotTyped, errSubmitStopped)
 	}
 	return fmt.Errorf("%w: %w", errPromptNotTyped, errSubmitHeld)
+}
+
+// holdEnterForStop ends a gated send whose stop was asked between its paste and its Enter. Nothing
+// was submitted: the text is erased when it is certainly this send's alone (the box was empty
+// before, and it shows the text unchanged), and then a retry cannot run it twice
+// (errPromptNotTyped, errSubmitStopped); otherwise it stays in the box, as errSubmitLeft says.
+func holdEnterForStop(g agents.SubmitGate, name, pane, typed string, look submitLook) error {
+	if look.emptyBox && eraseUnsent(g, pane, typed, time.Now().Add(eraseBudget)) {
+		return fmt.Errorf("%w: %w", errPromptNotTyped, errSubmitStopped)
+	}
+	log.Printf("send to %s: stopped before its Enter; the prompt may still be in the composer", name)
+	return errSubmitLeft
 }
 
 // pasteNeeded reports whether kind's composer takes this prompt as a bracketed paste
@@ -1404,7 +1449,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		} else {
 			log.Printf("initial prompt NOT typed for %s: the claude login has expired", name)
 		}
-		noteInitialPromptReason(name, session.InitialPromptReasonAuthExpired)
+		noteInitialPromptReason(name, session.InitialPromptReasonAuthExpired, "")
 		return session.InitialPromptFailed
 	}
 	tn := session.TmuxName(name)
@@ -1424,7 +1469,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	}
 	if pane == "" {
 		log.Printf("initial prompt NOT typed for %s: no tmux pane appeared in 30s", name)
-		noteInitialPromptReason(name, session.InitialPromptReasonNoPane)
+		noteInitialPromptReason(name, session.InitialPromptReasonNoPane, "")
 		return session.InitialPromptFailed
 	}
 	// Alive ≠ ready to type: text sent into the boot screen is simply eaten (verified
@@ -1507,8 +1552,10 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		if st, read := boot.blocker(ctx); !read || st != "" {
 			return errSubmitHeld
 		}
-		s, ok := gatePaneWithin(pane, within)
-		if !ok {
+		// On the same context as the two checks above: a read of its own would start a new timer
+		// (at least minLook) under the terminal lock and the lifecycle lease.
+		s, err := captureBootPane(ctx, pane)
+		if err != nil || s == "" {
 			return errSubmitHeld
 		}
 		if draft, read := gate.ComposerDraft(s); !read || draft != "" {
@@ -1559,9 +1606,8 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 				return retype(until)
 			}
 		}
-		// No look before this Enter, unlike a send's: a launch prompt is typed into a CLI that has
-		// just booted or just been told to start, where the stored state can still read a plan
-		// rejected a moment ago and a pane read can take the prompt's own quoted text for a dialog.
+		// Skip the stored dialog check here: a freshly booted or resumed CLI can still have a plan
+		// in the store that was just rejected. The connector check reads the live pane.
 		// The plan pending as the keys start is kept for the retype's look (confirmPromptDelivery).
 		plan = pendingPlanOf(name)
 		err := typeLineAndSubmitGuarded(name, pane, prompt, last, nil)
@@ -1569,6 +1615,55 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 			status.UnmarkFirstTurnDelivering(ledger) // before the lock goes
 		}
 		return err
+	}
+	// resubmitHeld is the retry of a launch prompt of several lines that the CLI kept in its
+	// composer past the watch. No key erases it, so it is neither typed again nor left to the
+	// member: the Enter is pressed on it again, by the watch, once the same screen still shows the
+	// same held prompt. Any other look leaves the text where it is and ends the retries.
+	resubmitHeld := func(draft string, until time.Time) error {
+		unlock, err := lockSend(name)
+		if err != nil {
+			return &heldInBox{draft: draft}
+		}
+		defer unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), min(lockedRead, time.Until(until)))
+		defer cancel()
+		if id, _, ok := paneLaunch(ctx, tn); !ok || id != boot.launch {
+			if ctx.Err() != nil {
+				return &heldInBox{draft: draft}
+			}
+			return errLaunchGone
+		}
+		if st, read := boot.blocker(ctx); !read || st != "" {
+			return &heldInBox{draft: draft}
+		}
+		s, err := captureBootPane(ctx, pane)
+		if err != nil || s == "" {
+			return &heldInBox{draft: draft}
+		}
+		typed := shapedPrompt(name, prompt)
+		if gate.TurnRunning(s) {
+			return nil
+		}
+		if now, read := gate.ComposerDraft(s); !read || now != draft || !gate.SubmitHeld(s) || !gate.OwnDraft(typed, now) {
+			return errSubmitLeft
+		}
+		switch {
+		case stopAsked(name, mark):
+			return errSubmitLeft
+		case !time.Now().Before(until):
+			return &heldInBox{draft: draft}
+		}
+		// The Enter goes now, on the draft just read, and the watch starts from that sight.
+		if pressKeys(pane, keyTimeout, "Enter") != nil {
+			return errSubmitLeft
+		}
+		entered := time.Now()
+		result, now := watchSubmitFrom(gate, name, pane, typed, submitLook{emptyBox: true, refused: true}, mark, draft)
+		if result == submitWent {
+			return nil
+		}
+		return unsubmitted(gate, name, pane, typed, entered, result, now)
 	}
 	err = submit(false, time.Time{})
 	// A CLI still starting up held the prompt and it was erased again: wait it out, as nobody is
@@ -1578,10 +1673,20 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	until := time.Now().Add(initialHeldBudget)
 	waiting, cancel := context.WithDeadline(context.Background(), until)
 	defer cancel()
-	for held(err) && time.Now().Before(until) {
+	heldBox := func(err error) *heldInBox {
+		var b *heldInBox
+		errors.As(err, &b)
+		return b
+	}
+	for (held(err) || heldBox(err) != nil) && time.Now().Before(until) {
 		lease.Release()
 		bootPause(waiting, initialHeldPause)
 		if stopAsked(name, mark) {
+			if heldBox(err) != nil {
+				// The text is still in the box: say so, as a stop a moment later does.
+				err = errSubmitLeft
+				break
+			}
 			log.Printf("initial prompt NOT typed for %s: the session was stopped while it waited", name)
 			return session.InitialPromptFailed
 		}
@@ -1597,13 +1702,21 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		if !time.Now().Before(until) {
 			break
 		}
-		err = submit(true, until)
+		if b := heldBox(err); b != nil {
+			err = resubmitHeld(b.draft, until)
+		} else {
+			err = submit(true, until)
+		}
 	}
 	if err != nil {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
 		var refused *sendRefused
 		if errors.As(err, &refused) && refused.gate {
-			noteInitialPromptReason(name, refused.code)
+			detail := ""
+			if errors.Is(err, errSubmitLeftModelFailed) {
+				detail = session.InitialPromptDetailModelLoadFailed
+			}
+			noteInitialPromptReason(name, refused.code, detail)
 		}
 		return session.InitialPromptFailed
 	}
@@ -1613,10 +1726,13 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	initialNudgePause()
 	if gated {
 		// Such a CLI's dialogs reach no status record, so the composer itself is read.
-		nudgeDraft(gate, name, pane, shapedPrompt(name, prompt), boot.launch, mark)
+		shaped := shapedPrompt(name, prompt)
+		nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, shaped))
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
-		_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+		if !connectorSignInOnPane(kind, pane) {
+			_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+		}
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
 	// unless a hook has already said more than that.
@@ -1771,9 +1887,8 @@ func promptBlocker(name string) string {
 	return blocked
 }
 
-// storedPromptBlocker is promptBlocker without the dismissed-plan exception, for a send that does
-// not look again before it types: a carried answer is delivered after its request has returned,
-// so a dialog raised in between would take it.
+// storedPromptBlocker reads the underlying interaction state. The before-Enter
+// check examines pane-only dialogs on the actual destination pane.
 func storedPromptBlocker(name string) string {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
@@ -1920,6 +2035,8 @@ func blockedErrCode(state string) string {
 		return "plan_pending"
 	case "permission":
 		return "permission_pending"
+	case claude.ConnectorSignInState:
+		return "connector_sign_in_pending"
 	case agents.StateAuth:
 		return "auth_expired"
 	}
@@ -1934,6 +2051,8 @@ func blockedErrMessage(state string) string {
 		return "a plan is awaiting approval; decide it from the plan card, or in the terminal when there is none (typed text would be swallowed by the dialog and the Enter would approve it)"
 	case "permission":
 		return "a permission prompt is awaiting a decision; review and answer it in the terminal before sending"
+	case claude.ConnectorSignInState:
+		return "Claude Code is waiting for a connector sign-in choice; answer it in the terminal before sending"
 	case "update":
 		return "codex is showing its update menu; choose Skip from the Console's notice or in the terminal (typed text would be taken by the menu, whose first row, Update now, exits the session)"
 	case "locked":

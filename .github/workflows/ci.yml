@@ -391,6 +391,49 @@ jobs:
   # stubbed out — the standby restore point (what is not measured is listed at the top of
   # the script). Zero CFN create/delete/update calls: there are 198 invocations, but every
   # one is a read against the fake `aws` (180 `describe-stacks`, among others).
+  # The licence check (#6679): the Go modules our own binaries link (af-cp as both of its builds
+  # make it, workspace-agent, af-ssh-helper for the six platforms of its release) against the
+  # allowlist in workspace/go-licenses-allowlist.txt. A dependency bump or a new import that
+  # brings a licence nobody has decided on fails here instead of reaching a release. The CLIs
+  # the Workspace image builds from source (bkt, tea, jira, gitleaks) are checked on the built
+  # image in e2e.yml. go-licenses is the version workspace/Dockerfile pins, built from source.
+  go-licenses:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: |
+            control-plane/go.sum
+            workspace/agent/go.sum
+            ssh-helper/go.sum
+      - name: install go-licenses (the pinned version)
+        run: |
+          set -euo pipefail
+          v="$(sed -n 's/^ARG GO_LICENSES_VERSION=//p' workspace/Dockerfile)"
+          [ -n "$v" ] || { echo "::error::no GO_LICENSES_VERSION in workspace/Dockerfile"; exit 1; }
+          GOBIN="$RUNNER_TEMP/bin" go install "github.com/google/go-licenses/v2@v$v"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: licence check controls
+        run: workspace/go-licenses-check-test.sh
+      - name: licence check
+        run: make go-licenses
+      # build.sh is what a release runs: it collects the same modules per platform, checks them and
+      # writes af-ssh-helper_<version>_NOTICES.txt beside the binaries (a dry run, nothing is signed).
+      - name: af-ssh-helper release notices
+        env:
+          DIST: ${{ runner.temp }}/ssh-helper-dist
+        run: |
+          set -euo pipefail
+          VERSION=0.0.0 PUBKEY=AAAA UPDATE_URL=https://example.invalid/manifest.json sh ssh-helper/release/build.sh
+          n="$DIST/af-ssh-helper_0.0.0_NOTICES.txt"
+          test -s "$n"
+          grep -q '^golang.org/x/sys v' "$n"
+
   deploy-scripts:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}

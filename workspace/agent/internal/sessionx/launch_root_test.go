@@ -142,6 +142,13 @@ func TestWireStatesWhenSpaceIsTheEnteredRoot(t *testing.T) {
 	if got := wireSession(m, true); !got.SpaceFromRoot || got.Space == nil || *got.Space != f.a.Folder {
 		t.Errorf("running row: spaceFromRoot=%v space=%v, want true and %q", got.SpaceFromRoot, got.Space, f.a.Folder)
 	}
+	// A recorded root is stated even when Dir no longer resolves: the process is still where it was.
+	if err := os.Remove(f.link); err != nil {
+		t.Fatal(err)
+	}
+	if got := wireSession(m, true); !got.SpaceFromRoot || got.Space == nil || *got.Space != f.a.Folder {
+		t.Errorf("running row with a dangling Dir: spaceFromRoot=%v space=%v, want true and %q", got.SpaceFromRoot, got.Space, f.a.Folder)
+	}
 	// A stopped row's space is read from where Dir leads now: not the root any process entered.
 	if got := wireSession(m, false); got.SpaceFromRoot {
 		t.Error("a stopped row states spaceFromRoot")

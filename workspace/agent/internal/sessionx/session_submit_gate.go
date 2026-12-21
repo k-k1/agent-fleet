@@ -87,6 +87,13 @@ var (
 			"submit or clear it there", gate: true}
 )
 
+// errSubmitLeftModelFailed is errSubmitLeft with the reason the held text stayed: the model load
+// failed after the hold. It keeps the code, so every caller that tells a sender not to send the text
+// again does so for this too.
+var errSubmitLeftModelFailed = &sendRefused{status: http.StatusConflict, code: errSubmitLeft.code, gate: true,
+	msg: errSubmitLeft.msg + "。Copilot がモデル一覧を取得できていません（サインインを確認してください） / " +
+		"Copilot also cannot load its models, so check its sign-in"}
+
 func submitGate(kind string) (agents.SubmitGate, bool) {
 	a, _ := RegisteredAgent(kind)
 	g, ok := a.(agents.SubmitGate)
@@ -159,6 +166,7 @@ type submitResult int
 const (
 	submitWent      submitResult = iota // taken, or nothing on screen says it was not
 	submitStuck                         // kept in the composer under a sign-in failure
+	submitStuckHeld                     // held, then the model load failed: the text stays, the sign-in is why
 	submitHeld                          // still held by a CLI that is starting up
 	submitAbandoned                     // held, and a stop was asked for: no further Enter may go
 	submitLeft                          // held once, and what the composer holds now cannot be told
@@ -171,9 +179,15 @@ const (
 // unchanged since it was first seen held: draft is that text, for submitHeld and submitAbandoned.
 // mark is stopMark from before the keys went in.
 func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, mark uint64) (result submitResult, draft string) {
+	return watchSubmitFrom(g, name, pane, text, look, mark, "")
+}
+
+// watchSubmitFrom is watchSubmit for an Enter that was just pressed on a composer already seen
+// holding held, this send's text: the watch starts from that sight, so that a screen that cannot
+// be read, a dialog or a composer emptied by hand afterwards is reported as left, never as taken.
+func watchSubmitFrom(g agents.SubmitGate, name, pane, text string, look submitLook, mark uint64, held string) (result submitResult, draft string) {
 	start := time.Now()
 	entered := start
-	held := ""
 	refused := false
 	for {
 		time.Sleep(submitCheckEvery)
@@ -222,6 +236,11 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 		}
 		if last {
 			switch {
+			// A model load that failed after a startup hold: the composer still shows the held
+			// text and the screen now says the sign-in is why it stays. No key goes to it: whether a
+			// member added to it since the last read cannot be told apart from the read.
+			case held != "" && ok && read && now == held && g.PromptStuck(s):
+				return submitStuckHeld, ""
 			// Once refused, only a composer read empty with a turn after the refusal (or the
 			// refusal gone) says it went.
 			case (held != "" || refused) && (!read || now != "" || g.Refused(s)):
@@ -240,18 +259,42 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 // draft typed over it, a dialog or an unreadable screen gets no key, and no part of a prompt is
 // ever left behind. taken reports a turn running, so the prompt went after all.
 func eraseComposer(g agents.SubmitGate, pane, text, held string, by time.Time) (erased, taken bool) {
-	keys := g.EraseKeys(text, held)
-	if keys == nil || time.Until(by) < minErase {
+	return eraseDraft(g, pane, text, held, by, true)
+}
+
+// eraseUnsent is eraseComposer for text no Enter has followed: the send was stopped between its
+// paste and its Enter. There is no refusal to look for, so an empty composer is what erased
+// means, and what the composer holds has to be this send's text as the CLI shows it (held is read
+// off the screen, not given). A turn running on screen is somebody else's here and gets no key.
+func eraseUnsent(g agents.SubmitGate, pane, text string, by time.Time) bool {
+	erased, _ := eraseDraft(g, pane, text, "", by, false)
+	return erased
+}
+
+// eraseDraft is the press-once erase of eraseComposer and eraseUnsent. entered says an Enter
+// followed the text; held is then the draft the watch saw, and otherwise it is read off the first
+// screen and has to be text's own.
+func eraseDraft(g agents.SubmitGate, pane, text, held string, by time.Time, entered bool) (erased, taken bool) {
+	// A prompt no single press erases costs no screen read.
+	if entered && g.EraseKeys(text, held) == nil || time.Until(by) < minErase {
 		return false, false
 	}
 	s, ok := gatePaneBy(pane, by)
-	switch {
-	case !ok:
+	if !ok {
 		return false, false
-	case g.TurnRunning(s):
-		return false, true
 	}
-	if draft, _ := g.ComposerDraft(s); !g.SubmitHeld(s) || draft != held || time.Until(by) < minKey {
+	if g.TurnRunning(s) {
+		return false, entered
+	}
+	draft, read := g.ComposerDraft(s)
+	if !entered {
+		if !read || !g.OwnDraft(text, draft) {
+			return false, false
+		}
+		held = draft
+	}
+	keys := g.EraseKeys(text, held)
+	if keys == nil || entered && !g.SubmitHeld(s) || draft != held || time.Until(by) < minKey {
 		return false, false
 	}
 	if pressKeys(pane, time.Until(by), keys...) != nil {
@@ -264,14 +307,14 @@ func eraseComposer(g agents.SubmitGate, pane, text, held string, by time.Time) (
 			return false, false
 		}
 		if g.TurnRunning(s) {
-			return false, true
+			return false, entered
 		}
 		draft, read := g.ComposerDraft(s)
 		switch {
 		case !read:
 			return false, false
 		case draft == "":
-			return g.Refused(s), false
+			return !entered || g.Refused(s), false
 		case draft != held:
 			return false, false
 		}
@@ -281,8 +324,12 @@ func eraseComposer(g agents.SubmitGate, pane, text, held string, by time.Time) (
 
 // nudgeDraft is a launch prompt's second Enter for a kind with a submit gate: pressed only while
 // the composer of the same launch still shows the prompt, so that it reaches no dialog, no turn
-// and nobody else's text, and under the terminal lock.
-func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint64) {
+// and nobody else's text, and under the terminal lock. taken (nil for a kind whose source cannot
+// tell) reports that the kind's own source already holds this very prompt: a composer that shows
+// the same text again is then somebody's later paste, not the prompt the Enter swallowed. It is
+// asked last, after the screen, and only a positive answer holds the Enter back: when in doubt the
+// nudge is pressed, as it always was.
+func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint64, taken func() bool) {
 	unlock, err := lockSend(name)
 	if err != nil {
 		return
@@ -297,7 +344,7 @@ func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint6
 	if !ok || g.TurnRunning(s) || g.SubmitHeld(s) || stopAsked(name, mark) {
 		return
 	}
-	if draft, read := g.ComposerDraft(s); read && g.OwnDraft(text, draft) {
+	if draft, read := g.ComposerDraft(s); read && g.OwnDraft(text, draft) && (taken == nil || !taken()) {
 		_ = pressKeys(pane, keyTimeout, "Enter")
 	}
 }

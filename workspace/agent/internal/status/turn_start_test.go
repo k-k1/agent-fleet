@@ -357,7 +357,7 @@ func TestRetriedStartStillConfirmsTheTurn(t *testing.T) {
 }
 
 // #6685: the same failed status write when no record existed (a Stop deleted it). There is no Rev
-// to compare, so the retry is told by no status write having succeeded since the start was saved.
+// to compare, so the retry is told by the absence still being the one the start was saved over.
 func TestTurnStartNotCountedTwiceAfterAFailedWriteWithNoRecord(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "ts-failed-write-norecord"
@@ -369,8 +369,8 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteWithNoRecord(t *testing.T) {
 	if _, ok := Read(sid); ok {
 		t.Fatal("the status write did not fail")
 	}
-	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.Unwritten {
-		t.Fatalf("the failed hook did not save P1's start as unwritten: %+v", cur)
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || cur.OverAbsence == "" {
+		t.Fatalf("the failed hook did not save P1's start over the absence: %+v", cur)
 	}
 	start := LastTurnStart(sid)
 	if !startAfter(t, start, p0) {
@@ -383,9 +383,6 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteWithNoRecord(t *testing.T) {
 	}
 	if st, _ := Read(sid); st.State != "working" || st.PromptID != "P1" || st.Rev == "" {
 		t.Fatalf("the retry did not record the turn: %+v", st)
-	}
-	if cur, _ := turnStarts.Read(sid); cur.Unwritten {
-		t.Fatalf("the retry's write left the start unwritten: %+v", cur)
 	}
 	time.Sleep(5 * time.Millisecond)
 	PersistOpen(sid, "working", "P2")
@@ -446,7 +443,7 @@ func TestTurnStartCountedAgainAfterAWriteSinceTheFailedStartOverNoRecord(t *test
 }
 
 // #6685: a record written before Rev existed has no Rev to compare. A failed write leaves it as it
-// is, so the retry is told by no status write having succeeded since the start was saved.
+// is, so the retry is told by the record's own TS.
 func TestTurnStartNotCountedTwiceAfterAFailedWriteOverARecordWithNoRev(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "ts-failed-write-norev"
@@ -458,8 +455,8 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteOverARecordWithNoRev(t *testin
 	if st, _ := Read(sid); st.State != "idle" || st.Rev != "" {
 		t.Fatalf("the status write did not fail: %+v", st)
 	}
-	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.Unwritten {
-		t.Fatalf("the failed hook did not save P1's start as unwritten: %+v", cur)
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || cur.OverTS == "" {
+		t.Fatalf("the failed hook did not save P1's start over the record's TS: %+v", cur)
 	}
 	start := LastTurnStart(sid)
 	if !startAfter(t, start, p0) {
@@ -475,9 +472,9 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteOverARecordWithNoRev(t *testin
 	}
 }
 
-// #6685: a start file written before Unwritten existed (it has none) rules nothing out over no
-// record, as before.
-func TestTurnStartWithoutUnwrittenRulesNothingOutOverNoRecord(t *testing.T) {
+// #6685: a start file that names no absence (an older Agent's) rules nothing out over no record,
+// whether the absence has an id by then or not.
+func TestTurnStartNamingNoAbsenceRulesNothingOut(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "ts-legacy-start-file"
 	if err := turnStarts.Write(sid, TurnStart{At: time.Now().Format(time.RFC3339Nano), PromptID: "P1"}); err != nil {
@@ -487,11 +484,22 @@ func TestTurnStartWithoutUnwrittenRulesNothingOutOverNoRecord(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	PersistOpen(sid, "working", "P1")
 	if !startAfter(t, LastTurnStart(sid), start) {
-		t.Fatal("a start file from before Unwritten ruled a start out")
+		t.Fatal("a start file that names no absence ruled a start out")
+	}
+	Remove(sid)
+	if err := turnStarts.Write(sid, TurnStart{At: start, PromptID: "P1"}); err != nil {
+		t.Fatal(err)
+	}
+	if nameAbsence(sid) == "" {
+		t.Fatal("the absence got no id")
+	}
+	PersistOpen(sid, "working", "P1")
+	if !startAfter(t, LastTurnStart(sid), start) {
+		t.Fatal("a start file that names no absence ruled a start out over a named one")
 	}
 }
 
-// #6665: a start file written before Unwritten existed still says its start was saved over a Rev,
+// #6665: a start file an older Agent wrote still says its start was saved over a Rev,
 // and a record that still has it is a retry (the file survives an upgrade of the Agent).
 func TestTurnStartFileWithOnlyOverRevStillRecognisesARetry(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -505,7 +513,7 @@ func TestTurnStartFileWithOnlyOverRevStillRecognisesARetry(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	PersistHeartbeat(sid, "working", "P1")
 	if LastTurnStart(sid) != start {
-		t.Fatal("the retry of a start saved by the Agent before Unwritten counted as a new start")
+		t.Fatal("the retry of a start an older Agent saved counted as a new start")
 	}
 }
 
@@ -530,22 +538,6 @@ func TestSuccessfulStatusWritesLeaveTheTurnStartFileAlone(t *testing.T) {
 	}
 	if now, _ := os.Stat(turnStarts.Path(sid)); !now.ModTime().Equal(info.ModTime()) {
 		t.Fatal("a status write touched the start file")
-	}
-}
-
-// #6685 review: only the start whose status write failed is marked unwritten, never a later one.
-func TestStartUnwrittenMarksOnlyTheStartItNames(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	const sid = "ts-unwritten-identity"
-	PersistOpen(sid, "working", "P1")
-	cur, _ := turnStarts.Read(sid)
-	startUnwritten(sid, "an earlier start")
-	if got, _ := turnStarts.Read(sid); got.Unwritten {
-		t.Fatalf("a start was marked by another start's failure: %+v", got)
-	}
-	startUnwritten(sid, cur.At)
-	if got, _ := turnStarts.Read(sid); !got.Unwritten {
-		t.Fatalf("the start was not marked: %+v", got)
 	}
 }
 
@@ -585,24 +577,164 @@ func TestTurnStartCountedAgainAfterAStopDeletedTheRecordItWasSavedOver(t *testin
 	}
 }
 
-// #6685 review round 5: a start whose status write is still to come is saved without the flag, and
-// a status write that goes through does not replace the start file (the rename would change it).
-func TestAStartIsSavedWithoutTheFlagAndASuccessfulWriteLeavesItBe(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	const sid = "ts-saved-once"
-	if at := noteTurnStart(sid, SessionStatus{State: "working", PromptID: "P1", startConfirmed: true}); at == "" {
-		t.Fatal("the start was not saved")
+// #6714: the start is saved in one write, before the outcome of the status write is known. A hook
+// that gets no further (a full disk, a kill) needs nothing more on disk for its retry to be told.
+func TestARetryIsToldFromTheOneWriteThatSavedTheStart(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(sid string)
+	}{
+		{"no record", func(string) {}},
+		{"idle with a Rev", func(sid string) { Persist(sid, "idle") }},
+		{"idle with no Rev", func(sid string) { write(sid, SessionStatus{State: "idle", TS: "2026-12-21T00:00:00Z"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			const sid = "ts-one-write"
+			tc.setup(sid)
+			unlock, ok := lockSid(sid)
+			if !ok {
+				t.Fatal("lock")
+			}
+			noteTurnStart(sid, SessionStatus{State: "working", PromptID: "P1", startConfirmed: true})
+			unlock()
+			start := LastTurnStart(sid)
+			if start == "" {
+				t.Fatal("the start was not saved")
+			}
+			before, err := os.Stat(turnStarts.Path(sid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(5 * time.Millisecond)
+			failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") }) // a retry that fails as well
+			PersistOpen(sid, "working", "P1")
+			if LastTurnStart(sid) != start {
+				t.Fatal("the retry counted as a new start")
+			}
+			after, err := os.Stat(turnStarts.Path(sid))
+			if err != nil || !os.SameFile(before, after) {
+				t.Fatalf("the start file was written again (%v)", err)
+			}
+		})
 	}
-	before, err := os.Stat(turnStarts.Path(sid))
-	if err != nil {
+}
+
+// #6714: a Stop after the failed start that finds no record to delete still ends the absence, so
+// the same prompt id is a start again. The same holds for a Stop that could not take the lock.
+func TestTurnStartCountedAgainAfterAStopThatFoundNoRecord(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(map[bool]string{false: "lock free", true: "lock held"}[held], func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			defer func(d time.Duration) { lockWait = d }(lockWait)
+			const sid = "ts-stop-no-record"
+			failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+			if _, ok := Read(sid); ok {
+				t.Fatal("the status write did not fail")
+			}
+			start := LastTurnStart(sid)
+			if held {
+				lockWait = 20 * time.Millisecond
+				unlock, ok := lockSid(sid)
+				if !ok {
+					t.Fatal("lock")
+				}
+				Remove(sid)
+				unlock()
+			} else {
+				Remove(sid)
+			}
+			time.Sleep(5 * time.Millisecond)
+			PersistOpen(sid, "working", "P1")
+			if !startAfter(t, LastTurnStart(sid), start) {
+				t.Fatal("a start after a Stop that found no record was ruled out")
+			}
+		})
+	}
+}
+
+// #6714: an older Agent's Remove knows no absence id. It unlinks the lock file with the record,
+// which takes the id along, so a start this Agent saved over no record is not matched after it.
+func TestAnOlderAgentsRemoveEndsTheAbsence(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-older-remove"
+	PersistOpen(sid, "working", "P1")
+	if cur, _ := turnStarts.Read(sid); cur.OverAbsence == "" {
+		t.Fatalf("the start was not saved over the absence: %+v", cur)
+	}
+	start := LastTurnStart(sid)
+	for _, p := range []string{statusFiles.Path(sid), lockPath(sid)} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(5 * time.Millisecond)
+	PersistOpen(sid, "working", "P1")
+	if !startAfter(t, LastTurnStart(sid), start) {
+		t.Fatal("a start after an older Agent's Remove was ruled out")
+	}
+}
+
+// #6714: a Remove cut off once the record is gone leaves the lock file. The id is gone by then.
+func TestARemoveCutOffAfterTheRecordLeavesNoAbsenceID(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	defer func(d time.Duration) { lockWait = d }(lockWait)
+	const sid = "ts-remove-cut-off"
+	PersistOpen(sid, "working", "P1")
+	if absenceID(sid) == "" {
+		t.Fatal("the absence got no id")
+	}
+	unlock, ok := lockSid(sid) // held, so that Remove leaves the lock file as a cut-off one would
+	if !ok {
+		t.Fatal("lock")
+	}
+	lockWait = 20 * time.Millisecond
+	Remove(sid)
+	unlock()
+	if _, err := os.Stat(lockPath(sid)); err != nil {
 		t.Fatal(err)
 	}
-	if cur, _ := turnStarts.Read(sid); cur.Unwritten {
-		t.Fatalf("the start was saved already marked unwritten: %+v", cur)
+	if id := absenceID(sid); id != "" {
+		t.Fatalf("the absence kept its id: %q", id)
 	}
-	startWritten(sid) // what persistLocked does after a write that went through
-	after, err := os.Stat(turnStarts.Path(sid))
-	if err != nil || !os.SameFile(before, after) {
-		t.Fatalf("a successful write replaced the start file (%v)", err)
+}
+
+// #6714: a record that cannot be read is not an absent one. A start saved over it, or a retry that
+// meets it, rules nothing out. A directory in the record's place fails the read for root as well.
+func TestAnUnreadableRecordRulesNothingOut(t *testing.T) {
+	block := func(t *testing.T, sid string) {
+		t.Helper()
+		if err := os.MkdirAll(statusFiles.Path(sid), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(sid); err == nil {
+			t.Fatal("the record can still be read")
+		}
+	}
+	for _, atSave := range []bool{true, false} {
+		t.Run(map[bool]string{true: "at save", false: "at retry"}[atSave], func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			const sid = "ts-unreadable"
+			if atSave {
+				block(t, sid)
+			}
+			failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
+			cur, _ := turnStarts.Read(sid)
+			if cur.PromptID != "P1" || (cur.OverAbsence == "") != atSave || cur.OverRev != "" || cur.OverTS != "" {
+				t.Fatalf("the start names the wrong state: %+v", cur)
+			}
+			if atSave {
+				if err := os.Remove(statusFiles.Path(sid)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				block(t, sid)
+			}
+			time.Sleep(5 * time.Millisecond)
+			PersistOpen(sid, "working", "P1")
+			if !startAfter(t, LastTurnStart(sid), cur.At) {
+				t.Fatal("a start was ruled out by a record that could not be read")
+			}
+		})
 	}
 }

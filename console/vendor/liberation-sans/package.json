@@ -1,0 +1,7 @@
+{
+  "name": "liberation-fonts",
+  "version": "2.1.5",
+  "private": true,
+  "description": "Liberation Sans 2.1.5, unmodified, served as pdf.js's standard fonts (README.md)",
+  "license": "OFL-1.1"
+}

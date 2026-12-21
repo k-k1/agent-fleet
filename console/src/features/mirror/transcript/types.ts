@@ -122,6 +122,17 @@ export interface Turn {
   cacheCreate?: number;
 }
 
+/**
+ * What one of the agent's turns left changed in the working copy without its transcript naming
+ * it (the Agent's `turnChanges`). Found by comparing the copy at the two ends of the turn, so an
+ * edit something else made there meanwhile can be among them: say so wherever it is shown.
+ */
+export interface TurnChange {
+  turn: string; // Turn.anchorId
+  files?: Array<{ path: string; verb: string }>; // path: browse-root relative
+  partial?: boolean; // files may be missing
+}
+
 export interface Group {
   role: string;
   sidechain: boolean;
@@ -162,6 +173,8 @@ export interface Group {
   // The FIRST folded turn's anchor — branching "from this block" means branching before
   // everything it shows, so a merged block must not adopt a later turn's anchor.
   anchorId?: string;
+  // The distinct anchors of every folded turn, in order.
+  anchors?: string[];
   // origins[i] is the mark root key of parts[i] (docs/log/69 §69.3): "<stable key of the source
   // turn>#<part number within that turn>". It is a PARALLEL array rather than a field on Part
   // because partsOf() hands back `t.parts` BY REFERENCE — writing to a part here would corrupt

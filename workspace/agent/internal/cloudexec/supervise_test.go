@@ -23,17 +23,23 @@ func init() {
 		return
 	}
 	args := os.Args[1:]
-	asked := make(chan os.Signal, 1)
-	early := os.Getenv("AF_SUPERVISE_EARLY_TERM") == "1"
-	if early {
-		betweenHandlers = func() {
-			_ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
-			time.Sleep(50 * time.Millisecond)
+	var asked chan os.Signal
+	if os.Getenv("AF_SUPERVISE_EARLY_TERM") == "1" {
+		asked = make(chan os.Signal, 1)
+		betweenHandlers = func(sigs <-chan os.Signal) {
+			if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+				os.Stderr.WriteString("helper: " + err.Error() + "\n")
+				os.Exit(99)
+			}
+			// Confirm delivery before allowing Asked to register. The parent bounds the wait.
+			for len(sigs) == 0 {
+				time.Sleep(time.Millisecond)
+			}
 		}
 	}
 	out, err := Supervise(Supervision{Prog: args[0], Argv: args, Env: os.Environ(),
 		ForwardAll: os.Getenv("AF_SUPERVISE_FORWARD_ALL") == "1", Asked: asked})
-	if early && len(asked) != 1 {
+	if asked != nil && len(asked) != 1 {
 		os.Exit(98)
 	}
 	if err != nil {
