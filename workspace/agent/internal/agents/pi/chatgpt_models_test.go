@@ -160,29 +160,54 @@ func TestPiCatalogStopsOfferingModelsWhileAnOldSaveIsUnconfirmed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(chatGPTPreviewEnv, "1")
 	root := loginRoot()
-	login := chatGPTRegistration{
-		authFile: filepath.Join(root, "registration", "auth.json"),
-		bound:    agents.RouteSelection{Route: routes.RouteChatGPTSubscription, Connection: "pi-chatgpt@fixture"},
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
 	}
-	beginChatGPTChange(root)(login, nil)
+	if err := publishPiLogin(t.Context(), makePiStagedCredential(t), os.Rename); err != nil {
+		t.Fatal(err)
+	}
+	login, err := readChatGPTRegistration(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalOwner := chatGPTCurrent.catalogCtx
 	t.Cleanup(func() { beginChatGPTChange(root)(chatGPTRegistration{}, os.ErrNotExist) })
-	stalled := make(chan struct{})
+	stalled := &chatGPTCatalogFlight{started: time.Now().Add(-chatGPTSaveGrace), ready: make(chan struct{})}
 	chatGPTModelCache.Lock()
-	chatGPTModelCache.login, chatGPTModelCache.owner = login, chatGPTCurrent.catalogCtx
-	chatGPTModelCache.loading = stalled
-	chatGPTModelCache.started = time.Now().Add(-chatGPTSaveGrace)
+	chatGPTModelCache.login, chatGPTModelCache.owner = login, originalOwner
+	chatGPTModelCache.flights[login] = stalled
 	chatGPTModelCache.models = []agents.ModelChoice{{ID: "openai/fixture"}}
 	chatGPTModelCache.loaded, chatGPTModelCache.lastOK = true, time.Now()
 	chatGPTModelCache.Unlock()
+	t.Cleanup(func() {
+		chatGPTModelCache.Lock()
+		defer chatGPTModelCache.Unlock()
+		delete(chatGPTModelCache.flights, login)
+	})
 
 	query := agents.ModelQuery{Ctx: t.Context(), Selection: &login.bound}
-	got := (agentImpl{}).ListModels(query)
-	if len(got.Models) > 0 || got.CatalogRefusal == nil || got.CatalogRefusal.Code != "model_catalog_reconnect_required" {
-		t.Fatalf("stalled save offered models or hid the reconnect action: %+v", got)
+	assertReconnect := func() {
+		t.Helper()
+		got := (agentImpl{}).ListModels(query)
+		if len(got.Models) > 0 || got.CatalogRefusal == nil || got.CatalogRefusal.Code != "model_catalog_reconnect_required" {
+			t.Fatalf("stalled save offered models or hid the reconnect action: %+v", got)
+		}
+		chatGPTModelCache.Lock()
+		defer chatGPTModelCache.Unlock()
+		if chatGPTModelCache.flights[login] != stalled {
+			t.Fatal("a second lookup replaced a refresh that could still save")
+		}
 	}
-	chatGPTModelCache.Lock()
-	defer chatGPTModelCache.Unlock()
-	if chatGPTModelCache.loading != stalled {
-		t.Fatal("a second lookup replaced a refresh that could still save")
+	assertReconnect()
+
+	renameErr := errors.New("fixture publish failed before changing the active link")
+	if err := publishPiLogin(t.Context(), makePiStagedCredential(t), func(string, string) error {
+		return renameErr
+	}); !errors.Is(err, renameErr) {
+		t.Fatalf("expected a failed reconnect: %v", err)
 	}
+	if chatGPTCurrent.catalogCtx == originalOwner {
+		t.Fatal("failed reconnect did not renew the active authorization context")
+	}
+	assertReconnect()
 }

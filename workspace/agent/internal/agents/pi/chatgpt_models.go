@@ -256,7 +256,16 @@ func loadChatGPTModelChoices(ctx context.Context, login chatGPTRegistration, bin
 	return selectedChatGPTModels(catalog, native), nil
 }
 
-var chatGPTModelCache struct {
+type chatGPTCatalogFlight struct {
+	started time.Time
+	ready   chan struct{}
+}
+
+func (f *chatGPTCatalogFlight) overdue() bool {
+	return f != nil && time.Since(f.started) >= chatGPTSaveGrace
+}
+
+var chatGPTModelCache = struct {
 	sync.Mutex
 	login   chatGPTRegistration
 	owner   context.Context
@@ -264,10 +273,9 @@ var chatGPTModelCache struct {
 	err     error
 	retryAt time.Time
 	loaded  bool
-	loading chan struct{}
 	lastOK  time.Time
-	started time.Time
-}
+	flights map[chatGPTRegistration]*chatGPTCatalogFlight
+}{flights: make(map[chatGPTRegistration]*chatGPTCatalogFlight)}
 
 func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agents.ModelChoice, error) {
 	wait, cancel := context.WithTimeout(ctx, chatGPTCatalogWait)
@@ -299,7 +307,7 @@ func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agen
 	if chatGPTCurrent.catalogCtx != owner || chatGPTModelCache.owner != owner {
 		return nil, errChatGPTCatalogChanged
 	}
-	if chatGPTSaveOverdueLocked() {
+	if chatGPTModelCache.flights[login].overdue() {
 		return nil, errChatGPTCatalogSaveUnconfirmed
 	}
 	if chatGPTModelCache.loaded && time.Since(chatGPTModelCache.lastOK) < 5*time.Minute {
@@ -308,7 +316,10 @@ func chatGPTModelChoices(ctx context.Context, login chatGPTRegistration) ([]agen
 	if waitErr != nil {
 		return nil, waitErr
 	}
-	return nil, chatGPTModelCache.err
+	if chatGPTModelCache.err != nil {
+		return nil, chatGPTModelCache.err
+	}
+	return nil, errChatGPTCatalogChanged
 }
 
 // A login change and catalog admission share the same state lock. An old
@@ -325,30 +336,26 @@ func chatGPTModelFlight(login chatGPTRegistration) (<-chan struct{}, context.Con
 	if chatGPTModelCache.login != login || chatGPTModelCache.owner != owner {
 		chatGPTModelCache.login = login
 		chatGPTModelCache.owner = owner
-		chatGPTModelCache.models, chatGPTModelCache.err, chatGPTModelCache.loading = nil, nil, nil
+		chatGPTModelCache.models, chatGPTModelCache.err = nil, nil
 		chatGPTModelCache.loaded = false
 		chatGPTModelCache.lastOK = time.Time{}
 		chatGPTModelCache.retryAt = time.Time{}
 	}
-	if chatGPTModelCache.loading == nil && !time.Now().Before(chatGPTModelCache.retryAt) {
-		ready := make(chan struct{})
-		chatGPTModelCache.loading = ready
-		chatGPTModelCache.started = time.Now()
-		go refreshChatGPTModelChoices(owner, login, ready)
+	// A failed re-login can restore the same auth file under a fresh context.
+	// Keep its refresh slot until the process using that file has finished.
+	flight := chatGPTModelCache.flights[login]
+	if flight == nil && !time.Now().Before(chatGPTModelCache.retryAt) {
+		flight = &chatGPTCatalogFlight{started: time.Now(), ready: make(chan struct{})}
+		chatGPTModelCache.flights[login] = flight
+		go refreshChatGPTModelChoices(owner, login, flight)
 	}
-	if chatGPTSaveOverdueLocked() {
-		// Keep the flight until the child exits. A second refresh could race
-		// a delayed save. Reconnecting creates an independent registration.
+	if flight == nil || flight.overdue() {
 		return nil, owner, nil
 	}
-	return chatGPTModelCache.loading, owner, nil
+	return flight.ready, owner, nil
 }
 
-func chatGPTSaveOverdueLocked() bool {
-	return chatGPTModelCache.loading != nil && time.Since(chatGPTModelCache.started) >= chatGPTSaveGrace
-}
-
-func refreshChatGPTModelChoices(owner context.Context, login chatGPTRegistration, ready chan struct{}) {
+func refreshChatGPTModelChoices(owner context.Context, login chatGPTRegistration, flight *chatGPTCatalogFlight) {
 	ctx, cancel := context.WithTimeout(owner, chatGPTCatalogWait)
 	defer cancel()
 	models, err := loadChatGPTModelChoices(ctx, login, executable, chatGPTModelsURL, chatGPTModelsClient)
@@ -357,11 +364,12 @@ func refreshChatGPTModelChoices(owner context.Context, login chatGPTRegistration
 	}
 	chatGPTModelCache.Lock()
 	defer chatGPTModelCache.Unlock()
-	defer close(ready)
-	if chatGPTModelCache.loading != ready {
-		return // A newer registration has its own flight and cache.
+	defer close(flight.ready)
+	delete(chatGPTModelCache.flights, login)
+	if chatGPTModelCache.login != login || chatGPTModelCache.owner != owner {
+		return // No result from a previous generation is eligible for the current menu.
 	}
-	chatGPTModelCache.loading, chatGPTModelCache.err = nil, err
+	chatGPTModelCache.err = err
 	if err == nil {
 		chatGPTModelCache.models, chatGPTModelCache.loaded = models, true
 		chatGPTModelCache.lastOK = time.Now()
