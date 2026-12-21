@@ -204,6 +204,7 @@ var Entries = []string{
 	// (transcript.go explains why muse's own at-rest file cannot be read instead).
 	"muse-transcripts",
 	"pi-sessions",
+	"pi-login",
 	"pi-msgledger",
 	// The past-session search index (sessionsearch, ADR 0110), a rebuildable cache. Introduced
 	// directly under AgentStateDir; it never existed under .config.

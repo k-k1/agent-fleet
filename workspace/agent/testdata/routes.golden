@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestRouteTableGolden -update-routes-golden .
 # ANY = registered without a method.
-# count: 519
+# count: 524
 GET /agents/kinds
 GET /agents/memory-consolidation
 GET /agents/memory-consolidation/proposal
@@ -234,6 +234,11 @@ PUT /connections/opencode/workspace
 DELETE /connections/opencode/{env}
 DELETE /connections/pagerduty
 PUT /connections/pagerduty
+DELETE /connections/pi
+GET /connections/pi
+POST /connections/pi/cancel
+POST /connections/pi/complete
+POST /connections/pi/start
 DELETE /connections/slack
 PUT /connections/slack
 POST /connections/slack/channels

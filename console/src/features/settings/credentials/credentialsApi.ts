@@ -32,6 +32,15 @@ export const startAgyLogin = (method: string): Promise<Rep<FlowStart> | null> =>
 export const completeAgyLogin = (flowId: string, code: string): Promise<Rep<Ack> | null> =>
   apiJSON("api/connections/agy/complete", "POST", { flow_id: flowId, code });
 
+export type PiLoginStatus = { supported: boolean; connected: boolean };
+export const getPiLoginStatus = (): Promise<Rep<PiLoginStatus> | null> => api("api/connections/pi");
+export const startPiLogin = (): Promise<Rep<FlowStart> | null> => post("api/connections/pi/start");
+export const completePiLogin = (flowId: string, code: string): Promise<Rep<Ack> | null> =>
+  apiJSON("api/connections/pi/complete", "POST", { flow_id: flowId, code });
+export const cancelPiLogin = (flowId: string): Promise<Rep<Ack> | null> =>
+  apiJSON("api/connections/pi/cancel", "POST", { flow_id: flowId });
+export const disconnectPi = (): Promise<Rep<Ack> | null> => api("api/connections/pi", { method: "DELETE" });
+
 // --- Device / polling flows --------------------------------------------------------------------
 export const startMuseLogin = (): Promise<Rep<FlowStart> | null> => post("api/connections/muse/start");
 export const pollMuseLogin = (flowId: string): Promise<FlowPoll | null> =>

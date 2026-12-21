@@ -6,10 +6,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const api = vi.fn();
+const { apiJSON } = vi.hoisted(() => ({ apiJSON: vi.fn() }));
 vi.mock("../../../core/api/client.ts", async (importActual) => ({
   ...(await importActual<typeof import("../../../core/api/client.ts")>()),
   api: (...args: unknown[]) => api(...args),
-  apiJSON: vi.fn(() => Promise.resolve({})),
+  apiJSON,
 }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
@@ -63,6 +64,7 @@ const groups = () => Array.from(host!.querySelectorAll<HTMLElement>("[data-cred-
 
 beforeEach(() => {
   resetConnectionsCache();
+  apiJSON.mockResolvedValue({});
   kindsAnswer = catalogOf(ALL_KINDS);
 });
 afterEach(() => {
@@ -71,6 +73,7 @@ afterEach(() => {
   root = null;
   host = null;
   api.mockReset();
+  apiJSON.mockReset();
   resetConnectionsCache();
 });
 
@@ -94,6 +97,43 @@ describe("Model credentials page", () => {
     expect(groups()).toEqual(["anthropic", "openai", "opencode", "google", "other", "selfhosted"]);
     expect(allCards()).not.toContain("claude");
     expect(host!.textContent).not.toContain(t("cred.group_meta"));
+  });
+
+  it("completes an opted-in Pi sign-in with the browser redirect", async () => {
+    let connected = false;
+    const signIn = "https://auth.openai.com/api/accounts/authorize?state=fixture-state";
+    api.mockImplementation((path: string) => Promise.resolve({
+      "api/connections": {},
+      "api/agents/kinds": catalogOf([]),
+      "api/connections/pi": { supported: true, connected },
+      "api/connections/pi/start": { url: signIn, flow_id: "fixture-flow" },
+    }[path] ?? {}));
+    apiJSON.mockImplementation(async () => {
+      connected = true;
+      return { connected };
+    });
+    await mount();
+
+    const card = host!.querySelector("[data-settings-target=pi]")!;
+    expect(card).toBeTruthy();
+    const click = async (key: Parameters<typeof t>[0]) => {
+      const button = Array.from(card.querySelectorAll("button")).find((b) => b.textContent === t(key));
+      expect(button).toBeTruthy();
+      await act(async () => button!.click());
+    };
+    await click("conn.connect");
+    expect(card.querySelector("a")?.href).toBe(signIn);
+    const input = card.querySelector("input")!;
+    expect(input.type).toBe("password");
+    const redirect = "http://127.0.0.1:1455/auth/callback?code=fixture-code";
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, redirect);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("agents.complete");
+    expect(apiJSON).toHaveBeenCalledWith("api/connections/pi/complete", "POST", { flow_id: "fixture-flow", code: redirect });
+    expect(card.querySelector("input")).toBeNull();
+    expect(card.textContent).toContain(t("conn.connected"));
   });
 
   it("never draws a card for the GitHub connection itself", async () => {

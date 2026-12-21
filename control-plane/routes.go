@@ -953,6 +953,9 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /api/connections/cursor/poll", restLogin)
 	mux.HandleFunc("POST /api/connections/grok/start", restLogin)
 	mux.HandleFunc("POST /api/connections/grok/poll", restLogin)
+	mux.HandleFunc("POST /api/connections/pi/start", restLogin)
+	mux.HandleFunc("POST /api/connections/pi/complete", restLogin)
+	mux.HandleFunc("POST /api/connections/pi/cancel", restLogin)
 	// kiro (Kiro CLI, docs/log/43) — dedicated device-flow login: start returns the
 	// verification URL (+ user_code + flow_id), poll checks AWS-side approval (kiro
 	// self-polls, no pasted code). Proxied to the Agent (kiro owns its credential

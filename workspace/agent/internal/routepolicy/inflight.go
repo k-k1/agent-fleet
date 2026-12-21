@@ -124,9 +124,8 @@ func (c *Call) Done() {
 // Cancelled reports whether ctx was cancelled by the credential policy.
 func Cancelled(ctx context.Context) bool { return errors.Is(context.Cause(ctx), ErrCancelled) }
 
-// Dispatch serializes a bounded runtime write with changes to the held policy.
-// The write may touch the runtime pipe only. In particular, it cannot wait for
-// a reply or call back into the policy store.
+// Dispatch serializes a bounded write with changes to the held policy.
+// The write cannot wait for a remote reply or call back into the policy store.
 func Dispatch(ctx context.Context, route string, write func() error) error {
 	s := Active()
 	s.mu.Lock()

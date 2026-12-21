@@ -67,6 +67,11 @@ func (k memberAPIKey) bind(model string, resume bool) (agents.RouteSelection, er
 }
 
 func (k memberAPIKey) env(base []string, name string) []string {
+	_, variable := k.Route.provider()
+	return agents.WithSessionEnv(append(piSystemEnv(base), variable+"="+k.Key), name)
+}
+
+func piSystemEnv(base []string) []string {
 	// Allow system settings explicitly so new provider overrides in pi
 	// cannot silently become part of a member route's launch environment.
 	env := make([]string, 0, len(base)+3)
@@ -85,6 +90,5 @@ func (k memberAPIKey) env(base []string, name string) []string {
 			}
 		}
 	}
-	_, variable := k.Route.provider()
-	return agents.WithSessionEnv(append(env, variable+"="+k.Key), name)
+	return env
 }

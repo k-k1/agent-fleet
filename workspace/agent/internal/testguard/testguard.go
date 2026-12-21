@@ -302,7 +302,7 @@ exec '` + real + `' -L '` + socket + `' "$@"
 }
 
 // RouteGateEnvs are the per-row acceptance gates the guard clears for every test binary.
-var RouteGateEnvs = []string{"AF_CLAUDE_BEDROCK_DEPLOYMENT_ROUTE", "AF_PI_GEMINI_PREVIEW"}
+var RouteGateEnvs = []string{"AF_CLAUDE_BEDROCK_DEPLOYMENT_ROUTE", "AF_PI_GEMINI_PREVIEW", "AF_PI_CHATGPT_PREVIEW"}
 
 var isolatedSeq atomic.Int64
 
