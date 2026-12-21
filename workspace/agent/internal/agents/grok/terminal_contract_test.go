@@ -197,7 +197,12 @@ func TestHostedManagedContract(t *testing.T) {
 		t.Fatal("could not stage the dedicated Grok credential")
 	}
 	if st, ok := probeSignIn(""); !ok || !st.Authenticated {
-		t.Fatal("the dedicated Grok credential was refused")
+		data, _ := os.ReadFile(filepath.Join(Home(), "auth.json"))
+		var envelope map[string]json.RawMessage
+		object := json.Unmarshal(data, &envelope) == nil && envelope != nil
+		_, cursorSession := envelope["cursor::session"]
+		t.Fatalf("dedicated Grok credential was refused (status readable=%t, JSON object=%t, Cursor session=%t, access token detected=%t, refresh token detected=%t)",
+			ok, object, cursorSession, st.HasAccessToken, st.HasRefreshToken)
 	}
 	m := session.Meta{Kind: Kind, Driver: session.DriverManaged, Name: "s-grok-hosted", Dir: t.TempDir()}
 	t.Cleanup(func() { detachForTest(t, m.Name) })

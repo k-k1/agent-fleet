@@ -26,8 +26,10 @@ import (
 const loginBindingSlot = "grok-login"
 
 type signInStatus struct {
-	Authenticated bool `json:"isAuthenticated"`
-	UserInfo      struct {
+	Authenticated   bool `json:"isAuthenticated"`
+	HasAccessToken  bool `json:"hasAccessToken"`
+	HasRefreshToken bool `json:"hasRefreshToken"`
+	UserInfo        struct {
 		Email  string `json:"email"`
 		UserID string `json:"userId"`
 	} `json:"userInfo"`
@@ -132,7 +134,9 @@ func startDeviceFlow() (*agents.Flow, string, error) {
 	}
 	cmd := exec.Command(bin(), disableAutoUpdate, "login", "--device-auth")
 	cmd.Env = stageEnv(stage)
-	flow, err := agents.StartFlow(cmd)
+	// Device auth prints the approval URL and polls on a pipe. On Actions the
+	// PTY flow timed out waiting for the URL on both tested CLI versions.
+	flow, err := agents.StartPipeFlow(cmd)
 	if err != nil {
 		_ = os.RemoveAll(stage)
 		return nil, "", err

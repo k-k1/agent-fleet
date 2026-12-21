@@ -18,6 +18,7 @@ func TestDeviceFlowStagesOnlyTheVerifiedLogin(t *testing.T) {
 set -eu
 case "$2" in
   login)
+    test ! -t 0
     test "$NO_OPEN_BROWSER" = 1
     test "$GROK_HOME" = "$HOME/.grok"
     test -z "${AF_GROK_ROUTE:-}"
