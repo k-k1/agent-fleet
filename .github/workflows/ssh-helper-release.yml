@@ -72,6 +72,16 @@ jobs:
         with:
           go-version-file: ssh-helper/go.mod
           cache-dependency-path: ssh-helper/go.sum
+      # The release ships the licence notices of the Go modules the helper links (#6679), and
+      # build.sh collects them with go-licenses: the version the images pin, built from source.
+      - name: install go-licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="$(sed -n 's/^ARG GO_LICENSES_VERSION=//p' workspace/Dockerfile)"
+          [ -n "$v" ] || { echo "::error::no GO_LICENSES_VERSION in workspace/Dockerfile"; exit 1; }
+          GOBIN="$RUNNER_TEMP/bin" go install "github.com/google/go-licenses/v2@v$v"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: version
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -149,6 +159,16 @@ jobs:
         with:
           go-version-file: ssh-helper/go.mod
           cache-dependency-path: ssh-helper/go.sum
+      # The release ships the licence notices of the Go modules the helper links (#6679), and
+      # build.sh collects them with go-licenses: the version the images pin, built from source.
+      - name: install go-licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="$(sed -n 's/^ARG GO_LICENSES_VERSION=//p' workspace/Dockerfile)"
+          [ -n "$v" ] || { echo "::error::no GO_LICENSES_VERSION in workspace/Dockerfile"; exit 1; }
+          GOBIN="$RUNNER_TEMP/bin" go install "github.com/google/go-licenses/v2@v$v"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       # A release is built from code that passes the gates it would have passed in a PR.
       - name: gofmt, vet and test
         run: make fmt-check vet test MODULES="ssh-helper ssh-helper/release"

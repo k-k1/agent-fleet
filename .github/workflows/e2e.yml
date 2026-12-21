@@ -95,6 +95,22 @@ jobs:
           cache-to: type=gha,mode=max
       - name: image smoke (L1)
         run: deploy/local/e2e-smoke.sh "$WS_IMAGE"
+      # The Go modules linked into the binaries the image builds (workspace-agent and the CLIs built
+      # from source: their module sets depend on the Dockerfile's version bumps, so they are read off
+      # the image) against the licence allowlist (#6679). ci.yml's go-licenses job covers our own
+      # binaries from source.
+      - name: licence check (Go modules in the image)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/image-licenses"
+          mkdir -p "$d"
+          cid="$(docker create "$WS_IMAGE")"
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          for t in workspace-agent bkt tea jira gitleaks; do
+            mkdir -p "$d/$t"
+            docker cp "$cid:/usr/local/share/doc/$t/licenses/modules.tsv" "$d/$t/modules.tsv"
+          done
+          workspace/go-licenses-check.sh workspace/go-licenses-allowlist.txt "$d"/*/modules.tsv
       - name: vet e2e module
         working-directory: e2e
         run: go vet -tags e2e ./...
