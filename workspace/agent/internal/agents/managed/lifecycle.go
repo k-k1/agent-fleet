@@ -217,7 +217,7 @@ func (l *Lifecycle[H]) reconcileOne(name, reason string) {
 		}
 		defer releaseClaim()
 	}
-	_, wasUp := l.Get(name)
+	wasUp := l.Alive(name) // a registered handle of a dead thread is not up: its Resume is a start
 	if err := l.Resume(cur); err != nil {
 		if l.LogReconcile != nil {
 			l.LogReconcile(cur, reason, err)

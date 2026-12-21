@@ -185,6 +185,8 @@ func TestManagedStartRecordsTheRootAfterResume(t *testing.T) {
 		m, _ := session.ReadMeta(name)
 		return m.LaunchRoot
 	}
+	// The seam below steers resumeManagedAs; ensureSessionTmuxFrom asks ManagedAlive itself, which
+	// finds no runtime for a session this test never started.
 	prev := managedAlive
 	t.Cleanup(func() { managedAlive = prev })
 	managedAlive = func(session.Meta) bool { return false }

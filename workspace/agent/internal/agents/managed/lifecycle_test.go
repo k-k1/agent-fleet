@@ -286,10 +286,11 @@ func TestReconcileRecordsTheProcessItStarted(t *testing.T) {
 	lifegate.ResetForTest()
 	t.Cleanup(lifegate.ResetForTest)
 	l, _ := newLife[*fakeHandle](t)
-	for _, name := range []string{"down", "up", "fails"} {
+	for _, name := range []string{"down", "dead", "up", "fails"} {
 		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged})
 	}
 	l.GetOrAdd("up", func() *fakeHandle { return &fakeHandle{alive: true} })
+	l.GetOrAdd("dead", func() *fakeHandle { return &fakeHandle{} }) // registered until Drop, though its thread died
 	var events []string
 	prev := RecordProcessStarted
 	t.Cleanup(func() { RecordProcessStarted = prev })
@@ -303,7 +304,7 @@ func TestReconcileRecordsTheProcessItStarted(t *testing.T) {
 	}
 	l.Reconcile("daemon death")
 	slices.Sort(events)
-	want := []string{"record down", "resume down", "resume fails", "resume up"}
+	want := []string{"record dead", "record down", "resume dead", "resume down", "resume fails", "resume up"}
 	if !slices.Equal(events, want) {
 		t.Errorf("events = %v, want %v", events, want)
 	}
