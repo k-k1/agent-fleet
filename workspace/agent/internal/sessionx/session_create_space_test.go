@@ -459,11 +459,14 @@ func TestWireMarksASessionStartedThroughAnAliasAsTheSpace(t *testing.T) {
 	}
 }
 
-// A session with a Subdir enters the cleaned Dir, so the wire's `space` is read from it as well: a
-// `link/..` Dir over a link re-pointed since names the space the clean reaches (where the launch
-// root and the stored place come from), not the one the kernel's `..` would reach from the raw
-// spelling. Without a Subdir the raw Dir is entered and `..` follows the link, as before (#5303).
-func TestWireJudgesASubdirSessionOnTheCleanedDir(t *testing.T) {
+// A session with a Subdir enters the cleaned Dir, so its stored place and launch root are judged
+// there, while the wire's `space` is read from the raw Dir, where the kernel's `..` follows the
+// link. For `A/link/..` over a link into B the two differ on purpose: the Agent's delete rule
+// (gitx.SessionLivesIn) holds the row to both A (the Joined path) and B (the raw Dir), and the
+// Console names A for the handoff from the stored place and lists the row in B's delete
+// confirmation from `space`. Reading `space` from the cleaned Dir instead drops the row from B's
+// first confirmation, which then meets 409 space_sessions_changed (#5303).
+func TestSubdirSessionOverALinkDotDotBelongsToBothSpaces(t *testing.T) {
 	newCreateProbe(t)
 	a, err := spacex.Create("alpha")
 	if err != nil {
@@ -473,35 +476,26 @@ func TestWireJudgesASubdirSessionOnTheCleanedDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The link sits inside space a and points into space b, so `link/..` is b's own parent when the
-	// kernel follows it, and a when the clean drops it.
-	if err := os.MkdirAll(filepath.Join(b.Dir, "child"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(a.Dir, "src"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{filepath.Join(b.Dir, "child"), filepath.Join(a.Dir, "src")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Symlink(filepath.Join(b.Dir, "child"), filepath.Join(a.Dir, "link")); err != nil {
 		t.Fatal(err)
 	}
 	// Concatenated, not Joined: Join would clean the `..` away before the code under test sees it.
-	raw := a.Dir + "/link/.."
-	withSub := session.Meta{Name: "sub", Kind: session.KindClaude, Dir: raw, Subdir: "src"}
-	noSub := session.Meta{Name: "nosub", Kind: session.KindClaude, Dir: raw}
-	// The place stored at create is judged on the cleaned dir, the launch root is the same one, and
-	// the wire agrees with both.
-	if pl := sessionPlaceOf(raw, "src"); pl.Kind != session.PlaceSpace || pl.ID != a.Folder {
-		t.Fatalf("sessionPlaceOf = %+v, want space %s", pl, a.Folder)
+	m := session.Meta{Name: "sub", Kind: session.KindClaude, Dir: a.Dir + "/link/..", Subdir: "src"}
+	if pl := sessionPlaceOf(m.Dir, m.Subdir); pl.Kind != session.PlaceSpace || pl.ID != a.Folder {
+		t.Fatalf("stored place = %+v, want space %s: the launch root is the cleaned dir", pl, a.Folder)
 	}
-	if got := spaceFolderOf(withSub); got != a.Folder {
-		t.Errorf("spaceFolderOf(with subdir) = %q, want %q: the cleaned dir is the launch root", got, a.Folder)
+	if got := spaceWireOf(m); got == nil || *got != b.Folder {
+		t.Errorf("wire space = %v, want %q: the raw dir is where the kernel's `..` leads", got, b.Folder)
 	}
-	if got := spaceWireOf(withSub); got == nil || *got != a.Folder {
-		t.Errorf("wire space (with subdir) = %v, want %q", got, a.Folder)
-	}
-	// Without a subdir the kernel takes `..` after the link: b's directory is where it enters.
-	if got := spaceFolderOf(noSub); got != b.Folder {
-		t.Errorf("spaceFolderOf(no subdir) = %q, want %q: the raw dir is entered", got, b.Folder)
+	for _, sp := range []spacex.Space{a, b} {
+		if !gitx.SessionLivesIn(m, sp.Dir) {
+			t.Errorf("the delete of %s does not settle the row, so its confirmation must list it there", sp.Folder)
+		}
 	}
 }
 

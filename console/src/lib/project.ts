@@ -31,11 +31,12 @@ export function sessionSpace(s: Pick<Session, "place" | "space">): string {
  *  since a stored place is judged once and a link re-pointed since leaves it naming the old space
  *  (#5278). An empty `space` is the Agent saying "no space now" (the link was re-pointed out of
  *  every space) and wins over the stored place the same way; only an ABSENT `space` (an older
- *  Agent, the stopped mirror) leaves the stored place standing in. A session started in a subdir is
- *  no exception: the Agent reads its `space` from the same cleaned directory its stored place was
- *  judged on (#5303). A stored repo, worktree or home place still wins. */
-export function sessionActionSpace(s: Pick<Session, "place" | "space">): string {
+ *  Agent, the stopped mirror) leaves the stored place standing in. So does a session launched in
+ *  a subdir, whose launch root the stored place was judged on while `space` is read from the raw
+ *  dir. A stored repo, worktree or home place still wins. */
+export function sessionActionSpace(s: Pick<Session, "place" | "space" | "subdir">): string {
   if (s.place && s.place.kind !== "space" && s.place.kind !== "other") return "";
+  if (s.subdir) return sessionSpace(s);
   if (s.space !== undefined) return s.space;
   return sessionSpace(s);
 }

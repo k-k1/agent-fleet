@@ -79,23 +79,14 @@ func sessionRootKey(m session.Meta) string {
 // identity spaceBusySession already judges by. Without the second step the busy check refuses a
 // launch into a space whose Running badge the Console never shows.
 //
-// With a Subdir the process enters the cleaned Dir (sessionRootKey, sessionPlaceOf), so the raw
-// spelling is cleaned before the first step too: judged on the raw one, a `link/..` Dir named the
-// space the kernel's `..` reaches while the stored place and the launch root named the one the
-// clean reaches, and the Console was handed two spaces for one session (#5303).
-//
 // Only the wire rows ask this. Whatever decides what a session may do (memory, spawn, paste, place)
 // keeps spacex.FolderOf, which never follows a link.
 func spaceFolderOf(m session.Meta) string {
+	if f := spacex.FolderOf(m.Dir); f != "" {
+		return f
+	}
 	if m.Dir == "" || !filepath.IsAbs(m.Dir) {
 		return ""
-	}
-	dir := m.Dir
-	if m.Subdir != "" {
-		dir = filepath.Clean(dir)
-	}
-	if f := spacex.FolderOf(dir); f != "" {
-		return f
 	}
 	return spacex.FolderOfReal(sessionRootKey(m))
 }

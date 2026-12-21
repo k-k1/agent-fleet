@@ -72,10 +72,13 @@ describe("sessionInSpace", () => {
     expect(sessionInSpace(row, "b", "/home/dev/spaces/b")).toBe(true);
     // a running row keeps its stored space: its process still sits there, and the delete must stay blocked
     expect(sessionInSpace({ ...row, alive: true } as Session, "a", "/home/dev/spaces/a")).toBe(true);
-    // a session started in a subdir is judged like any other: the Agent reads its `space` from the
-    // cleaned directory its launch root came from (#5303)
-    expect(sessionInSpace({ ...row, subdir: "src" } as Session, "a", "/home/dev/spaces/a")).toBe(false);
-    expect(sessionInSpace({ ...row, subdir: "src" } as Session, "b", "/home/dev/spaces/b")).toBe(true);
+    // a session started in a subdir is in both: the Agent settles it by its stored launch root (a)
+    // and by where the raw directory leads (b, its `space`), so each delete confirmation lists it (#5303)
+    const sub = { ...row, subdir: "src" } as Session;
+    expect(sessionInSpace(sub, "a", "/home/dev/spaces/a")).toBe(true);
+    expect(sessionInSpace(sub, "b", "/home/dev/spaces/b")).toBe(true);
+    // a session started in a subdir keeps its stored place: its launch root is what it was judged on
+    expect(sessionInSpace({ ...row, subdir: "src" } as Session, "a", "/home/dev/spaces/a")).toBe(true);
   });
 
   it("drops a stopped row whose Agent states no space, and keeps one that says nothing (#5303)", () => {
