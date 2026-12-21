@@ -197,22 +197,27 @@ func TestSSMInAConsoleShellPrintsNoControlPlaneDetails(t *testing.T) {
 	cpURL := rig.cp.URL
 	rig.cp.Close()
 	host := strings.TrimPrefix(cpURL, "http://")
-	for name, args := range map[string][]string{"list": {"--list"}, "open": {"web"}} {
-		code, out := rig.runChild(t, ssmChildEnv, true, env, args...)
-		if code != 0 {
-			t.Fatalf("%s from the last copy: exit %d:\n%s", name, code, out)
+	for name, tc := range map[string]struct {
+		args []string
+		code int
+		want string
+	}{
+		"list": {[]string{"--list"}, 0, "using the last copy"},
+		// A host is opened only from a list fetched just now, never from the last copy.
+		"open": {[]string{"web"}, 1, "not opened from the last copy"},
+	} {
+		code, out := rig.runChild(t, ssmChildEnv, true, env, tc.args...)
+		if code != tc.code || !strings.Contains(out, tc.want) {
+			t.Fatalf("%s: exit %d, want %d with %q:\n%s", name, code, tc.code, tc.want, out)
 		}
 		for _, leak := range []string{host, "127.0.0.1", "connection refused", "dial tcp", "/internal/aws-profiles"} {
 			if strings.Contains(out, leak) {
 				t.Errorf("%s printed %q:\n%s", name, leak, out)
 			}
 		}
-		if !strings.Contains(out, "using the last copy") {
-			t.Errorf("%s did not say it used the last copy:\n%s", name, out)
-		}
 	}
-	if readSSMArgs(t, rig) == "" {
-		t.Error("the open from the last copy started nothing")
+	if readSSMArgs(t, rig) != "" {
+		t.Error("a host was opened from the last copy")
 	}
 }
 

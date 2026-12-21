@@ -150,12 +150,16 @@ type awsProfilesResponse struct {
 	HostsUnavailable bool                 `json:"hostsUnavailable,omitempty"`
 }
 
-// awsHostsHeader is the request header of an Agent that reads the hosts. awsHostsMaxBytes bounds
-// them: the Agent reads at most 1 MiB of the answer and a larger one would cost it the profiles too.
+// awsHostsHeader is the request header of an Agent that reads the hosts. The Agent reads at most
+// 1 MiB of the answer, and a longer one is cut and fails as JSON, profiles and all. So the hosts
+// are left out (as unavailable) when they alone pass awsHostsMaxBytes, or when the whole answer
+// with them would pass awsAnswerBudget, a margin under the 1 MiB. A variable for the test.
 const (
 	awsHostsHeader   = "X-AF-AWS-Hosts"
 	awsHostsMaxBytes = 256 << 10
 )
+
+var awsAnswerBudget = 1<<20 - 16<<10
 
 // awsHostsWire maps the member's host rows to the wire, ordered by alias then id so the bytes
 // do not move between pulls.
@@ -212,6 +216,13 @@ func (a awsProfilesBridgeAPI) list(w http.ResponseWriter, r *http.Request) {
 	resp := awsProfilesResponse{Profiles: ps, Conflicts: conflicts}
 	if r.Header.Get(awsHostsHeader) == "1" {
 		hosts, unavailable := a.hostsFor(r.Context(), mv.MembershipID)
+		if !unavailable {
+			// The hosts are added only if the whole answer still fits what the Agent reads.
+			if base, merr := json.Marshal(resp); merr != nil || len(base)+len(`,"hosts":`)+hostsBytes(hosts) > awsAnswerBudget {
+				log.Printf("aws profiles bridge: membership %s: the answer with the hosts would pass %d bytes; hosts not sent", mv.MembershipID, awsAnswerBudget)
+				unavailable = true
+			}
+		}
 		resp.HostsUnavailable = unavailable
 		if !unavailable {
 			resp.Hosts = &hosts
@@ -219,6 +230,11 @@ func (a awsProfilesBridgeAPI) list(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set(awsProfilesVersionHeader, awsProfilesVersion)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func hostsBytes(h []awsHostWire) int {
+	b, _ := json.Marshal(h)
+	return len(b)
 }
 
 // hostsFor reads the member's hosts for the answer. A failure, or more than awsHostsMaxBytes of

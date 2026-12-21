@@ -106,9 +106,11 @@ type ssmView struct {
 	// problem is why there is no usable host list ("" when there is one); notice is a line to
 	// print first (the last copy is in use).
 	problem, notice string
-	// listOnly is true when the hosts and the profiles come from different reads (the pull failed
-	// before it had a list, and the last copy of each was read separately). Good for --list; a
-	// host is not opened from it, because the profile it names may have changed in between.
+	// listOnly is true when the list is not one this pull just got from the Control Plane: the
+	// last copy (the Control Plane could not be asked, or the pull failed before it had a list and
+	// the hosts and the profiles were read separately). Good for --list. A host is not opened from
+	// it: the copy may hold a host or a profile that has since been deleted or changed, and a
+	// cache that could not be rewritten would bring such a host back on every later run.
 	listOnly bool
 }
 
@@ -116,9 +118,17 @@ type ssmView struct {
 // transport's or the server's own words) and of local paths: af-ssm prints it on a terminal.
 // The classes a caller acts on keep their own fixed text.
 func SafeSyncError(err error) error {
+	// The sentinels themselves are returned, never the error that wraps one: what a wrapper carries
+	// is exactly what this function is for to leave out.
 	switch {
-	case err == nil, errors.Is(err, ErrBridgeOff), errors.Is(err, ErrAgentNoAnswer), errors.Is(err, cloudbridge.ErrOlderCP):
-		return err
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrBridgeOff):
+		return ErrBridgeOff
+	case errors.Is(err, ErrAgentNoAnswer):
+		return ErrAgentNoAnswer
+	case errors.Is(err, cloudbridge.ErrOlderCP):
+		return cloudbridge.ErrOlderCP
 	case err.Error() == agentSyncFailed:
 		return err
 	}
@@ -138,6 +148,7 @@ func viewSSM(p SSMPulled) ssmView {
 		if p.Err != nil && p.Res.FromCache {
 			v.notice = fmt.Sprintf("could not refresh from Settings (%v); using the last copy", p.Err)
 		}
+		v.listOnly = !p.Res.Fetched
 	default:
 		// The pull failed before it had a list; the last copy of an earlier one may still be there.
 		if h, ok := CachedSSMHosts(); ok {
@@ -211,7 +222,7 @@ func RunSSM(args []string, d SSMDeps) {
 	}
 	targets := SSMTargets(v.hosts, v.settings)
 	if v.listOnly && !a.list {
-		ssmCmd.Fail(cloudexec.ExitRefused, "the Control Plane could not be reached, and the last copy of your hosts and of your profiles were read separately, so a host is not opened from it; run it again, or use --list to see the last copy")
+		ssmCmd.Fail(cloudexec.ExitRefused, "the Control Plane could not be asked just now, and a host is not opened from the last copy of the list, which may hold a host or a profile since deleted or changed; run it again when it can, or use --list to see the last copy")
 	}
 	if a.list {
 		for _, t := range targets {

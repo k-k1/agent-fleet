@@ -3,6 +3,7 @@ package awsx
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -68,6 +69,14 @@ func TestSafeSyncError(t *testing.T) {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
+	// A wrapper's own words never pass: the sentinel itself comes back, so a later wrapper that
+	// carries an address or a path cannot leak through errors.Is.
+	for sentinel, w := range map[error]error{ErrBridgeOff: nil, ErrAgentNoAnswer: nil, cloudbridge.ErrOlderCP: nil} {
+		w = fmt.Errorf("CP at http://203.0.113.9:8080 /home/dev/x: %w", sentinel)
+		if got := SafeSyncError(w); got != sentinel {
+			t.Errorf("a wrapped %v came back as %v", sentinel, got)
+		}
+	}
 	for _, keep := range []error{nil, ErrBridgeOff, ErrAgentNoAnswer, errors.New(agentSyncFailed)} {
 		if got := SafeSyncError(keep); got != keep && (got == nil || got.Error() != keep.Error()) {
 			t.Errorf("%v became %v", keep, got)
@@ -91,11 +100,35 @@ func TestViewSSMFromTwoReadsIsListOnly(t *testing.T) {
 	if strings.Contains(v.notice, "lock busy") {
 		t.Errorf("the notice carries the raw error: %q", v.notice)
 	}
+	// The last copy of one list is shown too, but a host is opened only from a list just fetched.
 	v = viewSSM(SSMPulled{Err: errors.New("down"), Res: SyncResult{FromCache: true, SSMHostsKnown: true, SSMHosts: v.hosts}})
-	if v.listOnly {
-		t.Errorf("a pull that chose its list once is not list-only: %+v", v)
+	if !v.listOnly || len(v.hosts) != 1 {
+		t.Errorf("the cached list must be list-only: %+v", v)
+	}
+	if v = viewSSM(SSMPulled{Res: SyncResult{Fetched: true, SSMHostsKnown: true, SSMHosts: v.hosts}}); v.listOnly {
+		t.Errorf("a list just fetched is not list-only: %+v", v)
 	}
 	if v = viewSSM(SSMPulled{Res: SyncResult{Fetched: true, SSMHostsUnavailable: true}}); !strings.Contains(v.problem, "could not read your SSM hosts") {
 		t.Errorf("unavailable: %+v", v)
+	}
+}
+
+// What af-ssm hands af-aws-exec: the host's profile and region, the account Settings gave the
+// profile when the host was picked (so a changed profile is refused at the credentials), and the
+// start-session command with the run-as document.
+func TestRunSSMHandsAWSExecTheProfileRegionAccountAndCommand(t *testing.T) {
+	p := prof("prod")
+	p.ID = "p1"
+	pulled := SSMPulled{Res: SyncResult{Fetched: true, Settings: map[string]Profile{"prod": p}, SSMHostsKnown: true,
+		SSMHosts: []SSMHost{{ID: "h1", Alias: "web", ProfileID: "p1", InstanceID: "i-0123456789abcdef0", DocumentName: "AF-RunAs"}}}}
+	var got []string
+	RunSSM([]string{"--no-login", "web"}, SSMDeps{
+		Pull:    func() SSMPulled { return pulled },
+		ExecAWS: func(args []string, _ SSMPulled) { got = args },
+		Version: func() string { return "test" },
+	})
+	want := "--profile prod --region us-west-2 --account 123456789012 --no-login -- aws ssm start-session --target=i-0123456789abcdef0 --document-name=AF-RunAs"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("af-aws-exec got\n  %s\nwant\n  %s", strings.Join(got, " "), want)
 	}
 }

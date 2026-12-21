@@ -183,6 +183,39 @@ func TestAWSProfilesBridgeKeepsTheProfilesWhenTheHostsFail(t *testing.T) {
 	check("a failing host read")
 }
 
+// The Agent reads 1 MiB of the whole answer. Hosts that fit alone but not beside the profiles
+// are left out, the profiles with them intact: a cut answer would fail the profiles too.
+func TestAWSProfilesBridgeLeavesTheHostsOutWhenTheWholeAnswerWouldNotFit(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, mv := bridgeEnv(t)
+	seedSSMProfile(t, st, mv.MembershipID, "sandbox")
+	profs, _ := st.ListSSMProfiles(ctx, mv.MembershipID)
+	for _, a := range []string{"web", "db"} {
+		if err := st.CreateSSMHost(ctx, store.SSMHost{ID: store.NewID(), MembershipID: mv.MembershipID, Alias: a, ProfileID: profs[0].ID,
+			InstanceID: "i-0123456789abcdef0", CreatedAt: store.NowTS()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tok := mintAWSProfilesToken(awsProfilesSignKey(mgr.tokenSignMaster()), mv.MembershipID)
+	full := awsProfilesCallHosts(mgr, tok)
+	if !strings.Contains(full.Body.String(), `"alias":"web"`) {
+		t.Fatalf("with room, the hosts are sent: %s", full.Body.String())
+	}
+	withoutHosts := awsProfilesCall(mgr, tok).Body.Len()
+
+	old := awsAnswerBudget
+	awsAnswerBudget = withoutHosts + 20 // the profiles fit, the hosts beside them do not
+	t.Cleanup(func() { awsAnswerBudget = old })
+	w := awsProfilesCallHosts(mgr, tok)
+	var got awsProfilesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Profiles) != 1 || got.Profiles[0].Name != "sandbox" || !got.HostsUnavailable || got.Hosts != nil || strings.Contains(w.Body.String(), "web") {
+		t.Fatalf("answer = %s", w.Body.String())
+	}
+}
+
 // A forged or foreign-prefixed token is refused outright.
 func TestAWSProfilesBridgeRefusesBadTokens(t *testing.T) {
 	st, mgr, mv := bridgeEnv(t)

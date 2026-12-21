@@ -247,6 +247,9 @@ type cacheFile[P any] struct {
 	Conflicts []Conflict `json:"conflicts,omitempty"`
 	// Hosts is List.Hosts of the cached list.
 	Hosts json.RawMessage `json:"hosts,omitempty"`
+	// HostsUnavailable is List.HostsUnavailable of the cached list: an answer where the CP could
+	// not read the hosts is not an older CP's, and is remembered as the first.
+	HostsUnavailable bool `json:"hostsUnavailable,omitempty"`
 	// Versioned is List.Versioned of the cached list.
 	Versioned bool `json:"versioned,omitempty"`
 }
@@ -263,7 +266,7 @@ func (b *Bridge[P]) owner() string {
 
 // SaveCache writes l as the last list the CP gave, bound to the current token.
 func (b *Bridge[P]) SaveCache(l List[P]) error {
-	data, err := json.Marshal(cacheFile[P]{Owner: b.owner(), Profiles: l.Profiles, Conflicts: l.Conflicts, Hosts: l.Hosts, Versioned: l.Versioned})
+	data, err := json.Marshal(cacheFile[P]{Owner: b.owner(), Profiles: l.Profiles, Conflicts: l.Conflicts, Hosts: l.Hosts, HostsUnavailable: l.HostsUnavailable, Versioned: l.Versioned})
 	if err != nil {
 		return err
 	}
@@ -288,7 +291,7 @@ func (b *Bridge[P]) Cached() (List[P], bool) {
 	if json.Unmarshal(data, &c) != nil || c.Owner == "" || c.Owner != b.owner() {
 		return List[P]{}, false
 	}
-	return List[P]{Profiles: c.Profiles, Conflicts: c.Conflicts, Hosts: c.Hosts, Versioned: c.Versioned}, true
+	return List[P]{Profiles: c.Profiles, Conflicts: c.Conflicts, Hosts: c.Hosts, HostsUnavailable: c.HostsUnavailable, Versioned: c.Versioned}, true
 }
 
 func writeAtomic(path string, data []byte) error {

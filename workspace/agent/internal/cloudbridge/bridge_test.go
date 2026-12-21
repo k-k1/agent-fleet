@@ -215,3 +215,30 @@ func TestAnOlderCPDoesNotRevivePastHosts(t *testing.T) {
 		t.Fatalf("the cache still has hosts: %+v", cached)
 	}
 }
+
+// "The CP could not read the hosts" is remembered with the list, so a cut connection right after
+// it is not mistaken for an older CP that never sends them.
+func TestHostsUnavailableIsCachedAndIsNotNoHosts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_CP_INTERNAL_URL", "")
+	up := true
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		w.Write([]byte(`{"profiles":[{"name":"prod"}],"hostsUnavailable":true}`))
+	}))
+	defer cp.Close()
+	t.Setenv("AF_CP_BASE_URL", cp.URL)
+	t.Setenv("AF_TEST_PROFILES_TOKEN", "tok-a")
+	b := testBridge()
+	apply := func(List[testProfile]) error { return nil }
+	if p, err := b.Pull(noLock, apply); err != nil || !p.HostsUnavailable || p.Hosts != nil {
+		t.Fatalf("online: %+v, %v", p, err)
+	}
+	up = false
+	if p, err := b.Pull(noLock, apply); err == nil || !p.FromCache || !p.HostsUnavailable || p.Hosts != nil {
+		t.Fatalf("offline: %+v, %v", p, err)
+	}
+}

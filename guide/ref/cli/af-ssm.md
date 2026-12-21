@@ -62,11 +62,11 @@ web	i-0123456789abcdef0	us-west-2	prod	AF-RunAs
 
 Only your own hosts are listed. A host whose profile is not among your exported Settings profiles (deleted, or its name is shared by two labels) is listed with a note and cannot be opened until you fix it in Settings.
 
-The hosts come with the profiles from the Control Plane, through the workspace's Agent, and are cached with them, so `--list` also works while the Control Plane is down (it then says it is using the last copy). A Workspace SSH terminal has none of the Agent's environment and reads them through the running Agent, as `af-aws-exec` does. Neither a token nor a credential is ever printed.
+The hosts come with the profiles from the Control Plane, through the workspace's Agent, and are cached with them, so `--list` also works while the Control Plane is down (it then says it is using the last copy; opening a host needs a list fetched just now). A Workspace SSH terminal has none of the Agent's environment and reads them through the running Agent, as `af-aws-exec` does. Neither a token nor a credential is ever printed.
 
 An alias that matches no host prints the hosts near it, or all of them when none is near, and exits with status 2. An alias is compared the way the Console compares them (ignoring case, Unicode included). An alias shared by several hosts does the same and asks for `--profile`; two hosts with the same alias and the same profile cannot be told apart, so rename one in Settings.
 
-When the Control Plane cannot be reached and no list was chosen, `--list` shows the last copy of your hosts and profiles, and `af-ssm <alias>` refuses: a host is only opened from one consistent list. When the Control Plane could not read your hosts this time, both say so and your profiles are unaffected. Neither prints the Control Plane's address or its error text; the Agent's log has them.
+When the Control Plane cannot be asked, `--list` shows the last copy of your hosts and `af-ssm <alias>` refuses: a host is opened only from a list fetched just now, because the copy may hold a host or profile you have since deleted or changed. When the Control Plane could not read your hosts this time, both say so and your profiles are unaffected. Neither prints the Control Plane's address or its error text; the Agent's log has them.
 
 ## Exit status
 
