@@ -31,6 +31,7 @@ func TestRecordBranchPRsCarriesThePanelsHeldReadToTheLink(t *testing.T) {
 	defer func() { sessionPRs = old }()
 
 	session.WriteMeta(session.Meta{Name: "hp1", Dir: "/wt/hp", Kind: session.KindClaude})
+	session.WriteMeta(session.Meta{Name: "hp2", Dir: "/wt/hp2", Kind: session.KindClaude})
 	read := func() *branchpr.PR {
 		t.Helper()
 		pr, err := c.FetchOne(context.Background(), branchpr.Key{Repo: "o/r", Number: 9}, time.Now())
@@ -39,16 +40,17 @@ func TestRecordBranchPRsCarriesThePanelsHeldReadToTheLink(t *testing.T) {
 		}
 		return pr
 	}
-	record := func(pr *branchpr.PR) *session.PRFacts {
+	recordAs := func(name, dir string, pr *branchpr.PR) *session.PRFacts {
 		t.Helper()
-		m, _ := session.ReadMeta("hp1")
-		recordBranchPRs([]session.Session{{Name: "hp1", Dir: "/wt/hp", PR: pr, Links: session.LinksOf(m)}}, time.Now())
-		m, _ = session.ReadMeta("hp1")
+		m, _ := session.ReadMeta(name)
+		recordBranchPRs([]session.Session{{Name: name, Dir: dir, PR: pr, Links: session.LinksOf(m)}}, time.Now())
+		m, _ = session.ReadMeta(name)
 		if len(m.Links) != 1 {
 			t.Fatalf("links=%+v, want o/r#9 alone", m.Links)
 		}
 		return m.Links[0].Facts
 	}
+	record := func(pr *branchpr.PR) *session.PRFacts { return recordAs("hp1", "/wt/hp", pr) }
 
 	snap := read()
 	if f := record(snap); f == nil || f.Checks != "pending" || f.AwaitingApproval {
@@ -62,6 +64,13 @@ func TestRecordBranchPRsCarriesThePanelsHeldReadToTheLink(t *testing.T) {
 	}
 	if f := record(snap); f == nil || !f.AwaitingApproval || f.Checks != "pending" || f.ObservedAt != at.UTC().Format(time.RFC3339Nano) {
 		t.Fatalf("facts=%+v, want the wait as of the panel read at %v", f, at)
+	}
+	// A fork's PR with a held workflow has no check run: the snapshot says no checks (or green for
+	// its other checks), and the panel's read still makes it a wait, as it does on the chip.
+	green := *snap // a copy: the cache hands the same pointer to every caller
+	green.Checks, green.ChecksPending = "success", false
+	if f := recordAs("hp2", "/wt/hp2", &green); f == nil || !f.AwaitingApproval || f.Checks != "pending" || f.Ready {
+		t.Fatalf("facts=%+v, want the read's wait, pending and not ready, over a snapshot with other checks green", f)
 	}
 	// The next full read is newer than the panel's: the list cannot tell held from running.
 	time.Sleep(2 * time.Millisecond)

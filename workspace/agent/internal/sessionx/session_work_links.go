@@ -707,8 +707,10 @@ func prLinkFacts(pr *branchpr.PR) *session.PRFacts {
 	// check is held (known only from the work-item panel's read) is asked of the cache here. The
 	// facts are then as of that read: its time is later than the snapshot's, and a fact with no
 	// later time would never be written (session.PRFactsDue).
+	// The snapshot may call the checks none or green (a held workflow makes no check run), as the
+	// chip's displayed copy does not: the facts take the read's whole answer, never ready.
 	if at, held := heldPanelRead(pr); held {
-		f.AwaitingApproval, f.ObservedAt = true, at.UTC().Format(time.RFC3339Nano)
+		f.Checks, f.AwaitingApproval, f.Ready, f.ObservedAt = "pending", true, false, at.UTC().Format(time.RFC3339Nano)
 	}
 	return f
 }

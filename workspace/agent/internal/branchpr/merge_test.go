@@ -194,7 +194,8 @@ func TestAFullReadSentBeforeAPanelReadStillLands(t *testing.T) {
 }
 
 // What a link records of a panel read is only whether every pending check is held, and only while
-// the snapshot's own checks are pending, the read is newer and both name one head.
+// the read is newer than the snapshot and both name one head. A snapshot that calls the checks
+// none or green (a held workflow makes no check run) does not stop it, as it does not stop the chip.
 func TestHeldReadAnswersOnlyForANewerHeldReadOfTheSameHead(t *testing.T) {
 	c, t0 := heldPR()
 	snap := c.entries[chipKey].pr
@@ -206,12 +207,20 @@ func TestHeldReadAnswersOnlyForANewerHeldReadOfTheSameHead(t *testing.T) {
 	if at, ok := c.HeldRead("O/R", snap); !ok || !at.Equal(held.At) {
 		t.Fatalf("HeldRead = %v, %v, want the read's time", at, ok)
 	}
+	for _, checks := range []string{"", "success"} {
+		cc, _ := heldPR()
+		p := *cc.entries[chipKey].pr
+		p.Checks, p.ChecksPending = checks, false
+		cc.NoteRead("o/r", 7, held)
+		if _, ok := cc.HeldRead("o/r", &p); !ok {
+			t.Errorf("a snapshot with checks %q hid the held read", checks)
+		}
+	}
 	for name, mod := range map[string]func(*Read, *PR){
 		"running, not held":    func(r *Read, _ *PR) { r.ChecksHeld = false },
 		"another head":         func(r *Read, _ *PR) { r.Head = "fff0000" },
 		"checks not read":      func(r *Read, _ *PR) { r.ChecksRead = false },
 		"read settled":         func(r *Read, _ *PR) { r.Checks = "success" },
-		"snapshot settled":     func(_ *Read, p *PR) { p.Checks = "success" },
 		"snapshot is newer":    func(r *Read, p *PR) { p.ObservedAt = r.At.Add(time.Second) },
 		"snapshot is not open": func(_ *Read, p *PR) { p.State = "merged" },
 	} {

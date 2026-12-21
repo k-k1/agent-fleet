@@ -124,10 +124,11 @@ func (c *Cache) Display(prs map[Key]*PR) map[Key]*PR {
 // maintainer's approval, and when that read was sent. Display shows the same answer on the chip;
 // this one is for what is recorded (a link's facts), which must not take the rest of a panel read
 // (see NoteRead) but has no other source for this one fact: the list read cannot tell a held
-// workflow from a running check. false unless the snapshot's own checks are pending too, so a
-// result the list already settled never reads as a wait.
+// workflow from a running check. Like Display it does not ask the snapshot's checks to be pending:
+// a held workflow makes no check run, so a fork's PR reads as no checks, or as the green of its
+// other checks, until the panel says otherwise. A snapshot newer than the read settles it.
 func (c *Cache) HeldRead(repo string, pr *PR) (time.Time, bool) {
-	if pr == nil || pr.State != "open" || pr.Checks != "pending" || pr.Head == "" {
+	if pr == nil || pr.State != "open" || pr.Head == "" {
 		return time.Time{}, false
 	}
 	c.mu.Lock()
