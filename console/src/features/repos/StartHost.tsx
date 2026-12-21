@@ -87,10 +87,10 @@ export function StartHost() {
   // is no opening, so it makes nothing stale. `opened` is what a render captures; the ref is
   // what is true now.
   //
-  // The space and title the opening was seeded with are taken in the same state update as its
+  // The space, title and agent the opening was seeded with are taken in the same update as its
   // tick. Read live from the seed, they changed a render before the tick did, and the form
   // mounted once for the new seed under the old opening and again under the new one.
-  const [opening, setOpening] = useState({ tick: startTick, space: "", title: "", scope });
+  const [opening, setOpening] = useState({ tick: startTick, space: "", kind: "", title: "", scope });
   // The seed this opening took belongs to the scope it was taken in: a tenant or account switch
   // clears the seed without a start request, and the hub must not stay locked to a space of the
   // previous tenant.
@@ -99,7 +99,7 @@ export function StartHost() {
   // A switch away drops the seed for good: switching back must not bring the old place back, so
   // the snapshot is emptied rather than only hidden.
   useEffect(() => {
-    setOpening((o) => (o.scope === scope ? o : { ...o, space: "", title: "", scope }));
+    setOpening((o) => (o.scope === scope ? o : { ...o, space: "", kind: "", title: "", scope }));
   }, [scope]);
   const seedSpace = sameScope ? opening.space : "";
   const openingTitle = sameScope ? opening.title : "";
@@ -140,7 +140,7 @@ export function StartHost() {
       if (useSpaceHandoff.getState().offerId) return;
       openedRef.current = startTick;
       const seed = useLaunchSeed.getState();
-      setOpening({ tick: startTick, space: seed.space, title: seed.title, scope });
+      setOpening({ tick: startTick, space: seed.space, kind: seed.spaceKind, title: seed.title, scope });
       clearLaunch();
       setHome(false);
       setCarry(false);
@@ -198,6 +198,7 @@ export function StartHost() {
             return r;
           }}
           seedSpace={seedSpace}
+          seedKind={seedSpace ? opening.kind : undefined}
           seedTitle={openingTitle}
           onClose={() => {
             // A hub since replaced by a newer opening (this instance's launch finished late) must

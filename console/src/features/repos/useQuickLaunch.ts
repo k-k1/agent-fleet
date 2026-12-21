@@ -1,6 +1,5 @@
-// useQuickLaunch — the ▼ menu's launch: no prompt, straight to a session in the given working
-// copy. One implementation for the Repositories row and the Active view's repository heading, so
-// the remembered model / effort / route rules cannot differ between the two.
+// useQuickLaunch — the ▼ menu's launch into a working copy or an existing space.
+// The rail and Active view share the same per-agent model, effort and route rules.
 import { apiJSON, errDetail } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
@@ -13,41 +12,50 @@ import { openSessionTerminal, openSessionTerminalSplit, openSessionChat, openSes
 import { quickLaunchRoute } from "../../agents/launchAccess.ts";
 import { quickLaunchModel, routeSelectionBody } from "./bedrockProfiles.ts";
 import { policyRefusalKey, policyRefusalOf } from "./launchPolicy.ts";
+import { spacesOwner, useSpacesStore } from "../spaces/store.ts";
+import { runningInSpace } from "../spaces/running.ts";
+import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import type { Repo } from "./store.ts";
 import type { RepoRailContext } from "./useRepoRail.ts";
 
-/** "dialog": the launch needs a choice only the launch dialog offers (a route), so the caller
- *  opens the dialog on that kind instead. */
-export type QuickLaunch = (r: Pick<Repo, "name" | "path">, kind: string, split: boolean) => Promise<void | "dialog">;
+/** "dialog": the launch needs a choice such as a route or confirmation of a busy space. */
+export type QuickLaunch = (target: Pick<Repo, "name" | "path"> | { space: string }, kind: string, split: boolean) => Promise<void | "dialog">;
 
 export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
   const settings = useSettings(); // default model for a claude launch
   const tr = useT();
   const toast = useToast();
   const refreshSessions = useSessionsStore((s) => s.refresh);
-  return async (r, kind, split) => {
+  return async (target, kind, split) => {
+    const space = "space" in target ? target.space : "";
+    const repo = "name" in target ? target.name : "";
+    const owner = space ? spacesOwner() : "";
+    const current = () => !space || (spacesOwner() === owner && useWorkspaceStore.getState().state === "running");
+    if (!current()) return;
+    if (space && agentOf(kind).caps.runsInDir && runningInSpace(useSessionsStore.getState().sessions, space)) return "dialog";
     const { model: hasModel, effort: hasEffort } = agentOf(kind).caps;
     const defaults = agentLaunchDefault(settings, kind);
     // Shared per-kind chain: repo last-used → kind default (repoLast.ts resolveModel).
     // resolveQuickLaunchModel is a no-op for every kind but lcpp — it exists because this
     // path has no mounted picker to react to a catalog fetch the way useAutoConcreteModel
     // does (docs/log/109), so it awaits the live catalog once here instead.
-    const model = hasModel ? await resolveQuickLaunchModel(kind, resolveModel(kind, r.name, defaults.model)) : "";
-    const effortChoice = hasEffort ? resolveEffortChoice(kind, r.name, defaults.effort) : "";
+    const model = hasModel ? await resolveQuickLaunchModel(kind, resolveModel(kind, repo, defaults.model)) : "";
+    if (!current()) return;
+    const effortChoice = hasEffort ? resolveEffortChoice(kind, repo, defaults.effort) : "";
     const effort = hasEffort ? resolveEffortOverride(kind, effortChoice, defaults.effort) : "";
     // Kinds that can start in plan mode (planMode or tuiStartMode) honour the saved
     // default, so the per-repo start mode picked in the launch modal also applies to a
     // quick launch.
     const startMode =
       agentOf(kind).caps.planMode || agentOf(kind).caps.tuiStartMode
-        ? resolveStartMode(kind, r.name, defaults.startMode)
+        ? resolveStartMode(kind, repo, defaults.startMode)
         : "normal";
     // The route follows the member's saved default, the same rules as the dialog's preselect
     // (ADR 0138 D11b). A default that cannot be used, or a kind that cannot launch without a
     // route choice, opens the dialog instead of running on a route the member did not choose.
     const plan = quickLaunchRoute(kind, access.kinds, settings.agentLaunchDefaults[kind]?.route);
     if (plan === "dialog") return "dialog";
-    const body: Record<string, unknown> = { dir: r.path, kind };
+    const body: Record<string, unknown> = "space" in target ? { space: { folder: space }, kind } : { dir: target.path, kind };
     if (plan.route) body.route = routeSelectionBody(plan.route.route, plan.route.connection);
     // A quick launch defaults to managed like any new session (docs/log/27 §9.2 —
     // opencode). The CLI is reachable through the driver choice in the start-work modal.
@@ -60,14 +68,22 @@ export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
     if (effort) body.effort = effort;
     body.mode = startMode;
     let res = await apiJSON("api/sessions", "POST", body);
+    if (!current()) return;
     // An old Agent (the P1.5 generation) rejects managed outright; retry with tui.
     if (res?.error && body.driver === "managed" && (res.error as { code?: string }).code === "driver_unsupported") {
       delete body.driver;
       if (!agentOf(kind).caps.tuiEffort) delete body.effort;
       if (!agentOf(kind).caps.tuiStartMode) delete body.mode;
       res = await apiJSON("api/sessions", "POST", body);
+      if (!current()) return;
     }
     if (res && res.error) {
+      const code = typeof res.error === "object" ? res.error.code : "";
+      if (space && code === "space_busy") {
+        void refreshSessions();
+        return "dialog";
+      }
+      if (space && code === "space_not_found") void useSpacesStore.getState().refresh();
       // A refusal of the credential policy is said in the Console's own words, and what the
       // menu offers is asked again.
       const policy = policyRefusalOf(res.error);
@@ -80,7 +96,7 @@ export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
       toast(tr("rp.launch_failed", { err: errDetail(res.error) }));
       return;
     }
-    writeRepoLast(r.name, kind, hasModel ? model : undefined, effortChoice, startMode);
+    writeRepoLast(repo, kind, hasModel ? model : undefined, effortChoice, startMode);
     void refreshSessions();
     const chat = agentOf(kind).caps.chat;
     (chat

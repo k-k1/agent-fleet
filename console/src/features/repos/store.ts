@@ -263,7 +263,9 @@ interface LaunchSeedStore {
 	/** The existing space (its folder) the Start hub's space form opens on; "" = none. A launch
 	 *  seeded by a session that runs in a space goes back to that space. */
 	space: string;
-	setSpace(folder: string): void;
+	/** Agent to preselect when a quick launch needs the space form. */
+	spaceKind: string;
+	setSpace(folder: string, kind?: string): void;
 	setInboxItem(id: string): void;
 	setInboxMemo(id: string): void;
   clear(): void;
@@ -281,18 +283,19 @@ export const useLaunchSeed = create<LaunchSeedStore>((set) => ({
 	attachments: [],
 	memoId: "",
 	space: "",
+	spaceKind: "",
 	onLaunched: null,
-	setSpace: (space) => set({ space }),
+	setSpace: (space, spaceKind = "") => set({ space, spaceKind }),
 	setAttachments: (attachments) => set({ attachments }),
 	setMemoId: (memoId) => set({ memoId }),
 	setOnLaunched: (onLaunched) => set({ onLaunched }),
 	// set() drops inboxItemId: a seed left over from a cancelled inbox launch must not send an
 	// unrelated launch through the request route. The inbox calls setInboxItem after set().
 	set: (prompt, title = "", handoffSession = "", handoffId = "", handoffOfferId = "", workItem = null) =>
-		set({ prompt, title, handoffSession, handoffId, handoffOfferId, workItem, inboxItemId: "", inboxMemoId: "", attachments: [], memoId: "", space: "", onLaunched: null }),
+		set({ prompt, title, handoffSession, handoffId, handoffOfferId, workItem, inboxItemId: "", inboxMemoId: "", attachments: [], memoId: "", space: "", spaceKind: "", onLaunched: null }),
 	setInboxItem: (inboxItemId) => set({ inboxItemId }),
 	setInboxMemo: (inboxMemoId) => set({ inboxMemoId }),
-	clear: () => set({ prompt: "", title: "", handoffSession: "", handoffId: "", handoffOfferId: "", workItem: null, inboxItemId: "", inboxMemoId: "", attachments: [], memoId: "", space: "", onLaunched: null }),
+	clear: () => set({ prompt: "", title: "", handoffSession: "", handoffId: "", handoffOfferId: "", workItem: null, inboxItemId: "", inboxMemoId: "", attachments: [], memoId: "", space: "", spaceKind: "", onLaunched: null }),
 }));
 
 /** A handoff from another member's space (docs/log/77, #5233): the offer, its text and title, held

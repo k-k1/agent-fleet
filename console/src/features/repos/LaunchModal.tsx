@@ -350,6 +350,7 @@ export interface SpaceLaunchProps extends FormExtras {
   onLaunch: (opts: LaunchOpts) => Promise<LaunchResult>;
   /** A title proposed by the session this launch continues (a handoff's). */
   initialTitle?: string;
+  initialKind?: string;
 }
 
 /** SpaceLaunchForm is the launch form in its space form, for the Start hub. */

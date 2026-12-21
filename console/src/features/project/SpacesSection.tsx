@@ -7,33 +7,34 @@ import { parseSearchQuery, matchesSearchText } from "../../lib/searchQuery.ts";
 // under that space (spaceTree); the folders themselves stay flat.
 import { memo, useEffect, useId, useState, type CSSProperties } from "react";
 import { Section } from "../../ui/Section.tsx";
-import { Icon } from "../../ui/Icon.tsx";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { SessionRow } from "../sessions/SessionRow.tsx";
 import type { SessionActions } from "../sessions/useSessionActions.tsx";
 import { useRepoRailContext, type RepoRailContext } from "../repos/useRepoRail.ts";
-import { useShownSchedules } from "..//schedules/store.ts";
+import { useShownSchedules } from "../schedules/store.ts";
 import { shellPlaceKey, spaceGroups, spaceTree, type SpaceGroup, type SpaceTreeNode } from "../../lib/project.ts";
 import { useActiveWorkingSet, sessionInSet } from "../../lib/workingSetsStore.ts";
 import { useProjectFilter, sessionMatches } from "./filter.ts";
 import { useRefIndex } from "../sessions/useRefIndex.ts";
 import { useRailRoving } from "./useRailRoving.ts";
 import { useUnreadSessions } from "../notifications/unread.ts";
-import { spaceLabel, spacesOwner } from "../spaces/store.ts";
+import { spaceLabel, spacesOwner, type Space } from "../spaces/store.ts";
 import { SpaceRenameModal } from "../spaces/SpaceRenameModal.tsx";
 import { SpaceDeleteModal } from "../spaces/SpaceDeleteModal.tsx";
 import { useSpaceNames } from "../spaces/useSpaceNames.ts";
-import { TerminalChip } from "../terminals/TerminalChip.tsx";
 import { useTerminalView } from "../terminals/useTerminalView.ts";
 import type { Session } from "../../types/session.ts";
 import { useT } from "../../lib/i18n/index.ts";
+import { useQuickLaunch, type QuickLaunch } from "../repos/useQuickLaunch.ts";
+import { SpaceRow } from "./SpaceRow.tsx";
 
 export const SpacesSection = memo(function SpacesSection() {
   const tr = useT();
   const sessions = useSessionsStore((s) => s.sessions);
   const spaces = useSpaceNames(sessions);
   const ctx = useRepoRailContext();
+  const quickLaunch = useQuickLaunch(ctx.access);
   const actions = useSessionActions();
   const terms = parseSearchQuery(useProjectFilter((f) => f.q));
   const refs = useRefIndex();
@@ -46,7 +47,7 @@ export const SpacesSection = memo(function SpacesSection() {
   const [deleting, setDeleting] = useState<{ folder: string; owner: string } | null>(null);
   const owner = spacesOwner();
   // The state of a dialog is dropped, not just hidden, when the workspace changes: coming back to
-  // the first workspace must not bring a form back that nobody pressed the pencil for.
+  // the first workspace must not bring back a form opened before the switch.
   useEffect(() => {
     setRenaming((cur) => (cur && cur.owner !== owner ? null : cur));
     setDeleting((cur) => (cur && cur.owner !== owner ? null : cur));
@@ -61,13 +62,15 @@ export const SpacesSection = memo(function SpacesSection() {
   const shellSpaces = [...counts.keys()].filter((k) => k.startsWith("shell:space:")).map((k) => k.slice("shell:space:".length));
   const base = spaceGroups(sessions, false, useShownSchedules());
   const known = new Set(base.map((g) => g.folder));
+  const byFolder = new Map(spaces.map((space) => [space.folder, space]));
   const groups = [...base, ...shellSpaces.filter((f) => !known.has(f)).sort().map((folder) => ({ folder, sessions: [] as Session[] }))]
     .map((g) => {
-      const label = spaceLabel(g.folder, spaces);
+      const space = byFolder.get(g.folder);
+      const label = space?.name || g.folder;
       const byLabel = matchesSearchText(terms, label);
       const shells = counts.get(shellPlaceKey({ kind: "space", folder: g.folder })) ?? 0;
       const own = g.sessions.filter((s) => (!wset || sessionInSet(wset, s)) && sessionMatches(s, terms, refs, label));
-      return { ...g, label, sessions: own, listed: own.length > 0 || (shells > 0 && byLabel) };
+      return { ...g, space, label, sessions: own, listed: own.length > 0 || (shells > 0 && byLabel) };
     })
     .filter((g) => g.listed);
 
@@ -77,7 +80,6 @@ export const SpacesSection = memo(function SpacesSection() {
   const unread = groups.some((g) => g.sessions.some((s) => unreadSessions.has(s.name)));
   // Built from what is listed, so a space whose parent is filtered out stands as a root.
   const tree = spaceTree(groups, sessions);
-  const named = new Set(spaces.map((x) => x.folder));
 
   if (groups.length === 0) return null;
 
@@ -96,8 +98,9 @@ export const SpacesSection = memo(function SpacesSection() {
             g={g}
             depth={0}
             idBase={idBase}
-            named={named}
+            owner={owner}
             ctx={ctx}
+            quickLaunch={quickLaunch}
             actions={actions}
             onRename={(folder) => setRenaming({ folder, owner })}
             onDelete={(folder) => setDeleting({ folder, owner })}
@@ -127,15 +130,15 @@ export const SpacesSection = memo(function SpacesSection() {
 /** Deepest level that still adds indentation, as in the repository tree (RepoNode). */
 const MAX_INDENT_DEPTH = 3;
 
-type ListedSpace = SpaceGroup & { label: string };
+type ListedSpace = SpaceGroup & { label: string; space?: Space };
 
 interface SpaceNodeProps {
   g: SpaceTreeNode<ListedSpace>;
   depth: number;
   idBase: string;
-  /** Folders GET /api/spaces names; rename and delete wait for it. */
-  named: ReadonlySet<string>;
+  owner: string;
   ctx: RepoRailContext;
+  quickLaunch: QuickLaunch;
   actions: SessionActions;
   onRename: (folder: string) => void;
   onDelete: (folder: string) => void;
@@ -146,7 +149,7 @@ interface SpaceNodeProps {
 // row, so arrow keys reach it and Left from a session returns to it (useRailRoving looks for
 // .proj-node > .proj-node-head). The groups sit outside the row for that lookup, so aria-owns is
 // what tells a screen reader the sessions and the child spaces belong to this space.
-function SpaceNode({ g, depth, idBase, named, ctx, actions, onRename, onDelete }: SpaceNodeProps) {
+function SpaceNode({ g, depth, idBase, owner, ctx, quickLaunch, actions, onRename, onDelete }: SpaceNodeProps) {
   const tr = useT();
   // The kind of group leads, the folder follows: a suffix would let a folder named
   // "<other>-spaces" take another space's id.
@@ -161,51 +164,19 @@ function SpaceNode({ g, depth, idBase, named, ctx, actions, onRename, onDelete }
       style={g.spine ? ({ "--proj-lineage": g.spine } as CSSProperties) : undefined}
     >
       <div className="proj-node-head space-group-head">
-        <div
-          className="space-group-row"
-          role="treeitem"
-          aria-level={depth + 1}
-          aria-expanded={owns ? true : undefined}
-          aria-owns={owns || undefined}
-          tabIndex={-1}
-          data-rail-row=""
-          title={tr("pj.space_folder_hint", { folder: g.folder })}
-        >
-          <Icon name="folder" />
-          <span className="space-group-name">{g.label}</span>
-          <TerminalChip groupKey={shellPlaceKey({ kind: "space", folder: g.folder })} />
-          <button
-            type="button"
-            className="space-group-rename"
-            // Until the list names the space, the dialog would open on an empty name and
-            // saving it would clear the real one.
-            disabled={!named.has(g.folder)}
-            title={tr("pj.space_rename")}
-            aria-label={tr("pj.space_rename_aria", { name: g.label })}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRename(g.folder);
-            }}
-            onKeyDown={(e) => e.stopPropagation()}
-          >
-            <Icon name="edit" />
-          </button>
-          <button
-            type="button"
-            className="space-group-rename space-group-delete"
-            // Same reason as the pencil: the dialog names the space from the list.
-            disabled={!named.has(g.folder)}
-            title={tr("pj.space_delete")}
-            aria-label={tr("pj.space_delete_aria", { name: g.label })}
-            onClick={(e) => {
-              e.stopPropagation();
-              onDelete(g.folder);
-            }}
-            onKeyDown={(e) => e.stopPropagation()}
-          >
-            <Icon name="trash" />
-          </button>
-        </div>
+        <SpaceRow
+          key={owner}
+          folder={g.folder}
+          label={g.label}
+          space={g.space}
+          owner={owner}
+          level={depth + 1}
+          owns={owns}
+          ctx={ctx}
+          quickLaunch={quickLaunch}
+          onRename={() => onRename(g.folder)}
+          onDelete={() => onDelete(g.folder)}
+        />
       </div>
       {g.sessions.length > 0 && (
         <ul id={sessId} className="sess-list proj-sub-list" role="group" aria-label={g.label}>
@@ -236,8 +207,9 @@ function SpaceNode({ g, depth, idBase, named, ctx, actions, onRename, onDelete }
               g={c}
               depth={depth + 1}
               idBase={idBase}
-              named={named}
+              owner={owner}
               ctx={ctx}
+              quickLaunch={quickLaunch}
               actions={actions}
               onRename={onRename}
               onDelete={onDelete}
