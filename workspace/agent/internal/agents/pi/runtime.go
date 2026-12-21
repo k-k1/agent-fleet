@@ -32,17 +32,18 @@ type conversation struct {
 }
 
 type runtimeConfig struct {
-	Name       string
-	Bin        string
-	Dir        string
-	AgentDir   string // Parent for a transient route-specific agent directory.
-	SessionDir string
-	Model      string
-	Env        []string
-	MemberAPI  *memberAPIKey
-	ChatGPT    *chatGPTRegistration
-	Resume     *conversation
-	NoTools    bool
+	Name         string
+	Bin          string
+	Dir          string
+	AgentDir     string // Parent for a transient route-specific agent directory.
+	SessionDir   string
+	Model        string
+	Env          []string
+	MemberAPI    *memberAPIKey
+	ChatGPT      *chatGPTRegistration
+	Resume       *conversation
+	NoTools      bool
+	ApproveTools bool
 }
 
 type piRuntime struct {
@@ -51,6 +52,8 @@ type piRuntime struct {
 	conversation conversation
 	route        agents.RouteSelection
 	authFile     string
+	ui           <-chan extensionUIRequest
+	uiOverflow   <-chan struct{}
 	done         chan struct{}
 	waitErr      error // Published by closing done after reaping.
 
@@ -118,6 +121,39 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 			return nil, err
 		}
 	}
+	var ui chan extensionUIRequest
+	var uiOverflow chan struct{}
+	if config.ApproveTools {
+		path := filepath.Join(agentDir, "af-approval.ts")
+		if err := os.WriteFile(path, approvalExtension, 0600); err != nil {
+			if removeAgentDir != nil {
+				removeAgentDir()
+			}
+			return nil, fmt.Errorf("install Pi approval extension: %w", err)
+		}
+		args = append(args, "-e", path)
+		ui, uiOverflow = make(chan extensionUIRequest, 32), make(chan struct{})
+		forward := onEvent
+		overflow := sync.OnceFunc(func() { close(uiOverflow) })
+		onEvent = func(kind string, raw json.RawMessage) {
+			if kind != "extension_ui_request" {
+				if forward != nil {
+					forward(kind, raw)
+				}
+				return
+			}
+			var req extensionUIRequest
+			if json.Unmarshal(raw, &req) != nil {
+				overflow()
+				return
+			}
+			select {
+			case ui <- req:
+			default:
+				overflow()
+			}
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		if removeAgentDir != nil {
 			removeAgentDir()
@@ -143,11 +179,15 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 	if err == nil && config.Resume != nil && identity != *config.Resume {
 		err = errors.New("pi resumed a different conversation")
 	}
+	if err == nil && config.ApproveTools {
+		err = child.checkApprovalExtension(ready)
+	}
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("start pi runtime: %w", err), child.stop())
 	}
 	child.conversation = identity
 	child.route, child.authFile = route, authFile
+	child.ui, child.uiOverflow = ui, uiOverflow
 	return child, nil
 }
 

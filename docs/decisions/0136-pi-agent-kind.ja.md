@@ -313,6 +313,8 @@ AF は小さな拡張（TypeScript、ビルド不要。Stage 0 G4 は 8 行だ�
 来ない（決定 7 が他を締め出す）。未知のブロッキングな要求には cancel で答えて記録し、保留のまま放置しない。
 `Questions` は false のまま: pi には組み込みの質問ツールがない。
 
+検証用ワークスペースでは `AF_PI_APPROVALS_PREVIEW=1` で有効にできる。このプレビューでは、すべてのツール呼び出しを既存の Console の承認カードで確認する。AF は Pi が拡張を読み込んだことを確かめてからプロンプトの受付を始める。実環境の Console での確認は #4141 で追跡する。
+
 ### 10. stdio の af MCP、ファイルにトークンを書かない
 
 セッションの `mcp.json` は af のサーバーを stdio の `workspace-agent mcp-stdio --self-report …`

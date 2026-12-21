@@ -44,24 +44,26 @@ type driver struct {
 
 func NewDriver() agents.Driver { return driver{bin: executable} }
 func (driver) Capabilities() agents.Capabilities {
-	return agents.Capabilities{ProcessModel: "per-session-child"}
+	return agents.Capabilities{ProcessModel: "per-session-child", Permissions: approvalPreviewEnabled()}
 }
 
 type threadHandle struct {
-	launchMu sync.Mutex
-	mu       sync.Mutex
-	meta     session.Meta
-	child    *piRuntime
-	revoked  bool
-	settled  <-chan agents.TurnState
-	retired  bool
-	pumping  bool
-	pumpDone chan struct{}
-	stopPump context.CancelFunc
-	cancel   context.CancelFunc
-	state    agents.TurnState
-	q        *agents.TurnQueue
-	events   chan agents.Event
+	launchMu    sync.Mutex
+	mu          sync.Mutex
+	meta        session.Meta
+	child       *piRuntime
+	revoked     bool
+	settled     <-chan agents.TurnState
+	retired     bool
+	pumping     bool
+	pumpDone    chan struct{}
+	stopPump    context.CancelFunc
+	cancel      context.CancelFunc
+	state       agents.TurnState
+	q           *agents.TurnQueue
+	events      chan agents.Event
+	approvals   []*agents.Interaction
+	approvalCtx context.Context
 }
 
 func (d driver) Resume(m session.Meta) (agents.ThreadHandle, error) {
@@ -102,9 +104,10 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	store := openStore(m)
+	previewTools := approvalPreviewEnabled()
 	config := runtimeConfig{
 		Name: m.Name, Dir: m.CWD(), Bin: bin, SessionDir: store.dir, AgentDir: store.dir,
-		Model: m.Model, NoTools: true, Env: os.Environ(),
+		Model: m.Model, NoTools: !previewTools, ApproveTools: previewTools, Env: os.Environ(),
 	}
 	var ref *agents.RouteRefusal
 	authFile := ""
@@ -551,6 +554,7 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	}
 	h.q.Settle(t)
 	h.cancel = nil
+	h.approvals, h.approvalCtx = nil, nil
 	agents.MarkTurnEndErr(sid, state, failure)
 	if !advance {
 		h.pumping = false
@@ -561,6 +565,13 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 }
 
 func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken, sid string, attempt *promptAttempt) agents.TurnState {
+	defer func() {
+		// The reader processes agent_settled after this turn's UI frames.
+		// A cancelled turn may have left a frame the pump didn't consume.
+		for len(child.ui) > 0 {
+			<-child.ui
+		}
+	}()
 	// After writing the request, let the reply establish whether there is a
 	// turn to abort. The writer still checks cancellation before committing.
 	deadline := time.Now().Add(15 * time.Second)
@@ -602,7 +613,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 		h.setState(agents.TurnRunning)
 	}
 	h.mu.Unlock()
-	if !stop {
+	for !stop {
 		select {
 		case state := <-settled:
 			return state
@@ -610,7 +621,20 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 			return agents.TurnAborted
 		case <-child.rpc.done:
 			return agents.TurnAborted
+		case <-child.uiOverflow:
+			_ = child.stop()
+			return agents.TurnAborted
+		case req := <-child.ui:
+			if err := h.handleUIRequest(ctx, child, req); err != nil {
+				if ctx.Err() != nil {
+					stop = true
+					continue
+				}
+				_ = child.stop()
+				return agents.TurnAborted
+			}
 		case <-ctx.Done():
+			stop = true
 		}
 	}
 	abortChild(child, settled)
@@ -656,21 +680,27 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 		return commit()
 	}
 	return secrets.Inspect(lock, func(data *secrets.Data) error {
-		p, _ := apiPreviewFor(child.route.Route)
-		if !p.enabled() {
+		if err := checkPiRuntimeKey(data, child.route, h.meta.Model); err != nil {
 			h.revokeLocked()
-			return errors.New("The selected Pi API preview is disabled on this workspace")
-		}
-		key, err := p.keyFromStore(data, child.route)
-		if err == nil {
-			_, err = key.bind(h.meta.Model, false)
-		}
-		if err != nil {
-			h.revokeLocked()
-			return errors.New("Pi's bound API key is no longer available")
+			return err
 		}
 		return commit()
 	})
+}
+
+func checkPiRuntimeKey(data *secrets.Data, route agents.RouteSelection, model string) error {
+	p, _ := apiPreviewFor(route.Route)
+	if !p.enabled() {
+		return errors.New("The selected Pi API preview is disabled on this workspace")
+	}
+	key, err := p.keyFromStore(data, route)
+	if err == nil {
+		_, err = key.bind(model, false)
+	}
+	if err != nil {
+		return errors.New("Pi's bound API key is no longer available")
+	}
+	return nil
 }
 
 func abortChild(child *piRuntime, settled <-chan agents.TurnState) {
@@ -757,7 +787,7 @@ func (h *threadHandle) Snapshot() (agents.ThreadSnapshot, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return agents.ThreadSnapshot{
-		TurnState: h.state, Settings: agents.ThreadSettings{Model: h.meta.Model},
+		TurnState: h.state, Interaction: h.activeApprovalLocked(), Settings: agents.ThreadSettings{Model: h.meta.Model},
 	}, nil
 }
 
@@ -779,8 +809,4 @@ func (h *threadHandle) UpdateSettings(settings agents.ThreadSettings) error {
 		return nil
 	}
 	return fmt.Errorf("Pi uses its launch model %s", h.meta.Model)
-}
-
-func (h *threadHandle) Respond(agents.InteractionReply) error {
-	return agents.ErrInteractionNotPending
 }

@@ -67,8 +67,22 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 	if alive {
 		sid := session.UUID(m.Dir, m.Name)
 		li.State = status.EffectiveModal(sid, status.LiveState(sid))
+		if live := (agentImpl{}).LiveState(m); live != "" {
+			li.State = live
+		}
 	}
 	return li
+}
+
+func (agentImpl) LiveState(m session.Meta) string {
+	if h, ok := lifecycle.Get(m.Name); ok {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.activeApprovalLocked() != nil {
+			return "permission"
+		}
+	}
+	return ""
 }
 
 func (agentImpl) ClearResume(sid string) {
@@ -92,6 +106,9 @@ func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
 	t.DurableQueue = true
 	if h, ok := lifecycle.Get(m.Name); ok {
 		h.mu.Lock()
+		if inter := h.activeApprovalLocked(); inter != nil {
+			t.PendingApproval, t.PendingApprovalID = inter.Approval, inter.ID
+		}
 		t.QueuedItems, t.Discards = h.queueItemsLocked(), h.q.Discards()
 		h.mu.Unlock()
 	} else {

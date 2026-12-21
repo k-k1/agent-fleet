@@ -324,6 +324,10 @@ whole round trip has been driven from the Console on the real CLI (§20.4). Othe
 come only from AF's own extension (decision 7 keeps every other out); an unknown blocking request is answered
 cancel and logged, never left pending. `Questions` stays false: pi has no built-in question tool.
 
+A test Workspace can opt in with `AF_PI_APPROVALS_PREVIEW=1`. In this preview every tool call
+requires confirmation through the existing Console approval card. AF checks that Pi loaded
+the extension before the runtime can take a prompt. The live Console check is tracked in #4141.
+
 ### 10. af MCP over stdio, with no token in the file
 
 The session's `mcp.json` lists the af server as stdio, `workspace-agent mcp-stdio --self-report …`

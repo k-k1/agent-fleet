@@ -690,6 +690,63 @@ func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
 	}
 }
 
+func TestManagedPiShowsAndAnswersToolApproval(t *testing.T) {
+	d, meta := managedPiFixture(t)
+	t.Setenv(approvalPreviewEnv, "1")
+	h, err := d.Resume(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agentImpl{}
+	for _, decision := range []agents.Decision{agents.DecisionDeny, agents.DecisionAllow, agents.DecisionCancel} {
+		if err := h.Send(agents.TurnInput{Prompt: "fixture approval " + string(decision)}); err != nil {
+			t.Fatal(err)
+		}
+		var inter *agents.Interaction
+		timeout := time.NewTimer(6 * time.Second)
+		for inter == nil {
+			select {
+			case event := <-h.Events():
+				inter = event.Interaction
+			case <-timeout.C:
+				t.Fatal("no approval event")
+			}
+		}
+		timeout.Stop()
+		snap, err := h.Snapshot()
+		transcript, _ := a.Transcript(meta)
+		if err != nil || snap.Interaction != inter || snap.TurnState != agents.TurnWaitingInteraction ||
+			transcript.PendingApprovalID != inter.ID || transcript.PendingApproval != inter.Approval || a.LiveState(meta) != "permission" {
+			t.Fatalf("inconsistent approval projection: %+v, %v", snap, err)
+		}
+		path := filepath.Join(meta.CWD(), inter.ID+".txt")
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("the tool ran before Console approval")
+		}
+		if err := h.Respond(agents.InteractionReply{ID: "old-id", Decision: agents.DecisionAllow}); !errors.Is(err, agents.ErrInteractionNotPending) {
+			t.Fatalf("stale approval response: %v", err)
+		}
+		if decision == agents.DecisionCancel {
+			if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+				t.Fatal(err)
+			}
+			waitForPiTurn(t, h, agents.TurnCancelled)
+		} else {
+			if err := h.Respond(agents.InteractionReply{ID: inter.ID, Decision: decision, Scope: agents.ScopeOnce}); err != nil {
+				t.Fatal(err)
+			}
+			waitForPiTurn(t, h, agents.TurnCompleted)
+		}
+		if after, _ := h.Snapshot(); after.Interaction != nil {
+			t.Fatalf("settled turn still has an approval: %+v", after.Interaction)
+		}
+		_, err = os.Stat(path)
+		if (decision == agents.DecisionAllow && err != nil) || (decision != agents.DecisionAllow && !errors.Is(err, os.ErrNotExist)) {
+			t.Fatalf("fixture write after %s: %v", decision, err)
+		}
+	}
+}
+
 const piDriverFixture = `#!/usr/bin/python3
 import json
 import os
@@ -697,7 +754,8 @@ import sys
 from pathlib import Path
 
 args = sys.argv
-assert "--no-tools" in args
+approval = "-e" in args
+assert approval != ("--no-tools" in args)
 provider, model = args[args.index("--model") + 1].split("/", 1)
 selected = {"google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}[provider]
 auth = Path(os.environ["PI_CODING_AGENT_DIR"]) / "auth.json"
@@ -722,12 +780,27 @@ else:
 def emit(value):
     print(json.dumps(value), flush=True)
 
+pending = None
 for line in sys.stdin:
     req = json.loads(line)
     typ = req["type"]
     reply = {"type": "response", "command": typ, "id": req["id"], "success": True}
     if typ == "get_state":
         reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": provider, "id": model}}
+        emit(reply)
+    elif typ == "get_commands" and approval:
+        assert Path(args[args.index("-e") + 1]).is_file()
+        reply["data"] = {"commands": [{"name": "af-approval-ready", "source": "extension"}]}
+        emit(reply)
+    elif typ == "extension_ui_response":
+        assert pending is not None and pending == req["id"]
+        if req["confirmed"]:
+            Path(pending + ".txt").write_text("tool ran\n")
+        pending = None
+        emit({"type": "agent_settled", "aborted": False})
+    elif typ == "abort":
+        pending = None
+        emit({"type": "agent_settled", "aborted": True})
         emit(reply)
     elif typ == "prompt":
         if req["message"] == "lose reply":
@@ -747,5 +820,10 @@ for line in sys.stdin:
             sys.exit(0)
         reply["data"] = {"disposition": "started"}
         emit(reply)
-        emit({"type": "agent_settled", "aborted": False})
+        if approval:
+            pending = f"approval-{count}"
+            message = json.dumps({"tool": "write", "input": {"path": pending + ".txt"}})
+            emit({"type": "extension_ui_request", "method": "confirm", "id": pending, "title": "AF tool approval", "message": message})
+        else:
+            emit({"type": "agent_settled", "aborted": False})
 `

@@ -40,9 +40,10 @@ func (e *rpcRefusal) Error() string { return fmt.Sprintf("pi RPC %s: %s", e.comm
 
 type rpcWrite struct {
 	ctx     context.Context
-	request rpcRequest
+	request any
 	guard   func(func() (bool, error)) error
 	failed  chan error
+	oneWay  bool
 }
 
 // rpcClient speaks pi's stdio JSONL protocol. In particular, pi emits
@@ -77,6 +78,27 @@ func newRPCClient(stdin io.WriteCloser, stdout io.ReadCloser, onEvent func(strin
 
 func (c *rpcClient) call(ctx context.Context, command rpcCommand, dst any) error {
 	return c.callGuarded(ctx, ctx, command, dst, nil)
+}
+
+// Pi does not acknowledge an extension UI response. Preserve its interaction
+// ID and wait for the pipe write rather than a reply that never arrives.
+func (c *rpcClient) sendUIResponse(ctx context.Context, frame extensionUIResponse, guard func(func() (bool, error)) error) error {
+	result := make(chan error, 1)
+	select {
+	case c.writes <- rpcWrite{ctx: ctx, request: frame, guard: guard, failed: result, oneWay: true}:
+	case <-c.done:
+		return c.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-result:
+		return err
+	case <-c.done:
+		return c.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (c *rpcClient) callGuarded(ctx, writeCtx context.Context, command rpcCommand, dst any, guard func(func() (bool, error)) error) error {
@@ -188,7 +210,7 @@ func (c *rpcClient) writeLoop() {
 				if err := w.ctx.Err(); err != nil {
 					return false, err
 				}
-				if w.guard != nil {
+				if w.guard != nil || w.oneWay {
 					// A provider key update must be able to take the shared
 					// lock even if Pi stops reading its input pipe.
 					pipe, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error })
@@ -210,12 +232,18 @@ func (c *rpcClient) writeLoop() {
 				return true, nil
 			}
 			if w.guard != nil {
-				if err := w.guard(write); err != nil {
+				if err := w.guard(write); err != nil || w.oneWay {
 					w.failed <- err
 				}
-			} else if attempted, err := write(); attempted && err != nil {
-				c.closeWithError(err)
-				return
+			} else {
+				attempted, err := write()
+				if w.oneWay {
+					w.failed <- err
+				}
+				if attempted && err != nil {
+					c.closeWithError(err)
+					return
+				}
 			}
 		}
 	}
