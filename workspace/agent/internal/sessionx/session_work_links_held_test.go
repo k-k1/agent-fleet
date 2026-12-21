@@ -68,7 +68,10 @@ func TestRecordBranchPRsCarriesThePanelsHeldReadToTheLink(t *testing.T) {
 	// A fork's PR with a held workflow has no check run: the snapshot says no checks (or green for
 	// its other checks), and the panel's read still makes it a wait, as it does on the chip.
 	green := *snap // a copy: the cache hands the same pointer to every caller
-	green.Checks, green.ChecksPending = "success", false
+	green.Checks, green.ChecksPending, green.Mergeable = "success", false, "MERGEABLE"
+	if !green.Ready() {
+		t.Fatalf("snapshot %+v is not ready, so the test would not show the wait taking the verdict away", green)
+	}
 	if f := recordAs("hp2", "/wt/hp2", &green); f == nil || !f.AwaitingApproval || f.Checks != "pending" || f.Ready {
 		t.Fatalf("facts=%+v, want the read's wait, pending and not ready, over a snapshot with other checks green", f)
 	}
