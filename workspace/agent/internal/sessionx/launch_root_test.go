@@ -224,6 +224,7 @@ func TestManagedStartRecordsTheRootAfterResume(t *testing.T) {
 // that thread entered, even when the link moved while it started.
 func TestDriverSwitchRecordsTheRootTheNewThreadEntered(t *testing.T) {
 	newCreateProbe(t)
+	t.Cleanup(WaitListBackground) // the wire row of a created session refreshes its overview in the background
 	f := newRepointFixture(t)
 	session.WriteMeta(session.Meta{Name: "flip1", Kind: session.KindCodex, Dir: f.link, LaunchRoot: realOf(t, f.a.Dir)})
 	useLockingDriver(t, session.KindCodex, &lockingDriver{onResume: func() { f.repoint(t) }})
@@ -239,6 +240,7 @@ func TestDriverSwitchRecordsTheRootTheNewThreadEntered(t *testing.T) {
 // the process is up: the meta on disk after a create names the folder the process entered.
 func TestCreatePublishesTheRootItLaunchedIn(t *testing.T) {
 	p := newCreateProbe(t)
+	t.Cleanup(WaitListBackground) // the wire row of a created session refreshes its overview in the background
 	var launched session.Meta
 	launchTmuxFn = func(m session.Meta, _ bool) error { launched = m; return nil }
 	sp, err := spacex.Create("fresh")
@@ -257,6 +259,7 @@ func TestCreatePublishesTheRootItLaunchedIn(t *testing.T) {
 // A Managed create publishes through its own branch, which stamps the value after the thread started.
 func TestManagedCreatePublishesTheRoot(t *testing.T) {
 	p := newCreateProbe(t)
+	t.Cleanup(WaitListBackground) // the wire row of a created session refreshes its overview in the background
 	useLockingDriver(t, session.KindCodex, &lockingDriver{})
 	sp, err := spacex.Create("managed-fresh")
 	if err != nil {
@@ -309,6 +312,7 @@ func otherMetas(known ...string) []session.Meta {
 // the root it entered.
 func TestRecreateAndForkPublishTheRoot(t *testing.T) {
 	home := writebackEnv(t)
+	t.Cleanup(WaitListBackground) // the wire row of a created session refreshes its overview in the background
 	want := realOf(t, home)
 	orig := launchTmuxFn
 	launchTmuxFn = func(session.Meta, bool) error { return nil }
