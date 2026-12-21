@@ -146,7 +146,14 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
     if (traps.push(trap) === 1) {
       document.addEventListener("keydown", onKeyBehind, true);
       document.addEventListener("focusin", onFocusBehind);
-      for (const listener of dialogOpenListeners) listener();
+      for (const listener of dialogOpenListeners) {
+        try {
+          listener();
+        } catch (error) {
+          // A subscriber must not prevent the effect from registering its cleanup.
+          console.warn("[focusTrap] dialog-open listener failed", error);
+        }
+      }
     }
 
     const onFocus = (e: FocusEvent) => {
