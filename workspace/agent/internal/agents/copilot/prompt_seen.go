@@ -25,7 +25,8 @@ const promptSeenWindow = 32 << 20
 //
 // known=false when the session id is not known yet, the file is not there or cannot be read, and
 // for a Managed session, whose driver reports its own turns. A "not seen" is a known negative only
-// once the file was read to its end.
+// once the file was read from its start to its end: a file longer than promptSeenWindow is read
+// from its tail, which cannot rule out a line before it.
 func PromptSeenSince(m session.Meta, since time.Time, prompt string) (seen, known bool) {
 	want := comparable(prompt)
 	if m.DriverKind() == session.DriverManaged || want == "" {
@@ -40,10 +41,12 @@ func PromptSeenSince(m session.Meta, since time.Time, prompt string) (seen, know
 		return false, false
 	}
 	defer f.Close()
+	cut := false
 	if fi, err := f.Stat(); err == nil && fi.Size() > promptSeenWindow {
 		if _, err := f.Seek(fi.Size()-promptSeenWindow, io.SeekStart); err != nil {
 			return false, false
 		}
+		cut = true
 	}
 	// Read forward: a tool output the turn wrote in between can be larger than any tail window,
 	// and the prompt's own line is before it.
@@ -54,7 +57,7 @@ func PromptSeenSince(m session.Meta, since time.Time, prompt string) (seen, know
 			return true, true
 		}
 		if err != nil {
-			return false, err == io.EOF
+			return false, err == io.EOF && !cut
 		}
 	}
 }

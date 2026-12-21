@@ -90,10 +90,47 @@ func TestPromptSeenSinceToleratesTheStampsPrecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := EventsPath(SessionID(m))
-	os.MkdirAll(filepath.Dir(p), 0o700)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	at := time.Now().Truncate(time.Millisecond)
-	os.WriteFile(p, []byte(userMessage(t, at, "reply OK")), 0o600)
+	if err := os.WriteFile(p, []byte(userMessage(t, at, "reply OK")), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if seen, known := PromptSeenSince(m, at.Add(700*time.Microsecond), "reply OK"); !seen || !known {
 		t.Errorf("seen=%v known=%v, want a message stamped in the same millisecond as the keys", seen, known)
+	}
+	// Only the stamp's own precision is forgiven, not a whole millisecond more.
+	if err := os.WriteFile(p, []byte(userMessage(t, at.Add(-time.Millisecond), "reply OK")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if seen, known := PromptSeenSince(m, at.Add(700*time.Microsecond), "reply OK"); seen || !known {
+		t.Errorf("seen=%v known=%v, want a message from the millisecond before the keys not to count", seen, known)
+	}
+}
+
+// A file longer than the read window is read from its tail: a prompt not found there is not a known
+// negative.
+func TestPromptSeenSinceOfAnOversizedFileIsNoKnownNegative(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COPILOT_HOME", filepath.Join(t.TempDir(), ".copilot"))
+	m := session.Meta{Name: "co-prompt-big", Dir: t.TempDir(), Kind: session.KindCopilot}
+	if _, err := (agentImpl{}).BuildLaunch(m, agents.LaunchOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	p := EventsPath(SessionID(m))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(promptSeenWindow + 1<<20); err != nil { // a sparse file of zero bytes, one long line
+		t.Fatal(err)
+	}
+	f.Close()
+	if seen, known := PromptSeenSince(m, time.Now().Add(-time.Minute), "reply OK"); seen || known {
+		t.Errorf("seen=%v known=%v, want neither for a file read only from its tail", seen, known)
 	}
 }
