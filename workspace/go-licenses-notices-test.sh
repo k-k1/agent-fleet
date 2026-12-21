@@ -63,6 +63,27 @@ assert 'Redistribution and use in source and binary forms.\nBSD body\n' in o
 "$SCRIPT" "$T/out2.txt" "af-ssh-helper 1.2.3" "$T/windows" "$T/linux" 2>/dev/null
 check "the order of the directories does not change the output" "$(cmp -s "$T/out.txt" "$T/out2.txt"; echo $?)" 0
 
+# One module, different findings per platform: every licence id and notice is shown, none twice.
+mkcollected "$T/p1" 'example.com/dual\tv1\tMIT\tCopyright 2020 A\tMIT-dddddddddddd.txt\t-'
+mkcollected "$T/p2" 'example.com/dual\tv1\tMIT, Apache-2.0\tCopyright 2020 A | Copyright 2021 B\tMIT-dddddddddddd.txt Apache-2.0-ffffffffffff.txt\t-'
+printf 'MIT body\n' >"$T/p1/texts/MIT-dddddddddddd.txt"; cp "$T/p1/texts/MIT-dddddddddddd.txt" "$T/p2/texts/"
+printf 'Apache body\n' >"$T/p2/texts/Apache-2.0-ffffffffffff.txt"
+"$SCRIPT" "$T/o4.txt" t "$T/p1" "$T/p2" 2>/dev/null
+check "a module's licence ids are merged across platforms" "$(grep -c '^  licence:   MIT, Apache-2.0$' "$T/o4.txt")" 1
+check "and its copyright notices, each once" "$(grep -c '^  copyright: Copyright 2020 A | Copyright 2021 B$' "$T/o4.txt")" 1
+"$SCRIPT" "$T/o4.txt" t "$T/p2" "$T/p1" 2>/dev/null
+check "in either order" "$(grep -c '^  licence:   MIT, Apache-2.0$' "$T/o4.txt")" 1
+
+# A last row without a newline is read, and a text name that leaves texts/ is refused.
+mkcollected "$T/nonl"; printf 'example.com/last\tv1\tMIT\t-\tMIT-dddddddddddd.txt\t-' >>"$T/nonl/modules.tsv"
+cp "$T/p1/texts/MIT-dddddddddddd.txt" "$T/nonl/texts/"
+"$SCRIPT" "$T/o5.txt" t "$T/nonl" 2>/dev/null
+check "a last row without a newline is listed" "$(grep -c '^example.com/last v1$' "$T/o5.txt")" 1
+mkcollected "$T/escape" 'example.com/m\tv1\tMIT\t-\t../p1/texts/MIT-dddddddddddd.txt\t-'
+"$SCRIPT" "$T/o6.txt" t "$T/escape" 2>"$T/err"
+check "a text name with a slash is refused" "$?" 1
+grep -q 'not a plain file name' "$T/err" && ok "and says why" || ng "no reason: $(cat "$T/err")"
+
 # Failures leave no output behind.
 rm -f "$T/o3.txt"
 mkcollected "$T/missing" 'example.com/m\tv1\tMIT\t-\tMIT-eeeeeeeeeeee.txt\t-'

@@ -54,7 +54,8 @@ bad=0
 for tsv in "$@"; do
   [ -f "$tsv" ] || die "cannot read $tsv"
   rows=0
-  while IFS=$'\t' read -r module version licence _; do
+  # `|| [ -n "$module" ]` keeps a last row with no newline: read fails on it but has filled the variables.
+  while IFS=$'\t' read -r module version licence _ || [ -n "$module" ]; do
     case "$module" in '' | '#'* | module) continue ;; esac
     [ -n "$licence" ] || die "$tsv: no licence column in the row of $module"
     rows=$((rows + 1))
@@ -63,7 +64,7 @@ for tsv in "$@"; do
       if forbidden "$id"; then
         echo "FORBIDDEN  $tsv: $module $version: $id" >&2; bad=1
       elif [ "$id" = Unknown ]; then
-        [ -n "${unknown_ok[$module]:-}" ] || { echo "UNKNOWN    $tsv: $module $version: no established licence; check its files and add an 'unknown' line, or a licence line" >&2; bad=1; }
+        [ -n "${unknown_ok[$module]:-}" ] || { echo "UNKNOWN    $tsv: $module $version: no established licence; check its files and add an 'unknown' line, or an 'allow' line for the id it turns out to be" >&2; bad=1; }
       elif [ -z "${allowed[$id]:-}" ]; then
         echo "NOT ALLOWED $tsv: $module $version: $id" >&2; bad=1
       fi

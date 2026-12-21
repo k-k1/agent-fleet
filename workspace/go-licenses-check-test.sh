@@ -76,6 +76,14 @@ check "and not the hand-checked one" "$(grep -c 'hand/checked' "$T/out")" 0
 check "a bad file among good ones fails" "$(run "$T/allow" "$T/good.tsv" "$T/lgpl.tsv" "$T/good.tsv")" 1
 check "both good files are still read" "$(grep -c '4 modules checked' "$T/out")" 2
 
+# A last row with no newline is still a row: read fails on it, and a check that dropped it would pass
+# a licence it never looked at.
+tsv "$T/nonl.tsv" $'example.com/a\tv1\tMIT'; printf 'example.com/evil\tv1\tGPL-3.0\t-\t-\t-' >>"$T/nonl.tsv"
+check "a last row without a newline is checked" "$(run "$T/allow" "$T/nonl.tsv")" 1
+grep -q 'example.com/evil v1: GPL-3.0' "$T/out" && ok "and reported" || ng "last row not reported: $(cat "$T/out")"
+tsv "$T/nonl2.tsv" $'example.com/a\tv1\tMIT'; printf 'example.com/b\tv1\tMIT\t-\t-\t-' >>"$T/nonl2.tsv"
+check "and the count includes it when it is fine" "$(run "$T/allow" "$T/nonl2.tsv") $(grep -c '2 modules checked' "$T/out")" "0 1"
+
 # Input that would make a check read nothing.
 tsv "$T/empty.tsv"
 check "a modules.tsv without rows is an error" "$(run "$T/allow" "$T/empty.tsv")" 2

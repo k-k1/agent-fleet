@@ -25,17 +25,28 @@ for dir in "$@"; do
   tsv="$dir/modules.tsv"
   [ -f "$tsv" ] || die "no modules.tsv in $dir"
   rows=0
-  while IFS=$'\t' read -r module version lic copy text notice; do
+  # `|| [ -n "$module" ]` keeps a last row with no newline.
+  while IFS=$'\t' read -r module version lic copy text notice || [ -n "$module" ]; do
     case "$module" in '' | '#'* | module) continue ;; esac
     rows=$((rows + 1))
     key="$module"$'\t'"$version"
     if [ -z "${licence[$key]+x}" ]; then
       keys+=("$key")
-      licence[$key]="$lic"
-      copyright[$key]="$copy"
+      licence[$key]=""
+      copyright[$key]=""
+    fi
+    # What one platform's build found in the module's files can differ from another's: show all of it.
+    for id in ${lic//, / }; do
+      case ", ${licence[$key]}, " in *", $id, "*) ;; *) licence[$key]="${licence[$key]:+${licence[$key]}, }$id" ;; esac
+    done
+    if [ "$copy" != - ]; then
+      while IFS= read -r c; do
+        case " | ${copyright[$key]} | " in *" | $c | "*) ;; *) copyright[$key]="${copyright[$key]:+${copyright[$key]} | }$c" ;; esac
+      done <<<"${copy// | /$'\n'}"
     fi
     for f in $text $notice; do
       [ "$f" != - ] || continue
+      case "$f" in */* | .*) die "$tsv: $f is not a plain file name" ;; esac
       [ -f "$dir/texts/$f" ] || die "$tsv names the text $f, which is not in $dir/texts"
       text_src[$f]="$dir/texts/$f"
       case " ${texts[$key]:-} " in *" $f "*) ;; *) texts[$key]="${texts[$key]:+${texts[$key]} }$f" ;; esac
@@ -58,7 +69,7 @@ printf '%s\n' "${!text_src[@]}" | LC_ALL=C sort >"$work/names"
   while IFS=$'\t' read -r module version; do
     key="$module"$'\t'"$version"
     printf '%s %s\n  licence:   %s\n  copyright: %s\n  texts:     %s\n\n' "$module" "$version" \
-      "${licence[$key]}" "${copyright[$key]}" "${texts[$key]:--}"
+      "${licence[$key]}" "${copyright[$key]:--}" "${texts[$key]:--}"
   done <"$work/keys"
   printf '== Texts (%d)\n' "${#text_src[@]}"
   while IFS= read -r f; do
