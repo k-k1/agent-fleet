@@ -12,8 +12,8 @@ export interface TerminalLinkMenuRequest {
 function linkAt(term: Terminal, screen: HTMLElement, x: number, y: number): string | undefined {
   const r = screen.getBoundingClientRect();
   if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return;
-  const col = Math.floor((x - r.left) * term.cols / r.width) + 1;
-  const row = Math.floor((y - r.top) * term.rows / r.height) + term.buffer.active.viewportY + 1;
+  const col = Math.max(1, Math.ceil((x - r.left) * term.cols / r.width));
+  const row = Math.max(1, Math.ceil((y - r.top) * term.rows / r.height)) + term.buffer.active.viewportY;
 
   // xterm 5.5 exposes provider registration but no link lookup without hover.
   // Ask its built-in OSC 8 and WebLinks providers directly so a tap can resolve
@@ -41,7 +41,10 @@ export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () =
   const press = createLongPress();
   const events = new AbortController();
   const { signal } = events;
-  let touch: TerminalLinkMenuRequest | undefined;
+  // Undefined means no touchstart was observed. Null means the touch has no eligible
+  // target, or was canceled, and must not be reopened by a late native contextmenu.
+  let touch: TerminalLinkMenuRequest | null | undefined;
+  let touchActive = false;
   let swallowTouch = false;
 
   const show = (detail: TerminalLinkMenuRequest) => {
@@ -49,7 +52,8 @@ export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () =
   };
   const endTouch = () => {
     press.end();
-    touch = undefined;
+    touch = null;
+    touchActive = false;
   };
   const showTouch = () => {
     if (!touch || swallowTouch || touch.url !== linkAt(term, screen, touch.x, touch.y)) return;
@@ -57,12 +61,16 @@ export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () =
     show(touch);
   };
   element.addEventListener("pointerdown", (e) => {
-    swallowTouch = false;
+    if (!touchActive || e.pointerType !== "touch") {
+      touch = undefined;
+      swallowTouch = false;
+    }
     press.pointerDown(e.pointerType);
   }, { signal });
   element.addEventListener("touchstart", (e) => {
     press.cancel();
-    touch = undefined;
+    touchActive = true;
+    touch = null;
     if (e.touches.length !== 1) return;
     const { clientX: x, clientY: y } = e.touches[0];
     const url = linkAt(term, screen, x, y);
@@ -71,8 +79,18 @@ export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () =
     press.start(x, y, showTouch);
   }, { passive: true, signal });
   element.addEventListener("touchmove", (e) => {
-    if (e.touches.length !== 1 || press.move(e.touches[0].clientX, e.touches[0].clientY)) endTouch();
-  }, { passive: true, signal });
+    if (swallowTouch) {
+      // The menu owns the rest of this press. The terminal's scroll listener must not
+      // move the URL under it before the finger lifts.
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (e.touches.length !== 1 || press.move(e.touches[0].clientX, e.touches[0].clientY)) {
+      press.cancel();
+      touch = null;
+    }
+  }, { passive: false, signal });
   element.addEventListener("touchend", (e) => {
     endTouch();
     // Prevent compatibility mouse events, including an outside press that would close the menu.
@@ -89,6 +107,7 @@ export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () =
     e.stopImmediatePropagation();
     if (fromTouch) {
       press.cancel();
+      if (touch === undefined && url) touch = { x, y, url };
       showTouch();
     } else if (url) {
       show({ x, y, url });

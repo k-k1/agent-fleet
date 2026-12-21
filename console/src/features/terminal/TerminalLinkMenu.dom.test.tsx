@@ -118,6 +118,12 @@ it("opens an external link in the user's browser and leaves a local link two dis
   mouse("contextmenu", 45, localY);
   expect(getMenu()?.textContent).toContain(t("term.link.open_browser"));
   expect(getMenu()?.textContent).not.toContain(t("term.link.open_pane"));
+  act(() => useWorkspaceStore.setState({ state: "stopped" }));
+  const browser = [...getMenu()!.querySelectorAll("button")].find((el) => el.textContent!.includes(t("term.link.open_browser")));
+  expect(browser?.disabled).toBe(true);
+  vi.mocked(window.open).mockClear();
+  pick("term.link.open_browser");
+  expect(window.open).not.toHaveBeenCalled();
 });
 
 it("copies the target of an OSC 8 link with a text label", async () => {
@@ -127,8 +133,18 @@ it("copies the target of an OSC 8 link with a text label", async () => {
   expect(writeText).toHaveBeenCalledExactlyOnceWith(localURL);
 });
 
+it("matches xterm's cell choice at a link boundary", async () => {
+  await mount("  " + longURL);
+  mouse("contextmenu", 40, 20);
+  expect(getMenu()).toBeNull();
+  expect(readText).toHaveBeenCalledTimes(1);
+  mouse("contextmenu", 41, 20);
+  expect(getMenu()?.textContent).toContain(t("term.link.copy"));
+});
+
 it("deduplicates a native touch contextmenu and cancels a press that moves", async () => {
-  await mount(longURL);
+  const term = await mount(longURL);
+  const scroll = vi.spyOn(term, "scrollLines");
   vi.useFakeTimers();
   const requests = vi.fn();
   host.addEventListener(TERMINAL_LINK_MENU_EVENT, requests);
@@ -136,18 +152,27 @@ it("deduplicates a native touch contextmenu and cancels a press that moves", asy
     screen.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
     touch("touchstart", 45, 60);
   };
+  const nativeContextMenu = () => {
+    const native = new PointerEvent("contextmenu", { bubbles: true, cancelable: true, pointerType: "touch", clientX: 45, clientY: 60 });
+    act(() => { screen.dispatchEvent(native); });
+    return native;
+  };
   start();
-  touch("touchmove", 45, 79);
+  touch("touchmove", 45, 91);
+  expect(scroll).toHaveBeenCalledWith(-1);
+  expect(nativeContextMenu().defaultPrevented).toBe(true);
   act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
   expect(requests).not.toHaveBeenCalled();
-  expect(touch("touchend", 45, 79).defaultPrevented).toBe(false);
+  expect(touch("touchend", 45, 91).defaultPrevented).toBe(false);
 
   start();
   act(() => vi.advanceTimersByTime(LONG_PRESS_MS - 1));
-  const native = new PointerEvent("contextmenu", { bubbles: true, cancelable: true, pointerType: "touch", clientX: 45, clientY: 60 });
-  act(() => { screen.dispatchEvent(native); });
+  const native = nativeContextMenu();
   act(() => vi.advanceTimersByTime(1));
   expect(native.defaultPrevented).toBe(true);
+  scroll.mockClear();
+  expect(touch("touchmove", 45, 91).defaultPrevented).toBe(true);
+  expect(scroll).not.toHaveBeenCalled();
   expect(touch("touchend", 45, 60).defaultPrevented).toBe(true);
   expect(requests).toHaveBeenCalledTimes(1);
   pick("term.link.copy");
@@ -155,7 +180,17 @@ it("deduplicates a native touch contextmenu and cancels a press that moves", asy
 
   start();
   act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
-  act(() => { screen.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, pointerType: "touch", clientX: 45, clientY: 60 })); });
+  nativeContextMenu();
   expect(requests).toHaveBeenCalledTimes(2);
+  expect(readText).not.toHaveBeenCalled();
+});
+
+it("can hit-test a native touch menu that arrives without a preceding touchstart", async () => {
+  await mount(longURL);
+  act(() => {
+    screen.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, cancelable: true, pointerType: "touch", clientX: 45, clientY: 60 }));
+  });
+  pick("term.link.copy");
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(longURL);
   expect(readText).not.toHaveBeenCalled();
 });

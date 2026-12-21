@@ -62,7 +62,14 @@ function TerminalLinkMenu({ menu, onClose }: { menu: TerminalLinkMenuRequest; on
         </button>
       </li>
       <li>
-        <button type="button" className="ui-menu-item" role="menuitem" onClick={openBrowser}>
+        <button
+          type="button"
+          className="ui-menu-item"
+          role="menuitem"
+          disabled={!!local && !!targets.state.light}
+          title={local && targets.state.light ? tr(`portopen.unavailable.${targets.state.light}`) : undefined}
+          onClick={openBrowser}
+        >
           <Icon name="link-external" /> {tr("term.link.open_browser")}
         </button>
       </li>
