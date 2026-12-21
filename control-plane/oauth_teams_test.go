@@ -25,7 +25,7 @@ import (
 // or a token.
 
 const (
-	teamsTestDir    = "11111111-2222-3333-4444-555555555555"
+	teamsTestDir    = "1a1b1c1d-2222-3333-4444-5555555555ef"
 	teamsTestClient = "teams-client"
 )
 
@@ -330,6 +330,10 @@ func TestTeamsTokenBridgeRenewal(t *testing.T) {
 	if err := f.st.DeleteTenantGitOAuth(context.Background(), f.alice.mem.TenantID, gitOAuthTeams); err != nil {
 		t.Fatal(err)
 	}
+	n := len(e.forms)
+	if w := f.teamsBridge(f.alice, in); teamsErrCode(w) != "not_configured" || len(e.forms) != n {
+		t.Errorf("app removed: %s, %d requests", w.Body.String(), len(e.forms)-n)
+	}
 }
 
 func TestTeamsAppNeedsADirectoryGUID(t *testing.T) {
@@ -347,5 +351,21 @@ func TestTeamsAppNeedsADirectoryGUID(t *testing.T) {
 	w := save(" " + strings.ToUpper(teamsTestDir) + " ")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"directory_id":"`+teamsTestDir+`"`) || strings.Contains(w.Body.String(), "synthetic-app-secret") {
 		t.Errorf("save: %d %s", w.Code, w.Body.String())
+	}
+	put := func(client, dir, secret string) *httptest.ResponseRecorder {
+		return gitOAuthCall(api, http.MethodPut, "sub", "teams", "admin@sub.co.jp",
+			`{"client_id":"`+client+`","client_secret":"`+secret+`","directory_id":"`+dir+`"}`)
+	}
+	other := "99999999-2222-3333-4444-555555555555"
+	if w := put("c", teamsTestDir, ""); w.Code != http.StatusOK {
+		t.Errorf("same app, kept secret: %d %s", w.Code, w.Body.String())
+	}
+	for _, c := range [][2]string{{"c2", teamsTestDir}, {"c", other}} {
+		if w := put(c[0], c[1], ""); teamsErrCode(w) != "secret_required" {
+			t.Errorf("%v with the old app's secret: %d %s", c, w.Code, w.Body.String())
+		}
+	}
+	if w := put("c2", other, "synthetic-new"); w.Code != http.StatusOK {
+		t.Errorf("new app: %d %s", w.Code, w.Body.String())
 	}
 }

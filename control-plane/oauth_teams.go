@@ -37,21 +37,20 @@ const (
 )
 
 func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App, bool, error) {
-	id, secret, ok, err := m.gitOAuthApp(ctx, tenantID, gitOAuthTeams)
-	if err != nil || !ok {
+	// One read, so a save meanwhile cannot pair a secret with another app's directory or scopes.
+	row, found, err := m.store.GetTenantGitOAuth(ctx, tenantID, gitOAuthTeams)
+	if err != nil || !found || row.ClientID == "" || !teamsauth.ValidDirectoryID(row.DirectoryID) {
 		return teamsauth.App{}, false, err
 	}
-	row, found, err := m.store.GetTenantGitOAuth(ctx, tenantID, gitOAuthTeams)
-	// The two reads must describe one app: a save between them would pair a secret with another
-	// app's directory.
-	if err != nil || !found || row.ClientID != id || !teamsauth.ValidDirectoryID(row.DirectoryID) {
+	secret, err := m.openGitOAuthSecret(ctx, row)
+	if err != nil {
 		return teamsauth.App{}, false, err
 	}
 	post := false
 	for _, g := range parseScopeGroups(gitOAuthTeams, row.ScopeGroups) {
 		post = post || g == scopeGroupTeamsPost
 	}
-	return teamsauth.App{ClientID: id, Secret: secret, DirectoryID: row.DirectoryID, Post: post}, true, nil
+	return teamsauth.App{ClientID: row.ClientID, Secret: secret, DirectoryID: row.DirectoryID, Post: post}, true, nil
 }
 
 func (c config) auditTeamsOAuth(ctx context.Context, st store.MCPClientOAuthState, event, reason string) {

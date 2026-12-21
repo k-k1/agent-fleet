@@ -796,7 +796,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.group_integrations": "Integrations",
   "tenant.tab_git_oauth": "Integration OAuth apps",
   "tenant.git_oauth_intro": "Decides which OAuth app the “Connect with OAuth” buttons use for your members (GitHub and Bitbucket under Connections › Git, Jira under Connections › Issue tracker). The app is created in your own GitHub org / Bitbucket workspace / Atlassian account, so a tenant administrator registers it here. It takes effect the moment you save. There is no approval step.",
-  "tenant.git_oauth_optional": "Members can connect without this by pasting a token. Registering an app here is what makes “Connect with OAuth” appear for that provider.",
+  "tenant.git_oauth_optional": "Members can connect without this by pasting a token. Registering an app here is what makes “Connect with OAuth” appear for that provider. Microsoft Teams has no token to paste, so it needs the app.",
   "tenant.git_oauth_on": "registered",
   "tenant.git_oauth_off": "not registered",
   "tenant.git_oauth_client_id": "client_id (Bitbucket calls it Key)",

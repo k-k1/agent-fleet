@@ -226,6 +226,13 @@ func (a tenantGitOAuthAPI) save(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A Teams secret belongs to one app of one directory: kept for another, the save would look
+	// done and every member's sign-in would fail.
+	if provider == gitOAuthTeams && existed && b.ClientSecret == "" &&
+		(prev.ClientID != b.ClientID || prev.DirectoryID != b.DirectoryID) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "secret_required", "enter the client secret of the new app"})
+		return
+	}
 	if gitOAuthNeedsSecret(provider) && secretEnc == "" {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "secret_required",
 			"client_secret is required for " + provider})

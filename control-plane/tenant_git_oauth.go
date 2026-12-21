@@ -24,6 +24,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // The provider slugs. They are the same strings the connection routes already use
@@ -96,14 +98,21 @@ func (m *manager) gitOAuthApp(ctx context.Context, tenantID, provider string) (c
 	if !found || strings.TrimSpace(row.ClientID) == "" {
 		return "", "", false, nil
 	}
-	secret, err = m.openTenantSecret(ctx, row.SecretEnc, row.KeyRef)
-	if err != nil {
+	if secret, err = m.openGitOAuthSecret(ctx, row); err != nil {
 		return "", "", false, err
 	}
-	if gitOAuthNeedsSecret(provider) && secret == "" {
-		return "", "", false, errors.New("the stored client secret is empty")
-	}
 	return row.ClientID, secret, true, nil
+}
+
+func (m *manager) openGitOAuthSecret(ctx context.Context, row store.TenantGitOAuth) (string, error) {
+	secret, err := m.openTenantSecret(ctx, row.SecretEnc, row.KeyRef)
+	if err != nil {
+		return "", err
+	}
+	if gitOAuthNeedsSecret(row.Provider) && secret == "" {
+		return "", errors.New("the stored client secret is empty")
+	}
+	return secret, nil
 }
 
 // gitOAuthConfigured answers only "is there a usable app", for the member-facing

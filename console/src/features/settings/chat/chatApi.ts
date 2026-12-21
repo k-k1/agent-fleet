@@ -70,6 +70,7 @@ export type TeamsConn = ProviderConn & {
   signInAgain?: boolean;
   account?: TeamsAccount;
   canPost?: boolean;
+  connectedAt?: number;
   /** A finished sign-in whose account the member has not confirmed; it is not in use. */
   pending?: { signInId: string; account?: TeamsAccount };
 };
@@ -78,5 +79,7 @@ export const startTeamsOAuth = (): Promise<Reply<{ authorize_url?: string }> | n
   apiJSON("api/connections/teams/oauth/start", "POST");
 export const confirmTeams = (signInId: string): Promise<Reply<TeamsConn> | null> =>
   apiJSON("api/connections/teams/confirm", "POST", { signInId });
-export const discardTeams = (): Promise<Reply<TeamsConn> | null> => apiJSON("api/connections/teams/pending", "DELETE");
+/** Drops the waiting sign-in named, so a stale tab cannot drop a newer one. */
+export const discardTeams = (signInId: string): Promise<Reply<TeamsConn> | null> =>
+  apiJSON(`api/connections/teams/pending?signInId=${encodeURIComponent(signInId)}`, "DELETE");
 export const deleteTeams = (): Promise<Reply<TeamsConn> | null> => apiJSON("api/connections/teams", "DELETE");

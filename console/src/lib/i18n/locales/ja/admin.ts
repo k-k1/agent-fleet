@@ -792,7 +792,7 @@ export const admin = {
   "tenant.group_integrations": "連携",
   "tenant.tab_git_oauth": "連携アプリの OAuth",
   "tenant.git_oauth_intro": "メンバーの画面に出る「OAuth で接続」が、どの OAuth アプリを使うかを決めます（GitHub / Bitbucket は 接続 > Git、Jira は 接続 > 課題管理）。アプリは各社の GitHub org / Bitbucket ワークスペース / Atlassian に作るものなので、登録するのはテナント管理者です。保存した時点で有効になります（承認は不要です）。",
-  "tenant.git_oauth_optional": "未登録でも接続はできます（メンバーがトークンを貼り付ける方式）。ここに登録すると、そのプロバイダに「OAuth で接続」が出るようになります。",
+  "tenant.git_oauth_optional": "未登録でも接続はできます（メンバーがトークンを貼り付ける方式）。ここに登録すると、そのプロバイダに「OAuth で接続」が出るようになります。Microsoft Teams にはトークンを貼り付ける方式がないため、アプリの登録が必要です。",
   "tenant.git_oauth_on": "登録済み",
   "tenant.git_oauth_off": "未登録",
   "tenant.git_oauth_client_id": "client_id（Bitbucket は Key）",

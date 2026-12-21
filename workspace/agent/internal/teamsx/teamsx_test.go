@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +24,13 @@ type bridge struct {
 	code   string
 	// during runs while a request is being answered.
 	during func()
+}
+
+// requests is len(b.in) for a test whose requests came from another process.
+func (b *bridge) requests() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.in)
 }
 
 func setup(t *testing.T) *bridge {
@@ -118,13 +128,89 @@ func TestSignInWaitsForTheMember(t *testing.T) {
 	if g, _ := Token(context.Background()); g.ObjectID != "o-one" {
 		t.Error("an unconfirmed sign-in replaced the grant")
 	}
-	call(HandleDiscard, "")
+	p := load(t).TeamsPending
+	if p == nil || p.ObjectID != "o-two" {
+		t.Fatal("the second sign-in is not waiting")
+	}
+	discard("another")
+	if load(t).TeamsPending == nil {
+		t.Error("a stale tab dropped a newer sign-in")
+	}
+	discard(p.SignInID)
 	if s := load(t); s.TeamsPending != nil || s.Teams == nil {
 		t.Error("discard must drop only the waiting sign-in")
+	}
+	signIn(t, "s3", "three")
+	if s := load(t); s.TeamsPending == nil || s.Teams == nil {
+		t.Fatal("nothing to disconnect")
 	}
 	call(HandleDisconnect, "")
 	if s := load(t); s.TeamsPending != nil || s.Teams != nil {
 		t.Error("disconnect must drop both")
+	}
+}
+
+func discard(id string) {
+	HandleDiscard(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/?signInId="+id, nil))
+}
+
+// A sign-in still open in a tab, or whose code is being exchanged, must not come back after the
+// member disconnected.
+func TestDisconnectEndsOpenSignIns(t *testing.T) {
+	b := setup(t)
+	call(HandleOAuthStart, `{"state":"open"}`)
+	call(HandleDisconnect, "")
+	if w := call(HandleOAuthCallback, `{"state":"open","code":"x"}`); w.Code == 200 || len(b.in) != 0 {
+		t.Errorf("open sign-in: %d", w.Code)
+	}
+	b.during = func() { call(HandleDisconnect, "") }
+	if w := signIn(t, "s1", "one"); w.Code != http.StatusConflict || len(b.in) != 1 || load(t).TeamsPending != nil {
+		t.Errorf("exchange under way: %d", w.Code)
+	}
+}
+
+func TestAccountIsNeverEmpty(t *testing.T) {
+	g := &secrets.TeamsGrant{ObjectID: "oid", ConnectedAt: time.Now().Unix()}
+	if st := StatusOf(&secrets.Data{Teams: g, TeamsPending: g}); st.Account.Username != "oid" || st.Pending.Account.Username != "oid" {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+// TestRenewalHelper is the second process of TestRenewalRunsOnceAcrossProcesses.
+func TestRenewalHelper(t *testing.T) {
+	at, err := strconv.ParseInt(os.Getenv("AF_TEAMS_RENEWAL_AT"), 10, 64)
+	if err != nil {
+		t.Skip("helper process")
+	}
+	os.Setenv("HOME", os.Getenv("AF_TEAMS_RENEWAL_HOME"))
+	time.Sleep(time.Until(time.Unix(0, at)))
+	if g, err := Token(context.Background()); err != nil || g.AccessToken != "synthetic-access" {
+		t.Fatalf("token: %v", err)
+	}
+}
+
+func TestRenewalRunsOnceAcrossProcesses(t *testing.T) {
+	b := setup(t)
+	seedGrant(t, -time.Hour)
+	b.mu.Lock()
+	b.during = func() { time.Sleep(500 * time.Millisecond) } // long enough for the others to arrive
+	b.mu.Unlock()
+	at := strconv.FormatInt(time.Now().Add(2*time.Second).UnixNano(), 10)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestRenewalHelper$", "-test.v")
+			cmd.Env = append(os.Environ(), "AF_TEAMS_RENEWAL_AT="+at, "AF_TEAMS_RENEWAL_HOME="+os.Getenv("HOME"))
+			if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS: TestRenewalHelper") {
+				t.Errorf("helper: %v\n%s", err, out)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := b.requests(); n != 1 {
+		t.Errorf("renewals = %d", n)
 	}
 }
 
@@ -138,7 +224,7 @@ func TestCallbackRefusals(t *testing.T) {
 		t.Errorf("reused state: %s", w.Body.String())
 	}
 	putLogin("old", time.Now().Add(-loginTTL-time.Second))
-	if _, ok := takeLogin("old", time.Now()); ok {
+	if _, _, ok := takeLogin("old", time.Now()); ok {
 		t.Error("an expired sign-in was finished")
 	}
 	n := len(b.in)

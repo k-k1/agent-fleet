@@ -37,6 +37,9 @@ const (
 var (
 	loginMu sync.Mutex
 	logins  = map[string]login{}
+	// disconnects counts the disconnects. A code exchange under way when it moves must not store
+	// its grant.
+	disconnects int
 )
 
 type login struct {
@@ -72,12 +75,27 @@ func putLogin(state string, now time.Time) (challenge string) {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func takeLogin(state string, now time.Time) (string, bool) {
+// takeLogin also returns the count of disconnects to compare before the grant is stored.
+func takeLogin(state string, now time.Time) (string, int, bool) {
 	loginMu.Lock()
 	defer loginMu.Unlock()
 	l, ok := logins[state]
 	delete(logins, state)
-	return l.verifier, ok && !now.After(l.expires)
+	return l.verifier, disconnects, ok && !now.After(l.expires)
+}
+
+// dropLogins ends every sign-in under way.
+func dropLogins() {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	clear(logins)
+	disconnects++
+}
+
+func disconnectedSince(n int) bool {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	return disconnects != n
 }
 
 type startIn struct {
@@ -113,7 +131,7 @@ func HandleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid json")
 		return
 	}
-	verifier, ok := takeLogin(in.State, time.Now())
+	verifier, seen, ok := takeLogin(in.State, time.Now())
 	if !ok {
 		httpx.WriteErr(w, http.StatusBadRequest, "state_unknown", "this sign-in is not under way; start it again")
 		return
@@ -147,7 +165,18 @@ func HandleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		ObjectID: tok.Account.ObjectID, Name: tok.Account.Name, Username: tok.Account.Username, Scope: tok.Scope,
 		AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, ExpiresAt: now + tok.ExpiresIn, ConnectedAt: now,
 	}
-	if err := secrets.Update(func(s *secrets.Data) error { s.TeamsPending = g; return nil }); err != nil {
+	err = secrets.Update(func(s *secrets.Data) error {
+		if disconnectedSince(seen) {
+			return errNoPending
+		}
+		s.TeamsPending = g
+		return nil
+	})
+	if errors.Is(err, errNoPending) {
+		httpx.WriteErr(w, http.StatusConflict, "state_unknown", "Microsoft Teams was disconnected during the sign-in; start it again")
+		return
+	}
+	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
@@ -189,15 +218,26 @@ func HandleConfirm(w http.ResponseWriter, r *http.Request) {
 
 var errNoPending = errors.New("this sign-in is no longer waiting for a confirmation; connect again")
 
-// HandleDiscard — DELETE /connections/teams/pending: the account shown was the wrong one. The
-// grant in use stays.
+// HandleDiscard — DELETE /connections/teams/pending?signInId=: the account shown was the wrong one.
+// The grant in use stays, and so does a sign-in newer than the one named.
 func HandleDiscard(w http.ResponseWriter, r *http.Request) {
-	remove(w, func(s *secrets.Data) { s.TeamsPending = nil })
+	id := r.URL.Query().Get("signInId")
+	if id == "" {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "signInId is required")
+		return
+	}
+	remove(w, func(s *secrets.Data) {
+		if s.TeamsPending != nil && s.TeamsPending.SignInID == id {
+			s.TeamsPending = nil
+		}
+	})
 }
 
 // HandleDisconnect — DELETE /connections/teams. Entra has no way for an app to revoke one
-// sign-in, so this only deletes the tokens.
+// sign-in, so this only deletes the tokens. A sign-in still open in a browser tab ends too; it is
+// ended first, so one that stores its grant just before is deleted below.
 func HandleDisconnect(w http.ResponseWriter, r *http.Request) {
+	dropLogins()
 	remove(w, func(s *secrets.Data) { s.Teams, s.TeamsPending = nil, nil })
 }
 
@@ -236,13 +276,23 @@ type Status struct {
 func StatusOf(s *secrets.Data) Status {
 	var st Status
 	if g := s.Teams; g != nil {
-		st = Status{Connected: true, SignInAgain: g.SignInAgain, Account: &Account{g.Name, g.Username},
+		st = Status{Connected: true, SignInAgain: g.SignInAgain, Account: accountOf(g),
 			CanPost: canPost(g.Scope), ConnectedAt: g.ConnectedAt}
 	}
 	if p := livePending(s); p != nil {
-		st.Pending = &Pending{p.SignInID, Account{p.Name, p.Username}}
+		st.Pending = &Pending{p.SignInID, *accountOf(p)}
 	}
 	return st
+}
+
+// accountOf never answers an empty account: the member is asked to confirm it, and the names are
+// optional in Entra's answer.
+func accountOf(g *secrets.TeamsGrant) *Account {
+	a := &Account{g.Name, g.Username}
+	if a.Name == "" && a.Username == "" {
+		a.Username = g.ObjectID
+	}
+	return a
 }
 
 func livePending(s *secrets.Data) *secrets.TeamsGrant {

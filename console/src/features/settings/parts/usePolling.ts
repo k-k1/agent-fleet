@@ -13,12 +13,13 @@ export interface PollStep {
 
 export function usePolling() {
   const alive = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // Set here and not only at creation: StrictMode runs the cleanup once before the real mount.
+    alive.current = true;
+    return () => {
       alive.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   return useCallback(
     (opts: { deadlineMs: number; firstDelayMs: number; step: () => Promise<PollStep>; onExpire: () => void }) => {
       const deadline = Date.now() + opts.deadlineMs;
