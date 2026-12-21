@@ -119,10 +119,46 @@ const (
 	awsProfilesVersion       = "2"
 )
 
+// awsHostWire is one of the member's registered SSM hosts (Settings > AWS profiles/SSM > "SSM
+// hosts (per instance)"), for af-ssm. ProfileID names the profile row by its id, the same id
+// awsProfileWire.ID carries: the Agent joins the two, so a relabel or a name that two labels share
+// never retargets a host. Nothing here is a secret.
+type awsHostWire struct {
+	ID         string `json:"id"`
+	Alias      string `json:"alias"`
+	ProfileID  string `json:"profileId"`
+	Region     string `json:"region,omitempty"` // per-host override; "" = the profile's
+	InstanceID string `json:"instanceId"`
+	// DocumentName is the run-as document of the Console's SSM session ("" = the default shell).
+	DocumentName string `json:"documentName,omitempty"`
+}
+
 // awsProfilesResponse is the body of GET /internal/aws-profiles.
+//
+// Hosts is additive and always present, empty included: an Agent that predates it ignores the
+// key, and an Agent reading an older Control Plane's answer finds no key, which it tells from
+// "this member has no hosts" (af-ssm says which one it got).
 type awsProfilesResponse struct {
 	Profiles  []awsProfileWire     `json:"profiles"`
 	Conflicts []awsProfileConflict `json:"conflicts,omitempty"`
+	Hosts     []awsHostWire        `json:"hosts"`
+}
+
+// awsHostsWire maps the member's host rows to the wire, ordered by alias then id so the bytes
+// do not move between pulls.
+func awsHostsWire(rows []store.SSMHost) []awsHostWire {
+	out := make([]awsHostWire, 0, len(rows))
+	for _, h := range rows {
+		out = append(out, awsHostWire{ID: h.ID, Alias: h.Alias, ProfileID: h.ProfileID, Region: h.Region,
+			InstanceID: h.InstanceID, DocumentName: h.DocumentName})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Alias != out[j].Alias {
+			return out[i].Alias < out[j].Alias
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 type awsProfilesBridgeAPI struct{ mgr *manager }
@@ -160,8 +196,13 @@ func (a awsProfilesBridgeAPI) list(w http.ResponseWriter, r *http.Request) {
 		// never ungated.
 		ps = withoutGated(ps)
 	}
+	hosts, err := a.mgr.store.ListSSMHosts(r.Context(), mv.MembershipID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
 	w.Header().Set(awsProfilesVersionHeader, awsProfilesVersion)
-	writeJSON(w, http.StatusOK, awsProfilesResponse{Profiles: ps, Conflicts: conflicts})
+	writeJSON(w, http.StatusOK, awsProfilesResponse{Profiles: ps, Conflicts: conflicts, Hosts: awsHostsWire(hosts)})
 }
 
 // withoutGated drops the gated profiles, and the chains whose source is gated: such a chain

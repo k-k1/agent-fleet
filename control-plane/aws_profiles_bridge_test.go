@@ -70,6 +70,62 @@ func TestAWSProfilesBridgeListsOwnProfilesWithSessionNames(t *testing.T) {
 	}
 }
 
+// The answer carries the member's SSM hosts for af-ssm: only the caller's own, by profile id, in a
+// stable order, and the key is there (empty) for a member with none, so an Agent can tell "no
+// hosts" from an older Control Plane's answer without the key.
+func TestAWSProfilesBridgeCarriesTheMembersHosts(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, mv := bridgeEnv(t)
+	tok := mintAWSProfilesToken(awsProfilesSignKey(mgr.tokenSignMaster()), mv.MembershipID)
+
+	w := awsProfilesCall(mgr, tok)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"hosts":[]`) {
+		t.Fatalf("a member without hosts: %d %s", w.Code, w.Body.String())
+	}
+
+	seedSSMProfile(t, st, mv.MembershipID, "sandbox")
+	profs, err := st.ListSSMProfiles(ctx, mv.MembershipID)
+	if err != nil || len(profs) != 1 {
+		t.Fatalf("profiles: %v %v", profs, err)
+	}
+	for _, h := range []store.SSMHost{
+		{ID: "h2", MembershipID: mv.MembershipID, Alias: "web", ProfileID: profs[0].ID, InstanceID: "i-0123456789abcdef0", Region: "eu-west-1", DocumentName: "AF-RunAs"},
+		{ID: "h1", MembershipID: mv.MembershipID, Alias: "db", ProfileID: profs[0].ID, InstanceID: "i-0123456789abcdef1"},
+	} {
+		h.CreatedAt = store.NowTS()
+		if err := st.CreateSSMHost(ctx, h); err != nil {
+			t.Fatalf("seed host: %v", err)
+		}
+	}
+	other, _ := st.UpsertIdentity(ctx, "other@sub.co.jp", "other-sub-co-jp", "")
+	om, err := st.EnsureMembership(ctx, other.ID, mv.TenantID, "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedSSMProfile(t, st, om.ID, "theirs")
+	theirs, _ := st.ListSSMProfiles(ctx, om.ID)
+	if err := st.CreateSSMHost(ctx, store.SSMHost{ID: "h3", MembershipID: om.ID, Alias: "intruder", ProfileID: theirs[0].ID,
+		InstanceID: "i-0123456789abcdef2", CreatedAt: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+
+	w = awsProfilesCall(mgr, tok)
+	var got awsProfilesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v (%s)", err, w.Body.String())
+	}
+	if len(got.Hosts) != 2 || got.Hosts[0].Alias != "db" || got.Hosts[1].Alias != "web" {
+		t.Fatalf("hosts = %+v", got.Hosts)
+	}
+	web := got.Hosts[1]
+	if web.ProfileID != profs[0].ID || web.InstanceID != "i-0123456789abcdef0" || web.Region != "eu-west-1" || web.DocumentName != "AF-RunAs" || got.Profiles[0].ID != web.ProfileID {
+		t.Fatalf("web = %+v (profile %q)", web, got.Profiles[0].ID)
+	}
+	if strings.Contains(w.Body.String(), "intruder") {
+		t.Fatalf("another member's host is in the answer: %s", w.Body.String())
+	}
+}
+
 // A forged or foreign-prefixed token is refused outright.
 func TestAWSProfilesBridgeRefusesBadTokens(t *testing.T) {
 	st, mgr, mv := bridgeEnv(t)

@@ -171,6 +171,11 @@ type SyncResult struct {
 	// FromCache is true when the CP could not be asked and the block was re-applied
 	// from the last list it gave.
 	FromCache bool
+	// SSMHosts are the member's registered SSM hosts of the list this sync used (the CP's, or the
+	// cached one), for af-ssm. SSMHostsKnown is false when that list carried none: an older
+	// Control Plane, which is not the same as a member without hosts.
+	SSMHosts      []SSMHost
+	SSMHostsKnown bool
 }
 
 // Conflict is a profile name two or more Settings labels map to.
@@ -225,6 +230,7 @@ func SyncContext(ctx context.Context) (SyncResult, error) {
 			res.Settings[sp.Name] = sp
 		}
 		res.Conflicts = p.Conflicts
+		res.SSMHosts, res.SSMHostsKnown = decodeSSMHosts(p.Hosts)
 	}
 	res.Fetched, res.FromCache = p.Fetched, p.FromCache
 	if p.Fetched && applied {

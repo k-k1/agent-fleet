@@ -7,7 +7,7 @@ source_of_truth: "af-aws-exec --help, from the workspace-agent in the workspace"
 
 English | [日本語](af-aws-exec.ja.md)
 
-`af-aws-exec` runs one command with temporary credentials from an AWS profile. The credentials are provided only to that command. For setup and usage, see [Use AWS SSO](../../user/integrations/aws-sso.md).
+`af-aws-exec` runs one command with temporary credentials from an AWS profile. The credentials are provided only to that command. For setup and usage, see [Use AWS SSO](../../user/integrations/aws-sso.md). To open a Session Manager shell on a registered SSM host, use [af-ssm](af-ssm.md), which runs this command for you.
 
 ## Synopsis
 

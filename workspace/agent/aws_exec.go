@@ -90,10 +90,39 @@ var awsExec = cloudexec.Wrapper{Name: "af-aws-exec", Usage: awsExecUsage, Versio
 // runAWSExec is `workspace-agent aws-exec`, reached through the af-aws-exec PATH shim.
 // Exit codes: 2 usage, 3 SSO login required but not attempted, 4 confirmation before use not
 // given, 1 anything else.
-func runAWSExec(args []string) {
+func runAWSExec(args []string) { runAWSExecWith(args, pullSettings()) }
+
+// runSSM is `workspace-agent ssm`: af-ssm, which borrows af-aws-exec's pull and code path.
+func runSSM(args []string) {
+	awsx.RunSSM(args, awsx.SSMDeps{
+		Pull: func() awsx.SSMPulled {
+			p := pullSettings()
+			return awsx.SSMPulled{Res: p.res, Err: p.err, Opaque: p}
+		},
+		ExecAWS: func(awsArgs []string, p awsx.SSMPulled) { runAWSExecWith(awsArgs, p.Opaque.(settingsPulled)) },
+		Version: versionLine,
+	})
+}
+
+// settingsPulled is one pull of Settings: what syncSettings answered.
+type settingsPulled struct {
+	res      awsx.SyncResult
+	err      error
+	viaAgent bool
+}
+
+// pullSettings pulls Settings once (see syncSettings).
+func pullSettings() settingsPulled {
+	res, err, viaAgent := syncSettings()
+	return settingsPulled{res, err, viaAgent}
+}
+
+// runAWSExecWith is runAWSExec for a caller that has pulled Settings already (af-ssm reads its
+// host list from the same pull), so the two see one list and the Control Plane is asked once.
+func runAWSExecWith(args []string, pulled settingsPulled) {
 	o, list := parseAWSExecArgs(args)
 
-	res, serr, viaAgent := syncSettings()
+	res, serr, viaAgent := pulled.res, pulled.err, pulled.viaAgent
 	fresh := serr == nil
 	switch {
 	case errors.Is(serr, awsx.ErrBridgeOff):

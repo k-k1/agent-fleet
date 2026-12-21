@@ -7,7 +7,7 @@ source_of_truth: "af-aws-exec --help（ワークスペースの workspace-agent 
 
 [English](af-aws-exec.md) | 日本語
 
-`af-aws-exec` は、AWS プロファイルの一時認証情報でコマンドを 1 つ実行します。認証情報はそのコマンドにのみ渡されます。設定と使用手順は [AWS SSO を使う](../../user/integrations/aws-sso.ja.md) にあります。
+`af-aws-exec` は、AWS プロファイルの一時認証情報でコマンドを 1 つ実行します。認証情報はそのコマンドにのみ渡されます。設定と使用手順は [AWS SSO を使う](../../user/integrations/aws-sso.ja.md) にあります。登録した SSM ホストで Session Manager のシェルを開くときは、このコマンドを実行してくれる [af-ssm](af-ssm.ja.md) を使います。
 
 ## 書式
 

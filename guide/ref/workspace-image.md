@@ -32,6 +32,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [af-gcloud-exec](cli/af-gcloud-exec.md) | Single-command execution with a Google Cloud profile token | Same as Agent Fleet | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
 | [af-memory](cli/af-memory.md) | Listing, importing, writing back, and linting Agent Fleet memory from a terminal | Same as Agent Fleet | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
 | [af-scratch](cli/af-scratch.md) | Moving build output to the working disk on deployments that provide one | Same as Agent Fleet | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
+| [af-ssm](cli/af-ssm.md) | Listing registered SSM hosts and opening a Session Manager shell from a terminal | Same as Agent Fleet | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
 | [af-watch-hook](cli/af-watch-hook.md) | Private repository webhooks for notifying watches | Same as Agent Fleet | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
 
 ## CLIs that are already signed in

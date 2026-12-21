@@ -43,6 +43,11 @@ type Conflict struct {
 type List[P any] struct {
 	Profiles  []P        `json:"profiles"`
 	Conflicts []Conflict `json:"conflicts"`
+	// Hosts is the backend's own additional member data the CP sent beside the profiles (AWS: the
+	// registered SSM hosts), kept as the CP wrote it and cached with the list. Nil when the CP
+	// sent no such key, which an older Control Plane does not: the backend tells that from an
+	// empty list.
+	Hosts json.RawMessage `json:"hosts,omitempty"`
 	// Versioned is true when the CP answered with the bridge's Version (never on the wire).
 	Versioned bool `json:"-"`
 }
@@ -223,6 +228,8 @@ type cacheFile[P any] struct {
 	Owner     string     `json:"owner"`
 	Profiles  []P        `json:"profiles"`
 	Conflicts []Conflict `json:"conflicts,omitempty"`
+	// Hosts is List.Hosts of the cached list.
+	Hosts json.RawMessage `json:"hosts,omitempty"`
 	// Versioned is List.Versioned of the cached list.
 	Versioned bool `json:"versioned,omitempty"`
 }
@@ -239,7 +246,7 @@ func (b *Bridge[P]) owner() string {
 
 // SaveCache writes l as the last list the CP gave, bound to the current token.
 func (b *Bridge[P]) SaveCache(l List[P]) error {
-	data, err := json.Marshal(cacheFile[P]{Owner: b.owner(), Profiles: l.Profiles, Conflicts: l.Conflicts, Versioned: l.Versioned})
+	data, err := json.Marshal(cacheFile[P]{Owner: b.owner(), Profiles: l.Profiles, Conflicts: l.Conflicts, Hosts: l.Hosts, Versioned: l.Versioned})
 	if err != nil {
 		return err
 	}
@@ -264,7 +271,7 @@ func (b *Bridge[P]) Cached() (List[P], bool) {
 	if json.Unmarshal(data, &c) != nil || c.Owner == "" || c.Owner != b.owner() {
 		return List[P]{}, false
 	}
-	return List[P]{Profiles: c.Profiles, Conflicts: c.Conflicts, Versioned: c.Versioned}, true
+	return List[P]{Profiles: c.Profiles, Conflicts: c.Conflicts, Hosts: c.Hosts, Versioned: c.Versioned}, true
 }
 
 func writeAtomic(path string, data []byte) error {

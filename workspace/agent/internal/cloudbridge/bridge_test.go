@@ -138,3 +138,44 @@ func TestPullNeverAppliesAnUnversionedAnswerAfterAVersionedOne(t *testing.T) {
 		t.Fatalf("the cache was replaced: %+v", c)
 	}
 }
+
+// The backend's own extra member data (the "hosts" key) rides the list as the CP wrote it, is
+// cached with it, and is nil, not empty, when the CP sent none (an older Control Plane).
+func TestHostsRideTheListAndItsCache(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_CP_INTERNAL_URL", "")
+	body := `{"profiles":[{"name":"prod"}],"hosts":[{"alias":"web"}]}`
+	up := true
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		w.Write([]byte(body))
+	}))
+	defer cp.Close()
+	t.Setenv("AF_CP_BASE_URL", cp.URL)
+	t.Setenv("AF_TEST_PROFILES_TOKEN", "tok-a")
+	b := testBridge()
+	apply := func(List[testProfile]) error { return nil }
+
+	p, err := b.Pull(noLock, apply)
+	if err != nil || string(p.Hosts) != `[{"alias":"web"}]` {
+		t.Fatalf("online: hosts = %s, err %v", p.Hosts, err)
+	}
+	up = false
+	p, err = b.Pull(noLock, apply)
+	if err == nil || !p.FromCache || string(p.Hosts) != `[{"alias":"web"}]` {
+		t.Fatalf("offline: hosts = %s, from cache %v, err %v", p.Hosts, p.FromCache, err)
+	}
+
+	up, body = true, `{"profiles":[{"name":"prod"}]}`
+	p, err = b.Pull(noLock, apply)
+	if err != nil || p.Hosts != nil {
+		t.Fatalf("a CP that sends none: hosts = %q, err %v", p.Hosts, err)
+	}
+	up = false
+	if p, _ = b.Pull(noLock, apply); p.Hosts != nil {
+		t.Fatalf("the cache of an answer without hosts has hosts: %s", p.Hosts)
+	}
+}

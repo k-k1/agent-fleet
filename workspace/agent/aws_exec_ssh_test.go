@@ -31,6 +31,8 @@ case "$1 $2" in
   [ -f "$HOME/loggedIn" ] || { echo "Error loading SSO Token: Token for af-prod does not exist" >&2; exit 255; }
   echo '{"Version":1,"AccessKeyId":"ASIAFAKE","SecretAccessKey":"sekret","SessionToken":"tok","Expiration":"2030-01-01T00:00:00+00:00"}'
   exit 0 ;;
+"ssm start-session")
+  echo "$* region=$AWS_REGION key=$AWS_ACCESS_KEY_ID" > "$HOME/ssmArgs"; echo "SESSION-STARTED"; exit 0 ;;
 "sso login")
   echo "$*" > "$HOME/loginArgs"
   printf '%s\n' 'Browser will not be automatically opened.' 'Please visit the following URL:' '' \
@@ -48,10 +50,14 @@ exit 1
 // bridge and serves it on its socket, a CP that lists one Settings profile, and a HOME.
 type sshRig struct {
 	home string
+	// hosts is what the CP lists as the member's SSM hosts; nil leaves the key out, as an older
+	// Control Plane does.
+	hosts []map[string]any
 }
 
 func newSSHRig(t *testing.T, serveAgent bool) *sshRig {
 	t.Helper()
+	rig := &sshRig{}
 	// A short path: the Agent's socket lives under HOME and sockaddr_un holds 107 bytes.
 	home, err := os.MkdirTemp("/tmp", "afssh")
 	if err != nil {
@@ -65,10 +71,14 @@ func newSSHRig(t *testing.T, serveAgent bool) *sshRig {
 			return
 		}
 		w.Header().Set("X-AF-AWS-Profiles", "2")
-		json.NewEncoder(w).Encode(map[string]any{"profiles": []map[string]any{{
+		body := map[string]any{"profiles": []map[string]any{{
 			"id": "p1", "name": "prod", "label": "prod", "startUrl": "https://example.awsapps.com/start",
 			"ssoRegion": "ap-northeast-1", "accountId": "123456789012", "roleName": "Dev", "region": "us-west-2",
-		}}})
+		}}}
+		if rig.hosts != nil {
+			body["hosts"] = rig.hosts
+		}
+		json.NewEncoder(w).Encode(body)
 	}))
 	t.Cleanup(cp.Close)
 	// The Agent's own environment; the wrapper child below gets none of it.
@@ -81,12 +91,19 @@ func newSSHRig(t *testing.T, serveAgent bool) *sshRig {
 		}
 		t.Cleanup(stop)
 	}
-	return &sshRig{home: home}
+	rig.home = home
+	return rig
 }
 
 // run starts af-aws-exec with an environment shaped like a Workspace SSH login: on a pty when
 // withPTY, on /dev/null and pipes when not. It returns the exit code and what it printed.
 func (r *sshRig) run(t *testing.T, withPTY bool, extraEnv []string, args ...string) (int, string) {
+	t.Helper()
+	return r.runChild(t, awsExecChildEnv, withPTY, extraEnv, args...)
+}
+
+// runChild is run for the wrapper named by childEnv (awsExecChildEnv or ssmChildEnv).
+func (r *sshRig) runChild(t *testing.T, childEnv string, withPTY bool, extraEnv []string, args ...string) (int, string) {
 	t.Helper()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "aws"), []byte(fakeAWSForSSH), 0o755); err != nil {
@@ -100,7 +117,7 @@ func (r *sshRig) run(t *testing.T, withPTY bool, extraEnv []string, args ...stri
 	env := []string{
 		"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + r.home, "SHELL=/bin/bash", "USER=dev", "LOGNAME=dev",
 		"SSH_CONNECTION=UNKNOWN 65535 UNKNOWN 65535", "SSH_CLIENT=UNKNOWN 65535 65535",
-		awsExecChildEnv + "=" + strings.Join(args, "\n"),
+		childEnv + "=" + strings.Join(args, "\n"),
 	}
 	if withPTY {
 		env = append(env, "SSH_TTY=/dev/pts/9")

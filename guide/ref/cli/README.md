@@ -17,6 +17,7 @@ Agent Fleet commands are available to users and agents in the workspace terminal
 | [af-db](af-db.md) | Run PostgreSQL and MySQL in the workspace and print connection URLs |
 | [af-gcloud-exec](af-gcloud-exec.md) | Run one command with a Google Cloud profile token |
 | [af-memory](af-memory.md) | List memory changes, import, write back and lint Agent Fleet memory from a terminal |
+| [af-ssm](af-ssm.md) | List your registered SSM hosts and open a Session Manager shell on one from a terminal |
 | [af-scratch](af-scratch.md) | Move build output onto the working disk, on deployments that have one |
 | [af-watch-hook](af-watch-hook.md) | Add a webhook to a private repository to notify watches |
 
