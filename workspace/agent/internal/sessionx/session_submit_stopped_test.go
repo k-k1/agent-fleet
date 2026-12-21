@@ -262,36 +262,42 @@ func typedAs(t *testing.T, draft string) string {
 	return out
 }
 
-// A retry that finds the pane changed since the first attempt (emptied by hand, the model load
-// failed, unreadable) ends as left, with no further Enter.
+// A changed pane ends the retry without pressing Enter. A model-load failure explains why
+// the prompt stayed only when the pane still shows the same draft.
 func TestHeldInitialPromptOfSeveralLinesEndsAsLeftWhenThePaneChanged(t *testing.T) {
-	empty := startupFrame(t, "erased-after-refusal")
+	failed := strings.Replace(failedAfterHold(t), "❯ "+heldPrompt, "❯ "+linesShown, 1)
 	for _, c := range []struct {
-		name  string
-		after func(keys string) string // the screen once the retry's Enter is the 2nd or later
+		name, screen, detail string
 	}{
-		{"emptied-by-hand", func(string) string { return empty }},
-		{"model-load-failed", func(string) string {
-			return strings.Replace(heldAs(t, linesShown),
-				" ! Managed account policy is still loading. Please wait a moment and try again.",
-				" ✗ Failed to load models: Error: no token", 1)
-		}},
-		{"unreadable", func(string) string { return "" }},
+		{"emptied-by-hand", startupFrame(t, "erased-after-refusal"), ""},
+		{"model-load-failed", failed, session.InitialPromptDetailModelLoadFailed},
+		{"model-load-failed-with-replaced-draft", strings.Replace(failed, linesShown, "my own words", 1), ""},
+		{"unreadable", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			held := linesHeldUntil(t, 1000, nil)
-			var retry atomic.Bool
+			retry := false
 			p := retried(t, "lines-retry-"+c.name, func(keys string) string {
-				if retry.Load() && entersAfterText(keys) >= 2 {
-					return c.after(keys)
+				if retry {
+					return c.screen
 				}
 				return held(keys)
-			}, func(*heldPane) { retry.Store(true) })
+			}, func(*heldPane) { retry = true })
 			submitCheckWindow, submitSettle = 400*time.Millisecond, 100*time.Millisecond
-			initialHeldBudget = 3 * time.Second
+			heldEnterEvery = time.Hour
 			deliverInitialPrompt(p.name, linesPrompt)
+			if !retry {
+				t.Error("the launch prompt never reached its retry wait")
+			}
 			if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
 				t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
+			}
+			m, _ := session.ReadMeta(p.name)
+			if m.InitialPromptDetail != c.detail {
+				t.Errorf("initial prompt detail = %q, want %q", m.InitialPromptDetail, c.detail)
+			}
+			if got := p.keys(); entersAfterText(got) != 1 || strings.Count(got, linesTail) != 1 || strings.Contains(got, keyErase) {
+				t.Errorf("keys = %q, want the original text and Enter only", got)
 			}
 		})
 	}
