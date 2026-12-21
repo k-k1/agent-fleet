@@ -305,6 +305,35 @@ describe("EgressView suggestion", () => {
     expect(apiJSON).toHaveBeenCalledTimes(1);
   });
 
+  it("holds the suggestion's Add, and only it, while the policy is being asked again", async () => {
+    let checks = 0;
+    let releaseCheck: (v: unknown) => void = () => {};
+    const h = "storage.googleapis.com";
+    const verdict = { configured: true, mode: "enforce", enforce: true, hosts: { [h]: { host: h, allowed: false, proposed: false } } };
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("api/admin/egress/allowlist")) return empty;
+      if (path.startsWith("api/agents/kinds")) return kindsAnswer("agy");
+      if (path.startsWith("api/egress/check")) {
+        if (++checks === 1) return verdict;
+        return new Promise((res) => { releaseCheck = res; }); // the re-ask, held open
+      }
+      return { egress: [], days: 7, mode: "enforce", enforce: true };
+    });
+    await mount();
+    expect(suggest()!.querySelector("button")!.disabled).toBe(false);
+    // Anything that reloads the tab asks the policy again (here: the refresh button, as a manual
+    // add of the same host would): the old verdict may already be out of date.
+    await act(async () => { host!.querySelector<HTMLButtonElement>('button[title="' + t("admin.refresh") + '"]')!.click(); });
+    await flush();
+    await flush();
+    expect(suggest()!.querySelector("button")!.disabled).toBe(true);
+    const enforce = [...host!.querySelectorAll<HTMLButtonElement>(".seg-btn")].find((b) => b.textContent === "enforce")!;
+    expect(enforce.disabled).toBe(false); // the rest of the tab is not held
+    await act(async () => { releaseCheck(verdict); });
+    await flush();
+    expect(suggest()!.querySelector("button")!.disabled).toBe(false);
+  });
+
   it("a slow catalogue does not hold the mode toggle", async () => {
     api.mockImplementation(async (path: string) => {
       if (path.startsWith("api/admin/egress/allowlist")) return empty;
