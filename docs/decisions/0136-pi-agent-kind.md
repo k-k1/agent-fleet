@@ -18,8 +18,10 @@ English | [日本語](0136-pi-agent-kind.ja.md)
 - Follow-ups: #4140, #4141, #4142, #4143 (P0–P3); open question #4139 (#4138 answered)
 - 2026-12-21, pi 1.10.0 P0 ([journal](../log/142-pi-p0.md)) updates the
   registration binding, sign-in flow, model listing and Bedrock transport.
-  A ChatGPT turn and fresh-process resume passed on `gpt-6-luna`. Live
-  refresh and re-registration checks remain in #4140.
+  A ChatGPT turn and fresh-process resume passed on `gpt-6-luna`.
+  In the [hosted OAuth check](../log/142-pi-p0.md#hosted-oauth-refresh-and-re-login),
+  two processes shared one refresh and kept the issued registration.
+  A second sign-in on the same Pi host recorded a different registration.
 - See also: [0128](0128-harness-route-maker.md) (harness × route; pi is its P3) /
   [0129](0129-provided-model-routes.md) (provided Bedrock routes) /
   [0095](0095-muse-agent-kind.md) (the nearest precedent: a managed-only, per-session-child kind on a vendor
