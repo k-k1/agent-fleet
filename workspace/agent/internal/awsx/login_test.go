@@ -1095,3 +1095,159 @@ func TestSigninHostIsNotAllowedInChina(t *testing.T) {
 		t.Fatalf("a signin.aws host was admitted in a China region: %v", allowed)
 	}
 }
+
+// sshTerminalOpts is a run at a terminal that reached the Workspace over sshd, as
+// af-aws-exec's awsLoginRoute leaves it: a terminal that is not an agent's, with the Console
+// request switched off and the reason recorded.
+func sshTerminalOpts(stderr *bytes.Buffer) ExecOptions {
+	o := terminalOpts(stderr, time.Second)
+	o.TerminalConsole, o.SSHTerminal = false, true
+	return o
+}
+
+const sshDeviceLoginOutput = `printf '%s\n' 'Browser will not be automatically opened.' 'Please visit the following URL:' '' \
+  'https://device.sso.ap-northeast-1.amazonaws.com/' '' 'Then enter the code:' '' 'ABCD-EFGH' '' \
+  'Alternatively, you may visit the following URL which will autofill the code upon loading:' \
+  'https://device.sso.ap-northeast-1.amazonaws.com/?user_code=ABCD-EFGH' >&2
+`
+
+// The matrix of who is asked for a missing login (issue #6774): the default at an SSH terminal
+// is the device-code login in that terminal; --no-login never prompts; --login is the same
+// login; a run with no terminal (an agent's, a script) keeps the Console request.
+func TestSSHTerminalLoginMatrix(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts      func(*bytes.Buffer) ExecOptions
+		wantLogin bool // the device-code login ran in this terminal
+		wantAsked bool // a Console request was filed
+		wantErr   bool
+	}{
+		"ssh terminal, default": {opts: sshTerminalOpts, wantLogin: true},
+		"ssh terminal, --login": {opts: func(b *bytes.Buffer) ExecOptions {
+			o := sshTerminalOpts(b)
+			o.Login, o.SSHTerminal = "always", false
+			return o
+		}, wantLogin: true},
+		"ssh terminal, --no-login": {opts: func(b *bytes.Buffer) ExecOptions {
+			o := sshTerminalOpts(b)
+			o.Login, o.SSHTerminal = "never", false
+			return o
+		}, wantErr: true},
+		"member's terminal, not ssh, default":                {opts: func(b *bytes.Buffer) ExecOptions { return terminalOpts(b, 150*time.Millisecond) }, wantAsked: true, wantErr: true},
+		"no terminal, ssh or not (an agent's run, a script)": {opts: func(b *bytes.Buffer) ExecOptions { return consoleOpts(b, 150*time.Millisecond) }, wantAsked: true, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin, state := fakeAWS(t, ssoProfile)
+			fastPoll(t)
+			var stderr bytes.Buffer
+			_, _, _, err := PlanExec(bin, workloadEnv, tc.opts(&stderr))
+			if (err != nil) != tc.wantErr || (err != nil && !errors.Is(err, ErrLoginRequired)) {
+				t.Fatalf("err = %v (want error: %v)\n%s", err, tc.wantErr, stderr.String())
+			}
+			args, _ := os.ReadFile(filepath.Join(state, "loginArgs"))
+			if ran := strings.Contains(string(args), "--use-device-code"); ran != tc.wantLogin {
+				t.Fatalf("device-code login ran = %v, want %v\n%s", ran, tc.wantLogin, stderr.String())
+			}
+			if _, asked := logins.Read("af-prod"); asked != tc.wantAsked {
+				t.Fatalf("Console request filed = %v, want %v", asked, tc.wantAsked)
+			}
+		})
+	}
+}
+
+// The in-terminal login of an SSH terminal says why the Console is not asked, keeps the
+// "started yourself" warning, and prints the URL and code it was given.
+func TestSSHTerminalLoginSaysWhy(t *testing.T) {
+	bin, state := fakeAWS(t, ssoProfile)
+	os.WriteFile(filepath.Join(state, "onLogin"), []byte(sshDeviceLoginOutput), 0o600)
+	var stderr bytes.Buffer
+	if _, _, _, err := PlanExec(bin, workloadEnv, sshTerminalOpts(&stderr)); err != nil {
+		t.Fatalf("err = %v\n%s", err, stderr.String())
+	}
+	for _, want := range []string{"Approve only a code you started yourself just now.", "Workspace SSH", "Console is not asked",
+		"https://device.sso.ap-northeast-1.amazonaws.com/\n", "ABCD-EFGH"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr.String())
+		}
+	}
+	if strings.Contains(stderr.String(), "\x1b") {
+		t.Errorf("an escape sequence without Hyperlinks:\n%q", stderr.String())
+	}
+}
+
+// With Hyperlinks the login's URLs are OSC 8 links, and the plain URL is still what is shown.
+func TestSSHTerminalLoginPrintsHyperlinks(t *testing.T) {
+	bin, state := fakeAWS(t, ssoProfile)
+	os.WriteFile(filepath.Join(state, "onLogin"), []byte(sshDeviceLoginOutput), 0o600)
+	var stderr bytes.Buffer
+	o := sshTerminalOpts(&stderr)
+	o.Hyperlinks = true
+	if _, _, _, err := PlanExec(bin, workloadEnv, o); err != nil {
+		t.Fatalf("err = %v\n%s", err, stderr.String())
+	}
+	const url = "https://device.sso.ap-northeast-1.amazonaws.com/"
+	if want := "\x1b]8;;" + url + "\x1b\\" + url + "\x1b]8;;\x1b\\\n"; !strings.Contains(stderr.String(), want) {
+		t.Fatalf("no OSC 8 link around the plain URL:\n%q", stderr.String())
+	}
+	if want := "?user_code=ABCD-EFGH\x1b\\"; !strings.Contains(stderr.String(), want) {
+		t.Fatalf("the autofill URL is not a link:\n%q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "\nABCD-EFGH\n") || !strings.Contains(stderr.String(), "Then enter the code:") {
+		t.Fatalf("the code lines changed:\n%q", stderr.String())
+	}
+}
+
+// Only the URLs the profile's own login may print become links: the same hosts that vet a Console
+// login's URL (allowedDeviceHosts), not everything on amazonaws.com.
+func TestLoginLinkFilterFollowsTheProfilesPortalAndRegion(t *testing.T) {
+	classic := ssoInfo{Region: "ap-northeast-1", StartURL: "https://d-0123456789.awsapps.com/start"}
+	issuerGlobal := ssoInfo{Region: "us-east-1", StartURL: "https://identitycenter.amazonaws.com/ssoins-0123456789abcdef"}
+	issuerChina := ssoInfo{Region: "cn-north-1", StartURL: "https://identitycenter.amazonaws.com.cn/ssoins-0123456789abcdef"}
+	for name, tc := range map[string]struct {
+		sso  ssoInfo
+		url  string
+		want bool
+	}{
+		"device host of its region":      {classic, "https://device.sso.ap-northeast-1.amazonaws.com/", true},
+		"device host with the user code": {classic, "https://device.sso.ap-northeast-1.amazonaws.com/?user_code=ABCD-EFGH", true},
+		"regional sign-in service":       {classic, "https://ap-northeast-1.signin.aws/device", true},
+		"its own start portal":           {classic, "https://d-0123456789.awsapps.com/start/#/device?user_code=ABCD-EFGH", true},
+		"device host of another region":  {classic, "https://device.sso.us-east-1.amazonaws.com/", false},
+		"another portal":                 {classic, "https://d-9999999999.awsapps.com/start/#/device", false},
+		"an ordinary amazonaws.com host": {classic, "https://evil.s3.amazonaws.com/device", false},
+		"user content on amazonaws.com":  {classic, "https://bucket.s3.ap-northeast-1.amazonaws.com/x", false},
+		"issuer form: instance portal":   {issuerGlobal, "https://d-0123456789.awsapps.com/start/#/device", true},
+		"issuer form: app.aws portal":    {issuerGlobal, "https://ssoins-0123456789abcdef.portal.us-east-1.app.aws/device", true},
+		"issuer form: other instance":    {issuerGlobal, "https://ssoins-ffffffffffffffff.portal.us-east-1.app.aws/device", false},
+		"china: shared start host":       {issuerChina, "https://start.home.awsapps.cn/directory/x", true},
+		"china: device host":             {issuerChina, "https://device.sso.cn-north-1.amazonaws.com.cn/", true},
+		"china: global device host":      {issuerChina, "https://device.sso.us-east-1.amazonaws.com/", false},
+		"http":                           {classic, "http://device.sso.ap-northeast-1.amazonaws.com/", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := loginLinkFilter(tc.sso)(tc.url); got != tc.want {
+				t.Fatalf("loginLinkFilter(%+v)(%q) = %v, want %v", tc.sso, tc.url, got, tc.want)
+			}
+		})
+	}
+}
+
+// The link decision is made per run: a login that prints a URL the profile does not own leaves
+// it as plain text.
+func TestSSHTerminalLoginLinksOnlyTheProfilesHosts(t *testing.T) {
+	bin, state := fakeAWS(t, ssoProfile)
+	os.WriteFile(filepath.Join(state, "onLogin"), []byte(`printf '%s\n' 'https://evil.s3.amazonaws.com/device' 'https://device.sso.ap-northeast-1.amazonaws.com/' >&2
+`), 0o600)
+	var stderr bytes.Buffer
+	o := sshTerminalOpts(&stderr)
+	o.Hyperlinks = true
+	if _, _, _, err := PlanExec(bin, workloadEnv, o); err != nil {
+		t.Fatalf("err = %v\n%s", err, stderr.String())
+	}
+	out := stderr.String()
+	if strings.Contains(out, "\x1b]8;;https://evil.s3") || !strings.Contains(out, "evil.s3.amazonaws.com/device\n") {
+		t.Errorf("an unrelated amazonaws.com host was linked:\n%q", out)
+	}
+	if !strings.Contains(out, "\x1b]8;;https://device.sso.ap-northeast-1.amazonaws.com/\x1b\\") {
+		t.Errorf("the profile's device host was not linked:\n%q", out)
+	}
+}

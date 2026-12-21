@@ -18,6 +18,7 @@
 package awsx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -185,6 +186,10 @@ var bridge = &cloudbridge.Bridge[Profile]{Path: "/internal/aws-profiles", TokenE
 // steer the managed block into that session's private file.
 func ConfigPath() string { return filepath.Join(paths.HomeDir(), ".aws", "config") }
 
+// BridgeConfigured reports whether this process's environment carries the CP bridge (the CP's
+// address and the profiles token). A shell that arrived over Workspace SSH does not.
+func BridgeConfigured() bool { return bridge.Configured() }
+
 // Fetch pulls the member's profiles from the CP, with the names it left out because
 // two labels collide.
 func Fetch() ([]Profile, []Conflict, error) {
@@ -198,10 +203,13 @@ func Fetch() ([]Profile, []Conflict, error) {
 // offline just as it would be online: the block, --list and af-aws-exec then agree with
 // what the files say now. Without a cache the block is left as it is. The lock is the
 // one every writer of ~/.aws/config takes (cloudbridge.Pull says why it spans the fetch).
-func Sync() (SyncResult, error) {
+func Sync() (SyncResult, error) { return SyncContext(context.Background()) }
+
+// SyncContext is Sync that stops fetching, and applies nothing, once ctx is done.
+func SyncContext(ctx context.Context) (SyncResult, error) {
 	var res SyncResult
 	target, applied := "", false
-	p, err := bridge.Pull(func() (func(), error) {
+	p, err := bridge.PullContext(ctx, func() (func(), error) {
 		unlock, t, lerr := lockConfig(ConfigPath())
 		target = t
 		return unlock, lerr

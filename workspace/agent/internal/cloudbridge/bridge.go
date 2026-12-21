@@ -10,6 +10,7 @@
 package cloudbridge
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -84,13 +85,16 @@ func (b *Bridge[P]) Configured() bool {
 var fetchClient = redirectpolicy.Client(10 * time.Second)
 
 // Fetch pulls the member's profiles from the CP.
-func (b *Bridge[P]) Fetch() (List[P], error) {
+func (b *Bridge[P]) Fetch() (List[P], error) { return b.FetchContext(context.Background()) }
+
+// FetchContext is Fetch that ends when ctx does.
+func (b *Bridge[P]) FetchContext(ctx context.Context) (List[P], error) {
 	base := cpurl.Request()
 	token := os.Getenv(b.TokenEnv)
 	if base == "" || token == "" {
 		return List[P]{}, b.ErrOff
 	}
-	req, err := http.NewRequest(http.MethodGet, base+b.Path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+b.Path, nil)
 	if err != nil {
 		return List[P]{}, err
 	}
@@ -140,6 +144,14 @@ type Pulled[P any] struct {
 // that way on purpose: every shortcut tried here (reusing another run's fetch, a cooldown
 // after a failure) could serve a list from before a Settings edit.
 func (b *Bridge[P]) Pull(lock func() (func(), error), apply func(List[P]) error) (Pulled[P], error) {
+	return b.PullContext(context.Background(), lock, apply)
+}
+
+// PullContext is Pull for a caller that can stop wanting the answer (a request that went
+// away): once ctx is done nothing more is fetched, and nothing is applied, neither the CP's
+// answer nor the cache, so an abandoned pull leaves the files as they were. A pull that has
+// started applying runs to the end.
+func (b *Bridge[P]) PullContext(ctx context.Context, lock func() (func(), error), apply func(List[P]) error) (Pulled[P], error) {
 	if !b.Configured() {
 		return Pulled[P]{}, b.ErrOff
 	}
@@ -148,7 +160,13 @@ func (b *Bridge[P]) Pull(lock func() (func(), error), apply func(List[P]) error)
 		return Pulled[P]{}, err
 	}
 	defer unlock()
-	l, err := b.Fetch()
+	if err := ctx.Err(); err != nil {
+		return Pulled[P]{}, err
+	}
+	l, err := b.FetchContext(ctx)
+	if err != nil && ctx.Err() != nil {
+		return Pulled[P]{}, ctx.Err()
+	}
 	if err == nil && b.Version != "" && !l.Versioned {
 		if cached, ok := b.Cached(); ok && cached.Versioned {
 			err = ErrOlderCP
