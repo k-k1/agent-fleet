@@ -40,7 +40,7 @@ Each entry displays a badge indicating the file's status.
 
 For Codex sessions in Managed execution, the list also includes files that a shell command, a script or a generator changed, even when the agent never named them and even when it committed them in the same turn. Agent Fleet finds them by comparing the working copy before and after each turn.
 
-- These files carry a comparison icon in the list. In the conversation they appear below the answer, after **"Also changed in the working copy during this turn"**.
+- These files carry a comparison icon in the list. In the conversation they appear below the answer, after **"Also changed in the working copy during this turn (may include other edits)"**.
 - **The comparison covers the whole working copy, not only the agent.** If you or another session edit a file there while the turn runs, that file can appear too. Start sessions in their own worktree to keep them apart.
 - Files that only a pull, merge or rebase brought in are not listed. Neither are ignored files, files in submodules, and edits undone before the turn ended.
 - **"Some changed files may be missing from this list"** appears when a turn changed too many files to list, or when Git could not tell which commits the turn made.

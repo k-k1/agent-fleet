@@ -1,6 +1,6 @@
 // How the file chips at the end of a turn (docs/log/68 P1) are folded.
 import { describe, it, expect } from "vitest";
-import { changedTurnsByBlock, chipPart, comparedFiles, parseTurnChanges, turnFiles } from "./turnFiles.ts";
+import { changedTurnsByBlock, chipPart, comparedFiles, nextTurnChanges, turnFiles } from "./turnFiles.ts";
 import { groupTurns } from "./model.ts";
 import type { Part, Turn, TurnChange } from "./types.ts";
 
@@ -84,9 +84,16 @@ describe("comparedFiles", () => {
   });
 });
 
-describe("parseTurnChanges", () => {
+describe("nextTurnChanges", () => {
   it("reads an older Agent's silence and a malformed row as none", () => {
-    expect(parseTurnChanges(undefined)).toEqual([]);
-    expect(parseTurnChanges([null, {}, { turn: "t1", partial: true }])).toEqual([{ turn: "t1", partial: true }]);
+    expect(nextTurnChanges([], undefined)).toEqual([]);
+    expect(nextTurnChanges([], [null, {}, { turn: "t1", partial: true }])).toEqual([{ turn: "t1", partial: true }]);
+  });
+
+  it("keeps the held array when a poll repeats it, and drops it when the payload has none", () => {
+    const held: TurnChange[] = [{ turn: "t1", files: [{ path: "repos/r/a.ts", verb: "edit" }] }];
+    expect(nextTurnChanges(held, structuredClone(held))).toBe(held);
+    expect(nextTurnChanges(held, [{ ...held[0], partial: true }])).not.toBe(held);
+    expect(nextTurnChanges(held, undefined)).toEqual([]);
   });
 });

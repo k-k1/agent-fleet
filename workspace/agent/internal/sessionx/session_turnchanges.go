@@ -14,7 +14,7 @@ import (
 )
 
 // Bounds on what one response carries of turnChanges. A turn past its own is marked partial;
-// past the total the oldest turns are left out, and show only what their transcript names.
+// past the total the oldest turns are left out of it, and only the session's file list has theirs.
 const (
 	maxTurnChangeFiles  = 200
 	maxTurnChangesTotal = 5000

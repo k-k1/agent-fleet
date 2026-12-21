@@ -234,6 +234,7 @@ func TestTranscriptCarriesTheCurrentThreadsRecords(t *testing.T) {
 		h.finishTurnChanges(thread, "turn_"+thread, agents.TurnCompleted)
 	}
 	RememberSid(h.slotSid, "thr_now")
+	t.Setenv(turnChangesEnv, "0") // stops the recording, not the display of what is recorded
 	td, _ := agentImpl{}.Transcript(m)
 	if len(td.TurnChanges) != 1 || td.TurnChanges[0].Turn != "turn_thr_now" ||
 		len(td.TurnChanges[0].Files) != 1 || td.TurnChanges[0].Files[0].Path != "thr_now.txt" {

@@ -91,8 +91,13 @@ export function comparedFiles(changes: TurnChange[], edited: TurnFile[], cwd: st
   return [...byPath.values()];
 }
 
-/** The well-formed entries of a `turnChanges` payload. */
-export function parseTurnChanges(v: unknown): TurnChange[] {
-  if (!Array.isArray(v)) return [];
-  return v.filter((c): c is TurnChange => !!c && typeof c === "object" && typeof (c as TurnChange).turn === "string");
+/**
+ * The well-formed entries of a `turnChanges` payload, or `prev` itself when they say the same:
+ * every block reads them through caps, so a new array repaints the whole transcript.
+ */
+export function nextTurnChanges(prev: TurnChange[], v: unknown): TurnChange[] {
+  const next = (Array.isArray(v) ? v : []).filter(
+    (c): c is TurnChange => !!c && typeof c === "object" && typeof (c as TurnChange).turn === "string",
+  );
+  return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
 }
