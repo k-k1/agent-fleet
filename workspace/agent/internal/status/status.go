@@ -517,9 +517,11 @@ func persistLocked(sid string, s SessionStatus) string {
 	s.TS = time.Now().Format(time.RFC3339)
 	s.Rev = newRev()
 	noteFirstTurnWrite(sid, s)
-	noteTurnStart(sid, s)
+	savedAt := noteTurnStart(sid, s)
 	if write(sid, s) {
 		startWritten(sid)
+	} else if savedAt != "" {
+		startUnwritten(sid, savedAt)
 	}
 	return s.Rev
 }

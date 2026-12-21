@@ -27,9 +27,11 @@ type TurnStart struct {
 	ConfirmedAt      string `json:"confirmedAt,omitempty"`
 	ConfirmedStartAt string `json:"confirmedStartAt,omitempty"`
 	CompletedStartAt string `json:"completedStartAt,omitempty"`
-	// Unwritten is set when the start is saved and cleared by the next status write that
-	// succeeds (startWritten). It is what a retry looks like when the record has no Rev to
-	// compare: a start saved over no record, or over a record written before Rev existed.
+	// Unwritten is set when the status write that followed the saving of this start failed
+	// (startUnwritten), and cleared by the next status write that succeeds (startWritten). It is
+	// what a retry looks like when the record has no Rev to compare: a start saved over no
+	// record, or over a record written before Rev existed. A start whose write went through
+	// never has it, so the common path writes the file once, as before.
 	Unwritten bool `json:"unwritten,omitempty"`
 }
 
@@ -43,25 +45,25 @@ var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start
 // same input (at send, and again on the CLI's own start): moving the time then would drop a
 // hand-back made in between. A start whose status write failed is not counted again by the retry,
 // from a plain idle, from no record or from a record with no Rev as well as from a turn before
-// (retriedStart).
-func noteTurnStart(sid string, s SessionStatus) {
+// (retriedStart). It returns the time of the start it saved, "" when it saved none.
+func noteTurnStart(sid string, s SessionStatus) string {
 	if s.managedCompleted {
 		cur, ok := turnStarts.Read(sid)
 		if ok && cur.At != "" && cur.ConfirmedStartAt == cur.At && cur.CompletedStartAt != cur.At {
 			cur.CompletedStartAt = cur.At
 			_ = turnStarts.Write(sid, cur)
 		}
-		return
+		return ""
 	}
 	if s.State != "working" {
-		return
+		return ""
 	}
 	cur, hasCur := turnStarts.Read(sid)
 	if s.turnStart && s.startKey != "" && hasCur && s.startKey == cur.StartKey {
 		if s.startConfirmed {
 			confirmTurnStart(sid, cur)
 		}
-		return
+		return ""
 	}
 	if !s.turnStart {
 		prev, had := Read(sid)
@@ -80,18 +82,18 @@ func noteTurnStart(sid string, s SessionStatus) {
 			if s.startConfirmed && cur.StartKey == "" {
 				confirmTurnStart(sid, cur)
 			}
-			return
+			return ""
 		}
 		if had && !(prev.State == "idle" && !prev.InputNotDelivered) && !newPrompt {
 			// The hook can arrive after the optimistic working write for this same turn.
 			if s.startConfirmed && hasCur && cur.StartKey == "" && prev.State == "working" {
 				confirmTurnStart(sid, cur)
 			}
-			return
+			return ""
 		}
 	}
 	cur.At, cur.PromptID, cur.StartKey = time.Now().Format(time.RFC3339Nano), s.PromptID, s.startKey
-	cur.OverRev, cur.Unwritten = "", true
+	cur.OverRev, cur.Unwritten = "", false
 	if prev, ok := Read(sid); ok {
 		cur.OverRev = prev.Rev
 	}
@@ -99,16 +101,17 @@ func noteTurnStart(sid string, s SessionStatus) {
 		cur.ConfirmedAt, cur.ConfirmedStartAt = cur.At, cur.At
 	}
 	_ = turnStarts.Write(sid, cur)
+	return cur.At
 }
 
 // retriedStart reports that a working write naming promptID repeats a start that was saved but
 // whose status write failed. Two things say that nothing has written the record since the start
-// was saved: no status write has succeeded since (Unwritten, which covers no record at all and a
-// record with no Rev, where there is nothing to compare), or the record still carries the Rev the
-// start was saved over (OverRev, which also reads files from before Unwritten existed). Any write
-// gives the record a fresh Rev and clears Unwritten, so a real idle after the start, a Stop's
-// included, never matches. Unwritten does not see a Stop that found nothing to delete after a
-// failed start; the prompt id would have to come again as well.
+// was saved: its write failed and no status write has succeeded since (Unwritten, which covers no
+// record at all and a record with no Rev, where there is nothing to compare), or the record still
+// carries the Rev the start was saved over (OverRev, which also reads files from before Unwritten
+// existed). Any write gives the record a fresh Rev and clears Unwritten, so a real idle after the
+// start, a Stop's included, never matches. Unwritten does not see a Stop that found nothing to
+// delete after a failed start; the prompt id would have to come again as well.
 func retriedStart(cur TurnStart, hasCur bool, prev SessionStatus, promptID string) bool {
 	if !hasCur || promptID == "" || cur.PromptID != promptID {
 		return false
@@ -116,8 +119,18 @@ func retriedStart(cur TurnStart, hasCur bool, prev SessionStatus, promptID strin
 	return cur.Unwritten || (cur.OverRev != "" && cur.OverRev == prev.Rev)
 }
 
-// startWritten is called by persistLocked after a status write succeeded, under the same lock as
-// noteTurnStart: the start it saved reached the record, or a later write superseded it.
+// startUnwritten is called by persistLocked when the status write that followed noteTurnStart's
+// saving of the start made at failed, under the same lock: a retry of that prompt is not a new
+// start. It marks that start only, never a later one.
+func startUnwritten(sid, at string) {
+	if cur, ok := turnStarts.Read(sid); ok && cur.At == at && !cur.Unwritten {
+		cur.Unwritten = true
+		_ = turnStarts.Write(sid, cur)
+	}
+}
+
+// startWritten is called by persistLocked after a status write succeeded: any write, a retry's or
+// a Stop's, settles a start that was left unwritten. Nothing is written when none was.
 func startWritten(sid string) {
 	if cur, ok := turnStarts.Read(sid); ok && cur.Unwritten {
 		cur.Unwritten = false

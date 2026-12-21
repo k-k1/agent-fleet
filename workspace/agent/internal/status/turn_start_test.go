@@ -451,13 +451,20 @@ func TestTurnStartNotCountedTwiceAfterAFailedWriteOverARecordWithNoRev(t *testin
 	t.Setenv("HOME", t.TempDir())
 	const sid = "ts-failed-write-norev"
 	PersistOpen(sid, "working", "P0")
+	p0 := LastTurnStart(sid)
 	write(sid, SessionStatus{State: "idle", TS: time.Now().Format(time.RFC3339)})
 	time.Sleep(5 * time.Millisecond)
 	failStatusWrite(t, func() { PersistOpen(sid, "working", "P1") })
 	if st, _ := Read(sid); st.State != "idle" || st.Rev != "" {
 		t.Fatalf("the status write did not fail: %+v", st)
 	}
+	if cur, _ := turnStarts.Read(sid); cur.PromptID != "P1" || !cur.Unwritten {
+		t.Fatalf("the failed hook did not save P1's start as unwritten: %+v", cur)
+	}
 	start := LastTurnStart(sid)
+	if !startAfter(t, start, p0) {
+		t.Fatalf("the first P1 hook saved no new start: P0 %q, now %q", p0, start)
+	}
 	time.Sleep(5 * time.Millisecond)
 	PersistHeartbeat(sid, "working", "P1")
 	if LastTurnStart(sid) != start {
@@ -499,5 +506,45 @@ func TestTurnStartFileWithOnlyOverRevStillRecognisesARetry(t *testing.T) {
 	PersistHeartbeat(sid, "working", "P1")
 	if LastTurnStart(sid) != start {
 		t.Fatal("the retry of a start saved by the Agent before Unwritten counted as a new start")
+	}
+}
+
+// #6685 review: a status write that went through leaves the start file alone, so the common path
+// writes it once and cannot undo a confirmation or a completion another writer saved meanwhile.
+func TestSuccessfulStatusWritesLeaveTheTurnStartFileAlone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-write-leaves-file"
+	PersistOpen(sid, "working", "P0")
+	before, err := os.ReadFile(turnStarts.Path(sid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(turnStarts.Path(sid))
+	time.Sleep(20 * time.Millisecond)
+	PersistHeartbeat(sid, "working", "P0") // the same turn: no new start
+	Persist(sid, "idle")
+	Remove(sid)
+	after, err := os.ReadFile(turnStarts.Path(sid))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("a status write rewrote the start file: %q -> %q (%v)", before, after, err)
+	}
+	if now, _ := os.Stat(turnStarts.Path(sid)); !now.ModTime().Equal(info.ModTime()) {
+		t.Fatal("a status write touched the start file")
+	}
+}
+
+// #6685 review: only the start whose status write failed is marked unwritten, never a later one.
+func TestStartUnwrittenMarksOnlyTheStartItNames(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-unwritten-identity"
+	PersistOpen(sid, "working", "P1")
+	cur, _ := turnStarts.Read(sid)
+	startUnwritten(sid, "an earlier start")
+	if got, _ := turnStarts.Read(sid); got.Unwritten {
+		t.Fatalf("a start was marked by another start's failure: %+v", got)
+	}
+	startUnwritten(sid, cur.At)
+	if got, _ := turnStarts.Read(sid); !got.Unwritten {
+		t.Fatalf("the start was not marked: %+v", got)
 	}
 }
