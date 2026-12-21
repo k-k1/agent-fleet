@@ -515,6 +515,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "env.boot_reason_no_space": "home disk full",
   "env.boot_reason_network": "network error",
   "env.boot_reason_checksum": "checksum mismatch",
+  "env.boot_reason_egress": "blocked by the egress policy",
   "env.boot_reason_other": "see the workspace log",
   "machine.home_disk_fs": "Whole disk",
   "machine.src_measured": "measured",

@@ -11,6 +11,8 @@ export function bootReasonKey(reason?: string): MsgKey {
       return "env.boot_reason_network";
     case "checksum":
       return "env.boot_reason_checksum";
+    case "egress":
+      return "env.boot_reason_egress";
     default:
       return "env.boot_reason_other";
   }

@@ -17,6 +17,7 @@ func TestReadBootInstallStatus(t *testing.T) {
 		"cursor\tweird\t\n" + // unknown status is dropped
 		"copilot\tfailed\tnetwork\r\n" +
 		"claude\tfailed\tchecksum\n" + // later line wins
+		"cline\tfailed\tegress\n" + // the proxy refused the download
 		"kiro\tskipped\tno_space\n" + // upgrade skipped, old copy kept
 		"opencode\tskipped\tnetwork\n" + // only no_space is a valid skip reason
 		"\n"
@@ -34,6 +35,7 @@ func TestReadBootInstallStatus(t *testing.T) {
 		"rtk":      {"skipped", ""},
 		"agy":      {"failed", "other"},
 		"copilot":  {"failed", "network"},
+		"cline":    {"failed", "egress"},
 		"kiro":     {"skipped", "no_space"},
 		"opencode": {"skipped", ""},
 	}

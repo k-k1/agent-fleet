@@ -144,6 +144,7 @@ export const errors = {
   "err.cli_install_no_space": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。ホームディスクが満杯です。空きを作ってからワークスペースを再起動してください。",
   "err.cli_install_network": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。ネットワークエラーです。ワークスペースを再起動してもう一度お試しください。",
   "err.cli_install_checksum": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。ダウンロードがチェックサムと一致しませんでした。ワークスペースを再起動してもう一度お試しください。",
+  "err.cli_install_egress": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。通信ポリシー（エグレス制限）でダウンロードが遮断されました。管理者に、管理 › 通信の許可リストへダウンロード元のホスト（Antigravity は storage.googleapis.com）を追加してもらい、ワークスペースを再起動してください。",
   "err.cli_install_other": "ワークスペースの起動時に、このエージェントの CLI をインストールできませんでした。設定 › ツールチェーンとワークスペースのログを確認してください。",
   // Appended by errDetail() after a launch failure whose message is copilot's "Model … is not available".
   "err.model_not_available_hint": "Copilot のプランにこのモデルが含まれていない可能性があります（Free プランは Auto のみ）。モデルを「デフォルト」にして起動し直してください（トラブルシューティング › エージェント を参照）。",
