@@ -154,6 +154,9 @@ var Entries = []string{
 	// An open PreCompact on a Terminal codex session (codex.MarkCompacting). Introduced
 	// directly under AgentStateDir; it never existed under .config.
 	"codex-compacting",
+	// Which files each Managed codex turn left changed (internal/turnchange store.go). Introduced
+	// directly under AgentStateDir; it never existed under .config.
+	"turn-changes",
 	// codex's SQLite databases, moved off an NFS ~/.codex (codex.RelocateSQLite). Introduced
 	// directly under AgentStateDir; it never existed under .config.
 	"codex-sqlite",
