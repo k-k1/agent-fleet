@@ -142,7 +142,7 @@ export const putToolchains = (next: ToolchainsPatch): Promise<Reply<Toolchains>>
 // --- Agent tool versions: GET /api/env/tool-versions (workspace/agent/env_tool_versions.go) -
 
 export type ToolBin = { path: string; version: string; raw: string };
-export type BootInstall = { status: "ok" | "skipped" | "failed"; reason?: "no_space" | "network" | "checksum" | "other" };
+export type BootInstall = { status: "ok" | "skipped" | "failed"; reason?: "no_space" | "network" | "checksum" | "egress" | "other" };
 export type ToolReport = {
   /** Stable key (the command-ish name); `title`/`url` are the product name and home page. */
   name: string;

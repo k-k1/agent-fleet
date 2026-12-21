@@ -130,6 +130,44 @@ func TestEgressProxyRefusesAtDialTime(t *testing.T) {
 	}
 }
 
+// The Agent tells an allowlist refusal from every other CONNECT 403 by this body
+// (workspace/agent/internal/bootinstall/egress.go, egressDeniedBody): it says "add the host",
+// and an internal-address refusal from the same proxy must not say that. Changing either
+// body means changing the Agent's marker.
+func TestEgressProxyDenialBodyIsTheAgentsMarker(t *testing.T) {
+	connect := func(p *egressProxy, host string) string {
+		ps := httptest.NewServer(http.HandlerFunc(p.handle))
+		defer ps.Close()
+		conn, err := net.Dial("tcp", ps.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "CONNECT "+host+" HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		b, _ := io.ReadAll(conn)
+		return string(b)
+	}
+
+	denied := &egressProxy{batch: newEgressBatcher("", "")}
+	denied.cur.Store(&proxyPolicy{policy: newEgressPolicy([]string{"allowed.example"}), enforce: true})
+	got := connect(denied, "storage.googleapis.com:443")
+	if !strings.Contains(got, "403") || !strings.Contains(got, "egress blocked by policy") {
+		t.Fatalf("allowlist refusal: got %q", got)
+	}
+
+	d := newEgressDialer()
+	d.Resolver = fakeDNS(t, [4]byte{127, 0, 0, 1})
+	rt := newEgressTransport()
+	rt.DialContext = d.DialContext
+	internal := &egressProxy{batch: newEgressBatcher("", ""), dial: d, rt: rt}
+	internal.cur.Store(&proxyPolicy{policy: newEgressPolicy([]string{"*"}), enforce: false})
+	got = connect(internal, "rebind.example.test:443")
+	if !strings.Contains(got, "403") || strings.Contains(got, "egress blocked by policy") {
+		t.Fatalf("internal-address refusal: got %q, want a 403 that is not the allowlist marker", got)
+	}
+}
+
 // The relay plumbing itself still works for a destination the control hook lets through
 // (the hook is lifted here only so a loopback listener can stand in for a public host).
 func TestEgressProxyRelaysAllowedDestination(t *testing.T) {
