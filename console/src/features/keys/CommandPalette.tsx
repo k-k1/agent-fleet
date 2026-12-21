@@ -762,8 +762,7 @@ export function CommandPalette() {
         (r.branch ? " · " + r.branch : ""),
       search: r.name + " " + (r.branch || "") + " " + (r.worktree ? "worktree wt" : "repo"),
       keys: [],
-      // A copy only auto-run works in is not in the tree, so there is no row to reveal: open its
-      // Source Control instead.
+      // Open Source Control for a copy hidden in an unattended group, where there is no row to reveal.
       run: (split) =>
         split || isUnattendedOnlyFolder(sessions, r, repos, shownSchedules)
           ? useLayoutStore.getState().openTargetInNew({ content: { kind: "scm", scmRepo: r.name } })
