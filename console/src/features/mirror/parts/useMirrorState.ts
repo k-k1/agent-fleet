@@ -98,7 +98,7 @@ export function useMirrorState({
   // transcript and delivered on this same poll — deriving it from `turns` would count
   // only the window the mirror happens to hold and grow as the reader scrolls up.
   const [files, setFiles] = useState<SessionFile[]>([]);
-  // What each turn changed without naming it (parseTurnChanges), next to `files`, which has the
+  // What each turn changed without naming it (nextTurnChanges), next to `files`, which has the
   // same changes folded over the session.
   const [turnChanges, setTurnChanges] = useState<TurnChange[]>([]);
   // Prompts claude reports queued into the RUNNING turn (queue-operation events) — sent
