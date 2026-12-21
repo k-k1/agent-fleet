@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -19,7 +20,7 @@ import (
 )
 
 const executable = "/usr/local/lib/agent-fleet/pi/node_modules/.bin/pi"
-const geminiModel = "google/gemini-4-hydrogen"
+const geminiModel = modelfallback.PiGeminiPreview
 const previewEnv = "AF_PI_GEMINI_PREVIEW"
 
 type agentImpl struct{}

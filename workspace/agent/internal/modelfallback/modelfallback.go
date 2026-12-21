@@ -44,6 +44,9 @@ const (
 	ImagegenAgyDriver = "gemini-4-hydrogen-low"
 )
 
+// PiGeminiPreview is the sole model accepted for the measured Gemini preview.
+const PiGeminiPreview = "google/gemini-4-hydrogen"
+
 // Entry documents one pinned id.
 type Entry struct {
 	ID string
@@ -59,6 +62,11 @@ type Entry struct {
 
 // Entries lists every constant above. A test keeps it complete and filled in.
 var Entries = []Entry{
+	{
+		ID: PiGeminiPreview, Kind: "pi", Owner: "Managed Pi Gemini preview (pi.ListModels)",
+		Source:           "the hosted Gemini API acceptance probe on Pi 1.10.0 (docs/log/142 and #6763)",
+		WhyNotDiscovered: "the preview exposes only its measured candidate; catalog membership does not establish route acceptance",
+	},
 	{
 		ID: ChatClaude, Kind: "claude", Owner: "assistant chat (chatx.chatModel)",
 		Source: "product choice: Sonnet keeps assistant chats fast and cheap (feat(chat) 63e6775b7)",
