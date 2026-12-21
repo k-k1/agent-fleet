@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // ErrEgressRefused marks a download the Fleet egress proxy refused because the host is not on
@@ -22,6 +23,12 @@ var ErrEgressRefused = errors.New("egress policy refused the connection")
 // to an internal address, which adding the host to the allowlist does not fix, and any other
 // proxy in front of the workspace may use 403 for its own reasons.
 const egressDeniedBody = "egress blocked by policy"
+
+// egressBodyWait bounds how long the hook waits for the 403's body. The hook runs inside the
+// transport's dial, after the CONNECT timeout has stopped applying, so a proxy that sends the
+// headers and then stalls would otherwise hold the install for the client's whole timeout on
+// every attempt. A var so a test can shorten it.
+var egressBodyWait = 2 * time.Second
 
 // egressRefusedError carries the host the proxy refused, for the log line and the error text.
 type egressRefusedError struct{ host string }
@@ -39,15 +46,26 @@ func (e egressRefusedError) Is(target error) bool { return target == ErrEgressRe
 // error that names no host.
 func egressTransport() http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, req *http.Request, res *http.Response) error {
+	t.OnProxyConnectResponse = func(ctx context.Context, _ *url.URL, req *http.Request, res *http.Response) error {
 		if res.StatusCode != http.StatusForbidden || res.Body == nil {
 			return nil
 		}
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 256))
-		if !strings.HasPrefix(strings.TrimSpace(string(b)), egressDeniedBody) {
-			return nil
+		// Read in a goroutine: returning nil makes the transport close the connection, which is
+		// what ends a read that is still waiting.
+		got := make(chan string, 1)
+		go func() {
+			b, _ := io.ReadAll(io.LimitReader(res.Body, 256))
+			got <- string(b)
+		}()
+		select {
+		case body := <-got:
+			if strings.HasPrefix(strings.TrimSpace(body), egressDeniedBody) {
+				return egressRefusedError{host: connectHost(req)}
+			}
+		case <-time.After(egressBodyWait):
+		case <-ctx.Done():
 		}
-		return egressRefusedError{host: connectHost(req)}
+		return nil
 	}
 	return t
 }

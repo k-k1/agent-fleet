@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const agyEgressBase = "https://storage.googleapis.com/antigravity-public/antigravity-cli"
@@ -111,7 +113,9 @@ func TestAGYProxyRefusalsOtherThanTheAllowlistStayNetwork(t *testing.T) {
 
 // A 403 the origin answers inside an established tunnel is not a policy refusal.
 func TestAGYOriginForbiddenInsideTunnelStaysNetwork(t *testing.T) {
+	var reached atomic.Int32
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Add(1)
 		http.Error(w, "Forbidden", http.StatusForbidden)
 	}))
 	t.Cleanup(origin.Close)
@@ -146,6 +150,50 @@ func TestAGYOriginForbiddenInsideTunnelStaysNetwork(t *testing.T) {
 	}
 	if got := f.statusText(); got != "agy\tfailed\tnetwork\n" {
 		t.Fatalf("status %q, want network", got)
+	}
+	if n := reached.Load(); n != 1 {
+		t.Fatalf("the origin was reached %d times, want 1 (a 4xx is not retried): the test did not go through the tunnel", n)
+	}
+}
+
+// A proxy that sends the 403's headers and stalls on the body must not hold the download: the
+// call fails promptly and the connection to the proxy is closed.
+func TestStalledRefusalBodyDoesNotHoldTheDownload(t *testing.T) {
+	old := egressBodyWait
+	egressBodyWait = 100 * time.Millisecond
+	t.Cleanup(func() { egressBodyWait = old })
+
+	closed := make(chan struct{})
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 25\r\n\r\negress") // the rest never comes
+		io.Copy(io.Discard, conn)                                                          // returns when the client closes
+		close(closed)
+	}))
+	t.Cleanup(proxy.Close)
+	pu, _ := url.Parse(proxy.URL)
+	c := productionClient(t, pu)
+	c.Timeout = 30 * time.Second
+
+	start := time.Now()
+	_, err := c.Get(agyEgressBase + "/x")
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v, want a prompt failure", d)
+	}
+	if classify(fmt.Errorf("%w: %w", ErrNetwork, err)) != ReasonNetwork {
+		t.Fatalf("a refusal that cannot be confirmed must stay network: %v", err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection to the proxy was left open")
 	}
 }
 
