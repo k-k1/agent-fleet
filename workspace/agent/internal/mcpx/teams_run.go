@@ -149,7 +149,7 @@ func teamsPostTools(run bool) []map[string]any {
 		post = "This scheduled run posts without a confirmation, only where and as often as the member permitted: the text is out as soon as you call this."
 		reply = post
 	}
-	text := teamsStr("The message, as plain text. Line breaks are kept and web addresses become links. No Markdown or other markup, mentions or attachments.")
+	text := teamsStr("The message, in Markdown: headings, bold, italic, strikethrough, lists, links, quotes, code and tables. Line breaks are kept, and web addresses become links. HTML is shown as text. No mentions, pictures or attachments.")
 	return []map[string]any{
 		teamsTool(teamsx.ToolPost, "Start a new thread in a channel, as the member. "+post, false,
 			map[string]any{

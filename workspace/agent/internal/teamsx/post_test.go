@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/html"
+
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -125,7 +127,8 @@ func TestAnApprovedPostIsSentAsShown(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	want := mcpreg.HeldPost{TeamID: testTeam, ChannelID: testChannel, Team: "Ops", Channel: "General", Shared: true,
-		Account: "Megan (megan@contoso.example)", Subject: "Nightly", Text: "All good <at>x</at>"}
+		Account: "Megan (megan@contoso.example)", Subject: "Nightly", Text: "All good <at>x</at>",
+		HTML: "<p>All good &lt;at&gt;x&lt;/at&gt;</p>"}
 	if p.cards[0] != want {
 		t.Errorf("card %+v", p.cards[0])
 	}
@@ -135,8 +138,8 @@ func TestAnApprovedPostIsSentAsShown(t *testing.T) {
 	if c := p.cards[1]; c.RootID != "100" || c.RootFrom != "Alice" || c.RootText != "Deploy now?" {
 		t.Errorf("reply card %+v", c)
 	}
-	if got := strings.Join(p.sent, "\n"); got != testMessages+` {"subject":"Nightly","body":{"contentType":"html","content":"All good \u0026lt;at\u0026gt;x\u0026lt;/at\u0026gt;"}}`+"\n"+
-		testMessages+`/100/replies {"body":{"contentType":"html","content":"Done"}}` {
+	if got := strings.Join(p.sent, "\n"); got != testMessages+` {"subject":"Nightly","body":{"contentType":"html","content":"\u003cp\u003eAll good \u0026lt;at\u0026gt;x\u0026lt;/at\u0026gt;\u003c/p\u003e"}}`+"\n"+
+		testMessages+`/100/replies {"body":{"contentType":"html","content":"\u003cp\u003eDone\u003c/p\u003e"}}` {
 		t.Errorf("sent %s", got)
 	}
 	b, _ := os.ReadFile(recordPath())
@@ -341,25 +344,50 @@ func TestALongThreadIsShownByItsSubjectAndAnExcerpt(t *testing.T) {
 func TestPostHTML(t *testing.T) {
 	link := func(u string) string { return `<a href="` + u + `">` + u + `</a>` }
 	for in, want := range map[string]string{
-		"one\ntwo\n\nthree":              "one<br>two<br><br>three",
-		"- a\n  - b\n c\n\td":            "- a<br>&nbsp; - b<br>&nbsp;c<br>&nbsp;&nbsp;&nbsp; d",
-		`<at id="0">x</at> & <b>y</b>`:   "&lt;at id=&#34;0&#34;&gt;x&lt;/at&gt; &amp; &lt;b&gt;y&lt;/b&gt;",
-		"https://a.example/b?c=1&d=2\nx": link("https://a.example/b?c=1&amp;d=2") + "<br>x",
-		"(see https://a.example/b).":     "(see " + link("https://a.example/b") + ").",
-		"https://a.example/b_(c)":        link("https://a.example/b_(c)"),
-		"https://a.example/b。次":          link("https://a.example/b") + "。次",
-		"https://a.example/日本":           "https://a.example/日本",
-		"https://a.example/📁":            "https://a.example/📁",
-		"[https://a.example/b?c[]=1]":    "[" + link("https://a.example/b?c[]=1") + "]",
-		`https://a.example/"><b>x`:       link("https://a.example/") + "&#34;&gt;&lt;b&gt;x",
-		`https://a.example\@b.example`:   `https://a.example\@b.example`,
-		"javascript:alert(1) https://":   "javascript:alert(1) https://",
+		"one\ntwo\n\nthree":                     "<p>one<br>two</p><p>&nbsp;</p><p>three</p>",
+		"# a\ntext\n\n#### b":                   "<h1>a</h1><p>text</p><p>&nbsp;</p><h3>b</h3>",
+		"intro\n- a\n  - b\n- [x] c":            "<p>intro</p><ul><li>a<ul><li>b</li></ul></li><li>☑ c</li></ul>",
+		"3. a\n4. b":                            `<ol start="3"><li>a</li><li>b</li></ol>`,
+		"**「すべて」**です ~~x~~ *y* `a  <b>`":        "<p><strong>「すべて」</strong>です <s>x</s> <em>y</em> <code>a&nbsp; &lt;b&gt;</code></p>",
+		"```go\nif a <  b {\n\n}\n```":          "<pre>if a &lt;  b {<br><br>}</pre>",
+		"> quoted\n> more":                      "<blockquote><p>quoted<br>more</p></blockquote>",
+		"| a | b |\n|---|---|\n| 1 | **2** |":   "<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td><strong>2</strong></td></tr></table>",
+		"a\n\n---":                              "<p>a</p><p>&nbsp;</p><hr>",
+		`hi <at id="0">x</at> & <b>y</b>`:       "<p>hi &lt;at id=&#34;0&#34;&gt;x&lt;/at&gt; &amp; &lt;b&gt;y&lt;/b&gt;</p>",
+		"<div onclick=x>\n<at>y</at>":           "<p>&lt;div onclick=x&gt;<br>&lt;at&gt;y&lt;/at&gt;</p>",
+		"<!-- a\nb -->":                         "<p>&lt;!-- a<br>b --&gt;</p>",
+		`\*a\* &lt;at&gt; &amp;lt; #6850 a_b_c`: "<p>*a* &lt;at&gt; &amp;lt; #6850 a_b_c</p>",
+		// Addresses in the text.
+		"https://a.example/b_c?c=1&d=2\nx": "<p>" + link("https://a.example/b_c?c=1&amp;d=2") + "<br>x</p>",
+		"(see https://a.example/b).":       "<p>(see " + link("https://a.example/b") + ").</p>",
+		"https://a.example/b_(c)":          "<p>" + link("https://a.example/b_(c)") + "</p>",
+		"見て：https://a.example/b。次":         "<p>見て：" + link("https://a.example/b") + "。次</p>",
+		"**https://a.example/b**":          "<p><strong>" + link("https://a.example/b") + "</strong></p>",
+		"https://a.example/日本":             "<p>https://a.example/日本</p>",
+		"https://a.example/📁":              "<p>https://a.example/📁</p>",
+		"https://a.example/_b_":            "<p>https://a.example/<em>b</em></p>",
+		"[https://a.example/b?c[]=1]":      "<p>[" + link("https://a.example/b?c[]=1") + "]</p>",
+		`https://a.example/"><b>x`:         "<p>" + link("https://a.example/") + "&#34;&gt;&lt;b&gt;x</p>",
+		`https://a.example\x@b.example`:    `<p>https://a.example\x@b.example</p>`,
+		"javascript:alert(1) https://":     "<p>javascript:alert(1) https://</p>",
+		"<https://a.example/b> <a@b.c>":    "<p>" + link("https://a.example/b") + " a@b.c</p>",
+		// Links that are written as such.
+		"[the *PR*](https://a.example/b)":                          `<p><a href="https://a.example/b">the <em>PR</em></a></p>`,
+		"[https://good.example](https://evil.example/)":            "<p>https://good.example (" + link("https://evil.example/") + ")</p>",
+		"[x](javascript:alert(1)) [y](//b.example)":                "<p>x (javascript:alert(1)) y (//b.example)</p>",
+		"[x](https://good.example@evil.example/)":                  "<p>x (https://good.example@evil.example/)</p>",
+		`[x](https://a.example/"onclick="y)`:                       `<p><a href="https://a.example/&#34;onclick=&#34;y">x</a></p>`,
+		"![shot](https://a.example/s.png) ![](https://b.example/)": `<p><a href="https://a.example/s.png">shot</a> ` + link("https://b.example/") + "</p>",
 	} {
 		if got := postHTML(in); got != want {
 			t.Errorf("postHTML(%q)\n got %s\nwant %s", in, got, want)
 		}
 	}
-	if text := "one\n- two https://a.example/b\n\nthree <b>"; htmlText(postHTML(text)) != text {
-		t.Errorf("read back as %q", htmlText(postHTML(text)))
+	deep := strings.Repeat("> ", 40) + "<at>x"
+	if got := postHTML(deep); got != html.EscapeString(deep) {
+		t.Errorf("a deep nesting = %s", got)
+	}
+	if got := postHTML("[a]: https://a.example"); got != "[a]: "+link("https://a.example") {
+		t.Errorf("a text without a block = %s", got)
 	}
 }

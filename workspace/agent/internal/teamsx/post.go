@@ -153,7 +153,7 @@ func post(r *http.Request, in postIn) (postOut, error) {
 		return postOut{}, err
 	}
 	card.Account = accountLabel(&g.grant)
-	card.Subject, card.Text = subject, text
+	card.Subject, card.Text, card.HTML = subject, text, postHTML(text)
 
 	key := strings.Join([]string{card.TeamID, card.ChannelID, card.RootID, subject, text}, "\x00")
 	if _, dup := waiting.LoadOrStore(key, true); dup {
@@ -218,7 +218,7 @@ func checkText(in postIn) (subject, text string, _ error) {
 	case bad(text, true) || bad(subject, false):
 		return "", "", inputError("text and subject must not contain control characters")
 	case len(utf16.Encode([]rune(postHTML(text)))) > postMaxUnits:
-		return "", "", inputError(fmt.Sprintf("text is too long for one Teams message; keep it well under %d characters. A line break counts as 4, and a web address more than twice", postMaxUnits))
+		return "", "", inputError(fmt.Sprintf("text is too long for one Teams message; keep it well under %d characters. Formatting counts too: a line break as 4, a web address more than twice", postMaxUnits))
 	case utf8.RuneCountInString(subject) > postMaxSubject:
 		return "", "", inputError(fmt.Sprintf("subject must be at most %d characters", postMaxSubject))
 	}

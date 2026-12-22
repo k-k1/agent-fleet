@@ -167,10 +167,12 @@ commonly after 60 to 90 minutes, or until Graph refuses it.
   300 s. When codex's limit passes, it cancels the call by its id, which closes the card. agy, copilot, muse and
   the other kinds are not measured. A CLI that stops waiting without cancelling leaves the card open, and the
   member can still approve it until its time ends.
-- **What is shown is what is sent.** The card shows the text as inert text, with hidden and direction-changing
-  characters made visible. It is sent as that text, without mentions or attachments: as escaped
-  HTML, because Teams joins the lines of a message sent as `text` (seen 2026-12-23). Only line breaks, spaces and
-  links on the web addresses in it are added.
+- **What is shown is what is sent.** The caller writes Markdown. The Agent makes HTML of it, with a fixed small set
+  of tags: headings, emphasis, lists, links, quotes, code and tables. That HTML is what the card draws and what is
+  sent; Teams joins the lines of a message sent as `text` (seen 2026-12-23). HTML in the text is escaped, so there
+  are no mentions, pictures or attachments. The card marks hidden and direction-changing characters, shows where a
+  link leads, and shows the source of any tag it does not know. A link whose words are another web address is sent
+  with its real address beside it, because a scheduled post has no card.
 
 ### 6. The audit names the act, not the text
 
