@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The commit stamped into the release Console build (#5812). No Docker, no network.
+# The commit stamped into the release Console build (#5812) and into the Workspace image, whose
+# login banner shows it. No Docker, no network.
 #
 #   deploy/local/release-build-sha-stub-test.sh
 #
@@ -15,6 +16,10 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 STUB="$WORK/stub"; LOG="$WORK/docker.log"; mkdir -p "$STUB"
 fail() { echo "NG: $1"; echo "--- docker calls ---"; cat "$LOG" 2>/dev/null; exit 1; }
+
+# The Workspace Dockerfile writes the arg into the stamp its login banner reads.
+awk '/^ARG AF_BUILD_SHA=/ {seen=1} /build-info$/ {if (!seen) bad=1; ran=1} END {exit !(ran && !bad)}' "$ROOT/workspace/Dockerfile" \
+  || fail "workspace/Dockerfile does not declare ARG AF_BUILD_SHA before it writes build-info"
 
 # Each Dockerfile that runs the Console build must take the arg before that build.
 for df in control-plane/Dockerfile deploy/release/native/Dockerfile.console; do
@@ -60,6 +65,16 @@ run_release AF_BUILD_SHA=abc1234 CP_PLATFORMS=linux/amd64,linux/arm64 REGISTRY=e
 cp_build_line | grep -qF -- "--build-arg AF_BUILD_SHA=abc1234" \
   || fail "buildx CP build did not pass AF_BUILD_SHA"
 
+# The Workspace image's own build line, plain and multi-platform. Its context is the last word.
+ws_build_line() { grep -E '^docker (build|buildx build) .*/workspace$' "$LOG" || true; }
+run_release AF_BUILD_SHA=abc1234 "$ROOT/deploy/compose/release.sh" --only ws
+ws_build_line | grep -qF -- "--build-arg AF_BUILD_SHA=abc1234" \
+  || fail "plain Workspace build did not pass AF_BUILD_SHA"
+run_release AF_BUILD_SHA=abc1234 WS_PLATFORMS=linux/amd64,linux/arm64 REGISTRY=example.invalid/af \
+  "$ROOT/deploy/compose/release.sh" --only ws --push
+ws_build_line | grep -qF -- "--build-arg AF_BUILD_SHA=abc1234" \
+  || fail "buildx Workspace build did not pass AF_BUILD_SHA"
+
 # 4. The native Console build is made by build.sh, which needs a real Docker and a full
 #    toolchain to run, so its argument is pinned by form: the value must come from the
 #    caller's AF_BUILD_SHA, else from git. A bare `AF_BUILD_SHA=` would build fine and
@@ -68,4 +83,4 @@ native_call="$(sed -n '/Dockerfile\.console" \\$/,/--output/p' "$ROOT/deploy/rel
 printf '%s\n' "$native_call" | grep -qF -- '--build-arg "AF_BUILD_SHA=${AF_BUILD_SHA:-$(git -C "$ROOT" rev-parse --short HEAD' \
   || fail "deploy/release/build.sh does not pass AF_BUILD_SHA=<caller's value or the short commit> to the native Console build"
 
-echo "OK: release builds stamp the commit into the Console build"
+echo "OK: release builds stamp the commit into the Console and Workspace builds"
