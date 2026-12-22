@@ -69,6 +69,7 @@ login_session() {
   cat >"$ROOT/session.sh" <<EOF
 PS1='\\u@\\h:\\w\\\$ '
 printf '@@BEGIN@@\n'
+eval "\${SESSION_PRELUDE-}"
 . "$ROOT/chain.sh"
 printf '@@END@@\n'
 printf '%s' "\$PS1" >"$OUT/ps1"
@@ -163,6 +164,15 @@ eq "no terminal: no banner" "$out" done
 # Interactive login with a command string (an IDE reading the environment), on a terminal.
 out="$(cd "$HOME_DIR" && run_env timeout 30 script -qfec "bash --noprofile -ilc '. $ROOT/chain.sh; echo done'" /dev/null </dev/null | tr -d '\r')"
 case $out in *"Agent Fleet"*) fail "bash -ilc printed the banner" ;; *done*) ;; *) fail "bash -ilc did not run: $out" ;; esac
+# The same with a ~/.bashrc and no profile: the command's output must not gain the member's.
+echo 'echo MEMBER-RC' >"$HOME_DIR/.bashrc"
+out="$(cd "$HOME_DIR" && run_env timeout 30 script -qfec "bash --noprofile -ilc '. $ROOT/chain.sh; echo done'" /dev/null </dev/null | tr -d '\r')"
+case $out in *MEMBER-RC*) fail "bash -ilc read ~/.bashrc" ;; *done*) ;; *) fail "bash -ilc with a ~/.bashrc did not run: $out" ;; esac
+# `-c ''` sets the command string to nothing, which still is one. A real `-ilc ''` reads no file
+# of this test, so the variable is set by hand.
+login_session "${SAMPLE[@]}" SESSION_PRELUDE='BASH_EXECUTION_STRING='
+eq "an empty command string: neither banner nor ~/.bashrc" "$(printed)" ""
+rm "$HOME_DIR/.bashrc"
 # Interactive but not a login shell: the prompt, not the banner.
 out="$(cd "$HOME_DIR" && printf '. %q; echo "[${PS1@P}]"; exit\n' "$ROOT/bash.bashrc" |
   run_env timeout 30 script -qfec 'bash --noprofile --norc -i' /dev/null | tr -d '\r\001\002')"
@@ -222,7 +232,7 @@ login_session AF_WS_BUILD_INFO="$WORK/absent" AF_WS_DEPLOYMENT=prod
 eq "deployment only, no build info: banner" "$(printed)" '    _    _____     Agent Fleet Workspace
    / \  |  ___|
   / _ \ | |_
- / ___ \|  _|
+ / ___ \|  _|      Deployment: prod
 /_/   \_\_|'
 eq "deployment only: label" "$(cat "$OUT/label")" prod
 
@@ -288,6 +298,27 @@ echo "$MINE" >"$HOME_DIR/.bashrc"
 echo ". '$ROOT/profile'" >>"$HOME_DIR/.bashrc"
 login_session "${SAMPLE[@]}"
 eq "a ~/.bashrc that reads /etc/profile does not loop" "$(wc -l <"$HOME_DIR/reads")" 1
+# The same file in a non-login shell, which bash has already read it for.
+rm "$HOME_DIR/reads"
+(cd "$HOME_DIR" && printf 'exit\n' |
+  run_env timeout 30 script -qfec "bash --noprofile --rcfile '$HOME_DIR/.bashrc' -i" /dev/null >/dev/null) || true
+eq "a non-login shell reads ~/.bashrc once" "$(wc -l 2>/dev/null <"$HOME_DIR/reads" || echo 0)" 1
+
+# bash stops at a profile it cannot source, and what it cannot source says nothing.
+reset_home
+echo "$MINE" >"$HOME_DIR/.bashrc"
+mkdir "$HOME_DIR/.bash_profile"
+echo 'true' >"$HOME_DIR/.profile"
+member_case "a directory as ~/.bash_profile" mine 1
+
+# What is not a regular file is not read as ~/.bashrc: a directory is an error, a FIFO a hang.
+for kind in directory fifo; do
+  reset_home
+  : >"$HOME_DIR/.bash_profile"
+  if [ "$kind" = fifo ]; then mkfifo "$HOME_DIR/.bashrc"; else mkdir "$HOME_DIR/.bashrc"; fi
+  login_session "${SAMPLE[@]}"
+  eq "a $kind as ~/.bashrc: only the banner" "$(printed)" "$BANNER"
+done
 
 reset_home
 echo "$MINE" >"$HOME_DIR/.bashrc"

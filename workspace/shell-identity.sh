@@ -65,10 +65,10 @@ __af_shell_identity() {
 
   # The banner is for a person at a login shell. `ssh host command`, scp, sftp and agents' tool
   # shells are not interactive or have no terminal; `bash -ilc` (an IDE reading the
-  # environment) has a command string.
+  # environment) has a command string, which may be empty.
   shopt -q login_shell || return 0
   [ -t 0 ] && [ -t 1 ] || return 0
-  [ -z "${BASH_EXECUTION_STRING-}" ] || return 0
+  [ -z "${BASH_EXECUTION_STRING+x}" ] || return 0
   [ -e "${HOME-}/.hushlogin" ] && return 0
   [ -z "${__af_banner_shown-}" ] || return 0
   __af_banner_shown=1
@@ -95,7 +95,11 @@ __af_banner() {
   elif [ -n "$date" ]; then
     build="build $date"
   fi
-  [ -n "$tenant" ] && who="Tenant : $tenant${deployment:+ ($deployment)}"
+  if [ -n "$tenant" ]; then
+    who="Tenant : $tenant${deployment:+ ($deployment)}"
+  elif [ -n "$deployment" ]; then
+    who="Deployment: $deployment"
+  fi
   __af_clean_url "${AF_WS_CONSOLE_URL-}"
   [ -n "$__af_out" ] && url="Console: $__af_out"
 
