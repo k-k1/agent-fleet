@@ -4,11 +4,27 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
+
+const searchOn = `{"clientId":"c","directoryId":"` + testDirectory + `","post":false,"mentions":true}`
+
+// newSearcher is a tenant that allows the search, and a member whose sign-in covers it.
+func newSearcher(t *testing.T) *fakeGraph {
+	t.Helper()
+	f := newFakeGraph(t)
+	f.bridge.app = searchOn
+	update(t, func(s *secrets.Data) {
+		s.Teams.Scope = "https://graph.microsoft.com/ChannelMessage.Read.All https://graph.microsoft.com/Chat.Read"
+	})
+	return f
+}
 
 func searchFor(t *testing.T, f *fakeGraph, bodies *[]string, pages ...[]any) {
 	t.Helper()
@@ -34,7 +50,7 @@ func hit(id string, more map[string]any) map[string]any {
 }
 
 func TestMentionsComeFromChannelsOnly(t *testing.T) {
-	f := newFakeGraph(t)
+	f := newSearcher(t)
 	in := map[string]any{"channelIdentity": map[string]any{"teamId": testTeam, "channelId": testChannel}}
 	replyLink := "https://teams.microsoft.com/l/message/" + url.PathEscape(testChannel) + "/201?groupId=" + testTeam + "&tenantId=" + testDirectory + "&parentMessageId=200"
 	var bodies []string
@@ -77,7 +93,7 @@ func TestMentionsComeFromChannelsOnly(t *testing.T) {
 }
 
 func TestMentionsStopAtTheLimit(t *testing.T) {
-	f := newFakeGraph(t)
+	f := newSearcher(t)
 	in := map[string]any{"channelIdentity": map[string]any{"teamId": testTeam, "channelId": testChannel}}
 	var bodies []string
 	searchFor(t, f, &bodies, []any{hit("200", in), hit("201", in)})
@@ -98,7 +114,7 @@ func TestMentionsStopAtTheLimit(t *testing.T) {
 }
 
 func TestMentionsStartAtTheLocalDay(t *testing.T) {
-	f := newFakeGraph(t)
+	f := newSearcher(t)
 	old := time.Local
 	time.Local = time.FixedZone("JST", 9*3600)
 	t.Cleanup(func() { time.Local = old })
@@ -117,7 +133,7 @@ func TestMentionsStartAtTheLocalDay(t *testing.T) {
 }
 
 func TestAMentionNeverLinksElsewhere(t *testing.T) {
-	f := newFakeGraph(t)
+	f := newSearcher(t)
 	link := func(id string) string {
 		return "https://teams.microsoft.com/l/message/" + url.PathEscape(testChannel) + "/" + id + "?groupId=" + testTeam + "&tenantId=" + testDirectory
 	}
@@ -139,7 +155,7 @@ func TestAMentionNeverLinksElsewhere(t *testing.T) {
 }
 
 func TestMentionsRefused(t *testing.T) {
-	f := newFakeGraph(t)
+	f := newSearcher(t)
 	f.routes["/v1.0/search/query"] = func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":{"code":"Forbidden","message":"private detail"}}`))
@@ -163,7 +179,7 @@ func mustGraph(t *testing.T) *graph {
 }
 
 func TestMentionsSayWhereTheSearchEnds(t *testing.T) {
-	f := newFakeGraph(t)
+	f := newSearcher(t)
 	var bodies []string
 	pages := make([][]any, searchPages+1)
 	for i := range pages {
@@ -176,5 +192,44 @@ func TestMentionsSayWhereTheSearchEnds(t *testing.T) {
 	}
 	if out := v.(mentionsOut); !out.More || out.NextAfter != "" || !strings.Contains(out.Cut, "does not go further") {
 		t.Errorf("%+v", out)
+	}
+}
+
+func TestMentionsNeedTheSwitchAndTheScope(t *testing.T) {
+	f := newSearcher(t)
+	var bodies []string
+	searchFor(t, f, &bodies, nil)
+	offered := func() bool {
+		w := httptest.NewRecorder()
+		HandleTools(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		return strings.Contains(w.Body.String(), `"mentions":true`)
+	}
+	try := func() string {
+		if _, err := searchMentions(t.Context(), mustGraph(t), url.Values{}); err != nil {
+			return describe(err).code
+		}
+		return ""
+	}
+	if !offered() || try() != "" || len(bodies) != 1 {
+		t.Errorf("allowed: offered %v, %d requests", offered(), len(bodies))
+	}
+	for app, want := range map[string]string{
+		strings.Replace(searchOn, `"mentions":true`, `"mentions":false`, 1): "teams_search_off",
+		postingOn: "teams_search_off", // an older Control Plane says nothing of it
+		"":        "teams_search_off",
+		strings.Replace(searchOn, `"clientId":"c"`, `"clientId":"other"`, 1): "teams_not_connected",
+	} {
+		f.bridge.app = app
+		if got := try(); got != want || offered() {
+			t.Errorf("%s: %q, offered %v", app, got, offered())
+		}
+	}
+	f.bridge.app = searchOn
+	update(t, func(s *secrets.Data) { s.Teams.Scope = "ChannelMessage.Read.All" })
+	if got := try(); got != "teams_search_not_granted" || offered() {
+		t.Errorf("without the scope: %q, offered %v", got, offered())
+	}
+	if len(bodies) != 1 {
+		t.Errorf("Microsoft was asked %d times", len(bodies))
 	}
 }

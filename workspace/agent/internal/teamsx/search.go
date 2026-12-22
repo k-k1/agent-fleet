@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
 // Finding the messages that mention the member. Microsoft's search covers the member's chats as well
@@ -26,7 +28,33 @@ const (
 	maxSearchPos = 5000
 )
 
-var errNoSearch = errors.New("Microsoft does not allow this app to search messages with the permissions it has. Trying again does not help. Read the channels with list_messages and get_thread instead")
+const readInstead = ". Trying again does not help. Read the channels with list_messages and get_thread instead"
+
+var (
+	errNoSearch         = errors.New("Microsoft does not allow this account or app to search messages" + readInstead)
+	errSearchOff        = postError{http.StatusForbidden, "teams_search_off", "the search for mentions is switched off for this tenant. Only a tenant administrator can allow it" + readInstead}
+	errSearchNotGranted = postError{http.StatusForbidden, "teams_search_not_granted", "the member's Teams sign-in does not include the search for mentions. The member has to connect Teams again in Settings" + readInstead}
+)
+
+// maySearch checks the tenant's switch and the grant. The switch counts for itself: Entra keeps a
+// permission granted earlier in the tokens after the tenant turned the search off.
+func maySearch(ctx context.Context, g secrets.TeamsGrant) error {
+	app, err := readApp(ctx)
+	var be *BridgeError
+	switch {
+	case errors.As(err, &be) && be.Code == "not_configured":
+		return errSearchOff
+	case err != nil:
+		return postError{http.StatusBadGateway, "teams_search_not_checked", "Agent Fleet could not check whether the search for mentions is allowed. Try again later"}
+	case !app.Mentions:
+		return errSearchOff
+	case !app.gave(g):
+		return ErrSignInAgain
+	case !hasScope(g.Scope, searchScope):
+		return errSearchNotGranted
+	}
+	return nil
+}
 
 type mentionsOut struct {
 	Note     string       `json:"note"`
@@ -128,6 +156,9 @@ func searchMentions(ctx context.Context, g *graph, q url.Values) (any, error) {
 		kql += " sent>" + first.AddDate(0, 0, -2).Format(time.DateOnly)
 	}
 
+	if err := maySearch(ctx, g.grant); err != nil {
+		return nil, err
+	}
 	out := mentionsOut{Note: untrustedNote, Messages: []mentionOut{}}
 	var hits []found
 	seen := map[messageRef]bool{}

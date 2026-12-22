@@ -153,15 +153,16 @@ You need an administrator of your Microsoft 365 organization, because reading ch
 | `Channel.ReadBasic.All` | List a team's channels |
 | `ChannelMessage.Read.All` | Read channel messages and replies |
 | `ChannelMessage.Send` | Post and reply. Add it only if you allow posting |
+| `Chat.Read` | Search for mentions. Add it only if you allow that search |
 
-- All are delegated: an agent sees and does no more than the member's own Teams account can. Permissions for chats are never requested.
+- All are delegated: an agent sees and does no more than the member's own Teams account can. A permission for chats is requested only if you allow the search for mentions.
 - The client secret expires on the date you chose in Entra. Before that, create a new one and enter it on the card, or members can no longer connect and their sign-ins stop being renewed.
 - Members then connect as described in [Use Microsoft Teams](../../user/integrations/teams.md).
 - If the deployment restricts outbound connections, ask the deployment administrator to allow `graph.microsoft.com` ([Control outbound traffic](../../operate/secure/egress.md)).
 
 ### Allow posting to Teams
 
-Both settings on the card are off by default.
+Both settings for posting are off by default.
 
 | Setting | Effect |
 |---|---|
@@ -174,6 +175,15 @@ Both settings on the card are off by default.
 
 > [!WARNING]
 > The settings guard Agent Fleet's own tools. A program in a member's workspace that sets out to can take the sign-in and use it directly for anything the app was granted. If you do not accept that for posting, leave posting off and also withdraw `ChannelMessage.Send` in Entra, both from the app's permissions and from the consent already granted (**Enterprise applications** → the app → **Permissions**). An access token already issued can keep working for 60 to 90 minutes.
+
+### Allow the search for mentions
+
+"**Let members search the channels for messages that mention them**" is off by default. Without it an agent can still read a channel or a thread it is pointed to.
+
+- Microsoft requires `Chat.Read` for any search of messages, also when only channels are wanted. It covers the chats the member takes part in, including what others wrote there, and no one else's chats.
+- Agent Fleet passes on mentions in channels only. A mention in a chat is counted, and its text is not given to a session.
+- Add `Chat.Read` to the app and grant consent before you turn the setting on. Members already connected sign in again.
+- The warning above applies here too: a program in a member's workspace that sets out to can use the sign-in to read that member's chats. If you do not accept that, leave the setting off. If you turn it off later, also withdraw `Chat.Read` in Entra.
 
 ## Related
 

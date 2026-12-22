@@ -137,6 +137,10 @@ const scopeGroupTeamsPost = "teams_post"
 // decision 8). It asks Microsoft for nothing more, and does nothing without scopeGroupTeamsPost.
 const scopeGroupTeamsUnattended = store.TeamsGroupUnattended
 
+// scopeGroupTeamsMentions lets sessions search the channels for messages that mention the member. It
+// asks for a permission on the member's chats (ADR 0154 decision 2). Off by default.
+const scopeGroupTeamsMentions = "teams_mentions"
+
 // gitOAuthScopeGroupsFor is the closed set of optional scope groups per provider.
 //
 // A group is opt-in rather than always requested because Atlassian refuses an authorize
@@ -144,7 +148,7 @@ const scopeGroupTeamsUnattended = store.TeamsGroupUnattended
 // break connecting for every member of a tenant whose administrator has not added it yet.
 var gitOAuthScopeGroupsFor = map[string][]string{
 	gitOAuthJira:  {scopeGroupJiraSoftware, scopeGroupConfluence},
-	gitOAuthTeams: {scopeGroupTeamsPost, scopeGroupTeamsUnattended},
+	gitOAuthTeams: {scopeGroupTeamsPost, scopeGroupTeamsUnattended, scopeGroupTeamsMentions},
 }
 
 // parseScopeGroups splits the stored column, dropping anything outside the provider's set.

@@ -817,6 +817,8 @@ export const admin = {
   "tenant.git_oauth_scope_group_teams_post_hint": "デフォルトはオフです。オンにする前に、下のアクセス許可をアプリに追加してください。接続済みのメンバーはサインインし直す必要があります。",
   "tenant.git_oauth_scope_group_teams_unattended": "定時実行が確認なしで投稿することを、メンバーが許可できるようにする",
   "tenant.git_oauth_scope_group_teams_unattended_hint": "デフォルトはオフで、上の設定も必要です。メンバーはスケジュールごとに、チャネルまたはスレッド 1 つ、1 回の実行で投稿できる件数、終了日を決めて許可します。オフにすると、すでに出された許可は削除されます。",
+  "tenant.git_oauth_scope_group_teams_mentions": "自分宛てのメンションを、チャネルから検索することを許可する",
+  "tenant.git_oauth_scope_group_teams_mentions_hint": "デフォルトはオフです。チャネルだけを探す場合も、Microsoft はメンバー本人のチャットを読む権限を必須にしています。Agent Fleet がセッションに渡すのはチャネルのメンションだけで、チャットの内容は渡しません。オンにする前に、下のアクセス許可をアプリに追加してください。接続済みのメンバーはサインインし直す必要があります。",
   "tenant.git_oauth_scope_group_jira_software": "このアプリに Jira Software のスコープ（ボード・スプリント・エピック）も許可済み",
   "tenant.git_oauth_scope_group_jira_software_hint": "OAuth 接続で jira CLI のボード・スプリント・エピック系コマンドと jira init を使うのに必要です。先にアプリの Permissions → Jira API → Configure → Granular scopes → Edit Scopes で、下の一覧のスコープ（board-scope のスコープは画面では「View boards, backlogs, and related items」。「View board configuration」とは別物です）を許可してから、ここにチェックを入れてください。アプリにないスコープを求める認可は Atlassian に拒否されるので、先にチェックを入れると全メンバーが接続できなくなります。接続済みのメンバーは、Jira を接続し直すと新しいスコープを受け取れます。",
   "tenant.git_oauth_scope_group_confluence": "このアプリに Confluence のスコープ（confluence CLI 用）も許可済み",

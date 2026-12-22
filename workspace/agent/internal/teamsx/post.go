@@ -78,7 +78,8 @@ const (
 	ToolNothing = "nothing_to_post"
 )
 
-// postError is an ending without a post, or without knowing of one.
+// postError is a refusal of Agent Fleet itself, already worded: mostly an ending without a post, or
+// without knowing of one.
 type postError refusal
 
 func (e postError) Error() string { return e.msg }
@@ -114,13 +115,7 @@ func HandlePost(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(io.Discard, r.Body)
 	out, err := post(r, in)
 	if err != nil {
-		var pe postError
-		e := refusal{}
-		if errors.As(err, &pe) {
-			e = refusal(pe)
-		} else {
-			e = describe(err)
-		}
+		e := describe(err)
 		httpx.WriteErr(w, e.status, e.code, e.msg)
 		return
 	}
@@ -256,17 +251,30 @@ func postTarget(in postIn, directory string) (messageRef, error) {
 	return ref, inputError("unknown tool")
 }
 
-// mayPost checks the grant and the tenant's switch, which a grant given earlier does not follow.
+// tenantApp is the tenant's app as the Control Plane states it now. A grant given earlier does not
+// follow the tenant's switches, so they are asked for on each use.
+type tenantApp struct {
+	ClientID    string `json:"clientId"`
+	DirectoryID string `json:"directoryId"`
+	Post        bool   `json:"post"`
+	Mentions    bool   `json:"mentions"`
+}
+
+func readApp(ctx context.Context) (app tenantApp, err error) {
+	err = callBridge(ctx, http.MethodGet, "/internal/teams/app", nil, &app)
+	return app, err
+}
+
+func (a tenantApp) gave(g secrets.TeamsGrant) bool {
+	return a.ClientID == g.ClientID && a.DirectoryID == g.DirectoryID
+}
+
+// mayPost checks the grant and the tenant's switch.
 func mayPost(ctx context.Context, g secrets.TeamsGrant) error {
-	if !canPost(g.Scope) {
+	if !hasScope(g.Scope, postScope) {
 		return errNoPost
 	}
-	var app struct {
-		ClientID    string `json:"clientId"`
-		DirectoryID string `json:"directoryId"`
-		Post        bool   `json:"post"`
-	}
-	err := callBridge(ctx, http.MethodGet, "/internal/teams/app", nil, &app)
+	app, err := readApp(ctx)
 	var be *BridgeError
 	switch {
 	case errors.As(err, &be) && be.Code == "not_configured":
@@ -275,7 +283,7 @@ func mayPost(ctx context.Context, g secrets.TeamsGrant) error {
 		return postError{http.StatusBadGateway, "teams_post_not_checked", "Agent Fleet could not check whether posting is allowed. Nothing was posted"}
 	case !app.Post:
 		return errPostingOff
-	case app.ClientID != g.ClientID || app.DirectoryID != g.DirectoryID:
+	case !app.gave(g):
 		return ErrSignInAgain
 	}
 	return nil
@@ -431,17 +439,24 @@ type toolsOut struct {
 	Post bool `json:"post"`
 	// Run: the session is a scheduled run that may post without a card.
 	Run bool `json:"run,omitempty"`
+	// Mentions: the search for mentions works.
+	Mentions bool `json:"mentions,omitempty"`
 }
 
-// HandleTools — GET /connections/teams/tools: whether to offer the tools that post. A tenant that
-// does not allow posting never shows them to a session.
+// HandleTools — GET /connections/teams/tools: whether to offer the tools that post, and the search. A
+// tenant that does not allow one never shows it to a session.
 func HandleTools(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	data, err := secrets.LoadContext(ctx)
-	ok := err == nil && data.Teams != nil && !data.Teams.SignInAgain && mayPost(ctx, *data.Teams) == nil
-	out := toolsOut{Post: ok}
-	if ok {
+	var out toolsOut
+	if err == nil && data.Teams != nil && !data.Teams.SignInAgain {
+		if app, err := readApp(ctx); err == nil && app.gave(*data.Teams) {
+			out.Post = app.Post && hasScope(data.Teams.Scope, postScope)
+			out.Mentions = app.Mentions && hasScope(data.Teams.Scope, searchScope)
+		}
+	}
+	if out.Post {
 		// The tools are listed while the session starts, before the turn that makes the run usable.
 		name, verified := callerSession(r)
 		run, armed := runs.Read(name)
