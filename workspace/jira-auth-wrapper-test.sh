@@ -63,7 +63,10 @@ echo "$$" >"$STUB_DIR/jira.pid"
 cat "/proc/$PPID/comm" >"$STUB_DIR/jira.parent" 2>/dev/null
 tr '\0' ' ' <"/proc/$PPID/cmdline" >"$STUB_DIR/jira.parent.cmd" 2>/dev/null
 # Builtins only: a process more here lands inside the elapsed-time bounds of other cases.
-read -r parent <"$STUB_DIR/jira.parent.cmd"; printf '%s\n' "$parent" >>"$STUB_DIR/jira.parent.cmds"
+# `|| :`: the file has no final newline, and an inherited errexit would end the stub there.
+parent=""
+IFS= read -r parent <"$STUB_DIR/jira.parent.cmd" || :
+printf '%s\n' "$parent" >>"$STUB_DIR/jira.parent.cmds"
 # What jira-cli does: read all of stdin (until EOF) whatever -b says. Capped for a char device.
 [ -z "${STUB_READ_STDIN-}" ] || head -c 65536 >"$STUB_DIR/stdin.seen"
 {
