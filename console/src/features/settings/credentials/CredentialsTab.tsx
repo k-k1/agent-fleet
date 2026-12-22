@@ -10,6 +10,8 @@ import { allowedRoutesOf, useMemberCatalog } from "./memberCatalog.ts";
 import { useSettingsTarget } from "../parts/useSettingsTarget.ts";
 import { ClaudeCard } from "./ClaudeCard.tsx";
 import { CodexCard } from "./CodexCard.tsx";
+import { PiChatGPTCard } from "./PiChatGPTCard.tsx";
+import { getPiLoginStatus, type PiLoginStatus } from "./credentialsApi.ts";
 import { CursorCard, GrokCard } from "./CursorCard.tsx";
 import { CopilotCard } from "./CopilotCard.tsx";
 import { KiroCard } from "./KiroCard.tsx";
@@ -30,7 +32,7 @@ import type { ProviderConn } from "../../../types/session.ts";
  *  read-only one (amazon-bedrock, af-engine). */
 export const CREDENTIAL_GROUPS: { key: string; label: string; kinds: string[] }[] = [
   { key: "anthropic", label: "cred.group_anthropic", kinds: ["claude", "anthropic"] },
-  { key: "openai", label: "cred.group_openai", kinds: ["codex", "openai"] },
+  { key: "openai", label: "cred.group_openai", kinds: ["codex", "pi", "openai"] },
   { key: "opencode", label: "cred.group_opencode", kinds: ["opencode"] },
   { key: "google", label: "cred.group_google", kinds: ["agy", "google"] },
   { key: "meta", label: "cred.group_meta", kinds: ["muse"] },
@@ -151,6 +153,17 @@ export function CredentialsTab() {
   // forbids or the member switched off, and the catalogue applies every member switch (llama.cpp's
   // own one too).
   const known = fresh && catalog.kinds !== null;
+  const [piLogin, setPiLogin] = useState<{ identity: string; status: PiLoginStatus | null } | null>(null);
+  useEffect(() => {
+    if (!known) return;
+    let active = true;
+    void getPiLoginStatus().then((status) => {
+      if (active) setPiLogin({ identity, status: status && !status.error ? status : null });
+    }).catch(() => {
+      if (active) setPiLogin({ identity, status: null });
+    });
+    return () => { active = false; };
+  }, [known, identity, answered]);
 
   // A deep link (the transcript's Re-authenticate button) names the card to land on; scrolling
   // waits until the cards are drawn.
@@ -190,6 +203,11 @@ export function CredentialsTab() {
   const bedrockShown = usableBy(CREDENTIAL_USE["amazon-bedrock"], kinds).length > 0;
   const profiles = useModelRouteProfiles(known && bedrockShown, identity);
 
+  const piStatus = piLogin?.identity === identity ? piLogin.status : null;
+  const previewCards: Record<string, ReactNode> = {
+    pi: piStatus?.supported ? <PiChatGPTCard connected={piStatus.connected} reload={reloadAll} /> : null,
+  };
+
   /** The card for id, or null when it is not to be drawn (D10a). */
   const card = (id: string): ReactNode => {
     let node: ReactNode = null;
@@ -211,6 +229,9 @@ export function CredentialsTab() {
           restartPending={!!(conns?.opencode as { restart_required?: boolean } | undefined)?.restart_required}
         />
       );
+    } else if (Object.hasOwn(previewCards, id)) {
+      node = previewCards[id];
+      if (!node) return null;
     } else if (id === "amazon-bedrock") {
       if (!bedrockShown || profiles === null) return null;
       node = <BedrockCard profiles={profiles} />;

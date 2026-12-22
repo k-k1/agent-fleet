@@ -483,6 +483,42 @@ func TestListModelsAcceptsLcpp(t *testing.T) {
 	}
 }
 
+func TestListModelsChecksTheReturnedScope(t *testing.T) {
+	withFleetSpawn(t, true)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
+	const route, binding = "chatgpt-subscription", "pi-chatgpt@fixture"
+	for _, tc := range []struct {
+		name, answer, requested string
+		wantError               bool
+	}{
+		{"scoped", `{"route":"chatgpt-subscription","connection":"pi-chatgpt@fixture","models":[]}`, binding, false},
+		{"old agent", `{"models":[]}`, binding, true},
+		{"different registration", `{"route":"chatgpt-subscription","connection":"pi-chatgpt@other","models":[]}`, binding, true},
+		{"missing registration", `{"route":"chatgpt-subscription","models":[{"id":"openai/fixture"}]}`, "", true},
+		{"empty with reason", `{"route":"chatgpt-subscription","models":[],"reason":"route_policy"}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("route") != route || r.URL.Query().Get("connection") != tc.requested {
+					t.Errorf("model scope was not forwarded: %s", r.URL)
+				}
+				_, _ = w.Write([]byte(tc.answer))
+			}))
+			defer srv.Close()
+			u, _ := url.Parse(srv.URL)
+			t.Setenv("AGENT_ADDR", u.Host)
+			params, _ := json.Marshal(map[string]any{"name": "list_models", "arguments": map[string]string{
+				"kind": "pi", "route": route, "route_connection": tc.requested,
+			}})
+			resp := string(mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: params}))
+			if gotError := strings.Contains(resp, `"isError":true`); gotError != tc.wantError {
+				t.Fatalf("unexpected model list result: %s", resp)
+			}
+		})
+	}
+}
+
 // A child the user archived is out of the parent's hands. Reviving one would put a live agent on
 // the host with no row in the active list — and would make archiving a way around ADR 0073
 // decision 13, which keeps archive and delete closed even for one's own children.

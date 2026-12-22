@@ -32,6 +32,17 @@ type RouteAdapter interface {
 	ResolveRoute(m session.Meta, turn TurnInfo) ResolvedRoute
 }
 
+// ExplicitRouteRequired marks a kind that never starts without a route selected by the member.
+type ExplicitRouteRequired interface {
+	RequiresExplicitRoute()
+}
+
+// RouteModelBinder binds a selection and checks the model against that same
+// credential. A provider's catalog can differ between two connections.
+type RouteModelBinder interface {
+	BindModelRoute(ctx context.Context, sel RouteSelection, model string) (RouteSelection, *RouteRefusal)
+}
+
 // FixedRouter is an optional Agent capability (ADR 0138 D2): the routes a session of this kind
 // runs on WITHOUT an explicit selection, which is what its own rules resolve to (a CLI-locked
 // login, the provider keys a shared daemon carries). A kind with no RouteAdapter declares these
@@ -125,12 +136,12 @@ type ModelRouteLister interface {
 	ModelRoutes(model string) []string
 }
 
-// ExplicitRouteModels is an optional capability of a PerCallRouter: the route a model can run on
-// only by naming it in the selection (opencode's amazon-bedrock models), "" for any other model.
+// ExplicitRouteModels is an optional Agent capability: the explicit routes a model can run on
+// by naming the route in the selection. Nil means the model has no explicit route.
 // ResolveLaunch is empty for such a model, as it must be with no selection, so a policy filter of
 // the launch menu would drop it; the menu keeps it when the policy allows the route it names.
 type ExplicitRouteModels interface {
-	ExplicitRoute(model string) string
+	ExplicitRoutes(model string) []string
 }
 
 // LaunchBinder is an optional capability of a CredentialResolver: the launch record's binding of

@@ -368,6 +368,15 @@
       ]
     },
     {
+      "kind": "pi",
+      "routes": [
+        "chatgpt-subscription",
+        "gemini-api",
+        "openai-api"
+      ],
+      "fixed": []
+    },
+    {
       "kind": "shell",
       "routes": [],
       "fixed": []

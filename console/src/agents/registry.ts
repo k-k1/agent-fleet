@@ -22,6 +22,7 @@ export interface AgentCaps {
   chat: boolean; // shows the chat mirror (GET /messages, POST /input)
   headlessChat: boolean; // can back an assistant-chat conversation via a headless CLI (docs/log/19)
   transcript: boolean; // stopped session opens a read-only chat history
+  canRemoveStoppedQueue: boolean; // stopped session keeps its durable queue editable
   model: boolean; // offers a model selector at launch
   effort: boolean; // offers a reasoning-effort selector when the chosen driver supports it
   tuiEffort: boolean; // the TUI launch command can pin effort (managed uses Driver capabilities)
@@ -140,6 +141,8 @@ export interface AgentDescriptor {
   // launch dialog offers only those ids, and without it it hides them. opencode: its
   // amazon-bedrock provider on the bedrock route.
   routeModelPrefix?: Record<string, string>;
+  // The selected route has its own catalog and may return a credential binding.
+  routeScopedModels?: boolean;
   // The route a create with no route selection runs on, for a kind whose CLI picks it the same
   // way every time (ADR 0138 D11b). Its available() checks that route's login alone, so the
   // launch menus judge such a kind on the catalogue's usable routes instead, and a launch with no
@@ -204,6 +207,7 @@ function caps(overrides: Partial<AgentCaps>): AgentCaps {
     chat: false,
     headlessChat: false,
     transcript: false,
+    canRemoveStoppedQueue: false,
     model: false,
     effort: false,
     tuiEffort: false,
@@ -638,6 +642,34 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
       ((c.conns?.opencode?.envs?.length ?? 0) > 0 ||
         !!c.conns?.opencode?.connected ||
         c.conns?.opencode?.usage === "free"),
+  },
+  pi: {
+    id: "pi",
+    icon: "symbol-function",
+    label: "Pi",
+    assistantName: "Pi",
+    short: "pi",
+    cssClass: "pi",
+    launchHintKey: "agent.launch_hint.pi",
+    launchSuffix: "-pi",
+    routeModelPrefix: { "gemini-api": "google/", "openai-api": "openai/", "chatgpt-subscription": "openai/" },
+    routeScopedModels: true,
+    planCycleKey: "",
+    planEnterCmd: "",
+    defaultModeLabel: "",
+    skillTrigger: "",
+    tuiMemoryCost: "",
+    caps: caps({
+      liveModels: true,
+      concreteModel: true,
+      chat: true,
+      model: true,
+      transcript: true,
+      canRemoveStoppedQueue: true,
+      runsInDir: true,
+      launchableFromRepo: true,
+    }),
+    available: (c) => c.conns?.pi?.supported !== false && !!c.conns?.pi?.connected,
   },
   lcpp: {
     id: "lcpp",

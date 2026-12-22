@@ -18,6 +18,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -184,6 +185,70 @@ func TestModelMenusHideWhatThePolicyForbids(t *testing.T) {
 	if len(ids) != 0 || reason != "route_policy" {
 		t.Errorf("agy under the policy offers %v (reason %q), want nothing, said", ids, reason)
 	}
+}
+
+func TestAgentModelsRejectsUnsupportedRouteScope(t *testing.T) {
+	t.Setenv("AF_PI_OPENAI_API_PREVIEW", "1")
+	for _, tc := range []struct{ name, kind, query string }{
+		{"unscoped kind", session.KindCodex, "route=" + routes.RouteOpenAIAPI},
+		{"connection on a static Pi catalog", session.KindPi, "route=" + routes.RouteOpenAIAPI + "&connection=fixture"},
+		{"connection without a route", session.KindPi, "connection=fixture"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/agents/"+tc.kind+"/models?"+tc.query, nil)
+			req.SetPathValue("kind", tc.kind)
+			rec := httptest.NewRecorder()
+			handleAgentModels(rec, req)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model_route_scope_unsupported") {
+				t.Fatalf("unsupported model scope: %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestPiModelMenuHidesForbiddenExplicitRoutes(t *testing.T) {
+	t.Setenv("AF_PI_GEMINI_PREVIEW", "1")
+	t.Setenv("AF_PI_OPENAI_API_PREVIEW", "1")
+	writeUIPrefs(t, `{"hiddenModels":{}}`)
+	if ids, _ := agentModels(t, session.KindPi); !slices.Equal(ids, []string{
+		modelfallback.PiGeminiPreview, modelfallback.PiOpenAIPreview,
+	}) {
+		t.Fatalf("Pi with both previews offered %v", ids)
+	}
+	for _, tc := range []struct{ route, model string }{
+		{routes.RouteGeminiAPI, modelfallback.PiGeminiPreview},
+		{routes.RouteOpenAIAPI, modelfallback.PiOpenAIPreview},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{tc.route}})
+			if ids, _ := agentModels(t, session.KindPi); !slices.Equal(ids, []string{tc.model}) {
+				t.Fatalf("Pi under the route restriction offered %v, want %s", ids, tc.model)
+			}
+		})
+	}
+	t.Run("an explicit catalog scope only returns models on that route", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/agents/pi/models?route="+routes.RouteOpenAIAPI, nil)
+		req.SetPathValue("kind", session.KindPi)
+		rec := httptest.NewRecorder()
+		handleAgentModels(rec, req)
+		var response struct{ Models []agents.ModelChoice }
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Models) != 1 || response.Models[0].ID != modelfallback.PiOpenAIPreview {
+			t.Fatalf("scoped Pi catalog: %d %s", rec.Code, rec.Body.String())
+		}
+		useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}})
+		rec = httptest.NewRecorder()
+		handleAgentModels(rec, req)
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Models) != 0 || !strings.Contains(rec.Body.String(), "route_policy") {
+			t.Fatalf("forbidden Pi catalog: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+	t.Setenv("AF_PI_CHATGPT_PREVIEW", "1")
+	t.Run("the API model does not imply subscription entitlement", func(t *testing.T) {
+		useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteChatGPTSubscription}})
+		if ids, _ := agentModels(t, session.KindPi); len(ids) != 0 {
+			t.Fatalf("Pi under the subscription-only policy offered %v", ids)
+		}
+	})
 }
 
 // A member's own endpoint (member-llamacpp) is not added while the policy forbids it, and nothing

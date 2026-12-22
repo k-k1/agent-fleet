@@ -32,6 +32,9 @@ func TestStudioSessionUnsupportedMatchesOldSwitch(t *testing.T) {
 	for _, k := range spellings {
 		for _, d := range drivers {
 			got, want := StudioSessionUnsupported(k, d), oldStudioSessionUnsupported(k, d)
+			if k == session.KindPi && d == session.DriverManaged {
+				want = "Pi sessions do not load image studio tools"
+			}
 			if got != want {
 				t.Errorf("(%q, %q) = %q, old switch %q", k, d, got, want)
 			}

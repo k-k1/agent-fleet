@@ -103,7 +103,7 @@ export interface TranscriptCaps {
    * the CLI, an Agent that sends no queue ids, and every reader who is not the owner.
    */
   queue?: {
-    restore: (id: string) => void;
+    restore?: (id: string) => void;
     remove: (id: string) => void;
     steer?: (id: string, turnId: string) => void;
     requeue?: (id: string) => void;

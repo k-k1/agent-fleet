@@ -9,6 +9,12 @@ type ModelLister interface {
 	ListModels(ModelQuery) ModelListing
 }
 
+// ScopedModelLister declares the route and connection scopes its menu honors.
+type ScopedModelLister interface {
+	ModelLister
+	SupportsModelScope(RouteSelection) bool
+}
+
 // ModelQuery is what a ModelLister may shape its menu by. Each field is meaningful to the kinds
 // that have the setting and ignored by the rest.
 type ModelQuery struct {
@@ -19,6 +25,9 @@ type ModelQuery struct {
 	// CatalogPref is the billing-route preference (the opencodeCatalog setting, normalized),
 	// for a kind whose menu is shaped by route.
 	CatalogPref string
+	// Selection is the route and optional connection a route-aware picker
+	// is asking about. A generic menu omits it.
+	Selection *RouteSelection
 }
 
 // ModelListing is one kind's menu before the handler drops the models the user hides.
@@ -34,4 +43,8 @@ type ModelListing struct {
 	// Route is the billing route the menu was actually shaped by; "" for a kind without
 	// routes.
 	Route string
+	// Connection identifies the credential instance that supplied a scoped menu.
+	Connection string
+	// CatalogRefusal reports why a scoped menu could not be fetched.
+	CatalogRefusal *RouteRefusal
 }

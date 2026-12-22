@@ -25,6 +25,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/lcpp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/pi"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -43,6 +44,7 @@ var managedDrivers = map[string]agents.Driver{
 	session.KindKiro:     kiro.NewDriver(),
 	session.KindLcpp:     lcpp.NewDriver(),
 	session.KindMuse:     muse.NewDriver(),
+	session.KindPi:       pi.NewDriver(),
 }
 
 // driverOf resolves the managed driver for a session's kind. codex's comes guarded against a
@@ -334,10 +336,8 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 	writeTurnSent(w, meta.Name, req, true)
 }
 
-// handleQueueEdit applies remove and dismiss_discard (ADR 0105 decisions 4-5) to the live
-// handle only. A session whose runtime is down has no queue and no kept discards — both live in
-// the Agent's memory with the handle — so Resume would start a daemon or a host just to answer
-// "nothing there" to a stale bubble or notice in some tab.
+// handleQueueEdit applies remove and dismiss_discard (ADR 0105 decisions 4-5)
+// without resuming the runtime. A durable queue can also be edited while stopped.
 func handleQueueEdit(w http.ResponseWriter, d agents.Driver, meta session.Meta, req turnReq) {
 	if req.ID == "" {
 		httpx.WriteErr(w, http.StatusBadRequest, "missing_id", "id is required for "+req.Op)
@@ -356,7 +356,9 @@ func handleQueueEdit(w http.ResponseWriter, d agents.Driver, meta session.Meta, 
 	switch req.Op {
 	case "remove":
 		item, err := agents.QueueItem{}, agents.ErrNotQueued
-		if h != nil {
+		if durable, ok := d.(agents.DurableQueueRemover); ok {
+			item, err = durable.RemoveDurableInput(meta, req.ID)
+		} else if h != nil {
 			item, err = h.RemoveQueued(req.ID)
 		}
 		switch {
@@ -438,12 +440,21 @@ func HandleSessionRespond(w http.ResponseWriter, r *http.Request) {
 				msgDriverUnavailable)
 			return
 		}
-		h, err := resumeManaged(d, meta)
-		if err != nil {
-			writeRuntimeErr(w, err)
-			return
+		if live, onlyLive := d.(agents.LiveInteractionHandles); onlyLive {
+			h, ok := live.LiveInteractionHandle(meta)
+			if !ok || meta.Archived || isRetired(meta) {
+				httpx.WriteErr(w, http.StatusConflict, errCodeInteractionNotPending, agents.ErrInteractionNotPending.Error())
+				return
+			}
+			respond = h.Respond
+		} else {
+			h, err := resumeManaged(d, meta)
+			if err != nil {
+				writeRuntimeErr(w, err)
+				return
+			}
+			respond = h.Respond
 		}
-		respond = h.Respond
 	}
 	if err := respond(reply); err != nil {
 		if errors.Is(err, agents.ErrTerminalRespond) {

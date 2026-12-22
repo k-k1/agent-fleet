@@ -69,7 +69,7 @@ func moveKindsDeclaring(st agents.MoveTargetState) []string {
 // Reasons a kind is not offered as a target, as the preview reports them. The source's own kind
 // is not one of them (decision 5): a same-kind move is a restart with a lighter context.
 const (
-	moveTargetCannotRead   = "cannot_read_file" // lcpp: its file tools refuse paths outside the working folder
+	moveTargetCannotRead   = "cannot_read_file" // MoveTargetCannotRead
 	moveTargetNotMeasured  = "not_measured"     // MoveTargetUnmeasured
 	moveTargetNotAnAgent   = "not_an_agent"     // shell, ssm: nothing that reads a file
 	moveWarnCursorMirror   = "managed_cursor_mirror_empty"
@@ -79,12 +79,12 @@ const (
 // moveTargetReason is "" when target may receive a move from source, else why not. The source
 // does not enter into it: the target's own kind decides, the source's included.
 func moveTargetReason(_, target string) string {
-	switch {
-	case moveTargetStateOf(target) == agents.MoveTargetMeasured:
+	switch moveTargetStateOf(target) {
+	case agents.MoveTargetMeasured:
 		return ""
-	case moveTargetStateOf(target) == agents.MoveTargetUnmeasured:
+	case agents.MoveTargetUnmeasured:
 		return moveTargetNotMeasured
-	case target == session.KindLcpp:
+	case agents.MoveTargetCannotRead:
 		return moveTargetCannotRead
 	}
 	return moveTargetNotAnAgent

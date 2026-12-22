@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -134,24 +135,51 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "unknown_kind", "no model catalog for this kind")
 		return
 	}
+	routeScope := agents.RouteSelection{
+		Route:      strings.TrimSpace(r.URL.Query().Get("route")),
+		Connection: strings.TrimSpace(r.URL.Query().Get("connection")),
+	}
+	var selection *agents.RouteSelection
+	if routeScope.Route != "" || routeScope.Connection != "" {
+		if scoped, ok := lister.(agents.ScopedModelLister); !ok || !scoped.SupportsModelScope(routeScope) {
+			httpx.WriteErr(w, http.StatusBadRequest, "model_route_scope_unsupported", "This catalog does not support the requested route or connection scope")
+			return
+		}
+		selection = &routeScope
+	}
+	writeEmpty := func(reason string) {
+		empty := map[string]any{"models": []agents.ModelChoice{}, "reason": reason}
+		if selection != nil {
+			empty["route"] = selection.Route
+		}
+		httpx.WriteJSON(w, http.StatusOK, empty)
+	}
 	// A harness the credential policy forbids altogether offers nothing, and its CLI is not asked
 	// (ADR 0138 D10a).
 	hide, hiding := routepolicy.Hiding()
-	if hiding && hide.HidesKind(kindRoutesOf(r.PathValue("kind"))) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "route_policy"})
+	if hiding && (hide.HidesKind(kindRoutesOf(r.PathValue("kind"))) || (selection != nil && !hide.Allows(selection.Route))) {
+		writeEmpty("route_policy")
 		return
 	}
 	// One the member switched off is hidden the same way (the member layer, ADR 0138 D16), so a
 	// switched-off kind's models are not offered anywhere a picker asks.
 	if sessionx.KindSwitchedOff(r.PathValue("kind")) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": []agents.ModelChoice{}, "reason": "switched_off"})
+		writeEmpty("switched_off")
 		return
 	}
-	ml := lister.ListModels(agents.ModelQuery{Ctx: r.Context(), CustomModels: claudeCustom, CatalogPref: catalogPref})
+	ml := lister.ListModels(agents.ModelQuery{Ctx: r.Context(), CustomModels: claudeCustom, CatalogPref: catalogPref, Selection: selection})
+	if selection != nil && ml.CatalogRefusal != nil {
+		ref := ml.CatalogRefusal
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	// enumerated is what the CLI/daemon answered before the kind's own shaping (opencode's
 	// billing route), -1 for a kind that does none; route is the route the menu was actually
 	// shaped by, "" for every other kind.
 	list, enumerated, route := ml.Models, ml.Enumerated, ml.Route
+	if selection != nil {
+		route = selection.Route
+	}
 	// How many the kind itself offered, before this handler narrows it. An empty menu has
 	// several causes that look identical on screen, and the Console has never been able to
 	// tell them apart ("only the default model is available — check the connection and the
@@ -213,6 +241,9 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 	if route != "" {
 		out["route"] = route
 	}
+	if ml.Connection != "" {
+		out["connection"] = ml.Connection
+	}
 	if reason := emptyReason(enumerated, offered, len(list)); reason != "" {
 		out["reason"] = reason
 	}
@@ -222,13 +253,8 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// policyVisibleModels is list narrowed to what p lets the kind launch (ADR 0138 D10a). A kind none
-// of whose routes p allows offers nothing (the handler answers it before listing). A kind whose
-// route follows its model
-// (agents.PerCallRouter, unless it resolves one route per connection) offers the models whose
-// route its resolver proves allowed; one whose route cannot be told is not offered either, since
-// a launch on it would be refused (D11). Every other kind keeps its list: its route does not
-// depend on the model.
+// policyVisibleModels narrows a menu to models whose implicit or explicit route
+// can be used under the credential policy (ADR 0138 D10a and D11).
 func policyVisibleModels(kind string, p routepolicy.Policy, list []agents.ModelChoice) []agents.ModelChoice {
 	if p.HidesKind(kindRoutesOf(kind)) {
 		return nil
@@ -237,19 +263,22 @@ func policyVisibleModels(kind string, p routepolicy.Policy, list []agents.ModelC
 	cr, resolves := a.(agents.CredentialResolver)
 	_, perCall := a.(agents.PerCallRouter)
 	_, oneRoute := a.(agents.OneRouteResolver)
-	if !resolves || !perCall || oneRoute {
+	explicit, _ := a.(agents.ExplicitRouteModels)
+	resolveByModel := resolves && perCall && !oneRoute
+	if !resolveByModel && explicit == nil {
 		return list
 	}
-	explicit, _ := a.(agents.ExplicitRouteModels)
 	var out []agents.ModelChoice
 	for _, m := range list {
-		l := cr.ResolveLaunch(session.Meta{Kind: kind, Model: m.ID})
-		if l.Route == "" && explicit != nil {
-			// A model that runs only on a route named at the create (opencode's Bedrock models):
-			// no selection resolves it, so it stays when the policy allows that route.
-			l.Route = explicit.ExplicitRoute(m.ID)
+		route := ""
+		if resolveByModel {
+			route = cr.ResolveLaunch(session.Meta{Kind: kind, Model: m.ID}).Route
 		}
-		if l.Route != "" && p.Allows(l.Route) {
+		allowed := route != "" && p.Allows(route)
+		if route == "" && explicit != nil {
+			allowed = slices.ContainsFunc(explicit.ExplicitRoutes(m.ID), p.Allows)
+		}
+		if allowed {
 			out = append(out, m)
 		}
 	}

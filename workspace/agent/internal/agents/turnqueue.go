@@ -61,6 +61,8 @@ const (
 	EntryUnconfirmed EntryState = "unconfirmed"
 	// EntryDeclined is a refused steer parked until the member restores or removes it.
 	EntryDeclined EntryState = "declined"
+	// EntryCancelPending is a cancellation recorded in the spool and awaiting cleanup.
+	EntryCancelPending EntryState = "cancel_pending"
 )
 
 // QueueItem is one queued or discarded input on the wire (messages payload queuedItems and
@@ -72,6 +74,7 @@ type QueueItem struct {
 	Origin      Origin     `json:"origin"`
 	State       EntryState `json:"state,omitempty"` // empty inside a Discard and a removal
 	SteerTurnID string     `json:"steerTurnId,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
 }
 
 // Discard reasons.
@@ -138,13 +141,18 @@ const (
 
 // InterruptOutcome is Interrupt's answer to the driver.
 type InterruptOutcome struct {
-	Result InterruptResult
-	Head   HeadAction
+	Result     InterruptResult
+	Head       HeadAction
+	Err        error
+	PauseQueue bool // At least one affected input could still be delivered.
 }
 
 // ErrAlreadyStarted is Remove's answer for an entry that is committed or already with the
 // runtime (/turn remove → 409 already_started).
 var ErrAlreadyStarted = errors.New("already started")
+
+// ErrQueueStorage reports that an input could not be removed from durable storage.
+var ErrQueueStorage = errors.New("could not remove queued input from storage")
 
 // ErrNotQueued is Remove's answer for an id the queue does not hold (/turn remove → 404
 // not_queued).
@@ -162,9 +170,10 @@ const (
 // send, so a stale pump (an earlier generation, a cancelled entry) cannot commit or settle the
 // entry that replaced it.
 type Taken struct {
-	In    TurnInput
-	phase entryPhase
-	held  bool
+	In        TurnInput
+	phase     entryPhase
+	held      bool
+	cancelled bool
 }
 
 // ID is the entry's id (its ClientMessageID).
@@ -172,16 +181,22 @@ func (t *Taken) ID() string { return t.In.ClientMessageID }
 
 // UnconfirmedStart identifies a runtime command that may have received a committed input.
 type UnconfirmedStart struct {
-	SessionID string `json:"sessionId"`
-	CommandID string `json:"commandId"`
+	SessionID     string `json:"sessionId"`
+	CommandID     string `json:"commandId"`
+	HistoryOffset int64  `json:"historyOffset,omitempty"`
+	Refusal       string `json:"refusal,omitempty"`
+	// CancelReason marks the receipt as ineligible for delivery while the ID
+	// ledger and spool removal are still being reconciled.
+	CancelReason string `json:"cancelReason,omitempty"`
 }
 
 // TurnQueue: see the file comment. The zero value is not usable; use NewTurnQueue.
 type TurnQueue struct {
-	name   string
-	ledger *MsgLedger
-	at     LedgerPoint
-	now    func() time.Time
+	name       string
+	ledger     *MsgLedger
+	at         LedgerPoint
+	now        func() time.Time
+	persistAll bool
 
 	queue         []TurnInput
 	steering      string          // one queue entry reserved for a native steer
@@ -211,6 +226,10 @@ func NewTurnQueue(name string, ledger *MsgLedger, at LedgerPoint) *TurnQueue {
 	return &TurnQueue{name: name, ledger: ledger, at: at, now: time.Now}
 }
 
+// PersistAllInputs keeps queued member prompts across a runtime or credential stop.
+// Call it before accepting input. Commit still claims the file before sending.
+func (q *TurnQueue) PersistAllInputs() { q.persistAll = true }
+
 // Accept queues in and returns its id (ClientMessageID, minted when empty). dup reports a
 // resend: an id the ledger has seen, or (LedgerAtTake) one still queued or taken. It is not
 // queued, and the caller answers it as accepted.
@@ -221,6 +240,9 @@ func (q *TurnQueue) Accept(in TurnInput) (id string, dup bool) {
 	in.ClientMessageID = NormalizeMsgID(in.ClientMessageID)
 	if in.restored {
 		return q.acceptRestored(in)
+	}
+	if q.persistAll && heldCancelPending(q.name, in.ClientMessageID) {
+		return in.ClientMessageID, true
 	}
 	q.adoptHeld()
 	switch q.at {
@@ -248,7 +270,7 @@ func (q *TurnQueue) Accept(in TurnInput) (id string, dup bool) {
 // one already queued or taken, and one whose file is gone because it was committed meanwhile.
 func (q *TurnQueue) acceptRestored(in TurnInput) (string, bool) {
 	id := in.ClientMessageID
-	if q.holds(id) || !heldExists(q.name, id) {
+	if q.holds(id) || !heldExists(q.name, id) || q.persistAll && heldCancelPending(q.name, id) {
 		return id, true
 	}
 	q.queue = append(q.queue, in)
@@ -279,13 +301,17 @@ func (q *TurnQueue) adoptHeld() {
 // (heldpeers.go). Written at accept rather than at teardown, so a crash that runs no teardown
 // does not lose it.
 func (q *TurnQueue) holdInput(in *TurnInput) {
-	if !isHeld(*in) || in.restored {
+	if (!q.persistAll && !isHeld(*in)) || in.restored {
 		return
 	}
 	if in.queuedAt.IsZero() {
 		in.queuedAt = q.now()
 	}
-	in.onDisk = putHeld(q.name, *in)
+	if q.persistAll {
+		in.onDisk = putDurableInput(q.name, *in)
+	} else {
+		in.onDisk = putHeld(q.name, *in)
+	}
 }
 
 // releaseInput claims a held input's file once it no longer waits: handed to the runtime,
@@ -296,6 +322,54 @@ func (q *TurnQueue) releaseInput(in TurnInput) bool {
 		return true
 	}
 	return claimHeld(q.name, in.ClientMessageID)
+}
+
+type inputCancellation struct {
+	removed bool
+	marked  bool
+	err     error
+}
+
+func (c inputCancellation) canDequeue() bool { return c.err == nil || c.marked }
+
+func (out *InterruptOutcome) noteCancellation(c inputCancellation) {
+	if c.err != nil {
+		out.Err = c.err
+		out.PauseQueue = out.PauseQueue || !c.marked
+	}
+}
+
+// cancelInput separates a durable cancellation from a failure to clean it up.
+func (q *TurnQueue) cancelInput(in TurnInput, reason string) inputCancellation {
+	if q.persistAll {
+		if !in.onDisk {
+			if q.ledger == nil || q.ledger.Record(q.name, in.ClientMessageID) != nil {
+				return inputCancellation{err: ErrQueueStorage}
+			}
+			delete(q.recorded, in.ClientMessageID)
+			dropQueued(q.name, in, reason)
+			return inputCancellation{removed: true}
+		}
+		hp, claimed, err := cancelDurableHeld(q.name, in.ClientMessageID, reason, q.ledger, true)
+		out := inputCancellation{removed: claimed, marked: hp.cancelPending(), err: err}
+		if out.canDequeue() {
+			delete(q.recorded, in.ClientMessageID)
+		}
+		return out
+	}
+	if in.onDisk {
+		claimed, err := takeHeld(q.name, in.ClientMessageID)
+		if err != nil {
+			return inputCancellation{err: ErrQueueStorage}
+		}
+		if !claimed {
+			q.recordGone(in.ClientMessageID)
+			return inputCancellation{}
+		}
+	}
+	q.recordGone(in.ClientMessageID)
+	dropQueued(q.name, in, reason)
+	return inputCancellation{removed: true}
 }
 
 // AcceptRecorded queues input AcceptOutside has already recorded (codex: a native turn/steer
@@ -373,6 +447,10 @@ func (q *TurnQueue) Take() *Taken {
 	for len(q.queue) > 0 {
 		in := q.queue[0]
 		q.queue = q.queue[1:]
+		if q.persistAll && heldCancelPending(q.name, in.ClientMessageID) {
+			delete(q.recorded, in.ClientMessageID)
+			continue
+		}
 		if q.recorded[in.ClientMessageID] {
 			delete(q.recorded, in.ClientMessageID)
 			// Recorded either way: a restored entry may never have been taken before, and the
@@ -437,6 +515,51 @@ func (q *TurnQueue) SaveUnconfirmedStart(t *Taken, start *UnconfirmedStart) {
 	}
 }
 
+// CommitDurableStart changes the queued file into a receipt candidate in one
+// rename. A crash must leave either the queued input or its receipt candidate.
+func (q *TurnQueue) CommitDurableStart(t *Taken, start *UnconfirmedStart) bool {
+	if t == nil || t != q.head || t.phase != phaseTaken || !q.persistAll || !t.In.onDisk {
+		return false
+	}
+	if !replaceHeldStart(q.name, t.In, start) {
+		return false
+	}
+	t.phase = phaseCommitted
+	return true
+}
+
+func (q *TurnQueue) RefuseDurableStart(t *Taken, start *UnconfirmedStart) {
+	if t == q.head {
+		replaceHeldStart(q.name, t.In, start)
+	}
+}
+
+// RequeueDurableStart restores the ordinary spool state when no bytes could
+// have been written. Once the write begins, only receipt or refusal can do so.
+func (q *TurnQueue) RequeueDurableStart(t *Taken) (requeued, cancelled bool, err error) {
+	if t == nil {
+		return false, false, nil
+	}
+	if t != q.head {
+		return false, t.cancelled, nil
+	}
+	if q.stopPending {
+		// No bytes were written. A pending stop must cancel the saved
+		// receipt before it can become eligible for delivery again.
+		out := q.cancelInput(t.In, DropStopped)
+		q.Settle(t)
+		return false, out.canDequeue(), out.err
+	}
+	if t.In.onDisk && !heldExists(q.name, t.ID()) {
+		q.Settle(t)
+		return false, false, nil
+	}
+	if t.phase == phaseCommitted && !replaceHeldStart(q.name, t.In, nil) {
+		return false, false, ErrQueueStorage
+	}
+	return q.Requeue(t), false, nil
+}
+
 // RestoreUnconfirmedStart restores the interrupted handoff ahead of ordinary held inputs.
 func (q *TurnQueue) RestoreUnconfirmedStart() *UnconfirmedStart {
 	if q.head != nil {
@@ -444,7 +567,7 @@ func (q *TurnQueue) RestoreUnconfirmedStart() *UnconfirmedStart {
 	}
 	for _, hp := range loadHeld(q.name) {
 		// The same handle may have requeued this input before a second disconnect.
-		if hp.Unconfirmed != nil && !q.holds(hp.ID) {
+		if hp.Unconfirmed != nil && !hp.cancelPending() && !q.holds(hp.ID) {
 			q.head = &Taken{In: restoredInput(hp), phase: phaseCommitted}
 			return hp.Unconfirmed
 		}
@@ -474,19 +597,26 @@ func (q *TurnQueue) RetryUnconfirmedStart(t *Taken) bool {
 
 // DiscardUnconfirmedStart keeps the prompt available after an explicit stop abandons the retry.
 // If the stop also discarded other inputs, return a single notice in queue order.
-func (q *TurnQueue) DiscardUnconfirmedStart(t *Taken, discard *Discard) *Discard {
+func (q *TurnQueue) DiscardUnconfirmedStart(t *Taken, discard *Discard) (*Discard, error) {
 	if t == nil || t != q.head {
-		return discard
+		return discard, nil
+	}
+	out := q.cancelInput(t.In, DropDeliveryUnconfirmed)
+	if out.err != nil {
+		return discard, out.err
 	}
 	q.Settle(t)
-	if discard == nil {
-		return q.keepDiscard(DiscardUnconfirmed, []TurnInput{t.In})
+	if !out.removed {
+		return discard, nil
 	}
-	item := q.discardItem(t.In, DropDeliveryUnconfirmed)
+	item := itemOf(t.In, "")
+	if discard == nil {
+		return q.rememberDiscard(DiscardUnconfirmed, []QueueItem{item}), nil
+	}
 	discard.Reason = DiscardUnconfirmed
 	discard.Items = append([]QueueItem{item}, discard.Items...)
 	q.discards[len(q.discards)-1] = *discard
-	return discard
+	return discard, nil
 }
 
 // Received records that the runtime holds t. It returns true when a stop is pending for t: the
@@ -524,8 +654,12 @@ func (q *TurnQueue) Requeue(t *Taken) bool {
 		return false
 	}
 	q.queue = append([]TurnInput{t.In}, q.queue...)
-	if isHeld(t.In) && !t.In.onDisk {
-		q.queue[0].onDisk = putHeld(q.name, t.In) // Commit released it; it waits again
+	if (q.persistAll || isHeld(t.In)) && !t.In.onDisk {
+		if q.persistAll {
+			q.queue[0].onDisk = putDurableInput(q.name, t.In)
+		} else {
+			q.queue[0].onDisk = putHeld(q.name, t.In) // Commit released it; it waits again
+		}
 	}
 	if q.at == LedgerAtTake {
 		if q.recorded == nil {
@@ -549,20 +683,21 @@ func (q *TurnQueue) Interrupt(opts InterruptOpts, busy bool) InterruptOutcome {
 	var out InterruptOutcome
 	if !second {
 		out.Result.Stop = StopFirst
-		var stopped *TurnInput
-		if h := q.head; h != nil && h.phase == phaseTaken && !h.held {
-			in := h.In
-			stopped = &in
-		}
-		out.Head = q.stopHead(false)
-		if out.Head == HeadNone && !busy && len(q.queue) > 0 && q.queue[0].ClientMessageID != q.steering {
-			in := q.queue[0]
-			stopped = &in
+		h := q.head
+		switch {
+		case h != nil && h.phase == phaseTaken && !h.held:
+			if !q.cancelForStop(&out, h.In, DiscardFirstStop) {
+				return out
+			}
+			out.Head = q.stopHead(false)
+		case h == nil && !busy && len(q.queue) > 0 && q.queue[0].ClientMessageID != q.steering:
+			if !q.cancelForStop(&out, q.queue[0], DiscardFirstStop) {
+				return out
+			}
 			q.queue = q.queue[1:]
 			out.Head = HeadCancelled
-		}
-		if stopped != nil {
-			out.Result.Discard = q.keepDiscard(DiscardFirstStop, []TurnInput{*stopped})
+		default:
+			out.Head = q.stopHead(false)
 		}
 		q.episode = len(q.queue) > 0 || out.Head == HeadKept
 		return out
@@ -572,40 +707,50 @@ func (q *TurnQueue) Interrupt(opts InterruptOpts, busy bool) InterruptOutcome {
 	if opts.DiscardQueue {
 		out.Result.Stop, reason = StopDiscard, DiscardQueue
 	}
-	var items []TurnInput
+	var items []QueueItem
 	if h := q.head; h != nil && h.phase == phaseTaken {
-		items = append(items, h.In)
-	}
-	out.Head = q.stopHead(true)
-	var reserved []TurnInput
-	for _, in := range q.queue {
-		if in.ClientMessageID == q.steering {
-			reserved = []TurnInput{in}
-		} else {
-			items = append(items, in)
+		c := q.cancelInput(h.In, DropDiscarded)
+		out.noteCancellation(c)
+		if c.removed {
+			items = append(items, itemOf(h.In, ""))
 		}
 	}
-	q.queue = reserved
-	q.episode = false
-	if len(items) > 0 {
-		out.Result.Discard = q.keepDiscard(reason, items)
+	if !out.PauseQueue {
+		out.Head = q.stopHead(true)
 	}
+	kept := q.queue[:0]
+	for _, in := range q.queue {
+		if in.ClientMessageID == q.steering {
+			kept = append(kept, in)
+			continue
+		}
+		c := q.cancelInput(in, DropDiscarded)
+		out.noteCancellation(c)
+		if !c.canDequeue() {
+			kept = append(kept, in)
+		} else if c.removed {
+			items = append(items, itemOf(in, ""))
+		}
+	}
+	q.queue = kept
+	q.episode = false
+	out.Result.Discard = q.rememberDiscard(reason, items)
 	return out
 }
 
-// keepDiscard records a discard for return (decision 4), keeping the last maxDiscards. A held
-// input's file goes with it, so a restart does not bring back what the member discarded, and an
-// operator or scheduled prompt is reported as not run.
-func (q *TurnQueue) keepDiscard(reason string, ins []TurnInput) *Discard {
-	drop := DropDiscarded
-	if reason == DiscardFirstStop {
-		drop = DropStopped
-	} else if reason == DiscardUnconfirmed {
-		drop = DropDeliveryUnconfirmed
+func (q *TurnQueue) cancelForStop(out *InterruptOutcome, in TurnInput, reason string) bool {
+	c := q.cancelInput(in, DropStopped)
+	out.noteCancellation(c)
+	if c.removed {
+		out.Result.Discard = q.rememberDiscard(reason, []QueueItem{itemOf(in, "")})
 	}
-	items := make([]QueueItem, 0, len(ins))
-	for _, in := range ins {
-		items = append(items, q.discardItem(in, drop))
+	return c.canDequeue()
+}
+
+// rememberDiscard keeps the last maxDiscards notices for inputs already cancelled.
+func (q *TurnQueue) rememberDiscard(reason string, items []QueueItem) *Discard {
+	if len(items) == 0 {
+		return nil
 	}
 	d := Discard{ID: mintID("dsc_"), At: q.now().Format(time.RFC3339), Reason: reason, Items: items}
 	q.discards = append(q.discards, d)
@@ -615,19 +760,12 @@ func (q *TurnQueue) keepDiscard(reason string, ins []TurnInput) *Discard {
 	return &d
 }
 
-func (q *TurnQueue) discardItem(in TurnInput, reason string) QueueItem {
-	q.recordGone(in.ClientMessageID)
-	if q.releaseInput(in) {
-		dropQueued(q.name, in, reason)
-	}
-	return itemOf(in, "")
-}
-
 // recordGone marks a discarded or removed id as seen on LedgerAtTake, where Take never got to
 // record it. Without it a retry under the same ClientMessageID would run on copilot, cursor,
 // kiro and lcpp and be dropped on codex, opencode and muse; now it is dropped everywhere. What
 // the member puts back and sends again goes out under a new id.
 func (q *TurnQueue) recordGone(id string) {
+	delete(q.recorded, id)
 	if q.at == LedgerAtTake && q.ledger != nil {
 		q.ledger.SeenOrRecord(q.name, id)
 	}
@@ -643,6 +781,7 @@ func (q *TurnQueue) stopHead(second bool) HeadAction {
 	case h.held && !second:
 		return HeadKept
 	case h.phase == phaseTaken:
+		h.cancelled = true
 		q.head = nil
 		return HeadCancelled
 	case h.phase == phaseCommitted:
@@ -666,22 +805,35 @@ func (q *TurnQueue) Remove(id string) (QueueItem, error) {
 		if h.phase != phaseTaken {
 			return QueueItem{}, ErrAlreadyStarted
 		}
+		c := q.cancelInput(h.In, DropRemoved)
+		if !c.canDequeue() {
+			return QueueItem{}, c.err
+		}
+		h.cancelled = true
 		q.head = nil
 		q.dropQueued(id)
 		q.maybeEndEpisode()
-		q.recordGone(id)
-		if q.releaseInput(h.In) {
-			dropQueued(q.name, h.In, DropRemoved)
+		if c.err != nil {
+			return QueueItem{}, c.err
+		}
+		if !c.removed {
+			return QueueItem{}, ErrNotQueued
 		}
 		return itemOf(h.In, ""), nil
 	}
 	for _, in := range q.queue {
 		if in.ClientMessageID == id {
+			c := q.cancelInput(in, DropRemoved)
+			if !c.canDequeue() {
+				return QueueItem{}, c.err
+			}
 			q.dropQueued(id)
 			q.maybeEndEpisode()
-			q.recordGone(id)
-			if q.releaseInput(in) {
-				dropQueued(q.name, in, DropRemoved)
+			if c.err != nil {
+				return QueueItem{}, c.err
+			}
+			if !c.removed {
+				return QueueItem{}, ErrNotQueued
 			}
 			return itemOf(in, ""), nil
 		}

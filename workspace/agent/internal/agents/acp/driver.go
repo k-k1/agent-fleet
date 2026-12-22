@@ -876,7 +876,7 @@ func (h *Handle) Interrupt(opts agents.InterruptOpts) (agents.InterruptResult, e
 	// runs. h.running alone also covers the pump's tail after a taken entry was cancelled or
 	// removed, when the runtime has no turn.
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
-	return out.Result, h.stopLocked(out.Head)
+	return out.Result, errors.Join(out.Err, h.stopLocked(out.Head))
 }
 
 // stopLocked delivers a stop to the turn in flight per head, and releases h.mu. HeadNone needs

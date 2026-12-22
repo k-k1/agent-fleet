@@ -45,7 +45,11 @@ func checkRouteStatic(kind string, sel *routes.Selection) *agents.RouteRefusal {
 // execution method the session will run under (driver; "" is Terminal), then the adapter's
 // RouteChecker. An adapter without a checker has no live condition of its own.
 func checkRouteLive(ctx context.Context, kind string, sel *routes.Selection, model, driver string) *agents.RouteRefusal {
+	a, _ := RegisteredAgent(NormalizeKind(kind))
 	if sel == nil {
+		if _, required := a.(agents.ExplicitRouteRequired); required {
+			return &agents.RouteRefusal{Status: http.StatusBadRequest, Code: routes.CodePolicyRequired, Message: "Select a model route for " + kind}
+		}
 		return nil
 	}
 	if ref := checkRouteStatic(kind, sel); ref != nil {
@@ -54,7 +58,6 @@ func checkRouteLive(ctx context.Context, kind string, sel *routes.Selection, mod
 	if ref := checkRouteDriver(kind, sel, driver); ref != nil {
 		return ref
 	}
-	a, _ := RegisteredAgent(NormalizeKind(kind))
 	if rc, ok := a.(agents.RouteChecker); ok {
 		return rc.CheckRoute(ctx, *sel.Normalize(), model)
 	}
@@ -126,8 +129,16 @@ func (c *createRun) checkRoute() bool {
 	// Stored in the form the adapter binds to the connection instance it was just checked on.
 	if c.req.Route != nil {
 		if a, _ := RegisteredAgent(NormalizeKind(c.req.Kind)); a != nil {
-			if b, ok := a.(agents.RouteBinder); ok {
-				bound, ref := b.BindRoute(*c.req.Route.Normalize())
+			var bind func(agents.RouteSelection) (agents.RouteSelection, *agents.RouteRefusal)
+			if b, ok := a.(agents.RouteModelBinder); ok {
+				bind = func(sel agents.RouteSelection) (agents.RouteSelection, *agents.RouteRefusal) {
+					return b.BindModelRoute(c.r.Context(), sel, c.req.Model)
+				}
+			} else if b, ok := a.(agents.RouteBinder); ok {
+				bind = b.BindRoute
+			}
+			if bind != nil {
+				bound, ref := bind(*c.req.Route.Normalize())
 				if ref != nil && c.fromDefault {
 					ref = defaultRouteRefusal(c.req.Kind)
 				}
@@ -176,7 +187,8 @@ func (c *createRun) judgeDeferredDefault() bool {
 // the session's stored route selection checked again (static list and live checks). A selection
 // is persisted, so an adapter that has since stopped declaring the route, an Agent rolled back
 // to a version without it, or a connection that expired must stop the start with the reason,
-// never launch the session on its default route. A nil selection adds nothing. Used by every
+// never launch the session on its default route. A nil selection is refused for kinds that
+// require an explicit route. Used by every
 // start that relaunches a stored session: the start endpoints, a Managed input that resumes
 // the runtime, and an execution-method switch (before the old runtime is stopped).
 func startRefusalOf(m session.Meta) *SpawnRefusal {

@@ -33,6 +33,42 @@ func holdPolicy(t *testing.T, p Policy) *Store {
 	return s
 }
 
+func TestDispatchWaitsForConfirmationOfTheSamePolicyRevision(t *testing.T) {
+	s, now := testStore(t)
+	old := Active
+	Active = func() *Store { return s }
+	t.Cleanup(func() {
+		WaitListeners()
+		Active = old
+	})
+	policy := Policy{Revision: 1, Restricted: true, Allowed: []string{"gemini-api"}}
+	if _, err := s.Accept(policy); err != nil {
+		t.Fatal(err)
+	}
+	WaitListeners()
+	*now = now.Add(FreshnessLimit + time.Second)
+	opened := s.WhenGateOpens()
+	if opened == nil {
+		t.Fatal("stale policy allowed new work")
+	}
+	wrote := false
+	write := func() error { wrote = true; return nil }
+	if err := Dispatch(t.Context(), "gemini-api", write); !errors.Is(err, ErrUnconfirmed) || wrote {
+		t.Fatalf("dispatch with stale policy: wrote=%v err=%v", wrote, err)
+	}
+	if changed, err := s.Accept(policy); changed || err != nil {
+		t.Fatalf("same revision confirmation: changed=%v err=%v", changed, err)
+	}
+	select {
+	case <-opened:
+	default:
+		t.Fatal("same revision confirmation did not wake the dispatcher")
+	}
+	if err := Dispatch(t.Context(), "gemini-api", write); err != nil || !wrote {
+		t.Fatalf("dispatch with confirmed policy: wrote=%v err=%v", wrote, err)
+	}
+}
+
 // The listener cancels a tracked call, with ErrCancelled as the cause, exactly when the policy held
 // restricts and does not allow its route, an unnamed route counting as not allowed. A policy that
 // restricts nothing cancels nothing, and a call that is done is no longer tracked.

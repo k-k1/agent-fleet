@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // signInSteps are the token-storing steps of the agent sign-in flows, each audited as
@@ -14,6 +15,7 @@ var signInSteps = map[string]string{
 	"POST /api/connections/claude/complete":     "connection.claude.signin",
 	"POST /api/connections/codex/device/poll":   "connection.codex.signin",
 	"POST /api/connections/cursor/poll":         "connection.cursor.signin",
+	"POST /api/connections/pi/complete":         "connection.pi.signin",
 	"POST /api/connections/grok/poll":           "connection.grok.signin",
 	"POST /api/connections/kiro/poll":           "connection.kiro.signin",
 	"POST /api/connections/muse/poll":           "connection.muse.signin",
@@ -52,7 +54,7 @@ func TestSignInStepsAuditOnlyWhenStored(t *testing.T) {
 			}
 		}
 	}
-	stored := probeRelaysWith(t, only, agentPaths(`{"connected":true,"stored":true}`))
+	stored := probeRelaysWith(t, only, agentPaths(`{"connected":true,"stored":true,"audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`))
 	if len(stored) != len(signInSteps) {
 		t.Fatalf("probed %d sign-in steps, want %d", len(stored), len(signInSteps))
 	}
@@ -60,6 +62,34 @@ func TestSignInStepsAuditOnlyWhenStored(t *testing.T) {
 		if len(p.audits) != 1 || p.audits[0] != signInSteps[p.route] {
 			t.Errorf("%s stored: audits %v, want [%s]", p.route, p.audits, signInSteps[p.route])
 		}
+	}
+}
+
+func TestPiSigninRelayWaitsForAgentCallbackBudget(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		want time.Duration
+	}{
+		{"/api/connections/pi/complete", 45 * time.Second},
+		{"/api/connections/pi/cancel", 0},
+		{"/api/mcp-elicitations/answer", detachedAnswerBudget},
+	} {
+		r := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		relay, _ := relayFor(r)
+		if relay.detachedBudget() != tc.want || auditKeepsAnswer(r) != (tc.want > 0) {
+			t.Errorf("%s: detached budget %v, want %v", tc.path, relay.detachedBudget(), tc.want)
+		}
+	}
+}
+
+func TestPiSigninAuditDeduplicatesCompletionReceipt(t *testing.T) {
+	const relay = "POST /api/connections/pi/complete"
+	response := `{"connected":false,"stored":true,"audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`
+	probes := probeRelaysRepeated(t, func(route string) bool { return route == relay },
+		map[string]string{"POST /connections/pi/complete": response}, 2)
+	if len(probes) != 1 || len(probes[0].hits) != 2 || len(probes[0].audits) != 1 ||
+		probes[0].audits[0] != "connection.pi.signin" {
+		t.Fatalf("two sign-in receipts should record one audit event: %+v", probes)
 	}
 }
 
@@ -71,6 +101,7 @@ func TestCredentialWriteTargets(t *testing.T) {
 		method, pattern, path string
 		wantAction, wantTgt   string
 	}{
+		{"DELETE", "/api/connections/pi", "/api/connections/pi", "connection.pi.delete", ""},
 		{"PUT", "/api/connections/git/{host}", "/api/connections/git/github.com", "connection.git.save", "github.com"},
 		{"PUT", "/api/connections/git/{host}", "/api/connections/git/ghe.example.com:8443", "connection.git.save", "ghe.example.com:8443"},
 		{"DELETE", "/api/connections/git/{host}", "/api/connections/git/bitbucket.org", "connection.git.delete", "bitbucket.org"},

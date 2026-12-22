@@ -1,4 +1,5 @@
 import { buildImagePrompt, quoteImagePaths, withoutClaudeInvisible } from "../../../lib/pastedImages.ts";
+import type { QueueItem } from "../../../core/api/client.ts";
 import { echoLanded } from "../pendingEcho.ts";
 import { actionable, injectionSource, inQueueOrder, restorable, type queueEntries } from "../stopQueue.ts";
 import { coalesceUserActions, groupTurns, isNoise, stripStudioSignal } from "../transcript/model.ts";
@@ -24,6 +25,19 @@ function sameQueuedPrompt(queued: string, echo: string, cleansInvisible = false)
   const qc = withoutClaudeInvisible(q).trim();
   const ec = withoutClaudeInvisible(e).trim();
   return qc === ec || qc === quoteImagePaths(ec);
+}
+
+function queueTurn(item: QueueItem): Pick<Turn, "queueId" | "queueActionable" | "queueRestorable" | "queueSteerTurnId" | "queueSteerState" | "queueReason"> {
+  const state = item.state;
+  const parked = state === "unconfirmed" || state === "declined";
+  return {
+    queueId: item.id,
+    queueActionable: state === "cancel_pending" || parked || actionable(item),
+    queueRestorable: restorable(item),
+    queueSteerTurnId: item.steerTurnId,
+    queueSteerState: parked || state === "steering" ? state : undefined,
+    queueReason: item.reason,
+  };
 }
 
 // claude writes one logical response as several assistant events (text split by
@@ -66,30 +80,17 @@ export function groupWithQueue(
         pending: true,
         queued: !!q,
         resend: e.resend && { id: e.id, sending: e.resend.sending },
-        ...(q?.item
-          ? { queueId: q.item.id, queueActionable: actionable(q.item), queueRestorable: restorable(q.item) }
-          : {}),
+        ...(q?.item ? queueTurn(q.item) : {}),
       };
       return { turn, entry: q };
     });
   const queuedRows = queuedLeft.map((q, i) => {
-    const state = q.item?.state;
-    const parked = state === "unconfirmed" || state === "declined";
     const turn: Turn = {
       role: "user",
       text: q.text,
       idx: 2e9 + i,
       queued: true,
-      ...(q.item
-        ? {
-            queueId: q.item.id,
-            queueActionable: parked || actionable(q.item),
-            queueRestorable: restorable(q.item),
-            queueSteerTurnId: q.item.steerTurnId,
-            queueSteerState: parked || state === "steering" ? state : undefined,
-            ...injectionSource(q.item),
-          }
-        : {}),
+      ...(q.item ? { ...queueTurn(q.item), ...injectionSource(q.item) } : {}),
     };
     return { turn, entry: q };
   });

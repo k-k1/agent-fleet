@@ -310,6 +310,15 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   -> POST /memos {"from":"slot01","memo":{"kind":"muse"}}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+## add_memo kind=pi {"kind":"pi"}
+[assistant-read assistant-read-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはメモの追加を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+[assistant-write assistant-write-nobrowser]
+  -> POST /memos {"from":"","memo":{"kind":"pi"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
+  -> POST /memos {"from":"slot01","memo":{"kind":"pi"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## add_memo kind=shell {"kind":"shell"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはメモの追加を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -724,6 +733,11 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=muse {"kind":"muse"}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+## branch_name kind=pi {"kind":"pi"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
@@ -1166,6 +1180,17 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: create_session","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-spawn session-all session-all-write]
   -> POST /sessions {"branch":"","dir":"","driver":"","effort":"","idempotency_key":"cs_8b2221e55d86d14785f1080396d6370f80271538fc414c0b1e015a304608e30b","initial_prompt":"","kind":"muse","model":"","new_branch":"","origin":"session","origin_conv":"","origin_session":"slot01","report_to":"","subdir":"","title":"","worktree":true}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"warning\":\"This child was started with no task (initial_prompt was empty), so it will sit idle until it is sent one. Send it its instructions now with send_to_peer_session.\"}","type":"text"}],"resultType":"complete"}}
+## create_session kind=pi {"kind":"pi"}
+[assistant-read assistant-read-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはセッションの作成を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+[assistant-write assistant-write-nobrowser]
+  -> POST /sessions {"branch":"","dir":"","driver":"","effort":"","idempotency_key":"cs_af77aeaf242ab988eb03e1aa0c30300ab4a297bbf5c95e0ee49ca969e2a2965e","initial_prompt":"","kind":"pi","model":"","new_branch":"","origin":"operator","origin_conv":"conv1","origin_session":"","report_to":"conv1","subdir":"","title":"","worktree":false}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: create_session","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-spawn session-all session-all-write]
+  -> POST /sessions {"branch":"","dir":"","driver":"","effort":"","idempotency_key":"cs_bc123aff6de57da5c6e2edaed8975697a76e00cf8b583f8a675580a0109c0a7f","initial_prompt":"","kind":"pi","model":"","new_branch":"","origin":"session","origin_conv":"","origin_session":"slot01","report_to":"","subdir":"","title":"","worktree":true}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"warning\":\"This child was started with no task (initial_prompt was empty), so it will sit idle until it is sent one. Send it its instructions now with send_to_peer_session.\"}","type":"text"}],"resultType":"complete"}}
 ## create_session kind=shell {"kind":"shell"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
@@ -2289,14 +2314,14 @@
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode / pi のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_models empty {}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode / pi のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_models unknown {"zz_unknown":1}
@@ -2316,18 +2341,28 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"kind\" for list_models: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
-## list_models full {"kind":"v"}
+## list_models badtype-route {"route":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags session-spawn session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"route\" for list_models: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
+## list_models badtype-route_connection {"route_connection":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags session-spawn session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"route_connection\" for list_models: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
+## list_models full {"kind":"v","route":"v","route_connection":"v"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode / pi のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_models kind= {"kind":""}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode / pi のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_models kind=claude {"kind":"claude"}
@@ -2410,32 +2445,40 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
+## list_models kind=pi {"kind":"pi"}
+[assistant-read assistant-read-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+[assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
+  -> GET /agents/pi/models
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_models kind=shell {"kind":"shell"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode / pi のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_models kind=ssm {"kind":"ssm"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode / pi のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_models kind=Codex {"kind":"Codex"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode / pi のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_models kind=nope {"kind":"nope"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"kind には claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode / pi のいずれかを指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
 ## list_my_sessions absent
@@ -3026,6 +3069,14 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   -> POST /agents/memory/entries {"body":"","description":"","kind":"muse","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
+## memory_save kind=pi {"kind":"pi"}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-memory session-all session-all-write]
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"pi","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=shell {"kind":"shell"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3869,6 +3920,13 @@
 [session-search session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"pass query to search, or session and idx to read around a hit","type":"text"}],"isError":true,"resultType":"complete"}}
 ## search_sessions kind=muse {"kind":"muse"}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"past-session search is not enabled for this session (Settings \u003e Sessions)","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-spawn session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: search_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-search session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"pass query to search, or session and idx to read around a hit","type":"text"}],"isError":true,"resultType":"complete"}}
+## search_sessions kind=pi {"kind":"pi"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"past-session search is not enabled for this session (Settings \u003e Sessions)","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-spawn session-imagegen session-studio session-queue-run]

@@ -124,6 +124,27 @@ func (c *Call) Done() {
 // Cancelled reports whether ctx was cancelled by the credential policy.
 func Cancelled(ctx context.Context) bool { return errors.Is(context.Cause(ctx), ErrCancelled) }
 
+// Dispatch checks admission against the held policy and may serialize a bounded write.
+// The write cannot wait for a remote reply or call back into the policy store.
+func Dispatch(ctx context.Context, route string, write func() error) error {
+	s := Active()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	if err := s.gateLocked(); err != nil {
+		return err
+	}
+	if s.h.Held && !s.h.Policy.Allows(route) {
+		return ErrCancelled
+	}
+	if write == nil {
+		return nil
+	}
+	return write()
+}
+
 // cancelForbiddenIn is the tracked calls' policy listener for store s (notify): it reads the policy
 // s holds and judges every tracked call by it, as one step against registrations (judgeMu).
 func cancelForbiddenIn(s *Store) {

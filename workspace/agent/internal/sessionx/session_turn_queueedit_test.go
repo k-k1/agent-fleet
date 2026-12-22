@@ -55,3 +55,29 @@ func TestQueueEditDoesNotResumeAStoppedRuntime(t *testing.T) {
 		t.Fatalf("live dismiss: body = %s, ids = %v, resumes = %d", rec.Body.String(), h.dismissIDs, h.resumeCalls)
 	}
 }
+
+func TestQueueEditRemovesStoredPiInputWhileStopped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const name = "qe-pi"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindPi, Driver: session.DriverManaged})
+	q := agents.NewTurnQueue(name, nil, agents.LedgerAtTake)
+	q.PersistAllInputs()
+	q.Accept(agents.TurnInput{
+		Prompt: "pending while stopped", ClientMessageID: "cm_pi", Origin: agents.Origin{Kind: agents.OriginMember},
+	})
+	m, _ := session.ReadMeta(name)
+	td, _ := AgentOf(m.Kind).Transcript(m)
+	if !td.DurableQueue || len(td.QueuedItems) != 1 {
+		t.Fatalf("stopped transcript did not expose the saved input: %+v", td)
+	}
+	rec := postTurn(t, name, `{"op":"remove","id":"cm_pi"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "pending while stopped") {
+		t.Fatalf("remove: status=%d, body=%s", rec.Code, rec.Body.String())
+	}
+	if agents.HeldCount(name) != 0 || agents.ManagedChildRunning(name) {
+		t.Fatal("removing the input kept its spool file or started Pi")
+	}
+	if !agents.NewMsgLedger("pi-msgledger").Seen(name, "cm_pi") {
+		t.Fatal("the stopped input can still be submitted with its cancelled ID")
+	}
+}

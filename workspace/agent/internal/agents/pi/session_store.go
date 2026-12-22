@@ -1,0 +1,287 @@
+package pi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
+)
+
+const stateDir = "pi-sessions"
+
+// The route cannot change within a native conversation. Record it from the
+// child that passed startup, so history still has evidence after a key is replaced.
+type storedConversation struct {
+	Identity  conversation          `json:"identity"`
+	Route     agents.RouteSelection `json:"route"`
+	Model     string                `json:"model"`
+	Persisted bool                  `json:"persisted,omitempty"`
+}
+
+type sessionStore struct{ dir string }
+
+func openStore(m session.Meta) sessionStore {
+	dir, _ := slotDir(session.UUID(m.Dir, m.Name))
+	return sessionStore{dir}
+}
+
+func slotDir(sid string) (string, bool) {
+	if !filepath.IsLocal(sid) || filepath.Base(sid) != sid || sid == "." {
+		return "", false
+	}
+	return filepath.Join(paths.AgentStateDir(), stateDir, sid), true
+}
+
+func (s sessionStore) load() (storedConversation, error) {
+	var record storedConversation
+	raw, err := os.ReadFile(filepath.Join(s.dir, "conversation.json"))
+	if err != nil {
+		return record, err
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return record, fmt.Errorf("read pi conversation reference: %w", err)
+	}
+	provider, _ := storedPiProvider(record.Route.Route)
+	if !validConversation(record.Identity) || provider == "" || record.Route.Connection == "" ||
+		!strings.HasPrefix(record.Model, provider+"/") {
+		return storedConversation{}, errors.New("invalid stored pi conversation")
+	}
+	return record, nil
+}
+
+func storedPiProvider(route string) (provider, billing string) {
+	if route == routes.RouteChatGPTSubscription {
+		return "openai", usagex.BillingUnknown
+	}
+	provider, _ = memberAPIRoute(route).provider()
+	return provider, usagex.BillingMetered
+}
+
+func (s sessionStore) save(record storedConversation) error {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return agents.WriteFileAtomic(filepath.Join(s.dir, "conversation.json"), raw, 0600)
+}
+
+func (s sessionStore) markPersisted() error {
+	record, err := s.load()
+	if err != nil || record.Persisted {
+		return err
+	}
+	file, err := s.openNative(record.Identity)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	var header sessionUsageLine
+	if err := json.NewDecoder(file).Decode(&header); err != nil {
+		return err
+	}
+	if header.Type != "session" || header.ID != record.Identity.ID {
+		return errors.New("pi conversation file belongs to another session")
+	}
+	record.Persisted = true
+	return s.save(record)
+}
+
+func (s sessionStore) historyOffset(identity conversation) (int64, error) {
+	record, err := s.load()
+	if err != nil {
+		return 0, err
+	}
+	if record.Identity != identity {
+		return 0, errors.New("pi conversation identity changed")
+	}
+	f, err := s.openNative(identity)
+	if errors.Is(err, os.ErrNotExist) && !record.Persisted {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}
+
+// received uses the first user row appended after dispatch. Pi does not
+// persist the RPC ID, so a changed identity or unreadable suffix is no proof.
+func (s sessionStore) received(prompt string, start agents.UnconfirmedStart) bool {
+	record, err := s.load()
+	if err != nil || record.Identity.ID != start.SessionID || start.HistoryOffset < 0 {
+		return false
+	}
+	f, err := s.openNative(record.Identity)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var header sessionUsageLine
+	if err := json.NewDecoder(f).Decode(&header); err != nil || header.Type != "session" || header.ID != start.SessionID {
+		return false
+	}
+	if start.HistoryOffset > 0 {
+		var boundary [1]byte
+		if _, err := f.ReadAt(boundary[:], start.HistoryOffset-1); err != nil || boundary[0] != '\n' {
+			return false
+		}
+	}
+	if _, err := f.Seek(start.HistoryOffset, io.SeekStart); err != nil {
+		return false
+	}
+	match := errors.New("pi recorded the input")
+	mismatch := errors.New("the next pi user input differs")
+	corrupt := false
+	err = scanSession(f, func(_ int, entry sessionUsageLine) error {
+		if entry.Type == "message" && entry.Message.Role == "user" {
+			text, _ := readContent(entry.Message.Content)
+			if text == prompt {
+				return match
+			}
+			return mismatch
+		}
+		return nil
+	}, func(int) { corrupt = true })
+	return err == match && !corrupt
+}
+
+func (s sessionStore) readTurns(accounting bool) (agents.TranscriptData, error) {
+	record, err := s.load()
+	if err != nil {
+		return agents.TranscriptData{}, err
+	}
+	file, err := s.openNative(record.Identity)
+	if err != nil {
+		if record.Persisted && errors.Is(err, os.ErrNotExist) {
+			return agents.TranscriptData{}, errors.New("pi conversation file is missing")
+		}
+		return agents.TranscriptData{}, err
+	}
+	defer file.Close()
+	turns, err := readTurns(file, record, accounting)
+	return agents.TranscriptData{Turns: turns, Path: filepath.Join(s.dir, record.Identity.File)}, err
+}
+
+func (s sessionStore) openNative(identity conversation) (*os.File, error) {
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(identity.File)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("pi conversation is not a regular file")
+	}
+	return root.Open(identity.File)
+}
+
+func readTurns(r io.Reader, record storedConversation, accounting bool) ([]transcript.Turn, error) {
+	var turns []transcript.Turn
+	header := false
+	provider, billing := storedPiProvider(record.Route.Route)
+	err := scanSession(r, func(index int, entry sessionUsageLine) error {
+		if !header {
+			if index != 1 || entry.Type != "session" || entry.ID != record.Identity.ID {
+				return errors.New("pi conversation file belongs to another session")
+			}
+			header = true
+			return nil
+		}
+		role := entry.Message.Role
+		u, metered := entry.billableUsage()
+		message := entry.Type == "message" && (role == "user" || role == "assistant")
+		if !message && (!accounting || !metered) {
+			return nil
+		}
+		if accounting && role == "assistant" && !metered {
+			return nil
+		}
+		if !message {
+			role = "assistant"
+		}
+		turn := transcript.Turn{Role: role, Idx: index, TS: entry.Timestamp, AnchorID: entry.ID}
+		if message {
+			turn.Text, turn.Parts = readContent(entry.Message.Content)
+			if entry.Message.StopReason == "error" {
+				turn.Parts = append(turn.Parts, transcript.Part{Kind: "error", Text: "Pi reported a provider error"})
+			}
+		}
+		if metered {
+			if accounting {
+				turn.UsageKey = record.Identity.ID + "/" + entry.ID
+			}
+			turn.Model = u.Model
+			turn.InTok, turn.OutTok = u.Usage.Input, u.Usage.Output
+			turn.CacheRead, turn.CacheCreate = u.Usage.CacheRead, u.Usage.CacheWrite
+			if billing == usagex.BillingMetered {
+				turn.CostUSD = u.Usage.Cost.Total
+			}
+			if record.Route.Connection != "" && provider != "" && (u.Provider == "" || u.Provider == provider) {
+				turn.Route, turn.Connection = record.Route.Route, record.Route.Connection
+				turn.Billing = billing
+			}
+		}
+		turns = append(turns, turn)
+		if accounting && metered {
+			// Pi persists each billed call once. Close its accounting group
+			// so the fold records its full input and cache, including the
+			// last call of a settled turn, without changing the prompt's trigger.
+			turns = append(turns, transcript.Turn{Role: "user", Compact: true})
+		}
+		return nil
+	}, func(index int) {
+		if header && !accounting {
+			turns = append(turns, transcript.Turn{
+				Role: "assistant", Idx: index,
+				Parts: []transcript.Part{{Kind: "error", Text: "Skipped a damaged Pi history record"}},
+			})
+		}
+	})
+	if err == nil && !header {
+		err = io.ErrUnexpectedEOF
+	}
+	return turns, err
+}
+
+func readContent(raw json.RawMessage) (string, []transcript.Part) {
+	var text string
+	if json.Unmarshal(raw, &text) == nil && text != "" {
+		return text, []transcript.Part{{Kind: "text", Text: text}}
+	}
+	var blocks []struct{ Type, Text, Thinking string }
+	_ = json.Unmarshal(raw, &blocks)
+	var combined strings.Builder
+	var parts []transcript.Part
+	for _, b := range blocks {
+		switch b.Type {
+		case "text":
+			if b.Text != "" {
+				combined.WriteString(b.Text)
+				parts = append(parts, transcript.Part{Kind: "text", Text: b.Text})
+			}
+		case "thinking":
+			if b.Thinking != "" {
+				parts = append(parts, transcript.Part{Kind: "thinking", Text: b.Thinking})
+			}
+		}
+	}
+	return combined.String(), parts
+}

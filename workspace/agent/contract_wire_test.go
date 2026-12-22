@@ -397,7 +397,7 @@ func agentContractFamilies() []contractFamily {
 			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
 			tsName:  "Turn",
 			tsKeys: keySet("role", "text", "ts", "endTs", "idx", "anchorId", "pending", "resend",
-				"queued", "queueId", "queueActionable", "queueRestorable", "queueSteerTurnId", "queueSteerState", "source", "peerFrom",
+				"queued", "queueId", "queueActionable", "queueRestorable", "queueSteerTurnId", "queueSteerState", "queueReason", "source", "peerFrom",
 				"parts", "sidechain", "compact", "bash", "cmd", "model", "effort", "ctxWindow",
 				"branch", "cwd", "inTok", "outTok", "cacheRead", "cacheCreate"),
 			tsOnly: map[string]string{
@@ -415,6 +415,7 @@ func agentContractFamilies() []contractFamily {
 				"queueRestorable":  "likewise.",
 				"queueSteerTurnId": "the Console builds it from messages.queuedItems for a queued report offering native steering",
 				"queueSteerState":  "the Console derives it from messages.queuedItems to show a steer in flight or awaiting confirmation",
+				"queueReason":      "the Console derives it from messages.queuedItems to explain a blocked queued input",
 			},
 			goOnly: map[string]string{},
 		},

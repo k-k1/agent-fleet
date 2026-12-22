@@ -1,0 +1,865 @@
+package pi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
+)
+
+func managedPiFixture(t *testing.T) (driver, session.Meta) {
+	t.Helper()
+	return memberAPIFixture(t, geminiAPI)
+}
+
+func memberAPIFixture(t *testing.T, route memberAPIRoute) (driver, session.Meta) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	p, ok := apiPreviewFor(string(route))
+	if !ok {
+		t.Fatal("route has no Pi preview")
+	}
+	t.Setenv(p.flag, "1")
+	_, variable := route.provider()
+	if _, err := os.Stat("/usr/bin/python3"); err != nil {
+		t.Skip("Python 3 is required for the stdio fixture")
+	}
+	data, err := secrets.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data.Opencode = map[string]string{variable: string(route) + "-test-fixture"}
+	if err := data.Save(); err != nil {
+		t.Fatal(err)
+	}
+	m := session.Meta{Name: "pi-test", Dir: t.TempDir(), Kind: session.KindPi, Driver: session.DriverManaged, Model: p.model}
+	bound, refusal := (agentImpl{}).BindRoute(agents.RouteSelection{Route: string(route)})
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	m.Route = &bound
+	bin := filepath.Join(t.TempDir(), "pi-fixture")
+	if err := os.WriteFile(bin, []byte(piDriverFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d := driver{bin: bin}
+	t.Cleanup(func() { dropHandle(m.Name) })
+	return d, m
+}
+
+func waitForPiTurn(t *testing.T, h agents.ThreadHandle, want agents.TurnState) {
+	t.Helper()
+	timeout := time.NewTimer(6 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case event := <-h.Events():
+			switch event.TurnState {
+			case agents.TurnCompleted, agents.TurnFailed, agents.TurnAborted, agents.TurnCancelled, agents.TurnUnknown:
+				if event.TurnState != want {
+					t.Fatalf("turn ended as %s, want %s", event.TurnState, want)
+				}
+				return
+			}
+		case <-timeout.C:
+			t.Fatal("Pi turn did not settle")
+		}
+	}
+}
+
+func TestManagedPiMemberAPITurnAndResume(t *testing.T) {
+	for _, route := range []memberAPIRoute{geminiAPI, openAIAPI} {
+		t.Run(string(route), func(t *testing.T) { testManagedPiMemberAPITurnAndResume(t, route) })
+	}
+}
+
+func testManagedPiMemberAPITurnAndResume(t *testing.T, route memberAPIRoute) {
+	t.Helper()
+	d, m := memberAPIFixture(t, route)
+	if route == openAIAPI {
+		if err := os.MkdirAll(loginRoot(), 0700); err != nil {
+			t.Fatal(err)
+		}
+		const registered = `{"openai":{"type":"oauth","clientId":"fixture-registration","access":"fixture-access","refresh":"fixture-refresh","expires":1,"scopes":["chatgpt.tokens.use.direct"]}}`
+		if err := os.WriteFile(filepath.Join(loginRoot(), "auth.json"), []byte(registered), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := func(message string) {
+		t.Helper()
+		h, err := d.Resume(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Send(agents.TurnInput{Prompt: message}); err != nil {
+			t.Fatal(err)
+		}
+		waitForPiTurn(t, h, agents.TurnCompleted)
+	}
+	turn("first message")
+	first, err := openStore(m).load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropHandle(m.Name)
+	turn("second message")
+	after, err := openStore(m).load()
+	if err != nil || first != after {
+		t.Fatalf("conversation reference changed after resume: %+v, %v", after, err)
+	}
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 4 || history.Turns[1].Text != "fixture reply" ||
+		history.Turns[2].Text != "second message" {
+		t.Fatalf("unexpected resumed history: %+v", history.Turns)
+	}
+	usage := (agentImpl{}).UsageTurns(m)
+	if len(usage) != 6 || usage[1].Route != m.Route.Route ||
+		usage[1].Connection != m.Route.Connection || usage[1].OutTok != 3 {
+		t.Fatalf("incorrect usage for the bound API route: %+v", usage)
+	}
+	dropHandle(m.Name)
+	data, err := secrets.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, variable := route.provider()
+	delete(data.Opencode, variable)
+	if err := data.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Resume(m); err == nil {
+		t.Fatal("Pi resumed the API conversation without its key")
+	}
+	if _, ref := (agentImpl{}).BindRoute(agents.RouteSelection{Route: string(route)}); ref == nil {
+		t.Fatal("Pi bound a fresh session without the selected API key")
+	}
+	data.Opencode[variable] = "replacement-fixture"
+	if err := data.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Resume(m); err == nil {
+		t.Fatal("a replacement key resumed the old conversation")
+	}
+	if got := (agentImpl{}).UsageTurns(m); len(got) != 6 || got[1].Connection != m.Route.Connection {
+		t.Fatal("a replacement key changed recorded usage")
+	}
+}
+
+func TestFirstPiPromptRefusalLeavesSessionResumable(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "refuse before writing"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnFailed)
+	dropHandle(m.Name)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryDeclined {
+		t.Fatalf("the refusal did not preserve the prompt: %+v", history.QueuedItems)
+	}
+	h, err = d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "new message"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+}
+
+func TestPiCancellationBeforeWriteKeepsPendingPrompt(t *testing.T) {
+	d, m := managedPiFixture(t)
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.mu.Lock()
+	h.q.Accept(agents.TurnInput{Prompt: "cancel before dispatch", Origin: agents.Origin{Kind: agents.OriginMember}})
+	head, child, settled := h.q.Take(), h.child, h.settled
+	h.mu.Unlock()
+	if head == nil {
+		t.Fatal("fixture did not take the queued input")
+	}
+	lease, err := lifegate.Enter(t.Context(), m.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if h.run(ctx, child, settled, lease, head) {
+		t.Fatal("cancelled pump advanced")
+	}
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 0 || len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryQueued {
+		t.Fatalf("unsent prompt was consumed or labelled uncertain: %+v", history)
+	}
+	dropHandle(m.Name)
+	pending, _ := (agentImpl{}).Transcript(m)
+	if !pending.DurableQueue || len(pending.QueuedItems) != 1 {
+		t.Fatalf("stopped queue = %+v", pending)
+	}
+	if _, err := d.RemoveDurableInput(m, pending.QueuedItems[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lifecycle.Get(m.Name); ok || agents.ManagedChildRunning(m.Name) {
+		t.Fatal("removing a stopped session's input started a child")
+	}
+}
+
+func TestPiDispatchSerializesTheKeyUpdateWithThePipeWrite(t *testing.T) {
+	d, m := managedPiFixture(t)
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.mu.Lock()
+	h.q.Accept(agents.TurnInput{Prompt: "dispatch fixture", Origin: agents.Origin{Kind: agents.OriginMember}})
+	head, child := h.q.Take(), h.child
+	h.mu.Unlock()
+	if head == nil {
+		t.Fatal("fixture did not take the queued input")
+	}
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	attempt := promptAttempt{start: agents.UnconfirmedStart{SessionID: child.conversation.ID, CommandID: head.ID()}}
+	go func() {
+		finished <- h.dispatch(t.Context(), child, head, &attempt, func() (bool, error) {
+			close(entered)
+			<-release
+			return true, nil
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-finished:
+		t.Fatalf("could not reach the pipe boundary: %v", err)
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("dispatch did not reach the pipe boundary")
+	}
+	wait, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	changed := false
+	err = secrets.UpdateContext(wait, func(data *secrets.Data) error {
+		changed = true
+		data.Opencode["GEMINI_API_KEY"] = "gemini-replacement-fixture"
+		return nil
+	})
+	cancel()
+	close(release)
+	writeErr := <-finished
+	if changed || err == nil || writeErr != nil || !attempt.attempted {
+		t.Fatalf("key update overlapped the pipe write: changed=%v update=%v dispatch=%v", changed, err, writeErr)
+	}
+}
+
+func TestPiPolicyChangeAfterSavingAnInputPreventsTheWrite(t *testing.T) {
+	d, m := managedPiFixture(t)
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.mu.Lock()
+	h.q.Accept(agents.TurnInput{Prompt: "held until allowed", Origin: agents.Origin{Kind: agents.OriginMember}})
+	head, child := h.q.Take(), h.child
+	h.mu.Unlock()
+	if head == nil {
+		t.Fatal("fixture did not take the queued input")
+	}
+
+	store := routepolicy.Open(filepath.Join(t.TempDir(), "policy.json"), "")
+	routepolicy.WaitListeners()
+	old := routepolicy.Active
+	t.Cleanup(func() {
+		routepolicy.WaitListeners()
+		routepolicy.Active = old
+	})
+	routepolicy.Active = func() *routepolicy.Store {
+		items := agents.DurableQueueItems(m.Name)
+		if len(items) != 1 || items[0].State != agents.EntryUnconfirmed {
+			t.Fatalf("policy was checked before the durable handoff: %+v", items)
+		}
+		if _, err := store.Accept(routepolicy.Policy{Revision: 1, Restricted: true}); err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	attempt := promptAttempt{start: agents.UnconfirmedStart{SessionID: child.conversation.ID, CommandID: head.ID()}}
+	err = h.dispatch(t.Context(), child, head, &attempt, func() (bool, error) {
+		t.Error("Pi pipe was written after the route was forbidden")
+		return true, nil
+	})
+	if !errors.Is(err, routepolicy.ErrCancelled) || attempt.attempted {
+		t.Fatalf("dispatch = %v, attempted=%v", err, attempt.attempted)
+	}
+	h.mu.Lock()
+	requeued, cancelled, requeueErr := h.q.RequeueDurableStart(head)
+	h.mu.Unlock()
+	if items := agents.DurableQueueItems(m.Name); requeueErr != nil || !requeued || cancelled || len(items) != 1 || items[0].State != agents.EntryQueued {
+		t.Fatalf("unwritten input was not preserved: %+v", items)
+	}
+}
+
+func TestPiKeepsQueuedInputUntilItsPolicyIsConfirmed(t *testing.T) {
+	d, m := managedPiFixture(t)
+	pending := agents.NewTurnQueue(m.Name, ledger, agents.LedgerAtTake)
+	pending.PersistAllInputs()
+	pending.Accept(agents.TurnInput{Prompt: "wait for policy confirmation", Origin: agents.Origin{Kind: agents.OriginMember}})
+	store := routepolicy.Open(filepath.Join(t.TempDir(), "policy.json"), "")
+	policy := routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}}
+	issued := time.Now().Add(-routepolicy.FreshnessLimit - time.Minute)
+	if _, err := store.Seed(policy, issued.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	routepolicy.WaitListeners()
+	old := routepolicy.Active
+	checked := make(chan struct{})
+	var once sync.Once
+	routepolicy.Active = func() *routepolicy.Store {
+		once.Do(func() { close(checked) })
+		return store
+	}
+	t.Cleanup(func() {
+		routepolicy.WaitListeners()
+		routepolicy.Active = old
+	})
+
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-checked:
+	case <-time.After(6 * time.Second):
+		t.Fatal("Pi did not check policy confirmation for the restored input")
+	}
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 0 || len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryQueued {
+		t.Fatalf("stale policy consumed the unsent input: %+v", history)
+	}
+
+	if _, err := store.Accept(policy); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+}
+
+func TestPiLostReplyKeepsUnconfirmedPrompt(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := agents.TurnInput{Prompt: "lose reply", ClientMessageID: "unknown-1"}
+	if err := h.Send(input); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnUnknown)
+	dropHandle(m.Name)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryUnconfirmed {
+		t.Fatalf("the ambiguous input did not survive stop: %+v", history)
+	}
+	h, err = d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "after the lost reply"}); err != nil {
+		t.Fatal(err)
+	}
+	history, _ = (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 2 || len(history.Turns) != 0 {
+		t.Fatalf("resume automatically replayed an ambiguous input: %+v", history)
+	}
+	if _, err := d.RemoveDurableInput(m, input.ClientMessageID); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	history, _ = (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 2 || history.Turns[0].Text != "after the lost reply" {
+		t.Fatalf("the wrong input ran after the uncertain entry was removed: %+v", history)
+	}
+}
+
+func TestPiNativeHistoryConfirmsALostReply(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "record then lose reply"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnUnknown)
+	dropHandle(m.Name)
+	if _, err := d.Resume(m); err != nil {
+		t.Fatal(err)
+	}
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 2 || history.Turns[0].Text != "record then lose reply" || len(history.QueuedItems) != 0 {
+		t.Fatalf("native history did not reconcile receipt: %+v", history)
+	}
+}
+
+func TestPiRejectsRotatedKeyAndKeepsPendingInput(t *testing.T) {
+	for _, trigger := range []string{"send", "dequeue"} {
+		t.Run(trigger, func(t *testing.T) {
+			d, m := managedPiFixture(t)
+			handle, err := d.Resume(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := handle.(*threadHandle)
+			// Hold one accepted input at the queue boundary while the key changes.
+			h.mu.Lock()
+			old := h.child
+			h.q.Accept(agents.TurnInput{Prompt: "queued before rotation", Origin: agents.Origin{Kind: agents.OriginMember}})
+			h.mu.Unlock()
+			setKey := func(key string) {
+				t.Helper()
+				data, err := secrets.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				data.Opencode["GEMINI_API_KEY"] = key
+				if err := data.Save(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setKey("gemini-replacement-fixture")
+			if trigger == "send" {
+				if err := h.Send(agents.TurnInput{Prompt: "new after rotation"}); err == nil {
+					t.Fatal("live handle accepted input on a replaced key")
+				}
+			} else {
+				h.mu.Lock()
+				h.startPumpLocked()
+				h.mu.Unlock()
+			}
+			select {
+			case <-old.done:
+			case <-time.After(6 * time.Second):
+				t.Fatal("Pi kept the old child after key rotation")
+			}
+			history, _ := (agentImpl{}).Transcript(m)
+			if len(history.Turns) != 0 || len(history.QueuedItems) != 1 {
+				t.Fatalf("unexpected history or pending input: %+v", history)
+			}
+			dropHandle(m.Name)
+			setKey("gemini-api-test-fixture")
+			handle, err = d.Resume(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitForPiTurn(t, handle, agents.TurnCompleted)
+			history, _ = (agentImpl{}).Transcript(m)
+			if len(history.Turns) != 2 || history.Turns[0].Text != "queued before rotation" || len(history.QueuedItems) != 0 {
+				t.Fatalf("resume lost or modified the queued input: %+v", history)
+			}
+		})
+	}
+}
+
+func TestPiPreviewRequiresOptIn(t *testing.T) {
+	t.Setenv(previewEnv, "")
+	t.Setenv(openAIAPIPreviewEnv, "")
+	t.Setenv(chatGPTPreviewEnv, "")
+	a := agentImpl{}
+	if len(a.Routes()) != 3 || len(a.OfferedRoutes()) != 0 || len(a.ListModels(agents.ModelQuery{}).Models) != 0 {
+		t.Fatal("the declared route was offered outside the preview")
+	}
+	sel := agents.RouteSelection{Route: routes.RouteGeminiAPI}
+	if ref := a.CheckRoute(t.Context(), sel, geminiModel); ref == nil || ref.Code != routes.CodeRouteUnavailable {
+		t.Fatalf("launch guard = %+v", ref)
+	}
+	if _, ref := a.BindRoute(sel); ref == nil {
+		t.Fatal("binding a disabled preview succeeded")
+	}
+	t.Setenv(previewEnv, "1")
+	if offered := a.OfferedRoutes(); len(offered) != 1 || offered[0] != routes.RouteGeminiAPI {
+		t.Fatalf("the Gemini preview offered %v", offered)
+	}
+	t.Setenv(previewEnv, "")
+	t.Setenv(openAIAPIPreviewEnv, "1")
+	if offered := a.OfferedRoutes(); len(offered) != 1 || offered[0] != routes.RouteOpenAIAPI {
+		t.Fatalf("the OpenAI API preview offered %v", offered)
+	}
+}
+
+func TestPiResumesPendingQueueAfterChildExit(t *testing.T) {
+	d, m := managedPiFixture(t)
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.mu.Lock()
+	old := h.child
+	h.q.Accept(agents.TurnInput{Prompt: "pending on restart", Origin: agents.Origin{Kind: agents.OriginMember}})
+	h.mu.Unlock()
+	if err := old.stop(); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed != handle {
+		t.Fatal("the test did not reuse the handle with the pending input")
+	}
+	waitForPiTurn(t, resumed, agents.TurnCompleted)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 2 || history.Turns[0].Text != "pending on restart" || len(history.QueuedItems) != 0 {
+		t.Fatalf("resume did not drain the existing queue: %+v", history)
+	}
+}
+
+func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(chatGPTPreviewEnv, "1")
+	t.Setenv("OPENAI_API_KEY", "ambient-api-fixture")
+	if _, err := os.Stat("/usr/bin/python3"); err != nil {
+		t.Skip("Python 3 is required for the stdio fixture")
+	}
+	root := loginRoot()
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	stageRegistration := func(id string) string {
+		t.Helper()
+		stage := t.TempDir()
+		body, err := json.Marshal(map[string]any{"openai": map[string]any{
+			"type": "oauth", "clientId": id, "access": "fixture-access",
+			"refresh": "fixture-refresh", "expires": 1, "scopes": []string{"chatgpt.tokens.use.direct"},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stage, "auth.json"), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return stage
+	}
+	register := func(id string) {
+		t.Helper()
+		if err := publishPiLogin(t.Context(), stageRegistration(id), os.Rename); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(t.TempDir(), "pi-fixture")
+	if err := os.WriteFile(bin, []byte(piDriverFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d := driver{bin: bin}
+	a := agentImpl{}
+	sel := agents.RouteSelection{Route: routes.RouteChatGPTSubscription}
+	register("first-registration")
+	first, ref := a.BindRoute(sel)
+	if ref != nil || first.Connection == "" {
+		t.Fatalf("first binding: %+v %v", first, ref)
+	}
+	meta := session.Meta{Name: "pi-chatgpt-runtime", Dir: t.TempDir(), Kind: session.KindPi,
+		Driver: session.DriverManaged, Model: modelfallback.PiOpenAIPreview, Route: &first}
+	t.Cleanup(func() { dropHandle(meta.Name) })
+	for _, prompt := range []string{"first request", "resumed request"} {
+		h, err := d.Resume(meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Send(agents.TurnInput{Prompt: prompt}); err != nil {
+			t.Fatal(err)
+		}
+		waitForPiTurn(t, h, agents.TurnCompleted)
+		dropHandle(meta.Name)
+	}
+	usage := a.UsageTurns(meta)
+	if len(usage) != 6 || usage[1].Route != first.Route || usage[1].Connection != first.Connection ||
+		usage[1].Billing != usagex.BillingUnknown || usage[1].CostUSD != 0 {
+		t.Fatalf("usage did not retain the bound ChatGPT route: %+v", usage)
+	}
+
+	h, err := d.Resume(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := activePiRegistrationDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(active, "auth.json")
+	credential, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The native refresh rewrites auth.json inside its own lock. The Agent
+	// can observe that file between truncate and write, including at boot.
+	if err := os.WriteFile(authPath, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cold, err := readChatGPTRegistration(root); err != nil || cold.bound != first {
+		t.Fatalf("reload during native refresh: %+v, %v", cold.bound, err)
+	}
+	if ref := a.RouteHeld(meta); ref != nil {
+		t.Fatalf("the route monitor treated a refresh as revocation: %v", ref)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "while tokens refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	if err := os.WriteFile(authPath, credential, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stage := stageRegistration("second-registration")
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	published := make(chan error, 1)
+	go func() {
+		published <- publishPiLogin(t.Context(), stage, func(from, to string) error {
+			close(entered)
+			<-release
+			return os.Rename(from, to)
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replacement did not reach the filesystem")
+	}
+	checked := make(chan error, 1)
+	go func() {
+		if ref := a.RouteHeld(meta); ref != nil {
+			checked <- ref
+			return
+		}
+		if err := h.Send(agents.TurnInput{ClientMessageID: "during-replacement", Prompt: "kept while the login changes"}); err != nil {
+			checked <- err
+			return
+		}
+		_, err := h.RemoveQueued("during-replacement")
+		checked <- err
+	}()
+	select {
+	case err := <-checked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a blocked rename delayed the route monitor or queue cancellation")
+	}
+	unblock()
+	if err := <-published; err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "must stay out of the old conversation"}); err == nil {
+		t.Fatal("a live session accepted a prompt on a different registration")
+	}
+	if _, err := d.Resume(meta); err == nil {
+		t.Fatal("the replacement login resumed the old session")
+	}
+	second, ref := a.BindRoute(sel)
+	if ref != nil || second.Connection == "" || second.Connection == first.Connection {
+		t.Fatalf("replacement binding: %+v %v", second, ref)
+	}
+	if err := clearPiLogin(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ref := a.BindRoute(sel); ref == nil {
+		t.Fatal("the subscription route resolved without a registration")
+	}
+	usage = a.UsageTurns(meta)
+	if len(usage) != 9 || usage[1].Connection != first.Connection {
+		t.Fatalf("registration change affected earlier usage: %+v", usage)
+	}
+}
+
+func TestManagedPiShowsAndAnswersToolApproval(t *testing.T) {
+	d, meta := managedPiFixture(t)
+	t.Setenv(approvalPreviewEnv, "1")
+	h, err := d.Resume(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agentImpl{}
+	for _, decision := range []agents.Decision{agents.DecisionDeny, agents.DecisionAllow, agents.DecisionCancel} {
+		if err := h.Send(agents.TurnInput{Prompt: "fixture approval " + string(decision)}); err != nil {
+			t.Fatal(err)
+		}
+		inter := waitForPiApproval(t, h)
+		snap, err := h.Snapshot()
+		transcript, _ := a.Transcript(meta)
+		if err != nil || snap.Interaction != inter || snap.TurnState != agents.TurnWaitingInteraction ||
+			transcript.PendingApprovalID != inter.ID || transcript.PendingApproval != inter.Approval || a.LiveState(meta) != "permission" {
+			t.Fatalf("inconsistent approval projection: %+v, %v", snap, err)
+		}
+		path := filepath.Join(meta.CWD(), inter.ID+".txt")
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("the tool ran before Console approval")
+		}
+		if err := h.Respond(agents.InteractionReply{ID: "old-id", Decision: agents.DecisionAllow}); !errors.Is(err, agents.ErrInteractionNotPending) {
+			t.Fatalf("stale approval response: %v", err)
+		}
+		if decision == agents.DecisionCancel {
+			if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+				t.Fatal(err)
+			}
+			waitForPiTurn(t, h, agents.TurnCancelled)
+		} else {
+			if err := h.Respond(agents.InteractionReply{ID: inter.ID, Decision: decision, Scope: agents.ScopeOnce}); err != nil {
+				t.Fatal(err)
+			}
+			waitForPiTurn(t, h, agents.TurnCompleted)
+		}
+		if after, _ := h.Snapshot(); after.Interaction != nil {
+			t.Fatalf("settled turn still has an approval: %+v", after.Interaction)
+		}
+		_, err = os.Stat(path)
+		if (decision == agents.DecisionAllow && err != nil) || (decision != agents.DecisionAllow && !errors.Is(err, os.ErrNotExist)) {
+			t.Fatalf("fixture write after %s: %v", decision, err)
+		}
+	}
+}
+
+func waitForPiApproval(t *testing.T, h agents.ThreadHandle) *agents.Interaction {
+	t.Helper()
+	timeout := time.NewTimer(6 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case event := <-h.Events():
+			if event.Interaction != nil {
+				return event.Interaction
+			}
+		case <-timeout.C:
+			t.Fatal("no approval event")
+		}
+	}
+}
+
+func TestManagedPiRejectsEveryApprovalReplyAfterAPIKeyReplacement(t *testing.T) {
+	for _, decision := range []agents.Decision{agents.DecisionAllow, agents.DecisionDeny, agents.DecisionCancel} {
+		t.Run(string(decision), func(t *testing.T) {
+			d, meta := managedPiFixture(t)
+			t.Setenv(approvalPreviewEnv, "1")
+			h, err := d.Resume(meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Send(agents.TurnInput{Prompt: "fixture approval on the first credential"}); err != nil {
+				t.Fatal(err)
+			}
+			inter := waitForPiApproval(t, h)
+			if err := secrets.UpdateContext(t.Context(), func(data *secrets.Data) error {
+				data.Opencode["GEMINI_API_KEY"] = "fixture-replacement"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Respond(agents.InteractionReply{ID: inter.ID, Decision: decision}); err == nil {
+				t.Fatal("turn continued after the credential changed")
+			}
+			waitForPiTurn(t, h, agents.TurnCancelled)
+			if _, err := os.Stat(filepath.Join(meta.CWD(), inter.ID+".txt")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("the tool ran after the credential changed")
+			}
+		})
+	}
+}
+
+const piDriverFixture = `#!/usr/bin/python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv
+approval = "-e" in args
+assert approval != ("--no-tools" in args)
+provider, model = args[args.index("--model") + 1].split("/", 1)
+selected = {"google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}[provider]
+auth = Path(os.environ["PI_CODING_AGENT_DIR"]) / "auth.json"
+if auth.is_symlink():
+    assert provider == "openai"
+    assert not {"OPENAI_API_KEY", "GEMINI_API_KEY"} & os.environ.keys()
+    assert auth.readlink().parent.name.startswith("registration-")
+    assert json.loads(auth.read_text())["openai"]["type"] == "oauth"
+else:
+    assert os.environ[selected] == {"google": "gemini-api-test-fixture", "openai": "openai-api-test-fixture"}[provider]
+    assert not ({"OPENAI_API_KEY", "GEMINI_API_KEY"} - {selected}) & os.environ.keys()
+    assert not auth.exists()
+session_path = Path(args[args.index("--session") + 1]) if "--session" in args else Path(args[args.index("--session-dir") + 1]) / "fixture.jsonl"
+if "--session" in args:
+    assert session_path.is_file()
+    previous = session_path.read_text().splitlines()
+    session_id = json.loads(previous[0])["id"]
+else:
+    assert not session_path.exists()
+    session_id = "fixture-conversation"
+
+def emit(value):
+    print(json.dumps(value), flush=True)
+
+pending = None
+for line in sys.stdin:
+    req = json.loads(line)
+    typ = req["type"]
+    reply = {"type": "response", "command": typ, "id": req["id"], "success": True}
+    if typ == "get_state":
+        reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": provider, "id": model}}
+        emit(reply)
+    elif typ == "get_commands" and approval:
+        assert Path(args[args.index("-e") + 1]).is_file()
+        reply["data"] = {"commands": [{"name": "af-approval-ready", "source": "extension"}]}
+        emit(reply)
+    elif typ == "extension_ui_response":
+        assert pending is not None and pending == req["id"]
+        if req["confirmed"]:
+            Path(pending + ".txt").write_text("tool ran\n")
+        pending = None
+        emit({"type": "agent_settled", "aborted": False})
+    elif typ == "abort":
+        pending = None
+        emit({"type": "agent_settled", "aborted": True})
+        emit(reply)
+    elif typ == "prompt":
+        if req["message"] == "lose reply":
+            sys.exit(0)
+        if req["message"] == "refuse before writing":
+            reply["success"] = False
+            reply["error"] = "fixture preflight refused"
+            emit(reply)
+            continue
+        count = len(session_path.read_text().splitlines()) if session_path.exists() else 0
+        with session_path.open("a") as out:
+            if count == 0:
+                print(json.dumps({"type": "session", "id": session_id}), file=out)
+            print(json.dumps({"type": "message", "id": f"user-{count}", "message": {"role": "user", "content": req["message"]}}), file=out)
+            print(json.dumps({"type": "message", "id": f"assistant-{count}", "message": {"role": "assistant", "content": [{"type": "text", "text": "fixture reply"}], "provider": provider, "model": model, "usage": {"input": 12, "output": 3, "cost": {"total": 0.01}}}}), file=out)
+        if req["message"] == "record then lose reply":
+            sys.exit(0)
+        reply["data"] = {"disposition": "started"}
+        emit(reply)
+        if approval:
+            pending = f"approval-{count}"
+            message = json.dumps({"tool": "write", "input": {"path": pending + ".txt"}})
+            emit({"type": "extension_ui_request", "method": "confirm", "id": pending, "title": "AF tool approval", "message": message})
+        else:
+            emit({"type": "agent_settled", "aborted": False})
+`

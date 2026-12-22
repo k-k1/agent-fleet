@@ -74,12 +74,20 @@ type usageFoldMark struct {
 	// KeyedReconciled: the keyed rows an earlier Agent recorded for an opencode session no longer
 	// call for renumbering (rebaseKeyedMark), either because it was done or because there were
 	// none. It is about the ledger, so nothing that happens to the transcript clears it.
-	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
+	KeyedReconciled bool              `json:"keyedReconciled,omitempty"`
+	PiLegacy        *piUsageMigration `json:"piLegacy,omitempty"`
 	// Stamp is the digest sessionx.UsageSourceOf gives for the transcript source as it stood BEFORE the last fold
 	// that fully succeeded (taken before the parse, so growth during it shows as a change next
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
 	// (older state.json, or a kind with no cheap stamp), so the next pass parses once.
 	Stamp string `json:"stamp,omitempty"`
+}
+
+// piUsageMigration records the boundary of positional charges whose native IDs
+// could not be proved from retained ledger rows. Newer calls can still be folded.
+type piUsageMigration struct {
+	Pending bool   `json:"pending,omitempty"`
+	Through string `json:"through,omitempty"`
 }
 
 type usageFoldState struct {
@@ -551,6 +559,18 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 		}
 	}
 	for i, t := range turns {
+		if t.UsageKey != "" {
+			fold()
+			flush()
+			rows = append(rows, usageTurnRow{
+				Orphan: true, OrphanKey: t.UsageKey, TS: t.TS, Model: t.Model, Trigger: trigger,
+				Sidechain: t.Sidechain, LastIdx: t.Idx,
+				Route: t.Route, Billing: t.Billing, Connection: t.Connection, routeMixed: t.Route == "",
+				Tokens:  usagex.Tokens{In: t.InTok, Out: t.OutTok, CacheRead: t.CacheRead, CacheCreate: t.CacheCreate},
+				CostUSD: t.CostUSD,
+			})
+			continue
+		}
 		if t.CostOnly {
 			if inGroup && cur.Sidechain == t.Sidechain {
 				cur.covered = cur.covered || covered[i]
@@ -700,12 +720,13 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 		// be brought up to date) is never recorded as seen: the next pass reads again.
 		seen = ok && len(turns) > 0
 		var err error
-		reconciled := st.Sessions[m.Name].KeyedReconciled
+		before := st.Sessions[m.Name]
 		if n, err = foldSessionUsageWithTurns(m, st, turns, includeTrailing); err != nil {
 			return n, false, err
 		}
 		// A renumbering with nothing to append still has to be saved.
-		renumbered = st.Sessions[m.Name].KeyedReconciled != reconciled
+		after := st.Sessions[m.Name]
+		renumbered = after.KeyedReconciled != before.KeyedReconciled || after.PiLegacy != before.PiLegacy
 	}
 	// The subagent sources carry their own stamps (usageAgentMark.Stamp), so this stays cheap
 	// for a session whose files have not changed.
@@ -1022,9 +1043,8 @@ func recordsKeyedCosts(kind string) bool {
 }
 
 // foldSessionUsageWithTurns is the body with the transcript load split off, so idempotency
-// can be verified without a real transcript. The returned int is the number of rows
-// appended to the ledger; 0 means st was not modified, so the caller need not rewrite the
-// watermark.
+// can be verified without a real transcript. The count is the number of rows
+// appended to the ledger. A reconciliation can update the watermark on its own.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
@@ -1034,6 +1054,8 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
 	mark = rebaseCappedMark(m, mark, rows)
+	_, migratesPositional := sessionx.AgentOf(m.Kind).(agents.PositionalUsageMigrator)
+	assigned := migratesPositional && seedStableUsageKeys(m, &mark, turns, rows)
 	// Once per watermark: the keys stay, so every later reading covers them again, and moving
 	// Groups again would swallow a turn recorded no later than the newest one. A mark with no key
 	// yet has nothing from an earlier Agent; keys it gets from here on call for no renumbering.
@@ -1054,9 +1076,14 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	if open := slices.IndexFunc(turns, func(t transcript.Turn) bool { return t.Open }); open >= 0 && !includeTrailing {
 		rows = foldCoveredTurnRows(turns[:open], false, covered)
 	}
+	if legacy := mark.PiLegacy; legacy != nil && legacy.Pending {
+		rows = slices.DeleteFunc(rows, func(r usageTurnRow) bool {
+			return r.Orphan && !usageTSAfter(r.TS, legacy.Through)
+		})
+	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
-		if len(covered) > 0 && mark.KeyedReconciled {
+		if assigned || len(covered) > 0 && mark.KeyedReconciled {
 			st.Sessions[m.Name] = mark // the renumbering must not run again on a later pass
 		}
 		// Includes the case where the transcript shrank (archive restore, a manual edit,
@@ -1070,7 +1097,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 			groups++
 		}
 	}
-	if groups < mark.Groups {
+	if groups < mark.Groups && !migratesPositional {
 		// Flipped to a shorter transcript. A count-only delta stopped here forever.
 		log.Printf("usage: fold %s: transcript flipped from %d to %d logical turns (taking the delta by timestamp)",
 			m.Name, mark.Groups, groups)
@@ -1098,6 +1125,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 		OrphanKeys: mark.OrphanKeys,
 
 		KeyedReconciled: mark.KeyedReconciled,
+		PiLegacy:        mark.PiLegacy,
 	}
 	for _, r := range fresh {
 		if r.Orphan {
@@ -1108,6 +1136,76 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	st.Sessions[m.Name] = next
 	return len(out), nil
+}
+
+// seedStableUsageKeys accounts for calls the earlier Pi fold wrote with a
+// positional index. Compare the charged fields, not a prefix of today's
+// transcript, because replay can recover an older record in the middle.
+func seedStableUsageKeys(m session.Meta, mark *usageFoldMark, turns []transcript.Turn, rows []usageTurnRow) bool {
+	if mark.PiLegacy != nil ||
+		!slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.UsageKey != "" }) {
+		return false
+	}
+	type charge struct {
+		ts, model, route, billing, connection string
+		input, output, read, write            int
+		cost                                  float64
+	}
+	signature := func(r usagex.Record) charge {
+		return charge{r.TS, r.ModelRaw, r.Route, r.Billing, r.Connection,
+			r.In, r.Out, r.CacheRead, r.CacheCreate, r.CostUSD}
+	}
+	seen := make(map[charge]int)
+	ref := usageRefKey(m.Name)
+	rolled := readUsageRollupState().Folded[ref]
+	// The ledger append can survive a crash before the older watermark is saved.
+	legacy := make(usageDedupIndex)
+	rawCount := 0
+	for _, day := range usagex.RawDays() {
+		for _, r := range usagex.ReadDay(day) {
+			if r.Feature != usagex.FeatureSession || r.Ref != m.Name || r.Kind != m.Kind ||
+				r.Agent != "" || r.Key != "" || r.Idx <= 0 || !legacy.accept(r, usageRowTime(r, day)) {
+				continue
+			}
+			seen[signature(r)]++
+			rawCount++
+		}
+	}
+	known := make(map[string]bool, len(mark.OrphanKeys))
+	for _, key := range mark.OrphanKeys {
+		known[key] = true
+	}
+	matched := 0
+	for _, r := range rows {
+		if !r.Orphan {
+			continue
+		}
+		key := signature(usageRecordOf(m, r, ""))
+		if seen[key] > 0 {
+			if !known[r.OrphanKey] {
+				mark.OrphanKeys = append(mark.OrphanKeys, r.OrphanKey)
+				known[r.OrphanKey] = true
+			}
+			seen[key]--
+			matched++
+		}
+	}
+	raw := legacy[ref]
+	pending := matched < max(mark.Groups, rolled.Idx, rawCount) || rolled.TS > raw.TS
+	migration := &piUsageMigration{Pending: pending}
+	if pending {
+		migration.Through = laterUsageTS("", mark.LastTS)
+		maxSecond := max(rolled.TS, raw.TS)
+		if maxSecond > 0 {
+			endOfSecond := time.Unix(maxSecond, int64(time.Second)-1).UTC().Format(time.RFC3339Nano)
+			migration.Through = laterUsageTS(migration.Through, endOfSecond)
+		}
+		log.Printf("usage: fold %s: Pi positional usage needs reconciliation (matched %d, ledger watermark %d, through %q)",
+			m.Name, matched, max(mark.Groups, rolled.Idx, rawCount), migration.Through)
+	}
+	mark.PiLegacy = migration
+	mark.KeyedReconciled = true
+	return true
 }
 
 // rebaseCappedMark renumbers a claude watermark written under the capped reader. That reader
@@ -1182,7 +1280,7 @@ func usageRecordOf(m session.Meta, r usageTurnRow, agent string) usagex.Record {
 		OK:       true,
 		Measured: MeasuredForKind(m.Kind),
 	}
-	if agent == "" && !r.Orphan {
+	if agent == "" && (!r.Orphan || rec.In+rec.CacheRead+rec.CacheCreate > 0) {
 		// The row's input is one call's snapshot (replace, not sum; see foldTurnRows), so it
 		// is that call's input size. A subagent row is a delta against what was written before,
 		// which is not a size, so it stays unknown (priced at the base tier).
@@ -1305,10 +1403,15 @@ func rebaseKeyedMark(mark usageFoldMark, rows []usageTurnRow) usageFoldMark {
 // A logical turn made only of calls a keyed row already recorded is not taken (dropKeyedCosts).
 func unfoldedTurnRows(rows []usageTurnRow, mark usageFoldMark) []usageTurnRow {
 	var out []usageTurnRow
+	foldedKeys := make(map[string]struct{}, len(mark.OrphanKeys))
+	for _, key := range mark.OrphanKeys {
+		foldedKeys[key] = struct{}{}
+	}
 	for _, r := range rows {
 		if r.Orphan {
-			if !slices.Contains(mark.OrphanKeys, r.OrphanKey) {
+			if _, seen := foldedKeys[r.OrphanKey]; !seen {
 				out = append(out, r)
+				foldedKeys[r.OrphanKey] = struct{}{}
 			}
 			continue
 		}

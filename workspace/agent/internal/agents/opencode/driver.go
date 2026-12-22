@@ -1084,9 +1084,9 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 		h.emit(agents.Event{Kind: "turn_state", TurnState: st})
 	}
 	if !abort {
-		return out.Result, nil
+		return out.Result, out.Err
 	}
-	return out.Result, serveAbort(addr, ses)
+	return out.Result, errors.Join(out.Err, serveAbort(addr, ses))
 }
 
 // UpdateSettings merges the dynamic thread settings (§9.4-3). They take effect at the next

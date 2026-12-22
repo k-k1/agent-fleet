@@ -67,7 +67,7 @@ func TestTerminalTraitsBelongToTheirKinds(t *testing.T) {
 		{"connector sign-in before sending keys", func(k string) bool { return k == session.KindClaude },
 			func(k string) any { return exact(k).ConnectorSignIn }, claude.ConnectorSignIn},
 	}
-	kinds := append(RegisteredKinds(), "", "Claude", " codex", "pi")
+	kinds := append(RegisteredKinds(), "", "Claude", " codex", "futurekind")
 	for _, s := range sites {
 		selected := 0
 		for _, k := range kinds {

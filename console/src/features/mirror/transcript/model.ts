@@ -462,6 +462,7 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
         queueRestorable: !!t.queueRestorable,
         queueSteerTurnId: t.queueSteerTurnId,
         queueSteerState: t.queueSteerState,
+        queueReason: t.queueReason,
         source: t.source,
         peerFrom: t.peerFrom,
       });

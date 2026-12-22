@@ -120,7 +120,7 @@ func removeManagedLedger(m session.Meta, trashed []session.Meta) {
 	if rt, ok := managedRuntimeOf(m.Kind); ok {
 		rt.RemoveLedger(m.Name)
 	}
-	agents.DropHeld(m.Name, agents.DropTrashed)
+	agents.PurgeHeld(m.Name)
 	dropPendingPeers(m.Name, "purged from the trash")
 	// The run rows stay while the session can still be restored from the trash.
 	cloudruns.Drop(m.Name)

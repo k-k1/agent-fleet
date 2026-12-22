@@ -50,9 +50,8 @@ type toolSpec struct {
 	Baked string   // real path of the binary baked into the image
 	Args  []string // arguments that print the version (default --version)
 	Pin   string   // key in versions.json (empty for unpinned tools)
-	// Env is extra KEY=VALUE pairs the probe needs to get an answer at all. Empty for
-	// every tool but agy, whose FIPS build aborts on a host with no usable RDRAND unless
-	// the mask rides along (agy/fips.go).
+	// Env is extra KEY=VALUE pairs for a version probe. Agy needs a FIPS mask on
+	// hosts without RDRAND. Pi suppresses its update check and telemetry.
 	Env []string
 	// VerRe replaces the default bare-semver extraction for a tool whose version line carries
 	// something the pin needs and semver drops. Only muse sets it: `muse --version` prints
@@ -94,6 +93,7 @@ var toolSpecs = []toolSpec{
 	// directory). The version is a date (2026.07.20-8cc9c0b) rather than semver, but
 	// `cursor-agent --version` returns exactly that string.
 	{Name: "cursor", Title: "Cursor CLI", URL: "https://cursor.com/", Cmd: "cursor-agent", Baked: "/usr/local/bin/cursor-agent", Pin: "cursor"},
+	{Name: "pi", Title: "Pi", URL: "https://github.com/earendil-works/pi", Cmd: "pi", Baked: "/usr/local/lib/agent-fleet/pi/node_modules/.bin/pi", Pin: "pi", Env: []string{"PI_SKIP_VERSION_CHECK=1", "PI_TELEMETRY=0"}},
 	{Name: "grok", Title: "Grok Build", URL: "https://grok.com/", Cmd: "grok", Baked: "/usr/local/bin/grok", Args: []string{"--no-auto-update", "--version"}, Pin: "grok"},
 	// kiro (kind="kiro", docs/log/43) installs on demand into ~/.local by default even where
 	// it is baked (/usr/local, BAKE=1), because at ~855MB it must not be boot-installed for

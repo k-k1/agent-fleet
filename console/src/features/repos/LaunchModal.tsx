@@ -41,7 +41,7 @@ import { defaultKind, ownLaunch, ownLaunchProblem, tenantBudget, tenantDriver, t
 import { usd } from "../settings/tenant/providedRoutes.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { parseCap } from "../sessions/spendBudget.ts";
-import { requiresConcreteModel, useAutoConcreteModel, useModelCatalogSettled, useModelOptions } from "../../lib/agentModels.ts";
+import { requiresConcreteModel, useAutoConcreteModel, useModelCatalogSettled, useRouteModelOptions } from "../../lib/agentModels.ts";
 import { EffortPicker } from "../../ui/ModelPicker.tsx";
 import { RunModelRow, RunWithStrip, isTierAlias, shortModelLabel } from "./RunWithStrip.tsx";
 import { rememberRecentModel } from "../../lib/recentModels.ts";
@@ -663,9 +663,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     };
   }, [repo, repoLess]);
 
-  const hasModel = agentOf(kind).caps.model;
-  const modelOptions = useModelOptions(kind);
-  const catalogSettled = useModelCatalogSettled(kind);
+  const hasModel = agentOf(kind).caps.model || requiresConcreteModel(kind);
   const driverManaged = driver === "managed";
   const hasEffort = agentOf(kind).caps.effort && (driverManaged || agentOf(kind).caps.tuiEffort);
   // planMode is the cap for the chat plan toggle — cursor/copilot/kiro have planMode:false but
@@ -778,20 +776,37 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const ownModel = onBedrock || !!provided;
   const routeModel = provided ? providedModel : bedrockModel.trim();
   const bedrockBlocked = (chosenRoute === "bedrock" && !regionOk(bedrockRegion)) || bedrockModelBad || (!!provided && !providedModel);
+  const catalogRoute = agentOf(kind).routeScopedModels ? chosenRoute : "";
+  const { options: modelOptions, connection: catalogConnection } = useRouteModelOptions(kind, undefined, catalogRoute);
+  const catalogSettled = useModelCatalogSettled(kind, catalogRoute);
+  const savedCatalogConnection = catalogRoute && savedRoute?.route === catalogRoute && !dirty.current.has("route")
+    ? savedRoute.connection : undefined;
+  const oldCatalogConnection = !!(savedCatalogConnection && catalogConnection && savedCatalogConnection !== catalogConnection);
+  const [chooseCatalogConnection, setChooseCatalogConnection] = useState(false);
+  useEffect(() => {
+    if (!oldCatalogConnection) return;
+    // A late default refresh must not preselect the stale binding again.
+    dirty.current.add("route");
+    setRoute("");
+    setModel("");
+    setEffort("");
+    setChooseCatalogConnection(true);
+  }, [oldCatalogConnection]);
+  const listedOnRoute = modelOptions?.some(([id]) => id === model);
   // The models the chosen route can run (opencode on bedrock: its amazon-bedrock models only). A
   // model the route cannot run is dropped when the route changes, and such a route does not
   // launch until one of its own is picked: the Agent would refuse the kind's default.
   const modelFilter = useMemo(() => routeModelFilter(kind, chosenRoute), [kind, chosenRoute]);
-  const routeModelBlocked = !!modelFilter && !!chosenRoute && !modelFilter(model);
+  const routeModelBlocked = (!!modelFilter && !!chosenRoute && !modelFilter(model)) || (!!catalogRoute && !listedOnRoute);
   // Set when the model was dropped because the route cannot run it; shown under the strip.
   const [modelNotice, setModelNotice] = useState("");
   useEffect(() => {
-    if (modelFilter && model && !modelFilter(model)) {
+    if (model && ((modelFilter && !modelFilter(model)) || (catalogRoute && catalogSettled && !listedOnRoute))) {
       setModelNotice(model);
       setModel("");
       setEffort("");
     }
-  }, [modelFilter, model]);
+  }, [modelFilter, model, catalogRoute, catalogSettled, listedOnRoute]);
   // A remembered model can be missing from what the picker offers now (removed on another device,
   // or the id a Bedrock launch typed in this repository). Resolve it to the agent's default instead
   // of leaving a selection no button shows; the strip says what was dropped. Held back until what
@@ -879,10 +894,16 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // lcpp has no CLI-picked own default (requiresConcreteModel — docs/log/109): once the live
   // catalog settles, auto-pick its first entry rather than leaving the picker on an empty
   // selection nothing can launch with.
-  useAutoConcreteModel(kind, model, (next) => {
-    setModel(next);
-    setEffort("");
-  });
+  useAutoConcreteModel(
+    kind,
+    model,
+    (next) => {
+      setModel(next);
+      setEffort("");
+    },
+    modelFilter,
+    catalogRoute,
+  );
 
   // Summaries for the folded sections — one line that says what will happen without opening
   // them. Location is what git will actually do (create a new working copy, or run in this
@@ -1180,7 +1201,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       effort: hasEffort ? resolveEffortOverride(kind, effort, defaults.effort) : "",
       effortChoice: effortUsesSettings && hasEffort ? effort : undefined,
       route: chosenRoute || undefined,
-      routeConnection: chosenRoute === "bedrock" && bedrockPick ? bedrockConnection(bedrockPick.id, bedrockRegion) : undefined,
+      routeConnection: chosenRoute === "bedrock" && bedrockPick ? bedrockConnection(bedrockPick.id, bedrockRegion) : savedCatalogConnection || catalogConnection || undefined,
       startMode: hasStartMode ? startMode : "normal",
       skipPermissions: hasPermChoice ? skipPerm : undefined,
       prompt: prompt.trim(),
@@ -1268,7 +1289,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // A kind that requires a concrete model (lcpp) with none resolved yet — the catalog is
   // still loading, or came back empty — must not launch with an empty model (docs/log/109).
   const modelPending = hasModel && requiresConcreteModel(kind) && !model;
-  const canLaunch = kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
+  const canLaunch = kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
   // Updated in the commit that changes the gate, not after it: a composer's send key pressed
   // between that commit and a passive effect would otherwise run the previous render's closure,
   // whose gate was still open.
@@ -1298,11 +1319,13 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // The "run with" strip (ADR 0142 decision 7, dated note): agent and route on line 1, the model on
   // line 2, so what a launch will run with stands under the prompt rather than inside Details.
   // Everything that stops a launch for one of these choices is explained here, never behind a fold.
-  const routeProblem = prefsLoading || choiceSettling || savedUnusable || routeMissing || !!pickedExhausted || bedrockBlocked || routeModelBlocked;
+  const routeProblem = prefsLoading || choiceSettling || savedUnusable || routeMissing || !!pickedExhausted || bedrockBlocked || routeModelBlocked || oldCatalogConnection;
   // What blocks the launch on the current choice, most basic first; "" when nothing does. A saved
   // default route that cannot be used is not one of them: the member may pick another route.
   const blockingKey =
-    prefsLoading || choiceSettling
+    oldCatalogConnection || (chooseCatalogConnection && agentOf(kind).routeScopedModels && !chosenRoute)
+      ? "launch.route_connection_changed"
+      : prefsLoading || choiceSettling
       ? "launch.route_loading"
       : pickedExhausted
         ? "launch.route_used_up"
@@ -1352,6 +1375,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                   mark("route");
                   setRoute(e.target.value);
                   setPolicyErr(null);
+                  setChooseCatalogConnection(false);
                   // What was dropped for the old route no longer applies; a new drop sets it again.
                   setModelNotice("");
                 }}
@@ -1537,6 +1561,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
             kind={kind}
             model={model}
             filter={modelFilter}
+            catalogRoute={catalogRoute}
             onChange={(next) => {
               mark("model");
               setModel(next);

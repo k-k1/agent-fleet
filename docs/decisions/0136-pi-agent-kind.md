@@ -5,8 +5,7 @@ English | [日本語](0136-pi-agent-kind.ja.md)
 - Status: **proposed** (2026-11-14). The owner decided on 2026-11-12 to adopt pi as a kind (#1585). The
   decisions below are this record's proposals until the owner accepts them; the questions only the owner can
   answer are listed under Open questions and filed as `needs-decision` issues; the owner answered the first on
-  2026-11-14 (in the review of this PR, #4138). Nothing is built. Every `file:line`
-  was read on `7ab3e1141`.
+  2026-11-14 (#4138). The original `file:line` references are from `7ab3e1141`.
   **What is measured and what is not.** Measured (pi 1.0.0, 2026-10-03, `docs/log/129`): the RPC operations,
   `agent_settled` and the abort ordering, af MCP over stdio, `get_session_stats`, an approval extension, and the
   token comparison with codex. Read from pi 1.5.2's documentation and package source (the current `latest`,
@@ -17,6 +16,12 @@ English | [日本語](0136-pi-agent-kind.ja.md)
   Reviewed 2026-11-14 by a separate session (codex `gpt-6.1-sol`), one round of eight findings; each was checked
   against the tree and pi 1.5.2's source and is folded into this text.
 - Follow-ups: #4140, #4141, #4142, #4143 (P0–P3); open question #4139 (#4138 answered)
+- 2026-12-21, pi 1.10.0 P0 ([journal](../log/142-pi-p0.md)) updates the
+  registration binding, sign-in flow, model listing and Bedrock transport.
+  A ChatGPT turn and fresh-process resume passed on `gpt-6-luna`.
+  In the [hosted OAuth check](../log/142-pi-p0.md#hosted-oauth-refresh-and-re-login),
+  two processes shared one refresh and kept the issued registration.
+  A second sign-in on the same Pi host recorded a different registration.
 - See also: [0128](0128-harness-route-maker.md) (harness × route; pi is its P3) /
   [0129](0129-provided-model-routes.md) (provided Bedrock routes) /
   [0095](0095-muse-agent-kind.md) (the nearest precedent: a managed-only, per-session-child kind on a vendor
@@ -182,30 +187,77 @@ every pin bump, because a provider added upstream is a new way around the route;
 shared with that private serve. A process holding `AF_ROUTE_ISSUE_TOKEN` could ask the Control Plane for route
 tokens directly and skip the local gateway's caller binding (`control-plane/internal/routegateway/gateway.go`).
 
+For member API keys the launch uses a system-environment allowlist, then adds only the
+chosen key and session identity. This requires no list of all the provider variables pi
+might read. Each launch uses a new private agent directory with AF's trust and telemetry
+settings. The native session file lives in a separate directory and can be reopened
+when the process is replaced. [Runtime check](../log/142-pi-p0.md#managed-runtime-check)
+
 **The stored selection is bound to the credential it was chosen on** (ADR 0128 decision 3, `RouteBinder`), so that
 replacing a credential never moves a stored session to another bill. `openai-api` is bound to a fingerprint of the
-key, as claude's `anthropic-api` is (`claude/route.go`); `chatgpt-subscription` to the ChatGPT account the login
-belongs to (where the login file carries a stable account id is a P0 item). A token refresh keeps the binding; a
-replaced key, or a login to another account, is a visible refusal (as claude's replaced key is, `keyReplaced`) at every start and
-resume, and the route guard sweep stops a running session over it.
+key, as claude's `anthropic-api` is (`claude/route.go`). With pi 1.10.0,
+`chatgpt-subscription` binds to the fingerprint of the issued OAuth `clientId`
+in the stored OpenAI login. The ID identifies a registration bound to an
+authorized user and workspace. Require an issued ID when binding the session.
+A token refresh preserves the registration. The active login points to a
+registration-specific directory. A session resolves that directory when it starts and keeps
+its direct path across refreshes. Re-login switches the active pointer and retires the
+previous directory, so an existing child cannot follow the new credential.
+AF stores the validated binding alongside the login and keeps the active binding in memory.
+It pauses dispatch while a replacement or removal is being committed. Route monitoring and
+prompt dispatch can check the binding while Pi is rewriting its tokens or the login store is slow.
+A changed key or registration
+produces a visible refusal at start and resume, and the route guard sweep
+stops a running session. This applies when re-login issues a new registration
+for the same account too. [OpenAI's registration model](https://developers.openai.com/siwc/token-sharing-open-source)
 
 | Route | Credential and tier (ADR 0128 decision 7) | How it reaches the child | Phase |
 |---|---|---|---|
 | `chatgpt-subscription` | The member's own pi sign-in to ChatGPT (existing connection). One login file per Workspace, written by AF's connection flow (decision 12), hidden from the file browser | The session's `auth.json` is a symlink to the login file; pi's lock on the resolved path serialises refreshes *(source)*. No `OPENAI_API_KEY` in the environment | P1 |
 | `openai-api` | The member's OpenAI API key (member key, A1) | `OPENAI_API_KEY` in the child's environment only. No `auth.json`, so the subscription login is not reachable through pi's own resolution | P1 |
-| `bedrock`, `bedrock-tenant`, `bedrock-deployment` | ADR 0128 C2 profile / ADR 0129 provided routes (A2) | The gateway's loopback listener (`IssueLoopback`, `route_gateway.go:31`); pi is a Node client with no documented Unix-socket transport. `AWS_BEARER_TOKEN_BEDROCK` = the route token, `AWS_REGION`, and `models.json` setting the `amazon-bedrock` provider's `baseUrl` to the gateway *(docs: bearer and `baseUrl` are supported; the wire is `bedrock-converse-stream`, which the gateway already forwards)* | P2 |
+| `gemini-api` | Candidate A1 route for the member's Gemini API key | `GEMINI_API_KEY` in the child's environment. Managed launch verified with the `google` provider. [Hosted trial](../log/142-pi-p0.md#hosted-gemini-api-trial) | Candidate |
+| `bedrock`, `bedrock-tenant`, `bedrock-deployment` | ADR 0128 C2 profile / ADR 0129 provided routes (A2) | The gateway's loopback listener (`IssueLoopback`, `route_gateway.go:31`). Set `AWS_BEARER_TOKEN_BEDROCK` to the route token, `AWS_REGION` to the route region and `models.json` to the gateway's `baseUrl`. Set `AWS_BEDROCK_FORCE_HTTP1=1` for the HTTP loopback listener. P0 confirmed the bearer and `bedrock-converse-stream` path with that setting. | P2 |
 | `anthropic-api` | The member's Anthropic API key (member key, A1). Allowed by Anthropic's terms for third-party harnesses; not in ADR 0128's pi row, added here as a candidate | `ANTHROPIC_API_KEY` only | P3 |
 | `af-engine-llm` | The deployment's engine | Not until the engine token is session-bound: today it lives 30 days and is workspace-scoped (ADR 0128 Context). Through the gateway or a session-bound token, whichever ADR 0128's later work gives | P3 |
 | `anthropic-subscription` | — | **Never** (Context) | — |
 | pi's other providers (GitHub Copilot, OpenCode Zen/Go, OpenRouter, …) | — | Not offered; each would need its own terms check and row | — |
 
+The Managed Gemini candidate is available only in a test Workspace whose Agent starts with
+`AF_PI_GEMINI_PREVIEW=1`. The live turn, ledger and no-key check in #6763 gate public availability.
+The OpenAI API candidate is available in a test Workspace with
+`AF_PI_OPENAI_API_PREVIEW=1` and lists GPT-6 Luna from the pinned RPC contract. Its account
+entitlement, model response and ledger attribution require the live check in #4141. The separate
+`AF_PI_CHATGPT_PREVIEW=1` enables the ChatGPT connection and Managed route in a test Workspace. The Managed path requires a registration-specific login file. The live subscription check is tracked in #4141.
+
+Before rolling a preview Workspace back to an Agent without durable Pi cancellation, quiesce
+Pi and finish its pending removals on the current Agent, including any held by a restorable trash
+entry. Resolve those by restoring the session and retrying removal. Keep the current Agent if
+storage is still preventing cleanup. Start the older Agent with `AF_PI_GEMINI_PREVIEW` unset.
+
 **The model belongs to the route.** `RouteModelOwner` checks `<provider>/<id>`: `openai/…` for the two OpenAI
-routes, `amazon-bedrock/…` for Bedrock, `anthropic/…` for `anthropic-api`. `set_model` across providers is refused
-(ADR 0128 decision 6). The model menu is the route's: `get_available_models` from a short-lived child on a
-temporary agent directory built for the route and connection, cached under a key that includes the route and the
-bound connection, stale-if-error. Today's listing contract cannot ask that: `agents.ModelQuery`
-(`internal/agents/modellist.go:14`) carries no route or connection, and the models endpoint passes none. P1 extends
-it with both, and the Console launch dialog and MCP `create_session` send them.
+routes, `google/…` for the Gemini API candidate, `amazon-bedrock/…` for Bedrock and `anthropic/…` for
+`anthropic-api`. `set_model` across providers is refused
+(ADR 0128 decision 6). For `chatgpt-subscription`, list models from OpenAI's
+account-specific `GET /v1/models` using the OAuth login for that route. Keep
+the display entries in server order, intersected with Pi's chat models and
+matched by model ID. P0 measured `gpt-5.5` in Pi's local list followed by
+`model_not_found` on the signed-in connection. For dynamic catalogs on the other routes, use
+`get_available_models` from a short-lived child on a temporary agent directory
+built for the route and connection. Cache by route and bound connection,
+and use that entry's last successful list during transient failures.
+[OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+
+The ChatGPT preview requests the account catalog when the Console or MCP selects its route.
+It keeps the server's order after filtering to visible models supported by the pinned Pi.
+The answer carries the connection binding to use at launch. A request can also name an existing
+ChatGPT binding to check. The static API previews accept a route scope only. The Agent reuses the last catalog
+for that registration for up to five minutes during a transient read failure. AF checks the
+active registration and policy after Pi acquires the credential lock and before it starts the
+OAuth exchange. An admitted refresh may finish saving its credential after a catalog caller
+leaves. AF rechecks admission before using the bearer token and returning the list.
+The picker waits up to eight seconds. A lookup still active after 30 seconds stops offering models
+and asks the member to reconnect. The original task retains the registration's refresh slot until
+it exits so a second exchange cannot race a delayed save.
 
 **What isolation does not claim.** Every session runs as the same user. An agent in a session on `openai-api` that
 sets `PI_CODING_AGENT_DIR` to another directory, or reads the login file, reaches the subscription; `pi auth
@@ -281,6 +333,10 @@ whole round trip has been driven from the Console on the real CLI (§20.4). Othe
 come only from AF's own extension (decision 7 keeps every other out); an unknown blocking request is answered
 cancel and logged, never left pending. `Questions` stays false: pi has no built-in question tool.
 
+A test Workspace can opt in with `AF_PI_APPROVALS_PREVIEW=1`. In this preview every tool call
+requires confirmation through the existing Console approval card. AF checks that Pi loaded
+the extension before the runtime can take a prompt. The live Console check is tracked in #4141.
+
 ### 10. af MCP over stdio, with no token in the file
 
 The session's `mcp.json` lists the af server as stdio, `workspace-agent mcp-stdio --self-report …`
@@ -293,6 +349,11 @@ headers as `${VAR}` references, which pi expands *(docs)*. `exposure: "direct"` 
 pi's default `codemode` runs scripts in workers of up to 256 MB each *(docs)*, a cost the shared host does not need
 for a handful of tools. `Caps().MCPClient = "yes"` after P1's gate.
 
+In a test Workspace with `AF_PI_APPROVALS_PREVIEW=1`, `AF_PI_MCP_PREVIEW=1` writes the built-in
+Agent Fleet server to the private runtime directory. Tool calls go through the approval card.
+The pinned contract runs Pi and `workspace-agent mcp-stdio` together against loopback fixtures,
+and checks that two sessions in the same working copy report with distinct session names.
+
 ### 11. Instructions and skills
 
 The fleet's instructions go to `AGENTS.md` in the session's agent directory, which pi reads as user-level
@@ -302,10 +363,13 @@ request).
 
 ### 12. Signing in
 
-A pi connection card in Settings: **ChatGPT** through `pi auth login openai --no-browser` (device code) driven by
-the Agent, the URL paste-back as the fallback (pi's callback is fixed to `127.0.0.1:1455`, `docs/log/129` §1); and
-the API keys of decision 6 as member keys. The connection status is `pi auth check --provider openai --json` on the
-login file. Login and status routes are relayed by the Control Plane like codex's (`restLogin`). The login file and
+A pi connection card in Settings offers **ChatGPT** through the browser authorization
+URL emitted by `pi auth login openai --no-browser`. The pinned pi accepts the
+callback on `127.0.0.1:1455` and supports returning the browser's final redirect
+URL to the waiting process. The Agent drives that flow with the callback kept in
+the member's Workspace. Decision 6's API keys are member keys. Connection status
+comes from `pi auth check --provider openai --json --no-refresh` on the durable login file.
+Reading this card does not refresh the OAuth token. Login and status routes are relayed by the Control Plane like codex's (`restLogin`). The login file and
 every session agent directory are added to the file browser's denylist. Whether the ChatGPT route is offered on a
 multi-member deployment was open question 1; the owner's answer is yes, on every deployment, each member signing in
 with their own account (it is individual use: the login is the member's and never leaves their Workspace, exactly as
@@ -341,8 +405,8 @@ an nvm-only install missing from a Terminal session's `PATH`). The pin is an ARG
 
 | Phase | Content | Gate |
 |---|---|---|
-| P0 | Probe on the pinned version, no product code, written up as a journal: idle and in-turn RSS of one child; the protocol of decision 4 on that version (abort ordering, whether a `handled` prompt ever leaves work running); `auth.json` symlink and lock under two children refreshing; which credential `openai` uses when both a login and `OPENAI_API_KEY` exist; the strip list against a child that tries each ambient source, `AF_ROUTE_ISSUE_TOKEN` and `AF_ENGINE_ISSUE_TOKEN` included; where the ChatGPT login file carries a stable account id for decision 6's binding; Bedrock `baseUrl` + bearer against a stand-in gateway on loopback (path, `Authorization`, the calling process); `/share` through RPC; MCP env inheritance; the instructions path; repository skills and prompts loaded through user-level paths with trust declined, and a project `sessionDir` overridden by `--session-dir`; usage from every billable record against `get_session_stats`, across a compaction; the context figure right after a compaction and after the child stops | Every item answered or the decision it feeds amended by a dated note |
-| P1 | The kind, the driver, the transcript, `chatgpt-subscription` and `openai-api` with their binding, the route-aware model listing contract, the live-usage overlay interface, the connection card, approvals, af MCP, usage, instructions, install and pin, guide rows | ADR 0128 decision 14 for both routes (the route that answered; the billing the ledger wrote; the negative control: the same launch without the credential fails visibly, and a session on `openai-api` with a signed-in login still bills the key); replacing the key, or signing in to another ChatGPT account, refuses the stored session visibly; a turn interrupted mid-tool leaves no child process; an approval answered from the Console; two pi sessions in one working copy each call an af MCP tool and each is attributed to itself |
+| P0 | Probe on the pinned version, no product code, written up as a journal: idle and in-turn RSS of one child; the protocol of decision 4 on that version (abort ordering, whether a `handled` prompt ever leaves work running); `auth.json` symlink and lock under two children refreshing; which credential `openai` uses when both a login and `OPENAI_API_KEY` exist; the strip list against a child that tries each ambient source, `AF_ROUTE_ISSUE_TOKEN` and `AF_ENGINE_ISSUE_TOKEN` included; the issued ChatGPT registration in the login file for decision 6's binding; Bedrock `baseUrl` + bearer against a stand-in gateway on loopback (path, `Authorization`, the calling process); `/share` through RPC; MCP env inheritance; the instructions path; repository skills and prompts loaded through user-level paths with trust declined, and a project `sessionDir` overridden by `--session-dir`; usage from every billable record against `get_session_stats`, across a compaction; the context figure right after a compaction and after the child stops | Every item answered or the decision it feeds amended by a dated note |
+| P1 | The kind, the driver, the transcript, `chatgpt-subscription` and `openai-api` with their binding, the route-aware model listing contract, the live-usage overlay interface, the connection card, approvals, af MCP, usage, instructions, install and pin, guide rows | ADR 0128 decision 14 for both routes (the route that answered; the billing the ledger wrote; the negative control: the same launch without the credential fails visibly, and a session on `openai-api` with a signed-in login still bills the key); replacing the key or changing the ChatGPT registration refuses the stored session visibly; a turn interrupted mid-tool leaves no child process; an approval answered from the Console; two pi sessions in one working copy each call an af MCP tool and each is attributed to itself |
 | P2 | `bedrock`, `bedrock-tenant`, `bedrock-deployment` through the gateway | Decision 14 per route; the gateway's caller check accepts the child and its tools and refuses another session's process; an ambient AWS credential, and `AF_ROUTE_ISSUE_TOKEN`, planted in the Agent's environment are not reachable from the child |
 | P3 | `anthropic-api`; `af-engine-llm` once a session-bound credential exists; fork; whatever P1's measurements deferred (`UsageLimiter`, `AuthRecoverer`) | Decision 14 per route; a fork resumes with the parent's context |
 
