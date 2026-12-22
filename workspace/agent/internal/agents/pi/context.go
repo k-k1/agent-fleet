@@ -107,6 +107,9 @@ func (agentImpl) TryLiveContext(name string) (agents.LiveContext, bool) {
 	}
 	defer h.mu.Unlock()
 	if !h.availableLocked() || h.child.contextGauge == nil {
+		if h.historyMayGrowLocked() {
+			return agents.LiveContext{Unknown: true}, true
+		}
 		return agents.LiveContext{}, false
 	}
 	g := h.child.contextGauge
@@ -115,6 +118,39 @@ func (agentImpl) TryLiveContext(name string) (agents.LiveContext, bool) {
 	}
 	defer g.mu.Unlock()
 	return g.value, true
+}
+
+func historyMayGrow(name string) bool {
+	if !handlesMu.TryLock() {
+		return true
+	}
+	h := handles[name]
+	handlesMu.Unlock()
+	if h == nil {
+		return false
+	}
+	if !h.mu.TryLock() {
+		return true
+	}
+	defer h.mu.Unlock()
+	return h.historyMayGrowLocked()
+}
+
+// A retired child may still be flushing its final JSONL entry. Wait for the
+// process, independently of whether it still accepts RPC or new input.
+func (h *threadHandle) historyMayGrowLocked() bool {
+	if h.child != nil {
+		select {
+		case <-h.child.done:
+		default:
+			return true
+		}
+	}
+	if !h.launchMu.TryLock() {
+		return true
+	}
+	h.launchMu.Unlock()
+	return false
 }
 
 func (a agentImpl) ContextFill(m session.Meta) *transcript.Context {

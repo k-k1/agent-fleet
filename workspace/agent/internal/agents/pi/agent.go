@@ -102,7 +102,14 @@ func (agentImpl) PurgeSlot(m session.Meta, trashed []session.Meta) {
 }
 
 func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
+	mayWrite := historyMayGrow(m.Name)
 	t, err := openStore(m).readTurns(false)
+	context := transcript.Context{Preferred: true, Unknown: true}
+	if stored := transcript.LatestContextSnapshot(t.Turns); stored != nil {
+		context = *stored
+	}
+	context.Incomplete = err != nil || mayWrite || historyMayGrow(m.Name)
+	t.Context = &context
 	t.DurableQueue = true
 	if h, ok := lifecycle.Get(m.Name); ok {
 		h.mu.Lock()

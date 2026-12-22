@@ -325,6 +325,9 @@ type TranscriptData struct {
 	Turns []transcript.Turn
 	Path  string
 	Tasks []transcript.Task
+	// Context is the parser's session-level reading, including an unknown
+	// reading when there are no usable turns.
+	Context *transcript.Context
 	// TurnChanges are the working-copy comparisons recorded for this conversation's turns,
 	// oldest first. Shared with a cache: read-only.
 	TurnChanges []transcript.TurnChange

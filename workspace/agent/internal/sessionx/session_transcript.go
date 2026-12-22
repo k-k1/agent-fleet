@@ -574,7 +574,10 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	}
 	// Read the kind's cached context without blocking the transcript poll. A
 	// preferred reading can replace an older context from the transcript.
-	contextSnapshot := transcript.LatestContextSnapshot(all)
+	contextSnapshot := td.Context
+	if !alive && contextSnapshot != nil && contextSnapshot.Incomplete {
+		contextSnapshot = &transcript.Context{Preferred: true, Unknown: true}
+	}
 	if cr, ok := AgentOf(meta.Kind).(agents.ContextReporter); ok {
 		if live := cr.ContextFill(meta); live != nil {
 			contextSnapshot = live

@@ -93,6 +93,26 @@ func TestReadSessionUsageDoesNotTreatAnIncompleteTailAsCommitted(t *testing.T) {
 	}
 }
 
+func TestNativeContextRequiresIDAndExplicitParent(t *testing.T) {
+	const header = `{"type":"session","id":"session","version":3}` + "\n"
+	const answer = `{"type":"message","id":"answer","parentId":null,"message":{"role":"assistant","usage":{"input":10,"output":2}}}` + "\n"
+	for name, entries := range map[string]string{
+		"missing leaf ID": answer + `{"type":"label","parentId":"answer"}` + "\n",
+		"missing parent":  strings.Replace(answer, `,"parentId":null`, "", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			record := storedConversation{Identity: conversation{ID: "session"}, ModelWindow: 12000}
+			turns, err := readTurns(strings.NewReader(header+entries), record, true)
+			if err != nil || len(turns) != 2 || turns[0].InTok != 10 {
+				t.Fatalf("context-only validation lost billed usage: %+v, %v", turns, err)
+			}
+			if c := transcript.LatestContextSnapshot(turns); c == nil || !c.Unknown {
+				t.Fatalf("incomplete native lineage reported a context: %+v", c)
+			}
+		})
+	}
+}
+
 func TestReadSessionUsageRefusesDuplicateUsageEntry(t *testing.T) {
 	const row = `{"type":"usage","id":"a","usage":{"input":12}}`
 	got, err := readSessionUsage(strings.NewReader(row + "\n" + row + "\n"))

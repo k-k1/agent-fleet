@@ -34,7 +34,7 @@ import (
 // captures them (session_pr_notices_test.go).
 func TestMain(m *testing.M) {
 	os.Exit(testguard.Run(m, func() {
-		overviewFactsRead = func(session.Meta) ([]transcript.Turn, bool) { return nil, false }
+		overviewFactsRead = func(session.Meta) (agents.TranscriptData, bool) { return agents.TranscriptData{}, false }
 		overviewAnswerRead = func(session.Meta, bool) (agents.Answer, bool, bool) { return agents.Answer{}, false, false }
 		lookupPRs = func([]branchpr.Key, time.Time) map[branchpr.Key]*branchpr.PR { return nil }
 		lookupBitbucketPRs = func([]branchpr.Key, time.Time) map[branchpr.Key]*branchpr.PR { return nil }
@@ -110,6 +110,14 @@ func TestFoldOverviewFactsEdges(t *testing.T) {
 
 // stubOverviewFacts swaps the transcript source and empties the cache for one test.
 func stubOverviewFacts(t *testing.T, read func(session.Meta) ([]transcript.Turn, bool)) {
+	t.Helper()
+	stubOverviewTranscript(t, func(m session.Meta) (agents.TranscriptData, bool) {
+		turns, ok := read(m)
+		return agents.TranscriptData{Turns: turns, Context: transcript.LatestContextSnapshot(turns)}, ok
+	})
+}
+
+func stubOverviewTranscript(t *testing.T, read func(session.Meta) (agents.TranscriptData, bool)) {
 	t.Helper()
 	prev := overviewFactsRead
 	overviewFactsRead = read
@@ -444,9 +452,9 @@ func TestWireSessionAnswerReaderFillsTheCard(t *testing.T) {
 		return agents.Answer{Say: "the answer", At: "2026-11-30T10:00:00Z", Model: "model-a", Ctx: own, Spends: []int{100}}, true, true
 	})
 	var transcriptReads atomic.Int32
-	overviewFactsRead = func(session.Meta) ([]transcript.Turn, bool) {
+	overviewFactsRead = func(session.Meta) (agents.TranscriptData, bool) {
 		transcriptReads.Add(1)
-		return []transcript.Turn{{Role: "assistant", Text: "from the transcript"}}, true
+		return agents.TranscriptData{Turns: []transcript.Turn{{Role: "assistant", Text: "from the transcript"}}}, true
 	}
 	m := session.Meta{Name: "mu", Kind: session.KindMuse, Dir: t.TempDir(), Model: "model-b"}
 	wireSession(m, false)

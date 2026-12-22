@@ -153,6 +153,42 @@ func TestManagedPiReportsContextThroughCompactionAndResume(t *testing.T) {
 	report(15, 12000)
 }
 
+func TestManagedPiStoredContextWaitsForStoppingChild(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if td, _ := (agentImpl{}).Transcript(m); td.Context == nil || !td.Context.Incomplete || len(td.Turns) != 0 {
+		t.Fatalf("no initial log yet must be retryable: %+v", td.Context)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "first context"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	finish := h.(*threadHandle).Down()
+	td, _ := (agentImpl{}).Transcript(m)
+	if td.Context == nil || !td.Context.Incomplete || td.Context.Tokens != 15 || len(td.Turns) != 2 {
+		t.Fatalf("a complete prefix is provisional while the stopped child can write: %+v", td.Context)
+	}
+	if c, ok := (agentImpl{}).TryLiveContext(m.Name); !ok || !c.Unknown {
+		t.Fatalf("context while stopping = %+v, %v", c, ok)
+	}
+	file, err := os.OpenFile(td.Path, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString(`{"type":"message","id":"last","message":{"role":"assistant","content":"final","usage":{"input":8,"output":1}}}` + "\n")
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	td, _ = (agentImpl{}).Transcript(m)
+	if td.Context == nil || td.Context.Incomplete || td.Context.Tokens != 9 {
+		t.Fatalf("stopped context did not use the final record: %+v", td.Context)
+	}
+}
+
 func testManagedPiMemberAPITurnAndResume(t *testing.T, route memberAPIRoute) {
 	t.Helper()
 	d, m := memberAPIFixture(t, route)

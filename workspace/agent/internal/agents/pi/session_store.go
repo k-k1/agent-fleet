@@ -205,6 +205,10 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 				return errors.New("pi conversation file belongs to another session")
 			}
 			header = true
+			if len(entry.Version) != 0 {
+				var version int
+				context.linked = json.Unmarshal(entry.Version, &version) != nil || version >= 2
+			}
 			return nil
 		}
 		context.observe(entry)
@@ -296,6 +300,11 @@ func (c *storedContext) observe(e sessionUsageLine) {
 	c.linked = c.linked || e.Parent.present
 	if c.linked {
 		parent = contextBroken
+		if e.ID == "" {
+			// Native Pi identifies every entry, including nonbilling metadata.
+			c.entries = append(c.entries, contextEntry{parent: parent})
+			return
+		}
 		if e.Parent.null {
 			parent = contextRoot
 		} else if index, ok := c.indexes[e.Parent.id]; e.Parent.valid && ok {

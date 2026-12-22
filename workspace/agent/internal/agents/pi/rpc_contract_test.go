@@ -3,6 +3,7 @@
 package pi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"golang.org/x/sys/unix"
 )
 
@@ -155,14 +157,19 @@ func TestPiRPCContract(t *testing.T) {
 	if c := first.ContextUsage; c.Tokens == nil || *c.Tokens < 15 || c.ContextWindow != 12000 || c.Percent == nil || *c.Percent <= 0 {
 		t.Fatalf("first turn context = %+v", c)
 	}
-	native, err := os.Open(first.SessionFile)
+	native, err := os.ReadFile(first.SessionFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	usage, err := readSessionUsage(native)
-	_ = native.Close()
+	usage, err := readSessionUsage(bytes.NewReader(native))
 	if err != nil || len(usage) != 1 || usage[0].Tokens != (sessionTokens{Input: 12, Output: 3, Total: 15}) {
 		t.Fatalf("usage from the native session = %+v, %v", usage, err)
+	}
+	turns, err := readTurns(bytes.NewReader(native), storedConversation{
+		Identity: child.conversation, Model: "fixture/echo", ModelWindow: optionalContextNumber(child.modelWindow),
+	}, false)
+	if c := transcript.LatestContextSnapshot(turns); err != nil || c == nil || c.Unknown || c.Tokens != 15 || c.Window != 12000 {
+		t.Fatalf("context from the native session = %+v, %v", c, err)
 	}
 	if first.SessionID != child.conversation.ID || first.SessionFile != filepath.Join(sessions, child.conversation.File) {
 		t.Fatalf("startup identity %+v did not match persisted state %+v", child.conversation, first)

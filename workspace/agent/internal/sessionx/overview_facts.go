@@ -37,9 +37,10 @@ var overviewFactsSkip = map[string]bool{
 }
 
 type overviewFacts struct {
-	ctx    *session.ContextUsage
-	spends []int
-	say    string
+	ctx          *session.ContextUsage
+	spends       []int
+	say          string
+	savedContext bool
 	// answerAt / answerModel belong to the answer say shows. Only a kind with an
 	// agents.AnswerReader fills them: the generic fold cannot tell which turn a line came from.
 	answerAt    string
@@ -63,9 +64,8 @@ var (
 	// parse all of them in parallel on a memory-constrained container.
 	overviewFactsSem = make(chan struct{}, 2)
 	// overviewFactsRead is the transcript source; tests swap it.
-	overviewFactsRead = func(m session.Meta) ([]transcript.Turn, bool) {
-		td, ok := AgentOf(m.Kind).Transcript(m)
-		return td.Turns, ok
+	overviewFactsRead = func(m session.Meta) (agents.TranscriptData, bool) {
+		return AgentOf(m.Kind).Transcript(m)
 	}
 	// overviewAnswerRead is the answer source for the kinds that own one; handled=false means
 	// the kind has none and the transcript fold applies. Tests swap it.
@@ -106,6 +106,9 @@ func overviewFactsFor(m session.Meta, alive bool) overviewFacts {
 		}()
 	}
 	f := e.facts
+	if !alive && e.alive && f.savedContext {
+		f.ctx = nil
+	}
 	overviewFactsMu.Unlock()
 	return f
 }
@@ -117,6 +120,7 @@ func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 	var facts overviewFacts
 	ok := false
 	partial := false
+	clearContext := false
 	defer func() {
 		// Transcript() runs outside any HTTP handler here, so nothing else would recover a
 		// panic in one kind's parser — and an unrecovered panic in a goroutine exits the whole
@@ -133,6 +137,8 @@ func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 		// committed transcript, while a stopped card continues retrying its context.
 		if ok || partial {
 			e.facts = facts
+		} else if clearContext {
+			e.facts.ctx = nil
 		}
 	}()
 	overviewFactsSem <- struct{}{}
@@ -148,14 +154,18 @@ func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 		ok = readAns
 		return
 	}
-	turns, read := overviewFactsRead(m)
-	if read {
-		facts = foldOverviewFacts(turns) // inside the recovered region, like the read
-		if snapshot := transcript.LatestContextSnapshot(turns); snapshot != nil {
-			partial = snapshot.Incomplete
+	td, read := overviewFactsRead(m)
+	incomplete := td.Context != nil && td.Context.Incomplete
+	clearContext = !alive && incomplete
+	if read && (!incomplete || len(td.Turns) != 0) {
+		facts = foldOverviewFacts(td.Turns) // inside the recovered region, like the read
+		facts.savedContext = td.Context != nil
+		partial = incomplete
+		if clearContext {
+			facts.ctx = nil
 		}
 	}
-	ok = read && !partial
+	ok = read && !incomplete
 }
 
 // pruneOverviewFacts drops the entries of sessions that no longer exist, so the cache cannot

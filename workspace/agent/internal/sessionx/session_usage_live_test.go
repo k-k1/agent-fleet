@@ -134,6 +134,26 @@ func TestStoppedPiContextUsesNativeCompactionBoundary(t *testing.T) {
 			t.Fatalf("post-compaction context: usage=%+v, card=%+v", u.Context, card.ctx)
 		}
 	}
+	stubOverviewTranscript(t, func(m session.Meta) (agents.TranscriptData, bool) {
+		return AgentOf(m.Kind).Transcript(m)
+	})
+	overviewFactsFor(m, true)
+	waitOverviewFactsIdle(t)
+	before := overviewFactsFor(m, true)
+	if before.ctx == nil || before.say != "after" || len(before.spends) == 0 {
+		t.Fatalf("failed to warm the overview: %+v", before)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "native.jsonl"), []byte(`{"type":"session","id":"wrong"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if f := overviewFactsFor(m, false); f.ctx != nil {
+		t.Fatalf("the stopping overview reused the live snapshot: %+v", f.ctx)
+	}
+	waitOverviewFactsIdle(t)
+	after := overviewFactsFor(m, false)
+	if after.ctx != nil || after.say != before.say || len(after.spends) != len(before.spends) {
+		t.Fatalf("unreadable history did not clear only the overview context: %+v", after)
+	}
 }
 
 func TestJoinedUsagePassSuppressesEarlierSavedContext(t *testing.T) {
