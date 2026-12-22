@@ -305,6 +305,9 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	}
 	if mayPost {
 		// The same slot again finds the same session by its idempotency key, and binds that.
+		if session == "" {
+			return "", "", retryableFireErr(errors.New("the Agent's answer named no session for a run that may post to Teams"))
+		}
 		if err := f.mgr.store.BindTeamsRun(ctx, sch.ID, store.TeamsSlot(slot), session); err != nil {
 			return "", "", retryableFireErr(fmt.Errorf("bind its Teams run: %w", err))
 		}

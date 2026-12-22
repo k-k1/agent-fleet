@@ -94,7 +94,8 @@ const scheduleRetryWindow = 15 * time.Minute
 // scheduleRetryable marks a fire error that may be re-attempted on a later tick. Only the
 // firer may decide this, and only where NOTHING has been delivered yet — a retry after a
 // prompt reached the Agent would duplicate it (assistant/reuse have no per-slot idempotency
-// key). Everything past the readiness wait is therefore final by construction.
+// key). Everything past the readiness wait is therefore final by construction, except the binding
+// of a run that may post to Teams: its create carries the key and finds the same session again.
 type scheduleRetryable struct{ err error }
 
 func (e scheduleRetryable) Error() string { return e.err.Error() }

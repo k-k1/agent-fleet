@@ -24,6 +24,8 @@ type teamsScheduleFixture struct {
 	slot    string
 	creates []map[string]any
 	fail    bool
+	// garbled cuts the answer to a create short.
+	garbled bool
 }
 
 func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
@@ -37,6 +39,10 @@ func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
 			f.creates = append(f.creates, body)
 			if f.fail {
 				http.Error(w, "no", http.StatusConflict)
+				return
+			}
+			if f.garbled {
+				_, _ = io.WriteString(w, `{"name":`)
 				return
 			}
 			_, _ = io.WriteString(w, `{"name":"s-run"}`)
@@ -254,5 +260,23 @@ func TestSuspendTeamsAfterRestore(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the marker is still there: %v", err)
+	}
+}
+
+// An answer that names no session leaves the slot due, and the next try binds the run.
+func TestTeamsRunWaitsForItsSession(t *testing.T) {
+	f := newTeamsScheduleFixture(t)
+	f.garbled = true
+	f.sched.tick(context.Background())
+	if got := f.claim(f.alice, "post-0001", f.slot); got.Reason != store.TeamsDenyBusy {
+		t.Fatalf("claim = %+v", got)
+	}
+	f.garbled = false
+	f.sched.tickAt(context.Background(), time.Now().UTC().Add(5*time.Minute))
+	if len(f.creates) != 2 || f.creates[0]["idempotency_key"] != f.creates[1]["idempotency_key"] {
+		t.Fatalf("creates = %v", f.creates)
+	}
+	if got := f.claim(f.alice, "post-0001", f.slot); got.State != "go" {
+		t.Fatalf("claim after the retry = %+v", got)
 	}
 }
