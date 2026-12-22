@@ -34,7 +34,6 @@ func (agentImpl) Instructions() agents.InstructionsOps {
 				Path: instructionsPath(), PreviewBlock: "user-notes",
 			}
 		},
-		SkillsDir: fleetSkillsDir,
 		// The generated file is AF-owned. Publish both blocks together so a
 		// child starting during a Settings save reads a complete document.
 		User: func(body string) error {

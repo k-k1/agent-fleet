@@ -139,6 +139,9 @@ func TestPiRPCContract(t *testing.T) {
 	home, dir := os.Getenv("HOME"), t.TempDir()
 	for _, root := range []string{
 		filepath.Join(home, ".agents", "skills", "member-skill"),
+		filepath.Join(home, ".agents", "skills", ".hidden-skill"),
+		filepath.Join(home, ".agents", "skills", "node_modules"),
+		filepath.Join(home, ".agents", "skills", "ignored-skill"),
 		filepath.Join(home, ".pi", "agent", "skills", "ambient-skill"),
 		filepath.Join(dir, ".pi", "skills", "project-skill"),
 	} {
@@ -149,6 +152,9 @@ func TestPiRPCContract(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "SKILL.md"), []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".agents", "skills", ".gitignore"), []byte("ignored-skill/\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	start := func(resume *conversation) (*piRuntime, <-chan string) {
 		t.Helper()

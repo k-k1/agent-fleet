@@ -42,10 +42,9 @@ const (
 // "commands" (<dir>/**/*.md); sources are "project", "user" or "cli".
 type SkillsLayout struct {
 	Native SkillsNative
-	// LoadedSkills reports the skill list of the running process, including an empty list.
-	LoadedSkills func(name string) ([]AdvertisedCommand, bool)
-	// RequireDescription skips skill files the CLI would ignore without a description.
-	RequireDescription bool
+	// SkillCommands supplies the kind's own inventory instead of a filesystem scan.
+	// An empty name requests launch candidates without starting a session.
+	SkillCommands func(name string) []AdvertisedCommand
 	// Invoke is the composer's invocation prefix for a native entry ("/" or "$").
 	Invoke string
 	// Project are the repository's roots, relative to each project directory, in the CLI's

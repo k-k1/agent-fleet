@@ -492,6 +492,7 @@ func TestPiExpandedSkillReceiptReconcilesOnlyCommittedInput(t *testing.T) {
 		{"expanded", "/skill:fixture lose reply", true},
 		{"receipt only", "/skill:fixture receipt only", false},
 		{"different expansion", "/skill:fixture different expansion", false},
+		{"original after receipt", "/skill:fixture raw echo", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, m := managedPiFixture(t)
@@ -535,7 +536,6 @@ func TestPiExpandedSkillReceiptReconcilesOnlyCommittedInput(t *testing.T) {
 
 func TestPiLoadedSkillsFollowTheChildLifetime(t *testing.T) {
 	d, m := managedPiFixture(t)
-	layout := (agentImpl{}).SkillsLayout()
 	snapshot := filepath.Join(m.CWD(), "fixture-skills")
 	if err := os.WriteFile(snapshot, []byte("first"), 0600); err != nil {
 		t.Fatal(err)
@@ -546,17 +546,17 @@ func TestPiLoadedSkillsFollowTheChildLifetime(t *testing.T) {
 	if err := os.WriteFile(snapshot, []byte("second"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := layout.LoadedSkills(m.Name); !ok || len(got) != 1 || got[0].Name != "first" {
+	if got, ok := loadedSkills(m.Name); !ok || len(got) != 1 || got[0].Name != "first" {
 		t.Fatalf("live skill list = %v, %v", got, ok)
 	}
 	dropHandle(m.Name)
-	if _, ok := layout.LoadedSkills(m.Name); ok {
+	if _, ok := loadedSkills(m.Name); ok {
 		t.Fatal("stopped Pi still reported a live skill list")
 	}
 	if _, err := d.Resume(m); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := layout.LoadedSkills(m.Name); !ok || len(got) != 1 || got[0].Name != "second" {
+	if got, ok := loadedSkills(m.Name); !ok || len(got) != 1 || got[0].Name != "second" {
 		t.Fatalf("restarted skill list = %v, %v", got, ok)
 	}
 }
@@ -1026,7 +1026,8 @@ for line in sys.stdin:
                     sys.exit(0)
                 if prompt.endswith("different expansion"):
                     expanded += " changed"
-                prompt = expanded
+                if not prompt.endswith("raw echo"):
+                    prompt = expanded
             print(json.dumps({"type": "message", "id": f"user-{count}", "message": {"role": "user", "content": prompt}}), file=out)
             print(json.dumps({"type": "message", "id": f"assistant-{count}", "message": {"role": "assistant", "content": [{"type": "text", "text": "fixture reply"}], "provider": provider, "model": model, "usage": {"input": 12, "output": 3, "cost": {"total": 0.01}}}}), file=out)
         if req["message"] == "record then lose reply" or req["message"].startswith("/skill:fixture "):
