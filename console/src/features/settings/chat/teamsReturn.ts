@@ -61,3 +61,25 @@ export function stripTeamsReturn(search: string): string {
   const s = q.toString();
   return s ? "?" + s : "";
 }
+
+// Set when the browser blocked the new tab and the sign-in runs in the Console tab itself.
+// sessionStorage belongs to the tab, but a tab opened from it starts with a copy, so every start sets
+// or clears it before opening one.
+const SAME_TAB_KEY = "af.teams_oauth.same_tab";
+export function setTeamsSameTab(on: boolean): void {
+  try {
+    if (on) sessionStorage.setItem(SAME_TAB_KEY, "1");
+    else sessionStorage.removeItem(SAME_TAB_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+export function takeTeamsSameTab(): boolean {
+  try {
+    const on = sessionStorage.getItem(SAME_TAB_KEY) === "1";
+    sessionStorage.removeItem(SAME_TAB_KEY);
+    return on;
+  } catch {
+    return false;
+  }
+}

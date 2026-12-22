@@ -18,6 +18,7 @@ vi.mock("../../../core/api/client.ts", () => ({
 
 const { ChatTab } = await import("./ChatTab.tsx");
 const { TeamsOAuthReturn } = await import("./TeamsOAuthReturn.tsx");
+const { setTeamsSameTab, takeTeamsSameTab } = await import("./teamsReturn.ts");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
 const { ToastProvider } = await import("../../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../../ui/ConfirmProvider.tsx");
@@ -174,6 +175,25 @@ describe("TeamsOAuthReturn", () => {
     expect(host.textContent).not.toContain("made-up");
     expect(posted.mock.calls).toEqual([[outcome]]);
     expect(window.location.search).toBe(left);
+  });
+
+  it("closes its tab, and says so when the browser will not", async () => {
+    window.history.replaceState(null, "", "/?teams_oauth=ok");
+    const close = vi.spyOn(window, "close").mockImplementation(() => {});
+    await render(<TeamsOAuthReturn booted />);
+    await act(async () => button(t("mcp.oauth_return_close"))!.click());
+    expect(close).toHaveBeenCalledTimes(1);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(400)));
+    expect(host.textContent).toContain(t("mcp.oauth_return_close_failed"));
+  });
+
+  it("goes back to Settings when the sign-in ran in the Console tab itself", async () => {
+    window.history.replaceState(null, "", "/?teams_oauth=ok");
+    setTeamsSameTab(true);
+    await render(<TeamsOAuthReturn booted />);
+    expect(document.querySelector('[data-testid="teams-oauth-return"]')).toBeNull();
+    expect(document.body.textContent).toContain(t("teams.return_ok"));
+    expect(takeTeamsSameTab()).toBe(false);
   });
 
   it("stays out of the way of any other URL", async () => {
