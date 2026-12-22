@@ -93,6 +93,12 @@ func TestInstallHandlerUpdate(t *testing.T) {
 		if checks != before {
 			t.Fatal("a progress request probed the CLI during the download")
 		}
+		result <- errors.New("download failed")
+		synctest.Wait()
+		if got := installRequest(t, handler, http.MethodGet, "error"); got.Error != "download failed" || !got.UpdateAvailable {
+			t.Fatalf("failed update status = %+v", got)
+		}
+		installRequest(t, handler, http.MethodPost, "installing")
 		found = cliState{installed: true, version: "2.0.25", pin: "2.0.25"}
 		result <- nil
 		synctest.Wait()

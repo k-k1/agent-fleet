@@ -30,7 +30,7 @@ When the installed version differs from the pinned version, the **Grok Build** c
 
 - The installed version remains active until you press "**Update Grok Build**".
 - Your sign-in is kept.
-- Running Grok Build sessions use the old version until they are restarted.
+- Running Grok Build sessions use the previous version until they are restarted.
 - No update is offered when Grok Build does not report a version that can be compared.
 
 ## Instructions, skills, and tools

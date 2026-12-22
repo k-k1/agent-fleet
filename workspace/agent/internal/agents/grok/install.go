@@ -59,8 +59,29 @@ func check() cliState {
 	found.version = installedVersion(path)
 	// An unreadable version, or a pin Install would refuse, must not offer an update.
 	found.updateAvailable = found.version != "" && found.version != found.pin &&
-		installablePin(found.pin, pins["grok_sha256"])
+		installablePin(found.pin, pins["grok_sha256"]) && homeCopyWouldRun(path)
 	return found
+}
+
+// homeCopyWouldRun reports whether the copy Install writes is, or would become,
+// the one a session starts. An update offered otherwise would never clear.
+func homeCopyWouldRun(path string) bool {
+	dir := installx.LocalBin()
+	if path == filepath.Join(dir, "grok") {
+		return true
+	}
+	if bin() != "grok" { // AGENT_GROK_BIN names another file
+		return false
+	}
+	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+		switch filepath.Clean(entry) {
+		case dir:
+			return true
+		case filepath.Dir(path):
+			return false
+		}
+	}
+	return false
 }
 
 func installablePin(version, digest string) bool {

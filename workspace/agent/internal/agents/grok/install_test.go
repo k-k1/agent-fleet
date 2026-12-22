@@ -135,6 +135,31 @@ func TestCheckReportsOnlyAKnownMismatch(t *testing.T) {
 		}
 	}
 
+	// Install replaces only the home copy: offer it for another stale copy only
+	// when the home one would then run instead.
+	home := os.Getenv("HOME")
+	stale := fakeCLI("grok 2.0.21 (abcdefgh, public 1.0.112) [unified]")
+	other := filepath.Join(home, "tools", "grok")
+	if err := os.WriteFile(other, stale, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(); !got.updateAvailable {
+		t.Errorf("stale copy behind the home directory = %+v, want an update", got)
+	}
+	t.Setenv("PATH", filepath.Dir(other)+":"+os.Getenv("PATH"))
+	if got := check(); got.updateAvailable || got.version != "2.0.21" {
+		t.Errorf("stale copy ahead of the home directory = %+v, want no update", got)
+	}
+	t.Setenv("PATH", filepath.Dir(local)+":"+os.Getenv("PATH"))
+	t.Setenv("AGENT_GROK_BIN", other)
+	if got := check(); got.updateAvailable {
+		t.Errorf("AGENT_GROK_BIN elsewhere = %+v, want no update", got)
+	}
+	t.Setenv("AGENT_GROK_BIN", "")
+
 	// Install refuses a pin without a digest, so no update may be offered for it.
 	if err := os.WriteFile(local, fakeCLI("grok 2.0.21 (abcdefgh, public 1.0.112) [unified]"), 0o755); err != nil {
 		t.Fatal(err)
