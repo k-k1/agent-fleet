@@ -15,6 +15,10 @@ package sessionx
 // merged is history and is not asked about; one recorded as closed is asked again now and then, to
 // see a reopen.
 //
+// A held link on a connected forge is read the same way, from that connection's cache
+// (prReadOf), so its state and facts stay true too. Nothing is told about a forge PR (prIsTold):
+// no built-in, no merge or close notice.
+//
 // The same reads write each held link's state and facts back (recordWatchedLinkStates), which is
 // what keeps a PR the session has left from showing open after its merge. That observation runs
 // with the notices off too, under the same per-session cap: without it a work-item board card
@@ -40,8 +44,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +57,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -84,19 +91,42 @@ var (
 	prFeedbackBBLookup = func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
 		return sessionBBPRs.LookupHeld(keys, now)
 	}
-	// prFeedbackHolding reports whether provider's cache would start no refresh now
-	// (branchpr.Cache.Holding).
-	prFeedbackHolding = func(provider string, now time.Time) bool {
-		if provider == "bitbucket" {
+	// prFeedbackHolding reports whether bucket's cache would start no refresh now
+	// (branchpr.Cache.Holding). A bucket is originRepo.bucket: "github", "bitbucket" or one
+	// forge connection's.
+	prFeedbackHolding = func(bucket string, now time.Time) bool {
+		switch bucket {
+		case "github":
+			return sessionPRs.Holding(now)
+		case "bitbucket":
 			return sessionBBPRs.Holding(now)
 		}
-		return sessionPRs.Holding(now)
+		c := forgeBucketCache(bucket)
+		return c == nil || c.Holding(now)
 	}
-	prFeedbackPeekAsked = func(provider string, keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
-		if provider == "bitbucket" {
+	prFeedbackPeekAsked = func(bucket string, keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
+		switch bucket {
+		case "github":
+			return sessionPRs.PeekAsked(keys, now)
+		case "bitbucket":
 			return sessionBBPRs.PeekAsked(keys, now)
 		}
-		return sessionPRs.PeekAsked(keys, now)
+		if c := forgeBucketCache(bucket); c != nil {
+			return c.PeekAsked(keys, now)
+		}
+		return nil
+	}
+	prFeedbackForgeLookup = func(bucket string, keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
+		if c := forgeBucketCache(bucket); c != nil {
+			return c.LookupHeld(keys, now)
+		}
+		return nil, true // the connection just changed: no ask was made
+	}
+	prFeedbackForgePeek = func(bucket string, keys []branchpr.Key) map[branchpr.Key]*branchpr.PR {
+		if c := forgeBucketCache(bucket); c != nil {
+			return c.Peek(keys)
+		}
+		return nil
 	}
 	prFeedbackPeek   = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionPRs.Peek(keys) }
 	prFeedbackBBPeek = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionBBPRs.Peek(keys) }
@@ -135,8 +165,7 @@ type prHolder struct {
 // prWatched is one PR this tick, with every session holding it.
 type prWatched struct {
 	provider string
-	linkKey  string // "owner/repo#N"
-	key      branchpr.Key
+	linkKey  string // "owner/repo#N", or a forge's "<host>/<path>#N" (GitLab "!N")
 	holders  []prHolder
 	pr       *branchpr.PR
 }
@@ -172,11 +201,15 @@ func prLinkIsPR(l session.WorkItemLink) bool {
 	if l.State != "" || l.Kind == session.ItemKindPR {
 		return true // only PR links record a state, and only a PR launch records that kind
 	}
+	if fk, ok := session.ParseForgeLinkKey(l.Provider, l.Key); ok && fk.MR {
+		return true
+	}
 	u, err := url.Parse(l.URL)
 	if err != nil {
 		return false
 	}
-	return strings.Contains(u.Path, "/pull/") || strings.Contains(u.Path, "/pull-requests/")
+	return strings.Contains(u.Path, "/pull/") || strings.Contains(u.Path, "/pull-requests/") ||
+		l.Provider == session.LinkGitea && strings.Contains(u.Path, "/pulls/")
 }
 
 // prKeyOfLink is the cache key of a held PR link, "owner/repo#N".
@@ -189,19 +222,51 @@ func prKeyOfLink(linkKey string) (branchpr.Key, bool) {
 	return branchpr.Key{Repo: repo, Number: n}, true
 }
 
+// forgeBucketCache is the PR cache a forge bucket names (originRepo.bucket), nil when that
+// connection state is no longer the host's.
+func forgeBucketCache(bucket string) *branchpr.Cache {
+	site, ok := strings.CutPrefix(bucket, "forge:")
+	if !ok {
+		return nil
+	}
+	host, fp, _ := strings.Cut(site, "|")
+	return forgePRCache(host, fp)
+}
+
+// prReadOf is where a held PR link is read by number: the cache's bucket and the key in it. ok
+// is false for a link that cannot be asked: a key that names no PR, or a forge that is not
+// connected as the link's kind just now.
+func prReadOf(l session.WorkItemLink) (bucket string, key branchpr.Key, ok bool) {
+	if !session.IsForgeLinkProvider(l.Provider) {
+		if l.Provider != "github" && l.Provider != "bitbucket" {
+			return "", branchpr.Key{}, false
+		}
+		key, ok = prKeyOfLink(l.Key)
+		return l.Provider, key, ok
+	}
+	fk, ok := session.ParseForgeLinkKey(l.Provider, l.Key)
+	// GitLab numbers merge requests ("!") apart from issues; Gitea has one series, "#".
+	if !ok || fk.MR != (l.Provider == session.LinkGitLab) {
+		return "", branchpr.Key{}, false
+	}
+	kind, fp, _, err := gitx.ForgeIdentity(fk.Host)
+	if err != nil || kind != l.Provider {
+		return "", branchpr.Key{}, false
+	}
+	o := originRepo{provider: kind, host: fk.Host, fp: fp}
+	return o.bucket(), branchpr.Key{Repo: fk.Repo, Number: fk.Number}, true
+}
+
 // heldPRLinks are m's PR links the watch reads by number, strongest and newest first: open, draft
 // or never observed, and closed too unless m is archived, because a closed PR can be reopened. A
 // merged one is final and is not read again. pickHeldPRLinks chooses which of them a tick asks.
 func heldPRLinks(m session.Meta) []session.WorkItemLink {
 	var out []session.WorkItemLink
 	for _, l := range session.LinksOf(m) {
-		if l.Provider != "github" && l.Provider != "bitbucket" {
-			continue
-		}
 		if !prFeedbackOwns(l.Role) || !prLinkIsPR(l) || l.State == "merged" || (l.State == "closed" && m.Archived) {
 			continue
 		}
-		if _, ok := prKeyOfLink(l.Key); !ok {
+		if _, _, ok := prReadOf(l); !ok {
 			continue // cannot be asked by number, so it must not take a turn of the rotation
 		}
 		out = append(out, l)
@@ -261,27 +326,16 @@ func prLinkReadID(name string, l session.WorkItemLink) string {
 	return name + "\x00" + l.Provider + ":" + l.Key
 }
 
-type prAnswerKey struct {
-	provider string
-	key      branchpr.Key
-}
-
-// prPRKey is the PR k names, whatever the spelling of its repository: link keys match without
-// case (session.SameLinkItem), and so must the answers shared between their holders.
-func prPRKey(provider string, k branchpr.Key) prAnswerKey {
-	return prAnswerKey{provider, branchpr.Key{Repo: strings.ToLower(k.Repo), Number: k.Number}}
-}
-
 // pickHeldPRLinks is the part of name's held links (heldPRLinks' order) a tick asks about: at
 // most prFeedbackMaxLinks, the least recently asked first, so with n open links each is asked
 // at least once every ceil(n/prFeedbackMaxLinks) ticks in which their cache takes an ask. A link
-// whose provider's cache is holding (holding) takes no place, so a backoff on one provider does
-// not keep the other's links from their turn: it is returned in waiting instead, every one that
+// whose cache is holding (holding) takes no place, so a backoff on one provider or forge does
+// not keep the others' links from their turn: it is returned in waiting instead, every one that
 // would compete, to be read from the cache as asked links are, at no cost. A closed link competes
 // only once prClosedRecheck has passed since its last completed recheck. The caller stamps the
 // chosen links as asked once the cache took the ask (collectPRFeedback), and seen collects every
 // key considered, so the caller can forget the rest. The caller holds prLinkReads.
-func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, holding map[string]bool, seen map[string]bool) (picked, waiting []session.WorkItemLink) {
+func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, holding func(session.WorkItemLink) bool, seen map[string]bool) (picked, waiting []session.WorkItemLink) {
 	type cand struct {
 		l     session.WorkItemLink
 		asked time.Time
@@ -307,7 +361,7 @@ func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, h
 				}
 			}
 		}
-		if holding[l.Provider] {
+		if holding(l) {
 			waiting = append(waiting, l)
 			continue
 		}
@@ -334,11 +388,11 @@ func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, h
 func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*prWatched {
 	byID := map[string]*prWatched{}
 	var order []string
-	add := func(provider, linkKey string, key branchpr.Key, h prHolder) {
+	add := func(provider, linkKey string, h prHolder) {
 		id := provider + ":" + linkKey
 		w := byID[id]
 		if w == nil {
-			w = &prWatched{provider: provider, linkKey: linkKey, key: key}
+			w = &prWatched{provider: provider, linkKey: linkKey}
 			byID[id] = w
 			order = append(order, id)
 		}
@@ -358,9 +412,24 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	defer prLinkReads.Unlock()
 	seen := map[string]bool{}
 	ask := map[string][]branchpr.Key{}
-	stamp := map[string][]string{} // provider → prLinkReadID of the links picked this tick
+	stamp := map[string][]string{} // bucket → prLinkReadID of the links picked this tick
 	wait := map[string][]branchpr.Key{}
-	holding := map[string]bool{"github": prFeedbackHolding("github", now), "bitbucket": prFeedbackHolding("bitbucket", now)}
+	holding := map[string]bool{} // bucket → holding, asked once per sweep
+	// where each held link is read, by provider and key.
+	type prAt struct {
+		bucket string
+		key    branchpr.Key
+	}
+	where := map[string]prAt{}
+	isHolding := func(l session.WorkItemLink) bool {
+		bucket := where[l.Provider+":"+l.Key].bucket
+		h, ok := holding[bucket]
+		if !ok {
+			h = prFeedbackHolding(bucket, now)
+			holding[bucket] = h
+		}
+		return h
+	}
 	type branchHold struct {
 		name string
 		ask  prBranchAsk
@@ -370,6 +439,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		name     string
 		archived bool
 		provider string
+		bucket   string
 		link     session.WorkItemLink
 		key      branchpr.Key
 		asked    bool // picked this tick, or waiting on a holding cache (pickHeldPRLinks)
@@ -392,12 +462,19 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 			onBranch = append(onBranch, branchHold{m.Name, b})
 			ask[b.provider] = append(ask[b.provider], b.key)
 		}
-		held := heldPRLinks(m)
-		picks, waits := pickHeldPRLinks(m.Name, held, now, holding, seen)
+		var held []session.WorkItemLink
+		for _, l := range heldPRLinks(m) {
+			if bucket, k, ok := prReadOf(l); ok {
+				where[l.Provider+":"+l.Key] = prAt{bucket, k}
+				held = append(held, l)
+			}
+		}
+		picks, waits := pickHeldPRLinks(m.Name, held, now, isHolding, seen)
 		picked, waiting := map[string]bool{}, map[string]bool{}
 		for _, l := range picks {
-			picked[l.Provider+":"+l.Key] = true
-			stamp[l.Provider] = append(stamp[l.Provider], prLinkReadID(m.Name, l))
+			id := l.Provider + ":" + l.Key
+			picked[id] = true
+			stamp[where[id].bucket] = append(stamp[where[id].bucket], prLinkReadID(m.Name, l))
 		}
 		for _, l := range waits {
 			waiting[l.Provider+":"+l.Key] = true
@@ -406,14 +483,14 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 			}
 		}
 		for _, l := range held {
-			k, _ := prKeyOfLink(l.Key)
 			id := l.Provider + ":" + l.Key
-			numbers = append(numbers, numberHold{m.Name, m.Archived, l.Provider, l, k, picked[id] || waiting[id], waiting[id]})
+			at := where[id]
+			numbers = append(numbers, numberHold{m.Name, m.Archived, l.Provider, at.bucket, l, at.key, picked[id] || waiting[id], waiting[id]})
 			switch {
 			case picked[id]:
-				ask[l.Provider] = append(ask[l.Provider], k)
+				ask[at.bucket] = append(ask[at.bucket], at.key)
 			case waiting[id]:
-				wait[l.Provider] = append(wait[l.Provider], k)
+				wait[at.bucket] = append(wait[at.bucket], at.key)
 			}
 		}
 	}
@@ -444,20 +521,21 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		return true
 	})
 	got := map[string]map[branchpr.Key]*branchpr.PR{}
-	lookups := map[string]func([]branchpr.Key, time.Time) (map[branchpr.Key]*branchpr.PR, bool){
-		"github": prFeedbackLookup, "bitbucket": prFeedbackBBLookup,
-	}
-	for _, provider := range []string{"github", "bitbucket"} {
-		k := ask[provider]
-		if len(k) == 0 {
-			continue
-		}
+	for _, bucket := range slices.Sorted(maps.Keys(ask)) {
+		k := ask[bucket]
 		var heldAsk bool
-		got[provider], heldAsk = lookups[provider](k, now)
+		switch bucket {
+		case "github":
+			got[bucket], heldAsk = prFeedbackLookup(k, now)
+		case "bitbucket":
+			got[bucket], heldAsk = prFeedbackBBLookup(k, now)
+		default:
+			got[bucket], heldAsk = prFeedbackForgeLookup(bucket, k, now)
+		}
 		if heldAsk {
 			continue
 		}
-		for _, id := range stamp[provider] {
+		for _, id := range stamp[bucket] {
 			prLinkReads.asked[id] = now
 		}
 	}
@@ -466,14 +544,14 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	// it a built-in's pending notice; and a closed link due for its recheck must take a merge the
 	// cache already holds.
 	waited := map[string]map[branchpr.Key]*branchpr.PR{}
-	for provider, k := range wait {
-		waited[provider] = prFeedbackPeekAsked(provider, k, now)
+	for bucket, k := range wait {
+		waited[bucket] = prFeedbackPeekAsked(bucket, k, now)
 	}
 	// A link with no state yet that is still unanswered because its cache is holding is the
 	// first-read delay of #5658; the cache's own log line says why it holds.
 	for _, sw := range stateless {
-		k, _ := prKeyOfLink(sw.link.Key)
-		if id := prLinkReadID(sw.name, sw.link); waited[sw.link.Provider][k] == nil && !prLinkReads.waitLogged[id] {
+		at := where[sw.link.Provider+":"+sw.link.Key]
+		if id := prLinkReadID(sw.name, sw.link); waited[at.bucket][at.key] == nil && !prLinkReads.waitLogged[id] {
 			prLinkReads.waitLogged[id] = true
 			log.Printf("pr-feedback: first read of %s %s for session %s waits: the %s cache is holding off", sw.link.Provider, sw.link.Key, sw.name, sw.link.Provider)
 		}
@@ -484,21 +562,25 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	peek := map[string][]branchpr.Key{}
 	for _, n := range numbers {
 		if !n.asked {
-			peek[n.provider] = append(peek[n.provider], n.key)
+			peek[n.bucket] = append(peek[n.bucket], n.key)
 		}
 	}
 	peeked := map[string]map[branchpr.Key]*branchpr.PR{}
-	if k := peek["github"]; len(k) > 0 {
-		peeked["github"] = prFeedbackPeek(k)
+	for bucket, k := range peek {
+		switch bucket {
+		case "github":
+			peeked[bucket] = prFeedbackPeek(k)
+		case "bitbucket":
+			peeked[bucket] = prFeedbackBBPeek(k)
+		default:
+			peeked[bucket] = prFeedbackForgePeek(bucket, k)
+		}
 	}
-	if k := peek["bitbucket"]; len(k) > 0 {
-		peeked["bitbucket"] = prFeedbackBBPeek(k)
-	}
-	// One answer per PR (provider, repository in any case, number), settled before any holder is
+	// One answer per PR (provider and link key in any case, prSubject), settled before any holder is
 	// placed, so neither whose turn asked it nor which session's branch brought it decides who
 	// owns it: the newest read among them, since a refresh can land between two of this sweep's
 	// reads. A PR no read answers leaves the watch, as it always has.
-	settled := map[prAnswerKey]*branchpr.PR{}
+	settled := map[watch.SubjectID]*branchpr.PR{}
 	settle := func(provider string, pr *branchpr.PR) {
 		if pr == nil || pr.Number <= 0 {
 			return
@@ -507,10 +589,8 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		if !ok || p != provider {
 			return
 		}
-		if key, ok := prKeyOfLink(linkKey); ok {
-			if ak := prPRKey(p, key); settled[ak] == nil || pr.ObservedAt.After(settled[ak].ObservedAt) {
-				settled[ak] = pr
-			}
+		if ak := prSubject(p, linkKey); settled[ak] == nil || pr.ObservedAt.After(settled[ak].ObservedAt) {
+			settled[ak] = pr
 		}
 	}
 	for _, b := range onBranch {
@@ -523,7 +603,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		} else if !n.asked {
 			answers = peeked
 		}
-		if pr := answers[n.provider][n.key]; pr != nil && pr.Number == n.key.Number {
+		if pr := answers[n.bucket][n.key]; pr != nil && pr.Number == n.key.Number {
 			settle(n.provider, pr)
 		}
 	}
@@ -532,13 +612,9 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		if !ok || p != provider {
 			return
 		}
-		key, ok := prKeyOfLink(linkKey)
-		if !ok {
-			return
-		}
-		add(provider, linkKey, key, h)
+		add(provider, linkKey, h)
 		if w := byID[provider+":"+linkKey]; w.pr == nil {
-			w.pr = settled[prPRKey(provider, key)]
+			w.pr = settled[prSubject(provider, linkKey)]
 		}
 	}
 	for _, b := range onBranch {
@@ -569,7 +645,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		place(b.ask.provider, pr, prHolder{name: b.name, role: role, at: at, viaBranch: true})
 	}
 	for _, n := range numbers {
-		pr := settled[prPRKey(n.provider, n.key)]
+		pr := settled[prSubject(n.provider, n.link.Key)]
 		if n.link.State == "closed" {
 			id := prLinkReadID(n.name, n.link)
 			switch {
@@ -817,7 +893,7 @@ func prFeedbackTick(now time.Time) {
 	legacy := prLegacy()
 	var ci, review, conflict []watch.BuiltinSpec
 	for _, w := range watched {
-		if prFeedbackSettled(w.pr) {
+		if prFeedbackSettled(w.pr) || !prIsTold(w.provider) {
 			continue
 		}
 		c, r, k := prFeedbackSpecs(w, w.owner().name, legacy, now)
@@ -938,14 +1014,21 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 				continue
 			}
 			l, held := heldLink(session.LinksOf(m), w.provider, w.linkKey)
-			if !held || session.PRReadStale(l.Facts, facts) {
+			if !held || linkOfAnotherServer(l, w.provider, w.pr) || session.PRReadStale(l.Facts, facts) {
 				continue
 			}
 			if l.State == "" && prReadBeforeLink(w.pr, l, now) {
 				continue // the link's first state comes from a read sent after it was made
 			}
+			// Each holder carries its own link's answer, so the shared facts stay as read.
+			own := facts
+			if facts != nil {
+				c := *facts
+				carryUnreadReview(&c, l.Facts, w.pr)
+				own = &c
+			}
 			moved := l.State != state
-			observed := facts != nil && session.PRFactsDue(l.Facts, *facts)
+			observed := own != nil && session.PRFactsDue(l.Facts, *own)
 			if !moved && !observed {
 				continue
 			}
@@ -957,7 +1040,7 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 			// branch as working too, and every holder here owns the PR.
 			// A notice that could not be queued holds back the whole read, facts included: they are
 			// one observation with the state, and the next tick tries both again.
-			if moved {
+			if moved && prIsTold(w.provider) {
 				if kind, _ := prNotice(w.provider, w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
 					s := session.Session{Name: m.Name, Kind: m.Kind, Display: session.Display(m)}
 					if !tellPRClose(&s, kind, w.provider, w.linkKey, w.pr) {
@@ -966,7 +1049,7 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 				}
 			}
 			if _, wrote := UpdateSessionMeta(h.name, func(m *session.Meta) bool {
-				return session.RecordPRRead(m, w.provider, w.linkKey, state, facts)
+				return session.RecordPRRead(m, w.provider, w.linkKey, state, own)
 			}); wrote && l.State == "" {
 				logFirstRead(h.name, w, l, state, now)
 			}

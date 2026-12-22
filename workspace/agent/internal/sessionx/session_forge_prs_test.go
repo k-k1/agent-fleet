@@ -54,17 +54,32 @@ func TestAnnotateLinksAsksEachForgeHostItsOwnRows(t *testing.T) {
 	if len(asked) != 2 || len(asked["gl.example"]) != 2 || len(asked["gt.example:3000"]) != 1 {
 		t.Fatalf("asked = %v, want one lookup per host", asked)
 	}
-	// The PR feedback watch reads GitHub and Bitbucket only: a forge row leaves it no ask.
+	// PR feedback is told for GitHub and Bitbucket only: a forge row leaves it no branch ask.
 	if _, ok := prFeedbackBranch.Load("a"); ok {
 		t.Fatal("a forge row left a PR feedback ask")
 	}
 }
 
-// A forge PR is shown but not yet linked: its link keys come with the work-item links.
-func TestPRLinkKeyIgnoresForgePRs(t *testing.T) {
-	for _, u := range []string{"https://gl.example/g/r/-/merge_requests/7", "https://gt.example:3000/sub/g/r/pulls/3"} {
-		if p, k, ok := prLinkKey(&branchpr.PR{Number: 1, URL: u, Provider: "gitlab"}); ok {
-			t.Errorf("prLinkKey(%s) = %q %q", u, p, k)
+// A forge PR's link key is its host and repository, "!" for a GitLab merge request. The base
+// sub-path is not part of the repository, so it comes from PR.Repo, never from the URL.
+func TestPRLinkKeyNamesForgePRs(t *testing.T) {
+	for _, tc := range []struct{ provider, url, repo, want string }{
+		{"gitlab", "https://GL.example:443/forge/g/sub/r/-/merge_requests/7", "g/sub/r", "gl.example/g/sub/r!7"},
+		{"gitea", "https://gt.example:3000/sub/own/r/pulls/7", "own/r", "gt.example:3000/own/r#7"},
+	} {
+		p, k, ok := prLinkKey(&branchpr.PR{Number: 7, URL: tc.url, Provider: tc.provider, Repo: tc.repo})
+		if !ok || p != tc.provider || k != tc.want {
+			t.Errorf("prLinkKey(%s) = %q %q %v, want %q", tc.url, p, k, ok, tc.want)
+		}
+	}
+	for _, pr := range []*branchpr.PR{
+		{Number: 7, URL: "https://gl.example/g/r/-/merge_requests/7", Provider: "gitlab"},             // no repository
+		{Number: 7, URL: "http://gl.example/g/r/-/merge_requests/7", Provider: "gitlab", Repo: "g/r"}, // not https
+		{Number: 7, URL: "https://gl.example/g/r/-/merge_requests/7", Provider: "svn", Repo: "g/r"},   // no such forge
+		{Number: 0, URL: "https://gt.example/own/r/pulls/0", Provider: "gitea", Repo: "own/r"},        // no number
+	} {
+		if p, k, ok := prLinkKey(pr); ok {
+			t.Errorf("prLinkKey(%+v) = %q %q, want none", *pr, p, k)
 		}
 	}
 }

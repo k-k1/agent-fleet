@@ -1,0 +1,253 @@
+package sessionx
+
+import (
+	"context"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
+)
+
+// fakeForgePR serves one open, green, approved merge request (GitLab) or pull request (Gitea) on
+// branch f, number 7, which reads as merged once merged is set.
+func fakeForgePR(provider string, merged *atomic.Bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		done := merged.Load()
+		var body string
+		switch provider {
+		case gitx.ForgeGitLab:
+			state := "opened"
+			if done {
+				state = "merged"
+			}
+			mr := `{"id":70,"iid":7,"project_id":1,"source_project_id":1,"title":"T","state":"` + state + `","source_branch":"f",` +
+				`"sha":"c0ffee","detailed_merge_status":"mergeable","head_pipeline":{"id":11,"status":"success"}}`
+			switch r.URL.Path {
+			case "/sub/api/v4/projects/own/demo/merge_requests":
+				body = "[" + mr + "]"
+			case "/sub/api/v4/projects/own/demo/merge_requests/7":
+				body = mr
+			case "/sub/api/v4/projects/own/demo/pipelines/11/jobs":
+				body = `[{"name":"test","status":"success"}]`
+			}
+		case gitx.ForgeGitea:
+			state := "open"
+			if done {
+				state = "closed"
+			}
+			pr := `{"id":70,"number":7,"title":"T","state":"` + state + `","merged":` + map[bool]string{true: "true", false: "false"}[done] +
+				`,"mergeable":true,"head":{"ref":"f","sha":"c0ffee","repo":{"full_name":"own/demo"}},"base":{"sha":"beef"}}`
+			switch r.URL.Path {
+			case "/sub/api/v1/repos/own/demo/pulls":
+				body = "[" + pr + "]"
+			case "/sub/api/v1/repos/own/demo/pulls/7":
+				body = pr
+			case "/sub/api/v1/repos/own/demo/pulls/7/reviews":
+				w.Header().Set("X-Total-Count", "1")
+				body = `[{"id":1,"state":"APPROVED","user":{"id":2}}]`
+			case "/sub/api/v1/repos/own/demo/commits/c0ffee/status":
+				body = `{"statuses":[{"status":"success","context":"ci"}]}`
+			}
+		}
+		if body == "" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+func connectForge(t *testing.T, host, kind, base, ca string) {
+	t.Helper()
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Git[host] = secrets.GitEntry{Kind: kind, BaseURL: base, Token: "fake-pat", CAPEM: ca}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gitx.ForgeConnChanged(host)
+}
+
+// An open, green, approved forge PR is recorded ready on its link from the branch lookup, and its
+// merge is read by number after the session has left the branch. Nobody is told about either.
+func TestForgePRFactsReachTheLinkAndOutliveTheBranch(t *testing.T) {
+	for _, tc := range []struct{ provider, mark, page string }{
+		{gitx.ForgeGitLab, "!", "/sub/own/demo/-/merge_requests/7"},
+		{gitx.ForgeGitea, "#", "/sub/own/demo/pulls/7"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			f := newFeedbackFixture(t)
+			t.Setenv("AF_SECRET_KEY", "")
+			t.Cleanup(gitx.ForgeKindsChanged)
+			notices := capturePRNotices(t)
+			oldEngine := prNoticesEngine
+			t.Cleanup(func() { prNoticesEngine = oldEngine })
+			prNoticesEngine = func() *watch.Engine { return f.e }
+
+			var merged atomic.Bool
+			srv := httptest.NewTLSServer(fakeForgePR(tc.provider, &merged))
+			t.Cleanup(srv.Close)
+			host := strings.TrimPrefix(srv.URL, "https://")
+			connectForge(t, host, tc.provider, srv.URL+"/sub",
+				string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+			_, fp, _, err := gitx.ForgeIdentity(host)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			f.session("s1")
+			m, _ := session.ReadMeta("s1")
+			stubLinks(t, nil, nil, nil)
+			originOf = func(string, time.Time) originRepo {
+				return originRepo{provider: tc.provider, repo: "own/demo", host: host, fp: fp}
+			}
+			rows := []session.Session{{Name: "s1", Dir: m.Dir, Branch: "f", Alive: true}}
+			dirBranch := map[string]string{m.Dir: "f"}
+			waitForForge(t, "the branch's PR", func() bool {
+				annotateLinks(rows, dirBranch, time.Now())
+				return rows[0].PR != nil
+			})
+
+			// The second poll sees the link held, which is when a PR's notices start.
+			for range 2 {
+				recordBranchPRs(rows, time.Now())
+				got, _ := session.ReadMeta("s1")
+				rows[0].Links = session.LinksOf(got)
+				f.e.Tick(context.Background())
+			}
+			key := host + "/own/demo" + tc.mark + "7"
+			links := rows[0].Links
+			if len(links) != 1 || links[0].Provider != tc.provider || links[0].Key != key || links[0].Role != session.LinkWorking ||
+				links[0].URL != srv.URL+tc.page || links[0].State != "open" {
+				t.Fatalf("links = %+v, want %s open at %s", links, key, tc.page)
+			}
+			if got := links[0].Facts; got == nil || !got.Ready || got.Checks != "success" || got.Conflict || got.ChangesRequested {
+				t.Fatalf("facts = %+v, want ready with green checks", got)
+			}
+
+			// The session leaves the branch and the PR merges: only the read by number can see it.
+			merged.Store(true)
+			now := time.Now()
+			waitForForge(t, "the merge on the link", func() bool {
+				now = now.Add(5 * time.Minute)
+				prFeedbackTick(now)
+				got, _ := session.ReadMeta("s1")
+				return len(got.Links) == 1 && got.Links[0].State == "merged"
+			})
+			f.e.Tick(context.Background())
+			got, _ := session.ReadMeta("s1")
+			if facts := got.Links[0].Facts; facts == nil || facts.Ready {
+				t.Fatalf("facts after the merge = %+v, want no longer ready", facts)
+			}
+			if !session.PRsAllMerged(got) {
+				t.Errorf("PRsAllMerged = false for a merged forge PR")
+			}
+			if len(*notices) != 0 || len(f.sent) != 0 || len(f.member) != 0 {
+				t.Fatalf("a forge PR was told: notices=%v sent=%v member=%v", *notices, f.sent, f.member)
+			}
+		})
+	}
+}
+
+func waitForForge(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Which forge links are read by number: a merge request by its "!" key, a Gitea pull request by
+// its page, launch kind or state; never an issue, nor a forge not connected as that kind.
+func TestHeldPRLinksTakesForgePRsOnAConnectedForge(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SECRET_KEY", "")
+	t.Cleanup(gitx.ForgeKindsChanged)
+	connectForge(t, "gl.example", gitx.ForgeGitLab, "https://gl.example", "")
+	connectForge(t, "gt.example", gitx.ForgeGitea, "https://gt.example/sub", "")
+	link := func(provider, key, url string) session.WorkItemLink {
+		return session.WorkItemLink{Provider: provider, Key: key, Role: session.LinkWorking, URL: url}
+	}
+	launched := link("gitea", "gt.example/o/r#4", "")
+	launched.Kind = session.ItemKindPR
+	stated := link("gitea", "gt.example/o/r#5", "")
+	stated.State = "open"
+	got := heldPRLinks(session.Meta{Links: []session.WorkItemLink{
+		link("gitlab", "gl.example/g/sub/p!1", ""),
+		link("gitlab", "gl.example/g/sub/p#2", "https://gl.example/g/sub/p/-/issues/2"),
+		link("gitea", "gt.example/o/r#3", "https://gt.example/sub/o/r/pulls/3"),
+		launched,
+		stated,
+		link("gitea", "gt.example/o/r#6", "https://gt.example/sub/o/r/issues/6"),
+		link("gitlab", "gone.example/g/p!8", ""),
+		link("gitea", "gl.example/g/p#9", "https://gl.example/g/p/pulls/9"), // connected as GitLab
+	}})
+	want := []string{"gl.example/g/sub/p!1", "gt.example/o/r#3", "gt.example/o/r#4", "gt.example/o/r#5"}
+	var keys []string
+	for _, l := range got {
+		keys = append(keys, l.Key)
+	}
+	if strings.Join(keys, " ") != strings.Join(want, " ") {
+		t.Fatalf("held = %v, want %v", keys, want)
+	}
+}
+
+// A link made under the host's previous connection names another item than the PR now at that
+// key: neither recorder writes the new server's answer on it.
+func TestForgePRReadLeavesAnotherServersLink(t *testing.T) {
+	f := newFeedbackFixture(t)
+	capturePRNotices(t)
+	old := session.WorkItemLink{Provider: "gitea", Key: "gt.example/o/r#3", Role: session.LinkWorking, State: "open",
+		URL: "https://gt.example/old/o/r/pulls/3"}
+	f.session("s1", old)
+	pr := &branchpr.PR{Number: 3, State: "merged", Provider: "gitea", Repo: "o/r", ObservedAt: time.Now(),
+		URL: "https://gt.example/new/o/r/pulls/3"}
+	recordBranchPRs([]session.Session{{Name: "s1", PR: pr, Links: []session.WorkItemLink{old}}}, time.Now())
+	recordWatchedLinkStates([]*prWatched{{provider: "gitea", linkKey: old.Key, pr: pr,
+		holders: []prHolder{{name: "s1", role: session.LinkWorking}}}}, time.Now())
+	m, _ := session.ReadMeta("s1")
+	if len(m.Links) != 1 || m.Links[0].State != "open" || m.Links[0].Facts != nil || m.Links[0].URL != old.URL {
+		t.Fatalf("links = %+v, want the old server's link untouched", m.Links)
+	}
+}
+
+// Reviews that could not be read are no answer: a change already recorded as requested stays.
+func TestForgePRUnreadReviewsKeepARequestedChange(t *testing.T) {
+	f := newFeedbackFixture(t)
+	capturePRNotices(t)
+	at := time.Now().Add(-time.Hour)
+	held := session.WorkItemLink{Provider: "gitea", Key: "gt.example/o/r#3", Role: session.LinkWorking, State: "open",
+		URL:   "https://gt.example/o/r/pulls/3",
+		Facts: &session.PRFacts{ChangesRequested: true, ObservedAt: at.UTC().Format(time.RFC3339)}}
+	read := func(observed time.Time) *branchpr.PR {
+		return &branchpr.PR{Number: 3, State: "open", Provider: "gitea", Repo: "o/r", ObservedAt: observed, Checks: "success",
+			ReviewUnread: true, ReviewDecision: "REVIEW_REQUIRED", URL: held.URL}
+	}
+	check := func(step string) {
+		t.Helper()
+		m, _ := session.ReadMeta("s1")
+		if got := m.Links[0].Facts; got == nil || !got.ChangesRequested || got.Checks != "success" {
+			t.Fatalf("%s: facts = %+v, want the request kept with the new checks", step, got)
+		}
+	}
+	f.session("s1", held)
+	recordBranchPRs([]session.Session{{Name: "s1", PR: read(at.Add(time.Minute)), Links: []session.WorkItemLink{held}}}, time.Now())
+	check("branch lookup")
+	f.session("s1", held)
+	recordWatchedLinkStates([]*prWatched{{provider: "gitea", linkKey: held.Key, pr: read(at.Add(time.Minute)),
+		holders: []prHolder{{name: "s1", role: session.LinkWorking}}}}, time.Now())
+	check("read by number")
+}

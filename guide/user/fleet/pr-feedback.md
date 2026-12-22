@@ -17,6 +17,8 @@ In **⚙ Settings → Sessions**, turn on **Tell sessions about their PR's feedb
 
 While the workspace is running, Agent Fleet uses the member's GitHub or Bitbucket connection to check up to five linked pull requests per session per minute, in rotation. It records each link as open, merged, or closed. With automatic feedback off, these updates do not send input to the session.
 
+Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers are recorded the same way, so the [work-item board](overview.md#see-work-items-by-lane) can place them. The notifications below and PR feedback are for GitHub and Bitbucket only.
+
 - When a pull request recorded as open or draft is merged or closed, the notification appears under **Pull requests** in the notification center. This also applies to the pull request for a session's branch.
 - On GitHub, a pull request that merges or closes after its link was created and before its first check also generates a notification if the change occurred less than 24 hours before the check.
 - A pull request reopened and closed again between two checks generates another notification.
@@ -35,7 +37,7 @@ While the workspace is running, Agent Fleet uses the member's GitHub or Bitbucke
 
 ## Session routing
 
-- Agent Fleet tracks the pull request for each session's branch and links marked as "started from", "created", or "working on". Both GitHub and Bitbucket are supported.
+- Agent Fleet tracks the pull request for each session's branch and links marked as "started from", "created", or "working on". PR feedback covers GitHub and Bitbucket, not GitLab or Gitea / Forgejo.
 - A session you start from a pull request in the **Issue tracker** view is tracked from the start, even if it never switches to the pull request's branch. This includes a session started to review it, so with automatic feedback on, that session is told about the pull request too.
 - Each minute it checks up to five links per session, rotating through any remaining links. For sessions that are not archived, it checks closed PRs again about every 30 minutes so reopened PRs can be tracked again. It does not recheck merged PRs.
 - Sessions that hold a PR only for review or observation do not receive feedback for it.
