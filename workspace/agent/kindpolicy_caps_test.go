@@ -32,6 +32,7 @@ func TestKindPolicyCapabilityHolders(t *testing.T) {
 		{"SubmitRejectionConfirmer", func(a agents.Agent) bool { _, ok := a.(agents.SubmitRejectionConfirmer); return ok }, []string{session.KindCursor}},
 		{"TranscriptBusyReporter", func(a agents.Agent) bool { _, ok := a.(agents.TranscriptBusyReporter); return ok }, []string{session.KindClaude}},
 		{"LiveContextReader", func(a agents.Agent) bool { _, ok := a.(agents.LiveContextReader); return ok }, []string{session.KindKiro, session.KindMuse}},
+		{"NonblockingLiveContextReader", func(a agents.Agent) bool { _, ok := a.(agents.NonblockingLiveContextReader); return ok }, []string{session.KindPi}},
 		{"KeyedCostRecorder", func(a agents.Agent) bool { _, ok := a.(agents.KeyedCostRecorder); return ok }, []string{session.KindOpencode}},
 		{"UsageSettler", func(a agents.Agent) bool { _, ok := a.(agents.UsageSettler); return ok }, []string{session.KindOpencode, session.KindPi}},
 		{"PlaceholderDialectWriter", func(a agents.Agent) bool { _, ok := a.(agents.PlaceholderDialectWriter); return ok },

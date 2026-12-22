@@ -99,6 +99,12 @@ type LiveContextReader interface {
 	LiveContext(name string) (LiveContext, bool)
 }
 
+// NonblockingLiveContextReader supplies a snapshot even outside the bulk
+// usage pass's time budget. A contended lookup must return without waiting.
+type NonblockingLiveContextReader interface {
+	TryLiveContext(name string) (LiveContext, bool)
+}
+
 // GaugeWindower: the kind's CLI compacts before the model's native window, so an estimated
 // context window is shown against the point it compacts at. ok is false when the kind's settings
 // change nothing for that model. Default: the model-name guess stands.

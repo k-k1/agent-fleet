@@ -95,7 +95,7 @@ func TestManagedPiReportsContextThroughCompactionAndResume(t *testing.T) {
 		tick := time.NewTicker(10 * time.Millisecond)
 		defer tick.Stop()
 		for {
-			if c := (agentImpl{}).ContextFill(m); c != nil && c.Preferred && c.Tokens == tokens && c.Window == window {
+			if c, ok := (agentImpl{}).TryLiveContext(m.Name); ok && c.Model == m.Model && c.Tokens == tokens && c.Window == window {
 				return
 			}
 			select {
@@ -109,22 +109,41 @@ func TestManagedPiReportsContextThroughCompactionAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, prompt := range []string{"first context", "compact without response", "restored context"} {
+	handlesMu.Lock()
+	unknown := make(chan bool, 1)
+	go func() {
+		c, ok := (agentImpl{}).TryLiveContext(m.Name)
+		unknown <- ok && c.Unknown
+	}()
+	select {
+	case ok := <-unknown:
+		handlesMu.Unlock()
+		if !ok {
+			t.Fatal("contended context read did not report unknown")
+		}
+	case <-ctx.Done():
+		handlesMu.Unlock()
+		t.Fatal("context read blocked on the handle registry")
+	}
+	for _, prompt := range []string{"first context", "reject two stats", "ordinary context", "compact without response", "restored context"} {
 		if err := h.Send(agents.TurnInput{Prompt: prompt}); err != nil {
 			t.Fatal(err)
 		}
 		waitForPiTurn(t, h, agents.TurnCompleted)
-		if prompt == "compact without response" {
+		switch prompt {
+		case "reject two stats":
+			report(0, 0)
+		case "compact without response":
 			report(0, 12000)
-			if c, ok := (agentImpl{}).LiveContext(m.Name); !ok || !c.Unknown {
+			if c, ok := (agentImpl{}).TryLiveContext(m.Name); !ok || !c.Unknown {
 				t.Fatalf("context after compaction = %+v, %v", c, ok)
 			}
-		} else {
+		default:
 			report(15, 12000)
 		}
 	}
 	dropHandle(m.Name)
-	if c, ok := (agentImpl{}).LiveContext(m.Name); ok {
+	if c, ok := (agentImpl{}).TryLiveContext(m.Name); ok {
 		t.Fatalf("stopped Pi still has live context: %+v", c)
 	}
 	if _, err := d.Resume(m); err != nil {
@@ -865,7 +884,7 @@ def emit(value):
 
 pending = None
 context_tokens = 15 if "--session" in args else 0
-reject_stats = "--session" in args
+reject_stats = int("--session" in args)
 for line in sys.stdin:
     req = json.loads(line)
     typ = req["type"]
@@ -875,7 +894,7 @@ for line in sys.stdin:
         emit(reply)
     elif typ == "get_session_stats":
         if reject_stats:
-            reject_stats = False
+            reject_stats -= 1
             reply["success"] = False
             reply["error"] = "fixture stats temporarily unavailable"
             emit(reply)
@@ -916,6 +935,8 @@ for line in sys.stdin:
         reply["data"] = {"disposition": "started"}
         emit(reply)
         context_tokens = 15
+        if req["message"] == "reject two stats":
+            reject_stats = 2
         if req["message"] == "compact without response":
             context_tokens = None
             emit({"type": "compaction_start"})

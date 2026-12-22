@@ -35,6 +35,7 @@ func (g *contextGauge) compactionStarted() {
 
 func (g *contextGauge) turnSettled() {
 	g.mu.Lock()
+	g.revision++
 	g.compacting = false
 	g.mu.Unlock()
 	g.request()
@@ -48,19 +49,17 @@ func (g *contextGauge) run(rpc *rpcClient, model string) {
 		case <-rpc.done:
 			return
 		case <-g.refresh:
-			if !g.sample(rpc, model) {
-				g.sample(rpc, model)
-			}
+			g.sample(rpc, model)
 		}
 	}
 }
 
-func (g *contextGauge) sample(rpc *rpcClient, model string) bool {
+func (g *contextGauge) sample(rpc *rpcClient, model string) {
 	g.mu.Lock()
 	revision, compacting := g.revision, g.compacting
 	g.mu.Unlock()
 	if compacting {
-		return true
+		return
 	}
 	var stats struct {
 		ContextUsage *struct {
@@ -69,10 +68,14 @@ func (g *contextGauge) sample(rpc *rpcClient, model string) bool {
 			Percent       *float64
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := rpc.call(ctx, rpcCommand{Type: "get_session_stats"}, &stats); err != nil {
-		return false
+	for range 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := rpc.call(ctx, rpcCommand{Type: "get_session_stats"}, &stats)
+		cancel()
+		if err == nil {
+			break
+		}
+		stats.ContextUsage = nil
 	}
 	value := agents.LiveContext{Unknown: true, Model: model}
 	if c := stats.ContextUsage; c != nil && c.ContextWindow > 0 {
@@ -83,15 +86,18 @@ func (g *contextGauge) sample(rpc *rpcClient, model string) bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	// A reply queued before compaction must not restore the old gauge.
+	// A reply queued before compaction or a later turn must not restore the old gauge.
 	if g.revision == revision {
 		g.value = value
 	}
-	return true
 }
 
-func (agentImpl) LiveContext(name string) (agents.LiveContext, bool) {
-	h, ok := lifecycle.Get(name)
+func (agentImpl) TryLiveContext(name string) (agents.LiveContext, bool) {
+	if !handlesMu.TryLock() {
+		return agents.LiveContext{Unknown: true}, true
+	}
+	h, ok := handles[name]
+	handlesMu.Unlock()
 	if !ok {
 		return agents.LiveContext{}, false
 	}
@@ -104,13 +110,15 @@ func (agentImpl) LiveContext(name string) (agents.LiveContext, bool) {
 		return agents.LiveContext{}, false
 	}
 	g := h.child.contextGauge
-	g.mu.Lock()
+	if !g.mu.TryLock() {
+		return agents.LiveContext{Unknown: true}, true
+	}
 	defer g.mu.Unlock()
 	return g.value, true
 }
 
 func (a agentImpl) ContextFill(m session.Meta) *transcript.Context {
-	c, ok := a.LiveContext(m.Name)
+	c, ok := a.TryLiveContext(m.Name)
 	if !ok {
 		return nil
 	}

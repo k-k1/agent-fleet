@@ -56,3 +56,24 @@ func TestOverlayLiveUsage(t *testing.T) {
 		})
 	}
 }
+
+type nonblockingContextStub struct{ agents.Agent }
+
+func (nonblockingContextStub) TryLiveContext(string) (agents.LiveContext, bool) {
+	return agents.LiveContext{Unknown: true}, true
+}
+
+func TestOverlayNonblockingLiveUsage(t *testing.T) {
+	m := session.Meta{Kind: session.KindPi, Name: "n"}
+	base, _ := agentreg.Lookup(m.Kind)
+	defer agentreg.SwapForTest(m.Kind, nonblockingContextStub{Agent: base})()
+	u := sessionUsage{Context: &usagex.ContextUsage{Tokens: 25}}
+	overlayLiveUsage(m, &u)
+	if u.Context == nil {
+		t.Fatal("the shared pass read the response-time snapshot")
+	}
+	overlayNonblockingLiveUsage(m, &u)
+	if u.Context != nil {
+		t.Fatalf("response retained an unknown context: %+v", u.Context)
+	}
+}

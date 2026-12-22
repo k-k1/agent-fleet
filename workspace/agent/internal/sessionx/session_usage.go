@@ -85,7 +85,7 @@ func HandleSessionsUsage(w http.ResponseWriter, r *http.Request) {
 		// One named session is read to the end: there is no partial answer to give for it.
 		for _, m := range metas {
 			u := completeUsage(m, mainUsage.get(m, time.Now()))
-			overlayLiveUsage(m, &u)
+			overlayNonblockingLiveUsage(m, &u)
 			out = append(out, u)
 		}
 	} else {
@@ -111,6 +111,7 @@ func HandleSessionsUsage(w http.ResponseWriter, r *http.Request) {
 func completeUsage(m session.Meta, u sessionUsage) sessionUsage {
 	addSubagentUsage(&u, m)
 	u.Name, u.Display, u.Kind = m.Name, session.Display(m), string(m.Kind)
+	overlayLiveUsage(m, &u)
 	kindGaugeWindow(m, &u)
 	return u
 }
@@ -213,9 +214,9 @@ func allSessionsUsage(metas []session.Meta, budget time.Duration) ([]sessionUsag
 		u, ok := p.res[usagePassKey(m)]
 		p.mu.Unlock()
 		if ok {
-			// The pass can outlive a live runtime or a compaction. Only transcript
-			// data is shared so each response sees the current live cache.
-			overlayLiveUsage(m, &u)
+			// Read snapshots that can supersede stored context without extending
+			// the time budget if their runtime is busy.
+			overlayNonblockingLiveUsage(m, &u)
 			out = append(out, u)
 		}
 	}
@@ -236,6 +237,23 @@ func overlayLiveUsage(m session.Meta, u *sessionUsage) {
 		return
 	}
 	lc, ok := r.LiveContext(m.Name)
+	applyLiveUsage(u, lc, ok)
+}
+
+func overlayNonblockingLiveUsage(m session.Meta, u *sessionUsage) {
+	a, ok := agentreg.Lookup(m.Kind)
+	if !ok {
+		return
+	}
+	r, ok := a.(agents.NonblockingLiveContextReader)
+	if !ok {
+		return
+	}
+	lc, ok := r.TryLiveContext(m.Name)
+	applyLiveUsage(u, lc, ok)
+}
+
+func applyLiveUsage(u *sessionUsage, lc agents.LiveContext, ok bool) {
 	if !ok {
 		return
 	}
