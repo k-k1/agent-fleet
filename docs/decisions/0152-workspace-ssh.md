@@ -457,3 +457,7 @@ The Control Plane side of "Idle stop" and "Host key" as built. The Console's scr
 - **The hold.** One sentence tells five states apart: the Workspace admits no SSH, no connection since its start, held now, free to hold until a time, and over. Renewing needs no confirmation. Releasing asks first, because the Workspace may then stop and end its processes.
 - **The held key.** Both fingerprints are shown. The approval asks first, with the focus on Cancel, and sends the fingerprint that was on screen when the button was pressed, so a key that changes behind the open dialog is refused with `409`. While the current start's key is not checked yet, the button is disabled: the held key is then the previous start's, and the Workspace may be back on the trusted one.
 - **Refresh.** The block reads the state again every 20 seconds, the re-check period of a stream. The answer of an action wins over a read that began before it.
+
+## Addendum (2026-12-23) — `SetEnv` for the names a login shell shows (#6860)
+
+`sshd_config` gains one line, `SetEnv`, with `AF_WS_TENANT`, `AF_WS_DEPLOYMENT` and `AF_WS_CONSOLE_URL`, so that an SSH login shows the same prompt and banner as a Console shell. Each value is cut down to a plain character set, and one that comes out empty is left off. Nothing else of the Agent's environment reaches a session. Measured with OpenSSH 10.0p2: a real `sshd` accepts the quoted form and the session sees a value with spaces and brackets as written (`TestRealSSHDHandsOnTheShellIdentity`).

@@ -65,6 +65,9 @@ type Config struct {
 	StateDir string
 	// MaxStreams bounds concurrent connections; zero means defaultMaxStreams.
 	MaxStreams int
+	// Tenant, Deployment and ConsoleURL are what a login shell shows (workspace/shell-identity.sh).
+	// sshd builds a session's environment from scratch, so they reach it only through SetEnv.
+	Tenant, Deployment, ConsoleURL string
 }
 
 // ConfigFromEnv reads the Agent's environment.
@@ -74,6 +77,9 @@ func ConfigFromEnv() Config {
 		SSHD:       os.Getenv("AF_WS_SSHD"),
 		SFTPServer: os.Getenv("AF_WS_SFTP_SERVER"),
 		StateDir:   os.Getenv("AF_WS_SSH_DIR"),
+		Tenant:     os.Getenv("AF_WS_TENANT"),
+		Deployment: os.Getenv("AF_WS_DEPLOYMENT"),
+		ConsoleURL: os.Getenv("AF_WS_CONSOLE_URL"),
 	}
 	if cfg.StateDir == "" {
 		if home, err := os.UserHomeDir(); err == nil {

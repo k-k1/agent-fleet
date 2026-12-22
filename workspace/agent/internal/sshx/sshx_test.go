@@ -276,3 +276,41 @@ func TestConfigTextIsTheMeasuredMinimum(t *testing.T) {
 		}
 	}
 }
+
+// The names a login shell shows reach a session only through SetEnv, and they are text people
+// set: a value must not be able to add a directive, or end the quoted argument it sits in.
+func TestConfigTextHandsOnTheShellIdentity(t *testing.T) {
+	setEnv := func(cfg Config) []string {
+		cfg.StateDir = "/state"
+		var got []string
+		for _, l := range strings.Split(New(cfg).configText("dev"), "\n") {
+			if strings.HasPrefix(l, "SetEnv") {
+				got = append(got, l)
+			}
+		}
+		return got
+	}
+	want := `SetEnv "AF_WS_TENANT=acme" "AF_WS_DEPLOYMENT=EU staging" "AF_WS_CONSOLE_URL=https://af.example.com"`
+	if got := setEnv(Config{Tenant: "acme", Deployment: "EU staging", ConsoleURL: "https://af.example.com"}); len(got) != 1 || got[0] != want {
+		t.Errorf("SetEnv = %q, want %q", got, want)
+	}
+	if got := setEnv(Config{}); len(got) != 0 {
+		t.Errorf("no names, but %q", got)
+	}
+	got := setEnv(Config{Tenant: "a\"\nPermitRootLogin yes\n#", Deployment: `b\"c' $(id) %h`, ConsoleURL: "\x1b]0;x\x07"})
+	want = `SetEnv "AF_WS_TENANT=aPermitRootLogin yes" "AF_WS_DEPLOYMENT=bc (id) h" "AF_WS_CONSOLE_URL=]0x"`
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("hostile values: SetEnv = %q, want %q", got, want)
+	}
+}
+
+// The Agent reads the names the Control Plane sends at start.
+func TestConfigFromEnvReadsTheShellIdentity(t *testing.T) {
+	t.Setenv("AF_WS_TENANT", "acme")
+	t.Setenv("AF_WS_DEPLOYMENT", "prod")
+	t.Setenv("AF_WS_CONSOLE_URL", "https://af.example.com")
+	c := ConfigFromEnv()
+	if c.Tenant != "acme" || c.Deployment != "prod" || c.ConsoleURL != "https://af.example.com" {
+		t.Errorf("config = %+v", c)
+	}
+}

@@ -150,6 +150,7 @@ Control Plane 自身の拒否の本文は `{"error":"<code>"}` です。例外�
 | `AF_SSH_HELPER_INSTALL_URL` | Control Plane | Console がインストールコマンドに書き込む `https` のチャンネルアドレスです。未設定ならプロジェクト自身のチャンネルで、使えない値は 1 回だけ（設定名と理由だけで、値は書かずに）ログに出力して無視します。ECS のパラメーターも、テンプレートの行もありません（[ヘルパーのインストール](../operate/run/ssh-helper.ja.md#ファイルを自社でミラーするデプロイメント)）。メンバーのパソコンでインストーラーが読む `AF_SSH_HELPER_CHANNEL` とは別の変数です。 |
 | `AF_MEMBER_ORIGIN_KEY_VERSION` | Control Plane | メンバー発信の署名鍵のバージョンです。`0` で署名が無効になり、SSH はすべてのストリームを拒否します。未設定なら `1` です。 |
 | `AF_WS_SSH`、`AF_WS_INCARNATION` | ワークスペース | Control Plane が、起動する各ワークスペースに、どのランタイムでも設定します。`AF_WS_SSH=1` で Agent が SSH エンドポイントを提供します。設定しないでください。 |
+| `AF_WS_TENANT`、`AF_WS_DEPLOYMENT`、`AF_WS_CONSOLE_URL` | ワークスペース | native ランタイムを除き、Control Plane が起動のたびに設定します。[シェルのプロンプトとログインバナー](../user/sessions/terminals.ja.md#今いるワークスペースを見分ける)が表示し、Agent は `SetEnv` で SSH セッションに渡します。設定しないでください。 |
 | `AF_WS_SSHD`、`AF_WS_SSH_DIR` | ワークスペース | `sshd` のバイナリと状態フォルダーの Agent のデフォルトです。設定しないでください。 |
 | `AF_SSH_HELPER_UPDATE_URL` | メンバーのパソコン | 組み込みのチャンネルの代わりに `update` が読む `manifest.json` の HTTPS アドレスです。 |
 | `AF_SSH_HELPER_CHANNEL`、`AF_SSH_HELPER_FILES`、`AF_SSH_HELPER_DIR`、`AF_SSH_HELPER_ALLOW_PRERELEASE`、`AF_SSH_HELPER_ALLOW_DOWNGRADE`、`AF_SSH_HELPER_ADD_TO_PATH` | メンバーのパソコン | インストーラーが読みます。マニフェストとファイルの場所、インストール先、リリース候補や古いバージョンを受け入れるか、Windows で `PATH` に追加するかを指定します。 |

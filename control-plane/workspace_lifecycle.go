@@ -565,6 +565,10 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 			"AF_PREVIEW_SLUG="+ws.PreviewSlug,
 			"AF_PREVIEW_PORTS="+strings.Join(strs, ","))
 	}
+	// The shell prompt, terminal title and login banner name the tenant and the deployment
+	// (workspace/shell-identity.sh). Read here, at every start, because an administrator can
+	// change the brand label while the Control Plane runs.
+	env = append(env, m.shellIdentityEnv(ctx, t.Slug)...)
 	// Development OIDC IdP (ADR 0116): issuer + this workspace's client id and secret, whenever
 	// the deployment offers it; the workspace opt-in is checked per request, not here.
 	env = append(env, m.devIdPEnv(ctx, ws)...)
@@ -683,6 +687,24 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 		// usable.
 		if m.internalBaseURL != "" {
 			env = append(env, "AF_CP_INTERNAL_URL="+m.internalBaseURL)
+		}
+	}
+	return env
+}
+
+// shellIdentityEnv is the tenant and deployment a Workspace shell shows. The text is set by
+// people and reaches a prompt, so it is cut down here as well as where it is printed; a value
+// with nothing left is not sent.
+func (m *manager) shellIdentityEnv(ctx context.Context, tenantSlug string) []string {
+	deployment, consoleURL := shellIdentity(m.brand.get(ctx).label, m.publicBaseURL)
+	var env []string
+	for _, kv := range [][2]string{
+		{runtime.EnvShellTenant, shellName(tenantSlug)},
+		{runtime.EnvShellDeployment, deployment},
+		{runtime.EnvShellConsoleURL, consoleURL},
+	} {
+		if kv[1] != "" {
+			env = append(env, kv[0]+"="+kv[1])
 		}
 	}
 	return env

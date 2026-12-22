@@ -28,6 +28,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -35,6 +36,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -160,6 +163,49 @@ func sanitizeBrandLabel(s string) string {
 		s = strings.TrimSpace(string(r[:brandLabelMax]))
 	}
 	return s
+}
+
+// shellName cuts a name down to what may be written into a shell prompt and a terminal: a small
+// ASCII set with no dollar, backtick, backslash, quote or control character, at most 64 bytes.
+// A name carrying a letter or digit outside ASCII answers "" rather than a remainder of itself
+// ("社内2" must not read as "2"); the caller then has another name to give.
+func shellName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= utf8.RuneSelf:
+			if unicode.IsLetter(r) || unicode.IsNumber(r) {
+				return ""
+			}
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune(" ._:()+-", r):
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Join(strings.Fields(b.String()), " ")
+	if len(out) > shellNameMax {
+		out = out[:shellNameMax]
+	}
+	return strings.TrimSpace(out)
+}
+
+const shellNameMax = 64
+
+// shellURLRe is a Console URL plain enough to print on a terminal. It has no "@", so a base URL
+// with credentials in it is never printed.
+var shellURLRe = regexp.MustCompile(`^https?://[A-Za-z0-9._~:/\[\]-]+$`)
+
+// shellIdentity is what a Workspace shell calls this deployment: the Console's brand label,
+// else its host name, and the Console URL to print. Either is "" when there is nothing to say.
+func shellIdentity(label, publicBaseURL string) (deployment, consoleURL string) {
+	if len(publicBaseURL) <= 200 && shellURLRe.MatchString(publicBaseURL) {
+		consoleURL = publicBaseURL
+	}
+	if deployment = shellName(label); deployment == "" {
+		if u, err := url.Parse(publicBaseURL); err == nil {
+			deployment = shellName(u.Hostname())
+		}
+	}
+	return deployment, consoleURL
 }
 
 // tinted reports whether the icons and theme colour differ from what ships in the image.

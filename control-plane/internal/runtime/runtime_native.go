@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -166,8 +167,24 @@ func newNativeFactory(mcfg Config) (RuntimeFactory, error) {
 	}, nil
 }
 
+// The names a Workspace shell shows (workspace/shell-identity.sh). The Control Plane sends
+// them at every start; the native runtime runs on the member's own machine and drops them, which
+// leaves that shell as it is.
+const (
+	EnvShellTenant     = "AF_WS_TENANT"
+	EnvShellDeployment = "AF_WS_DEPLOYMENT"
+	EnvShellConsoleURL = "AF_WS_CONSOLE_URL"
+)
+
+func withoutShellIdentity(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return name == EnvShellTenant || name == EnvShellDeployment || name == EnvShellConsoleURL
+	})
+}
+
 func (f *nativeFactory) New(ws Workspace, keys SecretKeys, extraEnv []string) Runtime {
-	env := append(append([]string(nil), f.extraEnv...), extraEnv...)
+	env := append(append([]string(nil), f.extraEnv...), withoutShellIdentity(extraEnv)...)
 	// Resolved against the CP's cwd once: the agent starts with cmd.Dir=home, so a relative
 	// data dir (WS_DATA=./data) would mean a different place to it than to the CP, and
 	// DocsRoot is handed to the Console as an absolute path.
