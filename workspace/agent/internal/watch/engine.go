@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -1107,9 +1108,14 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			// once that watch ends; what that watch may still tell stays pending for it.
 			var left []Event
 			for _, ev := range evs {
-				switch e.coverLocked(s.Owner, ev, now) {
+				c, runs := e.coverLocked(s.Owner, ev, now)
+				switch c {
 				case coverTold, coverType:
 					s.setTold(ev)
+					s.dropPending(ev.Type)
+					changed = true
+				case coverSaved:
+					s.setSavedCover(ev, runs)
 					s.dropPending(ev.Type)
 					changed = true
 				case coverWait:
@@ -1295,6 +1301,11 @@ func cloneSub(s Subscription) Subscription {
 			c.Told[k] = v
 		}
 	}
+	if s.SavedCover != nil {
+		sc := *s.SavedCover
+		sc.Runs = maps.Clone(sc.Runs)
+		c.SavedCover = &sc
+	}
 	return c
 }
 
@@ -1326,8 +1337,11 @@ func (e *Engine) releaseLocked(c claimed) {
 		} else {
 			delete(s.Told, ev.Type)
 		}
-		if ev.Type == typeChecksCompleted {
+		switch ev.Type {
+		case typeChecksCompleted:
 			s.RunSeen = c.sub.RunSeen
+		case typeChecksFailed:
+			s.SavedCover = c.sub.SavedCover
 		}
 		// First in line again, unless a newer state of the type is pending by now. A built-in's
 		// next observation replaces it if it no longer holds.
@@ -1451,7 +1465,7 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if !ev.Occurred.IsZero() && !ev.Occurred.After(s.Created) {
 				continue // it happened before this subscription was made: history for it
 			}
-			recallRun(s, ev)
+			e.recallRun(s, ev)
 			if stale != nil && stale(*s, ev) {
 				continue
 			}

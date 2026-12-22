@@ -332,7 +332,8 @@ type Subscription struct {
 	// RunSeen is the pr.checks.completed version in Told whose result this agent saw: its claim
 	// of the watch's notice, or a read of that version. A watch saved by an earlier agent has
 	// none, and a built-in keeps the cover by type for a failure of that run's head until a read
-	// shows whether the run it told failed (coverLocked).
+	// shows whether the run it told failed (coverLocked); a run that passed gives back what the
+	// built-in took (SavedCover).
 	RunSeen string `json:"run_seen,omitempty"`
 	// Pending are matched events not yet delivered, at most one per type (the newest state
 	// replaces an older one that was never delivered, ADR 0133 §5).
@@ -364,6 +365,8 @@ type Subscription struct {
 	Observed bool     `json:"observed,omitempty"`
 	// Tag is the feature's own key for the subject, for the sink.
 	Tag string `json:"tag,omitempty"`
+	// SavedCover marks a Told failure that rests only on runs no read has shown yet.
+	SavedCover *SavedCover `json:"saved_cover,omitempty"`
 
 	// Existing is set only on the answer to a repeated watch call: the subscription returned is
 	// the one the session already held. It is never stored.

@@ -379,8 +379,11 @@ func (s *Subscription) setTold(ev Event) {
 		s.Told = map[string]string{}
 	}
 	s.Told[ev.Type] = ev.Version
-	if ev.Type == typeChecksCompleted {
+	switch ev.Type {
+	case typeChecksCompleted:
 		s.RunSeen = ev.Version
+	case typeChecksFailed:
+		s.SavedCover = nil // a record of its own; setSavedCover marks the other kind again
 	}
 }
 
@@ -504,6 +507,10 @@ const (
 	// and tells nothing of it while the watch lives: the watch tells every new one it reads (a
 	// new review ID, a rise in threads).
 	coverType
+	// coverSaved: no watch is known to have told the failure, but one saved by an earlier agent
+	// told a run of the head whose result no read has shown (runUnseen). The built-in takes it as
+	// told at its own claim, and gives that back if the run turns out to have passed.
+	coverSaved
 )
 
 // coverLocked decides, for a built-in's pending ev to owner, from owner's live watches on its
@@ -512,14 +519,16 @@ const (
 // pr.checks.completed counts only once its failure was injected (noteFailureToldLocked): a
 // successful run is no evidence of a later failure on the head; a run of the head that a watch
 // saved by an earlier agent told, whose result no read has shown yet, keeps the cover by type
-// (runUnseen). A watch that has not told it only makes the built-in wait, and its notice settles the built-in once it was
-// injected (noteUserDeliveryLocked): the head can move before the watch reads it, and a built-in that took
+// (coverSaved, with the watches and run versions it rests on). A watch that has not told it only
+// makes the built-in wait, and its notice settles the built-in once it was injected
+// (noteUserDeliveryLocked): the head can move before the watch reads it, and a built-in that took
 // it as told at once then lost it for good. Any other type keeps the cover by type alone
 // (coverType): its versions cannot be compared (review IDs and head pairs against the built-in's
 // episode counts), so neither a watch's Told nor the order of the two reads says which change
 // request the watch told, and a rule that guesses tells one twice or loses one.
-func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
+func (e *Engine) coverLocked(owner string, ev Event, now time.Time) (cover, map[string]string) {
 	out := coverNone
+	var saved map[string]string // watch ID -> the unread run it told
 	for _, s := range e.state.Subs {
 		if s.Builtin != "" || s.Done || s.Owner != owner || s.Subject != ev.Subject || !now.Before(s.Expires) {
 			continue
@@ -529,18 +538,25 @@ func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 				continue
 			}
 			if !headKeyed(ev.Type) {
-				return coverType
+				return coverType, nil
 			}
 			if v, ok := s.Told[ev.Type]; ok && headTold(v, ev) {
-				return coverTold
+				return coverTold, nil
 			}
 			if t == typeChecksCompleted && runUnseen(s, ev) {
-				return coverType
+				if saved == nil {
+					saved = map[string]string{}
+				}
+				saved[s.ID] = s.Told[typeChecksCompleted]
+				continue
 			}
 			out = coverWait
 		}
 	}
-	return out
+	if saved != nil {
+		return coverSaved, saved
+	}
+	return out, nil
 }
 
 // headKeyed reports a built-in type whose version is the PR's head, which a watch's version of
@@ -569,7 +585,10 @@ func (e *Engine) offersOwnerLocked(b Subscription, now time.Time) bool {
 	if spent(b) {
 		return false
 	}
-	return slices.ContainsFunc(b.offer(), func(ev Event) bool { return e.coverLocked(b.Owner, ev, now) != coverWait })
+	return slices.ContainsFunc(b.offer(), func(ev Event) bool {
+		c, _ := e.coverLocked(b.Owner, ev, now)
+		return c != coverWait
+	})
 }
 
 // runUnseen reports a watch s, saved by an earlier agent, that told a run of failure ev's head
@@ -586,10 +605,11 @@ func runUnseen(s Subscription, ev Event) bool {
 // pr.checks.completed when s was saved by an earlier agent (runUnseen): the version it told is the
 // run's, so a read of the same version shows that run's result. A failed run is recorded as a told
 // pr.checks.failed of that head, as noteFailureToldLocked records one this agent told; a
-// successful one is no evidence and drops the cover by type. A record this agent claimed was seen
-// at its claim and is left to noteFailureToldLocked: its notice may still be in flight, or lost to
-// a crash before the injection.
-func recallRun(s *Subscription, ev Event) {
+// successful one is no evidence and drops the cover by type, what a built-in already took under it
+// included (settleSavedCoverLocked). A record this agent claimed was seen at its claim and is left
+// to noteFailureToldLocked: its notice may still be in flight, or lost to a crash before the
+// injection.
+func (e *Engine) recallRun(s *Subscription, ev Event) {
 	if ev.Type != typeChecksCompleted || ev.Version == "" || s.Told[typeChecksCompleted] != ev.Version ||
 		s.RunSeen == ev.Version || selects(s.Types, typeChecksFailed) {
 		return
@@ -597,6 +617,64 @@ func recallRun(s *Subscription, ev Event) {
 	s.RunSeen = ev.Version
 	if ev.Failed {
 		s.Told[typeChecksFailed] = ev.Version
+	}
+	e.settleSavedCoverLocked(s.ID, ev.Version, ev.Failed)
+}
+
+// SavedCover is a head's failure a built-in took as told because a watch saved by an earlier agent
+// may have told it (coverSaved). It is kept apart from a record of its own so that it can be given
+// back: left in Told, a later re-run's failure on the head is never told. A watch that ends with
+// its run unread stays in Runs, so the record stands.
+type SavedCover struct {
+	Head string `json:"head"`           // the version taken as told
+	Prev string `json:"prev,omitempty"` // the built-in's own record before it
+	// Runs is the run version each watch told, by watch ID, for those no read has shown.
+	Runs map[string]string `json:"runs"`
+}
+
+// setSavedCover takes ev as told on the strength of runs alone.
+func (s *Subscription) setSavedCover(ev Event, runs map[string]string) {
+	prev := s.Told[ev.Type]
+	if c := s.SavedCover; c != nil && c.Head == prev {
+		prev = c.Prev
+	}
+	s.setTold(ev)
+	s.SavedCover = &SavedCover{Head: ev.Version, Prev: prev, Runs: runs}
+}
+
+// settleSavedCoverLocked applies what a read showed of the run that watch id told to the built-ins
+// resting on it, retired ones too. A failed run makes the record their own. Once every run they
+// rest on passed, they get their earlier record back, and the next observation of a failure of
+// that head is owed again.
+func (e *Engine) settleSavedCoverLocked(id, run string, failed bool) {
+	settle := func(s *Subscription) {
+		c := s.SavedCover
+		if c == nil || c.Runs[id] != run {
+			return
+		}
+		if !failed {
+			delete(c.Runs, id)
+			if len(c.Runs) > 0 {
+				return
+			}
+			if s.Told[typeChecksFailed] == c.Head {
+				if c.Prev == "" {
+					delete(s.Told, typeChecksFailed)
+				} else {
+					s.Told[typeChecksFailed] = c.Prev
+				}
+			}
+		}
+		s.SavedCover = nil
+	}
+	for i := range e.state.Subs {
+		if e.state.Subs[i].Builtin != "" {
+			settle(&e.state.Subs[i])
+		}
+	}
+	for k, s := range e.state.Retired {
+		settle(&s)
+		e.state.Retired[k] = s
 	}
 }
 
@@ -652,6 +730,9 @@ func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, now time.Time
 			}
 			matched = true
 			told := Tomb{Version: ev.Version, Count: ev.Count}
+			if c := s.SavedCover; c != nil && typ == typeChecksFailed && told.standsFor(Event{Type: typ, Version: c.Head}) {
+				s.SavedCover = nil // this notice told the head: the record stands on it
+			}
 			if j := slices.IndexFunc(s.Pending, func(p Event) bool { return p.Type == typ }); j >= 0 {
 				if told.standsFor(s.Pending[j]) {
 					s.setTold(s.Pending[j])
