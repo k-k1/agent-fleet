@@ -23,6 +23,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
 
@@ -1254,7 +1255,8 @@ func (c *createRun) launch(meta session.Meta) {
 	// dropLedger forgets the ledger armed below when the start itself failed, so no session
 	// came of the create. Publication failures also discard it; no first prompt was sent.
 	dropLedger := func() {}
-	if req.QueueDelivery != nil {
+	teamsRun := req.teamsRun(meta)
+	if req.QueueDelivery != nil || teamsRun {
 		// Before anything can start a turn: the ledger counts the starts that follow
 		// (status.FirstTurn). A kind that records no end reason keeps the outcome empty.
 		sid := session.UUID(meta.Dir, name)
@@ -1262,6 +1264,13 @@ func (c *createRun) launch(meta session.Meta) {
 		dropLedger = func() {
 			status.RemoveFirstTurn(sid)
 			status.RemoveTurnStart(sid)
+			teamsx.CloseRun(name)
+		}
+		if teamsRun {
+			if err := teamsx.ArmRun(name, sid, req.ScheduleID, req.ScheduleSlot); err != nil {
+				// The run then posts with a card, which is the careful side.
+				log.Printf("session %s: its leave to post to Teams was not stored: %v", name, err)
+			}
 		}
 	}
 	if meta.DriverKind() == session.DriverManaged {
@@ -1347,6 +1356,17 @@ func (c *createRun) launch(meta session.Meta) {
 	}
 
 	c.writeCreated(meta)
+}
+
+// teamsRun says whether the session is a scheduled run that may post to Teams without a card. Another
+// kind than one the Agent can follow gets cards.
+func (req *CreateReq) teamsRun(meta session.Meta) bool {
+	if !req.TeamsRun || req.Source != "schedule" || req.ScheduleID == "" || req.ScheduleSlot == "" {
+		return false
+	}
+	a, _ := RegisteredAgent(meta.Kind)
+	t, ok := a.(agents.FirstTurnAttributer)
+	return ok && t.AttributesFirstTurn(meta.DriverKind())
 }
 
 // releaseSpaceLaunch ends the space reservation this create holds, if any.

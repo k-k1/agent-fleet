@@ -19,6 +19,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
@@ -209,6 +210,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 		plan = p
 		return nil
 	}
+	teamsx.CloseRun(name)
 	err = typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane, plan) })
 	if err == nil || !errors.Is(err, errPromptNotTyped) {
 		lift()

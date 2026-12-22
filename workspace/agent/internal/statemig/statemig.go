@@ -64,6 +64,9 @@ var Entries = []string{
 	// Every session's latest turn start (status.TurnStart). Introduced directly under
 	// AgentStateDir.
 	"session-turn-start",
+	// Sessions that are a schedule's run with leave to post to Teams (teamsx.ArmRun). Introduced
+	// directly under AgentStateDir.
+	"teams-runs",
 	// The confirmation and completion of those starts (status.turnConfirms, turnCompletions).
 	// Introduced directly under AgentStateDir.
 	"session-turn-outcome",

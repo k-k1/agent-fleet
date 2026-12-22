@@ -44,6 +44,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
@@ -70,6 +71,7 @@ func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m se
 		httpx.WriteErr(w, http.StatusRequestTimeout, "send_cancelled", "The request ended before the prompt was sent.")
 		return false
 	}
+	teamsx.CloseRun(m.Name)
 	if err := typeLineAndSubmitGuarded(m.Name, pane, prompt, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {

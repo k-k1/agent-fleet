@@ -184,6 +184,8 @@ var cpOwnedResolvedRoutes = routeReasons(
 		"POST /api/ssm/instances",
 		"POST /api/mcp-servers/{id}/oauth/start",
 		"POST /api/connections/teams/oauth/start",
+		// A permission to post beforehand: the CP stores it, the Agent only names the destination.
+		"PUT /api/schedules/{id}/teams-permission",
 	}},
 	routeGroup{"work items, assembled by the CP from the tenant's trackers", []string{
 		"GET /api/work-items",

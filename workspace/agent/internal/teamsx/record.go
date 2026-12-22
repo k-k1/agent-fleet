@@ -37,6 +37,8 @@ type postRecord struct {
 	MessageID string `json:"messageId,omitempty"`
 	At        int64  `json:"at"`
 	State     string `json:"state"`
+	// Permitted: sent under a schedule's permission. The Control Plane settles and tells of it.
+	Permitted bool `json:"permitted,omitempty"`
 }
 
 var recordMu sync.Mutex
@@ -123,6 +125,9 @@ var putNotice = notice.PutOnce
 
 // noticeUnknown tells the member where to look. The ids are what the Console builds its link from.
 func noticeUnknown(r postRecord) error {
+	if r.Permitted {
+		return nil
+	}
 	ev := notice.New(NoticeKindUnknown, "", "", "")
 	ev.TargetType = "workspace"
 	ev.Payload["directory"], ev.Payload["team"], ev.Payload["channel"] = r.Directory, r.Team, r.Channel

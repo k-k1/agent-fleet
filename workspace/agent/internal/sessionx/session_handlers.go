@@ -491,6 +491,9 @@ type CreateReq struct {
 	ScheduleSlot string `json:"schedule_slot"`
 	// ScheduleDelivery is the run's own targets and silent sentinel, as on /input (#1560).
 	ScheduleDelivery *chatx.ScheduleDelivery `json:"schedule_delivery"`
+	// TeamsRun: the Control Plane opened this scheduled run for posts to Teams that the member
+	// permitted beforehand (ADR 0154 decision 8).
+	TeamsRun bool `json:"teams_run,omitempty"`
 	// QueueDelivery is a message queue's fire (ADR 0137 §6), sent by the Control Plane with
 	// source=queue. The Agent composes the first prompt from it (session_queue.go); with it,
 	// initial_prompt must be empty.

@@ -241,3 +241,7 @@ func (agentImpl) FullMoveSource(m session.Meta) ([]transcript.Turn, []string, []
 	lines, _, _ := TranscriptRead(session.UUID(m.Dir, m.Name))
 	return CollectAllTurns(lines), CollectQueued(lines), CollectFileEdits(lines, 0)
 }
+
+// AttributesFirstTurn (agents.FirstTurnAttributer): in the Terminal the af MCP server is a process of
+// the session itself, and the Stop hook reports the turn's end.
+func (agentImpl) AttributesFirstTurn(driver string) bool { return driver != session.DriverManaged }

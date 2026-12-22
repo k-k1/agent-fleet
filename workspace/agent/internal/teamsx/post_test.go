@@ -35,6 +35,8 @@ type poster struct {
 	status int
 	// asked runs while the card waits.
 	asked func()
+	// sending runs while Graph has the post and has not answered.
+	sending func()
 }
 
 func newPoster(t *testing.T) *poster {
@@ -61,6 +63,9 @@ func newPoster(t *testing.T) *poster {
 		p.mu.Lock()
 		p.sent = append(p.sent, r.URL.Path+" "+string(b))
 		p.mu.Unlock()
+		if p.sending != nil {
+			p.sending()
+		}
 		if p.status == http.StatusFound {
 			w.Header().Set("Location", r.URL.Path)
 		}

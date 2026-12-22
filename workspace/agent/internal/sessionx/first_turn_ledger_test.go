@@ -148,3 +148,62 @@ func TestSweepFirstTurnOrphans(t *testing.T) {
 		}
 	})
 }
+
+// Only the Control Plane's timed create of a kind whose turns the Agent can follow is a run that may
+// post to Teams without a card.
+func TestCreateArmsATeamsRun(t *testing.T) {
+	armed := func(change map[string]any, launch error) (runs, ledgers int) {
+		p := newCreateProbe(t)
+		launchTmuxFn = func(session.Meta, bool) error { return launch }
+		body := map[string]any{"dir": p.repo, "kind": session.KindClaude, "initial_prompt": "nightly", "source": "schedule",
+			"schedule_id": "s1", "schedule_slot": "2026-12-22T09:00:00Z", "teams_run": true}
+		for k, v := range change {
+			body[k] = v
+		}
+		if rec := p.post(body, ""); (rec.Code >= 300) != (launch != nil) {
+			t.Fatalf("create = %d %s", rec.Code, rec.Body)
+		}
+		files, err := filepath.Glob(filepath.Join(paths.AgentStateDir(), "teams-runs", "*.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var run struct{ Closed bool }
+			if json.Unmarshal(b, &run) == nil && !run.Closed {
+				runs++
+			}
+		}
+		return runs, len(ledgerFiles(t))
+	}
+	if runs, ledgers := armed(nil, nil); runs != 1 || ledgers != 1 {
+		t.Errorf("a timed run: %d runs, %d ledgers", runs, ledgers)
+	}
+	if runs, _ := armed(nil, errors.New("tmux died")); runs != 0 {
+		t.Error("a failed launch left the run open")
+	}
+	for name, change := range map[string]map[string]any{
+		"run now":     {"source": "schedule-manual"},
+		"no leave":    {"teams_run": false},
+		"no schedule": {"schedule_id": ""},
+	} {
+		if runs, _ := armed(change, nil); runs != 0 {
+			t.Errorf("%s: the session may post without a card", name)
+		}
+	}
+}
+
+func TestOnlyATerminalClaudeRunPostsByItself(t *testing.T) {
+	req := CreateReq{TeamsRun: true, Source: "schedule", ScheduleID: "s", ScheduleSlot: "t"}
+	for _, kind := range RegisteredKinds() {
+		for _, driver := range []string{"", session.DriverManaged} {
+			want := kind == session.KindClaude && driver == ""
+			if got := req.teamsRun(session.Meta{Kind: kind, Driver: driver}); got != want {
+				t.Errorf("%s %q = %v", kind, driver, got)
+			}
+		}
+	}
+}

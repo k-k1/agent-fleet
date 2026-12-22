@@ -303,6 +303,14 @@ func accountOf(g *secrets.TeamsGrant) *Account {
 	return a
 }
 
+func accountLabel(g *secrets.TeamsGrant) string {
+	a := accountOf(g)
+	if a.Name != "" && a.Username != "" {
+		return a.Name + " (" + a.Username + ")"
+	}
+	return a.Name + a.Username
+}
+
 func livePending(s *secrets.Data) *secrets.TeamsGrant {
 	if p := s.TeamsPending; p != nil && time.Now().Before(time.Unix(p.ConnectedAt, 0).Add(pendingTTL)) {
 		return p

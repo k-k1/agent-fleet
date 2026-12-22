@@ -18,8 +18,9 @@ type inputError string
 func (e inputError) Error() string { return string(e) }
 
 const (
-	errChatLink = inputError("this is a link to a chat. Agent Fleet reads channel threads only, never direct messages or group chats")
-	errNotLink  = inputError("this is not a link to a channel message. In Teams, use \"Copy link\" on the message; it starts with https://teams.microsoft.com/l/message/")
+	errChatLink       = inputError("this is a link to a chat. Agent Fleet reads channel threads only, never direct messages or group chats")
+	errOtherDirectory = inputError("the link belongs to another Microsoft organization than the connected account")
+	errNotLink        = inputError("this is not a link to a channel message. In Teams, use \"Copy link\" on the message; it starts with https://teams.microsoft.com/l/message/")
 )
 
 var (
@@ -58,6 +59,34 @@ func (m messageRef) check() error {
 	return nil
 }
 
+// parseChannelLink reads "Get link to channel", which ends in the channel's name. ok is false for any
+// other link.
+func parseChannelLink(raw, directory string) (m messageRef, ok bool, _ error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.User != nil || !linkHosts[strings.ToLower(u.Host)] {
+		return m, false, nil
+	}
+	seg := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+	if len(seg) < 3 || len(seg) > 4 || seg[0] != "l" || seg[1] != "channel" {
+		return m, false, nil
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q["groupId"]) != 1 || len(q["tenantId"]) > 1 {
+		return m, true, errNotLink
+	}
+	if t := q.Get("tenantId"); t != "" && !strings.EqualFold(t, directory) {
+		return m, true, errOtherDirectory
+	}
+	if m.Channel, err = url.PathUnescape(seg[2]); err != nil {
+		return m, true, errNotLink
+	}
+	m.Team = q.Get("groupId")
+	if checkTeam(m.Team) != nil || checkChannel(m.Channel) != nil {
+		return m, true, errNotLink
+	}
+	return m, true, nil
+}
+
 // parseLink reads a Teams message link as data; nothing fetches it. directory is the connection's:
 // a link into another one is refused rather than followed there.
 func parseLink(raw, directory string) (messageRef, error) {
@@ -91,7 +120,7 @@ func parseLink(raw, directory string) (messageRef, error) {
 		return m, errChatLink
 	}
 	if t := q.Get("tenantId"); t != "" && !strings.EqualFold(t, directory) {
-		return m, inputError("the link belongs to another Microsoft organization than the connected account")
+		return m, errOtherDirectory
 	}
 	m.Team, m.Parent = q.Get("groupId"), q.Get("parentMessageId")
 	if m.Team == "" {

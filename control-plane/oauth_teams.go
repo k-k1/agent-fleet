@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -82,9 +83,19 @@ func (c config) abandonTeamsOAuth(ctx context.Context, st store.MCPClientOAuthSt
 	_, _, _ = c.callAgentOAuth(ctx, rs, http.MethodPost, "/connections/teams/oauth/callback", teamsAgentCallback{State: state, Error: "abandoned"})
 }
 
+// lockTeams orders what changes a member's Teams account and what stores a permission for it. It is
+// held over the calls to the workspace, which end with their request at the latest, and holds up
+// nobody but that member. The result unlocks.
+func (m *manager) lockTeams(membershipID string) func() {
+	mu, _ := m.teamsLocks.LoadOrStore(membershipID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
+}
+
 // teamsDisconnect ends the sign-ins still open in a browser tab, then relays the disconnect.
 func (c config) teamsDisconnect(relay http.HandlerFunc) func(http.ResponseWriter, *http.Request, *resolved) {
 	return func(w http.ResponseWriter, r *http.Request, res *resolved) {
+		defer c.mgr.lockTeams(res.mv.MembershipID)()
 		// Before the relay, which a stopped workspace does not answer: the posts end either way.
 		if err := c.mgr.store.DropTeamsPermissions(r.Context(), res.mv.MembershipID, "", store.TeamsRunDisconnected); err != nil {
 			writeAPIErr(w, internalErr(err))
@@ -94,7 +105,47 @@ func (c config) teamsDisconnect(relay http.HandlerFunc) func(http.ResponseWriter
 			log.Printf("teams oauth: drop open sign-ins: %v", err)
 		}
 		relay(w, r)
+		// Again after it: a permission given while the relay ran still saw the account.
+		if err := c.mgr.store.DropTeamsPermissions(context.WithoutCancel(r.Context()), res.mv.MembershipID, "", store.TeamsRunDisconnected); err != nil {
+			log.Printf("teams: end the permissions after a disconnect: %v", err)
+		}
 	}
+}
+
+// teamsConfirm relays the confirmation of a sign-in and then ends the permissions to post that were
+// given for another account.
+func (c config) teamsConfirm(relay http.HandlerFunc) func(http.ResponseWriter, *http.Request, *resolved) {
+	return func(w http.ResponseWriter, r *http.Request, res *resolved) {
+		defer c.mgr.lockTeams(res.mv.MembershipID)()
+		sw := &statusWriter{ResponseWriter: w}
+		relay(sw, r)
+		if sw.code() != http.StatusOK {
+			return
+		}
+		if _, err := c.keepTeamsAccount(r.Context(), res); err != nil {
+			// A post under one is refused at its claim, which compares the account too.
+			log.Printf("teams: end the permissions of another account: %v", err)
+		}
+	}
+}
+
+// keepTeamsAccount ends the member's permissions that are not for the account connected now, and
+// returns that account. Whoever changes the account and whoever stores a permission both call it
+// afterwards, so that with a second Control Plane, which lockTeams does not reach, the one that comes
+// last still sees the other.
+func (c config) keepTeamsAccount(ctx context.Context, res *resolved) (string, error) {
+	// The member may be gone by now; the account changed all the same.
+	ctx = context.WithoutCancel(ctx)
+	var now struct {
+		AccountID string `json:"accountId"`
+	}
+	status, raw, err := c.callAgentOAuth(ctx, res, http.MethodGet, "/connections/teams/account", nil)
+	if err != nil || status != http.StatusOK || json.Unmarshal(raw, &now) != nil {
+		// Not knowing the account ends them all: the member can give them again.
+		log.Printf("teams: the connected account could not be read (%d %v); ending the permissions to post", status, err)
+		now.AccountID = ""
+	}
+	return now.AccountID, c.mgr.store.DropTeamsPermissions(ctx, res.mv.MembershipID, now.AccountID, store.TeamsRunDisconnected)
 }
 
 type teamsStartWire struct {
