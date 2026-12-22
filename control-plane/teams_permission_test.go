@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -251,7 +252,7 @@ func TestSuspendTeamsAfterRestore(t *testing.T) {
 	if got := suspended(); got != "" {
 		t.Fatalf("suspended (%s) with no restore", got)
 	}
-	marker := filepath.Join(dir, restoredMarker)
+	marker := filepath.Join(dir, datalayout.RestoredMarker)
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

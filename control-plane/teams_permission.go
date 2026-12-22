@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -276,14 +277,10 @@ func (a gitOAuthBridgeAPI) teamsRunEnd(w http.ResponseWriter, r *http.Request, m
 	writeJSON(w, http.StatusOK, teamsRunOut{OK: true})
 }
 
-// restoredMarker is what deploy/compose/restore.sh leaves in the data directory: the database is a
-// backup's, and a permission in it may have been stopped since.
-const restoredMarker = ".af-restored"
-
 // suspendTeamsAfterRestore runs before the scheduler starts. The marker goes only after the
 // suspension, so a start that failed repeats it.
-func suspendTeamsAfterRestore(ctx context.Context, st store.TeamsPermissionStore, dataDir string) error {
-	marker := filepath.Join(dataDir, restoredMarker)
+func suspendTeamsAfterRestore(ctx context.Context, st store.TeamsPermissionStore, dataRoot string) error {
+	marker := filepath.Join(dataRoot, datalayout.RestoredMarker)
 	if _, err := os.Stat(marker); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
