@@ -77,6 +77,8 @@ type v2Conv struct {
 	// (a row that never decodes would otherwise block a standalone session's usage for good); a
 	// settle does not take the store's reading on it (settleUsageV2).
 	Skipped bool
+	// stamp identifies what was read, for turnsFor; 0 when any of it could not be read.
+	stamp uint64
 }
 
 // readConv reads info's messages and its subagents' through t. Only an unreachable daemon is an
@@ -85,9 +87,12 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	c := v2Conv{T: t, Info: info}
 	var err error
 	var skipped bool
-	if c.Msgs, skipped, err = t.messagesRead(info.ID); daemonGone(err) {
+	var msgStamp uint64
+	if c.Msgs, msgStamp, skipped, err = t.messagesRead(info.ID); daemonGone(err) {
 		return c, err
 	}
+	whole := msgStamp != 0 && err == nil
+	var kidStamps []any
 	c.Skipped = skipped
 	c.Partial = t.offline && err != nil
 	c.Unread = !t.offline && err != nil
@@ -119,7 +124,7 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		// A child whose record is gone is not a failed read: it stays gone.
 		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		c.KidUnread = c.KidUnread || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
-		cm, skipped, err := t.messagesRead(child)
+		cm, stamp, skipped, err := t.messagesRead(child)
 		if daemonGone(err) {
 			return c, err
 		}
@@ -127,10 +132,17 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		c.Partial = c.Partial || (t.offline && err != nil)
 		c.KidUnread = c.KidUnread || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		if err != nil && len(cm) == 0 {
+			// A child that is gone stays gone; any other failure may pass by the next read.
+			whole = whole && errors.Is(err, statusError(http.StatusNotFound))
 			continue
 		}
+		whole = whole && err == nil && stamp != 0
 		k.Msgs = cm
 		c.Kids = append(c.Kids, k)
+		kidStamps = append(kidStamps, []any{child, k.Born, k.Running, stamp})
+	}
+	if whole {
+		c.stamp = stampOf(info.ID, info.Location.Directory, info.Time.Created, msgStamp, c.Running, kidStamps)
 	}
 	return c, nil
 }
@@ -231,26 +243,45 @@ func storeSession(m session.Meta) (*v2SessionInfo, error) {
 
 // storeMessages reads a whole conversation, oldest first, as the API returns it.
 func storeMessages(ses string) ([]v2Msg, error) {
-	msgs, _, err := storeRead(ses)
+	msgs, _, _, err := storeRead(ses)
 	return msgs, err
 }
 
-// storeRead is storeMessages with whether it left a row out because it could not decode it. Such a
-// row costs only itself to a reader that shows the conversation; a reader that accounts it has to
-// know the reading lacks something (v2Conv.Skipped).
-func storeRead(ses string) (msgs []v2Msg, skipped bool, err error) {
+// storeRead is storeMessages with the reading's stamp and whether it left a row out because it
+// could not decode it. Such a row costs only itself to a reader that shows the conversation; a
+// reader that accounts it has to know the reading lacks something (v2Conv.Skipped). A conversation
+// whose rows sum up as they did is not read again.
+func storeRead(ses string) (msgs []v2Msg, stamp uint64, skipped bool, err error) {
 	db, err := openV2Store()
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	defer db.Close()
-	// One read transaction, so a write between the two queries cannot show a part twice or not at
-	// all while opencode moves a message's inline content into rows.
+	// One read transaction, so a write between the queries cannot show a part twice or not at all
+	// while opencode moves a message's inline content into rows, nor be summed up but not read.
 	tx, err := db.Begin()
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	stamp = storeStamp(tx, ses)
+	key := v2StoreKey{db: dbPath(), ses: ses}
+	if e, ok := v2StoreReads.get(key); ok && stamp != 0 && e.stamp == stamp {
+		return slices.Clone(e.msgs), stamp, e.skipped, nil
+	}
+	msgs, skipped, err = storeRows(tx, ses)
+	capOutputs(msgs)
+	if err != nil {
+		return msgs, 0, skipped, err
+	}
+	if stamp != 0 {
+		v2StoreReads.put(key, v2Stored{stamp: stamp, msgs: msgs, skipped: skipped}, msgsSize(msgs))
+	}
+	return slices.Clone(msgs), stamp, skipped, nil
+}
+
+// storeRows reads and decodes the conversation's rows.
+func storeRows(tx *sql.Tx, ses string) (msgs []v2Msg, skipped bool, err error) {
 	parts, partsSkipped, partsErr := storeParts(tx, ses)
 	skipped = partsSkipped
 	rows, err := tx.Query(`SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY seq`, ses)
@@ -281,12 +312,18 @@ func storeRead(ses string) (msgs []v2Msg, skipped bool, err error) {
 	return out, skipped, partsErr
 }
 
+// storeHasParts is whether this store has the session_part table.
+func storeHasParts(tx *sql.Tx) (bool, error) {
+	var n int
+	err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_part'`).Scan(&n)
+	return n > 0, err
+}
+
 // storeParts is the conversation's session_part rows as content, by message id, in one query: the
 // pollers read long conversations. A store without the table (an opencode that keeps content
 // inline) has none. A row that does not parse is left out, and skipped says so.
 func storeParts(tx *sql.Tx, ses string) (out map[string][]v2Content, skipped bool, err error) {
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_part'`).Scan(&n); err != nil || n == 0 {
+	if has, err := storeHasParts(tx); err != nil || !has {
 		return nil, false, err
 	}
 	rows, err := tx.Query(`SELECT message_id, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal`, ses)

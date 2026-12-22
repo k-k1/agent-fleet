@@ -45,11 +45,11 @@ package opencode
 // route can be plugged in later without touching the readers.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -118,6 +118,16 @@ var errV2Down = errors.New("opencode api: daemon recently unreachable")
 // get is a state read: short, and refused at once while the daemon is known to be down. A
 // transport failure (not an HTTP status) marks it down for v2DownFor.
 func (t apiTarget) get(path string, out any) error {
+	var body bytes.Buffer
+	if err := t.getBody(path, &body); err != nil {
+		return err
+	}
+	return json.Unmarshal(body.Bytes(), out)
+}
+
+// getBody is get before the parse. An answer that does not parse is not a daemon that is down,
+// so only this half can give that verdict.
+func (t apiTarget) getBody(path string, body *bytes.Buffer) error {
 	if t.offline {
 		return errV2Offline
 	}
@@ -129,8 +139,8 @@ func (t apiTarget) get(path string, out any) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), v2StateTimeout)
 	defer cancel()
-	err := t.getCtx(ctx, path, out)
-	if daemonGone(err) { // an answer that does not parse is not a daemon that is down
+	err := t.readCtx(ctx, path, body)
+	if daemonGone(err) {
 		v2Down.mu.Lock()
 		v2Down.until[t.Addr] = time.Now().Add(v2DownFor)
 		v2Down.mu.Unlock()
@@ -148,6 +158,17 @@ func (t apiTarget) getTurn(path string, out any) error {
 }
 
 func (t apiTarget) getCtx(ctx context.Context, path string, out any) error {
+	var body bytes.Buffer
+	if err := t.readCtx(ctx, path, &body); err != nil {
+		return err
+	}
+	return json.Unmarshal(body.Bytes(), out)
+}
+
+// readCtx reads the body of one GET into body. It is read whole before anybody parses it: a read that fails is a
+// connection cut (bodyReadError), while a body that arrives complete and does not parse is the
+// daemon's answer.
+func (t apiTarget) readCtx(ctx context.Context, path string, body *bytes.Buffer) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", t.Addr+path, nil)
 	if err != nil {
 		return err
@@ -160,13 +181,10 @@ func (t apiTarget) getCtx(ctx context.Context, path string, out any) error {
 	if res.StatusCode != http.StatusOK {
 		return statusError(res.StatusCode)
 	}
-	// The body is read whole before it is parsed: a read that fails is a connection cut
-	// (bodyReadError), while a body that arrives complete and does not parse is the daemon's answer.
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
+	if _, err := body.ReadFrom(res.Body); err != nil {
 		return bodyReadError{err}
 	}
-	return json.Unmarshal(body, out)
+	return nil
 }
 
 // bodyReadError is an answer whose body could not be read to its end.
@@ -224,23 +242,36 @@ type v2ModelRef struct {
 	Variant    string `json:"variant"`
 }
 
+type v2ToolBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
 type v2Content struct {
 	Type  string `json:"type"` // text | reasoning | tool
 	Text  string `json:"text"`
 	ID    string `json:"id"` // tool: the call id
 	Name  string `json:"name"`
 	State struct {
-		Status  string          `json:"status"` // streaming | running | completed | error
-		Input   json.RawMessage `json:"input"`
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		Error    *v2Err `json:"error"`
+		Status   string          `json:"status"` // streaming | running | completed | error
+		Input    json.RawMessage `json:"input"`
+		Content  []v2ToolBlock   `json:"content"`
+		Error    *v2Err          `json:"error"`
 		Metadata struct {
 			SessionID string `json:"sessionID"`
 		} `json:"metadata"`
 	} `json:"state"`
+}
+
+// outputText is a tool call's output as one text.
+func (c v2Content) outputText() string {
+	var out []string
+	for _, b := range c.State.Content {
+		if b.Type == "text" && b.Text != "" {
+			out = append(out, b.Text)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 type v2Msg struct {
@@ -332,35 +363,33 @@ const v2PageSize = 200
 
 // messages reads a whole conversation, oldest first.
 func (t apiTarget) messages(ses string) ([]v2Msg, error) {
-	msgs, _, err := t.messagesRead(ses)
+	msgs, _, _, err := t.messagesRead(ses)
 	return msgs, err
 }
 
-// messagesRead is messages with whether the store left a row out (v2Conv.Skipped); the daemon
-// answers whole or with an error.
-func (t apiTarget) messagesRead(ses string) ([]v2Msg, bool, error) {
+// messagesRead is messages with the stamp of what was read (0: not to be reused, turnsFor) and
+// whether the store left a row out (v2Conv.Skipped); the daemon answers whole or with an error.
+// The messages are shared with later reads: do not write into them.
+func (t apiTarget) messagesRead(ses string) ([]v2Msg, uint64, bool, error) {
 	if t.offline {
 		return storeRead(ses)
 	}
 	var all []v2Msg
+	var sums []uint64
 	path := sessionPath(ses) + "/message?order=asc&limit=" + fmt.Sprint(v2PageSize)
 	for page := 0; page < 1000; page++ {
-		var w struct {
-			Data   []v2Msg `json:"data"`
-			Cursor struct {
-				Next string `json:"next"`
-			} `json:"cursor"`
+		p, err := t.page(path)
+		if err != nil {
+			return all, 0, false, err
 		}
-		if err := t.get(path, &w); err != nil {
-			return all, false, err
-		}
-		all = append(all, w.Data...)
-		if len(w.Data) < v2PageSize || w.Cursor.Next == "" {
+		all = append(all, p.msgs...)
+		sums = append(sums, p.sum)
+		if len(p.msgs) < v2PageSize || p.next == "" {
 			break
 		}
-		path = sessionPath(ses) + "/message?limit=" + fmt.Sprint(v2PageSize) + "&cursor=" + url.QueryEscape(w.Cursor.Next)
+		path = sessionPath(ses) + "/message?limit=" + fmt.Sprint(v2PageSize) + "&cursor=" + url.QueryEscape(p.next)
 	}
-	return all, false, nil
+	return all, stampOf(sums), false, nil
 }
 
 // v2ActiveTTL keeps the session list's several readers (one per opencode session, every poll)
@@ -498,7 +527,7 @@ func readTranscriptV2(t apiTarget, m session.Meta) agents.TranscriptData {
 		managedEnrich(m, &td)
 		return td
 	}
-	turns := v2Turns(c, false)
+	turns := turnsFor(c)
 	td := agents.TranscriptData{
 		Turns:      turns,
 		Path:       t.Addr + sessionPath(info.ID),
@@ -976,13 +1005,7 @@ func v2PartRows(content []v2Content) [][]byte {
 					in["filePath"] = p
 				}
 			}
-			var out []string
-			for _, cc := range c.State.Content {
-				if cc.Type == "text" && cc.Text != "" {
-					out = append(out, cc.Text)
-				}
-			}
-			output := strings.Join(out, "\n")
+			output := c.outputText()
 			if c.State.Error != nil {
 				output = c.State.Error.Message
 			}
