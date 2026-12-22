@@ -78,13 +78,14 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 |---|---|
 | **Done** | No pull request is open, and the tracker says the ticket is done or a pull request is merged. When only a merged pull request says so, the ticket stays out of **Done** while a driving session is running, or is stopped waiting for an answer or approval that resuming it can still take. A pull request's own card is done once it is merged. |
 | **Needs you** | A session working on it waits for you, or an open pull request has failed CI, requested changes or a conflict. |
-| **Ready to merge** | It has an open pull request, and every open one is ready to merge. GitLab and Gitea / Forgejo pull requests do not reach this lane. |
+| **Ready to merge** | It has an open pull request, and every open one is ready to merge. |
 | **In review** | An open pull request is not a draft. |
 | **In progress** | A session started from it, works on it or created it, or its pull request is a draft. |
 | **To do** | It is in your list, with no such session and no pull request. A session that only watches or reviews it does not count. |
 
 - Only the sessions that started from the item, work on it or created it drive a card. A session that watches or reviews it appears as a chip, although what it observed about a pull request still counts toward the lane.
 - You cannot drag a card, and nothing on the board writes to the tracker.
+- GitLab merge requests and Gitea / Forgejo pull requests count like GitHub's. A Gitea / Forgejo pull request is ready only once someone approved it, and one you linked by hand has no state until a session has been on its branch.
 - **as of …** is the oldest observation that put the card in its lane. A card with no such time shows none.
 - While the workspace is stopped, the board shows what was last recorded.
 - A **Ready to merge** card leaves the lane when, after the session last found its pull request ready, the issue list shows that the pull request was updated on its host, or shows CI waiting, running or failing, or a conflict, on it. An update is a new commit or a review, and also a comment or a label.

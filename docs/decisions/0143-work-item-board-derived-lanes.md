@@ -9,7 +9,7 @@ English | [日本語](0143-work-item-board-derived-lanes.ja.md)
   changed on 2026-12-08 (#6058, the owner's option (b)): a newer inbox row retires a link's `ready`
   only when it disagrees. It was changed again on 2026-12-17 (#6078, the owner's decision): a tracker
   update later than the verdict retires `ready` too.
-- Follow-ups: #5062 (link kind), #6495 (no PR facts for GitLab and Gitea / Forgejo), #6496 (an update
+- Follow-ups: #5062 (link kind), #6496 (an update
   in the same second as the PR read).
 - Related: [0061](0061-work-item-inbox.md) (decisions 1, 2, 6, 8, 9, 15, and the 2026-10-25 note on
   the human-gated merge) / [0078](0078-sessions-overview-pane.md) (decisions 1, 5, 11) /
@@ -354,8 +354,11 @@ All six were the owner's and are answered (#5051, 2026-11-30), each as recommend
 - **A verdict the Agent cannot renew stays retired.** A held link is re-read by number only for a
   session that drives the PR, so a verdict a watching or reviewing session left behind is not renewed
   once that session is off the branch.
-- **GitLab and Gitea / Forgejo have no verdict at all.** The Agent records a PR's facts on links for
-  GitHub and Bitbucket only (`prLinkKey`), so their pull requests never reach Ready to merge (#6495).
+- **A Gitea / Forgejo pull request linked by hand gets no verdict until a session is on its
+  branch.** Gitea numbers issues and pull requests in one series, and the page a hand-made link is
+  given is the issue's, so nothing says it is a pull request before that. A GitLab merge request
+  says so in its key (`!N`). The Agent records state and facts on both forges' links (#6495) but
+  sends no notification or PR feedback for them (#6820).
 - **Two clocks.** The update time is the tracker's and the verdict time the workspace's. A tracker
   running ahead keeps `ready` retired that much longer; one running behind can hide a change made
   just after a read.

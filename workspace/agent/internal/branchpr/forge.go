@@ -414,7 +414,7 @@ func gitlabMergeable(status string) string {
 func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 	state, _ := gitlabState(m.State)
 	pr := &PR{Number: m.IID, State: state, Draft: state == "open" && (m.Draft || m.WorkInProgress),
-		URL: forgePRURL(r.s, repo, m.IID), Provider: r.s.Kind, Title: m.Title, Head: m.SHA}
+		URL: forgePRURL(r.s, repo, m.IID), Provider: r.s.Kind, Repo: repo, Title: m.Title, Head: m.SHA}
 	if m.ID > 0 {
 		pr.NodeID = "gitlab:" + strconv.FormatInt(m.ID, 10)
 	}
@@ -823,7 +823,7 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 	}
 	draft := state == "open" && p.draft()
 	pr := &PR{Number: p.Number, State: state, Draft: draft,
-		URL: forgePRURL(r.s, repo, p.Number), Provider: r.s.Kind, Title: p.Title, Head: p.Head.SHA}
+		URL: forgePRURL(r.s, repo, p.Number), Provider: r.s.Kind, Repo: repo, Title: p.Title, Head: p.Head.SHA}
 	if p.ID > 0 {
 		pr.NodeID = "gitea:" + strconv.FormatInt(p.ID, 10)
 	}

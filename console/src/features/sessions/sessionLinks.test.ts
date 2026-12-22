@@ -219,7 +219,7 @@ describe("prsAllMerged (#3131)", () => {
     const launched = (kind: string) => ({ provider: "github", key: "o/r#2", role: "started", kind }) as never;
     expect(prsAllMerged({ links: [pr("o/r#1", "working", "merged"), launched("pull_request")] })).toBe(false);
     expect(prsAllMerged({ links: [pr("o/r#1", "working", "merged"), launched("issue")] })).toBe(true);
-    // Nothing records a forge link's state, so its launch item cannot be waited for.
+    // A forge link can stay without a state for good, so its launch item is not waited for.
     const forge = { provider: "gitea", key: "git.example/o/r#7", role: "started" as const, kind: "pull_request" as const };
     expect(prsAllMerged({ links: [pr("o/r#1", "working", "merged"), forge] })).toBe(true);
   });

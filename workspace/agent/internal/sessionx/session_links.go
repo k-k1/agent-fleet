@@ -266,7 +266,7 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		ask[provider[i]] = append(ask[provider[i]], keys[i])
 	}
 	for i := range sessions {
-		// The PR feedback watch reads GitHub and Bitbucket only; a forge row asks it nothing.
+		// PR feedback is told for GitHub and Bitbucket only, so a forge row leaves it no branch ask.
 		if strings.HasPrefix(provider[i], "forge:") {
 			rememberBranchAsk(sessions[i].Name, "", branchpr.Key{})
 			continue

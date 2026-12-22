@@ -228,7 +228,8 @@ export function prsAllMerged(s: Pick<Session, "links" | "pr">): boolean {
   for (const l of s.links || []) {
     if (!OWN_PR_ROLES.has(l.role)) continue;
     if (!l.state) {
-      // Nothing records a GitLab or Gitea / Forgejo link's state, so waiting for it would never end.
+      // A GitLab or Gitea / Forgejo link can stay without a state for good (a Gitea pull request
+      // linked by hand, a server disconnected), so waiting for it would never end.
       if (linkNamesPR(l) && !isForgeProvider(l.provider)) return false;
       continue;
     }

@@ -50,6 +50,10 @@ type PR struct {
 	// connected, which the Console cannot tell from the URL alone. github.com and bitbucket.org
 	// PRs leave it empty and are told by their host.
 	Provider string `json:"provider,omitempty"`
+	// Repo is a forge PR's repository path under the connection's base URL, set with Provider
+	// only: URL alone cannot say where a base sub-path ends and the repository begins. It names
+	// the PR's link key. Never on the wire.
+	Repo string `json:"-"`
 	// Title and Closes are read for the session's links (the Jira keys a title names, the GitHub
 	// issues a PR closes, as "owner/repo#N") and never leave the Agent: the row does not draw them.
 	Title  string   `json:"-"`
