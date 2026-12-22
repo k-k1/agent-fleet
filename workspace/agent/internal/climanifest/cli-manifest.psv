@@ -59,6 +59,7 @@ cursor|CURSOR_VERSION|cursor|https://cursor.com/install|cursor-contract.yml|curs
 grok|GROK_VERSION|grok|https://x.ai/cli/unified/latest|grok-contract.yml|-|manual|cli_version|E2E_GROK_AUTH_JSON|-|-
 kiro|KIRO_VERSION|kiro|https://prod.download.cli.kiro.dev/stable/latest/manifest.json|kiro-contract.yml|kiro|manual|cli_version|E2E_KIRO_AUTH_DB_B64_1..8|(`deploy/local/set-kiro-ci-auth.sh`)|-
 muse|MUSE_VERSION|muse|https://api.meta.ai/muse-code/channels/muse-stable|muse-contract.yml|-|auto|version|-|-|-
+pi|PI_VERSION|npm|@earendil-works/pi-coding-agent|-|-|-|-|-|-|-
 rtk|RTK_VERSION|github|rtk-ai/rtk|-|-|-|-|-|-|-
 confluence|CONFLUENCE_CLI_VERSION|npm|confluence-cli|-|-|-|-|-|-|pr-gated,major-manual
 gh|GH_VERSION|github|cli/cli|-|-|-|-|-|-|pr-gated,major-manual

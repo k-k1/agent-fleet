@@ -15,7 +15,7 @@ import (
 // The literal is the point: a kind registered with ManagedDefault, or one dropped, changes the
 // set and has to be decided here.
 func TestManagedDefaultKindFollowsTheRegistry(t *testing.T) {
-	want := []string{"codex", "copilot", "cursor", "grok", "kiro", "lcpp", "muse", "opencode"}
+	want := []string{"codex", "copilot", "cursor", "grok", "kiro", "lcpp", "muse", "opencode", "pi"}
 	var got []string
 	for _, k := range RegisteredKinds() {
 		if ManagedDefaultKind(k) {

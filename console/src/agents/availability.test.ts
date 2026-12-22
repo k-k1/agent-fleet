@@ -122,7 +122,7 @@ describe("lcpp — launchable now (ADR 0093 stage 2: driver.go + store.go landed
   // and muse (ADR 0095) are both there because their BuildLaunch always errors — there is no CLI
   // program to put in a pane.
   it("pins the repo-launchable kinds that have no Terminal (CLI) route", () => {
-    expect(repoLaunchKinds.filter((k) => AGENTS[k].terminalDriver === false)).toEqual(["lcpp", "muse"]);
+    expect(repoLaunchKinds.filter((k) => AGENTS[k].terminalDriver === false)).toEqual(["lcpp", "muse", "pi"]);
   });
 });
 

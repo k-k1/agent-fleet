@@ -42,6 +42,9 @@ const apiMock = vi.fn(async (url: string) => {
   if (url.includes("agents/opencode/models")) {
     return { models: opencodeModels };
   }
+  if (url.includes("agents/pi/models")) {
+    return { models: [{ id: "google/gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }] };
+  }
   if (url.includes("fs/tree")) {
     const path = decodeURIComponent(new URLSearchParams(url.split("?")[1]).get("path") || "");
     return { entries: (tree[path] || []).map((name) => ({ name, type: "dir" })) };
@@ -121,11 +124,11 @@ const rowFor = (name: string) => must(branchRows().find((b) => b.textContent?.in
 const dirRow = (name: string) =>
   must([...document.querySelectorAll(".dirpick-row")].find((b) => b.textContent?.includes(name)), `folder row "${name}"`);
 
-async function render(kinds = ["claude"], extra: { repo?: string; initialPrompt?: string; claudeExpired?: boolean; newSpace?: boolean } = {}): Promise<void> {
+async function render(kinds = ["claude"], extra: { repo?: string; initialPrompt?: string; claudeExpired?: boolean; newSpace?: boolean; access?: typeof ACCESS } = {}): Promise<void> {
   await act(async () => {
     root!.render(
       <LaunchModal
-        access={ACCESS}
+        access={extra.access ?? ACCESS}
         repo={extra.repo ?? "app"}
         branch="main"
         kinds={kinds}
@@ -894,6 +897,35 @@ describe("LaunchModal model route picker (ADR 0128)", () => {
     await click(byText("Claude"));
     expect(must(routeSelect(), "the route picker").value).toBe("");
   });
+});
+
+it("starts Pi Managed with the explicitly selected Gemini API route", async () => {
+  await act(async () => setKindCatalog(parseKindCatalog({
+    kinds: [{ kind: "pi", managedOnly: true, managedDefault: true, mcpClient: "no", routes: ["gemini-api"] }],
+  })));
+  try {
+    await render(["pi"], { access: openAccess({ pi: { usableRoutes: ["gemini-api"] } }) });
+    expect(byText("Start in a worktree").disabled).toBe(true);
+    const route = must([...document.querySelectorAll("select")].find(
+      (s) => [...s.options].some((o) => o.value === "gemini-api"),
+    ), "the Gemini API route picker");
+    await act(async () => {
+      route.value = "gemini-api";
+      route.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const input = must(document.querySelector<HTMLInputElement>('input[role="combobox"]'), "the Pi model picker");
+    await act(async () => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    await click(must([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (o) => o.textContent?.includes("Gemini 4 Hydrogen"),
+    ), "Gemini 4 Hydrogen"));
+    await click(byText("Start in a worktree"));
+    expect(launchedWith()).toMatchObject({ kind: "pi", driver: "managed", route: "gemini-api", model: "google/gemini-4-hydrogen" });
+  } finally {
+    await act(async () => setKindCatalog(null));
+  }
 });
 
 // The bedrock route (ADR 0128 P2b): offered only when the member has a Settings AWS profile marked

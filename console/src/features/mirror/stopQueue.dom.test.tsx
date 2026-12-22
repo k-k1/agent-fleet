@@ -153,6 +153,16 @@ describe("restorable", () => {
     // committed member / queued peer / queued discord
     expect(items.map(restorable)).toEqual([false, false, true]);
   });
+
+  it("allows editing a declined Pi prompt and preserves an unconfirmed prompt for review", () => {
+    const prompt = { id: "cm_pi", text: "original input", origin: { kind: "member" } };
+    const items = parseQueueItems([
+      { ...prompt, state: "declined", reason: "prompt_declined" },
+      { ...prompt, id: "cm_pi_other", state: "unconfirmed", reason: "delivery_unconfirmed" },
+    ])!;
+    expect(items.map((item) => item.reason)).toEqual(["prompt_declined", "delivery_unconfirmed"]);
+    expect(items.map(restorable)).toEqual([true, false]);
+  });
 });
 
 describe("stopRowVisible", () => {

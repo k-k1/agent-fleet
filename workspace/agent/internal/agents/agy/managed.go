@@ -1055,7 +1055,7 @@ func (h *streamHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	}
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
 	h.stopLocked(out.Head)
-	return out.Result, nil
+	return out.Result, out.Err
 }
 
 // stopLocked delivers a stop per head and releases mu. The child the stop is aimed at is

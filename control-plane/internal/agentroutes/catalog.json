@@ -368,6 +368,13 @@
       ]
     },
     {
+      "kind": "pi",
+      "routes": [
+        "gemini-api"
+      ],
+      "fixed": []
+    },
+    {
       "kind": "shell",
       "routes": [],
       "fixed": []

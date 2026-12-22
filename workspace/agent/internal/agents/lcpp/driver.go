@@ -748,7 +748,7 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	// removed, when the runtime has no turn.
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
 	h.stopLocked(out.Head)
-	return out.Result, nil
+	return out.Result, out.Err
 }
 
 // stopLocked delivers a stop to the turn in flight per head, and releases h.mu.

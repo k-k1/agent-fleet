@@ -140,7 +140,7 @@ func TestKnownIsExact(t *testing.T) {
 			t.Errorf("Known(%q) = false", e.Kind)
 		}
 	}
-	for _, k := range []string{"", "Claude", " codex", "codex ", "kiro-cli", "llama.cpp", "pi"} {
+	for _, k := range []string{"", "Claude", " codex", "codex ", "kiro-cli", "llama.cpp", "futurekind"} {
 		if Known(k) {
 			t.Errorf("Known(%q) = true", k)
 		}
@@ -171,7 +171,7 @@ func TestLabels(t *testing.T) {
 			t.Errorf("Label(%q) = %q has surrounding space", k, l)
 		}
 	}
-	if got := Label("pi"); got != "" {
-		t.Errorf(`Label("pi") = %q, want ""`, got)
+	if got := Label("futurekind"); got != "" {
+		t.Errorf(`Label("futurekind") = %q, want ""`, got)
 	}
 }

@@ -15,6 +15,7 @@ export const sessions = {
   "agent.launch_hint.codex": "Codex を起動",
   "agent.launch_hint.cursor": "Cursor を起動",
   "agent.launch_hint.grok": "Grok Build を起動",
+  "agent.launch_hint.pi": "Pi を起動",
   "agent.launch_hint.kiro": "Kiro を起動",
   "agent.launch_hint.opencode": "OpenCode を起動",
   "agent.launch_hint.agy": "Antigravity を起動",

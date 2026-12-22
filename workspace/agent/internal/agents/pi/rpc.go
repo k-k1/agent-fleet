@@ -1,0 +1,239 @@
+// Package pi contains the local runtime contracts for the pi Managed driver.
+package pi
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strconv"
+	"sync"
+	"time"
+)
+
+const maxRPCLine = 16 << 20
+
+type rpcCommand struct {
+	Type    string  `json:"type"`
+	Message *string `json:"message,omitempty"`
+}
+
+type rpcRequest struct {
+	ID string `json:"id"`
+	rpcCommand
+}
+
+type rpcResponse struct {
+	Type    string          `json:"type"`
+	ID      string          `json:"id"`
+	Command string          `json:"command"`
+	Success bool            `json:"success"`
+	Error   string          `json:"error"`
+	Data    json.RawMessage `json:"data"`
+}
+
+type rpcRefusal struct{ command, detail string }
+
+func (e *rpcRefusal) Error() string { return fmt.Sprintf("pi RPC %s: %s", e.command, e.detail) }
+
+type rpcWrite struct {
+	ctx     context.Context
+	request rpcRequest
+	guard   func(func() (bool, error)) error
+	failed  chan error
+}
+
+// rpcClient speaks pi's stdio JSONL protocol. In particular, pi emits
+// agent_settled before it replies to abort, so the reader must consume events
+// while a caller is waiting for its reply.
+type rpcClient struct {
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	writes chan rpcWrite
+	done   chan struct{}
+
+	mu      sync.Mutex
+	nextID  uint64
+	pending map[string]chan rpcResponse
+	err     error
+}
+
+// newRPCClient takes ownership of both pipes. onEvent runs in wire order on
+// the reader and must return promptly without calling back into the client.
+func newRPCClient(stdin io.WriteCloser, stdout io.ReadCloser, onEvent func(string, json.RawMessage)) *rpcClient {
+	c := &rpcClient{
+		stdin:   stdin,
+		stdout:  stdout,
+		writes:  make(chan rpcWrite),
+		done:    make(chan struct{}),
+		pending: make(map[string]chan rpcResponse),
+	}
+	go c.readLoop(onEvent)
+	go c.writeLoop()
+	return c
+}
+
+func (c *rpcClient) call(ctx context.Context, command rpcCommand, dst any) error {
+	return c.callGuarded(ctx, ctx, command, dst, nil)
+}
+
+func (c *rpcClient) callGuarded(ctx, writeCtx context.Context, command rpcCommand, dst any, guard func(func() (bool, error)) error) error {
+	if err := writeCtx.Err(); err != nil {
+		return err
+	}
+	reply := make(chan rpcResponse, 1)
+	c.mu.Lock()
+	if c.err != nil {
+		err := c.err
+		c.mu.Unlock()
+		return err
+	}
+	c.nextID++
+	id := strconv.FormatUint(c.nextID, 10)
+	c.pending[id] = reply
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+	}()
+
+	failed := make(chan error, 1)
+	select {
+	case c.writes <- rpcWrite{ctx: writeCtx, request: rpcRequest{ID: id, rpcCommand: command}, guard: guard, failed: failed}:
+	case <-writeCtx.Done():
+		return writeCtx.Err()
+	case <-c.done:
+		return c.err
+	}
+
+	select {
+	case res := <-reply:
+		return res.decode(command.Type, dst)
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		// A child can write its last reply and immediately close stdout.
+		select {
+		case res := <-reply:
+			return res.decode(command.Type, dst)
+		default:
+			return c.err
+		}
+	}
+}
+
+func (r rpcResponse) decode(command string, dst any) error {
+	if r.Command != command {
+		return fmt.Errorf("pi RPC response does not match %s", command)
+	}
+	if !r.Success {
+		return &rpcRefusal{command, r.Error}
+	}
+	if dst != nil {
+		if err := json.Unmarshal(r.Data, dst); err != nil {
+			return fmt.Errorf("decode pi RPC %s response: %w", command, err)
+		}
+	}
+	return nil
+}
+
+func (c *rpcClient) readLoop(onEvent func(string, json.RawMessage)) {
+	scanner := bufio.NewScanner(c.stdout)
+	scanner.Buffer(make([]byte, 64*1024), maxRPCLine)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var res rpcResponse
+		if err := json.Unmarshal(line, &res); err != nil || res.Type == "" {
+			c.closeWithError(fmt.Errorf("invalid pi RPC frame"))
+			return
+		}
+		if res.Type != "response" {
+			if onEvent != nil {
+				onEvent(res.Type, bytes.Clone(line))
+			}
+			continue
+		}
+		c.mu.Lock()
+		if reply := c.pending[res.ID]; reply != nil {
+			delete(c.pending, res.ID)
+			reply <- res
+		}
+		c.mu.Unlock()
+	}
+	if err := scanner.Err(); err != nil {
+		c.closeWithError(fmt.Errorf("read pi RPC: %w", err))
+		return
+	}
+	c.closeWithError(io.EOF)
+}
+
+// A stopped reader or a cancelled call can leave the writer waiting on the
+// pipe. It runs separately, so each caller still observes its own context.
+func (c *rpcClient) writeLoop() {
+	enc := json.NewEncoder(c.stdin)
+	for {
+		select {
+		case <-c.done:
+			return
+		case w := <-c.writes:
+			write := func() (bool, error) {
+				if err := w.ctx.Err(); err != nil {
+					return false, err
+				}
+				if w.guard != nil {
+					// A provider key update must be able to take the shared
+					// lock even if Pi stops reading its input pipe.
+					pipe, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error })
+					if !ok {
+						return false, fmt.Errorf("pi input pipe does not support a write deadline")
+					}
+					deadline := time.Now().Add(2 * time.Second)
+					if limit, ok := w.ctx.Deadline(); ok && limit.Before(deadline) {
+						deadline = limit
+					}
+					if err := pipe.SetWriteDeadline(deadline); err != nil {
+						return false, err
+					}
+					defer pipe.SetWriteDeadline(time.Time{})
+				}
+				if err := enc.Encode(w.request); err != nil {
+					return true, fmt.Errorf("write pi RPC: %w", err)
+				}
+				return true, nil
+			}
+			if w.guard != nil {
+				if err := w.guard(write); err != nil {
+					w.failed <- err
+				}
+			} else if attempted, err := write(); attempted && err != nil {
+				c.closeWithError(err)
+				return
+			}
+		}
+	}
+}
+
+func (c *rpcClient) close() {
+	c.closeWithError(io.ErrClosedPipe)
+}
+
+func (c *rpcClient) closeWithError(err error) {
+	c.mu.Lock()
+	if c.err != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.err = err
+	close(c.done)
+	c.mu.Unlock()
+	_ = c.stdin.Close()
+	_ = c.stdout.Close()
+}

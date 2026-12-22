@@ -3,8 +3,12 @@ package agents
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 )
 
 func member(id string) TurnInput {
@@ -21,6 +25,189 @@ func newQ(t *testing.T, at LedgerPoint) *TurnQueue {
 	q := NewTurnQueue("tq", NewMsgLedger("tq-ledger"), at)
 	q.now = func() time.Time { return time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC) }
 	return q
+}
+
+func TestDurableCancellationKeepsAnInputWhenUnlinkFails(t *testing.T) {
+	for _, discard := range []bool{false, true} {
+		t.Run(fmt.Sprintf("discard=%t", discard), func(t *testing.T) {
+			q := newQ(t, LedgerAtTake)
+			q.PersistAllInputs()
+			id, _ := q.Accept(member("cm_durable"))
+			path := heldFile(q.name, id)
+			original := filepath.Join(t.TempDir(), "input.json")
+			if err := os.Rename(path, original); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(path, "kept"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if discard {
+				out := q.Interrupt(InterruptOpts{DiscardQueue: true}, false)
+				if !errors.Is(out.Err, ErrQueueStorage) || out.Result.Discard != nil {
+					t.Fatalf("discard was acknowledged before unlink: %+v", out)
+				}
+			} else if _, err := q.Remove(id); !errors.Is(err, ErrQueueStorage) {
+				t.Fatalf("remove error = %v", err)
+			}
+			if items := q.Items(); len(items) != 1 || items[0].ID != id {
+				t.Fatalf("failed cancellation lost the queued input: %+v", items)
+			}
+			if err := os.Remove(filepath.Join(path, "kept")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(original, path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.Remove(id); err != nil || HeldWaiting(q.name, id) || len(q.Items()) != 0 {
+				t.Fatalf("retry did not remove input from memory and disk: %v", err)
+			}
+		})
+	}
+}
+
+func TestDurableStopCancelsCommittedButUnwrittenInput(t *testing.T) {
+	q := newQ(t, LedgerAtTake)
+	q.PersistAllInputs()
+	id, _ := q.Accept(member("cm_durable"))
+	head := q.Take()
+	if !q.CommitDurableStart(head, &UnconfirmedStart{SessionID: "pi", CommandID: id}) {
+		t.Fatal("could not take the durable input")
+	}
+	if out := q.Interrupt(InterruptOpts{}, true); out.Head != HeadStopPending || out.Err != nil {
+		t.Fatalf("stop did not reach the committed input: %+v", out)
+	}
+	if requeued, cancelled, err := q.RequeueDurableStart(head); err != nil || requeued || !cancelled || HeldWaiting(q.name, id) || len(q.Items()) != 0 {
+		t.Fatalf("stopped input could be dispatched after a restart: %v", err)
+	}
+}
+
+func TestDurableCancellationSurvivesAnIDLedgerWriteFailure(t *testing.T) {
+	q := newQ(t, LedgerAtTake)
+	q.PersistAllInputs()
+	in := member("cm_removed")
+	id, _ := q.Accept(in)
+	staging := filepath.Join(q.ledger.files.Dir(), fstore.StagingSubdir)
+	if err := os.MkdirAll(filepath.Dir(staging), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staging, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := q.Remove(id); !errors.Is(err, ErrQueueStorage) {
+		t.Fatalf("remove with an unavailable ID ledger: %v", err)
+	}
+	if items := DurableQueueItems(q.name); len(items) != 1 || items[0].State != EntryCancelPending {
+		t.Fatalf("no durable cancellation evidence: %+v", items)
+	}
+	DropHeld(q.name, DropArchived)
+	DropHeld(q.name, DropRecreated)
+	DropHeld(q.name, DropTrashed)
+	SweepHeld()
+	if !HeldWaiting(q.name, id) {
+		t.Fatal("a restorable slot lost its cancellation marker")
+	}
+	afterRestart := NewTurnQueue(q.name, q.ledger, LedgerAtTake)
+	afterRestart.PersistAllInputs()
+	if _, duplicate := afterRestart.Accept(in); !duplicate {
+		t.Fatal("a resend replaced the cancellation marker")
+	}
+	if afterRestart.Take() != nil {
+		t.Fatal("a cancellation marker was restored as a prompt")
+	}
+
+	if err := os.Remove(staging); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveDurableInput(q.name, id, q.ledger); err != nil {
+		t.Fatalf("retrying the cancellation: %v", err)
+	}
+	if HeldWaiting(q.name, id) || !q.ledger.Seen(q.name, id) {
+		t.Fatal("retry did not finish the cancellation in the ledger and spool")
+	}
+	if _, duplicate := afterRestart.Accept(in); !duplicate {
+		t.Fatal("a resend passed after the cancellation marker was cleaned up")
+	}
+}
+
+func TestDurableStopKeepsAnUnwrittenCancellationPendingWhenUnlinkFails(t *testing.T) {
+	q := newQ(t, LedgerAtTake)
+	q.PersistAllInputs()
+	id, _ := q.Accept(member("cm_stopped"))
+	next, _ := q.Accept(member("cm_next"))
+	head := q.Take()
+	if !q.CommitDurableStart(head, &UnconfirmedStart{SessionID: "pi", CommandID: id}) {
+		t.Fatal("could not take the durable input")
+	}
+	if out := q.Interrupt(InterruptOpts{}, true); out.Head != HeadStopPending || out.Err != nil {
+		t.Fatalf("stop did not reach the committed input: %+v", out)
+	}
+	remove := removeCancelledHeldFile
+	removeCancelledHeldFile = func(path string) error {
+		if path == heldFile(q.name, id) {
+			return os.ErrPermission
+		}
+		return remove(path)
+	}
+	t.Cleanup(func() { removeCancelledHeldFile = remove })
+	if requeued, cancelled, err := q.RequeueDurableStart(head); requeued || !cancelled || !errors.Is(err, ErrQueueStorage) {
+		t.Fatalf("unlink failure was lost: requeued=%v, cancelled=%v, err=%v", requeued, cancelled, err)
+	}
+	items := DurableQueueItems(q.name)
+	if len(items) != 2 || items[0].ID != id || items[0].State != EntryCancelPending {
+		t.Fatalf("unwritten stop did not stay removable: %+v", items)
+	}
+	if pending := q.Take(); pending == nil || pending.ID() != next {
+		t.Fatalf("cleanup blocked the following input: %+v", pending)
+	}
+	removeCancelledHeldFile = remove
+	if _, err := RemoveDurableInput(q.name, id, q.ledger); err != nil {
+		t.Fatalf("retrying the unlink: %v", err)
+	}
+}
+
+func TestDurableFirstStopContinuesAfterCancellationCleanupFails(t *testing.T) {
+	for _, taken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("taken=%t", taken), func(t *testing.T) {
+			q := newQ(t, LedgerAtTake)
+			q.PersistAllInputs()
+			id, _ := q.Accept(member("cm_stopped"))
+			next, _ := q.Accept(member("cm_next"))
+			var head *Taken
+			if taken {
+				head = q.Take()
+			}
+			remove := removeCancelledHeldFile
+			removeCancelledHeldFile = func(string) error { return os.ErrPermission }
+			t.Cleanup(func() { removeCancelledHeldFile = remove })
+			out := q.Interrupt(InterruptOpts{}, taken)
+			if out.PauseQueue || out.Head != HeadCancelled || !errors.Is(out.Err, ErrQueueStorage) {
+				t.Fatalf("stop did not distinguish cleanup from cancellation: %+v", out)
+			}
+			if head != nil {
+				if requeued, cancelled, err := q.RequeueDurableStart(head); requeued || !cancelled || err != nil {
+					t.Fatalf("the pump cannot advance after the cancelled take: requeued=%v cancelled=%v err=%v",
+						requeued, cancelled, err)
+				}
+			}
+			if after := q.Take(); after == nil || after.ID() != next {
+				t.Fatalf("the next input was held behind the cancelled one: %+v", after)
+			}
+			if items := DurableQueueItems(q.name); len(items) != 2 || items[0].ID != id || items[0].State != EntryCancelPending {
+				t.Fatalf("removal cannot be retried from the saved queue: %+v", items)
+			}
+			PurgeHeld(q.name)
+			if HeldWaiting(q.name, id) {
+				t.Fatal("permanent purge kept the cancelled input")
+			}
+		})
+	}
 }
 
 // running takes the head and walks it to received, as a pump whose turn has started would.

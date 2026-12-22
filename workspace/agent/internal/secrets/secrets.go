@@ -967,6 +967,22 @@ func LoadContext(ctx context.Context) (*Data, error) {
 	return s, err
 }
 
+// Inspect holds the same read and write lock as Update. The callback must
+// neither mutate the snapshot nor call another operation on the store.
+func Inspect(ctx context.Context, fn func(*Data) error) error {
+	if err := storeMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer storeMu.Unlock()
+	return withFileLockContext(ctx, func() error {
+		s, err := load()
+		if err != nil {
+			return err
+		}
+		return fn(s)
+	})
+}
+
 func load() (*Data, error) {
 	s := &Data{Git: map[string]GitEntry{}}
 	b, err := os.ReadFile(Path())

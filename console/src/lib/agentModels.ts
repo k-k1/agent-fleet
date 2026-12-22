@@ -614,13 +614,18 @@ export function useRouteModelOptions(
 // actually be sent (docs/log/109). A no-op for every other kind, and a no-op once `model` is
 // non-empty (a stored per-repo/global default, or an earlier auto-pick) — never overrides a
 // deliberate choice.
-export function useAutoConcreteModel(kind: string, model: string, onChange: (model: string) => void): void {
+export function useAutoConcreteModel(
+  kind: string,
+  model: string,
+  onChange: (model: string) => void,
+  accepts?: (id: string) => boolean,
+): void {
   const options = useModelOptions(kind);
   useEffect(() => {
     if (!requiresConcreteModel(kind) || model) return;
-    const first = options?.find(([id]) => id)?.[0];
+    const first = options?.find(([id]) => id && (!accepts || accepts(id)))?.[0];
     if (first) onChange(first);
-  }, [kind, model, options, onChange]);
+  }, [kind, model, options, onChange, accepts]);
 }
 
 // resolveQuickLaunchModel is quick launch's (RepoRowConnected's ▼ / right-click, which has no
@@ -630,7 +635,15 @@ export function useAutoConcreteModel(kind: string, model: string, onChange: (mod
 // unchanged for every other kind, and "" (never a fabricated id) when the catalog itself turns
 // out empty — the caller's own POST then reaches the server's create-time guard, which is the
 // authoritative refusal for that case (docs/log/109).
-export async function resolveQuickLaunchModel(kind: string, resolved: string): Promise<string> {
+export async function resolveQuickLaunchModel(
+  kind: string,
+  resolved: string,
+  accepts?: (id: string) => boolean,
+): Promise<string> {
+  if (accepts && requiresConcreteModel(kind)) {
+    const options = (await fetchModels(kind)).filter(([id]) => id && accepts(id));
+    return resolved ? options.find(([id]) => id === resolved)?.[0] ?? "" : options[0]?.[0] ?? "";
+  }
   if (resolved || !requiresConcreteModel(kind)) return resolved;
   const options = await fetchModels(kind);
   return options.find(([id]) => id)?.[0] || "";

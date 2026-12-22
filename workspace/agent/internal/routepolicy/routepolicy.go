@@ -239,6 +239,8 @@ type Store struct {
 	// holding: see State.Holding. Set by Open, cleared by releaseLocked.
 	holding bool
 	now     func() time.Time
+	// gateOpening is allocated only while a dispatcher is waiting for confirmation.
+	gateOpening chan struct{}
 }
 
 // Path is where the Agent keeps its copy, in the durable config directory.
@@ -395,6 +397,10 @@ func readCopy(path string) (held, error) {
 func (s *Store) State() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.stateLocked()
+}
+
+func (s *Store) stateLocked() State {
 	return State{Policy: s.h.Policy, Held: s.h.Held, LastOK: time.Unix(s.h.LastOK, 0), Placeholder: s.h.Placeholder,
 		Holding: s.holding}
 }
@@ -415,6 +421,7 @@ func (s *Store) release(why string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.releaseLocked(why)
+	s.signalGateOpeningLocked()
 }
 
 // Accept takes a live answer from the CP (a pull). A strictly higher revision, the first answer
@@ -476,6 +483,7 @@ func (s *Store) take(p Policy, confirmedAt int64, live bool) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.signalGateOpeningLocked()
 	cur := s.h
 	var replace bool
 	switch {
@@ -609,7 +617,35 @@ func writeJSON(path string, v any) error {
 // policy now, ErrUnrecorded while a start that could record no floor waits for the CP,
 // ErrUnconfirmed when a restricting policy has gone unconfirmed past FreshnessLimit.
 func (s *Store) Gate() error {
-	switch st := s.State(); {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gateLocked()
+}
+
+// WhenGateOpens returns nil if the policy admits new work now. Otherwise it
+// returns a channel closed when confirmation permits new work again, even if
+// the confirming answer has the same revision.
+func (s *Store) WhenGateOpens() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gateLocked() == nil {
+		return nil
+	}
+	if s.gateOpening == nil {
+		s.gateOpening = make(chan struct{})
+	}
+	return s.gateOpening
+}
+
+func (s *Store) signalGateOpeningLocked() {
+	if s.gateOpening != nil && s.gateLocked() == nil {
+		close(s.gateOpening)
+		s.gateOpening = nil
+	}
+}
+
+func (s *Store) gateLocked() error {
+	switch st := s.stateLocked(); {
 	case st.Holding:
 		return ErrUnrecorded
 	case !st.Confirmed(s.now()):

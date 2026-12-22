@@ -85,9 +85,9 @@ describe("kind-literal branch ceiling", () => {
   it("counts a kind that does not exist yet once it is in the kind list", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "kind-ceiling-"));
     try {
-      writeFileSync(path.join(dir, "x.ts"), `if (k === "pi") {}\nswitch (k) { case 'pi': }\n`);
+      writeFileSync(path.join(dir, "x.ts"), `if (k === "futurekind") {}\nswitch (k) { case 'futurekind': }\n`);
       expect(countBranches(dir, branchPattern(agentKinds())).total).toBe(0);
-      expect(countBranches(dir, branchPattern([...agentKinds(), "pi"])).total).toBe(2);
+      expect(countBranches(dir, branchPattern([...agentKinds(), "futurekind"])).total).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

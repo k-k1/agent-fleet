@@ -72,6 +72,7 @@ case "$2" in
   @openai/codex)             name=codex ;;
   @github/copilot)           name=copilot ;;
   confluence-cli)            name=confluence ;;
+  @earendil-works/pi-coding-agent) name=pi ;;
   *) echo "$2" >> "$STUB_NPM_LOG"; exit 1 ;;
 esac
 echo "$2" >> "$STUB_NPM_LOG"
@@ -198,12 +199,12 @@ code_is()   { [ "$rc" = "$1" ] || fail "expected exit $1, got $rc"; }
 # If the real script grows a row, this test must grow with it rather than quietly
 # exercise fewer rows than it claims.
 ROWS="$(. "$ROOT/deploy/local/cli-manifest.sh" && manifest_load && echo "${#M_NAMES[@]}")"
-[ "$ROWS" = 23 ] || fail "the CLI manifest has $ROWS rows, the stubs answer 23"
+[ "$ROWS" = 24 ] || fail "the CLI manifest has $ROWS rows, the stubs answer 24"
 
 echo "== case 1: nothing fails and every pin matches -> exit 0, no failed rows =="
 STUB_FAIL="" STUB_DRIFT="" run_check
 code_is 0
-for name in claude opencode codex copilot agy cursor grok kiro muse rtk confluence gh bkt glab tea jira gitleaks go awscli gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
+for name in claude opencode codex copilot agy cursor grok kiro muse pi rtk confluence gh bkt glab tea jira gitleaks go awscli gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
   in_sync "$name"
 done
 out_has '^failed=$'
@@ -227,9 +228,9 @@ err_has "cli-drift-check: warning: rtk:"
 sum_has "could not be read"
 
 echo "== case 3: every source fails -> exit 2 (the control for case 2) =="
-STUB_FAIL="claude,codex,opencode,copilot,agy,cursor,grok,kiro,muse,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" STUB_DRIFT="" run_check
+STUB_FAIL="claude,codex,opencode,copilot,agy,cursor,grok,kiro,muse,pi,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" STUB_DRIFT="" run_check
 code_is 2
-out_has '^failed=claude,codex,opencode,copilot,agy,cursor,grok,kiro,muse,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy$'
+out_has '^failed=claude,codex,opencode,copilot,agy,cursor,grok,kiro,muse,pi,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy$'
 err_has "No release source could be read."
 
 echo "== case 4: two rows fail and a third drifts -> still exit 1, both named =="
@@ -393,9 +394,9 @@ sum_has 'not a dispatch target'
 sum_has '`claude=2.1.267`'
 
 echo "== case 8b: a drifting watch-only row is no edge, and nothing is dispatched for it =="
-run_edges LATEST_CONFLUENCE=9.9.9 LATEST_GH=9.9.9 LATEST_BKT=9.9.9 LATEST_JIRA=9.9.9 LATEST_GITLEAKS=9.9.9 LATEST_RTK=9.9.9 LATEST_GO=9.9.9 LATEST_AWSCLI=9.9.9 LATEST_MCP_GRAFANA=9.9.9
+run_edges LATEST_PI=9.9.9 LATEST_CONFLUENCE=9.9.9 LATEST_GH=9.9.9 LATEST_BKT=9.9.9 LATEST_JIRA=9.9.9 LATEST_GITLEAKS=9.9.9 LATEST_RTK=9.9.9 LATEST_GO=9.9.9 LATEST_AWSCLI=9.9.9 LATEST_MCP_GRAFANA=9.9.9
 out_has '^count=0$'
-out_hasnt '^(confluence|gh|bkt|jira|gitleaks|rtk|go|awscli|mcp_grafana)=true$'
+out_hasnt '^(pi|confluence|gh|bkt|jira|gitleaks|rtk|go|awscli|mcp_grafana)=true$'
 out_has '^skipped=$'
 # Control: the same call with a contract row drifting does dispatch it.
 run_edges LATEST_CONFLUENCE=9.9.9 LATEST_GH=9.9.9 LATEST_CLAUDE=9.9.9

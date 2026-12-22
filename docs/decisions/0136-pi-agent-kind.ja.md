@@ -4,8 +4,8 @@
 
 - 状態: **提案**（2026-11-14）。pi を種別として採用することはオーナーが 2026-11-12 に決めた（#1585）。下の決定は、
   オーナーが受け入れるまではこの記録の提案である。オーナーにしか答えられない問いは「未決の問い」に挙げ、
-  `needs-decision` の Issue にした。1 つ目にはオーナーが 2026-11-14 に答えた（この PR のレビューで、#4138）。
-  まだ何も作っていない。`file:line` はすべて `7ab3e1141` で読んだ。
+  `needs-decision` の Issue にした。1 つ目にはオーナーが 2026-11-14 に答えた（#4138）。
+  当初の `file:line` は `7ab3e1141` で読んだ。
   **測ったものと測っていないもの。** 実測（pi 1.0.0、2026-10-03、`docs/log/129`）: RPC の操作、`agent_settled` と
   abort の順序、stdio 経由の af MCP、`get_session_stats`、承認の拡張、codex とのトークン比較。pi 1.5.2（現在の
   `latest`、2026-11-14 に取得、実行はしていない）のドキュメントとパッケージのソースから読んだもの: プロバイダの
@@ -15,6 +15,12 @@
   2026-11-14 に別セッション（codex `gpt-6.1-sol`）がレビューした。1 巡で指摘 8 件。どれもツリーと pi 1.5.2 の
   ソースに照らして確かめ、本文に取り込んだ。
 - Follow-ups: #4140、#4141、#4142、#4143（P0〜P3）。未決の問い #4139（#4138 は回答済み）
+- 2026-12-21、pi 1.10.0 の P0（[実測記録](../log/142-pi-p0.md)）を受け、
+  登録への束縛、サインイン、モデル一覧、Bedrock の通信方式を更新した。
+  ChatGPT の `gpt-6-luna` で実ターンと別プロセスでの再開を確認した。
+  [OAuth の実環境検証](../log/142-pi-p0.md#hosted-oauth-refresh-and-re-login)では、
+  2 プロセスが 1 回の更新結果を共有し、発行済みの登録 ID は保たれた。
+  同じ Pi ホストからの 2 回目のサインインでは別の登録 ID が記録された。
 - 参照: [0128](0128-harness-route-maker.ja.md)（ハーネス × ルート。pi はその P3）/
   [0129](0129-provided-model-routes.ja.md)（提供される Bedrock ルート）/
   [0095](0095-muse-agent-kind.ja.md)（最も近い先例: ベンダーのプロトコルで動く、マネージドのみ・セッションごとの子
@@ -180,30 +186,53 @@ pi には今日がない。作成時、空の選択はメンバーがサイン�
 直接ルートのトークンを求め、ローカルのゲートウェイの呼び出し元の束縛を飛ばせてしまう
 （`control-plane/internal/routegateway/gateway.go`）。
 
+メンバーの API キーを使う起動では、許可リストにあるシステム環境変数に、選択したキーと
+セッション識別子を加える。pi が読むプロバイダの環境変数を網羅する必要はない。起動ごとに
+非公開のエージェントディレクトリを作り、AF が信頼とテレメトリの設定を書く。
+Pi の会話ファイルは別のディレクトリに保ち、子プロセスを入れ替えたあとも開ける。
+[ランタイムの検証](../log/142-pi-p0.md#managed-runtime-check)
+
 **保存する選択は、それを選んだときの資格情報に束縛する**（ADR 0128 決定 3、`RouteBinder`）。資格情報を差し替えても、
 保存済みのセッションが別の請求先へ移らないようにするためである。`openai-api` は、claude の `anthropic-api`
-（`claude/route.go`）と同じくキーの指紋に束縛する。`chatgpt-subscription` はログインが属する ChatGPT のアカウントに
-束縛する（ログインファイルのどこに安定したアカウント ID があるかは P0 の項目）。トークンの更新では束縛は保たれる。
-キーの差し替えや別アカウントへのログインは、起動と再開のたびに目に見える拒否（claude の差し替えられたキーと同じ、`keyReplaced`）になり、
-動作中のセッションはルートガードの巡回が止める。
+（`claude/route.go`）と同じくキーの指紋に束縛する。pi 1.10.0 の `chatgpt-subscription` は、
+保存済みの OpenAI ログインにある、発行済み OAuth `clientId` の指紋に束縛する。この ID は承認した利用者と
+選択したワークスペースに結び付く登録を識別する。セッションの束縛には発行済みの ID を必須とする。
+トークン更新では登録が保たれる。キーや登録が変わった場合は起動と再開を明示的に拒否し、動作中なら
+ルートガードの巡回で停止する。同じアカウントで再ログインして新しい登録が発行された場合も同じ扱いとする。
+[OpenAI の登録モデル](https://developers.openai.com/siwc/token-sharing-open-source)
 
 | ルート | 資格情報と層（ADR 0128 決定 7） | 子プロセスへの届け方 | 段階 |
 |---|---|---|---|
 | `chatgpt-subscription` | メンバー自身の pi による ChatGPT へのサインイン（既存の接続）。Workspace ごとに 1 つのログインファイルを AF の接続フロー（決定 12）が書き、ファイルブラウザから隠す | セッションの `auth.json` はログインファイルへのシンボリックリンク。解決後のパスへの pi のロックが更新を直列にする *(source)*。環境に `OPENAI_API_KEY` はない | P1 |
 | `openai-api` | メンバーの OpenAI API キー（メンバーキー、A1） | 子プロセスの環境だけに `OPENAI_API_KEY`。`auth.json` はないので、pi 自身の解決ではサブスクリプションのログインに届かない | P1 |
-| `bedrock`、`bedrock-tenant`、`bedrock-deployment` | ADR 0128 C2 のプロファイル / ADR 0129 の提供ルート（A2） | ゲートウェイのループバックのリスナー（`IssueLoopback`、`route_gateway.go:31`）。pi は Node のクライアントで、Unix ソケットの転送はドキュメントにない。`AWS_BEARER_TOKEN_BEDROCK` = ルートのトークン、`AWS_REGION`、そして `amazon-bedrock` プロバイダの `baseUrl` をゲートウェイにする `models.json` *(docs: ベアラーと `baseUrl` は対応している。ワイヤーは `bedrock-converse-stream` で、ゲートウェイはすでに転送している)* | P2 |
+| `gemini-api` | メンバーの Gemini API キーを使う A1 ルートの候補 | 子プロセスの環境に `GEMINI_API_KEY` を渡す。`google` プロバイダでマネージド起動を検証済み。[実環境の検証](../log/142-pi-p0.md#hosted-gemini-api-trial) | 候補 |
+| `bedrock`、`bedrock-tenant`、`bedrock-deployment` | ADR 0128 C2 のプロファイル / ADR 0129 の提供ルート（A2） | ゲートウェイのループバックのリスナー（`IssueLoopback`、`route_gateway.go:31`）。`AWS_BEARER_TOKEN_BEDROCK` にルートのトークン、`AWS_REGION` にリージョン、`models.json` の `baseUrl` にゲートウェイを設定する。HTTP のループバック用に `AWS_BEDROCK_FORCE_HTTP1=1` を設定する。この条件でベアラーと `bedrock-converse-stream` のパスが届くことを P0 で確認済み。 | P2 |
 | `anthropic-api` | メンバーの Anthropic API キー（メンバーキー、A1）。Anthropic の規約はサードパーティのハーネスにこれを認めている。ADR 0128 の pi の行にはなく、ここで候補として足す | `ANTHROPIC_API_KEY` のみ | P3 |
 | `af-engine-llm` | デプロイメントのエンジン | エンジンのトークンがセッションに束縛されるまではしない: 今は 30 日生き、Workspace の範囲である（ADR 0128 の背景）。ゲートウェイ経由か、セッションに束縛されたトークンか、ADR 0128 の後続の作業が与える方で | P3 |
 | `anthropic-subscription` | — | **決してしない**（背景） | — |
 | pi のその他のプロバイダ（GitHub Copilot、OpenCode Zen/Go、OpenRouter など） | — | 提供しない。どれもそれぞれの規約の確認と行が要る | — |
 
+マネージドの Gemini 候補は、Agent の起動時に `AF_PI_GEMINI_PREVIEW=1` を指定した検証用 Workspace で利用できる。
+一般公開の前に、実リクエストの応答と台帳への記録、キーがないときの拒否を #6763 で確認する。
+
+Pi の永続的な入力取り消しに対応していない Agent へ検証用 Workspace を戻す前に、Pi を停止し、
+現行 Agent で削除待ちの入力を処理する。ゴミ箱にあるセッションは復元して削除を再試行する。
+ストレージ障害で処理を終えられない場合は、現行 Agent を使用する。
+旧版の Agent は `AF_PI_GEMINI_PREVIEW` を設定せずに起動する。
+
 **モデルはルートに属する。** `RouteModelOwner` は `<provider>/<id>` を検査する: 2 つの OpenAI のルートは `openai/…`、
-Bedrock は `amazon-bedrock/…`、`anthropic-api` は `anthropic/…`。プロバイダをまたぐ `set_model` は拒否する
-（ADR 0128 決定 6）。モデルのメニューはルートのもの: ルートと接続のために作った一時のエージェントディレクトリで
-短命の子プロセスを動かして `get_available_models` を取り、ルートと束縛した接続を含むキーでキャッシュし、失敗時は
-古いものを使う。今の一覧の契約ではそれを尋ねられない: `agents.ModelQuery`（`internal/agents/modellist.go:14`）には
+Gemini API の候補は `google/…`、Bedrock は `amazon-bedrock/…`、`anthropic-api` は `anthropic/…`。
+プロバイダをまたぐ `set_model` は拒否する
+（ADR 0128 決定 6）。`chatgpt-subscription` では、そのルートの OAuth ログインで OpenAI の
+アカウント別 `GET /v1/models` を呼ぶ。表示対象のうち Pi のチャットモデルと ID が一致するものを
+サーバーの順序で並べる。P0 では Pi のローカル一覧にある `gpt-5.5` が、サインイン済みの接続では
+`model_not_found` になった。他のルートでは一時のエージェントディレクトリで短命の子プロセスを動かし、
+`get_available_models` を取る。キャッシュはルートと束縛した接続ごとに持ち、一時的な失敗時は
+その組み合わせで最後に取得できた一覧を使う。今の一覧の契約ではそれを尋ねられない。
+`agents.ModelQuery`（`internal/agents/modellist.go:14`）には
 ルートも接続もなく、モデルのエンドポイントもどちらも渡さない。P1 で両方を足し、Console の起動ダイアログと MCP の
 `create_session` がそれを送る。
+[OpenAI のモデル一覧仕様](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
 **隔離が主張しないこと。** すべてのセッションは同じユーザーで動く。`openai-api` のセッションのエージェントが
 `PI_CODING_AGENT_DIR` を別のディレクトリにしたり、ログインファイルを読んだりすれば、サブスクリプションに届く。
@@ -295,9 +324,11 @@ pi+guide の対照で、ワークスペースのガイドを足す費用（最�
 
 ### 12. サインイン
 
-設定に pi の接続カードを置く: **ChatGPT** は Agent が駆動する `pi auth login openai --no-browser`（デバイスコード）で、
-URL の貼り戻しを代替にする（pi のコールバックは `127.0.0.1:1455` に固定、`docs/log/129` §1）。決定 6 の API キーは
-メンバーキーとして。接続状態はログインファイルに対する `pi auth check --provider openai --json`。ログインと状態の
+設定の pi 接続カードでは、`pi auth login openai --no-browser` が出すブラウザ認証 URL で **ChatGPT** に接続する。
+固定版の pi は `127.0.0.1:1455` でコールバックを待ち、ブラウザの最後のリダイレクト URL を待機中の
+プロセスに貼り戻す方法にも対応する。Agent がこの流れを駆動し、コールバックはメンバーの Workspace 内にとどめる。
+決定 6 の API キーはメンバーキーとする。接続状態はログインファイルに対する
+`pi auth check --provider openai --json` で確認する。ログインと状態の
 ルートは codex と同じくコントロールプレーンが中継する（`restLogin`）。ログインファイルとすべてのセッションの
 エージェントディレクトリは、ファイルブラウザの拒否リストに足す。ChatGPT のルートを複数メンバーのデプロイメントで
 提供するかは未決の問い 1 だった。オーナーの答えは、すべてのデプロイメントで、各メンバーが自分のアカウントで
@@ -334,8 +365,8 @@ pi は MIT なので、プロプライエタリの CLI と違い、配布する�
 
 | 段階 | 内容 | 関門 |
 |---|---|---|
-| P0 | 固定する版での調査。製品コードはなく、ジャーナルにまとめる: 子プロセス 1 つのアイドル時とターン中の RSS。その版での決定 4 のプロトコル（abort の順序、`handled` のプロンプトが動いている仕事を残すことがあるか）。2 つの子プロセスが更新するときの `auth.json` のシンボリックリンクとロック。ログインと `OPENAI_API_KEY` の両方があるとき `openai` がどちらの資格情報を使うか。周囲の資格情報（`AF_ROUTE_ISSUE_TOKEN` と `AF_ENGINE_ISSUE_TOKEN` を含む）をそれぞれ試す子プロセスに対する除外一覧。決定 6 の束縛のため、ChatGPT のログインファイルのどこに安定したアカウント ID があるか。ループバックの代役ゲートウェイに対する Bedrock の `baseUrl` + ベアラー（パス、`Authorization`、呼び出したプロセス）。RPC 経由の `/share`。MCP の環境の継承。指示のパス。信頼を断った状態でユーザー単位のパスから読ませたリポジトリのスキルとプロンプト、`--session-dir` に上書きされるプロジェクトの `sessionDir`。課金されるすべてのレコードの使用量と `get_session_stats` の、コンパクションをまたいだ照合。コンパクション直後と子プロセス停止後の文脈の値 | すべての項目に答えるか、それが支える決定を日付付きの注記で改める |
-| P1 | 種別、ドライバ、トランスクリプト、`chatgpt-subscription` と `openai-api` とその束縛、ルートを知るモデル一覧の契約、動作中の使用量オーバーレイのインターフェース、接続カード、承認、af MCP、使用量、指示、導入と版の固定、ガイドの行 | 両ルートについて ADR 0128 決定 14（答えたルート。台帳が書いた請求。否定の対照: 資格情報を外した同じ起動が目に見えて失敗し、ログイン済みのときの `openai-api` のセッションがなおキーに請求される）。キーを差し替えたり別の ChatGPT アカウントにログインしたりすると、保存済みのセッションが目に見えて拒否される。ツール実行中に割り込んだターンが子プロセスを残さない。Console から承認に答える。同じ作業コピーの 2 つの pi セッションがそれぞれ af MCP のツールを呼び、それぞれ自分に帰属する |
+| P0 | 固定する版での調査。製品コードはなく、ジャーナルにまとめる: 子プロセス 1 つのアイドル時とターン中の RSS。その版での決定 4 のプロトコル（abort の順序、`handled` のプロンプトが動いている仕事を残すことがあるか）。2 つの子プロセスが更新するときの `auth.json` のシンボリックリンクとロック。ログインと `OPENAI_API_KEY` の両方があるとき `openai` がどちらの資格情報を使うか。周囲の資格情報（`AF_ROUTE_ISSUE_TOKEN` と `AF_ENGINE_ISSUE_TOKEN` を含む）をそれぞれ試す子プロセスに対する除外一覧。決定 6 の束縛に使う、ChatGPT のログインファイルに保存される発行済み登録 ID。ループバックの代役ゲートウェイに対する Bedrock の `baseUrl` + ベアラー（パス、`Authorization`、呼び出したプロセス）。RPC 経由の `/share`。MCP の環境の継承。指示のパス。信頼を断った状態でユーザー単位のパスから読ませたリポジトリのスキルとプロンプト、`--session-dir` に上書きされるプロジェクトの `sessionDir`。課金されるすべてのレコードの使用量と `get_session_stats` の、コンパクションをまたいだ照合。コンパクション直後と子プロセス停止後の文脈の値 | すべての項目に答えるか、それが支える決定を日付付きの注記で改める |
+| P1 | 種別、ドライバ、トランスクリプト、`chatgpt-subscription` と `openai-api` とその束縛、ルートを知るモデル一覧の契約、動作中の使用量オーバーレイのインターフェース、接続カード、承認、af MCP、使用量、指示、導入と版の固定、ガイドの行 | 両ルートについて ADR 0128 決定 14（答えたルート。台帳が書いた請求。否定の対照: 資格情報を外した同じ起動が目に見えて失敗し、ログイン済みのときの `openai-api` のセッションがなおキーに請求される）。キーを差し替えたり ChatGPT の登録を変えたりすると、保存済みのセッションが明示的に拒否される。ツール実行中に割り込んだターンが子プロセスを残さない。Console から承認に答える。同じ作業コピーの 2 つの pi セッションがそれぞれ af MCP のツールを呼び、それぞれ自分に帰属する |
 | P2 | ゲートウェイ経由の `bedrock`、`bedrock-tenant`、`bedrock-deployment` | ルートごとに決定 14。ゲートウェイの呼び出し元検査が子プロセスとそのツールを受け入れ、別セッションのプロセスを拒否する。Agent の環境に置いた周囲の AWS 資格情報と `AF_ROUTE_ISSUE_TOKEN` に子プロセスから届かない |
 | P3 | `anthropic-api`。セッションに束縛された資格情報ができたら `af-engine-llm`。フォーク。P1 の測定が後回しにしたもの（`UsageLimiter`、`AuthRecoverer`） | ルートごとに決定 14。フォークが親の文脈を持って再開する |
 

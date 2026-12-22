@@ -22,7 +22,7 @@ import (
 // liveStateProbeKinds is every registered kind plus spellings that are no kind, which must get
 // no trait (the old conditions compared exactly, or through NormalizeKind for codex).
 func liveStateProbeKinds() []string {
-	return append(RegisteredKinds(), "", "Claude", " codex", "Muse", "pi")
+	return append(RegisteredKinds(), "", "Claude", " codex", "Muse", "futurekind")
 }
 
 func ptrOf(f any) uintptr { return reflect.ValueOf(f).Pointer() }

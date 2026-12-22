@@ -30,7 +30,7 @@ export const CREDENTIAL_USE: Record<string, CredentialUse> = {
   // The provider keys share opencode's slot; claude's anthropic-api reads the Anthropic one too.
   anthropic: { routes: ["anthropic-api"], kinds: ["claude", "opencode"] },
   openai: { routes: ["openai-api"], kinds: ["opencode"] },
-  google: { routes: ["gemini-api"], kinds: ["opencode"] },
+  google: { routes: ["gemini-api"], kinds: ["opencode", "pi"] },
   "provider-keys": { routes: ["openrouter-api", "sakana-api", "custom-api"], kinds: ["opencode"] },
   "amazon-bedrock": { routes: ["bedrock"], kinds: ["claude", "opencode"] },
   "af-engine": { routes: ["af-engine-llm"], kinds: ["lcpp", "opencode"] },

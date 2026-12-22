@@ -1,0 +1,282 @@
+//go:build contract
+
+package pi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"golang.org/x/sys/unix"
+)
+
+func TestPiRPCContract(t *testing.T) {
+	bin := os.Getenv("AGENT_PI_BIN")
+	if bin == "" {
+		t.Skip("set AGENT_PI_BIN to run the installed pi RPC contract")
+	}
+	if !filepath.IsAbs(bin) {
+		t.Fatal("AGENT_PI_BIN must name the installed binary by absolute path")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+
+	var runTool atomic.Bool
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if runTool.Load() {
+			arguments, _ := json.Marshal(map[string]string{
+				"command": "printf '%s\\n' \"$$\" > tool.pid; exec /bin/sleep 60",
+			})
+			fmt.Fprintf(w, "data: {\"id\":\"tool-fixture\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"fixture_tool\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":%q}}]},\"finish_reason\":null}]}\n\n", arguments)
+			fmt.Fprint(w, "data: {\"id\":\"tool-fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"fixture reply\"},\"finish_reason\":null}]}\n\n")
+		fmt.Fprint(w, "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15}}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(fixture.Close)
+
+	agentDir := t.TempDir()
+	sessions := t.TempDir()
+	models := fmt.Sprintf(`{"providers":{"fixture":{"baseUrl":%q,"api":"openai-completions","apiKey":"loopback-fixture","models":[{"id":"echo","name":"fixture","contextWindow":12000,"maxTokens":1024}]}}}`, fixture.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(models), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"defaultProjectTrust":"never","enableInstallTelemetry":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	home, dir := t.TempDir(), t.TempDir()
+	start := func(resume *conversation) (*piRuntime, <-chan string) {
+		t.Helper()
+		events := make(chan string, 32)
+		launchCtx, cancelLaunch := context.WithCancel(ctx)
+		child, err := startRuntime(launchCtx, runtimeConfig{
+			Name: "pi-contract", Bin: bin, Dir: dir, AgentDir: agentDir, SessionDir: sessions,
+			Model: "fixture/echo", Resume: resume,
+			Env: []string{"PATH=" + filepath.Dir(node) + ":/usr/bin:/bin", "HOME=" + home},
+		}, func(kind string, _ json.RawMessage) {
+			select {
+			case events <- kind:
+			default:
+			}
+		})
+		cancelLaunch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := child.stop(); err != nil {
+				t.Error(err)
+			}
+		})
+		return child, events
+	}
+	stop := func(child *piRuntime) {
+		t.Helper()
+		if err := child.stop(); err != nil {
+			t.Fatal(err)
+		}
+		if child.waitErr != nil {
+			t.Fatalf("pi shutdown was not graceful: %v", child.waitErr)
+		}
+	}
+
+	prompt := func(client *rpcClient, message string) {
+		t.Helper()
+		var reply struct{ Disposition string }
+		if err := client.call(ctx, rpcCommand{Type: "prompt", Message: &message}, &reply); err != nil || reply.Disposition != "started" {
+			t.Fatalf("prompt = %+v, %v", reply, err)
+		}
+	}
+	readUntil := func(events <-chan string, want string) {
+		t.Helper()
+		for {
+			select {
+			case event := <-events:
+				if event == want {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("no %s event: %v", want, ctx.Err())
+			}
+		}
+	}
+	type statsReply struct {
+		SessionID   string
+		SessionFile string
+		Tokens      struct{ Total int }
+	}
+	stats := func(client *rpcClient) statsReply {
+		t.Helper()
+		var reply statsReply
+		if err := client.call(ctx, rpcCommand{Type: "get_session_stats"}, &reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+
+	child, events := start(nil)
+	prompt(child.rpc, "first turn")
+	readUntil(events, "agent_settled")
+	first := stats(child.rpc)
+	if first.SessionID == "" || first.SessionFile == "" || first.Tokens.Total != 15 {
+		t.Fatalf("first turn stats = %+v", first)
+	}
+	native, err := os.Open(first.SessionFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage, err := readSessionUsage(native)
+	_ = native.Close()
+	if err != nil || len(usage) != 1 || usage[0].Tokens != (sessionTokens{Input: 12, Output: 3}) {
+		t.Fatalf("usage from the native session = %+v, %v", usage, err)
+	}
+	if first.SessionID != child.conversation.ID || first.SessionFile != filepath.Join(sessions, child.conversation.File) {
+		t.Fatalf("startup identity %+v did not match persisted state %+v", child.conversation, first)
+	}
+	stop(child)
+
+	child, events = start(&child.conversation)
+	resumed := stats(child.rpc)
+	if resumed != first {
+		t.Fatalf("reopened stats = %+v, want %+v", resumed, first)
+	}
+	runTool.Store(true)
+	prompt(child.rpc, "interrupt this turn")
+	readUntil(events, "tool_execution_start")
+	tool := openContractTool(t, ctx, filepath.Join(dir, "tool.pid"))
+	if err := child.interrupt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case event := <-events:
+			if event == "agent_settled" {
+				poll := []unix.PollFd{{Fd: int32(tool), Events: unix.POLLIN}}
+				if n, err := unix.Poll(poll, 2000); err != nil || n != 1 || poll[0].Revents&unix.POLLIN == 0 {
+					t.Fatalf("the interrupted pi tool did not exit: %v, %v", poll, err)
+				}
+				stop(child)
+				return
+			}
+		default:
+			t.Fatal("abort replied before agent_settled")
+		}
+	}
+}
+
+func TestPiMemberAPIContract(t *testing.T) {
+	bin := os.Getenv("AGENT_PI_BIN")
+	if bin == "" {
+		t.Skip("set AGENT_PI_BIN to run the installed pi API route contract")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	for _, tt := range []struct {
+		route    memberAPIRoute
+		provider string
+		model    string
+	}{
+		{openAIAPI, "openai", "gpt-6-luna"},
+		{geminiAPI, "google", "gemini-4-hydrogen"},
+	} {
+		t.Run(string(tt.route), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			config := runtimeConfig{
+				Name: "pi-contract-" + string(tt.route), Bin: bin, Dir: t.TempDir(),
+				AgentDir: t.TempDir(), SessionDir: t.TempDir(),
+				Model: tt.provider + "/" + tt.model, NoTools: true,
+				Env: []string{"PATH=" + filepath.Dir(node) + ":/usr/bin:/bin", "HOME=" + os.Getenv("HOME"),
+					"GEMINI_API_KEY=ambient-fixture", "OPENAI_API_KEY=ambient-fixture",
+					"ANTHROPIC_API_KEY=ambient-fixture", "PI_CODING_AGENT_DIR=/foreign"},
+				MemberAPI: &memberAPIKey{Route: tt.route, Key: "selected-fixture"},
+			}
+			child, err := startRuntime(ctx, config, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = child.stop() })
+			if !agents.ManagedChildRunning(config.Name) {
+				t.Fatal("the live pi child is missing from the session registry")
+			}
+			var reply struct {
+				Models []struct{ Provider, ID string }
+			}
+			if err := child.rpc.call(ctx, rpcCommand{Type: "get_available_models"}, &reply); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, model := range reply.Models {
+				if model.Provider != tt.provider {
+					t.Fatalf("pi also enabled provider %q", model.Provider)
+				}
+				found = found || model.ID == tt.model
+			}
+			if !found {
+				t.Fatalf("pi did not offer the selected model %s", config.Model)
+			}
+			if err := child.stop(); err != nil {
+				t.Fatal(err)
+			}
+			if child.waitErr != nil || agents.ManagedChildRunning(config.Name) {
+				t.Fatalf("pi failed to exit and unregister: %v", child.waitErr)
+			}
+			entries, err := os.ReadDir(config.AgentDir)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("pi left its private agent directory behind: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func openContractTool(t *testing.T, ctx context.Context, pidFile string) int {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		raw, err := os.ReadFile(pidFile)
+		if err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+				fd, err := unix.PidfdOpen(pid, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_ = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+					_ = unix.Close(fd)
+				})
+				return fd
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("pi's bash tool did not start: %v", ctx.Err())
+		case <-tick.C:
+		}
+	}
+}

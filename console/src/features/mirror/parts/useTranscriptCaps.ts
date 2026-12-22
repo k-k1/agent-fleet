@@ -1,5 +1,6 @@
 import { useMemo, useRef } from "react";
 import { raw, displayURL, downloadURL } from "../../../core/api/client.ts";
+import { agentOf } from "../../../agents/registry.ts";
 import type { Session } from "../../../types/session.ts";
 import { sessionRepo } from "../../../lib/project.ts";
 import { expandThinking, type Settings } from "../../../lib/settings.ts";
@@ -107,6 +108,7 @@ export function useTranscriptCaps({
   // a block READS while rendering is a dependency here, and what it CALLS goes through actsRef.
   const metaRepo = ticketRepoOf(sessionMeta);
   const canSteerQueue = !resendBlocked && st.status === "working";
+  const canRemoveQueue = managed && (!readOnly || agentOf(sessionMeta?.kind).caps.canRemoveStoppedQueue);
   const caps: TranscriptCaps = useMemo(
     (): TranscriptCaps => ({
       agentName,
@@ -154,12 +156,12 @@ export function useTranscriptCaps({
       // Only the owner of a Managed session can edit its queue; a Terminal (CLI) session's
       // queue lives in the CLI (ADR 0105 decision 6).
       queue:
-        managed && !readOnly
+        canRemoveQueue
           ? {
-              restore: (id) => actsRef.current.queue!.restore(id),
+              restore: readOnly ? undefined : (id) => actsRef.current.queue!.restore!(id),
               remove: (id) => actsRef.current.queue!.remove(id),
-              requeue: (id) => actsRef.current.queue!.requeue!(id),
-              steer: canSteerQueue
+              requeue: readOnly ? undefined : (id) => actsRef.current.queue!.requeue!(id),
+              steer: !readOnly && canSteerQueue
                 ? (id, turnId) => actsRef.current.queue!.steer!(id, turnId)
                 : undefined,
             }
@@ -184,7 +186,7 @@ export function useTranscriptCaps({
       toolNote,
       workNote,
       turnChanges,
-      managed,
+      canRemoveQueue,
       readOnly,
       resendBlocked,
       canSteerQueue,

@@ -663,7 +663,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     };
   }, [repo, repoLess]);
 
-  const hasModel = agentOf(kind).caps.model;
+  const hasModel = agentOf(kind).caps.model || requiresConcreteModel(kind);
   const modelOptions = useModelOptions(kind);
   const catalogSettled = useModelCatalogSettled(kind);
   const driverManaged = driver === "managed";
@@ -879,10 +879,15 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // lcpp has no CLI-picked own default (requiresConcreteModel — docs/log/109): once the live
   // catalog settles, auto-pick its first entry rather than leaving the picker on an empty
   // selection nothing can launch with.
-  useAutoConcreteModel(kind, model, (next) => {
-    setModel(next);
-    setEffort("");
-  });
+  useAutoConcreteModel(
+    kind,
+    model,
+    (next) => {
+      setModel(next);
+      setEffort("");
+    },
+    modelFilter,
+  );
 
   // Summaries for the folded sections — one line that says what will happen without opening
   // them. Location is what git will actually do (create a new working copy, or run in this

@@ -32,6 +32,11 @@ type RouteAdapter interface {
 	ResolveRoute(m session.Meta, turn TurnInfo) ResolvedRoute
 }
 
+// ExplicitRouteRequired marks a kind that never starts without a route selected by the member.
+type ExplicitRouteRequired interface {
+	RequiresExplicitRoute()
+}
+
 // FixedRouter is an optional Agent capability (ADR 0138 D2): the routes a session of this kind
 // runs on WITHOUT an explicit selection, which is what its own rules resolve to (a CLI-locked
 // login, the provider keys a shared daemon carries). A kind with no RouteAdapter declares these

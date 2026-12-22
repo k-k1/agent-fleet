@@ -357,8 +357,9 @@ type TranscriptData struct {
 	// QueuedItems is the driver-held queue with ids, origins and states (ADR 0105 decision
 	// 5), and Discards what stops discarded and the driver keeps for return (decision 4).
 	// Managed drivers only; the TUI routes leave both empty.
-	QueuedItems []QueueItem
-	Discards    []Discard
+	QueuedItems  []QueueItem
+	Discards     []Discard
+	DurableQueue bool // QueuedItems also applies while the child is stopped.
 	// Compacting reports the agent is compacting its conversation right now
 	// (opencode's in-flight compaction summary) — surfaced as the mirror's "compacting" badge.
 	Compacting bool
@@ -560,6 +561,11 @@ type UsageSource struct {
 // the stamp covers everything its read touches, and report a failed read, must not implement it.
 type UsageSourcer interface {
 	UsageSource(m session.Meta) (UsageSource, bool)
+}
+
+// PositionalUsageMigrator identifies an agent whose ledger predates the stable IDs in its transcripts.
+type PositionalUsageMigrator interface {
+	MigratesPositionalUsage()
 }
 
 // UsageSettler is an optional Agent capability: the usage fold's reading for a settle, the last one
@@ -773,8 +779,8 @@ type InstructionsUnsupported interface {
 // lives in a file outside the target's working folder (ADR 0115 decision 9; measurements in its
 // 2026-10-20 addendum), so a kind qualifies only once its CLI has been shown to read that file
 // without a prompt. It is a measured fact, not a capability, which is why the kind declares it
-// and nothing derives it. A kind with no declaration is not offered as a target (lcpp: its file
-// tools refuse paths outside the working folder; shell and ssm run no agent).
+// and nothing derives it. A kind with no declaration is not offered as a target (shell and ssm
+// run no agent).
 type MoveTarget interface {
 	MoveTarget() MoveTargetState
 }
@@ -790,6 +796,8 @@ const (
 	// CLI's result does not cover the driver's trust handling and flags. Returning
 	// MoveTargetMeasured instead is the whole change once that measurement exists.
 	MoveTargetUnmeasured
+	// MoveTargetCannotRead: this runtime cannot read the handover file.
+	MoveTargetCannotRead
 )
 
 // InstructionsOps are the kind package's own apply functions. Each func-valued field may be nil

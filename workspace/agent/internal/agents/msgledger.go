@@ -14,6 +14,7 @@ package agents
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"slices"
 	"strings"
 	"sync"
 
@@ -26,6 +27,22 @@ const ledgerCap = 200
 type MsgLedger struct {
 	mu    sync.Mutex
 	files fstore.Store[[]string]
+}
+
+// Record confirms that a cancelled ID will be rejected by subsequent accepts.
+// A cancellation marker stays in the spool if the ledger cannot record it.
+func (l *MsgLedger) Record(name, id string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ids, _, err := l.files.Load(name)
+	if err != nil || slices.Contains(ids, id) {
+		return err
+	}
+	ids = append(ids, id)
+	if len(ids) > ledgerCap {
+		ids = ids[len(ids)-ledgerCap:]
+	}
+	return l.files.Write(name, ids)
 }
 
 // NewMsgLedger builds a ledger persisting under <AgentConfigDir>/<subdir>.

@@ -22,6 +22,7 @@ export interface AgentCaps {
   chat: boolean; // shows the chat mirror (GET /messages, POST /input)
   headlessChat: boolean; // can back an assistant-chat conversation via a headless CLI (docs/log/19)
   transcript: boolean; // stopped session opens a read-only chat history
+  canRemoveStoppedQueue: boolean; // stopped session keeps its durable queue editable
   model: boolean; // offers a model selector at launch
   effort: boolean; // offers a reasoning-effort selector when the chosen driver supports it
   tuiEffort: boolean; // the TUI launch command can pin effort (managed uses Driver capabilities)
@@ -204,6 +205,7 @@ function caps(overrides: Partial<AgentCaps>): AgentCaps {
     chat: false,
     headlessChat: false,
     transcript: false,
+    canRemoveStoppedQueue: false,
     model: false,
     effort: false,
     tuiEffort: false,
@@ -638,6 +640,33 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
       ((c.conns?.opencode?.envs?.length ?? 0) > 0 ||
         !!c.conns?.opencode?.connected ||
         c.conns?.opencode?.usage === "free"),
+  },
+  pi: {
+    id: "pi",
+    icon: "symbol-function",
+    label: "Pi",
+    assistantName: "Pi",
+    short: "pi",
+    cssClass: "pi",
+    launchHintKey: "agent.launch_hint.pi",
+    launchSuffix: "-pi",
+    routeModelPrefix: { "gemini-api": "google/" },
+    planCycleKey: "",
+    planEnterCmd: "",
+    defaultModeLabel: "",
+    skillTrigger: "",
+    tuiMemoryCost: "",
+    caps: caps({
+      liveModels: true,
+      concreteModel: true,
+      chat: true,
+      model: true,
+      transcript: true,
+      canRemoveStoppedQueue: true,
+      runsInDir: true,
+      launchableFromRepo: true,
+    }),
+    available: (c) => c.conns?.pi?.supported !== false && !!c.conns?.pi?.connected,
   },
   lcpp: {
     id: "lcpp",

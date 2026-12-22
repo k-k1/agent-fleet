@@ -155,6 +155,9 @@ type Turn struct {
 	// the already-deduplicated numbers, and adding a wire field would only invite a second,
 	// divergent dedup there. Empty = this kind has one usage record per row.
 	ReqID string `json:"-"`
+	// UsageKey names a committed provider call independently of its position in
+	// the transcript. The usage fold records it once even if earlier rows disappear.
+	UsageKey string `json:"-"`
 	// CostUSD is the USD cost the agent itself reported for this row (opencode's per-message
 	// `cost`: its own catalog price times this LLM call's tokens). Ledger-only, so json:"-":
 	// the usage fold writes it as the row's cost_usd, beside — never added to — the

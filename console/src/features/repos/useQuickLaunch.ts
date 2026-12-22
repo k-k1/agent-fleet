@@ -6,12 +6,12 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { agentOf } from "../../agents/registry.ts";
 import { resolveEffortChoice, resolveEffortOverride, writeRepoLast, resolveModel, resolveStartMode } from "../../lib/repoLast.ts";
 import { agentLaunchDefault, useSettings } from "../../lib/settings.ts";
-import { resolveQuickLaunchModel } from "../../lib/agentModels.ts";
+import { requiresConcreteModel, resolveQuickLaunchModel } from "../../lib/agentModels.ts";
 import { autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { openSessionTerminal, openSessionTerminalSplit, openSessionChat, openSessionChatSplit } from "../sessions/open.ts";
 import { quickLaunchRoute } from "../../agents/launchAccess.ts";
-import { quickLaunchModel, routeSelectionBody } from "./bedrockProfiles.ts";
+import { quickLaunchModel, routeModelFilter, routeSelectionBody } from "./bedrockProfiles.ts";
 import { policyRefusalKey, policyRefusalOf } from "./launchPolicy.ts";
 import { spacesOwner, useSpacesStore } from "../spaces/store.ts";
 import { runningInSpace } from "../spaces/running.ts";
@@ -36,12 +36,6 @@ export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
     if (space && agentOf(kind).caps.runsInDir && runningInSpace(useSessionsStore.getState().sessions, space)) return "dialog";
     const { model: hasModel, effort: hasEffort } = agentOf(kind).caps;
     const defaults = agentLaunchDefault(settings, kind);
-    // Shared per-kind chain: repo last-used → kind default (repoLast.ts resolveModel).
-    // resolveQuickLaunchModel is a no-op for every kind but lcpp — it exists because this
-    // path has no mounted picker to react to a catalog fetch the way useAutoConcreteModel
-    // does (docs/log/109), so it awaits the live catalog once here instead.
-    const model = hasModel ? await resolveQuickLaunchModel(kind, resolveModel(kind, repo, defaults.model)) : "";
-    if (!current()) return;
     const effortChoice = hasEffort ? resolveEffortChoice(kind, repo, defaults.effort) : "";
     const effort = hasEffort ? resolveEffortOverride(kind, effortChoice, defaults.effort) : "";
     // Kinds that can start in plan mode (planMode or tuiStartMode) honour the saved
@@ -58,6 +52,11 @@ export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
     const plan: ReturnType<typeof quickLaunchRoute> =
       space && kind === "shell" ? {} : quickLaunchRoute(kind, access.kinds, settings.agentLaunchDefaults[kind]?.route);
     if (plan === "dialog") return "dialog";
+    const model = hasModel
+      ? await resolveQuickLaunchModel(kind, resolveModel(kind, repo, defaults.model), routeModelFilter(kind, plan.route?.route ?? ""))
+      : "";
+    if (!current()) return;
+    if (!model && requiresConcreteModel(kind)) return "dialog";
     const body: Record<string, unknown> = "space" in target ? { space: { folder: space }, kind } : { dir: target.path, kind };
     if (plan.route) body.route = routeSelectionBody(plan.route.route, plan.route.connection);
     // A quick launch defaults to managed like any new session (docs/log/27 §9.2 —

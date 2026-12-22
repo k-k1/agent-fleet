@@ -202,6 +202,9 @@ var studioManagedRefusal = map[string]func(kind string) string{
 	session.KindMuse: func(string) string {
 		return "a muse session cannot tell the image studio tools which session it is yet, so it cannot be bound to an image studio for now"
 	},
+	session.KindPi: func(string) string {
+		return "Pi sessions do not load image studio tools"
+	},
 	session.KindCopilot: unnamedManagedRefusal,
 	session.KindCursor:  unnamedManagedRefusal,
 	session.KindKiro:    unnamedManagedRefusal,

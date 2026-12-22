@@ -59,3 +59,6 @@ func (agentImpl) ConnectionStatus(in agents.StatusInputs) map[string]any {
 // any other estimator: it is the executor, so its own store's KindUsage record (store.go AppendUsage) is the number the
 // engine reported, not a derived one.
 func (agentImpl) UsageMeasured() string { return usagex.MeasuredExact }
+
+// MoveTarget refuses a handoff because the file tool is fenced to the working directory.
+func (agentImpl) MoveTarget() agents.MoveTargetState { return agents.MoveTargetCannotRead }

@@ -34,13 +34,13 @@ func TestSnapshotShape(t *testing.T) {
 }
 
 // The set of kinds that start managed by default is the hand list the CP kept before it was
-// derived (codex opencode copilot cursor kiro) plus lcpp and muse, which have no Terminal route
+// derived (codex opencode copilot cursor kiro) plus the Managed-only kinds, which have no Terminal route
 // and which the Agent defaults to managed anyway. Pinned as a literal on purpose: a kind added to
 // the registry with ManagedDefault, or one dropped, changes this set and must be decided here,
 // not slip through a derivation.
 func TestManagedDefaultKindsAreTheOldListPlusManagedOnly(t *testing.T) {
 	oldList := []string{"codex", "opencode", "copilot", "cursor", "grok", "kiro"}
-	managedOnly := []string{"lcpp", "muse"}
+	managedOnly := []string{"lcpp", "muse", "pi"}
 	want := map[string]bool{}
 	for _, k := range append(slices.Clone(oldList), managedOnly...) {
 		want[k] = true
