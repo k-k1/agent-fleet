@@ -87,6 +87,41 @@ func TestSpawnSeesALaunchInFlight(t *testing.T) {
 		code, raw := env.create(body(dir, "since"))
 		wantLaunchingRefusal(t, code, raw, before)
 	})
+	t.Run("started through a link re-pointed since", func(t *testing.T) {
+		for name, tc := range map[string]struct{ first, then string }{
+			"away": {"free", "other"}, // its process runs in free
+			"here": {"other", "free"}, // its process runs elsewhere
+		} {
+			t.Run(name, func(t *testing.T) {
+				env, dir, whileChecking := free(t)
+				repos, link := filepath.Dir(dir), filepath.Join(env.home, "alias")
+				before := len(session.ListMetas())
+				*whileChecking = func() {
+					_ = os.Symlink(filepath.Join(repos, tc.first), link)
+					startsNow(t, session.Meta{Name: "console1", Kind: session.KindClaude, Dir: link})()
+					_ = os.Remove(link)
+					_ = os.Symlink(filepath.Join(repos, tc.then), link)
+				}
+				code, raw := env.create(body(dir, name))
+				if tc.first == "free" {
+					wantLaunchingRefusal(t, code, raw, before)
+				} else if code != http.StatusCreated {
+					t.Fatalf("= %d %s, want 201: nobody runs in %s", code, raw, dir)
+				}
+			})
+		}
+	})
+	t.Run("many starts elsewhere", func(t *testing.T) {
+		env, dir, whileChecking := free(t)
+		*whileChecking = func() {
+			for i := 0; i < 300; i++ { // more than a delete looks back over (gitx.recentReleases)
+				startsNow(t, session.Meta{Name: "console1", Dir: filepath.Dir(dir)})()
+			}
+		}
+		if code, raw := env.create(body(dir, "many")); code != http.StatusCreated {
+			t.Fatalf("= %d %s, want 201", code, raw)
+		}
+	})
 	t.Run("starting elsewhere", func(t *testing.T) {
 		env, dir, _ := free(t)
 		startsNow(t, session.Meta{Name: "console1", Kind: session.KindClaude, Dir: filepath.Dir(dir)})
@@ -121,12 +156,63 @@ func TestSpawnSeesALaunchInFlight(t *testing.T) {
 		}()
 		<-starting
 		code, raw := env.create(body(dir, "second"))
+		wantLaunchingRefusal(t, code, raw, before)
+		// A person may enter an occupied copy, so also one whose session is still starting.
+		if code, raw := env.create(map[string]any{"kind": "claude", "dir": dir}); code != http.StatusCreated {
+			t.Fatalf("a person's create = %d %s, want 201", code, raw)
+		}
 		end()
 		if a := <-first; a.code != http.StatusCreated {
 			t.Fatalf("first = %d %s, want 201", a.code, a.raw)
 		}
-		wantLaunchingRefusal(t, code, raw, before+1)
 	})
+}
+
+// The worktree a spawn makes is reachable by its path before the spawn starts in it. A session that
+// got there first keeps it: the spawn is refused and the worktree stays.
+func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
+	for _, name := range []string{"still starting", "started meanwhile", "nobody"} {
+		t.Run(name, func(t *testing.T) {
+			env, repo, _, _ := sharedCopyEnv(t)
+			gitInit(t, repo)
+			for _, args := range [][]string{{"config", "user.email", "t@example.com"}, {"config", "user.name", "t"},
+				{"commit", "-q", "--allow-empty", "-m", "x"}} {
+				if out, err := gitx.CmdContext(t.Context(), repo, args...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v %s", args, err, out)
+				}
+			}
+			wt := filepath.Join(filepath.Dir(repo), "app@task")
+			prev := beforeWorktreeAdd
+			t.Cleanup(func() { beforeWorktreeAdd = prev })
+			beforeWorktreeAdd = func() {
+				if name == "nobody" {
+					return
+				}
+				release, ok := gitx.ReserveLaunch("rival", wt)
+				if !ok {
+					t.Error("the rival could not reserve")
+					return
+				}
+				if name == "still starting" {
+					t.Cleanup(release)
+				} else {
+					release()
+				}
+			}
+			before := len(session.ListMetas())
+			code, raw := env.create(spawnBody(map[string]any{"dir": repo, "worktree": true, "new_branch": "task", "idempotency_key": name}))
+			if name == "nobody" {
+				if code != http.StatusCreated {
+					t.Fatalf("= %d %s, want 201", code, raw)
+				}
+				return
+			}
+			wantLaunchingRefusal(t, code, raw, before)
+			if !session.DirExists(wt) {
+				t.Fatal("the refused spawn removed the worktree the other session is in")
+			}
+		})
+	}
 }
 
 // A spawn let into the working copy of the parent's own child: the sessions it is told about may
@@ -192,15 +278,17 @@ func TestRecreateReservesWithoutTheOldName(t *testing.T) {
 	env, wt, _, _, _ := childCopyEnv(t)
 	prev := launchTmuxFn
 	t.Cleanup(func() { launchTmuxFn = prev })
-	var held []session.Meta
+	var held []gitx.Launch
 	launchTmuxFn = func(session.Meta, bool) error {
-		held, _ = gitx.LaunchesSince(gitx.LaunchEpoch())
+		w := gitx.WatchLaunches()
+		defer w.Close()
+		held = w.Launches()
 		return nil
 	}
 	if code, raw := roundtrip(t, env.srv, "POST", "/sessions/impl/recreate", nil); code >= 300 {
 		t.Fatalf("recreate = %d %s", code, raw)
 	}
-	if len(held) != 1 || held[0].Dir != wt || held[0].Name != "" {
+	if len(held) != 1 || held[0].DirKey() != wt || held[0].Name != "" {
 		t.Fatalf("held during the recreate = %+v, want one nameless launch in %s", held, wt)
 	}
 }

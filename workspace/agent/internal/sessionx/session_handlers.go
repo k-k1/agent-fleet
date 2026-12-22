@@ -934,6 +934,7 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 	defer c.slot.release()
 	// Held from the space's busy test until the meta is published, or the create gives up.
 	defer c.releaseSpaceLaunch()
+	defer c.closeLaunchWatch()
 	if !c.validateOptions() || !c.resolveDriver() || !c.checkModel() || !c.checkRoute() || !c.resolveWorkingCopy() || !c.judgeDeferredDefault() || !c.identify() || !c.composeQueue() {
 		return
 	}

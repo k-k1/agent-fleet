@@ -51,7 +51,7 @@ func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefu
 				return
 			}
 		}
-		rel, ok := gitx.ReserveLaunch(m, m.Dir, cwd)
+		rel, ok := gitx.ReserveLaunch(m.Name, m.Dir, cwd)
 		if !ok {
 			ref = &SpawnRefusal{Status: http.StatusConflict, Code: gitx.ErrCodeDeleteInProgress(),
 				Message: "the folder of this session is being deleted, so it was not started"}

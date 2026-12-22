@@ -89,8 +89,10 @@ type createRun struct {
 	// (spawnChildWorkingCopy); each is told once the child exists (queueSharedCopyNotice).
 	sharedSiblings []sharedSibling
 	// copyLaunchRefusal is what the launch asks again as it reserves the folder
-	// (spawnCopyLaunchRefusal); nil when this create is no spawn into an existing working copy.
+	// (spawnCopyLaunchRefusal, spawnNewWorktreeRefusal); nil when this create is no spawn. launches
+	// is the watch it reads, open until the create ends.
 	copyLaunchRefusal func() *SpawnRefusal
+	launches          *gitx.LaunchWatch
 
 	// Stage 7's answers: who the session is.
 	name                              string
@@ -722,6 +724,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 				"svn working copies have no worktree; check out a different path into its own folder instead")
 			return false
 		}
+		if c.spawnParent != "" {
+			c.launches = gitx.WatchLaunches() // before the worktree exists
+		}
 		var dir string
 		var err error
 		folderSeg := strings.TrimSpace(c.req.Folder) // "" => folder derives from the branch
@@ -935,6 +940,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 			return false
 		}
 		c.req.Dir = dir
+		if c.spawnParent != "" && c.createdWorktree != "" {
+			c.copyLaunchRefusal = spawnNewWorktreeRefusal(c.launches, dir)
+		}
 	} else if strings.TrimSpace(c.req.RemoteURL) != "" {
 		// Clone-then-start: ensure the repo exists and use it as the working dir.
 		dir, err := gitx.EnsureRepo(c.req.RemoteURL, c.req.Branch, c.req.NewBranch, c.req.RepoName)
@@ -968,13 +976,13 @@ func (c *createRun) resolveWorkingCopy() bool {
 	// A worktree launch has replaced req.Dir with the fresh worktree by now and cannot collide,
 	// which is why the check is scoped to the non-worktree case rather than the raw flag.
 	if c.spawnParent != "" && !c.req.Worktree {
-		epoch := gitx.LaunchEpoch() // before the check reads anything
+		c.launches = gitx.WatchLaunches() // before the check reads anything
 		ref, grant := spawnWorkingCopyCheck(c.req.Dir, c.spawnParent, c.req.AllowSharedWorkingCopy)
 		if ref != nil {
 			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return false
 		}
-		c.copyLaunchRefusal = spawnCopyLaunchRefusal(epoch, c.req.Dir, c.spawnParent, grant)
+		c.copyLaunchRefusal = spawnCopyLaunchRefusal(c.launches, c.req.Dir, c.spawnParent, grant)
 		if grant != nil {
 			// Launch through the canonical spelling so Meta.Dir matches what the delete and
 			// checkout guards compare, and tell the child it is not alone in the checkout. Taken
@@ -1249,8 +1257,8 @@ func (c *createRun) launch(meta session.Meta) {
 		return
 	}
 	// Held until the process and the meta are published (reserveLaunch); a delete deciding
-	// before then is refused. A spawn into an existing working copy is refused here when another
-	// session has started there since the guard looked.
+	// before then is refused. A spawn is refused here when another session has started in its
+	// working copy since the guard looked, or since its worktree was made.
 	releaseLaunch, ref := reserveLaunchIf(meta, nil, c.copyLaunchRefusal)
 	if ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)
@@ -1373,6 +1381,13 @@ func (req *CreateReq) teamsRun(meta session.Meta) bool {
 	a, _ := RegisteredAgent(meta.Kind)
 	t, ok := a.(agents.FirstTurnAttributer)
 	return ok && t.AttributesFirstTurn(meta.DriverKind())
+}
+
+// closeLaunchWatch ends the watch a spawn holds, if any.
+func (c *createRun) closeLaunchWatch() {
+	if c.launches != nil {
+		c.launches.Close()
+	}
 }
 
 // releaseSpaceLaunch ends the space reservation this create holds, if any.

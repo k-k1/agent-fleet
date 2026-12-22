@@ -389,7 +389,7 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 // moment it reserves its folder (reserveLaunchIf). The check reads sessions that are published and
 // running, so it misses one that is still starting, or that started while this create went on.
 // This refuses when a launch the check would have refused for holds a reservation, or has released
-// one since epoch (gitx.LaunchEpoch, taken before the check read anything). Of two spawns that both
+// one since watch was opened, which is before the check read anything. Of two spawns that both
 // passed the check, the first to reserve wins and the second is refused here.
 //
 // A person's start is never refused for a spawn in flight: it may enter a copy a session already
@@ -399,12 +399,12 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 // A launch that fails is refused for as well, since nothing here can tell; the refusal says the
 // call may be made again. nil means there is nothing to ask: in the parent's own copy the check
 // does not look at who else runs there either.
-func spawnCopyLaunchRefusal(epoch uint64, dir, parent string, grant *sharedCopyGrant) func() *SpawnRefusal {
-	var occupies func(session.Meta) bool
+func spawnCopyLaunchRefusal(watch *gitx.LaunchWatch, dir, parent string, grant *sharedCopyGrant) func() *SpawnRefusal {
+	var occupies func(gitx.Launch) bool
 	switch {
 	case grant == nil:
 		target := workingCopyKey(dir)
-		occupies = func(m session.Meta) bool { return m.Dir != "" && workingCopyKey(m.Dir) == target }
+		occupies = func(l gitx.Launch) bool { return l.DirKey() == target }
 	case len(grant.Siblings) == 0:
 		return nil
 	default:
@@ -415,22 +415,33 @@ func spawnCopyLaunchRefusal(epoch uint64, dir, parent string, grant *sharedCopyG
 		for _, s := range grant.Siblings {
 			known[s.Name] = true
 		}
-		in := gitx.MayRunIn(grant.Dir)
+		in := gitx.MayLaunchIn(grant.Dir)
 		dir = grant.Dir
-		occupies = func(m session.Meta) bool { return !known[m.Name] && in(m) }
+		occupies = func(l gitx.Launch) bool { return !known[l.Name] && in(l) }
 	}
+	return launchRefusal(watch, occupies, fmt.Sprintf("%s では別のセッションが起動中か、たった今起動したところなので、起動しませんでした。"+
+		"worktree=true（デフォルト）で起動するか、少し待ってから同じ呼び出しを 1 回だけやり直してください", dir))
+}
+
+// spawnNewWorktreeRefusal is spawnCopyLaunchRefusal for the worktree a spawn has just made. No
+// session can have been in it before watch was opened, so launches are all there is to look at:
+// another session may enter it by its path from the moment it exists. The worktree stays, because
+// that session is in it.
+func spawnNewWorktreeRefusal(watch *gitx.LaunchWatch, dir string) func() *SpawnRefusal {
+	target := workingCopyKey(dir)
+	return launchRefusal(watch, func(l gitx.Launch) bool { return l.DirKey() == target },
+		fmt.Sprintf("この起動のために作った %s に、別のセッションが先に入って起動中か起動済みなので、起動しませんでした。"+
+			"%s は残してあります。別のブランチ名で起動し直してください", dir, dir))
+}
+
+func launchRefusal(watch *gitx.LaunchWatch, occupies func(gitx.Launch) bool, message string) func() *SpawnRefusal {
 	return func() *SpawnRefusal {
-		launches, ok := gitx.LaunchesSince(epoch)
-		busy := !ok
-		for _, m := range launches {
-			busy = busy || occupies(m)
+		for _, l := range watch.Launches() {
+			if occupies(l) {
+				return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy", Message: message}
+			}
 		}
-		if !busy {
-			return nil
-		}
-		return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
-			Message: fmt.Sprintf("%s では別のセッションが起動中か、たった今起動したところなので、起動しませんでした。"+
-				"worktree=true（デフォルト）で起動するか、少し待ってから同じ呼び出しを 1 回だけやり直してください", dir)}
+		return nil
 	}
 }
 

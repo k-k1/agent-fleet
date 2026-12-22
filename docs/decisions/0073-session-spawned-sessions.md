@@ -512,13 +512,16 @@ copy may be shared changes; everything above stands.
 **Amendment (2026-12-23, #5484): a launch in flight counts as an occupant.** The working-copy guard
 reads sessions that are published and running, so it missed one that was still starting, and one
 that started between the guard and the child's own launch. Every start already reserves its folder
-against a delete, and the reservation now says which session it is for.
+against a delete, and the reservation now says which session it is for and where that folder was at
+that moment, so a link re-pointed since does not move it.
 
 - The spawn asks once more at the moment it reserves its own folder, in one step with the
   reservation: any launch the guard would have refused for that is in flight, or has ended since the
   guard began to read, refuses the spawn (409, the same `spawn_working_copy_busy`) before anything
   is started. Of two spawns into one free directory, one starts. This covers create, start, resume,
   fork, recreate, a driver switch and the boot-time reconcile, because all of them reserve.
+- The worktree a spawn makes for itself is asked about too: another session can enter it by its path
+  before the spawn does. The spawn is then refused and the worktree stays, since someone is in it.
 - A share of a child's copy still lets the parent and the named siblings start or resume meanwhile.
   The successor of a recreated sibling is a new session nobody was told about, so it refuses. In the
   parent's own copy the guard does not look at who else runs there, and this does not either.
