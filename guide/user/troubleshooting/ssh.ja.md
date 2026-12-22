@@ -15,6 +15,11 @@ source_of_truth: "`af-ssh-helper` と `ssh` が表示するメッセージ、お
 |---|---|---|
 | `not signed in; run: af-ssh-helper login <https://your-agent-fleet>` | このパソコンが端末として登録されていないか、サインアウト済みです。 | 自分のアドレスで `af-ssh-helper login https://af.example.com` を実行します。`login` と `connect` には、いつもアドレスが必要です。 |
 | `already signed in to … ; run: af-ssh-helper logout … (or logout --local) first` | このパソコンに、このアドレスの端末の記録が残っています。サーバー側で終了していても（期限切れや失効）、記録は残ります。 | まだ使えるなら、そのまま使います。そうでなければ `af-ssh-helper logout <アドレス>` でサインアウトします。サーバーがその端末をもう受け付けないときは `logout --local <アドレス>` を使い、そのあと `login <アドレス>` を実行します。 |
+| `already signed in to … ; run: af-ssh-helper logout … (or logout --local) first` に続いて `To add another tenant, name it: af-ssh-helper login … --tenant <slug>` | このパソコンにそのアドレスの端末があり、どのテナントにするかを指定していません。 | 別のテナントを追加するときは、表示されたコマンドをそのテナントの slug で実行します。端末を作り直すときは、先にサインアウトします。 |
+| `already signed in to … as tenant … ; run: af-ssh-helper logout … --tenant … first` | このパソコンに、そのテナントの端末がすでにあります。 | その端末を使うか、先にサインアウトします。 |
+| `This Agent Fleet does not support --tenant` | サーバーがヘルパーより古く、端末のテナントを答えません。 | 管理者に Agent Fleet の更新を頼みます。それまでは、アドレスごとに端末は 1 台です。 |
+| `another sign-in to … finished while the approval was open; nothing was registered`、または `… was reset while the approval was open (uninstall); nothing was registered` | 承認ページを開いている間に、同じアドレスへの別の `login` が終わったか、`uninstall` が実行されました。承認した端末は保存されず、再び失効されます。 | もう一度 `login` を実行します。別のテナントなら `--tenant <slug>` を付けます。 |
+| `the approval was for tenant …, not …; the new device was removed` | `--tenant` で指定したのとは別のテナントで、承認ページを承認しました。 | `login --tenant <slug>` をやり直し、そのテナントを承認します。 |
 | `"…" is not an Agent Fleet address` または `http:// is only allowed to this machine; use https://` | アドレスが、Agent Fleet の `https://` だけのアドレスではありません。 | `https://af.example.com` のように、パスのないオリジンだけを指定します。 |
 | `Could not open a browser (…).` | ヘルパーがブラウザーを起動できませんでした。承認ページのアドレスは、毎回の実行と同じく表示されています。 | 表示されたアドレスを、5 分以内に、同じパソコンのブラウザーで開きます。 |
 | 承認ページの `Cannot allow this`（日本語表示では「許可できません」。SSH がテナントで有効でないか、接続元から使えない）の表示 | テナント管理者が Workspace SSH を有効にしていないか、テナントの接続元の制限またはサインイン方法の規則が、そのアドレスまたはサインインに使った方法を拒否しています。 | テナント管理者に連絡します。 |
@@ -25,6 +30,16 @@ source_of_truth: "`af-ssh-helper` と `ssh` が表示するメッセージ、お
 | 承認ページの `af-ssh-helper is too old`（日本語表示では「af-ssh-helper が古すぎます」）、または `this helper (…) is older than the server accepts` の表示 | Agent Fleet が、このバージョンのヘルパーをもう受け付けません。 | `af-ssh-helper update` を実行してから、もう一度試します。 |
 | 「expired or not yet valid」などの証明書のメッセージを伴う `cannot reach https://… : …` | パソコンの時計が大きくずれていて、証明書を検証できません。 | パソコンの日付と時刻を直します。 |
 | それ以外の `cannot reach https://… : …` | ネットワークがないか、プロキシやファイアウォールがアドレスを遮断しています。 | このパソコンから Console を開けるか確認します。接続自体には、システムのプロキシ設定（`HTTPS_PROXY`）が使われます。 |
+
+## 端末を選ぶ
+
+| 表示 | 原因 | 対処 |
+|---|---|---|
+| `Several devices match:` と番号付きの一覧。ターミナルがないときは、同じ候補が `<アドレス> --tenant <slug>` の行で表示され、終了コードは 2 | このパソコンに端末が複数あり、コマンドでどれかを指定していません。何も変更していません。 | `--tenant <slug>`（記録のない鍵は `--fingerprint <fp>`）で指定します。ターミナルでは番号で答えます。空のまま Enter か `q` で取り消します。 |
+| `no device on this computer is signed in as tenant …`（終了コード 3） | その slug の端末は、このパソコンにありません。一覧に出るのは、このパソコンの端末だけです。 | ヘルパーが表示する一覧で slug を確かめるか、`login --tenant` でサインインします。 |
+| `changed while you were choosing; run it again`、または `the device changed while it was being checked; run the command again` | 一覧を出してから操作するまでの間に、別のヘルパーのコマンドが同じ端末を変更しました。 | コマンドをもう一度実行します。 |
+| `connect` が終了コード 3 で終わり、`the alias has no owner line for this device; run: af-ssh-helper trust …`（または `the address has no claim for this device yet`）と表示されます | 端末は保存されていますが、固定したホストキーがその端末のものだと確かめられません。ヘルパーの `known_hosts` に所有者の行がないためです。途中で止まったサインインや、古いヘルパーが残した固定が原因です。 | `af-ssh-helper trust <アドレス> [--tenant <slug>]` を実行します。固定済みと違う鍵が表示されたら、[ホストキーが変わったとき](../workspace/ssh-devices.ja.md#ホストキーが変わったとき)と同じように確かめてから、`trust --replace` を使います。 |
+| `a device without a label next to a claim for another device (made by an older helper); log out of it`、または `this device is not the one the address's claim names; log out of it` | 別のテナントがアドレスの記録を取った後に、古いヘルパーが作った端末で、隔離されています。使われることはありません。 | `af-ssh-helper logout <アドレス>` で、このパソコンから削除します。 |
 
 ## Windows へのインストール
 

@@ -50,7 +50,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
    af-ssh-helper login https://af.example.com
    ```
 
-   Your browser opens an approval page of Agent Fleet. Sign in to the Console there if it asks you to. The page shows your account, the tenant, this device's name and the fingerprint of its new key. If more than one of your tenants has Workspace SSH on, it first asks which tenant to add the device to.
+   Your browser opens an approval page of Agent Fleet. Sign in to the Console there if it asks you to. The page shows your account, the tenant, this device's name and the fingerprint of its new key. If more than one of your tenants has Workspace SSH on, it first asks which tenant to add the device to. To name the tenant yourself, add `--tenant <slug>` (see [Several tenants and several addresses](#several-tenants-and-several-addresses)).
 
    Press "Allow" only right after you ran `login` yourself, and never give the address of that page to anyone. `login` prints that address in the terminal too, so do not run it where other people can read its output, such as a shared CI log. The browser tab then says it is signed in and can be closed, and the terminal prints a line like:
 
@@ -111,6 +111,30 @@ Things to know:
 - `login` waits at most 5 minutes. A new `login` gets a new port, so make a new tunnel for it.
 - Never add `-g` to the tunnel, and never set `GatewayPorts yes` or a bind address other than `127.0.0.1` for it. A tunnel that other people on your network can reach lets them send a callback to the helper. Do not leave the tunnel open after the sign-in either.
 - If the approval's callback never arrives (no tunnel, a wrong port, the 30 seconds were over), no device is registered. Run `login` again.
+
+## Several tenants and several addresses
+
+The helper keeps **one device per tenant** of an Agent Fleet address, and it can hold devices for **several addresses** on one computer.
+
+**Another tenant of the same address.** `af-ssh-helper login https://af.example.com` is refused while this computer already has a device for that address, and the message says how to add another one. Name the tenant by its slug, the short name that is in the tenant's sign-in address `/login/<slug>`:
+
+```
+af-ssh-helper login https://af.example.com --tenant team-b
+```
+
+The browser then opens the approval page for that tenant alone, with no question about which one. The Console's "**Install the helper**" box writes the active tenant into its sign-in command this way when you belong to more than one. Then run the steps that follow for that tenant, naming it:
+
+```
+af-ssh-helper trust https://af.example.com --tenant team-b
+af-ssh-helper config https://af.example.com --tenant team-b --write
+ssh af-workspace-team-b
+```
+
+The first tenant you signed in keeps the host name `af-workspace`; every other tenant is `af-workspace-<slug>`. Each block carries its own key and host key, and its `ProxyCommand` names the tenant, so `ssh af-workspace` and `ssh af-workspace-team-b` can never reach each other's workspace. Without `--tenant`, `trust`, `config` and `logout` ask which device you mean when there are several, in a terminal. Without a terminal they print the candidates and stop with exit code 2, without changing anything.
+
+**Another address.** Run the same steps with the other address. Both addresses use the default host name `af-workspace`, so `config --write` for the second one first says that it is about to replace a block that points at the first one, and asks. Choose another name with `--name <alias>` to keep both.
+
+**Older helpers and servers.** `--tenant` needs a helper release that has it, and an Agent Fleet that names the tenant of a device. Against an older Agent Fleet the helper says that the server does not support `--tenant`, and signs in without it only when this computer has no device for that address yet. A computer that signed in with helper 0.1.x keeps working: its device is labelled in place the next time you run `trust` or `config`. Do not go back to 0.1.x while more than one tenant is signed in on the computer.
 
 ## What happens when you connect
 
