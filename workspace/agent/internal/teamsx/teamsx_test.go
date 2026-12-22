@@ -26,6 +26,8 @@ type bridge struct {
 	code   string
 	// during runs while a request is being answered.
 	during func()
+	// app answers GET /internal/teams/app; "" is a tenant without the app.
+	app string
 }
 
 // requests is len(b.in) for a test whose requests came from another process.
@@ -40,6 +42,17 @@ func setup(t *testing.T) *bridge {
 	t.Setenv("HOME", t.TempDir())
 	b := &bridge{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/internal/teams/app" {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.app == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"code":"not_configured"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(b.app))
+			return
+		}
 		var in tokenIn
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		b.mu.Lock()

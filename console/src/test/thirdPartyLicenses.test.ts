@@ -459,6 +459,7 @@ describe("the plugin in a real build", () => {
       customLogger: logger,
       plugins: [licenses],
       worker: opts.worker ? { plugins: () => [licenses.workerPlugin()] } : undefined,
+      css: { postcss: { plugins: [licenses.postcssPlugin()] } },
       // 0: a fixture font is a few bytes, and Vite inlines anything under 4 kB into the CSS instead of emitting it.
       build: { outDir: out, emptyOutDir: true, minify: true, ...(opts.inline ? {} : { assetsInlineLimit: 0 }) },
     });
@@ -498,6 +499,37 @@ describe("the plugin in a real build", () => {
     const r = await run('import "./src/app.css";\nconsole.log(1);\n');
     expect(r.md()).toContain("### font-only 2.0.0");
     expect(r.md()).toContain("Copyright (c) Font Authors");
+  });
+
+  it("lists packages reached only through bare and nested relative CSS @imports", async () => {
+    fakePkg("css-imported", "MIT", MIT("CSS Import Authors"), { "style.css": "body{color:red}" });
+    fakePkg("@fixture/css-nested", "ISC", ISC, { "style.css": "p{color:blue}" });
+    mkdirSync(path.join(root, "src"), { recursive: true });
+    writeFileSync(path.join(root, "src", "imports.css"), '@import "css-imported/style.css";\n@import "./nested.css";');
+    writeFileSync(path.join(root, "src", "nested.css"), '@import url("../node_modules/@fixture/css-nested/style.css") print;');
+
+    const plugin = lic.afThirdPartyLicenses();
+    const entry = 'import "./src/imports.css";';
+    const r = await run(entry, { plugin });
+    expect(r.md()).toContain("### css-imported 2.0.0");
+    expect(r.md()).toContain("Copyright (c) CSS Import Authors");
+    expect(r.md()).toContain("### @fixture/css-nested 2.0.0");
+
+    writeFileSync(path.join(root, "src", "imports.css"), "body{color:black}");
+    const rebuilt = await run(entry, { plugin });
+    expect(rebuilt.md()).not.toContain("css-imported");
+    expect(rebuilt.md()).not.toContain("@fixture/css-nested");
+  });
+
+  it("fails on a forbidden licence from a CSS @import when the stylesheet ships", async () => {
+    fakePkg("css-imported-gpl", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE", { "style.css": "p{color:green}" });
+    writeFileSync(path.join(root, "forbidden.css"), '@import "css-imported-gpl/style.css";');
+    const forbidden = /forbidden licence.*css-imported-gpl@2\.0\.0/;
+    await expect(run('import "./forbidden.css";')).rejects.toThrow(forbidden);
+
+    const unused = await run('import css from "./forbidden.css?inline";\nconsole.log(1);');
+    expect(unused.md()).not.toContain("css-imported-gpl");
+    await expect(run('import css from "./forbidden.css?inline";\nconsole.log(css);')).rejects.toThrow(forbidden);
   });
 
   it("lists a package that only a ?worker entry imports, once the worker build reports its modules", async () => {
@@ -629,6 +661,15 @@ describe("the plugin in a real build", () => {
     expect(r.md()).toContain("Copyright (c) 2007 Part Vendor");
     expect(r.warnings.join("\n")).toMatch(/need a review[^\n]*copied \(fonts\)@2\.0\.0/);
   });
+});
+
+it("wires the CSS import collector into the Console's PostCSS pipeline", async () => {
+  const { default: config } = await import("../../vite.config.js");
+  const postcss = config.css?.postcss;
+  const plugins = typeof postcss === "object" ? postcss.plugins : undefined;
+  expect(plugins).toContainEqual(
+    expect.objectContaining({ postcssPlugin: "af-css-import-licenses" }),
+  );
 });
 
 // The real thing: what the production build ships from pdfjs-dist and from the vendored Liberation

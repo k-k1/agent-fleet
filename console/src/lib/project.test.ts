@@ -1216,13 +1216,16 @@ describe("placeByWorkingCopy", () => {
 
   it("keeps a copy a link-started manual session works in out of the unattended-only detached list", () => {
     const list = [repo("app", { workingCopyId: "wc_app" }), wt("app@a", "app", { workingCopyId: "wc_a" })];
-    const run = sess("run", { repo: "app@a", place: { kind: "worktree", id: "app@a", parent: "app" }, origin: "queue", createdAt: "2026-11-01T00:00:00Z" });
+    const run = sess("run", { repo: "app@a", place: { kind: "worktree", id: "app@a", parent: "app" }, origin: "queue", alive: true, createdAt: "2026-11-01T00:00:00Z" });
     const manual = sess("manual", { repo: "a", place: other, workingCopyId: "wc_a", alive: true, createdAt: "2026-11-02T00:00:00Z" });
     const [alone] = repoTree(list, [run]);
     expect(alone.detached?.map((n) => n.repo.name)).toEqual(["app@a"]);
+    expect(isUnattendedOnlyFolder([run], list[1], list)).toBe(true);
     const [root] = repoTree(list, [run, manual]);
     expect(root.detached ?? []).toEqual([]);
     expect(root.children.map((n) => n.repo.name)).toEqual(["app@a"]);
+    expect(isUnattendedOnlyFolder([run, manual], list[1], list)).toBe(false);
+    expect(planStopTree(root.children[0], [run, manual]).flatMap((g) => g.rows.map((r) => r.session.name))).toEqual(["run"]);
     // and the session is listed where it is placed, so it is on neither screen nor nowhere
     expect(railOrder([run, manual], list, null).map((s) => s.name)).toContain("manual");
   });

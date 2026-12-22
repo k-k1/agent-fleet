@@ -218,12 +218,22 @@ func agentContractFamilies() []contractFamily {
 			binding: pendingElicitationBinding,
 			tsPath:  "../../console/src/features/mcpelicit/store.ts",
 			tsName:  "McpElicitation",
-			tsKeys: keySet("id", "serverId", "server", "serverLabel", "origin", "tool", "session", "sessionVerified", "arguments", "toolParams", "inputs",
+			tsKeys: keySet("id", "serverId", "server", "serverLabel", "origin", "tool", "session", "sessionVerified", "arguments", "toolParams", "inputs", "post",
 				"createdAt", "deadline", "expiresInMs"),
 			tsOnly: map[string]string{
 				"expiresInMs": "Intended: mcpx's pendingElicitationWire adds it at GET time, and the store turns it into a time on the browser's monotonic clock.",
 			},
 			goOnly: map[string]string{},
+		},
+		{
+			name:    "mcpreg.HeldPost",
+			goType:  reflect.TypeOf(mcpreg.HeldPost{}),
+			binding: heldPostBinding,
+			tsPath:  "../../console/src/features/mcpelicit/store.ts",
+			tsName:  "McpHeldPost",
+			tsKeys:  keySet("teamId", "channelId", "rootId", "team", "channel", "shared", "rootFrom", "rootText", "account", "subject", "text"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
 		},
 		{
 			name:    "mcpreg.ToolParam",
@@ -489,7 +499,12 @@ var confirmRequestBinding = map[string]string{
 
 var pendingElicitationBinding = map[string]string{
 	"ID": "id", "ServerID": "serverId", "ServerName": "server", "ServerLabel": "serverLabel", "Origin": "origin", "Tool": "tool",
-	"Session": "session", "SessionVerified": "sessionVerified", "Arguments": "arguments", "ToolParams": "toolParams", "Inputs": "inputs", "CreatedAt": "createdAt", "Deadline": "deadline",
+	"Session": "session", "SessionVerified": "sessionVerified", "Arguments": "arguments", "ToolParams": "toolParams", "Inputs": "inputs", "Post": "post", "CreatedAt": "createdAt", "Deadline": "deadline",
+}
+
+var heldPostBinding = map[string]string{
+	"TeamID": "teamId", "ChannelID": "channelId", "RootID": "rootId", "Team": "team", "Channel": "channel", "Shared": "shared",
+	"RootFrom": "rootFrom", "RootText": "rootText", "Account": "account", "Subject": "subject", "Text": "text",
 }
 
 var toolParamBinding = map[string]string{"Name": "name", "Title": "title"}
@@ -548,7 +563,7 @@ func TestContractFamilies(t *testing.T) {
 	fams := agentContractFamilies()
 	// Guard the population being scanned (the #320 shape): a family that silently
 	// disappears is caught here.
-	if len(fams) != 26 {
+	if len(fams) != 27 {
 		t.Fatalf("only %d families - one has dropped out of the table (if you added one, fix the count too)", len(fams))
 	}
 	for _, f := range fams {

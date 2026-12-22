@@ -292,6 +292,28 @@ type teamsTokenOut struct {
 	Account      *teamsauth.Account `json:"account,omitempty"`
 }
 
+type teamsAppOut struct {
+	ClientID    string `json:"clientId"`
+	DirectoryID string `json:"directoryId"`
+	// Post says the tenant allows posting now, whatever an older grant includes.
+	Post bool `json:"post"`
+}
+
+// teamsAppState (GET /internal/teams/app) is what the Agent checks before it posts.
+func (a gitOAuthBridgeAPI) teamsAppState(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	w.Header().Set("Cache-Control", "no-store")
+	app, ok, err := a.mgr.teamsApp(r.Context(), mv.TenantID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	if !ok {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "not_configured", "this tenant no longer has a Microsoft Teams app"})
+		return
+	}
+	writeJSON(w, http.StatusOK, teamsAppOut{ClientID: app.ClientID, DirectoryID: app.DirectoryID, Post: app.Post})
+}
+
 // teamsToken (POST /internal/teams/oauth/token) runs the code exchange or a renewal with the app
 // of the caller's own tenant. Nothing in the request chooses where the secret goes.
 func (a gitOAuthBridgeAPI) teamsToken(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {

@@ -102,6 +102,14 @@ var subcommands = []subcommand{
 		run:      runAWSExec,
 	},
 	{
+		// Behind the af-ssm PATH shim (issue #6775): a Session Manager shell on one of the member's
+		// registered SSM hosts, through af-aws-exec's code path.
+		name:     "ssm",
+		operands: "<alias> | --list",
+		summary:  "open a Session Manager shell on a registered SSM host, or list the hosts",
+		run:      runSSM,
+	},
+	{
 		// Behind the af-gcloud-exec PATH shim (ADR 0107 decision 2): one command with one
 		// Google Cloud profile's access token, never the VM's or node's identity.
 		name:     "gcloud-exec",

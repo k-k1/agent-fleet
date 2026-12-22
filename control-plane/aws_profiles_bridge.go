@@ -20,9 +20,12 @@ package main
 // leak reads this member's profile list and grants nothing else.
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -119,10 +122,64 @@ const (
 	awsProfilesVersion       = "2"
 )
 
+// awsHostWire is one of the member's registered SSM hosts (Settings > AWS profiles/SSM > "SSM
+// hosts (per instance)"), for af-ssm. ProfileID names the profile row by its id, the same id
+// awsProfileWire.ID carries: the Agent joins the two, so a relabel or a name that two labels share
+// never retargets a host. Nothing here is a secret.
+type awsHostWire struct {
+	ID         string `json:"id"`
+	Alias      string `json:"alias"`
+	ProfileID  string `json:"profileId"`
+	Region     string `json:"region,omitempty"` // per-host override; "" = the profile's
+	InstanceID string `json:"instanceId"`
+	// DocumentName is the run-as document of the Console's SSM session ("" = the default shell).
+	DocumentName string `json:"documentName,omitempty"`
+}
+
 // awsProfilesResponse is the body of GET /internal/aws-profiles.
+//
+// Hosts is sent only to an Agent that asks for it (awsHostsHeader), so an Agent that predates it
+// gets the bytes it always had, however many hosts there are. For one that asks it is always
+// present, empty included: an Agent reading an older Control Plane's answer finds no key, which it
+// tells from "this member has no hosts". HostsUnavailable says the hosts could not be read or fit
+// this time and the profiles are good; it never fails the profiles.
 type awsProfilesResponse struct {
-	Profiles  []awsProfileWire     `json:"profiles"`
-	Conflicts []awsProfileConflict `json:"conflicts,omitempty"`
+	Profiles         []awsProfileWire     `json:"profiles"`
+	Conflicts        []awsProfileConflict `json:"conflicts,omitempty"`
+	Hosts            *[]awsHostWire       `json:"hosts,omitempty"` // a pointer: an empty list is still sent
+	HostsUnavailable bool                 `json:"hostsUnavailable,omitempty"`
+}
+
+// awsHostsHeader is the request header of an Agent that reads the hosts. The Agent reads at most
+// 1 MiB of the answer, and a longer one is cut and fails as JSON, profiles and all. So the hosts
+// are left out (as unavailable) when they alone pass awsHostsMaxBytes, or when the whole answer
+// with them would pass awsAnswerBudget, a margin under the 1 MiB. A variable for the test.
+const (
+	awsHostsHeader   = "X-AF-AWS-Hosts"
+	awsHostsMaxBytes = 256 << 10
+)
+
+var awsAnswerBudget = 1<<20 - 16<<10
+
+// awsAnswerHardMax is what an Agent reads of an answer, newline included. Past it the answer is cut
+// and fails as JSON. A variable for the test.
+var awsAnswerHardMax = 1 << 20
+
+// awsHostsWire maps the member's host rows to the wire, ordered by alias then id so the bytes
+// do not move between pulls.
+func awsHostsWire(rows []store.SSMHost) []awsHostWire {
+	out := make([]awsHostWire, 0, len(rows))
+	for _, h := range rows {
+		out = append(out, awsHostWire{ID: h.ID, Alias: h.Alias, ProfileID: h.ProfileID, Region: h.Region,
+			InstanceID: h.InstanceID, DocumentName: h.DocumentName})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Alias != out[j].Alias {
+			return out[i].Alias < out[j].Alias
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 type awsProfilesBridgeAPI struct{ mgr *manager }
@@ -160,8 +217,49 @@ func (a awsProfilesBridgeAPI) list(w http.ResponseWriter, r *http.Request) {
 		// never ungated.
 		ps = withoutGated(ps)
 	}
+	resp := awsProfilesResponse{Profiles: ps, Conflicts: conflicts}
+	if r.Header.Get(awsHostsHeader) == "1" {
+		hosts, unavailable := a.hostsFor(r.Context(), mv.MembershipID)
+		if !unavailable {
+			// The hosts are added only if the whole answer still fits what the Agent reads.
+			if base, merr := json.Marshal(resp); merr != nil || len(base)+len(`,"hosts":`)+hostsBytes(hosts) > awsAnswerBudget {
+				log.Printf("aws profiles bridge: membership %s: the answer with the hosts would pass %d bytes; hosts not sent", mv.MembershipID, awsAnswerBudget)
+				unavailable = true
+			}
+		}
+		resp.HostsUnavailable = unavailable
+		if !unavailable {
+			resp.Hosts = &hosts
+		}
+		// Even the "hostsUnavailable" field must not tip a profile list that is itself near the
+		// limit over it: then nothing about the hosts is said and the profiles go out as before.
+		if b, merr := json.Marshal(resp); merr == nil && len(b)+1 > awsAnswerHardMax {
+			resp.Hosts, resp.HostsUnavailable = nil, false
+		}
+	}
 	w.Header().Set(awsProfilesVersionHeader, awsProfilesVersion)
-	writeJSON(w, http.StatusOK, awsProfilesResponse{Profiles: ps, Conflicts: conflicts})
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func hostsBytes(h []awsHostWire) int {
+	b, _ := json.Marshal(h)
+	return len(b)
+}
+
+// hostsFor reads the member's hosts for the answer. A failure, or more than awsHostsMaxBytes of
+// them, is reported as unavailable and logged here: it must not turn into the profiles' failure.
+func (a awsProfilesBridgeAPI) hostsFor(ctx context.Context, membershipID string) (hosts []awsHostWire, unavailable bool) {
+	rows, err := a.mgr.store.ListSSMHosts(ctx, membershipID)
+	if err != nil {
+		log.Printf("aws profiles bridge: hosts of membership %s: %v", membershipID, err)
+		return nil, true
+	}
+	hosts = awsHostsWire(rows) // never nil: an empty list is sent as []
+	if b, merr := json.Marshal(hosts); merr != nil || len(b) > awsHostsMaxBytes {
+		log.Printf("aws profiles bridge: hosts of membership %s are %d bytes, over %d; not sent", membershipID, len(b), awsHostsMaxBytes)
+		return nil, true
+	}
+	return hosts, false
 }
 
 // withoutGated drops the gated profiles, and the chains whose source is gated: such a chain

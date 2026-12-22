@@ -24,6 +24,10 @@ export interface BoardPR {
   /** "" = not read or nothing ran, which is not green. */
   checks: "success" | "failure" | "pending" | "";
   checksAt: number;
+  /** Every pending check is held for a maintainer's approval, as the newest read of the checks said:
+   * the Agent's facts, or an inbox row a panel's live read wrote (a list refresh cannot tell held
+   * from running and clears it). Only with `checks` "pending". */
+  awaitingApproval: boolean;
   conflict: boolean;
   conflictAt: number;
   changesRequested: boolean;
@@ -181,7 +185,7 @@ function mergePR(e: Entry): BoardPR {
   const { provider, key, title, url } = identityOf(e);
 
   const states: { at: number; state: BoardPRState }[] = [];
-  const checks: { at: number; value: BoardPR["checks"] }[] = [];
+  const checks: { at: number; value: BoardPR["checks"]; held: boolean }[] = [];
   const conflicts: { at: number; value: boolean }[] = [];
   const agent: { at: number; facts: SessionWorkLinkFacts }[] = [];
   for (const { link } of e.links) {
@@ -192,7 +196,7 @@ function mergePR(e: Entry): BoardPR {
     if (!link.facts) continue;
     agent.push({ at, facts: link.facts });
     // The live list relays facts as the Agent stored them, so the value is checked here.
-    checks.push({ at, value: ciState(link.facts.checks) });
+    checks.push({ at, value: ciState(link.facts.checks), held: link.facts.awaitingApproval === true });
     conflicts.push({ at, value: !!link.facts.conflict });
   }
   // Links of every role count here: what they observed is a fact about the PR. Roles decide only
@@ -202,7 +206,10 @@ function mergePR(e: Entry): BoardPR {
     const state = rowState(row.state);
     if (state) states.push({ at: rowAt(row), state });
     const value = ciState(row.checks.state);
-    if (value) checks.push({ at: ms(row.checksAt || row.fetchedAt), value });
+    // Only a panel's live read counts the workflows held for approval, so a list refresh that
+    // follows it has none and reads as running. The same test as the Agent's: all of them held.
+    const held = (row.checks.awaitingApproval ?? 0) > 0 && row.checks.awaitingApproval === row.checks.pending;
+    if (value) checks.push({ at: ms(row.checksAt || row.fetchedAt), value, held });
     if (row.mergeable === "clean" || row.mergeable === "conflict")
       conflicts.push({ at: ms(row.mergeableAt || row.fetchedAt), value: row.mergeable === "conflict" });
   }
@@ -242,6 +249,9 @@ function mergePR(e: Entry): BoardPR {
     stateAt: state?.at ?? 0,
     checks: ci?.value ?? "",
     checksAt: ci?.at ?? 0,
+    // Taken from the observation that won the CI value: a later read of "pending" that says nothing
+    // on approval reads as running, as the older read of the same wait no longer holds.
+    awaitingApproval: ci?.value === "pending" && ci.held,
     conflict: conflict?.value ?? false,
     conflictAt: conflict?.at ?? 0,
     changesRequested: !!verdict?.facts.changesRequested,

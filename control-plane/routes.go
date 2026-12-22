@@ -942,6 +942,7 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /internal/git-oauth/bitbucket/refresh", gob.withGitOAuthToken(gob.refreshBitbucket))
 	mux.HandleFunc("POST /internal/git-oauth/jira/refresh", gob.withGitOAuthToken(gob.refreshJira))
 	mux.HandleFunc("POST /internal/teams/oauth/token", gob.withGitOAuthToken(gob.teamsToken))
+	mux.HandleFunc("GET /internal/teams/app", gob.withGitOAuthToken(gob.teamsAppState))
 	mux.HandleFunc("POST /api/connections/claude/start", restLogin)
 	mux.HandleFunc("POST /api/connections/claude/complete", restLogin)
 	// agy (Antigravity CLI, docs/log/32) — claude-style flow: start returns the

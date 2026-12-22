@@ -29,6 +29,8 @@ func TestElicitationAnswerIsAuditedFromTheAgentsAnswer(t *testing.T) {
 			"mcp-gmail1 send_mail", "accept session=fix-mail"},
 		{"decline unattributed", `{"id":"e1","serverId":"mcp-gmail1","tool":"gmail/send","action":"decline"}`,
 			"mcp-gmail1 gmail/send", "decline"},
+		{"teams post", `{"id":"e1","serverId":"teams","tool":"reply_to_thread","action":"accept","post":{"team":"fbe2bf47-16c8-47cf-b4a5-4b9b187c508b","channel":"19:4a95@thread.tacv2","root":"1616 x"}}`,
+			"teams reply_to_thread", "accept team=fbe2bf47-16c8-47cf-b4a5-4b9b187c508b channel=19:4a95@thread.tacv2"},
 		// Out of shape is left out, never recorded as given.
 		{"out of shape", `{"serverId":"https://u:pw@h/mcp","tool":"a b\nc","session":"../x","action":"allow"}`, "", "unknown"},
 		{"not json", `ok`, "", "unknown"},

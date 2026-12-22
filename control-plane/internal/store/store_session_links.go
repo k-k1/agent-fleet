@@ -43,6 +43,7 @@ type sessionLinkWire struct {
 // sessionLinkFacts is the Agent's session.PRFacts in its wire shape.
 type sessionLinkFacts struct {
 	Checks           string `json:"checks,omitempty"`
+	AwaitingApproval bool   `json:"awaitingApproval,omitempty"`
 	ChangesRequested bool   `json:"changesRequested,omitempty"`
 	Conflict         bool   `json:"conflict,omitempty"`
 	Ready            bool   `json:"ready,omitempty"`
@@ -68,6 +69,8 @@ func mirrorFacts(raw json.RawMessage) PRFacts {
 	case "success", "failure", "pending":
 		out.Checks = f.Checks
 	}
+	// A wait for approval is a kind of pending: with any other rollup the flag is stale or malformed.
+	out.AwaitingApproval = f.AwaitingApproval && out.Checks == "pending"
 	return out
 }
 
@@ -122,7 +125,7 @@ func SessionLinksJSON(links []SessionLink) json.RawMessage {
 	for i, l := range links {
 		out[i] = sessionLinkWire{Provider: l.Provider, Key: l.Key, Role: l.Role, Title: l.Title, URL: l.URL, At: l.At, Kind: l.Kind, State: l.State}
 		if f := l.Facts; f.ObservedAt != "" {
-			out[i].Facts, _ = json.Marshal(sessionLinkFacts{Checks: f.Checks, ChangesRequested: f.ChangesRequested, Conflict: f.Conflict, Ready: f.Ready, ObservedAt: f.ObservedAt})
+			out[i].Facts, _ = json.Marshal(sessionLinkFacts{Checks: f.Checks, AwaitingApproval: f.AwaitingApproval, ChangesRequested: f.ChangesRequested, Conflict: f.Conflict, Ready: f.Ready, ObservedAt: f.ObservedAt})
 		}
 	}
 	b, err := json.Marshal(out)

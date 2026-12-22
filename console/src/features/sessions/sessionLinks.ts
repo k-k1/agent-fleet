@@ -27,9 +27,10 @@ export function prChecks(pr: SessionPR): "success" | "failure" | "pending" | nul
   return pr.checks;
 }
 
-/** The key of the CI wording in the chip's title: the mark's own, except that pending checks all
- * held for a maintainer's approval are not "running" (nothing runs them until someone approves). */
-export function prChecksWordKey(pr: SessionPR, ci: "success" | "failure" | "pending"): `srow.pr_checks.${"success" | "failure" | "pending" | "approval"}` {
+/** The key of the CI wording in a PR chip's title (the session row's and the board card's): the mark's own, except that
+ * pending checks all held for a maintainer's approval are not "running" (nothing runs them until
+ * someone approves). */
+export function prChecksWordKey(pr: { checks?: string; awaitingApproval?: boolean }, ci: "success" | "failure" | "pending"): `srow.pr_checks.${"success" | "failure" | "pending" | "approval"}` {
   return ci === "pending" && pr.awaitingApproval === true ? "srow.pr_checks.approval" : `srow.pr_checks.${ci}`;
 }
 

@@ -109,6 +109,8 @@ type elicitCall struct {
 	// looked up; sessionVerified says the Agent could match it to the caller's process.
 	session         string
 	sessionVerified bool
+	// post is set for a post the Agent holds itself (HoldPost).
+	post *HeldPost
 	// toolParams are the tool's parameters read from the server (fetchToolParams), for the list.
 	toolParams []ToolParam
 }
@@ -1491,8 +1493,10 @@ type PendingElicitation struct {
 	// table; empty when they could not be read (the Console then shows the arguments' text).
 	ToolParams []ToolParam   `json:"toolParams,omitempty"`
 	Inputs     []ElicitInput `json:"inputs"`
-	CreatedAt  time.Time     `json:"createdAt"`
-	Deadline   time.Time     `json:"deadline"`
+	// Post is a Microsoft Teams post the Agent itself holds (HoldPost), nil for a relayed call.
+	Post      *HeldPost `json:"post,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	Deadline  time.Time `json:"deadline"`
 }
 
 // clone is a deep copy: what a caller does with a listed entry never reaches the arguments that
@@ -1501,6 +1505,10 @@ func (p PendingElicitation) clone() PendingElicitation {
 	c := p
 	c.Arguments = append(json.RawMessage(nil), p.Arguments...)
 	c.ToolParams = append([]ToolParam(nil), p.ToolParams...)
+	if p.Post != nil {
+		post := *p.Post
+		c.Post = &post
+	}
 	c.Inputs = make([]ElicitInput, len(p.Inputs))
 	for i, in := range p.Inputs {
 		c.Inputs[i] = in
@@ -1517,6 +1525,8 @@ func (p PendingElicitation) clone() PendingElicitation {
 // every input with a non-nil map, even one whose fields are all optional (then an empty map).
 type ElicitAnswer struct {
 	Decline bool
+	// closed marks a call ended by CloseHeld, which no person answered.
+	closed  bool
 	Choices map[string]map[string]string
 }
 
@@ -1553,7 +1563,7 @@ const elicitItemCost = 96
 
 // heldSize is what a held call keeps for the Console, roughly as it is copied and listed.
 func (p PendingElicitation) heldSize() int {
-	n := len(p.Arguments) + len(p.Tool) + len(p.ServerName) + len(p.ServerLabel) + len(p.Origin)
+	n := p.Post.size() + len(p.Arguments) + len(p.Tool) + len(p.ServerName) + len(p.ServerLabel) + len(p.Origin)
 	for _, tp := range p.ToolParams {
 		n += elicitItemCost + len(tp.Name) + len(tp.Title)
 	}
@@ -1605,7 +1615,7 @@ func (s *elicitStore) admit(ctx context.Context, def ServerDef, origin string, c
 	p := &pendingElicit{
 		PendingElicitation: PendingElicitation{
 			ID: hex.EncodeToString(b[:]), ServerID: def.ID, ServerName: def.Name, ServerLabel: def.Label, Origin: origin, Tool: call.tool,
-			Session: call.session, SessionVerified: call.sessionVerified, Arguments: call.params["arguments"], ToolParams: call.toolParams, Inputs: ir.inputs, CreatedAt: now, Deadline: now.Add(elicitWait),
+			Session: call.session, SessionVerified: call.sessionVerified, Arguments: call.params["arguments"], ToolParams: call.toolParams, Inputs: ir.inputs, Post: call.post, CreatedAt: now, Deadline: now.Add(elicitWait),
 		},
 		published: published,
 		gone:      ctx.Done(),
@@ -1707,7 +1717,7 @@ func AnswerElicitation(id string, a ElicitAnswer) (PendingElicitation, error) {
 	delete(s.pending, id)
 	p.answer <- a
 	return PendingElicitation{ID: p.ID, ServerID: p.ServerID, ServerName: p.ServerName, ServerLabel: p.ServerLabel,
-		Tool: p.Tool, Session: p.Session, SessionVerified: p.SessionVerified, CreatedAt: p.CreatedAt, Deadline: p.Deadline}, nil
+		Tool: p.Tool, Session: p.Session, SessionVerified: p.SessionVerified, Post: p.Post.place(), CreatedAt: p.CreatedAt, Deadline: p.Deadline}, nil
 }
 
 func checkChoices(inputs []ElicitInput, choices map[string]map[string]string) (map[string]map[string]string, error) {

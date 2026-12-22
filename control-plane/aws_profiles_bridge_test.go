@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,6 +68,161 @@ func TestAWSProfilesBridgeListsOwnProfilesWithSessionNames(t *testing.T) {
 	p := got.Profiles[0]
 	if p.StartURL == "" || p.SSORegion != "ap-northeast-1" || p.AccountID != "123456789012" || p.RoleName != "Dev" || p.Region != "us-west-2" {
 		t.Fatalf("profile fields not carried: %+v", p)
+	}
+}
+
+func awsProfilesCallHosts(mgr *manager, token string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "/internal/aws-profiles", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set(awsHostsHeader, "1")
+	w := httptest.NewRecorder()
+	newAWSProfilesBridgeAPI(mgr).list(w, r)
+	return w
+}
+
+// failingHosts is a store whose host list fails.
+type failingHosts struct{ store.Store }
+
+func (failingHosts) ListSSMHosts(context.Context, string) ([]store.SSMHost, error) {
+	return nil, errors.New("hosts table is down")
+}
+
+// The answer carries the member's SSM hosts for af-ssm, to an Agent that asks: only the caller's
+// own, by profile id, in a stable order, and the key is there (empty) for a member with none, so
+// an Agent can tell "no hosts" from an older Control Plane's answer without the key.
+func TestAWSProfilesBridgeCarriesTheMembersHosts(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, mv := bridgeEnv(t)
+	tok := mintAWSProfilesToken(awsProfilesSignKey(mgr.tokenSignMaster()), mv.MembershipID)
+
+	w := awsProfilesCallHosts(mgr, tok)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"hosts":[]`) {
+		t.Fatalf("a member without hosts: %d %s", w.Code, w.Body.String())
+	}
+
+	seedSSMProfile(t, st, mv.MembershipID, "sandbox")
+	profs, err := st.ListSSMProfiles(ctx, mv.MembershipID)
+	if err != nil || len(profs) != 1 {
+		t.Fatalf("profiles: %v %v", profs, err)
+	}
+	for _, h := range []store.SSMHost{
+		{ID: "h2", MembershipID: mv.MembershipID, Alias: "web", ProfileID: profs[0].ID, InstanceID: "i-0123456789abcdef0", Region: "eu-west-1", DocumentName: "AF-RunAs"},
+		{ID: "h1", MembershipID: mv.MembershipID, Alias: "db", ProfileID: profs[0].ID, InstanceID: "i-0123456789abcdef1"},
+	} {
+		h.CreatedAt = store.NowTS()
+		if err := st.CreateSSMHost(ctx, h); err != nil {
+			t.Fatalf("seed host: %v", err)
+		}
+	}
+	other, _ := st.UpsertIdentity(ctx, "other@sub.co.jp", "other-sub-co-jp", "")
+	om, err := st.EnsureMembership(ctx, other.ID, mv.TenantID, "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedSSMProfile(t, st, om.ID, "theirs")
+	theirs, _ := st.ListSSMProfiles(ctx, om.ID)
+	if err := st.CreateSSMHost(ctx, store.SSMHost{ID: "h3", MembershipID: om.ID, Alias: "intruder", ProfileID: theirs[0].ID,
+		InstanceID: "i-0123456789abcdef2", CreatedAt: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+
+	w = awsProfilesCallHosts(mgr, tok)
+	var got awsProfilesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v (%s)", err, w.Body.String())
+	}
+	if got.Hosts == nil || len(*got.Hosts) != 2 || (*got.Hosts)[0].Alias != "db" || (*got.Hosts)[1].Alias != "web" {
+		t.Fatalf("hosts = %+v", got.Hosts)
+	}
+	web := (*got.Hosts)[1]
+	if web.ProfileID != profs[0].ID || web.InstanceID != "i-0123456789abcdef0" || web.Region != "eu-west-1" || web.DocumentName != "AF-RunAs" || got.Profiles[0].ID != web.ProfileID {
+		t.Fatalf("web = %+v (profile %q)", web, got.Profiles[0].ID)
+	}
+	if strings.Contains(w.Body.String(), "intruder") {
+		t.Fatalf("another member's host is in the answer: %s", w.Body.String())
+	}
+
+	// An Agent that does not ask for them gets the answer it always had, however many there are.
+	w = awsProfilesCall(mgr, tok)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "hosts") || strings.Contains(w.Body.String(), "i-0123456789abcdef0") {
+		t.Fatalf("an Agent that did not ask: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The hosts never cost the profiles: a failing host read, or more hosts than fit, is reported as
+// unavailable beside a complete profile list.
+func TestAWSProfilesBridgeKeepsTheProfilesWhenTheHostsFail(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, mv := bridgeEnv(t)
+	seedSSMProfile(t, st, mv.MembershipID, "sandbox")
+	profs, _ := st.ListSSMProfiles(ctx, mv.MembershipID)
+	tok := mintAWSProfilesToken(awsProfilesSignKey(mgr.tokenSignMaster()), mv.MembershipID)
+
+	check := func(name string) {
+		t.Helper()
+		w := awsProfilesCallHosts(mgr, tok)
+		var got awsProfilesResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+		if len(got.Profiles) != 1 || got.Profiles[0].Name != "sandbox" || !got.HostsUnavailable || got.Hosts != nil || strings.Contains(w.Body.String(), `"hosts"`) {
+			t.Fatalf("%s: %s", name, w.Body.String())
+		}
+	}
+
+	big := strings.Repeat("a", 1000)
+	for i := 0; i < 300; i++ {
+		if err := st.CreateSSMHost(ctx, store.SSMHost{ID: store.NewID(), MembershipID: mv.MembershipID, Alias: big + string(rune('a'+i%26)) + store.NewID(),
+			ProfileID: profs[0].ID, InstanceID: "i-0123456789abcdef0", CreatedAt: store.NowTS()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("too many bytes")
+
+	mgr.store = failingHosts{mgr.store}
+	check("a failing host read")
+}
+
+// The Agent reads 1 MiB of the whole answer. Hosts that fit alone but not beside the profiles
+// are left out, the profiles with them intact: a cut answer would fail the profiles too.
+func TestAWSProfilesBridgeLeavesTheHostsOutWhenTheWholeAnswerWouldNotFit(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, mv := bridgeEnv(t)
+	seedSSMProfile(t, st, mv.MembershipID, "sandbox")
+	profs, _ := st.ListSSMProfiles(ctx, mv.MembershipID)
+	for _, a := range []string{"web", "db"} {
+		if err := st.CreateSSMHost(ctx, store.SSMHost{ID: store.NewID(), MembershipID: mv.MembershipID, Alias: a, ProfileID: profs[0].ID,
+			InstanceID: "i-0123456789abcdef0", CreatedAt: store.NowTS()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tok := mintAWSProfilesToken(awsProfilesSignKey(mgr.tokenSignMaster()), mv.MembershipID)
+	full := awsProfilesCallHosts(mgr, tok)
+	if !strings.Contains(full.Body.String(), `"alias":"web"`) {
+		t.Fatalf("with room, the hosts are sent: %s", full.Body.String())
+	}
+	withoutHosts := awsProfilesCall(mgr, tok).Body.Len()
+
+	old := awsAnswerBudget
+	awsAnswerBudget = withoutHosts + 20 // the profiles fit, the hosts beside them do not
+	t.Cleanup(func() { awsAnswerBudget = old })
+	w := awsProfilesCallHosts(mgr, tok)
+	var got awsProfilesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Profiles) != 1 || got.Profiles[0].Name != "sandbox" || !got.HostsUnavailable || got.Hosts != nil || strings.Contains(w.Body.String(), "web") {
+		t.Fatalf("answer = %s", w.Body.String())
+	}
+
+	// With the profiles alone one flag short of what an Agent reads, the flag is left out too: the
+	// answer is exactly the profiles', as for an Agent that never asked.
+	oldMax := awsAnswerHardMax
+	awsAnswerHardMax = withoutHosts + 5
+	t.Cleanup(func() { awsAnswerHardMax = oldMax })
+	w = awsProfilesCallHosts(mgr, tok)
+	if w.Body.Len() > awsAnswerHardMax || strings.Contains(w.Body.String(), "hosts") || !strings.Contains(w.Body.String(), `"name":"sandbox"`) {
+		t.Fatalf("answer at the limit = %d bytes (%d max): %s", w.Body.Len(), awsAnswerHardMax, w.Body.String())
 	}
 }
 

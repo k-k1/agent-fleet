@@ -40,6 +40,7 @@ import { useKeysStore } from "./store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useNotificationStore } from "../notifications/store.ts";
 import { useReposStore } from "../repos/store.ts";
+import * as repoReveal from "../repos/reveal.ts";
 import { useWorkItemStore } from "../workitems/store.ts";
 import { setSetting, getSettings } from "../../lib/settings.ts";
 import { resetWaitingLedgerForTest } from "../sessions/waiting.ts";
@@ -78,6 +79,35 @@ function mount() {
   root = createRoot(host);
   act(() => root!.render(<CommandPalette />));
 }
+
+it("reveals the run's working copy on Enter when the member works there through a link", () => {
+  const copy = "webshop@checkout";
+  useReposStore.setState({
+    repos: [{ name: "webshop" }, { name: copy, worktree: true, parent: "webshop", workingCopyId: "wc_checkout" }],
+  });
+  useSessionsStore.setState({
+    sessions: [
+      session("run", { repo: copy, origin: "queue" }),
+      session("linked", { place: { kind: "other" }, workingCopyId: "wc_checkout" }),
+    ],
+  });
+  const reveal = vi.spyOn(repoReveal, "revealRepoInRail").mockImplementation(() => {});
+  try {
+    mount();
+    const [, commands] = document.querySelectorAll<HTMLButtonElement>(".cp-mode");
+    act(() => commands.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })));
+    const input = document.querySelector<HTMLInputElement>(".cp-input")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, copy);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.querySelector(".cp-item--sel .cp-title")?.textContent).toBe(copy);
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(reveal).toHaveBeenCalledWith(copy);
+  } finally {
+    reveal.mockRestore();
+  }
+});
 
 beforeEach(() => {
   values.clear();

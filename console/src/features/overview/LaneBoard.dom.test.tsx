@@ -341,6 +341,18 @@ describe("the overview grouped by lane", () => {
     expect(cards()[0].querySelector(".ovw-wpr-title")?.textContent).toBe("");
   });
 
+  it("words checks held for approval as waiting for approval, not as running", async () => {
+    const pr = readyPR("o/r#5");
+    pr.facts = { observedAt: AT, checks: "pending", awaitingApproval: true };
+    await render([sess("a", [pr])], []);
+    const label = host.querySelector(".sess-pr")!.getAttribute("aria-label")!;
+    expect(label).toContain(t("srow.pr_checks.approval"));
+    expect(label).not.toContain(t("srow.pr_checks.pending"));
+    pr.facts = { observedAt: AT, checks: "pending" };
+    await render([sess("a", [pr])], []);
+    expect(host.querySelector(".sess-pr")!.getAttribute("aria-label")).toContain(t("srow.pr_checks.pending"));
+  });
+
   it("makes no link of a PR URL that is not that pull request's page", async () => {
     const pr = readyPR("o/r#5");
     pr.url = "https://evil.example/o/r/pull/5";

@@ -16,7 +16,7 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import { useShownSchedules } from "..//schedules/store.ts";
-import { isUnattendedOnlyFolder, sessionFolder, worktreeMatchesSession, type RepoTreeNode } from "../../lib/project.ts";
+import { findRepoNode, isUnattendedOnlyFolder, sessionFolder, worktreeMatchesSession } from "../../lib/project.ts";
 import { parseSearchQuery } from "../../lib/searchQuery.ts";
 import { getSettings, useSettings } from "../../lib/settings.ts";
 import { activeWorkingSet, autoAddToActiveWorkingSet, useActiveWorkingSet, repoInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
@@ -72,14 +72,6 @@ interface MenuSection {
   label: string;
   /** The items visible now. Falsy entries are dropped, and a section left empty draws nothing. */
   items: Array<ReactElement | false | null | undefined>;
-}
-
-function findRepoNode(nodes: RepoTreeNode[], folder: string): RepoTreeNode | undefined {
-  for (const node of nodes) {
-    if (node.repo.name === folder) return node;
-    const child = findRepoNode(node.children, folder);
-    if (child) return child;
-  }
 }
 
 export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, onClose }: SessionMenuProps) {
@@ -196,11 +188,11 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   // shell can open.
   const popout = usePopoutMode() === "popout";
   const mobile = useIsMobile();
-  const autoRunCopy = isUnattendedOnlyFolder(allSessions, copy, repos, shownSchedules);
-  const showRepoMenu = running && !repoLess && !popout && !mobile && !autoRunCopy;
   // The folders themselves, in the Files tree: needs the same rail as the repository menu, and a
   // running Workspace to read them from. The work directory does not depend on a working copy.
-  const showFolders = running && !popout && !mobile && !autoRunCopy;
+  const showFolders = open && running && !popout && !mobile &&
+    !isUnattendedOnlyFolder(allSessions, copy, repos, shownSchedules);
+  const showRepoMenu = showFolders && !repoLess;
   const workDirRel = sessionWorkDirRel(s.name);
   const openFolder = (path: string, label: string) => {
     onClose();

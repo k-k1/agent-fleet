@@ -593,9 +593,19 @@ func TestRecordBranchPRsKeepsThePRFactsOnTheLink(t *testing.T) {
 	if f := poll(open(t0.Add(2*time.Minute), "pending")); f.ObservedAt != t0.Format(time.RFC3339) {
 		t.Fatalf("facts=%+v, want the steady facts left as of the first read", f)
 	}
+	// Every pending check held for approval is a changed fact too: written at once, and carried
+	// only while the rollup is pending.
+	held := open(t0.Add(150*time.Second), "pending")
+	held.AwaitingApproval = true
+	if f := poll(held); !f.AwaitingApproval || f.Checks != "pending" || f.ObservedAt != held.ObservedAt.Format(time.RFC3339) {
+		t.Fatalf("facts=%+v, want the approval wait recorded as of its read", f)
+	}
 	// A changed fact is written at once, with Ready being branchpr's own verdict.
-	if f := poll(open(t0.Add(3*time.Minute), "success")); f.Checks != "success" || !f.Ready || f.ObservedAt != t0.Add(3*time.Minute).Format(time.RFC3339) {
-		t.Fatalf("facts=%+v, want green and ready as of the new read", f)
+	passed := open(t0.Add(3*time.Minute), "success")
+	passed.AwaitingApproval = true // a stale flag must not ride a rollup that is no longer pending
+	if f := poll(passed); f.AwaitingApproval ||
+		f.Checks != "success" || !f.Ready || f.ObservedAt != t0.Add(3*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("facts=%+v, want green and ready as of the new read, without the wait", f)
 	}
 	conflict := open(t0.Add(4*time.Minute), "success")
 	conflict.Mergeable, conflict.Conflict = "CONFLICTING", true

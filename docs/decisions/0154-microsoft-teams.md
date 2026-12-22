@@ -152,8 +152,12 @@ commonly after 60 to 90 minutes, or until Graph refuses it.
   have left and its outcome is not known, the post is "possibly posted", and never "declined". After a crash the
   Agent finds the open record when it starts again. The agent is told, and so is the member by a
   notification, also when the CLI is gone, with a link to look.
-- **Time.** The limit must fit each CLI's own limit for a stdio tool call. Codex's default is 300 s; the others
-  are measured when this part is built.
+- **Time.** The limit must fit each CLI's own limit for a stdio tool call. A card waits
+  10 minutes. Measured 2026-12-22 with a call of 660 s that reports progress every 15 s: claude 2.1.353,
+  opencode 2.6.6 and kiro-cli wait for it, and codex 0.179.0 does with `tool_timeout_sec` above its default of
+  300 s. When codex's limit passes, it cancels the call by its id, which closes the card. agy, copilot, muse and
+  the other kinds are not measured. A CLI that stops waiting without cancelling leaves the card open, and the
+  member can still approve it until its time ends.
 - **What is shown is what is sent.** The card shows the text as inert text, with hidden and direction-changing
   characters made visible. It is sent as plain text, without mentions or attachments.
 

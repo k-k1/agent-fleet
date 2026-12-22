@@ -325,6 +325,23 @@ describe("boardCards: one PR, one entry", () => {
     const stamp = "2026-12-01T10:00:01.123456789Z";
     expect(only([s], [prRow(PR, { checks: ci("failure"), checksAt: stamp })]).checks).toBe("failure");
   });
+  it("carries the wait for approval of the read that won the CI value, and only while pending", () => {
+    const held = sess("s1", [prLink(PR, {}, { checks: "pending", awaitingApproval: true }, 10)]);
+    expect(only([held], []).awaitingApproval).toBe(true);
+    // A newer inbox read of the same "pending" that says nothing on approval (a list refresh) reads as running.
+    expect(only([held], [prRow(PR, { checks: ci("pending") }, 11)]).awaitingApproval).toBe(false);
+    // A newer panel read that found every pending check held says so, with or without a session's link.
+    const panel = { state: "pending", total: 3, failed: 0, pending: 3, awaitingApproval: 3 };
+    expect(only([held], [prRow(PR, { checks: panel }, 11)]).awaitingApproval).toBe(true);
+    expect(only([], [prRow(PR, { checks: panel })]).awaitingApproval).toBe(true);
+    // Some held and some running is not a wait for approval: something is running.
+    expect(only([], [prRow(PR, { checks: { ...panel, awaitingApproval: 2 } })]).awaitingApproval).toBe(false);
+    // An older inbox read does not take the wait away from the newer Agent read.
+    expect(only([held], [prRow(PR, { checks: ci("pending"), checksAt: at(8), observedAt: at(12) }, 12)]).awaitingApproval).toBe(true);
+    // A flag on a rollup that is not pending (a stale or malformed relay) is not a wait.
+    const stale = sess("s1", [prLink(PR, {}, { checks: "success", awaitingApproval: true }, 10)]);
+    expect(only([stale], []).awaitingApproval).toBe(false);
+  });
   it("reads an unknown CI value from a link as nothing", () => {
     const s = sess("s1", [prLink(PR, {}, { checks: "green" as unknown as "success" })]);
     expect(only([s], []).checks).toBe("");

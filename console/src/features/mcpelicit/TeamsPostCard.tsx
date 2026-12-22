@@ -1,0 +1,66 @@
+import { Trans } from "../../lib/i18n/Trans.tsx";
+import { useT } from "../../lib/i18n/index.ts";
+import { Icon } from "../../ui/Icon.tsx";
+import { SessionLink } from "../awsconfirm/AwsConfirmCard.tsx";
+import { visible } from "./format.ts";
+import type { McpElicitation, McpHeldPost } from "./store.ts";
+
+/** TeamsPostCard asks the member whether a session may post to Teams as them (ADR 0154 decision 5):
+ *  where, as whom, and the exact text, inert and with hidden characters marked. */
+export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
+  e: McpElicitation;
+  post: McpHeldPost;
+  showSession?: boolean;
+  busy: boolean;
+  until: string;
+  go: (accept: boolean) => void;
+}) {
+  const tr = useT();
+  const row = (label: string, value: string) => (
+    <tr>
+      <th scope="row">{label}</th>
+      <td>
+        <span className="mcp-elicit-value">{visible(value)}</span>
+      </td>
+    </tr>
+  );
+  return (
+    <div className="mcp-elicit" role="alert">
+      <div className="mcp-elicit-head">
+        <Icon name="shield" />
+        <span>
+          {showSession && e.session ? (
+            <Trans k="teamspost.title_session" vars={{ session: e.session }} components={[<SessionLink name={e.session} />]} />
+          ) : (
+            tr(showSession ? "teamspost.title_unattributed" : "teamspost.title")
+          )}
+        </span>
+      </div>
+      <div className="mcp-elicit-args-scroll">
+        <table className="mcp-elicit-args-table">
+          <tbody>
+            {row(tr("teamspost.team"), post.team)}
+            {row(tr("teamspost.channel"), post.channel)}
+            {post.rootId ? row(tr("teamspost.reply_to"), [post.rootFrom, post.rootText].filter(Boolean).join(": ")) : null}
+            {row(tr("teamspost.account"), post.account)}
+            {post.subject ? row(tr("teamspost.subject"), post.subject) : null}
+          </tbody>
+        </table>
+      </div>
+      {post.shared ? <div className="mcp-elicit-sub">{tr("teamspost.shared")}</div> : null}
+      <div className="mcp-elicit-section">
+        <div className="mcp-elicit-sub">{tr("teamspost.text")}</div>
+        <pre className="mcp-elicit-args">{visible(post.text)}</pre>
+      </div>
+      <div className="mcp-elicit-sub">{tr("teamspost.deadline", { time: until })}</div>
+      <div className="mcp-elicit-actions">
+        <button type="button" className="primary" disabled={busy} onClick={() => go(true)}>
+          {tr("teamspost.send")}
+        </button>
+        <button type="button" className="ghost" disabled={busy} onClick={() => go(false)}>
+          {tr("teamspost.decline")}
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -9,7 +9,6 @@
 package zabbixmcp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -21,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpserve"
 )
 
 // zabbixToolTimeout bounds one tool call, its lookups included.
@@ -128,133 +129,28 @@ func (z *Server) instructions() string {
 		"Nothing can be acknowledged, closed or changed through these tools. Times in answers are Unix seconds."
 }
 
-// serve answers MCP requests on in until it closes, one line per message.
-func (z *Server) serve(ctx context.Context, in io.Reader, out io.Writer) {
-	r := bufio.NewReaderSize(in, 1<<20)
-	w := bufio.NewWriter(out)
-	for ctx.Err() == nil {
-		line, err := r.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 && ctx.Err() == nil {
-			if resp := z.dispatch(ctx, line); resp != nil {
-				_, _ = w.Write(resp)
-				_ = w.WriteByte('\n')
-				// A client that went away is the end of the conversation, like EOF.
-				if w.Flush() != nil {
-					return
-				}
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
+// serve and dispatch hand the framing to mcpserve.
+func (z *Server) serve(ctx context.Context, in io.Reader, out io.Writer) { z.mcp().Serve(ctx, in, out) }
 
-// dispatch speaks both protocol eras, as the af server does (mcp_stdio.go): the stateless
-// one (server/discover, `_meta` on every request) and the initialize one.
 func (z *Server) dispatch(ctx context.Context, line []byte) []byte {
-	var req rpcReq
-	if err := json.Unmarshal(line, &req); err != nil {
-		return nil
-	}
-	isNotif := req.isNotification()
-	if resp, stop := validateMeta(req); stop {
-		return resp
-	}
-	info := map[string]any{"name": "agent-fleet-zabbix", "version": "1"}
-	caps := map[string]any{"tools": map[string]any{}}
-	switch req.Method {
-	case "server/discover":
-		return rpcResult(req.ID, map[string]any{
-			"resultType":        "complete",
-			"ttlMs":             60000,
-			"cacheScope":        "private",
-			"supportedVersions": supportedVersions,
-			"capabilities":      caps,
-			"serverInfo":        info,
-			"_meta":             map[string]any{metaServerInfo: info},
-			"instructions":      z.instructions(),
-		})
-	case "initialize":
-		// Version negotiation: echo a version this era speaks, otherwise answer the newest it
-		// speaks, and the client decides whether to go on.
-		ver := initializeVersions[0]
-		var p struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		for _, v := range initializeVersions {
-			if p.ProtocolVersion == v {
-				ver = v
-			}
-		}
-		return rpcResult(req.ID, map[string]any{
-			"protocolVersion": ver,
-			"capabilities":    caps,
-			"serverInfo":      info,
-			"instructions":    z.instructions(),
-		})
-	case "notifications/initialized", "notifications/cancelled":
-		return nil
-	case "ping":
-		if isNotif {
-			return nil
-		}
-		return rpcResult(req.ID, map[string]any{"resultType": "complete"})
-	case "tools/list":
-		if isNotif {
-			return nil
-		}
-		return rpcResult(req.ID, map[string]any{
-			"resultType": "complete",
-			"ttlMs":      60000,
-			"cacheScope": "private",
-			"tools":      zabbixTools(),
-		})
-	case "tools/call":
-		var p struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		if isNotif {
-			return nil
-		}
-		if err := json.Unmarshal(req.Params, &p); err != nil {
-			return rpcError(req.ID, errInvalidParams, "invalid params", nil)
-		}
-		if !zabbixToolNames[p.Name] {
-			return rpcError(req.ID, errInvalidParams, "unknown tool: "+strconv.Quote(p.Name), nil)
-		}
-		ctx, cancel := context.WithTimeout(ctx, zabbixToolTimeout)
-		defer cancel()
-		text, err := z.call(ctx, p.Name, p.Arguments)
-		if err != nil {
-			return rpcResult(req.ID, map[string]any{
-				"resultType": "complete",
-				"isError":    true,
-				"content":    []map[string]any{{"type": "text", "text": zabbixClip(z.redact(err.Error()))}},
-			})
-		}
-		return rpcResult(req.ID, map[string]any{
-			"resultType": "complete",
-			"content":    []map[string]any{{"type": "text", "text": zabbixClip(text)}},
-		})
-	default:
-		if isNotif {
-			return nil
-		}
-		return rpcError(req.ID, errMethodNotFound, "method not found: "+req.Method, nil)
-	}
+	return z.mcp().Dispatch(ctx, line)
 }
 
-// zabbixToolNames is every tool name tools/call accepts.
-var zabbixToolNames = func() map[string]bool {
-	m := map[string]bool{}
-	for _, t := range zabbixTools() {
-		m[t["name"].(string)] = true
+func (z *Server) mcp() mcpserve.Server {
+	return mcpserve.Server{
+		Name:         "agent-fleet-zabbix",
+		Instructions: z.instructions(),
+		Tools:        zabbixTools(),
+		Timeout:      zabbixToolTimeout,
+		Call: func(ctx context.Context, name string, args json.RawMessage) (string, error) {
+			text, err := z.call(ctx, name, args)
+			if err != nil {
+				return "", errors.New(zabbixClip(z.redact(err.Error())))
+			}
+			return zabbixClip(text), nil
+		},
 	}
-	return m
-}()
+}
 
 // zabbixRedacted replaces a secret found in a tool answer.
 const zabbixRedacted = "[redacted]"

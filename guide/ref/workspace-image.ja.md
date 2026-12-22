@@ -32,6 +32,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | [af-gcloud-exec](cli/af-gcloud-exec.ja.md) | Google Cloud プロファイルのトークンによる単一コマンドの実行 | Agent Fleet と同じ | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
 | [af-memory](cli/af-memory.ja.md) | ターミナルからの Agent Fleet メモリの一覧表示、取り込み、書き戻し、リント | Agent Fleet と同じ | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
 | [af-scratch](cli/af-scratch.ja.md) | ビルド成果物の作業ディスクへの移動（作業ディスクを備えたデプロイメント） | Agent Fleet と同じ | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
+| [af-ssm](cli/af-ssm.ja.md) | 登録した SSM ホストの一覧表示と、ターミナルからの Session Manager シェルの起動 | Agent Fleet と同じ | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
 | [af-watch-hook](cli/af-watch-hook.ja.md) | ウォッチへの通知に使うプライベートリポジトリの Webhook の追加 | Agent Fleet と同じ | [Apache-2.0](https://github.com/k-k1/agent-fleet/blob/main/LICENSE) |
 
 ## サインイン済みの CLI
