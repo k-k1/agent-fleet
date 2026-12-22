@@ -108,6 +108,30 @@ func TestContractV2StoreReadsWhatTheAPIAnswers(t *testing.T) {
 				t.Errorf("turns differ\nstore: %v\n  api: %v", s, a)
 			}
 
+			// The store is read again only when its rows sum up differently (storeStamp): the
+			// schema has to allow the sum, and a turn has to move it.
+			_, before, _, err := storeRead(ses)
+			if err != nil || before == 0 {
+				t.Fatalf("the store cannot be summed up, so every poll reads it again: stamp %d, %v", before, err)
+			}
+			if _, again, _, err := storeRead(ses); err != nil || again != before {
+				t.Errorf("an idle conversation's stamp moved: %d -> %d, %v", before, again, err)
+			}
+			req, err := newTurnRequest(addr, ses, agents.TurnInput{Prompt: "hello again"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := sendTurn(addr, ses, req, agents.ThreadSettings{Model: "stub/m"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			later, after, _, err := storeRead(ses)
+			if err != nil || after == before || len(later) <= len(stored.Msgs) {
+				t.Errorf("a new turn was not read: stamp %d -> %d, %d -> %d messages, %v",
+					before, after, len(stored.Msgs), len(later), err)
+			}
+
 			// A fork copies the rows under new message ids.
 			fork, err := serveForkSession(addr, ses, "")
 			if err != nil {
