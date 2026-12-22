@@ -141,3 +141,37 @@
   gap: 12px;
   margin-top: 8px;
 }
+
+/* The Workspace's own SSH state (hold and host key) in the SSH devices section. */
+.ssh-ws {
+  margin: 12px 0 16px;
+}
+
+.ssh-ws-held {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+}
+
+.ssh-ws-held dl {
+  margin: 8px 0;
+}
+
+.ssh-ws-held dd {
+  margin: 0 0 6px;
+}
+
+/* A fingerprint is one long word: wrap it inside the box instead of widening the pane. */
+.ssh-ws-fp {
+  font-family: var(--mono);
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
+}
+
+.ssh-ws-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 12px;
+}

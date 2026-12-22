@@ -23,7 +23,7 @@ Every route answers 404 (and a wrong method 405) when the deployment does not se
 | `GET /ssh/hostkey` | The helper's `trust` | The signed request headers |
 | `GET /api/ssh/devices`, `DELETE /api/ssh/devices/{id}` | The Console (SSH devices) | The Console session |
 | `GET /api/ssh/helper` | The Console (Install the helper) | The Console session |
-| `GET /api/ssh/workspace`, `POST` and `DELETE /api/ssh/workspace/hold`, `POST /api/ssh/workspace/host-key` | Nothing yet: the Console has no screen for them ([The workspace's state](#the-workspaces-state)) | The Console session |
+| `GET /api/ssh/workspace`, `POST` and `DELETE /api/ssh/workspace/hold`, `POST /api/ssh/workspace/host-key` | The Console (SSH and your Workspace, [The workspace's state](#the-workspaces-state)) | The Console session |
 
 No other credential is accepted on the stream: not a personal access token, an MCP token or a Console cookie.
 
@@ -178,7 +178,8 @@ Three requests change it, and each answers with the new state:
 - `DELETE /api/ssh/workspace/hold` ends the hold now. Connections stay open and stop counting as use within about 20 seconds. Later ones do not count either until a renewal or the next start. Repeating it is not an error.
 - `POST /api/ssh/workspace/host-key` with `{"fingerprint":"SHA256:…"}` approves the held key with that fingerprint. `409 ssh_host_key_not_held` when no such key is held, for example because it changed again; `400 bad_request` for a malformed body. Each device then has to replace its own pin with `af-ssh-helper trust --replace <fingerprint>`.
 
+The Console shows this in the block "**SSH and your Workspace**" of Settings → Outside access → Workspace SSH, above the install block, and reads it again every 20 seconds. One sentence says which of the states of the hold applies. The button "Renew for 8 hours from now" is there while `hold.renewable` is true, and "**Stop keeping awake**", which asks first, while the hold is active or its end lies ahead. A held key is shown with both fingerprints and "**Approve the new key**", which asks first and sends the fingerprint that was on screen when the button was pressed. The approval is disabled while `host_key.checked` is `false`, because the held key is then the previous start's. For a trusted key the block shows the recorded fingerprint and the `trust --replace` command for it, and with no key recorded it says so.
+
 ## Not built
 
-- The Console has no screen for the hold and for approving a held host key (#6579). The requests above exist.
 - Port forwarding and VS Code Remote - SSH are stage 2.

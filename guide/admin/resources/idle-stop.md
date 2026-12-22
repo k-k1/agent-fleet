@@ -50,7 +50,7 @@ When a member wants a long job to keep running, they pin the session with "Keep 
 | "Held open by:" | What is listed below keeps it up |
 | "Workspace idle-stop is disabled for this tenant" | "**Workspace stop after**" is `0` |
 
-Things that keep it up are a session running a turn, background work, a keep-awake pin, a repository import, an image generation job, and someone typing in a terminal or using the Console.
+Things that keep it up are a session running a turn, background work, a keep-awake pin, a repository import, an image generation job, and someone typing in a terminal or using the Console. An open Workspace SSH connection counts as someone working there, for a limited time ([The idle-stop hold](../access/workspace-ssh.md#the-idle-stop-hold)).
 The roster card shows the same outlook on one line.
 
 The values are what the last sweep observed, so they can lag by up to one sweep interval.

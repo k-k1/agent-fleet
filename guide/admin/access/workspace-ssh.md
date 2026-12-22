@@ -53,7 +53,7 @@ The address it checks is the one the deployment sees for the member's computer. 
 
 ## The idle-stop hold
 
-An open SSH connection keeps the workspace from idle auto-stop, but only for a fixed maximum of 8 hours. The clock starts at the first connection after the workspace started. Keepalives, new connections and reconnects do not extend it. After it ends, the connections no longer count as use, and a new connection does not restart the idle clock. The normal idle-stop rules then decide and a stop closes the connections ([Stop workspaces left idle](../resources/idle-stop.md)). The Console has no separate label for this hold in the idle-stop outlook.
+An open SSH connection keeps the workspace from idle auto-stop, but only for a fixed maximum of 8 hours. The clock starts at the first connection after the workspace started. Keepalives, new connections and reconnects do not extend it. After it ends, the connections no longer count as use, and a new connection does not restart the idle clock. The normal idle-stop rules then decide and a stop closes the connections ([Stop workspaces left idle](../resources/idle-stop.md)). The member sees the hold in the Console, under Settings → Outside access → Workspace SSH, and can renew it for another 8 hours or end it ([See and change how long SSH keeps the workspace awake](../../user/workspace/ssh-devices.md#see-and-change-how-long-ssh-keeps-the-workspace-awake)). The idle-stop outlook you see in the member detail has no separate label for it: it says that someone is working there.
 
 ## Read the audit log
 
@@ -83,7 +83,7 @@ On a PC that your organization manages (Microsoft Entra, Intune), add the member
 
 ## What this release does not do
 
-- The Console does not show the idle-stop hold in the idle-stop outlook, and an administrator cannot revoke one member's device. A member revokes their own in the Console or with `af-ssh-helper logout`; you can turn the switch off or remove the member.
-- The Console has no action to approve a changed workspace host key. While a changed key is held, that member's new connections are refused.
+- The idle-stop outlook does not name SSH as what holds a workspace, and an administrator cannot renew or end a member's hold, or revoke one member's device. A member revokes their own in the Console or with `af-ssh-helper logout`; you can turn the switch off or remove the member.
+- An administrator cannot approve a changed workspace host key. The member approves their own in the Console ([Host key changed](../../user/workspace/ssh-devices.md#host-key-changed)); until then that member's new connections are refused.
 - The install command the Console shows carries the helper's channel address, which the Control Plane reports. A deployment that mirrors the helper's files sets that address with `AF_SSH_HELPER_INSTALL_URL` ([Install the helper](../../operate/run/ssh-helper.md#a-deployment-that-mirrors-the-files)); otherwise it is the project's own channel.
 - It does not end processes a client started.

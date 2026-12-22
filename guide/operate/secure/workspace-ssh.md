@@ -72,7 +72,7 @@ Other ends:
 
 - **Revocation, tenant switch-off and member removal** close streams at once on the Control Plane instance that handled the change, and on every other instance within 60 seconds. Each instance that holds a stream checks the device, membership, tenant switch, network rule and incarnation every 20 seconds, and closes a stream 60 seconds after the last check that allowed it. A check that fails or hangs extends nothing.
 - **A Control Plane that stops answering.** The Agent ends the stream itself 60 seconds after the last frame it received from the Control Plane.
-- **Force stop and the idle hold.** The pool's force stop takes precedence over SSH. An open connection holds a workspace against idle auto-stop for at most 8 hours from the first connection of a start, and keepalives and reconnects cannot extend that.
+- **Force stop and the idle hold.** The pool's force stop takes precedence over SSH. An open connection holds a workspace against idle auto-stop for at most 8 hours from the first connection of a start, and keepalives and reconnects cannot extend that. Only the member can, by renewing the hold in the Console.
 
 Revocation closes connections and refuses new ones. It does not guarantee that a process the client detached ends; stopping the workspace does.
 

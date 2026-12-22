@@ -12,8 +12,12 @@ const api = vi.fn(), raw = vi.fn(), confirm = vi.fn(), toast = vi.fn();
 // The install block asks its own route; keeping it apart leaves `api` for the device list, whose
 // call counts the tests below pin.
 const helperApi = vi.fn();
+// So does the Workspace's own state, whose tests are in SshWorkspaceState.dom.test.tsx. Here it is not
+// served (nothing drawn) unless a test says otherwise.
+const workspaceApi = vi.fn();
 vi.mock("../../../core/api/client.ts", () => ({
-  api: (...args: unknown[]) => (args[0] === "api/ssh/helper" ? helperApi(...args) : api(...args)),
+  api: (...args: unknown[]) =>
+    (args[0] === "api/ssh/helper" ? helperApi : args[0] === "api/ssh/workspace" ? workspaceApi : api)(...args),
   raw: (...args: unknown[]) => raw(...args),
   apiJSON: vi.fn(),
   errText: (e: { message: string }) => e.message,
@@ -39,6 +43,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
   helperApi.mockResolvedValue({ channel_url: PROJECT_CHANNEL });
+  workspaceApi.mockResolvedValue({ error: { code: "http_404", message: "404 page not found" } });
   setLocale("en");
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   confirm.mockResolvedValue(true);
@@ -82,6 +87,18 @@ describe("SSH devices", () => {
     expect(host.textContent).toContain("SSH devices");
     expect(host.textContent).toContain("No computers have signed in.");
     expect(host.querySelector("table")).toBeNull();
+  });
+  it("shows the Workspace's own SSH state above the install block", async () => {
+    api.mockResolvedValue({ devices: [] });
+    workspaceApi.mockResolvedValue({
+      open: false,
+      hold: { active: false, until: 0, renewable: false, max_seconds: 28800 },
+      host_key: { state: "none", fingerprint: "", pending_fingerprint: "", changed_at: 0, checked: true },
+    });
+    await mount();
+    expect(Array.from(host.querySelectorAll("h4")).map((h) => h.textContent)).toEqual([
+      "SSH and your Workspace", "Host key", "Install the helper",
+    ]);
   });
   it("reports a failed load instead of an empty list", async () => {
     api.mockResolvedValue({ error: { code: "internal", message: "database down", status: 500 } });

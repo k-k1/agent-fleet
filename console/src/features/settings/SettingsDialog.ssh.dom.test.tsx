@@ -26,7 +26,7 @@ const laptop = {
 };
 const serve = (devicesReply: unknown) =>
   api.mockImplementation((path: string) =>
-    Promise.resolve(path === "api/ssh/devices" ? devicesReply : path === "api/ssh/helper" ? { channel_url: CHANNEL } : {}),
+    Promise.resolve(path === "api/ssh/devices" ? devicesReply : path === "api/ssh/helper" ? { channel_url: CHANNEL } : path === "api/ssh/workspace" ? NOT_SERVED : {}),
   );
 const deviceCalls = () => api.mock.calls.filter((c) => c[0] === "api/ssh/devices").length;
 

@@ -1,5 +1,5 @@
 ---
-audience: "members who use SSH to their workspace and need to update the helper, handle a changed host key, sign a computer out or remove the helper"
+audience: "members who use SSH to their workspace and need to update the helper, see what keeps the workspace awake, handle a changed host key, sign a computer out or remove the helper"
 source_of_truth: "the `af-ssh-helper` commands `trust`, `logout`, `update` and `uninstall`, and the Console's Workspace SSH setting"
 ---
 
@@ -41,11 +41,25 @@ If the server cannot confirm the revocation (the computer is offline, the server
 
 A device that was revoked already, because the tenant turned Workspace SSH off or you were removed from the tenant, still signs out normally: `logout` deletes the key. If it answers that the server does not accept this device, first check the computer's time and that the address is the right one, and try again. The same answer comes when the server cannot verify the request, so it does not prove the device is gone. If it is still refused and you are going to sign in again, run `af-ssh-helper logout --local`. A device the server did not confirm may stay valid there. Sign in again once Workspace SSH is on again.
 
+## See and change how long SSH keeps the workspace awake
+
+An open SSH connection keeps your workspace from idle auto-stop for up to 8 hours, counted from the first connection after the workspace started. Settings → Outside access → Workspace SSH shows this under "**SSH and your Workspace**": whether an open connection is keeping the workspace awake now, and until when. A running session or other work can keep it awake too, and is not shown there.
+
+- **To get the full time again,** press "Renew for 8 hours from now". Connections that are already open count again. The button appears once a connection has been opened since the workspace started.
+- **To let the workspace stop as usual,** press "**Stop keeping awake**" and confirm. Your connections stay open but stop counting as use within about 20 seconds, and so do new ones, until you renew or the workspace starts again. If nothing else keeps it awake, the workspace stops after its usual idle time. That closes the connections and ends the processes in it.
+
+The display can say that a connection is keeping the workspace awake for up to a minute after the last one closed.
+
 ## Host key changed
 
 Your workspace has an SSH host key, and the helper pins it on your computer. `ssh` checks it on every connection, so a connection to a different server fails instead of reaching it.
 
-When the key legitimately changes, Agent Fleet holds the new key until it is approved. While it is held, new connections are refused with `the Workspace's host key changed and is held; an administrator has to approve it in the Console`, and `trust` answers that it cannot pin. This version has no way to approve a changed key, for your administrator either, so tell them: until a later version adds one, you cannot connect to that workspace over SSH. The key survives **Recreate** and **Clean home**, so this is rare.
+When the key legitimately changes, Agent Fleet holds the new key until it is approved. While it is held, new connections are refused with `the Workspace's host key changed and is held; an administrator has to approve it in the Console`, and `trust` answers that it cannot pin. The message says "an administrator", but you approve the key of your own workspace yourself, and an administrator cannot do it for you. The key survives **Recreate** and **Clean home**, so this is rare.
+
+1. Open Settings → Outside access → Workspace SSH. "**SSH and your Workspace**" says that the host key changed and shows the recorded and the new fingerprint.
+2. Think about why it changed. Files in your home directory that were deleted or restored are a good reason. If you know of none, do not approve it, and tell your administrator.
+3. Press "**Approve the new key**" and confirm. New connections are accepted again. If the key changed once more in the meantime, nothing is approved and the Console shows the current state. Just after a start the button is disabled until the workspace's current key has been checked, normally for a few seconds.
+4. On each of your computers, replace the pinned key with the command below. The Console shows it with the fingerprint filled in.
 
 When `ssh` itself stops with `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!`, the key your workspace presented is not the pinned one. Do not remove the entry from a `known_hosts` file to make it go away. Run:
 
@@ -53,7 +67,7 @@ When `ssh` itself stops with `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!`,
 af-ssh-helper trust
 ```
 
-It prints the pinned and the offered fingerprint. It changes nothing by itself. If you know why the key changed and the offered fingerprint is the one your administrator confirmed, replace the pin by naming that fingerprint:
+It prints the pinned and the offered fingerprint. It changes nothing by itself. If you know why the key changed and the offered fingerprint is the one the Console shows under "**SSH and your Workspace**", replace the pin by naming that fingerprint:
 
 ```
 af-ssh-helper trust --replace SHA256:…
