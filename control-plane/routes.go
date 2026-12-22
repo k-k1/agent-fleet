@@ -790,6 +790,9 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /api/schedules/{id}/resume", scheduleMember(s, s.resume))
 	mux.HandleFunc("POST /api/schedules/{id}/run-now", scheduleMember(s, s.runNow))
 	mux.HandleFunc("DELETE /api/schedules/{id}", scheduleMember(s, s.delete))
+	// The permission to post to Teams without a card (ADR 0154 decision 8): member only, on purpose.
+	mux.HandleFunc("GET /api/schedules/{id}/teams-permission", scheduleMember(s, s.teamsPermission))
+	mux.HandleFunc("DELETE /api/schedules/{id}/teams-permission", scheduleMember(s, s.stopTeamsPermission))
 }
 
 // scheduleMember wraps a membership-scoped schedule handler in the gateway member auth so
@@ -943,6 +946,11 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /internal/git-oauth/jira/refresh", gob.withGitOAuthToken(gob.refreshJira))
 	mux.HandleFunc("POST /internal/teams/oauth/token", gob.withGitOAuthToken(gob.teamsToken))
 	mux.HandleFunc("GET /internal/teams/app", gob.withGitOAuthToken(gob.teamsAppState))
+	// Posts of a schedule the member permitted beforehand (teams_permission.go).
+	mux.HandleFunc("POST /internal/teams/posts/claim", gob.withGitOAuthToken(gob.teamsClaim))
+	mux.HandleFunc("POST /internal/teams/posts/{id}/report", gob.withGitOAuthToken(gob.teamsReport))
+	mux.HandleFunc("POST /internal/teams/runs/nothing", gob.withGitOAuthToken(gob.teamsNothing))
+	mux.HandleFunc("POST /internal/teams/runs/end", gob.withGitOAuthToken(gob.teamsRunEnd))
 	mux.HandleFunc("POST /api/connections/claude/start", restLogin)
 	mux.HandleFunc("POST /api/connections/claude/complete", restLogin)
 	// agy (Antigravity CLI, docs/log/32) — claude-style flow: start returns the

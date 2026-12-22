@@ -148,6 +148,15 @@ describe("laneOf: Ready to merge, In review, In progress, To do", () => {
   it("is never ready from the inbox row alone", () => {
     expect(laneIn([], [prRow(PR, { checks: ci("success"), mergeable: "clean" })], `github:${PR}`)).toBe("in_review");
   });
+  it.each([
+    ["gitlab", "git.example/g/web!12", "https://git.example/g/web/-/merge_requests/12"],
+    ["gitea", "tea.example:3000/o/web#12", "https://tea.example:3000/o/web/pulls/12"],
+  ])("is ready for a %s PR the Agent found ready, merged with its inbox row", (provider, key, url) => {
+    const s = sess("s1", [prLink(key, { provider, url }, { ready: true, checks: "success" })]);
+    const cards = boardCards([s], [prRow(key, { provider, url })]);
+    const c = card(cards, `${provider}:${key}`);
+    expect([cards.length, c.type, c.prs.length, laneOf(c).lane]).toEqual([1, "pr", 1, "ready"]);
+  });
   it("is in progress with a session and no PR, running or stopped, or with only a draft PR", () => {
     expect(laneIn([sess("s1", [link(TICKET)])], [row(TICKET)])).toBe("in_progress");
     expect(laneIn([sess("s1", [link(TICKET)], { alive: false })], [row(TICKET)])).toBe("in_progress");

@@ -94,7 +94,8 @@ const scheduleRetryWindow = 15 * time.Minute
 // scheduleRetryable marks a fire error that may be re-attempted on a later tick. Only the
 // firer may decide this, and only where NOTHING has been delivered yet — a retry after a
 // prompt reached the Agent would duplicate it (assistant/reuse have no per-slot idempotency
-// key). Everything past the readiness wait is therefore final by construction.
+// key). Everything past the readiness wait is therefore final by construction, except the binding
+// of a run that may post to Teams: its create carries the key and finds the same session again.
 type scheduleRetryable struct{ err error }
 
 func (e scheduleRetryable) Error() string { return e.err.Error() }
@@ -227,6 +228,11 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 	if _, _, err := schedlimit.ReleaseHeld(ctx, sc.store, now, scheduleRetryWindow, sc.pendingLimitResumeID); err != nil {
 		log.Printf("scheduler: release held usage-limit resumes: %v", err)
 	}
+	if st, ok := sc.store.(teamsPostSettler); ok {
+		if err := st.SettleTeamsPosts(ctx, now); err != nil {
+			log.Printf("scheduler: settle posts to Teams: %v", err)
+		}
+	}
 	due, err := sc.store.ListDueSchedules(ctx, now.Format(time.RFC3339))
 	if err != nil {
 		log.Printf("scheduler: list due: %v", err)
@@ -313,6 +319,7 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 			return
 		}
 		status = "error:" + truncStatus(ferr.Error())
+		sc.endUnstartedTeamsRun(ctx, sch, slot, now)
 	}
 	// Compute the next fire strictly after `now` (not after the slot) so a backlog
 	// from a stopped CP collapses to a single catch-up fire rather than replaying
@@ -366,7 +373,7 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 	if sch.ManualFirePending {
 		trigger = "manual"
 	}
-	run := store.ScheduleRun{ID: store.NewID(), ScheduleID: sch.ID, MembershipID: sch.MembershipID, FiredAt: nowRFC, Status: status, Session: session, Trigger: trigger,
+	run := store.ScheduleRun{ID: store.NewID(), ScheduleID: sch.ID, MembershipID: sch.MembershipID, FiredAt: nowRFC, Status: status, Session: session, Trigger: trigger, Origin: sch.FireOrigin(),
 		Slot: slot.UTC().Format(time.RFC3339)}
 	if err := sc.store.AppendScheduleRun(ctx, run, scheduleRunKeep); err != nil {
 		log.Printf("scheduler: append run %s: %v", sch.ID, err)

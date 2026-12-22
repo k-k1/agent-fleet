@@ -561,9 +561,9 @@ func InheritedLinks(parent Meta, at string) []WorkItemLink {
 // merged (#3131): the PRs it started from, worked on or created, as their links last recorded
 // them. A PR it only reviews or watches is someone else's to finish. A PR link with no recorded
 // state (one linked before states were) is not known to be finished, so it blocks; an item with
-// no state that is not a PR (an issue, a ticket) neither counts nor blocks. Nothing records a forge
-// link's state, so a forge merge request, linked by hand or launched from, neither counts nor
-// blocks either: blocking on it would keep the offer away for good. Any other launch item with no
+// no state that is not a PR (an issue, a ticket) neither counts nor blocks. A forge link
+// with no state does not block, even a merge request: it can stay unread for good (a Gitea / Forgejo
+// pull request linked by hand, a server disconnected), which would keep the offer away for good. Any other launch item with no
 // state blocks only when the launch recorded it as a PR: one of unknown kind is taken as an issue,
 // since blocking on it would stop every session launched from an issue. A PR launched before kinds
 // were recorded can so be misjudged, and the offer is confirmed and restorable. The Console's prsAllMerged (sessionLinks.ts) reads the

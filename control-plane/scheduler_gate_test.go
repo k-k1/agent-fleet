@@ -259,7 +259,7 @@ func TestGateUngatedAndUnarmedBehaviour(t *testing.T) {
 func TestGateManualRunBypassesTheGate(t *testing.T) {
 	e := newGateEnv(t, shortGap)
 	e.gate.set(nil, nil)
-	if err := e.st.MarkManualFirePending(e.ctx, "sch_g", e.mid, gateSlot, store.NowTS()); err != nil {
+	if err := e.st.MarkManualFirePending(e.ctx, "sch_g", e.mid, store.ScheduleOriginConsole, gateSlot, store.NowTS()); err != nil {
 		t.Fatal(err)
 	}
 	e.sc.tickAt(e.ctx, gateNow)

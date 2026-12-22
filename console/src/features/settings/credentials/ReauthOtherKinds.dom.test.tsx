@@ -322,3 +322,8 @@ it("links a missing Grok Build CLI to its Agents settings card", async () => {
   expect(useSettingsUI.getState()).toMatchObject({ settingsSection: "agents", settingsTarget: "grok" });
   expect(calls).toEqual([]);
 });
+
+it("shows the Grok product icon on the Grok Build credentials card", async () => {
+  await cards.grok.mount({ connected: false, supported: true });
+  expect(host!.querySelector(".p-badge .bi-agent-grok")).toBeTruthy();
+});

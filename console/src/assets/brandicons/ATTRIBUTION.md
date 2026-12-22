@@ -5,9 +5,10 @@ workspace connects to (`services/`) and the companies that make the models (`pro
 Resolved in `src/lib/brandicons.ts`; rendered as a CSS mask in `currentColor`
 (`styles/brandicons.css`), so every icon follows the theme and no per-icon color rule exists.
 
-| Folder | Source | License |
+| Folder or file | Source | License or terms |
 |---|---|---|
-| `agents/` | https://github.com/lobehub/lobe-icons | MIT |
+| `agents/` (except `grok.svg`) | https://github.com/lobehub/lobe-icons | MIT |
+| `agents/grok.svg` | [Grok Build product page header](https://grok.com/product/build) | [Brand guidelines](https://x.ai/legal/brand-guidelines) |
 | `services/` | https://github.com/simple-icons/simple-icons | CC0-1.0 |
 | `providers/` | https://github.com/anomalyco/models.dev (`providers/<id>/logo.svg`) | MIT |
 

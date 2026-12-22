@@ -416,6 +416,9 @@ func (s *SQL) SetMembershipStatus(ctx context.Context, membershipID, status stri
 		if err := revokeSSHTx(ctx, tx, "membership_id", membershipID, "membership deactivated", time.Now().Unix()); err != nil {
 			return err
 		}
+		if err := deleteTeamsPermissions(ctx, tx, "membership_id=?", membershipID, TeamsRunMemberRemoved, "system", ""); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -488,7 +491,12 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM ssm_host WHERE membership_id=?`, id},
 		{`DELETE FROM gcp_profiles WHERE membership_id=?`, id},
 		{`DELETE FROM schedule_run WHERE membership_id=?`, id},
+		// The schedule first, as every other writer locks it before its permission to post. Its
+		// permission, runs and claims go with it (ON DELETE CASCADE); the lines name them anyway.
 		{`DELETE FROM schedule WHERE membership_id=?`, id},
+		{`DELETE FROM teams_permission WHERE membership_id=?`, id},
+		{`DELETE FROM teams_permission_run WHERE membership_id=?`, id},
+		{`DELETE FROM teams_permission_claim WHERE membership_id=?`, id},
 		{`DELETE FROM watch_subject WHERE membership_id=?`, id},
 		{`DELETE FROM watch_hook WHERE membership_id=?`, id},
 		{`DELETE FROM memo WHERE membership_id=?`, id},

@@ -507,7 +507,8 @@ var recordBranchPRsMu sync.Mutex
 // a row can tell a merged PR from one still in flight after the session has left its branch,
 // and so are its merge conditions (prLinkFacts), so a board can tell its lane after that too. Only
 // metas that lack the link, hold an older state or have facts due (session.PRFactsDue) are
-// written, so a steady list writes nothing between refreshes.
+// written, so a steady list writes nothing between refreshes. A forge's PR is recorded the same
+// way and nobody is told about it (prIsTold).
 //
 // One poll at a time, from recording a state to feeding the PR notices (syncPRNotices): a poll that
 // recorded a merge before the other had fed it would otherwise let that one read the recorded merge
@@ -551,6 +552,9 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		state := prLinkState(s.PR)
 		facts := prLinkFacts(s.PR)
 		cur, held := heldLink(s.Links, provider, key)
+		if held && linkOfAnotherServer(cur, provider, s.PR) {
+			continue // this read is another item's: the link keeps what it has
+		}
 		// An answer older than the read the link holds says nothing new and must not prompt a
 		// notice or a write (session.PRReadStale).
 		if held && (session.PRReadStale(cur.Facts, facts) || prReadBeforeLaunch(s.PR, cur, now)) {
@@ -562,7 +566,7 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// or its subscription would be retired.
 		subject := prSubject(provider, key)
 		behind := prReadIsLate(subject, s.PR) || (held && prReadBehind(eng, subject, s.PR.ObservedAt))
-		if held && !takes && cur.State != state {
+		if held && !takes && cur.State != state && prIsTold(provider) {
 			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
 				!toldNow[subject] {
 				continue // facts included: they are one read with the state, tried again next poll
@@ -571,11 +575,14 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// Told only about a PR the row still holds: a PR removed by hand is no longer the
 		// session's, and a PR seen for the first time is linked on this poll and told from the next.
 		// Only the session working on it is told, not a child watching from a shared copy.
-		if held && role == session.LinkWorking {
+		if held && role == session.LinkWorking && prIsTold(provider) {
 			notices = append(notices, prNoticeHold{name: s.Name, provider: provider, key: key, link: cur, pr: s.PR})
 		}
 		if behind {
 			continue
+		}
+		if held {
+			carryUnreadReview(facts, cur.Facts, s.PR)
 		}
 		// Already linked at this role or above, with this state: nothing to write. A weaker link
 		// (watching from when the copy was shared, reviewing before the session took the branch
@@ -592,6 +599,10 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// the removals, so such a row costs one meta read per poll and no write.
 		if m, wrote := UpdateSessionMeta(s.Name, func(m *session.Meta) bool {
 			if session.IsUnlinked(*m, provider, key) {
+				return false
+			}
+			// The link may have been made under another base path since the check above.
+			if cur, ok := heldLink(session.LinksOf(*m), provider, key); ok && linkOfAnotherServer(cur, provider, s.PR) {
 				return false
 			}
 			added := session.AddLink(m, l)
@@ -631,7 +642,7 @@ func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time
 			continue
 		}
 		provider, key, ok := prLinkKey(s.PR)
-		if !ok {
+		if !ok || !prIsTold(provider) {
 			continue
 		}
 		cur, held := heldLink(s.Links, provider, key)
@@ -656,12 +667,16 @@ func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time
 	return told
 }
 
-// prLinkKey is the provider and inbox key of a PR, read from its URL: the PR row carries no repo
-// of its own, and the URL is the provider's (github.com/o/r/pull/N, bitbucket.org/w/r/pull-requests/N).
+// prLinkKey is the provider and inbox key of a PR. github.com and bitbucket.org PRs are read from
+// their URL (github.com/o/r/pull/N, bitbucket.org/w/r/pull-requests/N); a forge's from its
+// provider and repository (branchpr.PR.Repo), under its URL's host.
 func prLinkKey(pr *branchpr.PR) (provider, key string, ok bool) {
 	u, err := url.Parse(pr.URL)
 	if err != nil || u.Scheme != "https" || u.User != nil {
 		return "", "", false
+	}
+	if pr.Provider != "" {
+		return forgePRLinkKey(pr, u.Host)
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) != 4 {
@@ -677,6 +692,44 @@ func prLinkKey(pr *branchpr.PR) (provider, key string, ok bool) {
 	}
 	key, ok = session.NormalizeLinkKey(provider, parts[0]+"/"+parts[1]+"#"+parts[3], "")
 	return provider, key, ok
+}
+
+// forgePRLinkKey is "<host>/<path>!N" for a GitLab merge request and "<host>/<path>#N" for a Gitea
+// / Forgejo pull request, the shape a hand-made link and the inbox row of the same item have.
+func forgePRLinkKey(pr *branchpr.PR, host string) (provider, key string, ok bool) {
+	if !session.IsForgeLinkProvider(pr.Provider) || pr.Repo == "" || pr.Number <= 0 {
+		return "", "", false
+	}
+	mark := "#"
+	if pr.Provider == session.LinkGitLab {
+		mark = "!"
+	}
+	key, ok = session.NormalizeLinkKey(pr.Provider, host+"/"+pr.Repo+mark+strconv.Itoa(pr.Number), "")
+	return pr.Provider, key, ok
+}
+
+// linkOfAnotherServer reports a forge link whose page is under another base path than pr's: the
+// host's connection was replaced since the link was made, and pr is another item under the same
+// key (otherServerLink). A link whose page does not place it is taken as the key's.
+func linkOfAnotherServer(l session.WorkItemLink, provider string, pr *branchpr.PR) bool {
+	fk, ok := session.ParseForgeLinkKey(provider, l.Key)
+	if !ok {
+		return false
+	}
+	base, placed := forgeLinkBase(provider, fk, pr.URL)
+	return placed && otherServerLink([]session.WorkItemLink{l}, provider, l.Key, base) == 0
+}
+
+// prIsTold reports whether a PR's readiness, merge, close, CI and review are told: github.com and
+// bitbucket.org only. A forge PR's state and facts are recorded on its link and nobody is told.
+func prIsTold(provider string) bool { return !session.IsForgeLinkProvider(provider) }
+
+// carryUnreadReview keeps the held answer on a requested change when this read could not read the
+// reviews (branchpr.PR.ReviewUnread): "not read" is not "withdrawn". Ready is already false then.
+func carryUnreadReview(f, held *session.PRFacts, pr *branchpr.PR) {
+	if f != nil && held != nil && pr.ReviewUnread {
+		f.ChangesRequested = held.ChangesRequested
+	}
 }
 
 // heldLink is links' link to provider/key, and whether it holds one at all.

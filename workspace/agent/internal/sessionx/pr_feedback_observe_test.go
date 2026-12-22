@@ -462,7 +462,7 @@ func TestPRFeedbackOwnerDoesNotDependOnWhoseTurnAsked(t *testing.T) {
 	f.session("b", prLink(5, session.LinkWorking, ""))
 	collectPRFeedback(session.ListMetas(), f.now, true) // nothing cached yet: every answer is missing
 	for _, w := range collectPRFeedback(session.ListMetas(), f.now.Add(time.Minute), true) {
-		if w.key.Number != 5 {
+		if linkNumber(w.linkKey) != 5 {
 			continue
 		}
 		if o := w.owner(); o.name != "a" {
@@ -554,7 +554,7 @@ func TestPRObservationClosedRecheckWaitsForAFreshAnswer(t *testing.T) {
 func ownerOf(t *testing.T, now time.Time, n int) (owner, state string) {
 	t.Helper()
 	for _, w := range collectPRFeedback(session.ListMetas(), now, true) {
-		if w.key.Number == n {
+		if linkNumber(w.linkKey) == n {
 			return w.owner().name, w.pr.State
 		}
 	}
@@ -781,7 +781,7 @@ func TestPRFeedbackSweepKeepsTheNewestReadOfAPR(t *testing.T) {
 	rememberBranchAsk("b", "github", bk)
 	collectPRFeedback(session.ListMetas(), t0, true) // a asks #5 on this tick
 	for _, w := range collectPRFeedback(session.ListMetas(), t0.Add(time.Minute), true) {
-		if w.key.Number == 5 {
+		if linkNumber(w.linkKey) == 5 {
 			if w.pr.Checks != "success" {
 				t.Fatalf("checks = %q, want the newer read's success", w.pr.Checks)
 			}

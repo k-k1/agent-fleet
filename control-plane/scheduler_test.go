@@ -308,7 +308,7 @@ func TestMarkManualFirePending(t *testing.T) {
 	if got, _, _ := st.GetSchedule(ctx, "sch_1"); got.ManualFirePending {
 		t.Fatal("manual_fire_pending should default off")
 	}
-	if err := st.MarkManualFirePending(ctx, "sch_1", "m1", "2026-07-23T00:00:00Z", store.NowTS()); err != nil {
+	if err := st.MarkManualFirePending(ctx, "sch_1", "m1", store.ScheduleOriginConsole, "2026-07-23T00:00:00Z", store.NowTS()); err != nil {
 		t.Fatalf("mark: %v", err)
 	}
 	got, _, _ := st.GetSchedule(ctx, "sch_1")
@@ -316,7 +316,7 @@ func TestMarkManualFirePending(t *testing.T) {
 		t.Fatalf("mark not applied: pending=%v next=%q", got.ManualFirePending, got.NextRun)
 	}
 	// A foreign member cannot flag someone else's schedule.
-	if err := st.MarkManualFirePending(ctx, "sch_1", "m2", "2020-01-01T00:00:00Z", store.NowTS()); err != nil {
+	if err := st.MarkManualFirePending(ctx, "sch_1", "m2", store.ScheduleOriginConsole, "2020-01-01T00:00:00Z", store.NowTS()); err != nil {
 		t.Fatalf("cross-member mark errored: %v", err)
 	}
 	if got, _, _ := st.GetSchedule(ctx, "sch_1"); got.NextRun != "2026-07-23T00:00:00Z" {

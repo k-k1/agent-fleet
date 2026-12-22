@@ -268,7 +268,7 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	check("a recorded run", sc.ID, false)
 
 	sc = fresh(nil)
-	_ = st.MarkManualFirePending(ctx, sc.ID, mid, now, now)
+	_ = st.MarkManualFirePending(ctx, sc.ID, mid, store.ScheduleOriginConsole, now, now)
 	check("run-now", sc.ID, true)
 
 	sc = fresh(func(s *store.Schedule) { s.Enabled, s.NextRun = true, future })

@@ -85,6 +85,11 @@ func (c config) abandonTeamsOAuth(ctx context.Context, st store.MCPClientOAuthSt
 // teamsDisconnect ends the sign-ins still open in a browser tab, then relays the disconnect.
 func (c config) teamsDisconnect(relay http.HandlerFunc) func(http.ResponseWriter, *http.Request, *resolved) {
 	return func(w http.ResponseWriter, r *http.Request, res *resolved) {
+		// Before the relay, which a stopped workspace does not answer: the posts end either way.
+		if err := c.mgr.store.DropTeamsPermissions(r.Context(), res.mv.MembershipID, "", store.TeamsRunDisconnected); err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
 		if err := c.mgr.store.DeleteMCPClientOAuthStates(r.Context(), res.mv.MembershipID, teamsStateServerID); err != nil {
 			log.Printf("teams oauth: drop open sign-ins: %v", err)
 		}
