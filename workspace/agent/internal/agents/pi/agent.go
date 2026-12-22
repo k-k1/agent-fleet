@@ -102,14 +102,7 @@ func (agentImpl) PurgeSlot(m session.Meta, trashed []session.Meta) {
 }
 
 func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
-	mayWrite := historyMayGrow(m.Name)
-	t, err := openStore(m).readTurns(false)
-	context := transcript.Context{Preferred: true, Unknown: true}
-	if stored := transcript.LatestContextSnapshot(t.Turns); stored != nil {
-		context = *stored
-	}
-	context.Incomplete = err != nil || mayWrite || historyMayGrow(m.Name)
-	t.Context = &context
+	t, err := readSessionHistory(m, false)
 	t.DurableQueue = true
 	if h, ok := lifecycle.Get(m.Name); ok {
 		h.mu.Lock()
@@ -133,7 +126,7 @@ func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn {
 }
 
 func (agentImpl) SettleUsage(m session.Meta) ([]transcript.Turn, bool) {
-	t, err := openStore(m).readTurns(true)
+	t, err := readSessionHistory(m, true)
 	return t.Turns, err == nil || errors.Is(err, os.ErrNotExist)
 }
 

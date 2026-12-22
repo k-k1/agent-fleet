@@ -154,6 +154,29 @@ func TestStoppedPiContextUsesNativeCompactionBoundary(t *testing.T) {
 	if after.ctx != nil || after.say != before.say || len(after.spends) != len(before.spends) {
 		t.Fatalf("unreadable history did not clear only the overview context: %+v", after)
 	}
+	path := filepath.Join(dir, "native.jsonl")
+	if err := os.WriteFile(path, []byte(compacted+answer), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m = stampHalted(m)
+	overviewFactsFor(m, false)
+	waitOverviewFactsIdle(t)
+	if f := overviewFactsFor(m, false); f.ctx == nil || f.ctx.Fresh != 30 {
+		t.Fatalf("first stop never cached a complete reading: %+v", f.ctx)
+	}
+	const nextAnswer = `{"type":"message","id":"next","message":{"role":"assistant","content":"after restart","usage":{"input":40,"output":2}}}` + "\n"
+	if err := os.WriteFile(path, []byte(compacted+answer+nextAnswer), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The list never observed the restart between these two stops.
+	m = stampHalted(m)
+	if f := overviewFactsFor(m, false); f.ctx != nil {
+		t.Fatalf("the second stop returned the previous generation's context: %+v", f.ctx)
+	}
+	waitOverviewFactsIdle(t)
+	if f := overviewFactsFor(m, false); f.ctx == nil || f.ctx.Fresh != 42 {
+		t.Fatalf("the second stop did not refresh the overview: %+v", f.ctx)
+	}
 }
 
 func TestJoinedUsagePassSuppressesEarlierSavedContext(t *testing.T) {
@@ -174,5 +197,10 @@ func TestJoinedUsagePassSuppressesEarlierSavedContext(t *testing.T) {
 	rows, pending = p.collect([]session.Meta{m}, request)
 	if pending != 0 || len(rows) != 1 || rows[0].Context == nil || rows[0].Context.Tokens != 80 {
 		t.Fatalf("fresh pass dropped its saved context: %+v, pending=%d", rows, pending)
+	}
+	partial := AggregateUsage([]transcript.Turn{{Role: "assistant", InTok: 75, OutTok: 5,
+		ContextSnapshot: &transcript.Context{Tokens: 80, Window: 1000, Incomplete: true}}})
+	if partial.Context != nil || partial.Cumulative.InTok != 75 || partial.Cumulative.OutTok != 5 {
+		t.Fatalf("a provisional usage snapshot changed context or billing: %+v", partial)
 	}
 }

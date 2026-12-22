@@ -180,6 +180,20 @@ func pruneOverviewFacts(exists func(name string) bool) {
 	overviewFactsMu.Unlock()
 }
 
+// A halt can follow an unobserved resume. Replace the entry so an old refresh
+// cannot mark the new stop complete, while retaining the last text and spend.
+func invalidateOverviewFacts(name string) {
+	overviewFactsMu.Lock()
+	defer overviewFactsMu.Unlock()
+	if e := overviewFactsCache[name]; e != nil {
+		facts := e.facts
+		if facts.savedContext {
+			facts.ctx = nil
+		}
+		overviewFactsCache[name] = &overviewFactsEntry{facts: facts}
+	}
+}
+
 // foldOverviewFacts reduces a normalized transcript to the card's three facts with the same
 // arithmetic as the mirror, so a card and its chat draw the same numbers. It follows the
 // mirror's rules, not its every filter — a studio-signal-only user turn still ends a reply here:

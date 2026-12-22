@@ -99,7 +99,7 @@ func (agentImpl) TryLiveContext(name string) (agents.LiveContext, bool) {
 	h, ok := handles[name]
 	handlesMu.Unlock()
 	if !ok {
-		return agents.LiveContext{}, false
+		return unavailableContext(name)
 	}
 	if !h.mu.TryLock() {
 		// The pump can hold this lock across transcript or queue disk reads.
@@ -110,7 +110,7 @@ func (agentImpl) TryLiveContext(name string) (agents.LiveContext, bool) {
 		if h.historyMayGrowLocked() {
 			return agents.LiveContext{Unknown: true}, true
 		}
-		return agents.LiveContext{}, false
+		return unavailableContext(name)
 	}
 	g := h.child.contextGauge
 	if !g.mu.TryLock() {
@@ -120,7 +120,17 @@ func (agentImpl) TryLiveContext(name string) (agents.LiveContext, bool) {
 	return g.value, true
 }
 
+func unavailableContext(name string) (agents.LiveContext, bool) {
+	if agents.ManagedChildMayBeRunning(name) {
+		return agents.LiveContext{Unknown: true}, true
+	}
+	return agents.LiveContext{}, false
+}
+
 func historyMayGrow(name string) bool {
+	if agents.ManagedChildMayBeRunning(name) {
+		return true
+	}
 	if !handlesMu.TryLock() {
 		return true
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
@@ -174,6 +175,10 @@ func TestManagedPiStoredContextWaitsForStoppingChild(t *testing.T) {
 	if c, ok := (agentImpl{}).TryLiveContext(m.Name); !ok || !c.Unknown {
 		t.Fatalf("context while stopping = %+v, %v", c, ok)
 	}
+	billed, ok := (agentImpl{}).SettleUsage(m)
+	if c := transcript.LatestContextSnapshot(billed); !ok || c == nil || !c.Incomplete || len(billed) < 2 || billed[1].OutTok != 3 {
+		t.Fatalf("in-progress stop changed accounting or finalized context: %+v, %v", c, ok)
+	}
 	file, err := os.OpenFile(td.Path, os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -186,6 +191,24 @@ func TestManagedPiStoredContextWaitsForStoppingChild(t *testing.T) {
 	td, _ = (agentImpl{}).Transcript(m)
 	if td.Context == nil || td.Context.Incomplete || td.Context.Tokens != 9 {
 		t.Fatalf("stopped context did not use the final record: %+v", td.Context)
+	}
+	if c := transcript.LatestContextSnapshot(billed); !c.Incomplete || c.Tokens != 15 {
+		t.Fatalf("an earlier accounting read became final after exit: %+v", c)
+	}
+	dropHandle(m.Name)
+	exited := make(chan struct{})
+	release := agents.TrackManagedChild(m.Name, exited)
+	defer release()
+	if c, ok := (agentImpl{}).TryLiveContext(m.Name); !ok || !c.Unknown {
+		t.Fatalf("context after detaching an unreaped child = %+v, %v", c, ok)
+	}
+	td, _ = (agentImpl{}).Transcript(m)
+	if td.Context == nil || !td.Context.Incomplete {
+		t.Fatalf("detached writer did not keep saved context provisional: %+v", td.Context)
+	}
+	close(exited)
+	if c, ok := (agentImpl{}).TryLiveContext(m.Name); ok {
+		t.Fatalf("reaped detached child still masks the stored context: %+v", c)
 	}
 }
 

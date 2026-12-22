@@ -449,7 +449,7 @@ func AggregateUsage(turns []transcript.Turn) sessionUsage {
 	if snapshot := transcript.LatestContextSnapshot(turns); snapshot != nil {
 		u.savedContext = true
 		live := agents.LiveContext{
-			Unknown: snapshot.Unknown, Tokens: snapshot.Tokens, Model: snapshot.Model,
+			Unknown: snapshot.Unknown || snapshot.Incomplete, Tokens: snapshot.Tokens, Model: snapshot.Model,
 			Window: snapshot.Window, WindowSource: snapshot.WindowSource,
 		}
 		if live.Window > 0 {

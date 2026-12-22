@@ -37,6 +37,10 @@ func TrackManagedChild(name string, exited <-chan struct{}) (release func()) {
 func managedChildRunning(name string) <-chan struct{} {
 	managedChildren.Lock()
 	defer managedChildren.Unlock()
+	return managedChildRunningLocked(name)
+}
+
+func managedChildRunningLocked(name string) <-chan struct{} {
 	for exited := range managedChildren.byName[name] {
 		select {
 		case <-exited:
@@ -50,6 +54,16 @@ func managedChildRunning(name string) <-chan struct{} {
 // ManagedChildRunning reports whether any per-session Managed child still needs
 // to exit, independently of the session's displayed liveness.
 func ManagedChildRunning(name string) bool { return managedChildRunning(name) != nil }
+
+// ManagedChildMayBeRunning is the nonblocking form for display snapshots.
+// Registry contention means the caller cannot confirm that all writers exited.
+func ManagedChildMayBeRunning(name string) bool {
+	if !managedChildren.TryLock() {
+		return true
+	}
+	defer managedChildren.Unlock()
+	return managedChildRunningLocked(name) != nil
+}
 
 // WaitManagedChildren waits for the children of name to exit. The caller must
 // hold the working-copy delete mark so a new launch cannot race the last check.

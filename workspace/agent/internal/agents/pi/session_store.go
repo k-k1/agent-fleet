@@ -36,6 +36,23 @@ func openStore(m session.Meta) sessionStore {
 	return sessionStore{dir}
 }
 
+// The same saved reading backs chat and usage. A child can finish between
+// reading a complete prefix and publishing it, so record that it was provisional.
+func readSessionHistory(m session.Meta, accounting bool) (agents.TranscriptData, error) {
+	mayWrite := historyMayGrow(m.Name)
+	td, err := openStore(m).readTurns(accounting)
+	snapshot := transcript.Context{Preferred: true, Unknown: true}
+	if stored := transcript.LatestContextSnapshot(td.Turns); stored != nil {
+		snapshot = *stored
+	}
+	snapshot.Incomplete = err != nil || mayWrite || historyMayGrow(m.Name)
+	td.Context = &snapshot
+	if len(td.Turns) > 0 {
+		td.Turns[len(td.Turns)-1].ContextSnapshot = td.Context
+	}
+	return td, err
+}
+
 func slotDir(sid string) (string, bool) {
 	if !filepath.IsLocal(sid) || filepath.Base(sid) != sid || sid == "." {
 		return "", false
