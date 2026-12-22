@@ -99,6 +99,11 @@ describe("workItemNewsKeys", () => {
     expect(keys[0]).toContain("github:o/r#1");
   });
 
+  it("keeps an acknowledged key when only a fraction of the second appears", () => {
+    const acked = workItemNewsKeys([item("o/r#1", "2026-01-02T00:00:00Z")], seen);
+    expect(pendingNews(workItemNewsKeys([item("o/r#1", "2026-01-02T00:00:00.049604Z")], seen), acked)).toEqual([]);
+  });
+
   it("gives a row that moves again a new key, so an acknowledged row counts again", () => {
     const first = workItemNewsKeys([item("o/r#1", "2026-01-02T00:00:00Z")], seen);
     const again = workItemNewsKeys([item("o/r#1", "2026-01-03T00:00:00Z")], seen);

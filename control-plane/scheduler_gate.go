@@ -173,13 +173,13 @@ func gateVerdict(items []gateItem, spec gateWorkItemsSpec, st gateState, now tim
 }
 
 // gateFingerprint hashes the matched set: the sorted keys, and with keys+updated each key's
-// updated_at too. Order and duplicates in the Agent's answer do not move it.
+// updated_at too, to the second. Order and duplicates in the Agent's answer do not move it.
 func gateFingerprint(items []gateItem, mode string) string {
 	lines := make([]string, 0, len(items))
 	for _, it := range items {
 		l := it.Key
 		if mode == gateFingerprintKeysUpdated {
-			l += "\t" + it.UpdatedAt
+			l += "\t" + gateUpdatedAt(it.UpdatedAt)
 		}
 		lines = append(lines, l)
 	}
@@ -195,6 +195,17 @@ func gateFingerprint(items []gateItem, mode string) string {
 		h.Write([]byte{'\n'})
 	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+// gateUpdatedAt drops a fraction of a second from an update time. The fingerprint is stored, and
+// an Agent sends the fraction or cuts it depending on its version: hashed as sent, replacing the
+// Agent would fire a gate on items nobody touched.
+func gateUpdatedAt(v string) string {
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil || t.Nanosecond() == 0 {
+		return v
+	}
+	return t.Format(time.RFC3339)
 }
 
 // gateRefKey is the shape a key must have to reach the prompt: owner/repo#N, PROJ-123, or a GitLab
