@@ -741,8 +741,12 @@ func TestLogoutComparesTheKeyFileWhenARecordKeepsAStaleFingerprint(t *testing.T)
 	// Chosen from the list by the key file's fingerprint, the other copy is still seen.
 	a.interactive = true
 	a.stdin = strings.NewReader("1\n")
+	a.out().Reset()
 	if rc := a.runArgs("logout", f.origin, "--fingerprint", real, "--local"); rc == 0 {
 		t.Fatalf("rc=%d", rc)
+	}
+	if shown := a.out().String(); !strings.Contains(shown, real) || strings.Contains(shown, "SHA256:stale") {
+		t.Fatalf("the list must show the key file's fingerprint, not the record's:\n%s", shown)
 	}
 	for _, p := range []string{pb.slot.keyPath(), orphan.keyPath()} {
 		if _, err := os.Stat(p); err != nil {
@@ -769,5 +773,41 @@ func TestATenantRenameIsNotRecordedWhenTheNameHasAnotherOwner(t *testing.T) {
 	}
 	if readFile(t, pb.slot.recordPath()) != rec {
 		t.Fatal("the record was rewritten under another tenant's name")
+	}
+}
+
+func TestSlotMetaIsReadOnceWhenItIsJudged(t *testing.T) {
+	_, a, _, pb := twoTenants(t)
+	before := readFile(t, pb.slot.metaPath())
+	reads := 0
+	slotMetaRead = func(path string) {
+		reads++
+		if reads == 1 {
+			// What a second read would see: the file no longer private, so unreadable to the helper.
+			_ = os.Chmod(path, 0o644)
+		}
+	}
+	defer func() { slotMetaRead = nil }()
+	err := a.ensureSlotMetaLocked(pb.slot, pb.rec)
+	slotMetaRead = nil
+	_ = os.Chmod(pb.slot.metaPath(), 0o600)
+	if err != nil || reads != 1 || readFile(t, pb.slot.metaPath()) != before {
+		t.Fatalf("err=%v reads=%d: the verdict must rest on one read, and an existing slot.json is never rewritten", err, reads)
+	}
+}
+
+func TestARenameStopsWhenTheOwnerLinesCannotBeRead(t *testing.T) {
+	f, a, _, pb := twoTenants(t)
+	kh := readFile(t, a.store.knownHostsPath())
+	line := "# af-ssh-helper owner " + pb.rec.Alias + " " + f.origin + " " + pb.rec.Membership
+	if err := os.WriteFile(a.store.knownHostsPath(), []byte(kh+line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := readFile(t, pb.slot.recordPath())
+	if err := a.renameTenantLocked(pb.rec, "team-b-renamed"); err == nil {
+		t.Fatal("a rename was recorded while known_hosts has two owner lines for the name")
+	}
+	if readFile(t, pb.slot.recordPath()) != rec {
+		t.Fatal("the record was rewritten")
 	}
 }

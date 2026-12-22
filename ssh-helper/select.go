@@ -27,7 +27,8 @@ type candidate struct {
 
 func (c candidate) origin() string { return c.set.origin }
 
-// fp is the fingerprint to show: the record's, or the key file's when there is no record.
+// fp is the fingerprint to show: the key file's measured value, or the record's when the key cannot
+// be read.
 func (c candidate) fp() string {
 	if c.v.keyFP != "" {
 		return c.v.keyFP

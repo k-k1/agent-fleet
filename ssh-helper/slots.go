@@ -91,8 +91,14 @@ func (s *store) writeClaim(origin string, c originClaim) error {
 	return writeSecret(s.claimPath(origin), append(data, '\n'))
 }
 
+// slotMetaRead is a test seam called after each read of a slot.json.
+var slotMetaRead func(path string)
+
 func (s *store) readSlotMeta(sd slotDir) (*slotMeta, error) {
 	data, err := s.readPrivate(sd.metaPath())
+	if slotMetaRead != nil {
+		slotMetaRead(sd.metaPath())
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
