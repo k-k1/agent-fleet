@@ -38,12 +38,41 @@ func installed() bool {
 	return err == nil
 }
 
+// cliState is what Settings shows about the CLI a launch would run.
+type cliState struct {
+	installed       bool
+	version         string // "" when the CLI does not report a unified version
+	pin             string
+	updateAvailable bool
+}
+
+// check looks at the grok on PATH, not only the home copy: that is the one a
+// session starts, and a home copy shadows a newer one baked into the image.
+func check() cliState {
+	pins := installx.ReadBuildPins()
+	found := cliState{pin: pins["grok"]}
+	path, err := exec.LookPath(bin())
+	if err != nil {
+		return found
+	}
+	found.installed = true
+	found.version = installedVersion(path)
+	// An unreadable version, or a pin Install would refuse, must not offer an update.
+	found.updateAvailable = found.version != "" && found.version != found.pin &&
+		installablePin(found.pin, pins["grok_sha256"])
+	return found
+}
+
+func installablePin(version, digest string) bool {
+	return pinnedVersion.MatchString(version) && pinnedDigest.MatchString(digest)
+}
+
 // Install writes only ~/.local/bin/grok. The vendor installer creates additional
 // aliases that can shadow the separate Cursor CLI.
 func Install() error {
 	pins := installx.ReadBuildPins()
 	version, digest := pins["grok"], pins["grok_sha256"]
-	if !pinnedVersion.MatchString(version) || !pinnedDigest.MatchString(digest) {
+	if !installablePin(version, digest) {
 		return fmt.Errorf("Grok Build のバージョンまたはチェックサムが versions.json にありません")
 	}
 	var asset string

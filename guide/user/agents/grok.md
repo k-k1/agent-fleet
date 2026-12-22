@@ -24,6 +24,15 @@ Select **Grok Build** when starting a session. The model list is fetched from Gr
 
 Grok Build defaults to **Managed**. Choose **Terminal (CLI)** in the launch details to work directly in the Grok Build terminal. Both execution methods support stopping and resuming a conversation. A stopped Terminal (CLI) session keeps its history available in the mirror. Resume a Managed session to load its history into the mirror. See [Start a session](../sessions/start.md#choose-the-execution-method).
 
+## Update
+
+When the installed version differs from the pinned version, the **Grok Build** card in **⚙Settings → Agents** shows both versions and "**Update Grok Build**".
+
+- The installed version remains active until you press "**Update Grok Build**".
+- Your sign-in is kept.
+- Running Grok Build sessions use the old version until they are restarted.
+- No update is offered when Grok Build does not report a version that can be compared.
+
 ## Instructions, skills, and tools
 
 - **Agent instructions** writes your instructions into `~/.grok/AGENTS.md`. See [Write down how you work, once](instructions.md).

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/installx"
 )
 
 func TestInstallBinaryChecksDigestAndVersionBeforeReplacing(t *testing.T) {
@@ -63,5 +65,108 @@ func TestPinnedBinaryChecksBytesWithoutExecuting(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("checking the binary ran it: %v", err)
+	}
+}
+
+// fakeCLI is a grok that only answers --version with line.
+func fakeCLI(line string) []byte {
+	return []byte("#!/bin/sh\nprintf '%s\\n' '" + line + "'\n")
+}
+
+// installFixture points HOME, PATH and the image pins at a temporary workspace
+// pinned to 2.0.25, whose curl "downloads" the returned candidate.
+func installFixture(t *testing.T) (local string, candidate []byte) {
+	t.Helper()
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin")
+	tools := filepath.Join(home, "tools")
+	for _, dir := range []string{bin, tools} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("GROK_HOME", filepath.Join(home, ".grok"))
+	t.Setenv("AGENT_GROK_BIN", "")
+	t.Setenv("PATH", bin+":"+tools+":/usr/bin:/bin")
+
+	candidate = fakeCLI("grok 2.0.25 (abcdefgh, public 1.0.112) [unified]")
+	source := filepath.Join(home, "candidate")
+	if err := os.WriteFile(source, candidate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	curl := "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp '" + source + "' \"$2\"\n"
+	if err := os.WriteFile(filepath.Join(tools, "curl"), []byte(curl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	digest := fmt.Sprintf("%x", sha256.Sum256(candidate))
+	pins := filepath.Join(home, "versions.json")
+	data := `{"grok":"2.0.25","grok_sha256":"` + digest + `"}`
+	if err := os.WriteFile(pins, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := installx.BuildPinsPath
+	installx.BuildPinsPath = pins
+	t.Cleanup(func() { installx.BuildPinsPath = previous })
+	return filepath.Join(bin, "grok"), candidate
+}
+
+func TestCheckReportsOnlyAKnownMismatch(t *testing.T) {
+	local, candidate := installFixture(t)
+	if got, want := check(), (cliState{pin: "2.0.25"}); got != want {
+		t.Fatalf("missing CLI = %+v, want %+v", got, want)
+	}
+	for _, c := range []struct {
+		name   string
+		binary []byte
+		want   cliState
+	}{
+		{"current", candidate, cliState{installed: true, version: "2.0.25", pin: "2.0.25"}},
+		{"stale", fakeCLI("grok 2.0.21 (abcdefgh, public 1.0.112) [unified]"),
+			cliState{installed: true, version: "2.0.21", pin: "2.0.25", updateAvailable: true}},
+		{"unrecognised", fakeCLI("grok 1.0.112"), cliState{installed: true, pin: "2.0.25"}},
+	} {
+		if err := os.WriteFile(local, c.binary, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := check(); got != c.want {
+			t.Errorf("%s CLI = %+v, want %+v", c.name, got, c.want)
+		}
+	}
+
+	// Install refuses a pin without a digest, so no update may be offered for it.
+	if err := os.WriteFile(local, fakeCLI("grok 2.0.21 (abcdefgh, public 1.0.112) [unified]"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(installx.BuildPinsPath, []byte(`{"grok":"2.0.25"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(); got.updateAvailable {
+		t.Fatalf("offered an update Install would refuse: %+v", got)
+	}
+}
+
+func TestInstallUpdatesAStaleHomeCopyAndKeepsTheSignIn(t *testing.T) {
+	local, _ := installFixture(t)
+	if err := os.WriteFile(local, fakeCLI("grok 2.0.21 (abcdefgh, public 1.0.112) [unified]"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(Home(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	signIn := filepath.Join(Home(), "auth.json")
+	if err := os.WriteFile(signIn, []byte("stored sign-in"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Install(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := check(), (cliState{installed: true, version: "2.0.25", pin: "2.0.25"}); got != want {
+		t.Fatalf("after the update = %+v, want %+v", got, want)
+	}
+	if data, err := os.ReadFile(signIn); err != nil || string(data) != "stored sign-in" {
+		t.Fatalf("the update changed the sign-in: %q, %v", data, err)
 	}
 }

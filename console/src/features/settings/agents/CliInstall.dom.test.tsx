@@ -167,3 +167,34 @@ it("installs Grok Build from its Agents card and hides the install on completion
   await act(async () => vi.advanceTimersByTimeAsync(4100));
   expect(host!.querySelector('[data-testid="cli-install-grok"]')).toBeNull();
 });
+
+it("offers the Grok Build update only for a known mismatch, and calls it an update until it finishes", async () => {
+  const stale = { installed: true, version: "2.0.21", pin: "2.0.25", updateAvailable: true };
+  let state: Record<string, unknown> = { state: "idle", ...stale };
+  agent("grok", () => state);
+  await mount(<GrokBehavior running agents={null} updateAgents={vi.fn()} />);
+  expect(text()).toContain("2.0.21");
+  expect(text()).toContain("2.0.25");
+  await act(async () => (buttonWith("Update Grok Build") || buttonWith("Grok Build を更新"))!.click());
+  expect(posts()).toEqual([["api/connections/grok/install", { method: "POST" }]]);
+  expect(text()).toMatch(/Updating Grok Build|Grok Build を更新中/);
+
+  // A remount mid-download has no earlier answer: the Agent's facts keep it an update.
+  unmount();
+  state = { state: "installing", ...stale };
+  await mount(<GrokBehavior running agents={null} updateAgents={vi.fn()} />);
+  expect(text()).toMatch(/Updating Grok Build|Grok Build を更新中/);
+  expect(posts()).toHaveLength(1);
+
+  state = { state: "done", installed: true, version: "2.0.25", pin: "2.0.25" };
+  await act(async () => vi.advanceTimersByTimeAsync(4100));
+  expect(host!.querySelector('[data-testid="cli-install-grok"]')).toBeNull();
+
+  // Current, and a version the CLI does not report: nothing to offer.
+  for (const facts of [{ version: "2.0.25" }, {}]) {
+    unmount();
+    state = { state: "idle", installed: true, pin: "2.0.25", ...facts };
+    await mount(<GrokBehavior running agents={null} updateAgents={vi.fn()} />);
+    expect(host!.querySelector('[data-testid="cli-install-grok"]')).toBeNull();
+  }
+});

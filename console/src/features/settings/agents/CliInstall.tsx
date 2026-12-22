@@ -36,8 +36,9 @@ export function CliInstall({ kind, running, supported }: { kind: CliInstallKind;
     try {
       const r = await getInstall[kind]();
       const s = isOk(r) ? r : null;
-      // GET omits the version facts while an install runs; keep the last ones so the card
-      // does not flip between "install" and "update" mid-download.
+      // GET omits the version facts while a first install runs (Kiro and Muse Code omit them
+      // during an update too); keep the last ones so the card does not flip between "install"
+      // and "update" mid-download.
       setInst((prev) =>
         s && s.installed === undefined && prev
           ? { ...s, installed: prev.installed, version: prev.version, pin: prev.pin, updateAvailable: prev.updateAvailable }
