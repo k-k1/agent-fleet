@@ -119,8 +119,9 @@ func teamsTools() []map[string]any {
 		tool("search_mentions", "Find channel messages that mention the member, in every channel the member can see. Chats are left out. "+
 			"direct is true when the member was named, not a team, channel or tag. To see whether a message was answered, read its thread with get_thread and its link.",
 			map[string]any{
-				"since": str("Only messages sent on this day or later, as YYYY-MM-DD."),
+				"since": str("Only messages sent on this day or later, as YYYY-MM-DD, in the workspace's time zone."),
 				"limit": integer("At most this many messages. Default 10.", 25),
+				"after": str("When the answer says more: its nextAfter, with the same since."),
 			}),
 	}
 }

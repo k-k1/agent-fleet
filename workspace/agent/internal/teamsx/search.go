@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,6 +22,8 @@ const (
 	searchPage      = 25
 	// searchPages bounds the hits looked at when most of them are chats.
 	searchPages = 8
+	// maxSearchPos bounds how far into the list a caller may read on.
+	maxSearchPos = 5000
 )
 
 var errNoSearch = errors.New("Microsoft does not allow this app to search messages with the permissions it has. Trying again does not help. Read the channels with list_messages and get_thread instead")
@@ -30,6 +33,9 @@ type mentionsOut struct {
 	Messages []mentionOut `json:"messages"`
 	// More says there may be further mentions than these.
 	More bool `json:"more,omitempty"`
+	// NextAfter is where to go on. A mention that arrives in between moves the list, so one may come
+	// twice.
+	NextAfter string `json:"nextAfter,omitempty"`
 	// ChatsLeftOut counts the hits that are not in a channel, and Unplaced those Microsoft gave no
 	// usable team and channel for.
 	ChatsLeftOut int    `json:"chatsLeftOut,omitempty"`
@@ -43,7 +49,7 @@ type mentionOut struct {
 	ChannelName string `json:"channelName,omitempty"`
 	// Direct says the member was named, not a team, channel or tag.
 	Direct bool `json:"direct"`
-	// Unread says why the message itself is not here; the link still leads to it.
+	// Unread says why the message itself is not here. Its link is given when the hit held one.
 	Unread string `json:"unread,omitempty"`
 	messageOut
 }
@@ -70,26 +76,34 @@ type searchAnswer struct {
 	} `json:"value"`
 }
 
-// place finds the channel message h is. channel is false for a message in a chat; a message of a
-// channel whose team is not known comes with an error.
-func (h searchHit) place(directory string) (ref messageRef, channel bool, _ error) {
+// place finds the channel message h is, and a link that leads to it. channel is false for a message in
+// a chat; a message of a channel whose team is not known comes with an error.
+func (h searchHit) place(directory string) (at found, channel bool, _ error) {
+	at.created = h.Created
 	for _, link := range []string{h.WebURL, h.WebLink} {
 		if l, err := parseLink(link, directory); err == nil && l.Message == h.ID {
-			ref = l
+			at.ref, at.link = l, link
 			break
 		}
 	}
 	id := h.ChannelIdentity
-	if id.ChannelID == "" && ref.Channel == "" {
-		return ref, false, nil
+	if id.ChannelID == "" && at.ref.Channel == "" {
+		return at, false, nil
 	}
-	if ref.Channel != "" && (id.ChannelID != "" && id.ChannelID != ref.Channel || id.TeamID != "" && !strings.EqualFold(id.TeamID, ref.Team)) {
-		return ref, true, errors.New("the hit names two places")
+	if at.ref.Channel != "" && (id.ChannelID != "" && id.ChannelID != at.ref.Channel || id.TeamID != "" && !strings.EqualFold(id.TeamID, at.ref.Team)) {
+		return at, true, errors.New("the hit names two places")
 	}
-	if ref.Channel == "" {
-		ref = messageRef{Team: id.TeamID, Channel: id.ChannelID, Message: h.ID}
+	if at.ref.Channel == "" {
+		at.ref = messageRef{Team: id.TeamID, Channel: id.ChannelID, Message: h.ID}
 	}
-	return ref, true, ref.check()
+	return at, true, at.ref.check()
+}
+
+// found is a hit in a channel. pos is its place in Microsoft's list.
+type found struct {
+	ref           messageRef
+	link, created string
+	pos           int
 }
 
 func searchMentions(ctx context.Context, g *graph, q url.Values) (any, error) {
@@ -97,51 +111,64 @@ func searchMentions(ctx context.Context, g *graph, q url.Values) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	start := 0
+	if after := q.Get("after"); after != "" {
+		if start, err = strconv.Atoi(after); err != nil || start < 0 || start > maxSearchPos {
+			return nil, inputError("after must be the nextAfter of the previous answer")
+		}
+	}
 	kql := "IsMentioned:true"
+	var first time.Time
 	if since := q.Get("since"); since != "" {
-		day, err := time.Parse(time.DateOnly, since)
-		if err != nil {
+		if first, err = time.ParseInLocation(time.DateOnly, since, time.Local); err != nil {
 			return nil, inputError("since must be a day as YYYY-MM-DD")
 		}
-		// Microsoft documents "sent" with ">" alone.
-		kql += " sent>" + day.AddDate(0, 0, -1).Format(time.DateOnly)
+		// Microsoft documents neither the time zone of "sent" nor whether ">" leaves out the day itself,
+		// so the search asks for more and the hits are compared here.
+		kql += " sent>" + first.AddDate(0, 0, -2).Format(time.DateOnly)
 	}
 
-	out := mentionsOut{Note: untrustedNote, Messages: []mentionOut{}, More: true}
-	var found []messageRef
-	var hits []searchHit
+	out := mentionsOut{Note: untrustedNote, Messages: []mentionOut{}}
+	var hits []found
 	seen := map[messageRef]bool{}
-	for n := 0; n < searchPages && len(found) < limit && out.More; n++ {
+	next, more := start, true
+search:
+	for n := 0; n < searchPages && len(hits) < limit && more; n++ {
 		var a searchAnswer
-		if err := g.query(ctx, "/search/query", searchBody(kql, n*searchPage), &a); err != nil {
+		if err := g.query(ctx, "/search/query", searchBody(kql, next), &a); err != nil {
 			var ge *GraphError
 			if errors.As(err, &ge) && ge.Status == http.StatusForbidden {
 				err = fmt.Errorf("%w (%s)", errNoSearch, ge.Code)
 			}
-			if len(found) == 0 {
+			if len(hits) == 0 {
 				return nil, err
 			}
 			out.Cut = "The search ended early: " + describe(err).msg + "."
 			break
 		}
-		out.More = false
+		more = false
 		for _, v := range a.Value {
 			for _, c := range v.Containers {
-				out.More = out.More || c.More && len(c.Hits) > 0
+				more = more || c.More && len(c.Hits) > 0
 				for _, h := range c.Hits {
-					ref, channel, err := h.Resource.place(g.grant.DirectoryID)
+					at, channel, err := h.Resource.place(g.grant.DirectoryID)
+					at.pos = next
+					sent, terr := time.Parse(time.RFC3339, at.created)
 					switch {
+					case terr == nil && sent.Before(first):
 					case !channel:
 						out.ChatsLeftOut++
 					case err != nil:
 						out.Unplaced++
-					case seen[ref]:
-					case len(found) == limit:
-						out.More = true
+					case seen[at.ref]:
+					case len(hits) == limit:
+						more = true
+						break search
 					default:
-						seen[ref] = true
-						found, hits = append(found, ref), append(hits, h.Resource)
+						seen[at.ref] = true
+						hits = append(hits, at)
 					}
+					next++
 				}
 			}
 		}
@@ -149,23 +176,26 @@ func searchMentions(ctx context.Context, g *graph, q url.Values) (any, error) {
 
 	names := map[string]string{}
 	budget := maxAnswer
-	for i, ref := range found {
-		m := readMention(ctx, g, ref, hits[i])
-		key := ref.Team + "/" + ref.Channel
+	for i, at := range hits {
+		m := readMention(ctx, g, at)
+		key := at.ref.Team + "/" + at.ref.Channel
 		if _, ok := names[key]; !ok {
 			var c channelOut
 			// A name is a convenience: without it the ids still say where.
-			_ = g.get(ctx, channelPath(ref.Team, ref.Channel)+"?$select=id,displayName", &c)
+			_ = g.get(ctx, channelPath(at.ref.Team, at.ref.Channel)+"?$select=id,displayName", &c)
 			names[key] = clip(c.Name, 300)
 		}
 		m.ChannelName = names[key]
 		b, _ := json.Marshal(m)
 		if budget -= len(b); budget < 0 && i > 0 {
-			out.More = true
-			out.Cut = strings.TrimSpace(out.Cut + fmt.Sprintf(" Only the first %d of the %d messages found are here, because of their size.", i, len(found)))
+			more, next = true, at.pos
+			out.Cut = strings.TrimSpace(out.Cut + fmt.Sprintf(" Only the first %d of the %d messages found are here, because of their size.", i, len(hits)))
 			break
 		}
 		out.Messages = append(out.Messages, m)
+	}
+	if out.More = more; more && next <= maxSearchPos {
+		out.NextAfter = strconv.Itoa(next)
 	}
 	return out, nil
 }
@@ -182,7 +212,8 @@ func searchBody(kql string, from int) []byte {
 
 // readMention reads the message from its channel. Of a hit that cannot be read there only the place,
 // the time and the link are passed on.
-func readMention(ctx context.Context, g *graph, ref messageRef, h searchHit) mentionOut {
+func readMention(ctx context.Context, g *graph, at found) mentionOut {
+	ref := at.ref
 	out := mentionOut{Team: ref.Team, Channel: ref.Channel}
 	path := channelPath(ref.Team, ref.Channel) + "/messages/"
 	if ref.Parent != "" && ref.Parent != ref.Message {
@@ -195,18 +226,12 @@ func readMention(ctx context.Context, g *graph, ref messageRef, h searchHit) men
 	}
 	if err != nil {
 		out.Unread = describe(err).msg
-		out.messageOut = messageOut{ID: ref.Message, SentAt: h.Created}
-		for _, link := range []string{h.WebURL, h.WebLink} {
-			if _, err := parseLink(link, g.grant.DirectoryID); err == nil {
-				out.Link = link
-				break
-			}
-		}
+		out.messageOut = messageOut{ID: ref.Message, SentAt: at.created, Link: at.link}
 		return out
 	}
 	out.messageOut = m.out()
-	for _, at := range m.Mentions {
-		if u := at.Mentioned.User; u != nil && strings.EqualFold(u.ID, g.grant.ObjectID) {
+	for _, who := range m.Mentions {
+		if u := who.Mentioned.User; u != nil && strings.EqualFold(u.ID, g.grant.ObjectID) {
 			out.Direct = true
 		}
 	}
