@@ -34,12 +34,24 @@ import (
 // It answers a refusal, with nothing held, or a release to call once the process and the meta are
 // published (more than once is safe, and only the first waits for the launch gate).
 func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *SpawnRefusal) {
+	return reserveLaunchIf(m, src, nil)
+}
+
+// reserveLaunchIf is reserveLaunch with a last condition: refuse, when not nil, is asked inside the
+// launch gate before the folder is reserved, and its refusal is the answer. Nothing can start
+// between that answer and the reservation. It must not run git or tmux (gitx.WithLaunchGate).
+func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal) (release func(), ref *SpawnRefusal) {
 	cwd := ""
 	if m.Subdir != "" {
 		cwd = filepath.Join(m.Dir, filepath.FromSlash(m.Subdir))
 	}
 	gitx.WithLaunchGate(func() {
-		rel, ok := gitx.ReserveLaunch(m.Dir, cwd)
+		if refuse != nil {
+			if ref = refuse(); ref != nil {
+				return
+			}
+		}
+		rel, ok := gitx.ReserveLaunch(m, m.Dir, cwd)
 		if !ok {
 			ref = &SpawnRefusal{Status: http.StatusConflict, Code: gitx.ErrCodeDeleteInProgress(),
 				Message: "the folder of this session is being deleted, so it was not started"}

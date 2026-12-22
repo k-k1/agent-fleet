@@ -385,6 +385,55 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 	return nil, nil
 }
 
+// spawnCopyLaunchRefusal is the second half of spawnWorkingCopyCheck: what the launch asks at the
+// moment it reserves its folder (reserveLaunchIf). The check reads sessions that are published and
+// running, so it misses one that is still starting, or that started while this create went on.
+// This refuses when a launch the check would have refused for holds a reservation, or has released
+// one since epoch (gitx.LaunchEpoch, taken before the check read anything). Of two spawns that both
+// passed the check, the first to reserve wins and the second is refused here.
+//
+// A person's start is never refused for a spawn in flight: it may enter a copy a session already
+// runs in, so one that comes after the reservation is the same case as one that comes after the
+// child is up.
+//
+// A launch that fails is refused for as well, since nothing here can tell; the refusal says the
+// call may be made again. nil means there is nothing to ask: in the parent's own copy the check
+// does not look at who else runs there either.
+func spawnCopyLaunchRefusal(epoch uint64, dir, parent string, grant *sharedCopyGrant) func() *SpawnRefusal {
+	var occupies func(session.Meta) bool
+	switch {
+	case grant == nil:
+		target := workingCopyKey(dir)
+		occupies = func(m session.Meta) bool { return m.Dir != "" && workingCopyKey(m.Dir) == target }
+	case len(grant.Siblings) == 0:
+		return nil
+	default:
+		// The parent and the siblings the child is told about may start or resume meanwhile. A
+		// launch without a name (a recreate, whose successor has none yet) is nobody the child was
+		// told about.
+		known := map[string]bool{parent: true}
+		for _, s := range grant.Siblings {
+			known[s.Name] = true
+		}
+		in := gitx.MayRunIn(grant.Dir)
+		dir = grant.Dir
+		occupies = func(m session.Meta) bool { return !known[m.Name] && in(m) }
+	}
+	return func() *SpawnRefusal {
+		launches, ok := gitx.LaunchesSince(epoch)
+		busy := !ok
+		for _, m := range launches {
+			busy = busy || occupies(m)
+		}
+		if !busy {
+			return nil
+		}
+		return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
+			Message: fmt.Sprintf("%s では別のセッションが起動中か、たった今起動したところなので、起動しませんでした。"+
+				"worktree=true（デフォルト）で起動するか、少し待ってから同じ呼び出しを 1 回だけやり直してください", dir)}
+	}
+}
+
 // spawnOwnWorkingCopy reports whether target (a workingCopyKey) is the working copy the parent is
 // running in RIGHT NOW. Three conditions, each closing a way to share a copy the parent is not
 // using:

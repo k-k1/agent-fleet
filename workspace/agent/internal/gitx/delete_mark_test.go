@@ -4,8 +4,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // The overlap rules of BeginDelete (#4833): the same copy, a worktree and its base clone never
@@ -222,7 +226,7 @@ func TestLaunchReservationsMeetDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Meta.Dir at home, the cwd inside the space through a symlink.
-	release, ok := ReserveLaunch(root, filepath.Join(link, "sub"))
+	release, ok := ReserveLaunch(session.Meta{}, root, filepath.Join(link, "sub"))
 	if !ok {
 		t.Fatal("a launch with no delete in flight was refused")
 	}
@@ -242,16 +246,16 @@ func TestLaunchReservationsMeetDeletes(t *testing.T) {
 	if !ok {
 		t.Fatal("BeginDelete refused")
 	}
-	if _, ok := ReserveLaunch(filepath.Join(space, "sub")); ok {
+	if _, ok := ReserveLaunch(session.Meta{}, filepath.Join(space, "sub")); ok {
 		t.Fatal("a launch into a folder being deleted was reserved")
 	}
-	if r, ok := ReserveLaunch(filepath.Join(root, "elsewhere")); !ok {
+	if r, ok := ReserveLaunch(session.Meta{}, filepath.Join(root, "elsewhere")); !ok {
 		t.Fatal("a launch elsewhere was refused")
 	} else {
 		r()
 	}
 	end()
-	if r, ok := ReserveLaunch(filepath.Join(space, "sub")); !ok {
+	if r, ok := ReserveLaunch(session.Meta{}, filepath.Join(space, "sub")); !ok {
 		t.Fatal("a launch was refused after the delete ended")
 	} else {
 		r()
@@ -273,7 +277,7 @@ func TestLaunchReservationsFollowALinkBeforeDotDot(t *testing.T) {
 		t.Fatal(err)
 	}
 	cwd := filepath.Join(root, "alias", "jump") + "/../../kept" // the kernel's <app>/kept
-	release, ok := ReserveLaunch(cwd)
+	release, ok := ReserveLaunch(session.Meta{}, cwd)
 	if !ok {
 		t.Fatal("reservation refused")
 	}
@@ -286,7 +290,7 @@ func TestLaunchReservationsFollowALinkBeforeDotDot(t *testing.T) {
 		t.Fatal("BeginDelete refused")
 	}
 	defer end()
-	if r, ok := ReserveLaunch(cwd); ok {
+	if r, ok := ReserveLaunch(session.Meta{}, cwd); ok {
 		r()
 		t.Error("a launch into a marked copy through link/.. was reserved")
 	}
@@ -317,7 +321,7 @@ func TestLaunchReservationsMatchSpellingAndKernelNotTheClean(t *testing.T) {
 	if !ok {
 		t.Fatal("BeginDelete refused")
 	}
-	r, ok := ReserveLaunch(elsewhere)
+	r, ok := ReserveLaunch(session.Meta{}, elsewhere)
 	if !ok {
 		end()
 		t.Fatal("a launch that runs elsewhere was refused by the clean of its path")
@@ -330,7 +334,7 @@ func TestLaunchReservationsMatchSpellingAndKernelNotTheClean(t *testing.T) {
 
 	// <repos>/app/jump/../../kept runs in <other>/kept but passes through <repos>/app.
 	through := filepath.Join(app, "jump") + "/../../kept"
-	r, ok = ReserveLaunch(through)
+	r, ok = ReserveLaunch(session.Meta{}, through)
 	if !ok {
 		t.Fatal("reservation refused")
 	}
@@ -343,7 +347,7 @@ func TestLaunchReservationsMatchSpellingAndKernelNotTheClean(t *testing.T) {
 		t.Fatal("BeginDelete refused")
 	}
 	defer end()
-	if r, ok := ReserveLaunch(through); ok {
+	if r, ok := ReserveLaunch(session.Meta{}, through); ok {
 		r()
 		t.Error("a launch whose spelling passes through a marked copy was reserved")
 	}
@@ -363,7 +367,7 @@ func TestLaunchReservationsHoldTheFoldersPassedThrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	cwd := filepath.Join(root, "jump") + "/../../kept" // through <app>/sub into <repos>/kept
-	r, ok := ReserveLaunch(cwd)
+	r, ok := ReserveLaunch(session.Meta{}, cwd)
 	if !ok {
 		t.Fatal("reservation refused")
 	}
@@ -376,7 +380,7 @@ func TestLaunchReservationsHoldTheFoldersPassedThrough(t *testing.T) {
 		t.Fatal("BeginDelete refused")
 	}
 	defer end()
-	if r, ok := ReserveLaunch(cwd); ok {
+	if r, ok := ReserveLaunch(session.Meta{}, cwd); ok {
 		r()
 		t.Error("a launch whose walk passes through a marked copy was reserved")
 	}
@@ -390,7 +394,7 @@ func TestMarkAgainstLaunches(t *testing.T) {
 	var names []string
 
 	epoch := LaunchEpoch()
-	r, _ := ReserveLaunch(other)
+	r, _ := ReserveLaunch(session.Meta{}, other)
 	r()
 	end, out, _ := MarkAgainstLaunches(app, "", epoch, names)
 	if out != MarkTaken {
@@ -399,7 +403,7 @@ func TestMarkAgainstLaunches(t *testing.T) {
 	end()
 
 	epoch = LaunchEpoch()
-	r, _ = ReserveLaunch(filepath.Join(app, "sub"))
+	r, _ = ReserveLaunch(session.Meta{}, filepath.Join(app, "sub"))
 	if _, out, _ := MarkAgainstLaunches(app, "", epoch, names); out != MarkLaunching {
 		t.Fatalf("a held reservation: outcome %d, want MarkLaunching", out)
 	}
@@ -415,10 +419,52 @@ func TestMarkAgainstLaunches(t *testing.T) {
 
 	epoch = LaunchEpoch()
 	for i := 0; i <= recentReleases; i++ {
-		r, _ := ReserveLaunch(other)
+		r, _ := ReserveLaunch(session.Meta{}, other)
 		r()
 	}
 	if _, out, _ := MarkAgainstLaunches(app, "", epoch, names); out != MarkReread {
 		t.Fatalf("more releases than are kept: outcome %d, want MarkReread", out)
+	}
+}
+
+// LaunchesSince names what a reader that took epoch may have missed: a launch still held, whenever
+// it began, and one released since; never one released before.
+func TestLaunchesSince(t *testing.T) {
+	root := t.TempDir()
+	names := func(epoch uint64) string {
+		ms, ok := LaunchesSince(epoch)
+		if !ok {
+			return "unknown"
+		}
+		var out []string
+		for _, m := range ms {
+			out = append(out, m.Name)
+		}
+		sort.Strings(out)
+		return strings.Join(out, ",")
+	}
+	reserve := func(name string) func() {
+		r, ok := ReserveLaunch(session.Meta{Name: name, Dir: root}, root)
+		if !ok {
+			t.Fatalf("%s: refused", name)
+		}
+		return r
+	}
+	reserve("before")()
+	held := reserve("held")
+	defer held()
+	epoch := LaunchEpoch()
+	reserve("since")()
+	if got := names(epoch); got != "held,since" {
+		t.Fatalf("since epoch = %q, want held,since", got)
+	}
+	if got := names(LaunchEpoch()); got != "held" {
+		t.Fatalf("since now = %q, want held", got)
+	}
+	for i := 0; i <= recentReleases; i++ {
+		reserve("many")()
+	}
+	if got := names(epoch); got != "unknown" {
+		t.Fatalf("more releases than are kept = %q, want unknown", got)
 	}
 }

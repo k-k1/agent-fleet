@@ -509,6 +509,25 @@ copy may be shared changes; everything above stands.
 - "Read-only" stays advisory, as with the parent's own copy: the reviewer's permission mode follows
   the user's per-kind default. Enforcing it per kind is out of scope.
 
+**Amendment (2026-12-23, #5484): a launch in flight counts as an occupant.** The working-copy guard
+reads sessions that are published and running, so it missed one that was still starting, and one
+that started between the guard and the child's own launch. Every start already reserves its folder
+against a delete, and the reservation now says which session it is for.
+
+- The spawn asks once more at the moment it reserves its own folder, in one step with the
+  reservation: any launch the guard would have refused for that is in flight, or has ended since the
+  guard began to read, refuses the spawn (409, the same `spawn_working_copy_busy`) before anything
+  is started. Of two spawns into one free directory, one starts. This covers create, start, resume,
+  fork, recreate, a driver switch and the boot-time reconcile, because all of them reserve.
+- A share of a child's copy still lets the parent and the named siblings start or resume meanwhile.
+  The successor of a recreated sibling is a new session nobody was told about, so it refuses. In the
+  parent's own copy the guard does not look at who else runs there, and this does not either.
+- A launch that failed refuses as well, so this refusal, unlike the others, says that the same call
+  may be made once more.
+- **A person's start is not refused.** A Console start may enter a copy where a session already
+  runs, so one that comes after the spawn's reservation is the same case as one that comes after the
+  child is up; refusing it for a second or two would protect nothing.
+
 ### 8. `kind=shell` and `ssm` are refused
 
 The reasoning of ADR 0041 decision 5. Launching a shell is arbitrary command execution, and a

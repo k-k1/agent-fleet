@@ -1935,8 +1935,11 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// The new slot runs where the old one did. Reserved before the old one is stopped and
 	// archived, and held until the new meta is written (reserveLaunch): a delete deciding in
 	// between would find neither slot, and one that has decided refuses the recreate while the
-	// old slot is still as it was.
-	releaseLaunch, lref := reserveLaunch(m, &m)
+	// old slot is still as it was. The reservation carries no name: what starts under it is the
+	// successor, which a spawn that knows the old slot does not know (spawnCopyLaunchRefusal).
+	successor := m
+	successor.Name = ""
+	releaseLaunch, lref := reserveLaunch(successor, &m)
 	if lref != nil {
 		httpx.WriteErr(w, lref.Status, lref.Code, lref.Message)
 		return
