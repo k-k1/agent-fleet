@@ -22,7 +22,8 @@
 //   - a font or image under `assetsInlineLimit` (4 kB) is inlined into the CSS as a data URI and is
 //     neither a module nor an asset, so the `url()` references of the stylesheets are read too.
 //   - CSS `@import` files are merged into the importing stylesheet. The PostCSS companion reports
-//     their resolved paths before the bundler loses them.
+//     their resolved paths before the bundler loses them, and each of those files is read for its
+//     own `url()` references.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -601,7 +602,11 @@ export function afThirdPartyLicenses(opts = {}) {
     };
     const addStylesheet = (id) => {
       for (const f of stylesheetPackageFiles(id, root)) add(f);
-      for (const f of cssImports.get(id) ?? []) add(f);
+      // An imported file's url() references are relative to that file, not to the importer.
+      for (const file of cssImports.get(id) ?? []) {
+        add(file);
+        for (const f of stylesheetPackageFiles(file, root)) add(f);
+      }
     };
     for (const item of Object.values(bundle)) {
       if (item.type === "chunk") {

@@ -612,6 +612,38 @@ describe("the plugin in a real build", () => {
     expect(r.md()).not.toContain("commented-out");
   });
 
+  it("lists a package whose inlined asset is referenced only by an @imported stylesheet, resolved from that file", async () => {
+    fakePkg("imported-inline-font", "MIT", MIT("Imported Inline Authors"), { "f.woff2": "wOF2-tiny" });
+    fakePkg("imported-inline-img", "ISC", ISC, { "i.svg": "<svg/>" });
+    // The stylesheet of one package pointing at a file of another: only the second url() names it.
+    fakePkg("imported-theme", "MIT", MIT("Theme Authors"), { "style.css": 'i{background:url("../imported-inline-img/i.svg")}' });
+    mkdirSync(path.join(root, "src", "deep"), { recursive: true });
+    writeFileSync(path.join(root, "src", "outer.css"), '@import "./deep/nested.css";\n@import "imported-theme/style.css";');
+    // One level below the importing stylesheet: the reference resolves only from this file's directory.
+    writeFileSync(
+      path.join(root, "src", "deep", "nested.css"),
+      '@font-face{font-family:F;src:url("../../node_modules/imported-inline-font/f.woff2")}\nbody{font-family:F}',
+    );
+    const r = await run('import "./src/outer.css";\nconsole.log(1);\n', { inline: true });
+    const assets = readdirSync(path.join(r.out, "assets"));
+    expect(assets.filter((f) => !f.endsWith(".js") && !f.endsWith(".css"))).toEqual([]);
+    expect(r.md()).toContain("### imported-inline-font 2.0.0");
+    expect(r.md()).toContain("Copyright (c) Imported Inline Authors");
+    expect(r.md()).toContain("### imported-inline-img 2.0.0");
+  });
+
+  it("fails on a forbidden licence on an asset inlined from an @imported stylesheet, only when the stylesheet ships", async () => {
+    fakePkg("imported-gpl-font", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE", { "f.woff2": "wOF2-tiny" });
+    writeFileSync(path.join(root, "gpl-outer.css"), '@import "./gpl-nested.css";');
+    writeFileSync(path.join(root, "gpl-nested.css"), '@font-face{font-family:G;src:url("./node_modules/imported-gpl-font/f.woff2")}');
+    const forbidden = /forbidden licence.*imported-gpl-font@2\.0\.0/;
+    await expect(run('import "./gpl-outer.css";', { inline: true })).rejects.toThrow(forbidden);
+
+    const unused = await run('import css from "./gpl-outer.css?inline";\nconsole.log(1);', { inline: true });
+    expect(unused.md()).not.toContain("imported-gpl-font");
+    await expect(run('import css from "./gpl-outer.css?inline";\nconsole.log(css);', { inline: true })).rejects.toThrow(forbidden);
+  });
+
   it("does not list, or fail on, a package whose only trace is a loaded JSON file that tree-shaking dropped", async () => {
     fakePkg("gpl-json", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE");
     fakePkg("json-user", "MIT", MIT("Json User"));
