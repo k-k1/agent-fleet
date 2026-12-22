@@ -64,6 +64,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	var err error
+	a.args = args
 	rest := args[1:]
 	switch args[0] {
 	case "login":
@@ -96,9 +97,10 @@ func (a *app) run(ctx context.Context, args []string) int {
 }
 
 func (a *app) finish(cmd string, err error) int {
-	// The newest-version hint never rides on a connect that worked: its stderr must stay empty.
+	// The newest-version hint never rides on a connect that worked: its stderr must stay empty. It
+	// comes after an error, so the reason is read first.
 	if (cmd != "connect" && cmd != "ws" && cmd != "tcp" && cmd != "version") || err != nil {
-		a.notice()
+		defer a.notice()
 	}
 	if err == nil {
 		return exitOK
@@ -190,7 +192,7 @@ func (a *app) cmdVersion(args []string) error {
 		}
 		fmt.Fprintf(a.stdout, "%s\n", out)
 	default:
-		return failf(exitUsage, "usage: af-ssh-helper version [--json]")
+		return a.usageError("version [--json]")
 	}
 	return nil
 }

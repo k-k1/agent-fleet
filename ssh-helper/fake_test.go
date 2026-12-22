@@ -490,6 +490,8 @@ func testApp(t *testing.T, f *fakeServer) (*app, *bytes.Buffer, *bytes.Buffer) {
 		store: &store{root: filepath.Join(dir, "cfg")}, client: newHTTPClient(nil), now: time.Now,
 		goos: "linux", goarch: "amd64", version: "1.0.0", exe: exe,
 		hostname: func() string { return "test-box" }, loginTimeout: 10 * time.Second,
+		// The member whose PATH finds this program: suggestions use the bare name.
+		lookPath: func(string) (string, error) { return exe, nil },
 		// A developer running the tests over ssh must not turn on the remote-shell hint.
 		getenv:        func(string) string { return "" },
 		sshConfigPath: func() (string, error) { return filepath.Join(dir, "home", ".ssh", "config"), nil },
@@ -577,3 +579,6 @@ func newRedirector(t *testing.T, target string) string {
 
 // out returns the stdout buffer of a test app.
 func (a *app) out() *bytes.Buffer { return a.stdout.(*bytes.Buffer) }
+
+// oneLine undoes the wrapping of prose, for asserting on a sentence.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

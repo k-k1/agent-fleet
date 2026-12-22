@@ -288,22 +288,29 @@ main() {
   say "  installed $DIR/af-ssh-helper"
 
   # Only printed, never run: the caller's shell is not changed from here. Off the PATH, the next
-  # step names the file in full, so it works in this very shell.
+  # step names the file in full, so it works in this very shell. A command is alone on its line,
+  # between blank lines, so it can be selected and pasted.
   case ":$PATH:" in
     *":$DIR:"*) on_path=1 ;;
     *) on_path=0
        say ""
        say "$DIR is not on your PATH."
        say "For this shell only:"
+       say ""
        say "  export PATH=$(shquote "$DIR"):\"\$PATH\""
-       say "To keep it, add that same line to ~/.profile or ~/.zshrc, then open a new terminal." ;;
+       say ""
+       say "To keep it, add that same line to ~/.profile or ~/.zshrc, then open a new"
+       say "terminal." ;;
   esac
   say ""
+  say "Next: sign in this computer"
+  say ""
   if [ "$on_path" = 1 ]; then
-    say "Next: af-ssh-helper login <URL of your Agent Fleet>"
+    say "  af-ssh-helper login <URL of your Agent Fleet>"
   else
-    say "Next: $(shquote "$DIR/af-ssh-helper") login <URL of your Agent Fleet>"
+    say "  $(shquote "$DIR/af-ssh-helper") login <URL of your Agent Fleet>"
   fi
+  say ""
 }
 
 { main "$@" </dev/null; }

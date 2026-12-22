@@ -66,7 +66,7 @@ func TestLoginDoesNotPinAKeyAnsweredForAnotherMembershipAndSaysWhy(t *testing.T)
 	if _, has, _ := a.store.pinned(p.rec.Alias); has {
 		t.Fatal("a key answered for another membership was pinned")
 	}
-	if strings.Contains(a.out().String(), "Pinned the Workspace's host key") {
+	if strings.Contains(a.out().String(), "Host key pinned") {
 		t.Fatalf("said it pinned:\n%s", a.out())
 	}
 }

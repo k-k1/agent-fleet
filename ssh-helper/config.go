@@ -490,7 +490,7 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 		return failf(exitFailed, "%v", err)
 	}
 	if out == string(existing) {
-		fmt.Fprintf(a.stdout, "%s already has this block; nothing to do.\n", path)
+		fmt.Fprintf(a.stdout, "OK  %s already has this block; nothing to do.\n", path)
 		return nil
 	}
 	verb := "add this block at the top of"
@@ -498,10 +498,12 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 		verb = "replace the block of the same name, moving it to the top of"
 		a.warnReplace(string(existing), name, proxyTarget{origin: origin, slug: d.Slot, membership: d.Membership, primary: d.isPrimary(a.store)})
 	}
-	fmt.Fprintf(a.stdout, "Will %s %s (other lines are not touched):\n\n%s\n", verb, path, block)
+	preview := (&layout{}).line(fmt.Sprintf("Will %s %s", verb, path)).line("Other lines are not touched.")
+	preview.block(block).show(a.stdout)
 	if !yes {
 		if !a.interactive {
-			return failf(exitUsage, "not writing without confirmation; run it in a terminal, or add --yes")
+			return a.failThen(exitUsage, "not writing without confirmation.", "Run it in a terminal, or add --yes:",
+				append(append([]string{}, a.args...), "--yes")...)
 		}
 		fmt.Fprint(a.stdout, "Write it? [y/N] ")
 		line, _ := bufio.NewReader(a.stdin).ReadString('\n')
@@ -523,12 +525,19 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 	if werr != nil {
 		return failf(exitFailed, "%v", werr)
 	}
-	fmt.Fprintf(a.stdout, "Wrote %s. Try: ssh %s\n", path, name)
+	done := (&layout{}).line("OK  Wrote " + path).gap()
+	pinned := true
 	if d.DeviceID != "" {
-		if _, has, _ := a.store.pinned(d.Alias); !has {
-			fmt.Fprintf(a.stderr, "note: no host key is pinned yet; run: af-ssh-helper trust %s%s\n", origin, a.selectorFor(d))
-		}
+		_, pinned, _ = a.store.pinned(d.Alias)
 	}
+	if pinned {
+		done.line("Next: connect").alone("ssh " + name)
+	} else {
+		done.line("Next:").gap()
+		done.say("1. Pin the host key; ssh cannot connect without it:").alone(a.command(deviceArgs("trust", d)...))
+		done.say("2. Connect:").alone("ssh " + name)
+	}
+	done.show(a.stdout)
 	return nil
 }
 
@@ -547,7 +556,7 @@ func (a *app) holdTheDevice(d device, epoch string) (func(), error) {
 	if err != nil {
 		return nil, failf(exitFailed, "%v", err)
 	}
-	changed := failf(exitFailed, "the device changed while you were confirming; nothing was written. Run config again")
+	changed := a.failThen(exitFailed, "the device changed while you were confirming; nothing was written.", "Run config again:", a.args...)
 	if err := a.sameEpoch(epoch); err != nil {
 		ls.release()
 		return nil, err
@@ -575,7 +584,7 @@ func (a *app) warnReplace(existing, name string, nw proxyTarget) {
 		return
 	}
 	if !ok {
-		fmt.Fprintf(a.stdout, "Warning: the block %q in your ssh config has a ProxyCommand this helper cannot read, so it cannot tell where it pointed; the new one points at %s. Use --name to keep both.\n\n", name, describeTarget(nw))
+		(&layout{}).say("Warning: the block %q in your ssh config has a ProxyCommand this helper cannot read, so it cannot tell where it pointed; the new one points at %s. Use --name to keep both.", name, describeTarget(nw)).gap().show(a.stdout)
 		return
 	}
 	differ, sure := a.targetsDiffer(old, nw)
@@ -586,7 +595,7 @@ func (a *app) warnReplace(existing, name string, nw proxyTarget) {
 	if !sure {
 		hedge = " (the old block names only a tenant, so this helper cannot be sure)"
 	}
-	fmt.Fprintf(a.stdout, "Warning: the block %q in your ssh config points at %s; the new one points at %s%s. Replacing it makes `ssh %s` go to the new target. Use --name to keep both.\n\n", name, describeTarget(old), describeTarget(nw), hedge, name)
+	(&layout{}).say("Warning: the block %q in your ssh config points at %s; the new one points at %s%s. Replacing it makes `ssh %s` go to the new target. Use --name to keep both.", name, describeTarget(old), describeTarget(nw), hedge, name).gap().show(a.stdout)
 }
 
 // configTarget resolves what `config` writes a block for. With no device on this computer it is
@@ -607,7 +616,8 @@ func (a *app) configTarget(ctx context.Context, arg, tenant string) (origin stri
 		if all, _ := a.collect(arg, pickOpts{manage: true}); len(all) > 0 {
 			for _, c := range all {
 				if c.v.state == stQuarantined {
-					return "", device{}, "", "", failf(exitNotReady, "%s holds a device that is not used (%s); run: af-ssh-helper logout %s", c.origin(), c.v.problem, c.cmdArgs())
+					return "", device{}, "", "", a.failThen(exitNotReady, c.origin()+" holds a device that is not used ("+c.v.problem+").",
+						"Remove it:", append([]string{"logout"}, c.selector()...)...)
 				}
 			}
 		}
@@ -655,7 +665,7 @@ func (a *app) configTarget(ctx context.Context, arg, tenant string) (origin stri
 		}
 	}
 	if !c.v.usable {
-		return "", device{}, "", "", failf(exitNotReady, "this device is not used: %s", c.v.problem)
+		return "", device{}, "", "", a.notUsedError(c.v)
 	}
 	return c.origin(), c.v.rec, c.v.slot.keyPath(), epoch, nil
 }

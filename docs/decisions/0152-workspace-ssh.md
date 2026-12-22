@@ -457,3 +457,9 @@ The Control Plane side of "Idle stop" and "Host key" as built. The Console's scr
 - **The hold.** One sentence tells five states apart: the Workspace admits no SSH, no connection since its start, held now, free to hold until a time, and over. Renewing needs no confirmation. Releasing asks first, because the Workspace may then stop and end its processes.
 - **The held key.** Both fingerprints are shown. The approval asks first, with the focus on Cancel, and sends the fingerprint that was on screen when the button was pressed, so a key that changes behind the open dialog is refused with `409`. While the current start's key is not checked yet, the button is disabled: the held key is then the previous start's, and the Workspace may be back on the trusted one.
 - **Refresh.** The block reads the state again every 20 seconds, the re-check period of a stream. The answer of an action wins over a read that began before it.
+
+## Addendum (2026-12-23) — the helper's messages have one shape (#6852)
+
+- **Shape.** The result or the reason, then details, then what to do next. A URL or a command is alone on its line. One layout type in the helper builds every such message, so none is spaced by hand.
+- **The program's name in a suggestion.** The bare name only when the `PATH` finds the running file (compared as a file, never executed); otherwise the full path, quoted for a POSIX shell or PowerShell, and the bare name again when the path cannot be quoted safely.
+- **Unchanged.** The block `config` prints without `--write`, `connect`'s stdout and its silent stderr on success, and the exit codes.

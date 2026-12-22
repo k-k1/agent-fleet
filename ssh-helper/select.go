@@ -69,33 +69,21 @@ func (c candidate) line() string {
 	return fmt.Sprintf("%s  %s  device %q  %s", c.origin(), tenant, name, c.fp())
 }
 
-// cmdArgs is what a member types after a command to name this candidate.
-func (c candidate) cmdArgs() string {
+// selector is what a member types after a command to name this candidate.
+func (c candidate) selector() []string {
 	v := c.v
 	switch {
 	case c.origin() == "":
-		return "--fingerprint " + c.fp()
+		return []string{"<address>", "--fingerprint", c.fp()}
 	case v.state == stOrphan || v.state == stQuarantined || v.rec.Membership == "" && !v.usable:
-		return c.origin() + " --fingerprint " + c.fp()
+		if c.fp() == "" {
+			return []string{c.origin()}
+		}
+		return []string{c.origin(), "--fingerprint", c.fp()}
 	case v.rec.Membership == "":
-		return c.origin()
+		return []string{c.origin()}
 	}
-	return c.origin() + " --tenant " + v.rec.Tenant
-}
-
-// hint is a line of the list printed when there is no terminal to ask.
-func (c candidate) hint() string {
-	v := c.v
-	if c.origin() == "" {
-		return "(address unknown; folder " + v.slot.dir + ")  --fingerprint " + c.fp()
-	}
-	switch {
-	case v.state == stOrphan || v.state == stQuarantined || v.rec.Membership == "" && v.state == stDevice && !v.usable:
-		return c.origin() + " --fingerprint " + c.fp()
-	case v.rec.Membership == "":
-		return c.origin() + "  (not labelled)"
-	}
-	return c.origin() + " --tenant " + v.rec.Tenant
+	return []string{c.origin(), "--tenant", v.rec.Tenant}
 }
 
 // collect lists the candidates of a command, before the --tenant and --fingerprint filters.
@@ -164,7 +152,7 @@ func (a *app) pick(originArg string, o pickOpts) (candidate, error) {
 	}
 	kept, unlabelled := filterCandidates(cs, o)
 	if unlabelled > 0 && len(kept) > 0 {
-		fmt.Fprintf(a.stderr, "note: %d device(s) without a label were not looked at; name the address to label them\n", unlabelled)
+		(&layout{}).say("note: %d device(s) without a label were not looked at; name the address to label them", unlabelled).show(a.stderr)
 	}
 	switch len(kept) {
 	case 1:
@@ -172,15 +160,12 @@ func (a *app) pick(originArg string, o pickOpts) (candidate, error) {
 	case 0:
 		return candidate{}, a.noMatch(originArg, o, cs, unlabelled)
 	}
-	return a.choose(kept)
+	return a.choose(kept, o.manage)
 }
 
 func (a *app) noMatch(originArg string, o pickOpts, all []candidate, unlabelled int) error {
 	if len(all) == 0 {
-		if originArg != "" {
-			return failf(exitNotReady, "not signed in to %s; run: af-ssh-helper login %s", originArg, originArg)
-		}
-		return failf(exitNotReady, "not signed in; run: af-ssh-helper login <https://your-agent-fleet>")
+		return a.notSignedIn(originArg, o.tenant)
 	}
 	var b strings.Builder
 	switch {
@@ -199,19 +184,35 @@ func (a *app) noMatch(originArg string, o pickOpts, all []candidate, unlabelled 
 	for _, c := range all {
 		b.WriteString("\n  " + c.line())
 	}
-	return failf(exitNotReady, "%s", b.String())
+	err := failf(exitNotReady, "%s", b.String())
+	if o.tenant != "" && originArg != "" {
+		return a.then(err, "To sign in as that tenant:", "login", originArg, "--tenant", o.tenant)
+	}
+	return err
 }
 
 // choose asks in a terminal; without one it prints the candidates and stops, as it does today for
 // several addresses.
-func (a *app) choose(cs []candidate) (candidate, error) {
+func (a *app) choose(cs []candidate, manage bool) (candidate, error) {
 	if !a.interactive {
-		var b strings.Builder
-		b.WriteString("several devices match; name one:")
+		l := (&layout{}).line("several devices match; name one.")
 		for _, c := range cs {
-			b.WriteString("\n  " + c.hint())
+			v := c.v
+			sel := c.selector()
+			switch {
+			case c.origin() == "":
+				// Not wrapped: the folder path may hold spaces.
+				l.gap().line(fmt.Sprintf("The address of this key is not known (folder %s):", v.slot.dir))
+			case v.state == stDevice && v.rec.Membership == "" && v.usable:
+				l.gap().say("The device that is not labelled:")
+				// The address alone would list these again. Only logout takes a fingerprint.
+				if manage && c.fp() != "" {
+					sel = []string{c.origin(), "--fingerprint", c.fp()}
+				}
+			}
+			l.alone(a.command(a.naming(sel...)...))
 		}
-		return candidate{}, failf(exitUsage, "%s", b.String())
+		return candidate{}, &exitError{code: exitUsage, msg: l.String()}
 	}
 	fmt.Fprintln(a.stdout, "Several devices match:")
 	for i, c := range cs {

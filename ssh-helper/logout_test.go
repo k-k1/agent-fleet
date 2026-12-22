@@ -53,7 +53,7 @@ func TestLogoutOfflineKeepsTheKeyAndSaysSo(t *testing.T) {
 	}
 	out := a.out().String()
 	for _, want := range []string{"NOT confirmed revoked", "stays valid until it is revoked in the Console", "logout " + f.origin + " --local"} {
-		if !strings.Contains(out, want) {
+		if !strings.Contains(oneLine(out), want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
@@ -99,7 +99,7 @@ func TestLogoutLocalDeletesWithoutAskingTheServer(t *testing.T) {
 	if fileExists(filepath.Join(a.store.originDir(f.origin), "key")) || fileExists(filepath.Join(a.store.originDir(f.origin), "device.json")) {
 		t.Fatal("the key is still on disk")
 	}
-	if !strings.Contains(a.out().String(), "stays valid until it is revoked in the Console") {
+	if !strings.Contains(oneLine(a.out().String()), "stays valid until it is revoked in the Console") {
 		t.Errorf("stdout = %q", a.out())
 	}
 }
@@ -169,7 +169,7 @@ func TestUninstallWarnsWhenOnlyTheDeviceKeyRemains(t *testing.T) {
 	if rc := a.runArgs("uninstall"); rc != 0 {
 		t.Fatalf("rc=%d stderr=%s", rc, a.stderr)
 	}
-	if out := a.out().String(); !strings.Contains(out, unconfirmedHint+" Revoke it in the Console: "+filepath.Base(dir)) {
+	if out := a.out().String(); !strings.Contains(oneLine(out), oneLine(unconfirmedHint+" Revoke it in the Console: "+filepath.Base(dir))) {
 		t.Errorf("uninstall did not warn about the remaining key:\n%s", out)
 	}
 	if f.isRevoked(d.DeviceID) || fileExists(filepath.Join(dir, "key")) {
@@ -197,7 +197,7 @@ func TestUninstallWarnsWhenDeviceRecordCannotIdentifyOrigin(t *testing.T) {
 			if rc := a.runArgs("uninstall"); rc != 0 {
 				t.Fatalf("rc=%d stderr=%s", rc, a.stderr)
 			}
-			if out := a.out().String(); !strings.Contains(out, unconfirmedHint+" Revoke it in the Console: "+filepath.Base(dir)) {
+			if out := a.out().String(); !strings.Contains(oneLine(out), oneLine(unconfirmedHint+" Revoke it in the Console: "+filepath.Base(dir))) {
 				t.Errorf("uninstall did not report the unidentifiable device:\n%s", out)
 			}
 		})

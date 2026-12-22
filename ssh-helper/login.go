@@ -33,7 +33,7 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	}
 	arg, err := oneOrigin(pos)
 	if err != nil || arg == "" {
-		return failf(exitUsage, "usage: af-ssh-helper login <origin> [--tenant <slug>]")
+		return a.usageError("login <origin> [--tenant <slug>]")
 	}
 	origin, err := normalizeOrigin(arg)
 	if err != nil {
@@ -93,9 +93,10 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	}
 	page := origin + "/ssh/login?" + q.Encode()
 	fp := fingerprintOf(sshKeyBlob("ssh-ed25519", pub))
-	fmt.Fprintf(a.stdout, "Opening your browser to approve this device on %s (key %s).\n", origin, fp)
+	intro := (&layout{}).line("Opening your browser to approve this device.")
+	intro.detail("Server: %s", origin).detail("Key:    %s", fp).gap().show(a.stdout)
 	if err := a.openBrowser(page); err != nil {
-		fmt.Fprintf(a.stdout, "Could not open a browser (%v).\n", err)
+		(&layout{}).say("Could not open a browser (%v).", err).show(a.stdout)
 	}
 	// Printed on success too: a started opener proves nothing (xdg-open exits 0 in a headless
 	// shell and shows nothing), and without the address the member only sees a silent wait.
@@ -103,18 +104,21 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	// output and can reach 127.0.0.1 here can send the first callback with a junk code and make
 	// this login fail. That is denial only (the exchange is signed by the private key, so no
 	// device can be registered or taken over), but the output is as sensitive as the page address.
-	fmt.Fprintf(a.stdout, "If no page appears, open this address in a browser on this computer, within a few minutes:\n%s\n", page)
+	how := &layout{}
 	if a.inRemoteShell() {
-		a.printRemoteShellHint(port)
+		remoteShellGuide(how, page, port)
+	} else {
+		how.say("If no page appears, open this address in a browser ON THIS COMPUTER:").alone(page)
+		how.say("The approval comes back to 127.0.0.1:%d on this computer.", port)
+		how.say("Press \"Allow\" only if you just ran this command.")
 	}
-	fmt.Fprintf(a.stdout, "It must be this computer: the approval comes back to 127.0.0.1:%d. In a remote shell, run login on the computer you sit at instead.\n", port)
-	fmt.Fprintln(a.stdout, "Press \"Allow\" only if you just ran this command. Waiting...")
+	how.line("Waiting for approval...").show(a.stdout)
 
 	var code string
 	select {
 	case code = <-codes:
 	case <-ctx.Done():
-		return failf(exitFailed, "timed out waiting for the approval; run login again")
+		return a.failThen(exitFailed, "timed out waiting for the approval.", "Run login again:", loginArgs(origin, tenant)...)
 	}
 	// Let the browser's answer finish before the listener goes away.
 	shut, stop := context.WithTimeout(context.Background(), 3*time.Second)
@@ -140,7 +144,10 @@ func (a *app) loginChecks(ctx context.Context, origin, tenant, epoch string) err
 	switch {
 	case len(devs) == 0:
 	case tenant == "":
-		return failf(exitFailed, "already signed in to %s; run: af-ssh-helper logout %s (or logout --local) first\nTo add another tenant, name it: af-ssh-helper login %s --tenant <slug>", origin, origin, origin)
+		l := (&layout{}).line("already signed in to " + origin + ".").gap()
+		l.say("Sign out first (add --local if the server no longer accepts the device):").alone(a.command("logout", origin))
+		l.say("Or, to add another tenant, name it:").alone(a.command("login", origin, "--tenant", "<slug>"))
+		return &exitError{code: exitFailed, msg: l.String()}
 	default:
 		var cs []candidate
 		for _, v := range devs {
@@ -151,11 +158,13 @@ func (a *app) loginChecks(ctx context.Context, origin, tenant, epoch string) err
 			return err
 		}
 		if older {
-			return failf(exitFailed, "already signed in to %s; run: af-ssh-helper logout %s (or logout --local) first\nThis Agent Fleet does not support --tenant", origin, origin)
+			return a.failThen(exitFailed, "already signed in to "+origin+".\nThis Agent Fleet does not support --tenant.",
+				"Sign out first (add --local if the server no longer accepts the device):", "logout", origin)
 		}
 		set = a.store.inspectOrigin(origin)
 		if v := set.bySlug(tenant); v != nil {
-			return failf(exitFailed, "already signed in to %s as tenant %s; run: af-ssh-helper logout %s --tenant %s first", origin, tenant, origin, tenant)
+			return a.failThen(exitFailed, "already signed in to "+origin+" as tenant "+tenant+".",
+				"Sign out of it first:", "logout", origin, "--tenant", tenant)
 		}
 	}
 	// A login that is running now would register a device of its own.
@@ -170,8 +179,23 @@ func (a *app) loginChecks(ctx context.Context, origin, tenant, epoch string) err
 	return nil
 }
 
+// loginArgs is the login command of this attempt.
+func loginArgs(origin, tenant string) []string {
+	if tenant == "" {
+		return []string{"login", origin}
+	}
+	return []string{"login", origin, "--tenant", tenant}
+}
+
+// The exchange's refusals that another login fixes; registerDevice adds the command, which needs
+// the tenant.
+var (
+	errApprovalRefused  = failf(exitRefused, "the approval was not accepted (it lives 30 seconds and works once).")
+	errSigninUnaccepted = failf(exitRefused, "sign-in: the server does not accept this device (revoked, expired, or the clock is far off).")
+)
+
 // errStoreReset is what a login ends with when the store's epoch is not the one it started under.
-var errStoreReset = failf(exitFailed, "the helper's files were reset while the approval was open (uninstall); nothing was registered. Run login again")
+var errStoreReset = failf(exitFailed, "the helper's files were reset while the approval was open (uninstall); nothing was registered.")
 
 // registerDevice is the sequence after the approval, under the locks (steps a to f of the
 // addendum). The key has been in memory since the start.
@@ -196,7 +220,7 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 	ls.add(rel)
 	// The epoch is compared first, before anything is read or written.
 	if cur, err := a.store.readEpoch(); err != nil || cur != epoch {
-		return errStoreReset
+		return a.then(errStoreReset, "Run login again:", loginArgs(origin, tenant)...)
 	}
 	set := a.store.inspectOrigin(origin)
 	if set.claimErr != nil {
@@ -209,13 +233,21 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 	}
 	switch {
 	case tenant != "" && set.bySlug(tenant) != nil:
-		return failf(exitFailed, "already signed in to %s as tenant %s; nothing was registered. Run logout first", origin, tenant)
+		return a.failThen(exitFailed, "already signed in to "+origin+" as tenant "+tenant+"; nothing was registered.",
+			"Sign out of it first:", "logout", origin, "--tenant", tenant)
 	case tenant == "" && len(set.devices()) > 0:
-		return failf(exitFailed, "another sign-in to %s finished while the approval was open; nothing was registered. Run: af-ssh-helper login %s --tenant <slug>", origin, origin)
+		return a.failThen(exitFailed, "another sign-in to "+origin+" finished while the approval was open; nothing was registered.",
+			"To sign in for another tenant as well, name it:", "login", origin, "--tenant", "<slug>")
 	}
 
 	// b. The exchange, under those locks. No key and no record of the new device are on disk yet.
 	ans, err := a.exchange(ctx, origin, code, pub, priv)
+	if err == errApprovalRefused {
+		return a.then(err, "Run login again:", loginArgs(origin, tenant)...)
+	}
+	if err == errSigninUnaccepted {
+		return a.then(err, "Check this computer's clock, then run login again:", loginArgs(origin, tenant)...)
+	}
 	if err != nil {
 		return err
 	}
@@ -236,7 +268,8 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 	}
 	switch {
 	case lab == nil && tenant != "":
-		return fail(failf(exitFailed, "this Agent Fleet does not name the tenant of a device, so --tenant cannot be honoured; the new device was removed. Update the server or sign in without --tenant"))
+		return fail(a.failThen(exitFailed, "this Agent Fleet does not name the tenant of a device, so --tenant cannot be honoured; the new device was removed.",
+			"Update the server, or sign in without --tenant:", "login", origin))
 	case lab != nil && tenant != "" && lab.tenant != tenant:
 		return fail(failf(exitFailed, "the approval was for tenant %s, not %s; the new device was removed", lab.tenant, tenant))
 	case lab != nil && set.byMembership(lab.membership) != nil:
@@ -286,7 +319,8 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 		}
 		if again.sd.dir != pl.sd.dir || again.alias != pl.alias {
 			kh2()
-			return fail(failf(exitFailed, "the helper's files changed while the device was being placed; the new device was removed. Run login again"))
+			return fail(a.failThen(exitFailed, "the helper's files changed while the device was being placed; the new device was removed.",
+				"Run login again:", loginArgs(origin, tenant)...))
 		}
 		pl, kh = again, kh2
 	}
@@ -300,10 +334,11 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 	if err := a.writeDevice(&set, pl, d, priv, lab); err != nil {
 		return fail(failf(exitFailed, "cannot store the device key: %v", err))
 	}
-	fmt.Fprintf(a.stdout, "Signed in: device %q (%s).\n", d.Name, d.Fingerprint)
+	done := (&layout{}).gap().line("OK  Signed in").detail("Device: %s (%s)", d.Name, d.Fingerprint)
 	if lab != nil {
-		fmt.Fprintf(a.stdout, "Tenant: %s\n", lab.tenant)
+		done.detail("Tenant: %s", lab.tenant)
 	}
+	done.show(a.stdout)
 	ownerOK := !pl.ownerPending
 	ls.release()
 	d.dir = pl.sd.dir
@@ -379,7 +414,8 @@ func (a *app) placeDevice(ctx context.Context, set *originSet, origin string, la
 		ans, err := a.fetchHostKey(ctx, d, priv)
 		switch {
 		case err != nil || ans.state != "trusted":
-			return placement{}, failf(exitFailed, "cannot tell whether the key pinned for %s is this tenant's (the server gave no host key); nothing is guessed, and the new device was removed. Run login again when the Workspace has started", origin)
+			return placement{}, a.failThen(exitFailed, "cannot tell whether the key pinned for "+origin+" is this tenant's (the server gave no host key); nothing is guessed, and the new device was removed.",
+				"Run login again when the Workspace has started:", loginArgs(origin, lab.tenant)...)
 		case ans.key == pinKey:
 			pl := toPrimary(placement{})
 			pl.owner = true
@@ -474,10 +510,10 @@ func (a *app) compensate(d device, priv ed25519.PrivateKey) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := a.revokeWithKey(ctx, d, priv); err == nil {
-		fmt.Fprintf(a.stdout, "The device that was just registered was revoked again.\n")
+		(&layout{}).say("The device that was just registered was revoked again.").show(a.stdout)
 		return
 	}
-	fmt.Fprintf(a.stdout, "The device %q (%s) was registered but could not be stored, and revoking it was not confirmed. Revoke it in the Console (Devices); an unused device expires in 30 days.\n", d.Name, d.Fingerprint)
+	(&layout{}).say("The device %q (%s) was registered but could not be stored, and revoking it was not confirmed. Revoke it in the Console (Devices); an unused device expires in 30 days.", d.Name, d.Fingerprint).show(a.stdout)
 }
 
 // inRemoteShell reports whether this process was started from an SSH session: sshd sets
@@ -492,17 +528,20 @@ func (a *app) inRemoteShell() bool {
 	return getenv("SSH_CONNECTION") != "" || getenv("SSH_TTY") != ""
 }
 
-// printRemoteShellHint says what a member in a remote shell cannot guess from the browser's
-// "Unable to connect": the approval returns to 127.0.0.1 of this machine, and the one supported
-// way to complete it from another computer is a tunnel to that port. The member's login name and
-// the name they use for this host are not known here, hence the placeholders. The tunnel must
-// listen on the member's own loopback only: the bind address is written out because a bare
-// -L follows GatewayPorts, and a GatewayPorts yes in the member's ssh_config would open the
-// callback port to the network. The guide says so too.
-func (a *app) printRemoteShellHint(port int) {
-	fmt.Fprintf(a.stdout, "This looks like a remote shell (SSH_CONNECTION or SSH_TTY is set). The approval comes back to 127.0.0.1:%d on THIS machine, so a browser on another computer cannot finish it unless that port is forwarded.\n", port)
-	fmt.Fprintf(a.stdout, "From your own computer, run: ssh -L 127.0.0.1:%d:127.0.0.1:%d <user>@<this host>\n", port, port)
-	fmt.Fprintln(a.stdout, "Then open the address above in the browser on your own computer and press \"Allow\". End that tunnel afterwards, and never add -g to it. Use this only on a machine that nobody else logs in to.")
+// remoteShellGuide says what a member in a remote shell cannot guess from the browser's "Unable to
+// connect": the approval returns to 127.0.0.1 of this machine, and the one supported way to
+// complete it from another computer is a tunnel to that port. The member's login name and the name
+// they use for this host are not known here, hence the placeholders. The tunnel must listen on the
+// member's own loopback only: the bind address is written out because a bare -L follows
+// GatewayPorts, and a GatewayPorts yes in the member's ssh_config would open the callback port to
+// the network. The guide says so too.
+func remoteShellGuide(l *layout, page string, port int) {
+	l.say("This looks like a remote shell (SSH_CONNECTION or SSH_TTY is set). The approval comes back to 127.0.0.1:%d on THIS machine, so a browser on another computer cannot finish it by itself.", port).gap()
+	l.say("The simplest way is to run login on the computer you sit at instead. If you cannot, and nobody else logs in to this machine, forward the port:").gap()
+	l.say("1. On your own computer, run this, keeping the 127.0.0.1: in front:")
+	l.alone(fmt.Sprintf("ssh -L 127.0.0.1:%d:127.0.0.1:%d <user>@<this host>", port, port))
+	l.say("2. Open this address in the browser on your own computer:").alone(page)
+	l.say("3. Press \"Allow\" there only if you just ran this command. Then end that tunnel, and never add -g to it.").gap()
 }
 
 // afterLogin pins the host key when the server already knows it and nothing is pinned, and prints
@@ -521,41 +560,44 @@ func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey,
 	if err == nil && ans.state == "trusted" && ownerOK {
 		switch perr := a.pinFirst(d, sd, ans.key, epoch, before); {
 		case perr == nil:
-			fmt.Fprintf(a.stdout, "Pinned the Workspace's host key %s.\n", ans.fingerprint)
+			(&layout{}).detail("Host key pinned: %s", ans.fingerprint).show(a.stdout)
 			pinned = true
 		case errors.Is(perr, errAlreadyPinned):
 			pinned = true
 		case errors.Is(perr, errStoreMoved):
-			fmt.Fprintln(a.stdout, "The helper's files changed while the host key was being fetched; nothing was pinned.")
+			(&layout{}).gap().say("The helper's files changed while the host key was being fetched; nothing was pinned.").show(a.stdout)
 		}
 	}
 	// An answer for another membership than the device's own is not "not ready": the device is
 	// registered and kept, nothing is pinned, and login ends 1 with the reason.
 	if errors.Is(err, errBindingMismatch) {
-		fmt.Fprintf(a.stdout, "The device is registered, but no host key was pinned: %s.\n", errBindingMismatch.Error())
+		(&layout{}).gap().say("The device is registered, but no host key was pinned: %s.", errBindingMismatch.Error()).show(a.stdout)
 		return errBindingMismatch
 	}
 	// The sign-in itself worked, so login still ends 0; only the reason it did not pin is added.
 	var ee *exitError
 	if errors.As(err, &ee) && (ee.code == exitNotReady || errors.Is(err, errHostKeyInterrupted)) {
-		fmt.Fprintln(a.stdout, ee.msg)
+		// The reason alone: the command it carries is in the steps below.
+		reason, _, _ := strings.Cut(ee.msg, "\n")
+		(&layout{}).gap().say("%s", reason).show(a.stdout)
 	}
-	sel := a.selectorFor(d)
-	if !ownerOK {
-		fmt.Fprintf(a.stdout, "Next: the key pinned for %s has no owner yet; run: af-ssh-helper trust %s%s\n", d.Origin, d.Origin, sel)
-	} else if !pinned {
-		fmt.Fprintf(a.stdout, "Next: start your Workspace once if it has never run, then run: af-ssh-helper trust %s%s\n", d.Origin, sel)
+	trust := a.command(deviceArgs("trust", d)...)
+	config := a.command(deviceArgs("config", d, "--write")...)
+	next := (&layout{}).gap()
+	switch {
+	case !ownerOK:
+		next.line("Next:").gap()
+		next.say("1. Record this device as the owner of the key pinned for %s:", d.Origin).alone(trust)
+		next.say("2. Add it to OpenSSH:").alone(config)
+	case !pinned:
+		next.line("Next:").gap()
+		next.say("1. Start your Workspace once if it has never run, then pin its host key:").alone(trust)
+		next.say("2. Add it to OpenSSH:").alone(config)
+	default:
+		next.line("Next: add it to OpenSSH").alone(config)
 	}
-	fmt.Fprintf(a.stdout, "Then add it to OpenSSH: af-ssh-helper config %s%s --write\n", d.Origin, sel)
+	next.show(a.stdout)
 	return nil
-}
-
-// selectorFor is " --tenant <slug>" for a labelled device, and nothing for one made by 0.1.x.
-func (a *app) selectorFor(d device) string {
-	if d.Membership == "" {
-		return ""
-	}
-	return " --tenant " + d.Slot
 }
 
 // errStoreMoved: the files a pin depends on are not what they were when the key was fetched.
@@ -619,7 +661,10 @@ func (a *app) exchange(ctx context.Context, origin, code string, pub ed25519.Pub
 	if res.status != http.StatusOK {
 		switch res.code() {
 		case "invalid_code", "invalid_request":
-			return exchangeAnswer{}, failf(exitRefused, "the approval was not accepted (it lives 30 seconds and works once); run login again")
+			return exchangeAnswer{}, errApprovalRefused
+		}
+		if res.status == http.StatusUnauthorized {
+			return exchangeAnswer{}, errSigninUnaccepted
 		}
 		return exchangeAnswer{}, explainRefusal("sign-in", res)
 	}

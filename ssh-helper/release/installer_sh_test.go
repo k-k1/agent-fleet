@@ -122,12 +122,15 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 	}
 	// Off the PATH the member can go on in this very shell: the line to put the directory on the
 	// PATH for it, and a next step that names the file in full.
-	for _, want := range []string{"For this shell only:", `export PATH='` + r.dir + `':"$PATH"`, `Next: '` + r.dir + `/af-ssh-helper' login <URL of your Agent Fleet>`} {
+	for _, want := range []string{
+		"For this shell only:\n\n  export PATH='" + r.dir + `':"$PATH"` + "\n\n",
+		"\nNext: sign in this computer\n\n  '" + r.dir + "/af-ssh-helper' login <URL of your Agent Fleet>\n\n",
+	} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("output lacks %q:\n%s", want, r.out)
 		}
 	}
-	if strings.Contains(r.out, "Next: af-ssh-helper login") {
+	if strings.Contains(r.out, "  af-ssh-helper login") {
 		t.Errorf("the next step does not work off the PATH:\n%s", r.out)
 	}
 	if es, _ := os.ReadDir(r.dir); len(es) != 1 {
@@ -150,7 +153,7 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 	if strings.Contains(r2.out, "is not on your PATH") {
 		t.Error("PATH hint printed although the directory is on PATH")
 	}
-	if !strings.Contains(r2.out, "Next: af-ssh-helper login <URL of your Agent Fleet>") || strings.Contains(r2.out, `" login`) {
+	if !strings.Contains(r2.out, "\nNext: sign in this computer\n\n  af-ssh-helper login <URL of your Agent Fleet>\n\n") || strings.Contains(r2.out, `" login`) {
 		t.Errorf("the plain next step is gone although the directory is on PATH:\n%s", r2.out)
 	}
 }
@@ -607,7 +610,7 @@ func TestInstallShPathLinesSurviveAHostileDirectoryName(t *testing.T) {
 			// A name can hold a newline, so the lines are cut out by their markers.
 			_, rest, ok := strings.Cut(r.out, "  export PATH=")
 			export, _, ok2 := strings.Cut(rest, ":\"$PATH\"")
-			_, nextRest, ok3 := strings.Cut(r.out, "Next: ")
+			_, nextRest, ok3 := strings.Cut(r.out, "Next: sign in this computer\n\n  ")
 			next, _, ok4 := strings.Cut(nextRest, " login <URL of your Agent Fleet>")
 			if !ok || !ok2 || !ok3 || !ok4 {
 				t.Fatalf("no export line or Next line:\n%s", r.out)

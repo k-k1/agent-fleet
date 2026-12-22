@@ -58,7 +58,7 @@ func TestLoginPinsTheHostKeyOnlyWhenNothingIsPinned(t *testing.T) {
 	if !has || got != f.hostKey {
 		t.Fatalf("pinned = %q (%v), want the server's key", got, has)
 	}
-	if !strings.Contains(out.String(), "Pinned") {
+	if !strings.Contains(out.String(), "Host key pinned: SHA256:") {
 		t.Errorf("stdout:\n%s", out)
 	}
 
@@ -238,7 +238,7 @@ func TestLoginPrintsTheAddressWhenTheOpenerSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"on this computer", "127.0.0.1:" + cb.Port(), "remote shell"} {
+	for _, want := range []string{"ON THIS COMPUTER", "127.0.0.1:" + cb.Port()} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -248,7 +248,7 @@ func TestLoginPrintsTheAddressWhenTheOpenerSucceeds(t *testing.T) {
 	}
 	// The address comes after the "Opening" line and before the wait.
 	o := out.String()
-	i, j, k := strings.Index(o, "Opening your browser"), strings.Index(o, page), strings.Index(o, "Waiting...")
+	i, j, k := strings.Index(o, "Opening your browser"), strings.Index(o, page), strings.Index(o, "Waiting for approval...")
 	if i < 0 || j < i || k < j {
 		t.Errorf("order is wrong (opening %d, address %d, waiting %d):\n%s", i, j, k, o)
 	}
@@ -291,19 +291,23 @@ func TestLoginInARemoteShellPrintsTheTunnelCommand(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			out, port := loginHintOutput(t, env)
 			tunnel := "ssh -L 127.0.0.1:" + port + ":127.0.0.1:" + port + " <user>@<this host>"
-			for _, want := range []string{"This looks like a remote shell", "127.0.0.1:" + port + " on THIS machine", tunnel, "never add -g", "nobody else logs in to"} {
-				if !strings.Contains(out, want) {
+			if !strings.Contains(out, "\n\n  "+tunnel+"\n\n") {
+				t.Errorf("the tunnel command is not alone on its line:\n%s", out)
+			}
+			for _, want := range []string{"This looks like a remote shell", "127.0.0.1:" + port + " on THIS machine", "keeping the 127.0.0.1: in front", "never add -g", "end that tunnel", "nobody else logs in to this machine", "only if you just ran this command"} {
+				if !strings.Contains(oneLine(out), want) {
 					t.Errorf("output lacks %q:\n%s", want, out)
 				}
 			}
-			// The hint comes right after the address, before the wait, and the old lines stay.
-			i, j, k := strings.Index(out, "/ssh/login?"), strings.Index(out, "This looks like a remote shell"), strings.Index(out, "Waiting...")
+			// One piece of guidance: the tunnel, then the address, then the wait. The address is not
+			// also offered for "this computer".
+			i, j, k := strings.Index(out, tunnel), strings.Index(out, "/ssh/login?"), strings.Index(out, "Waiting for approval...")
 			if i < 0 || j < i || k < j {
-				t.Errorf("order is wrong (address %d, hint %d, waiting %d):\n%s", i, j, k, out)
+				t.Errorf("order is wrong (tunnel %d, address %d, waiting %d):\n%s", i, j, k, out)
 			}
-			for _, old := range []string{"It must be this computer: the approval comes back to 127.0.0.1:" + port, "Press \"Allow\" only if you just ran this command."} {
-				if !strings.Contains(out, old) {
-					t.Errorf("the existing line %q is gone:\n%s", old, out)
+			for _, banned := range []string{"ON THIS COMPUTER", "If no page appears"} {
+				if strings.Contains(out, banned) {
+					t.Errorf("output also says %q, which a remote shell contradicts:\n%s", banned, out)
 				}
 			}
 		})
@@ -323,8 +327,8 @@ func TestLoginOutsideARemoteShellPrintsNoTunnelHint(t *testing.T) {
 					t.Errorf("output has %q outside a remote shell:\n%s", banned, out)
 				}
 			}
-			if !strings.Contains(out, "It must be this computer") {
-				t.Errorf("the existing line is gone:\n%s", out)
+			if !strings.Contains(out, "ON THIS COMPUTER") || !strings.Contains(out, "approval comes back to 127.0.0.1:") {
+				t.Errorf("where to open the address is gone:\n%s", out)
 			}
 		})
 	}
@@ -340,7 +344,7 @@ func TestLoginPrintsTheAddressOnceInANormalRun(t *testing.T) {
 	if n := strings.Count(out.String(), f.origin+"/ssh/login?"); n != 1 {
 		t.Fatalf("the sign-in address was printed %d times, want once:\n%s", n, out)
 	}
-	if !strings.Contains(out.String(), "Signed in: device") {
+	if !strings.Contains(out.String(), "OK  Signed in\n  Device: ") {
 		t.Fatalf("no sign-in line:\n%s", out)
 	}
 }

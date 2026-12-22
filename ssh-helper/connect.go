@@ -29,12 +29,17 @@ var writeWait = 30 * time.Second
 
 var errDeviceRevoked = errors.New("device revoked")
 
-func deviceRevokedError(d device) error {
-	sel := ""
-	if d.Membership != "" {
-		sel = " --tenant " + d.Slot
+func (a *app) deviceRevokedError(d device) error {
+	return a.signInAgain(exitRefused, "this device was revoked.", "", d, "--local")
+}
+
+// notUsedError is why a stored device is not used, with the command that fixes it when there is one.
+func (a *app) notUsedError(v *view) error {
+	err := failf(exitNotReady, "this device is not used: %s", v.problem)
+	if v.fix == nil {
+		return err
 	}
-	return failf(exitRefused, "this device was revoked. Run af-ssh-helper logout --local %s%s, then af-ssh-helper login %s%s", d.Origin, sel, d.Origin, sel)
+	return a.then(err, "To fix it, run:", v.fix...)
 }
 
 // cmdConnect is the OpenSSH ProxyCommand. It never writes known_hosts: a connection that could
@@ -50,7 +55,7 @@ func (a *app) cmdConnect(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return failf(exitUsage, "usage: af-ssh-helper connect <origin> [--tenant <slug> --membership <id>]")
+		return a.usageError("connect <origin> [--tenant <slug> --membership <id>]")
 	}
 	origin, err := normalizeOrigin(pos[0])
 	if err != nil {
@@ -66,7 +71,7 @@ func (a *app) cmdConnect(ctx context.Context, args []string) error {
 	if _, has, err := a.store.pinned(d.Alias); err != nil {
 		return failf(exitNotReady, "cannot read the helper's known_hosts: %v", err)
 	} else if !has {
-		return failf(exitNotReady, "no host key is pinned for %s; run: af-ssh-helper trust %s%s", origin, origin, a.selectorFor(d))
+		return a.failThen(exitNotReady, "no host key is pinned for "+origin+".", "Pin it, then connect again:", deviceArgs("trust", d)...)
 	}
 	conn, err := a.dialStream(ctx, d, key)
 	if err != nil {
@@ -80,7 +85,7 @@ func (a *app) cmdConnect(ctx context.Context, args []string) error {
 	select {
 	case err := <-done:
 		if errors.Is(err, errDeviceRevoked) {
-			return deviceRevokedError(d)
+			return a.deviceRevokedError(d)
 		}
 		if err != nil {
 			return failf(exitFailed, "%v", err)
@@ -129,7 +134,7 @@ func (a *app) dialStream(ctx context.Context, d device, key ed25519.PrivateKey) 
 		}
 		res := &apiResult{status: resp.StatusCode, body: body, header: resp.Header}
 		if res.status == http.StatusUnauthorized && res.code() == deviceRevokedCode {
-			return nil, deviceRevokedError(d)
+			return nil, a.deviceRevokedError(d)
 		}
 		if off, ok := a.clockFix(resp.StatusCode, resp.Header); ok && attempt == 0 {
 			a.clockOffset = off
@@ -141,7 +146,7 @@ func (a *app) dialStream(ctx context.Context, d device, key ed25519.PrivateKey) 
 		case res.code() == "host_key_changed":
 			return nil, failf(exitRefused, "the Workspace's host key changed and is held; an administrator has to approve it in the Console")
 		}
-		return nil, explainRefusal("connect", res)
+		return nil, a.deviceRefusal("connect", res, d)
 	}
 }
 
@@ -258,7 +263,8 @@ func (a *app) connectDevice(origin, tenant, membership string) (device, ed25519.
 	case membership != "":
 		v = set.byMembership(membership)
 		if v != nil && tenant != "" && v.rec.Slot != tenant && v.rec.Tenant != tenant {
-			return device{}, nil, failf(exitNotReady, "the ssh config names tenant %s for this device, but this computer knows it as %s; run: af-ssh-helper config %s --tenant %s --write", tenant, v.rec.Slot, origin, v.rec.Slot)
+			return device{}, nil, a.failThen(exitNotReady, "the ssh config names tenant "+tenant+" for this device, but this computer knows it as "+v.rec.Slot+".",
+				"Rewrite the ssh config block:", "config", origin, "--tenant", v.rec.Slot, "--write")
 		}
 	case tenant != "":
 		v = set.bySlug(tenant)
@@ -268,17 +274,13 @@ func (a *app) connectDevice(origin, tenant, membership string) (device, ed25519.
 		}
 	}
 	if v == nil || !v.hasRecord() && v.recErr == nil {
-		name := ""
-		if tenant != "" {
-			name = " --tenant " + tenant
-		}
-		return device{}, nil, failf(exitNotReady, "not signed in to %s%s; run: af-ssh-helper login %s%s", origin, name, origin, name)
+		return device{}, nil, a.notSignedIn(origin, tenant)
 	}
 	if v.recErr != nil {
 		return device{}, nil, failf(exitNotReady, "%v", v.recErr)
 	}
 	if !v.usable {
-		return device{}, nil, failf(exitNotReady, "this device is not used: %s", v.problem)
+		return device{}, nil, a.notUsedError(v)
 	}
 	key, err := a.store.loadKey(v.rec)
 	if err != nil {

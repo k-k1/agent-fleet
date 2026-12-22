@@ -434,8 +434,10 @@ Add the install directory to the user PATH.
             if ($onUserPath) {
                 Write-Step "$dir is on your user PATH, but this PowerShell window was opened before that and does not have it."
                 Write-Step 'For this window only:'
+                Write-Step ''
                 Write-Step "  `$env:Path += ';$quotedDir'"
-                Write-Step '(or open a new window)'
+                Write-Step ''
+                Write-Step 'Or open a new window.'
             }
             elseif ($AddToPath -or $env:AF_SSH_HELPER_ADD_TO_PATH -eq '1') {
                 [Environment]::SetEnvironmentVariable('Path', (($userPath, $dir | Where-Object { $_ }) -join ';'), 'User')
@@ -447,23 +449,41 @@ Add the install directory to the user PATH.
                 # cannot be passed under `irm | iex`, so the hint names the variable that can.
                 Write-Step "$dir is not on your PATH."
                 Write-Step 'For this PowerShell window only:'
+                Write-Step ''
                 Write-Step "  `$env:Path += ';$quotedDir'"
+                Write-Step ''
                 Write-Step 'To add it for your user for good (then open a new window):'
+                Write-Step ''
                 Write-Step "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$quotedDir', 'User')"
-                Write-Step "(or run the installer again with AF_SSH_HELPER_ADD_TO_PATH=1 set: `$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm $channel/install.ps1 | iex)"
+                Write-Step ''
+                Write-Step 'Or run the installer again with AF_SSH_HELPER_ADD_TO_PATH=1 set:'
+                Write-Step ''
+                Write-Step "  `$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm $channel/install.ps1 | iex"
             }
         }
+        # A command is alone on its line, between blank lines, so it can be selected and pasted.
         Write-Step ''
-        if ($onPath) {
-            Write-Step 'Next: af-ssh-helper login <URL of your Agent Fleet>'
-        }
-        elseif ($added) {
+        if ($added) {
             # The user PATH was written, but this window keeps the PATH it started with.
-            Write-Step 'Next: in a new PowerShell window (this one does not have the PATH change yet), run: af-ssh-helper login <URL of your Agent Fleet>'
-            Write-Step "Or in this window: & '$quotedTarget' login <URL of your Agent Fleet>"
+            Write-Step 'Next: sign in this computer, in a new PowerShell window (this one does'
+            Write-Step 'not have the PATH change yet)'
         }
         else {
-            Write-Step "Next: & '$quotedTarget' login <URL of your Agent Fleet>"
+            Write-Step 'Next: sign in this computer'
+        }
+        Write-Step ''
+        if ($onPath -or $added) {
+            Write-Step '  af-ssh-helper login <URL of your Agent Fleet>'
+        }
+        else {
+            Write-Step "  & '$quotedTarget' login <URL of your Agent Fleet>"
+        }
+        Write-Step ''
+        if ($added) {
+            Write-Step 'Or in this window:'
+            Write-Step ''
+            Write-Step "  & '$quotedTarget' login <URL of your Agent Fleet>"
+            Write-Step ''
         }
         $state.Installed = $true
     }
