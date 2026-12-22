@@ -88,9 +88,7 @@ func deleteConversationOffline(ses string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), offlineDeleteTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, spec.Bin, "session", "delete", ses, "--standalone")
-	// The environment of a session's private server without its route: a delete calls no model.
-	cmd.Env = withoutEnv(os.Environ(), append([]string{"AF_SESSION_SID", "AF_SESSION_NAME", "AF_WORK_DIR",
-		sharedServeEnv, "OPENCODE_SERVER_USERNAME", "OPENCODE_SERVER_PASSWORD"}, routeServeSecretEnv()...)...)
+	cmd.Env = offlineDeleteEnv(os.Environ())
 	cmd.Dir = paths.HomeDir()
 	// A group of its own, so a timeout ends whatever the CLI started too.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -101,7 +99,15 @@ func deleteConversationOffline(ses string) error {
 		return nil
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("opencode session delete did not finish within %v", offlineDeleteTimeout)
+		return fmt.Errorf("opencode session delete did not finish within %v%s", offlineDeleteTimeout, firstLine(string(out)))
 	}
 	return fmt.Errorf("opencode session delete: %w%s", err, firstLine(string(out)))
+}
+
+// offlineDeleteEnv is the environment of a session's private server without its route, which a
+// delete does not need: it calls no model.
+func offlineDeleteEnv(base []string) []string {
+	drop := append([]string{"AF_SESSION_SID", "AF_SESSION_NAME", "AF_WORK_DIR", sharedServeEnv,
+		"OPENCODE_SERVER_USERNAME", "OPENCODE_SERVER_PASSWORD"}, routeUnset...)
+	return withoutEnv(base, append(drop, routeServeSecretEnv()...)...)
 }

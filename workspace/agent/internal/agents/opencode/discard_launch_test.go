@@ -185,9 +185,13 @@ func TestDiscardUnpublishedLaunchDeletesARoutedConversationWithoutItsServer(t *t
 	d := newSharedDaemon(t)
 	log := discardCLI(t, "")
 	m, sid, claim := routedSlot(t, "discrouted", "ses_routed")
-	t.Setenv("AF_SESSION_NAME", "someone-else")
-	t.Setenv("AF_ROUTE_ISSUE_TOKEN", "issue-token")
-	t.Setenv("OPENCODE_SERVER_PASSWORD", "other-password")
+	dropped := []string{"AF_SESSION_SID", "AF_SESSION_NAME", "AF_WORK_DIR", sharedServeEnv,
+		"OPENCODE_SERVER_USERNAME", "OPENCODE_SERVER_PASSWORD", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",
+		"OPENCODE_CLI_CONFIG_CONTENT", opencodeKeyEnv, EngineProviderKeyEnv, "AF_ROUTE_ISSUE_TOKEN",
+		"AF_ENGINE_ISSUE_TOKEN"}
+	for _, name := range dropped {
+		t.Setenv(name, "must-not-pass")
+	}
 	t.Setenv("AF_TEST_KEPT", "kept")
 
 	if err := (agentImpl{}).DiscardUnpublishedLaunch(m); err != nil {
@@ -201,16 +205,21 @@ func TestDiscardUnpublishedLaunchDeletesARoutedConversationWithoutItsServer(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(env), "AF_TEST_KEPT=kept") {
+	got := map[string]string{}
+	for _, line := range strings.Split(string(env), "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		got[k] = v
+	}
+	if got["AF_TEST_KEPT"] != "kept" {
 		t.Error("the Agent's environment was not passed on")
 	}
-	for _, name := range []string{"AF_SESSION_NAME=", "AF_ROUTE_ISSUE_TOKEN=", "OPENCODE_SERVER_PASSWORD="} {
-		if strings.Contains(string(env), "\n"+name) {
+	for _, name := range dropped {
+		if _, ok := got[name]; ok {
 			t.Errorf("the CLI inherited %s", name)
 		}
 	}
-	if got := d.callsMatching("DELETE"); len(got) != 0 {
-		t.Errorf("the shared serve was asked: %v", got)
+	if calls := d.callsMatching("DELETE"); len(calls) != 0 {
+		t.Errorf("the shared serve was asked: %v", calls)
 	}
 	if got := sids.Read(sid); got != "" {
 		t.Errorf("the pointer stayed: %q", got)
@@ -233,18 +242,25 @@ func TestDiscardUnpublishedLaunchToleratesAGoneRoutedConversation(t *testing.T) 
 }
 
 func TestDiscardUnpublishedLaunchKeepsTheRoutedPointerWhenTheCLIFails(t *testing.T) {
-	newSharedDaemon(t)
-	discardCLI(t, `echo "database is locked" >&2; exit 2`)
-	m, sid, claim := routedSlot(t, "discroutedfail", "ses_routed")
-	err := (agentImpl{}).DiscardUnpublishedLaunch(m)
-	if err == nil || !strings.Contains(err.Error(), "database is locked") {
-		t.Fatalf("err = %v, want the CLI's reason", err)
-	}
-	if got := sids.Read(sid); got != "ses_routed" {
-		t.Errorf("the pointer = %q, want it kept", got)
-	}
-	if _, err := os.Stat(claim); err != nil {
-		t.Errorf("the claim record went: %v", err)
+	for name, tc := range map[string]struct{ body, reason string }{
+		"failure":                      {`echo "database is locked" >&2; exit 2`, "database is locked"},
+		"another conversation is gone": {`echo "Session not found: ses_other"; exit 1`, "ses_other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			newSharedDaemon(t)
+			discardCLI(t, tc.body)
+			m, sid, claim := routedSlot(t, "discroutedfail", "ses_routed")
+			err := (agentImpl{}).DiscardUnpublishedLaunch(m)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("err = %v, want the CLI's reason", err)
+			}
+			if got := sids.Read(sid); got != "ses_routed" {
+				t.Errorf("the pointer = %q, want it kept", got)
+			}
+			if _, err := os.Stat(claim); err != nil {
+				t.Errorf("the claim record went: %v", err)
+			}
+		})
 	}
 }
 
