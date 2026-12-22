@@ -163,7 +163,9 @@ commonly after 60 to 90 minutes, or until Graph refuses it.
   the other kinds are not measured. A CLI that stops waiting without cancelling leaves the card open, and the
   member can still approve it until its time ends.
 - **What is shown is what is sent.** The card shows the text as inert text, with hidden and direction-changing
-  characters made visible. It is sent as plain text, without mentions or attachments.
+  characters made visible. It is sent as that text, without mentions or attachments: as escaped
+  HTML, because Teams joins the lines of a message sent as `text` (seen 2026-12-23). Only line breaks, spaces and
+  links on the web addresses in it are added.
 
 ### 6. The audit names the act, not the text
 

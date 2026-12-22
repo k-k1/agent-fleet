@@ -135,8 +135,8 @@ func TestAnApprovedPostIsSentAsShown(t *testing.T) {
 	if c := p.cards[1]; c.RootID != "100" || c.RootFrom != "Alice" || c.RootText != "Deploy now?" {
 		t.Errorf("reply card %+v", c)
 	}
-	if got := strings.Join(p.sent, "\n"); got != testMessages+` {"subject":"Nightly","body":{"contentType":"text","content":"All good \u003cat\u003ex\u003c/at\u003e"}}`+"\n"+
-		testMessages+`/100/replies {"body":{"contentType":"text","content":"Done"}}` {
+	if got := strings.Join(p.sent, "\n"); got != testMessages+` {"subject":"Nightly","body":{"contentType":"html","content":"All good \u0026lt;at\u0026gt;x\u0026lt;/at\u0026gt;"}}`+"\n"+
+		testMessages+`/100/replies {"body":{"contentType":"html","content":"Done"}}` {
 		t.Errorf("sent %s", got)
 	}
 	b, _ := os.ReadFile(recordPath())
@@ -335,5 +335,31 @@ func TestALongThreadIsShownByItsSubjectAndAnExcerpt(t *testing.T) {
 	}
 	if c := p.cards[0]; c.RootSubject != "Dummy data" || c.RootText != "Dummy data\n"+strings.Repeat("長", 100)+"…" {
 		t.Errorf("card %+v", c)
+	}
+}
+
+func TestPostHTML(t *testing.T) {
+	link := func(u string) string { return `<a href="` + u + `">` + u + `</a>` }
+	for in, want := range map[string]string{
+		"one\ntwo\n\nthree":              "one<br>two<br><br>three",
+		"- a\n  - b\n c\n\td":            "- a<br>&nbsp; - b<br>&nbsp;c<br>&nbsp;&nbsp;&nbsp; d",
+		`<at id="0">x</at> & <b>y</b>`:   "&lt;at id=&#34;0&#34;&gt;x&lt;/at&gt; &amp; &lt;b&gt;y&lt;/b&gt;",
+		"https://a.example/b?c=1&d=2\nx": link("https://a.example/b?c=1&amp;d=2") + "<br>x",
+		"(see https://a.example/b).":     "(see " + link("https://a.example/b") + ").",
+		"https://a.example/b_(c)":        link("https://a.example/b_(c)"),
+		"https://a.example/b。次":          link("https://a.example/b") + "。次",
+		"https://a.example/日本":           "https://a.example/日本",
+		"https://a.example/📁":            "https://a.example/📁",
+		"[https://a.example/b?c[]=1]":    "[" + link("https://a.example/b?c[]=1") + "]",
+		`https://a.example/"><b>x`:       link("https://a.example/") + "&#34;&gt;&lt;b&gt;x",
+		`https://a.example\@b.example`:   `https://a.example\@b.example`,
+		"javascript:alert(1) https://":   "javascript:alert(1) https://",
+	} {
+		if got := postHTML(in); got != want {
+			t.Errorf("postHTML(%q)\n got %s\nwant %s", in, got, want)
+		}
+	}
+	if text := "one\n- two https://a.example/b\n\nthree <b>"; htmlText(postHTML(text)) != text {
+		t.Errorf("read back as %q", htmlText(postHTML(text)))
 	}
 }
