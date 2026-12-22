@@ -161,3 +161,20 @@ func mustGraph(t *testing.T) *graph {
 	}
 	return g
 }
+
+func TestMentionsSayWhereTheSearchEnds(t *testing.T) {
+	f := newFakeGraph(t)
+	var bodies []string
+	pages := make([][]any, searchPages+1)
+	for i := range pages {
+		pages[i] = []any{hit("1", map[string]any{"chatId": "19:x@thread.v2"})}
+	}
+	searchFor(t, f, &bodies, pages...)
+	v, err := searchMentions(t.Context(), mustGraph(t), url.Values{"after": {"5000"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := v.(mentionsOut); !out.More || out.NextAfter != "" || !strings.Contains(out.Cut, "does not go further") {
+		t.Errorf("%+v", out)
+	}
+}

@@ -196,6 +196,8 @@ search:
 	}
 	if out.More = more; more && next <= maxSearchPos {
 		out.NextAfter = strconv.Itoa(next)
+	} else if more {
+		out.Cut = strings.TrimSpace(out.Cut + " The search does not go further back than this. Ask with a later since, and say in any summary that older mentions may be missing.")
 	}
 	return out, nil
 }
