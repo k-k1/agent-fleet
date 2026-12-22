@@ -53,6 +53,7 @@ The allowlist is versioned, and each entry is active, proposed or retired. AI on
 | This deployment's Control Plane | The host of the public URL and, when set, the internal URL. Shown as "**Built-in**" and cannot be retired, because workspaces reach the Control Plane through the egress path. |
 
 - `www.googleapis.com` is not in the defaults either: it also serves the Cloud Storage upload API, the same exposure as `storage.googleapis.com`. Add it when a workspace uses Antigravity sign-in.
+- `graph.microsoft.com` is not in the defaults: it also accepts file uploads. Add it when a tenant uses Microsoft Teams. Workspaces do not need `login.microsoftonline.com` for it, because the Control Plane does the sign-in.
 - Cursor is moving its sign-in to `accounts.spacexsi.com`. That host is not in the defaults yet; until it is, add it when a workspace uses Cursor in enforce.
 - Antigravity's side traffic (`www.gstatic.com`, `lh3.googleusercontent.com`, `play.googleapis.com`, `antigravity-unleash.goog`: assets, avatar, telemetry, feature flags) is left out on purpose. If Antigravity fails in enforce, add the host the Egress records show.
 - Only the hosts marked measured in that list were seen on a live gateway; the rest come from vendor docs and have not been run in enforce yet.

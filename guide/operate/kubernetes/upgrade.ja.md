@@ -54,6 +54,7 @@ Deployment の更新戦略は `Recreate` です。同じデータベースに対
    gcloud sql backups list --instance "$PREFIX-pg" --project "$PROJECT"
    gcloud sql backups restore <backup-id> --restore-instance "$PREFIX-pg" --project "$PROJECT"
    ```
+   v0.60.0 より新しいバージョンに戻す場合は、手順 4 で CP を起動する前に、復元された Microsoft Teams への投稿の許可を停止します（[別の方法でデータベースを復元したあと](../run/backup-restore.ja.md#別の方法でデータベースを復元したあと)）。
 3. スナップショット取得後に内部 Git プロバイダーを使用した場合は、CP のディスクを復元します。使用していない場合は、claim `af-cp-data` を現在のディスクにバインドしたまま手順 4 に進みます。
 
    現在のディスクを保持したまま、[スナップショットからディスクとボリュームを作成する](backup.ja.md#スナップショットからディスクとボリュームを作成する)の手順で新しいディスクを作成します。新しいディスクを作成できた場合にのみ claim の参照先を切り替えます。ディスクの作成に失敗した場合、既存のディスクと claim は変更されません。

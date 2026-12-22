@@ -32,7 +32,7 @@ source_of_truth: "Console のテナント設定（画面と食い違ったら画
 | [サインイン方法を設定する](access/signin-methods.ja.md) | IdP または GitHub 組織の登録とサインイン規則 |
 | [テナントの接続元を制限する](access/networks.ja.md) | 許可する接続元アドレス範囲 |
 | [テナントで Workspace SSH を許可する](access/workspace-ssh.ja.md) | テナントのスイッチ、無効にしたときの動作、接続元の制限、監査ログの記録、アイドル停止を防ぐ上限 |
-| [連携に使う OAuth アプリを選ぶ](access/oauth-apps.ja.md) | GitHub、Bitbucket、Jira の「OAuth で接続」で使用するアプリの選択 |
+| [連携に使う OAuth アプリを選ぶ](access/oauth-apps.ja.md) | GitHub、Bitbucket、Jira、Microsoft Teams の接続で使用するアプリの選択 |
 | [メンバーが使えるモデルを決める](access/model-access.ja.md) | 利用可能なモデルと制限の設定者、認証情報とプロンプト送信先の制限、セルフホストサーバーの承認、提供モデルの予算 |
 
 ## リソース
