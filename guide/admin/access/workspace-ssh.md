@@ -68,6 +68,8 @@ An open SSH connection keeps the workspace from idle auto-stop, but only for a f
 | `ssh.stream.close` | A connection ends. | The device; the workspace, how long it lasted and why it ended. |
 | `ssh.stream.deny` | A connection is refused because the tenant switch, the membership or the network rule says no, or because the workspace's host key changed and is held. | The device; the reason. |
 | `ssh.hostkey.deny` | A member's `af-ssh-helper trust` is refused for the switch, the membership or the network rule. A held key is not a refusal there: `trust` is answered and says it is held. | The device; the reason. |
+| `ssh.hostkey.approve` | A member approves their workspace's changed host key. | The workspace; the old and the new fingerprint. |
+| `ssh.hold.renew`, `ssh.hold.release` | A member renews or ends the time SSH connections may keep their workspace awake. | The workspace; for a renewal, until when. |
 
 Not every refusal is recorded. An unknown device, a bad signature, a replayed request, a workspace that is not running and a helper that is too old leave no entry. Only the workspace on an open or close entry is named; a refusal names the reason, not the workspace.
 

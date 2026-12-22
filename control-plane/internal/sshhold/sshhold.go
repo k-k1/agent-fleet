@@ -1,0 +1,142 @@
+// Package sshhold is how one open SSH stream holds its Workspace awake against idle stop (ADR 0152,
+// "Idle stop"): only until the incarnation's lease ends, and along with that lease when the member
+// renews or releases it while the stream is open.
+package sshhold
+
+import (
+	"sync"
+	"time"
+)
+
+// Hold is one stream's hold. Nothing here waits on the database under mu, and Follow never waits on
+// it at all: it is called by the loop that has to end a stream on time.
+type Hold struct {
+	acquire func() (release func(), err error)
+	note    func()
+
+	mu      sync.Mutex
+	end     time.Time // the lease's end, as last read
+	asOf    time.Time // when that read began
+	release func()    // non-nil while the presence is registered
+	timer   *time.Timer
+	// started is set once the hand-off has made the first registration (or found the lease over):
+	// until then Follow does nothing, so there are never two registrations.
+	started, closed   bool
+	acquiring, noting bool
+}
+
+// New is a hold that does nothing until Start. acquire registers the presence that holds the
+// Workspace and returns its release. It may wait on the database.
+func New(acquire func() (release func(), err error)) *Hold { return &Hold{acquire: acquire} }
+
+// Start takes over what the hand-off registered (nil: the lease was over, nothing is held) for a
+// lease that ends at end. note records that this stream holds the Workspace; it runs beside the
+// caller, once now and once at every Follow that finds the Workspace held.
+func (h *Hold) Start(release func(), end time.Time, note func()) {
+	if release != nil && time.Until(end) <= 0 {
+		release() // the registration outlasted the lease
+		release = nil
+	}
+	h.mu.Lock()
+	h.started, h.release, h.note = true, release, note
+	h.mu.Unlock()
+	h.Follow(end, time.Time{})
+}
+
+// Follow makes the hold match a lease that ends at end: held until then, or not at all when that
+// is past. A registration that fails is tried again by the next call. asOf is when the read of the
+// lease began: a re-check that started before a renewal or release and answers after it must not
+// undo it.
+func (h *Hold) Follow(end, asOf time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.started || h.closed || asOf.Before(h.asOf) {
+		return
+	}
+	h.end, h.asOf = end, asOf
+	if h.timer != nil {
+		h.timer.Stop()
+		h.timer = nil
+	}
+	left := time.Until(end)
+	if left <= 0 {
+		if rel := h.release; rel != nil {
+			h.release = nil
+			go rel()
+		}
+		return
+	}
+	h.timer = time.AfterFunc(left, h.lapse)
+	switch {
+	case h.release != nil:
+		h.noteLocked()
+	case !h.acquiring:
+		h.acquiring = true
+		go h.get()
+	}
+}
+
+// lapse ends the hold when the lease has run out. A timer that a renewal overtook finds the new
+// end and leaves the hold alone: Follow has set another timer for it.
+func (h *Hold) lapse() {
+	h.mu.Lock()
+	if h.closed || time.Until(h.end) > 0 {
+		h.mu.Unlock()
+		return
+	}
+	rel := h.release
+	h.release = nil
+	h.mu.Unlock()
+	if rel != nil {
+		rel()
+	}
+}
+
+func (h *Hold) get() {
+	rel, err := h.acquire()
+	h.mu.Lock()
+	h.acquiring = false
+	if err != nil {
+		h.mu.Unlock()
+		return
+	}
+	// The stream may have ended, or the lease been released, while the registration waited.
+	if h.closed || time.Until(h.end) <= 0 {
+		h.mu.Unlock()
+		rel()
+		return
+	}
+	h.release = rel
+	h.noteLocked()
+	h.mu.Unlock()
+}
+
+// noteLocked records the hold beside the caller, one write at a time: a database that has stopped
+// answering must not collect a goroutine per re-check.
+func (h *Hold) noteLocked() {
+	if h.noting {
+		return
+	}
+	h.noting = true
+	go func() {
+		h.note()
+		h.mu.Lock()
+		h.noting = false
+		h.mu.Unlock()
+	}()
+}
+
+// Close ends the hold for good and returns once the presence is gone.
+func (h *Hold) Close() {
+	h.mu.Lock()
+	h.closed = true
+	if h.timer != nil {
+		h.timer.Stop()
+	}
+	rel := h.release
+	h.release = nil
+	h.mu.Unlock()
+	if rel != nil {
+		rel()
+	}
+}

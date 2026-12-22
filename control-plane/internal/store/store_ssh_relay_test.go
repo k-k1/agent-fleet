@@ -154,7 +154,8 @@ func TestSSHReauthorizeSeesWhatAdmissionLookedAt(t *testing.T) {
 			t.Fatal(err)
 		}
 		re := func(inc string, now int64, check SSHRuleCheck) error {
-			return st.ReauthorizeSSHStream(ctx, r.dev.ID, inc, now, check)
+			_, err := st.ReauthorizeSSHStream(ctx, r.dev.ID, inc, now, check)
+			return err
 		}
 		if err := re("inc-1", 1200, allowAll); err != nil {
 			t.Fatalf("%s: a standing stream: %v", name, err)
@@ -196,14 +197,14 @@ func TestSSHReauthorizeSeesWhatAdmissionLookedAt(t *testing.T) {
 	} {
 		for name, st := range homeOpStores(t) {
 			r := newRelayFix(t, st)
-			if err := st.ReauthorizeSSHStream(ctx, r.dev.ID, "inc-1", 1100, allowAll); err != nil {
+			if _, err := st.ReauthorizeSSHStream(ctx, r.dev.ID, "inc-1", 1100, allowAll); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
 			id := map[string]string{"a revoked device": r.dev.ID, "an opt-out": r.tenant, "an inactive member": r.mem.ID, "a suspended tenant": r.tenant}[c.what]
 			if _, err := st.db.ExecContext(ctx, c.sql, id); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.ReauthorizeSSHStream(ctx, r.dev.ID, "inc-1", 1100, allowAll); !errors.Is(err, c.want) {
+			if _, err := st.ReauthorizeSSHStream(ctx, r.dev.ID, "inc-1", 1100, allowAll); !errors.Is(err, c.want) {
 				t.Errorf("%s / %s: %v, want %v", name, c.what, err, c.want)
 			}
 		}
@@ -218,7 +219,7 @@ func TestSSHLeaseBelongsToTheIncarnationAndIsRenewedOnPurpose(t *testing.T) {
 		if err != nil || a.LeaseUntil != 4700 {
 			t.Fatalf("%s: %+v %v", name, a, err)
 		}
-		if ok, err := st.RenewSSHLease(ctx, r.ws.ID, 2000, 3600); err != nil || !ok {
+		if ok, err := st.RenewSSHLease(ctx, r.ws.ID, 2000, 3600, sshAudit(r.ws.TenantID)); err != nil || !ok {
 			t.Fatalf("%s: renewing: %v %v", name, ok, err)
 		}
 		b, err := r.admit(t, freshNonce(), 1200, allowAll)
@@ -239,7 +240,7 @@ func TestSSHLeaseBelongsToTheIncarnationAndIsRenewedOnPurpose(t *testing.T) {
 		if err := st.CloseSSHIncarnation(ctx, r.ws.ID); err != nil {
 			t.Fatal(err)
 		}
-		if ok, _ := st.RenewSSHLease(ctx, r.ws.ID, 1500, 3600); ok {
+		if ok, _ := st.RenewSSHLease(ctx, r.ws.ID, 1500, 3600, sshAudit(r.ws.TenantID)); ok {
 			t.Errorf("%s: a closed Workspace's hold was renewed", name)
 		}
 	}

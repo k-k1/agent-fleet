@@ -42,11 +42,21 @@ type SSHRelayStore interface {
 	AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceExpires int64, clock func() int64, leaseTTL, idle int64, addr string, check SSHRuleCheck) (SSHAdmission, error)
 	// ReauthorizeSSHStream reads everything admission looked at, in one statement, for a stream
 	// that is open on the incarnation: device, membership, tenant, rules and incarnation. nil
-	// means the stream may go on. Nothing is written.
-	ReauthorizeSSHStream(ctx context.Context, deviceID, incarnation string, now int64, check SSHRuleCheck) error
+	// means the stream may go on, and leaseUntil is the hold's deadline as it stands: the member may
+	// have moved it since the stream was admitted. Nothing is written.
+	ReauthorizeSSHStream(ctx context.Context, deviceID, incarnation string, now int64, check SSHRuleCheck) (leaseUntil int64, err error)
 	// RenewSSHLease moves the hold's deadline of a Workspace with an open incarnation to now+ttl:
-	// the member's explicit action in the Console. It reports whether there was one to renew.
-	RenewSSHLease(ctx context.Context, workspaceID string, now, ttl int64) (bool, error)
+	// the member's explicit action in the Console, audited in the same transaction. false: there
+	// was none to renew, because admission is closed or no stream has started a hold yet (the first
+	// one starts it at its full length anyway).
+	RenewSSHLease(ctx context.Context, workspaceID string, now, ttl int64, audit AuditLog) (bool, error)
+	// ReleaseSSHLease ends the hold now, audited in the same transaction. The deadline becomes now,
+	// not 0, because 0 means "not started" and the next stream would start it again. false: it had
+	// ended already or never started.
+	ReleaseSSHLease(ctx context.Context, workspaceID string, now int64, audit AuditLog) (bool, error)
+	// NoteSSHHold records that a stream of the incarnation holds the Workspace awake, as good until
+	// the given time. It never moves the record back, and does nothing for another incarnation.
+	NoteSSHHold(ctx context.Context, workspaceID, incarnation string, until int64) error
 }
 
 func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceExpires int64, clock func() int64, leaseTTL, idle int64, addr string, check SSHRuleCheck) (SSHAdmission, error) {
@@ -168,41 +178,49 @@ func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceE
 	return SSHAdmission{Device: d, Workspace: w, LeaseUntil: lease}, nil
 }
 
-func (s *SQL) ReauthorizeSSHStream(ctx context.Context, deviceID, incarnation string, now int64, check SSHRuleCheck) error {
+func (s *SQL) ReauthorizeSSHStream(ctx context.Context, deviceID, incarnation string, now int64, check SSHRuleCheck) (int64, error) {
 	var r SSHTenantRules
 	var on int
-	var revokedAt int64
+	var revokedAt, lease int64
 	// One statement is one snapshot: device, membership, tenant, rules and incarnation are read
 	// together, so the answer is not a mixture of before and after a change.
 	err := s.db.QueryRowContext(ctx,
-		`SELECT t.slug, t.ssh_enabled, t.allowed_providers, t.allowed_cidrs, d.revoked_at
+		`SELECT t.slug, t.ssh_enabled, t.allowed_providers, t.allowed_cidrs, d.revoked_at, w.lease_until
 		 FROM ssh_device d
 		 JOIN membership m ON m.id=d.membership_id AND m.status='active' AND m.tenant_id=d.tenant_id AND m.identity_id=d.identity_id
 		 JOIN tenant t ON t.id=d.tenant_id AND t.ssh_enabled<>0 AND t.status='active'
 		 JOIN ssh_workspace w ON w.membership_id=d.membership_id AND w.incarnation=? AND w.incarnation<>''
 		 WHERE d.id=? AND (d.revoked_at<>0 OR (d.idle_expires_at>? AND d.abs_expires_at>?))`,
-		incarnation, deviceID, now, now).Scan(&r.Slug, &on, &r.AllowedProviders, &r.AllowedCIDRs, &revokedAt)
+		incarnation, deviceID, now, now).Scan(&r.Slug, &on, &r.AllowedProviders, &r.AllowedCIDRs, &revokedAt, &lease)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrSSHDeviceGone
+		return 0, ErrSSHDeviceGone
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if revokedAt != 0 {
-		return ErrSSHDeviceRevoked
+		return 0, ErrSSHDeviceRevoked
 	}
 	r.Enabled = on != 0
 	if check != nil && !check(r) {
-		return ErrSSHRuleRefused
+		return 0, ErrSSHRuleRefused
 	}
-	return nil
+	return lease, nil
 }
 
-func (s *SQL) RenewSSHLease(ctx context.Context, workspaceID string, now, ttl int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE ssh_workspace SET lease_until=? WHERE workspace_id=? AND incarnation<>''`, now+ttl, workspaceID)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+func (s *SQL) RenewSSHLease(ctx context.Context, workspaceID string, now, ttl int64, audit AuditLog) (bool, error) {
+	return s.auditedSSHChange(ctx, audit,
+		`UPDATE ssh_workspace SET lease_until=? WHERE workspace_id=? AND incarnation<>'' AND lease_until>0`, now+ttl, workspaceID)
+}
+
+func (s *SQL) ReleaseSSHLease(ctx context.Context, workspaceID string, now int64, audit AuditLog) (bool, error) {
+	return s.auditedSSHChange(ctx, audit,
+		`UPDATE ssh_workspace SET lease_until=? WHERE workspace_id=? AND incarnation<>'' AND lease_until>?`, now, workspaceID, now)
+}
+
+func (s *SQL) NoteSSHHold(ctx context.Context, workspaceID, incarnation string, until int64) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE ssh_workspace SET hold_seen_until=? WHERE workspace_id=? AND incarnation=? AND incarnation<>'' AND hold_seen_until<?`,
+		until, workspaceID, incarnation, until)
+	return err
 }

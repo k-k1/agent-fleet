@@ -23,6 +23,7 @@ Every route answers 404 (and a wrong method 405) when the deployment does not se
 | `GET /ssh/hostkey` | The helper's `trust` | The signed request headers |
 | `GET /api/ssh/devices`, `DELETE /api/ssh/devices/{id}` | The Console (SSH devices) | The Console session |
 | `GET /api/ssh/helper` | The Console (Install the helper) | The Console session |
+| `GET /api/ssh/workspace`, `POST` and `DELETE /api/ssh/workspace/hold`, `POST /api/ssh/workspace/host-key` | Nothing yet: the Console has no screen for them ([The workspace's state](#the-workspaces-state)) | The Console session |
 
 No other credential is accepted on the stream: not a personal access token, an MCP token or a Console cookie.
 
@@ -111,7 +112,7 @@ The Control Plane's own refusals have the body `{"error":"<code>"}`. The excepti
 |---|---|
 | Streams per device | 8 |
 | Stream re-check | every 20 s, closes 60 s after the last allowing read |
-| Idle-stop hold | 8 h from the first stream of an incarnation; keepalives and reconnects do not move it |
+| Idle-stop hold | 8 h from the first stream of an incarnation; keepalives and reconnects do not move it, only [a renewal or a release](#the-workspaces-state) does |
 | Sign-in code | 30 s, single use |
 | Approval ticket | 5 min |
 | Device | 30 days idle, 90 days absolute; ended devices are kept 7 days |
@@ -120,7 +121,7 @@ The Control Plane's own refusals have the body `{"error":"<code>"}`. The excepti
 
 ## Audit actions
 
-The device is the target of every action except `tenant.ssh`. The actor is the member, except that revocations caused by the tenant switch, a member's removal or a used code presented again by the approved key are written by the system. Not every refusal is audited: only the ones in the table are. No credential and no stream content is recorded.
+The device is the target of every action except `tenant.ssh`, `ssh.hold.*` and `ssh.hostkey.approve`; the last three name the workspace. The actor is the member, except that revocations caused by the tenant switch, a member's removal or a used code presented again by the approved key are written by the system. Not every refusal is audited: only the ones in the table are. No credential and no stream content is recorded.
 
 | Action | Written when | Detail |
 |---|---|---|
@@ -131,6 +132,9 @@ The device is the target of every action except `tenant.ssh`. The actor is the m
 | `ssh.stream.close` | A stream ends | `workspace <id> after <duration>: <reason>` |
 | `ssh.stream.deny` | A stream is refused for the switch, the membership, the rule or a held host key | `refused: <reason>`, or `host key changed: held until approved` |
 | `ssh.hostkey.deny` | A host-key lookup is refused | `refused: <reason>` |
+| `ssh.hostkey.approve` | A held host key is approved | `<old fingerprint> replaced by <new fingerprint>` |
+| `ssh.hold.renew` | The idle-stop hold is renewed | `until <time>` |
+| `ssh.hold.release` | The idle-stop hold is released | Empty |
 
 ## Environment variables
 
@@ -154,7 +158,27 @@ The member's own devices are listed and revoked in the Console, under Settings �
 
 The same section starts with "**Install the helper**": a tab for macOS / Linux and one for Windows (PowerShell) (preselected from the browser's platform, macOS / Linux when it is unknown), the install command in a read-only box with a copy button, a line under the tabs that tells WSL users to pick macOS / Linux and run it in WSL, a sentence saying to run it on the computer you are sitting at, a second read-only box with its own copy button that holds the sign-in command (the helper named by its path in the default install directory, then `login '<the Console's address>'`; the same tab switches both boxes, and with an address a shell cannot take as it is, the box is left out and a sentence says to run `af-ssh-helper login` with the Console's address), and a link to [Connect to your workspace over SSH](../user/workspace/ssh.md). The commands are the ones in `ssh-helper/install/oneliners.md` with `<CHANNEL_URL>` (and `<ORIGIN>` in the sign-in box) replaced, and the address comes from `GET /api/ssh/helper`, which answers `{"channel_url":"https://…"}` for a signed-in member: the project's channel, or the value of `AF_SSH_HELPER_INSTALL_URL`. Like the device list, it answers a plain-text `404` before any session check when the deployment does not serve SSH.
 
+## The workspace's state
+
+`GET /api/ssh/workspace` answers for the signed-in member's own workspace and never creates or starts one. Times are Unix seconds.
+
+| Field | Meaning |
+|---|---|
+| `open` | The workspace admits SSH connections: from a start until it is stopped. |
+| `hold.active` | An open connection is keeping the workspace from idle auto-stop. It can stay true for up to 60 seconds after the last connection closed. |
+| `hold.until` | When connections stop (or stopped) counting as use; `0` before the first connection of a start. |
+| `hold.renewable`, `hold.max_seconds` | Whether a renewal is possible, and how long it lasts. |
+| `host_key.state` | `none` (no key recorded), `trusted`, or `held`: the workspace presents another key and connections are refused. |
+| `host_key.fingerprint`, `host_key.pending_fingerprint`, `host_key.changed_at` | The recorded key, the held one, and when either last changed. |
+| `host_key.checked` | `false` while the key of the current start has not been compared yet. |
+
+Three requests change it, and each answers with the new state:
+
+- `POST /api/ssh/workspace/hold` sets the hold to its full length from now. Open connections that had stopped holding the workspace hold it again, within about 20 seconds. `409 ssh_no_hold` when no connection has been opened since the workspace started.
+- `DELETE /api/ssh/workspace/hold` ends the hold now. Connections stay open and no longer count as use, nor do later ones until a renewal or the next start. Repeating it is not an error.
+- `POST /api/ssh/workspace/host-key` with `{"fingerprint":"SHA256:…"}` approves the held key with that fingerprint. `409 ssh_host_key_not_held` when no such key is held, for example because it changed again; `400 bad_request` for a malformed body. Each device then has to replace its own pin with `af-ssh-helper trust --replace <fingerprint>`.
+
 ## Not built
 
-- There is no Console action to approve or rotate a held workspace host key, and none for the idle-stop hold label (#6579).
+- The Console has no screen for the hold and for approving a held host key (#6579). The requests above exist.
 - Port forwarding and VS Code Remote - SSH are stage 2.

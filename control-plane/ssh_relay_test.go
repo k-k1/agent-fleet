@@ -536,10 +536,10 @@ func (s relayStore) InsertAudit(ctx context.Context, a store.AuditLog) error {
 	return s.Store.InsertAudit(ctx, a)
 }
 
-func (s relayStore) ReauthorizeSSHStream(ctx context.Context, d, inc string, now int64, c store.SSHRuleCheck) error {
+func (s relayStore) ReauthorizeSSHStream(ctx context.Context, d, inc string, now int64, c store.SSHRuleCheck) (int64, error) {
 	if s.reauth != nil {
 		if err := s.reauth(ctx); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	return s.Store.ReauthorizeSSHStream(ctx, d, inc, now, c)

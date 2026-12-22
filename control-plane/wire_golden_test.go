@@ -109,6 +109,7 @@ func wireGoldenTypes() []struct {
 		// from sshDeviceWire. A renamed tag breaks a client built apart from this tree.
 		{"sshDeviceWire", reflect.TypeOf(sshDeviceWire{})},
 		{"sshDevicesWire", reflect.TypeOf(sshDevicesWire{})},
+		{"sshWorkspaceWire", reflect.TypeOf(sshWorkspaceWire{})},
 		{"sshHelperInstallWire", reflect.TypeOf(sshHelperInstallWire{})},
 		{"sshLogoutWire", reflect.TypeOf(sshLogoutWire{})},
 		{"sshHostKeyWire", reflect.TypeOf(sshHostKeyWire{})},

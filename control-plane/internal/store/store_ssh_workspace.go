@@ -24,6 +24,10 @@ type SSHWorkspace struct {
 	// HostKeyVerified: the host key has been checked against the Agent of this incarnation (a start
 	// clears it, recording the Agent's key sets it).
 	HostKeyVerified bool
+	// LeaseUntil is how long streams may hold the Workspace awake against idle stop (0: no stream
+	// has been admitted for this incarnation). HoldSeenUntil is until when a stream was last seen
+	// to do so: only the two together say that the Workspace is held now.
+	LeaseUntil, HoldSeenUntil int64
 }
 
 // SSHHostKeyState is what RecordSSHHostKey found.
@@ -62,17 +66,18 @@ type SSHWorkspaceStore interface {
 	// (a late answer, or a row that is gone) changes nothing: ErrSSHStaleIncarnation.
 	RecordSSHHostKey(ctx context.Context, workspaceID, incarnation, key string, now int64) (SSHHostKeyState, error)
 	// ApproveSSHHostKey makes the pending key the trusted one: the explicit rotation. false: there
-	// was none pending, or it is no longer the key the caller approved.
-	ApproveSSHHostKey(ctx context.Context, workspaceID, pendingKey string, now int64) (bool, error)
+	// was none pending, or it is no longer the key the caller approved. The audit row is written in
+	// the same transaction, so a key never becomes trusted without a record of who approved it.
+	ApproveSSHHostKey(ctx context.Context, workspaceID, pendingKey string, now int64, audit AuditLog) (bool, error)
 }
 
-const sshWorkspaceCols = `workspace_id, membership_id, tenant_id, incarnation, started_at, host_key, pending_host_key, host_key_changed_at, host_key_verified`
+const sshWorkspaceCols = `workspace_id, membership_id, tenant_id, incarnation, started_at, host_key, pending_host_key, host_key_changed_at, host_key_verified, lease_until, hold_seen_until`
 
 func scanSSHWorkspace(r interface{ Scan(...any) error }) (SSHWorkspace, error) {
 	var w SSHWorkspace
 	var verified int
 	err := r.Scan(&w.WorkspaceID, &w.MembershipID, &w.TenantID, &w.Incarnation, &w.StartedAt,
-		&w.HostKey, &w.PendingHostKey, &w.HostKeyChangedAt, &verified)
+		&w.HostKey, &w.PendingHostKey, &w.HostKeyChangedAt, &verified, &w.LeaseUntil, &w.HoldSeenUntil)
 	w.HostKeyVerified = verified != 0
 	return w, err
 }
@@ -97,7 +102,7 @@ func (s *SQL) BeginSSHIncarnation(ctx context.Context, workspaceID, membershipID
 	if _, err = tx.ExecContext(ctx,
 		`INSERT INTO ssh_workspace(workspace_id, membership_id, tenant_id, incarnation, started_at) VALUES(?, ?, ?, ?, ?)
 		 ON CONFLICT(workspace_id) DO UPDATE SET incarnation=excluded.incarnation, started_at=excluded.started_at,
-		   membership_id=excluded.membership_id, tenant_id=excluded.tenant_id, lease_until=0, host_key_verified=0`,
+		   membership_id=excluded.membership_id, tenant_id=excluded.tenant_id, lease_until=0, hold_seen_until=0, host_key_verified=0`,
 		workspaceID, membershipID, tenantID, incarnation, now); err != nil {
 		return err
 	}
@@ -192,13 +197,32 @@ func (s *SQL) RecordSSHHostKey(ctx context.Context, workspaceID, incarnation, ke
 	return state, tx.Commit()
 }
 
-func (s *SQL) ApproveSSHHostKey(ctx context.Context, workspaceID, pendingKey string, now int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+func (s *SQL) ApproveSSHHostKey(ctx context.Context, workspaceID, pendingKey string, now int64, audit AuditLog) (bool, error) {
+	return s.auditedSSHChange(ctx, audit,
 		`UPDATE ssh_workspace SET host_key=pending_host_key, pending_host_key='', host_key_changed_at=?
 		 WHERE workspace_id=? AND pending_host_key<>'' AND pending_host_key=?`, now, workspaceID, pendingKey)
+}
+
+// auditedSSHChange runs one conditional update and, when it changed a row, writes audit with it.
+// false: the condition did not hold, and nothing was written.
+func (s *SQL) auditedSSHChange(ctx context.Context, audit AuditLog, update string, args ...any) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, ``+update, args...)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if err = insertAuditTx(ctx, tx, audit); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }

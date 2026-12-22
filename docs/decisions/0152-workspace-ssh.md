@@ -438,3 +438,15 @@ Where the build is narrower or stricter than the text above, the text above stay
 - **`config` creates the epoch only when it finds a device.** `trust` and `login` do so always; `config` with nothing signed in writes nothing.
 - **The host-key lookup answers `503 unavailable` when the tenant of the signing device cannot be read.** An answer without the labels would read as an older server, so none is sent.
 - **The Console adds `--tenant` from the tenant picker.** The picker shows from two memberships on, which is the rule above; a slug that does not match the helper's grammar is left out of the command.
+
+## Addendum (2026-12-22) — the hold and the held host key have routes (#6579, first part)
+
+The Control Plane side of "Idle stop" and "Host key" as built. The Console does not call these routes yet; that is the next part.
+
+- **Routes.** `GET /api/ssh/workspace` is the state, `POST /api/ssh/workspace/hold` renews the hold, `DELETE /api/ssh/workspace/hold` releases it and `POST /api/ssh/workspace/host-key` with `{"fingerprint":"SHA256:…"}` approves a held key. They sit behind the same gate, session and membership scope as `/api/ssh/devices`, never create or start a Workspace, and every action answers with the new state.
+- **An open stream follows the lease.** Before, a stream read the lease once, at admission, so a renewal would have reached new streams only. Now the re-check reads it with everything else, and the stream holds, stops holding or holds again to match. The replica that handled the action tells its own streams at once; the others' follow at their next re-check, about 20 seconds.
+- **Release.** It sets the lease's end to now, not to 0: 0 means "not started", and the next reconnect would start eight hours again. Connections stay open. Only a renewal brings the hold back within the same start.
+- **A renewal needs a hold to renew.** Before the first stream of a start there is none, and the answer is `409`. That stream starts the hold at its full length anyway.
+- **"Held now" needs an open stream.** The lease alone says how long a stream may hold, and the streams live in the memory of one replica each. A holding stream therefore moves `ssh_workspace.hold_seen_until` forward at each re-check, by the 60 seconds a stream may go without one. The state is `active` while both that and the lease lie ahead, so it can lag the end of the last stream by up to a minute.
+- **Rotation is the approval of the key the Workspace already presents.** It makes no new key. The body names the fingerprint the member was shown, and the write is conditional on that exact key: one that changed again in between is a `409`, never approved unseen. Devices keep their pin until `af-ssh-helper trust --replace <fingerprint>`.
+- **Audit.** `ssh.hold.renew`, `ssh.hold.release` and `ssh.hostkey.approve` are written in the transaction of the change, so none takes effect without its record.
