@@ -667,13 +667,30 @@ func (e *Engine) settleSavedCoverLocked(id, run string, failed bool) {
 		}
 		s.SavedCover = nil
 	}
+	e.eachBuiltinRecordLocked(settle)
+}
+
+// keepSavedCoverLocked makes the record of ev's head their own on every built-in of the subject,
+// once a session's watch told that failure. Whose watch it was is not asked: a built-in can be
+// retired or held by another session just then, and keeping a record never tells anything twice.
+func (e *Engine) keepSavedCoverLocked(ev Event) {
+	told := Tomb{Version: ev.Version}
+	e.eachBuiltinRecordLocked(func(s *Subscription) {
+		if c := s.SavedCover; c != nil && s.Subject == ev.Subject && told.standsFor(Event{Type: typeChecksFailed, Version: c.Head}) {
+			s.SavedCover = nil
+		}
+	})
+}
+
+// eachBuiltinRecordLocked calls f on every built-in's record, live or retired.
+func (e *Engine) eachBuiltinRecordLocked(f func(*Subscription)) {
 	for i := range e.state.Subs {
 		if e.state.Subs[i].Builtin != "" {
-			settle(&e.state.Subs[i])
+			f(&e.state.Subs[i])
 		}
 	}
 	for k, s := range e.state.Retired {
-		settle(&s)
+		f(&s)
 		e.state.Retired[k] = s
 	}
 }
@@ -722,6 +739,9 @@ func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, now time.Time
 		if typ == "" {
 			continue
 		}
+		if typ == typeChecksFailed {
+			e.keepSavedCoverLocked(ev)
+		}
 		matched := false
 		for i := range e.state.Subs {
 			s := &e.state.Subs[i]
@@ -730,9 +750,6 @@ func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, now time.Time
 			}
 			matched = true
 			told := Tomb{Version: ev.Version, Count: ev.Count}
-			if c := s.SavedCover; c != nil && typ == typeChecksFailed && told.standsFor(Event{Type: typ, Version: c.Head}) {
-				s.SavedCover = nil // this notice told the head: the record stands on it
-			}
 			if j := slices.IndexFunc(s.Pending, func(p Event) bool { return p.Type == typ }); j >= 0 {
 				if told.standsFor(s.Pending[j]) {
 					s.setTold(s.Pending[j])

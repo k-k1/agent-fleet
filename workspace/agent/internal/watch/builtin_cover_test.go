@@ -1111,36 +1111,97 @@ func TestRetiredBuiltinGivesBackWhatItTookForASavedRun(t *testing.T) {
 	}
 }
 
-// With two saved watches, the record stands until the runs both told have passed: one of them may
-// be the failure.
+// With two saved watches, the record stands until the runs both told are read: one of them may be
+// the failure. It goes back once both passed, and stays if the second one failed.
 func TestBuiltinKeepsWhatItTookWhileAnotherSavedRunIsUnread(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		r := newCoverRig(t)
+		w := r.watch(UntilDeadline, typeChecksCompleted)
+		x := r.watch(UntilDeadline, typeChecksCompleted, typeReady)
+		second := ev(typeChecksCompleted, "h1:again")
+		second.Failed = failed
+		r.savedTold(w.ID, "h1:ok")
+		r.savedTold(x.ID, second.Version)
+		r.src.err = errors.New("provider down")
+		observe(r.e, ev(typeChecksFailed, "h1"))
+		r.sink.answer = Ready
+		r.tick()
+		r.sink.answer = Wait // a watch that claimed a newer run would no longer show its saved one
+		r.reads(ev(typeChecksCompleted, "h1:ok"))
+		if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h1" || b.SavedCover == nil {
+			t.Fatalf("failed %v, after one run passed: %+v", failed, b)
+		}
+		r.reads(second)
+		if b := r.builtin("ci"); b.SavedCover != nil || (b.Told[typeChecksFailed] == "h1") != failed {
+			t.Fatalf("failed %v, after both runs were read: %+v", failed, b)
+		}
+	}
+}
+
+// A second head taken for a saved run, before the first one's was read, still goes back to the
+// record the built-in had of its own.
+func TestBuiltinGivesBackToItsOwnRecordAfterTwoSavedCovers(t *testing.T) {
 	r := newCoverRig(t)
+	r.sink.answer = Ready
+	observe(r.e, ev(typeChecksFailed, "h0"))
+	r.tick()
 	w := r.watch(UntilDeadline, typeChecksCompleted)
 	x := r.watch(UntilDeadline, typeChecksCompleted, typeReady)
 	r.savedTold(w.ID, "h1:ok")
-	r.savedTold(x.ID, "h1:fp")
+	r.savedTold(x.ID, "h2:ok")
 	r.src.err = errors.New("provider down")
-	observe(r.e, ev(typeChecksFailed, "h1"))
-	r.sink.answer = Ready
-	r.tick()
+	for _, head := range []string{"h1", "h2"} {
+		observe(r.e, ev(typeChecksFailed, head))
+		r.tick()
+		if b := r.builtin("ci"); b.SavedCover == nil || b.SavedCover.Head != head {
+			t.Fatalf("%s not taken for the saved run: %+v", head, b)
+		}
+	}
+	r.reads(ev(typeChecksCompleted, "h2:ok"))
+	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h0" {
+		t.Fatalf("built-in = %+v", b)
+	}
+}
+
+// A head the built-in went on to tell itself is its own record, also when that is the one it had
+// taken for a saved run: the run read as passed afterwards takes nothing back.
+func TestBuiltinKeepsAHeadItToldItselfAfterASavedCover(t *testing.T) {
+	r, _ := takenForASavedRun(t, "h1:ok")
+	r.e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("b")}) // a holder with no watch
+	for _, head := range []string{"h2", "h1"} {
+		observe(r.e, ev(typeChecksFailed, head))
+		r.tick()
+	}
+	if got := r.told(); got != "b:pr.checks.failed:h2,b:pr.checks.failed:h1" {
+		t.Fatalf("told = %s", got)
+	}
 	r.reads(ev(typeChecksCompleted, "h1:ok"))
-	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h1" || b.SavedCover == nil {
-		t.Fatalf("after one run passed: %+v", b)
+	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h1" {
+		t.Fatalf("built-in = %+v", b)
 	}
 }
 
 // A watch's notice of the head's failure makes the taken record the built-in's own: a saved run
-// read as passed afterwards takes nothing back.
+// read as passed afterwards takes nothing back, also when the built-in was retired or held by
+// another session at the time of the notice.
 func TestBuiltinKeepsWhatAWatchsNoticeToldAfterASavedCover(t *testing.T) {
-	r, _ := takenForASavedRun(t, "h1:ok")
-	r.watch(UntilDeadline, typeChecksFailed)
-	r.reads(ev(typeChecksFailed, "h1:fp"))
-	if got := r.told(); got != "a:pr.checks.failed:h1:fp" {
-		t.Fatalf("told = %s", got)
-	}
-	r.reads(ev(typeChecksCompleted, "h1:ok"))
-	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h1" || b.SavedCover != nil {
-		t.Fatalf("built-in = %+v", b)
+	for _, moved := range []string{"", "retired", "other owner"} {
+		r, _ := takenForASavedRun(t, "h1:ok")
+		switch moved {
+		case "retired":
+			r.e.SyncBuiltins("ci", nil)
+		case "other owner":
+			r.e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("b")})
+		}
+		r.watch(UntilDeadline, typeChecksFailed)
+		r.reads(ev(typeChecksFailed, "h1:fp"))
+		if got := r.told(); got != "a:pr.checks.failed:h1:fp" {
+			t.Fatalf("%q: told = %s", moved, got)
+		}
+		r.reads(ev(typeChecksCompleted, "h1:ok"))
+		if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h1" || b.SavedCover != nil {
+			t.Fatalf("%q: built-in = %+v", moved, b)
+		}
 	}
 }
 
@@ -1172,5 +1233,9 @@ func TestBuiltinFailedDeliveryRestoresTheSavedCover(t *testing.T) {
 	r.tick()
 	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h1" || b.SavedCover == nil {
 		t.Fatalf("after the failed delivery: %+v", b)
+	}
+	r.reads(ev(typeChecksCompleted, "h1:ok"))
+	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "" {
+		t.Fatalf("after the run passed: %+v", b)
 	}
 }
