@@ -165,11 +165,9 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	turns := claude.CollectTurnsHiding(lines, lo, hi, rewound)
-	// A plan call recorded with no plan text gets it from its result, wherever in the file that is,
-	// and holds the cursor short of its line until it has one.
-	// The hold needs a live session and a poll whose cursor is a line number the client comes back
-	// with: not a fork preview (its cursor is a sentinel) and not a page behind the newest line.
-	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi, alive && !forkPreview && r.URL.Query().Get("before") == "")
+	// A page of older history: the client keeps its cursor where it was and never asks for these
+	// lines again.
+	backwardPage := r.URL.Query().Get("before") != ""
 	resolveUserFiles(turns)       // SendUserFile paths → browse-root-relative, per each turn's cwd
 	tagInjectedTurns(name, turns) // Source=operator/discord/… on injected user turns (docs/log/30 ②, docs/log/37 P2a)
 	mt := jsonlMtime(jpath)       // hoisted: also feeds the title-suggestion idle check below
@@ -193,17 +191,22 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		sweepAnsweredPermission(sid, name, lines)
 	}
 	permTok := permissionToken(sid) // taken before the payload is read (surfacePermissionPrompt)
-	surfacePendingPayloads(pending, sid, state, lines)
+	hookPlan := surfacePendingPayloads(pending, sid, state, lines)
 	if alive {
 		surfacePermissionPrompt(pending, sid, permTok)
 	}
 	// What was on screen when the session was folded away (docs/log/75). Included only when
 	// nothing is pending.
 	surfaceCarried(pending, sid)
+	// A plan call recorded with no plan text gets it from its result, wherever in the file that is,
+	// and holds the cursor short of its line until it has one.
+	// The hold needs a live session and a poll whose cursor is a line number the client comes back
+	// with: not a fork preview (its cursor is a sentinel) and not a backward page.
+	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi, alive && !forkPreview && !backwardPage, hookPlan)
 	// The pending question/plan above is ALSO in the transcript already (ask-time tool_use),
 	// so the same card would render twice. Drop the duplicate and hold the cursor short of
 	// its line, so it comes back — decided — once it resolves.
-	turns, hold := hidePendingInteraction(turns, pending, answers)
+	turns, hold := hidePendingInteraction(turns, pending, hookPlan.Call, answers, backwardPage)
 	if planHold >= 0 && (hold < 0 || planHold < hold) {
 		hold = planHold
 	}
@@ -787,7 +790,7 @@ func toBrowseRel(p, cwd, root string) string {
 // shows is already closed (sweepSettledPending). That sweep lives here, rather than at
 // the call site, so surfacing a pending payload and discarding a settled one can never
 // drift apart — the leftover payload is only ever a bug when something surfaces it.
-func surfacePendingPayloads(resp map[string]any, sid, state string, lines [][]byte) {
+func surfacePendingPayloads(resp map[string]any, sid, state string, lines [][]byte) (hook claude.HookPlan) {
 	sweepSettledPending(sid, lines)
 	// A captured question/plan payload takes precedence over the "permission" state.
 	// AskUserQuestion / ExitPlanMode fire their OWN permission_prompt Notification
@@ -810,7 +813,7 @@ func surfacePendingPayloads(resp map[string]any, sid, state string, lines [][]by
 		if pm, ok := status.ReadPendingPermission(sid); ok {
 			resp["pendingPermission"] = pm
 		}
-		return
+		return hook
 	}
 	if hasQ {
 		resp["pendingQuestions"] = pq
@@ -830,7 +833,11 @@ func surfacePendingPayloads(resp map[string]any, sid, state string, lines [][]by
 		if planID != "" {
 			resp["pendingPlanToken"] = planButtonToken(planID)
 		}
+		if call, ok := strings.CutPrefix(planID, "call:"); ok {
+			hook = claude.HookPlan{Call: call, Text: pp}
+		}
 	}
+	return hook
 }
 
 // surfaceCarried adds the CARRIED interaction (docs/log/75 §75.6) — what was on screen when
@@ -1010,19 +1017,30 @@ func latest(a, b time.Time) time.Time {
 // time with its tool_result, and the Console renders it as the decided card. Turns are
 // merged by idx (mergeTurns), so re-delivery replaces rather than duplicates.
 //
-// Matching is by CONTENT: the hook payload carries no tool_use id (it is captured in
-// PreToolUse, before one is written). The LAST match wins — a rejected plan is often
-// refined and re-presented with identical Markdown, and only the newest presentation can
-// be the pending one. A match that is already ANSWERED means the payload is stale (a hook
-// missed its clear), and then it's the ghost card that goes, never the history.
-func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, answers map[string]claude.InteractionAnswer) ([]transcript.Turn, int) {
+// A plan is matched by the call id when the hook's record names one (planCall): a plan presented
+// again with the same Markdown would otherwise let an older, answered card withdraw the pending one
+// whenever the newer call is not in the window. Without an id, and for questions, matching is by
+// CONTENT. The LAST match wins — only the newest presentation can be the pending one. A match, or a
+// named call, that is already ANSWERED means the payload is stale (a hook missed its clear), and then
+// it's the ghost card that goes, never the history.
+//
+// Nothing is removed from a backward page: the client never asks for those lines again, so a part
+// stripped there is lost until a reload, while a duplicate far up the history is only a duplicate.
+func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, planCall string, answers map[string]claude.InteractionAnswer, backwardPage bool) ([]transcript.Turn, int) {
 	hold := -1
 	if plan, _ := pending["pendingPlan"].(string); strings.TrimSpace(plan) != "" {
-		turns, hold, _ = hideDuplicatePart(turns, hold, answers,
-			func(p transcript.Part) bool {
-				return p.Kind == "plan" && strings.TrimSpace(p.Plan) == strings.TrimSpace(plan)
-			},
-			func() { delete(pending, "pendingPlan"); delete(pending, "pendingPlanToken") })
+		match := func(p transcript.Part) bool {
+			return p.Kind == "plan" && strings.TrimSpace(p.Plan) == strings.TrimSpace(plan)
+		}
+		if planCall != "" {
+			match = func(p transcript.Part) bool { return p.Kind == "plan" && p.QID == planCall }
+		}
+		drop := func() { delete(pending, "pendingPlan"); delete(pending, "pendingPlanToken") }
+		if _, answered := answers[planCall]; answered {
+			drop() // decided, wherever its line is
+		} else {
+			turns, hold, _ = hideDuplicatePart(turns, hold, answers, backwardPage, match, drop)
+		}
 	}
 	if raw, _ := pending["pendingQuestions"].(json.RawMessage); len(raw) > 0 {
 		// The payload is the tool_input.questions array — the exact JSON parseQuestions
@@ -1030,7 +1048,7 @@ func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, ans
 		var want []transcript.Question
 		if json.Unmarshal(raw, &want) == nil && len(want) > 0 {
 			var hidden bool
-			turns, hold, hidden = hideDuplicatePart(turns, hold, answers,
+			turns, hold, hidden = hideDuplicatePart(turns, hold, answers, backwardPage,
 				func(p transcript.Part) bool {
 					return p.Kind == "question" && reflect.DeepEqual(p.Questions, want)
 				},
@@ -1050,11 +1068,11 @@ func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, ans
 }
 
 // hideDuplicatePart is one pass of hidePendingInteraction: find the last part `match`
-// accepts, and either strip it (still unanswered — the pending card owns it) or, when it
-// already has an answer, withdraw the stale pending payload via dropPending. Returns the
+// accepts, and either strip it (still unanswered — the pending card owns it; keep leaves it in
+// place) or, when it already has an answer, withdraw the stale pending payload via dropPending. Returns the
 // turns, the lowest line index the cursor must not pass yet, and whether a part was
 // actually stripped.
-func hideDuplicatePart(turns []transcript.Turn, hold int, answers map[string]claude.InteractionAnswer, match func(transcript.Part) bool, dropPending func()) ([]transcript.Turn, int, bool) {
+func hideDuplicatePart(turns []transcript.Turn, hold int, answers map[string]claude.InteractionAnswer, keep bool, match func(transcript.Part) bool, dropPending func()) ([]transcript.Turn, int, bool) {
 	ti, pi := -1, -1
 	for i := range turns {
 		for j, p := range turns[i].Parts {
@@ -1071,6 +1089,9 @@ func hideDuplicatePart(turns []transcript.Turn, hold int, answers map[string]cla
 			dropPending()
 			return turns, hold, false
 		}
+	}
+	if keep {
+		return turns, hold, false
 	}
 	parts := make([]transcript.Part, 0, len(turns[ti].Parts)-1)
 	parts = append(parts, turns[ti].Parts[:pi]...)
