@@ -202,7 +202,7 @@ func TestTeamsClaimOnceAndCount(t *testing.T) {
 		// A reply is no root.
 		e.want(e.claim(e.claimOf("post-5", teamsTestSlot, "m2")), "denied:destination")
 		e.want(e.claim(e.claimOf("post-5", teamsTestSlot, "")), "denied:count")
-		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, TeamsRunEnded, e.now))
+		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, "", TeamsRunEnded, e.now))
 		e.want(e.claim(e.claimOf("post-6", teamsTestSlot, "")), "denied:run_closed")
 		e.want(e.result(teamsTestSlot), "posted/run_closed/201")
 		if got := e.notes(); !reflect.DeepEqual(got, []string{"posted/posted/", "posted/posted/"}) {
@@ -271,8 +271,8 @@ func TestTeamsRunOpensOnce(t *testing.T) {
 		if ok, err := e.st.OpenTeamsRun(e.ctx, stale, "2026-12-22T09:30:00Z", e.now); err != nil || ok {
 			t.Fatalf("a spent booking opened: %v %v", ok, err)
 		}
-		e.must(e.st.MarkManualFirePending(e.ctx, e.sid, e.mid, ScheduleOriginSession, next, NowTS()))
-		if sc := e.schedule(); sc.FireOrigin() != ScheduleOriginSession || e.open(next) {
+		e.must(e.st.MarkManualFirePending(e.ctx, e.sid, e.mid, ScheduleOriginConsole, next, NowTS()))
+		if sc := e.schedule(); sc.FireOrigin() != ScheduleOriginConsole || e.open(next) {
 			t.Fatalf("a run-now (%s) opened the permission", sc.FireOrigin())
 		}
 		e.fired(next)
@@ -415,7 +415,7 @@ func TestTeamsRunWithoutAPost(t *testing.T) {
 			t.Fatal("another session spoke for the run")
 		}
 		e.want(e.result(teamsTestSlot), "running//000")
-		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, TeamsRunEnded, e.now))
+		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, "", TeamsRunEnded, e.now))
 		e.want(e.result(teamsTestSlot), "nothing//000")
 		if n := e.notes(); len(n) != 0 {
 			t.Fatalf("notifications = %v", n)
@@ -426,7 +426,7 @@ func TestTeamsRunWithoutAPost(t *testing.T) {
 		e.open(silent)
 		e.now = e.now.Add(2 * time.Hour)
 		e.must(e.st.SettleTeamsPosts(e.ctx, e.now))
-		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, silent, TeamsRunEnded, e.now))
+		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, silent, "", TeamsRunEnded, e.now))
 		e.want(e.result(silent), "failed/time_up/000")
 		if n := e.notes(); !reflect.DeepEqual(n, []string{"problem/failed/no_post"}) {
 			t.Fatalf("notifications = %v", n)
@@ -582,4 +582,103 @@ func TestScheduleShapeCoversTheSchedule(t *testing.T) {
 			t.Errorf("%s: in the digest = %v, want %v", name, ScheduleShape(sc) != base, !free[name])
 		}
 	}
+}
+
+// Writes of a Control Plane that knows nothing of permissions and runs.
+func TestTeamsWritesOfAnOlderControlPlane(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		old := func(q string, args ...any) {
+			t.Helper()
+			_, err := e.st.db.ExecContext(e.ctx, q, args...)
+			e.must(err)
+		}
+		e.give(1)
+		e.open(teamsTestSlot)
+		const enable = `UPDATE schedule SET enabled=?, next_run=?, generation=generation+1, manual_fire_pending=0 WHERE id=?`
+		old(enable, 0, "", e.sid)
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:run_closed")
+		next := "2026-12-23T09:00:00Z"
+		old(enable, 1, next, e.sid)
+		if e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:run_closed"); !e.open(next) {
+			t.Fatal("the next timed run did not open")
+		}
+		// Paused and resumed between two claims: the run is not opened again either.
+		old(enable, 0, "", e.sid)
+		old(enable, 1, next, e.sid)
+		if e.open(next) {
+			t.Fatal("a pause left the run open")
+		}
+		e.want(e.claim(e.claimOf("post-2", next, "")), "denied:run_closed")
+
+		// Switched off there, on again here.
+		old(`UPDATE tenant_git_oauth SET scope_groups='teams_post' WHERE provider='teams'`)
+		e.app("app", "teams_post,teams_unattended")
+		if _, ok := e.permission(); ok {
+			t.Fatal("switching posting on again brought the permission back")
+		}
+		e.give(1)
+		old(`DELETE FROM tenant_git_oauth WHERE provider='teams'`)
+		e.app("app", "teams_post,teams_unattended")
+		if _, ok := e.permission(); ok {
+			t.Fatal("adding the app again brought the permission back")
+		}
+	})
+}
+
+// An edit that suspends nothing leaves the run under way usable.
+func TestTeamsHarmlessEditKeepsTheRun(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.give(1)
+		e.open(teamsTestSlot)
+		sc := e.schedule()
+		sc.ShowInSessions = !sc.ShowInSessions
+		e.must(e.st.UpdateSchedule(e.ctx, sc, sc.Arm()))
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "go")
+	})
+}
+
+// A session cannot move the time of a schedule while the member gives the permission.
+func TestTeamsResumeAgainstGive(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		const moved = "2026-12-22T10:00:00Z"
+		for range 5 {
+			if _, err := e.st.StopTeamsPermission(e.ctx, e.sid, e.mid, "u"); err != nil {
+				t.Fatal(err)
+			}
+			e.must(e.st.SetScheduleEnabled(e.ctx, e.sid, e.mid, true, teamsTestSlot, NowTS()))
+			seen, gave := e.schedule().Generation, make(chan error, 1)
+			go func() {
+				_, err := e.st.GiveTeamsPermission(e.ctx, e.wish(1), seen, e.now)
+				gave <- err
+			}()
+			resumed := e.st.ResumeScheduleUnpermitted(e.ctx, e.sid, e.mid, moved, NowTS())
+			err := <-gave
+			switch {
+			case err == nil && errors.Is(resumed, ErrTeamsPermitted) && e.schedule().NextRun == teamsTestSlot:
+			case resumed == nil && errors.Is(err, ErrScheduleChanged) && e.schedule().NextRun == moved:
+			default:
+				t.Fatalf("give: %v, resume: %v", err, resumed)
+			}
+		}
+		if _, ok := e.permission(); !ok {
+			e.give(1)
+		}
+		if err := e.st.MarkManualFirePending(e.ctx, e.sid, e.mid, ScheduleOriginSession, moved, NowTS()); !errors.Is(err, ErrTeamsPermitted) {
+			t.Fatalf("run-now from a session: %v", err)
+		}
+		e.must(e.st.MarkManualFirePending(e.ctx, e.sid, e.mid, ScheduleOriginConsole, moved, NowTS()))
+	})
+}
+
+func TestTeamsRunIsEndedByItsOwnSession(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.give(2)
+		e.open(teamsTestSlot)
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "go")
+		e.want(e.report("post-1", TeamsOutcome{State: TeamsClaimPosted, MessageID: "m1"}), "posted")
+		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, "another", TeamsRunEnded, e.now))
+		e.want(e.claim(e.claimOf("post-2", teamsTestSlot, "")), "go")
+		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, "s1", TeamsRunEnded, e.now))
+		e.want(e.claim(e.claimOf("post-3", teamsTestSlot, "")), "denied:run_closed")
+	})
 }

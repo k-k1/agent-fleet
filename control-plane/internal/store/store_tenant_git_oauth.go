@@ -103,6 +103,19 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 		return err
 	}
 	defer tx.Rollback()
+	// A row that does not allow them now, or no row, means that they ended when it was written, also if
+	// an older Control Plane wrote it and left them behind.
+	allowed := false
+	if g.Provider == teamsProvider {
+		if _, err := tx.ExecContext(ctx, `UPDATE tenant_git_oauth SET provider=provider WHERE tenant_id=? AND provider=?`, g.TenantID, g.Provider); err != nil {
+			return err
+		}
+		old, err := scanTenantGitOAuth(tx.QueryRowContext(ctx, tenantGitOAuthCols+` WHERE tenant_id=? AND provider=?`, g.TenantID, g.Provider))
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		allowed = err == nil && teamsUnattendedAllowed(old)
+	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO tenant_git_oauth(id, tenant_id, provider, client_id, secret_enc, key_ref,
 		   source, app_type, app_type_by, install_url, scope_groups, directory_id,
@@ -121,7 +134,7 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 	}
 	if g.Provider == teamsProvider {
 		where, args := "tenant_id=?", []any{g.TenantID}
-		if teamsUnattendedAllowed(g) {
+		if allowed && teamsUnattendedAllowed(g) {
 			where, args = "tenant_id=? AND (client_id<>? OR directory_id<>?)", append(args, g.ClientID, g.DirectoryID)
 		}
 		if err := deleteTeamsPermissionsWhere(ctx, tx, where, args, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {

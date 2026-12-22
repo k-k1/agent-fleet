@@ -696,10 +696,6 @@ func (a scheduleAPI) resume(w http.ResponseWriter, r *http.Request, mv store.Mem
 		writeAPIErr(w, aerr)
 		return
 	}
-	if aerr := a.teamsPermissionTokenRefusal(r, sch); aerr != nil {
-		writeAPIErr(w, aerr)
-		return
-	}
 	// A spent `once` whose instant is in the past must not be resumed: initialNextRun
 	// would return that past instant and it would fire again immediately. Reject so the
 	// operator creates a fresh schedule instead of silently re-running a one-shot.
@@ -715,8 +711,13 @@ func (a scheduleAPI) resume(w http.ResponseWriter, r *http.Request, mv store.Mem
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", err.Error()})
 		return
 	}
-	if err := a.store.SetScheduleEnabled(r.Context(), id, mv.MembershipID, true, next, store.NowTS()); err != nil {
-		writeAPIErr(w, internalErr(err))
+	if viaScheduleToken(r) {
+		err = a.store.ResumeScheduleUnpermitted(r.Context(), id, mv.MembershipID, next, store.NowTS())
+	} else {
+		err = a.store.SetScheduleEnabled(r.Context(), id, mv.MembershipID, true, next, store.NowTS())
+	}
+	if err != nil {
+		writeAPIErr(w, teamsPermittedErr(err))
 		return
 	}
 	a.writeOne(w, r, id, mv)
@@ -735,10 +736,6 @@ func (a scheduleAPI) runNow(w http.ResponseWriter, r *http.Request, mv store.Mem
 		return
 	}
 	if aerr := a.limitResumeTokenRefusal(r, sch); aerr != nil {
-		writeAPIErr(w, aerr)
-		return
-	}
-	if aerr := a.teamsPermissionTokenRefusal(r, sch); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -762,7 +759,7 @@ func (a scheduleAPI) runNow(w http.ResponseWriter, r *http.Request, mv store.Mem
 		origin = store.ScheduleOriginSession
 	}
 	if err := a.store.MarkManualFirePending(r.Context(), id, mv.MembershipID, origin, next, store.NowTS()); err != nil {
-		writeAPIErr(w, internalErr(err))
+		writeAPIErr(w, teamsPermittedErr(err))
 		return
 	}
 	// Re-read and return, surfacing the disabled-scheduler warning: run_now on a

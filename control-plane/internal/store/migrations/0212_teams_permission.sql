@@ -3,7 +3,7 @@
 -- repeated fire gets no new posts), teams_permission_claim one post the Agent asked to send. The text
 -- of a post is never stored.
 -- teams_permission.shape is a digest of what the member saw the schedule run (ScheduleShape), so an
--- edit made by an older Control Plane is noticed too. manual_fire_origin and schedule_run.origin say
+-- edit made by an older Control Plane is noticed too. teams_permission_run.schedule_generation does the same for a pause. manual_fire_origin and schedule_run.origin say
 -- who asked for a run-now.
 -- Additive: an older Control Plane reads none of it, so it opens no run and allows no post.
 ALTER TABLE schedule ADD COLUMN manual_fire_origin TEXT NOT NULL DEFAULT '';
@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS teams_permission_run(
   permission_id         TEXT NOT NULL,
   permission_generation INTEGER NOT NULL,
   posts_max             INTEGER NOT NULL,
+  schedule_generation   INTEGER NOT NULL,
   session               TEXT NOT NULL DEFAULT '',
   opened_at             BIGINT NOT NULL,
   expires_at            BIGINT NOT NULL,

@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS teams_permission_run(
   permission_id         TEXT NOT NULL,
   permission_generation INTEGER NOT NULL,
   posts_max             INTEGER NOT NULL,
+  schedule_generation   INTEGER NOT NULL,
   session               TEXT NOT NULL DEFAULT '',
   opened_at             BIGINT NOT NULL,
   expires_at            BIGINT NOT NULL,

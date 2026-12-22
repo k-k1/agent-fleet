@@ -28,7 +28,7 @@ type teamsPostSettler interface {
 }
 
 type teamsRunEnder interface {
-	EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, reason string, now time.Time) error
+	EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, session, reason string, now time.Time) error
 }
 
 // endUnstartedTeamsRun closes the run of a fire that failed for good, so that nothing can post for it.
@@ -37,26 +37,19 @@ func (sc *scheduler) endUnstartedTeamsRun(ctx context.Context, sch store.Schedul
 	if !ok || sch.FireOrigin() != store.ScheduleOriginTimer {
 		return
 	}
-	if err := st.EndTeamsRun(ctx, sch.MembershipID, sch.ID, store.TeamsSlot(slot), store.TeamsRunNotStarted, now); err != nil {
+	if err := st.EndTeamsRun(ctx, sch.MembershipID, sch.ID, store.TeamsSlot(slot), "", store.TeamsRunNotStarted, now); err != nil {
 		log.Printf("scheduler: schedule %s: close its Teams run: %v", sch.ID, err)
 	}
 }
 
-// teamsPermissionTokenRefusal keeps the workspace from moving the time a permission is bound to: a
-// session may neither start such a schedule nor bring its next run forward by resuming it.
-func (a scheduleAPI) teamsPermissionTokenRefusal(r *http.Request, sch store.Schedule) *apiError {
-	if !viaScheduleToken(r) {
-		return nil
-	}
-	_, ok, err := a.mgr.store.GetTeamsPermission(r.Context(), sch.ID, sch.MembershipID)
-	switch {
-	case err != nil:
-		return internalErr(err)
-	case ok:
+// teamsPermittedErr words the store's refusal to let the workspace move the time a permission is bound
+// to: a session may neither run such a schedule nor bring its next run forward by resuming it.
+func teamsPermittedErr(err error) *apiError {
+	if errors.Is(err, store.ErrTeamsPermitted) {
 		return &apiError{http.StatusConflict, "teams_permission",
 			"this schedule may post to Teams by itself, so only the member can run or resume it, in the Console"}
 	}
-	return nil
+	return internalErr(err)
 }
 
 // teamsRunResultDTO is what came of a run's posting, in the schedule's history.
@@ -271,7 +264,7 @@ func (a gitOAuthBridgeAPI) teamsRunEnd(w http.ResponseWriter, r *http.Request, m
 		writeAPIErr(w, aerr)
 		return
 	}
-	if err := a.mgr.store.EndTeamsRun(r.Context(), mv.MembershipID, in.Schedule, slot, store.TeamsRunEnded, time.Now()); err != nil {
+	if err := a.mgr.store.EndTeamsRun(r.Context(), mv.MembershipID, in.Schedule, slot, in.Session, store.TeamsRunEnded, time.Now()); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}

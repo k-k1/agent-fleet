@@ -190,8 +190,9 @@ type TeamsPermissionStore interface {
 	// holds that booking. A run opened before answers as it is now, with no new posts and no more time.
 	OpenTeamsRun(ctx context.Context, sch Schedule, slot string, now time.Time) (open bool, err error)
 	// EndTeamsRun closes a run for reason. A run that ends with neither a post nor the agent's
-	// statement files a notification.
-	EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, reason string, now time.Time) error
+	// statement files a notification. session is the one whose turn ended, and the run of another is
+	// left alone; it is empty when the scheduler closes the run.
+	EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, session, reason string, now time.Time) error
 	// StateTeamsNothing records the agent's statement that there is nothing to post.
 	StateTeamsNothing(ctx context.Context, membershipID, scheduleID, slot, session string, now time.Time) (ok bool, err error)
 	ClaimTeamsPost(ctx context.Context, c TeamsClaim, now time.Time) (TeamsClaimAnswer, error)
@@ -488,6 +489,7 @@ type teamsRun struct {
 	ScheduleID, Slot, MembershipID string
 	PermissionID                   string
 	PermissionGeneration, PostsMax int
+	ScheduleGeneration             int
 	Session                        string
 	ExpiresAt, ClosedAt            int64
 	CloseReason                    string
@@ -495,13 +497,13 @@ type teamsRun struct {
 	Denied                         string
 }
 
-const teamsRunCols = `SELECT schedule_id, slot, membership_id, permission_id, permission_generation, posts_max, session,
+const teamsRunCols = `SELECT schedule_id, slot, membership_id, permission_id, permission_generation, posts_max, schedule_generation, session,
 	expires_at, closed_at, close_reason, no_post, denied FROM teams_permission_run`
 
 func scanTeamsRun(row scanner) (teamsRun, error) {
 	var r teamsRun
 	var nothing int
-	err := row.Scan(&r.ScheduleID, &r.Slot, &r.MembershipID, &r.PermissionID, &r.PermissionGeneration, &r.PostsMax, &r.Session,
+	err := row.Scan(&r.ScheduleID, &r.Slot, &r.MembershipID, &r.PermissionID, &r.PermissionGeneration, &r.PostsMax, &r.ScheduleGeneration, &r.Session,
 		&r.ExpiresAt, &r.ClosedAt, &r.CloseReason, &nothing, &r.Denied)
 	r.Nothing = nothing != 0
 	return r, err
@@ -549,7 +551,7 @@ func (s *SQL) OpenTeamsRun(ctx context.Context, read Schedule, slot string, now 
 			return err
 		}
 		if r, had, err := getTeamsRun(ctx, tx, sch.ID, slot); err != nil || had {
-			open = err == nil && r.open(now)
+			open = err == nil && r.open(now) && r.ScheduleGeneration == sch.Generation
 			return err
 		}
 		p, had, err := getTeamsPermission(ctx, tx, sch.ID)
@@ -566,8 +568,8 @@ func (s *SQL) OpenTeamsRun(ctx context.Context, read Schedule, slot string, now 
 			return err
 		}
 		open = true
-		_, err = tx.ExecContext(ctx, `INSERT INTO teams_permission_run(schedule_id, slot, membership_id, permission_id, permission_generation, posts_max, opened_at, expires_at)
-			VALUES(?,?,?,?,?,?,?,?)`, sch.ID, slot, sch.MembershipID, p.ID, p.Generation, p.PostsPerRun, now.Unix(), min(now.Unix()+p.RunSeconds, p.EndsAt))
+		_, err = tx.ExecContext(ctx, `INSERT INTO teams_permission_run(schedule_id, slot, membership_id, permission_id, permission_generation, posts_max, schedule_generation, opened_at, expires_at)
+			VALUES(?,?,?,?,?,?,?,?,?)`, sch.ID, slot, sch.MembershipID, p.ID, p.Generation, p.PostsPerRun, sch.Generation, now.Unix(), min(now.Unix()+p.RunSeconds, p.EndsAt))
 		return err
 	})
 	return open && err == nil, err
@@ -691,6 +693,10 @@ func judgeTeamsClaim(ctx context.Context, tx *sqlTx, c TeamsClaim, r teamsRun, s
 	}
 	if !r.open(now) || r.PermissionID != p.ID || r.PermissionGeneration != p.Generation {
 		return TeamsDenyRunClosed, nil
+	}
+	if r.ScheduleGeneration != sch.Generation {
+		// Paused, resumed or edited by a Control Plane that knew nothing of runs.
+		return TeamsDenyRunClosed, closeTeamsRuns(ctx, tx, "schedule_id=?", c.ScheduleID, TeamsRunPaused)
 	}
 	if c.AccountID != p.AccountID {
 		return TeamsDenyAccount, deleteTeamsPermissions(ctx, tx, "schedule_id=?", p.ScheduleID, TeamsRunDisconnected, "system", "")
@@ -856,11 +862,20 @@ func settleTeamsClaims(ctx context.Context, tx *sqlTx, sch Schedule, now time.Ti
 	return settleTeamsClaim(ctx, tx, sch, c, TeamsOutcome{State: TeamsClaimUnknown, Reason: "no_report"}, now, notify)
 }
 
-func (s *SQL) EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, reason string, now time.Time) error {
+func (s *SQL) EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, session, reason string, now time.Time) error {
 	return s.teamsTx(ctx, func(tx *sqlTx, notify func(Notification) error) error {
 		sch, _, found, err := lockTeams(ctx, tx, membershipID, scheduleID)
 		if err != nil || !found {
 			return err
+		}
+		if session != "" {
+			r, had, err := getTeamsRun(ctx, tx, scheduleID, slot)
+			if err != nil || !had {
+				return err
+			}
+			if own, err := ownTeamsRun(ctx, tx, &r, session); err != nil || !own {
+				return err
+			}
 		}
 		return endTeamsRun(ctx, tx, sch, slot, reason, now, notify)
 	})

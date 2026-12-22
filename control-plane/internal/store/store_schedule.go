@@ -183,9 +183,13 @@ type ScheduleStore interface {
 	// in s is never written.
 	UpdateSchedule(ctx context.Context, s Schedule, from ScheduleArm) error
 	SetScheduleEnabled(ctx context.Context, id, membershipID string, enabled bool, nextRun, updatedAt string) error
+	// ResumeScheduleUnpermitted is SetScheduleEnabled(true) for a session. ErrTeamsPermitted means the
+	// schedule has a permission to post to Teams, whose time only the member may move.
+	ResumeScheduleUnpermitted(ctx context.Context, id, membershipID, nextRun, updatedAt string) error
 	// MarkManualFirePending is run-now: it sets next_run so the ticker fires immediately and
 	// flags manual_fire_pending so the resulting run is tagged as a manual fire (docs/log/38).
-	// origin is the face it was asked on (ScheduleOriginConsole, ScheduleOriginSession).
+	// origin is the face it was asked on (ScheduleOriginConsole, ScheduleOriginSession); from a session
+	// it can answer ErrTeamsPermitted, as ResumeScheduleUnpermitted does.
 	MarkManualFirePending(ctx context.Context, id, membershipID, origin, nextRun, updatedAt string) error
 	DeleteSchedule(ctx context.Context, id, membershipID string) error
 	// RecordScheduleFire stamps the ledger after a fire attempt: last_run/last_status, and,
@@ -480,9 +484,14 @@ func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule, from ScheduleArm)
 		return err
 	}
 	if !sc.Enabled {
-		if err := closeTeamsRuns(ctx, tx, "schedule_id=?", sc.ID, TeamsRunPaused); err != nil {
-			return err
-		}
+		err = closeTeamsRuns(ctx, tx, "schedule_id=?", sc.ID, TeamsRunPaused)
+	} else {
+		// An edit that did not suspend leaves the run open, so the run follows the new generation.
+		_, err = tx.ExecContext(ctx, `UPDATE teams_permission_run SET schedule_generation=? WHERE schedule_id=? AND closed_at=0 AND schedule_generation=?`,
+			sc.Generation+1, sc.ID, sc.Generation)
+	}
+	if err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -514,11 +523,40 @@ func (s *SQL) SetScheduleReuse(ctx context.Context, read Schedule, reuseSession,
 // it, a resume books the regular slot), so the flag goes too: left set, the resumed slot would
 // run as a manual fire, past a gate.
 func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, enabled bool, nextRun, updatedAt string) error {
+	return s.setScheduleEnabled(ctx, id, membershipID, enabled, false, nextRun, updatedAt)
+}
+
+func (s *SQL) ResumeScheduleUnpermitted(ctx context.Context, id, membershipID, nextRun, updatedAt string) error {
+	return s.setScheduleEnabled(ctx, id, membershipID, true, true, nextRun, updatedAt)
+}
+
+// ErrTeamsPermitted refuses a session's run-now or resume of a schedule that may post to Teams.
+var ErrTeamsPermitted = errors.New("store: the schedule has a permission to post to Teams")
+
+// refuseTeamsPermitted takes the schedule's row, which the giving of a permission also takes, and only
+// then looks: a look before the lock would miss a permission given in between.
+func refuseTeamsPermitted(ctx context.Context, tx *sqlTx, id, membershipID string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE schedule SET id=id WHERE id=? AND membership_id=?`, id, membershipID); err != nil {
+		return err
+	}
+	_, had, err := getTeamsPermission(ctx, tx, id)
+	if err == nil && had {
+		err = ErrTeamsPermitted
+	}
+	return err
+}
+
+func (s *SQL) setScheduleEnabled(ctx context.Context, id, membershipID string, enabled, unpermitted bool, nextRun, updatedAt string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if unpermitted {
+		if err := refuseTeamsPermitted(ctx, tx, id, membershipID); err != nil {
+			return err
+		}
+	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE schedule SET enabled=?, next_run=?, updated_at=?, held_by_removal=0, generation=generation+1, manual_fire_pending=0,
 		   rearmed_after_run=CASE WHEN ?=1 AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END WHERE id=? AND membership_id=?`,
@@ -765,10 +803,23 @@ func (s *SQL) ResumeScheduleHeldByRemoval(ctx context.Context, id, membershipID,
 // history can distinguish it from an automatic scheduled fire (docs/log/38). enabled is forced
 // true (run-now on a paused schedule is rejected earlier). membership_id scopes the write.
 func (s *SQL) MarkManualFirePending(ctx context.Context, id, membershipID, origin, nextRun, updatedAt string) error {
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if origin == ScheduleOriginSession {
+		if err := refuseTeamsPermitted(ctx, tx, id, membershipID); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx,
 		`UPDATE schedule SET enabled=1, next_run=?, manual_fire_pending=1, manual_fire_origin=?, updated_at=?, held_by_removal=0, rearmed_after_run=1 WHERE id=? AND membership_id=?`,
 		nextRun, origin, updatedAt, id, membershipID)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQL) AppendScheduleRun(ctx context.Context, run ScheduleRun, keepN int) error {
