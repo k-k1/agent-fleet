@@ -48,13 +48,22 @@ shquote() {
   printf "'%s'" "$q_acc"
 }
 
-# Whether $1 stays on one line when printed and can be pasted back. Refused: control characters
-# (ASCII and C1), line separators, and the zero-width and direction marks that change what is read.
+# Whether $1 stays on one line when printed and can be pasted back. Refused: control characters,
+# line and paragraph separators, and every format character (zero-width and direction marks among
+# them). grep sees bytes, so each is listed as its UTF-8 encoding, in code point order.
 pasteable() {
   case $1 in
     *[[:cntrl:]]*) return 1 ;;
   esac
-  ! printf '%s' "$1" | LC_ALL=C grep -qE "$(printf '\302[\200-\237]|\342\200[\213-\217\250-\256]|\342\201[\246-\251]')"
+  # U+0080-009F, 00AD, 0600-0605, 061C, 06DD, 070F, 0890-0891, 08E2, 180E
+  u='\302[\200-\237\255]|\330[\200-\205\234]|\333\235|\334\217|\340\242[\220\221]|\340\243\242|\341\240\216'
+  # U+200B-200F, 2028-202E, 2060-2064, 2066-206F, FEFF, FFF9-FFFB
+  u=$u'|\342\200[\213-\217\250-\256]|\342\201[\240-\244\246-\257]|\357\273\277|\357\277[\271-\273]'
+  # U+110BD, 110CD, 13430-1343F, 1BCA0-1BCA3, 1D173-1D17A, E0001, E0020-E007F
+  u=$u'|\360\221\202\275|\360\221\203\215|\360\223\220[\260-\277]|\360\233\262[\240-\243]|\360\235\205[\263-\272]'
+  u=$u'|\363\240\200[\201\240-\277]|\363\240\201[\200-\277]'
+  # shellcheck disable=SC2059 # the variable is the format: printf turns its octal escapes into bytes
+  ! printf '%s' "$1" | LC_ALL=C grep -qE "$(printf "$u")"
 }
 
 # $1 as it can be shown: itself when pasteable, else with every byte outside printable ASCII
@@ -206,7 +215,7 @@ main() {
   fi
 
   say "af-ssh-helper: installing for $os/$arch into $dir_shown"
-  say "  channel: $CHANNEL"
+  say "  channel: $(visible "$CHANNEL")"
 
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/af-ssh-helper.XXXXXX")
   new=

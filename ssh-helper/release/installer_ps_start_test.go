@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -163,7 +166,7 @@ func TestInstallPSOffThePathNextStepWorksInThisWindow(t *testing.T) {
 				"For this PowerShell window only:\n\n  $env:Path += ';" + q + "'\n\n",
 				"To add it for your user for good (then open a new window):\n\n  ",
 				"[Environment]::GetEnvironmentVariable('Path','User') + ';" + q + "', 'User')\n\n",
-				"\n\n  $env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm " + f.Channel + "/install.ps1 | iex\n\n",
+				"\n\n  $env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm '" + f.Channel + "/install.ps1' | iex\n\n",
 				psNext("& '" + exe + "'"),
 			} {
 				if !strings.Contains(psText(r.out), want) {
@@ -359,6 +362,7 @@ func TestInstallPSPrintsNoCommandForAFolderThatCannotBePasted(t *testing.T) {
 			"newline":        "a\nrm -rf ~\nb",
 			"escape":         "a\x1bb",
 			"direction mark": "a\u202eb",
+			"tag character":  "a\U000e0001b",
 		} {
 			dir := filepath.Join(t.TempDir(), leaf)
 			r := runInstallPS(t, shell, f, execMode(), f.Channel, "AF_SSH_HELPER_DIR="+dir)
@@ -369,6 +373,89 @@ func TestInstallPSPrintsNoCommandForAFolderThatCannotBePasted(t *testing.T) {
 				t.Fatalf("%s: not installed: %v", name, err)
 			}
 			checkNoCommandShown(t, psText(r.out))
+		}
+	})
+}
+
+// A mirror's URL goes into the reinstall command whole and quoted: a semicolon or a quote in it
+// must reach irm, not end the statement. One that cannot be pasted gets no command.
+func TestInstallPSQuotesTheChannelInTheReinstallCommand(t *testing.T) {
+	const marker = "$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm "
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		var suffix string
+		var fetched atomic.Int32
+		f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+			if rest, ok := strings.CutPrefix(r.URL.Path, "/ch"+suffix+"/"); ok {
+				if rest == "install.ps1" {
+					fetched.Add(1)
+				}
+				r.URL.Path = "/ch/" + rest
+			}
+			return false
+		}
+		install := func() string {
+			dir := filepath.Join(t.TempDir(), "bin")
+			r := runInstallPS(t, shell, f, execMode(), f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_CHANNEL="+f.Channel+suffix)
+			if r.err != nil {
+				t.Fatalf("install failed: %v\n%s", r.err, r.out)
+			}
+			return psText(r.out)
+		}
+
+		suffix = ";o'x"
+		out := install()
+		_, rest, ok := strings.Cut(out, "\n\n  "+marker)
+		command, _, ok2 := strings.Cut(rest, " | iex\n")
+		if !ok || !ok2 {
+			t.Fatalf("no reinstall command:\n%s", out)
+		}
+		// The download the member would paste, without running what it gets.
+		c := exec.Command(shell, "-NoProfile", "-NonInteractive", "-Command", "$null = irm "+command)
+		c.Env = append(os.Environ(), "SSL_CERT_FILE="+f.caFile)
+		got, err := c.CombinedOutput()
+		if err != nil || fetched.Load() != 1 {
+			t.Errorf("`irm %s` did not fetch the mirror's installer (%v, %d requests):\n%s", command, err, fetched.Load(), got)
+		}
+
+		suffix = "\u202ex"
+		out = install()
+		if strings.Contains(out, marker) || strings.ContainsRune(out, 0x202e) {
+			t.Errorf("a URL that cannot be pasted is in a command, or shown as it is:\n%q", out)
+		}
+		if !strings.Contains(out, "$env:Path += ';") {
+			t.Errorf("the other commands are gone:\n%s", out)
+		}
+	})
+}
+
+// The installer's own rule covers every control, format and separator character Go knows.
+func TestInstallPSRefusesEveryControlAndFormatCharacter(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "install", "install.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rule []string
+	for _, l := range strings.Split(psText(string(src)), "\n") {
+		if s := strings.TrimSpace(l); strings.HasPrefix(s, "$Unshowable =") || strings.HasPrefix(s, "function Test-Pasteable") {
+			rule = append(rule, s)
+		}
+	}
+	if len(rule) != 2 {
+		t.Fatalf("the rule was not found in install.ps1: %q", rule)
+	}
+	var points []string
+	for _, r := range unshowableRunes() {
+		points = append(points, fmt.Sprintf("0x%X", r))
+	}
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		script := strings.Join(rule, "\n") +
+			"\nforeach ($c in " + strings.Join(points, ",") + ") { if (Test-Pasteable ('a' + [char]::ConvertFromUtf32($c) + 'b')) { 'passed {0:X}' -f $c } }" +
+			// Ordinary names, a surrogate pair among them.
+			"\nforeach ($s in 'a b', \"o'x\", [char]::ConvertFromUtf32(0x3000), [char]::ConvertFromUtf32(0x2019), [char]::ConvertFromUtf32(0x1F600)) { if (-not (Test-Pasteable $s)) { 'refused ' + $s } }" +
+			"\n'done'"
+		out, err := exec.Command(shell, "-NoProfile", "-NonInteractive", "-Command", script).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "done" {
+			t.Errorf("%v:\n%s", err, out)
 		}
 	})
 }

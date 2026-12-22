@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 )
 
 // needTool skips locally and fails in CI (which sets AF_REQUIRE_INSTALLER_TESTS), so a
@@ -646,6 +647,8 @@ func TestInstallShPrintsNoCommandForAFolderThatCannotBePasted(t *testing.T) {
 		"c1 control":       "a\u009bb",
 		"direction mark":   "a\u202eb",
 		"line separator":   "a\u2028b",
+		"arabic mark":      "a\u061cb",
+		"word joiner":      "a\u2060b",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -667,7 +670,7 @@ func checkNoCommandShown(t *testing.T, out string) {
 	if !strings.Contains(out, "No command is shown: the folder name holds a character that cannot be pasted.") {
 		t.Errorf("no reason:\n%q", out)
 	}
-	for _, c := range []string{"\x1b", "\u009b", "\u202e", "\u2028"} {
+	for _, c := range []string{"\x1b", "\u009b", "\u061c", "\u202e", "\u2028", "\u2060", "\U000e0001"} {
 		if strings.Contains(out, c) {
 			t.Errorf("%q reaches the terminal:\n%q", c, out)
 		}
@@ -725,4 +728,61 @@ func TestInstallShNamesTheFileWhenAnotherComesFirstOnThePath(t *testing.T) {
 	if strings.Contains(r.out, "  af-ssh-helper login") {
 		t.Errorf("the next step would run the older install:\n%s", r.out)
 	}
+}
+
+// unshowableRunes is every control, format and line or paragraph separator character. NUL is left
+// out: no file name or argument can hold it.
+func unshowableRunes() []rune {
+	var out []rune
+	for _, t := range []*unicode.RangeTable{unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp} {
+		for _, r := range t.R16 {
+			for c := rune(r.Lo); c <= rune(r.Hi); c += rune(r.Stride) {
+				if c != 0 {
+					out = append(out, c)
+				}
+			}
+		}
+		for _, r := range t.R32 {
+			for c := rune(r.Lo); c <= rune(r.Hi); c += rune(r.Stride) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// install.sh lists those characters by their bytes; a slip in the list shows here.
+func TestInstallShRefusesEveryControlAndFormatCharacter(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "install", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(src), "\npasteable() {\n")
+	body, _, ok2 := strings.Cut(rest, "\n}\n")
+	if !ok || !ok2 {
+		t.Fatal("pasteable was not found in install.sh")
+	}
+	script := "pasteable() {\n" + body + "\n}\n" + `want=$1; shift
+i=0
+for s; do
+  i=$((i + 1))
+  if pasteable "$s"; then got=pass; else got=refuse; fi
+  [ "$got" = "$want" ] || echo "argument $i: $got"
+done
+echo "done $i"`
+	check := func(want string, args []string) {
+		t.Helper()
+		out, err := exec.Command("sh", append([]string{"-c", script, "sh", want}, args...)...).CombinedOutput()
+		if err != nil || string(out) != fmt.Sprintf("done %d\n", len(args)) {
+			t.Errorf("want %s for all %d: %v\n%s", want, len(args), err, out)
+		}
+	}
+	var refused []string
+	for _, r := range unshowableRunes() {
+		refused = append(refused, "a"+string(r)+"b")
+	}
+	check("refuse", refused)
+	// Neighbours of the listed ranges and ordinary names.
+	check("pass", []string{"a b 'q'", "\u00a0", "\u00ac", "\u00ae", "\u061b", "\u061d", "\u2027", "\u202f", "\u205f", "\u3000", "\u2019",
+		"\u30e6\u30fc\u30b6\u30fc", "\uff01", "\U0001f600", "\U0001d172", "\U0001d17b"})
 }

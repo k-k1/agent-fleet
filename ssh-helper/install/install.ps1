@@ -44,11 +44,13 @@ Add the install directory to the user PATH.
     $DefaultChannel = '@@AF_SSH_HELPER_CHANNEL@@'
 
     function Write-Step([string]$Message) { Write-Output $Message }
-    # A path goes into a printed command only when it stays on one line and reads as it is: no
-    # control or format character (direction marks included) and no line separator. Get-Shown is
-    # the same path for a message.
-    function Test-Pasteable([string]$Text) { return -not ($Text -match '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]') }
-    function Get-Shown([string]$Text) { return $Text -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', '?' }
+    # A path or URL goes into a printed command only when it stays on one line and reads as it is:
+    # no control or format character (direction marks included) and no line separator. .NET matches
+    # UTF-16 units, so the format characters above U+FFFF are listed as surrogate pairs. Get-Shown
+    # is the same text for a message.
+    $Unshowable = '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\uD804[\uDCBD\uDCCD]|\uD80D[\uDC30-\uDC3F]|\uD82F[\uDCA0-\uDCA3]|\uD834[\uDD73-\uDD7A]|\uDB40[\uDC01\uDC20-\uDC7F]'
+    function Test-Pasteable([string]$Text) { return -not ($Text -match $Unshowable) }
+    function Get-Shown([string]$Text) { return $Text -replace $Unshowable, '?' }
     function Exit-Install([string]$Message) { throw "af-ssh-helper install: $Message" }
 
     # PowerShell ends a statement whose command is missing or failed and carries on, which would
@@ -373,7 +375,7 @@ Add the install directory to the user PATH.
         if (-not $sshKeygen) { Exit-Install 'needs ssh-keygen (Settings > Apps > Optional features > OpenSSH Client) to check the signature; not installing without it' }
 
         Write-Step "af-ssh-helper: installing for windows/$arch into $(Get-Shown $dir)"
-        Write-Step "  channel: $channel"
+        Write-Step "  channel: $(Get-Shown $channel)"
 
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('af-ssh-helper.' + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -465,10 +467,15 @@ Add the install directory to the user PATH.
                     Write-Step 'To add it for your user for good (then open a new window):'
                     Write-Step ''
                     Write-Step "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$quotedDir', 'User')"
-                    Write-Step ''
-                    Write-Step 'Or run the installer again with AF_SSH_HELPER_ADD_TO_PATH=1 set:'
-                    Write-Step ''
-                    Write-Step "  `$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm $channel/install.ps1 | iex"
+                    # The URL is the member's own setting: quoted like the paths, or left out.
+                    $installer = "$channel/install.ps1"
+                    if (Test-Pasteable $installer) {
+                        $quotedInstaller = $installer -replace $quoteChars, '$0$0'
+                        Write-Step ''
+                        Write-Step 'Or run the installer again with AF_SSH_HELPER_ADD_TO_PATH=1 set:'
+                        Write-Step ''
+                        Write-Step "  `$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm '$quotedInstaller' | iex"
+                    }
                 }
             }
         }
