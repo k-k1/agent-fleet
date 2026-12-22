@@ -275,6 +275,16 @@ func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *ht
 		case err != nil:
 			writeAPIErr(w, internalErr(err))
 		default:
+			// The account may have changed since the destination was read.
+			account, err := c.keepTeamsAccount(r.Context(), res)
+			if err != nil {
+				writeAPIErr(w, internalErr(err))
+				return
+			}
+			if account != p.AccountID {
+				writeAPIErr(w, &apiError{http.StatusConflict, "teams_account_changed", "another Teams account is connected than the one shown"})
+				return
+			}
 			out, err := a.teamsPermissionAnswer(r.Context(), sch, teamsPermissionToDTO(p, now), now)
 			if err != nil {
 				writeAPIErr(w, internalErr(err))

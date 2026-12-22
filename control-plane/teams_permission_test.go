@@ -29,6 +29,8 @@ type teamsScheduleFixture struct {
 	garbled bool
 	// account is the one the Agent is connected with.
 	account string
+	// after is the account from the moment a destination was read, when it changes then.
+	after string
 }
 
 func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
@@ -58,6 +60,9 @@ func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
 		case "/connections/teams/destination":
 			_ = json.NewEncoder(w).Encode(teamsDestination{AccountID: f.account, Account: "Alice", ClientID: teamsTestClient, DirectoryID: teamsTestDir,
 				TeamID: q.Get("team"), ChannelID: q.Get("channel"), RootID: q.Get("message"), Team: "Team", Channel: "General"})
+			if f.after != "" {
+				f.account = f.after
+			}
 		default:
 			_, _ = io.WriteString(w, `{"sessions":[]}`)
 		}
@@ -239,7 +244,10 @@ func TestTeamsRunOfAFailedFireIsClosed(t *testing.T) {
 func TestTeamsPermissionStopsAtDisconnect(t *testing.T) {
 	f := newTeamsScheduleFixture(t)
 	relayed := false
-	h := f.cfg.teamsDisconnect(func(http.ResponseWriter, *http.Request) { relayed = true })
+	h := f.cfg.teamsDisconnect(func(http.ResponseWriter, *http.Request) {
+		relayed = true
+		f.give() // one that still saw the account
+	})
 	r := f.asMember(httptest.NewRequest(http.MethodDelete, "/api/connections/teams", nil), f.alice)
 	newAgentProxyAPI(f.cfg.mgr).withResolved(h)(httptest.NewRecorder(), r)
 	if _, ok, err := f.st.GetTeamsPermission(r.Context(), "sch_t", f.alice.mem.ID); err != nil || ok || !relayed {
@@ -315,6 +323,14 @@ func TestTeamsPermissionIsGivenForWhatWasShown(t *testing.T) {
 	if n := teamsRunNote(p); !strings.Contains(n, "message 17") || strings.Contains(n, "post_message") || strings.Contains(n, "General") {
 		t.Errorf("note = %s", n)
 	}
+	f.after = "another"
+	if w := put(f.alice, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "teams_account_changed") {
+		t.Errorf("the account changed meanwhile: %d %s", w.Code, w.Body.String())
+	}
+	if _, ok, _ := f.st.GetTeamsPermission(context.Background(), "sch_t", f.alice.mem.ID); ok {
+		t.Error("a permission for the account before is left")
+	}
+	f.account, f.after = "oid", ""
 	putTeamsApp(t, f.mcpClientFixture, teamsTestClient, "teams_post")
 	if w := put(f.alice, nil); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "teams_unattended_off") {
 		t.Errorf("switched off: %d %s", w.Code, w.Body.String())

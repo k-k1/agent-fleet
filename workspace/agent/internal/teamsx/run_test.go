@@ -156,6 +156,7 @@ func TestARunEndsWithItsTurnOrOtherInput(t *testing.T) {
 	for name, stop := range map[string]func(){
 		"turn end":    func() { status.PersistTurnEndReason(runSID, "idle", "") },
 		"other input": func() { CloseRun(runName) },
+		"a restart":   CloseRuns,
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newScheduled(t)
@@ -174,6 +175,42 @@ func TestARunEndsWithItsTurnOrOtherInput(t *testing.T) {
 			reportEndedRuns(context.Background(), time.Now())
 			s.wantTold(t, end, end)
 		})
+	}
+}
+
+// Input that arrives while the claim is under way wins, and input after the send left does not wait
+// for its answer.
+func TestInputAndASendAreOrdered(t *testing.T) {
+	s := newScheduled(t)
+	answer := s.bridge.runs
+	s.bridge.runs = func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/claim") {
+			CloseRun(runName)
+		}
+		answer(w, r)
+	}
+	s.want(t, newPost, "teams_post_not_permitted", 0)
+	s.wantTold(t, claimBody, `report {"reason":"too_late","state":"refused"}`)
+
+	s = newScheduled(t)
+	closed := make(chan struct{})
+	s.sending = func() {
+		CloseRun(runName)
+		close(closed)
+	}
+	s.want(t, newPost, "posted", 1)
+	<-closed
+}
+
+func TestARunWhosePromptNeverStartedIsRetired(t *testing.T) {
+	s := newScheduled(t)
+	status.ArmFirstTurn(runSID, false)
+	reportEndedRuns(context.Background(), time.Now().Add(runKeep-time.Minute))
+	s.wantTold(t)
+	reportEndedRuns(context.Background(), time.Now().Add(runKeep+time.Minute))
+	s.wantTold(t, `runs/end {`+runBody+`}`)
+	if _, ok := runs.Read(runName); ok {
+		t.Error("the run is still kept")
 	}
 }
 

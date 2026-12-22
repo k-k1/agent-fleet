@@ -94,6 +94,10 @@ func (c config) teamsDisconnect(relay http.HandlerFunc) func(http.ResponseWriter
 			log.Printf("teams oauth: drop open sign-ins: %v", err)
 		}
 		relay(w, r)
+		// Again after it: a permission given while the relay ran still saw the account.
+		if err := c.mgr.store.DropTeamsPermissions(context.WithoutCancel(r.Context()), res.mv.MembershipID, "", store.TeamsRunDisconnected); err != nil {
+			log.Printf("teams: end the permissions after a disconnect: %v", err)
+		}
 	}
 }
 
@@ -106,22 +110,29 @@ func (c config) teamsConfirm(relay http.HandlerFunc) func(http.ResponseWriter, *
 		if sw.code() != http.StatusOK {
 			return
 		}
-		// The member may be gone by now; the account changed all the same.
-		ctx := context.WithoutCancel(r.Context())
-		var now struct {
-			AccountID string `json:"accountId"`
-		}
-		status, raw, err := c.callAgentOAuth(ctx, res, http.MethodGet, "/connections/teams/account", nil)
-		if err != nil || status != http.StatusOK || json.Unmarshal(raw, &now) != nil {
-			// Not knowing the account ends them all: the member can give them again.
-			log.Printf("teams: the account just confirmed could not be read (%d %v); ending the permissions to post", status, err)
-			now.AccountID = ""
-		}
-		if err := c.mgr.store.DropTeamsPermissions(ctx, res.mv.MembershipID, now.AccountID, store.TeamsRunDisconnected); err != nil {
+		if _, err := c.keepTeamsAccount(r.Context(), res); err != nil {
 			// A post under one is refused at its claim, which compares the account too.
 			log.Printf("teams: end the permissions of another account: %v", err)
 		}
 	}
+}
+
+// keepTeamsAccount ends the member's permissions that are not for the account connected now, and
+// returns that account. Whoever changes the account and whoever stores a permission both call it
+// afterwards, so whichever comes last sees the other.
+func (c config) keepTeamsAccount(ctx context.Context, res *resolved) (string, error) {
+	// The member may be gone by now; the account changed all the same.
+	ctx = context.WithoutCancel(ctx)
+	var now struct {
+		AccountID string `json:"accountId"`
+	}
+	status, raw, err := c.callAgentOAuth(ctx, res, http.MethodGet, "/connections/teams/account", nil)
+	if err != nil || status != http.StatusOK || json.Unmarshal(raw, &now) != nil {
+		// Not knowing the account ends them all: the member can give them again.
+		log.Printf("teams: the connected account could not be read (%d %v); ending the permissions to post", status, err)
+		now.AccountID = ""
+	}
+	return now.AccountID, c.mgr.store.DropTeamsPermissions(ctx, res.mv.MembershipID, now.AccountID, store.TeamsRunDisconnected)
 }
 
 type teamsStartWire struct {

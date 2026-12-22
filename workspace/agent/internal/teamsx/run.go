@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
@@ -61,6 +62,8 @@ func ArmRun(name, sid, schedule, slot string) error {
 // CloseRun ends name's run before other input reaches the session, or because no session came of the
 // create. The report to the Control Plane follows from WatchRuns.
 func CloseRun(name string) {
+	sendGate.Lock()
+	defer sendGate.Unlock()
 	run, ok := runs.Read(name)
 	if !ok || run.Closed {
 		return
@@ -70,6 +73,24 @@ func CloseRun(name string) {
 		// Without the mark the run would stay open, so the file has to go instead.
 		log.Printf("teams run %s: %v", name, err)
 		runs.Remove(name)
+	}
+}
+
+// sendGate orders a send without a card and the end of its run: once CloseRun returned, such a send
+// has either left or never will. It is held only up to the request, not for its answer.
+var sendGate sync.Mutex
+
+// CloseRuns ends every run at the Agent's start, before it serves anything: the turn may have ended
+// while nobody was there to see it.
+func CloseRuns() {
+	ents, err := os.ReadDir(runs.Dir())
+	if err != nil {
+		return // none was ever armed
+	}
+	for _, e := range ents {
+		if name, ok := strings.CutSuffix(e.Name(), ".json"); ok && !e.IsDir() {
+			CloseRun(name)
+		}
 	}
 }
 
@@ -107,10 +128,11 @@ func reportEndedRuns(ctx context.Context, now time.Time) {
 		if !ok {
 			continue
 		}
-		if !run.Closed && !status.FirstTurnOver(run.SID) {
+		// Age ends a run whose prompt never started a turn, too.
+		old := now.Sub(time.Unix(run.ArmedAt, 0)) > runKeep
+		if !run.Closed && !old && !status.FirstTurnOver(run.SID) {
 			continue
 		}
-		old := now.Sub(time.Unix(run.ArmedAt, 0)) > runKeep
 		if err := tellRun(ctx, "end", name, run, nil); err != nil && !old {
 			if !owed[name] {
 				log.Printf("teams run %s: the end could not be reported yet: %v", name, err)
@@ -275,11 +297,16 @@ func postPermitted(r *http.Request, g *graph, ref messageRef, name string, run s
 		return postOut{}, postError{http.StatusBadGateway, "teams_post_refused", "the thread is gone or this account can no longer read it. Nothing was posted"}
 	}
 	// Other input ends the run at any moment, so this is asked again; the clock ran since before the claim.
+	sendGate.Lock()
+	leave := sync.OnceFunc(sendGate.Unlock)
+	defer leave()
 	if _, open := openRun(name); !open || time.Since(start) >= time.Duration(ans.StartWithinMs)*time.Millisecond {
+		leave()
 		reportPost(ctx, id, reportIn{State: reportRefused, Reason: "too_late"}, reportTries)
 		return postOut{}, postError{http.StatusConflict, "teams_post_not_permitted", "the run ended before the post could be sent. Nothing was posted"}
 	}
-	out, sent, err := send(ctx, grant, card, id, true)
+	out, sent, err := send(ctx, grant, card, id, leave)
+	leave()
 	rep := reportIn{State: reportUnknown, Reason: sent.reason()}
 	switch sent.state {
 	case postSent:

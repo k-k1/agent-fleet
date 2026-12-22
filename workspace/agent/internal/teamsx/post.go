@@ -205,7 +205,7 @@ func post(r *http.Request, in postIn) (postOut, error) {
 	if err := mayPost(ctx, now); err != nil {
 		return postOut{}, err
 	}
-	out, _, err := send(ctx, now, card, held.ID, false)
+	out, _, err := send(ctx, now, card, held.ID, nil)
 	return out, err
 }
 
@@ -334,9 +334,10 @@ func (s sending) reason() string {
 	return "unreachable"
 }
 
-// send starts the one request of an approval, or of a claim (permitted). The record comes first: without it a crash during
-// the request would leave nobody knowing that a post may be there.
-func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id string, permitted bool) (postOut, sending, error) {
+// send starts the one request of an approval, or of a claim. For a claim, leaving is called when the
+// request is about to leave. The record comes first: without it a crash during the request would leave
+// nobody knowing that a post may be there.
+func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id string, leaving func()) (postOut, sending, error) {
 	unsent := sending{state: postFailed}
 	var content struct {
 		Subject string `json:"subject,omitempty"`
@@ -355,10 +356,13 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id st
 	if card.RootID != "" {
 		u += "/" + card.RootID + "/replies"
 	}
-	rec := postRecord{ID: id, Account: g.ObjectID, Directory: g.DirectoryID, Team: card.TeamID, Channel: card.ChannelID, Root: card.RootID, At: time.Now().Unix(), State: postOpen, Permitted: permitted}
+	rec := postRecord{ID: id, Account: g.ObjectID, Directory: g.DirectoryID, Team: card.TeamID, Channel: card.ChannelID, Root: card.RootID, At: time.Now().Unix(), State: postOpen, Permitted: leaving != nil}
 	if err := putRecord(rec); err != nil {
 		log.Printf("teams post: the record could not be stored: %v", err)
 		return postOut{}, unsent, postError{http.StatusInternalServerError, "teams_post_not_recorded", "the workspace could not store its record of the post. Nothing was posted"}
+	}
+	if leaving != nil {
+		leaving()
 	}
 	out, sent, err := sendOnce(ctx, g.AccessToken, u, body)
 	rec.State, rec.MessageID = sent.state, out.ID
