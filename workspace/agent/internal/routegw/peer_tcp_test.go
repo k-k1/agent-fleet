@@ -1,6 +1,7 @@
 package routegw
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"net"
@@ -50,6 +51,8 @@ func fakeProcTCP(t *testing.T, tcp, tcp6 string, holders map[int][]string) strin
 const (
 	rowClient  = "   0: 0100007F:C822 0100007F:A803 01 00000000:00000000 00:00000000 00000000  1000        0 777001 1\n"
 	rowGateway = "   1: 0100007F:A803 0100007F:C822 01 00000000:00000000 00:00000000 00000000  1000        0 777002 1\n"
+	// rowClient as tcp6 lists a dual-stack client: IPv4-mapped addresses.
+	rowMapped = "   0: 0000000000000000FFFF00000100007F:C822 0000000000000000FFFF00000100007F:A803 01 00000000:00000000 00:00000000 00000000  1000        0 777001 1\n"
 )
 
 var (
@@ -66,7 +69,6 @@ func TestTCPPeerIsTheOneProcessHoldingTheClientSocket(t *testing.T) {
 }
 
 func TestTCPPeerRefusesWhatItCannotProve(t *testing.T) {
-	v4mapped := "   0: 0000000000000000FFFF00000100007F:C822 0000000000000000FFFF00000100007F:A803 01 00000000:00000000 00:00000000 00000000  1000        0 777001 1\n"
 	cases := map[string]struct {
 		tcp, tcp6 string
 		holders   map[int][]string
@@ -80,9 +82,9 @@ func TestTCPPeerRefusesWhatItCannotProve(t *testing.T) {
 		"inode 0":            {tcp: strings.Replace(rowClient, " 777001 ", " 0 ", 1), holders: map[int][]string{4242: {"0"}}},
 		"not a loopback client": {tcp: rowClient, holders: map[int][]string{4242: {"777001"}},
 			remote: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 5), Port: 0xC822}},
-		"the same connection in both tables": {tcp: rowClient, tcp6: v4mapped, holders: map[int][]string{4242: {"777001"}}},
+		"the same connection in both tables": {tcp: rowClient, tcp6: rowMapped, holders: map[int][]string{4242: {"777001"}}},
 		// The positive control for the IPv6 table: an IPv4-mapped client is the same address.
-		"v4-mapped in tcp6": {tcp6: v4mapped, holders: map[int][]string{4242: {"777001"}}, wantPID: 4242},
+		"v4-mapped in tcp6": {tcp6: rowMapped, holders: map[int][]string{4242: {"777001"}}, wantPID: 4242},
 	}
 	for name, c := range cases {
 		root := fakeProcTCP(t, c.tcp, c.tcp6, c.holders)
@@ -109,6 +111,10 @@ func TestTCPPeerRefusesWhatItCannotProve(t *testing.T) {
 func TestTCPPeerCountsRowsOfOneSocketOnce(t *testing.T) {
 	other := strings.Replace(rowClient, " 777001 ", " 777003 ", 1)
 	zero := strings.Replace(rowClient, " 777001 ", " 0 ", 1)
+	// A second listing has moved in the enumeration, so its sl differs.
+	again := strings.Replace(rowClient, "   0:", "   7:", 1)
+	mappedOther := strings.Replace(rowMapped, " 777001 ", " 777003 ", 1)
+	mappedZero := strings.Replace(rowMapped, " 777001 ", " 0 ", 1)
 	one := map[int][]string{4242: {"777001"}}
 	both := map[int][]string{4242: {"777001"}, 4343: {"777003"}}
 	cases := map[string]struct {
@@ -116,18 +122,18 @@ func TestTCPPeerCountsRowsOfOneSocketOnce(t *testing.T) {
 		holders   map[int][]string
 		wantPID   int
 	}{
-		"the same row twice":                 {tcp: rowClient + rowGateway + rowClient, holders: one, wantPID: 4242},
+		"the same row twice":                 {tcp: rowClient + rowGateway + again, holders: one, wantPID: 4242},
 		"two inodes":                         {tcp: rowClient + other, holders: both},
 		"two inodes, the other order":        {tcp: other + rowClient, holders: both},
-		"a repeat before the second inode":   {tcp: rowClient + rowClient + other, holders: both},
+		"a repeat before the second inode":   {tcp: rowClient + again + other, holders: both},
 		"inode 0 after a real inode":         {tcp: rowClient + zero, holders: one},
 		"inode 0 before a real inode":        {tcp: zero + rowClient, holders: one},
-		"a repeated row, two holders":        {tcp: rowClient + rowClient, holders: map[int][]string{4242: {"777001"}, 4343: {"777001"}}},
-		"ambiguous tcp, a match in tcp6":     {tcp: rowClient + other, tcp6: rowClient, holders: both},
-		"a match in tcp, ambiguous tcp6":     {tcp: rowClient, tcp6: rowClient + other, holders: both},
-		"inode 0 in tcp, a match in tcp6":    {tcp: zero, tcp6: rowClient, holders: one},
-		"a match in tcp, inode 0 in tcp6":    {tcp: rowClient, tcp6: zero, holders: one},
-		"a repeated row and a match in tcp6": {tcp: rowClient + rowClient, tcp6: rowClient, holders: one},
+		"a repeated row, two holders":        {tcp: rowClient + again, holders: map[int][]string{4242: {"777001"}, 4343: {"777001"}}},
+		"ambiguous tcp, a match in tcp6":     {tcp: rowClient + other, tcp6: rowMapped, holders: both},
+		"a match in tcp, ambiguous tcp6":     {tcp: rowClient, tcp6: rowMapped + mappedOther, holders: both},
+		"inode 0 in tcp, a match in tcp6":    {tcp: zero, tcp6: rowMapped, holders: one},
+		"a match in tcp, inode 0 in tcp6":    {tcp: rowClient, tcp6: mappedZero, holders: one},
+		"a repeated row and a match in tcp6": {tcp: rowClient + again, tcp6: rowMapped, holders: one},
 	}
 	for name, c := range cases {
 		id, ok := tcpPeer(fakeProcTCP(t, c.tcp, c.tcp6, c.holders), gwAddr, clientAddr)
@@ -137,6 +143,74 @@ func TestTCPPeerCountsRowsOfOneSocketOnce(t *testing.T) {
 			}
 		} else if ok {
 			t.Errorf("%s: attributed to %+v, want a refusal", name, id)
+		}
+	}
+}
+
+// A table that is not there lists nobody; one that is there and cannot be read to its end may
+// hold a second socket, so it refuses the call even when a candidate was found.
+func TestTCPPeerRefusesATableItCannotRead(t *testing.T) {
+	holders := map[int][]string{4242: {"777001"}}
+	// Past bufio.Scanner's line limit: the scan stops with an error after the rows before it.
+	tooLong := strings.Repeat("x", bufio.MaxScanTokenSize+1) + "\n"
+	table := func(root, name string) string { return filepath.Join(root, "net", name) }
+	replace := func(t *testing.T, path string, with func() error) {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if with != nil {
+			if err := with(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, name := range []string{"tcp", "tcp6"} {
+		// The other table holds the one good row.
+		other, row, good := "tcp6", rowClient, rowMapped
+		if name == "tcp6" {
+			other, row, good = "tcp", rowMapped, rowClient
+		}
+		tables := func() string {
+			root := fakeProcTCP(t, "", "", holders)
+			b, err := os.ReadFile(table(root, other))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(table(root, other), append(b, good...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return root
+		}
+
+		root := tables()
+		replace(t, table(root, name), nil)
+		if id, ok := tcpPeer(root, gwAddr, clientAddr); !ok || id.pid != 4242 {
+			t.Errorf("%s missing: tcpPeer = %+v %v, want pid 4242", name, id, ok)
+		}
+
+		// A symlink loop fails to open with an error other than "not exist", also as root.
+		root = tables()
+		path := table(root, name)
+		replace(t, path, func() error { return os.Symlink(path, path) })
+		if id, ok := tcpPeer(root, gwAddr, clientAddr); ok {
+			t.Errorf("%s cannot be opened: attributed to %+v", name, id)
+		}
+
+		// A directory opens and then fails to read.
+		root = tables()
+		path = table(root, name)
+		replace(t, path, func() error { return os.Mkdir(path, 0o755) })
+		if id, ok := tcpPeer(root, gwAddr, clientAddr); ok {
+			t.Errorf("%s cannot be read: attributed to %+v", name, id)
+		}
+
+		root = fakeProcTCP(t, "", "", holders)
+		if err := os.WriteFile(table(root, name), []byte("header\n"+row+tooLong), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if id, ok := tcpPeer(root, gwAddr, clientAddr); ok {
+			t.Errorf("%s cut short after a match: attributed to %+v", name, id)
 		}
 	}
 }

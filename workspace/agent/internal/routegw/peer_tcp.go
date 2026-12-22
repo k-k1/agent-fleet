@@ -3,6 +3,8 @@ package routegw
 import (
 	"bufio"
 	"encoding/hex"
+	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -52,8 +54,9 @@ func tcpPeer(procRoot string, local, remote *net.TCPAddr) (procID, bool) {
 
 // findTCPSocket finds the established socket whose local address is local and whose remote
 // address is remote in one /proc/net/tcp{,6} table. It returns that socket's inode, or "" when
-// no row matches; ok is false when the table is ambiguous (rows naming two sockets, or a match
-// with inode 0), and the caller must then refuse whatever the other table says.
+// no row matches or the table does not exist; ok is false when the table is ambiguous (rows
+// naming two sockets, or a match with inode 0) or cannot be read to its end (the unread rest
+// could name a second socket), and the caller must then refuse whatever the other table says.
 //
 // The same socket can be listed twice in one pass: the table is produced over several reads, and
 // sockets coming and going in between shift the kernel's resume position (measured under
@@ -62,7 +65,8 @@ func tcpPeer(procRoot string, local, remote *net.TCPAddr) (procID, bool) {
 func findTCPSocket(path string, local, remote *net.TCPAddr) (string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", true // a table that is not there lists nobody
+		// Only a table that is not there (no IPv6) lists nobody.
+		return "", errors.Is(err, fs.ErrNotExist)
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -83,6 +87,9 @@ func findTCPSocket(path string, local, remote *net.TCPAddr) (string, bool) {
 			return "", false
 		}
 		found = c[9]
+	}
+	if sc.Err() != nil {
+		return "", false
 	}
 	return found, true
 }
