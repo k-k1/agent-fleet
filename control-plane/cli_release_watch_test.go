@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/releasenotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routegateway"
 )
 
 func TestMain(m *testing.M) {
@@ -28,6 +29,13 @@ func TestMain(m *testing.M) {
 	cliRelease = newCLIReleaseCache("http://127.0.0.1:1")
 	// Same for the release notice: no test may look up the real distribution repository.
 	releaseNotice = releasenotice.New("http://127.0.0.1:1", releasenotice.DefaultRepo)
+	// The route gateway's sweep outlives whoever starts it, so a test that registers the gateway
+	// owns it (ownProvidedRouteRegistration); anything else fails here instead of leaking a reader
+	// of a closed store. The caller's AF_PROVIDED_ROUTES must not switch it on behind a test.
+	os.Unsetenv(routegateway.EnvSwitch)
+	startProvidedRouteSweep = func(*routegateway.Gateway) {
+		panic("route gateway registered without ownProvidedRouteRegistration(t)")
+	}
 	code := m.Run()
 	// Not this file's own cleanup: engine_gateway_props_test.go's shared fixture needs a
 	// directory that outlives every individual test (t.TempDir() would be removed by the
