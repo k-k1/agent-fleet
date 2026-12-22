@@ -74,7 +74,8 @@ case "$cmd" in
         --latest=false) latest=false ;;
         --prerelease) pre=true ;;
         --target) target=$2; shift ;;
-        --title|--notes) shift ;;
+        --title) shift ;;
+        --notes) printf '%s\n' "$2" >"$S/.meta/$tag.notes"; shift ;;
         -*) ;;
         *) [ -f "$1" ] && cp "$1" "$S/$tag/" ;;
       esac
@@ -199,6 +200,15 @@ func (e *publishEnv) meta(tag string) string {
 	return string(b)
 }
 
+// notes is the text a release was created with.
+func (e *publishEnv) notes(tag string) string {
+	b, err := os.ReadFile(filepath.Join(e.state, ".meta", tag+".notes"))
+	if err != nil {
+		e.t.Fatalf("release %s was created with no notes: %v", tag, err)
+	}
+	return string(b)
+}
+
 func (e *publishEnv) channelFile(name string) []byte {
 	b, _ := os.ReadFile(filepath.Join(e.state, "ssh-helper-channel", name))
 	return b
@@ -225,6 +235,32 @@ func TestPublishFreshAndForward(t *testing.T) {
 	}
 	if !bytes.Contains(e.channelFile("manifest.json"), []byte(`"version":"1.1.0"`)) {
 		t.Fatal("channel did not move to 1.1.0")
+	}
+}
+
+// The per-version release carries the one line that warns against a downgrade (ADR 0152, addendum
+// 2026-12-22); the channel's own release is not a version's notes and does not.
+func TestPublishNotesWarnAgainstDowngradingWhileSeveralTenantsAreSignedIn(t *testing.T) {
+	e := newPublishEnv(t)
+	if out, err := e.publish("1.0.0", e.dist("1.0.0")); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	n := e.notes("ssh-helper-v1.0.0")
+	for _, want := range []string{"one device per tenant", "0.1.x", "several tenants are signed in", "unrevoked", "known_hosts"} {
+		if !strings.Contains(n, want) {
+			t.Errorf("the release notes lack %q:\n%s", want, n)
+		}
+	}
+	if strings.Count(strings.TrimSpace(n), "\n") != 0 {
+		t.Errorf("the notes are more than one line:\n%s", n)
+	}
+	for _, r := range n {
+		if r > 126 {
+			t.Fatalf("the notes are not plain ASCII: %q", r)
+		}
+	}
+	if strings.Contains(e.notes("ssh-helper-channel"), "0.1.x") {
+		t.Error("the channel's release carries the downgrade note")
 	}
 }
 

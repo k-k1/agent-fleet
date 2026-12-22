@@ -99,6 +99,10 @@ A release build carries a release public key and a channel address, set when it 
 
 The release manifest is `{"version","released","files":[{"os","arch","name","url","sha256","size"}]}` with `os` one of `linux`, `darwin`, `windows` and `arch` one of `amd64`, `arm64`; the file name has `.exe` after it on Windows.
 
+### Downgrading
+
+From 0.2.0 on the helper keeps one device per tenant, in `tenants/` under the address's folder. 0.1.x cannot see those folders. Do not install 0.1.x over it while several tenants are signed in: the older `uninstall` leaves those keys on disk without revoking them, and unless `--keep-known-hosts` is given it also removes the shared `known_hosts` (the pins and owner lines of every tenant) and every `config --write` block. Sign out of the extra tenants with `logout --tenant <slug>` first.
+
 ## Install
 
 The install commands, the channel and how a deployment mirrors the files are in [Serve and update the SSH helper](../operate/run/ssh-helper.md). The installers put the program in `~/.local/bin` (`%LOCALAPPDATA%\af-ssh-helper\bin` on Windows), need OpenSSH 8.1 or newer to verify the signature, and install without administrator rights. A helper built from source (`go build` in `ssh-helper/`) works for sign-in and `connect`, and does not update.

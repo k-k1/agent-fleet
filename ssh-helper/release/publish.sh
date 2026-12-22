@@ -148,7 +148,7 @@ case $state in
     branch=$(default_branch)
     ghd release create "$TAG" --target "$branch" --latest=false $pre \
       --title "af-ssh-helper $VERSION" \
-      --notes "Workspace SSH helper $VERSION. Every file is listed in manifest.json, which is signed (manifest.json.sig, manifest.json.sshsig)." \
+      --notes "Workspace SSH helper $VERSION. Every file is listed in manifest.json, which is signed (manifest.json.sig, manifest.json.sshsig). From 0.2.0 on the helper keeps one device per tenant; 0.1.x cannot see them, so do not install 0.1.x over it while several tenants are signed in (its uninstall leaves those keys unrevoked and removes known_hosts and every config block)." \
       "$DIST"/af-ssh-helper_* "$DIST"/manifest.json "$DIST"/manifest.json.sig "$DIST"/manifest.json.sshsig \
       "$DIST"/SHA256SUMS "$DIST"/install.sh "$DIST"/install.ps1
     manifests=$DIST
