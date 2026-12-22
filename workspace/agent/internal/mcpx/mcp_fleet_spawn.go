@@ -238,7 +238,7 @@ func fleetSpawnTools() []toolSpec {
 					if err := json.Unmarshal([]byte(out), &scope); err != nil || scope.Route != route || (binding != "" && scope.Connection != binding) {
 						return mcpToolErr(req.ID, "指定したルートまたは接続のモデル一覧を確認できませんでした")
 					}
-					if a.Kind == session.KindPi && route == routes.RouteChatGPTSubscription &&
+					if route == routes.RouteChatGPTSubscription &&
 						len(scope.Models) > 0 && strings.TrimSpace(scope.Connection) == "" {
 						return mcpToolErr(req.ID, "指定したルートまたは接続のモデル一覧を確認できませんでした")
 					}

@@ -177,7 +177,7 @@ async function requestModels(q: CatalogQuestion): Promise<Record<string, unknown
   if (q.route && d.error?.code === "model_catalog_reconnect_required") return { models: [], reason: "reconnect_required" };
   if (isTransientErr(d) || !Array.isArray(d.models)) return null;
   if (q.route && d.route !== q.route) return { models: [], reason: "route_scope_unsupported" };
-  if (q.kind === "pi" && q.route === "chatgpt-subscription" && d.models.length &&
+  if (q.route === "chatgpt-subscription" && d.models.length &&
       (typeof d.connection !== "string" || !d.connection.trim())) {
     return { models: [], reason: "route_scope_unsupported" };
   }
