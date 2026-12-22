@@ -143,27 +143,40 @@ func (agentImpl) SubagentID(paths []string) string {
 // along with the turns before it, which the fold uses without recording it as complete.
 //
 // Several files of one thread are copies of one agent: the lines they share are counted once (see
-// mergeChildCopies). One unreadable copy does not hide the others. The copies are taken to have
-// been made from the same history, so each one's own subagent_history_start_ordinal blanks the same
-// lines; copies that disagree on it are merged as they are, which can count a stretch of the
-// parent's history that only one copy blanked.
+// mergeChildCopies), and a line that any copy's ordinal puts in the parent's history is blanked in
+// all of them (see blankHistory). One unreadable copy does not hide the others.
 //
 // Every assistant turn gets an id of its own from its line number. Turns that share a task id
 // would otherwise be read by the ledger as one turn that grew, which loses the usage of the part
 // after a compaction that happens inside a task.
 func (agentImpl) SubagentTurns(paths []string) ([]transcript.Turn, error) {
-	var copies [][][]byte
-	var readErr error
-	for _, p := range paths {
-		lines, err := readChildLines(p)
-		readErr = errors.Join(readErr, err)
-		if len(lines) > 0 {
-			copies = append(copies, lines)
-		}
-	}
 	rp := newRolloutParser()
-	for _, ln := range mergeChildCopies(copies) {
-		rp.feed(ln)
+	var readErr error
+	if len(paths) == 1 {
+		// Nothing to compare against: feed the parse as the file is read.
+		readErr = readChildLines(paths[0], func(ln []byte, inherited bool) {
+			if inherited {
+				ln = blankLine
+			}
+			rp.feed(ln)
+		})
+	} else {
+		var copies []childCopy
+		for _, p := range paths {
+			var c childCopy
+			readErr = errors.Join(readErr, readChildLines(p, func(ln []byte, inherited bool) {
+				c.lines = append(c.lines, ln)
+				if inherited {
+					c.inherited++
+				}
+			}))
+			if len(c.lines) > 0 {
+				copies = append(copies, c)
+			}
+		}
+		for _, ln := range mergeChildCopies(blankHistory(copies)) {
+			rp.feed(ln)
+		}
 	}
 	turns, _, _, _ := rp.snapshot(time.Time{})
 	for i := range turns {
@@ -173,21 +186,21 @@ func (agentImpl) SubagentTurns(paths []string) ([]transcript.Turn, error) {
 	return turns, readErr
 }
 
-// readChildLines reads one rollout's complete lines, the copied history blanked out. The boundary
-// comes from the same read as the body, so a failure to read the first line cannot leave the copied
-// history counted. A partial last line is left for the next read; a read that fails midway returns
-// the lines before it along with the error.
-func readChildLines(p string) ([][]byte, error) {
+// readChildLines reads one rollout's complete non-blank lines in file order, saying of each whether
+// the file's own ordinal puts it in the copied history. The boundary comes from the same read as
+// the body, so a failure to read the first line cannot leave the copied history counted. A partial
+// last line is left for the next read; a read that fails midway returns an error after the lines
+// before it.
+func readChildLines(p string, emit func(ln []byte, inherited bool)) error {
 	f, _, err := openRegular(p)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 256<<10)
-	var lines [][]byte
 	var readErr error
-	start := 0
-	for idx := 0; ; {
+	start, idx := 0, 0
+	for {
 		ln, err := r.ReadBytes('\n')
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -201,20 +214,69 @@ func readChildLines(p string) ([][]byte, error) {
 		if idx == 0 {
 			meta, ok := parseSpawnMeta(ln)
 			if !ok {
-				return nil, errors.New("codex subagent rollout has no session_meta first line: " + filepath.Base(p))
+				return errors.New("codex subagent rollout has no session_meta first line: " + filepath.Base(p))
 			}
 			start = meta.start
 		}
-		if idx < start {
-			ln = []byte("{}")
-		}
-		lines = append(lines, ln)
+		emit(ln, idx < start)
 		idx++
 	}
-	if len(lines) == 0 && readErr == nil {
+	if idx == 0 && readErr == nil {
 		readErr = errors.New("codex subagent rollout has no complete first line yet: " + filepath.Base(p))
 	}
-	return lines, readErr
+	return readErr
+}
+
+// blankLine stands for a line of the copied history: it keeps the line's place, which the turn ids
+// are numbered by, and gives the parse nothing.
+var blankLine = []byte("{}")
+
+// childCopy is one file of a thread as read: its lines, the first inherited of which its own
+// ordinal puts in the parent's history.
+type childCopy struct {
+	lines     [][]byte
+	inherited int
+}
+
+// blankHistory blanks, in every copy, what any copy's ordinal puts in the parent's history. Copies
+// that disagree on the ordinal would otherwise count the stretch only one of them blanked, which
+// was already charged to the parent; erring towards the larger ordinal is the side that never
+// charges it twice. Lines are matched whole, as often as the copy that has them most in its
+// history, so it does not matter how the session_meta lines sort against the history. History
+// that differs in its bytes between copies is not matched. The first line of every copy goes with
+// the history: it is the session_meta, which differs when the ordinals do, and kept it would shift
+// the ids of the turns after it.
+func blankHistory(copies []childCopy) [][][]byte {
+	history := map[[sha256.Size]byte]int{}
+	own := make([]map[[sha256.Size]byte]int, len(copies))
+	anyHistory := false
+	for i, c := range copies {
+		own[i] = map[[sha256.Size]byte]int{}
+		for _, ln := range c.lines[:c.inherited] {
+			own[i][sha256.Sum256(ln)]++
+		}
+		for k, n := range own[i] {
+			history[k] = max(history[k], n)
+		}
+		anyHistory = anyHistory || c.inherited > 0
+	}
+	out := make([][][]byte, len(copies))
+	for i, c := range copies {
+		taken := own[i] // occurrences of each history line this copy has blanked
+		out[i] = make([][]byte, len(c.lines))
+		for j, ln := range c.lines {
+			if j < c.inherited || (j == 0 && anyHistory) {
+				out[i][j] = blankLine
+				continue
+			}
+			if k := sha256.Sum256(ln); taken[k] < history[k] {
+				taken[k]++
+				ln = blankLine
+			}
+			out[i][j] = ln
+		}
+	}
+	return out
 }
 
 // mergeChildCopies joins copies of one thread's rollout. A line a copy has as often as an earlier
@@ -349,19 +411,29 @@ func (s childSweep) current() bool {
 func childRollouts(parentID, parentPath string) [][]string {
 	root := filepath.Join(paths.HomeDir(), ".codex", "sessions")
 	key := root + "\x00" + parentID
-	if groups, ok := memoizedSweep(key); ok {
-		return groups
-	}
-	childSweepsMu.Lock()
-	if fl, busy := childFlights[key]; busy {
-		childSweepsMu.Unlock()
-		<-fl.done
-		if groups, ok := memoizedSweep(key); ok {
+	for {
+		groups, seen, ok := memoizedSweep(key)
+		if ok {
 			return groups
 		}
-		// The sweep we waited for left no answer that still holds (it met a fault, or the parent
-		// grew since it started): read the tree ourselves, unshared.
-		return sweepChildren(root, key, parentID, parentPath)
+		memoMissed()
+		childSweepsMu.Lock()
+		if fl, busy := childFlights[key]; busy {
+			childSweepsMu.Unlock()
+			<-fl.done
+			if groups, _, ok := memoizedSweep(key); ok {
+				return groups
+			}
+			// The sweep we waited for left no answer that still holds (it met a fault, or the
+			// parent grew since it started): read the tree ourselves, unshared.
+			return sweepChildren(root, key, parentID, parentPath)
+		}
+		if childSweeps[key].at.Equal(seen) {
+			break // the lock is still held
+		}
+		// A sweep ended between the look and the lock: look at its answer before reading the tree.
+		// Not checked under the lock, which every parent shares: the check stats files.
+		childSweepsMu.Unlock()
 	}
 	fl := &childFlight{done: make(chan struct{})}
 	childFlights[key] = fl
@@ -377,15 +449,20 @@ func childRollouts(parentID, parentPath string) [][]string {
 	return sweepChildren(root, key, parentID, parentPath)
 }
 
-func memoizedSweep(key string) ([][]string, bool) {
+// memoizedSweep returns the remembered answer for key when it still holds. Held or not, at is when
+// the entry it looked at was stored (zero without one), which shows a later store apart.
+func memoizedSweep(key string) (groups [][]string, at time.Time, ok bool) {
 	childSweepsMu.Lock()
-	s, ok := childSweeps[key]
+	s, found := childSweeps[key]
 	childSweepsMu.Unlock()
-	if ok && s.current() {
-		return s.groups, true
+	if found && s.current() {
+		return s.groups, s.at, true
 	}
-	return nil, false
+	return nil, s.at, false
 }
+
+// memoMissed runs between a reader's miss and its taking the lock; tests end a sweep there.
+var memoMissed = func() {}
 
 // sweepChildren reads the sessions tree for the descendants of parentID.
 //

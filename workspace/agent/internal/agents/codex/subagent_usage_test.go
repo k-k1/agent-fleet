@@ -1,6 +1,8 @@
 package codex
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,10 +98,11 @@ func subagentFixture(t *testing.T, parentSpawns bool) session.Meta {
 	return m
 }
 
-func writeSubagents(t *testing.T) (child, grand string) {
-	t.Helper()
-	child = putSubRollout(t, "2026-12-20T22-57-48", subChild,
-		metaLine(subChild, spawnSource(subParent), 4),
+// forkedChildLines is a child that opens with three lines of its parent's history (the ordinal
+// that says so is 4: the session_meta and those three) and then spends 500/100 tokens of its own.
+func forkedChildLines(start int) [][]byte {
+	return [][]byte{
+		metaLine(subChild, spawnSource(subParent), start),
 		taskStarted("2026-12-20T13:57:48.136Z", "p1"),
 		assistantSays("2026-12-20T13:57:48.137Z", "copied from the parent"),
 		tokens("2026-12-20T13:57:48.138Z", 5000, 0, 500), // a copy of the parent's usage: not the child's
@@ -109,7 +112,12 @@ func writeSubagents(t *testing.T) (child, grand string) {
 		tokens("2026-12-20T13:57:51.000Z", 300, 100, 40),
 		assistantSays("2026-12-20T13:57:52.000Z", "more"),
 		tokens("2026-12-20T13:57:53.000Z", 500, 200, 60),
-	)
+	}
+}
+
+func writeSubagents(t *testing.T) (child, grand string) {
+	t.Helper()
+	child = putSubRollout(t, "2026-12-20T22-57-48", subChild, forkedChildLines(4)...)
 	grand = putSubRollout(t, "2026-12-20T22-58-30", subGrand,
 		metaLine(subGrand, spawnSource(subChild), 0),
 		assistantSays("2026-12-20T13:58:31.000Z", "grandchild"),
@@ -896,5 +904,81 @@ func TestSubagentTurnsRefuseAnEmptyOrCutFile(t *testing.T) {
 	}
 	if _, err := (agentImpl{}).SubagentTurns([]string{empty}); err == nil {
 		t.Fatal("a rollout cut inside its first line was read as no usage")
+	}
+}
+
+// Copies of one thread that disagree on where its own events begin are read by the largest
+// ordinal: the stretch only one of them blanks was charged to the parent. The turns, ids included,
+// are those of that copy alone, so a copy that turns up later does not bill them again.
+func TestSubagentTurnsBlankTheHistoryByTheLargestOrdinal(t *testing.T) {
+	subagentFixture(t, true)
+	sum := func(turns []transcript.Turn) (got []string) {
+		for _, tn := range turns {
+			got = append(got, fmt.Sprintf("%s %s %d/%d/%d", tn.AnchorID, tn.Role, tn.InTok, tn.OutTok, tn.CacheRead))
+		}
+		return got
+	}
+	right := putSubRollout(t, "2026-12-20T22-57-47", subChild, forkedChildLines(4)...)
+	alone, err := agentImpl{}.SubagentTurns([]string{right})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []int{4, 2, 1, 0} {
+		other := putSubRollout(t, "2026-12-20T22-57-48", subChild, forkedChildLines(start)...)
+		for _, paths := range [][]string{{right, other}, {other, right}} {
+			turns, err := agentImpl{}.SubagentTurns(paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := sum(turns), sum(alone); !slices.Equal(got, want) {
+				t.Errorf("ordinals 4 and %d: turns = %q, want those of the copy with 4: %q", start, got, want)
+			}
+		}
+	}
+}
+
+// A line of the history is blanked in another copy as often as the history has it, no more: a
+// repeat past that is the child's own.
+func TestBlankHistoryMatchesLinesAsOftenAsTheHistoryHasThem(t *testing.T) {
+	m, h, own := []byte("meta"), []byte("h"), []byte("own")
+	got := blankHistory([]childCopy{
+		{lines: [][]byte{m, h, h, own}, inherited: 2},
+		{lines: [][]byte{m, h, h, own}, inherited: 1},
+	})
+	str := func(ls [][]byte) string { return string(bytes.Join(ls, []byte(","))) }
+	if a, b := str(got[0]), str(got[1]); a != "{},{},h,own" || b != "{},{},h,own" {
+		t.Fatalf("blanked %q and %q", a, b)
+	}
+}
+
+// A reader whose look at the memo missed, and that gets the lock only after another sweep has
+// ended, takes that sweep's answer instead of reading the tree again.
+func TestSubagentLogsLookAtTheMemoAgainBeforeSweeping(t *testing.T) {
+	m := subagentFixture(t, true)
+	writeSubagents(t)
+	root := filepath.Join(os.Getenv("HOME"), ".codex", "sessions")
+	origList, origMissed := listDir, memoMissed
+	t.Cleanup(func() { listDir, memoMissed = origList, origMissed })
+	rootReads := 0
+	listDir = func(dir string) ([]os.DirEntry, error) {
+		if dir == root {
+			rootReads++
+		}
+		return origList(dir)
+	}
+	raced := false
+	memoMissed = func() {
+		if raced {
+			return
+		}
+		raced = true
+		agentImpl{}.SubagentLogs(m) // a whole sweep, between the first reader's miss and its lock
+	}
+	if got := (agentImpl{}).SubagentLogs(m); len(got) != 2 {
+		t.Fatalf("SubagentLogs = %v", got)
+	}
+	// One sweep lists the root twice (the listing and its check).
+	if !raced || rootReads != 2 {
+		t.Fatalf("raced=%t, the root was listed %d times, want 2 (one sweep)", raced, rootReads)
 	}
 }
