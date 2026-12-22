@@ -269,9 +269,7 @@ func loggedIn() bool {
 // PREVIOUS answer; a late one stores itself and serves the next poll. Serving a stale card
 // beats serving none, and both beat `{"connected": false}` — that is not "unknown", it is a
 // claim that the person is signed out, and the launch pickers hide the agent when they read it.
-// Budgets are vars so the tests can shrink them: the behaviour worth pinning is "what is
-// served when the probe overruns", and waiting out the real budget to see it would make the
-// suite slower than the bug.
+// Budgets are vars so a test can change them.
 var (
 	statusBudget = 3 * time.Second
 	// The first answer has nothing to fall back to, so it waits longer — but still bounded,
