@@ -2832,6 +2832,22 @@ describe("WorkItemModalHost — opened from a ticket link outside the rail (#165
       expect(modal.textContent).not.toContain(t("wi.state_closed_completed"));
     });
 
+    // #6303: a stand-in's "issue" is a guess, so it is recorded only once the live read said so.
+    it.each([
+      ["a live read answered issue", () => workItemDetail.mockResolvedValue(live({})), "issue"],
+      ["no live read answered", () => workItemDetail.mockResolvedValue({ error: { code: "x", message: "nope" } }), ""],
+    ])("launches from a reference with its kind when %s", async (_, answer, want) => {
+      useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/repos/web" }] });
+      useLaunchSeed.getState().clear();
+      answer();
+      await openRef();
+      await act(async () => {
+        detailStart().click();
+      });
+      expect(useLaunchSeed.getState().workItem?.key).toBe("acme/web#7");
+      expect(useLaunchSeed.getState().workItem?.kind).toBe(want);
+    });
+
     it("tells a closed pull request from a merged one", async () => {
       workItemDetail.mockResolvedValue(live({ kind: "pr", merged: false }));
       const modal = await openRef();

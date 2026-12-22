@@ -120,7 +120,9 @@ export function WorkItemModalHost() {
       title: item.title,
       type: item.type || "",
       labels: item.labels ?? [],
-      kind: launchKind(item.kind, !!detail?.reference),
+      // A live read resolves a stand-in into a new item (WorkItemDetailModal's launchItem); the
+      // stand-in passed through unchanged still has its guessed kind.
+      kind: launchKind(item.kind, !!detail?.reference && item === detail.item),
     });
   };
 

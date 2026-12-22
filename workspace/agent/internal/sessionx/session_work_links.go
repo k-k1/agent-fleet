@@ -465,6 +465,7 @@ func applyCreateLinks(meta *session.Meta, req *CreateReq) {
 	// move would lose its done mark, and one merged after it would not be news to the target.
 	if meta.WorkItem != nil {
 		meta.WorkItemState, meta.WorkItemFacts = req.workItemState, req.workItemFacts
+		meta.WorkItemSince = req.workItemSince
 	}
 	if len(req.links) > 0 || len(req.unlinked) > 0 {
 		meta.Links, meta.Unlinked = req.links, req.unlinked
@@ -566,7 +567,7 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// or its subscription would be retired.
 		subject := prSubject(provider, key)
 		behind := prReadIsLate(subject, s.PR) || (held && prReadBehind(eng, subject, s.PR.ObservedAt))
-		if held && !takes && cur.State != state && prIsTold(provider) {
+		if held && !takes && (cur.State != state || prClosedAnew(provider, s.PR, cur)) && prIsTold(provider) {
 			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
 				!toldNow[subject] {
 				continue // facts included: they are one read with the state, tried again next poll
@@ -646,7 +647,8 @@ func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time
 			continue
 		}
 		cur, held := heldLink(s.Links, provider, key)
-		if !held || session.PRReadStale(cur.Facts, prLinkFacts(s.PR)) || cur.State == prLinkState(s.PR) {
+		if !held || session.PRReadStale(cur.Facts, prLinkFacts(s.PR)) ||
+			(cur.State == prLinkState(s.PR) && !prClosedAnew(provider, s.PR, cur)) {
 			continue
 		}
 		if kind, _ := prNotice(provider, s.PR, session.LinkWorking, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
@@ -751,7 +753,8 @@ func prLinkFacts(pr *branchpr.PR) *session.PRFacts {
 		return nil
 	}
 	f := &session.PRFacts{
-		Checks: pr.Checks, AwaitingApproval: pr.AwaitingApproval && pr.Checks == "pending",
+		ClosedAt: prClosedAtFact(pr),
+		Checks:   pr.Checks, AwaitingApproval: pr.AwaitingApproval && pr.Checks == "pending",
 		ChangesRequested: pr.ChangesRequested, Conflict: pr.Conflict,
 		// Sub-second, so two reads sent within one second still order (session.PRReadStale).
 		Ready: pr.Ready(), ObservedAt: pr.ObservedAt.UTC().Format(time.RFC3339Nano),
@@ -766,6 +769,18 @@ func prLinkFacts(pr *branchpr.PR) *session.PRFacts {
 		f.Checks, f.AwaitingApproval, f.Ready, f.ObservedAt = "pending", true, false, at.UTC().Format(time.RFC3339Nano)
 	}
 	return f
+}
+
+// prClosedAtFact is the close time a link records (session.PRFacts.ClosedAt): GitHub's alone,
+// which is the close itself.
+func prClosedAtFact(pr *branchpr.PR) string {
+	if pr.State != "merged" && pr.State != "closed" {
+		return ""
+	}
+	if provider, _, ok := prLinkKey(pr); !ok || provider != "github" {
+		return ""
+	}
+	return pr.ClosedAt
 }
 
 // heldPanelRead is the panel read that found pr's pending checks all held, when the cache of pr's

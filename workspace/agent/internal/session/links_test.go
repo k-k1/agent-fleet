@@ -332,6 +332,8 @@ func TestPRFactsDueOnlyForANewerOrChangedObservation(t *testing.T) {
 		{"approval wait moved", held, PRFacts{Checks: "pending", AwaitingApproval: true, ObservedAt: at(2)}, true},
 		{"conflict moved", held, PRFacts{Checks: "pending", Conflict: true, ObservedAt: at(2)}, true},
 		{"ready moved", held, PRFacts{Checks: "pending", Ready: true, ObservedAt: at(2)}, true},
+		// A link recorded before close times were, or closed again since, takes the new time at once.
+		{"close time moved", held, PRFacts{Checks: "pending", ClosedAt: at(1), ObservedAt: at(2)}, true},
 		{"same read time, other facts", held, PRFacts{Checks: "success", ObservedAt: at(0)}, false},
 		{"older read never wins", &PRFacts{Checks: "success", ObservedAt: at(5)}, PRFacts{Checks: "pending", ObservedAt: at(4)}, false},
 		{"unknown checks value", nil, PRFacts{Checks: "green", ObservedAt: at(0)}, false},
