@@ -38,7 +38,8 @@ func TestPiRPCContract(t *testing.T) {
 	defer cancel()
 
 	systems := make(chan string, 32)
-	var runTool atomic.Bool
+	userMessages := make(chan string, 1)
+	var runTool, capturedTool atomic.Bool
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
@@ -55,8 +56,16 @@ func TestPiRPCContract(t *testing.T) {
 			http.Error(w, "invalid fixture request", http.StatusBadRequest)
 			return
 		}
+		captureSystem := !runTool.Load() || !capturedTool.Swap(true)
 		for _, message := range payload.Messages {
-			if message.Role == "system" {
+			if message.Role == "user" && !runTool.Load() {
+				select {
+				case userMessages <- string(message.Content):
+				default:
+					t.Error("too many user messages")
+				}
+			}
+			if message.Role == "system" && captureSystem {
 				var system string
 				if err := json.Unmarshal(message.Content, &system); err != nil {
 					t.Error(err)
@@ -88,8 +97,14 @@ func TestPiRPCContract(t *testing.T) {
 	const firstMemberMarker = "first-member-contract-marker"
 	const nextMemberMarker = "updated-member-contract-marker"
 	instructionFixture(t, fleetMarker)
+	topics := t.TempDir()
+	t.Setenv("AF_WORKSPACE_NOTES_DIR", topics)
+	const skillBody = "fixture-native-skill-body"
+	if err := os.WriteFile(filepath.Join(topics, "probe.md"), []byte("---\nname: af-probe\ndescription: Fixture topic\n---\n"+skillBody+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	writePiInstructions(t, firstMemberMarker)
-	if err := installInstructions(agentDir, true); err != nil {
+	if err := installManagedResources(agentDir, true); err != nil {
 		t.Fatal(err)
 	}
 	checkSystem := func(want []string, absent ...string) {
@@ -123,7 +138,20 @@ func TestPiRPCContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	home, dir := t.TempDir(), t.TempDir()
+	home, dir := os.Getenv("HOME"), t.TempDir()
+	for _, root := range []string{
+		filepath.Join(home, ".agents", "skills", "member-skill"),
+		filepath.Join(home, ".pi", "agent", "skills", "ambient-skill"),
+		filepath.Join(dir, ".pi", "skills", "project-skill"),
+	} {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\nname: " + filepath.Base(root) + "\ndescription: Fixture topic\n---\n"
+		if err := os.WriteFile(filepath.Join(root, "SKILL.md"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	start := func(resume *conversation) (*piRuntime, <-chan string) {
 		t.Helper()
 		events := make(chan string, 32)
@@ -199,8 +227,31 @@ func TestPiRPCContract(t *testing.T) {
 	}
 
 	child, events := start(nil)
-	prompt(child.rpc, "first turn")
+	var available struct {
+		Commands []struct{ Name, Source string }
+	}
+	if err := child.rpc.call(ctx, rpcCommand{Type: "get_commands"}, &available); err != nil {
+		t.Fatal(err)
+	}
+	skills := make(map[string]bool)
+	for _, row := range available.Commands {
+		if row.Source == "skill" {
+			skills[row.Name] = true
+		}
+	}
+	if len(skills) != 2 || !skills["skill:af-probe"] || !skills["skill:member-skill"] {
+		t.Fatalf("Pi loaded unexpected skills: %v", skills)
+	}
+	prompt(child.rpc, "/skill:af-probe fixture-arguments")
 	readUntil(events, "agent_settled")
+	select {
+	case msg := <-userMessages:
+		if !strings.Contains(msg, skillBody) || !strings.Contains(msg, "fixture-arguments") {
+			t.Fatal("Pi did not expand the native skill and its arguments")
+		}
+	case <-ctx.Done():
+		t.Fatal("provider did not receive the selected skill")
+	}
 	checkSystem([]string{fleetMarker, firstMemberMarker, "<!-- agent-fleet:memory-guide -->"})
 	first := stats(child.rpc)
 	if first.SessionID == "" || first.SessionFile == "" || first.Tokens.Total != 15 {

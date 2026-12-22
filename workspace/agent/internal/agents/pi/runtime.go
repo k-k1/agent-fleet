@@ -138,11 +138,11 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 		}
 	}
 	if config.ManagedInstructions {
-		if err := installInstructions(agentDir, memoryTools); err != nil {
+		if err := installManagedResources(agentDir, memoryTools); err != nil {
 			if removeAgentDir != nil {
 				removeAgentDir()
 			}
-			return nil, fmt.Errorf("install Pi instructions: %w", err)
+			return nil, fmt.Errorf("install Pi instructions and skills: %w", err)
 		}
 	}
 	var ui chan extensionUIRequest

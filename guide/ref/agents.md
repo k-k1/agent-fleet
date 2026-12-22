@@ -27,7 +27,7 @@ Agent Fleet provides 13 session kinds. Eleven run agents. lcpp, muse and Pi use 
 | Copy the conversation into a new session | ✓ | ✓ | ✓ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
 | Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
 | Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ | ✓ | —¹³ | — | — | — |
-| Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | — | — | — |
+| Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | ✓ | — | — |
 | Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | — | — |
 | Handoff to another session | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | — |
 | Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
@@ -35,7 +35,7 @@ Agent Fleet provides 13 session kinds. Eleven run agents. lcpp, muse and Pi use 
 | Chat bridge (Discord / Slack) | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — | — |
 | Usable as the assistant chat | ✓ | ✓ | ✓ | — | ✓⁷ | — | — | ✓ | — | ✓¹¹ | — | — | — |
 | Usage / remaining-quota chip | ✓ | ✓ | — | ✓ | — | — | — | ✓ | — | ✓¹⁵ | — | — | — |
-| Receives your agent instructions | ✓ | ✓ | ✓ | ✓ | —⁸ | ✓ | ✓ | ✓ | ✓¹⁰ | ✓¹⁶ | — | — | — |
+| Receives your agent instructions | ✓ | ✓ | ✓ | ✓ | —⁸ | ✓ | ✓ | ✓ | ✓¹⁰ | ✓¹⁶ | ✓ | — | — |
 | Receives integration (MCP) servers | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹⁸ | ✓¹⁷ | — | — | — |
 | Shares Agent Fleet memory (af memory tools) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | — |
 | The agent's own memory is version-managed | ✓ | ✓ | — | — | — | — | — | — | — | — | — | — | — |

@@ -801,6 +801,39 @@ func TestUserSkillsOfOtherKindsAreForeign(t *testing.T) {
 	foreign("muse", mu, "issue-to-pr", ".claude", filepath.Join(claudeRoot, "skills"))
 }
 
+func TestPiSkillPickerOffersOnlyNativeCommands(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
+	const frontmatter = "---\nname: member-skill\ndescription: A personal skill\n---\n"
+	writeFile(t, filepath.Join(home, ".agents", "skills", "member-skill", "SKILL.md"), frontmatter)
+	writeFile(t, filepath.Join(repo, ".claude", "skills", "foreign", "SKILL.md"), "---\nname: foreign\ndescription: A foreign skill\n---\n")
+	writeFile(t, filepath.Join(repo, ".pi", "skills", "project-skill", "SKILL.md"), "---\nname: project-skill\ndescription: A project skill\n---\n")
+	a, _ := RegisteredAgent(session.KindPi)
+	ops := a.(agents.Instructions).Instructions()
+	if err := fleetskills.Apply(ops.SkillsDir(), map[string]string{
+		"probe": "---\nname: af-probe\ndescription: A fleet skill\n---\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const name = "pi-native-skills"
+	if err := session.WriteMetaChecked(session.Meta{Name: name, Dir: repo, Kind: session.KindPi}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/sessions/"+name+"/skills", nil)
+	req.SetPathValue("name", name)
+	rec := httptest.NewRecorder()
+	HandleSessionSkills(rec, req)
+	var reply struct{ Skills []sessionSkill }
+	if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusOK || len(reply.Skills) != 2 {
+		t.Fatalf("Pi skills response = %d %s (%v)", rec.Code, rec.Body.String(), err)
+	}
+	if fleet, user := reply.Skills[0], reply.Skills[1]; fleet.Invoke != "/skill:af-probe " || fleet.Source != "cli" ||
+		fleet.Path != "" || user.Invoke != "/skill:member-skill " || user.Source != "user" || user.Path != "" {
+		t.Fatalf("Pi skills did not use native commands: %+v", reply.Skills)
+	}
+}
+
 // layoutOf is kind's registered agents.SkillsLayout.
 func layoutOf(t *testing.T, kind string) agents.SkillsLayout {
 	t.Helper()
@@ -812,11 +845,11 @@ func layoutOf(t *testing.T, kind string) agents.SkillsLayout {
 }
 
 // Every agent kind declares where its skills come from; shell and ssm run no chat and declare
-// nothing. Pi also has no picker while its preview runtime disables file tools.
+// nothing.
 func TestSkillsLayoutCoversEveryAgentKind(t *testing.T) {
 	for _, k := range RegisteredKinds() {
 		_, ok := skillsLayoutOf(k)
-		if want := k != session.KindShell && k != session.KindSSM && k != session.KindPi; ok != want {
+		if want := k != session.KindShell && k != session.KindSSM; ok != want {
 			t.Errorf("%s: has a SkillsLayout = %v, want %v", k, ok, want)
 		}
 	}

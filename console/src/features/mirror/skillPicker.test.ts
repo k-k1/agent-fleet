@@ -277,3 +277,12 @@ describe("applySkillToDraft", () => {
     expect(applySkillToDraft("＄ima", 4, "$imagegen ", "$")).toEqual({ next: "$imagegen ", caret: 10 });
   });
 });
+
+it("completes a Pi skill command with the native prefix and keeps arguments", () => {
+  const input = "／skill:af-b arguments";
+  expect(slashTokenAt(input, input.length, "/skill:")).toMatchObject({ token: "af-b", args: true });
+  expect(applySkillToDraft(input, input.length, "/skill:af-build ", "/skill:")).toEqual({
+    next: "/skill:af-build arguments",
+    caret: "/skill:af-build ".length,
+  });
+});

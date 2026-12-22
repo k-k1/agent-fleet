@@ -58,6 +58,8 @@ type SkillsLayout struct {
 	// Shared is the kind's user root that other kinds' sessions are offered as foreign entries;
 	// nil when it holds nothing worth offering.
 	Shared *SharedSkillRoot
+	// NativeOnly omits entries that rely on the model opening a foreign skill file.
+	NativeOnly bool
 	// FenceToCWD: the kind reads files only below the session's CWD (lcpp's harness), so a
 	// foreign entry outside it is dropped and no other kind's user root is offered.
 	FenceToCWD bool

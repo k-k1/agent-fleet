@@ -49,7 +49,7 @@ func instructionContract() map[string]instructionContractRow {
 		"kiro":     {agents.DeliveryFile, agents.MeasureFile, kiro.UserInstructionsPath(), "", true, false, true, true},
 		"lcpp":     {agents.DeliveryPrompt, agents.MeasurePrompt, "", "", false, false, false, false},
 		"muse":     {agents.DeliveryCompose, agents.MeasureBlock, muse.AgentsPath(), "", true, true, true, true},
-		"pi":       {agents.DeliveryCompose, agents.MeasureBlock, filepath.Join(paths.AgentStateDir(), "pi-instructions", "AGENTS.md"), "user-notes", false, false, true, false},
+		"pi":       {agents.DeliveryCompose, agents.MeasureBlock, filepath.Join(paths.AgentStateDir(), "pi-instructions", "AGENTS.md"), "user-notes", false, true, true, false},
 	}
 }
 
@@ -118,6 +118,7 @@ func TestInstructionsOpsDispatchPinned(t *testing.T) {
 		"codex":    filepath.Join(paths.CodexHome(), "skills"),
 		"opencode": filepath.Join(paths.OpencodeConfigDir(), "skills"),
 		"muse":     muse.SkillsDir(),
+		"pi":       filepath.Join(paths.AgentStateDir(), "pi-instructions", "skills"),
 	}
 	for kind, dir := range skills {
 		ops, _ := instrOpsOf(kind)
