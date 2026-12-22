@@ -32,19 +32,20 @@ type conversation struct {
 }
 
 type runtimeConfig struct {
-	Name         string
-	Bin          string
-	Dir          string
-	AgentDir     string // Parent for a transient route-specific agent directory.
-	SessionDir   string
-	Model        string
-	Env          []string
-	MemberAPI    *memberAPIKey
-	ChatGPT      *chatGPTRegistration
-	Resume       *conversation
-	NoTools      bool
-	ApproveTools bool
-	FleetMCP     bool
+	Name                string
+	Bin                 string
+	Dir                 string
+	AgentDir            string // Parent for a transient route-specific agent directory.
+	SessionDir          string
+	Model               string
+	Env                 []string
+	MemberAPI           *memberAPIKey
+	ChatGPT             *chatGPTRegistration
+	Resume              *conversation
+	NoTools             bool
+	ApproveTools        bool
+	FleetMCP            bool
+	ManagedInstructions bool
 }
 
 type piRuntime struct {
@@ -126,13 +127,22 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 			return nil, err
 		}
 	}
+	memoryTools := false
 	if config.FleetMCP {
-		env, err = prepareFleetMCP(agentDir, config.Name, config.Env, env)
+		env, memoryTools, err = prepareFleetMCP(agentDir, config.Name, config.Env, env)
 		if err != nil {
 			if removeAgentDir != nil {
 				removeAgentDir()
 			}
 			return nil, fmt.Errorf("configure Pi Agent Fleet MCP: %w", err)
+		}
+	}
+	if config.ManagedInstructions {
+		if err := installInstructions(agentDir, memoryTools); err != nil {
+			if removeAgentDir != nil {
+				removeAgentDir()
+			}
+			return nil, fmt.Errorf("install Pi instructions: %w", err)
 		}
 	}
 	var ui chan extensionUIRequest

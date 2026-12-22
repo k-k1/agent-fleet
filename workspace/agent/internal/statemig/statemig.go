@@ -211,6 +211,8 @@ var Entries = []string{
 	"muse-transcripts",
 	"pi-sessions",
 	"pi-msgledger",
+	// Rebuilt from the installed fleet notes and durable member preferences.
+	"pi-instructions",
 	// The past-session search index (sessionsearch, ADR 0110), a rebuildable cache. Introduced
 	// directly under AgentStateDir; it never existed under .config.
 	"session-search",

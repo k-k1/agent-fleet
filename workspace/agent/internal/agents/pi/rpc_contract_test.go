@@ -37,11 +37,37 @@ func TestPiRPCContract(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 
+	systems := make(chan string, 32)
 	var runTool atomic.Bool
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
 			return
+		}
+		var payload struct {
+			Messages []struct {
+				Role    string
+				Content json.RawMessage
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid fixture request", http.StatusBadRequest)
+			return
+		}
+		for _, message := range payload.Messages {
+			if message.Role == "system" {
+				var system string
+				if err := json.Unmarshal(message.Content, &system); err != nil {
+					t.Error(err)
+					continue
+				}
+				select {
+				case systems <- system:
+				default:
+					t.Error("too many system messages")
+				}
+			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		if runTool.Load() {
@@ -58,6 +84,36 @@ func TestPiRPCContract(t *testing.T) {
 	t.Cleanup(fixture.Close)
 
 	agentDir := t.TempDir()
+	const fleetMarker = "fleet-guide-contract-marker"
+	const firstMemberMarker = "first-member-contract-marker"
+	const nextMemberMarker = "updated-member-contract-marker"
+	instructionFixture(t, fleetMarker)
+	writePiInstructions(t, firstMemberMarker)
+	if err := installInstructions(agentDir, true); err != nil {
+		t.Fatal(err)
+	}
+	checkSystem := func(want []string, absent ...string) {
+		t.Helper()
+		select {
+		case system := <-systems:
+			last := -1
+			for _, marker := range want {
+				at := strings.Index(system, marker)
+				if strings.Count(system, marker) != 1 || at <= last {
+					t.Fatalf("system instructions missing, duplicated, or out of order for %q", marker)
+				}
+				last = at
+			}
+			for _, marker := range absent {
+				if strings.Contains(system, marker) {
+					t.Fatalf("system instructions retained %q", marker)
+				}
+			}
+		case <-ctx.Done():
+			t.Fatal("provider did not receive system instructions")
+		}
+	}
+
 	sessions := t.TempDir()
 	models := fmt.Sprintf(`{"providers":{"fixture":{"baseUrl":%q,"api":"openai-completions","apiKey":"loopback-fixture","models":[{"id":"echo","name":"fixture","contextWindow":12000,"maxTokens":1024}]}}}`, fixture.URL+"/v1")
 	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(models), 0600); err != nil {
@@ -145,6 +201,7 @@ func TestPiRPCContract(t *testing.T) {
 	child, events := start(nil)
 	prompt(child.rpc, "first turn")
 	readUntil(events, "agent_settled")
+	checkSystem([]string{fleetMarker, firstMemberMarker, "<!-- agent-fleet:memory-guide -->"})
 	first := stats(child.rpc)
 	if first.SessionID == "" || first.SessionFile == "" || first.Tokens.Total != 15 {
 		t.Fatalf("first turn stats = %+v", first)
@@ -166,6 +223,10 @@ func TestPiRPCContract(t *testing.T) {
 	}
 	stop(child)
 
+	writePiInstructions(t, nextMemberMarker)
+	if err := installInstructions(agentDir, false); err != nil {
+		t.Fatal(err)
+	}
 	child, events = start(&child.conversation)
 	resumed := stats(child.rpc)
 	if !reflect.DeepEqual(resumed, first) {
@@ -174,6 +235,7 @@ func TestPiRPCContract(t *testing.T) {
 	runTool.Store(true)
 	prompt(child.rpc, "interrupt this turn")
 	readUntil(events, "tool_execution_start")
+	checkSystem([]string{fleetMarker, nextMemberMarker}, firstMemberMarker, "<!-- agent-fleet:memory-guide -->")
 	tool := openContractTool(t, ctx, filepath.Join(dir, "tool.pid"))
 	if err := child.interrupt(ctx); err != nil {
 		t.Fatal(err)
@@ -204,7 +266,8 @@ func TestPiMemberAPIContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", t.TempDir())
+	instructionFixture(t, "probe must not receive this fleet guide")
+	writePiInstructions(t, "probe must not receive member notes")
 	for _, tt := range []struct {
 		route    memberAPIRoute
 		provider string
@@ -232,6 +295,13 @@ func TestPiMemberAPIContract(t *testing.T) {
 			t.Cleanup(func() { _ = child.stop() })
 			if !agents.ManagedChildRunning(config.Name) {
 				t.Fatal("the live pi child is missing from the session registry")
+			}
+			dirs, err := filepath.Glob(filepath.Join(config.AgentDir, "run-*"))
+			if err != nil || len(dirs) != 1 {
+				t.Fatalf("expected a private probe directory: %v, %v", dirs, err)
+			}
+			if _, err := os.Stat(filepath.Join(dirs[0], "AGENTS.md")); !os.IsNotExist(err) {
+				t.Fatalf("the model catalog probe received instructions: %v", err)
 			}
 			var reply struct {
 				Models []struct{ Provider, ID string }
