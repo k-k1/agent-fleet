@@ -393,7 +393,8 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	// lease that has run out holds nothing, and registers no presence at all: a client that
 	// reconnects after it would otherwise restart the ordinary idle clock each time. The lease's
 	// end is an absolute instant, and what is left of it is worked out once the registration has
-	// returned, since the write can take as long as the database likes.
+	// returned, since the write can take as long as the database likes. The presence itself is
+	// bounded by the same instant, so a write or a release that is stuck past it holds nothing.
 	var releaseOnce sync.Once
 	release := func() {}
 	leaseEnd := time.Unix(adm.LeaseUntil, 0)
@@ -407,7 +408,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		got := make(chan held, 1)
 		go func() {
-			h, err := m.trackWorkspaceConnection(hctx, ws.ID, "")
+			h, err := m.trackWorkspaceConnectionUntil(hctx, ws.ID, leaseEnd)
 			got <- held{h, err}
 		}()
 		var hold func()

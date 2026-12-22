@@ -772,6 +772,59 @@ func TestSSHRelayAPresenceWriteThatOutlastsTheLeaseHoldsNothing(t *testing.T) {
 	}
 }
 
+// The relay hands the lease's end to the presence it registers: the shared row names that instant,
+// and a registration still stuck when it comes holds nothing.
+func TestSSHRelayBoundsThePresenceByTheLease(t *testing.T) {
+	setLease := func(t *testing.T, r *relayEnv, end time.Time) {
+		t.Helper()
+		if _, err := r.base.DB().Exec(`UPDATE ssh_workspace SET lease_until=? WHERE workspace_id=?`, end.Unix(), r.ws.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("the shared row", func(t *testing.T) {
+		r := newRelayEnv(t)
+		end := time.Unix(time.Now().Unix()+10, 0)
+		setLease(t, r, end)
+		c := r.open(t)
+		echoes(t, c, "x")
+		if got := connectedUntil(t, r.base, r.ws.ID); got != leaseTS(end) {
+			t.Errorf("connected_until = %s, want the lease's end %s", got, leaseTS(end))
+		}
+	})
+	t.Run("a stuck registration", func(t *testing.T) {
+		r := newRelayEnv(t)
+		r.relay.deadline = time.Hour
+		stuck := make(chan struct{})
+		var once sync.Once
+		unstick := func() { once.Do(func() { close(stuck) }) }
+		defer unstick()
+		var calls atomic.Int32
+		r.mgr.store = relayStore{Store: r.mgr.store, onActivity: func(context.Context) {
+			if calls.Add(1) == 1 {
+				<-stuck
+			}
+		}}
+		end := time.Unix(time.Now().Unix()+2, 0)
+		setLease(t, r, end)
+		dialled := make(chan struct{})
+		go func() {
+			defer close(dialled)
+			if c, _, err := r.dial(r.signed().header()); err == nil {
+				c.Close()
+			}
+		}()
+		waitSSH(t, "the registration to start", func() bool { return calls.Load() == 1 })
+		if !r.mgr.conns.watched(r.ws.ID, presenceGrace, end.Add(-time.Millisecond)) {
+			t.Error("the stream does not hold the Workspace inside its lease")
+		}
+		if r.mgr.conns.watched(r.ws.ID, presenceGrace, end) {
+			t.Error("the stream still holds the Workspace at its lease's end")
+		}
+		unstick()
+		<-dialled
+	})
+}
+
 // A presence registration stuck on its lock must not keep the Agent's socket or the stream's place
 // past the deadline of the hand-off.
 func TestSSHRelayAStuckPresenceWriteDoesNotKeepTheHandoff(t *testing.T) {
