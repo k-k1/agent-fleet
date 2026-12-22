@@ -55,7 +55,12 @@ type connRegistry struct {
 	// is still touching it (i.e. terminals). A presence held by a scheduled-run
 	// wake-up stays on the unconditional side: nobody is typing during a delivery,
 	// and reading that as absence would stop the workspace mid-delivery.
-	wsAttn    map[string]int
+	wsAttn map[string]int
+	// bounded is the subset of wsConns that holds the workspace only until a fixed instant
+	// (an SSH stream's lease end). Kept by instant rather than by a timer that calls doneConn:
+	// the release can be stuck behind a database write, and the hold must end regardless.
+	// Never attention-bearing: watched subtracts these from the unconditional side.
+	bounded   map[string]map[*boundedConn]struct{}
 	attached  map[string]map[string]int // workspaceID -> session name -> attached terminals
 	lastSeen  map[string]time.Time      // workspaceID -> last request activity
 	lastInput map[string]time.Time      // workspaceID -> last TERMINAL keystroke
@@ -72,6 +77,9 @@ type connRegistry struct {
 	parkedInput     map[string]time.Time
 	parkedSessInput map[string]map[string]time.Time
 }
+
+// boundedConn is one connection that stops counting as presence at notAfter.
+type boundedConn struct{ notAfter time.Time }
 
 const (
 	workspacePresenceHeartbeat = 5 * time.Second
@@ -106,6 +114,7 @@ func newConnRegistry() *connRegistry {
 	return &connRegistry{
 		wsConns:   map[string]int{},
 		wsAttn:    map[string]int{},
+		bounded:   map[string]map[*boundedConn]struct{}{},
 		attached:  map[string]map[string]int{},
 		lastSeen:  map[string]time.Time{},
 		lastInput: map[string]time.Time{},
@@ -197,11 +206,45 @@ func (r *connRegistry) addAttentionConnAt(wsID string, at time.Time) {
 	r.mu.Unlock()
 }
 
+// addConnUntil registers a connection that is unconditional presence before notAfter and none
+// from then on, and returns the call that unregisters it. The connection stays in wsConns until
+// that call; watched is what stops counting it.
+func (r *connRegistry) addConnUntil(wsID string, notAfter time.Time) (done func()) {
+	if r == nil || wsID == "" {
+		return func() {}
+	}
+	c := &boundedConn{notAfter: notAfter}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.wsConns[wsID]++
+	r.lastSeen[wsID] = time.Now()
+	if r.bounded[wsID] == nil {
+		r.bounded[wsID] = map[*boundedConn]struct{}{}
+	}
+	r.bounded[wsID][c] = struct{}{}
+	return func() {
+		// Both under one lock: a reader between the two would see an expired connection as
+		// unbounded, or subtract one that is no longer counted.
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.bounded[wsID], c)
+		if len(r.bounded[wsID]) == 0 {
+			delete(r.bounded, wsID)
+		}
+		r.doneConnLocked(wsID, "", false)
+	}
+}
+
 func (r *connRegistry) doneConn(wsID, session string, attention bool) {
 	if r == nil || wsID == "" {
 		return
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.doneConnLocked(wsID, session, attention)
+}
+
+func (r *connRegistry) doneConnLocked(wsID, session string, attention bool) {
 	if r.wsConns[wsID] > 0 {
 		r.wsConns[wsID]--
 	}
@@ -245,7 +288,6 @@ func (r *connRegistry) doneConn(wsID, session string, attention bool) {
 		}
 	}
 	r.pruneParkedLocked(time.Now())
-	r.mu.Unlock()
 }
 
 // pruneParkedLocked drops parked clocks that no reconnect could still use: older than
@@ -269,7 +311,8 @@ func (r *connRegistry) pruneParkedLocked(now time.Time) {
 	}
 }
 
-// snapshot returns (open conns, last-seen, ok) for a workspace.
+// snapshot returns (open conns, last-seen, ok) for a workspace. The count is what is
+// registered, bounded connections past their instant included; watched judges presence.
 func (r *connRegistry) snapshot(wsID string) (conns int, lastSeen time.Time, ok bool) {
 	if r == nil {
 		return 0, time.Time{}, false
@@ -314,7 +357,8 @@ func (r *connRegistry) stampSessionInputLocked(wsID, session string, now time.Ti
 //
 // The answer is "is a human touching it", not "does a connection exist". A
 // long-lived connection that is not a terminal (a scheduled-run wake-up) has no
-// notion of a keystroke, so it counts as presence unconditionally.
+// notion of a keystroke, so it counts as presence unconditionally — until its own
+// notAfter when it has one (addConnUntil).
 func (r *connRegistry) watched(wsID string, grace time.Duration, now time.Time) bool {
 	if r == nil {
 		return false
@@ -322,6 +366,11 @@ func (r *connRegistry) watched(wsID string, grace time.Duration, now time.Time) 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	total := r.wsConns[wsID]
+	for c := range r.bounded[wsID] {
+		if !now.Before(c.notAfter) {
+			total--
+		}
+	}
 	if total == 0 {
 		return false
 	}
@@ -394,6 +443,14 @@ func (m *manager) touchWorkspace(ctx context.Context, wsID string) error {
 }
 
 func (m *manager) recordWorkspaceActivity(ctx context.Context, wsID string, force bool) error {
+	return m.recordWorkspaceActivityUntil(ctx, wsID, force, time.Time{})
+}
+
+// recordWorkspaceActivityUntil is recordWorkspaceActivity for a hold that ends at notAfter
+// (zero = no bound): the shared connected_until never passes it, so other replicas stop
+// treating the workspace as held at that instant even when the release is late. The row keeps
+// the latest of all writers, so the bound does not shorten another connection's lease.
+func (m *manager) recordWorkspaceActivityUntil(ctx context.Context, wsID string, force bool, notAfter time.Time) error {
 	lock := m.activityLockFor(wsID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -410,8 +467,17 @@ func (m *manager) recordWorkspaceActivity(ctx context.Context, wsID string, forc
 	if !seen {
 		lastSeen = time.Now()
 	}
+	connectedUntil := now.Add(workspacePresenceTTL)
+	// How long an unforced caller may skip its own write because this one covers it.
+	protected := now.Add(workspacePresenceHeartbeat)
+	if !notAfter.IsZero() && notAfter.Before(connectedUntil) {
+		connectedUntil = notAfter
+		if notAfter.Before(protected) {
+			protected = notAfter
+		}
+	}
 	accepted, err := m.store.RecordWorkspaceActivity(ctx, wsID, leaseTS(lastSeen),
-		leaseTS(now.Add(workspacePresenceTTL)), leaseTS(now))
+		leaseTS(connectedUntil), leaseTS(now))
 	if err != nil {
 		return err
 	}
@@ -422,7 +488,10 @@ func (m *manager) recordWorkspaceActivity(ctx context.Context, wsID string, forc
 	if m.activityProtectedUntil == nil {
 		m.activityProtectedUntil = map[string]time.Time{}
 	}
-	m.activityProtectedUntil[wsID] = now.Add(workspacePresenceHeartbeat)
+	// Only forward: an earlier unbounded write still covers its own interval.
+	if protected.After(m.activityProtectedUntil[wsID]) {
+		m.activityProtectedUntil[wsID] = protected
+	}
 	m.mu.Unlock()
 	return nil
 }
@@ -432,6 +501,13 @@ func (m *manager) recordWorkspaceActivity(ctx context.Context, wsID string, forc
 // bounded by the number of actual connections; DB storage remains one row per WS.
 func (m *manager) trackWorkspaceConnection(ctx context.Context, wsID, session string) (func(), error) {
 	return m.trackPresence(ctx, wsID, session, false)
+}
+
+// trackWorkspaceConnectionUntil is the same lease with an upper bound: from notAfter on the
+// connection holds the workspace neither here nor on another replica, whether or not the
+// release (or a write it waits for) has come through. The caller still releases it.
+func (m *manager) trackWorkspaceConnectionUntil(ctx context.Context, wsID string, notAfter time.Time) (func(), error) {
+	return m.holdPresence(ctx, wsID, false, notAfter, m.conns.addConnUntil(wsID, notAfter))
 }
 
 // trackWorkspaceTerminal is the same lease for an attached TERMINAL, with one
@@ -542,8 +618,15 @@ func (m *manager) trackPresence(ctx context.Context, wsID, session string, atten
 
 func (m *manager) trackPresenceOpt(ctx context.Context, wsID, session string, attention, stampInput bool) (func(), error) {
 	m.conns.addConnOpt(wsID, session, attention, stampInput)
-	if err := m.recordWorkspaceActivity(ctx, wsID, true); err != nil {
-		m.conns.doneConn(wsID, session, attention)
+	return m.holdPresence(ctx, wsID, attention, time.Time{}, func() { m.conns.doneConn(wsID, session, attention) })
+}
+
+// holdPresence publishes and renews the shared lease of a connection the caller has just put
+// in the registry; unregister takes it out again, on failure or on release. notAfter (zero =
+// none) bounds every write of the lease.
+func (m *manager) holdPresence(ctx context.Context, wsID string, attention bool, notAfter time.Time, unregister func()) (func(), error) {
+	if err := m.recordWorkspaceActivityUntil(ctx, wsID, true, notAfter); err != nil {
+		unregister()
 		return nil, err
 	}
 	stop := make(chan struct{})
@@ -555,6 +638,9 @@ func (m *manager) trackPresenceOpt(ctx context.Context, wsID, session string, at
 		for {
 			select {
 			case <-ticker.C:
+				if !notAfter.IsZero() && !time.Now().Before(notAfter) {
+					return // nothing left to renew
+				}
 				// A terminal whose keystrokes stopped stops claiming presence.
 				// The ticker keeps running, so typing again revives the lease on
 				// the next tick.
@@ -562,7 +648,7 @@ func (m *manager) trackPresenceOpt(ctx context.Context, wsID, session string, at
 					continue
 				}
 				hbCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				if err := m.recordWorkspaceActivity(hbCtx, wsID, true); err != nil {
+				if err := m.recordWorkspaceActivityUntil(hbCtx, wsID, true, notAfter); err != nil {
 					log.Printf("workspace presence: %s: %v", wsID, err)
 				}
 				cancel()
@@ -576,9 +662,9 @@ func (m *manager) trackPresenceOpt(ctx context.Context, wsID, session string, at
 		once.Do(func() {
 			close(stop)
 			<-done
-			m.conns.doneConn(wsID, session, attention)
+			unregister()
 			flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = m.recordWorkspaceActivity(flushCtx, wsID, true)
+			_ = m.recordWorkspaceActivityUntil(flushCtx, wsID, true, notAfter)
 			cancel()
 		})
 	}, nil
