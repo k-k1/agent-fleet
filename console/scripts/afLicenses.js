@@ -543,42 +543,42 @@ const resolvesUrls = (id) => {
   return /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)$/i.test(file) && !/(?:^|&)(?:raw|url)(?:&|=|$)/.test(query);
 };
 
-const CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s][^)]*?))\s*\)/gi;
-const CSS_IMAGE_SET = /image-set\(/gi;
-// A string, a function name with its "(", a ")" or ",", or a bare word.
-const CSS_TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s(),"']*\(|[),]|[^\s(),"']+/g;
+// The patterns of Vite's url rewrite (vite:css: UrlRewritePostcssPlugin and parseSrcset), copied so
+// that what is resolved here is what Vite inlines. A wider match names files that never ship, or
+// fails a build on text Vite leaves alone (`URL()`, `my-url()`, an unclosed `image-set(` in a
+// string); a narrower one drops a notice.
+const CSS_URL = /(?<!@import\s+)(?<=^|[^\w\-\u0080-\uffff])url\((\s*('[^']+'|"[^"]+")\s*|(?:\\.|[^'")\\])+)\)/g;
+const CSS_IMAGE_SET = /(?<=image-set\()((?:[\w-]{1,256}\([^)]*\)|[^)])*)(?=\))/g;
+const IMAGE_CANDIDATE = /(?:^|\s|(?<=,))([\w-]+\([^)]*\)|"[^"]*"|'[^']*'|[^,]\S*[^,])\s*(?:\s(\w[^,]+))?(?:,|$)/g;
+const NOT_REWRITTEN = /(?:gradient|element|cross-fade|image)\(/;
 
-/** The first token of each `image-set()` candidate that is not a function: `"a.png" 1x` names a file without `url()`. */
-function imageSetStrings(value) {
-  const out = [];
-  for (const m of value.matchAll(CSS_IMAGE_SET)) {
-    let depth = 1;
-    let first = true;
-    for (const [t] of value.slice(m.index + m[0].length).matchAll(CSS_TOKEN)) {
-      if (t === "," && depth === 1) {
-        first = true;
-        continue;
-      }
-      if (t === ")") {
-        if (--depth === 0) break;
-      } else if (t.endsWith("(")) depth++;
-      else if (first) out.push(/^["']/.test(t) ? t.slice(1, -1) : t);
-      first = false;
-    }
-  }
-  return out;
+/** The candidates of every `image-set()`: `"a.png" 1x` names a file without `url()`. */
+function imageSetCandidates(value) {
+  return [...value.matchAll(CSS_IMAGE_SET)].flatMap(([, list]) => {
+    const srcset = list
+      .trim()
+      .replace(/(?: |\\t|\\n|\\f|\\r)+/g, " ")
+      .replace(/\r?\n/, "")
+      .replace(/,\s+/, ", ")
+      .replaceAll(/\s+/g, " ");
+    return [...srcset.matchAll(IMAGE_CANDIDATE)].map((m) => m[1].trim()).filter((url) => !NOT_REWRITTEN.test(url));
+  });
 }
 
 /**
- * The files a CSS declaration value refers to, as written there (CSS escapes removed). What Vite
- * leaves alone names nothing: `data:`, `scheme://` and protocol-relative URLs, `#fragment`, and a
- * function such as `var()`.
+ * The files a CSS declaration value refers to, as Vite would resolve them (quotes and CSS escapes
+ * removed). What Vite leaves alone names nothing: `data:`, `scheme://` and protocol-relative URLs,
+ * `#fragment`, and a function such as `var()`.
  */
 export function cssReferences(value) {
-  const urls = [...value.matchAll(CSS_URL)].map((m) => m[1] ?? m[2] ?? m[3] ?? "");
-  return [...urls, ...imageSetStrings(value)]
-    .map((ref) => ref.trim().replace(/\\(\W)/g, "$1"))
-    .filter((ref) => ref !== "" && !ref.startsWith("#") && !/^(?:data:|(?:[a-z]+:)?\/\/|[a-z_][.\w-]*\()/i.test(ref));
+  const urls = [...value.matchAll(CSS_URL)].map((m) => m[1].trim());
+  // Vite rewrites url() first and reads image-set() from the result, so a url() candidate is
+  // already counted and a ")" inside it does not end the list.
+  return [...urls, ...imageSetCandidates(value.replace(CSS_URL, "url()"))]
+    .map((raw) => (/^["']/.test(raw) ? raw.slice(1, -1) : raw))
+    .filter((ref) => ref !== "" && !ref.startsWith("#") && !/^(?:[a-z]+:)?\/\//.test(ref))
+    .filter((ref) => !/^\s*data:/i.test(ref) && !/^[a-z_][.\w-]*\(/i.test(ref))
+    .map((ref) => ref.replace(/\\(\W)/g, "$1"));
 }
 
 /**
@@ -610,8 +610,10 @@ export function afThirdPartyLicenses(opts = {}) {
       if (d) dirs.add(d);
     };
     const addStylesheet = (id) => {
-      for (const file of cssImports.get(id) ?? []) add(file);
-      for (const file of cssAssets.get(id) ?? []) add(file);
+      // PostCSS is given the id without Vite's `?direct` (removeDirectQuery), and that is the key.
+      const key = id.replace(/(\?|&)direct=?(?:&|$)/, "$1").replace(/[?&]$/, "");
+      for (const file of cssImports.get(key) ?? []) add(file);
+      for (const file of cssAssets.get(key) ?? []) add(file);
     };
     for (const item of Object.values(bundle)) {
       if (item.type === "chunk") {
