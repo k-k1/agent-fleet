@@ -867,9 +867,9 @@ export const AGENTS = Object.fromEntries(
 ) as Record<SessionKind, AgentDescriptor>;
 
 // The Settings install flow is available for these CLIs. The update label uses the same kind
-// when the Agent also reports a version mismatch. Grok Build reports presence only (#6712).
+// when the Agent also reports a version mismatch.
 export const ON_DEMAND_CLI = {
-  grok: { update: null },
+  grok: { update: "grok" },
   kiro: { update: "kiro" },
   muse: { update: "muse" },
 } as const satisfies Partial<{ [K in SessionKind]: { update: K | null } }>;
