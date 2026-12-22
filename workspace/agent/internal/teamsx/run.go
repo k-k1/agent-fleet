@@ -390,6 +390,7 @@ type destination struct {
 	Channel     string `json:"channel"`
 	Shared      bool   `json:"shared,omitempty"`
 	RootFrom    string `json:"rootFrom,omitempty"`
+	RootSubject string `json:"rootSubject,omitempty"`
 	RootText    string `json:"rootText,omitempty"`
 }
 
@@ -442,5 +443,5 @@ func findDestination(ctx context.Context, q url.Values) (destination, error) {
 	}
 	return destination{AccountID: g.grant.ObjectID, Account: accountLabel(&g.grant), ClientID: g.grant.ClientID, DirectoryID: g.grant.DirectoryID,
 		TeamID: card.TeamID, ChannelID: card.ChannelID, RootID: card.RootID, Team: card.Team, Channel: card.Channel, Shared: card.Shared,
-		RootFrom: card.RootFrom, RootText: card.RootText}, nil
+		RootFrom: card.RootFrom, RootSubject: card.RootSubject, RootText: card.RootText}, nil
 }

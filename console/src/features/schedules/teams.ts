@@ -37,6 +37,7 @@ export interface TeamsDestination {
   channel: string;
   shared: boolean;
   rootFrom: string;
+  rootSubject: string;
   rootText: string;
 }
 
@@ -113,6 +114,7 @@ export function readTeamsDestination(res: unknown): TeamsDestination | null {
     channel: str(o.channel),
     shared: o.shared === true,
     rootFrom: str(o.rootFrom),
+    rootSubject: str(o.rootSubject),
     rootText: str(o.rootText),
   };
 }

@@ -20,12 +20,13 @@ type HeldPost struct {
 	Channel   string `json:"channel"`
 	// Shared says people outside the team can read the channel.
 	Shared bool `json:"shared,omitempty"`
-	// RootFrom and RootText show the thread a reply goes to.
-	RootFrom string `json:"rootFrom,omitempty"`
-	RootText string `json:"rootText,omitempty"`
-	Account  string `json:"account"`
-	Subject  string `json:"subject,omitempty"`
-	Text     string `json:"text"`
+	// RootFrom, RootSubject and RootText show the thread a reply goes to. The last two are excerpts.
+	RootFrom    string `json:"rootFrom,omitempty"`
+	RootSubject string `json:"rootSubject,omitempty"`
+	RootText    string `json:"rootText,omitempty"`
+	Account     string `json:"account"`
+	Subject     string `json:"subject,omitempty"`
+	Text        string `json:"text"`
 }
 
 func (p *HeldPost) size() int {
@@ -33,7 +34,7 @@ func (p *HeldPost) size() int {
 		return 0
 	}
 	return elicitItemCost + len(p.TeamID) + len(p.ChannelID) + len(p.RootID) + len(p.Team) + len(p.Channel) +
-		len(p.RootFrom) + len(p.RootText) + len(p.Account) + len(p.Subject) + len(p.Text)
+		len(p.RootFrom) + len(p.RootSubject) + len(p.RootText) + len(p.Account) + len(p.Subject) + len(p.Text)
 }
 
 // place is the destination alone, which is all the audit may see.

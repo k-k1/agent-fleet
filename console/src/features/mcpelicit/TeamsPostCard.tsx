@@ -41,7 +41,16 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
           <tbody>
             {row(tr("teamspost.team"), post.team)}
             {row(tr("teamspost.channel"), post.channel)}
-            {post.rootId ? row(tr("teamspost.reply_to"), [post.rootFrom, post.rootText].filter(Boolean).join(": ")) : null}
+            {post.rootId ? (
+              <tr>
+                <th scope="row">{tr("teamspost.reply_to")}</th>
+                <td>
+                  {[post.rootFrom, post.rootSubject, post.rootText].map((v, i) =>
+                    v ? <div key={i} className="mcp-elicit-value">{i === 1 ? <strong>{visible(v)}</strong> : visible(v)}</div> : null,
+                  )}
+                </td>
+              </tr>
+            ) : null}
             {row(tr("teamspost.account"), post.account)}
             {post.subject ? row(tr("teamspost.subject"), post.subject) : null}
           </tbody>

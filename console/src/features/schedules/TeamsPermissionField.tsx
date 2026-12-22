@@ -217,7 +217,9 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
               <div>{where(dest.team, dest.channel, dest.rootId)}</div>
               {dest.rootId && (
                 <blockquote className="sched-teams-root">
-                  {dest.rootFrom && <strong>{dest.rootFrom}</strong>} {dest.rootText}
+                  {dest.rootFrom && <div>{dest.rootFrom}</div>}
+                  {dest.rootSubject && <strong>{dest.rootSubject}</strong>}
+                  <div>{dest.rootText}</div>
                 </blockquote>
               )}
               <div className="ui-field-hint">{tr("sched.teams_as", { account: dest.account })}</div>
