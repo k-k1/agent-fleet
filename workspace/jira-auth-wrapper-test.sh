@@ -2108,6 +2108,8 @@ chmod +x "$T/spybin/cat"
 reset; oauth; rm -f "$T/helper.leak" "$T/helper.calls"
 plan 1 1 "" "$E503"
 run PATH="$T/spybin:$T/bin:/usr/bin:/bin" AF_JIRA_TIMEOUT=0 -- issue move AB-1 Done
+# The relay's cat runs on after the wrapper has its answer: give it a moment to be recorded.
+for _ in $(seq 50); do grep -qx cat "$T/helper.calls" 2>/dev/null && break; sleep 0.1; done
 [ "$(hints)" = 1 ] && [ ! -f "$T/helper.leak" ] || fail "helpers got the token: $(cat "$T/helper.leak" 2>/dev/null) hints=$(hints)"
 for b in tee awk cat timeout printf; do
   grep -qx "$b" "$T/helper.calls" 2>/dev/null || fail "helpers: $b was not run ($(sort -u "$T/helper.calls" 2>/dev/null | paste -sd, -))"
@@ -2356,6 +2358,8 @@ reset; oauth; rm -f "$T/answer.rc" "$T/cat.failed"
 plan 1 1 "" "$E503"
 run BASH_ENV="$T/answer.sh" PATH="$T/slowbin:$T/bin:/usr/bin:/bin" SHELLOPTS=errexit:nounset -- issue move AB-1 Done
 [ "$rc" = 1 ] && [ "$(answer)" = 0 ] && [ "$(hints)" = 1 ] || fail "failing cat: rc=$rc answer=$(answer) hints=$(hints)"
+# The wrapper does not wait for that cat, so its marker may come after it.
+for _ in $(seq 50); do [ -f "$T/cat.failed" ] && break; sleep 0.1; done
 [ -f "$T/cat.failed" ] || fail "failing cat: the failing cat did not run"
 rm -rf "$T/slowbin"
 # A status or none, a successful awk always sends its line.
