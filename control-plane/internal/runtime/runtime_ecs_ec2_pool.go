@@ -295,6 +295,8 @@ type ecsEC2Factory struct {
 	onSlotDark func(context.Context, SlotDark)
 	// onSlotWedged is Config.OnSlotWedged.
 	onSlotWedged func(context.Context, SlotWedged)
+	// onStopping is Config.OnWorkspaceStopping.
+	onStopping func(ctx context.Context, membershipID, workspace string)
 	// wedgedBlocked remembers, per slot, the launch epoch whose "SSM offline" block was
 	// already reported, so a slot left blocked does not repeat the audit row every sweep. It
 	// is in memory: a restart reports once more.
@@ -407,6 +409,7 @@ func newECSEC2Factory(mcfg Config) (RuntimeFactory, error) {
 		onAutoReplace: mcfg.OnSlotAutoReplace,
 		onSlotDark:    mcfg.OnSlotDark,
 		onSlotWedged:  mcfg.OnSlotWedged,
+		onStopping:    mcfg.OnWorkspaceStopping,
 	}
 	if f.leases == nil {
 		log.Printf("ecs-ec2: no store for home leases; a home is serialised within this Control Plane only")
@@ -474,6 +477,7 @@ func (f *ecsEC2Factory) New(ws Workspace, keys SecretKeys, extraEnv []string) Ru
 		leases:       f.leases,
 
 		tenantID: ws.TenantID, workspaceID: ws.ID, onAutoReplace: f.onAutoReplace, onSlotDark: f.onSlotDark, onSlotWedged: f.onSlotWedged,
+		onStopping: f.onStopping,
 	}
 }
 
