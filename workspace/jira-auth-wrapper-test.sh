@@ -2293,34 +2293,72 @@ run PATH="$T/slowbin:$T/bin:/usr/bin:/bin" -- issue move AB-1 Done
 later
 later" ] || fail "awk that fails: rc=$rc stderr '$(cat "$T/err")'"
 rm -f "$T/plan.1.late"
-# The relay answers only after stderr has gone through, also when awk gives up before the first line:
-# with a tee that starts late, all of it is still there when the wrapper ends. The probe of
-# relay_tools passes tee one argument, the relay two, so only the relay's starts late.
-printf '#!/bin/sh\ncase "$*" in *"unexpected response"*) exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' >"$T/slowbin/awk"
-printf '#!/bin/sh\n[ "$#" = 1 ] || sleep 0.3\nexec /usr/bin/tee "$@"\n' >"$T/slowbin/tee"
-chmod +x "$T/slowbin/tee"
-reset; oauth
-plan 1 7 "" "first"
-run PATH="$T/slowbin:$T/bin:/usr/bin:/bin" -- issue move AB-1 Done
-[ "$rc" = 7 ] && [ "$(cat "$T/err")" = first ] || fail "late relay: rc=$rc stderr '$(cat "$T/err")'"
-rm -rf "$T/slowbin"
-# Every relayed write gets its answer line, hint or not: without one the wrapper sits out the whole
-# second.
+# The relay's answer, with its 1 s wait stretched to 10 s, so that what follows tests the order of
+# events and not the speed of this host. answer.rc is that read's status: 0 a line, 1 EOF, above
+# 128 the wait ran out.
 cat >"$T/answer.sh" <<'STUB'
 read() {
   local r=0
+  [ "${2-} ${3-} ${4-}" = "-t 1 -u" ] || { builtin read "$@"; return; }
+  set -- "$1" -t 10 "${@:4}"
   builtin read "$@" || r=$?
-  [ "${2-} ${3-} ${4-}" != "-t 1 -u" ] || echo "$r" >"$STUB_DIR/answer.rc"
+  echo "$r" >"$STUB_DIR/answer.rc"
   return "$r"
 }
 STUB
+answer() { cat "$T/answer.rc" 2>/dev/null || echo none; }
+# The answer comes only after stderr has gone through, also when awk gives up before the first line:
+# with a tee that starts late, all of it is still there when the wrapper ends. The probe of
+# relay_tools passes tee one argument, the relay two, so only the relay's starts late.
+printf '#!/bin/sh\ncase "$*" in *"unexpected response"*) : >"$STUB_DIR/awk.failed"; exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' >"$T/slowbin/awk"
+printf '#!/bin/sh\n[ "$#" = 1 ] || { : >"$STUB_DIR/tee.late"; sleep 0.3; }\nexec /usr/bin/tee "$@"\n' >"$T/slowbin/tee"
+chmod +x "$T/slowbin/awk" "$T/slowbin/tee"
+reset; oauth; rm -f "$T/answer.rc" "$T/tee.late" "$T/awk.failed"
+plan 1 7 "" "first"
+run BASH_ENV="$T/answer.sh" PATH="$T/slowbin:$T/bin:/usr/bin:/bin" -- issue move AB-1 Done
+[ "$rc" = 7 ] && [ "$(cat "$T/err")" = first ] && [ "$(answer)" = 1 ] ||
+  fail "late relay: rc=$rc answer=$(answer) stderr '$(cat "$T/err")'"
+[ -f "$T/tee.late" ] && [ -f "$T/awk.failed" ] || fail "late relay: the late tee and the failing awk did not run"
+# An answering shell that dies is an EOF at once, not the whole wait: this shell holds no write end
+# of the answer pipe. The cat stub kills its parent, which after a failed awk is that shell.
+printf '#!/bin/sh\nif [ "$#" = 0 ] && [ "$(readlink /proc/$$/fd/1)" = /dev/null ]; then\n  : >"$STUB_DIR/answer.killed"; kill -KILL "$PPID"\nfi\nexec /usr/bin/cat "$@"\n' >"$T/slowbin/cat"
+chmod +x "$T/slowbin/cat"; rm -f "$T/slowbin/tee"
+reset; oauth; rm -f "$T/answer.rc" "$T/answer.killed"
+plan 1 7 "" "first"
+run BASH_ENV="$T/answer.sh" PATH="$T/slowbin:$T/bin:/usr/bin:/bin" -- issue move AB-1 Done
+[ "$rc" = 7 ] && [ "$(answer)" = 1 ] && [ -f "$T/answer.killed" ] || fail "dead answer: rc=$rc answer=$(answer)"
+# A successful awk answers without waiting for the cat after it: a cat that fails costs no hint.
+printf '#!/bin/sh\nif [ "$#" = 0 ] && [ "$(readlink /proc/$$/fd/1)" = /dev/null ]; then\n  : >"$STUB_DIR/cat.failed"; exit 2\nfi\nexec /usr/bin/cat "$@"\n' >"$T/slowbin/cat"
+rm -f "$T/slowbin/awk"
+reset; oauth; rm -f "$T/answer.rc" "$T/cat.failed"
+plan 1 1 "" "$E503"
+run BASH_ENV="$T/answer.sh" PATH="$T/slowbin:$T/bin:/usr/bin:/bin" SHELLOPTS=errexit:nounset -- issue move AB-1 Done
+[ "$rc" = 1 ] && [ "$(answer)" = 0 ] && [ "$(hints)" = 1 ] || fail "failing cat: rc=$rc answer=$(answer) hints=$(hints)"
+rm -rf "$T/slowbin"
+# A status or none, a successful awk always sends its line.
 for e in warn "$E503"; do
   reset; oauth; rm -f "$T/answer.rc"
   plan 1 1 "" "$e"
   run BASH_ENV="$T/answer.sh" -- issue move AB-1 Done
-  [ "$rc" = 1 ] && [ "$(cat "$T/answer.rc" 2>/dev/null)" = 0 ] ||
-    fail "relay answer [${e##*$'\n'}]: rc=$rc read=$(cat "$T/answer.rc" 2>/dev/null)"
+  [ "$rc" = 1 ] && [ "$(answer)" = 0 ] || fail "relay answer [${e##*$'\n'}]: rc=$rc answer=$(answer)"
 done
+# With a child of jira still holding stderr, the only relay process left with a descriptor of the
+# caller's is the tee that passes it on: no shell keeps the caller's stdout or stderr open.
+reset; oauth; rm -f "$T/bg.pid"
+plan 1 0 OUT "warn"; echo 8 >"$T/plan.1.bg"
+run -- issue move AB-1 Done
+kept=""
+for f in /proc/[0-9]*/fd/*; do
+  l="$(readlink "$f" 2>/dev/null)"
+  [ "$l" = "$T/out" ] || [ "$l" = "$T/err" ] || continue
+  p="${f#/proc/}" p="${p%%/*}"
+  [ "$p" = $$ ] || [ "$p" = "$BASHPID" ] && continue
+  c="$(cat "/proc/$p/comm" 2>/dev/null)"
+  case "$c" in sleep | tee | "") ;; *) kept="$kept $c:${l##*/}" ;; esac
+done
+[ "$rc" = 0 ] && [ -z "$kept" ] || fail "caller descriptors kept: rc=$rc by$kept"
+kill "$(cat "$T/bg.pid")" 2>/dev/null
+rm -f "$T/plan.1.bg"
 # bash 5.3 can abort while it exits with a coprocess about (see relay_start). That takes a signal
 # landing inside the shell's own teardown, so no run here can show it.
 if grep -v '^[[:space:]]*#' "$WRAPPER" | grep -qw coproc; then fail "the wrapper uses coproc"; fi

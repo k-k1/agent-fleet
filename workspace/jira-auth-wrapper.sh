@@ -376,7 +376,7 @@ run_write() {
   # Whether jira ran out of time is decided now: the relay's wait below is not jira's.
   if [ -n "$lim" ] && timed_out "$rc" "$start" "$lim"; then late=1; fi
   if [ -n "$sfd" ]; then
-    # The relay answers, always with one line, once it has passed jira's stderr on to its end. A
+    # The relay answers once jira's stderr has ended: a line, or EOF when it has none to give. A
     # process jira left behind can hold it open: then, after a second, the relay is left to pass the
     # rest on, with no hint, as jira's own stderr would have been. A signal ends the wait at once and
     # stops the relay.
@@ -410,12 +410,18 @@ run_write() {
 # No `coproc` here: bash 5.3 frees its coprocesses at exit with SIGCHLD deliverable, so one that
 # ends just then has the handler write into freed memory and the shell aborts ("corrupted size vs.
 # prev_size", seen in CI; ASan reports it as a use-after-free in cpl_search).
-# The answer pipe is the anonymous pipe `<(:)` leaves behind, opened read-write, so this shell sees
-# no EOF on it: relay_5xx always writes a line.
+# The answer pipe is the anonymous pipe `<(:)` leaves behind: sfd is its read end, and its only
+# write end goes to the relay, so that a relay that dies is an EOF here and not a wait. The relay
+# redirects with exec: redirections on the function call would leave copies of the caller's stdout
+# and stderr in the shells the relay forks.
 relay_start() {
-  exec {sfd}<> <(:) || return 1
-  exec {rfd}> >(relay_5xx >&"$sfd" {sfd}>&- 3<&- 4>&- 2>/dev/null) || { exec {sfd}>&-; return 1; }
+  local wfd
+  exec {sfd}< <(:) || return 1
+  exec {wfd}>"/dev/fd/$sfd" || { exec {sfd}<&-; return 1; }
+  exec {rfd}> >(exec >&"$wfd" {wfd}>&- {sfd}<&- 3<&- 4>&- 2>/dev/null; relay_5xx) ||
+    { exec {wfd}>&- {sfd}<&-; return 1; }
   rpid=$!
+  exec {wfd}>&-
 }
 # After a timed-out `issue create`: name the issues this connection created in the last 15 minutes
 # with exactly the summary of the command, so the caller can tell "created" from "lost" before
@@ -497,22 +503,29 @@ jira_5xx() {
 }
 # relay_5xx: the relay of a write's stderr, run in a process substitution (relay_start) that becomes
 # tee, so that its PID is tee's. tee copies stdin to fd 5 (the caller's stderr) as it comes, every
-# byte, and to jira_5xx. After the end of stderr the relay answers on its stdout with one line, the
-# status or an empty one. tee rather than a loop in the shell: reading a byte at a time made a long
-# error outlast jira's own time limit. Not awk alone either: mawk, the image's awk, fills its whole
-# buffer from a pipe before it reads a line, so nothing would reach the caller until jira ended.
+# byte, and to jira_5xx, which answers on the relay's stdout with the status or nothing. tee rather
+# than a loop in the shell: reading a byte at a time made a long error outlast jira's own time
+# limit. Not awk alone either: mawk, the image's awk, fills its whole buffer from a pipe before it
+# reads a line, so nothing would reach the caller until jira ended.
 # --output-error=exit ends tee when the caller's stderr is gone even if SIGPIPE is ignored, so that
 # jira's next write fails there as it would have without the relay. An awk that fails gives no
 # status, and cat reads on to the end so that tee never sees that branch close: the hint is optional,
-# jira's stderr is not. The answer comes after that cat, so that the wrapper does not end before the
-# caller has all of stderr. Neither tee, awk nor cat gets the token.
+# jira's stderr is not. That cat runs under the answering shell, which keeps the answer pipe open
+# until stderr has ended, so that the wrapper does not end before the caller has all of it. An awk
+# that succeeded has read to the end already: it answers at once and nothing waits for cat. Neither
+# tee, awk nor cat gets the token.
 relay_5xx() {
   unset JIRA_API_TOKEN
   exec tee --output-error=exit >(
     exec 5>&-
-    st="$(jira_5xx)" || st=""
+    if st="$(jira_5xx)"; then
+      printf '%s\n' "$st"
+      exec cat >/dev/null
+    fi
     cat >/dev/null
-    printf '%s\n' "$st"
+    # Keeps cat from being this shell's last command, which bash execs in place: that would close the
+    # answer pipe while stderr is still coming.
+    :
   ) >&5 5>&-
 }
 # status_line STATUS: the line naming the status watch (ADR 0133). A hint only: nothing creates
