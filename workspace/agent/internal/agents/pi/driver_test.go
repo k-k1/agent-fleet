@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
@@ -152,6 +154,70 @@ func TestManagedPiReportsContextThroughCompactionAndResume(t *testing.T) {
 	report(15, 12000)
 }
 
+func TestManagedPiStoredContextWaitsForStoppingChild(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if td, _ := (agentImpl{}).Transcript(m); td.Context == nil || !td.Context.Incomplete || len(td.Turns) != 0 {
+		t.Fatalf("no initial log yet must be retryable: %+v", td.Context)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "first context"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	finish := h.(*threadHandle).Down()
+	td, _ := (agentImpl{}).Transcript(m)
+	if td.Context == nil || !td.Context.Incomplete || td.Context.Tokens != 15 || len(td.Turns) != 2 {
+		t.Fatalf("a complete prefix is provisional while the stopped child can write: %+v", td.Context)
+	}
+	if c, ok := (agentImpl{}).TryLiveContext(m.Name); !ok || !c.Unknown {
+		t.Fatalf("context while stopping = %+v, %v", c, ok)
+	}
+	billed, ok := (agentImpl{}).SettleUsage(m)
+	if c := transcript.LatestContextSnapshot(billed); !ok || c == nil || !c.Incomplete || len(billed) < 2 || billed[1].OutTok != 3 {
+		t.Fatalf("in-progress stop changed accounting or finalized context: %+v, %v", c, ok)
+	}
+	file, err := os.OpenFile(td.Path, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString(`{"type":"message","id":"last","message":{"role":"assistant","content":"final","usage":{"input":8,"output":1}}}` + "\n")
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	td, _ = (agentImpl{}).Transcript(m)
+	if td.Context == nil || td.Context.Incomplete || td.Context.Tokens != 9 {
+		t.Fatalf("stopped context did not use the final record: %+v", td.Context)
+	}
+	if c := transcript.LatestContextSnapshot(billed); !c.Incomplete || c.Tokens != 15 {
+		t.Fatalf("an earlier accounting read became final after exit: %+v", c)
+	}
+	dropHandle(m.Name)
+	exited := make(chan struct{})
+	release := agents.TrackManagedChild(m.Name, exited)
+	defer release()
+	if c, ok := (agentImpl{}).TryLiveContext(m.Name); !ok || !c.Unknown {
+		t.Fatalf("context after detaching an unreaped child = %+v, %v", c, ok)
+	}
+	td, _ = (agentImpl{}).Transcript(m)
+	if td.Context == nil || !td.Context.Incomplete {
+		t.Fatalf("detached writer did not keep saved context provisional: %+v", td.Context)
+	}
+	if _, err := d.Resume(m); err == nil || err.Error() != "Pi is still waiting for its previous process to exit" {
+		t.Fatalf("Pi resumed with an unreaped previous writer: %v", err)
+	}
+	close(exited)
+	if c, ok := (agentImpl{}).TryLiveContext(m.Name); ok {
+		t.Fatalf("reaped detached child still masks the stored context: %+v", c)
+	}
+	if _, err := d.Resume(m); err != nil {
+		t.Fatalf("Pi could not resume after its previous writer exited: %v", err)
+	}
+}
+
 func testManagedPiMemberAPITurnAndResume(t *testing.T, route memberAPIRoute) {
 	t.Helper()
 	d, m := memberAPIFixture(t, route)
@@ -180,7 +246,25 @@ func testManagedPiMemberAPITurnAndResume(t *testing.T, route memberAPIRoute) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if first.ModelWindow != 12000 {
+		t.Fatalf("saved model window = %d, want 12000", first.ModelWindow)
+	}
 	dropHandle(m.Name)
+	manifest := filepath.Join(openStore(m).dir, "conversation.json")
+	raw, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	malformed := bytes.Replace(raw, []byte(`"modelWindow":12000`), []byte(`"modelWindow":"invalid"`), 1)
+	if bytes.Equal(raw, malformed) {
+		t.Fatal("test did not corrupt the model window")
+	}
+	if err := os.WriteFile(manifest, malformed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := openStore(m).load(); err != nil || record.Identity != first.Identity || record.ModelWindow != 0 {
+		t.Fatalf("corrupt window made saved identity unavailable: %+v, %v", record, err)
+	}
 	turn("second message")
 	after, err := openStore(m).load()
 	if err != nil || first != after {
@@ -968,7 +1052,7 @@ for line in sys.stdin:
     typ = req["type"]
     reply = {"type": "response", "command": typ, "id": req["id"], "success": True}
     if typ == "get_state":
-        reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": provider, "id": model}}
+        reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": provider, "id": model, "contextWindow": 12000}}
         emit(reply)
     elif typ == "get_session_stats":
         if reject_stats:

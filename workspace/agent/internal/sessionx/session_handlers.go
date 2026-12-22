@@ -1607,6 +1607,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 // fold the session away again at the end of a turn nobody armed. m, stamped the same way, is
 // what comes back when the meta is gone (deleted meanwhile — nothing to write).
 func stampHalted(m session.Meta) session.Meta {
+	defer invalidateOverviewFacts(m.Name)
 	stoppedAt := time.Now().Format(time.RFC3339)
 	halt := func(cur *session.Meta) bool {
 		cur.StoppedAt = stoppedAt

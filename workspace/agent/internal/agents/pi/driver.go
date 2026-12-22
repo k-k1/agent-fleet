@@ -156,6 +156,11 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 		}
 	}
 
+	// A timed-out stop can detach the old handle while Pi still owns the JSONL.
+	if agents.ManagedChildRunning(m.Name) {
+		return errors.New("Pi is still waiting for its previous process to exit")
+	}
+
 	child, settled, err := store.start(ctx, config)
 	if err != nil {
 		return err
@@ -240,8 +245,13 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 	if err != nil {
 		return nil, nil, err
 	}
+	modelWindow := optionalContextNumber(child.modelWindow)
+	if modelWindow <= 0 {
+		modelWindow = record.ModelWindow
+	}
 	record = storedConversation{
 		Identity: child.conversation, Route: child.route, Model: config.Model, Persisted: config.Resume != nil,
+		ModelWindow: modelWindow,
 	}
 	if err := s.save(record); err != nil {
 		return nil, nil, errors.Join(err, child.stop())

@@ -574,10 +574,17 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	}
 	// Read the kind's cached context without blocking the transcript poll. A
 	// preferred reading can replace an older context from the transcript.
+	contextSnapshot := td.Context
+	if !alive && contextSnapshot != nil && contextSnapshot.Incomplete {
+		contextSnapshot = &transcript.Context{Preferred: true, Unknown: true}
+	}
 	if cr, ok := AgentOf(meta.Kind).(agents.ContextReporter); ok {
-		if c := cr.ContextFill(meta); c != nil {
-			resp["context"] = c
+		if live := cr.ContextFill(meta); live != nil {
+			contextSnapshot = live
 		}
+	}
+	if contextSnapshot != nil {
+		resp["context"] = contextSnapshot
 	}
 	// codex's startup update menu is terminal-only (no transcript event) and eats
 	// keystrokes — and its "Update now" exits the process, killing the tmux session.

@@ -3,6 +3,7 @@
 package pi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"golang.org/x/sys/unix"
 )
 
@@ -231,6 +233,9 @@ func TestPiRPCContract(t *testing.T) {
 	}
 
 	child, events := start(nil)
+	if child.modelWindow != 12000 {
+		t.Fatalf("get_state model window = %d, want 12000", child.modelWindow)
+	}
 	var available struct {
 		Commands []struct{ Name, Source string }
 	}
@@ -264,16 +269,12 @@ func TestPiRPCContract(t *testing.T) {
 	if c := first.ContextUsage; c.Tokens == nil || *c.Tokens < 15 || c.ContextWindow != 12000 || c.Percent == nil || *c.Percent <= 0 {
 		t.Fatalf("first turn context = %+v", c)
 	}
-	native, err := os.Open(first.SessionFile)
+	native, err := os.ReadFile(first.SessionFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	usage, err := readSessionUsage(native)
-	if _, seekErr := native.Seek(0, 0); seekErr != nil {
-		t.Fatal(seekErr)
-	}
 	var original, expanded, savedPrompt string
-	if scanErr := scanSession(native, func(_ int, row sessionUsageLine) error {
+	if scanErr := scanSession(bytes.NewReader(native), func(_ int, row sessionUsageLine) error {
 		if row.Type == "custom" && row.CustomType == "af-skill-input" {
 			var receipt struct{ Original, Expanded string }
 			if err := json.Unmarshal(row.Data, &receipt); err != nil {
@@ -292,9 +293,15 @@ func TestPiRPCContract(t *testing.T) {
 		expanded != fmt.Sprintf("%x", sha256.Sum256([]byte(savedPrompt))) || !strings.Contains(savedPrompt, skillBody) {
 		t.Fatal("Pi did not persist a receipt for the actual expanded user input")
 	}
-	_ = native.Close()
-	if err != nil || len(usage) != 1 || usage[0].Tokens != (sessionTokens{Input: 12, Output: 3}) {
+	usage, err := readSessionUsage(bytes.NewReader(native))
+	if err != nil || len(usage) != 1 || usage[0].Tokens != (sessionTokens{Input: 12, Output: 3, Total: 15}) {
 		t.Fatalf("usage from the native session = %+v, %v", usage, err)
+	}
+	turns, err := readTurns(bytes.NewReader(native), storedConversation{
+		Identity: child.conversation, Model: "fixture/echo", ModelWindow: optionalContextNumber(child.modelWindow),
+	}, false)
+	if c := transcript.LatestContextSnapshot(turns); err != nil || c == nil || c.Unknown || c.Tokens != 15 || c.Window != 12000 {
+		t.Fatalf("context from the native session = %+v, %v", c, err)
 	}
 	if first.SessionID != child.conversation.ID || first.SessionFile != filepath.Join(sessions, child.conversation.File) {
 		t.Fatalf("startup identity %+v did not match persisted state %+v", child.conversation, first)

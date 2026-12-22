@@ -60,6 +60,7 @@ type piRuntime struct {
 	done         chan struct{}
 	waitErr      error // Published by closing done after reaping.
 	contextGauge *contextGauge
+	modelWindow  int
 	skills       []agents.AdvertisedCommand
 
 	stopOnce sync.Once
@@ -298,7 +299,10 @@ func (c *piRuntime) readIdentity(ctx context.Context, dir, model string) (conver
 	var reply struct {
 		SessionID   string `json:"sessionId"`
 		SessionFile string `json:"sessionFile"`
-		Model       struct{ Provider, ID string }
+		Model       struct {
+			Provider, ID  string
+			ContextWindow json.RawMessage
+		}
 	}
 	if err := c.rpc.call(ctx, rpcCommand{Type: "get_state"}, &reply); err != nil {
 		return conversation{}, err
@@ -310,6 +314,7 @@ func (c *piRuntime) readIdentity(ctx context.Context, dir, model string) (conver
 	if err != nil || !filepath.IsLocal(file) || filepath.Ext(file) != ".jsonl" || reply.SessionID == "" {
 		return conversation{}, errors.New("pi returned an invalid conversation identity")
 	}
+	_ = json.Unmarshal(reply.Model.ContextWindow, &c.modelWindow)
 	return conversation{ID: reply.SessionID, File: file}, nil
 }
 

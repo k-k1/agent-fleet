@@ -131,9 +131,12 @@ type Turn struct {
 	Model     string `json:"model,omitempty"`     // assistant only: the model that answered
 	Effort    string `json:"effort,omitempty"`    // assistant only: reasoning effort/variant (codex reasoning_effort, opencode variant); "" when the agent records none (claude)
 	CtxWindow int    `json:"ctxWindow,omitempty"` // assistant only: the model's real context-window size when the agent records it (codex model_context_window; opencode the declared provider limit); 0 = let the Console guess from the model name
-	Sidechain bool   `json:"sidechain,omitempty"` // true = a subagent (Task) sidechain turn
-	Branch    string `json:"branch,omitempty"`    // git branch at the time of the turn
-	Cwd       string `json:"cwd,omitempty"`       // working dir at the time of the turn
+	// ContextSnapshot is the session-level reading attached to the last parsed turn.
+	// It can mark the context unknown while preserving every turn's billing fields.
+	ContextSnapshot *Context `json:"-"`
+	Sidechain       bool     `json:"sidechain,omitempty"` // true = a subagent (Task) sidechain turn
+	Branch          string   `json:"branch,omitempty"`    // git branch at the time of the turn
+	Cwd             string   `json:"cwd,omitempty"`       // working dir at the time of the turn
 	// Token usage (assistant only), per event; the Console sums output across a turn's
 	// events and takes the last event's input/cache as the context size.
 	InTok       int `json:"inTok,omitempty"`
@@ -212,8 +215,19 @@ type Context struct {
 	Window int    `json:"window"`       // context-window size the fill is against
 	At     string `json:"at,omitempty"` // RFC3339 scrape time (staleness hint)
 	// Preferred overrides older per-turn usage, including when the value is unknown.
-	Preferred bool `json:"preferred,omitempty"`
-	Unknown   bool `json:"unknown,omitempty"`
+	Preferred    bool   `json:"preferred,omitempty"`
+	Unknown      bool   `json:"unknown,omitempty"`
+	Model        string `json:"-"`
+	WindowSource string `json:"-"`
+	Incomplete   bool   `json:"-"`
+}
+
+// LatestContextSnapshot is the session-level reading attached by the parser.
+func LatestContextSnapshot(turns []Turn) *Context {
+	if len(turns) == 0 {
+		return nil
+	}
+	return turns[len(turns)-1].ContextSnapshot
 }
 
 // Task is a ToDo task reconstructed from the transcript's Task tool calls. Unlike

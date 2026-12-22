@@ -67,6 +67,12 @@ func UsageFacts(turns []Turn, maxSpends int) (*session.ContextUsage, []int) {
 		}
 	}
 	flush()
+	if snapshot := LatestContextSnapshot(turns); snapshot != nil {
+		ctx = nil
+		if !snapshot.Unknown {
+			ctx = &session.ContextUsage{Fresh: snapshot.Tokens, Model: snapshot.Model, Window: snapshot.Window, WindowSource: snapshot.WindowSource}
+		}
+	}
 	if len(spends) > maxSpends {
 		spends = spends[len(spends)-maxSpends:]
 	}
