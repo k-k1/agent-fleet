@@ -99,6 +99,10 @@ Host *
 
 リリースのマニフェストは `{"version","released","files":[{"os","arch","name","url","sha256","size"}]}` です。`os` は `linux`、`darwin`、`windows` のいずれか、`arch` は `amd64`、`arm64` のいずれかで、Windows のファイル名の末尾には `.exe` が付きます。
 
+### ダウングレード
+
+0.2.0 以降のヘルパーは、テナントごとに 1 台の端末を、アドレスのフォルダの `tenants/` に置きます。0.1.x はそのフォルダを見られません。複数のテナントでサインインしている間は、0.1.x を上書きインストールしないでください。古い `uninstall` は、それらの鍵を失効させずにディスクに残し、`--keep-known-hosts` を付けないと、共有の `known_hosts`（全テナントのピンと所有者の行）と、`config --write` のブロックをすべて削除します。先に `logout --tenant <slug>` で、追加したテナントからサインアウトしてください。
+
 ## インストール
 
 インストールコマンド、チャンネル、ファイルのミラーの方法は、[SSH ヘルパーを配布して更新する](../operate/run/ssh-helper.ja.md)にあります。インストーラーは、プログラムを `~/.local/bin`（Windows では `%LOCALAPPDATA%\af-ssh-helper\bin`）に置き、署名の検証に OpenSSH 8.1 以降を必要とし、管理者権限なしでインストールします。ソースからビルドしたヘルパー（`ssh-helper/` で `go build`）は、サインインと `connect` には使えますが、更新はしません。
