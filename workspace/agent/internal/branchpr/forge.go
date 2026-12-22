@@ -41,6 +41,8 @@ const (
 	forgePageLen = 50
 	// forgeStatusPages bounds the pages of jobs, statuses or reviews one read follows.
 	forgeStatusPages = 4
+	// forgeMainTTL is how long a GitLab project's default branch is trusted.
+	forgeMainTTL = time.Hour
 )
 
 // ForgeSite is a connected forge as the cache asks it. Kind is "" when nothing is connected at the
@@ -75,7 +77,7 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 		}
 		return s.Kind, nil
 	}
-	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{},
+	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{}, mains: map[string]mainEntry{},
 		keepFront: func() bool { return c.keepFront() }}
 	c.fetch = f.fetch
 	return c
@@ -93,6 +95,8 @@ type forge struct {
 	// See giteaFollowUps.
 	statusesFirst map[string]bool
 	keepFront     func() bool // Cache.keepFront
+	// mains is each GitLab project's default branch, for forgeMainTTL. See gitlabMain.
+	mains map[string]mainEntry
 }
 
 type unmergeableSeen struct {
@@ -175,7 +179,10 @@ func (r *forgeRun) answer(k Key, pr *PR) {
 	r.done[k] = true
 }
 
-var errForgeHeld = errors.New("held off after an earlier answer")
+var (
+	errForgeHeld      = errors.New("held off after an earlier answer")
+	errForgeForbidden = errors.New("not allowed")
+)
 
 // get performs one GET of path under the API base. errNotVisible is a 404, which answers "no PR";
 // any other error is about this one call, or the host's hold (r.held).
@@ -222,6 +229,9 @@ func forgeGet(ctx context.Context, s ForgeSite, path string) ([]byte, http.Heade
 	}
 	// A 403 is this call's: a token without the API scope is refused everywhere and every key then
 	// fails on its own, but one project's disabled merge requests or CI must not hold the others.
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, nil, 0, fmt.Errorf("%s %d: %w", s.Kind, resp.StatusCode, errForgeForbidden)
+	}
 	return nil, nil, 0, fmt.Errorf("%s %d", s.Kind, resp.StatusCode)
 }
 
@@ -294,7 +304,7 @@ func (r *forgeRun) gitlabFetch(repo string, keys []Key) {
 		var err error
 		if k.Number > 0 {
 			mr, err = r.gitlabMR(repo, k.Number)
-		} else if mr, err = r.gitlabBranchMR(repo, k.Branch); err == nil && mr != nil && mr.State == "opened" {
+		} else if mr, err = r.gitlabBranchMR(repo, k.Branch); err == nil && mr != nil && mr.open() {
 			// The list carries no head pipeline; the MR itself does, with its merge status
 			// computed afresh after the list's recheck. A hold on that read keeps the list's MR,
 			// shown with its pipeline unread, rather than losing the row.
@@ -334,13 +344,17 @@ func (r *forgeRun) gitlabFetch(repo string, keys []Key) {
 
 // gitlabBranchMR is the newest MR whose source is branch of repo itself: an MR from a fork whose
 // branch shares the name is someone else's work, as on GitHub. The pages are followed while only
-// forks' MRs turn up. nil when there is none.
+// forks' MRs turn up. nil when there is none, and for the default branch, the base of everyone's
+// MRs: a release MR from it is not the work of a session on it.
 func (r *forgeRun) gitlabBranchMR(repo, branch string) (*glMR, error) {
 	for page := 1; page <= forgeListPages; page++ {
 		q := url.Values{"source_branch": {branch}, "state": {"all"}, "order_by": {"created_at"}, "sort": {"desc"},
 			"per_page": {strconv.Itoa(gitlabListLen)}, "page": {strconv.Itoa(page)}, "with_merge_status_recheck": {"true"}}
 		body, h, err := r.get(gitlabProject(repo) + "/merge_requests?" + q.Encode())
 		if errors.Is(err, errNotVisible) {
+			return nil, nil
+		}
+		if errors.Is(err, errForgeForbidden) && r.gitlabMRsOff(repo) {
 			return nil, nil
 		}
 		if err != nil {
@@ -354,6 +368,11 @@ func (r *forgeRun) gitlabBranchMR(repo, branch string) (*glMR, error) {
 			m := &mrs[i]
 			if m.SourceBranch == branch && m.SourceProjectID == m.ProjectID && m.IID > 0 {
 				if _, ok := gitlabState(m.State); ok {
+					// Asked only once there is an MR to leave out: most default branches have none.
+					main, err := r.gitlabMain(repo)
+					if err != nil || main == branch {
+						return nil, err
+					}
 					return m, nil
 				}
 			}
@@ -363,6 +382,57 @@ func (r *forgeRun) gitlabBranchMR(repo, branch string) (*glMR, error) {
 		}
 	}
 	return nil, nil
+}
+
+type glProject struct {
+	DefaultBranch string `json:"default_branch"`
+	MRLevel       string `json:"merge_requests_access_level"`
+}
+
+func (r *forgeRun) gitlabProjectOf(repo string) (glProject, error) {
+	var p glProject
+	body, _, err := r.get(gitlabProject(repo))
+	if err != nil {
+		return p, err
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		return p, fmt.Errorf("gitlab answer: %w", err)
+	}
+	return p, nil
+}
+
+// gitlabMRsOff reports whether repo has its merge requests turned off. GitLab answers their list
+// with a 403 then, which it also gives a token that may not read them; only the first means the
+// branch has none.
+func (r *forgeRun) gitlabMRsOff(repo string) bool {
+	p, err := r.gitlabProjectOf(repo)
+	return err == nil && p.MRLevel == "disabled"
+}
+
+// gitlabMain is repo's default branch, "" when the project does not show one, from a cache held
+// for forgeMainTTL.
+func (r *forgeRun) gitlabMain(repo string) (string, error) {
+	now := time.Now()
+	r.f.mu.Lock()
+	e, ok := r.f.mains[repo]
+	r.f.mu.Unlock()
+	if ok && now.Sub(e.at) < forgeMainTTL {
+		return e.name, nil
+	}
+	p, err := r.gitlabProjectOf(repo)
+	if err != nil && !errors.Is(err, errNotVisible) {
+		return "", err
+	}
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	// Projects no session works in any more go with the next answer.
+	for k, old := range r.f.mains {
+		if now.Sub(old.at) >= forgeMainTTL {
+			delete(r.f.mains, k)
+		}
+	}
+	r.f.mains[repo] = mainEntry{name: p.DefaultBranch, at: now}
+	return p.DefaultBranch, nil
 }
 
 func (r *forgeRun) gitlabMR(repo string, iid int) (*glMR, error) {
@@ -383,14 +453,22 @@ func (r *forgeRun) gitlabMR(repo string, iid int) (*glMR, error) {
 	return &m, nil
 }
 
-// gitlabState maps an MR state onto the row's. A locked MR is closed to further work.
+// open reports whether m still reads as an open MR.
+func (m *glMR) open() bool {
+	state, _ := gitlabState(m.State)
+	return state == "open"
+}
+
+// gitlabState maps an MR state onto the row's. GitLab locks an open MR for the moment it merges it
+// and unlocks it when that fails, so a locked one is still open: read as closed, a merge in
+// progress would pass for a PR closed unmerged.
 func gitlabState(s string) (string, bool) {
 	switch s {
-	case "opened":
+	case "opened", "locked":
 		return "open", true
 	case "merged":
 		return "merged", true
-	case "closed", "locked":
+	case "closed":
 		return "closed", true
 	}
 	return "", false
@@ -556,7 +634,10 @@ type gtPull struct {
 	MergedAt  string `json:"merged_at"`
 	ClosedAt  string `json:"closed_at"`
 	Base      struct {
-		SHA string `json:"sha"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			DefaultBranch string `json:"default_branch"`
+		} `json:"repo"`
 	} `json:"base"`
 	Head struct {
 		Label string `json:"label"`
@@ -745,7 +826,8 @@ func (r *forgeRun) giteaPull(repo string, n int) (*gtPull, error) {
 // giteaBranchPulls reads the repository's PRs newest first (the list's default order) and gives
 // each branch the first one opened from it in the repository itself: a fork's branch of the same
 // name is someone else's work. A branch's answer does not depend on which other branches are
-// asked with it: the newest PR of a branch comes before its older ones on every page.
+// asked with it: the newest PR of a branch comes before its older ones on every page. The default
+// branch, which every PR's base names, is given none: it is the base of everyone's PRs.
 func (r *forgeRun) giteaBranchPulls(repo string, keys []Key) (map[Key]*gtPull, error) {
 	want := map[string]Key{}
 	for _, k := range keys {
@@ -770,6 +852,9 @@ func (r *forgeRun) giteaBranchPulls(repo string, keys []Key) (map[Key]*gtPull, e
 		seen += len(ps)
 		for i := range ps {
 			p := &ps[i]
+			if p.Base.Repo != nil {
+				delete(want, p.Base.Repo.DefaultBranch)
+			}
 			k, ok := want[p.branch()]
 			if _, done := found[k]; !ok || done || p.Number <= 0 || p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, repo) {
 				continue

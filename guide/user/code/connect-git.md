@@ -88,7 +88,7 @@ On Gitea / Forgejo, also give the token `read:issue` if you want to list issues 
 
 ### Merge requests on session rows
 
-A session working on a repository of a connected server shows the merge request (GitLab, `!N`) or pull request (Gitea / Forgejo, `#N`) of its branch on its row: its state, the CI result of its head commit, a conflict, and a reviewer asking for changes. Clicking it opens the request on the server.
+A session working on a repository of a connected server shows the merge request (GitLab, `!N`) or pull request (Gitea / Forgejo, `#N`) of its branch on its row: its state, the CI result of its head commit, a conflict, and a reviewer asking for changes. Clicking it opens the request on the server. A session on the repository's default branch shows none.
 
 - The token permissions above are enough.
 - An agent can `watch` these requests ([Route pull request feedback to sessions](../fleet/pr-feedback.md#gitlab-merge-requests-and-gitea-forgejo-pull-requests)).

@@ -963,6 +963,12 @@ wakes stop after 24 hours without a change; the read goes on whenever the worksp
 table of their own (`memo_pr_wake`), and a wake is made only when the message could fire once the PRs read merged:
 a free slot, the day's fires not used up, no back-off and no usage limit.
 
+Added 2026-12-23 (#6820, part 1): the snapshot also reads merge requests of a connected GitLab and pull requests of a
+connected Gitea / Forgejo, which it named as no PR until now, so a dependent could run before the merge. The Control Plane
+asks for them with `forges: true`; the Agent leaves them out without it, because an older Control Plane refuses an answer
+with a provider it does not know and would wait for good. On both forges a default branch has no PR of its own, as on GitHub
+and Bitbucket. A forge that cannot be read keeps the dependent waiting.
+
 Added 2026-11-20 (step 3 of the addendum, part B, built, PR for #4541): the request lives on the delivery (`defer_reason`,
 `defer_not_before`, `defer_at`, `defer_result`, `return_blocked`, `returned_at`) and the hand-back on the message
 (`not_before`, `defer_count`, `defer_reasons`), migration 0146 / pg 0131. `defer_at` is stamped by the Agent that relays

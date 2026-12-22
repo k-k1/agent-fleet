@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -1271,12 +1272,17 @@ const (
 type memoPRSnapshotKey struct {
 	Provider string `json:"provider"`
 	Key      string `json:"key"`
+	// URL is the page the snapshot holds: a forge's key does not name the base path on its host.
+	URL string `json:"url,omitempty"`
 }
 
 type memoPRSnapshotRequest struct {
 	Session string              `json:"session,omitempty"`
 	Since   string              `json:"since"`
 	PRs     []memoPRSnapshotKey `json:"prs,omitempty"`
+	// Forges says this Control Plane takes GitLab and Gitea / Forgejo PRs in the answer. The Agent
+	// leaves them out of a first read without it. An older Agent ignores it and names none.
+	Forges bool `json:"forges,omitempty"`
 }
 
 // memoPRSnapshotReply is its 200. PRs is [] for "no PR, read after since".
@@ -1412,7 +1418,7 @@ func (r *memoQueueRunner) readPRSnapshot(ctx context.Context, res *resolved, d s
 	req := memoPRSnapshotRequest{Since: d.ClosedAt}
 	if d.PRState == store.PRStateWaiting {
 		for _, p := range memoafter.ParseSnapshot(d.PRSnapshot) {
-			req.PRs = append(req.PRs, memoPRSnapshotKey{Provider: p.Provider, Key: p.Key})
+			req.PRs = append(req.PRs, memoPRSnapshotKey{Provider: p.Provider, Key: p.Key, URL: p.URL})
 		}
 	}
 	if len(req.PRs) == 0 {
@@ -1436,10 +1442,10 @@ func (r *memoQueueRunner) readPRSnapshot(ctx context.Context, res *resolved, d s
 		}
 		prs := make([]memoafter.PR, 0, len(*reply.PRs))
 		for _, p := range *reply.PRs {
-			if (p.Provider != "github" && p.Provider != "bitbucket") || p.Key == "" {
+			if (p.Provider != "github" && p.Provider != "bitbucket" && !memoref.IsForge(p.Provider)) || p.Key == "" {
 				return // an answer this Control Plane cannot read decides nothing
 			}
-			prs = append(prs, memoafter.PR{Provider: p.Provider, Key: p.Key, State: p.State, URL: memoPRURL(p.URL)})
+			prs = append(prs, memoafter.PR{Provider: p.Provider, Key: p.Key, State: p.State, URL: memoPRURL(p)})
 		}
 		if len(req.PRs) > 0 && len(prs) != len(req.PRs) {
 			return // a read by number answers every PR it was asked, or nothing is kept
@@ -1458,6 +1464,7 @@ func (r *memoQueueRunner) readPRSnapshot(ctx context.Context, res *resolved, d s
 // askPRSnapshot makes the call. ok is false for anything that is not an answer of the Agent's
 // snapshot handler: a network error, a proxy, or an Agent without the route.
 func (r *memoQueueRunner) askPRSnapshot(ctx context.Context, res *resolved, req memoPRSnapshotRequest) (int, []byte, bool) {
+	req.Forges = true
 	b, err := json.Marshal(req)
 	if err != nil {
 		return 0, nil, false
@@ -1484,8 +1491,13 @@ func (r *memoQueueRunner) askPRSnapshot(ctx context.Context, res *resolved, req 
 	return resp.StatusCode, body, true
 }
 
-// memoPRURL keeps a provider URL only when it is a plain https URL of a host a PR comes from.
-func memoPRURL(u string) string {
+// memoPRURL keeps a PR's URL only when it is a plain https URL of a host a PR comes from: for a
+// forge, the page of its own key.
+func memoPRURL(p memoafter.PR) string {
+	u := p.URL
+	if memoref.IsForge(p.Provider) {
+		return memoref.ForgePage(p.Provider, p.Key, u)
+	}
 	for _, prefix := range []string{"https://github.com/", "https://bitbucket.org/"} {
 		if strings.HasPrefix(u, prefix) && len(u) > len(prefix) && len(u) <= 400 {
 			return u
