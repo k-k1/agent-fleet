@@ -994,12 +994,13 @@ func sshHelperOldPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-// sshRoutesOff reports whether p is a route of the SSH sign-in or of the member's devices and
-// install command, which answer 404 while the deployment does not serve SSH. Judged on the cleaned
+// sshRoutesOff reports whether p is a route of the SSH sign-in or of the member's devices,
+// install command and Workspace state, which answer 404 while the deployment does not serve SSH. Judged on the cleaned
 // path, as the route table would read it.
 func sshRoutesOff(p string) bool {
 	p = path.Clean(p)
-	return p == sshLoginPath || p == sshLoginAllow || p == sshDevicesPath || p == sshHelperInstallPath || strings.HasPrefix(p, sshDevicesPath+"/")
+	return p == sshLoginPath || p == sshLoginAllow || p == sshDevicesPath || p == sshHelperInstallPath || p == sshWorkspacePath ||
+		strings.HasPrefix(p, sshDevicesPath+"/") || strings.HasPrefix(p, sshWorkspacePath+"/")
 }
 
 // sshLoginTooOld reports whether a GET of the sign-in page comes from a helper the policy refuses.
