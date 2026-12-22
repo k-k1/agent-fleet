@@ -102,7 +102,7 @@ func (agentImpl) PurgeSlot(m session.Meta, trashed []session.Meta) {
 }
 
 func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
-	t, _ := openStore(m).readTurns(false)
+	t, err := readSessionHistory(m, false)
 	t.DurableQueue = true
 	if h, ok := lifecycle.Get(m.Name); ok {
 		h.mu.Lock()
@@ -117,7 +117,7 @@ func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
 	for _, item := range t.QueuedItems {
 		t.Queued = append(t.Queued, item.Text)
 	}
-	return t, true
+	return t, err == nil || errors.Is(err, os.ErrNotExist) || len(t.Turns) > 0
 }
 
 func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn {
@@ -126,7 +126,7 @@ func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn {
 }
 
 func (agentImpl) SettleUsage(m session.Meta) ([]transcript.Turn, bool) {
-	t, err := openStore(m).readTurns(true)
+	t, err := readSessionHistory(m, true)
 	return t.Turns, err == nil || errors.Is(err, os.ErrNotExist)
 }
 

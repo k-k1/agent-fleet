@@ -22,10 +22,11 @@ const stateDir = "pi-sessions"
 // The route cannot change within a native conversation. Record it from the
 // child that passed startup, so history still has evidence after a key is replaced.
 type storedConversation struct {
-	Identity  conversation          `json:"identity"`
-	Route     agents.RouteSelection `json:"route"`
-	Model     string                `json:"model"`
-	Persisted bool                  `json:"persisted,omitempty"`
+	Identity    conversation          `json:"identity"`
+	Route       agents.RouteSelection `json:"route"`
+	Model       string                `json:"model"`
+	Persisted   bool                  `json:"persisted,omitempty"`
+	ModelWindow optionalContextNumber `json:"modelWindow,omitempty"`
 }
 
 type sessionStore struct{ dir string }
@@ -33,6 +34,23 @@ type sessionStore struct{ dir string }
 func openStore(m session.Meta) sessionStore {
 	dir, _ := slotDir(session.UUID(m.Dir, m.Name))
 	return sessionStore{dir}
+}
+
+// The same saved reading backs chat and usage. A child can finish between
+// reading a complete prefix and publishing it, so record that it was provisional.
+func readSessionHistory(m session.Meta, accounting bool) (agents.TranscriptData, error) {
+	mayWrite := historyMayGrow(m.Name)
+	td, err := openStore(m).readTurns(accounting)
+	snapshot := transcript.Context{Preferred: true, Unknown: true}
+	if stored := transcript.LatestContextSnapshot(td.Turns); stored != nil {
+		snapshot = *stored
+	}
+	snapshot.Incomplete = err != nil || mayWrite || historyMayGrow(m.Name)
+	td.Context = &snapshot
+	if len(td.Turns) > 0 {
+		td.Turns[len(td.Turns)-1].ContextSnapshot = td.Context
+	}
+	return td, err
 }
 
 func slotDir(sid string) (string, bool) {
@@ -195,6 +213,7 @@ func (s sessionStore) openNative(identity conversation) (*os.File, error) {
 
 func readTurns(r io.Reader, record storedConversation, accounting bool) ([]transcript.Turn, error) {
 	var turns []transcript.Turn
+	context := storedContext{indexes: make(map[string]int)}
 	header := false
 	provider, billing := storedPiProvider(record.Route.Route)
 	err := scanSession(r, func(index int, entry sessionUsageLine) error {
@@ -203,8 +222,13 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 				return errors.New("pi conversation file belongs to another session")
 			}
 			header = true
+			if len(entry.Version) != 0 {
+				var version int
+				context.linked = json.Unmarshal(entry.Version, &version) != nil || version >= 2
+			}
 			return nil
 		}
+		context.observe(entry)
 		role := entry.Message.Role
 		u, metered := entry.billableUsage()
 		message := entry.Type == "message" && (role == "user" || role == "assistant")
@@ -258,7 +282,96 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 	if err == nil && !header {
 		err = io.ErrUnexpectedEOF
 	}
+	if len(turns) > 0 {
+		snapshot := &transcript.Context{Preferred: true, Unknown: true, Incomplete: err != nil, Model: record.Model}
+		if tokens := context.latestTokens(); err == nil && tokens > 0 && record.ModelWindow > 0 {
+			snapshot.Unknown, snapshot.Tokens = false, tokens
+			snapshot.Window, snapshot.WindowSource = int(record.ModelWindow), "recorded"
+		}
+		turns[len(turns)-1].ContextSnapshot = snapshot
+	}
 	return turns, err
+}
+
+type storedContext struct {
+	indexes map[string]int
+	entries []contextEntry
+	linked  bool
+}
+
+type contextEntry struct {
+	parent int
+	tokens int
+	reset  bool
+}
+
+const (
+	contextRoot   = -1
+	contextBroken = -2
+)
+
+// Link entries to committed parents instead of using chronological adjacency,
+// which crosses between branches.
+func (c *storedContext) observe(e sessionUsageLine) {
+	parent := len(c.entries) - 1
+	c.linked = c.linked || e.Parent.present
+	if c.linked {
+		parent = contextBroken
+		if e.ID == "" {
+			// Native Pi identifies every entry, including nonbilling metadata.
+			c.entries = append(c.entries, contextEntry{parent: parent})
+			return
+		}
+		if e.Parent.null {
+			parent = contextRoot
+		} else if index, ok := c.indexes[e.Parent.id]; e.Parent.valid && ok {
+			parent = index
+		}
+	}
+	if e.ID != "" {
+		if previous, duplicate := c.indexes[e.ID]; duplicate {
+			if previous >= 0 {
+				c.entries[previous].parent = contextBroken
+			}
+			parent, c.indexes[e.ID] = contextBroken, contextBroken
+		} else {
+			c.indexes[e.ID] = len(c.entries)
+		}
+	}
+	c.entries = append(c.entries, contextEntry{
+		parent: parent, tokens: e.assistantContextTokens(),
+		reset: e.Type == "compaction" || e.Type == "context_edit",
+	})
+}
+
+func (c *storedContext) latestTokens() int {
+	var tokens int
+	var decided bool
+	index := len(c.entries) - 1
+	for index >= 0 {
+		entry := c.entries[index]
+		if !decided && (entry.reset || entry.tokens > 0) {
+			decided, tokens = true, entry.tokens
+		}
+		index = entry.parent
+	}
+	if index != contextRoot {
+		return 0
+	}
+	return tokens
+}
+
+// assistantContextTokens follows Pi's usage basis for the last valid answer.
+func (e sessionUsageLine) assistantContextTokens() int {
+	m := e.Message
+	if e.Type != "message" || m.Role != "assistant" || m.Usage == nil || m.StopReason == "aborted" || m.StopReason == "error" {
+		return 0
+	}
+	u := m.Usage
+	if u.Total > 0 {
+		return int(u.Total)
+	}
+	return u.Input + u.Output + u.CacheRead + u.CacheWrite
 }
 
 func readContent(raw json.RawMessage) (string, []transcript.Part) {

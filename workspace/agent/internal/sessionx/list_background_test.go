@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // The list answers before its background refreshes finish; WaitListBackground is what lets a
@@ -53,9 +53,9 @@ func TestWaitListBackgroundCoversJiraRefreshAndOverviewFacts(t *testing.T) {
 				now:   time.Now,
 			}
 			jiraProjectsOf = jiraProjects.known
-			overviewFactsRead = func(session.Meta) ([]transcript.Turn, bool) {
+			overviewFactsRead = func(session.Meta) (agents.TranscriptData, bool) {
 				<-release["overview"]
-				return nil, false
+				return agents.TranscriptData{}, false
 			}
 
 			jiraProjectsOf(time.Now())
