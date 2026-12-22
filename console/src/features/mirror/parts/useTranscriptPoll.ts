@@ -329,8 +329,8 @@ export function useTranscriptPoll({
             if (nextMode && nextMode.toLowerCase() !== "plan") lastNonPlanMode.current = nextMode;
             setMode(nextMode);
             setAgentCtx(
-              d.context && typeof d.context.tokens === "number" && typeof d.context.window === "number" && d.context.window > 0
-                ? { tokens: d.context.tokens, window: d.context.window }
+              d.context && typeof d.context.tokens === "number" && typeof d.context.window === "number" && (d.context.window > 0 || d.context.preferred === true)
+                ? { tokens: d.context.tokens, window: d.context.window, preferred: d.context.preferred === true }
                 : null,
             );
             setTermState(typeof d.terminalState === "string" ? d.terminalState : "");

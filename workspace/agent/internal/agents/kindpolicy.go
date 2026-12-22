@@ -80,6 +80,8 @@ type TranscriptBusyReporter interface {
 
 // LiveContext is a running Managed session's context window, read from the live handle.
 type LiveContext struct {
+	// Unknown supersedes an older transcript estimate after compaction.
+	Unknown      bool
 	Tokens       int
 	Window       int
 	WindowSource string // "estimated" or "recorded"
@@ -91,7 +93,8 @@ type LiveContext struct {
 }
 
 // LiveContextReader: a running Managed session of the kind holds its context usage in memory.
-// ok is false without a live handle or before the first report. Default: nothing live to add.
+// ok is false without a live handle or before the first report. A report can explicitly clear
+// the transcript estimate with Unknown. Default: nothing live to add.
 type LiveContextReader interface {
 	LiveContext(name string) (LiveContext, bool)
 }

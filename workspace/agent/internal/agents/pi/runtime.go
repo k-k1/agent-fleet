@@ -57,6 +57,7 @@ type piRuntime struct {
 	uiOverflow   <-chan struct{}
 	done         chan struct{}
 	waitErr      error // Published by closing done after reaping.
+	contextGauge *contextGauge
 
 	stopOnce sync.Once
 	stopErr  error

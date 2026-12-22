@@ -204,15 +204,15 @@ type Turn struct {
 	Compact bool `json:"compact,omitempty"`
 }
 
-// Context is a session-level context-fill reading reported by the agent itself (agy's
-// /context scrape). Where per-turn usage (InTok/CacheRead/CacheCreate) is available that
-// is authoritative; this is the degraded source for an agent whose transcript carries no
-// token information at all, and the Console's ContextBar then draws only the total against
-// the window, with no breakdown.
+// Context is a session-level reading reported by the agent. The Console draws
+// the total against the window when it uses this reading instead of the
+// transcript's token breakdown.
 type Context struct {
 	Tokens int    `json:"tokens"`       // current context fill (agent-reported estimate)
 	Window int    `json:"window"`       // context-window size the fill is against
 	At     string `json:"at,omitempty"` // RFC3339 scrape time (staleness hint)
+	// Preferred overrides older per-turn usage. Zero tokens clears the gauge.
+	Preferred bool `json:"preferred,omitempty"`
 }
 
 // Task is a ToDo task reconstructed from the transcript's Task tool calls. Unlike

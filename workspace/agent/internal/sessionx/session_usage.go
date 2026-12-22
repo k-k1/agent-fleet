@@ -235,6 +235,13 @@ func overlayLiveUsage(m session.Meta, u *sessionUsage) {
 	if !ok {
 		return
 	}
+	if lc.Credits != nil {
+		u.Cumulative.Credits = *lc.Credits
+	}
+	if lc.Unknown {
+		u.Context = nil
+		return
+	}
 	u.Context = &usagex.ContextUsage{
 		Tokens:       lc.Tokens,
 		Fresh:        lc.Tokens, // single un-broken-down segment (no cache-read/create split available)
@@ -242,9 +249,6 @@ func overlayLiveUsage(m session.Meta, u *sessionUsage) {
 		WindowSource: lc.WindowSource,
 		Pct:          lc.Pct,
 		Model:        lc.Model,
-	}
-	if lc.Credits != nil {
-		u.Cumulative.Credits = *lc.Credits
 	}
 }
 

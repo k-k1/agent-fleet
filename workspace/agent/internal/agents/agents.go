@@ -479,9 +479,9 @@ func (r RecalledSettings) Apply(m *session.Meta) bool {
 	return before != [3]string{m.Model, m.Effort, m.Mode}
 }
 
-// ContextReporter is an optional Agent capability: a session-level context-fill
-// reading for agents whose transcript carries no per-turn token usage (agy —
-// its transcript_full.jsonl has no token counts at all, docs/log/32). Called ONLY from the
+// ContextReporter is an optional Agent capability for a session-level context-fill reading.
+// A reading can supplement the transcript or override it when the live agent has a more
+// current view (for example, immediately after compaction). Called ONLY from the
 // /messages handler (the chat mirror's poll), NOT from the bulk /sessions/usage
 // aggregation, so a fleet-wide usage query never triggers the underlying
 // (expensive, PTY-scrape) refresh. nil = no reading yet.

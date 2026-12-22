@@ -187,7 +187,7 @@ export function useMirrorState({
   const lastNonPlanMode = useRef("");
   // Session-level context fill reported by the agent itself (agy /context scrape) —
   // the ContextBar's fallback when the transcript has no per-turn token usage.
-  const [agentCtx, setAgentCtx] = useState<{ tokens: number; window: number } | null>(null);
+  const [agentCtx, setAgentCtx] = useState<{ tokens: number; window: number; preferred?: boolean } | null>(null);
   const [suggestedTitle, setSuggestedTitle] = useState(""); // headless-LLM title candidate, "" = none
   const [titleActing, setTitleActing] = useState(false); // accept/dismiss request in flight
   const [managedSettingsOpen, setManagedSettingsOpen] = useState(false);

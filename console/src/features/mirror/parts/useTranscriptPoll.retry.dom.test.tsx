@@ -74,6 +74,25 @@ describe("useTranscriptPoll reset", () => {
   });
 });
 
+it("keeps a preferred context sample and the empty sample after compaction", async () => {
+  const { st, fns, refs } = fakeState();
+  const root = createRoot(document.createElement("div"));
+  const context = { tokens: 15, window: 12000, preferred: true };
+  const compacted = { tokens: 0, window: 0, preferred: true };
+  vi.mocked(api)
+    .mockResolvedValueOnce({ messages: [], context })
+    .mockResolvedValueOnce({ messages: [], context: compacted });
+  try {
+    await act(async () => root.render(<Probe session="pi" st={st} />));
+    expect(fns.setAgentCtx).toHaveBeenLastCalledWith(context);
+    const tick = refs.tickRef.current as () => void;
+    await act(async () => tick());
+    expect(fns.setAgentCtx).toHaveBeenLastCalledWith(compacted);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it("inserts an Antigravity failure in order and updates the same turn when its log arrives", async () => {
   const { st, fns, refs } = fakeState();
   const root = createRoot(document.createElement("div"));

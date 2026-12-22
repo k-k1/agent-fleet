@@ -572,9 +572,8 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 		resp["backgroundBusy"] = busy
 		resp["backgroundBusyReason"] = reason
 	}
-	// Session-level context fill for agents with no per-turn token usage in their
-	// transcript (agy): the ContextBar's fallback source. Cached agent-side; the
-	// call is non-blocking (a stale reading triggers a background refresh).
+	// Read the kind's cached context without blocking the transcript poll. A
+	// preferred reading can replace an older context from the transcript.
 	if cr, ok := AgentOf(meta.Kind).(agents.ContextReporter); ok {
 		if c := cr.ContextFill(meta); c != nil {
 			resp["context"] = c

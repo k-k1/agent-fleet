@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -123,9 +124,14 @@ func TestPiRPCContract(t *testing.T) {
 		}
 	}
 	type statsReply struct {
-		SessionID   string
-		SessionFile string
-		Tokens      struct{ Total int }
+		SessionID    string
+		SessionFile  string
+		Tokens       struct{ Total int }
+		ContextUsage struct {
+			Tokens        *int
+			ContextWindow int
+			Percent       *float64
+		}
 	}
 	stats := func(client *rpcClient) statsReply {
 		t.Helper()
@@ -143,6 +149,9 @@ func TestPiRPCContract(t *testing.T) {
 	if first.SessionID == "" || first.SessionFile == "" || first.Tokens.Total != 15 {
 		t.Fatalf("first turn stats = %+v", first)
 	}
+	if c := first.ContextUsage; c.Tokens == nil || *c.Tokens < 15 || c.ContextWindow != 12000 || c.Percent == nil || *c.Percent <= 0 {
+		t.Fatalf("first turn context = %+v", c)
+	}
 	native, err := os.Open(first.SessionFile)
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +168,7 @@ func TestPiRPCContract(t *testing.T) {
 
 	child, events = start(&child.conversation)
 	resumed := stats(child.rpc)
-	if resumed != first {
+	if !reflect.DeepEqual(resumed, first) {
 		t.Fatalf("reopened stats = %+v, want %+v", resumed, first)
 	}
 	runTool.Store(true)
