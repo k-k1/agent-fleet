@@ -660,3 +660,114 @@ func TestLogoutRefusesWhateverIsChosenWhenTheFingerprintIsInTwoSlots(t *testing.
 		t.Fatal("the other key was removed")
 	}
 }
+
+// --- round 3 ---------------------------------------------------------------------------------
+
+func TestATenantRenameIsNotRecordedOverADamagedOrForeignSlotJSON(t *testing.T) {
+	for _, state := range []string{"trusted", "held", "never"} {
+		for name, body := range map[string]string{
+			"damaged": "{broken",
+			"foreign": `{"origin":"https://elsewhere.example.com","membership":"mem_other","slug":"team-x"}`,
+		} {
+			t.Run(state+"/"+name, func(t *testing.T) {
+				f, a, _, pb := twoTenants(t)
+				if err := os.WriteFile(pb.slot.metaPath(), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				f.mu.Lock()
+				f.hostSt = state
+				f.mu.Unlock()
+				setHostLabel(f, pb.rec.Membership, "team-b-renamed")
+				rec := readFile(t, pb.slot.recordPath())
+				kh := readFile(t, a.store.knownHostsPath())
+				if rc := a.runArgs("trust", f.origin, "--tenant", "team-b"); rc == 0 {
+					t.Fatal("trust must refuse")
+				}
+				if readFile(t, pb.slot.recordPath()) != rec {
+					t.Fatal("the record was rewritten")
+				}
+				if got := readFile(t, pb.slot.metaPath()); got != body {
+					t.Fatalf("slot.json was rewritten: %s", got)
+				}
+				if readFile(t, a.store.knownHostsPath()) != kh {
+					t.Fatal("known_hosts changed")
+				}
+			})
+		}
+	}
+}
+
+func TestUninstallReplacesTheEpochEvenWhenThereIsNoStoreYet(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	if _, err := os.Lstat(a.store.root); err == nil {
+		t.Fatal("the test needs a machine without a store")
+	}
+	replaced := 0
+	defer func(old func(string, string) error) { epochReplace = old }(epochReplace)
+	real := epochReplace
+	epochReplace = func(from, to string) error { replaced++; return real(from, to) }
+	if rc := a.runArgs("uninstall"); rc != 0 {
+		t.Fatalf("uninstall rc=%d stderr=%s", rc, a.errs())
+	}
+	if replaced != 1 {
+		t.Fatalf("the epoch was written %d times; a login that starts at once must find a new one", replaced)
+	}
+}
+
+func TestLogoutComparesTheKeyFileWhenARecordKeepsAStaleFingerprint(t *testing.T) {
+	f, a, _, pb := twoTenants(t)
+	orphan := a.store.tenantSlot(f.origin, "team-c", "mem_c")
+	if err := a.store.ensureSlotDir(orphan); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphan.keyPath(), []byte(readFile(t, pb.slot.keyPath())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	real := pb.rec.Fingerprint
+	stale := pb.rec
+	stale.Fingerprint = "SHA256:stale"
+	if err := a.store.writeRecord(pb.slot, stale); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"logout", f.origin, "--tenant", "team-b", "--local"},
+		{"logout", f.origin, "--tenant", "team-b"},
+	} {
+		if rc := a.runArgs(args...); rc == 0 || revokedCount(f) != 0 {
+			t.Fatalf("%v: rc=%d revoked=%d", args, rc, revokedCount(f))
+		}
+	}
+	// Chosen from the list by the key file's fingerprint, the other copy is still seen.
+	a.interactive = true
+	a.stdin = strings.NewReader("1\n")
+	if rc := a.runArgs("logout", f.origin, "--fingerprint", real, "--local"); rc == 0 {
+		t.Fatalf("rc=%d", rc)
+	}
+	for _, p := range []string{pb.slot.keyPath(), orphan.keyPath()} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s was removed", p)
+		}
+	}
+}
+
+func TestATenantRenameIsNotRecordedWhenTheNameHasAnotherOwner(t *testing.T) {
+	f, a, _, pb := twoTenants(t)
+	kh := readFile(t, a.store.knownHostsPath())
+	line := "# af-ssh-helper owner " + pb.rec.Alias + " " + f.origin + " " + pb.rec.Membership
+	if !strings.Contains(kh, line) {
+		t.Fatalf("no owner line for the second tenant in:\n%s", kh)
+	}
+	kh = strings.Replace(kh, line, line[:len(line)-len(pb.rec.Membership)]+"mem_other", 1)
+	if err := os.WriteFile(a.store.knownHostsPath(), []byte(kh), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setHostLabel(f, pb.rec.Membership, "team-b-renamed")
+	rec := readFile(t, pb.slot.recordPath())
+	if rc := a.runArgs("trust", f.origin, "--tenant", "team-b"); rc == 0 {
+		t.Fatal("trust must refuse")
+	}
+	if readFile(t, pb.slot.recordPath()) != rec {
+		t.Fatal("the record was rewritten under another tenant's name")
+	}
+}

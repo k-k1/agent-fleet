@@ -157,8 +157,13 @@ func (a *app) recheck(c candidate) (candidate, error) {
 // fingerprint.
 func (a *app) sameFingerprintElsewhere(c candidate) string {
 	for _, v := range c.set.views {
-		if v.slot.dir != c.v.slot.dir && (v.keyFP == c.fp() || v.rec.Fingerprint == c.fp()) && c.fp() != "" {
-			return v.slot.dir
+		if v.slot.dir == c.v.slot.dir {
+			continue
+		}
+		for _, mine := range c.fps() {
+			if v.keyFP == mine || v.rec.Fingerprint == mine {
+				return v.slot.dir
+			}
 		}
 	}
 	return ""
@@ -178,19 +183,19 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 	// store.lock is held for the whole run. The epoch is replaced before anything is removed, so a
 	// login that is waiting in a browser fails closed when it comes back; if that cannot be done,
 	// nothing is touched.
-	if _, err := os.Lstat(a.store.root); err == nil {
-		rel, err := a.store.lockStore(5 * time.Second)
-		if err != nil {
-			return failf(exitFailed, "uninstall stopped: %v", err)
-		}
-		defer rel()
-		token, err := newEpochToken()
-		if err == nil {
-			err = a.store.writeEpoch(token)
-		}
-		if err != nil {
-			return failf(exitFailed, "uninstall stopped before removing anything: the store's epoch could not be replaced: %v", err)
-		}
+	// Also when the store does not exist yet: a first login may be waiting in its browser having
+	// read no epoch, and it must find one that is not its own. lockStore creates the store's root.
+	rel, err := a.store.lockStore(5 * time.Second)
+	if err != nil {
+		return failf(exitFailed, "uninstall stopped: %v", err)
+	}
+	defer rel()
+	token, err := newEpochToken()
+	if err == nil {
+		err = a.store.writeEpoch(token)
+	}
+	if err != nil {
+		return failf(exitFailed, "uninstall stopped before removing anything: the store's epoch could not be replaced: %v", err)
 	}
 	dirs, err := a.store.originDirs()
 	if err != nil {

@@ -72,6 +72,17 @@ func (a *app) renameTenantLocked(d device, tenant string) error {
 	if err != nil || cur.DeviceID != d.DeviceID || cur.Fingerprint != d.Fingerprint || cur.Membership != d.Membership {
 		return failf(exitFailed, "the device changed while it was being checked; run the command again")
 	}
+	// A record is rewritten only for a binding that is consistent on disk: the owner line of its name
+	// is its own, and a tenant folder's slot.json is its own too (neither missing-and-unreadable nor
+	// another binding's). The same judgement as for any other write of this device.
+	if o, has := a.store.inspectOrigin(d.Origin).owners[cur.Alias]; has && (o.origin != cur.Origin || o.membership != cur.Membership) {
+		return failf(exitRefused, "the name %s belongs to another tenant; nothing was changed", cur.Alias)
+	}
+	if !cur.isPrimary(a.store) {
+		if err := a.checkSlotMeta(sd, cur); err != nil {
+			return err
+		}
+	}
 	cur.Tenant = tenant
 	return a.store.writeRecord(sd, cur)
 }
@@ -217,13 +228,23 @@ func (a *app) repairSimple(v *view, epoch string) (bool, error) {
 // that cannot be read, or names another binding, is a refusal and nothing is written. A view made
 // before the locks cannot tell "missing" from "damaged", so it is never the basis.
 func (a *app) ensureSlotMetaLocked(sd slotDir, rec device) error {
+	if err := a.checkSlotMeta(sd, rec); err != nil {
+		return err
+	}
+	if have, _ := a.store.readSlotMeta(sd); have == nil {
+		return a.store.writeSlotMeta(sd, slotMeta{Origin: rec.Origin, Membership: rec.Membership, Slug: rec.Slot})
+	}
+	return nil
+}
+
+// checkSlotMeta refuses a slot.json that cannot be read or names another binding than the record's;
+// a missing one passes. It writes nothing.
+func (a *app) checkSlotMeta(sd slotDir, rec device) error {
 	have, err := a.store.readSlotMeta(sd)
 	switch {
 	case err != nil:
 		return failf(exitFailed, "the tenant folder's slot.json cannot be read (%v); nothing was changed. Remove the device with logout and sign in again", err)
-	case have == nil:
-		return a.store.writeSlotMeta(sd, slotMeta{Origin: rec.Origin, Membership: rec.Membership, Slug: rec.Slot})
-	case have.Origin != rec.Origin || have.Membership != rec.Membership || have.Slug != rec.Slot:
+	case have != nil && (have.Origin != rec.Origin || have.Membership != rec.Membership || have.Slug != rec.Slot):
 		return failf(exitFailed, "the tenant folder's slot.json names another tenant (%s); nothing was changed", have.Slug)
 	}
 	return nil

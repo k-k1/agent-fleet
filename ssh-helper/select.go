@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -28,10 +29,22 @@ func (c candidate) origin() string { return c.set.origin }
 
 // fp is the fingerprint to show: the record's, or the key file's when there is no record.
 func (c candidate) fp() string {
-	if c.v.rec.Fingerprint != "" {
-		return c.v.rec.Fingerprint
+	if c.v.keyFP != "" {
+		return c.v.keyFP
 	}
-	return c.v.keyFP
+	return c.v.rec.Fingerprint
+}
+
+// fps are the fingerprints a slot shows, the key file's first: a record's own value can be stale,
+// so both are compared wherever one slot is told from another.
+func (c candidate) fps() []string {
+	var out []string
+	for _, f := range []string{c.v.keyFP, c.v.rec.Fingerprint} {
+		if f != "" && (len(out) == 0 || out[0] != f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // line describes a candidate on one line of a list.
@@ -131,7 +144,7 @@ func filterCandidates(cs []candidate, o pickOpts) (kept []candidate, unlabelled 
 				continue
 			}
 		}
-		if o.fingerprint != "" && c.fp() != o.fingerprint && c.v.keyFP != o.fingerprint {
+		if o.fingerprint != "" && !slices.Contains(c.fps(), o.fingerprint) {
 			continue
 		}
 		kept = append(kept, c)
