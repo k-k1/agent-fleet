@@ -272,20 +272,31 @@ func prReadOf(l session.WorkItemLink) (bucket string, key branchpr.Key, ok bool)
 		key, ok = prKeyOfLink(l.Key)
 		return l.Provider, key, ok
 	}
+	bucket, key, _, ok = forgePRReadOf(l)
+	return bucket, key, ok
+}
+
+// forgePRReadOf is prReadOf of a forge link, with the PR's page on the server it is read from:
+// under the connection's base URL and spelled as the link's key is.
+func forgePRReadOf(l session.WorkItemLink) (bucket string, key branchpr.Key, page string, ok bool) {
 	fk, ok := session.ParseForgeLinkKey(l.Provider, l.Key)
 	// GitLab numbers merge requests ("!") apart from issues; Gitea has one series, "#".
 	if !ok || fk.MR != (l.Provider == session.LinkGitLab) {
-		return "", branchpr.Key{}, false
+		return "", branchpr.Key{}, "", false
 	}
 	kind, fp, base, err := gitx.ForgeIdentity(fk.Host)
 	if err != nil || kind != l.Provider {
-		return "", branchpr.Key{}, false
+		return "", branchpr.Key{}, "", false
 	}
 	if path, ok := forgeBasePath(base); !ok || otherServerLink([]session.WorkItemLink{l}, l.Provider, l.Key, path) == 0 {
-		return "", branchpr.Key{}, false
+		return "", branchpr.Key{}, "", false
 	}
 	o := originRepo{provider: kind, host: fk.Host, fp: fp}
-	return o.bucket(), branchpr.Key{Repo: fk.Repo, Number: fk.Number}, true
+	page = forgeItemPage(kind, base, fk)
+	if kind == session.LinkGitea {
+		page = strings.TrimRight(base, "/") + "/" + fk.Repo + "/pulls/" + strconv.Itoa(fk.Number)
+	}
+	return o.bucket(), branchpr.Key{Repo: fk.Repo, Number: fk.Number}, page, true
 }
 
 // heldPRLinks are m's PR links the watch reads by number, strongest and newest first: open, draft

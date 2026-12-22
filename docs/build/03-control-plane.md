@@ -586,8 +586,9 @@ Memos you accumulate and send to a session in one go (the tables are
   and a snapshot of `merged` (`store.AfterDeliverySatisfies`). The **PR snapshot** is kept on the delivery
   (`pr_snapshot`, `pr_state` = `""`/`waiting`/`none`/`merged`/`closed`/`gone`, `pr_read_at`, `pr_tried_at`,
   `pr_changed_at`, migration 0145 / pg 0130): the settle pass asks a running Agent that sends `queuePRs` with
-  `POST /memos/pr-snapshot` (`{session, since: closed_at}` the first time, then `{since, prs: [{provider,key}]}` by
-  number), at most every 10 minutes per delivery a pending message waits for (`ListPRSnapshotsDue`). The Agent
+  `POST /memos/pr-snapshot` (`{session, since: closed_at, forges: true}` the first time, then
+  `{since, prs: [{provider,key,url}], forges: true}` by number; `forges` says this Control Plane takes GitLab and
+  Gitea / Forgejo PRs in the answer), at most every 10 minutes per delivery a pending message waits for (`ListPRSnapshotsDue`). The Agent
   answers from the session's branch PR and its `started`/`created`/`working` PR links, from provider answers given
   after `since` (`branchpr.Cache.FetchSince`); every answer carries `X-AF-PR-Snapshot: 1`. `[]` is "no PR"; an error,
   a missing marker or an answer without the header decides nothing; `404 pr_snapshot_no_session` before any

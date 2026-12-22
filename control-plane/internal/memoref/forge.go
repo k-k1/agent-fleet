@@ -31,6 +31,12 @@ func Scope(provider, key, page string) string {
 	return base
 }
 
+// ForgePage is page when it is the https page of key on a forge, "" otherwise.
+func ForgePage(provider, key, page string) string {
+	r, _, _ := forgeRef(provider, key, page)
+	return r.URL
+}
+
 func forgeRef(provider, key, page string) (Ref, string, bool) {
 	if len(page) > maxForgePage || strings.ContainsAny(page, " \t\r\n\x00") {
 		return Ref{}, "", false

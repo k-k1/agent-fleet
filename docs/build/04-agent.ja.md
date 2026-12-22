@@ -159,7 +159,10 @@ source_of_truth: "コード（本書は地図と設計意図）"
     `GET /sessions` は `"queuePRs": 1` を載せる（`queuePRsVersion`、`>=` で読む）。`POST /memos/pr-snapshot`
     （Agent token。Control Plane の中継なし）は初回は `{session, since}` を取り、セッションの作業コピーが今いる
     ブランチと開始時のブランチの PR、および `started`・`created`・`working` で持つ PR リンクを返す。以後は
-    `{since, prs:[{provider,key}]}` を取り、それらの PR を番号で返す（セッションは要らない）。答えは
+    `{since, prs:[{provider,key,url}]}` を取り、それらの PR を番号で返す（セッションは要らない）。接続済みの
+    GitLab・Gitea / Forgejo の PR は、要求に `forges: true` があるときだけ含める（読めない Control Plane は答え全体を
+    捨てるため）。キーはリンクと同じ `<host>/<path>!N` か `<host>/<path>#N` で、`url` がどのベースパスのものかを示す。
+    今は接続されていないサーバー、別のベースパスで接続されているサーバーは `503`。答えは
     `200 {prs:[{provider,key,state,url}], readAt}` で、`[]` は PR なし。`since` より後に送った問い合わせへの
     プロバイダの答えだけで作る（`branchpr.Cache.FetchSince`）。プロバイダが答えなかったキー、プロバイダのエラー、
     名前を付けられない PR、meta・作業コピー・origin を読めないときは `503`（`pr_snapshot_unanswered` /

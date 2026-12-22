@@ -632,7 +632,7 @@ func glJobs(n int) string {
 
 // glOpenStub serves open MRs !5 and !6 with a green pipeline, and !7 as the branch feat.
 func glOpenStub() *forgeStub {
-	s := &forgeStub{routes: map[string]string{}}
+	s := &forgeStub{routes: map[string]string{glBase: `{"default_branch":"main"}`}}
 	for _, n := range []int{5, 6, 7} {
 		mr := `{"id":` + strconv.Itoa(900+n) + `,"iid":` + strconv.Itoa(n) + `,"project_id":1,"source_project_id":1,"state":"opened",
 			"source_branch":"feat","sha":"abc` + strconv.Itoa(n) + `","head_pipeline":{"id":` + strconv.Itoa(60+n) + `,"status":"success"}}`
@@ -712,6 +712,26 @@ func TestForgeGitLabOversizedMRDoesNotStarveTheOther(t *testing.T) {
 		if got := w.heads(8, 2, names); got != want {
 			t.Fatalf("keep %v: heads = %s, want %s", keep, got, want)
 		}
+	}
+}
+
+// A branch whose list is answered and whose project read is not, in a window of one call, keeps the
+// front or yields it like any key that does not fit: it must not head every refresh.
+func TestForgeGitLabCutProjectReadDoesNotStarveTheOther(t *testing.T) {
+	for name, code := range map[string]int{"default branch": 0, "merge requests off": http.StatusForbidden} {
+		t.Run(name, func(t *testing.T) {
+			stub := glOpenStub()
+			if code != 0 {
+				stub.codes = map[string]int{glList("feat"): code}
+			}
+			branch := Key{Repo: "grp/sub/proj", Branch: "feat"}
+			w := &heldWindows{t: t, c: newForgeCache(t, "gitlab", stub), stub: stub, keys: []Key{branch, glKey(6)}}
+			w.keeps(false)
+			names := map[string]string{"source_branch=feat": "f", "/merge_requests/6": "6"}
+			if got := w.heads(6, 1, names); !strings.Contains(got, "f") || !strings.Contains(got, "6") {
+				t.Fatalf("heads = %s, want both keys to get a turn", got)
+			}
+		})
 	}
 }
 

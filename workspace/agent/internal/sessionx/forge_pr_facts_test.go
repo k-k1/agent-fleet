@@ -33,6 +33,8 @@ func fakeForgePR(provider string, merged *atomic.Bool) http.HandlerFunc {
 			mr := `{"id":70,"iid":7,"project_id":1,"source_project_id":1,"title":"T","state":"` + state + `","source_branch":"f",` +
 				`"sha":"c0ffee","detailed_merge_status":"mergeable","head_pipeline":{"id":11,"status":"success"}}`
 			switch r.URL.Path {
+			case "/sub/api/v4/projects/own/demo":
+				body = `{"default_branch":"main"}`
 			case "/sub/api/v4/projects/own/demo/merge_requests":
 				body = "[" + mr + "]"
 			case "/sub/api/v4/projects/own/demo/merge_requests/7":
