@@ -2292,7 +2292,38 @@ run PATH="$T/slowbin:$T/bin:/usr/bin:/bin" -- issue move AB-1 Done
 [ "$rc" = 7 ] && [ "$(cat "$T/err")" = "first
 later
 later" ] || fail "awk that fails: rc=$rc stderr '$(cat "$T/err")'"
-rm -f "$T/plan.1.late"; rm -rf "$T/slowbin"
+rm -f "$T/plan.1.late"
+# The relay answers only after stderr has gone through, also when awk gives up before the first line:
+# with a tee that starts late, all of it is still there when the wrapper ends. The probe of
+# relay_tools passes tee one argument, the relay two, so only the relay's starts late.
+printf '#!/bin/sh\ncase "$*" in *"unexpected response"*) exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' >"$T/slowbin/awk"
+printf '#!/bin/sh\n[ "$#" = 1 ] || sleep 0.3\nexec /usr/bin/tee "$@"\n' >"$T/slowbin/tee"
+chmod +x "$T/slowbin/tee"
+reset; oauth
+plan 1 7 "" "first"
+run PATH="$T/slowbin:$T/bin:/usr/bin:/bin" -- issue move AB-1 Done
+[ "$rc" = 7 ] && [ "$(cat "$T/err")" = first ] || fail "late relay: rc=$rc stderr '$(cat "$T/err")'"
+rm -rf "$T/slowbin"
+# Every relayed write gets its answer line, hint or not: without one the wrapper sits out the whole
+# second.
+cat >"$T/answer.sh" <<'STUB'
+read() {
+  local r=0
+  builtin read "$@" || r=$?
+  [ "${2-} ${3-} ${4-}" != "-t 1 -u" ] || echo "$r" >"$STUB_DIR/answer.rc"
+  return "$r"
+}
+STUB
+for e in warn "$E503"; do
+  reset; oauth; rm -f "$T/answer.rc"
+  plan 1 1 "" "$e"
+  run BASH_ENV="$T/answer.sh" -- issue move AB-1 Done
+  [ "$rc" = 1 ] && [ "$(cat "$T/answer.rc" 2>/dev/null)" = 0 ] ||
+    fail "relay answer [${e##*$'\n'}]: rc=$rc read=$(cat "$T/answer.rc" 2>/dev/null)"
+done
+# bash 5.3 can abort while it exits with a coprocess about (see relay_start). That takes a signal
+# landing inside the shell's own teardown, so no run here can show it.
+if grep -v '^[[:space:]]*#' "$WRAPPER" | grep -qw coproc; then fail "the wrapper uses coproc"; fi
 # A terminal keeps jira's own stderr: no relay, no hint.
 if command -v script >/dev/null 2>&1; then
   reset; oauth; rm -f "$T/jira.count"

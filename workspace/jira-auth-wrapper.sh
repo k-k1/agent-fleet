@@ -89,7 +89,7 @@ unset comment_cmd cred tok server auth login cfg sub sub2 sub3 proj cfg_argv own
 unset eff key cdir types derived yaml hint basekey soft npos ikey haveproj hasasg dd pv site why
 unset sbody stmpl spos spbody ssum injected fpid fsig fout spos3 spos4 nobody brc bin bout
 unset dkey dfile dout derr skip rest lim rc berr bwhat snoinput sweb sskip sbad shelp attach_cmd bdef
-unset cloud h bexec hinted notty0 rtools JRELAY JRELAY_PID
+unset cloud h bexec hinted notty0 rtools
 cloud="" injected="" bexec="" hinted="" notty0="" rtools=""
 
 real="${AF_JIRA_REAL:-/usr/local/libexec/jira}"
@@ -376,9 +376,10 @@ run_write() {
   # Whether jira ran out of time is decided now: the relay's wait below is not jira's.
   if [ -n "$lim" ] && timed_out "$rc" "$start" "$lim"; then late=1; fi
   if [ -n "$sfd" ]; then
-    # The relay answers once jira's stderr has ended. A process jira left behind can hold it open:
-    # then, after a second, the relay is left to pass the rest on, with no hint, as jira's own
-    # stderr would have been. A signal ends the wait at once and stops the relay.
+    # The relay answers, always with one line, once it has passed jira's stderr on to its end. A
+    # process jira left behind can hold it open: then, after a second, the relay is left to pass the
+    # rest on, with no hint, as jira's own stderr would have been. A signal ends the wait at once and
+    # stops the relay.
     [ -n "$sig" ] || IFS= read -r -t 1 -u "$sfd" st || st=""
     exec {sfd}<&-
     # Cancelled: the relay goes too, even when a full stderr holds it in a write.
@@ -403,18 +404,18 @@ run_write() {
   brc=$rc
   case "$rc:$st" in 0:*) ;; *:5[0-9][0-9]) status_line "$st" ;; esac
 }
-# relay_start: starts relay_5xx as a coprocess; rfd is the pipe jira's stderr goes to, sfd the
-# pipe the relay answers on, rpid its PID. Coprocess descriptors are closed in background jobs, so both are
-# duplicated onto plain ones and the originals closed. The relay inherits fd 5, the caller's
-# stderr, and nothing else of run_write's. Fails, leaving rfd and sfd empty, when it cannot start.
+# relay_start: starts relay_5xx in a process substitution; rfd is the pipe jira's stderr goes to,
+# sfd the pipe the relay answers on, rpid its PID. The relay inherits fd 5, the caller's stderr, and
+# nothing else of run_write's. Fails when it cannot start.
+# No `coproc` here: bash 5.3 frees its coprocesses at exit with SIGCHLD deliverable, so one that
+# ends just then has the handler write into freed memory and the shell aborts ("corrupted size vs.
+# prev_size", seen in CI; ASan reports it as a use-after-free in cpl_search).
+# The answer pipe is the anonymous pipe `<(:)` leaves behind, opened read-write, so this shell sees
+# no EOF on it: relay_5xx always writes a line.
 relay_start() {
-  local t
-  coproc JRELAY { relay_5xx 3<&- 4>&- 2>/dev/null; }
-  [ -n "${JRELAY_PID:-}" ] && [ -n "${JRELAY[1]:-}" ] && [ -n "${JRELAY[0]:-}" ] || return 1
-  exec {rfd}>&"${JRELAY[1]}" {sfd}<&"${JRELAY[0]}" || return 1
-  rpid=$JRELAY_PID
-  t=${JRELAY[1]}; exec {t}>&-
-  t=${JRELAY[0]}; exec {t}<&-
+  exec {sfd}<> <(:) || return 1
+  exec {rfd}> >(relay_5xx >&"$sfd" {sfd}>&- 3<&- 4>&- 2>/dev/null) || { exec {sfd}>&-; return 1; }
+  rpid=$!
 }
 # After a timed-out `issue create`: name the issues this connection created in the last 15 minutes
 # with exactly the summary of the command, so the caller can tell "created" from "lost" before
@@ -494,22 +495,24 @@ jira_5xx() {
       if (s ~ ("^5[0-9][0-9]( .*)?" ENVIRON["Q"] "\\.$")) print substr(s, 1, 3)
     }'
 }
-# relay_5xx: the relay of a write's stderr, run as a coprocess (relay_start) that becomes tee, so
-# that its PID is tee's. tee copies stdin to fd 5 (the caller's stderr) as it comes, every byte,
-# and to jira_5xx, which answers on the coprocess's stdout with the status or nothing. tee rather
-# than a loop in the shell: reading a byte at a time made a long error outlast jira's own time
-# limit. Not awk alone either: mawk, the image's awk, fills its whole buffer from a pipe before it
-# reads a line, so nothing would reach the caller until jira ended. --output-error=exit ends tee
-# when the caller's stderr is gone even if SIGPIPE is ignored, so that jira's next write fails
-# there as it would have without the relay. An awk that fails gives no status, and cat reads on to
-# the end so that tee never sees that branch close: the hint is optional, jira's stderr is not.
-# Neither tee, awk nor cat gets the token.
+# relay_5xx: the relay of a write's stderr, run in a process substitution (relay_start) that becomes
+# tee, so that its PID is tee's. tee copies stdin to fd 5 (the caller's stderr) as it comes, every
+# byte, and to jira_5xx. After the end of stderr the relay answers on its stdout with one line, the
+# status or an empty one. tee rather than a loop in the shell: reading a byte at a time made a long
+# error outlast jira's own time limit. Not awk alone either: mawk, the image's awk, fills its whole
+# buffer from a pipe before it reads a line, so nothing would reach the caller until jira ended.
+# --output-error=exit ends tee when the caller's stderr is gone even if SIGPIPE is ignored, so that
+# jira's next write fails there as it would have without the relay. An awk that fails gives no
+# status, and cat reads on to the end so that tee never sees that branch close: the hint is optional,
+# jira's stderr is not. The answer comes after that cat, so that the wrapper does not end before the
+# caller has all of stderr. Neither tee, awk nor cat gets the token.
 relay_5xx() {
   unset JIRA_API_TOKEN
   exec tee --output-error=exit >(
     exec 5>&-
-    st="$(jira_5xx)" && printf '%s\n' "$st"
-    exec cat >/dev/null
+    st="$(jira_5xx)" || st=""
+    cat >/dev/null
+    printf '%s\n' "$st"
   ) >&5 5>&-
 }
 # status_line STATUS: the line naming the status watch (ADR 0133). A hint only: nothing creates
