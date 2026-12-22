@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -46,7 +47,7 @@ func stampLaunchRoot(m *session.Meta) {
 // start that found it running does not call this. It is what covers a relaunch of a running
 // session too (a switch stops it first, then starts it).
 func recordProcessStarted(m session.Meta) {
-	if m.Kind == session.KindPi {
+	if _, ok := registeredCap[agents.NonblockingLiveContextReader](m.Kind); ok {
 		invalidateOverviewFacts(m.Name)
 	}
 	if !recordsLaunchRoot(m) {
