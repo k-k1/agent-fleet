@@ -168,6 +168,8 @@ const (
 var (
 	// ErrTeamsScheduleUnfit: the schedule is not one that can have a permission.
 	ErrTeamsScheduleUnfit = errors.New("store: the schedule cannot post to Teams by itself")
+	// ErrTeamsRunUnbound: the run's session is not recorded yet, so nobody can tell whose end it is.
+	ErrTeamsRunUnbound = errors.New("store: the session of the run is not recorded yet")
 	// ErrTeamsNotAllowed: the tenant does not allow such posts, or its Teams app is another one.
 	ErrTeamsNotAllowed = errors.New("store: the tenant does not allow posts without a confirmation")
 )
@@ -189,9 +191,12 @@ type TeamsPermissionStore interface {
 	// OpenTeamsRun opens the timed run of sch at slot, if the schedule has a permission and still
 	// holds that booking. A run opened before answers as it is now, with no new posts and no more time.
 	OpenTeamsRun(ctx context.Context, sch Schedule, slot string, now time.Time) (open bool, err error)
+	// BindTeamsRun records the session that was created for the run. Nothing is claimed, stated or ended
+	// for a run before that.
+	BindTeamsRun(ctx context.Context, scheduleID, slot, session string) error
 	// EndTeamsRun closes a run for reason. A run that ends with neither a post nor the agent's
 	// statement files a notification. session is the one whose turn ended, and the run of another is
-	// left alone; it is empty when the scheduler closes the run.
+	// left alone; it is empty when the scheduler closes the run. ErrTeamsRunUnbound asks to try again.
 	EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, session, reason string, now time.Time) error
 	// StateTeamsNothing records the agent's statement that there is nothing to post.
 	StateTeamsNothing(ctx context.Context, membershipID, scheduleID, slot, session string, now time.Time) (ok bool, err error)
@@ -586,19 +591,13 @@ func pruneTeamsHistory(ctx context.Context, tx *sqlTx, p TeamsPermission, now ti
 	return err
 }
 
-// ownTeamsRun binds the run to the first session that names it, and says whether session is that one.
-func ownTeamsRun(ctx context.Context, tx *sqlTx, r *teamsRun, session string) (bool, error) {
-	if session == "" {
-		return false, nil
-	}
-	if r.Session == "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE teams_permission_run SET session=? WHERE schedule_id=? AND slot=? AND session=''`, session, r.ScheduleID, r.Slot); err != nil {
-			return false, err
-		}
-		r.Session = session
-	}
-	return r.Session == session, nil
+func (s *SQL) BindTeamsRun(ctx context.Context, scheduleID, slot, session string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE teams_permission_run SET session=? WHERE schedule_id=? AND slot=? AND session=''`, session, scheduleID, slot)
+	return err
 }
+
+// of says whether session is the one created for the run.
+func (r teamsRun) of(session string) bool { return session != "" && r.Session == session }
 
 func (s *SQL) StateTeamsNothing(ctx context.Context, membershipID, scheduleID, slot, session string, now time.Time) (bool, error) {
 	ok := false
@@ -610,8 +609,8 @@ func (s *SQL) StateTeamsNothing(ctx context.Context, membershipID, scheduleID, s
 		if err != nil || !had || !r.open(now) {
 			return err
 		}
-		if own, err := ownTeamsRun(ctx, tx, &r, session); err != nil || !own {
-			return err
+		if !r.of(session) {
+			return nil
 		}
 		ok = true
 		_, err = tx.ExecContext(ctx, `UPDATE teams_permission_run SET no_post=1 WHERE schedule_id=? AND slot=?`, scheduleID, slot)
@@ -639,8 +638,14 @@ func (s *SQL) ClaimTeamsPost(ctx context.Context, c TeamsClaim, now time.Time) (
 		if err != nil || !had {
 			return err
 		}
-		if own, err := ownTeamsRun(ctx, tx, &r, c.Session); err != nil || !own {
-			return err
+		if r.Session == "" {
+			if ans.Reason = TeamsDenyRunClosed; r.open(now) {
+				ans.Reason = TeamsDenyBusy // the scheduler is about to record the session
+			}
+			return nil
+		}
+		if !r.of(c.Session) {
+			return nil
 		}
 		reason, err := judgeTeamsClaim(ctx, tx, c, r, sch, app, now, notify)
 		if err != nil {
@@ -873,8 +878,11 @@ func (s *SQL) EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, s
 			if err != nil || !had {
 				return err
 			}
-			if own, err := ownTeamsRun(ctx, tx, &r, session); err != nil || !own {
-				return err
+			if r.Session == "" && r.open(now) {
+				return ErrTeamsRunUnbound
+			}
+			if !r.of(session) {
+				return nil
 			}
 		}
 		return endTeamsRun(ctx, tx, sch, slot, reason, now, notify)

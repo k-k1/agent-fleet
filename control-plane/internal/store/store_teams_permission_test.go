@@ -111,6 +111,7 @@ func (e *teamsEnv) open(slot string) bool {
 	e.t.Helper()
 	ok, err := e.st.OpenTeamsRun(e.ctx, e.schedule(), slot, e.now)
 	e.must(err)
+	e.must(e.st.BindTeamsRun(e.ctx, e.sid, slot, "s1"))
 	return ok
 }
 
@@ -673,7 +674,19 @@ func TestTeamsResumeAgainstGive(t *testing.T) {
 func TestTeamsRunIsEndedByItsOwnSession(t *testing.T) {
 	eachTeamsDialect(t, func(e *teamsEnv) {
 		e.give(2)
-		e.open(teamsTestSlot)
+		if ok, err := e.st.OpenTeamsRun(e.ctx, e.schedule(), teamsTestSlot, e.now); err != nil || !ok {
+			t.Fatalf("open: %v %v", ok, err)
+		}
+		// Before the scheduler recorded the session, no name is believed.
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:busy")
+		if ok, err := e.st.StateTeamsNothing(e.ctx, e.mid, e.sid, teamsTestSlot, "another", e.now); err != nil || ok {
+			t.Fatalf("nothing: %v %v", ok, err)
+		}
+		if err := e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, "another", TeamsRunEnded, e.now); !errors.Is(err, ErrTeamsRunUnbound) {
+			t.Fatalf("end: %v", err)
+		}
+		e.must(e.st.BindTeamsRun(e.ctx, e.sid, teamsTestSlot, "s1"))
+		e.must(e.st.BindTeamsRun(e.ctx, e.sid, teamsTestSlot, "another"))
 		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "go")
 		e.want(e.report("post-1", TeamsOutcome{State: TeamsClaimPosted, MessageID: "m1"}), "posted")
 		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, "another", TeamsRunEnded, e.now))

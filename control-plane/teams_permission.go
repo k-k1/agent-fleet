@@ -264,7 +264,12 @@ func (a gitOAuthBridgeAPI) teamsRunEnd(w http.ResponseWriter, r *http.Request, m
 		writeAPIErr(w, aerr)
 		return
 	}
-	if err := a.mgr.store.EndTeamsRun(r.Context(), mv.MembershipID, in.Schedule, slot, in.Session, store.TeamsRunEnded, time.Now()); err != nil {
+	err := a.mgr.store.EndTeamsRun(r.Context(), mv.MembershipID, in.Schedule, slot, in.Session, store.TeamsRunEnded, time.Now())
+	if errors.Is(err, store.ErrTeamsRunUnbound) {
+		writeAPIErr(w, &apiError{http.StatusConflict, "run_starting", "the session of this run is still being recorded; report again"})
+		return
+	}
+	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
