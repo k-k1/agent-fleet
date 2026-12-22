@@ -86,7 +86,7 @@ var loadAPIKey = func() (string, error) {
 }
 
 // routeOverrides is every variable the CLI reads to choose its model provider, its endpoint or
-// its credential, taken from the CLI's own lists (claude 2.1.353: the provider switches and their
+// its credential, taken from the CLI's own lists (claude 2.1.354: the provider switches and their
 // scoping, the credentials, the base URLs, the auth skips) plus the Unix socket it sends Anthropic
 // API calls to. Every explicit route removes all of them from the pane and pins them empty in the
 // flag layer except the ones it sets itself (overridesExcept), and refuses a settings file that
@@ -102,6 +102,8 @@ var routeOverrides = []string{
 	// Provider switches, and the settings that scope a provider.
 	"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
 	"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_GATEWAY",
+	// The CLI's own provider-switch pattern counts it: CLAUDE_CODE_USE_(...|GATEWAY(_AUTH)?|...).
+	"CLAUDE_CODE_USE_GATEWAY_AUTH",
 	"ANTHROPIC_FOUNDRY_RESOURCE", "ANTHROPIC_VERTEX_PROJECT_ID", "ANTHROPIC_AWS_WORKSPACE_ID",
 	"ANTHROPIC_GOOGLE_CLOUD_PROJECT", "ANTHROPIC_GOOGLE_CLOUD_LOCATION", "ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID", "CLOUD_ML_REGION",
 	// Credentials, including the ones passed by file descriptor.
