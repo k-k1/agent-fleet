@@ -19,6 +19,28 @@ describe("rankSpaces", () => {
     expect(rankSpaces(spaces, [placed]).map((s) => s.folder)).toEqual(["old-1", "new-1"]);
   });
 
+  it("ranks the space a running alias session entered first", () => {
+    const spaces = [sp("new-1", "2026-11-20T00:00:00Z"), sp("old-1", "2026-09-01T00:00:00Z")];
+    const alias: Session = {
+      ...ses("alias", "old-1", "2026-11-23T10:00:00Z"),
+      place: { kind: "other" }, alive: true, spaceFromRoot: true,
+    };
+    expect(rankSpaces(spaces, [alias]).map((s) => s.folder)).toEqual(["old-1", "new-1"]);
+    // A stopped alias may now resolve to a different space. The path alone is not evidence of use.
+    const stopped = { ...alias, space: "new-1", alive: false, spaceFromRoot: undefined };
+    const direct = ses("direct", "old-1", "2026-11-22T10:00:00Z");
+    expect(rankSpaces(spaces, [stopped, direct]).map((s) => s.folder)).toEqual(["old-1", "new-1"]);
+  });
+
+  it("uses an explicitly empty process space ahead of the stored space", () => {
+    const spaces = [sp("new-1", "2026-11-20T00:00:00Z"), sp("old-1", "2026-09-01T00:00:00Z")];
+    const outside: Session = {
+      ...ses("outside", "", "2026-11-23T10:00:00Z"),
+      place: { kind: "space", id: "old-1" }, alive: true, spaceFromRoot: true,
+    };
+    expect(rankSpaces(spaces, [outside]).map((s) => s.folder)).toEqual(["new-1", "old-1"]);
+  });
+
   it("ranks a space with no session by its creation time", () => {
     const spaces = [sp("a-1", "2026-11-01T00:00:00Z"), sp("b-1", "2026-11-02T00:00:00Z"), sp("c-1")];
     expect(rankSpaces(spaces, []).map((s) => s.folder)).toEqual(["b-1", "a-1", "c-1"]);
