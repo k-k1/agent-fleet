@@ -311,8 +311,9 @@ relay_ok() {
     command -v timeout >/dev/null 2>&1 && relay_tools
 }
 # relay_tools: true when awk, cat and a tee that takes --output-error are there (asked once per
-# run): a relay that cannot start would cut jira's stderr off instead of passing it on. The question
-# to tee gets a second; no answer counts as no.
+# run): a relay that cannot start would cut jira's stderr off instead of passing it on. The probe
+# sends TERM after one second and KILL one second later if tee is still running. A timeout means
+# the relay is unavailable.
 relay_tools() {
   if [ -z "$rtools" ]; then
     rtools=no
