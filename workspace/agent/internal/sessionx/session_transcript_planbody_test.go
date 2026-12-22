@@ -261,20 +261,17 @@ func TestMessagesBackwardPageKeepsTheCardOfAnOpenBodilessPlan(t *testing.T) {
 	}
 }
 
-// A stopped session holds the card it shows as pending, so the poll after a decision brings it back.
-func TestMessagesStoppedSessionReturnsAPendingBodilessPlanOnceDecided(t *testing.T) {
+// A stopped session keeps the tool line where it is, pending record or not. A block filled there
+// would be stripped for the pending card, and the next read would put it after the line that
+// followed it.
+func TestMessagesStoppedSessionKeepsTheToolLineInPlaceWithAPendingPlan(t *testing.T) {
 	f := newBodilessPlanFixture(t, false)
-	f.write(bodilessPrompt, bodilessCall)
+	f.write(bodilessPrompt, bodilessCall, bodilessLater)
 	status.WritePendingPlanCall(f.sid, "# Hook", "p1")
 	turns, cursor := f.poll("")
-	if f.pendingPlan() != "# Hook" || bodilessPartOf(turns, "plan") != nil || bodilessPartOf(turns, "tool") != nil || cursor != 1 {
-		t.Fatalf("pending = %q, turns = %+v, cursor = %d, want only the pending card", f.pendingPlan(), turns, cursor)
-	}
-
-	f.write(bodilessPrompt, bodilessCall, bodilessResult)
-	turns, _ = f.poll("since=1")
-	if p := bodilessPartOf(turns, "plan"); p == nil || p["plan"] != "# The plan\n- one" || p["answer"] == nil {
-		t.Fatalf("turns = %+v, want the decided card", turns)
+	idx := turnIdxs(turns)
+	if f.pendingPlan() != "# Hook" || bodilessPartOf(turns, "plan") != nil || len(idx) != 3 || idx[1] != 1 || cursor != 3 {
+		t.Fatalf("pending = %q, turns = %+v, cursor = %d, want all three lines in place", f.pendingPlan(), turns, cursor)
 	}
 }
 

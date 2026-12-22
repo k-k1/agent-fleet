@@ -202,7 +202,14 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// and holds the cursor short of its line until it has one.
 	// The hold needs a live session and a poll whose cursor is a line number the client comes back
 	// with: not a fork preview (its cursor is a sentinel) and not a backward page.
-	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi, alive && !neverReread, hookPlan)
+	// The hook's text stands in for a missing body only on lines never read again. A stopped session
+	// has no process left to write a result, and a block filled there would be stripped for the
+	// pending card while the turns after it stayed, so a later read would append it out of order.
+	var fill claude.HookPlan
+	if neverReread {
+		fill = hookPlan
+	}
+	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi, alive && !neverReread, fill)
 	// The pending question/plan above is ALSO in the transcript already (ask-time tool_use),
 	// so the same card would render twice. Drop the duplicate and hold the cursor short of
 	// its line, so it comes back — decided — once it resolves.

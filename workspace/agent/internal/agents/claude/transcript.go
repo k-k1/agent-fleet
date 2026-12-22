@@ -1189,11 +1189,12 @@ type HookPlan struct {
 //     the turns after it are held back with it so the card comes back in its own place, and hold is
 //     the line the cursor must stay at, so the turn returns with its result. Without the hold a poll
 //     that ends before the decision moves past the call and the later one starts at the result line;
-//   - no result where the cursor cannot stay (a stopped session, a backward page, a fork preview),
-//     the call still open in the same sense and named by hook: the block with the hook's text and no
-//     verdict. Its QID is what lets a later result reach it, which a tool line has no way to do;
-//   - no result otherwise (the same pages without the hook's text, a call the conversation went on
-//     past or a turn ended after): the ExitPlanMode tool line it used to be.
+//   - no result where the cursor cannot stay, the call still open in the same sense and named by
+//     hook: the block with the hook's text and no verdict. Its QID is what lets a later result reach
+//     it, which a tool line has no way to do. hook is for lines the client never asks for again (a
+//     backward page, a fork preview), where nothing strips the block;
+//   - no result otherwise (a stopped session, no hook text, a call the conversation went on past or
+//     a turn ended after): the ExitPlanMode tool line it used to be.
 //
 // It reads nothing when no block needs it.
 func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHold bool, hook HookPlan) ([]transcript.Turn, int) {
