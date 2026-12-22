@@ -163,6 +163,19 @@ func ReadFirstTurn(sid string) (FirstTurn, bool) {
 	return t, true
 }
 
+// FirstTurnRunning reports whether sid is in the turn that delivers its first prompt.
+func FirstTurnRunning(sid string) bool {
+	t, ok := firstTurns.Read(sid)
+	return ok && t.Delivering && t.Starts == 1 && !t.Done && !t.Void
+}
+
+// FirstTurnOver reports whether that turn can no longer be running or come: it ended, another turn
+// was seen, or the ledger is gone with its session.
+func FirstTurnOver(sid string) bool {
+	t, ok := firstTurns.Read(sid)
+	return !ok || t.Done || t.Void
+}
+
 // RemoveFirstTurn forgets sid's ledger; only deleting the session does.
 func RemoveFirstTurn(sid string) { firstTurns.Remove(sid) }
 

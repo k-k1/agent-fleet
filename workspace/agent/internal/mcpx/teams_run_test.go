@@ -74,14 +74,30 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	if got := strings.Join(asked, "|"); got != `POST /connections/teams/post {"tool":"reply_to_thread","link":"https://t/","text":"hi \u003cb\u003e"}` {
 		t.Errorf("asked %s", got)
 	}
-	if !teamsPostOffered(context.Background()) {
-		t.Error("the posting tools are not offered")
+	names := func() string {
+		var out []string
+		for _, tool := range teamsServer().Offered(context.Background())[len(teamsTools()):] {
+			out = append(out, tool["name"].(string))
+		}
+		return strings.Join(out, " ")
+	}
+	if got := names(); got != "post_message reply_to_thread" {
+		t.Errorf("offered %q", got)
+	}
+	answer = `{"post":true,"run":true}`
+	if got := names(); got != "post_message reply_to_thread nothing_to_post" {
+		t.Errorf("a scheduled run is offered %q", got)
+	}
+	asked = nil
+	call("nothing_to_post", `{}`)
+	if got := strings.Join(asked, "|"); got != "POST /connections/teams/nothing {}" {
+		t.Errorf("asked %s", got)
 	}
 	status, answer = 409, `{"error":{"code":"teams_not_connected","message":"connect first"}}`
 	if got := call("list_teams", `{}`); got != "error: connect first" {
 		t.Errorf("refusal = %q", got)
 	}
-	if teamsPostOffered(context.Background()) {
+	if names() != "" {
 		t.Error("the posting tools are offered though the Agent did not say so")
 	}
 	srv.Close()

@@ -930,6 +930,9 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("GET /api/oauth/jira/callback", cfg.handleJiraOAuthCallback)
 	mux.HandleFunc("POST /api/connections/teams/oauth/start", withRes(cfg.handleTeamsOAuthStart))
 	mux.HandleFunc("DELETE /api/connections/teams", proxy.withResolved(cfg.teamsDisconnect(rest)))
+	mux.HandleFunc("POST /api/connections/teams/confirm", proxy.withResolved(cfg.teamsConfirm(rest)))
+	// Beside its GET and DELETE in registerScheduleRoutes; this one asks the Agent for the destination.
+	mux.HandleFunc("PUT /api/schedules/{id}/teams-permission", withRes(cfg.giveTeamsPermission(newScheduleAPI(cfg.mgr))))
 	mux.HandleFunc("GET "+teamsOAuthCallbackPath, cfg.handleTeamsOAuthCallback)
 	// Which OAuth buttons this member's tenant can offer (docs/log/71 §71.4). CP-native and
 	// separate from GET /api/connections on purpose: that one is proxied to the Agent

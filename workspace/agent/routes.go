@@ -858,6 +858,10 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /connections/teams/thread", teamsx.HandleThread)
 	// Its post waits for the member's answer on POST /mcp-elicitations/answer.
 	mux.HandleFunc("POST /connections/teams/post", teamsx.HandlePost)
+	// For the Control Plane, which ties a permission to post to the account.
+	mux.HandleFunc("GET /connections/teams/account", teamsx.HandleAccount)
+	mux.HandleFunc("GET /connections/teams/destination", teamsx.HandleDestination)
+	mux.HandleFunc("POST /connections/teams/nothing", teamsx.HandleNothing)
 	mux.HandleFunc("GET /connections/teams/tools", teamsx.HandleTools)
 	// llama.cpp member connection (docs/log/107): a member's own LAN llama-server, stored in
 	// the encrypted secrets store like every other connection here — never in ui-prefs.json

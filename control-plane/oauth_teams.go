@@ -97,6 +97,33 @@ func (c config) teamsDisconnect(relay http.HandlerFunc) func(http.ResponseWriter
 	}
 }
 
+// teamsConfirm relays the confirmation of a sign-in and then ends the permissions to post that were
+// given for another account.
+func (c config) teamsConfirm(relay http.HandlerFunc) func(http.ResponseWriter, *http.Request, *resolved) {
+	return func(w http.ResponseWriter, r *http.Request, res *resolved) {
+		sw := &statusWriter{ResponseWriter: w}
+		relay(sw, r)
+		if sw.code() != http.StatusOK {
+			return
+		}
+		// The member may be gone by now; the account changed all the same.
+		ctx := context.WithoutCancel(r.Context())
+		var now struct {
+			AccountID string `json:"accountId"`
+		}
+		status, raw, err := c.callAgentOAuth(ctx, res, http.MethodGet, "/connections/teams/account", nil)
+		if err != nil || status != http.StatusOK || json.Unmarshal(raw, &now) != nil {
+			// Not knowing the account ends them all: the member can give them again.
+			log.Printf("teams: the account just confirmed could not be read (%d %v); ending the permissions to post", status, err)
+			now.AccountID = ""
+		}
+		if err := c.mgr.store.DropTeamsPermissions(ctx, res.mv.MembershipID, now.AccountID, store.TeamsRunDisconnected); err != nil {
+			// A post under one is refused at its claim, which compares the account too.
+			log.Printf("teams: end the permissions of another account: %v", err)
+		}
+	}
+}
+
 type teamsStartWire struct {
 	AuthorizeURL string `json:"authorize_url"`
 }

@@ -27,12 +27,14 @@ type teamsScheduleFixture struct {
 	fail    bool
 	// garbled cuts the answer to a create short.
 	garbled bool
+	// account is the one the Agent is connected with.
+	account string
 }
 
 func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
 	t.Helper()
 	ctx := context.Background()
-	f := &teamsScheduleFixture{mcpClientFixture: newMCPClientFixture(t), t: t}
+	f := &teamsScheduleFixture{mcpClientFixture: newMCPClientFixture(t), t: t, account: "oid"}
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/sessions" {
 			var body map[string]any
@@ -49,7 +51,16 @@ func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
 			_, _ = io.WriteString(w, `{"name":"s-run"}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"sessions":[]}`)
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/connections/teams/account":
+			_ = json.NewEncoder(w).Encode(map[string]string{"accountId": f.account})
+		case "/connections/teams/destination":
+			_ = json.NewEncoder(w).Encode(teamsDestination{AccountID: f.account, Account: "Alice", ClientID: teamsTestClient, DirectoryID: teamsTestDir,
+				TeamID: q.Get("team"), ChannelID: q.Get("channel"), RootID: q.Get("message"), Team: "Team", Channel: "General"})
+		default:
+			_, _ = io.WriteString(w, `{"sessions":[]}`)
+		}
 	}))
 	t.Cleanup(agent.Close)
 	mgr := f.cfg.mgr
@@ -142,7 +153,8 @@ func TestTeamsTimedRunPostsAndRunNowDoesNot(t *testing.T) {
 		t.Fatalf("before the run: %+v", got)
 	}
 	f.sched.tick(context.Background())
-	if len(f.creates) != 1 || f.creates[0]["teams_run"] != true || f.creates[0]["schedule_slot"] != f.slot {
+	if len(f.creates) != 1 || f.creates[0]["teams_run"] != true || f.creates[0]["schedule_slot"] != f.slot ||
+		!strings.Contains(f.creates[0]["initial_prompt"].(string), "team team, channel 19:c@thread.tacv2) without a confirmation, at most 1 time") {
 		t.Fatalf("creates = %v", f.creates)
 	}
 	if got := f.claim(f.bob, "post-0001", f.slot); got.State != "denied" {
@@ -188,7 +200,7 @@ func TestTeamsTimedRunPostsAndRunNowDoesNot(t *testing.T) {
 		t.Fatalf("run now from the Console: %d %s", w.Code, w.Body.String())
 	}
 	f.sched.tickAt(context.Background(), time.Now().UTC().Add(time.Second))
-	if len(f.creates) != 2 || f.creates[1]["teams_run"] != nil {
+	if len(f.creates) != 2 || f.creates[1]["teams_run"] != nil || f.creates[1]["initial_prompt"] != "review" {
 		t.Fatalf("creates = %v", f.creates)
 	}
 	runs, err := f.st.ListScheduleRuns(context.Background(), "sch_t", f.alice.mem.ID, 10)
@@ -264,6 +276,78 @@ func TestSuspendTeamsAfterRestore(t *testing.T) {
 	}
 }
 
+func TestTeamsPermissionIsGivenForWhatWasShown(t *testing.T) {
+	f := newTeamsScheduleFixture(t)
+	put := func(m *mcpClientMember, change func(in *teamsPermissionIn)) *httptest.ResponseRecorder {
+		in := teamsPermissionIn{AccountID: "oid", TeamID: "team2", ChannelID: "19:d@thread.tacv2", RootID: "17", PostsPerRun: 2, RunSeconds: 600, Days: 7}
+		if change != nil {
+			change(&in)
+		}
+		b, _ := json.Marshal(in)
+		r := f.asMember(httptest.NewRequest(http.MethodPut, "/api/schedules/sch_t/teams-permission", strings.NewReader(string(b))), m)
+		r.SetPathValue("id", "sch_t")
+		w := httptest.NewRecorder()
+		newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newScheduleAPI(f.cfg.mgr)))(w, r)
+		return w
+	}
+	for want, change := range map[string]func(*teamsPermissionIn){
+		"bad_request":           func(in *teamsPermissionIn) { in.PostsPerRun = store.TeamsMaxPostsPerRun + 1 },
+		"teams_account_changed": func(in *teamsPermissionIn) { in.AccountID = "another" },
+		"schedule_changed":      func(in *teamsPermissionIn) { in.Generation = 9 },
+	} {
+		if w := put(f.alice, change); w.Code < 400 || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s: %d %s", want, w.Code, w.Body.String())
+		}
+	}
+	if w := put(f.bob, nil); w.Code < 400 {
+		t.Errorf("another member's schedule: %d", w.Code)
+	}
+	if p, _, _ := f.st.GetTeamsPermission(context.Background(), "sch_t", f.alice.mem.ID); p.TeamID != "team" {
+		t.Fatalf("a refused request changed the permission: %+v", p)
+	}
+	if w := put(f.alice, nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"channel":"General"`) {
+		t.Fatalf("give: %d %s", w.Code, w.Body.String())
+	}
+	p, ok, err := f.st.GetTeamsPermission(context.Background(), "sch_t", f.alice.mem.ID)
+	if err != nil || !ok || p.RootID != "17" || p.PostsPerRun != 2 || p.RunSeconds != 600 || p.AccountID != "oid" {
+		t.Fatalf("permission = %+v %v %v", p, ok, err)
+	}
+	if n := teamsRunNote(p); !strings.Contains(n, "message 17") || strings.Contains(n, "post_message") || strings.Contains(n, "General") {
+		t.Errorf("note = %s", n)
+	}
+	putTeamsApp(t, f.mcpClientFixture, teamsTestClient, "teams_post")
+	if w := put(f.alice, nil); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "teams_unattended_off") {
+		t.Errorf("switched off: %d %s", w.Code, w.Body.String())
+	}
+	if teamsRunKind("codex") || !teamsRunKind("") || !teamsRunKind("claude") {
+		t.Error("only Claude Code sessions qualify")
+	}
+}
+
+func TestTeamsPermissionStopsAtAnotherAccount(t *testing.T) {
+	f := newTeamsScheduleFixture(t)
+	confirm := func(status int) bool {
+		h := f.cfg.teamsConfirm(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+		r := f.asMember(httptest.NewRequest(http.MethodPost, "/api/connections/teams/confirm", nil), f.alice)
+		newAgentProxyAPI(f.cfg.mgr).withResolved(h)(httptest.NewRecorder(), r)
+		_, ok, err := f.st.GetTeamsPermission(r.Context(), "sch_t", f.alice.mem.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !confirm(http.StatusOK) {
+		t.Fatal("the same account ended the permission")
+	}
+	f.account = "another"
+	if !confirm(http.StatusConflict) {
+		t.Fatal("a refused confirmation ended the permission")
+	}
+	if confirm(http.StatusOK) {
+		t.Fatal("another account kept the permission")
+	}
+}
+
 // An answer that names no session leaves the slot due, and the next try binds the run.
 func TestTeamsRunWaitsForItsSession(t *testing.T) {
 	f := newTeamsScheduleFixture(t)
@@ -279,5 +363,20 @@ func TestTeamsRunWaitsForItsSession(t *testing.T) {
 	}
 	if got := f.claim(f.alice, "post-0001", f.slot); got.State != "go" {
 		t.Fatalf("claim after the retry = %+v", got)
+	}
+}
+
+func TestRunsInWeek(t *testing.T) {
+	now := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		kind, spec string
+		want       int
+	}{
+		{"cron", "0 9 * * *", 7}, {"cron", "0 9 * * 1-5", 5}, {"cron", "*/30 * * * *", 7 * 48}, {"interval", "86400", 7},
+		{"once", "2026-12-23T09:00:00Z", 1}, {"once", "2027-02-01T09:00:00Z", 0}, {"cron", "* * * * *", 7 * 24 * 60},
+	} {
+		if got := runsInWeek(store.Schedule{SpecKind: c.kind, Spec: c.spec}, now); got != c.want {
+			t.Errorf("%s %s = %d, want %d", c.kind, c.spec, got, c.want)
+		}
 	}
 }

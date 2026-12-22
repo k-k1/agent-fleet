@@ -227,7 +227,8 @@ func TeamsScheduleFits(sc Schedule) bool {
 	return (sc.SessionMode == "" || sc.SessionMode == "new") && sc.GateKind == "" && !sc.ApprovalPending && sc.ManagedKind != ScheduleKindLimitResume && sc.ManagedKind != ScheduleKindLimitResumeHeld
 }
 
-func teamsUnattendedAllowed(g TenantGitOAuth) bool {
+// TeamsUnattendedAllowed says whether the tenant's app lets scheduled runs post without a card.
+func TeamsUnattendedAllowed(g TenantGitOAuth) bool {
 	groups := strings.Split(g.ScopeGroups, ",")
 	return g.ClientID != "" && slices.Contains(groups, TeamsGroupPost) && slices.Contains(groups, TeamsGroupUnattended)
 }
@@ -336,7 +337,7 @@ func (s *SQL) GiveTeamsPermission(ctx context.Context, p TeamsPermission, genera
 			return ErrScheduleChanged
 		case !TeamsScheduleFits(sch):
 			return ErrTeamsScheduleUnfit
-		case !teamsUnattendedAllowed(app) || app.ClientID != p.ClientID || app.DirectoryID != p.DirectoryID:
+		case !TeamsUnattendedAllowed(app) || app.ClientID != p.ClientID || app.DirectoryID != p.DirectoryID:
 			return ErrTeamsNotAllowed
 		}
 		old, had, err := getTeamsPermission(ctx, tx, p.ScheduleID)
@@ -528,7 +529,7 @@ func (r teamsRun) open(now time.Time) bool { return r.ClosedAt == 0 && now.Unix(
 // a Control Plane that knew nothing of permissions.
 func usableTeamsPermission(ctx context.Context, tx *sqlTx, p TeamsPermission, sch Schedule, app TenantGitOAuth, now time.Time) (string, error) {
 	switch {
-	case !teamsUnattendedAllowed(app) || app.ClientID != p.ClientID || app.DirectoryID != p.DirectoryID:
+	case !TeamsUnattendedAllowed(app) || app.ClientID != p.ClientID || app.DirectoryID != p.DirectoryID:
 		return TeamsDenySwitchedOff, nil
 	case p.Suspended != "":
 		return TeamsDenySuspended, nil

@@ -299,7 +299,17 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	if err != nil {
 		return "", "", retryableFireErr(fmt.Errorf("open its Teams run: %w", err))
 	}
-	session, err := f.injectSession(ctx, res.rt, buildInjectBodyFor(sch, slot, mayPost))
+	teamsNote := ""
+	if mayPost {
+		p, ok, err := f.mgr.store.GetTeamsPermission(ctx, sch.ID, sch.MembershipID)
+		if err != nil {
+			return "", "", retryableFireErr(fmt.Errorf("read its Teams permission: %w", err))
+		}
+		if ok {
+			teamsNote = teamsRunNote(p)
+		}
+	}
+	session, err := f.injectSession(ctx, res.rt, buildInjectBodyFor(sch, slot, teamsNote))
 	if err != nil {
 		return "", "", fmt.Errorf("inject: %w", err)
 	}
@@ -550,17 +560,22 @@ func scheduleIdempotencyKey(scheduleID string, slot time.Time) string {
 
 // buildInjectBody marshals the Agent create_session request for a scheduled fire.
 func buildInjectBody(sch store.Schedule, slot time.Time) []byte {
-	return buildInjectBodyFor(sch, slot, false)
+	return buildInjectBodyFor(sch, slot, "")
 }
 
-// buildInjectBodyFor is buildInjectBody for a run that may post to Teams without a card.
-func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsRun bool) []byte {
+// buildInjectBodyFor is buildInjectBody for a run that may post to Teams without a card, which
+// teamsNote tells the agent; empty for any other run.
+func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsNote string) []byte {
 	kind := scheduleInjectKind(sch.AgentKind)
+	prompt := schedulePrompt(sch, slot)
+	if teamsNote != "" {
+		prompt = teamsNote + "\n\n" + prompt
+	}
 	body := map[string]any{
 		"dir":             sch.Repo, // P2 verbatim passthrough; repo/worktree resolution is P3
 		"kind":            kind,
 		"model":           sch.Model,
-		"initial_prompt":  schedulePrompt(sch, slot),
+		"initial_prompt":  prompt,
 		"driver":          injectDriver(kind),
 		"report_to":       scheduleReportToFor(sch),
 		"idempotency_key": scheduleIdempotencyKey(sch.ID, slot),
@@ -578,7 +593,7 @@ func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsRun bool) []byt
 	if r := scheduleRouteBody(sch); r != nil {
 		body["route"] = r
 	}
-	if teamsRun {
+	if teamsNote != "" {
 		body["teams_run"] = true
 	}
 	b, _ := json.Marshal(body)

@@ -21,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // Posting to a channel (ADR 0154 decision 5). The member approves each post on a card, and an
@@ -73,6 +74,8 @@ type postOut struct {
 const (
 	ToolPost  = "post_message"
 	ToolReply = "reply_to_thread"
+	// ToolNothing is offered to a scheduled run that may post without a card.
+	ToolNothing = "nothing_to_post"
 )
 
 // postError is an ending without a post, or without knowing of one.
@@ -88,6 +91,7 @@ var (
 	errClosed     = postError{http.StatusConflict, "teams_post_closed", "the Teams connection changed while the post waited for confirmation. Nothing was posted"}
 	errGone       = postError{http.StatusRequestTimeout, "teams_post_cancelled", "the call was cancelled while the post waited for confirmation. Nothing was posted"}
 	errTwice      = postError{http.StatusConflict, "teams_post_waiting", "the same post is already waiting for the member's confirmation"}
+	errNotVouched = postError{http.StatusForbidden, "teams_post_not_permitted", "Agent Fleet could not tell that this call came from the scheduled run itself. Nothing was posted"}
 	errUnknown    = postError{http.StatusBadGateway, "teams_post_unknown", "the post may or may not have arrived: Microsoft's answer was lost. Do NOT send it again. Tell the member to look in the channel"}
 )
 
@@ -141,15 +145,19 @@ func post(r *http.Request, in postIn) (postOut, error) {
 	if err != nil {
 		return postOut{}, err
 	}
+	if name, verified := callerSession(r); name != "" {
+		if run, open := openRun(name); open {
+			if !verified {
+				return postOut{}, errNotVouched
+			}
+			return postPermitted(r, g, ref, name, run, subject, text)
+		}
+	}
 	card, err := describeTarget(ctx, g, ref)
 	if err != nil {
 		return postOut{}, err
 	}
-	acct := accountOf(&g.grant)
-	card.Account = strings.TrimSpace(acct.Name + " " + acct.Username)
-	if acct.Name != "" && acct.Username != "" {
-		card.Account = acct.Name + " (" + acct.Username + ")"
-	}
+	card.Account = accountLabel(&g.grant)
 	card.Subject, card.Text = subject, text
 
 	key := strings.Join([]string{card.TeamID, card.ChannelID, card.RootID, subject, text}, "\x00")
@@ -197,7 +205,8 @@ func post(r *http.Request, in postIn) (postOut, error) {
 	if err := mayPost(ctx, now); err != nil {
 		return postOut{}, err
 	}
-	return send(ctx, now, card, held.ID)
+	out, _, err := send(ctx, now, card, held.ID, false)
+	return out, err
 }
 
 func checkText(in postIn) (subject, text string, _ error) {
@@ -308,9 +317,27 @@ func describeTarget(ctx context.Context, g *graph, ref messageRef) (mcpreg.HeldP
 	return card, nil
 }
 
-// send starts the one request of an approval. The record comes first: without it a crash during
+// sending is how a send ended: the state of its record, and Graph's status when it answered.
+type sending struct {
+	state  string
+	status int
+}
+
+// reason is the ending as the Control Plane keeps it.
+func (s sending) reason() string {
+	switch {
+	case s.status != 0:
+		return fmt.Sprintf("graph_%d", s.status)
+	case s.state == postUnknown:
+		return "no_answer"
+	}
+	return "unreachable"
+}
+
+// send starts the one request of an approval, or of a claim (permitted). The record comes first: without it a crash during
 // the request would leave nobody knowing that a post may be there.
-func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id string) (postOut, error) {
+func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id string, permitted bool) (postOut, sending, error) {
+	unsent := sending{state: postFailed}
 	var content struct {
 		Subject string `json:"subject,omitempty"`
 		Body    struct {
@@ -322,36 +349,36 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id st
 	content.Subject, content.Body.ContentType, content.Body.Content = card.Subject, "text", card.Text
 	body, err := json.Marshal(content)
 	if err != nil {
-		return postOut{}, err
+		return postOut{}, unsent, err
 	}
 	u := graphBase + channelPath(card.TeamID, card.ChannelID) + "/messages"
 	if card.RootID != "" {
 		u += "/" + card.RootID + "/replies"
 	}
-	rec := postRecord{ID: id, Account: g.ObjectID, Directory: g.DirectoryID, Team: card.TeamID, Channel: card.ChannelID, Root: card.RootID, At: time.Now().Unix(), State: postOpen}
+	rec := postRecord{ID: id, Account: g.ObjectID, Directory: g.DirectoryID, Team: card.TeamID, Channel: card.ChannelID, Root: card.RootID, At: time.Now().Unix(), State: postOpen, Permitted: permitted}
 	if err := putRecord(rec); err != nil {
 		log.Printf("teams post: the record could not be stored: %v", err)
-		return postOut{}, postError{http.StatusInternalServerError, "teams_post_not_recorded", "the workspace could not store its record of the post. Nothing was posted"}
+		return postOut{}, unsent, postError{http.StatusInternalServerError, "teams_post_not_recorded", "the workspace could not store its record of the post. Nothing was posted"}
 	}
-	out, state, err := sendOnce(ctx, g.AccessToken, u, body)
-	rec.State, rec.MessageID = state, out.ID
+	out, sent, err := sendOnce(ctx, g.AccessToken, u, body)
+	rec.State, rec.MessageID = sent.state, out.ID
 	// The member is told first: a record still open is told again at the next start, a closed one never.
-	if state == postUnknown && noticeUnknown(rec) != nil {
-		return out, err
+	if sent.state == postUnknown && noticeUnknown(rec) != nil {
+		return out, sent, err
 	}
 	if perr := putRecord(rec); perr != nil {
 		log.Printf("teams post: the outcome could not be stored: %v", perr)
 	}
-	return out, err
+	return out, sent, err
 }
 
-func sendOnce(ctx context.Context, token, u string, body []byte) (postOut, string, error) {
+func sendOnce(ctx context.Context, token, u string, body []byte) (postOut, sending, error) {
 	// Until a connection is up nothing can have left; from then on it may have.
 	var connected atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
-		return postOut{}, postFailed, err
+		return postOut{}, sending{state: postFailed}, err
 	}
 	// Without GetBody the transport cannot send the body a second time on its own.
 	req.GetBody = nil
@@ -360,9 +387,9 @@ func sendOnce(ctx context.Context, token, u string, body []byte) (postOut, strin
 	resp, err := postClient.Do(req)
 	if err != nil {
 		if connected.Load() {
-			return postOut{}, postUnknown, errUnknown
+			return postOut{}, sending{state: postUnknown}, errUnknown
 		}
-		return postOut{}, postFailed, errUnreachable
+		return postOut{}, sending{state: postFailed}, errUnreachable
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -371,7 +398,7 @@ func sendOnce(ctx context.Context, token, u string, body []byte) (postOut, strin
 		// The status alone says it is there; an answer cut short only costs the link.
 		var m graphMessage
 		_ = json.Unmarshal(b, &m)
-		return postOut{Posted: true, ID: m.ID, Link: m.WebURL}, postSent, nil
+		return postOut{Posted: true, ID: m.ID, Link: m.WebURL}, sending{postSent, resp.StatusCode}, nil
 	case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout:
 		var e struct {
 			Error struct {
@@ -379,15 +406,17 @@ func sendOnce(ctx context.Context, token, u string, body []byte) (postOut, strin
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(b, &e)
-		return postOut{}, postFailed, postError{http.StatusBadGateway, "teams_post_refused",
+		return postOut{}, sending{postFailed, resp.StatusCode}, postError{http.StatusBadGateway, "teams_post_refused",
 			fmt.Sprintf("Microsoft refused the post (%d %s). Nothing was posted", resp.StatusCode, clip(e.Error.Code, 100))}
 	}
 	// A server error can come after the message was stored.
-	return postOut{}, postUnknown, errUnknown
+	return postOut{}, sending{postUnknown, resp.StatusCode}, errUnknown
 }
 
 type toolsOut struct {
 	Post bool `json:"post"`
+	// Run: the session is a scheduled run that may post without a card.
+	Run bool `json:"run,omitempty"`
 }
 
 // HandleTools — GET /connections/teams/tools: whether to offer the tools that post. A tenant that
@@ -397,5 +426,12 @@ func HandleTools(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	data, err := secrets.LoadContext(ctx)
 	ok := err == nil && data.Teams != nil && !data.Teams.SignInAgain && mayPost(ctx, *data.Teams) == nil
-	httpx.WriteJSON(w, http.StatusOK, toolsOut{Post: ok})
+	out := toolsOut{Post: ok}
+	if ok {
+		// The tools are listed while the session starts, before the turn that makes the run usable.
+		name, verified := callerSession(r)
+		run, armed := runs.Read(name)
+		out.Run = name != "" && verified && armed && !run.Closed && !status.FirstTurnOver(run.SID)
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }

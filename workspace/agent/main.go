@@ -310,6 +310,7 @@ func serve() {
 	if n := sessionx.SweepFirstTurnOrphans(); n > 0 {
 		log.Printf("first-turn: removed %d ledger(s) of creates that left no session", n)
 	}
+	go teamsx.WatchRuns(context.Background())
 	if n := sessionx.RecoverPendingInitialPrompts(); n > 0 {
 		log.Printf("initial-prompt: %d pending delivery(ies) from the previous process marked unknown", n)
 	}

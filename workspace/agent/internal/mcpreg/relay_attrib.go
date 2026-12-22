@@ -60,6 +60,9 @@ func callerSession(r *http.Request, openCodeID string) (name string, verified bo
 	return callerSessionIn(r, openCodeID, attribSlots)
 }
 
+// CallerSession is callerSession for the Agent's other routes that only its sessions call.
+func CallerSession(r *http.Request) (name string, verified bool) { return callerSession(r, "") }
+
 // callerSessionIn is callerSession bounded by slots.
 func callerSessionIn(r *http.Request, openCodeID string, slots chan struct{}) (name string, verified bool) {
 	if CallerPID == nil || r == nil {

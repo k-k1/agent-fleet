@@ -20,6 +20,8 @@ import (
 )
 
 type bridge struct {
+	// runs answers what a scheduled run asks.
+	runs   http.HandlerFunc
 	mu     sync.Mutex
 	in     []tokenIn
 	status int
@@ -51,6 +53,10 @@ func setup(t *testing.T) *bridge {
 				return
 			}
 			_, _ = w.Write([]byte(b.app))
+			return
+		}
+		if b.runs != nil && !strings.HasPrefix(r.URL.Path, "/internal/teams/oauth/") {
+			b.runs(w, r)
 			return
 		}
 		var in tokenIn

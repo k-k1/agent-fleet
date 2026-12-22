@@ -178,7 +178,7 @@ func HandleMCPCreateSession(w http.ResponseWriter, r *http.Request) {
 	// The CP sends none of these; clearing them keeps this route from reaching a branch that
 	// would outrank the MCP origin (a report_to, a schedule, a session parent).
 	req.ReportTo, req.Source = "", ""
-	req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery = "", "", nil
+	req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery, req.TeamsRun = "", "", nil, false
 	req.Origin, req.OriginConv, req.OriginSession, req.OriginProposal = "", "", "", ""
 	// A queue delivery is the Control Plane's own create on POST /sessions; over /mcp it would
 	// put a queue envelope on a prompt the caller chose.
