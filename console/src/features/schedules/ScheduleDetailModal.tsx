@@ -47,6 +47,7 @@ import { readWorkItems, type WorkItemQuery } from "../workitems/read.ts";
 import { openSessionFromList } from "../sessions/open.ts";
 import { SessionRefLink } from "../sessions/SessionRefLink.tsx";
 import { TargetStateBadge } from "./TargetStateBadge.tsx";
+import { TeamsPermissionField } from "./TeamsPermissionField.tsx";
 import { isWarnState, missingPolicy, type RetargetOffer, type ScheduleTarget, type TargetState } from "./target.ts";
 import { SessionLinkMenuHost } from "../sessions/SessionLinkMenu.tsx";
 import { useIsMobile } from "../../lib/device.ts";
@@ -669,6 +670,8 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
               {s.gate && <GateLastLine gate={s.gate} />}
             </fieldset>
           )}
+
+          <TeamsPermissionField s={s} blocked={dirty || outdated} onStale={onStale} />
 
           {/* Read-only: the advanced execution fields, changed via the operator chat. */}
           <div className="sched-readonly">

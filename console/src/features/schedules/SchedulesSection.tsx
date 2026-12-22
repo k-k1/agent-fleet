@@ -86,6 +86,7 @@ import {
   sortSchedules,
   failedScheduleKeys,
 } from "./read.ts";
+import { teamsRunLine } from "./teams.ts";
 
 const POLL_MS = 15000;
 // Key of the open detail modal's own target in the target map (it is judged from the copy the modal shows).
@@ -366,6 +367,7 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
             runs.map((run, i) => {
               const manual = isManualRun(run.trigger);
               const openable = !!run.session;
+              const teams = teamsRunLine(run.teams);
               return (
                 <div
                   key={i}
@@ -395,6 +397,12 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
                   <span className={"sched-run-trigger" + (manual ? " manual" : "")}>
                     {manual ? tr("sched.trigger_manual") : tr("sched.trigger_scheduled")}
                   </span>
+                  {teams && (
+                    <span className={"sched-run-label sched-tone-" + teams.tone} title={teams.why ? tr(teams.why) : undefined}>
+                      {tr(teams.key)}
+                      {teams.why && ": " + tr(teams.why)}
+                    </span>
+                  )}
                   {openable && <Icon name="link-external" className="sched-run-open" />}
                 </div>
               );

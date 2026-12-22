@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 g.IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock("./api.ts", () => ({ scheduleUpdate: vi.fn() }));
+vi.mock("./api.ts", () => ({ scheduleUpdate: vi.fn(), teamsPermission: async () => null }));
 vi.mock("../workitems/api.ts", () => ({ workItemList: vi.fn() }));
 
 const { ScheduleDetailModal } = await import("./ScheduleDetailModal.tsx");

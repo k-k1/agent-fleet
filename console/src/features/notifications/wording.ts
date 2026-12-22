@@ -1,5 +1,6 @@
 import { t, type MsgKey } from "../../lib/i18n/index.ts";
 import { phaseKey } from "../../lib/bootPhase.ts";
+import { teamsReasonKey, teamsSuspendedKey } from "../schedules/teams.ts";
 import { DATETIME_FULL, fmtDateTime } from "../../lib/intl.ts";
 
 // Row headings for the notification center. Every kind wording() handles must appear here too: a
@@ -22,6 +23,8 @@ export const NOTIFICATION_KIND_LABELS: Record<string, MsgKey> = {
   "schedule-failed": "noti.kind_schedule_failed",
   "schedule-skipped": "noti.kind_schedule_skipped",
   "schedule-result": "noti.kind_schedule_result",
+  "teams-schedule-posted": "noti.kind_teams_schedule_posted",
+  "teams-schedule-problem": "noti.kind_teams_schedule_problem",
   "watch-wake-failed": "notif.watch_wake_failed.title",
   "carried-interaction": "noti.kind_carried_interaction",
   "stop-after-turn": "noti.kind_stop_after_turn",
@@ -343,6 +346,24 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
         ? t("notif.schedule_failed.speech", { name: label })
         : t("notif.schedule_skipped.speech", { name: label });
     return { title, body: reason ? t("notif.schedule.body_reason", { name: label, reason }) : label, speech };
+  }
+  if (n.kind === "teams-schedule-posted") {
+    // The same label as the other schedule-* kinds; where it was posted is in the run history.
+    return { title: t("notif.teams_schedule_posted.title"), body: name, speech: t("notif.teams_schedule_posted.speech", { name }) };
+  }
+  if (n.kind === "teams-schedule-problem") {
+    const unknown = n.payload.state === "unknown";
+    const why = teamsReasonKey(n.payload.reason);
+    const parts = [
+      unknown ? t("notif.teams_schedule_problem.unknown") : t("notif.teams_schedule_problem.failed"),
+      why ? t(why) : "",
+      typeof n.payload.suspended === "string" ? t(teamsSuspendedKey(n.payload.suspended)) : "",
+    ];
+    return {
+      title: t("notif.teams_schedule_problem.title"),
+      body: [name, ...parts.filter(Boolean)].join(" — "),
+      speech: t("notif.teams_schedule_problem.speech", { name }),
+    };
   }
   if (n.kind === "watch-wake-failed") {
     const title = t("notif.watch_wake_failed.title");

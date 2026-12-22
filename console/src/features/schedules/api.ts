@@ -5,6 +5,7 @@
 // so callers pass nothing extra.
 import { api, apiJSON, raw } from "../../core/api/client.ts";
 import type { ScheduleDTO, ScheduleEditable, ScheduleRun } from "./read.ts";
+import type { TeamsPermissionInput } from "./teams.ts";
 
 const q = (id: string) => encodeURIComponent(id);
 
@@ -50,4 +51,22 @@ export function scheduleRunNow(id: string): Promise<ScheduleDTO | { error?: unkn
 // other delete endpoints use — memoDelete/chatDelete).
 export function scheduleDelete(id: string): Promise<Response> {
   return raw(`api/schedules/${q(id)}`, { method: "DELETE" });
+}
+
+// The permission to post to Teams without a card (ADR 0154 decision 8); teams.ts reads the answers.
+export function teamsPermission(id: string): Promise<unknown> {
+  return api(`api/schedules/${q(id)}/teams-permission`);
+}
+
+export function teamsPermissionGive(id: string, input: TeamsPermissionInput): Promise<unknown> {
+  return apiJSON(`api/schedules/${q(id)}/teams-permission`, "PUT", input);
+}
+
+export function teamsPermissionStop(id: string): Promise<unknown> {
+  return apiJSON(`api/schedules/${q(id)}/teams-permission`, "DELETE");
+}
+
+// Where a Teams link leads and as whom a post would go there, asked of the member's own workspace.
+export function teamsDestination(at: { link: string } | { team: string; channel: string; message: string }): Promise<unknown> {
+  return api(`api/connections/teams/destination?${new URLSearchParams(at)}`);
 }

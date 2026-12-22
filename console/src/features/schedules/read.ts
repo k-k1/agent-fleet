@@ -2,6 +2,7 @@
 // the component so the formatting + status classification is unit-testable (the codebase
 // tests pure logic, not React rendering — see notifications/read.test.ts). The section
 // component owns fetch/poll/state; everything here is a plain function over the DTO.
+import type { TeamsRunResult } from "./teams.ts";
 import { t, type MsgKey } from "../../lib/i18n/index.ts";
 import { fmtDateTime, hasExplicitFormat, zonedDayKey } from "../../lib/intl.ts";
 
@@ -140,6 +141,8 @@ export interface ScheduleRun {
   session?: string;
   // How the fire was initiated: "manual" (a run-now) or "scheduled" (an automatic fire).
   trigger?: string;
+  // What came of posting to Teams without a card, for a run that was allowed to.
+  teams?: TeamsRunResult;
 }
 
 // --- List payload classification -------------------------------------------------

@@ -133,6 +133,10 @@ const scopeGroupConfluence = "confluence"
 // scopeGroupTeamsPost lets sessions post to Teams (ADR 0154 decision 3). Off by default.
 const scopeGroupTeamsPost = "teams_post"
 
+// scopeGroupTeamsUnattended lets a member permit a schedule's posts beforehand (ADR 0154
+// decision 8). It asks Microsoft for nothing more, and does nothing without scopeGroupTeamsPost.
+const scopeGroupTeamsUnattended = store.TeamsGroupUnattended
+
 // gitOAuthScopeGroupsFor is the closed set of optional scope groups per provider.
 //
 // A group is opt-in rather than always requested because Atlassian refuses an authorize
@@ -140,7 +144,7 @@ const scopeGroupTeamsPost = "teams_post"
 // break connecting for every member of a tenant whose administrator has not added it yet.
 var gitOAuthScopeGroupsFor = map[string][]string{
 	gitOAuthJira:  {scopeGroupJiraSoftware, scopeGroupConfluence},
-	gitOAuthTeams: {scopeGroupTeamsPost},
+	gitOAuthTeams: {scopeGroupTeamsPost, scopeGroupTeamsUnattended},
 }
 
 // parseScopeGroups splits the stored column, dropping anything outside the provider's set.
