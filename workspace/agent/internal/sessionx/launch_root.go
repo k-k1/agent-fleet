@@ -46,6 +46,9 @@ func stampLaunchRoot(m *session.Meta) {
 // start that found it running does not call this. It is what covers a relaunch of a running
 // session too (a switch stops it first, then starts it).
 func recordProcessStarted(m session.Meta) {
+	if m.Kind == session.KindPi {
+		invalidateOverviewFacts(m.Name)
+	}
 	if !recordsLaunchRoot(m) {
 		return
 	}

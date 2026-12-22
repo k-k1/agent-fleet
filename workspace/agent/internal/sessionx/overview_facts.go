@@ -180,8 +180,8 @@ func pruneOverviewFacts(exists func(name string) bool) {
 	overviewFactsMu.Unlock()
 }
 
-// A halt can follow an unobserved resume. Replace the entry so an old refresh
-// cannot mark the new stop complete, while retaining the last text and spend.
+// Replace the entry when a process starts or halts so an old refresh cannot
+// mark a different run complete. Keep the last text and spend.
 func invalidateOverviewFacts(name string) {
 	overviewFactsMu.Lock()
 	defer overviewFactsMu.Unlock()

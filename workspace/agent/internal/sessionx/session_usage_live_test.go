@@ -177,6 +177,20 @@ func TestStoppedPiContextUsesNativeCompactionBoundary(t *testing.T) {
 	if f := overviewFactsFor(m, false); f.ctx == nil || f.ctx.Fresh != 42 {
 		t.Fatalf("the second stop did not refresh the overview: %+v", f.ctx)
 	}
+
+	recordProcessStarted(m)
+	const lastAnswer = `{"type":"message","id":"last","message":{"role":"assistant","content":"before exit","usage":{"input":49,"output":2}}}` + "\n"
+	if err := os.WriteFile(path, []byte(compacted+answer+nextAnswer+lastAnswer), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// This run ended on its own before any list poll saw it alive.
+	if f := overviewFactsFor(m, false); f.ctx != nil || f.say == "" || len(f.spends) == 0 {
+		t.Fatalf("the unobserved run left stale context or lost the previous answer: %+v", f)
+	}
+	waitOverviewFactsIdle(t)
+	if f := overviewFactsFor(m, false); f.ctx == nil || f.ctx.Fresh != 51 || f.say != "before exit" {
+		t.Fatalf("the unobserved run did not refresh the stopped overview: %+v", f)
+	}
 }
 
 func TestJoinedUsagePassSuppressesEarlierSavedContext(t *testing.T) {

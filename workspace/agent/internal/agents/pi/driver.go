@@ -155,6 +155,11 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 		}
 	}
 
+	// A timed-out stop can detach the old handle while Pi still owns the JSONL.
+	if agents.ManagedChildRunning(m.Name) {
+		return errors.New("Pi is still waiting for its previous process to exit")
+	}
+
 	child, settled, err := store.start(ctx, config)
 	if err != nil {
 		return err

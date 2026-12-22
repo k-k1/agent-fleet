@@ -206,9 +206,15 @@ func TestManagedPiStoredContextWaitsForStoppingChild(t *testing.T) {
 	if td.Context == nil || !td.Context.Incomplete {
 		t.Fatalf("detached writer did not keep saved context provisional: %+v", td.Context)
 	}
+	if _, err := d.Resume(m); err == nil || err.Error() != "Pi is still waiting for its previous process to exit" {
+		t.Fatalf("Pi resumed with an unreaped previous writer: %v", err)
+	}
 	close(exited)
 	if c, ok := (agentImpl{}).TryLiveContext(m.Name); ok {
 		t.Fatalf("reaped detached child still masks the stored context: %+v", c)
+	}
+	if _, err := d.Resume(m); err != nil {
+		t.Fatalf("Pi could not resume after its previous writer exited: %v", err)
 	}
 }
 
