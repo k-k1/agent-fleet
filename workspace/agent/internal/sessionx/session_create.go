@@ -1361,8 +1361,12 @@ func (c *createRun) launch(meta session.Meta) {
 // teamsRun says whether the session is a scheduled run that may post to Teams without a card. Another
 // kind than one the Agent can follow gets cards.
 func (req *CreateReq) teamsRun(meta session.Meta) bool {
-	return req.TeamsRun && req.Source == "schedule" && req.ScheduleID != "" && req.ScheduleSlot != "" &&
-		teamsx.RunKind(meta.Kind, meta.DriverKind())
+	if !req.TeamsRun || req.Source != "schedule" || req.ScheduleID == "" || req.ScheduleSlot == "" {
+		return false
+	}
+	a, _ := RegisteredAgent(meta.Kind)
+	t, ok := a.(agents.FirstTurnAttributer)
+	return ok && t.AttributesFirstTurn(meta.DriverKind())
 }
 
 // releaseSpaceLaunch ends the space reservation this create holds, if any.

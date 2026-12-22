@@ -18,7 +18,6 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
@@ -45,13 +44,6 @@ var (
 	// callerSession names the session a request came from; a test replaces it.
 	callerSession = mcpreg.CallerSession
 )
-
-// RunKind says whether the Agent can tell, for sessions of this kind and driver, which session made
-// a call and when its turn ended. The kinds behind one shared server and those whose turn end is
-// polled do not qualify.
-func RunKind(kind, driver string) bool {
-	return kind == session.KindClaude && driver != session.DriverManaged
-}
 
 // ArmRun marks name as the run of schedule at slot. It is called after status.ArmFirstTurn and
 // before anything can start a turn.

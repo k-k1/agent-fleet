@@ -186,13 +186,24 @@ func TestCreateArmsATeamsRun(t *testing.T) {
 		t.Error("a failed launch left the run open")
 	}
 	for name, change := range map[string]map[string]any{
-		"run now":         {"source": "schedule-manual"},
-		"no leave":        {"teams_run": false},
-		"no schedule":     {"schedule_id": ""},
-		"polled turn end": {"kind": session.KindCursor},
+		"run now":     {"source": "schedule-manual"},
+		"no leave":    {"teams_run": false},
+		"no schedule": {"schedule_id": ""},
 	} {
 		if runs, _ := armed(change, nil); runs != 0 {
 			t.Errorf("%s: the session may post without a card", name)
+		}
+	}
+}
+
+func TestOnlyATerminalClaudeRunPostsByItself(t *testing.T) {
+	req := CreateReq{TeamsRun: true, Source: "schedule", ScheduleID: "s", ScheduleSlot: "t"}
+	for _, kind := range RegisteredKinds() {
+		for _, driver := range []string{"", session.DriverManaged} {
+			want := kind == session.KindClaude && driver == ""
+			if got := req.teamsRun(session.Meta{Kind: kind, Driver: driver}); got != want {
+				t.Errorf("%s %q = %v", kind, driver, got)
+			}
 		}
 	}
 }

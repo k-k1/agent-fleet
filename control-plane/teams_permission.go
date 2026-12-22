@@ -180,7 +180,7 @@ func teamsRunNote(p store.TeamsPermission) string {
 }
 
 // teamsRunKind says whether sessions of a schedule's kind can post without a card: the Agent has to
-// tell which session called and when its turn ended (teamsx.RunKind).
+// tell which session called and when its turn ended (agents.FirstTurnAttributer in the Agent).
 func teamsRunKind(kind string) bool {
 	k := scheduleInjectKind(kind)
 	return k == "claude" && injectDriver(k) == ""
