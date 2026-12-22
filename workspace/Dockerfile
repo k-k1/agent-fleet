@@ -588,7 +588,7 @@ RUN set -eux; \
     test "$(/usr/local/libexec/confluence --version)" = "${CONFLUENCE_CLI_VERSION}"
 
 # Pi runs one Managed RPC child per session from this fixed prefix.
-ARG PI_VERSION=1.10.0
+ARG PI_VERSION=1.11.0
 RUN set -eux; \
     npm install --ignore-scripts --no-audit --no-fund --prefix /usr/local/lib/agent-fleet/pi "@earendil-works/pi-coding-agent@${PI_VERSION}"; \
     install -d /tmp/pi-license; \
