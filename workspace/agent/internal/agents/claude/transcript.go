@@ -1171,6 +1171,12 @@ func bodilessPlanTrace(id string) transcript.Part {
 	return transcript.Part{Kind: "tool", Tool: "ExitPlanMode", Info: toolInfo("ExitPlanMode", json.RawMessage(`{}`)), CallID: id}
 }
 
+// HookPlan is the plan the ExitPlanMode hook recorded as waiting for a decision: the call it names
+// and the Markdown it was given. The zero value is "none", or a record that names no call.
+type HookPlan struct {
+	Call, Text string
+}
+
 // SettleBodilessPlans finishes what collectTurns left open for the plan blocks whose call was
 // recorded with no plan (CollectTurnsHiding): it reads lines, the whole transcript, where the window
 // held neither the result nor, on a backward page, anything after the call.
@@ -1183,11 +1189,15 @@ func bodilessPlanTrace(id string) transcript.Part {
 //     the turns after it are held back with it so the card comes back in its own place, and hold is
 //     the line the cursor must stay at, so the turn returns with its result. Without the hold a poll
 //     that ends before the decision moves past the call and the later one starts at the result line;
-//   - no result anywhere else (a stopped session, a page or preview that cannot be held, a call the
-//     conversation went on past or a turn ended after): the ExitPlanMode tool line it used to be.
+//   - no result where the cursor cannot stay, the call still open in the same sense and named by
+//     hook: the block with the hook's text and no verdict. Its QID is what lets a later result reach
+//     it, which a tool line has no way to do. hook is for lines the client never asks for again (a
+//     backward page, a fork preview), where nothing strips the block;
+//   - no result otherwise (a stopped session, no hook text, a call the conversation went on past or
+//     a turn ended after): the ExitPlanMode tool line it used to be.
 //
 // It reads nothing when no block needs it.
-func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHold bool) ([]transcript.Turn, int) {
+func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHold bool, hook HookPlan) ([]transcript.Turn, int) {
 	need := func(p transcript.Part) bool { return p.Kind == "plan" && p.Plan == "" && p.QID != "" }
 	found := false
 	for _, t := range turns {
@@ -1205,20 +1215,27 @@ func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHol
 		ended bool // a final response or a terminal error came after the call: its dialog is gone
 	}
 	var calls []*openCall
-	if canHold && hi == len(lines) {
-		seen := map[string]bool{}
-		for _, t := range turns {
-			for _, p := range t.Parts {
-				if a := answers[p.QID]; need(p) && a.plan == "" && a.Text == "" && !seen[p.QID] {
-					seen[p.QID] = true
-					calls = append(calls, &openCall{PlanCall: PlanCall{ID: p.QID}})
-				}
+	holdable := canHold && hi == len(lines)
+	seen := map[string]bool{}
+	for _, t := range turns {
+		for _, p := range t.Parts {
+			a := answers[p.QID]
+			if !need(p) || a.plan != "" || a.Text != "" || seen[p.QID] || !holdable && p.QID != hook.Call {
+				continue
 			}
+			seen[p.QID] = true
+			calls = append(calls, &openCall{PlanCall: PlanCall{ID: p.QID}})
 		}
+	}
+	if len(calls) > 0 {
+		// Each line is parsed once, however many calls are open.
 		for _, ln := range lines {
 			ended := turnEndedAt(ln)
+			rec, ok := parsePlanRecord(ln)
 			for _, c := range calls {
-				c.Add(ln)
+				if ok {
+					c.apply(rec)
+				}
 				c.ended = c.ended || c.seen && ended
 			}
 		}
@@ -1248,12 +1265,14 @@ func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHol
 				p.Answer = planAnswerHead(a.Text)
 			case a.Text != "":
 				p.Answer = planAnswerHead(a.Text)
-			case open(p.QID):
+			case holdable && open(p.QID):
 				withheld = true
 				if hold < 0 || t.Idx < hold {
 					hold = t.Idx
 				}
 				continue
+			case p.QID == hook.Call && hook.Text != "" && open(p.QID):
+				p.Plan = hook.Text
 			default:
 				p = bodilessPlanTrace(p.QID)
 			}
@@ -1537,8 +1556,31 @@ type PlanCall struct {
 }
 
 func (c *PlanCall) Add(ln []byte) {
+	if rec, ok := parsePlanRecord(ln); ok {
+		c.apply(rec)
+	}
+}
+
+// planRecord is what one transcript line says to a PlanCall. It is apart from apply so that a caller
+// following several calls parses the line once.
+type planRecord struct {
+	prompt bool      // a record something typed into the composer could have written
+	before time.Time // the upper end of the record's timestamp, zero without a readable one
+	blocks []planBlock
+	typ    string
+}
+
+type planBlock struct {
+	Type      string `json:"type"`
+	Name      string `json:"name"`
+	ID        string `json:"id"`
+	ToolUseID string `json:"tool_use_id"`
+}
+
+// parsePlanRecord reads ln for a PlanCall, ok=false when it has nothing to say to one.
+func parsePlanRecord(ln []byte) (planRecord, bool) {
 	if !bytes.Contains(ln, []byte(`"user"`)) && !bytes.Contains(ln, []byte(`"ExitPlanMode"`)) {
-		return
+		return planRecord{}, false
 	}
 	var ev struct {
 		Type        string          `json:"type"`
@@ -1549,41 +1591,48 @@ func (c *PlanCall) Add(ln []byte) {
 		} `json:"message"`
 	}
 	if json.Unmarshal(ln, &ev) != nil || ev.IsSidechain || len(ev.Message.Content) == 0 {
-		return
+		return planRecord{}, false
 	}
+	rec := planRecord{typ: ev.Type}
 	// A prompt is what something typed into the composer could have written. A record claude writes
 	// itself (isMeta, a task notification) can land while the dialog is up and proves nothing: it
 	// neither closes the call nor stands for a prompt that could have replaced the hook's.
-	if ev.Type == "user" && promptShapedUserLine(ln) {
-		c.noteProgress(ev.Timestamp)
+	rec.prompt = ev.Type == "user" && promptShapedUserLine(ln)
+	if json.Unmarshal(ev.Message.Content, &rec.blocks) != nil {
+		rec.blocks = nil // a prompt's content is a plain string
+	}
+	// Only a prompt or a plan call reads the time, and most lines are neither.
+	if rec.prompt || slices.ContainsFunc(rec.blocks, rec.isPlanCall) {
+		var stamp string
+		_ = json.Unmarshal(ev.Timestamp, &stamp)
+		_, rec.before = transcriptTimeWindow(stamp)
+	}
+	return rec, true
+}
+
+func (r planRecord) isPlanCall(b planBlock) bool {
+	return r.typ == "assistant" && b.Type == "tool_use" && b.Name == "ExitPlanMode"
+}
+
+func (c *PlanCall) apply(rec planRecord) {
+	if rec.prompt {
+		c.noteProgress(rec.before)
 		c.Closed = c.Closed || c.seen
 	}
-	var blocks []struct {
-		Type      string `json:"type"`
-		Name      string `json:"name"`
-		ID        string `json:"id"`
-		ToolUseID string `json:"tool_use_id"`
-	}
-	if json.Unmarshal(ev.Message.Content, &blocks) != nil {
-		return
-	}
-	for _, b := range blocks {
+	for _, b := range rec.blocks {
 		switch {
-		case ev.Type == "assistant" && b.Type == "tool_use" && b.Name == "ExitPlanMode":
+		case rec.isPlanCall(b):
 			c.Latest = b.ID
 			c.Closed = c.Closed || c.seen && b.ID != c.ID
 			c.seen = c.seen || b.ID == c.ID
-			c.noteProgress(ev.Timestamp)
-		case ev.Type == "user" && b.Type == "tool_result":
+			c.noteProgress(rec.before)
+		case rec.typ == "user" && b.Type == "tool_result":
 			c.Closed = c.Closed || b.ToolUseID == c.ID
 		}
 	}
 }
 
-func (c *PlanCall) noteProgress(raw json.RawMessage) {
-	var stamp string
-	_ = json.Unmarshal(raw, &stamp)
-	_, before := transcriptTimeWindow(stamp)
+func (c *PlanCall) noteProgress(before time.Time) {
 	c.untimedProgress = c.untimedProgress || before.IsZero()
 	if before.After(c.progressBefore) {
 		c.progressBefore = before

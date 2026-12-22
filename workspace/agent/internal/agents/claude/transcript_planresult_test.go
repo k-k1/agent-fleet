@@ -106,7 +106,7 @@ func TestSettleBodilessPlans(t *testing.T) {
 	settleAs := func(all []string, lo, hi int, alive bool) ([]transcript.Turn, int) {
 		lines := keep(all)
 		turns := CollectTurnsHiding(lines, lo, hi, nil)
-		return SettleBodilessPlans(turns, lines, hi, alive)
+		return SettleBodilessPlans(turns, lines, hi, alive, HookPlan{})
 	}
 	settle := func(all []string, lo, hi int) ([]transcript.Turn, int) {
 		return settleAs(all, lo, hi, true)
@@ -191,12 +191,59 @@ func TestSettleBodilessPlans(t *testing.T) {
 			t.Errorf("part = %+v, hold = %d", p, hold)
 		}
 	})
+	// Where no result can be waited for, the hook's record stands in for the body the transcript
+	// lacks, and the block keeps the id a later result is matched by.
+	t.Run("the hook's text where the call cannot be held", func(t *testing.T) {
+		hook := HookPlan{Call: "p1", Text: "# Hook"}
+		lines := keep([]string{prompt, planResultCall})
+		settleHook := func(canHold bool, h HookPlan) ([]transcript.Turn, int) {
+			return SettleBodilessPlans(CollectTurnsHiding(lines, 0, 2, nil), lines, 2, canHold, h)
+		}
+		turns, hold := settleHook(false, hook)
+		p := planPartOf(t, turns)
+		if p.Plan != "# Hook" || p.QID != "p1" || p.Answer != "" || partsOf(turns, "tool") != 0 || hold != -1 {
+			t.Errorf("turns = %+v, hold = %d, want an undecided block with the hook's text", turns, hold)
+		}
+		for name, h := range map[string]HookPlan{"another call": {Call: "p2", Text: "# Hook"}, "no text": {Call: "p1"}, "no record": {}} {
+			turns, _ := settleHook(false, h)
+			if partsOf(turns, "plan") != 0 || partsOf(turns, "tool") != 1 {
+				t.Errorf("%s: turns = %+v, want the tool line", name, turns)
+			}
+		}
+		// A page that can hold the cursor waits for the result instead: the pending card shows the text.
+		turns, hold = settleHook(true, hook)
+		if partsOf(turns, "plan")+partsOf(turns, "tool") != 0 || hold != 1 {
+			t.Errorf("turns = %+v, hold = %d, want the call held", turns, hold)
+		}
+		// Nor does a record that outlived its dialog bring back a call the conversation went on past:
+		// a block here would be taken for the pending one and stripped.
+		// Held or not, and whether a later prompt or the turn's end closed it.
+		apiError := `{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: 529"}]}}`
+		for name, end := range map[string]string{"a later prompt": next, "an ended turn": apiError} {
+			for _, canHold := range []bool{true, false} {
+				closed := keep([]string{prompt, planResultCall, end})
+				turns, hold := SettleBodilessPlans(CollectTurnsHiding(closed, 0, 3, nil), closed, 3, canHold, hook)
+				if partsOf(turns, "plan") != 0 || partsOf(turns, "tool") != 1 || hold != -1 {
+					t.Errorf("%s, canHold=%v: turns = %+v, hold = %d, want the tool line", name, canHold, turns, hold)
+				}
+			}
+		}
+	})
+	t.Run("every open call is followed in the same read", func(t *testing.T) {
+		calls := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p1","name":"ExitPlanMode","input":{}}]}}`
+		second := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p2","name":"ExitPlanMode","input":{}}]}}`
+		turns, hold := settle([]string{prompt, calls, second}, 0, 3)
+		// The second call closed the first: a tool line. The second is open and held.
+		if hold != 2 || partsOf(turns, "tool") != 1 || partsOf(turns, "plan") != 0 {
+			t.Errorf("turns = %+v, hold = %d", turns, hold)
+		}
+	})
 	t.Run("nothing to settle reads nothing", func(t *testing.T) {
 		withPlan := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p9","name":"ExitPlanMode","input":{"plan":"# Own"}}]}}`
 		lines := keep([]string{prompt, withPlan})
 		turns := CollectTurnsHiding(lines, 0, 2, nil)
 		// Lines that are not even JSON would fail any read of them.
-		got, hold := SettleBodilessPlans(turns, [][]byte{[]byte("not json")}, 2, true)
+		got, hold := SettleBodilessPlans(turns, [][]byte{[]byte("not json")}, 2, true, HookPlan{})
 		if hold != -1 || planPartOf(t, got).Plan != "# Own" {
 			t.Errorf("got %+v, hold = %d", got, hold)
 		}

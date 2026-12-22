@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // Records of a plan call claude wrote with no plan text (#6520).
@@ -22,8 +24,11 @@ const (
 )
 
 type bodilessPlanFixture struct {
+	sid   string
 	write func(lines ...string)
 	poll  func(query string) (turns []map[string]any, cursor int)
+	// pendingPlan is the plan card of the last poll, "" without one.
+	pendingPlan func() string
 }
 
 // newBodilessPlanFixture is a claude session whose transcript the test writes line by line, polled
@@ -41,8 +46,11 @@ func newBodilessPlanFixture(t *testing.T, alive bool) bodilessPlanFixture {
 	session.WriteMeta(session.Meta{Name: name, Dir: dir, Kind: session.KindClaude})
 	sid := session.UUID(dir, name)
 	jsonl := filepath.Join(home, ".claude", "projects", "p", sid+".jsonl")
+	lastPending := ""
 	return bodilessPlanFixture{
-		write: func(lines ...string) { writeFile(t, jsonl, strings.Join(lines, "\n")+"\n") },
+		sid:         sid,
+		pendingPlan: func() string { return lastPending },
+		write:       func(lines ...string) { writeFile(t, jsonl, strings.Join(lines, "\n")+"\n") },
 		poll: func(query string) ([]map[string]any, int) {
 			t.Helper()
 			req := httptest.NewRequest(http.MethodGet, "/sessions/"+name+"/messages?"+query, nil)
@@ -56,6 +64,7 @@ func newBodilessPlanFixture(t *testing.T, alive bool) bodilessPlanFixture {
 				Messages []map[string]any `json:"messages"`
 				Cursor   int              `json:"cursor"`
 				Alive    bool             `json:"alive"`
+				Plan     string           `json:"pendingPlan"`
 			}
 			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 				t.Fatal(err)
@@ -63,6 +72,7 @@ func newBodilessPlanFixture(t *testing.T, alive bool) bodilessPlanFixture {
 			if out.Alive != alive {
 				t.Fatalf("alive = %v, want %v: the fixture does not say what the test thinks", out.Alive, alive)
 			}
+			lastPending = out.Plan
 			return out.Messages, out.Cursor
 		},
 	}
@@ -212,5 +222,82 @@ func TestMessagesAbandonedBodilessPlanShowsTheToolLine(t *testing.T) {
 	turns, cursor := f.poll("since=0")
 	if bodilessPartOf(turns, "plan") != nil || bodilessPartOf(turns, "tool") == nil || cursor != 3 {
 		t.Errorf("turns = %v, cursor = %d, want the ExitPlanMode tool line and the cursor at the end", turns, cursor)
+	}
+}
+
+// The same Markdown presented twice, the newer call not on file yet: the card that can be answered
+// stays. The record names the call, so the older, rejected one is not taken for it.
+func TestMessagesKeepsAPendingPlanBesideAnOlderAnsweredOne(t *testing.T) {
+	f := newBodilessPlanFixture(t, true)
+	const (
+		older    = `{"type":"assistant","timestamp":"2026-12-20T10:00:05Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"old","name":"ExitPlanMode","input":{"plan":"# Same"}}]}}`
+		rejected = `{"type":"user","timestamp":"2026-12-20T10:00:30Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"old","is_error":true,"content":"[Request interrupted by user for tool use]"}]}}`
+	)
+	f.write(bodilessPrompt, older, rejected)
+	status.WritePendingPlanCall(f.sid, "# Same", "new")
+	turns, cursor := f.poll("")
+	if f.pendingPlan() != "# Same" || bodilessPartOf(turns, "plan") == nil || cursor != 3 {
+		t.Fatalf("pending = %q, turns = %+v, cursor = %d, want the card and the older plan", f.pendingPlan(), turns, cursor)
+	}
+}
+
+// Where the cursor cannot stay, an open call with no plan text is a block with the hook's text, not a
+// tool line: only a block with the call's id takes the verdict that arrives later.
+func TestMessagesBackwardPageKeepsTheCardOfAnOpenBodilessPlan(t *testing.T) {
+	f := newBodilessPlanFixture(t, true)
+	lines := []string{bodilessPrompt, bodilessCall}
+	for range 60 {
+		lines = append(lines, bodilessLater)
+	}
+	f.write(lines...)
+	status.WritePendingPlanCall(f.sid, "# Hook", "p1")
+
+	turns, _ := f.poll("before=2")
+	if p := bodilessPartOf(turns, "plan"); p == nil || p["plan"] != "# Hook" || p["qid"] != "p1" || p["answer"] != nil {
+		t.Fatalf("turns = %+v, want the undecided card left in the page", turns)
+	}
+	if f.pendingPlan() != "# Hook" {
+		t.Errorf("pending = %q", f.pendingPlan())
+	}
+}
+
+// A stopped session keeps the tool line where it is, pending record or not. A block filled there
+// would be stripped for the pending card, and the next read would put it after the line that
+// followed it.
+func TestMessagesStoppedSessionKeepsTheToolLineInPlaceWithAPendingPlan(t *testing.T) {
+	f := newBodilessPlanFixture(t, false)
+	f.write(bodilessPrompt, bodilessCall, bodilessLater)
+	status.WritePendingPlanCall(f.sid, "# Hook", "p1")
+	turns, cursor := f.poll("")
+	idx := turnIdxs(turns)
+	if f.pendingPlan() != "# Hook" || bodilessPartOf(turns, "plan") != nil || len(idx) != 3 || idx[1] != 1 || cursor != 3 {
+		t.Fatalf("pending = %q, turns = %+v, cursor = %d, want all three lines in place", f.pendingPlan(), turns, cursor)
+	}
+}
+
+// A fork that has no conversation of its own yet shows its source's, under a cursor that is not a
+// line number: an open call there is the tool line, and nothing is held. The reload onto the fork's
+// own file replaces it.
+func TestMessagesForkPreviewShowsTheToolLineOfAnOpenBodilessPlan(t *testing.T) {
+	f := newBodilessPlanFixture(t, true)
+	meta, ok := session.ReadMeta("plan_body_sess")
+	if !ok {
+		t.Fatal("no meta")
+	}
+	meta.ForkFrom = "00000000-0000-4000-8000-00000000f04c"
+	session.WriteMeta(meta)
+	writeFile(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p", meta.ForkFrom+".jsonl"),
+		bodilessPrompt+"\n"+bodilessCall+"\n")
+
+	turns, cursor := f.poll("")
+	if bodilessPartOf(turns, "plan") != nil || bodilessPartOf(turns, "tool") == nil || cursor != forkPreviewCursor {
+		t.Fatalf("turns = %+v, cursor = %d, want the tool line under the preview's cursor", turns, cursor)
+	}
+
+	// The preview is sent once: a card the pending record would double stays in it, or it is gone.
+	status.WritePendingPlanCall(f.sid, "# Hook", "p1")
+	turns, cursor = f.poll("")
+	if p := bodilessPartOf(turns, "plan"); p == nil || p["plan"] != "# Hook" || cursor != forkPreviewCursor {
+		t.Fatalf("turns = %+v, cursor = %d, want the card left in the preview", turns, cursor)
 	}
 }
