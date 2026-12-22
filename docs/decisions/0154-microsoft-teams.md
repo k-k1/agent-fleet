@@ -32,8 +32,8 @@ What Microsoft Graph `v1.0` offers for channel threads (Microsoft's documentatio
   (`ChannelMessage.Send.Group`). Posting as the member needs the delegated permission above.
 - Replies come in pages of at most 50.
 - Message search covers the signed-in person's chats as well as channels, and documents no filter for
-  channels. Microsoft's pages disagree on its permission: the search overview lists
-  `ChannelMessage.Read.All` beside `Chat.Read`, the API page does not list it.
+  channels. Microsoft's pages disagree on its permission. Graph's own refusal names them (seen on a real
+  tenant 2026-12-23): `Chat.Read` or `Chat.ReadWrite`, and `ChannelMessage.Read.All`.
 - Entra does not revoke a refresh token when it is used, and gives one only for `offline_access`. A
   web app needs its own credential, a client secret or a certificate, to redeem a code and to refresh.
 
@@ -62,9 +62,9 @@ asks the Agent process, which holds the grant and calls Graph. The model does th
 
 ### 2. Channel threads only
 
-The first version reads and writes channel messages on Microsoft's global cloud. It never requests a
-`Chat.*` or `ChatMessage.*` permission, so direct messages and group chats stay out of its reach
-whatever a session asks for.
+The first version reads and writes channel messages on Microsoft's global cloud. No tool returns
+the content of a direct message or group chat. A `Chat.*` or `ChatMessage.*` permission is not requested,
+with one exception that the tenant chooses: `Chat.Read` for the search below.
 
 | Tool | Graph `v1.0` call |
 |---|---|
@@ -91,8 +91,13 @@ whatever a session asks for.
   person's chats, so the Agent passes on a hit only when it names a channel, reads the message from that
   channel, and takes no text from the hit itself. Hits in chats are counted, not shown. A reply whose
   parent the hit does not name cannot be read by its id; it is listed with its place, time and link.
-  Whether `ChannelMessage.Read.All` is enough has to be seen on a real tenant. If it is not, the tool
-  goes: `Chat.Read` is not requested for it.
+- **The search is a setting of the tenant, off by default**, because it needs `Chat.Read`. That permission is
+  delegated: it covers the chats the member takes part in and no others. Off means that it is not requested, the
+  tool is not listed and the Agent refuses the search, also for a grant that still carries the permission. On,
+  the Agent's tools keep to channels, but the token itself can read the member's chats, and a program in the
+  workspace that takes it could too; the administrator's guide says so. Reading every channel in turn instead
+  needs no such permission and was rejected: members see a hundred channels and more, and each would cost
+  requests on every search.
 
 ### 3. The tenant registers a dedicated Entra app, and chooses whether it can post
 
@@ -162,10 +167,12 @@ commonly after 60 to 90 minutes, or until Graph refuses it.
   300 s. When codex's limit passes, it cancels the call by its id, which closes the card. agy, copilot, muse and
   the other kinds are not measured. A CLI that stops waiting without cancelling leaves the card open, and the
   member can still approve it until its time ends.
-- **What is shown is what is sent.** The card shows the text as inert text, with hidden and direction-changing
-  characters made visible. It is sent as that text, without mentions or attachments: as escaped
-  HTML, because Teams joins the lines of a message sent as `text` (seen 2026-12-23). Only line breaks, spaces and
-  links on the web addresses in it are added.
+- **What is shown is what is sent.** The caller writes Markdown. The Agent makes HTML of it, with a fixed small set
+  of tags: headings, emphasis, lists, links, quotes, code and tables. That HTML is what the card draws and what is
+  sent; Teams joins the lines of a message sent as `text` (seen 2026-12-23). HTML in the text is escaped, so there
+  are no mentions, pictures or attachments. The card marks hidden and direction-changing characters, shows where a
+  link leads, and shows the source of any tag it does not know. A link whose words are another web address is sent
+  with its real address beside it, because a scheduled post has no card.
 
 ### 6. The audit names the act, not the text
 

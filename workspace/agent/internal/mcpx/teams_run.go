@@ -56,16 +56,19 @@ func teamsServer() mcpserve.Server {
 	return mcpserve.Server{
 		Name:         "agent-fleet-teams",
 		Instructions: teamsInstructions,
-		Tools:        append(append(teamsTools(), teamsPostTools(false)...), teamsNothingTool()),
+		Tools:        append(append(teamsTools(), teamsPostTools(false)...), teamsMentionsTool(), teamsNothingTool()),
 		Offered: func(ctx context.Context) []map[string]any {
-			post, run := teamsPostOffered(ctx)
-			switch {
-			case run:
-				return append(append(teamsTools(), teamsPostTools(true)...), teamsNothingTool())
-			case post:
-				return append(teamsTools(), teamsPostTools(false)...)
+			tools, may := teamsTools(), teamsMay(ctx)
+			if may.Mentions {
+				tools = append(tools, teamsMentionsTool())
 			}
-			return teamsTools()
+			if may.Post {
+				tools = append(tools, teamsPostTools(may.Run)...)
+			}
+			if may.Post && may.Run {
+				tools = append(tools, teamsNothingTool())
+			}
+			return tools
 		},
 		Timeout:    teamsPostTimeout,
 		Concurrent: true,
@@ -75,6 +78,10 @@ func teamsServer() mcpserve.Server {
 
 func teamsStr(desc string) map[string]any {
 	return map[string]any{"type": "string", "description": desc}
+}
+
+func teamsInt(desc string, max int) map[string]any {
+	return map[string]any{"type": "integer", "minimum": 1, "maximum": max, "description": desc}
 }
 
 func teamsTool(name, desc string, readOnly bool, props map[string]any, required ...string) map[string]any {
@@ -91,9 +98,6 @@ func teamsTool(name, desc string, readOnly bool, props map[string]any, required 
 
 func teamsTools() []map[string]any {
 	str := teamsStr
-	integer := func(desc string, max int) map[string]any {
-		return map[string]any{"type": "integer", "minimum": 1, "maximum": max, "description": desc}
-	}
 	tool := func(name, desc string, props map[string]any, required ...string) map[string]any {
 		return teamsTool(name, desc, true, props, required...)
 	}
@@ -105,7 +109,7 @@ func teamsTools() []map[string]any {
 			map[string]any{
 				"team":    str("The team's id, from list_teams."),
 				"channel": str("The channel's id, from list_channels."),
-				"limit":   integer("At most this many posts. Default 20.", 200),
+				"limit":   teamsInt("At most this many posts. Default 20.", 200),
 			}, "team", "channel"),
 		tool("get_thread", "Read a whole channel thread: the first post and its replies in order of time. Give the link of any message in it (\"Copy link\" in Teams), or the three ids. "+
 			"The answer's complete field says whether every reply is in it, and end whether it reaches the end of the thread.",
@@ -116,14 +120,18 @@ func teamsTools() []map[string]any {
 				"message": str("Instead of link: the id of the thread's first post, from list_messages."),
 				"after":   str("To read on: nextAfter of the previous answer."),
 			}),
-		tool("search_mentions", "Find channel messages that mention the member, in every channel the member can see. Chats are left out. "+
-			"direct is true when the member was named, not a team, channel or tag. To see whether a message was answered, read its thread with get_thread and its link.",
-			map[string]any{
-				"since": str("Only messages sent on this day or later, as YYYY-MM-DD, in the workspace's time zone."),
-				"limit": integer("At most this many messages. Default 10.", 25),
-				"after": str("When the answer says more: its nextAfter, with the same since."),
-			}),
 	}
+}
+
+// teamsMentionsTool is offered only while the tenant allows the search and the sign-in covers it.
+func teamsMentionsTool() map[string]any {
+	return teamsTool("search_mentions", "Find channel messages that mention the member, in every channel the member can see. Chats are left out. "+
+		"direct is true when the member was named, not a team, channel or tag. To see whether a message was answered, read its thread with get_thread and its link.", true,
+		map[string]any{
+			"since": teamsStr("Only messages sent on this day or later, as YYYY-MM-DD, in the workspace's time zone."),
+			"limit": teamsInt("At most this many messages. Default 10.", 25),
+			"after": teamsStr("When the answer says more: its nextAfter, with the same since."),
+		})
 }
 
 // teamsNothingTool lets a scheduled run say that it left out the post on purpose; a run that ends
@@ -141,7 +149,7 @@ func teamsPostTools(run bool) []map[string]any {
 		post = "This scheduled run posts without a confirmation, only where and as often as the member permitted: the text is out as soon as you call this."
 		reply = post
 	}
-	text := teamsStr("The message, as plain text. Line breaks are kept and web addresses become links. No Markdown or other markup, mentions or attachments.")
+	text := teamsStr("The message, in Markdown: headings, bold, italic, strikethrough, lists, links, quotes, code and tables. Line breaks are kept, and web addresses become links. HTML is shown as text. No mentions, pictures or attachments.")
 	return []map[string]any{
 		teamsTool(teamsx.ToolPost, "Start a new thread in a channel, as the member. "+post, false,
 			map[string]any{
@@ -161,18 +169,22 @@ func teamsPostTools(run bool) []map[string]any {
 	}
 }
 
-func teamsPostOffered(ctx context.Context) (post, run bool) {
+// teamsOffer is what the Agent allows besides reading, now.
+type teamsOffer struct {
+	Post     bool `json:"post"`
+	Run      bool `json:"run"`
+	Mentions bool `json:"mentions"`
+}
+
+func teamsMay(ctx context.Context) teamsOffer {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	b, err := askTeams(ctx, http.MethodGet, "/connections/teams/tools", nil)
-	var out struct {
-		Post bool `json:"post"`
-		Run  bool `json:"run"`
-	}
+	var out teamsOffer
 	if err != nil || json.Unmarshal([]byte(b), &out) != nil {
-		return false, false
+		return teamsOffer{}
 	}
-	return out.Post, out.Post && out.Run
+	return out
 }
 
 var teamsPaths = map[string]string{

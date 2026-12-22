@@ -132,3 +132,54 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+/* A Teams post as it will look. */
+.teams-post-body {
+  max-height: min(320px, 45vh);
+  white-space: normal;
+  font-size: var(--fs-13);
+}
+.teams-post-body :is(p, ul, ol, pre, blockquote, table, h1, h2, h3) {
+  margin: 0;
+}
+.teams-post-body :is(ul, ol) {
+  padding-left: 1.6em;
+}
+.teams-post-body h1 {
+  font-size: 1.35em;
+}
+.teams-post-body h2 {
+  font-size: 1.2em;
+}
+.teams-post-body h3 {
+  font-size: 1.05em;
+}
+.teams-post-body :is(pre, code) {
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  border-radius: 4px;
+}
+.teams-post-body code {
+  padding: 0 3px;
+}
+.teams-post-body pre {
+  padding: 6px 8px;
+  white-space: pre-wrap;
+}
+.teams-post-body blockquote {
+  padding-left: 10px;
+  border-left: 3px solid var(--muted);
+}
+.teams-post-body table {
+  border-collapse: collapse;
+}
+.teams-post-body :is(th, td) {
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
+  text-align: left;
+}
+.teams-post-link {
+  text-decoration: underline;
+}
+.teams-post-href {
+  color: var(--muted);
+}

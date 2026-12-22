@@ -176,15 +176,18 @@ func cardText(content string) string {
 
 var webAddress = regexp.MustCompile("https?://[!#-;=?-_a-z{|}~]+")
 
-// postHTML is plain text as the HTML that shows it unchanged. Teams joins the lines of a message sent
-// as text. Everything is escaped, so nothing becomes a mention or markup the member did not see on the
-// card; a web address becomes a link to exactly what it reads.
-func postHTML(text string) string {
+// linkedHTML is plain text as the HTML that shows it unchanged, with each web address a link to exactly
+// what it reads. more says that something follows the text directly, which may belong to an address at
+// its end.
+func linkedHTML(text string, more bool) string {
 	var b strings.Builder
 	at := 0
 	for _, m := range webAddress.FindAllStringIndex(text, -1) {
 		// The address may go on in characters it should have escaped, or a sentence may follow without
 		// a space. A link cut short would lead somewhere else, so there is none.
+		if more && m[1] == len(text) {
+			continue
+		}
 		if next, _ := utf8.DecodeRuneInString(text[m[1]:]); m[1] < len(text) && next >= utf8.RuneSelf && !unicode.IsPunct(next) && !unicode.IsSpace(next) {
 			continue
 		}

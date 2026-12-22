@@ -50,7 +50,7 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 		return resp.Result.Content[0].Text
 	}
 
-	for _, tool := range teamsTools() {
+	for _, tool := range append(teamsTools(), teamsMentionsTool()) {
 		if teamsPaths[tool["name"].(string)] == "" {
 			t.Errorf("%v has no route", tool["name"])
 		}
@@ -88,6 +88,10 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	answer = `{"post":true,"run":true}`
 	if got := names(); got != "post_message reply_to_thread nothing_to_post" {
 		t.Errorf("a scheduled run is offered %q", got)
+	}
+	answer = `{"post":false,"mentions":true}`
+	if got := names(); got != "search_mentions" {
+		t.Errorf("with the search alone %q", got)
 	}
 	asked = nil
 	call("nothing_to_post", `{}`)

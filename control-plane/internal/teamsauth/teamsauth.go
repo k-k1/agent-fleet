@@ -36,10 +36,14 @@ var httpClient = redirectpolicy.Client(20 * time.Second)
 // domain name would leave which directory signs in, and which issuer to expect, undecided.
 var directoryIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ReadScopes never include a Chat.* permission (ADR 0154 decision 2).
+// ReadScopes are always asked for. They reach channels only, never a chat (ADR 0154 decision 2).
 var ReadScopes = []string{"Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All"}
 
 const PostScope = "ChannelMessage.Send"
+
+// MentionsScope lets the app read the member's own chats. Microsoft refuses a search of messages
+// without it, also when only channels are wanted, so it is asked for only where the tenant chose that.
+const MentionsScope = "Chat.Read"
 
 // ValidDirectoryID reports whether id is a directory's GUID in lower case.
 func ValidDirectoryID(id string) bool { return directoryIDRe.MatchString(id) }
@@ -47,7 +51,7 @@ func ValidDirectoryID(id string) bool { return directoryIDRe.MatchString(id) }
 // App is a tenant's Entra app, secret unsealed.
 type App struct {
 	ClientID, Secret, DirectoryID string
-	Post                          bool
+	Post, Mentions                bool
 }
 
 func (a App) Endpoint(path string) string {
@@ -58,6 +62,9 @@ func (a App) Scopes() string {
 	names := append([]string{}, ReadScopes...)
 	if a.Post {
 		names = append(names, PostScope)
+	}
+	if a.Mentions {
+		names = append(names, MentionsScope)
 	}
 	out := "openid profile offline_access"
 	for _, n := range names {

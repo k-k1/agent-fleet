@@ -21,6 +21,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,11 +48,9 @@ func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App,
 	if err != nil {
 		return teamsauth.App{}, false, err
 	}
-	post := false
-	for _, g := range parseScopeGroups(gitOAuthTeams, row.ScopeGroups) {
-		post = post || g == scopeGroupTeamsPost
-	}
-	return teamsauth.App{ClientID: row.ClientID, Secret: secret, DirectoryID: row.DirectoryID, Post: post}, true, nil
+	groups := parseScopeGroups(gitOAuthTeams, row.ScopeGroups)
+	return teamsauth.App{ClientID: row.ClientID, Secret: secret, DirectoryID: row.DirectoryID,
+		Post: slices.Contains(groups, scopeGroupTeamsPost), Mentions: slices.Contains(groups, scopeGroupTeamsMentions)}, true, nil
 }
 
 func (c config) auditTeamsOAuth(ctx context.Context, st store.MCPClientOAuthState, event, reason string) {
@@ -353,9 +352,11 @@ type teamsAppOut struct {
 	DirectoryID string `json:"directoryId"`
 	// Post says the tenant allows posting now, whatever an older grant includes.
 	Post bool `json:"post"`
+	// Mentions says the same of the search for mentions.
+	Mentions bool `json:"mentions,omitempty"`
 }
 
-// teamsAppState (GET /internal/teams/app) is what the Agent checks before it posts.
+// teamsAppState (GET /internal/teams/app) is what the Agent checks before it posts or searches.
 func (a gitOAuthBridgeAPI) teamsAppState(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	w.Header().Set("Cache-Control", "no-store")
 	app, ok, err := a.mgr.teamsApp(r.Context(), mv.TenantID)
@@ -367,7 +368,7 @@ func (a gitOAuthBridgeAPI) teamsAppState(w http.ResponseWriter, r *http.Request,
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "not_configured", "this tenant no longer has a Microsoft Teams app"})
 		return
 	}
-	writeJSON(w, http.StatusOK, teamsAppOut{ClientID: app.ClientID, DirectoryID: app.DirectoryID, Post: app.Post})
+	writeJSON(w, http.StatusOK, teamsAppOut{ClientID: app.ClientID, DirectoryID: app.DirectoryID, Post: app.Post, Mentions: app.Mentions})
 }
 
 // teamsToken (POST /internal/teams/oauth/token) runs the code exchange or a renewal with the app

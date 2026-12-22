@@ -27,7 +27,9 @@ type HeldPost struct {
 	RootText    string `json:"rootText,omitempty"`
 	Account     string `json:"account"`
 	Subject     string `json:"subject,omitempty"`
-	Text        string `json:"text"`
+	// Text is the Markdown the caller wrote, and HTML what it becomes: exactly what is sent.
+	Text string `json:"text"`
+	HTML string `json:"html,omitempty"`
 }
 
 func (p *HeldPost) size() int {
@@ -35,7 +37,7 @@ func (p *HeldPost) size() int {
 		return 0
 	}
 	return elicitItemCost + len(p.TeamID) + len(p.ChannelID) + len(p.RootID) + len(p.Team) + len(p.Channel) +
-		len(p.RootFrom) + len(p.RootSubject) + len(p.RootText) + len(p.Account) + len(p.Subject) + len(p.Text)
+		len(p.RootFrom) + len(p.RootSubject) + len(p.RootText) + len(p.Account) + len(p.Subject) + len(p.Text) + len(p.HTML)
 }
 
 // place is the destination alone, which is all the audit may see.

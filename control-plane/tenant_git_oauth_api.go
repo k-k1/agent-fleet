@@ -39,6 +39,7 @@ func gitOAuthScopeLists(provider string) []gitOAuthScopeList {
 		return []gitOAuthScopeList{
 			{Group: "base", Classic: teamsauth.ReadScopes},
 			{Group: scopeGroupTeamsPost, Classic: []string{teamsauth.PostScope}},
+			{Group: scopeGroupTeamsMentions, Classic: []string{teamsauth.MentionsScope}},
 		}
 	}
 	if provider != gitOAuthJira {

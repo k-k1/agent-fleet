@@ -30,6 +30,8 @@ const (
 	// pendingTTL is how long a sign-in waits for the member's confirmation.
 	pendingTTL = time.Hour
 	postScope  = "ChannelMessage.Send"
+	// searchScope is what Microsoft requires for a search of messages, besides the one for channels.
+	searchScope = "Chat.Read"
 	// ConfirmMaxRequest bounds the confirmation's body.
 	ConfirmMaxRequest = 1024
 )
@@ -285,7 +287,7 @@ func StatusOf(s *secrets.Data) Status {
 	var st Status
 	if g := s.Teams; g != nil {
 		st = Status{Connected: true, SignInAgain: g.SignInAgain, Account: accountOf(g),
-			CanPost: canPost(g.Scope), ConnectedAt: g.ConnectedAt}
+			CanPost: hasScope(g.Scope, postScope), ConnectedAt: g.ConnectedAt}
 	}
 	if p := livePending(s); p != nil {
 		st.Pending = &Pending{p.SignInID, *accountOf(p)}
@@ -331,9 +333,9 @@ func DropExpiredPending(s *secrets.Data) {
 	}
 }
 
-// canPost reads the scopes Entra answered with, which it spells with or without Graph's URL.
-func canPost(scope string) bool {
-	return slices.ContainsFunc(strings.Fields(scope), func(s string) bool {
-		return strings.EqualFold(s[strings.LastIndexByte(s, '/')+1:], postScope)
+// hasScope looks in the scopes Entra answered with, which it spells with or without Graph's URL.
+func hasScope(granted, name string) bool {
+	return slices.ContainsFunc(strings.Fields(granted), func(s string) bool {
+		return strings.EqualFold(s[strings.LastIndexByte(s, '/')+1:], name)
 	})
 }
