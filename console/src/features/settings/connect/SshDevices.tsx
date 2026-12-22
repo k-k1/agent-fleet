@@ -4,6 +4,7 @@ import { isOk } from "../api.ts";
 import { listSshDevices, revokeSshDevice, type SshDevice } from "./connectApi.ts";
 import { fetchSshDevices, isNotServed, noteSshDevicesReply } from "./sshServed.ts";
 import { SshInstallHelper } from "./SshInstallHelper.tsx";
+import { SshWorkspaceState } from "./SshWorkspaceState.tsx";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
@@ -109,6 +110,7 @@ export function SshDevices() {
       <h3>{tr("tokens.ssh_title")}</h3>
       <p className="muted ds-note">{tr("tokens.ssh_intro")}</p>
       <p className="muted ds-note">{tr("tokens.ssh_devices_per_tenant")}</p>
+      <SshWorkspaceState />
       <SshInstallHelper />
       {error && <p role="alert">{error}</p>}
       {devices.length === 0 ? <p className="muted">{tr("tokens.ssh_empty")}</p> : (

@@ -23,7 +23,7 @@ Workspace SSH は制限付きのプレビュー機能です。このページは
 | `GET /ssh/hostkey` | ヘルパーの `trust` | 署名付きのリクエストヘッダー |
 | `GET /api/ssh/devices`、`DELETE /api/ssh/devices/{id}` | Console（SSH 接続用の端末） | Console のセッション |
 | `GET /api/ssh/helper` | Console（ヘルパーのインストール） | Console のセッション |
-| `GET /api/ssh/workspace`、`POST` と `DELETE /api/ssh/workspace/hold`、`POST /api/ssh/workspace/host-key` | まだありません。Console に画面がありません（[ワークスペースの状態](#ワークスペースの状態)） | Console のセッション |
+| `GET /api/ssh/workspace`、`POST` と `DELETE /api/ssh/workspace/hold`、`POST /api/ssh/workspace/host-key` | Console（SSH とワークスペース、[ワークスペースの状態](#ワークスペースの状態)） | Console のセッション |
 
 ストリームでは、ほかの資格情報は受け付けません。パーソナルアクセストークン、MCP トークン、Console の Cookie は使えません。
 
@@ -182,7 +182,8 @@ Control Plane 自身の拒否の本文は `{"error":"<code>"}` です。例外�
 - `DELETE /api/ssh/workspace/hold` は、保持を今すぐ終えます。接続は開いたままですが、約 20 秒以内に使用中とは数えられなくなります。あとから開いた接続も、更新するか次に起動するまで数えられません。繰り返してもエラーにはなりません。
 - `{"fingerprint":"SHA256:…"}` を付けた `POST /api/ssh/workspace/host-key` は、その指紋の保留中の鍵を承認します。その鍵が保留中でないとき（また変わった場合など）は `409 ssh_host_key_not_held`、本文が不正なら `400 bad_request` です。そのあと、端末ごとに `af-ssh-helper trust --replace <指紋>` でピンを置き換える必要があります。
 
+Console は、これを 設定 → 外部からのアクセス → Workspace SSH の「**SSH とワークスペース**」に、インストールの欄の上で表示し、20 秒ごとに読み直します。保持がどの状態にあるかを 1 文で示します。「今から 8 時間に更新」のボタンは `hold.renewable` が true の間だけ表示されます。「**自動停止を防ぐのをやめる**」は、保持が有効か、終わりの時刻がまだ先の間だけ表示され、押すと先に確認します。保留中の鍵は、2 つの指紋と「**新しい鍵を承認**」とともに表示されます。このボタンも先に確認し、押した時点で画面に出ていた指紋を送ります。それ以外のときは、記録された指紋と、その指紋を指定した `trust --replace` コマンドを表示します。
+
 ## 未実装
 
-- 保持の表示と、保留中のホストキーの承認には、Console の画面がまだありません（#6579）。上のリクエストはあります。
 - ポートフォワードと VS Code Remote - SSH はステージ 2 です。

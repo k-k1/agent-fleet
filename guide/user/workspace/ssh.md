@@ -69,7 +69,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
    af-ssh-helper trust https://af.example.com
    ```
 
-   and read the answer. `the Workspace has never started …`: start the workspace once and run it again. `the Workspace is still starting and its host key is being checked …`: the workspace has just started. If `trust` ended with exit code 3 after waiting, wait a minute and run it again. `… has changed and is held …`: ask your administrator ([Host key changed](ssh-devices.md#host-key-changed)). A network error: run it again.
+   and read the answer. `the Workspace has never started …`: start the workspace once and run it again. `the Workspace is still starting and its host key is being checked …`: the workspace has just started. If `trust` ended with exit code 3 after waiting, wait a minute and run it again. `… has changed and is held …`: check the new key and approve it in the Console ([Host key changed](ssh-devices.md#host-key-changed)). A network error: run it again.
 
    Pinning stores the workspace's key on your computer once, so that later connections can tell your workspace from an impostor. The helper takes that first key from Agent Fleet's HTTPS answer, so it is only as trustworthy as that connection. Once a key is pinned, `login` never changes it. Only `trust --replace` does.
 
@@ -140,7 +140,7 @@ The first tenant you signed in keeps the host name `af-workspace`; every other t
 
 `ssh` runs `af-ssh-helper connect` as its `ProxyCommand`. The helper signs a request with this device's key and opens a WebSocket over HTTPS to Agent Fleet, which carries the bytes to your workspace. Every new connection is checked again against your membership, the tenant switch and the tenant's network rule. A connection that cannot be checked is closed within 60 seconds.
 
-You can have up to 8 connections open at once from one device. One connection holds your workspace awake against idle auto-stop for at most 8 hours after the first connection since the workspace started. Keepalives and reconnects do not extend that, and afterwards the workspace stops like any idle workspace.
+You can have up to 8 connections open at once from one device. One connection holds your workspace awake against idle auto-stop for at most 8 hours after the first connection since the workspace started. Keepalives and reconnects do not extend that, and afterwards the workspace stops like any idle workspace. You can see the time, renew it or end it in the Console ([See and change how long SSH keeps the workspace awake](ssh-devices.md#see-and-change-how-long-ssh-keeps-the-workspace-awake)).
 
 ## Next
 

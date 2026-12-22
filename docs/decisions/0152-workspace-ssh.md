@@ -441,7 +441,7 @@ Where the build is narrower or stricter than the text above, the text above stay
 
 ## Addendum (2026-12-22) — the hold and the held host key have routes (#6579, first part)
 
-The Control Plane side of "Idle stop" and "Host key" as built. The Console does not call these routes yet; that is the next part.
+The Control Plane side of "Idle stop" and "Host key" as built. The Console's screen for them is the next addendum.
 
 - **Routes.** `GET /api/ssh/workspace` is the state, `POST /api/ssh/workspace/hold` renews the hold, `DELETE /api/ssh/workspace/hold` releases it and `POST /api/ssh/workspace/host-key` with `{"fingerprint":"SHA256:…"}` approves a held key. They sit behind the same gate, session and membership scope as `/api/ssh/devices`, never create or start a Workspace, and every action answers with the new state.
 - **An open stream follows the lease.** Before, a stream read the lease once, at admission, so a renewal would have reached new streams only. Now the re-check reads it with everything else, and the stream holds, stops holding or holds again to match. The replica that handled the action tells its own streams at once; the others' follow at their next re-check, about 20 seconds. The presence a stream registers ends at the lease it was made with, so a renewal registers a new one before the old one goes.
@@ -450,3 +450,10 @@ The Control Plane side of "Idle stop" and "Host key" as built. The Console does 
 - **"Held now" needs an open stream.** The lease alone says how long a stream may hold, and the streams live in the memory of one replica each. A holding stream therefore moves `ssh_workspace.hold_seen_until` forward at each re-check, by the 60 seconds a stream may go without one. The state is `active` while both that and the lease lie ahead, so it can lag the end of the last stream by up to a minute.
 - **Rotation is the approval of the key the Workspace already presents.** It makes no new key. The body names the fingerprint the member was shown, and the write is conditional on that exact key: one that changed again in between is a `409`, never approved unseen. Devices keep their pin until `af-ssh-helper trust --replace <fingerprint>`.
 - **Audit.** `ssh.hold.renew`, `ssh.hold.release` and `ssh.hostkey.approve` are written in the transaction of the change, so none takes effect without its record.
+
+## Addendum (2026-12-22) — the Console shows the hold and the held host key (#6579, second part)
+
+- **Where.** A block "SSH and your Workspace" in the Workspace SSH tab, above the install block. It is the member's own Workspace only; the administrator's idle-stop outlook still has no separate label for SSH.
+- **The hold.** One sentence tells five states apart: the Workspace admits no SSH, no connection since its start, held now, free to hold until a time, and over. Renewing needs no confirmation. Releasing asks first, because the Workspace may then stop and end its processes.
+- **The held key.** Both fingerprints are shown. The approval asks first, with the focus on Cancel, and sends the fingerprint that was on screen when the button was pressed, so a key that changes behind the open dialog is refused with `409`.
+- **Refresh.** The block reads the state again every 20 seconds, the re-check period of a stream. The answer of an action wins over a read that began before it.

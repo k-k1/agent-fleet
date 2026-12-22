@@ -60,7 +60,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | AWS プロファイル/SSM | AWS プロファイルとリモートログイン先 | [AWS SSO を使う](../user/integrations/aws-sso.ja.md)・[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md) |
 | Google Cloud | `af-gcloud-exec` がコマンドの実行に使う Google Cloud のプロファイル | [Google Cloud を使う](../user/integrations/gcloud.ja.md) |
 | MCP トークン・接続アプリ | 外部から自分のセッションを動かすためのトークン。エージェントメモリの設定と合わせれば、外部のエージェントから自分の Agent Fleet のメモリを使うためにも使う | [外部の Claude からワークスペースを動かす](../user/outside/external-claude.ja.md)・[リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md) |
-| Workspace SSH | `af-ssh-helper` のインストールコマンドと、それでサインインしたパソコン（端末）の一覧と失効。デプロイメントが Workspace SSH を提供していないときは表示されない | [SSH でワークスペースに接続する](../user/workspace/ssh.ja.md)・[SSH ヘルパーの更新と端末の管理](../user/workspace/ssh-devices.ja.md) |
+| Workspace SSH | `af-ssh-helper` のインストールコマンドと、それでサインインしたパソコン（端末）の一覧と失効、SSH がワークスペースの自動停止を防いでいるかどうかとその更新・終了、ホストキーと変わったときの承認。デプロイメントが Workspace SSH を提供していないときは表示されない | [SSH でワークスペースに接続する](../user/workspace/ssh.ja.md)・[SSH ヘルパーの更新と端末の管理](../user/workspace/ssh-devices.ja.md) |
 | エージェント使用量 | 自分のトークン消費（機能別・エージェント別・モデル別） | [料金と使用量を確かめる](../user/agents/usage.ja.md#トークン使用量の内訳) |
 | サブスク使用量 | 各サブスクリプション枠の残りの推移（エージェント別） | [使用量の上限の状況を見せ合う](../user/team/usage-limits.ja.md) |
 | クラウド費用 | デプロイメントのクラウド費用のうち自分の分 | [稼働時間とクラウド費用を見る](../user/workspace/cost.ja.md#クラウド費用を見る) |

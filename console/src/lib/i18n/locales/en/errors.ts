@@ -243,6 +243,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.conn_slack_token_invalid": "Slack rejected the token (check the bot / app-level token).",
   "err.conn_slack_app_token_required": "Receiving replies needs an app-level token (xapp-).",
   // MCP registry (docs/log/48)
+  "err.ssh_no_hold": "No SSH connection has been opened since the Workspace started, so there is nothing to renew. The first connection starts the time by itself.",
+  "err.ssh_host_key_not_held": "That host key is not waiting for approval any more: it was already approved, or the key changed again. Check the fingerprints shown now.",
   "err.mcp_not_found": "MCP server not found.",
   "err.mcp_read_only": "This server is not editable.",
   "err.mcp_not_toggleable": "A built-in server cannot be disabled or enabled.",

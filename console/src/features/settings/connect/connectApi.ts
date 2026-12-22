@@ -382,6 +382,28 @@ export const listSshDevices = (): Promise<Reply<SshDevices> | null> => api("api/
 export const revokeSshDevice = (id: string): Promise<Response> =>
   raw(`api/ssh/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
 
+/** The member's Workspace as SSH sees it, from /api/ssh/workspace (sshWorkspaceWire in
+ *  control-plane/ssh_helper.go); every action below answers with the same shape. Times are Unix
+ *  seconds, 0 for "not yet". */
+export type SshWorkspace = {
+  open: boolean;
+  hold: { active: boolean; until: number; renewable: boolean; max_seconds: number };
+  host_key: {
+    state: "none" | "trusted" | "held";
+    fingerprint: string;
+    pending_fingerprint: string;
+    changed_at: number;
+    checked: boolean;
+  };
+};
+type SshWorkspaceReply = Promise<Reply<SshWorkspace> | null>;
+export const getSshWorkspace = (): SshWorkspaceReply => api("api/ssh/workspace");
+export const renewSshHold = (): SshWorkspaceReply => api("api/ssh/workspace/hold", { method: "POST" });
+export const releaseSshHold = (): SshWorkspaceReply => api("api/ssh/workspace/hold", { method: "DELETE" });
+/** Approves the held key with exactly this fingerprint: the one the member was shown. */
+export const approveSshHostKey = (fingerprint: string): SshWorkspaceReply =>
+  apiJSON("api/ssh/workspace/host-key", "POST", { fingerprint });
+
 /** From GET /api/ssh/helper (sshHelperInstallWire in control-plane/ssh_helper.go): the https URL of
  *  the helper's release channel, which the install command is written with. */
 export type SshHelperInstall = { channel_url: string };
