@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -90,19 +91,48 @@ func adoptableMarker(h *ec2Harness) {
 	h.ec2.setInstanceTag("i-wedge", ec2TagRescue, m.String())
 }
 
-// A takeover that finds the service at 0 requests no scale-down, so it closes nothing: a Start
-// may have opened admission for itself and be waiting for the claim lock.
-func TestForceStopTakeoverOfAStoppedServiceTellsNobody(t *testing.T) {
-	h := wedgedSlot(t)
-	h.ecs.services[stoppingWorkspace] = ecstypes.Service{Status: aws.String("ACTIVE")}
-	adoptableMarker(h)
-	f := h.factory()
-	got := recordStopping(h, f)
-	if _, err := f.ForceStopSlot(context.Background(), "i-wedge", true); err != nil {
-		t.Fatal(err)
+// A force stop that finds the service at 0 requests no scale-down of a running workspace, so it
+// closes nothing: a Start may have opened admission for itself and be waiting for the claim lock.
+func TestForceStopOfAStoppedServiceTellsNobody(t *testing.T) {
+	for name, set := range map[string]func(*ec2Harness){
+		"under the rescue token": func(*ec2Harness) {},
+		"direct path":            func(h *ec2Harness) { h.ec2.instances["i-wedge"].State.Name = ec2types.InstanceStateNameStopping },
+		"takeover":               adoptableMarker,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := wedgedSlot(t)
+			h.ecs.services[stoppingWorkspace] = ecstypes.Service{Status: aws.String("ACTIVE")}
+			set(h)
+			f := h.factory()
+			got := recordStopping(h, f)
+			if _, err := f.ForceStopSlot(context.Background(), "i-wedge", true); err != nil {
+				t.Fatal(err)
+			}
+			if len(*got) != 0 || stopsOnBox(h) != 1 {
+				t.Fatalf("told %+v stops %v", *got, h.ec2.stopForce)
+			}
+		})
 	}
-	if len(*got) != 0 || stopsOnBox(h) != 1 {
-		t.Fatalf("told %+v stops %v", *got, h.ec2.stopForce)
+}
+
+// The force stop holds no lock while the CP is told. A Start counted meanwhile owns the service:
+// it must be neither scaled to zero nor lose its slot.
+func TestForceStopGivesWayToAStartCountedWhileTheControlPlaneIsTold(t *testing.T) {
+	for name, state := range map[string]ec2types.InstanceStateName{
+		"under the rescue token": ec2types.InstanceStateNameRunning,
+		"direct path":            ec2types.InstanceStateNameStopping,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := wedgedSlot(t)
+			upService(h)
+			h.ec2.instances["i-wedge"].State.Name = state
+			f := h.factory()
+			f.onStopping = func(context.Context, string, string) { h.rt.generation().Add(1) }
+			_, err := f.ForceStopSlot(context.Background(), "i-wedge", true)
+			if d := h.ecs.services[stoppingWorkspace].DesiredCount; !errors.Is(err, ErrSlotStartedAgain) || d != 1 || stopsOnBox(h) != 0 {
+				t.Fatalf("err %v, service desired %d, stops %v", err, d, h.ec2.stopForce)
+			}
+		})
 	}
 }
 

@@ -152,7 +152,7 @@ func (f *ecsEC2Factory) forceStopOwned(ctx, bgCtx context.Context, started time.
 	} else {
 		// End the occupant's Start (desired 0, the claim dropped), then take the token on the
 		// count that Stop produced.
-		gen, err := occ.stopCounted(ctx, occ.noteStopping)
+		gen, err := occ.stopCounted(ctx)
 		if err != nil {
 			return res, fmt.Errorf("end the start of %s before stopping its slot: %w", res.Workspace, err)
 		}

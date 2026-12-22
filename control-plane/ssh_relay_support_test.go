@@ -408,6 +408,19 @@ func TestSSHPoolStopClosesAdmission(t *testing.T) {
 	if isOpen() {
 		t.Fatal("a failed lookup or a cancelled context left admission open")
 	}
+
+	// Every lookup fails: it gives up in a bounded time, and the stop that waits for it goes on.
+	open()
+	lookups := &flakyLookupStore{Store: e.mgr.store, fail: 100}
+	e.mgr.store = lookups
+	start := time.Now()
+	stopping(ctx, ws.MembershipID, ws.ContainerName)
+	if tried := 100 - lookups.fail; tried != sshCloseAttempts || time.Since(start) > sshCloseTimeout {
+		t.Errorf("a failing lookup made %d attempts in %s", tried, time.Since(start))
+	}
+	if !isOpen() {
+		t.Error("admission was closed without knowing whose it is")
+	}
 }
 
 // A failed start takes back its own incarnation, and a newer one is left alone.
