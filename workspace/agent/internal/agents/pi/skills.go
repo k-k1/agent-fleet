@@ -23,9 +23,10 @@ func (agentImpl) SkillsLayout() agents.SkillsLayout {
 	}
 }
 
-func installManagedResources(dir string, memoryTools bool) error {
-	if err := installInstructions(dir, memoryTools); err != nil {
-		return err
+func installManagedResources(dir, memoryTool string) (string, error) {
+	path, err := installInstructions(dir, memoryTool)
+	if err != nil {
+		return "", err
 	}
-	return fleetskills.Apply(filepath.Join(dir, "skills"), fleetskills.Load(paths.FleetNotesDir()))
+	return path, fleetskills.Apply(filepath.Join(dir, "skills"), fleetskills.Load(paths.FleetNotesDir()))
 }

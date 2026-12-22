@@ -104,9 +104,6 @@ func TestPiRPCContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	writePiInstructions(t, firstMemberMarker)
-	if err := installManagedResources(agentDir, true); err != nil {
-		t.Fatal(err)
-	}
 	checkSystem := func(want []string, absent ...string) {
 		t.Helper()
 		select {
@@ -158,7 +155,7 @@ func TestPiRPCContract(t *testing.T) {
 		launchCtx, cancelLaunch := context.WithCancel(ctx)
 		child, err := startRuntime(launchCtx, runtimeConfig{
 			Name: "pi-contract", Bin: bin, Dir: dir, AgentDir: agentDir, SessionDir: sessions,
-			Model: "fixture/echo", Resume: resume,
+			Model: "fixture/echo", Resume: resume, ManagedInstructions: true,
 			Env: []string{"PATH=" + filepath.Dir(node) + ":/usr/bin:/bin", "HOME=" + home},
 		}, func(kind string, _ json.RawMessage) {
 			select {
@@ -252,7 +249,7 @@ func TestPiRPCContract(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("provider did not receive the selected skill")
 	}
-	checkSystem([]string{fleetMarker, firstMemberMarker, "<!-- agent-fleet:memory-guide -->"})
+	checkSystem([]string{fleetMarker, firstMemberMarker}, "<!-- agent-fleet:memory-guide -->")
 	first := stats(child.rpc)
 	if first.SessionID == "" || first.SessionFile == "" || first.Tokens.Total != 15 {
 		t.Fatalf("first turn stats = %+v", first)
@@ -275,9 +272,6 @@ func TestPiRPCContract(t *testing.T) {
 	stop(child)
 
 	writePiInstructions(t, nextMemberMarker)
-	if err := installInstructions(agentDir, false); err != nil {
-		t.Fatal(err)
-	}
 	child, events = start(&child.conversation)
 	resumed := stats(child.rpc)
 	if !reflect.DeepEqual(resumed, first) {
@@ -351,7 +345,7 @@ func TestPiMemberAPIContract(t *testing.T) {
 			if err != nil || len(dirs) != 1 {
 				t.Fatalf("expected a private probe directory: %v, %v", dirs, err)
 			}
-			if _, err := os.Stat(filepath.Join(dirs[0], "AGENTS.md")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(dirs[0], "af-instructions.json")); !os.IsNotExist(err) {
 				t.Fatalf("the model catalog probe received instructions: %v", err)
 			}
 			var reply struct {

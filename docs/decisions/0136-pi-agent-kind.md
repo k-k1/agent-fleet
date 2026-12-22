@@ -356,10 +356,12 @@ and checks that two sessions in the same working copy report with distinct sessi
 
 ### 11. Instructions and skills
 
-The fleet's instructions go to `AGENTS.md` in the session's agent directory, which pi reads as user-level
-context *(docs)*; the skills to its `skills/`. pi is listed in `instrSupportedKinds` and `SkillsLayouter`. Stage
-0's pi+guide control already measured the cost of appending the workspace guide (about 3.6k tokens on the first
-request).
+Managed Pi takes a snapshot of the fleet guide and enabled member instructions in the session's private
+agent directory. An Agent Fleet extension adds the snapshot when building each provider request, so a
+restarted process uses current settings even when it opens an existing conversation. The memory guide
+depends on the memory tools that Pi declares to the model. The fleet skills go to the private `skills/`
+directory. Pi is listed in `instrSupportedKinds` and declares a `SkillsLayouter`. The P0 guide probe
+measured about 3.6k additional tokens on the first request.
 
 ### 12. Signing in
 
