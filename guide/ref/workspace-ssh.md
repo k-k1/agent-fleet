@@ -175,7 +175,7 @@ The same section starts with "**Install the helper**": a tab for macOS / Linux a
 Three requests change it, and each answers with the new state:
 
 - `POST /api/ssh/workspace/hold` sets the hold to its full length from now. Open connections that had stopped holding the workspace hold it again, within about 20 seconds. `409 ssh_no_hold` when no connection has been opened since the workspace started.
-- `DELETE /api/ssh/workspace/hold` ends the hold now. Connections stay open and no longer count as use, nor do later ones until a renewal or the next start. Repeating it is not an error.
+- `DELETE /api/ssh/workspace/hold` ends the hold now. Connections stay open and stop counting as use within about 20 seconds. Later ones do not count either until a renewal or the next start. Repeating it is not an error.
 - `POST /api/ssh/workspace/host-key` with `{"fingerprint":"SHA256:…"}` approves the held key with that fingerprint. `409 ssh_host_key_not_held` when no such key is held, for example because it changed again; `400 bad_request` for a malformed body. Each device then has to replace its own pin with `af-ssh-helper trust --replace <fingerprint>`.
 
 ## Not built

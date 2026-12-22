@@ -450,7 +450,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	hold.Start(registered, leaseEnd, func() { a.noteSSHHold(sctx, ws.ID, adm.Workspace.Incarnation) })
+	hold.Start(registered, leaseEnd, admitted, func() { a.noteSSHHold(sctx, ws.ID, adm.Workspace.Incarnation) })
 	if sctx.Err() != nil || !time.Now().Before(expiry) {
 		// A stop or revocation came meanwhile, or the hand-off ran past the deadline.
 		if errors.Is(context.Cause(sctx), store.ErrSSHDeviceRevoked) {

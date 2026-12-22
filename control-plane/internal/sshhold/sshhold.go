@@ -20,27 +20,34 @@ type Hold struct {
 	release func()    // non-nil while the presence is registered
 	timer   *time.Timer
 	// started is set once the hand-off has made the first registration (or found the lease over):
-	// until then Follow does nothing, so there are never two registrations.
+	// until then Follow only remembers the lease, so there are never two registrations.
 	started, closed   bool
 	acquiring, noting bool
 }
 
-// New is a hold that does nothing until Start. acquire registers the presence that holds the
+// New is a hold that registers nothing until Start. acquire registers the presence that holds the
 // Workspace and returns its release. It may wait on the database.
 func New(acquire func() (release func(), err error)) *Hold { return &Hold{acquire: acquire} }
 
 // Start takes over what the hand-off registered (nil: the lease was over, nothing is held) for a
-// lease that ends at end. note records that this stream holds the Workspace; it runs beside the
+// lease that ends at end, read at asOf. A renewal or release that Follow brought meanwhile is newer
+// and wins. note records that this stream holds the Workspace; it runs beside the
 // caller, once now and once at every Follow that finds the Workspace held.
-func (h *Hold) Start(release func(), end time.Time, note func()) {
-	if release != nil && time.Until(end) <= 0 {
-		release() // the registration outlasted the lease
-		release = nil
-	}
+func (h *Hold) Start(release func(), end, asOf time.Time, note func()) {
 	h.mu.Lock()
-	h.started, h.release, h.note = true, release, note
+	if asOf.Before(h.asOf) {
+		end, asOf = h.end, h.asOf
+	}
+	lapsed := time.Until(end) <= 0
+	h.started, h.note = true, note
+	if !lapsed {
+		h.release = release
+	}
 	h.mu.Unlock()
-	h.Follow(end, time.Time{})
+	if lapsed && release != nil {
+		release() // the lease ended while the registration waited
+	}
+	h.Follow(end, asOf)
 }
 
 // Follow makes the hold match a lease that ends at end: held until then, or not at all when that
@@ -50,10 +57,13 @@ func (h *Hold) Start(release func(), end time.Time, note func()) {
 func (h *Hold) Follow(end, asOf time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.started || h.closed || asOf.Before(h.asOf) {
+	if h.closed || asOf.Before(h.asOf) {
 		return
 	}
 	h.end, h.asOf = end, asOf
+	if !h.started {
+		return
+	}
 	if h.timer != nil {
 		h.timer.Stop()
 		h.timer = nil
