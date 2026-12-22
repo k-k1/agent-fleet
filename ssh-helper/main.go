@@ -107,7 +107,7 @@ func (a *app) finish(cmd string, err error) int {
 	}
 	if ee, ok := err.(*exitError); ok {
 		if ee.msg != "" {
-			fmt.Fprintln(a.stderr, "af-ssh-helper:", ee.msg)
+			fmt.Fprintln(a.stderr, "af-ssh-helper:", withShellNote(ee.msg))
 		}
 		return ee.code
 	}

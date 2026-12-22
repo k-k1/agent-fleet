@@ -56,7 +56,7 @@ func (c candidate) line() string {
 	case v.state == stOrphan:
 		tenant = "key with no record (not usable)"
 	case v.state == stQuarantined:
-		tenant = "not usable: " + v.problem
+		tenant = "not usable: " + visible(v.problem)
 	case v.rec.Membership == "":
 		tenant = "not labelled"
 	default:
@@ -66,24 +66,36 @@ func (c candidate) line() string {
 	if name == "" {
 		name = "-"
 	}
-	return fmt.Sprintf("%s  %s  device %q  %s", c.origin(), tenant, name, c.fp())
+	return fmt.Sprintf("%s  %s  device %q  %s", c.origin(), tenant, name, visible(c.fp()))
 }
 
-// selector is what a member types after a command to name this candidate.
-func (c candidate) selector() []string {
+// selector is the words that name this candidate, and no other, after a command; nil when there
+// are none. takesFP: the command has --fingerprint (logout alone does).
+func (c candidate) selector(takesFP bool) []string {
 	v := c.v
+	byFP := takesFP && c.fp() != ""
+	// The address by itself names a candidate that is the only one there.
+	only := 0
+	if c.set != nil {
+		for _, o := range c.set.views {
+			if o.state == stDevice || takesFP && (o.state == stOrphan || o.state == stQuarantined) {
+				only++
+			}
+		}
+	}
 	switch {
 	case c.origin() == "":
-		return []string{"<address>", "--fingerprint", c.fp()}
-	case v.state == stOrphan || v.state == stQuarantined || v.rec.Membership == "" && !v.usable:
-		if c.fp() == "" {
-			return []string{c.origin()}
+		if byFP {
+			return []string{"<address>", "--fingerprint", c.fp()}
 		}
+	case v.state == stDevice && v.rec.Membership != "":
+		return []string{c.origin(), "--tenant", v.rec.Tenant}
+	case byFP && (v.state != stDevice || !v.usable || only != 1):
 		return []string{c.origin(), "--fingerprint", c.fp()}
-	case v.rec.Membership == "":
+	case only == 1:
 		return []string{c.origin()}
 	}
-	return []string{c.origin(), "--tenant", v.rec.Tenant}
+	return nil
 }
 
 // collect lists the candidates of a command, before the --tenant and --fingerprint filters.
@@ -146,6 +158,12 @@ func (a *app) pick(originArg string, o pickOpts) (candidate, error) {
 	if o.tenant != "" && !slugRE.MatchString(o.tenant) {
 		return candidate{}, failf(exitUsage, "--tenant must be a tenant's short name (lower-case letters, digits and hyphens)")
 	}
+	// The address is shown and suggested again below, so it is the canonical form from here on, not
+	// what was typed (which may carry line breaks around it). One that is not an address is
+	// refused by collect.
+	if n, err := normalizeOrigin(originArg); err == nil {
+		originArg = n
+	}
 	cs, err := a.collect(originArg, o)
 	if err != nil {
 		return candidate{}, err
@@ -191,6 +209,23 @@ func (a *app) noMatch(originArg string, o pickOpts, all []candidate, unlabelled 
 	return err
 }
 
+// cannotName is the entry of a candidate no command line can single out. Printing the address alone
+// for it would give this same list again, so it says what can be done instead.
+func (a *app) cannotName(l *layout, c candidate) {
+	v := c.v
+	why := "it is not used"
+	switch {
+	case v.recErr != nil:
+		why = "its record is damaged"
+	case v.rec.Membership == "":
+		why = "it is not labelled"
+	}
+	l.gap().say("One device at %s cannot be named on a command line, because %s. Run this command in a terminal to choose it by number.", visible(c.origin()), why)
+	if v.recErr != nil && c.origin() != "" && c.fp() != "" {
+		l.say("Or remove it from this computer:").alone(a.command("logout", c.origin(), "--fingerprint", c.fp(), "--local"))
+	}
+}
+
 // choose asks in a terminal; without one it prints the candidates and stops, as it does today for
 // several addresses.
 func (a *app) choose(cs []candidate, manage bool) (candidate, error) {
@@ -198,17 +233,17 @@ func (a *app) choose(cs []candidate, manage bool) (candidate, error) {
 		l := (&layout{}).line("several devices match; name one.")
 		for _, c := range cs {
 			v := c.v
-			sel := c.selector()
+			sel := c.selector(manage)
+			if sel == nil {
+				a.cannotName(l, c)
+				continue
+			}
 			switch {
 			case c.origin() == "":
 				// Not wrapped: the folder path may hold spaces.
-				l.gap().line(fmt.Sprintf("The address of this key is not known (folder %s):", v.slot.dir))
+				l.gap().line(fmt.Sprintf("The address of this key is not known (folder %s):", visible(v.slot.dir)))
 			case v.state == stDevice && v.rec.Membership == "" && v.usable:
 				l.gap().say("The device that is not labelled:")
-				// The address alone would list these again. Only logout takes a fingerprint.
-				if manage && c.fp() != "" {
-					sel = []string{c.origin(), "--fingerprint", c.fp()}
-				}
 			}
 			l.alone(a.command(a.naming(sel...)...))
 		}

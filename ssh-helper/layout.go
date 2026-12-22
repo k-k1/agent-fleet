@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,7 +15,8 @@ import (
 // then what to do next. A URL or a command is alone on its line, with a blank line before and
 // after, a two-space indent and no punctuation after it, so it can be selected and pasted. Prose
 // is wrapped; an indented line never is. An error's first line, the reason, is never broken.
-// Our own words are ASCII only: a Japanese Windows console garbles symbols.
+// Our own words are ASCII only: a Japanese Windows console garbles symbols. Text that is not ours
+// (an argument, a record, a file name, a server's answer) goes through visible.
 
 const (
 	programName = "af-ssh-helper"
@@ -78,7 +80,30 @@ func (l *layout) block(text string) *layout {
 func (l *layout) String() string { return strings.Join(l.lines, "\n") }
 
 // show prints a message.
-func (l *layout) show(w io.Writer) { fmt.Fprintln(w, l.String()) }
+func (l *layout) show(w io.Writer) { fmt.Fprintln(w, withShellNote(l.String())) }
+
+// withShellNote says where a quoted path runs: `& '...'` is PowerShell's syntax, and cmd.exe, the
+// other Windows console, does not take it.
+func withShellNote(msg string) string {
+	if !strings.Contains(msg, "\n  & '") {
+		return msg
+	}
+	return strings.TrimRight(msg, "\n") + "\n\nPaste a command that starts with & into PowerShell, not cmd.exe."
+}
+
+// pasteable reports whether every character of s can be shown and pasted back.
+func pasteable(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsGraphic(r) })
+}
+
+// visible is s as it can be shown: itself when it is pasteable, else quoted with the rest escaped,
+// so it cannot add a line, move the cursor or reorder what is read.
+func visible(s string) string {
+	if pasteable(s) {
+		return s
+	}
+	return strconv.QuoteToGraphic(s)
+}
 
 // wrap breaks every unindented line longer than proseWidth at spaces. A word is never split, and
 // the rest of a numbered item is indented under its text.
@@ -121,11 +146,12 @@ func wrap(s string) string {
 
 // programWord is how the member runs this program from a shell: the bare name when that is what
 // their PATH finds, else the full path, quoted. What the PATH finds is compared as a file (so a
-// symlink or another spelling of the case is still this program) and is never executed. A path
-// that cannot be quoted safely leaves the bare name.
-func (a *app) programWord() string {
+// symlink or another spelling of the case is still this program) and is never executed. false: the
+// path cannot be pasted and the bare name would run something else, so word is a note that says so
+// and no command may be built on it.
+func (a *app) programWord() (word string, ok bool) {
 	if a.exe == "" {
-		return programName
+		return programName, true
 	}
 	look := a.lookPath
 	if look == nil {
@@ -134,16 +160,16 @@ func (a *app) programWord() string {
 	// An error covers Windows finding it in the current directory first (exec.ErrDot), which
 	// PowerShell would not run.
 	if found, err := look(programName); err == nil && sameFile(found, a.exe) {
-		return programName
+		return programName, true
 	}
 	q, ok := quoteForShell(a.exe, a.goos)
 	if !ok {
-		return programName
+		return "(no command shown: this program's path cannot be pasted: " + strconv.QuoteToASCII(a.exe) + ")", false
 	}
 	if a.goos == "windows" {
-		return "& " + q // PowerShell runs a quoted path only through the call operator
+		return "& " + q, true // PowerShell runs a quoted path only through the call operator
 	}
-	return q
+	return q, true
 }
 
 func sameFile(x, y string) bool {
@@ -156,10 +182,10 @@ func sameFile(x, y string) bool {
 }
 
 // quoteForShell makes s one word that reads back as itself: in a POSIX shell, or in PowerShell on
-// Windows. false: s holds something that cannot be shown and pasted back (a control or invisible
-// character, or bytes that are not UTF-8).
+// Windows. false: s is not pasteable (a control or invisible character, or bytes that are not
+// UTF-8).
 func quoteForShell(s, goos string) (string, bool) {
-	if s == "" || !utf8.ValidString(s) || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsGraphic(r) }) {
+	if !pasteable(s) {
 		return "", false
 	}
 	if goos == "windows" {
@@ -185,14 +211,21 @@ const plainArgChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234
 var placeholders = map[string]bool{"<address>": true, "<slug>": true, "<https://your-agent-fleet>": true}
 
 // command is this program with args, as the member can paste it. Anything with a character a shell
-// might read is quoted, the placeholders apart.
+// might read is quoted, the placeholders apart. When one word cannot be pasted there is no command:
+// a note takes its place, since dropping or printing the word would give a different command.
 func (a *app) command(args ...string) string {
-	words := []string{a.programWord()}
+	program, ok := a.programWord()
+	if !ok {
+		return program
+	}
+	words := []string{program}
 	for _, s := range args {
 		if !placeholders[s] && (s == "" || strings.Trim(s, plainArgChars) != "") {
-			if q, ok := quoteForShell(s, a.goos); ok {
-				s = q
+			q, ok := quoteForShell(s, a.goos)
+			if !ok {
+				return "(no command shown: one of its values cannot be pasted: " + strconv.QuoteToASCII(s) + ")"
 			}
+			s = q
 		}
 		words = append(words, s)
 	}

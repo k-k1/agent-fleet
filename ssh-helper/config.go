@@ -607,6 +607,10 @@ func (a *app) configTarget(ctx context.Context, arg, tenant string) (origin stri
 	if tenant != "" && !slugRE.MatchString(tenant) {
 		return "", device{}, "", "", failf(exitUsage, "--tenant must be a tenant's short name (lower-case letters, digits and hyphens)")
 	}
+	// Shown and suggested again below: the canonical form, not what was typed.
+	if n, err := normalizeOrigin(arg); err == nil {
+		arg = n
+	}
 	cs, err := a.collect(arg, pickOpts{})
 	if err != nil {
 		return "", device{}, "", "", err
@@ -616,8 +620,8 @@ func (a *app) configTarget(ctx context.Context, arg, tenant string) (origin stri
 		if all, _ := a.collect(arg, pickOpts{manage: true}); len(all) > 0 {
 			for _, c := range all {
 				if c.v.state == stQuarantined {
-					return "", device{}, "", "", a.failThen(exitNotReady, c.origin()+" holds a device that is not used ("+c.v.problem+").",
-						"Remove it:", append([]string{"logout"}, c.selector()...)...)
+					return "", device{}, "", "", a.failThen(exitNotReady, c.origin()+" holds a device that is not used ("+visible(c.v.problem)+").",
+						"Remove it:", append([]string{"logout"}, c.selector(true)...)...)
 				}
 			}
 		}

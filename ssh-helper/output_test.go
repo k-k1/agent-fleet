@@ -125,8 +125,8 @@ cannot, and nobody else logs in to this machine, forward the port:
 
   <URL>
 
-3. Press "Allow" there only if you just ran this command. Then end that
-   tunnel, and never add -g to it.
+3. Press "Allow" there only if you just ran af-ssh-helper login yourself.
+   Then end that tunnel, and never add -g to it.
 
 Waiting for approval...
 `+loginDone)

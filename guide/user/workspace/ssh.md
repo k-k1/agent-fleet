@@ -30,7 +30,7 @@ Workspace SSH is a preview. It is off until the deployment administrator turns i
 
 1. **Install the helper.** Copy the install command from the Console (Settings → Outside access → Workspace SSH → "**Install the helper**"; it picks the macOS / Linux or the Windows (PowerShell) tab for the computer you are on, and you can switch), and run it in a terminal on macOS or Linux, in PowerShell on Windows, or in a WSL terminal (see the paragraph on WSL below). Run it on the computer you sit at, not in a remote shell. It needs no administrator rights. It installs `af-ssh-helper` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\af-ssh-helper\bin`).
 
-   If the installer says the install folder is not on your `PATH`, it prints how to use the helper in the current window right away (`$env:Path += …` in PowerShell, `export PATH=…` in a shell) and how to add the folder for good, and the command under `Next:` then names the helper by its full path. To add it for good, follow what it prints, then open a new terminal.
+   If another `af-ssh-helper` comes first on your `PATH`, the installer says so and names the new one by its full path. If the installer says the install folder is not on your `PATH`, it prints how to use the helper in the current window right away (`$env:Path += …` in PowerShell, `export PATH=…` in a shell) and how to add the folder for good, and the command under `Next:` then names the helper by its full path. To add it for good, follow what it prints, then open a new terminal.
 
    ```
    af-ssh-helper version

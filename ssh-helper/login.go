@@ -334,7 +334,7 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 	if err := a.writeDevice(&set, pl, d, priv, lab); err != nil {
 		return fail(failf(exitFailed, "cannot store the device key: %v", err))
 	}
-	done := (&layout{}).gap().line("OK  Signed in").detail("Device: %s (%s)", d.Name, d.Fingerprint)
+	done := (&layout{}).gap().line("OK  Signed in").detail("Device: %s (%s)", visible(d.Name), visible(d.Fingerprint))
 	if lab != nil {
 		done.detail("Tenant: %s", lab.tenant)
 	}
@@ -541,7 +541,7 @@ func remoteShellGuide(l *layout, page string, port int) {
 	l.say("1. On your own computer, run this, keeping the 127.0.0.1: in front:")
 	l.alone(fmt.Sprintf("ssh -L 127.0.0.1:%d:127.0.0.1:%d <user>@<this host>", port, port))
 	l.say("2. Open this address in the browser on your own computer:").alone(page)
-	l.say("3. Press \"Allow\" there only if you just ran this command. Then end that tunnel, and never add -g to it.").gap()
+	l.say("3. Press \"Allow\" there only if you just ran af-ssh-helper login yourself. Then end that tunnel, and never add -g to it.").gap()
 }
 
 // afterLogin pins the host key when the server already knows it and nothing is pinned, and prints

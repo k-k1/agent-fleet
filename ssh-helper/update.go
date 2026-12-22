@@ -205,7 +205,7 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	}
 	before, err := os.Stat(a.exe)
 	if err != nil {
-		return failf(exitFailed, "cannot read %s: %v", a.exe, err)
+		return failf(exitFailed, "cannot read %s: %v", visible(a.exe), err)
 	}
 	// The file at the path must still be the program this process started from: if a newer one
 	// was installed after we began running, "unchanged since now" would be measured against it.
@@ -213,7 +213,7 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 		return a.failThen(exitFailed, "cannot tell which program this process started from.", "Run update again:", a.args...)
 	}
 	if !sameProgram(a.startInfo, before) {
-		return a.failThen(exitFailed, a.exe+" was replaced after this program started.", "Run update again:", a.args...)
+		return a.failThen(exitFailed, visible(a.exe)+" was replaced after this program started.", "Run update again:", a.args...)
 	}
 	manifest, err := a.fetchLimited(ctx, a.updateURL, maxManifestBytes, manifestTimeout)
 	if err != nil {
@@ -257,11 +257,11 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	defer release()
 	if now, err := os.Stat(a.exe); err != nil || !sameProgram(before, now) {
 		_ = os.Remove(tmp)
-		return a.failThen(exitFailed, a.exe+" changed while the update was downloading (another update?).", "Run update again:", a.args...)
+		return a.failThen(exitFailed, visible(a.exe)+" changed while the update was downloading (another update?).", "Run update again:", a.args...)
 	}
 	if err := replaceBinary(a.goos, a.exe, tmp); err != nil {
 		_ = os.Remove(tmp)
-		return failf(exitFailed, "cannot replace %s: %v", a.exe, err)
+		return failf(exitFailed, "cannot replace %s: %v", visible(a.exe), err)
 	}
 	fmt.Fprintf(a.stdout, "OK  Updated af-ssh-helper %s -> %s.\n", a.version, m.Version)
 	return nil

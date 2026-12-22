@@ -82,7 +82,7 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 	}
 	origin := c.origin()
 	if origin == "" {
-		return a.failThen(exitUsage, "the address of this key cannot be told from its folder ("+c.v.slot.dir+").",
+		return a.failThen(exitUsage, "the address of this key cannot be told from its folder ("+visible(c.v.slot.dir)+").",
 			"Name it:", "logout", "<address>", "--fingerprint", c.fp())
 	}
 	sd := c.v.slot
@@ -101,7 +101,7 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 	// Whatever was chosen, a fingerprint that shows in two slots of the address is not removed on
 	// the helper's guess which one is meant.
 	if dup := a.sameFingerprintElsewhere(cur); dup != "" {
-		return failf(exitFailed, "the fingerprint %s is also in %s; nothing is removed automatically. Remove the one you mean by its folder", c.fp(), dup)
+		return failf(exitFailed, "the fingerprint %s is also in %s; nothing is removed automatically. Remove the one you mean by its folder", visible(c.fp()), visible(dup))
 	}
 	d := v.rec
 	switch {
@@ -114,8 +114,11 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 		return nil
 	case v.recErr != nil:
 		if !local {
-			return a.then(failf(exitNotReady, "%v", v.recErr), "To remove it from this computer:",
-				append(append([]string{"logout"}, cur.selector()...), "--local")...)
+			err := failf(exitNotReady, "%v", v.recErr)
+			if sel := cur.selector(true); sel != nil {
+				return a.then(err, "To remove it from this computer:", append(append([]string{"logout"}, sel...), "--local")...)
+			}
+			return err
 		}
 		d = device{Origin: origin}
 	}
@@ -129,8 +132,11 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 	}
 	if err := a.revoke(ctx, d); err != nil {
 		l := (&layout{}).line("Could not confirm the revocation: " + err.Error()).gap()
-		l.say("%s", unconfirmedHint).say("The key is still on this machine. To delete it anyway:")
-		l.alone(a.command(append(append([]string{"logout"}, cur.selector()...), "--local")...)).show(a.stdout)
+		l.say("%s", unconfirmedHint).say("The key is still on this machine.")
+		if sel := cur.selector(true); sel != nil {
+			l.say("To delete it anyway:").alone(a.command(append(append([]string{"logout"}, sel...), "--local")...))
+		}
+		l.show(a.stdout)
 		return failf(exitCodeOf(err), "logout not confirmed")
 	}
 	if err := a.store.removeOwned(sd.dir); err != nil {
@@ -259,7 +265,7 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 				if err := a.revoke(ctx, v.rec); err == nil {
 					fmt.Fprintf(a.stdout, "Revoked the device for %s.\n", who)
 				} else {
-					unconfirmed = append(unconfirmed, who+" "+v.rec.Fingerprint)
+					unconfirmed = append(unconfirmed, who+" "+visible(v.rec.Fingerprint))
 					// The reason alone: what it may suggest to run is being removed.
 					reason, _, _ := strings.Cut(err.Error(), "\n")
 					fmt.Fprintf(a.stdout, "Could not confirm the revocation for %s: %s\n", who, reason)
@@ -320,7 +326,7 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 	_ = os.Remove(a.store.root) // only when empty: a kept known_hosts keeps its folder
 	fmt.Fprintln(a.stdout, "OK  Removed the helper's keys and settings.")
 	if a.goos == "windows" {
-		(&layout{}).say("Windows cannot delete a running program. Delete this file yourself:").alone(a.exe).show(a.stdout)
+		(&layout{}).say("Windows cannot delete a running program. Delete this file yourself:").alone(visible(a.exe)).show(a.stdout)
 		return nil
 	}
 	if a.exe != "" {
@@ -328,14 +334,14 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		// back; the lock file stays, as every lock file does.
 		release, err := lockPath(updateLockPath(a.exe), 5*time.Second, true)
 		if err != nil {
-			fmt.Fprintf(a.stdout, "Could not delete %s: an update is running (%v)\n", a.exe, err)
+			fmt.Fprintf(a.stdout, "Could not delete %s: an update is running (%v)\n", visible(a.exe), err)
 			return nil
 		}
 		defer release()
 		if err := os.Remove(a.exe); err != nil {
-			fmt.Fprintf(a.stdout, "Could not delete %s: %v\n", a.exe, err)
+			fmt.Fprintf(a.stdout, "Could not delete %s: %v\n", visible(a.exe), err)
 		} else {
-			fmt.Fprintf(a.stdout, "Deleted %s.\n", a.exe)
+			fmt.Fprintf(a.stdout, "Deleted %s.\n", visible(a.exe))
 		}
 	}
 	return nil

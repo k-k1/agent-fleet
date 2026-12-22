@@ -397,7 +397,11 @@ func (a *app) notSignedIn(origin, tenant string) error {
 
 // usageError shows how a command is written.
 func (a *app) usageError(synopsis string) error {
-	l := (&layout{}).line("usage:").alone(a.programWord() + " " + synopsis)
+	word, ok := a.programWord()
+	if ok {
+		word += " " + synopsis
+	}
+	l := (&layout{}).line("usage:").alone(word)
 	return &exitError{code: exitUsage, msg: l.String()}
 }
 

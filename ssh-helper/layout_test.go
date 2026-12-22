@@ -18,6 +18,7 @@ func TestProgramWordFollowsWhatThePathFinds(t *testing.T) {
 	a, _, _ := testApp(t, nil)
 	full := "'" + a.exe + "'"
 	dir := t.TempDir()
+	word := func() string { w, _ := a.programWord(); return w }
 
 	a.lookPath = func(name string) (string, error) {
 		if name != "af-ssh-helper" {
@@ -25,18 +26,18 @@ func TestProgramWordFollowsWhatThePathFinds(t *testing.T) {
 		}
 		return a.exe, nil
 	}
-	if got := a.programWord(); got != "af-ssh-helper" {
+	if got := word(); got != "af-ssh-helper" {
 		t.Errorf("on the PATH: %q", got)
 	}
 
 	a.lookPath = offPath
-	if got := a.programWord(); got != full {
+	if got := word(); got != full {
 		t.Errorf("off the PATH: %q, want %q", got, full)
 	}
 	// Windows finds a file of the current directory first and says so with an error: PowerShell
 	// would not run that one.
 	a.lookPath = func(string) (string, error) { return a.exe, exec.ErrDot }
-	if got := a.programWord(); got != full {
+	if got := word(); got != full {
 		t.Errorf("found in the current directory: %q", got)
 	}
 
@@ -46,7 +47,7 @@ func TestProgramWordFollowsWhatThePathFinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.lookPath = func(string) (string, error) { return other, nil }
-	if got := a.programWord(); got != full {
+	if got := word(); got != full {
 		t.Errorf("another program on the PATH: %q", got)
 	}
 	if fileExists(ran) {
@@ -58,7 +59,7 @@ func TestProgramWordFollowsWhatThePathFinds(t *testing.T) {
 		t.Logf("no symlinks here: %v", err)
 	} else {
 		a.lookPath = func(string) (string, error) { return link, nil }
-		if got := a.programWord(); got != "af-ssh-helper" {
+		if got := word(); got != "af-ssh-helper" {
 			t.Errorf("a symlink to this program: %q", got)
 		}
 	}
@@ -67,7 +68,7 @@ func TestProgramWordFollowsWhatThePathFinds(t *testing.T) {
 	a.lookPath = nil
 	t.Setenv("PATH", filepath.Dir(a.exe))
 	if runtime.GOOS != "windows" {
-		if got := a.programWord(); got != "af-ssh-helper" {
+		if got := word(); got != "af-ssh-helper" {
 			t.Errorf("exec.LookPath: %q", got)
 		}
 	}
@@ -83,16 +84,11 @@ func TestProgramWordQuotesForTheShell(t *testing.T) {
 		{"windows", `C:\Users\O'Brien\af-ssh-helper.exe`, `& 'C:\Users\O''Brien\af-ssh-helper.exe'`},
 		{"windows", "C:\\Users\\O\u2019Brien\\a.exe", "& 'C:\\Users\\O\u2019\u2019Brien\\a.exe'"},
 		{"windows", "C:\\Users\\\u5c71\u7530\u3000\u592a\u90ce\\a.exe", "& 'C:\\Users\\\u5c71\u7530\u3000\u592a\u90ce\\a.exe'"},
-		// Not quotable: the bare name.
-		{"linux", "/tmp/a\nb/af-ssh-helper", "af-ssh-helper"},
-		{"linux", "/tmp/a\x1b[31m/af-ssh-helper", "af-ssh-helper"},
-		{"linux", "/tmp/a\u202eb/af-ssh-helper", "af-ssh-helper"},
-		{"linux", "/tmp/a\xffb/af-ssh-helper", "af-ssh-helper"},
 		{"windows", "", "af-ssh-helper"},
 	} {
 		a.goos, a.exe = tc.goos, tc.exe
-		if got := a.programWord(); got != tc.want {
-			t.Errorf("%s %q: %q, want %q", tc.goos, tc.exe, got, tc.want)
+		if got, ok := a.programWord(); got != tc.want || !ok {
+			t.Errorf("%s %q: %q (%v), want %q", tc.goos, tc.exe, got, ok, tc.want)
 		}
 	}
 }

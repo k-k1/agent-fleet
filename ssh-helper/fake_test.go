@@ -30,9 +30,10 @@ import (
 // signatures with its own copy of the wire format, written out literally: a helper that changes a
 // purpose string or a field order fails here instead of agreeing with itself.
 type fakeServer struct {
-	t      *testing.T
-	srv    *httptest.Server
-	origin string
+	deviceName string // the name the exchange answers with; empty = "test-box"
+	t          *testing.T
+	srv        *httptest.Server
+	origin     string
 
 	mu         sync.Mutex
 	skew       time.Duration // server clock minus real time
@@ -308,7 +309,11 @@ func (f *fakeServer) exchange(w http.ResponseWriter, r *http.Request) {
 	labelled := f.labelled
 	f.mu.Unlock()
 	blob := sshKeyBlobTest(pub)
-	ans := map[string]string{"device_id": id, "name": "test-box", "fingerprint": fingerprintOf(blob)}
+	name := "test-box"
+	if f.deviceName != "" {
+		name = f.deviceName
+	}
+	ans := map[string]string{"device_id": id, "name": name, "fingerprint": fingerprintOf(blob)}
 	if labelled {
 		ans["membership_id"], ans["tenant"] = membership, slug
 	}

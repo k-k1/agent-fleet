@@ -158,9 +158,9 @@ func TestInstallPSOffThePathNextStepWorksInThisWindow(t *testing.T) {
 	})
 }
 
-// Just added to the user PATH: this window still has the old one, so the plain command waits for
-// a new window and the full path works now.
-func TestInstallPSAddedToThePathNextStepSaysNewWindow(t *testing.T) {
+// Just added to the user PATH: this window still has the old one, and what a new window finds
+// first cannot be told from here, so the next step names the file in full.
+func TestInstallPSAddedToThePathNextStepNamesTheFile(t *testing.T) {
 	eachPS(t, func(t *testing.T, shell string, f *fixture) {
 		dir := filepath.Join(t.TempDir(), "bin")
 		r := runInstallPS(t, shell, f, execMode(), f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ADD_TO_PATH=1")
@@ -168,10 +168,7 @@ func TestInstallPSAddedToThePathNextStepSaysNewWindow(t *testing.T) {
 			t.Fatalf("install failed: %v\n%s", r.err, r.out)
 		}
 		exe := filepath.Join(dir, "af-ssh-helper.exe")
-		for _, want := range []string{
-			"\nNext: sign in this computer, in a new PowerShell window (this one does\nnot have the PATH change yet)\n\n  af-ssh-helper login <URL of your Agent Fleet>\n\n",
-			"\nOr in this window:\n\n  & '" + exe + "' login <URL of your Agent Fleet>\n\n",
-		} {
+		for _, want := range []string{"open a new terminal to pick it up", psNext("& '" + exe + "'")} {
 			if !strings.Contains(psText(r.out), want) {
 				t.Errorf("output lacks %q:\n%s", want, r.out)
 			}
@@ -247,6 +244,68 @@ func TestInstallPSOnTheUserPathButNotThisWindowsNamesTheFile(t *testing.T) {
 		}
 		if strings.Contains(r.out, "  af-ssh-helper login") {
 			t.Errorf("the plain next step fails in this window:\n%s", r.out)
+		}
+	})
+}
+
+// An older install earlier on this window's PATH would run for the bare name.
+func TestInstallPSNamesTheFileWhenAnotherComesFirstOnThePath(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		older, dir := t.TempDir(), filepath.Join(t.TempDir(), "bin")
+		name := "af-ssh-helper"
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		if err := os.WriteFile(filepath.Join(older, name), []byte("#!/bin/sh\necho 'af-ssh-helper 1.0.0'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sep := string(os.PathListSeparator)
+		r := runInstallPS(t, shell, f, execMode(), f.Channel, "AF_SSH_HELPER_DIR="+dir, "PATH="+older+sep+dir+sep+os.Getenv("PATH"))
+		if r.err != nil {
+			t.Fatalf("install failed: %v\n%s", r.err, r.out)
+		}
+		out := psText(r.out)
+		for _, want := range []string{
+			"\nAnother af-ssh-helper comes first in this window: " + filepath.Join(older, name) + "\n",
+			psNext("& '" + filepath.Join(dir, "af-ssh-helper.exe") + "'"),
+		} {
+			// Windows may answer a file name in another case.
+			if !strings.Contains(strings.ToLower(out), strings.ToLower(want)) {
+				t.Errorf("output lacks %q:\n%s", want, r.out)
+			}
+		}
+		if strings.Contains(out, "  af-ssh-helper login") {
+			t.Errorf("the next step would run the older install:\n%s", r.out)
+		}
+	})
+}
+
+// PowerShell ends a single-quoted string at the typographic quotes too, so a folder name holding
+// one has to be doubled like a plain quote.
+func TestInstallPSDoublesTypographicQuotes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("redirected PowerShell output on Windows does not carry these characters")
+	}
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		dir := filepath.Join(t.TempDir(), "o\u2019brien \u2018x\u201a\u201b", "bin")
+		r := runInstallPS(t, shell, f, execMode(), f.Channel, "AF_SSH_HELPER_DIR="+dir)
+		if r.err != nil {
+			t.Fatalf("install failed: %v\n%s", r.err, r.out)
+		}
+		q := func(s string) string {
+			for _, c := range []string{"'", "\u2018", "\u2019", "\u201a", "\u201b"} {
+				s = strings.ReplaceAll(s, c, c+c)
+			}
+			return s
+		}
+		out := psText(r.out)
+		for _, want := range []string{
+			"\n\n  $env:Path += ';" + q(dir) + "'\n\n",
+			psNext("& '" + q(filepath.Join(dir, "af-ssh-helper.exe")) + "'"),
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, r.out)
+			}
 		}
 	})
 }

@@ -35,7 +35,7 @@ source_of_truth: "`af-ssh-helper` と `ssh` が表示するメッセージ、お
 
 | 表示 | 原因 | 対処 |
 |---|---|---|
-| `Several devices match:` と番号付きの一覧。ターミナルがないときは、`several devices match; name one.` に続いて候補ごとのコマンドが表示され、終了コードは 2 | このパソコンに端末が複数あり、コマンドでどれかを指定していません。何も変更していません。 | `--tenant <slug>`（記録のない鍵は `--fingerprint <fp>`）で指定します。ターミナルでは番号で答えます。空のまま Enter か `q` で取り消します。 |
+| `Several devices match:` と番号付きの一覧。ターミナルがないときは、`several devices match; name one.` に続いて候補ごとのコマンドが表示され、終了コードは 2（コマンドでは 1 台に絞れない端末は、代わりに理由が表示されます。ターミナルで実行して番号で選びます） | このパソコンに端末が複数あり、コマンドでどれかを指定していません。何も変更していません。 | `--tenant <slug>`（記録のない鍵は `--fingerprint <fp>`）で指定します。ターミナルでは番号で答えます。空のまま Enter か `q` で取り消します。 |
 | `no device on this computer is signed in as tenant …`（終了コード 3） | その slug の端末は、このパソコンにありません。一覧に出るのは、このパソコンの端末だけです。 | ヘルパーが表示する一覧で slug を確かめるか、`login --tenant` でサインインします。 |
 | `changed while you were choosing; run it again`、または `the device changed while it was being checked; run the command again` | 一覧を出してから操作するまでの間に、別のヘルパーのコマンドが同じ端末を変更しました。 | コマンドをもう一度実行します。 |
 | `the server says this device belongs to another membership than the one it was signed in under; nothing was changed`（`login` と `trust` は終了コード 1 で終わります） | Agent Fleet が、承認されたものとは別のメンバーシップをこの端末のものだと答えました。何も固定せず、ラベルも付けていません。`login` が登録した端末は残ります。 | 手でホストキーを固定してはいけません。管理者にデプロイメントの確認を頼み、`af-ssh-helper logout <アドレス> --tenant <slug>` でサインアウトして、サインインし直します。 |

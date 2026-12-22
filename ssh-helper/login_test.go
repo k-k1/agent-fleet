@@ -294,7 +294,7 @@ func TestLoginInARemoteShellPrintsTheTunnelCommand(t *testing.T) {
 			if !strings.Contains(out, "\n\n  "+tunnel+"\n\n") {
 				t.Errorf("the tunnel command is not alone on its line:\n%s", out)
 			}
-			for _, want := range []string{"This looks like a remote shell", "127.0.0.1:" + port + " on THIS machine", "keeping the 127.0.0.1: in front", "never add -g", "end that tunnel", "nobody else logs in to this machine", "only if you just ran this command"} {
+			for _, want := range []string{"This looks like a remote shell", "127.0.0.1:" + port + " on THIS machine", "keeping the 127.0.0.1: in front", "never add -g", "end that tunnel", "nobody else logs in to this machine", "only if you just ran af-ssh-helper login yourself"} {
 				if !strings.Contains(oneLine(out), want) {
 					t.Errorf("output lacks %q:\n%s", want, out)
 				}

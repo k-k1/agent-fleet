@@ -302,10 +302,23 @@ main() {
        say "To keep it, add that same line to ~/.profile or ~/.zshrc, then open a new"
        say "terminal." ;;
   esac
+  # The bare name is printed only when the PATH finds the file just installed: an older install
+  # earlier on the PATH would run otherwise. -ef compares the files; dash, bash, busybox and zsh
+  # have it.
+  found=$(command -v af-ssh-helper 2>/dev/null) || found=
+  by_name=0
+  # shellcheck disable=SC3013
+  if [ -n "$found" ] && [ "$found" -ef "$DIR/af-ssh-helper" ]; then
+    by_name=1
+  elif [ "$on_path" = 1 ] && [ -n "$found" ]; then
+    say ""
+    say "Another af-ssh-helper comes first on your PATH: $found"
+    say "The command below names the file just installed."
+  fi
   say ""
   say "Next: sign in this computer"
   say ""
-  if [ "$on_path" = 1 ]; then
+  if [ "$by_name" = 1 ]; then
     say "  af-ssh-helper login <URL of your Agent Fleet>"
   else
     say "  $(shquote "$DIR/af-ssh-helper") login <URL of your Agent Fleet>"

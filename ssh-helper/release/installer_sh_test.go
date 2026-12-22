@@ -638,3 +638,28 @@ func TestInstallShPathLinesSurviveAHostileDirectoryName(t *testing.T) {
 		})
 	}
 }
+
+// An older install earlier on the PATH would run for the bare name, although the new folder is on
+// the PATH too.
+func TestInstallShNamesTheFileWhenAnotherComesFirstOnThePath(t *testing.T) {
+	f := newFixture(t)
+	older, dir := t.TempDir(), filepath.Join(t.TempDir(), "bin")
+	if err := os.WriteFile(filepath.Join(older, "af-ssh-helper"), []byte("#!/bin/sh\necho 'af-ssh-helper 1.0.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "PATH="+older+":"+dir+":"+os.Getenv("PATH"))
+	if r.err != nil {
+		t.Fatalf("install failed: %v\n%s", r.err, r.out)
+	}
+	for _, want := range []string{
+		"\nAnother af-ssh-helper comes first on your PATH: " + older + "/af-ssh-helper\n",
+		"\nNext: sign in this computer\n\n  '" + dir + "/af-ssh-helper' login <URL of your Agent Fleet>\n\n",
+	} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.out)
+		}
+	}
+	if strings.Contains(r.out, "  af-ssh-helper login") {
+		t.Errorf("the next step would run the older install:\n%s", r.out)
+	}
+}

@@ -417,9 +417,11 @@ Add the install directory to the user PATH.
             Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
 
-        # A path inside a single-quoted PowerShell string: a quote in it is doubled.
-        $quotedDir = $dir -replace "'", "''"
-        $quotedTarget = $target -replace "'", "''"
+        # A path inside a single-quoted PowerShell string. PowerShell also ends such a string at the
+        # typographic quotes (U+2018 to U+201B), so every one of them is doubled with the plain one.
+        $quoteChars = '[\u0027\u2018\u2019\u201A\u201B]'
+        $quotedDir = $dir -replace $quoteChars, '$0$0'
+        $quotedTarget = $target -replace $quoteChars, '$0$0'
         # Two different questions. Whether a command named without a path works is answered by the
         # PATH this window has now; the user's stored PATH only says what a window opened from now
         # on will have, and a window that was open before the folder was added lacks it.
@@ -428,7 +430,6 @@ Add the install directory to the user PATH.
         $wanted = $dir.TrimEnd('\', '/')
         $onUserPath = @($userPath -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') }) -contains $wanted
         $onPath = @($windowPath -split [IO.Path]::PathSeparator | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') }) -contains $wanted
-        $added = $false
         if (-not $onPath) {
             Write-Step ''
             if ($onUserPath) {
@@ -442,7 +443,6 @@ Add the install directory to the user PATH.
             elseif ($AddToPath -or $env:AF_SSH_HELPER_ADD_TO_PATH -eq '1') {
                 [Environment]::SetEnvironmentVariable('Path', (($userPath, $dir | Where-Object { $_ }) -join ';'), 'User')
                 Write-Step "  added $dir to your user PATH; open a new terminal to pick it up"
-                $added = $true
             }
             else {
                 # Only printed, never run: the caller's session is not changed from here. -AddToPath
@@ -461,30 +461,30 @@ Add the install directory to the user PATH.
                 Write-Step "  `$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm $channel/install.ps1 | iex"
             }
         }
+        # The bare name is printed only when this window's PATH finds the file just installed: an
+        # older install earlier on the PATH would run otherwise. The second name is for a
+        # PowerShell that does not try the extensions of PATHEXT.
+        $found = Get-Command -Name 'af-ssh-helper', 'af-ssh-helper.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $byName = $false
+        if ($found -and $found.CommandType -eq 'Application') {
+            $byName = [string]::Equals([IO.Path]::GetFullPath($found.Source), [IO.Path]::GetFullPath($target), [StringComparison]::OrdinalIgnoreCase)
+        }
         # A command is alone on its line, between blank lines, so it can be selected and pasted.
-        Write-Step ''
-        if ($added) {
-            # The user PATH was written, but this window keeps the PATH it started with.
-            Write-Step 'Next: sign in this computer, in a new PowerShell window (this one does'
-            Write-Step 'not have the PATH change yet)'
-        }
-        else {
-            Write-Step 'Next: sign in this computer'
+        if ($onPath -and $found -and -not $byName) {
+            Write-Step ''
+            Write-Step "Another af-ssh-helper comes first in this window: $($found.Source)"
+            Write-Step 'The command below names the file just installed.'
         }
         Write-Step ''
-        if ($onPath -or $added) {
+        Write-Step 'Next: sign in this computer'
+        Write-Step ''
+        if ($byName) {
             Write-Step '  af-ssh-helper login <URL of your Agent Fleet>'
         }
         else {
             Write-Step "  & '$quotedTarget' login <URL of your Agent Fleet>"
         }
         Write-Step ''
-        if ($added) {
-            Write-Step 'Or in this window:'
-            Write-Step ''
-            Write-Step "  & '$quotedTarget' login <URL of your Agent Fleet>"
-            Write-Step ''
-        }
         $state.Installed = $true
     }
 

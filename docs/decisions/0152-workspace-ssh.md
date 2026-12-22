@@ -461,5 +461,5 @@ The Control Plane side of "Idle stop" and "Host key" as built. The Console's scr
 ## Addendum (2026-12-23) — the helper's messages have one shape (#6852)
 
 - **Shape.** The result or the reason, then details, then what to do next. A URL or a command is alone on its line. One layout type in the helper builds every such message, so none is spaced by hand.
-- **The program's name in a suggestion.** The bare name only when the `PATH` finds the running file (compared as a file, never executed); otherwise the full path, quoted for a POSIX shell or PowerShell, and the bare name again when the path cannot be quoted safely.
+- **The program's name in a suggestion.** The bare name only when the `PATH` finds the running file (compared as a file, never executed); otherwise the full path, quoted for a POSIX shell or PowerShell. A command with a word, or a path, that cannot be pasted back is not printed at all. The installers choose the bare name the same way.
 - **Unchanged.** The block `config` prints without `--write`, `connect`'s stdout and its silent stderr on success, and the exit codes.

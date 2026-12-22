@@ -35,7 +35,7 @@ func (a *app) deviceRevokedError(d device) error {
 
 // notUsedError is why a stored device is not used, with the command that fixes it when there is one.
 func (a *app) notUsedError(v *view) error {
-	err := failf(exitNotReady, "this device is not used: %s", v.problem)
+	err := failf(exitNotReady, "this device is not used: %s", visible(v.problem))
 	if v.fix == nil {
 		return err
 	}
