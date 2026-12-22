@@ -135,6 +135,8 @@ With **Report to assistant** on, combine the targets under **Deliver to**.
 - When it cannot post, the notification center says which connection it did not reach.
 - A run with chosen targets goes only there. It does not also send the usual "answer arrived" copy to every chat connection.
 
+To have the run itself write to a Microsoft Teams channel, permit it in **Details / edit** ([Let a schedule post by itself](../integrations/teams.md#let-a-schedule-post-by-itself)). While a schedule has that permission, a session cannot start or resume it; only you can, in the Console.
+
 ## Suppress empty reports
 
 For a watching schedule such as "check the nightly jobs and tell me only if something failed", turn on **Stay silent when there is nothing to report**.
@@ -205,4 +207,5 @@ For resume behavior, see [Run memos automatically](../chat/memo-auto-run.md).
 - [Delegate work to the Fleet Operator](operator.md)
 - [Run tasks with memo auto-run](memo-auto-run-practices.md)
 - [Connect Discord and Slack](../integrations/chat-bridge.md)
+- [Use Microsoft Teams](../integrations/teams.md)
 - [Stop when done, or keep a session awake](../sessions/auto-stop.md)

@@ -54,6 +54,7 @@ Restore the previous image together with the backups from upgrade step 2. Runnin
    gcloud sql backups list --instance "$PREFIX-pg" --project "$PROJECT"
    gcloud sql backups restore <backup-id> --restore-instance "$PREFIX-pg" --project "$PROJECT"
    ```
+   When you go back to a version later than v0.60.0: before the CP starts again in step 4, suspend the restored permissions to post to Microsoft Teams ([After restoring a database another way](../run/backup-restore.md#after-restoring-a-database-another-way)).
 3. Restore the CP disk if the internal Git provider was used after the snapshot. Otherwise, leave the `af-cp-data` claim bound to the current disk and continue to step 4.
 
    Keep the current disk while following [Create a disk and volume from a snapshot](backup.md#create-a-disk-and-volume-from-a-snapshot). Rebind the claim only after the disk is created. If disk creation fails, the existing disk and claim are unchanged.

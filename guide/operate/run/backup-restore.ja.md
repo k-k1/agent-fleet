@@ -93,6 +93,64 @@ docker compose up -d
 > [!TIP]
 > 本番の復元に備え、`DATA_DIR` のディレクトリ名が一致することも含めて、事前に復元を確認してください。
 
+## 別の方法でデータベースを復元したあと
+
+メンバーは、スケジュールが Microsoft Teams に確認なしで投稿することを許可できます。データベースを復元すると、バックアップのあとにメンバーが取り消した許可も戻ってしまいます。そのため `restore.sh` を使った場合は、次の起動時に許可がすべて停止し、メンバーが許可し直すまで投稿されません。
+
+それ以外の方法（マネージドデータベース、ボリュームやディスクのスナップショット）で復元したときは、**Control Plane を止めたまま、復元したデータベースで起動する前に**、`af-cp suspend-teams-permissions` で許可を停止してください。
+
+**新しいバージョンが使っていたデータベースで v0.60.0 以前を動かし、そのあと再びアップグレードするとき**も、復元をしていなくても同じ作業が必要です。古いバージョンはこの許可を知らないため、メンバーがスケジュールを変えたり Teams の接続を解除したりしても、許可を残したままにします。新しいイメージでこのコマンドを実行してから、その Control Plane を初めて起動してください。
+
+> [!WARNING]
+> これから起動するイメージで実行し、それより新しいイメージは使わないでください。このコマンドは、データベースを自分のバージョンに移行します。
+> v0.60.0 までのイメージには、この許可もコマンドもなく、実行すると Control Plane がそのまま起動します。これらのバージョンに戻すときは実行せず、再びアップグレードするときに実行してください。
+
+Control Plane 自身の設定を使うため、代わりに 1 回だけ起動する形で実行します。成功すると `suspended N permissions to post to Teams …` と表示され、ステータス 0 で終わります。それ以外の結果なら、成功するまで Control Plane を起動しないでください。Microsoft Teams を使っていなければ、N は 0 です。
+
+**Docker Compose**
+
+```bash
+# deploy/compose で実行。.env の VERSION は、これから起動するバージョンにしておく
+docker compose stop cp
+docker compose run --rm cp suspend-teams-permissions && docker compose up -d
+```
+
+**ECS**
+
+タスクが終了コード 0 で止まるまで、Control Plane のサービスの desired count を 0 にしておきます。タスク定義は、復元したデータベースを指している必要があります。出力は Control Plane のロググループに出ます。
+
+```bash
+aws ecs run-task --cluster <cluster> --launch-type FARGATE \
+  --task-definition <これから起動する Control Plane のタスク定義> \
+  --network-configuration 'awsvpcConfiguration={subnets=[<プライベートサブネット>],securityGroups=[<Control Plane のセキュリティグループ>]}' \
+  --overrides '{"containerOverrides":[{"name":"cp","command":["suspend-teams-permissions"]}]}'
+```
+
+**Kubernetes**
+
+Deployment のレプリカ数を 0 にしておきます。次の手順は、Deployment と同じ設定とデータベース接続で、データディスクを付けずに Pod を 1 つ起動します。
+
+```bash
+CP_IMAGE=<registry>/control-plane:<これから起動するバージョン>
+kubectl -n "$PREFIX-cp" get deployment af-cp -o json | jq --arg image "$CP_IMAGE" '
+  {apiVersion: "v1", kind: "Pod",
+   metadata: {name: "af-cp-suspend-teams", namespace: .metadata.namespace},
+   spec: (.spec.template.spec
+     | .restartPolicy = "Never"
+     | .volumes |= map(if .name == "data" then {name, emptyDir: {}} else . end)
+     | .containers |= map(if .name == "cp"
+         then .image = $image | .args = ["suspend-teams-permissions"]
+              | del(.readinessProbe, .livenessProbe, .startupProbe, .ports)
+         else . end))}' | kubectl create -f -
+kubectl -n "$PREFIX-cp" wait --for=jsonpath='{.status.phase}'=Succeeded pod/af-cp-suspend-teams --timeout=180s
+kubectl -n "$PREFIX-cp" logs af-cp-suspend-teams -c cp     # "suspended N permissions ..."
+kubectl -n "$PREFIX-cp" delete pod af-cp-suspend-teams
+```
+
+### 復元した home
+
+ワークスペースの home を復元した場合も、メンバーが解除した Teams のサインインが戻ることがあります。復元したあとは、**設定 →「チャット連携」** を確かめるようメンバーに伝えてください。
+
 ## ほかのデプロイ形態
 
 | 形態 | バックアップと復元 |

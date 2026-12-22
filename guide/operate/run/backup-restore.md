@@ -93,6 +93,64 @@ Review the following requirements and behavior before restoring.
 > [!TIP]
 > Test restoration before relying on it in production. Include the `DATA_DIR` directory name requirement in the test.
 
+## After restoring a database another way
+
+Members can permit a schedule to post to Microsoft Teams without a confirmation. A restored database also brings back permissions that a member stopped after the backup. `restore.sh` therefore has every such permission suspended at the next start, until the member gives it again.
+
+After any other restore (a managed database, a volume or disk snapshot), suspend them yourself with `af-cp suspend-teams-permissions`, **while the Control Plane is stopped and before it starts on the restored database**.
+
+Do the same **when you upgrade again after having run v0.60.0 or earlier on a database that a later version had used**, also when nothing was restored. The older version does not know the permissions, so it leaves them in place when a member edits the schedule or disconnects Teams. Run the command with the newer image, before its Control Plane starts for the first time.
+
+> [!WARNING]
+> Run it with the image you are about to start, never a newer one: the command migrates the database to its own version.
+> Images up to v0.60.0 have neither these permissions nor the command, and would start a whole Control Plane instead. When you go back to one of them, skip the command then, and run it when you upgrade again.
+
+It uses the Control Plane's own settings, so run it as a one-off in its place. Success prints `suspended N permissions to post to Teams …` and exits with status 0. On any other result, do not start the Control Plane until the command succeeds. If Microsoft Teams is not used, N is 0.
+
+**Docker Compose**
+
+```bash
+# in deploy/compose, with VERSION in .env set to the version you are about to start
+docker compose stop cp
+docker compose run --rm cp suspend-teams-permissions && docker compose up -d
+```
+
+**ECS**
+
+Keep the Control Plane service at a desired count of 0 until the task has stopped with exit code 0. The task definition must point at the restored database. The output is in the Control Plane's log group.
+
+```bash
+aws ecs run-task --cluster <cluster> --launch-type FARGATE \
+  --task-definition <the Control Plane task definition you are about to start> \
+  --network-configuration 'awsvpcConfiguration={subnets=[<private subnet>],securityGroups=[<Control Plane security group>]}' \
+  --overrides '{"containerOverrides":[{"name":"cp","command":["suspend-teams-permissions"]}]}'
+```
+
+**Kubernetes**
+
+Keep the Deployment at 0 replicas. This starts one pod with the Deployment's settings and database connection, and without the data disk.
+
+```bash
+CP_IMAGE=<registry>/control-plane:<version you are about to start>
+kubectl -n "$PREFIX-cp" get deployment af-cp -o json | jq --arg image "$CP_IMAGE" '
+  {apiVersion: "v1", kind: "Pod",
+   metadata: {name: "af-cp-suspend-teams", namespace: .metadata.namespace},
+   spec: (.spec.template.spec
+     | .restartPolicy = "Never"
+     | .volumes |= map(if .name == "data" then {name, emptyDir: {}} else . end)
+     | .containers |= map(if .name == "cp"
+         then .image = $image | .args = ["suspend-teams-permissions"]
+              | del(.readinessProbe, .livenessProbe, .startupProbe, .ports)
+         else . end))}' | kubectl create -f -
+kubectl -n "$PREFIX-cp" wait --for=jsonpath='{.status.phase}'=Succeeded pod/af-cp-suspend-teams --timeout=180s
+kubectl -n "$PREFIX-cp" logs af-cp-suspend-teams -c cp     # "suspended N permissions ..."
+kubectl -n "$PREFIX-cp" delete pod af-cp-suspend-teams
+```
+
+### Restored homes
+
+A restored workspace home can likewise bring back a Teams sign-in the member had disconnected. Ask members to check **Settings → "Chat"** after such a restore.
+
 ## Other deployment types
 
 | Type | Backup and restore |

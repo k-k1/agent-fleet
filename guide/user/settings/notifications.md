@@ -41,6 +41,9 @@ Open **⚙ Settings → "Notifications"**. The "**What each notification does**"
 | Pull requests | Sent when a session's pull request becomes ready to merge, is merged or closed, hits a merge conflict, or receives CI or review feedback that could not be delivered directly to the session. |
 | Rate limit | Sent when a session hits a rate limit or resumes after one. |
 | Scheduled runs | Sent when a scheduled run finishes, fails, or is skipped. |
+| Teams post of a scheduled run | Sent when a scheduled run posted to Microsoft Teams without a confirmation. |
+| Problem with a scheduled run's Teams post | Sent when such a post failed or may not have arrived, or the run ended without posting and without saying why. |
+| Teams post with an unknown result | Sent when a post you approved may or may not have arrived. |
 | Handoffs | Sent when a handoff is offered, accepted, or expired, or when a session starts from a handoff you returned. |
 | Cloud sign-in | Sent when AWS or Google Cloud requires sign-in, or an SSO session is about to expire. |
 | Terminal notifications | Sent when a program inside a session emits an OSC 9, 99, or 777 notification. |

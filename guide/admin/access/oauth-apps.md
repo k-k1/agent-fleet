@@ -1,5 +1,5 @@
 ---
-audience: "a tenant administrator who wants members to connect GitHub, Bitbucket and Jira with OAuth"
+audience: "a tenant administrator who wants members to connect GitHub, Bitbucket, Jira and Microsoft Teams with OAuth"
 source_of_truth: "the Console's tenant settings, Integrations › Integration OAuth apps"
 ---
 
@@ -7,13 +7,13 @@ source_of_truth: "the Console's tenant settings, Integrations › Integration OA
 
 English | [日本語](oauth-apps.ja.md)
 
-Configure the OAuth app behind "**Connect with OAuth**" for GitHub, Bitbucket, and Jira. Members can connect through OAuth without creating an access token themselves.
+Configure the OAuth app behind "**Connect with OAuth**" for GitHub, Bitbucket, and Jira. Members can connect through OAuth without creating an access token themselves. Microsoft Teams also needs an app, registered on the same screen.
 
 ## Configuration scope
 
-- Select an app for GitHub. Create and register separate apps for Bitbucket and Jira.
+- Select an app for GitHub. Create and register separate apps for Bitbucket, Jira, and Microsoft Teams.
 - Saving applies the setting immediately without approval. Agent Fleet shows "**Connect with OAuth**" and stores the resulting token in the member's workspace after authorization.
-- Members can also connect by pasting a token if no app is registered.
+- Members can also connect by pasting a token if no app is registered, except to Microsoft Teams, which has no token to paste.
 - The setting applies per provider and tenant. The app's scopes and each member's provider permissions determine what the connection can do.
 
 ## Choose the app for GitHub
@@ -137,9 +137,48 @@ The Jira CLI requires the Jira Software scopes for boards, sprints, and epics. G
 - If the checkbox is off, members can still use Jira, but they cannot use `confluence`.
 - A member whose Jira card says "Confluence: not available" is connected without these scopes.
 
+## Register an app for Microsoft Teams
+
+You need an administrator of your Microsoft 365 organization, because reading channel messages requires admin consent.
+
+1. In the [Microsoft Entra admin center](https://entra.microsoft.com), open **App registrations** and create an app for **accounts in this organizational directory only** (single tenant).
+2. Add a redirect URI of the type **Web** with the callback URL shown on the Microsoft Teams card. Use the exact URL.
+3. Under **API permissions**, add these **delegated** Microsoft Graph permissions, then press **Grant admin consent**.
+4. Under **Certificates & secrets**, create a client secret and copy its **value** (not its ID). It is shown only once.
+5. On the card, enter the application (client) ID as client_id, the secret's value as client_secret, and the "**Directory (tenant) ID**" from the app's overview. Press "**Save**".
+
+| Permission | Used for |
+|---|---|
+| `Team.ReadBasic.All` | List the member's teams |
+| `Channel.ReadBasic.All` | List a team's channels |
+| `ChannelMessage.Read.All` | Read channel messages and replies |
+| `ChannelMessage.Send` | Post and reply. Add it only if you allow posting |
+
+- All are delegated: an agent sees and does no more than the member's own Teams account can. Permissions for chats are never requested.
+- The client secret expires on the date you chose in Entra. Before that, create a new one and enter it on the card, or members can no longer connect and their sign-ins stop being renewed.
+- Members then connect as described in [Use Microsoft Teams](../../user/integrations/teams.md).
+- If the deployment restricts outbound connections, ask the deployment administrator to allow `graph.microsoft.com` ([Control outbound traffic](../../operate/secure/egress.md)).
+
+### Allow posting to Teams
+
+Both settings on the card are off by default.
+
+| Setting | Effect |
+|---|---|
+| "**Allow posting to channels as the member**" | Sessions can ask to post. The member approves each post in the Console. Add `ChannelMessage.Send` to the app and grant consent before you turn it on. Members already connected sign in again |
+| "**Let members permit scheduled runs to post without a confirmation**" | A member can permit a schedule to post to one channel or thread by itself, with a number of posts per run and an end date of at most 90 days. Needs the setting above |
+
+- Turning the second setting off, or removing or replacing the app, deletes the permissions members have given. Turning it on again does not bring them back.
+- The audit log records each answer to a card and each post without one: who, which tool and where, never the text.
+- What an agent reads can steer what it posts, and nobody reads the text of an automatic post first. Consider who can write into the sources your members' schedules read.
+
+> [!WARNING]
+> The settings guard Agent Fleet's own tools. A program in a member's workspace that sets out to can take the sign-in and use it directly for anything the app was granted. If you do not accept that for posting, leave posting off and also withdraw `ChannelMessage.Send` in Entra, both from the app's permissions and from the consent already granted (**Enterprise applications** → the app → **Permissions**). An access token already issued can keep working for 60 to 90 minutes.
+
 ## Related
 
 - [Connect a Git service](../../user/code/connect-git.md)
 - [Connect an issue tracker](../../user/integrations/issue-tracker.md)
 - [Use Jira](../../user/integrations/jira.md)
 - [Use Confluence](../../user/integrations/confluence.md)
+- [Use Microsoft Teams](../../user/integrations/teams.md)
