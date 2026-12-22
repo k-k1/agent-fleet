@@ -282,7 +282,8 @@ source_of_truth: "コード（本書は地図と設計意図）"
     `startSessionTmux` と、経路・実行方式の切り替えハンドラが印を付ける）。起動そのもの（`startSessionTmux`）以降と、経路・実行方式の
     切り替えの全期間は受け付けてペインを待つ。作成の起動前と、開始がライフサイクルゲートを待つ間は印が付かない。
     `202` で `initialPromptState` は（すでに delivered か pending でなければ）pending になり、あきらめると
-    `failed` に落ち着く。meta がまだ無い場合と delivered 済みの場合、あきらめはログにだけ残る。後の開始まで
+    `failed` に落ち着く。meta がまだ無い場合と delivered 済みの場合、あきらめはログにだけ残る。state を確定するのは
+    pending にした配達だけで、pending の間の後続の送信や運ばれた答えは確定しない。後の開始まで
     プロンプトを保持することはしない。MCP の `send_to_session` は `session_retired` でも `not_running` と同様に再開する。
   - **引退したセッションを再び起動するもの**（#4249。ADR 0137 §6、2026-11-16 の追記）。意図した操作は起動して印を
     外す。利用者本人の操作（開始、運ばれた答え、Managed セッションに打ったメッセージ）と、利用者自身のセッションや

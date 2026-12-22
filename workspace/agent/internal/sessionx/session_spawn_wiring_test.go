@@ -145,7 +145,7 @@ func TestCreateSessionSpawnWiring(t *testing.T) {
 	}
 	got := make(chan delivered, 4)
 	orig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(name, prompt string) {
+	deliverInitialPromptFn = func(name, prompt string, _ initialRaise) {
 		got <- delivered{prompt: prompt, source: injectionSourceOf(name, prompt)}
 	}
 	t.Cleanup(func() { deliverInitialPromptFn = orig })
@@ -196,7 +196,7 @@ func TestCreateSessionSpawnBudgetAndRetry(t *testing.T) {
 			Origin: session.OriginSession, OriginSession: "parent1", CreatedAt: "2026-09-09T10:00:00+09:00"})
 	}
 	orig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(string, string) {}
+	deliverInitialPromptFn = func(string, string, initialRaise) {}
 	t.Cleanup(func() { deliverInitialPromptFn = orig })
 
 	// The idempotency ledger is process-global, so a fixed key replays across repeated runs in
@@ -265,7 +265,7 @@ func TestCreateSessionSpawnWorkingCopyGuard(t *testing.T) {
 	sessionAliveFn = func(m session.Meta) bool { return m.Name == "busy" || m.Name == "athome" }
 	t.Cleanup(func() { sessionAliveFn = aliveOrig })
 	deliverOrig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(string, string) {}
+	deliverInitialPromptFn = func(string, string, initialRaise) {}
 	t.Cleanup(func() { deliverInitialPromptFn = deliverOrig })
 
 	spawn := func(extra map[string]any) (int, []byte) { return env.create(spawnBody(extra)) }
@@ -346,7 +346,7 @@ func TestRecreateSpawnedChildKeepsOneSlot(t *testing.T) {
 	env.fixture(session.Meta{Name: "parent1", Kind: session.KindClaude,
 		Origin: session.OriginUser, CreatedAt: "2026-09-09T10:00:00+09:00"})
 	orig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(string, string) {}
+	deliverInitialPromptFn = func(string, string, initialRaise) {}
 	t.Cleanup(func() { deliverInitialPromptFn = orig })
 
 	code, raw := env.create(spawnBody(map[string]any{"dir": repo, "initial_prompt": "task"}))

@@ -132,7 +132,7 @@ func TestTypeInitialPromptRefusedWhenAuthExpired(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude, InitialPromptState: session.InitialPromptPending})
 
 	writeClaudeCreds(t, -8*24*time.Hour+8*time.Hour, -8*24*time.Hour)
-	deliverInitialPrompt(name, "do the task")
+	deliverInitialPrompt(name, "do the task", raiseInitialPrompt(name))
 
 	if m, _ := session.ReadMeta(name); m.InitialPromptState != session.InitialPromptFailed {
 		t.Errorf("InitialPromptState = %q, want %q", m.InitialPromptState, session.InitialPromptFailed)
@@ -153,8 +153,8 @@ func TestInitialPromptFailsWithAuthExpiredReason(t *testing.T) {
 		InitialPromptState: session.InitialPromptPending})
 	session.WriteMeta(session.Meta{Name: "ipreason2", Dir: t.TempDir(), Kind: session.KindClaude})
 
-	deliverInitialPrompt("ipreason1", "first task")
-	deliverInitialPrompt("ipreason2", "not a create's prompt")
+	deliverInitialPrompt("ipreason1", "first task", raiseInitialPrompt("ipreason1"))
+	deliverInitialPrompt("ipreason2", "not a create's prompt", 0)
 
 	m, _ := session.ReadMeta("ipreason1")
 	if m.InitialPromptState != session.InitialPromptFailed || m.InitialPromptReason != session.InitialPromptReasonAuthExpired {
@@ -180,7 +180,7 @@ func TestInitialPromptNoPaneGiveUpCarriesReasonAndClears(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex,
 		InitialPromptState: session.InitialPromptPending})
 
-	deliverInitialPrompt(name, "first task")
+	deliverInitialPrompt(name, "first task", raiseInitialPrompt(name))
 
 	m, _ := session.ReadMeta(name)
 	if m.InitialPromptState != session.InitialPromptFailed || m.InitialPromptReason != session.InitialPromptReasonNoPane {

@@ -75,7 +75,12 @@ type LiveStateTraits struct {
 	// the prompt then stays unknown, never called delivered or lost. It is separate from PromptSeen
 	// because that one makes every later send wait on the source (confirmSourceSubmit). It also
 	// keeps a gated kind's launch nudge back once the source holds the prompt (nudgeDraft).
-	InitialPromptSeen func(m session.Meta, since time.Time, prompt string) (seen, known bool)
+	InitialPromptSeen func(m session.Meta, since time.Time, mark, prompt string) (seen, known bool)
+	// InitialPromptMark is where the source ends, read just before the keys and handed to
+	// InitialPromptSeen as mark, for a source whose lines can be told apart by position: the clock
+	// alone takes an older line of the same text for this one if it stepped back meanwhile.
+	// ok=false (nil func, or no source yet) leaves mark "", and since decides.
+	InitialPromptMark func(m session.Meta) (mark string, ok bool)
 	// InputSeenFirstPrompt says InputSeen has been checked against a create's first prompt: the mark
 	// belongs to the new session, so the first user line after it is that prompt's. Without it the
 	// initial prompt does not read InputSeen, because another kind's mark can belong to a resumed

@@ -166,7 +166,7 @@ func TestCreateSessionSuccessIsByteIdentical(t *testing.T) {
 			p := newCreateProbe(t)
 			launchTmuxFn = func(session.Meta, bool) error { return nil }
 			delivered := make(chan string, 1)
-			deliverInitialPromptFn = func(_, prompt string) { delivered <- prompt }
+			deliverInitialPromptFn = func(_, prompt string, _ initialRaise) { delivered <- prompt }
 			var sent []agents.TurnInput
 			if tc.managed != "" {
 				prev, had := managedDrivers[tc.managed]
@@ -323,7 +323,7 @@ func TestCreateBindsLaunchesPublishesThenDelivers(t *testing.T) {
 			}
 			launchTmuxFn = func(session.Meta, bool) error { log("launch"); return launchErr }
 			done := make(chan struct{})
-			deliverInitialPromptFn = func(string, string) { log("deliver"); close(done) }
+			deliverInitialPromptFn = func(string, string, initialRaise) { log("deliver"); close(done) }
 			prevMeta := writeMoveTargetMeta
 			t.Cleanup(func() { writeMoveTargetMeta = prevMeta })
 			body := map[string]any{"kind": "claude", "dir": p.repo, "studio": probeStudio, "initial_prompt": "go"}

@@ -139,9 +139,11 @@ func HandleSessionMoveDeliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prev := st.InitialPromptState
+	var raised initialRaise
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		m.InitialPromptState = session.InitialPromptPending
 		m.InitialPromptReason, m.InitialPromptDetail = "", ""
+		raised = raiseInitialPromptLocked(name)
 		return true
 	})
 	answer := moveDeliverWire{Target: name, MayDuplicate: prev == session.InitialPromptUnknown}
@@ -156,7 +158,7 @@ func HandleSessionMoveDeliver(w http.ResponseWriter, r *http.Request) {
 			state := typeMoveDelivery(name, d.Prompt)
 			// Settle first: the record is the retry handle until the state says delivered is on
 			// disk (ADR 0115).
-			settleInitialPrompt(name, state)
+			settleInitialPrompt(name, raised, state)
 			if state == session.InitialPromptDelivered {
 				moveDeliveries.Remove(name)
 			}
@@ -173,11 +175,11 @@ func HandleSessionMoveDeliver(w http.ResponseWriter, r *http.Request) {
 	c := &captureWriter{header: http.Header{}}
 	HandleSessionInput(c, req)
 	if c.status < 200 || c.status >= 300 {
-		settleInitialPrompt(name, session.InitialPromptFailed)
+		settleInitialPrompt(name, raised, session.InitialPromptFailed)
 		httpx.WriteJSON(w, c.status, json.RawMessage(c.body.Bytes()))
 		return
 	}
-	settleInitialPrompt(name, session.InitialPromptDelivered)
+	settleInitialPrompt(name, raised, session.InitialPromptDelivered)
 	moveDeliveries.Remove(name)
 	answer.InitialPromptState = session.InitialPromptDelivered
 	httpx.WriteJSON(w, http.StatusOK, answer)

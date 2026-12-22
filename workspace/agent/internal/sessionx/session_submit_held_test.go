@@ -373,7 +373,7 @@ func TestHeldInitialPromptIsTypedAgain(t *testing.T) {
 		return held(keys)
 	})
 	submitCheckWindow, initialHeldPause, initialHeldBudget = 200*time.Millisecond, 10*time.Millisecond, time.Minute
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state == session.InitialPromptFailed {
 		t.Errorf("initial prompt = %q / %q, want it delivered", state, reason)
 	}
@@ -385,7 +385,7 @@ func TestHeldInitialPromptIsTypedAgain(t *testing.T) {
 func TestHeldInitialPromptGivesUpWithAReason(t *testing.T) {
 	p := newHeldPane(t, "held-initial-out", heldUntil(t, 0))
 	submitCheckWindow, initialHeldPause, initialHeldBudget = 100*time.Millisecond, 10*time.Millisecond, 300*time.Millisecond
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "session_starting" {
 		t.Errorf("initial prompt = %q / %q, want failed / session_starting", state, reason)
 	}
@@ -402,7 +402,7 @@ func TestHeldInitialPromptIsDroppedByAStop(t *testing.T) {
 		}
 		return prev(ctx, d)
 	}
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if state, _ := initialState(t, p.name); state != session.InitialPromptFailed {
 		t.Errorf("initial prompt = %q, want failed", state)
 	}
@@ -455,7 +455,7 @@ func TestHeldInitialPromptIsNotNudgedIntoADialog(t *testing.T) {
 		return screen(keys)
 	}, func(*heldPane) {})
 	initialNudgePause = func() { dialog = true }
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	got := p.keys()
 	if i := strings.LastIndex(got, keyErase); strings.Count(got[i:], keyEnter) != 1 {
 		t.Errorf("keys = %q: want one Enter after the last erase", got)
@@ -470,7 +470,7 @@ func TestHeldInitialPromptIsNotTypedIntoAnotherLaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if state, _ := initialState(t, p.name); state != session.InitialPromptFailed {
 		t.Errorf("initial prompt = %q, want failed", state)
 	}
@@ -496,7 +496,7 @@ func TestHeldInitialPromptWaitsForAnEmptyComposer(t *testing.T) {
 				return screen(keys)
 			}, func(*heldPane) { busy = true })
 			initialHeldBudget = 300 * time.Millisecond
-			deliverInitialPrompt(p.name, heldPrompt)
+			deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 			if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "session_starting" {
 				t.Errorf("initial prompt = %q / %q, want failed / session_starting", state, reason)
 			}
@@ -528,7 +528,7 @@ func TestHeldInitialPromptLedgerIsDisarmedBetweenAttempts(t *testing.T) {
 			m, _ := session.ReadMeta(p.name)
 			sid = session.UUID(m.Dir, p.name)
 			status.ArmFirstTurn(sid, true)
-			deliverInitialPrompt(p.name, heldPrompt)
+			deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 			if !c.between {
 				turn()
 			}
@@ -543,7 +543,7 @@ func TestHeldInitialPromptLedgerIsDisarmedBetweenAttempts(t *testing.T) {
 func TestHeldInitialPromptIsNotTypedPastItsBudget(t *testing.T) {
 	p := retried(t, "held-late-budget", heldUntil(t, 0), func(*heldPane) { time.Sleep(time.Second) })
 	initialHeldBudget = 600 * time.Millisecond
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if got := strings.Count(p.keys(), heldPrompt); got != 1 {
 		t.Errorf("typed %d times, want 1", got)
 	}
@@ -555,7 +555,7 @@ func TestHeldInitialPromptLeftInTheBoxIsReported(t *testing.T) {
 	held := startupFrame(t, "held")
 	p := retried(t, "held-left-launch", func(string) string { return held }, func(*heldPane) {})
 	submitCheckWindow, heldEnterEvery = 100*time.Millisecond, time.Hour
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
 		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
 	}
@@ -683,7 +683,7 @@ func TestHeldInitialPromptIsNotNudgedIntoAnotherDraft(t *testing.T) {
 		return screen(keys)
 	}, func(*heldPane) {})
 	initialNudgePause = func() { later = true }
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	got := p.keys()
 	if i := strings.LastIndex(got, keyErase); strings.Count(got[i:], keyEnter) != 1 {
 		t.Errorf("keys = %q: want one Enter after the last erase", got)
@@ -715,7 +715,7 @@ func TestHeldInitialPromptRechecksAfterTheLastLook(t *testing.T) {
 				return screen(keys)
 			}, func(*heldPane) { again = true })
 			initialHeldBudget = 2 * time.Second
-			deliverInitialPrompt(p.name, heldPrompt)
+			deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 			if got := strings.Count(p.keys(), heldPrompt); got != 1 || looks < 2 {
 				t.Errorf("typed %d times (%d looks after the pause), want 1", got, looks)
 			}
@@ -963,7 +963,7 @@ func TestHeldInitialPromptReadsTheLaunchBriefly(t *testing.T) {
 		}
 		return real(ctx, tn)
 	}
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if longest == 0 || longest > lockedRead {
 		t.Errorf("launch read given %v, want at most %v", longest, lockedRead)
 	}
@@ -989,7 +989,7 @@ func TestHeldInitialPromptReadsTheScreenOnTheLaunchChecksContext(t *testing.T) {
 		}
 		return capture(ctx, pane)
 	}
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if !shared {
 		t.Error("no screen read ran on a launch check's context")
 	}
@@ -1044,7 +1044,7 @@ func TestHeldInitialPromptThenModelLoadFailureNamesItInTheDetail(t *testing.T) {
 		return screen(keys)
 	})
 	submitCheckWindow = 600 * time.Millisecond
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	state, reason := initialState(t, p.name)
 	if state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
 		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
@@ -1107,7 +1107,7 @@ func TestHeldInitialPromptRetryReadOutlastingTheSharedBudgetTypesNothing(t *test
 		}
 		return capture(ctx, pane)
 	}
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if expired.Load() != 1 {
 		t.Errorf("%d reads ended with the budget, want 1", expired.Load())
 	}

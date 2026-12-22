@@ -39,7 +39,7 @@ func queueCreate(t *testing.T, p *createProbe, body map[string]any) (*httptest.R
 	}
 	launchTmuxFn = func(session.Meta, bool) error { return nil }
 	delivered := make(chan string, 1)
-	deliverInitialPromptFn = func(_, prompt string) { delivered <- prompt }
+	deliverInitialPromptFn = func(_, prompt string, _ initialRaise) { delivered <- prompt }
 	rec := p.post(body, "")
 	if rec.Code >= 300 {
 		return rec, ""
@@ -248,7 +248,7 @@ func TestMCPCreateDropsAQueueDelivery(t *testing.T) {
 	p := newCreateProbe(t)
 	launchTmuxFn = func(session.Meta, bool) error { return nil }
 	delivered := make(chan string, 1)
-	deliverInitialPromptFn = func(_, prompt string) { delivered <- prompt }
+	deliverInitialPromptFn = func(_, prompt string, _ initialRaise) { delivered <- prompt }
 	b := queueBody(p, []map[string]any{{"id": "m-1", "kind": "text", "body": "x", "provenance": "member"}})
 	delete(b, "idempotency_durable")
 	delete(b, "idempotency_key")

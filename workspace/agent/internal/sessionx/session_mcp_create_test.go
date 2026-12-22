@@ -30,7 +30,7 @@ func newMCPCreateEnv(t *testing.T) *mcpCreateEnv {
 	}
 	e := &mcpCreateEnv{spawnEnv: env, repo: repo, got: make(chan [2]string, 4)}
 	orig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(name, prompt string) {
+	deliverInitialPromptFn = func(name, prompt string, _ initialRaise) {
 		e.got <- [2]string{prompt, injectionSourceOf(name, prompt)}
 	}
 	t.Cleanup(func() { deliverInitialPromptFn = orig })

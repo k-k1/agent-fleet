@@ -486,15 +486,15 @@ var initialSourceWindow = 15 * time.Second
 // command, which starts no turn and leaves nothing to find. The read returns true once the source
 // shows the prompt; false is "cannot tell" as much as "not seen", so the caller settles unknown
 // then, never failed: typing succeeded and a later turn may still show.
-func initialPromptReader(m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) func() bool {
+func initialPromptReader(m session.Meta, pre turnMarkBaseline, typedAt time.Time, sourceMark, prompt string) func() bool {
 	if slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
 		return nil
 	}
 	t := initialPromptTraits(m.Kind)
-	if initialSourceRead(t, m, pre, typedAt, prompt) == nil {
+	if initialSourceRead(t, m, pre, typedAt, sourceMark, prompt) == nil {
 		return nil
 	}
-	return func() bool { return awaitInitialPromptInSource(t, m, pre, typedAt, prompt) }
+	return func() bool { return awaitInitialPromptInSource(t, m, pre, typedAt, sourceMark, prompt) }
 }
 
 // initialPromptTraits is the kind's live-state traits narrowed to the reads checked against a
@@ -509,13 +509,14 @@ func initialPromptTraits(kind string) agents.LiveStateTraits {
 	return t
 }
 
-// initialSourceRead picks the one read of a source, nil for none.
-func initialSourceRead(t agents.LiveStateTraits, m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) func() (seen, known bool) {
+// initialSourceRead picks the one read of a source, nil for none. The kind's read for a first
+// prompt comes before PromptSeen, which serves later sends and so accepts more.
+func initialSourceRead(t agents.LiveStateTraits, m session.Meta, pre turnMarkBaseline, typedAt time.Time, sourceMark, prompt string) func() (seen, known bool) {
 	switch {
+	case t.InitialPromptSeen != nil && prompt != "" && !typedAt.IsZero():
+		return func() (bool, bool) { return t.InitialPromptSeen(m, typedAt, sourceMark, prompt) }
 	case t.PromptSeen != nil && prompt != "":
 		return func() (bool, bool) { return t.PromptSeen(m, typedAt, prompt) }
-	case t.InitialPromptSeen != nil && prompt != "" && !typedAt.IsZero():
-		return func() (bool, bool) { return t.InitialPromptSeen(m, typedAt, prompt) }
 	case t.InputSeen != nil && pre.ok:
 		return func() (bool, bool) { return t.InputSeen(m, pre.mark) }
 	}
@@ -526,7 +527,7 @@ func initialSourceRead(t agents.LiveStateTraits, m session.Meta, pre turnMarkBas
 // launch nudge: nil for a kind that has none (its nudge then rests on the composer alone). Only the
 // text-matching read (InitialPromptSeen) counts: InputSeen is any user line after the mark, which a
 // member's later input is as well, so it must not hold a nudge back.
-func initialPromptTaken(m session.Meta, metaOK bool, typedAt time.Time, prompt string) func() bool {
+func initialPromptTaken(m session.Meta, metaOK bool, typedAt time.Time, sourceMark, prompt string) func() bool {
 	if !metaOK || typedAt.IsZero() || prompt == "" || slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
 		return nil
 	}
@@ -535,14 +536,14 @@ func initialPromptTaken(m session.Meta, metaOK bool, typedAt time.Time, prompt s
 		return nil
 	}
 	return func() bool {
-		seen, _ := read(m, typedAt, prompt)
+		seen, _ := read(m, typedAt, sourceMark, prompt)
 		return seen
 	}
 }
 
 // awaitInitialPromptInSource polls the source for up to initialSourceWindow.
-func awaitInitialPromptInSource(t agents.LiveStateTraits, m session.Meta, pre turnMarkBaseline, typedAt time.Time, prompt string) bool {
-	seenIn := initialSourceRead(t, m, pre, typedAt, prompt)
+func awaitInitialPromptInSource(t agents.LiveStateTraits, m session.Meta, pre turnMarkBaseline, typedAt time.Time, sourceMark, prompt string) bool {
+	seenIn := initialSourceRead(t, m, pre, typedAt, sourceMark, prompt)
 	if seenIn == nil {
 		return false
 	}

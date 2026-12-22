@@ -350,7 +350,8 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
     it is accepted and waits for the pane; the gap before a create's launch and a start's wait on
     the lifecycle gate is not marked. A `202` marks `initialPromptState` pending unless it is
     already delivered or pending, and a give-up settles it `failed`; a session with no meta yet,
-    or one already delivered, has the give-up in the log only. A prompt is not held for a later
+    or one already delivered, has the give-up in the log only. Only the delivery that marked it
+    pending settles it: a follow-up while it is pending, or a carried answer, settles nothing. A prompt is not held for a later
     start. The MCP `send_to_session` resumes on `session_retired` as on `not_running`.
   - **What starts a retired session again** (#4249; ADR 0137 §6, note of 2026-11-16). A deliberate
     act does, and clears the mark: the member's (Start, a carried answer, a message typed to a

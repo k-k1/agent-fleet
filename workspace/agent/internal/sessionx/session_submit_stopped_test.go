@@ -97,7 +97,7 @@ func TestStopBeforeEnterDropsTheInitialPrompt(t *testing.T) {
 	})
 	submitCheckWindow, initialHeldPause, initialHeldBudget = 100*time.Millisecond, 10*time.Millisecond, time.Minute
 	stopInThePause(t, p.name)
-	deliverInitialPrompt(p.name, heldPrompt)
+	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "send_stopped" {
 		t.Errorf("initial prompt = %q / %q, want failed / send_stopped", state, reason)
 	}
@@ -148,7 +148,7 @@ func linesHeldUntil(t *testing.T, taken int, swapped func() bool) func(string) s
 func TestHeldInitialPromptOfSeveralLinesIsEnteredAgain(t *testing.T) {
 	p := retried(t, "lines-initial", linesHeldUntil(t, 6, nil), func(*heldPane) {})
 	submitCheckWindow = 400 * time.Millisecond
-	deliverInitialPrompt(p.name, linesPrompt)
+	deliverInitialPrompt(p.name, linesPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state == session.InitialPromptFailed {
 		t.Errorf("initial prompt = %q / %q, want it delivered", state, reason)
 	}
@@ -167,7 +167,7 @@ func TestHeldInitialPromptOfSeveralLinesLeavesAReplacedDraftAlone(t *testing.T) 
 	var swapped atomic.Bool
 	p := retried(t, "lines-initial-swapped", linesHeldUntil(t, 100, swapped.Load), func(*heldPane) { swapped.Store(true) })
 	submitCheckWindow = 400 * time.Millisecond
-	deliverInitialPrompt(p.name, linesPrompt)
+	deliverInitialPrompt(p.name, linesPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
 		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
 	}
@@ -188,7 +188,7 @@ func TestHeldInitialPromptOfSeveralLinesIsDroppedByAStop(t *testing.T) {
 		noteStop(p.name)
 	})
 	submitCheckWindow = 400 * time.Millisecond
-	deliverInitialPrompt(p.name, linesPrompt)
+	deliverInitialPrompt(p.name, linesPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
 		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
 	}
@@ -202,7 +202,7 @@ func TestHeldInitialPromptOfSeveralLinesGivesUpWithItsText(t *testing.T) {
 	p := retried(t, "lines-initial-out", linesHeldUntil(t, 1000, nil), func(*heldPane) {})
 	initialHeldBudget = 600 * time.Millisecond
 	submitCheckWindow = 400 * time.Millisecond
-	deliverInitialPrompt(p.name, linesPrompt)
+	deliverInitialPrompt(p.name, linesPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
 		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
 	}
@@ -285,7 +285,7 @@ func TestHeldInitialPromptOfSeveralLinesEndsAsLeftWhenThePaneChanged(t *testing.
 			}, func(*heldPane) { retry = true })
 			submitCheckWindow, submitSettle = 400*time.Millisecond, 100*time.Millisecond
 			heldEnterEvery = time.Hour
-			deliverInitialPrompt(p.name, linesPrompt)
+			deliverInitialPrompt(p.name, linesPrompt, raiseInitialPrompt(p.name))
 			if !retry {
 				t.Error("the launch prompt never reached its retry wait")
 			}
@@ -317,7 +317,7 @@ func TestHeldInitialPromptOfSeveralLinesIsNotEnteredIntoAnotherLaunch(t *testing
 		}
 		return id, at, ok
 	}
-	deliverInitialPrompt(p.name, linesPrompt)
+	deliverInitialPrompt(p.name, linesPrompt, raiseInitialPrompt(p.name))
 	if state, _ := initialState(t, p.name); state != session.InitialPromptFailed {
 		t.Errorf("initial prompt = %q, want failed", state)
 	}

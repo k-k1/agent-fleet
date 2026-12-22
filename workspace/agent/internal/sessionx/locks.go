@@ -336,32 +336,54 @@ func AbsPath(p string) string {
 	return filepath.Clean(p)
 }
 
-// settleInitialPrompt records how the create's initial prompt ended (ADR 0100 decision 2).
-// It moves the state only out of pending: the same delivery code also serves prompts that are
-// not a create's initial one (a carried interaction, a stopped session's first input), and
-// those must not invent a state for a session that never had one.
-func settleInitialPrompt(name, state string) {
-	if initialPromptObserved(name) {
-		return // the delivery that owns the pending state settles it from its own evidence
-	}
-	settleInitialPromptNow(name, state)
+// initialRaise identifies one raising of a session's initial prompt to pending: the create's, a
+// when_ready that found none, or a move's resend. The delivery started for that raise carries it,
+// and it alone settles the state or writes a reason: the input order is free while the kind's
+// source is read, so another delivery to the session can end first, and its outcome says nothing
+// about this prompt. 0 is a delivery that raised nothing (a follow-up while one was pending, a
+// carried answer). In memory only: the deliveries die with the Agent too.
+type initialRaise uint64
+
+// initialRaises maps a session to the raise that its pending state belongs to; initialRaiseSeq is
+// the last one handed out. Both are guarded by sessionLockMu.
+var (
+	initialRaises   = map[string]initialRaise{}
+	initialRaiseSeq initialRaise
+)
+
+// raiseInitialPromptLocked is raiseInitialPrompt for a caller inside UpdateSessionMeta: the id has
+// to change with the state, under the one lock.
+func raiseInitialPromptLocked(name string) initialRaise {
+	initialRaiseSeq++
+	initialRaises[name] = initialRaiseSeq
+	return initialRaiseSeq
 }
 
-// initialObserving holds the sessions whose pending initial prompt is waiting for the kind's source
-// (deliverInitialPrompt). Only that delivery settles it: the input order is free by then, so a
-// later delivery to the session can finish first, and its outcome (a slash command's unknown, a
-// typing failure) says nothing about the earlier prompt.
-var initialObserving sync.Map
-
-func initialPromptObserved(name string) bool {
-	_, ok := initialObserving.Load(name)
-	return ok
-}
-
-// settleInitialPromptNow is settleInitialPrompt for the delivery that owns the state.
-func settleInitialPromptNow(name, state string) {
+// raiseInitialPrompt records a new raise for a session whose meta is being written pending.
+func raiseInitialPrompt(name string) initialRaise {
 	sessionLockMu.Lock()
 	defer sessionLockMu.Unlock()
+	return raiseInitialPromptLocked(name)
+}
+
+// currentInitialRaise is the raise the session's state belongs to now, 0 for none.
+func currentInitialRaise(name string) initialRaise {
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	return initialRaises[name]
+}
+
+// settleInitialPrompt records how the create's initial prompt ended (ADR 0100 decision 2).
+// It moves the state only out of pending, and only for the delivery that holds the raise: the
+// same delivery code also serves prompts that are not a create's initial one (a carried
+// interaction, a stopped session's first input), and those must not invent or end a state.
+func settleInitialPrompt(name string, by initialRaise, state string) {
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	if by == 0 || initialRaises[name] != by {
+		return
+	}
+	delete(initialRaises, name)
 	m, ok := session.ReadMeta(name)
 	if !ok || m.InitialPromptState != session.InitialPromptPending {
 		return
@@ -371,14 +393,12 @@ func settleInitialPromptNow(name, state string) {
 }
 
 // noteInitialPromptReason records why a pending initial prompt is about to settle failed. Like
-// settleInitialPrompt it acts only while the state is pending, so a prompt that is not a
-// create's initial one never grows a reason. detail narrows the reason, "" for none.
-func noteInitialPromptReason(name, reason, detail string) {
-	if initialPromptObserved(name) {
-		return // another delivery's reason must not land on the owner's prompt
-	}
+// settleInitialPrompt it acts only for the holder of the raise while the state is pending, so a
+// prompt that is not a create's initial one never grows a reason. detail narrows the reason, ""
+// for none.
+func noteInitialPromptReason(name string, by initialRaise, reason, detail string) {
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
-		if m.InitialPromptState != session.InitialPromptPending {
+		if by == 0 || initialRaises[name] != by || m.InitialPromptState != session.InitialPromptPending {
 			return false
 		}
 		m.InitialPromptReason, m.InitialPromptDetail = reason, detail
