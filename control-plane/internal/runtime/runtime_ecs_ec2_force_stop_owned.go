@@ -152,7 +152,7 @@ func (f *ecsEC2Factory) forceStopOwned(ctx, bgCtx context.Context, started time.
 	} else {
 		// End the occupant's Start (desired 0, the claim dropped), then take the token on the
 		// count that Stop produced.
-		gen, err := occ.stopCounted(ctx)
+		gen, err := occ.stopCounted(ctx, occ.noteStopping)
 		if err != nil {
 			return res, fmt.Errorf("end the start of %s before stopping its slot: %w", res.Workspace, err)
 		}
@@ -426,6 +426,12 @@ func (e *ecsEC2Runtime) adoptRescue(ctx context.Context, cmds ssmSlotCommands, s
 	if svc, ok, err := e.base.describeService(lctx); err != nil {
 		return rescueMarker{}, nil, fmt.Errorf("%w: service: %w", errRescueAborted, err)
 	} else if ok && svc.DesiredCount > 0 {
+		// Only here: a service already at 0 was put there by a stop that closed admission itself,
+		// and telling the CP again could close it for a Start that is about to take the count.
+		if err := lapsed("before the workspace is announced as stopping"); err != nil {
+			return rescueMarker{}, nil, err
+		}
+		e.noteStopping(lctx)
 		if err := lapsed("before scaling the service down"); err != nil {
 			return rescueMarker{}, nil, err
 		}

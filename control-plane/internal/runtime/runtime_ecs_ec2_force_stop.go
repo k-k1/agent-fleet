@@ -226,7 +226,7 @@ func (f *ecsEC2Factory) ForceStopSlot(ctx context.Context, instanceID string, ov
 	// as they are.
 	owned := func(c context.Context, fn func(context.Context)) bool { fn(c); return true }
 	if occupant != nil {
-		gen, err := occupant.stopCounted(ctx)
+		gen, err := occupant.stopCounted(ctx, occupant.noteStopping)
 		if err != nil {
 			// Nothing destructive has happened yet, so failing here leaves the slot as it was.
 			return res, fmt.Errorf("end the start of %s before stopping its slot: %w", res.Workspace, err)

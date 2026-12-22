@@ -354,6 +354,62 @@ func TestSSHAdmissionCloseIsRetriedAndIndependent(t *testing.T) {
 	}
 }
 
+// flakyLookupStore fails the first lookups of a Workspace by membership.
+type flakyLookupStore struct {
+	store.Store
+	fail int
+}
+
+func (f *flakyLookupStore) GetWorkspaceByMembership(ctx context.Context, id string) (store.Workspace, bool, error) {
+	if f.fail > 0 {
+		f.fail--
+		return store.Workspace{}, false, context.DeadlineExceeded
+	}
+	return f.Store.GetWorkspaceByMembership(ctx, id)
+}
+
+// The hook the runtime is given closes admission by what the pool knows of a Workspace: the
+// membership and the name on its home volume.
+func TestSSHPoolStopClosesAdmission(t *testing.T) {
+	ctx := context.Background()
+	e := newSSHEnv(t, true, true)
+	ws := e.workspace()
+	stopping := runtimeConfig("ecs-ec2", e.mgr).OnWorkspaceStopping
+	open := func() {
+		if env, _ := e.mgr.openSSHIncarnation(ctx, ws); env == "" {
+			t.Fatal("no incarnation")
+		}
+	}
+	isOpen := func() bool {
+		got, _, err := e.mgr.store.GetSSHWorkspace(ctx, ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Incarnation != ""
+	}
+
+	open()
+	stopping(ctx, ws.MembershipID, "another-name")
+	stopping(ctx, "no-such-membership", ws.ContainerName)
+	if !isOpen() {
+		t.Fatal("a stop of another Workspace closed this one's admission")
+	}
+	stopping(ctx, ws.MembershipID, ws.ContainerName)
+	if isOpen() {
+		t.Fatal("admission is open after the pool said it is stopping the Workspace")
+	}
+
+	// The request that asked for the stop has ended, and the first lookup fails.
+	open()
+	e.mgr.store = &flakyLookupStore{Store: e.mgr.store, fail: 1}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	stopping(cancelled, ws.MembershipID, ws.ContainerName)
+	if isOpen() {
+		t.Fatal("a failed lookup or a cancelled context left admission open")
+	}
+}
+
 // A failed start takes back its own incarnation, and a newer one is left alone.
 func TestSSHFailedStartClosesOnlyItsOwnIncarnation(t *testing.T) {
 	ctx := context.Background()

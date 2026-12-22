@@ -439,27 +439,42 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 // (umount before detach) still lives in releaseSlot, which is now reached only by
 // eviction, Destroy and drift repair.
 func (e *ecsEC2Runtime) Stop(ctx context.Context) error {
-	_, err := e.stopCounted(ctx)
+	_, err := e.stopCounted(ctx, nil)
 	return err
+}
+
+// noteStopping tells the CP that the pool itself is about to stop this workspace
+// (Config.OnWorkspaceStopping). It returns when the CP is done, so the caller issues the stop
+// request after it, and asks its leases again if it holds any.
+func (e *ecsEC2Runtime) noteStopping(ctx context.Context) {
+	if e.onStopping != nil {
+		e.onStopping(ctx, e.base.membershipID, e.base.name)
+	}
 }
 
 // stopCounted is Stop that also hands back the Start count its abort set. A caller that
 // goes on to act on the slot (the admin force-stop) fences that work on the count: any
-// Start accepted after this Stop moves it.
-func (e *ecsEC2Runtime) stopCounted(ctx context.Context) (int64, error) {
+// Start accepted after this Stop moves it. before, when given, runs once the count has moved and
+// before the scale to zero is requested.
+func (e *ecsEC2Runtime) stopCounted(ctx context.Context, before func(context.Context)) (int64, error) {
 	// First: a Start still converging in the background must find itself overtaken before
 	// desiredCount is touched, or it raises the count again after the scale-to-zero below.
 	gen, err := e.beginStart(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return gen, e.stopAfterAbort(ctx)
+	return gen, e.stopAfterAbort(ctx, before)
 }
 
-func (e *ecsEC2Runtime) stopAfterAbort(ctx context.Context) error {
-	if _, ok, err := e.base.describeService(ctx); err != nil {
+func (e *ecsEC2Runtime) stopAfterAbort(ctx context.Context, before func(context.Context)) error {
+	_, ok, err := e.base.describeService(ctx)
+	if err != nil {
 		return err
-	} else if ok {
+	}
+	if before != nil {
+		before(ctx)
+	}
+	if ok {
 		if _, err := e.base.ecs.UpdateService(ctx, &ecs.UpdateServiceInput{
 			Cluster:      aws.String(e.base.cfg.cluster),
 			Service:      aws.String(e.base.name),

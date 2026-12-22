@@ -130,6 +130,12 @@ func (e *ecsEC2Runtime) wedgedReleaseSteps(ctx context.Context, cmds ssmSlotComm
 		if svc, ok, err := e.base.describeService(c); err != nil {
 			return fmt.Errorf("%w: service: %w", errRescueAborted, err)
 		} else if ok && svc.DesiredCount > 0 {
+			// Asked on both sides of the call: a lease that has lapsed must not close admission for
+			// a Start that took over, and one that lapsed while the CP worked must not scale down.
+			if err := rescueLeasesHeld(c); err != nil {
+				return fmt.Errorf("%w: %w", errRescueAborted, err)
+			}
+			e.noteStopping(c)
 			if err := rescueLeasesHeld(c); err != nil {
 				return fmt.Errorf("%w: %w", errRescueAborted, err)
 			}
