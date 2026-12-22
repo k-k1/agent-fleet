@@ -143,6 +143,9 @@ func TestPiRPCContract(t *testing.T) {
 	}
 
 	child, events := start(nil)
+	if child.modelWindow != 12000 {
+		t.Fatalf("get_state model window = %d, want 12000", child.modelWindow)
+	}
 	prompt(child.rpc, "first turn")
 	readUntil(events, "agent_settled")
 	first := stats(child.rpc)
@@ -158,7 +161,7 @@ func TestPiRPCContract(t *testing.T) {
 	}
 	usage, err := readSessionUsage(native)
 	_ = native.Close()
-	if err != nil || len(usage) != 1 || usage[0].Tokens != (sessionTokens{Input: 12, Output: 3}) {
+	if err != nil || len(usage) != 1 || usage[0].Tokens != (sessionTokens{Input: 12, Output: 3, Total: 15}) {
 		t.Fatalf("usage from the native session = %+v, %v", usage, err)
 	}
 	if first.SessionID != child.conversation.ID || first.SessionFile != filepath.Join(sessions, child.conversation.File) {

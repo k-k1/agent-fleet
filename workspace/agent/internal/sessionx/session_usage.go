@@ -428,6 +428,16 @@ func AggregateUsage(turns []transcript.Turn) sessionUsage {
 		}
 	}
 	fold()
+	if snapshot := transcript.LatestContextSnapshot(turns); snapshot != nil {
+		live := agents.LiveContext{
+			Unknown: snapshot.Unknown, Tokens: snapshot.Tokens, Model: snapshot.Model,
+			Window: snapshot.Window, WindowSource: snapshot.WindowSource,
+		}
+		if live.Window > 0 {
+			live.Pct = float64(live.Tokens) / float64(live.Window) * 100
+		}
+		applyLiveUsage(&u, live, true)
+	}
 	return u
 }
 

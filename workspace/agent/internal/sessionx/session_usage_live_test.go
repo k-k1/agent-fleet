@@ -1,11 +1,18 @@
 package sessionx
 
 import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
@@ -75,5 +82,56 @@ func TestOverlayNonblockingLiveUsage(t *testing.T) {
 	overlayNonblockingLiveUsage(m, &u)
 	if u.Context != nil {
 		t.Fatalf("response retained an unknown context: %+v", u.Context)
+	}
+}
+
+func TestStoppedPiContextUsesNativeCompactionBoundary(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "pi-context", Dir: t.TempDir(), Kind: session.KindPi, Driver: session.DriverManaged, Title: "Context fixture"}
+	dir := filepath.Join(paths.AgentStateDir(), "pi-sessions", session.UUID(m.Dir, m.Name))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const manifest = `{"identity":{"id":"conversation","file":"native.jsonl"},"route":{"route":"gemini-api","connection":"fixture"},"model":"google/gemini-4-hydrogen","modelWindow":1000}`
+	if err := os.WriteFile(filepath.Join(dir, "conversation.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const compacted = `{"type":"session","id":"conversation"}
+{"type":"message","id":"before","message":{"role":"assistant","content":"before","usage":{"input":80,"output":20}}}
+{"type":"compaction","id":"compact","usage":{"input":50,"output":10}}
+`
+	const answer = `{"type":"message","id":"after","message":{"role":"assistant","content":"after","usage":{"input":25,"output":5}}}` + "\n"
+	for _, resumed := range []bool{false, true} {
+		var wantTokens, wantIn, wantOut int
+		history := compacted
+		if resumed {
+			history += answer
+			wantTokens, wantIn, wantOut = 30, 155, 35
+		} else {
+			wantIn, wantOut = 130, 30
+		}
+		if err := os.WriteFile(filepath.Join(dir, "native.jsonl"), []byte(history), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// The session context is supplied even when this poll has no new turns.
+		recorder := httptest.NewRecorder()
+		handleGenericMessages(recorder, httptest.NewRequest("GET", "/messages?since=2", nil), m, false, "idle")
+		var page struct{ Context *transcript.Context }
+		if err := json.Unmarshal(recorder.Body.Bytes(), &page); err != nil || page.Context == nil || !page.Context.Preferred || page.Context.Tokens != wantTokens || page.Context.Unknown == resumed {
+			t.Fatalf("stopped messages context = %+v, %v", page.Context, err)
+		}
+		u := completeUsage(m, mainUsage.get(m, time.Now()))
+		if u.Cumulative.InTok != wantIn || u.Cumulative.OutTok != wantOut {
+			t.Fatalf("billing usage changed: %+v", u.Cumulative)
+		}
+		td, _ := AgentOf(m.Kind).Transcript(m)
+		card := foldOverviewFacts(td.Turns)
+		if !resumed {
+			if u.Context != nil || card.ctx != nil {
+				t.Fatalf("older usage leaked into context: usage=%+v, card=%+v", u.Context, card.ctx)
+			}
+		} else if u.Context == nil || u.Context.Tokens != wantTokens || u.Context.Window != 1000 || u.Context.WindowSource != "recorded" || card.ctx == nil || card.ctx.Fresh != wantTokens || card.ctx.Window != 1000 {
+			t.Fatalf("post-compaction context: usage=%+v, card=%+v", u.Context, card.ctx)
+		}
 	}
 }

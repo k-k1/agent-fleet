@@ -22,10 +22,11 @@ const stateDir = "pi-sessions"
 // The route cannot change within a native conversation. Record it from the
 // child that passed startup, so history still has evidence after a key is replaced.
 type storedConversation struct {
-	Identity  conversation          `json:"identity"`
-	Route     agents.RouteSelection `json:"route"`
-	Model     string                `json:"model"`
-	Persisted bool                  `json:"persisted,omitempty"`
+	Identity    conversation          `json:"identity"`
+	Route       agents.RouteSelection `json:"route"`
+	Model       string                `json:"model"`
+	Persisted   bool                  `json:"persisted,omitempty"`
+	ModelWindow int                   `json:"modelWindow,omitempty"`
 }
 
 type sessionStore struct{ dir string }
@@ -195,6 +196,7 @@ func (s sessionStore) openNative(identity conversation) (*os.File, error) {
 
 func readTurns(r io.Reader, record storedConversation, accounting bool) ([]transcript.Turn, error) {
 	var turns []transcript.Turn
+	context := storedContext{byEntry: make(map[string]int)}
 	header := false
 	provider, billing := storedPiProvider(record.Route.Route)
 	err := scanSession(r, func(index int, entry sessionUsageLine) error {
@@ -205,6 +207,7 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 			header = true
 			return nil
 		}
+		context.observe(entry)
 		role := entry.Message.Role
 		u, metered := entry.billableUsage()
 		message := entry.Type == "message" && (role == "user" || role == "assistant")
@@ -258,7 +261,58 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 	if err == nil && !header {
 		err = io.ErrUnexpectedEOF
 	}
+	if len(turns) > 0 {
+		snapshot := &transcript.Context{Preferred: true, Unknown: true, Model: record.Model}
+		if err == nil && context.tokens > 0 && record.ModelWindow > 0 {
+			snapshot.Unknown, snapshot.Tokens = false, context.tokens
+			snapshot.Window, snapshot.WindowSource = record.ModelWindow, "recorded"
+		}
+		turns[len(turns)-1].ContextSnapshot = snapshot
+	}
 	return turns, err
+}
+
+type storedContext struct {
+	byEntry map[string]int
+	tokens  int
+	linked  bool
+}
+
+// Remember the reading at each native entry so an appended branch can inherit
+// its parent's context without borrowing the reading of the previous branch.
+func (c *storedContext) observe(e sessionUsageLine) {
+	c.linked = c.linked || e.Parent.present
+	if c.linked {
+		c.tokens = c.byEntry[e.Parent.id]
+	}
+	if e.Parent.present && !e.Parent.valid {
+		// A bad parent affects the reading, independently of billed usage.
+		return
+	}
+	switch e.Type {
+	case "compaction", "context_edit":
+		c.tokens = 0
+	default:
+		if tokens := e.assistantContextTokens(); tokens > 0 {
+			c.tokens = tokens
+		}
+	}
+	if e.ID != "" {
+		c.byEntry[e.ID] = c.tokens
+	}
+}
+
+// assistantContextTokens follows Pi's usage basis for the last valid answer.
+func (e sessionUsageLine) assistantContextTokens() int {
+	m := e.Message
+	if e.Type != "message" || m.Role != "assistant" || m.Usage == nil || m.StopReason == "aborted" || m.StopReason == "error" {
+		return 0
+	}
+	u := m.Usage
+	if u.Total > 0 {
+		return int(u.Total)
+	}
+	return u.Input + u.Output + u.CacheRead + u.CacheWrite
 }
 
 func readContent(raw json.RawMessage) (string, []transcript.Part) {

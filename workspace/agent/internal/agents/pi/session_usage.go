@@ -14,7 +14,19 @@ type sessionTokens struct {
 	Output     int                     `json:"output"`
 	CacheRead  int                     `json:"cacheRead"`
 	CacheWrite int                     `json:"cacheWrite"`
+	Total      sessionTokenTotal       `json:"totalTokens"`
 	Cost       struct{ Total float64 } `json:"cost"`
+}
+
+type sessionTokenTotal int
+
+func (n *sessionTokenTotal) UnmarshalJSON(data []byte) error {
+	// Context-only metadata must not drop an otherwise billable record.
+	var total int
+	if json.Unmarshal(data, &total) == nil {
+		*n = sessionTokenTotal(total)
+	}
+	return nil
 }
 
 type sessionUsageRecord struct {
@@ -31,10 +43,24 @@ type sessionUsageFields struct {
 	Usage    *sessionTokens `json:"usage"`
 }
 
+// A null parent starts a native branch. Older linear records can omit it.
+type sessionParent struct {
+	id      string
+	present bool
+	valid   bool
+}
+
+func (p *sessionParent) UnmarshalJSON(data []byte) error {
+	p.present = true
+	p.valid = json.Unmarshal(data, &p.id) == nil
+	return nil
+}
+
 type sessionUsageLine struct {
-	Type      string `json:"type"`
-	ID        string `json:"id"`
-	Timestamp string `json:"timestamp"`
+	Type      string        `json:"type"`
+	ID        string        `json:"id"`
+	Parent    sessionParent `json:"parentId"`
+	Timestamp string        `json:"timestamp"`
 	sessionUsageFields
 	Message struct {
 		Role       string          `json:"role"`

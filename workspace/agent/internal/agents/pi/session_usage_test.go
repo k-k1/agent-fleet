@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 func TestReadSessionUsageIncludesEveryBillableEntry(t *testing.T) {
@@ -15,7 +17,7 @@ func TestReadSessionUsageIncludesEveryBillableEntry(t *testing.T) {
 {"type":"message","id":"tool","message":{"role":"toolResult","usage":{"input":5}}}
 {"type":"compaction","id":"compact","usage":{"output":6}}
 {"type":"branch_summary","id":"summary","usage":{"cacheRead":7}}
-{"type":"usage","id":"separate","provider":"q","model":"n","usage":{"cacheWrite":8}}
+{"type":"usage","id":"separate","parentId":7,"provider":"q","model":"n","usage":{"cacheWrite":8,"totalTokens":"unknown"}}
 {"type":"message","id":"no-usage","message":{"role":"assistant"}}
 `
 	got, err := readSessionUsage(strings.NewReader(session))
@@ -32,6 +34,51 @@ func TestReadSessionUsageIncludesEveryBillableEntry(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("usage = %+v, want %+v", got, want)
+	}
+}
+
+func TestStoredContextUsesLastValidAssistantAfterCompaction(t *testing.T) {
+	const header = `{"type":"session","id":"session"}` + "\n"
+	const before = `{"type":"message","id":"before","message":{"role":"assistant","usage":{"input":80,"output":20}}}` + "\n"
+	const compact = `{"type":"compaction","id":"compact","usage":{"input":50,"output":10}}` + "\n"
+	const invalid = `{"type":"message","id":"abort","message":{"role":"assistant","stopReason":"aborted","usage":{"input":60}}}
+{"type":"message","id":"error","message":{"role":"assistant","stopReason":"error","usage":{"input":70}}}
+{"type":"message","id":"empty","message":{"role":"assistant","usage":{}}}
+{"type":"message","id":"tool","message":{"role":"toolResult","usage":{"input":90}}}
+{"type":"usage","id":"extra","usage":{"input":120}}` + "\n"
+	const after = `{"type":"message","id":"after","message":{"role":"assistant","usage":{"input":10,"output":2,"cacheRead":4,"cacheWrite":1,"totalTokens":18}}}` + "\n"
+	const branch = `{"type":"message","id":"before","parentId":null,"message":{"role":"assistant","usage":{"input":80,"output":20}}}
+{"type":"compaction","id":"compact","parentId":"before"}
+{"type":"message","id":"answer","parentId":"compact","message":{"role":"assistant","usage":{"input":12,"output":3}}}
+{"type":"message","id":"branch","parentId":"before","message":{"role":"user","content":"another branch"}}` + "\n"
+	cases := []struct {
+		name, entries                       string
+		modelWindow, wantTokens, wantWindow int
+		wantSource                          string
+		wantError                           bool
+	}{
+		{"legacy window is unknown", before + invalid, 0, 0, 0, "", false},
+		{"older usage without total tokens", before + invalid, 12000, 100, 12000, "recorded", false},
+		{"compacted transcript has no context", before + compact + invalid, 12000, 0, 0, "", false},
+		{"valid reply restores context", before + compact + after + invalid, 12000, 18, 12000, "recorded", false},
+		{"a sibling compaction does not reset this branch", branch, 12000, 100, 12000, "recorded", false},
+		{"context edit clears the branch's last reading", branch + `{"type":"context_edit","id":"edit","parentId":"branch"}` + "\n", 12000, 0, 0, "", false},
+		{"incomplete tail cannot prove context", before + `{"type":"compaction"`, 12000, 0, 0, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, accounting := range []bool{false, true} {
+				record := storedConversation{Identity: conversation{ID: "session"}, Model: "fixture/echo", ModelWindow: tc.modelWindow}
+				turns, err := readTurns(strings.NewReader(header+tc.entries), record, accounting)
+				if (err != nil) != tc.wantError {
+					t.Fatalf("readTurns(accounting=%v): %v", accounting, err)
+				}
+				c := transcript.LatestContextSnapshot(turns)
+				if c == nil || !c.Preferred || c.Unknown != (tc.wantTokens == 0) || c.Tokens != tc.wantTokens || c.Window != tc.wantWindow || c.WindowSource != tc.wantSource {
+					t.Fatalf("context (accounting=%v) = %+v", accounting, c)
+				}
+			}
+		})
 	}
 }
 

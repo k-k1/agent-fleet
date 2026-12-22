@@ -239,8 +239,13 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 	if err != nil {
 		return nil, nil, err
 	}
+	modelWindow := child.modelWindow
+	if modelWindow <= 0 {
+		modelWindow = record.ModelWindow
+	}
 	record = storedConversation{
 		Identity: child.conversation, Route: child.route, Model: config.Model, Persisted: config.Resume != nil,
+		ModelWindow: modelWindow,
 	}
 	if err := s.save(record); err != nil {
 		return nil, nil, errors.Join(err, child.stop())

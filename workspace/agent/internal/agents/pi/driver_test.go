@@ -180,6 +180,9 @@ func testManagedPiMemberAPITurnAndResume(t *testing.T, route memberAPIRoute) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if first.ModelWindow != 12000 {
+		t.Fatalf("saved model window = %d, want 12000", first.ModelWindow)
+	}
 	dropHandle(m.Name)
 	turn("second message")
 	after, err := openStore(m).load()
@@ -890,7 +893,7 @@ for line in sys.stdin:
     typ = req["type"]
     reply = {"type": "response", "command": typ, "id": req["id"], "success": True}
     if typ == "get_state":
-        reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": provider, "id": model}}
+        reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": provider, "id": model, "contextWindow": 12000}}
         emit(reply)
     elif typ == "get_session_stats":
         if reject_stats:
