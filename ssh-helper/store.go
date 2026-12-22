@@ -196,6 +196,10 @@ func (s *store) lockOpt(dir, name string, wait time.Duration, create bool) (func
 	return lockPath(filepath.Join(dir, name), wait, create)
 }
 
+// lockObserver, when set (by tests), is told of every lock taken and given back, so that the lock
+// order can be checked.
+var lockObserver func(path string, held bool)
+
 // lockPath takes an exclusive lock on a file, opened without following a link and required to be a
 // regular file, waiting up to wait.
 func lockPath(path string, wait time.Duration, create bool) (func(), error) {
@@ -211,7 +215,16 @@ func lockPath(path string, wait time.Duration, create bool) (func(), error) {
 	for {
 		err := tryLock(f)
 		if err == nil {
-			return func() { unlock(f); f.Close() }, nil
+			if lockObserver != nil {
+				lockObserver(path, true)
+			}
+			return func() {
+				if lockObserver != nil {
+					lockObserver(path, false)
+				}
+				unlock(f)
+				f.Close()
+			}, nil
 		}
 		if !errors.Is(err, errLocked) || !time.Now().Before(deadline) {
 			f.Close()

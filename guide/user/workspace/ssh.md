@@ -134,7 +134,7 @@ The first tenant you signed in keeps the host name `af-workspace`; every other t
 
 **Another address.** Run the same steps with the other address. Both addresses use the default host name `af-workspace`, so `config --write` for the second one first says that it is about to replace a block that points at the first one, and asks. Choose another name with `--name <alias>` to keep both.
 
-**Older helpers and servers.** `--tenant` needs a helper release that has it, and an Agent Fleet that names the tenant of a device. Against an older Agent Fleet the helper says that the server does not support `--tenant`, and signs in without it only when this computer has no device for that address yet. A computer that signed in with helper 0.1.x keeps working: its device is labelled in place the next time you run `trust` or `config`. Do not go back to 0.1.x while more than one tenant is signed in on the computer.
+**Older helpers and servers.** `--tenant` needs a helper release that has it, and an Agent Fleet that names the tenant of a device. Against an older Agent Fleet the helper says that the server does not support `--tenant`, and signs in without it only when this computer has no device for that address yet. A computer that signed in with helper 0.1.x keeps working: its device is labelled in place the next time `trust` runs against a server that names the tenant (`login --tenant` and `config --tenant` do it too). Do not go back to 0.1.x while more than one tenant is signed in on the computer.
 
 ## What happens when you connect
 

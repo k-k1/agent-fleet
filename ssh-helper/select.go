@@ -149,6 +149,9 @@ func (a *app) pick(originArg string, o pickOpts) (candidate, error) {
 		return candidate{}, err
 	}
 	kept, unlabelled := filterCandidates(cs, o)
+	if unlabelled > 0 && len(kept) > 0 {
+		fmt.Fprintf(a.stderr, "note: %d device(s) without a label were not looked at; name the address to label them\n", unlabelled)
+	}
 	switch len(kept) {
 	case 1:
 		return kept[0], nil

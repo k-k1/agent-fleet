@@ -71,6 +71,9 @@ type app struct {
 	// afterFetch runs between fetching a new device's host key and writing the pin; tests use it to
 	// change the store at that point.
 	afterFetch func()
+	// afterSelect runs between choosing a device and reading the store under the locks for the
+	// first time; tests use it to change the store there.
+	afterSelect func()
 
 	// state of one run
 	startInfo os.FileInfo // this program's file as it was when the process began

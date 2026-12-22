@@ -42,19 +42,46 @@ func (a *app) askLabel(ctx context.Context, d device, key ed25519.PrivateKey) (*
 // labelLegacy writes the label of a device made by helper 0.1.x: the record first, then the claim,
 // then the owner line of the origin-only alias, all under the locks, after reading the slot again.
 // Nothing is written when anything now disagrees.
-func (a *app) labelLegacy(v *view, l labels) error {
+func (a *app) labelLegacy(v *view, l labels, epoch string) error {
 	sd := v.slot
 	ls, err := a.store.lockChain(v.origin, &sd, true, 5*time.Second)
 	if err != nil {
 		return err
 	}
 	defer ls.release()
-	return a.labelLegacyLocked(v, l)
+	return a.labelLegacyLocked(v, l, epoch)
+}
+
+// sameEpoch is the check every write that follows a network call or a wait starts with: the store
+// is the one the command began in. An empty epoch means the command began with nothing to compare.
+func (a *app) sameEpoch(epoch string) error {
+	if epoch == "" {
+		return nil
+	}
+	if cur, err := a.store.readEpoch(); err != nil || cur != epoch {
+		return failf(exitFailed, "the helper's files were reset while the command was waiting (uninstall); nothing was written. Run it again")
+	}
+	return nil
+}
+
+// renameTenantLocked records the tenant's new name in a device's record. The slot and the alias are
+// what the device was created under and stay; the caller holds the locks.
+func (a *app) renameTenantLocked(d device, tenant string) error {
+	sd := a.store.slotOfDevice(d)
+	cur, err := a.store.loadRecord(sd)
+	if err != nil || cur.DeviceID != d.DeviceID || cur.Fingerprint != d.Fingerprint || cur.Membership != d.Membership {
+		return failf(exitFailed, "the device changed while it was being checked; run the command again")
+	}
+	cur.Tenant = tenant
+	return a.store.writeRecord(sd, cur)
 }
 
 // labelLegacyLocked is labelLegacy for a caller that holds store, origin, slot and known_hosts locks.
-func (a *app) labelLegacyLocked(v *view, l labels) error {
+func (a *app) labelLegacyLocked(v *view, l labels, epoch string) error {
 	sd := v.slot
+	if err := a.sameEpoch(epoch); err != nil {
+		return err
+	}
 	set := a.store.inspectOrigin(v.origin)
 	pv := set.primary()
 	if pv == nil || pv.state != stDevice || pv.rec.DeviceID != v.rec.DeviceID || pv.rec.Fingerprint != v.rec.Fingerprint {
@@ -87,7 +114,7 @@ func (a *app) labelLegacyLocked(v *view, l labels) error {
 
 // labelAll labels every device of a candidate list that has none, one signed call each. A server
 // that answers without the fields is an older one: older reports it (nothing is written then).
-func (a *app) labelAll(ctx context.Context, cs []candidate) (older bool, err error) {
+func (a *app) labelAll(ctx context.Context, cs []candidate, epoch string) (older bool, err error) {
 	for _, c := range cs {
 		v := c.v
 		if v.state != stDevice || !v.usable || v.rec.Membership != "" {
@@ -98,13 +125,16 @@ func (a *app) labelAll(ctx context.Context, cs []candidate) (older bool, err err
 			return false, failf(exitNotReady, "refusing to use the device key: %v", err)
 		}
 		l, err := a.askLabel(ctx, v.rec, key)
+		if a.afterFetch != nil {
+			a.afterFetch()
+		}
 		if err != nil {
 			return false, err
 		}
 		if l == nil {
 			return true, nil
 		}
-		if err := a.labelLegacy(v, *l); err != nil {
+		if err := a.labelLegacy(v, *l, epoch); err != nil {
 			return false, err
 		}
 	}
@@ -115,7 +145,7 @@ func (a *app) labelAll(ctx context.Context, cs []candidate) (older bool, err err
 // labelled device, and only when nothing conflicts: the claim of a primary that has none, and the
 // owner line of an alias that nothing else is pinned or owned under. It reports whether it wrote
 // anything. A pin with no owner is left to `trust`, which can check the key.
-func (a *app) repairSimple(v *view) (bool, error) {
+func (a *app) repairSimple(v *view, epoch string) (bool, error) {
 	if v.state != stDevice || v.rec.Membership == "" {
 		return false, nil
 	}
@@ -125,6 +155,9 @@ func (a *app) repairSimple(v *view) (bool, error) {
 		return false, err
 	}
 	defer ls.release()
+	if err := a.sameEpoch(epoch); err != nil {
+		return false, err
+	}
 	set := a.store.inspectOrigin(v.origin)
 	var cur *view
 	for i := range set.views {

@@ -308,8 +308,12 @@ func parseSSHRequest(q url.Values) (sshRequest, bool) {
 	if t := q.Get("tenant"); t != "" && !sshTenantRE.MatchString(t) {
 		return sshRequest{}, false
 	}
-	if t := q.Get("tenant_slug"); t != "" && (!sshTenantSlugRE.MatchString(t) || q.Get("tenant") != "") {
-		return sshRequest{}, false // a bad slug, or both selectors: never resolved into one another
+	// A slug that is present must be a slug (an empty one is not), and a slug with a tenant, empty or
+	// not, is two selectors: never resolved into one another.
+	if _, has := q["tenant_slug"]; has {
+		if _, both := q["tenant"]; both || !sshTenantSlugRE.MatchString(q.Get("tenant_slug")) {
+			return sshRequest{}, false
+		}
 	}
 	skip := 0
 	if v := q.Get("skip"); v != "" {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,20 +13,90 @@ import (
 // alias and blocks keep working, and the only writes are the label and the claim (ADR 0152
 // addendum 2026-12-22, "Store layout and migration").
 
-// oldStore builds what 0.1.x leaves on disk: one unlabelled device in the address's folder, its
-// pin, and no epoch, claim or owner line.
+// oldStore builds what 0.1.x leaves on disk, from literals and not from this binary's own writers:
+// one unlabelled device in the address's folder, its pin, and no epoch, claim or owner line. The
+// names follow the 0.1.x rules, written out here again: a bug in this binary's name functions then
+// shows as a store it cannot read.
 func oldStore(t *testing.T) (*fakeServer, *app, device) {
 	t.Helper()
 	f := newFake(t, false) // a server that does not label, as 0.1.x's server did not
 	a, _, _ := testApp(t, f)
-	d := loginOK(t, a, f)
-	if err := os.Remove(a.store.epochPath()); err != nil {
+	host := strings.TrimPrefix(strings.TrimPrefix(f.origin, "https://"), "http://")
+	sum := sha256.Sum256([]byte(f.origin))
+	h8 := hex.EncodeToString(sum[:4])
+	alias := "af-ssh-" + strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' {
+			return r
+		}
+		return '-'
+	}, host) + "-" + h8
+	folder := filepath.Join(a.store.root, "origins", strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' {
+			return r
+		}
+		return '_'
+	}, host)+"-"+h8)
+	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	pub, priv, _ := newTestKey(t)
+	keyPEM, err := encodeKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := fingerprintOf(sshKeyBlobTest(pub))
+	record := `{
+  "origin": "` + f.origin + `",
+  "device_id": "dev_from_0_1_x",
+  "name": "old-laptop",
+  "fingerprint": "` + fp + `",
+  "alias": "` + alias + `",
+  "created": "2026-12-01T09:30:00Z"
+}
+`
+	for path, body := range map[string]string{
+		filepath.Join(folder, "key"):         string(keyPEM),
+		filepath.Join(folder, "device.json"): record,
+		a.store.knownHostsPath():             alias + " " + f.hostKey + "\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	f.devices["dev_from_0_1_x"] = pub
+	f.mu.Unlock()
+	d, err := a.store.loadDevice(f.origin)
+	if err != nil {
+		t.Fatalf("the literal 0.1.x record is not read by this binary: %v", err)
+	}
 	if d.Membership != "" || len(filesNamed(t, a.store.root, "origin.json")) != 0 {
-		t.Fatal("the helper wrote labels for an unlabelled server")
+		t.Fatal("the fixture carries labels")
 	}
 	return f, a, d
+}
+
+// oldBlock is the block 0.1.x wrote for the address, as text: the line order, the quoting and every
+// option, with the three paths of this computer filled in.
+func oldBlock(f *fakeServer, a *app, d device) string {
+	return strings.NewReplacer("EXE", a.exe, "ORIGIN", f.origin, "KEY", a.store.primarySlot(f.origin).keyPath(),
+		"KH", a.store.knownHostsPath(), "ALIAS", d.Alias).Replace(`# >>> af-ssh-helper af-workspace >>>
+Host af-workspace
+  User dev
+  ProxyCommand 'EXE' connect 'ORIGIN'
+  IdentityFile "KEY"
+  IdentitiesOnly yes
+  HostKeyAlias ALIAS
+  UserKnownHostsFile "KH"
+  GlobalKnownHostsFile "KH"
+  StrictHostKeyChecking yes
+  UpdateHostKeys no
+  VerifyHostKeyDNS no
+  CheckHostIP no
+  KnownHostsCommand none
+Host *
+# <<< af-ssh-helper af-workspace <<<
+`)
 }
 
 // upgradeServer makes the server label its devices from now on, the old device as team-a.
@@ -49,7 +121,7 @@ func TestMigrationLabelsAnOldStoreInPlace(t *testing.T) {
 	if p == nil || !p.usable || p.rec.Tenant != "team-a" || p.rec.Membership == "" {
 		t.Fatalf("not labelled in place: %+v", p)
 	}
-	if p.rec.DeviceID != d.DeviceID || p.rec.Fingerprint != d.Fingerprint || p.rec.Alias != d.Alias || p.rec.Created != d.Created {
+	if p.rec.DeviceID != d.DeviceID || p.rec.Fingerprint != d.Fingerprint || p.rec.Alias != d.Alias || !p.rec.Created.Equal(d.Created) {
 		t.Fatalf("the device changed: %+v vs %+v", p.rec, d)
 	}
 	if got := readFile(t, a.store.primarySlot(f.origin).keyPath()); got != keyBefore {
@@ -75,17 +147,20 @@ func TestMigrationLabelsAnOldStoreInPlace(t *testing.T) {
 
 func TestAnOldBlockKeepsWorkingBeforeAndAfterTheMigration(t *testing.T) {
 	f, a, d := oldStore(t)
-	if rc := a.runArgs("config", f.origin, "--write", "--yes"); rc != 0 {
-		t.Fatalf("config rc=%d stderr=%s", rc, a.stderr)
-	}
 	cfg, _ := a.sshConfigPath()
-	oldBlock := readFile(t, cfg)
-	if strings.Contains(oldBlock, "--tenant") {
-		t.Fatalf("the block of an unlabelled device must be today's, byte for byte:\n%s", oldBlock)
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	want, _ := sshBlock("af-workspace", f.origin, a.exe, a.store.knownHostsPath(), a.store.primarySlot(f.origin).keyPath(), d.Alias, a.goos)
-	if oldBlock != want {
-		t.Fatalf("block differs from 0.1.x's:\n%s\nwant\n%s", oldBlock, want)
+	old := oldBlock(f, a, d)
+	if err := os.WriteFile(cfg, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// For an unlabelled device this binary writes today's block exactly: config finds it already there.
+	if rc := a.runArgs("config", f.origin, "--write", "--yes"); rc != 0 || !strings.Contains(a.out().String(), "already has this block") {
+		t.Fatalf("config rc=%d stderr=%s out=%s", rc, a.errs(), a.out())
+	}
+	if got := readFile(t, cfg); got != old {
+		t.Fatalf("the old block changed:\n%s", got)
 	}
 	// The old block's ProxyCommand is `connect <origin>`: it reaches the device before and after.
 	if rc := connectOnce(t, a, f.origin, "hi\r\n"); rc != 0 {
@@ -94,6 +169,9 @@ func TestAnOldBlockKeepsWorkingBeforeAndAfterTheMigration(t *testing.T) {
 	upgradeServer(f, d)
 	if rc := a.runArgs("trust", f.origin); rc != 0 {
 		t.Fatal(rc)
+	}
+	if got := readFile(t, cfg); got != old {
+		t.Fatal("trust touched the ssh config")
 	}
 	if rc := connectOnce(t, a, f.origin, "hi\r\n"); rc != 0 {
 		t.Fatalf("connect after: rc=%d stderr=%s", rc, a.stderr)

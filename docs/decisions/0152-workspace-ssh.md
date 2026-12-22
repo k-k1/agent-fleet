@@ -429,7 +429,7 @@ There is no replacement. `login` adds a device only where this computer has none
 
 Each of these gets a test that fails without the change, shown by breaking the guard with an edit.
 
-### As built (PR 2)
+### As built (2026-12-22, PR 2)
 
 Where the build is narrower or stricter than the text above, the text above stays the decision:
 

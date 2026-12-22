@@ -379,12 +379,24 @@ func existingTarget(existing, name string) (t proxyTarget, found, ok bool) {
 				return proxyTarget{}, true, false
 			}
 			t.origin = toks[at+1]
-			for i := at + 2; i+1 < len(toks); i += 2 {
-				switch toks[i] {
-				case "--tenant":
-					t.slug = toks[i+1]
-				case "--membership":
-					t.membership = toks[i+1]
+			if checkOrigin(t.origin) != nil {
+				return proxyTarget{}, true, false
+			}
+			// The rest is exactly what this helper writes: --tenant <slug> and --membership <id>, each
+			// at most once, each with a value of the right shape. Anything else is a block this helper
+			// cannot read (a hand edit), and says so rather than guessing.
+			tail := toks[at+2:]
+			if len(tail)%2 != 0 {
+				return proxyTarget{}, true, false
+			}
+			for i := 0; i < len(tail); i += 2 {
+				switch {
+				case tail[i] == "--tenant" && t.slug == "" && slugRE.MatchString(tail[i+1]):
+					t.slug = tail[i+1]
+				case tail[i] == "--membership" && t.membership == "" && membershipRE.MatchString(tail[i+1]):
+					t.membership = tail[i+1]
+				default:
+					return proxyTarget{}, true, false
 				}
 			}
 			return t, true, true
@@ -397,6 +409,8 @@ func existingTarget(existing, name string) (t proxyTarget, found, ok bool) {
 // describeTarget names a target for a person.
 func describeTarget(t proxyTarget) string {
 	switch {
+	case t.slug != "" && t.membership != "":
+		return t.origin + " tenant " + t.slug + " (membership " + t.membership + ")"
 	case t.slug != "":
 		return t.origin + " tenant " + t.slug
 	case t.membership != "":
@@ -443,7 +457,7 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 	if name != "" && !hostNameRE.MatchString(name) {
 		return failf(exitUsage, "--name must be a plain host alias (letters, digits, . _ -)")
 	}
-	origin, d, keyFile, err := a.configTarget(ctx, arg, tenant)
+	origin, d, keyFile, epoch, err := a.configTarget(ctx, arg, tenant)
 	if err != nil {
 		return err
 	}
@@ -494,6 +508,9 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 			return failf(exitFailed, "not written")
 		}
 	}
+	if err := a.stillTheDevice(d, epoch); err != nil {
+		return err
+	}
 	if err := writeIfUnchanged(path, string(existing), out); err != nil {
 		return failf(exitFailed, "%v", err)
 	}
@@ -502,6 +519,24 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 		if _, has, _ := a.store.pinned(d.Alias); !has {
 			fmt.Fprintf(a.stderr, "note: no host key is pinned yet; run: af-ssh-helper trust %s%s\n", origin, a.selectorFor(d))
 		}
+	}
+	return nil
+}
+
+// stillTheDevice is the check made after the member confirmed: the store is the one the block was
+// made from (same epoch) and the device is still the one chosen, so an `uninstall` or a logout that
+// ran while the question was open does not get a block written for what is gone. A block for a
+// computer with no device (nothing to compare) is not checked.
+func (a *app) stillTheDevice(d device, epoch string) error {
+	if d.DeviceID == "" {
+		return nil
+	}
+	if err := a.sameEpoch(epoch); err != nil {
+		return err
+	}
+	cur, err := a.store.loadRecord(a.store.slotOfDevice(d))
+	if err != nil || cur.DeviceID != d.DeviceID || cur.Fingerprint != d.Fingerprint {
+		return failf(exitFailed, "the device changed while you were confirming; nothing was written. Run config again")
 	}
 	return nil
 }
@@ -532,65 +567,69 @@ func (a *app) warnReplace(existing, name string, nw proxyTarget) {
 // the address's primary names, as before; a labelled selection or an address with several devices
 // labels the devices that have no label first (one signed call each). A device that an interrupted
 // sign-in left without its claim or owner line is completed when nothing conflicts.
-func (a *app) configTarget(ctx context.Context, arg, tenant string) (origin string, d device, keyFile string, err error) {
+func (a *app) configTarget(ctx context.Context, arg, tenant string) (origin string, d device, keyFile, epoch string, err error) {
+	// The arguments are checked before anything is asked of any server.
+	if tenant != "" && !slugRE.MatchString(tenant) {
+		return "", device{}, "", "", failf(exitUsage, "--tenant must be a tenant's short name (lower-case letters, digits and hyphens)")
+	}
 	cs, err := a.collect(arg, pickOpts{})
 	if err != nil {
-		return "", device{}, "", err
+		return "", device{}, "", "", err
 	}
 	if len(cs) == 0 {
 		// A quarantined device holds the address's folder: no block is written as if it were not there.
 		if all, _ := a.collect(arg, pickOpts{manage: true}); len(all) > 0 {
 			for _, c := range all {
 				if c.v.state == stQuarantined {
-					return "", device{}, "", failf(exitNotReady, "%s holds a device that is not used (%s); run: af-ssh-helper logout %s", c.origin(), c.v.problem, c.cmdArgs())
+					return "", device{}, "", "", failf(exitNotReady, "%s holds a device that is not used (%s); run: af-ssh-helper logout %s", c.origin(), c.v.problem, c.cmdArgs())
 				}
 			}
 		}
 		if tenant != "" {
-			return "", device{}, "", a.noMatch(arg, pickOpts{tenant: tenant}, nil, 0)
+			return "", device{}, "", "", a.noMatch(arg, pickOpts{tenant: tenant}, nil, 0)
 		}
 		o, err := a.pickOrigin(arg)
 		if err != nil {
-			return "", device{}, "", err
+			return "", device{}, "", "", err
 		}
-		return o, device{Origin: o, Alias: hostAlias(o)}, filepath.Join(a.store.originDir(o), "key"), nil
+		return o, device{Origin: o, Alias: hostAlias(o)}, filepath.Join(a.store.originDir(o), "key"), "", nil
 	}
 	// config may write a label, a claim or an owner line, so it secures the epoch like login and
 	// trust (a store made by 0.1.x has none).
-	if _, err := a.store.ensureEpoch(); err != nil {
-		return "", device{}, "", failf(exitNotReady, "%v", err)
+	if epoch, err = a.store.ensureEpoch(); err != nil {
+		return "", device{}, "", "", failf(exitNotReady, "%v", err)
 	}
-	perOrigin := map[string]int{}
-	for _, c := range cs {
-		perOrigin[c.origin()]++
-	}
-	needLabels := tenant != ""
-	for _, c := range cs {
-		if perOrigin[c.origin()] > 1 {
-			needLabels = true
+	// Devices without a label are asked for theirs only when the answer decides the choice, and only
+	// at the address the member named: without an address, --tenant picks among the labels already
+	// written (the ones it could not look at are counted), and nothing is sent to an address the
+	// member did not mean.
+	if arg != "" {
+		var here []candidate
+		for _, c := range cs {
+			here = append(here, c)
 		}
-	}
-	if needLabels {
-		if older, err := a.labelAll(ctx, cs); err != nil {
-			return "", device{}, "", err
-		} else if older && tenant != "" {
-			return "", device{}, "", failf(exitFailed, "this Agent Fleet does not support --tenant")
+		if tenant != "" || len(here) > 1 {
+			if older, err := a.labelAll(ctx, here, epoch); err != nil {
+				return "", device{}, "", "", err
+			} else if older && tenant != "" {
+				return "", device{}, "", "", failf(exitFailed, "this Agent Fleet does not support --tenant")
+			}
 		}
 	}
 	c, err := a.pick(arg, pickOpts{tenant: tenant})
 	if err != nil {
-		return "", device{}, "", err
+		return "", device{}, "", "", err
 	}
 	if c.v.rec.Membership != "" && !c.v.usable {
-		if _, err := a.repairSimple(c.v); err != nil {
-			return "", device{}, "", err
+		if _, err := a.repairSimple(c.v, epoch); err != nil {
+			return "", device{}, "", "", err
 		}
 		if c, err = a.pick(arg, pickOpts{tenant: tenant}); err != nil {
-			return "", device{}, "", err
+			return "", device{}, "", "", err
 		}
 	}
 	if !c.v.usable {
-		return "", device{}, "", failf(exitNotReady, "this device is not used: %s", c.v.problem)
+		return "", device{}, "", "", failf(exitNotReady, "this device is not used: %s", c.v.problem)
 	}
-	return c.origin(), c.v.rec, c.v.slot.keyPath(), nil
+	return c.origin(), c.v.rec, c.v.slot.keyPath(), epoch, nil
 }

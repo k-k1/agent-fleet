@@ -156,8 +156,13 @@ func (a *app) fetchHostKeyOnce(ctx context.Context, d device, key ed25519.Privat
 			MembershipID string `json:"membership_id"`
 			Tenant       string `json:"tenant"`
 		}
-		_ = json.Unmarshal(res.body, &w)
+		if json.Unmarshal(res.body, &w) != nil {
+			return hostKeyAnswer{}, 0, failf(exitFailed, "the server's host key answer is not understood")
+		}
 		l, err := parseLabels(w.MembershipID, w.Tenant)
+		if err == nil {
+			err = checkBinding(d, l)
+		}
 		if err != nil {
 			return hostKeyAnswer{}, 0, err
 		}
@@ -179,6 +184,9 @@ func (a *app) fetchHostKeyOnce(ctx context.Context, d device, key ed25519.Privat
 		return hostKeyAnswer{}, 0, failf(exitFailed, "the server's host key answer is not understood")
 	}
 	label, lerr := parseLabels(w.MembershipID, w.Tenant)
+	if lerr == nil {
+		lerr = checkBinding(d, label)
+	}
 	if lerr != nil {
 		return hostKeyAnswer{}, 0, lerr
 	}
@@ -193,6 +201,17 @@ func (a *app) fetchHostKeyOnce(ctx context.Context, d device, key ed25519.Privat
 		return hostKeyAnswer{state: "trusted", key: canon, fingerprint: fp, label: label}, 0, nil
 	}
 	return hostKeyAnswer{}, 0, failf(exitFailed, "the server's host key state is not understood")
+}
+
+// checkBinding refuses an answer that names another membership than the device's own. The device is
+// bound to one membership for life (the server fixes it at the approval), so an answer for another
+// one is a server or a store that is not what this helper thinks; nothing is written on its word.
+// A device with no label yet has nothing to compare, and an answer with no label is an older server.
+func checkBinding(d device, l *labels) error {
+	if l == nil || d.Membership == "" || l.membership == d.Membership {
+		return nil
+	}
+	return failf(exitFailed, "the server says this device belongs to another membership than the one it was signed in under; nothing was changed")
 }
 
 type pinAction int
@@ -249,6 +268,10 @@ func (a *app) takeSnapshot(sd slotDir, origin string, dev device) (trustSnap, er
 	if err != nil {
 		return t, failf(exitNotReady, "%v", err)
 	}
+	// The request is signed with the key of the device that was chosen; the snapshot must be of it.
+	if rec.DeviceID != dev.DeviceID || rec.Fingerprint != dev.Fingerprint {
+		return t, failf(exitFailed, "the device changed while the command was starting; run it again")
+	}
 	t.deviceID, t.fp = rec.DeviceID, rec.Fingerprint
 	t.owner, t.hasOwner = set.owners[dev.Alias]
 	t.claim = set.claim
@@ -293,6 +316,9 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 	if err != nil {
 		return failf(exitNotReady, "refusing to use the device key: %v", err)
 	}
+	if a.afterSelect != nil {
+		a.afterSelect()
+	}
 	ls, err := a.store.lockChain(origin, &sd, true, 5*time.Second)
 	if err != nil {
 		return failf(exitFailed, "%v", err)
@@ -304,10 +330,14 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 	}
 
 	ans, err := a.fetchHostKey(ctx, d, key)
+	if a.afterFetch != nil {
+		a.afterFetch()
+	}
 	var ns *neverStartedError
 	if errors.As(err, &ns) {
-		if ns.label != nil && d.Membership == "" {
-			if lerr := a.labelLegacy(c.v, *ns.label); lerr != nil {
+		if ns.label != nil {
+			// The label is written only if the store is still what the request was made under.
+			if lerr := a.writeLabelAfterAsk(c.v, d, sd, origin, snap, *ns.label); lerr != nil {
 				return lerr
 			}
 		}
@@ -315,9 +345,6 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 	}
 	if err != nil {
 		return err
-	}
-	if a.afterFetch != nil {
-		a.afterFetch()
 	}
 	if ans.state == "held" {
 		return failf(exitRefused, "the Workspace's host key has changed and is held: it has to be approved in the Console (an administrator, or you there) before it can be pinned; nothing was changed")
@@ -336,10 +363,22 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 		return failf(exitFailed, "the helper's files changed while the host key was being asked for; nothing was written. Run trust again")
 	}
 	if ans.label != nil && d.Membership == "" {
-		if err := a.labelLegacyLocked(c.v, *ans.label); err != nil {
+		if err := a.labelLegacyLocked(c.v, *ans.label, snap.epoch); err != nil {
 			return err
 		}
 		a.sayLabelled(c.v, *ans.label)
+		if d, err = a.store.loadRecord(sd); err != nil {
+			return err
+		}
+		if now, err = a.takeSnapshot(sd, origin, d); err != nil {
+			return err
+		}
+	} else if ans.label != nil && ans.label.tenant != d.Tenant {
+		// The tenant was renamed on the server: only the name changes; the slot, the folder and the
+		// alias keep what the device was created under.
+		if err := a.renameTenantLocked(d, ans.label.tenant); err != nil {
+			return err
+		}
 		if d, err = a.store.loadRecord(sd); err != nil {
 			return err
 		}
@@ -356,6 +395,30 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 				fmt.Fprintf(a.stdout, "Note: this device is still not used: %s\n", v.problem)
 			}
 		}
+	}
+	return nil
+}
+
+// writeLabelAfterAsk labels a device from the 409 answer, under the locks and only when the store is
+// what the request was made under.
+func (a *app) writeLabelAfterAsk(v *view, d device, sd slotDir, origin string, snap trustSnap, l labels) error {
+	ls, err := a.store.lockChain(origin, &sd, true, 5*time.Second)
+	if err != nil {
+		return failf(exitFailed, "%v", err)
+	}
+	defer ls.release()
+	now, err := a.takeSnapshot(sd, origin, d)
+	if err != nil {
+		return err
+	}
+	if !snap.same(now) {
+		return failf(exitFailed, "the helper's files changed while the host key was being asked for; nothing was written. Run trust again")
+	}
+	if d.Membership == "" {
+		return a.labelLegacyLocked(v, l, snap.epoch)
+	}
+	if l.tenant != d.Tenant {
+		return a.renameTenantLocked(d, l.tenant)
 	}
 	return nil
 }

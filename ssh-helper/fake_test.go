@@ -43,7 +43,8 @@ type fakeServer struct {
 	reqs       []seenRequest
 	tooOld     bool
 	latest     string
-	hostSt     string // "trusted", "held", "never"
+	hostSt     string     // "trusted", "held", "never"
+	hostLabel  *[2]string // when set, the membership and tenant every host-key answer names, whatever the device
 	hostKey    string
 	stream     func(*websocket.Conn)
 	logoutSt   int    // 0 = normal, else forced status
@@ -354,6 +355,9 @@ func (f *fakeServer) hostkey(w http.ResponseWriter, r *http.Request) {
 		if k, has := f.tenantKeys[slug]; has {
 			key = k
 		}
+	}
+	if f.labelled && f.hostLabel != nil {
+		lab = map[string]string{"membership_id": f.hostLabel[0], "tenant": f.hostLabel[1]}
 	}
 	unverified, ra, fail, hook := f.unverified, f.retryAfter, f.hostFail, f.hostHook
 	if f.unverified > 0 {

@@ -54,7 +54,7 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	if err := a.store.ensureDirs(origin); err != nil {
 		return failf(exitNotReady, "%v", err)
 	}
-	if err := a.loginChecks(ctx, origin, tenant); err != nil {
+	if err := a.loginChecks(ctx, origin, tenant, epoch); err != nil {
 		return err
 	}
 
@@ -126,8 +126,11 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 
 // loginChecks is "Before the browser": it stops a login that cannot succeed, and labels the
 // devices that are here already when a tenant is being added.
-func (a *app) loginChecks(ctx context.Context, origin, tenant string) error {
+func (a *app) loginChecks(ctx context.Context, origin, tenant, epoch string) error {
 	set := a.store.inspectOrigin(origin)
+	if set.claimErr != nil {
+		return failf(exitNotReady, "%v", set.claimErr)
+	}
 	for _, v := range set.views {
 		if v.recErr != nil {
 			return failf(exitNotReady, "%v", v.recErr)
@@ -143,7 +146,7 @@ func (a *app) loginChecks(ctx context.Context, origin, tenant string) error {
 		for _, v := range devs {
 			cs = append(cs, candidate{set: &set, v: v})
 		}
-		older, err := a.labelAll(ctx, cs)
+		older, err := a.labelAll(ctx, cs, epoch)
 		if err != nil {
 			return err
 		}
@@ -196,6 +199,9 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 		return errStoreReset
 	}
 	set := a.store.inspectOrigin(origin)
+	if set.claimErr != nil {
+		return failf(exitNotReady, "%v", set.claimErr)
+	}
 	for _, v := range set.views {
 		if v.recErr != nil {
 			return failf(exitNotReady, "%v", v.recErr)
@@ -239,25 +245,33 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 		return fail(failf(exitFailed, "this computer already has a device for a tenant named %s at %s; the new device was removed", lab.tenant, origin))
 	}
 
-	// e. The slot: the first row that fits.
-	kh, err := a.store.lockKnownHosts(5 * time.Second)
-	if err != nil {
-		return fail(failf(exitFailed, "%v", err))
+	// e. The slot: the first row that fits. known_hosts.lock is the last of the order, so a tenant's
+	// slot lock is taken before it: the placement is made once under known_hosts.lock, that lock is
+	// let go, the slot is locked, known_hosts.lock is taken again and the placement is checked to be
+	// the same.
+	placeUnderKnownHosts := func() (placement, func(), error) {
+		kh, err := a.store.lockKnownHosts(5 * time.Second)
+		if err != nil {
+			return placement{}, nil, failf(exitFailed, "%v", err)
+		}
+		set.owners, set.ownersErr = a.store.readOwners()
+		if set.ownersErr != nil {
+			kh()
+			return placement{}, nil, failf(exitFailed, "%v", set.ownersErr)
+		}
+		pl, err := a.placeDevice(ctx, &set, origin, lab, d, priv)
+		if err != nil {
+			kh()
+			return placement{}, nil, err
+		}
+		return pl, kh, nil
 	}
-	ls.add(kh)
-	set.owners, set.ownersErr = a.store.readOwners()
-	if set.ownersErr != nil {
-		return fail(failf(exitFailed, "%v", set.ownersErr))
-	}
-	pl, err := a.placeDevice(ctx, &set, origin, lab, d, priv)
+	pl, kh, err := placeUnderKnownHosts()
 	if err != nil {
 		return fail(err)
 	}
-	if lab != nil {
-		d.Membership, d.Tenant, d.Slot = lab.membership, lab.tenant, lab.tenant
-		d.Alias = pl.alias
-	}
 	if !pl.sd.primary {
+		kh()
 		if err := a.store.ensureSlotDir(pl.sd); err != nil {
 			return fail(failf(exitFailed, "%v", err))
 		}
@@ -266,6 +280,20 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 			return fail(failf(exitFailed, "%v", err))
 		}
 		ls.add(rel)
+		again, kh2, err := placeUnderKnownHosts()
+		if err != nil {
+			return fail(err)
+		}
+		if again.sd.dir != pl.sd.dir || again.alias != pl.alias {
+			kh2()
+			return fail(failf(exitFailed, "the helper's files changed while the device was being placed; the new device was removed. Run login again"))
+		}
+		pl, kh = again, kh2
+	}
+	ls.add(kh)
+	if lab != nil {
+		d.Membership, d.Tenant, d.Slot = lab.membership, lab.tenant, lab.tenant
+		d.Alias = pl.alias
 	}
 
 	// f. The write order: the key, the record, for the primary the claim, then the owner line.
@@ -303,6 +331,8 @@ func (a *app) placeDevice(ctx context.Context, set *originSet, origin string, la
 		return placement{sd: primary, alias: hostAlias(origin)}, nil
 	}
 	n := owner{origin: origin, membership: lab.membership}
+	// The host-key answers about this device are checked against the binding the exchange gave.
+	d.Membership = lab.membership
 	prim := set.primary()
 	originAlias := hostAlias(origin)
 	ownerO, hasOwner := set.owners[originAlias]
@@ -372,6 +402,9 @@ func (a *app) placeTenant(set *originSet, origin string, lab *labels) (placement
 		if cur.hasRecord() || cur.recErr != nil {
 			return collide("the folder for this tenant holds another device")
 		}
+		if cur.problem != "" && cur.recErr == nil && !cur.hasRecord() {
+			return collide("the folder for this tenant has a damaged slot.json")
+		}
 		if cur.meta != nil && (cur.meta.Origin != origin || cur.meta.Membership != lab.membership) {
 			return collide("the folder for this tenant belongs to another tenant (" + cur.meta.Slug + ")")
 		}
@@ -402,10 +435,13 @@ func (a *app) writeDevice(set *originSet, pl placement, d device, priv ed25519.P
 		return err
 	}
 	if !pl.sd.primary {
-		if err := a.store.writeSlotMeta(pl.sd, slotMeta{Origin: d.Origin, Membership: lab.membership, Slug: lab.tenant}); err != nil {
-			return err
+		// A slot.json of this very binding is the tenant's own and stays when a later write fails.
+		if have, _ := a.store.readSlotMeta(pl.sd); have == nil {
+			if err := a.store.writeSlotMeta(pl.sd, slotMeta{Origin: d.Origin, Membership: lab.membership, Slug: lab.tenant}); err != nil {
+				return err
+			}
+			undo = append(undo, func() { _ = os.Remove(pl.sd.metaPath()) })
 		}
-		undo = append(undo, func() { _ = os.Remove(pl.sd.metaPath()) })
 	}
 	if err := a.store.writeKey(pl.sd, priv); err != nil {
 		return err

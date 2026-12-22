@@ -229,21 +229,27 @@ func newEpochToken() (string, error) {
 // under a temporary name, switched atomically, the folder flushed where the platform has such a
 // flush) and reads it back. Any step that fails is an error and leaves the old file.
 func (s *store) writeEpoch(token string) error {
-	if err := writeSecret(s.epochPath(), []byte(token+"\n")); err != nil {
+	if err := writeSecretVia(s.epochPath(), []byte(token+"\n"), epochReplace); err != nil {
 		return err
 	}
 	if err := epochFlush(s.root); err != nil {
 		return fmt.Errorf("the epoch's folder could not be flushed: %w", err)
 	}
-	back, err := s.readEpoch()
+	back, err := epochReadBack(s)
 	if err != nil || back != token {
 		return errors.New("the epoch did not read back as written")
 	}
 	return nil
 }
 
-// epochFlush is the folder flush after an epoch write; tests replace it to make it fail.
-var epochFlush = syncDir
+// The steps of an epoch write, each a variable so that a test can make it fail. epochReplace is the
+// platform's atomic replacement (replaceFile: POSIX rename semantics on Windows too, where os.Rename
+// is not documented to be atomic), epochFlush the folder flush, epochReadBack the check afterwards.
+var (
+	epochReplace  = replaceFile
+	epochFlush    = syncDir
+	epochReadBack = func(s *store) (string, error) { return s.readEpoch() }
+)
 
 // lockStore takes the store-wide lock, the first of the lock order store, origin, slot, known_hosts.
 func (s *store) lockStore(wait time.Duration) (func(), error) {
