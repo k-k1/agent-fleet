@@ -24,6 +24,7 @@ import (
 	"hash/maphash"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -202,7 +203,12 @@ var v2Bodies = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 // page is one page of a message listing, decoded once per content.
 func (t apiTarget) page(path string) (v2Page, error) {
 	buf := v2Bodies.Get().(*bytes.Buffer)
-	defer v2Bodies.Put(buf)
+	// A buffer grown past the cache's own bound is left to the collector.
+	defer func() {
+		if buf.Cap() <= v2CacheBytes {
+			v2Bodies.Put(buf)
+		}
+	}()
 	buf.Reset()
 	if err := t.getBody(path, buf); err != nil {
 		return v2Page{}, err
@@ -240,28 +246,51 @@ type v2Stored struct {
 
 var v2StoreReads recentCache[v2StoreKey, v2Stored]
 
-// storeStamp sums up a conversation's rows without reading their content: opencode moves
-// time_updated when it writes a message or part row, and octet_length is answered from the
-// record's header. 0 when the store cannot be summed up.
+// storeStamp identifies a conversation's rows without reading their content: each row's key,
+// time_updated and data length. opencode moves time_updated when it writes a message or part row,
+// and octet_length is answered from the record's header. Row by row, so that changes in two rows
+// cannot make up for each other. 0 when the store cannot be asked this.
 func storeStamp(tx *sql.Tx, ses string) uint64 {
-	var msg, part [4]int64
-	if err := tx.QueryRow(`SELECT COUNT(*), COALESCE(MAX(seq), 0), COALESCE(SUM(time_updated), 0),
-		COALESCE(SUM(octet_length(data)), 0) FROM session_message WHERE session_id = ?`, ses).
-		Scan(&msg[0], &msg[1], &msg[2], &msg[3]); err != nil {
+	var h maphash.Hash
+	h.SetSeed(v2Seed)
+	if !hashRows(tx, &h, `SELECT id, seq, time_updated, octet_length(data) FROM session_message
+		WHERE session_id = ? ORDER BY seq`, ses) {
 		return 0
 	}
 	has, err := storeHasParts(tx)
 	if err != nil {
 		return 0
 	}
-	if has {
-		if err := tx.QueryRow(`SELECT COUNT(*), COALESCE(SUM(ordinal), 0), COALESCE(SUM(time_updated), 0),
-			COALESCE(SUM(octet_length(data)), 0) FROM session_part WHERE session_id = ?`, ses).
-			Scan(&part[0], &part[1], &part[2], &part[3]); err != nil {
-			return 0
-		}
+	if has && !hashRows(tx, &h, `SELECT message_id, ordinal, time_updated, octet_length(data) FROM session_part
+		WHERE session_id = ? ORDER BY message_id, ordinal`, ses) {
+		return 0
 	}
-	return stampOf(msg, has, part)
+	return h.Sum64()
+}
+
+// hashRows adds the rows of a query of one key and three numbers to h; false when it failed.
+func hashRows(tx *sql.Tx, h *maphash.Hash, query, ses string) bool {
+	rows, err := tx.Query(query, ses)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	var line []byte
+	for rows.Next() {
+		var key sql.RawBytes
+		var a, b, c int64
+		if err := rows.Scan(&key, &a, &b, &c); err != nil {
+			return false
+		}
+		line = append(line[:0], key...)
+		for _, n := range [3]int64{a, b, c} {
+			line = strconv.AppendInt(append(line, ' '), n, 10)
+		}
+		h.Write(append(line, '\n'))
+	}
+	// Between the tables, so a row cannot move from one to the other unnoticed.
+	h.WriteByte(0)
+	return rows.Err() == nil
 }
 
 // --- turns ----------------------------------------------------------------------

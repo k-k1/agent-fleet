@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -55,6 +56,8 @@ func TestV2CappedOutputsGiveTheSameTurns(t *testing.T) {
 		toolMsg("msg_5", "question", `User has answered your questions: "Q"="`+strings.Repeat("a", 5000)+`".`),
 		userMsg("msg_6", "draw"),
 		toolMsg("msg_7", transcript.GenerateImageTool, `{"warnings":["`+strings.Repeat("w", 5000)+`"],"files":[{"path":"/work/a.png"}]}`),
+		userMsg("msg_8", "again"),
+		toolMsg("msg_9", "af_1a2b3c4d_"+transcript.GenerateImageTool, `{"warnings":["`+strings.Repeat("w", 5000)+`"],"files":[{"path":"/work/b.png"}]}`),
 	}
 	whole := v2Conv{Info: &v2SessionInfo{}, Msgs: decodeMsgs(t, msgs...)}
 	cut := v2Conv{Info: &v2SessionInfo{}, Msgs: decodeMsgs(t, msgs...)}
@@ -73,6 +76,15 @@ func TestV2CappedOutputsGiveTheSameTurns(t *testing.T) {
 		for _, p := range tn.Parts {
 			kinds = append(kinds, p.Kind)
 		}
+	}
+	cards := 0
+	for _, k := range kinds {
+		if k == "userfile" {
+			cards++
+		}
+	}
+	if cards != 2 {
+		t.Fatalf("picture cards = %d, want one per generate_image, bare and namespaced: %v", cards, kinds)
 	}
 	for _, k := range []string{"tool", "delegation", "question", "userfile"} {
 		if !slices.Contains(kinds, k) {
@@ -315,6 +327,12 @@ func TestV2StoreRereadsOnlyWhatChanged(t *testing.T) {
 	changed("part added", func(m []v2Msg) bool { return len(m[1].Content) == 2 })
 	exec(db, `UPDATE session_message SET data = ?, time_updated = 9 WHERE id = 'msg_0'`, `{"time":{"created":1791931000000},"text":"ho"}`)
 	changed("message rewritten", func(m []v2Msg) bool { return m[0].Text == "ho" })
+	exec(db, `UPDATE session_part SET data = ?, time_updated = 20 WHERE message_id = 'msg_1' AND ordinal = 0`, part("aaaa"))
+	exec(db, `UPDATE session_part SET data = ?, time_updated = 10 WHERE message_id = 'msg_1' AND ordinal = 1`, `{"type":"text","text":"bbbb"}`)
+	changed("two parts set up", output("aaaa"))
+	exec(db, `UPDATE session_part SET data = ?, time_updated = 19 WHERE message_id = 'msg_1' AND ordinal = 0`, part("aaa"))
+	exec(db, `UPDATE session_part SET data = ?, time_updated = 11 WHERE message_id = 'msg_1' AND ordinal = 1`, `{"type":"text","text":"bbbbb"}`)
+	changed("two parts changing by opposite amounts", output("aaa"))
 	exec(db, `INSERT INTO session_message VALUES ('msg_2', 'ses_a', 'user', 3, 0, 0, '{"text":"more"}')`)
 	changed("message added", func(m []v2Msg) bool { return len(m) == 3 })
 	exec(db, `DELETE FROM session_message WHERE id = 'msg_2'`)
@@ -378,4 +396,112 @@ func TestV2ConcurrentReadsOwnTheirAnswers(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// An answer that does not parse is kept nowhere: the next poll decodes what the daemon serves then.
+func TestV2UnparseablePageIsNotKept(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, m := v2Slot(t, "tool.messages.json")
+	api := v2TargetFor(m)
+	good := d.messages["ses_a"]
+	d.mu.Lock()
+	d.messages["ses_a"] = []string{`{"id":`}
+	d.mu.Unlock()
+	// Twice: the second time the bytes are ones already seen.
+	for range 2 {
+		if _, stamp, _, err := api.messagesRead("ses_a"); err == nil || stamp != 0 {
+			t.Fatalf("a broken answer read as stamp %d, err %v", stamp, err)
+		}
+	}
+	d.mu.Lock()
+	d.messages["ses_a"] = good
+	d.mu.Unlock()
+	if msgs, stamp, _, err := api.messagesRead("ses_a"); err != nil || stamp == 0 || len(msgs) != len(good) {
+		t.Errorf("the next read: %d messages, stamp %d, %v", len(msgs), stamp, err)
+	}
+}
+
+// A conversation the daemon served only in part has no stamp, so its turns are not kept.
+func TestV2PartialReadIsNotStamped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, m := v2Slot(t, "tool.messages.json")
+	d.messages["ses_a"] = longConversation()
+	api := v2TargetFor(m)
+	whole, err := api.conversation(m)
+	if err != nil || whole.stamp == 0 {
+		t.Fatal(whole.stamp, err)
+	}
+	// The second page fails; the first one stands.
+	inner := d.f.srv.Config.Handler
+	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("cursor") != "" {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	part, err := api.conversation(m)
+	if err != nil || len(part.Msgs) != v2PageSize || part.stamp != 0 {
+		t.Errorf("partial read: %d messages, stamp %d, %v", len(part.Msgs), part.stamp, err)
+	}
+}
+
+// A subagent whose record and messages are gone stays gone without stopping the reuse, and one
+// that shows up again is rendered.
+func TestV2AGoneSubagentDoesNotStopReuse(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	kid := `{"id":"msg_kid","type":"assistant","time":{"created":1791931541500},"model":{"id":"m","providerID":"stub"},"content":[{"type":"text","text":"back"}]}`
+	d, m, _, child := subagentConversation(t, []string{kid})
+	record := d.sessions[child]
+	d.mu.Lock()
+	delete(d.sessions, child)
+	delete(d.messages, child)
+	d.mu.Unlock()
+	api := v2TargetFor(m)
+	gone, err := api.conversation(m)
+	if err != nil || gone.stamp == 0 || len(gone.Kids) != 0 {
+		t.Fatalf("with a gone child: stamp %d, %d kids, %v", gone.stamp, len(gone.Kids), err)
+	}
+	before := len(turnsFor(gone))
+	d.mu.Lock()
+	d.sessions[child] = record
+	d.messages[child] = []string{kid}
+	d.mu.Unlock()
+	back, _ := api.conversation(m)
+	if got := turnsFor(back); back.stamp == gone.stamp || len(got) != before+1 {
+		t.Errorf("the child that came back is missing: %d turns, had %d", len(got), before)
+	}
+}
+
+// A reading that left a row out says so every time it is reused: a settle must not take it.
+func TestV2StoreReuseKeepsSkipped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db := openTestStore(t)
+	addStoreSession(t, db, "ses_a", "", 1, 2)
+	addStoreMessages(t, db, "ses_a", []json.RawMessage{json.RawMessage(toolMsg("msg_1", "bash", "ok"))})
+	addStorePart(t, db, "ses_a", "msg_1", 1, `not json`)
+	first, stamp, skipped, err := storeRead("ses_a")
+	if err != nil || stamp == 0 || !skipped {
+		t.Fatalf("first read: stamp %d skipped %v %v", stamp, skipped, err)
+	}
+	again, _, skipped, err := storeRead("ses_a")
+	if err != nil || !sameDecode(first, again, 0) || !skipped {
+		t.Errorf("reused read: same=%v skipped=%v %v", sameDecode(first, again, 0), skipped, err)
+	}
+}
+
+func TestV2StoredTurnsAreReused(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeV2Store(t, "ses_a", "tool.messages.json")
+	m := v2Meta(t, "ses_a")
+	useTarget(t, apiTarget{offline: true})
+	first, _ := readTranscript(m)
+	kept := cachedTurns(t, apiTarget{offline: true}, "ses_a")
+	second, _ := readTranscript(m)
+	if len(first.Turns) == 0 || turnsJSON(t, first) != turnsJSON(t, second) {
+		t.Fatalf("reads differ: %s / %s", turnsJSON(t, first), turnsJSON(t, second))
+	}
+	if &cachedTurns(t, apiTarget{offline: true}, "ses_a")[0] != &kept[0] {
+		t.Errorf("an unchanged stored conversation was rendered again")
+	}
 }
