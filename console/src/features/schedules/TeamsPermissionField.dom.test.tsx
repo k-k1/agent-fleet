@@ -12,7 +12,7 @@ const api = await import("./api.ts");
 
 const limits = { runs_per_week: 7, max_posts_per_run: 5, max_run_seconds: 21600, max_days: 90 };
 const none = { permission: null, ...limits };
-const given = { permission: { account: "Dev", team_id: "team", channel_id: "chan", team: "Ops", channel: "Audit", posts_per_run: 2, ends_at: "2027-01-01T00:00:00Z" }, ...limits };
+const given = { permission: { account: "Dev", team_id: "team", channel_id: "chan", team: "Ops", channel: "Audit", posts_per_run: 2, run_seconds: 21600, ends_at: "2027-01-01T00:00:00Z" }, ...limits };
 const dest = { accountId: "acc", account: "Dev", teamId: "team", channelId: "chan", team: "Ops", channel: "Audit" };
 
 let root: Root;
@@ -21,11 +21,11 @@ const submitted = vi.fn((e: Event) => e.preventDefault());
 const stale = vi.fn();
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
-async function render(blocked = false) {
+async function render(blocked = false, extra: object = {}) {
   await act(async () =>
     root.render(
       <ToastProvider>
-        <TeamsPermissionField s={{ id: "s1", generation: 4 } as never} blocked={blocked} onStale={stale} />
+        <TeamsPermissionField s={{ id: "s1", generation: 4, ...extra } as never} blocked={blocked} onStale={stale} />
       </ToastProvider>,
     ),
   );
@@ -60,11 +60,32 @@ afterEach(async () => {
 
 describe("TeamsPermissionField", () => {
   it("is not there where the tenant or the Control Plane does not offer it", async () => {
-    for (const res of [{ ...none, unavailable: "teams_unattended_off" }, { error: { code: "not_found" } }]) {
+    for (const res of [{ ...none, unavailable: "teams_unattended_off" }, { error: { code: "http_404" } }, {}]) {
       vi.mocked(api.teamsPermission).mockResolvedValue(res);
       await render();
       expect(host.querySelector("fieldset")).toBeNull();
     }
+  });
+
+  it("says that the permission could not be read, and reads it again", async () => {
+    vi.mocked(api.teamsPermission).mockResolvedValueOnce({ error: { code: "internal" } }).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(given);
+    await render();
+    for (let i = 0; i < 2; i++) {
+      expect(host.querySelector('[role="alert"]')!.textContent).toBe(t("sched.teams_unread"));
+      await press(t("sched.teams_retry"));
+    }
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(button(t("sched.teams_stop"))).toBeDefined();
+    expect(host.textContent).toContain(t("sched.teams_for_hours", { hours: "6" }));
+  });
+
+  it("keeps a permission in reach after the schedule stopped starting new sessions", async () => {
+    vi.mocked(api.teamsPermission).mockResolvedValue({ ...given, unavailable: "teams_schedule_unfit" });
+    await render(false, { session_mode: "reuse" });
+    expect(button(t("sched.teams_stop"))).toBeDefined();
+    vi.mocked(api.teamsPermission).mockResolvedValue({ ...none, unavailable: "teams_schedule_unfit" });
+    await render(false, { session_mode: "reuse", generation: 5 });
+    expect(host.querySelector("fieldset")).toBeNull();
   });
 
   it("says what a schedule needs when this one does not fit", async () => {

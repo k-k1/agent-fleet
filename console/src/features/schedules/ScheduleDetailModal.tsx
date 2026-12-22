@@ -671,9 +671,7 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
             </fieldset>
           )}
 
-          {(!s.session_mode || s.session_mode === "new") && (
-            <TeamsPermissionField s={s} blocked={dirty || outdated} onStale={onStale} />
-          )}
+          <TeamsPermissionField s={s} blocked={dirty || outdated} onStale={onStale} />
 
           {/* Read-only: the advanced execution fields, changed via the operator chat. */}
           <div className="sched-readonly">

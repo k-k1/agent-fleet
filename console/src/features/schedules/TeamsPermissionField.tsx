@@ -11,7 +11,7 @@ import { errText } from "../../core/api/client.ts";
 import { DATETIME_FULL, fmtDateTime } from "../../lib/intl.ts";
 import { teamsDestination, teamsPermission, teamsPermissionGive, teamsPermissionStop } from "./api.ts";
 import { isScheduleChanged, type ScheduleDTO } from "./read.ts";
-import { readTeamsDestination, readTeamsPermission, teamsSuspendedKey, type TeamsDestination, type TeamsPermissionInfo } from "./teams.ts";
+import { readTeamsDestination, readTeamsPermission, teamsSuspendedKey, teamsUnsupported, type TeamsDestination, type TeamsPermissionInfo } from "./teams.ts";
 
 const DEFAULT_DAYS = 30;
 
@@ -34,23 +34,52 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
   const [days, setDays] = useState(DEFAULT_DAYS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [unread, setUnread] = useState(false);
+  const [tries, setTries] = useState(0);
   // The link a check was started for: an answer for an earlier one must not become the destination.
   const wanted = useRef("");
 
   useEffect(() => {
     let live = true;
-    // A Control Plane without the route, or a failed read, offers nothing.
-    teamsPermission(s.id)
-      .then((r) => live && setInfo(readTeamsPermission(r)))
-      .catch(() => {});
+    setUnread(false);
+    teamsPermission(s.id).then(
+      (r) => {
+        if (!live) return;
+        const next = readTeamsPermission(r);
+        setInfo(next);
+        setUnread(!next && !teamsUnsupported(r));
+      },
+      () => live && setUnread(true),
+    );
     return () => {
       live = false;
     };
-  }, [s.id, s.generation]);
+  }, [s.id, s.generation, tries]);
 
+  const legend = (
+    <legend>
+      <FieldLabel as="span" info={tr("sched.teams_hint")}>
+        {tr("sched.teams_title")}
+      </FieldLabel>
+    </legend>
+  );
+  // A permission may exist and post, so a failed read must not look like none.
+  if (unread)
+    return (
+      <fieldset className="ui-field sched-teams">
+        {legend}
+        <div className="ui-field-hint" data-invalid role="alert">{tr("sched.teams_unread")}</div>
+        <Button type="button" variant="ghost" onClick={() => setTries((n) => n + 1)}>
+          {tr("sched.teams_retry")}
+        </Button>
+      </fieldset>
+    );
   if (!info) return null;
   const p = info.permission;
-  if (!p && info.unavailable === "teams_unattended_off") return null;
+  // Nothing to stop and nothing to offer. An unfit schedule is told why only where a change of its
+  // other settings would help.
+  const startsNew = !s.session_mode || s.session_mode === "new";
+  if (!p && (info.unavailable === "teams_unattended_off" || (info.unavailable && !startsNew))) return null;
 
   const run = async (call: () => Promise<void>) => {
     if (busy) return;
@@ -122,17 +151,13 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
 
   return (
     <fieldset className="ui-field sched-teams">
-      <legend>
-        <FieldLabel as="span" info={tr("sched.teams_hint")}>
-          {tr("sched.teams_title")}
-        </FieldLabel>
-      </legend>
+      {legend}
 
       {p && (
         <div className="sched-teams-current">
           <div>{where(p.team, p.channel, p.rootId)}</div>
           <div className="ui-field-hint">
-            {tr("sched.teams_as", { account: p.account })} · {most(p.postsPerRun)} · {tr("sched.teams_until", { at: fmtDateTime(p.endsAt, DATETIME_FULL) })}
+            {tr("sched.teams_as", { account: p.account })} · {most(p.postsPerRun)} · {tr("sched.teams_for_hours", { hours: String(Math.round(p.runSeconds / 360) / 10) })} · {tr("sched.teams_until", { at: fmtDateTime(p.endsAt, DATETIME_FULL) })}
           </div>
           {p.expired ? (
             <div className="ui-field-hint" data-invalid>{tr("sched.teams_expired")}</div>

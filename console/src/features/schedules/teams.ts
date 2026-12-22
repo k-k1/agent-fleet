@@ -11,6 +11,7 @@ export interface TeamsPermission {
   channel: string;
   rootId: string;
   postsPerRun: number;
+  runSeconds: number;
   endsAt: string;
   suspended: string;
   expired: boolean;
@@ -63,6 +64,15 @@ const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
+/** Whether the answer comes from a Control Plane without the feature: no such route, or no JSON. Any
+ *  other answer that cannot be read is a failure, and a permission may well exist. */
+export function teamsUnsupported(res: unknown): boolean {
+  const o = obj(res);
+  if (!o) return false;
+  const code = obj(o.error)?.code;
+  return o.error ? code === "http_404" || code === "http_405" : num(o.max_posts_per_run) < 1;
+}
+
 /** null for an error, and for a Control Plane that does not know the feature. */
 export function readTeamsPermission(res: unknown): TeamsPermissionInfo | null {
   const o = obj(res);
@@ -77,6 +87,7 @@ export function readTeamsPermission(res: unknown): TeamsPermissionInfo | null {
       channel: str(p.channel),
       rootId: str(p.root_id),
       postsPerRun: num(p.posts_per_run),
+      runSeconds: num(p.run_seconds),
       endsAt: str(p.ends_at),
       suspended: str(p.suspended),
       expired: p.expired === true,
