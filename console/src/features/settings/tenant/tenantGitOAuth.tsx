@@ -82,8 +82,14 @@ const SCOPE_GROUP_TEXT = {
     label: "tenant.git_oauth_scope_group_teams_post",
     hint: "tenant.git_oauth_scope_group_teams_post_hint",
   },
+  teams_unattended: {
+    label: "tenant.git_oauth_scope_group_teams_unattended",
+    hint: "tenant.git_oauth_scope_group_teams_unattended_hint",
+  },
 } as const;
 type ScopeGroup = keyof typeof SCOPE_GROUP_TEXT;
+// Groups that are only a setting: the app needs no further scope for them.
+const NO_SCOPES: ReadonlySet<ScopeGroup> = new Set(["teams_unattended"]);
 const isScopeGroup = (g: string): g is ScopeGroup => Object.hasOwn(SCOPE_GROUP_TEXT, g);
 
 // A closed <details> with the scope names of one group; classic and granular are headed apart
@@ -299,7 +305,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
             <span>{tr(SCOPE_GROUP_TEXT[g].label)}</span>
           </label>
           <p className="admin-hint">{tr(SCOPE_GROUP_TEXT[g].hint)}</p>
-          <ScopeList app={app} group={g} />
+          {!NO_SCOPES.has(g) && <ScopeList app={app} group={g} />}
         </div>
       ))}
       <p className="admin-hint">

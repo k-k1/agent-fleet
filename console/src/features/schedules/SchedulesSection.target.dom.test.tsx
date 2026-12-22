@@ -9,6 +9,7 @@ import { t } from "../../lib/i18n/index.ts";
 const scheduleList = vi.fn();
 const scheduleRuns = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ runs: [] }));
 vi.mock("./api.ts", () => ({
+  teamsPermission: async () => null,
   scheduleList: (...a: unknown[]) => scheduleList(...a),
   scheduleRuns: (...a: unknown[]) => scheduleRuns(...a),
   schedulePause: vi.fn(),
