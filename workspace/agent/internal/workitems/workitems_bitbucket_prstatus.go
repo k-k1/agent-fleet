@@ -137,7 +137,7 @@ type bbGroup struct {
 	cacheKey         string
 	prBase           string
 	srcHash, dstHash string
-	updated          string
+	updated          time.Time
 	idxs             []int
 	auth             string // the credential this listing was read with
 
@@ -151,6 +151,12 @@ type bbGroup struct {
 	haveMerge            bool
 	// what this refresh learned and may keep
 	newChecks, newMerge bool
+}
+
+// bitbucketUpdatedAt is a row's update time, for ordering; one that does not parse is the oldest.
+func bitbucketUpdatedAt(v string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, v)
+	return t
 }
 
 // bitbucketEnrichItems fills Checks and Mergeable on the open Bitbucket pull requests among items.
@@ -175,7 +181,7 @@ func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Tim
 		g := groups[gk]
 		if g == nil {
 			ws, name, _ := strings.Cut(r.Repo, "/")
-			g = &bbGroup{auth: r.bbAuth, cacheKey: conn + "|" + r.Key, srcHash: r.srcHash, dstHash: r.dstHash, updated: r.UpdatedAt,
+			g = &bbGroup{auth: r.bbAuth, cacheKey: conn + "|" + r.Key, srcHash: r.srcHash, dstHash: r.dstHash, updated: bitbucketUpdatedAt(r.UpdatedAt),
 				prBase: fmt.Sprintf("%s/2.0/repositories/%s/%s/pullrequests/%s", BitbucketAPIBase,
 					url.PathEscape(ws), url.PathEscape(name), url.PathEscape(num))}
 			groups[gk] = g
@@ -212,7 +218,7 @@ func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Tim
 	// older one keeps only what the cache already holds for its own hashes.
 	newest := map[string]*bbGroup{}
 	for _, g := range order {
-		if o := newest[g.cacheKey]; o == nil || g.updated >= o.updated {
+		if o := newest[g.cacheKey]; o == nil || !g.updated.Before(o.updated) {
 			newest[g.cacheKey] = g
 		}
 	}
@@ -232,8 +238,8 @@ func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Tim
 			if x.unsettled && x.tried != y.tried {
 				return x.tried < y.tried
 			}
-			if x.updated != y.updated {
-				return x.updated > y.updated
+			if !x.updated.Equal(y.updated) {
+				return x.updated.After(y.updated)
 			}
 			return x.cacheKey < y.cacheKey
 		})

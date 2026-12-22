@@ -168,7 +168,7 @@ func TestParseBitbucketPullRequest(t *testing.T) {
 		t.Errorf("branches = %q ← %q", out.BaseBranch, out.HeadBranch)
 	}
 	// Offsets sort wrong against the GitHub rows, so the stamp is normalised here as in the list.
-	if out.UpdatedAt != "2026-09-10T07:10:55Z" {
+	if out.UpdatedAt != "2026-09-10T07:10:55.049604Z" {
 		t.Errorf("updatedAt = %q, want UTC RFC3339", out.UpdatedAt)
 	}
 	// The PR body alone says nothing about conflicts; bitbucketFetchPRDetail fills it in from the

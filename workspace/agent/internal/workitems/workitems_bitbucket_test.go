@@ -93,8 +93,9 @@ func TestParseBitbucketPullRequests(t *testing.T) {
 	if got.URL != "https://bitbucket.org/atlassian/aui/pull-requests/5319" {
 		t.Errorf("url = %q", got.URL)
 	}
-	// Break this and the ordering of a mixed list goes with it: sortWorkItems compares strings.
-	if got.UpdatedAt != "2026-08-24T07:10:55Z" {
+	// UTC, so that a row reads the same whatever the account's zone, with the fraction kept: the
+	// board tells an update from a PR read of the same second by it.
+	if got.UpdatedAt != "2026-08-24T07:10:55.049604Z" {
 		t.Errorf("updatedAt = %q, want UTC RFC3339", got.UpdatedAt)
 	}
 	if rows[1].UpdatedAt != "2026-08-22T15:00:00Z" {

@@ -787,6 +787,39 @@ func TestBitbucketOnePullRequestSeenAtTwoCommitsIsReadOnce(t *testing.T) {
 	}
 }
 
+// Update times carry a fraction only when the provider sends one, and as strings "07:00:00.5Z"
+// sorts before "07:00:00Z".
+func TestBitbucketOrdersUpdateTimesWithinOneSecondAsTimes(t *testing.T) {
+	row := func(id int, src, updatedAt string) workItemOut {
+		return workItemOut{Provider: "bitbucket", Kind: "pr", Key: fmt.Sprintf("acme/web#%d", id), State: "open",
+			Repo: "acme/web", UpdatedAt: updatedAt, srcHash: src, dstHash: "d0", bbAuth: "Bearer t"}
+	}
+	const whole, later = "2026-08-01T07:00:00Z", "2026-08-01T07:00:00.5Z"
+	for name, items := range map[string][]workItemOut{
+		"newer listing first": {row(1, "new", later), row(1, "old", whole)},
+		"newer listing last":  {row(1, "old", whole), row(1, "new", later)},
+	} {
+		newBBStatusStub(t)
+		bitbucketEnrichItems(bbTokenStore(), items, time.Now(), bitbucketNextRefresh(), false)
+		for _, r := range items {
+			if (r.CIHead == "new") != (r.srcHash == "new") {
+				t.Errorf("%s: row at %s has CIHead %q; only the newer listing is read", name, r.srcHash, r.CIHead)
+			}
+		}
+	}
+
+	// Over the budget, the oldest is the one that waits.
+	st := newBBStatusStub(t)
+	items := []workItemOut{row(1, "s", whole)}
+	for id := 2; id <= bitbucketStatusBudget+1; id++ {
+		items = append(items, row(id, "s", later))
+	}
+	bitbucketEnrichItems(bbTokenStore(), items, time.Now(), bitbucketNextRefresh(), false)
+	if calls := st.snapshot(); len(calls) != 2*bitbucketStatusBudget || hasCall(calls, "1/statuses") {
+		t.Fatalf("the whole-second row is the oldest and waits: %v", calls)
+	}
+}
+
 func TestBitbucketRetriesRotateThroughEveryPullRequest(t *testing.T) {
 	st := newBBStatusStub(t, web(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)...)
 	st.set(func() {

@@ -173,6 +173,22 @@ func TestGateKeysUpdatedModeSeesAnUpdate(t *testing.T) {
 	}
 }
 
+// An Agent upgrade starts sending the fraction it used to cut: that alone is not a change.
+func TestGateFingerprintIgnoresTheFractionOfASecond(t *testing.T) {
+	fp := func(updatedAt string) string {
+		return gateFingerprint([]gateItem{{Key: "acme/web#1", UpdatedAt: updatedAt}}, gateFingerprintKeysUpdated)
+	}
+	whole := fp("2026-11-10T10:00:00Z")
+	for _, v := range []string{"2026-11-10T10:00:00.5Z", "2026-11-10T10:00:00.049604Z"} {
+		if fp(v) != whole {
+			t.Errorf("fingerprint of %s differs from the whole second's", v)
+		}
+	}
+	if fp("2026-11-10T10:00:01.5Z") == whole {
+		t.Error("the next second is a change")
+	}
+}
+
 func TestGateErrorFailsClosedAndNotifiesOncePerStreak(t *testing.T) {
 	e := newGateEnv(t, shortGap)
 	e.gate.set(redItems, errTest("query failed: bad credentials"))

@@ -104,9 +104,12 @@ export function hasUnreadConversation(items: FleetNotification[], set: WorkingSe
 }
 
 /** One key per unread row, carrying what made it unread, so a row that moves again after it
- * was acknowledged counts again. */
+ * was acknowledged counts again. The fraction of a second is left out, as in unreadOf: stored
+ * keys may be cut to the second, and would light the badge again for an untouched row. */
 export function workItemNewsKeys(items: WorkItem[], seen: SeenMap): string[] {
-  return items.filter((i) => unreadOf(seen, i) !== "").map((i) => `${seenId(i)}@${i.updatedAt}#${i.commentCount ?? ""}`);
+  return items
+    .filter((i) => unreadOf(seen, i) !== "")
+    .map((i) => `${seenId(i)}@${i.updatedAt.replace(/\.\d+Z$/, "Z")}#${i.commentCount ?? ""}`);
 }
 
 export const pendingNews = (keys: string[], acked: readonly string[] | undefined): string[] => {
