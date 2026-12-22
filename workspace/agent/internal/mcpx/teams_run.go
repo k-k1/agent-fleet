@@ -116,6 +116,13 @@ func teamsTools() []map[string]any {
 				"message": str("Instead of link: the id of the thread's first post, from list_messages."),
 				"after":   str("To read on: nextAfter of the previous answer."),
 			}),
+		tool("search_mentions", "Find channel messages that mention the member, in every channel the member can see. Chats are left out. "+
+			"direct is true when the member was named, not a team, channel or tag. To see whether a message was answered, read its thread with get_thread and its link.",
+			map[string]any{
+				"since": str("Only messages sent on this day or later, as YYYY-MM-DD, in the workspace's time zone."),
+				"limit": integer("At most this many messages. Default 10.", 25),
+				"after": str("When the answer says more: its nextAfter, with the same since."),
+			}),
 	}
 }
 
@@ -169,10 +176,11 @@ func teamsPostOffered(ctx context.Context) (post, run bool) {
 }
 
 var teamsPaths = map[string]string{
-	"list_teams":    "/connections/teams/teams",
-	"list_channels": "/connections/teams/channels",
-	"list_messages": "/connections/teams/messages",
-	"get_thread":    "/connections/teams/thread",
+	"list_teams":      "/connections/teams/teams",
+	"list_channels":   "/connections/teams/channels",
+	"list_messages":   "/connections/teams/messages",
+	"get_thread":      "/connections/teams/thread",
+	"search_mentions": "/connections/teams/mentions",
 }
 
 func callTeams(ctx context.Context, name string, args json.RawMessage) (string, error) {
@@ -182,6 +190,7 @@ func callTeams(ctx context.Context, name string, args json.RawMessage) (string, 
 		Channel string `json:"channel"`
 		Message string `json:"message"`
 		After   string `json:"after"`
+		Since   string `json:"since"`
 		Limit   int    `json:"limit"`
 		Subject string `json:"subject"`
 		Text    string `json:"text"`
@@ -204,7 +213,7 @@ func callTeams(ctx context.Context, name string, args json.RawMessage) (string, 
 		return askTeams(ctx, http.MethodPost, "/connections/teams/nothing", []byte("{}"))
 	}
 	q := url.Values{}
-	for k, v := range map[string]string{"link": a.Link, "team": a.Team, "channel": a.Channel, "message": a.Message, "after": a.After} {
+	for k, v := range map[string]string{"link": a.Link, "team": a.Team, "channel": a.Channel, "message": a.Message, "after": a.After, "since": a.Since} {
 		if v != "" {
 			q.Set(k, v)
 		}

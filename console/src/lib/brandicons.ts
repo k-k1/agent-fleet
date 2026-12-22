@@ -42,7 +42,7 @@ const SETS: BrandSet[] = [
     // monogram at least does (compared at 1:1 in headless Chromium).
     dir: "services",
     cls: "bi-service-",
-    keys: ["aws", "bitbucket", "cloudwatch", "discord", "gcp", "gitea", "github", "gitlab", "grafana", "jira", "pagerduty", "slack", "zabbix"],
+    keys: ["aws", "bitbucket", "cloudwatch", "discord", "gcp", "gitea", "github", "gitlab", "grafana", "jira", "pagerduty", "slack", "teams", "zabbix"],
   },
   {
     // The company that MADE a model, as resolved by the Agent (workspace/agent/model_provider.go)

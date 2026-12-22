@@ -118,6 +118,15 @@ describe("TeamsPermissionField", () => {
     expect(submitted).not.toHaveBeenCalled();
   });
 
+  it("shows the thread's subject once, with hidden characters marked", async () => {
+    vi.mocked(api.teamsPermission).mockResolvedValue(none);
+    vi.mocked(api.teamsDestination).mockResolvedValue({ ...dest, rootId: "1", rootFrom: "Alice", rootSubject: "Night\u202Ely", rootText: "Night\u202Ely\nAll good" });
+    await render();
+    await type("one");
+    await press(t("sched.teams_check"));
+    expect([...host.querySelector("blockquote")!.children].map((c) => c.textContent)).toEqual(["Alice", "Night⟨U+202E⟩ly", "All good"]);
+  });
+
   it("drops a checked destination when the link changes", async () => {
     vi.mocked(api.teamsPermission).mockResolvedValue(none);
     vi.mocked(api.teamsDestination).mockResolvedValue(dest);

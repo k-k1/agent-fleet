@@ -44,6 +44,8 @@ export interface McpHeldPost {
   /** People outside the team can read the channel. */
   shared?: boolean;
   rootFrom?: string;
+  /** Excerpts. The text starts with the subject; an older Agent sends the text alone. */
+  rootSubject?: string;
   rootText?: string;
   account: string;
   subject?: string;

@@ -281,6 +281,15 @@ func mayPost(ctx context.Context, g secrets.TeamsGrant) error {
 	return nil
 }
 
+// excerpt is enough of s to recognise a thread by, and says when there is more.
+func excerpt(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= rootExcerpt {
+		return s
+	}
+	return strings.TrimSpace(clip(s, rootExcerpt)) + "…"
+}
+
 // describeTarget reads the names the member decides on from Graph, never from the caller. A reply
 // always goes to the root of its thread.
 func describeTarget(ctx context.Context, g *graph, ref messageRef) (mcpreg.HeldPost, error) {
@@ -310,7 +319,9 @@ func describeTarget(ctx context.Context, g *graph, ref messageRef) (mcpreg.HeldP
 	}
 	m := root.out()
 	card.RootID, card.RootFrom = root.ID, clip(m.From, 300)
-	card.RootText = clip(strings.TrimSpace(m.Subject+"\n"+m.Text), rootExcerpt)
+	card.RootSubject = excerpt(m.Subject)
+	// The subject heads the text too: a Console that does not know RootSubject shows only the text.
+	card.RootText = strings.TrimSpace(card.RootSubject + "\n" + excerpt(m.Text))
 	if card.RootText == "" {
 		card.RootText = "—"
 	}

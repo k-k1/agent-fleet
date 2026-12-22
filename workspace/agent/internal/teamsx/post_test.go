@@ -324,3 +324,16 @@ func TestPostingIsOfferedOnlyWhereItWorks(t *testing.T) {
 		t.Error("offered without the scope")
 	}
 }
+
+func TestALongThreadIsShownByItsSubjectAndAnExcerpt(t *testing.T) {
+	p := newPoster(t)
+	m := msg("100", 0, "", strings.Repeat("長", 2000))
+	m["subject"] = "Dummy data"
+	p.json(testMessages+"/100", m)
+	if w := p.post(aReply); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if c := p.cards[0]; c.RootSubject != "Dummy data" || c.RootText != "Dummy data\n"+strings.Repeat("長", 100)+"…" {
+		t.Errorf("card %+v", c)
+	}
+}

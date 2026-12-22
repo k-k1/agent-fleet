@@ -142,3 +142,9 @@ function tally(texts: string[]): Map<string, number> {
 function looks(s: string): string {
   return s.normalize("NFKC").replace(HIDDEN_RE, "").replace(/\s+/g, " ").trim();
 }
+
+/** A thread's excerpt without the subject the Agent puts at its head for older Consoles. */
+export function threadBody(subject: string | undefined, text: string | undefined): string {
+  if (!subject || !text) return text ?? "";
+  return text === subject ? "" : text.startsWith(subject + "\n") ? text.slice(subject.length + 1) : text;
+}

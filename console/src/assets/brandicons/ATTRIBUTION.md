@@ -30,6 +30,8 @@ Notes:
   find its own icon without a lookup table.
 - `gitlab.svg` and `gitea.svg` use the matching simple-icons slugs. The Gitea mark also
   identifies Forgejo connections, which use the same `gitea` provider id.
+- `teams.svg` is `microsoftteams` from simple-icons 12.0.0. The file is not in 13.0.0,
+  so there is no newer one to update it from.
 - `svn` has no icon on purpose. The Apache Subversion mark is three diagonal stripes that
   carry nothing at 16px, where the "sv" monogram at least names the thing; compared at 1:1 in
   headless Chromium. `internal` (internal repositories) is not a brand at all.
