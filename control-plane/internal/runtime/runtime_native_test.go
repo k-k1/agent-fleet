@@ -655,3 +655,17 @@ func TestNativeFactoryAbsolutizesDataDir(t *testing.T) {
 		t.Fatalf("dataDir = %q, want an absolute path ending in data/ws1", n.dataDir)
 	}
 }
+
+// The native runtime's shell is the member's own machine: the names the shell would show are not
+// handed to it, and everything else is.
+func TestNativeFactoryDropsTheShellIdentity(t *testing.T) {
+	f := &nativeFactory{rootDataDir: StaticRootDataDir("/srv/data", "")}
+	per := []string{EnvShellTenant + "=acme", "AF_WS_SSH=1", EnvShellDeployment + "=prod", EnvShellConsoleURL + "=https://af.example.com"}
+	rt := f.New(Workspace{ContainerName: "af-ws-x"}, SecretKeys{}, per).(*nativeRuntime)
+	if want := []string{"AF_WS_SSH=1"}; !slices.Equal(rt.extraEnv, want) {
+		t.Errorf("extraEnv = %v, want %v", rt.extraEnv, want)
+	}
+	if len(per) != 4 || per[0] != EnvShellTenant+"=acme" {
+		t.Errorf("the caller's env was rewritten: %v", per)
+	}
+}

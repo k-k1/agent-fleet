@@ -1135,6 +1135,14 @@ COPY af-clean.sh /usr/local/bin/af-clean
 # versions (called from the entrypoint). A separate file rather than part of the entrypoint
 # so it can be run and tested on its own.
 COPY af-arch-repair.sh /usr/local/bin/af-arch-repair
+# The prompt, terminal title and login banner that name the tenant and the deployment. The
+# hooks go at the END of Debian's two files: bash.bashrc serves every interactive shell
+# (the Console's login shells and SSH logins through /etc/profile, ~/.bashrc still read after
+# it), and login-bashrc.sh reads ~/.bashrc for a login shell whose profile files are missing
+# or empty. workspace/shell-identity-test.sh runs these two lines.
+COPY shell-identity.sh login-bashrc.sh /usr/local/share/agent-fleet/
+RUN echo 'if [ -r /usr/local/share/agent-fleet/shell-identity.sh ]; then . /usr/local/share/agent-fleet/shell-identity.sh; fi' >> /etc/bash.bashrc \
+ && echo 'if [ -r /usr/local/share/agent-fleet/login-bashrc.sh ]; then . /usr/local/share/agent-fleet/login-bashrc.sh; fi' >> /etc/profile
 # Runs one command under one SSO profile's short-lived credentials, never the workload
 # role (issue #998). Same shape as af-db: the implementation is `workspace-agent aws-exec`.
 COPY af-aws-exec.sh /usr/local/bin/af-aws-exec
@@ -1187,6 +1195,14 @@ RUN find / -xdev -type f -perm /6000 ! -path /usr/lib/chromium/chrome-sandbox \
 # the process runs as dev); measured ~0.2s once per home for DejaVu + Noto CJK.
 # workspace/dockerfile-fontconfig-cache-test.sh pins this step's position.
 RUN rm -rf /var/cache/fontconfig/*
+
+# What the login banner calls this image. Near the end so that its build args, which change
+# every release, leave the layers above cached; the release scripts pass AF_BUILD_SHA.
+ARG VERSION=dev
+ARG AF_BUILD_SHA=
+ARG AF_BUILD_DATE=
+RUN printf 'version=%s\nsha=%s\ndate=%s\n' "$VERSION" "$AF_BUILD_SHA" "${AF_BUILD_DATE:-$(date -u +%F)}" \
+    > /usr/local/share/agent-fleet/build-info
 
 USER dev
 WORKDIR /home/dev

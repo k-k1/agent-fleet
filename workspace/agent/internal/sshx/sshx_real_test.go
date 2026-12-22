@@ -254,3 +254,18 @@ func (b *lockedBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+// A real sshd accepts the SetEnv line and the session, a command's and so a login shell's, sees
+// the values as written, spaces included.
+func TestRealSSHDHandsOnTheShellIdentity(t *testing.T) {
+	r := newRealRig(t)
+	r.srv.cfg.Tenant, r.srv.cfg.Deployment, r.srv.cfg.ConsoleURL = "acme", "EU staging (2)", "http://[2001:db8::1]:8080/af"
+	out, err := r.ssh(t, "ssh", "accept-new", r.key, nil, `printf '%s|%s|%s\n' "$AF_WS_TENANT" "$AF_WS_DEPLOYMENT" "$AF_WS_CONSOLE_URL"`)
+	if err != nil {
+		t.Fatalf("ssh failed: %v\n%s", err, out)
+	}
+	if want := "acme|EU staging (2)|http://[2001:db8::1]:8080/af\n"; !strings.Contains(out, want) {
+		t.Fatalf("session env = %q, want %q", out, want)
+	}
+	eventually(t, "the sshd process to be reaped", func() bool { return r.srv.Active() == 0 })
+}
