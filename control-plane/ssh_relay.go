@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -215,6 +216,20 @@ func (a *sshRelayAPI) refuse(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("X-AF-Server-Time", strconv.FormatInt(a.now().Unix(), 10))
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, `{"error":%q}`+"\n", code)
+}
+
+// refuseTenant is refuse for the one error body that carries the signing device's membership and
+// tenant: the authenticated 409 workspace_never_started of the host-key lookup.
+func (a *sshRelayAPI) refuseTenant(w http.ResponseWriter, status int, code, membership, tenant string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-AF-Server-Time", strconv.FormatInt(a.now().Unix(), 10))
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Error        string `json:"error"`
+		MembershipID string `json:"membership_id"`
+		Tenant       string `json:"tenant"`
+	}{code, membership, tenant})
 }
 
 func (a *sshRelayAPI) audit(ctx context.Context, tenantID, actor, action, target, detail string) {
