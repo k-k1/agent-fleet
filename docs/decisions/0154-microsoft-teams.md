@@ -72,6 +72,7 @@ whatever a session asks for.
 | `list_channels` | `GET /teams/{id}/channels` |
 | `list_messages` | `GET /teams/{id}/channels/{id}/messages`, latest activity in the thread first |
 | `get_thread` | `GET …/messages/{id}` and `…/messages/{id}/replies` |
+| `search_mentions` | `POST /search/query` for `IsMentioned:true`, then `GET …/messages/{id}` for each hit in a channel |
 | `post_message`, `reply_to_thread` | `POST …/messages`, `POST …/messages/{id}/replies` (decision 5) |
 
 - **Links.** `get_thread` takes a Teams message link or ids. A link is parsed as data and never fetched:
@@ -86,9 +87,12 @@ whatever a session asks for.
   given and Graph allows it, and is not promised.
 - **Citations.** Each message carries its own link. Message text is returned in fields marked as
   untrusted content.
-- **No search in the first version.** Microsoft's message search also covers the person's chats. Adding it
-  later needs `ChannelMessage.Read.All` to be enough on a real tenant, and the Agent to pass on
-  only hits it has verified to be channel messages.
+- **Search finds mentions only, and only in channels.** Microsoft's message search also covers the
+  person's chats, so the Agent passes on a hit only when it names a channel, reads the message from that
+  channel, and takes no text from the hit itself. Hits in chats are counted, not shown. A reply whose
+  parent the hit does not name cannot be read by its id; it is listed with its place, time and link.
+  Whether `ChannelMessage.Read.All` is enough has to be seen on a real tenant. If it is not, the tool
+  goes: `Chat.Read` is not requested for it.
 
 ### 3. The tenant registers a dedicated Entra app, and chooses whether it can post
 

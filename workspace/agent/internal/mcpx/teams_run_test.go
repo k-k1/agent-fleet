@@ -59,7 +59,8 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 		t.Errorf("answer = %q", got)
 	}
 	call("list_messages", `{"team":"t","channel":"c","limit":5}`)
-	want := "GET /connections/teams/thread?after=7&link=https%3A%2F%2Ft%2F%3Fa%3D1%26b%3D2|GET /connections/teams/messages?channel=c&limit=5&team=t"
+	call("search_mentions", `{"since":"2026-01-01","limit":3}`)
+	want := "GET /connections/teams/thread?after=7&link=https%3A%2F%2Ft%2F%3Fa%3D1%26b%3D2|GET /connections/teams/messages?channel=c&limit=5&team=t|GET /connections/teams/mentions?limit=3&since=2026-01-01"
 	if got := strings.Join(asked, "|"); got != want {
 		t.Errorf("asked %s", got)
 	}

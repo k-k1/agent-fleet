@@ -71,6 +71,7 @@ Teams は Zabbix と同じ組み込みとする。`workspace-agent` 内の stdio
 | `list_channels` | `GET /teams/{id}/channels` |
 | `list_messages` | `GET /teams/{id}/channels/{id}/messages`。スレッド内の最新の動きが新しい順 |
 | `get_thread` | `GET …/messages/{id}` と `…/messages/{id}/replies` |
+| `search_mentions` | `POST /search/query` で `IsMentioned:true` を検索し、チャネルにある結果ごとに `GET …/messages/{id}` |
 | `post_message`、`reply_to_thread` | `POST …/messages`、`POST …/messages/{id}/replies`（決定 5） |
 
 - **リンク。** `get_thread` は Teams のメッセージのリンクか ID を受け取る。リンクはデータとして解析し、取得はしない。
@@ -83,9 +84,11 @@ Teams は Zabbix と同じ組み込みとする。`workspace-agent` 内の stdio
   ことがある。標準とプライベートのチャネルに対応する。共有チャネルは、リンクが渡され Graph が許せば動くが、
   保証はしない。
 - **根拠。** 各メッセージに自身のリンクを付ける。メッセージの本文は、信頼できない内容と示したフィールドで返す。
-- **初版に検索は無い。** Microsoft のメッセージ検索は本人のチャットも対象にする。あとで加えるには、実際のテナントで
-  `ChannelMessage.Read.All` だけで足りること、そして Agent がチャネルのメッセージだと確かめた結果だけを渡す
-  ことが必要である。
+- **検索はメンションだけを、チャネルの中だけで探す。** Microsoft のメッセージ検索は本人のチャットも対象にする。
+  そのため Agent は、チャネルを示す結果だけを渡し、メッセージはそのチャネルから読み直し、検索結果に含まれる文章は
+  使わない。チャットの結果は件数だけを伝える。親メッセージが結果に示されない返信は ID だけでは読めないので、場所・
+  時刻・リンクだけを載せる。`ChannelMessage.Read.All` だけで足りるかは、実際のテナントで確かめる必要がある。足りな
+  ければこのツールは外す。このために `Chat.Read` を要求することはしない。
 
 ### 3. テナントが専用の Entra アプリを登録し、投稿の可否を選ぶ
 

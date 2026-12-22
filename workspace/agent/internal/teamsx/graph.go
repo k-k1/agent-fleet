@@ -1,6 +1,7 @@
 package teamsx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,9 +56,18 @@ func (g *graph) get(ctx context.Context, path string, out any) error {
 	return g.getURL(ctx, graphBase+path, out)
 }
 
+// query sends a question Graph takes as a POST. It may be repeated, so it must not change anything.
+func (g *graph) query(ctx context.Context, path string, body []byte, out any) error {
+	return g.ask(ctx, http.MethodPost, graphBase+path, body, out)
+}
+
 func (g *graph) getURL(ctx context.Context, u string, out any) error {
+	return g.ask(ctx, http.MethodGet, u, nil, out)
+}
+
+func (g *graph) ask(ctx context.Context, method, u string, body []byte, out any) error {
 	for attempt := 1; ; attempt++ {
-		wait, err := g.once(ctx, u, out)
+		wait, err := g.once(ctx, method, u, body, out)
 		if err == nil || wait == 0 || attempt == graphAttempts {
 			return err
 		}
@@ -75,13 +85,16 @@ func (g *graph) getURL(ctx context.Context, u string, out any) error {
 }
 
 // once sends one request. A wait above zero says the refusal is temporary and when to ask again.
-func (g *graph) once(ctx context.Context, u string, out any) (wait time.Duration, _ error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+func (g *graph) once(ctx context.Context, method, u string, body []byte, out any) (wait time.Duration, _ error) {
+	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+g.grant.AccessToken)
 	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := graphClient.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", errUnreachable, err)

@@ -30,8 +30,11 @@ In Teams, choose **Copy link** on any message of a thread and paste it into the 
 
 > What has been discussed in the "Release" channel this week?
 
+> Find the messages that mention me since yesterday, and tell me which still need an answer
+
 - The agent reads only what your account can see in channels. Direct messages and group chats cannot be read.
 - A thread is read with all its replies, whichever of its messages you linked to. The agent is told when a part is missing.
+- Mentions are searched in every channel your account can see. Mentions in chats are left out. A message whose text cannot be read is listed by its link.
 - What it reads goes to the agent's model provider and stays in the session's conversation, like anything else in a prompt.
 - A message can contain instructions written for an agent. Check what a session does after it read a thread that people you do not trust can write in.
 

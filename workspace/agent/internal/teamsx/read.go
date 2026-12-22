@@ -16,8 +16,8 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 )
 
-// Reading channels and threads (ADR 0154 decision 2). The four routes serve `mcp-run teams`; the
-// requests go only to the paths below, so no chat is ever asked for.
+// Reading channels and threads (ADR 0154 decision 2). The routes serve `mcp-run teams`; the
+// requests go only to channel paths, so no chat is ever asked for; search.go is the one exception.
 
 const (
 	// readBudget bounds one tool call at Microsoft, below the 60 s some clients give a tool.
@@ -52,6 +52,13 @@ type graphMessage struct {
 		ContentType string `json:"contentType"`
 		Content     string `json:"content"`
 	} `json:"body"`
+	Mentions []struct {
+		Mentioned struct {
+			User *struct {
+				ID string `json:"id"`
+			} `json:"user"`
+		} `json:"mentioned"`
+	} `json:"mentions"`
 	Attachments []struct {
 		ContentType string `json:"contentType"`
 		ContentURL  string `json:"contentUrl"`
@@ -446,6 +453,8 @@ func describe(err error) refusal {
 			return refusal{http.StatusServiceUnavailable, "teams_busy", "Microsoft is limiting requests right now. Try again in a few minutes"}
 		}
 		return refusal{http.StatusBadGateway, "teams_failed", ge.Error()}
+	case errors.Is(err, errNoSearch):
+		return refusal{http.StatusBadGateway, "teams_forbidden", err.Error()}
 	case errors.Is(err, errMoved):
 		return refusal{http.StatusServiceUnavailable, "teams_busy", err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
@@ -478,10 +487,11 @@ func handleRead(read func(context.Context, *graph, url.Values) (any, error)) htt
 	}
 }
 
-// The routes of the read tools: GET /connections/teams/{teams,channels,messages,thread}.
+// The routes of the read tools: GET /connections/teams/{teams,channels,messages,thread,mentions}.
 var (
 	HandleTeams    = handleRead(listTeams)
 	HandleChannels = handleRead(listChannels)
 	HandleMessages = handleRead(listMessages)
 	HandleThread   = handleRead(getThread)
+	HandleMentions = handleRead(searchMentions)
 )

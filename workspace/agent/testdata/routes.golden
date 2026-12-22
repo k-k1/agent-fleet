@@ -250,6 +250,7 @@ GET /connections/teams/account
 GET /connections/teams/channels
 POST /connections/teams/confirm
 GET /connections/teams/destination
+GET /connections/teams/mentions
 GET /connections/teams/messages
 POST /connections/teams/nothing
 POST /connections/teams/oauth/callback

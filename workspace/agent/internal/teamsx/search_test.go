@@ -1,0 +1,114 @@
+package teamsx
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func searchFor(t *testing.T, f *fakeGraph, bodies *[]string, pages ...[]any) {
+	t.Helper()
+	f.routes["/v1.0/search/query"] = func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		n := len(*bodies)
+		*bodies = append(*bodies, string(b))
+		hits := []any{}
+		for _, h := range pages[n] {
+			hits = append(hits, map[string]any{"summary": "secret chat words", "resource": h})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": []any{map[string]any{"hitsContainers": []any{
+			map[string]any{"hits": hits, "moreResultsAvailable": n < len(pages)-1}}}}})
+	}
+}
+
+func hit(id string, more map[string]any) map[string]any {
+	h := map[string]any{"id": id, "createdDateTime": "2026-01-01T00:00:00Z", "subject": "secret chat words", "channelIdentity": map[string]any{}}
+	for k, v := range more {
+		h[k] = v
+	}
+	return h
+}
+
+func TestMentionsComeFromChannelsOnly(t *testing.T) {
+	f := newFakeGraph(t)
+	in := map[string]any{"channelIdentity": map[string]any{"teamId": testTeam, "channelId": testChannel}}
+	replyLink := "https://teams.microsoft.com/l/message/" + url.PathEscape(testChannel) + "/201?groupId=" + testTeam + "&tenantId=" + testDirectory + "&parentMessageId=200"
+	var bodies []string
+	searchFor(t, f, &bodies,
+		[]any{hit("1", map[string]any{"chatId": "19:x@thread.v2"}), hit("200", in), hit("200", in)},
+		[]any{
+			hit("201", map[string]any{"webUrl": replyLink}),
+			hit("202", in),
+			hit("203", map[string]any{"channelIdentity": map[string]any{"channelId": testChannel}}),
+		})
+	root := msg("200", 0, "", "<at>Megan</at> ok?")
+	root["mentions"] = []any{map[string]any{"mentioned": map[string]any{"user": map[string]any{"id": "O"}}}}
+	f.json(testMessages+"/200", root)
+	f.json(testMessages+"/200/replies/201", msg("201", 1, "200", "<at>General</at> look"))
+	f.json(strings.TrimSuffix(testMessages, "/messages"), map[string]any{"displayName": "General"})
+
+	v, err := searchMentions(t.Context(), mustGraph(t), url.Values{"since": {"2026-01-01"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := v.(mentionsOut)
+	if len(out.Messages) != 3 || out.ChatsLeftOut != 1 || out.Unplaced != 1 || out.More || out.Cut != "" {
+		t.Fatalf("%+v", out)
+	}
+	if m := out.Messages[0]; m.ID != "200" || m.Text != "@Megan ok?" || !m.Direct || m.ChannelName != "General" || m.Unread != "" {
+		t.Errorf("direct mention %+v", m)
+	}
+	if m := out.Messages[1]; m.ID != "201" || m.Text != "@General look" || m.Direct {
+		t.Errorf("reply that mentions the channel %+v", m)
+	}
+	if m := out.Messages[2]; m.ID != "202" || m.Unread == "" || m.SentAt == "" {
+		t.Errorf("message that cannot be read %+v", m)
+	}
+	if b, _ := json.Marshal(out); strings.Contains(string(b), "secret") {
+		t.Errorf("the answer carries text of a hit: %s", b)
+	}
+	if len(bodies) != 2 || !strings.Contains(bodies[0], `"queryString":"IsMentioned:true sent\u003e2025-12-31"`) || !strings.Contains(bodies[1], `"from":25`) {
+		t.Errorf("asked %q", bodies)
+	}
+}
+
+func TestMentionsStopAtTheLimit(t *testing.T) {
+	f := newFakeGraph(t)
+	in := map[string]any{"channelIdentity": map[string]any{"teamId": testTeam, "channelId": testChannel}}
+	var bodies []string
+	searchFor(t, f, &bodies, []any{hit("200", in), hit("201", in)})
+	v, err := searchMentions(t.Context(), mustGraph(t), url.Values{"limit": {"1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := v.(mentionsOut); len(out.Messages) != 1 || !out.More {
+		t.Errorf("%+v", out)
+	}
+}
+
+func TestMentionsRefused(t *testing.T) {
+	f := newFakeGraph(t)
+	f.routes["/v1.0/search/query"] = func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"Forbidden","message":"private detail"}}`))
+	}
+	_, err := searchMentions(t.Context(), mustGraph(t), url.Values{})
+	if e := describe(err); e.code != "teams_forbidden" || !strings.Contains(e.msg, "search") || strings.Contains(e.msg, "private") {
+		t.Errorf("%+v", e)
+	}
+	if _, err := searchMentions(t.Context(), mustGraph(t), url.Values{"since": {"yesterday"}}); describe(err).code != "teams_bad_request" {
+		t.Errorf("since = %v", err)
+	}
+}
+
+func mustGraph(t *testing.T) *graph {
+	t.Helper()
+	g, err := newGraph(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
