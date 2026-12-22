@@ -5,44 +5,80 @@ package e2e
 import (
 	"encoding/json"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestPiGeminiPreviewRejectsLaunchWithoutKey(t *testing.T) {
-	const route = "gemini-api"
-	const model = "google/gemini-4-hydrogen"
-	base := startFleet(t, "e2e-pi-gemini", "WS_ENV=AF_PI_GEMINI_PREVIEW=1")
+func TestPiPreviewRejectsLaunchWithoutCredentials(t *testing.T) {
+	const user = "e2e-pi-credentials"
+	const metaDir = "/home/dev/pi-e2e-sessions"
+	const workspace = "af-ws-" + user
+	base := startFleet(t, user,
+		"WS_ENV=AF_PI_GEMINI_PREVIEW=1,AF_PI_OPENAI_API_PREVIEW=1,AF_PI_CHATGPT_PREVIEW=1,AF_SESSIONS_DIR="+metaDir)
+	if output, err := exec.CommandContext(t.Context(), "docker", "exec", workspace, "mkdir", "-p", metaDir).CombinedOutput(); err != nil {
+		t.Fatalf("prepare the session metadata directory: %v: %s", err, output)
+	}
+	for _, tc := range []struct {
+		route, model, setupMessage string
+		staticCatalog              bool
+	}{
+		{"gemini-api", "google/gemini-4-hydrogen", "Add the selected provider's API key", true},
+		{"openai-api", "openai/gpt-6-luna", "Add the selected provider's API key", true},
+		{"chatgpt-subscription", "openai/gpt-6-luna", "Sign in to Pi ChatGPT in Settings", false},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			catalog := getJSON(t, base+"/api/agents/pi/models?route="+tc.route)
+			models, ok := catalog["models"].([]any)
+			if !ok || catalog["route"] != tc.route {
+				t.Fatalf("expected a catalog scoped to %s: %v", tc.route, catalog)
+			}
+			// API models are static even without a key. The subscription
+			// catalog needs an actual registration and offers no fallback.
+			if tc.staticCatalog {
+				if len(models) != 1 {
+					t.Fatalf("expected one static model for %s: %v", tc.route, catalog)
+				}
+				choice, _ := models[0].(map[string]any)
+				if choice["id"] != tc.model {
+					t.Fatalf("catalog model = %v, want %s", choice["id"], tc.model)
+				}
+			} else if len(models) != 0 || catalog["connection"] != nil {
+				t.Fatalf("the signed-out subscription returned a model or binding: %v", catalog)
+			}
 
-	// The API route has a static catalog. Finding its model proves the
-	// preview reached the Agent before we exercise credential refusal.
-	catalog := getJSON(t, base+"/api/agents/pi/models?route="+route)
-	models, _ := catalog["models"].([]any)
-	if catalog["route"] != route || len(models) != 1 {
-		t.Fatalf("expected the enabled Pi Gemini catalog: %v", catalog)
+			refusal := postJSON(t, base+"/api/sessions", map[string]any{
+				"kind": "pi", "driver": "managed", "model": tc.model,
+				"route": map[string]any{"route": tc.route},
+			}, http.StatusConflict)
+			detail, _ := refusal["error"].(map[string]any)
+			message, _ := detail["message"].(string)
+			if code, _ := apiErr(refusal); code != "route_connection_unavailable" || !strings.Contains(message, tc.setupMessage) {
+				t.Fatalf("expected the credential setup refusal for %s, got %v", tc.route, refusal)
+			}
+			list := getJSON(t, base+"/api/sessions")
+			if sessions, ok := list["sessions"].([]any); !ok || len(sessions) != 0 {
+				t.Fatalf("refused Pi launch left a session: %v", list)
+			}
+			// Read the isolated Agent's metadata directly so the check also
+			// sees archived sessions and cannot pass against the CP mirror.
+			output, err := exec.CommandContext(t.Context(), "docker", "exec", workspace,
+				"find", metaDir, "-maxdepth", "1", "-name", "*.json", "-print").CombinedOutput()
+			if err != nil || len(output) != 0 {
+				t.Fatalf("expected an empty session metadata directory: %v: %s", err, output)
+			}
+		})
 	}
-	choice, _ := models[0].(map[string]any)
-	if choice["id"] != model {
-		t.Fatalf("Pi Gemini catalog model = %v, want %s", choice["id"], model)
-	}
-
-	refusal := postJSON(t, base+"/api/sessions", map[string]any{
-		"kind": "pi", "driver": "managed", "model": model,
-		"route": map[string]any{"route": route},
-	}, http.StatusConflict)
-	detail, _ := refusal["error"].(map[string]any)
-	message, _ := detail["message"].(string)
-	if code, _ := apiErr(refusal); code != "route_connection_unavailable" || !strings.Contains(message, "Add the selected provider's API key") {
-		t.Fatalf("expected the Gemini key setup refusal, got %v", refusal)
-	}
-	list := getJSON(t, base+"/api/sessions")
-	if sessions, ok := list["sessions"].([]any); !ok || len(sessions) != 0 {
-		t.Fatalf("refused Pi launch left a session: %v", list)
+	if t.Failed() {
+		return
 	}
 
 	seriesURL := base + "/api/usage/series?include=session"
-	getJSON(t, seriesURL+"&fold=force")
+	forced := getJSON(t, seriesURL+"&fold=force")
+	if forced["folding"] != true {
+		t.Fatalf("expected usage folding to start: %v", forced)
+	}
 	waitFor(t, 10*time.Second, "no session usage after the refused Pi launch", func() (bool, string) {
 		code, body := tryGet(seriesURL)
 		type usageTotals struct{ Calls, Spend, In, Out int }

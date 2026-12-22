@@ -531,7 +531,7 @@ RUN /usr/local/libexec/bkt --version
 # match the release's own checksums.txt; tea is built from source in the teabuild stage (see there
 # for why). GLAB_VERSION is bumped by the pin-bump PR (docs/build/10 §10.2.2); bump TEA_VERSION and
 # TEA_COMMIT (top of file) by hand (docs/build/08 §8.3).
-ARG GLAB_VERSION=1.140.0
+ARG GLAB_VERSION=1.141.0
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64|arm64) ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
@@ -668,7 +668,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
 ARG CLAUDE_CODE_VERSION=2.1.355
-ARG OPENCODE_VERSION=2.6.6
+ARG OPENCODE_VERSION=2.6.7
 ARG CODEX_VERSION=0.179.0
 ARG COPILOT_VERSION=1.0.129
 # opencode is the npm package @opencode/cli (it also installs an `opencode2` bin). Only opencode 2
@@ -699,10 +699,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.6.1
-ARG AGY_RELEASE_BUILD=5833254750781440
-ARG AGY_SHA256_X64=773d7e6bdcd48d5d522e09ffa100b56d3247a95d570f41ad72fe4ce4dd2f963b
-ARG AGY_SHA256_ARM64=ca5075ade756035c111c4e7a94387e28aa51d07e2eba7f3cdebd44a01ae895aa
+ARG AGY_VERSION=1.6.2
+ARG AGY_RELEASE_BUILD=5702762789470208
+ARG AGY_SHA256_X64=5d27b2b25f8a142815bf412d9a0bbde5e0cba4839f04616e6032f142b190736a
+ARG AGY_SHA256_ARM64=857296f25ea145a2f435690a67bb9b5ffabcf1d6d9841be3d03a3a0cd0b25a69
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \

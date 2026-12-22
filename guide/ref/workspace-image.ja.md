@@ -41,7 +41,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | Git ホスティング接続による GitHub のコマンドライン操作 | `2.108.0` | [MIT](https://github.com/cli/cli/blob/v2.108.0/LICENSE) |
 | [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.43.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.43.1/LICENSE) |
-| [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) | Git ホスティング接続による GitLab のマージリクエストとパイプラインの操作 | `1.140.0` | [MIT](https://gitlab.com/gitlab-org/cli/-/blob/v1.140.0/LICENSE) |
+| [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) | Git ホスティング接続による GitLab のマージリクエストとパイプラインの操作 | `1.141.0` | [MIT](https://gitlab.com/gitlab-org/cli/-/blob/v1.141.0/LICENSE) |
 | [Gitea CLI (`tea`)](https://gitea.com/gitea/tea) | Git ホスティング接続による Gitea と Forgejo のプルリクエストと Issue の操作 | `0.16.0` | [MIT](https://gitea.com/gitea/tea/src/tag/v0.16.0/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | 課題管理の接続による Jira の課題操作 | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Jira と同じ Atlassian 接続による Confluence ページの操作 | `2.31.6` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.6/LICENSE) |
@@ -56,9 +56,9 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 |---|---|---|---|
 | [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic のコーディングエージェント | `2.1.355` | [提供元の規約](https://www.anthropic.com/legal/commercial-terms) |
 | [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI のコーディングエージェント | `0.179.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.179.0/LICENSE) |
-| [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.6.6` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.6/LICENSE) |
+| [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.6.7` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.7/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.129` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.129/LICENSE.md) |
-| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.6.1` | [提供元の規約](https://antigravity.google/terms) |
+| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.6.2` | [提供元の規約](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor のコーディングエージェント | `2026.12.15-99da7c2` | [提供元の規約](https://cursor.com/terms-of-service) |
 | [Grok Build (`grok`)](https://grok.com/) | Grok Build のコーディングエージェント | `2.0.25` | [提供元の規約](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.13.0` | [提供元の規約](https://kiro.dev/license/) |
