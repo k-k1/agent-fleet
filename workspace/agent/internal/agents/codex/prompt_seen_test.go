@@ -157,3 +157,42 @@ func TestPromptSeenSinceFromAMark(t *testing.T) {
 	write(old)
 	check("0199bbbb-other/"+fileMark, true)
 }
+
+// A rollout cut shorter than the mark, under the same first bytes, is not read from the mark; and
+// a Managed session takes none.
+func TestPromptMarkThatNoLongerApplies(t *testing.T) {
+	typed := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	m := session.Meta{Name: "cx-cut", Dir: home, Kind: session.KindCodex}
+	const id = "0199aaaa-0000-7000-8000-00000000cccc"
+	RememberSid(session.UUID(m.Dir, m.Name), id)
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-2026-12-20T10-00-00-"+id+".jsonl")
+	old := userLine(typed.Add(time.Hour), "event", "reply OK")
+	// Longer than the fingerprinted prefix, so that cutting it keeps the prefix.
+	if err := os.WriteFile(path, []byte(old+strings.Repeat(otherLine(typed, "task_started"), 8)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mark, ok := PromptMark(m)
+	if !ok {
+		t.Fatal("no mark")
+	}
+	if seen, _ := PromptSeenSince(m, typed, mark, "reply OK"); seen {
+		t.Fatal("control: the older line passed with the mark")
+	}
+	if err := os.WriteFile(path, []byte(old+strings.Repeat(otherLine(typed, "task_started"), 4)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if seen, known := PromptSeenSince(m, typed, mark, "reply OK"); !seen || !known {
+		t.Fatalf("seen=%v known=%v, want the time bound to decide", seen, known)
+	}
+	managed := m
+	managed.Driver = session.DriverManaged
+	if _, ok := PromptMark(managed); ok {
+		t.Fatal("a mark for a Managed session")
+	}
+}

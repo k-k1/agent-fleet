@@ -239,3 +239,52 @@ func TestInitialPromptKindsHaveASourceRead(t *testing.T) {
 		}
 	}
 }
+
+// typeInitialPrompt is a delivery run to its verdict in place, holding whatever raise the session
+// has now.
+func typeInitialPrompt(name, prompt string) string {
+	sessionLockMu.Lock()
+	raised := initialRaises[name]
+	sessionLockMu.Unlock()
+	return typeInitialPromptInPlace(name, prompt, raised)
+}
+
+// The move's handler looks at the state before it raises it. A when_ready that raised, or
+// delivered, in between keeps its state and its raise.
+func TestMoveDeliveryRaisesOnlyFromASettledState(t *testing.T) {
+	isolateAgentState(t)
+	const name = "move_raise"
+	for _, tc := range []struct {
+		state  string
+		raises bool
+	}{
+		{state: session.InitialPromptFailed, raises: true},
+		{state: session.InitialPromptUnknown, raises: true},
+		{state: session.InitialPromptPending},
+		{state: session.InitialPromptDelivered},
+	} {
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude, InitialPromptState: tc.state})
+		inFlight := raiseInitialPrompt(name)
+		prev, raised := raiseMoveDelivery(name)
+		m, _ := session.ReadMeta(name)
+		if prev != tc.state || (raised != 0) != tc.raises {
+			t.Errorf("%s: prev=%q raised=%d, want prev=%q raises=%v", tc.state, prev, raised, tc.state, tc.raises)
+		}
+		if !tc.raises {
+			settleInitialPrompt(name, inFlight, session.InitialPromptUnknown)
+			after, _ := session.ReadMeta(name)
+			want := tc.state
+			if tc.state == session.InitialPromptPending {
+				want = session.InitialPromptUnknown // the delivery in flight still settles it
+			}
+			if m.InitialPromptState != tc.state || after.InitialPromptState != want {
+				t.Errorf("%s: state %q then %q, want %q then %q", tc.state, m.InitialPromptState, after.InitialPromptState, tc.state, want)
+			}
+		} else if m.InitialPromptState != session.InitialPromptPending {
+			t.Errorf("%s: state = %q, want pending", tc.state, m.InitialPromptState)
+		}
+	}
+	if _, raised := raiseMoveDelivery("move_raise_gone"); raised != 0 {
+		t.Error("a session with no meta was raised")
+	}
+}

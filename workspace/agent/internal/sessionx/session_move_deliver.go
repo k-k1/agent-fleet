@@ -93,7 +93,25 @@ func moveToward(source, target string) bool {
 // typeMoveDelivery types a Terminal target's first prompt and answers how it ended, as the
 // create's own delivery does: readiness wait, the Enter nudge, and delivered only on evidence
 // that a turn started. A variable so tests need no tmux.
-var typeMoveDelivery = typeInitialPrompt
+var typeMoveDelivery = typeInitialPromptInPlace
+
+// raiseMoveDelivery raises the move prompt's pending state, judged under the lock that sets it: a
+// when_ready may have raised or delivered since the caller looked, and taking the raise from a
+// delivery in flight would drop its verdict and send a second copy beside it. prev is the state
+// found; raised is 0 when nothing was raised (that state, or no meta).
+func raiseMoveDelivery(name string) (prev string, raised initialRaise) {
+	UpdateSessionMeta(name, func(m *session.Meta) bool {
+		prev = m.InitialPromptState
+		if prev == session.InitialPromptPending || prev == session.InitialPromptDelivered {
+			return false
+		}
+		m.InitialPromptState = session.InitialPromptPending
+		m.InitialPromptReason, m.InitialPromptDetail = "", ""
+		raised = raiseInitialPromptLocked(name)
+		return true
+	})
+	return prev, raised
+}
 
 type moveDeliverWire struct {
 	Target             string `json:"target"`
@@ -138,14 +156,15 @@ func HandleSessionMoveDeliver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "move_delivery_in_flight", "the first prompt is being delivered now")
 		return
 	}
-	prev := st.InitialPromptState
-	var raised initialRaise
-	UpdateSessionMeta(name, func(m *session.Meta) bool {
-		m.InitialPromptState = session.InitialPromptPending
-		m.InitialPromptReason, m.InitialPromptDetail = "", ""
-		raised = raiseInitialPromptLocked(name)
-		return true
-	})
+	prev, raised := raiseMoveDelivery(name)
+	switch {
+	case prev == session.InitialPromptPending:
+		httpx.WriteErr(w, http.StatusConflict, "move_delivery_in_flight", "the first prompt is being delivered now")
+		return
+	case raised == 0:
+		httpx.WriteErr(w, http.StatusConflict, "move_delivery_done", "the first prompt has already arrived, or the session is gone")
+		return
+	}
 	answer := moveDeliverWire{Target: name, MayDuplicate: prev == session.InitialPromptUnknown}
 	if m.DriverKind() != session.DriverManaged {
 		// Typed into a pane, a 200 from /input says only that the keys went in: a booting CLI
@@ -155,7 +174,7 @@ func HandleSessionMoveDeliver(w http.ResponseWriter, r *http.Request) {
 		moveDeliverInflight.Add(1)
 		go func() {
 			defer moveDeliverInflight.Done()
-			state := typeMoveDelivery(name, d.Prompt)
+			state := typeMoveDelivery(name, d.Prompt, raised)
 			// Settle first: the record is the retry handle until the state says delivered is on
 			// disk (ADR 0115).
 			settleInitialPrompt(name, raised, state)

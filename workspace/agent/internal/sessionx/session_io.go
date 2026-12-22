@@ -1408,10 +1408,10 @@ func deliverInitialPrompt(name, prompt string, raised initialRaise) {
 	}()
 }
 
-// typeInitialPrompt is typeInitialPromptStage with the source read run in place, for the move's
-// delivery, whose raise is the session's latest (none is made while the state is pending).
-func typeInitialPrompt(name, prompt string) string {
-	state, observe := typeInitialPromptStage(name, prompt, currentInitialRaise(name))
+// typeInitialPromptInPlace is typeInitialPromptStage with the source read run in place, for the
+// move's delivery.
+func typeInitialPromptInPlace(name, prompt string, raised initialRaise) string {
+	state, observe := typeInitialPromptStage(name, prompt, raised)
 	if observe != nil {
 		return observe()
 	}

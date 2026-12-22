@@ -366,13 +366,6 @@ func raiseInitialPrompt(name string) initialRaise {
 	return raiseInitialPromptLocked(name)
 }
 
-// currentInitialRaise is the raise the session's state belongs to now, 0 for none.
-func currentInitialRaise(name string) initialRaise {
-	sessionLockMu.Lock()
-	defer sessionLockMu.Unlock()
-	return initialRaises[name]
-}
-
 // settleInitialPrompt records how the create's initial prompt ended (ADR 0100 decision 2).
 // It moves the state only out of pending, and only for the delivery that holds the raise: the
 // same delivery code also serves prompts that are not a create's initial one (a carried
