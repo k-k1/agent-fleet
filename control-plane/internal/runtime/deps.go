@@ -90,6 +90,12 @@ type Config struct {
 	// home wedged (a task stuck STOPPING, or the Agent failing its probe while ECS says the
 	// task is healthy) for wedgedAfter (ADR 0121 amendment). nil = not recorded.
 	OnSlotWedged func(context.Context, SlotWedged)
+	// OnWorkspaceStopping is told which workspace the ecs-ec2 pool is about to stop by itself (an
+	// operator's force stop of its slot, the wedged release), so the CP can close what it admits to
+	// that workspace. It is called after the ownership check and before the stop request, which waits
+	// for it: it has to be bounded. The stops the CP asks for (Stop, Destroy) do not call it. nil =
+	// nobody is told.
+	OnWorkspaceStopping func(ctx context.Context, membershipID, workspace string)
 	// OnAddressesReleasing is told the addresses a docker or Kubernetes workspace holds just
 	// before Stop takes them away (egress attribution). nil = not recorded.
 	OnAddressesReleasing AddressReleaseHook
