@@ -103,6 +103,44 @@ func TestTCPPeerRefusesWhatItCannotProve(t *testing.T) {
 	}
 }
 
+// One /proc/net/tcp pass can list a socket twice while other connections come and go. Rows
+// with the same addresses and inode are that one socket; anything else that matches twice is
+// ambiguous and refused, whatever follows it or the other table says.
+func TestTCPPeerCountsRowsOfOneSocketOnce(t *testing.T) {
+	other := strings.Replace(rowClient, " 777001 ", " 777003 ", 1)
+	zero := strings.Replace(rowClient, " 777001 ", " 0 ", 1)
+	one := map[int][]string{4242: {"777001"}}
+	both := map[int][]string{4242: {"777001"}, 4343: {"777003"}}
+	cases := map[string]struct {
+		tcp, tcp6 string
+		holders   map[int][]string
+		wantPID   int
+	}{
+		"the same row twice":                 {tcp: rowClient + rowGateway + rowClient, holders: one, wantPID: 4242},
+		"two inodes":                         {tcp: rowClient + other, holders: both},
+		"two inodes, the other order":        {tcp: other + rowClient, holders: both},
+		"a repeat before the second inode":   {tcp: rowClient + rowClient + other, holders: both},
+		"inode 0 after a real inode":         {tcp: rowClient + zero, holders: one},
+		"inode 0 before a real inode":        {tcp: zero + rowClient, holders: one},
+		"a repeated row, two holders":        {tcp: rowClient + rowClient, holders: map[int][]string{4242: {"777001"}, 4343: {"777001"}}},
+		"ambiguous tcp, a match in tcp6":     {tcp: rowClient + other, tcp6: rowClient, holders: both},
+		"a match in tcp, ambiguous tcp6":     {tcp: rowClient, tcp6: rowClient + other, holders: both},
+		"inode 0 in tcp, a match in tcp6":    {tcp: zero, tcp6: rowClient, holders: one},
+		"a match in tcp, inode 0 in tcp6":    {tcp: rowClient, tcp6: zero, holders: one},
+		"a repeated row and a match in tcp6": {tcp: rowClient + rowClient, tcp6: rowClient, holders: one},
+	}
+	for name, c := range cases {
+		id, ok := tcpPeer(fakeProcTCP(t, c.tcp, c.tcp6, c.holders), gwAddr, clientAddr)
+		if c.wantPID != 0 {
+			if !ok || id.pid != c.wantPID {
+				t.Errorf("%s: tcpPeer = %+v %v, want pid %d", name, id, ok, c.wantPID)
+			}
+		} else if ok {
+			t.Errorf("%s: attributed to %+v, want a refusal", name, id)
+		}
+	}
+}
+
 // The holder's pid is reused between its fd table and its start time being read (the old
 // process exited, a new one took the pid): the old socket must not be lent to the new process.
 func TestTCPPeerRefusesAHolderReplacedDuringTheScan(t *testing.T) {
@@ -194,7 +232,8 @@ func TestLoopbackTokenIsServedOnTheLoopbackPortOnly(t *testing.T) {
 		t.Fatalf("loopback token on the socket = %d %q", resp.StatusCode, resp.Header.Get("X-Amzn-Errortype"))
 	}
 	if resp, _ := loopbackCall(t, base, is.Token, converseStreamPath()); resp.StatusCode != 200 {
-		t.Fatalf("the token was revoked by a call on the wrong transport (%d)", resp.StatusCode)
+		// route_caller_forbidden here is a refused caller, not a revocation (route_token_invalid).
+		t.Fatalf("owner after a call on the wrong transport = %d %q", resp.StatusCode, resp.Header.Get("X-Amzn-Errortype"))
 	}
 	// A socket token on the loopback port: refused.
 	sock := e.issue(e.session("cl", "p1", ""))

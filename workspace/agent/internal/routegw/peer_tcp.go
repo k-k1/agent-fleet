@@ -36,10 +36,11 @@ func tcpPeer(procRoot string, local, remote *net.TCPAddr) (procID, bool) {
 	}
 	inode := ""
 	for _, f := range []string{"tcp", "tcp6"} {
-		if ino, ok := findTCPSocket(filepath.Join(procRoot, "net", f), remote, local); ok {
-			if inode != "" {
-				return procID{}, false
-			}
+		ino, ok := findTCPSocket(filepath.Join(procRoot, "net", f), remote, local)
+		if !ok || (ino != "" && inode != "") {
+			return procID{}, false
+		}
+		if ino != "" {
 			inode = ino
 		}
 	}
@@ -50,12 +51,18 @@ func tcpPeer(procRoot string, local, remote *net.TCPAddr) (procID, bool) {
 }
 
 // findTCPSocket finds the established socket whose local address is local and whose remote
-// address is remote in one /proc/net/tcp{,6} table, and returns its inode. A second match
-// refuses: the table is ambiguous then.
+// address is remote in one /proc/net/tcp{,6} table. It returns that socket's inode, or "" when
+// no row matches; ok is false when the table is ambiguous (rows naming two sockets, or a match
+// with inode 0), and the caller must then refuse whatever the other table says.
+//
+// The same socket can be listed twice in one pass: the table is produced over several reads, and
+// sockets coming and going in between shift the kernel's resume position (measured under
+// connection churn: 54 of 54 refusals of the owner were one inode listed twice). So rows are
+// compared by inode, and the whole table is read.
 func findTCPSocket(path string, local, remote *net.TCPAddr) (string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return "", true // a table that is not there lists nobody
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -72,12 +79,12 @@ func findTCPSocket(path string, local, remote *net.TCPAddr) (string, bool) {
 		if !ok1 || !ok2 || !sameAddr(la, local) || !sameAddr(ra, remote) {
 			continue
 		}
-		if c[9] == "0" || found != "" {
+		if c[9] == "0" || (found != "" && c[9] != found) {
 			return "", false
 		}
 		found = c[9]
 	}
-	return found, found != ""
+	return found, true
 }
 
 // parseProcAddr reads an "IP:PORT" of /proc/net/tcp{,6}: the IP in hex, as the kernel stores it
