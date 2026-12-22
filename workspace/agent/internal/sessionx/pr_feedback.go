@@ -201,15 +201,21 @@ func prLinkIsPR(l session.WorkItemLink) bool {
 	if l.State != "" || l.Kind == session.ItemKindPR {
 		return true // only PR links record a state, and only a PR launch records that kind
 	}
-	if fk, ok := session.ParseForgeLinkKey(l.Provider, l.Key); ok && fk.MR {
-		return true
+	if session.IsForgeLinkProvider(l.Provider) {
+		// A forge's repository or base path can itself hold "pull" or "pulls", so only the key
+		// ("!") or the end of the page says.
+		fk, ok := session.ParseForgeLinkKey(l.Provider, l.Key)
+		if !ok || fk.MR {
+			return ok && fk.MR
+		}
+		u, err := url.Parse(l.URL)
+		return err == nil && l.Provider == session.LinkGitea && strings.HasSuffix(u.Path, "/pulls/"+strconv.Itoa(fk.Number))
 	}
 	u, err := url.Parse(l.URL)
 	if err != nil {
 		return false
 	}
-	return strings.Contains(u.Path, "/pull/") || strings.Contains(u.Path, "/pull-requests/") ||
-		l.Provider == session.LinkGitea && strings.Contains(u.Path, "/pulls/")
+	return strings.Contains(u.Path, "/pull/") || strings.Contains(u.Path, "/pull-requests/")
 }
 
 // prKeyOfLink is the cache key of a held PR link, "owner/repo#N".
@@ -234,8 +240,9 @@ func forgeBucketCache(bucket string) *branchpr.Cache {
 }
 
 // prReadOf is where a held PR link is read by number: the cache's bucket and the key in it. ok
-// is false for a link that cannot be asked: a key that names no PR, or a forge that is not
-// connected as the link's kind just now.
+// is false for a link that cannot be asked: a key that names no PR, a forge that is not
+// connected as the link's kind just now, or a link made under another base path on that host,
+// whose key names a different item on the server connected now.
 func prReadOf(l session.WorkItemLink) (bucket string, key branchpr.Key, ok bool) {
 	if !session.IsForgeLinkProvider(l.Provider) {
 		if l.Provider != "github" && l.Provider != "bitbucket" {
@@ -249,8 +256,11 @@ func prReadOf(l session.WorkItemLink) (bucket string, key branchpr.Key, ok bool)
 	if !ok || fk.MR != (l.Provider == session.LinkGitLab) {
 		return "", branchpr.Key{}, false
 	}
-	kind, fp, _, err := gitx.ForgeIdentity(fk.Host)
+	kind, fp, base, err := gitx.ForgeIdentity(fk.Host)
 	if err != nil || kind != l.Provider {
+		return "", branchpr.Key{}, false
+	}
+	if path, ok := forgeBasePath(base); !ok || otherServerLink([]session.WorkItemLink{l}, l.Provider, l.Key, path) == 0 {
 		return "", branchpr.Key{}, false
 	}
 	o := originRepo{provider: kind, host: fk.Host, fp: fp}
@@ -450,6 +460,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	type statelessWait struct {
 		name string
 		link session.WorkItemLink
+		at   prAt
 	}
 	var stateless []statelessWait
 	names := map[string]bool{}
@@ -479,7 +490,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		for _, l := range waits {
 			waiting[l.Provider+":"+l.Key] = true
 			if l.State == "" {
-				stateless = append(stateless, statelessWait{m.Name, l})
+				stateless = append(stateless, statelessWait{m.Name, l, where[l.Provider+":"+l.Key]})
 			}
 		}
 		for _, l := range held {
@@ -550,8 +561,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	// A link with no state yet that is still unanswered because its cache is holding is the
 	// first-read delay of #5658; the cache's own log line says why it holds.
 	for _, sw := range stateless {
-		at := where[sw.link.Provider+":"+sw.link.Key]
-		if id := prLinkReadID(sw.name, sw.link); waited[at.bucket][at.key] == nil && !prLinkReads.waitLogged[id] {
+		if id := prLinkReadID(sw.name, sw.link); waited[sw.at.bucket][sw.at.key] == nil && !prLinkReads.waitLogged[id] {
 			prLinkReads.waitLogged[id] = true
 			log.Printf("pr-feedback: first read of %s %s for session %s waits: the %s cache is holding off", sw.link.Provider, sw.link.Key, sw.name, sw.link.Provider)
 		}
@@ -908,7 +918,9 @@ func prFeedbackTick(now time.Time) {
 	e.SyncBuiltins(prFeedbackReviewPurpose, review)
 	e.SyncBuiltins(prFeedbackConflictPurpose, conflict)
 	for _, w := range watched {
-		observePRRead(e, prSubject(w.provider, w.linkKey), w.pr, now)
+		if prIsTold(w.provider) {
+			observePRRead(e, prSubject(w.provider, w.linkKey), w.pr, now)
+		}
 	}
 	recordBranchPRsMu.Unlock()
 	recordWatchedLinkStates(watched, now)
@@ -1049,6 +1061,10 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 				}
 			}
 			if _, wrote := UpdateSessionMeta(h.name, func(m *session.Meta) bool {
+				// The link may have been made again under another base path since the read above.
+				if cur, ok := heldLink(session.LinksOf(*m), w.provider, w.linkKey); ok && linkOfAnotherServer(cur, w.provider, w.pr) {
+					return false
+				}
 				return session.RecordPRRead(m, w.provider, w.linkKey, state, own)
 			}); wrote && l.State == "" {
 				logFirstRead(h.name, w, l, state, now)

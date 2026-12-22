@@ -601,6 +601,10 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 			if session.IsUnlinked(*m, provider, key) {
 				return false
 			}
+			// The link may have been made under another base path since the check above.
+			if cur, ok := heldLink(session.LinksOf(*m), provider, key); ok && linkOfAnotherServer(cur, provider, s.PR) {
+				return false
+			}
 			added := session.AddLink(m, l)
 			return session.RecordPRRead(m, provider, key, state, facts) || added
 		}); wrote {

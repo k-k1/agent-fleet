@@ -193,6 +193,11 @@ func TestHeldPRLinksTakesForgePRsOnAConnectedForge(t *testing.T) {
 		stated,
 		link("gitea", "gt.example/o/r#6", "https://gt.example/sub/o/r/issues/6"),
 		link("gitlab", "gone.example/g/p!8", ""),
+		// The host's previous connection was at another base path.
+		link("gitea", "gt.example/o/r#10", "https://gt.example/old/o/r/pulls/10"),
+		// Issues, in a repository and under a path that read like a PR page.
+		link("gitea", "gt.example/o/pulls#11", "https://gt.example/sub/o/pulls/issues/11"),
+		link("gitea", "gt.example/o/pull#12", "https://gt.example/sub/o/pull/issues/12"),
 		link("gitea", "gl.example/g/p#9", "https://gl.example/g/p/pulls/9"), // connected as GitLab
 	}})
 	want := []string{"gl.example/g/sub/p!1", "gt.example/o/r#3", "gt.example/o/r#4", "gt.example/o/r#5"}
@@ -250,4 +255,113 @@ func TestForgePRUnreadReviewsKeepARequestedChange(t *testing.T) {
 	recordWatchedLinkStates([]*prWatched{{provider: "gitea", linkKey: held.Key, pr: read(at.Add(time.Minute)),
 		holders: []prHolder{{name: "s1", role: session.LinkWorking}}}}, time.Now())
 	check("read by number")
+}
+
+// PR feedback is not built for a forge PR, however much there is to say about it: its facts are
+// recorded, and the engine holds nothing that could wake its session.
+func TestForgePRBuildsNoFeedback(t *testing.T) {
+	f := newFeedbackFixture(t)
+	t.Setenv("AF_SECRET_KEY", "")
+	t.Cleanup(gitx.ForgeKindsChanged)
+	connectForge(t, "gt.example", gitx.ForgeGitea, "https://gt.example", "")
+	pr := &branchpr.PR{Number: 3, State: "open", Provider: "gitea", Repo: "o/r", Checks: "failure", Conflict: true,
+		ChangesRequested: true, ReviewDecision: "CHANGES_REQUESTED", Head: "c0ffee", URL: "https://gt.example/o/r/pulls/3"}
+	lookup := prFeedbackForgeLookup
+	t.Cleanup(func() { prFeedbackForgeLookup = lookup })
+	prFeedbackForgeLookup = func(_ string, keys []branchpr.Key, _ time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
+		pr.ObservedAt = f.now
+		return map[branchpr.Key]*branchpr.PR{keys[0]: pr}, false
+	}
+	f.session("s1", session.WorkItemLink{Provider: "gitea", Key: "gt.example/o/r#3", Role: session.LinkWorking, State: "open", URL: pr.URL})
+	f.alive["s1"], f.ready["s1"] = true, true
+	for range 3 {
+		f.now = f.now.Add(time.Minute)
+		prFeedbackTick(f.now)
+		f.e.Tick(context.Background())
+	}
+	m, _ := session.ReadMeta("s1")
+	if got := m.Links[0].Facts; got == nil || got.Checks != "failure" || !got.Conflict || !got.ChangesRequested {
+		t.Fatalf("facts = %+v, want the failure, conflict and requested change", got)
+	}
+	if st, _ := f.store.Load(); len(st.Subs) != 0 {
+		t.Fatalf("subscriptions = %+v, want no built-in for a forge PR", st.Subs)
+	}
+	if len(f.sent) != 0 || len(f.member) != 0 || len(f.started) != 0 {
+		t.Fatalf("a forge PR was told: sent=%v member=%v started=%v", f.sent, f.member, f.started)
+	}
+}
+
+// A forge's links are read from their own connection's cache: peeked when it is not their turn,
+// and while that cache holds off, read from it without taking a GitHub link's turn.
+func TestForgeLinksReadTheirOwnCache(t *testing.T) {
+	holding, peekAsked := prFeedbackHolding, prFeedbackPeekAsked
+	f := newFeedbackFixture(t)
+	prFeedbackHolding, prFeedbackPeekAsked = holding, peekAsked // the real buckets, not the fixture's
+	t.Setenv("AF_SECRET_KEY", "")
+	t.Cleanup(gitx.ForgeKindsChanged)
+	var merged, limited atomic.Bool
+	serve := fakeForgePR(gitx.ForgeGitea, &merged)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if limited.Load() {
+			w.Header().Set("Retry-After", "600")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		serve(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "https://")
+	connectForge(t, host, gitx.ForgeGitea, srv.URL+"/sub",
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+	link := func(number, at string) session.WorkItemLink {
+		return session.WorkItemLink{Provider: "gitea", Key: host + "/own/demo#" + number, Role: session.LinkWorking,
+			State: "open", At: at, URL: srv.URL + "/sub/own/demo/pulls/" + number}
+	}
+	bucket, seven, ok := prReadOf(link("7", ""))
+	if !ok {
+		t.Fatal("the link is not read")
+	}
+	now := time.Now()
+	prFeedbackForgeLookup(bucket, []branchpr.Key{seven}, now)
+	waitForForge(t, "the first read", func() bool { return prFeedbackForgePeek(bucket, []branchpr.Key{seven})[seven] != nil })
+	facts := func(name string) *session.PRFacts {
+		m, _ := session.ReadMeta(name)
+		for _, l := range m.Links {
+			if l.Key == host+"/own/demo#7" {
+				return l.Facts
+			}
+		}
+		return nil
+	}
+
+	// Five newer links take the turns, so #7 is only peeked.
+	links := []session.WorkItemLink{link("7", "2026-01-01T00:00:00Z")}
+	for _, n := range []string{"1", "2", "3", "4", "5"} {
+		links = append(links, link(n, "2026-02-0"+n+"T00:00:00Z"))
+	}
+	f.session("peek", links...)
+	prFeedbackTick(now)
+	if facts("peek") == nil {
+		t.Fatal("a link out of its turn was not read from the forge's cache")
+	}
+
+	// The forge holds off; its links neither take the GitHub link's turn nor go unread.
+	waitForForge(t, "the refresh of the first turns", func() bool { return !prFeedbackHolding(bucket, time.Now()) })
+	limited.Store(true)
+	prFeedbackForgeLookup(bucket, []branchpr.Key{{Repo: "own/demo", Number: 8}}, time.Now())
+	now = time.Now()
+	waitForForge(t, "the hold", func() bool { return prFeedbackHolding(bucket, now.Add(time.Minute)) })
+	resetPRLinkReads()
+	f.session("peek")
+	held := append(links[:6:6], session.WorkItemLink{Provider: "github", Key: "o/r#9", Role: session.LinkWorking, State: "open",
+		At: "2025-01-01T00:00:00Z", URL: "https://github.com/o/r/pull/9"})
+	f.session("wait", held...)
+	f.asked = nil
+	prFeedbackTick(now)
+	if len(f.asked) != 1 || len(f.asked[0]) != 1 || f.asked[0][0] != (branchpr.Key{Repo: "o/r", Number: 9}) {
+		t.Fatalf("asked = %v, want the GitHub link's turn", f.asked)
+	}
+	if facts("wait") == nil {
+		t.Fatal("a waiting link was not read from the forge's cache")
+	}
 }
