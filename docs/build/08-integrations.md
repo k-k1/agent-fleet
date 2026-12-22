@@ -486,8 +486,9 @@ those variables in for one `exec`:
   For jira-cli's read-only commands (`readonly_cmd`) it reads the stderr the wrapper captures for
   their re-runs (the last attempt), when stdout and stderr are not a terminal. Every other jira-cli
   run with no terminal (the writes, and commands `readonly_cmd` does not know) passes its stderr
-  through a pipe to a relay run as a coprocess (`relay_5xx`: `tee` into the same rule), which
-  hands every byte on as it comes, bounded or not; a create on the description path reads the
+  through a pipe to a relay run in a process substitution (`relay_5xx`: `tee` into the same rule),
+  which hands every byte on as it comes, bounded or not. It is deliberately not a `coproc`: bash 5.3
+  can abort while it exits with a coprocess that is just ending (#6844). A create on the description path reads the
   stderr it already holds. A run with a terminal, at its start or now, gets none. Only jira-cli
   1.7.0's `ExitIfError` form counts (an empty line, then Jira's error body or, without one, the
   status line, and at the end "Received unexpected response '<status>'" and its fixed line), not a status in Jira's message or
