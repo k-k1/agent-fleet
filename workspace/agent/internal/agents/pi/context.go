@@ -15,7 +15,7 @@ type contextGauge struct {
 	mu         sync.Mutex
 	revision   uint64
 	compacting bool
-	value      *agents.LiveContext
+	value      agents.LiveContext
 }
 
 func (g *contextGauge) request() {
@@ -30,7 +30,7 @@ func (g *contextGauge) compactionStarted() {
 	defer g.mu.Unlock()
 	g.revision++
 	g.compacting = true
-	g.value = &agents.LiveContext{Unknown: true}
+	g.value = agents.LiveContext{Unknown: true}
 }
 
 func (g *contextGauge) turnSettled() {
@@ -48,17 +48,19 @@ func (g *contextGauge) run(rpc *rpcClient, model string) {
 		case <-rpc.done:
 			return
 		case <-g.refresh:
-			g.sample(rpc, model)
+			if !g.sample(rpc, model) {
+				g.sample(rpc, model)
+			}
 		}
 	}
 }
 
-func (g *contextGauge) sample(rpc *rpcClient, model string) {
+func (g *contextGauge) sample(rpc *rpcClient, model string) bool {
 	g.mu.Lock()
 	revision, compacting := g.revision, g.compacting
 	g.mu.Unlock()
 	if compacting {
-		return
+		return true
 	}
 	var stats struct {
 		ContextUsage *struct {
@@ -70,11 +72,11 @@ func (g *contextGauge) sample(rpc *rpcClient, model string) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := rpc.call(ctx, rpcCommand{Type: "get_session_stats"}, &stats); err != nil {
-		return
+		return false
 	}
-	var value *agents.LiveContext
+	value := agents.LiveContext{Unknown: true, Model: model}
 	if c := stats.ContextUsage; c != nil && c.ContextWindow > 0 {
-		value = &agents.LiveContext{Unknown: true, Window: c.ContextWindow, WindowSource: "recorded", Model: model}
+		value.Window, value.WindowSource = c.ContextWindow, "recorded"
 		if c.Tokens != nil && *c.Tokens >= 0 && c.Percent != nil && *c.Percent >= 0 {
 			value.Tokens, value.Pct, value.Unknown = *c.Tokens, *c.Percent, false
 		}
@@ -85,6 +87,7 @@ func (g *contextGauge) sample(rpc *rpcClient, model string) {
 	if g.revision == revision {
 		g.value = value
 	}
+	return true
 }
 
 func (agentImpl) LiveContext(name string) (agents.LiveContext, bool) {
@@ -92,7 +95,10 @@ func (agentImpl) LiveContext(name string) (agents.LiveContext, bool) {
 	if !ok {
 		return agents.LiveContext{}, false
 	}
-	h.mu.Lock()
+	if !h.mu.TryLock() {
+		// The pump can hold this lock across transcript or queue disk reads.
+		return agents.LiveContext{Unknown: true}, true
+	}
 	defer h.mu.Unlock()
 	if !h.availableLocked() || h.child.contextGauge == nil {
 		return agents.LiveContext{}, false
@@ -100,10 +106,7 @@ func (agentImpl) LiveContext(name string) (agents.LiveContext, bool) {
 	g := h.child.contextGauge
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.value == nil {
-		return agents.LiveContext{}, false
-	}
-	return *g.value, true
+	return g.value, true
 }
 
 func (a agentImpl) ContextFill(m session.Meta) *transcript.Context {
@@ -111,5 +114,5 @@ func (a agentImpl) ContextFill(m session.Meta) *transcript.Context {
 	if !ok {
 		return nil
 	}
-	return &transcript.Context{Tokens: c.Tokens, Window: c.Window, Preferred: true}
+	return &transcript.Context{Tokens: c.Tokens, Window: c.Window, Preferred: true, Unknown: c.Unknown}
 }

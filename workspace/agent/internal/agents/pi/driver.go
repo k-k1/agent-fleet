@@ -205,7 +205,7 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 		return nil, nil, err
 	}
 	settled := make(chan agents.TurnState, 1)
-	gauge := &contextGauge{refresh: make(chan struct{}, 1)}
+	gauge := &contextGauge{refresh: make(chan struct{}, 1), value: agents.LiveContext{Unknown: true}}
 	var failed bool
 	child, err := startRuntime(ctx, config, func(kind string, frame json.RawMessage) {
 		switch kind {

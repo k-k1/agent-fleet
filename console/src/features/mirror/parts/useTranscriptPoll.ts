@@ -330,7 +330,12 @@ export function useTranscriptPoll({
             setMode(nextMode);
             setAgentCtx(
               d.context && typeof d.context.tokens === "number" && typeof d.context.window === "number" && (d.context.window > 0 || d.context.preferred === true)
-                ? { tokens: d.context.tokens, window: d.context.window, preferred: d.context.preferred === true }
+                ? {
+                  tokens: d.context.tokens,
+                  window: d.context.window,
+                  preferred: d.context.preferred === true,
+                  unknown: d.context.unknown === true,
+                }
                 : null,
             );
             setTermState(typeof d.terminalState === "string" ? d.terminalState : "");

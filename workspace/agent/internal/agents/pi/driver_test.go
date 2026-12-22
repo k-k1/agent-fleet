@@ -865,6 +865,7 @@ def emit(value):
 
 pending = None
 context_tokens = 15 if "--session" in args else 0
+reject_stats = "--session" in args
 for line in sys.stdin:
     req = json.loads(line)
     typ = req["type"]
@@ -873,6 +874,12 @@ for line in sys.stdin:
         reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": provider, "id": model}}
         emit(reply)
     elif typ == "get_session_stats":
+        if reject_stats:
+            reject_stats = False
+            reply["success"] = False
+            reply["error"] = "fixture stats temporarily unavailable"
+            emit(reply)
+            continue
         pct = context_tokens / 12000 * 100 if context_tokens is not None else None
         reply["data"] = {"contextUsage": {"tokens": context_tokens, "contextWindow": 12000, "percent": pct}}
         emit(reply)

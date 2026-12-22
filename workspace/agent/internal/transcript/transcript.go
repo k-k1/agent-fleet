@@ -211,8 +211,9 @@ type Context struct {
 	Tokens int    `json:"tokens"`       // current context fill (agent-reported estimate)
 	Window int    `json:"window"`       // context-window size the fill is against
 	At     string `json:"at,omitempty"` // RFC3339 scrape time (staleness hint)
-	// Preferred overrides older per-turn usage. Zero tokens clears the gauge.
+	// Preferred overrides older per-turn usage, including when the value is unknown.
 	Preferred bool `json:"preferred,omitempty"`
+	Unknown   bool `json:"unknown,omitempty"`
 }
 
 // Task is a ToDo task reconstructed from the transcript's Task tool calls. Unlike

@@ -14,6 +14,7 @@ import { useTranscriptPoll } from "./useTranscriptPoll.ts";
 import { sendEchoKey, updateSendEchoes } from "./sendEcho.ts";
 import { api } from "../../../core/api/client.ts";
 import type { Turn } from "../transcript/types.ts";
+import { ContextBar } from "../ContextBar.tsx";
 
 function fakeState() {
   const fns: Record<string, ReturnType<typeof vi.fn>> = {};
@@ -77,8 +78,8 @@ describe("useTranscriptPoll reset", () => {
 it("keeps a preferred context sample and the empty sample after compaction", async () => {
   const { st, fns, refs } = fakeState();
   const root = createRoot(document.createElement("div"));
-  const context = { tokens: 15, window: 12000, preferred: true };
-  const compacted = { tokens: 0, window: 0, preferred: true };
+  const context = { tokens: 0, window: 12000, preferred: true, unknown: false };
+  const compacted = { tokens: 0, window: 0, preferred: true, unknown: true };
   vi.mocked(api)
     .mockResolvedValueOnce({ messages: [], context })
     .mockResolvedValueOnce({ messages: [], context: compacted });
@@ -88,6 +89,21 @@ it("keeps a preferred context sample and the empty sample after compaction", asy
     const tick = refs.tickRef.current as () => void;
     await act(async () => tick());
     expect(fns.setAgentCtx).toHaveBeenLastCalledWith(compacted);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("keeps the spend trend and action when the current context is unknown", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <ContextBar read={0} create={0} fresh={0} unknown spends={[12, 15]} action={<button>Budget</button>} />,
+    ));
+    expect(host.querySelector(".cb-ctx")).toBeNull();
+    expect(host.querySelector(".cb-trend")).toBeTruthy();
+    expect(host.querySelector("button")?.textContent).toBe("Budget");
   } finally {
     act(() => root.unmount());
   }

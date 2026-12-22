@@ -59,6 +59,7 @@ interface ContextBarProps {
   // Explicit context-window size when the agent records it (codex model_context_window);
   // overrides the model-name guess so the gauge % is exact.
   window?: number;
+  unknown?: boolean;
   // Optional per-turn spend series (chat only): renders a token-spend trend Sparkline on
   // the same row, after the context gauge. Omitted by the terminal head, which has none.
   spends?: number[];
@@ -72,7 +73,7 @@ interface ContextBarProps {
 // the prompt tokens break down (cache read / cache creation / fresh input). Shared
 // by the chat (MirrorView) and terminal (TerminalView) heads so the current context
 // fill is always visible, whichever view a claude pane is showing.
-export function ContextBar({ read, create, fresh, model, window: windowOverride, spends, maxSpend, action }: ContextBarProps) {
+export function ContextBar({ read, create, fresh, model, window: windowOverride, unknown, spends, maxSpend, action }: ContextBarProps) {
   const tr = useT();
   const used = read + create + fresh;
   // Prefer the agent-reported window (exact); fall back to the model-name guess.
@@ -83,14 +84,15 @@ export function ContextBar({ read, create, fresh, model, window: windowOverride,
   // As the window fills, claude auto-compacts near the top — surface that the strip
   // is approaching that zone instead of a full bar looking the same as an empty one.
   const level = pct >= 93 ? "full" : pct >= 80 ? "near" : "";
+  if (unknown && !action && (!spends || spends.length < 2)) return null;
   const title =
     tr("mirror.ctx_title", { used: fmtNum(used), window: fmtNum(ctxWindow), pct: pct.toFixed(0) }) +
     "\n" +
     tr("mirror.ctx_breakdown", { read: fmtNum(read), create: fmtNum(create), fresh: fmtNum(fresh) }) +
     (level ? "\n" + tr("mirror.ctx_near_compact") : "");
   return (
-    <div className={"mirror-ctxbar" + (level ? " cb-" + level : "")} title={title}>
-      <div className="cb-ctx">
+    <div className={"mirror-ctxbar" + (level ? " cb-" + level : "")} title={unknown ? undefined : title}>
+      {!unknown && <div className="cb-ctx">
         <span className="cb-ctx-label">
           <span className="cb-lbl-full">{tr("mirror.ctx_label")}</span>
           <span className="cb-lbl-short">ctx</span>
@@ -105,10 +107,10 @@ export function ContextBar({ read, create, fresh, model, window: windowOverride,
           {tr("common.mid_dot")}
           {pct.toFixed(0)}%
         </span>
-      </div>
+      </div>}
       {spends && spends.length >= 2 && (
         <>
-          <span className="cb-div" aria-hidden="true" />
+          {!unknown && <span className="cb-div" aria-hidden="true" />}
           <span className="cb-trend" title={tr("mirror.ctx_trend_title")}>
             <span className="cb-trend-label">
               <span className="cb-lbl-full">{tr("mirror.ctx_trend_label")}</span>

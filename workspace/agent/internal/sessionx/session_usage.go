@@ -84,7 +84,9 @@ func HandleSessionsUsage(w http.ResponseWriter, r *http.Request) {
 	if nameFilter != "" {
 		// One named session is read to the end: there is no partial answer to give for it.
 		for _, m := range metas {
-			out = append(out, completeUsage(m, mainUsage.get(m, time.Now())))
+			u := completeUsage(m, mainUsage.get(m, time.Now()))
+			overlayLiveUsage(m, &u)
+			out = append(out, u)
 		}
 	} else {
 		out, pending = allSessionsUsage(metas, mainUsageColdBudget)
@@ -105,12 +107,10 @@ func HandleSessionsUsage(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// completeUsage turns a session's main-transcript fold into its entry in the usage read: the
-// subagent folds and the live overlays.
+// completeUsage adds the subagent folds and display information to the cached transcript fold.
 func completeUsage(m session.Meta, u sessionUsage) sessionUsage {
 	addSubagentUsage(&u, m)
 	u.Name, u.Display, u.Kind = m.Name, session.Display(m), string(m.Kind)
-	overlayLiveUsage(m, &u)
 	kindGaugeWindow(m, &u)
 	return u
 }
@@ -190,8 +190,8 @@ func (p *usagePass) run(metas []session.Meta) {
 // bound covers the whole of every session's work, not only the main-transcript parse: the cold
 // subagent fold ran after the budget check for every session and took a cold call to 28 s against
 // an 8 s budget, and a parse that has started cannot be cut short by any check between files. The
-// request waits on nothing but the timer and a mutex held only to copy results, never on a cache
-// lock or a parse.
+// request waits on the timer and short in-memory snapshot reads, never a transcript cache lock
+// or a parse.
 //
 // A joined pass may have started before this call, so a figure can be as old as the pass; a
 // session it did not list (created since) is pending until the next pass.
@@ -207,11 +207,15 @@ func allSessionsUsage(metas []session.Meta, budget time.Duration) ([]sessionUsag
 	case <-p.done:
 	case <-timer.C:
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	out := make([]sessionUsage, 0, len(metas))
 	for _, m := range metas {
-		if u, ok := p.res[usagePassKey(m)]; ok {
+		p.mu.Lock()
+		u, ok := p.res[usagePassKey(m)]
+		p.mu.Unlock()
+		if ok {
+			// The pass can outlive a live runtime or a compaction. Only transcript
+			// data is shared so each response sees the current live cache.
+			overlayLiveUsage(m, &u)
 			out = append(out, u)
 		}
 	}
