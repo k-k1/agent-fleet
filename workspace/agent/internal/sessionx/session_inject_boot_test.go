@@ -18,6 +18,11 @@ import (
 
 var replyOrigin = agents.Origin{Kind: agents.OriginDiscord}
 
+// hookedWaitBudget is for a test that acts on the first pause: the pane reads before that pause
+// spend the budget too, and on a loaded host a short one ran out before the hook ran. Each such
+// wait ends on its own once it has seen the launch change.
+const hookedWaitBudget = time.Minute
+
 // wantNothingTyped checks a refused injection: the error, and that the pane read none of it.
 func (p *bootPane) wantNothingTyped(err, want error) {
 	p.t.Helper()
@@ -95,7 +100,7 @@ func TestInjectionWaitsOutAShortInstall(t *testing.T) {
 
 func TestInjectionIsRefusedWhenTheSessionEndsDuringTheWait(t *testing.T) {
 	p := newBootPane(t, "injgone", "no-provider")
-	bootWaitBudget = 200 * time.Millisecond
+	bootWaitBudget = hookedWaitBudget
 	p.onFirstPause = func() {
 		if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
 			t.Fatal(err)
@@ -163,7 +168,7 @@ func TestInjectionIsRefusedWhenTheSessionIsRelaunchedDuringTheWait(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			// A kind that only waits for its composer has no last look that would stop the keys.
 			p, release := newInstallPane(t, "injrelaunch")
-			bootWaitBudget = 200 * time.Millisecond
+			bootWaitBudget = hookedWaitBudget
 			var untyped func()
 			p.onFirstPause = func() {
 				release()
@@ -238,7 +243,7 @@ func TestInjectionIsRefusedWhenTheLaunchEndsDuringTheLastLook(t *testing.T) {
 func TestInjectionIsRefusedWhenThePaneIsRespawnedDuringTheWait(t *testing.T) {
 	// A kind that only waits for its composer: no last look would refuse the new process.
 	p, release := newInstallPane(t, "injrespawn")
-	bootWaitBudget = 200 * time.Millisecond
+	bootWaitBudget = hookedWaitBudget
 	p.onFirstPause = func() {
 		release()
 		if out, err := tmuxx.CombinedOutput("respawn-pane", "-k", "-t", p.pane, "sleep 60"); err != nil {
@@ -247,6 +252,10 @@ func TestInjectionIsRefusedWhenThePaneIsRespawnedDuringTheWait(t *testing.T) {
 	}
 	if err := injectSessionPrompt(p.name, "reply OK", replyOrigin); !errors.Is(err, errStillBooting) {
 		t.Errorf("injectSessionPrompt = %v, want errStillBooting", err)
+	}
+	// The held install is refused with the same error, so the error alone proves no respawn.
+	if p.looks == 0 {
+		t.Error("the send never paused, so the pane was not respawned")
 	}
 }
 
