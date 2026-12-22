@@ -30,3 +30,16 @@ export function targetFromURL(raw: string): BrowserTarget | null {
     return null;
   }
 }
+
+/** Link targets that the Workspace's HTTP preview can open. */
+export function loopbackTarget(raw: string): BrowserTarget | null {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:") return null;
+    // A listener advertised on all interfaces is reached through loopback.
+    if (u.hostname === "0.0.0.0") u.hostname = "127.0.0.1";
+    return targetFromURL(u.href);
+  } catch {
+    return null;
+  }
+}

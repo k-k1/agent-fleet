@@ -12,7 +12,8 @@ export type LongPress = {
   pointerDown: (pointerType: string) => void;
   /** Starts the timer for a touchstart at (x, y); fire runs once it holds for LONG_PRESS_MS. */
   start: (x: number, y: number, fire: () => void) => void;
-  move: (x: number, y: number) => void;
+  /** Returns whether moving outside the tolerance canceled the pending press. */
+  move: (x: number, y: number) => boolean;
   /** Cancels a pending press without ending the gesture (the menu opened by another route). */
   cancel: () => void;
   /** touchend / touchcancel. */
@@ -53,7 +54,9 @@ export function createLongPress(): LongPress {
       }, LONG_PRESS_MS);
     },
     move: (x, y) => {
-      if (origin && (Math.abs(x - origin.x) > MOVE_TOL || Math.abs(y - origin.y) > MOVE_TOL)) cancel();
+      if (!origin || (Math.abs(x - origin.x) <= MOVE_TOL && Math.abs(y - origin.y) <= MOVE_TOL)) return false;
+      cancel();
+      return true;
     },
     cancel,
     end: () => {

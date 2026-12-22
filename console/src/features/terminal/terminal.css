@@ -22,6 +22,10 @@
   ime-mode: inactive;
 }
 
+.terminal .xterm-screen {
+  -webkit-touch-callout: none;
+}
+
 /* The terminal head is the shared band (ui/ui.css) plus the .view-head-term
    modifier that keeps its own shorter, panel-toned metrics. */
 .pane-head-title {

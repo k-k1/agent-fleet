@@ -22,6 +22,7 @@ import { toast } from "../ui/toast.ts";
 import { clipAction } from "./clipKeys.ts";
 import { fontFamilies, rebuildAtlasesFor, resetGlyphModel } from "./atlas.ts";
 import { installReplyGate, newReplyGate, startReplay, startSocket, writeOutput, type ReplyGate } from "./staleReplies.ts";
+import { wireTerminalLinkMenu } from "./linkMenu.ts";
 
 // One entry per pane. { term, fitAddon, ws, session, sessionListeners, ro }.
 // A placeholder (from an early onSession) may hold only session + sessionListeners,
@@ -543,9 +544,12 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
   // Make URLs clickable (open in a new tab) — the /login auth URL wraps across
   // rows and breaks on copy, so clicking is the reliable path.
   try {
-    term.loadAddon(new WebLinksAddon((e, uri) => window.open(uri, "_blank", "noopener")));
+    term.loadAddon(new WebLinksAddon((e, uri) => {
+      if (e.button === 0) window.open(uri, "_blank", "noopener");
+    }));
   } catch {}
   term.open(el);
+  if (term.element) (it.cleanups ??= []).push(wireTerminalLinkMenu(term, term.element));
   term.onSelectionChange(() => {
     const n = (selEpoch.get(term) ?? 0) + 1;
     selEpoch.set(term, n);

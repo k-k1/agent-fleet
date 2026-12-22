@@ -18,12 +18,12 @@ When the terminal has focus, **Ctrl+C copies** selected text and **Ctrl+V pastes
 | Action | Shortcut / method |
 |---|---|
 | Copy | Drag with the mouse to select; releasing the mouse button copies the selection. From the keyboard, use Ctrl+Shift+C (⌘+Shift+C on macOS, or ⌘C with a selection) or Ctrl+Insert. |
-| Paste | Right-click or middle-click. From the keyboard, use Ctrl+Shift+V (⌘+Shift+V or ⌘V on macOS) or Shift+Insert. |
+| Paste | Right-click outside a link or middle-click. From the keyboard, use Ctrl+Shift+V (⌘+Shift+V or ⌘V on macOS) or Shift+Insert. |
 | Stop the program | Press Ctrl+C with nothing selected. |
 
 - Copying from the keyboard briefly displays **Copied**. If the browser blocks clipboard access, a notice is displayed.
 - Copying with Ctrl+C clears the selection, so pressing Ctrl+C a second time sends an interrupt.
-- URLs printed in the terminal (such as login links) can be clicked to open in a new tab, even across wrapped lines.
+- Click a terminal URL to open it in a new tab. Right-click or touch and hold any part of the URL, even across wrapped lines, to **Copy URL** or **Open in Browser**. For a supported Workspace URL such as `http://localhost:5173/`, **Open in Browser Pane** opens the app inside the Console when the pane is available.
 
 ### Paste confirmation
 

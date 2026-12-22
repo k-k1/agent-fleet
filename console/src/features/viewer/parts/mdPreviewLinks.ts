@@ -11,7 +11,7 @@
 import { previewURL } from "../../../core/api/client.ts";
 import { t } from "../../../lib/i18n/index.ts";
 import { URL_STOP } from "../markdown.ts";
-import { targetFromURL } from "../../browser/target.ts";
+import { loopbackTarget } from "../../browser/target.ts";
 import { activate, ensurePreviewInfo as ensureInfo } from "../../preview/previewLinkRuntime.ts";
 import type { OpenPortLinkMenu } from "../../preview/portLinkContext.ts";
 import { rowPorts } from "../../sessions/sessionLinks.ts";
@@ -24,22 +24,7 @@ export interface PreviewLinkWiring {
   openMenu?: OpenPortLinkMenu;
 }
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "0.0.0.0"]);
-
-/** The port and path a loopback `http:` URL names, or null for anything else (another host,
- *  `https:`, the Agent's own port, an unsafe path). */
-export function loopbackTarget(raw: string): { port: number; path: string } | null {
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (u.protocol !== "http:" || !LOOPBACK_HOSTS.has(u.hostname)) return null;
-  // 0.0.0.0 is "any interface" on the server's side; the way to reach it is loopback.
-  if (u.hostname === "0.0.0.0") u.hostname = "127.0.0.1";
-  return targetFromURL(u.href);
-}
+export { loopbackTarget } from "../../browser/target.ts";
 
 /** Whether the rendered document holds a link this module wired. */
 export function hasPreviewLinks(el: HTMLElement): boolean {
