@@ -37,7 +37,7 @@ export function SshWorkspaceState() {
       // Reported below, like an answer with no state in it.
     }
     if (isNotServed(res)) {
-      if (tk.current()) setNotServed(true);
+      if (tk.land("state")) setNotServed(true);
     } else if (isState(res)) {
       if (tk.land("state")) setWs(res);
       if (tk.land("error")) setError("");
@@ -84,6 +84,8 @@ export function SshWorkspaceState() {
       title: tr("tokens.ssh_hold_release_title"),
       body: tr("tokens.ssh_hold_release_body"),
       confirmLabel: tr("tokens.ssh_hold_release"),
+      danger: true,
+      safeFocus: true,
     });
     if (ok) await act(releaseSshHold, () => tr("tokens.ssh_hold_released"));
   };
@@ -110,7 +112,10 @@ export function SshWorkspaceState() {
             {key.fingerprint && <><dt>{tr("tokens.ssh_key_recorded")}</dt><dd className="ssh-ws-fp">{key.fingerprint}</dd></>}
             <dt>{tr("tokens.ssh_key_pending")}</dt><dd className="ssh-ws-fp">{key.pending_fingerprint}</dd>
           </dl>
-          <button type="button" disabled={busy} onClick={() => approve(key.pending_fingerprint)}>{tr("tokens.ssh_key_approve")}</button>
+          {!key.checked && <p className="muted ds-note">{tr("tokens.ssh_key_unchecked")}</p>}
+          {/* Until this start's key is compared, the held one is the previous start's: approving it
+              could trust a key the Workspace no longer presents. */}
+          <button type="button" disabled={busy || !key.checked} onClick={() => approve(key.pending_fingerprint)}>{tr("tokens.ssh_key_approve")}</button>
         </div>
       )}
       <p className="muted ds-note">{tr("tokens.ssh_ws_intro")}</p>
@@ -126,7 +131,7 @@ export function SshWorkspaceState() {
       {key.state !== "held" && (
         <>
           <h4>{tr("tokens.ssh_key_title")}</h4>
-          {key.state === "none" ? <p className="muted ds-note">{tr("tokens.ssh_key_none")}</p> : (
+          {key.state === "none" ? <p className="muted ds-note">{tr(key.checked ? "tokens.ssh_key_none" : "tokens.ssh_key_unchecked")}</p> : (
             <>
               <p className="muted ds-note">{tr("tokens.ssh_key_trusted")}</p>
               <p className="ssh-ws-fp">{key.fingerprint}</p>

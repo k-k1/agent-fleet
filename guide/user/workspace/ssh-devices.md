@@ -58,7 +58,7 @@ When the key legitimately changes, Agent Fleet holds the new key until it is app
 
 1. Open Settings → Outside access → Workspace SSH. "**SSH and your Workspace**" says that the host key changed and shows the recorded and the new fingerprint.
 2. Think about why it changed. Files in your home directory that were deleted or restored are a good reason. If you know of none, do not approve it, and tell your administrator.
-3. Press "**Approve the new key**" and confirm. New connections are accepted again. If the key changed once more in the meantime, nothing is approved and the Console shows the new fingerprint.
+3. Press "**Approve the new key**" and confirm. New connections are accepted again. If the key changed once more in the meantime, nothing is approved and the Console shows the current state. Just after a start the button is disabled until the workspace's current key has been checked, normally for a few seconds.
 4. On each of your computers, replace the pinned key with the command below. The Console shows it with the fingerprint filled in.
 
 When `ssh` itself stops with `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!`, the key your workspace presented is not the pinned one. Do not remove the entry from a `known_hosts` file to make it go away. Run:

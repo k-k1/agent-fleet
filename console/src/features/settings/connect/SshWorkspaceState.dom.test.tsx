@@ -93,6 +93,8 @@ describe("the idle-stop hold", () => {
     expect(send).not.toHaveBeenCalled();
     expect(confirm.mock.calls[0]![0].body).toContain("Open SSH connections stay open");
     expect(confirm.mock.calls[0]![0].body).toContain("ends the processes in it");
+    // A second Enter must not confirm before the body is read.
+    expect(confirm.mock.calls[0]![0]).toMatchObject({ safeFocus: true });
     await press(RELEASE);
     expect(send).toHaveBeenCalledWith("DELETE", "api/ssh/workspace/hold");
     expect(holdText()).toContain("stopped keeping your Workspace awake");
@@ -103,7 +105,7 @@ describe("the idle-stop hold", () => {
     send.mockResolvedValue({ error: { code: "ssh_no_hold", message: "no SSH connection has been opened", status: 409 } });
     await mount();
     await press(RENEW);
-    expect(toast.mock.calls[0]![0]).toContain("there is nothing to renew");
+    expect(toast.mock.calls[0]![0]).toContain("There is nothing to renew");
     expect(holdText()).toContain("No SSH connection has been opened since the Workspace started");
   });
   it("reads again when the request itself throws, and the buttons work again", async () => {
@@ -136,6 +138,34 @@ describe("the host key", () => {
     get.mockResolvedValue(state({}, { checked: false }));
     await mount();
     expect(host.textContent).toContain("has not been checked yet");
+    act(() => root.unmount());
+    root = createRoot(host);
+    // Started, but nothing recorded yet: not "when it starts", which has already happened.
+    get.mockResolvedValue(state({}, { state: "none", fingerprint: "", checked: false }));
+    await mount();
+    expect(host.textContent).toContain("has not been checked yet");
+    expect(host.textContent).not.toContain("No host key is recorded yet");
+  });
+  it("offers no approval while the held key is the previous start's, and offers it once checked", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    get.mockResolvedValueOnce(state({}, { state: "held", pending_fingerprint: NEW, checked: false })).mockResolvedValue(HELD);
+    await mount();
+    const approveButton = () => buttons().find((b) => b.textContent === APPROVE)!;
+    expect(host.querySelector("[data-ssh-key=held]")!.textContent).toContain("has not been checked yet");
+    expect(approveButton().disabled).toBe(true);
+    await press(APPROVE);
+    expect(confirm).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    expect(approveButton().disabled).toBe(false);
+    expect(host.textContent).not.toContain("has not been checked yet");
+  });
+  it("still shows a held key, with its approval, while the Workspace is stopped", async () => {
+    get.mockResolvedValue(state({}, { state: "held", pending_fingerprint: NEW }, false));
+    await mount();
+    expect(holdText()).toContain("the Workspace is stopped");
+    expect(Array.from(host.querySelectorAll("dd")).map((d) => d.textContent)).toEqual([OLD, NEW]);
+    expect(labels()).toEqual([APPROVE]);
+    expect(buttons()[0]!.disabled).toBe(false);
   });
   it("shows both fingerprints of a held key and approves the new one only after a confirmation", async () => {
     get.mockResolvedValue(HELD);
@@ -185,6 +215,15 @@ describe("reading the state", () => {
     await act(async () => { vi.advanceTimersByTime(60_000); });
     expect(host.textContent).toBe("");
     expect(get).toHaveBeenCalledTimes(1);
+  });
+  it("does not let a late 404 from an older read hide a newer state", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let late!: (v: unknown) => void;
+    get.mockReturnValueOnce(new Promise((r) => { late = r; })).mockResolvedValue(ACTIVE);
+    await mount();
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    await act(async () => late({ error: { code: "http_404", message: "404 page not found" } }));
+    expect(holdText()).toContain("is keeping your Workspace");
   });
   it("reports a failed first load, and an answer without a state", async () => {
     for (const [reply, text] of [

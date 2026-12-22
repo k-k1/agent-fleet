@@ -241,7 +241,7 @@ export const errors = {
   "err.conn_slack_token_invalid": "Slack がトークンを拒否しました（Bot / App-level トークンを確認してください）",
   "err.conn_slack_app_token_required": "返信の受信には App-level トークン（xapp-）が必要です",
   // MCP レジストリ（docs/log/48 / workspace/agent/mcp_servers.go + internal/mcpreg/def.go）
-  "err.ssh_no_hold": "ワークスペースの起動後に SSH 接続が開かれていないため、更新するものがありません。最初の接続で、時間は自動的に始まります。",
+  "err.ssh_no_hold": "更新するものがありません。ワークスペースが停止しているか、起動後に SSH 接続が開かれていません。最初の接続で、時間は自動的に始まります。",
   "err.ssh_host_key_not_held": "そのホストキーはもう承認待ちではありません。すでに承認されたか、鍵がまた変わっています。いま表示されている指紋を確認してください。",
   "err.mcp_not_found": "MCP サーバーが見つかりません",
   "err.mcp_read_only": "このサーバーは編集できません",
