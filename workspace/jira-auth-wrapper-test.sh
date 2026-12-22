@@ -60,6 +60,7 @@ echo "$$" >"$STUB_DIR/jira.pid"
 # Who started this process, and with which argv: `timeout` when the wrapper bounded the run.
 cat "/proc/$PPID/comm" >"$STUB_DIR/jira.parent" 2>/dev/null
 tr '\0' ' ' <"/proc/$PPID/cmdline" >"$STUB_DIR/jira.parent.cmd" 2>/dev/null
+{ cat "$STUB_DIR/jira.parent.cmd"; echo; } >>"$STUB_DIR/jira.parent.cmds" 2>/dev/null
 # What jira-cli does: read all of stdin (until EOF) whatever -b says. Capped for a char device.
 [ -z "${STUB_READ_STDIN-}" ] || head -c 65536 >"$STUB_DIR/stdin.seen"
 {
@@ -131,7 +132,7 @@ run() {
   shift
   rm -f "$T/jira.seen" "$T/agent.calls" "$T/agent.leak" "$T/jira.count" "$T/jira.parent" "$T/stdin.seen" \
     "$T/desc.argv" "$T/desc.stdin" "$T/comment.argv" "$T/comment.stdin" "$T/comment.parent" \
-    "$T/attach.argv" "$T/attach.stdin" "$T/attach.parent" "$T/jira.parent.cmd" "$T/cred.parent.cmd"
+    "$T/attach.argv" "$T/attach.stdin" "$T/attach.parent" "$T/jira.parent.cmd" "$T/jira.parent.cmds" "$T/cred.parent.cmd"
   "${RUN_PRE[@]}" env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" \
     TMPDIR="$T/tmp" AF_JIRA_RETRY_WAIT=0 BASH_ENV="$T/unhurried.sh" "${envs[@]}" bash "$WRAPPER" "$@" >"$T/out" 2>"$T/err" <"${RUN_IN:-/dev/null}"
   rc=$?
@@ -144,6 +145,9 @@ expect() { # expect <label> <var> <want>
 }
 bound() { # bound <cred|jira> <seconds>: the limit the last such stub was started under
   grep -Eq "^timeout -k [0-9.]+ $2 " "$T/$1.parent.cmd" 2>/dev/null
+}
+limits() { # the jira limit of every attempt, in order
+  sed -n 's/^timeout -k [0-9.]* \([0-9.]*\) .*/\1/p' "$T/jira.parent.cmds" 2>/dev/null | paste -sd' ' -
 }
 no_leak() { # no_leak <label> <secret>: not in argv, not in any file under HOME, not in output
   if grep -q "^ARG=.*$2" "$T/jira.seen" 2>/dev/null; then fail "$1: secret in argv"; fi
@@ -1511,7 +1515,7 @@ for cmdline in "issue list" "issue view K-1" "me"; do
   run AF_JIRA_TIMEOUT=2 -- $cmdline
   [ "$rc" = 0 ] && [ "$(count)" = 2 ] && [ "$(cat "$T/out")" = GOOD ] && [ -z "$(cat "$T/err")" ] || fail "read timeout [$cmdline]: rc=$rc attempts=$(count) out='$(cat "$T/out")' err='$(cat "$T/err")'"
   [ "$(cat "$T/jira.parent")" = timeout ] || fail "read [$cmdline]: not run under timeout"
-  bound jira 30 && bound cred 30 || fail "read [$cmdline]: an answering stub was not given 30 s: '$(cat "$T/jira.parent.cmd" "$T/cred.parent.cmd")'"
+  [ "$(limits)" = "2 30" ] && bound cred 30 || fail "read [$cmdline]: wrong limits: jira '$(limits)' cred '$(cat "$T/cred.parent.cmd")'"
   no_leak "read timeout [$cmdline]" fake-oauth-tok
 done
 [ -z "$(ls -A "$T/tmp")" ] || fail "read timeout left files behind: $(ls -A "$T/tmp")"
@@ -1520,7 +1524,7 @@ reset; oauth
 for i in 1 2 3; do echo 60 >"$T/plan.$i.hang"; done
 run AF_JIRA_TIMEOUT=2 -- issue view K-1
 [ "$rc" = 124 ] && [ "$(count)" = 3 ] || fail "read timeouts: rc=$rc attempts=$(count), want 124 and 3"
-bound jira 2 || fail "read timeouts: a hanging jira was given more time: '$(cat "$T/jira.parent.cmd")'"
+[ "$(limits)" = "2 2 2" ] || fail "read timeouts: a hanging jira was given more time: '$(limits)'"
 grep -q 'no answer within 2 s' "$T/err" && grep -q 'giving up after 3 attempts' "$T/err" || fail "read timeouts: stderr '$(cat "$T/err")'"
 [ -z "$(ls -A "$T/tmp")" ] || fail "read timeouts left files behind"
 no_leak "read timeouts" fake-oauth-tok
@@ -1545,10 +1549,10 @@ if command -v script >/dev/null 2>&1; then
   echo 60 >"$T/plan.1.hang"
   plan 2 0 "GOOD
 " ""
-  rm -f "$T/jira.count" "$T/jira.parent.cmd"
+  rm -f "$T/jira.count" "$T/jira.parent.cmd" "$T/jira.parent.cmds"
   script -qec "env -i PATH='$T/bin:/usr/bin:/bin' HOME='$T/home' STUB_DIR='$T' AF_JIRA_REAL='$T/bin/jira-real' TMPDIR='$T/tmp' AF_JIRA_TIMEOUT=2 AF_JIRA_RETRY_WAIT=0 BASH_ENV='$T/unhurried.sh' bash '$WRAPPER' issue list 2>&1 | cat" /dev/null >"$T/out" 2>&1 </dev/null
   [ "$(count)" = 2 ] && grep -q GOOD "$T/out" || fail "tty stdin only: read not bounded (attempts=$(count))"
-  bound jira 30 || fail "tty stdin only: the answering attempt was not given 30 s: '$(cat "$T/jira.parent.cmd")'"
+  [ "$(limits)" = "2 30" ] || fail "tty stdin only: wrong limits: '$(limits)'"
 fi
 
 # 20. After a timed-out `issue create` the wrapper asks the Agent for candidate issues (project and
@@ -1713,6 +1717,7 @@ run AF_JIRA_TIMEOUT=0.5 -- issue create -p AB -s sum -b x
 mv "$T/bin/workspace-agent.real" "$T/bin/workspace-agent"
 [ "$rc" = 124 ] && grep -q 'the description of AB-12 may have been set (AB-12 exists: do not create it again)' "$T/err" || fail "describe: stuck helper: rc=$rc err='$(cat "$T/err")'"
 [ "$(count)" = 1 ] || fail "describe: stuck helper: create ran $(count) times"
+bound jira 30 || fail "describe: stuck helper: the answering create was not given 30 s: '$(cat "$T/jira.parent.cmd")'"
 # edit with nothing but the body skips jira-cli; with other changes jira-cli makes them first.
 reset; desc_reset; oauth
 run -- issue edit AB-5 -b '- **すべて**。次へ' --no-input
