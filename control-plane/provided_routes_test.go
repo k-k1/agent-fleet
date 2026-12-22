@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/routegateway"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -404,9 +407,6 @@ func TestProvidedRoutesLogTheSwitch(t *testing.T) {
 		t.Fatalf("skipped: log = %q", buf.String())
 	}
 	buf.Reset()
-	prev, prevGW := activeProvidedRoutes.Load(), activeProvidedRouteGateway.Load()
-	activeProvidedRoutes.Store(nil)
-	t.Cleanup(func() { activeProvidedRoutes.Store(prev); activeProvidedRouteGateway.Store(prevGW) })
 	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -416,6 +416,7 @@ func TestProvidedRoutesLogTheSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	restoreAuthExemptions(t)
+	ownProvidedRouteRegistration(t)
 	mgr := p3Manager(t, st)
 	mgr.master32 = []byte(strings.Repeat("r", 32))
 	registerProvidedRouteRoutes(http.NewServeMux(), config{mgr: mgr})
@@ -428,5 +429,52 @@ func TestProvidedRoutesLogTheSwitch(t *testing.T) {
 	registerProvidedRouteRoutes(http.NewServeMux(), config{mgr: mgr})
 	if buf.Len() != 0 {
 		t.Fatalf("off logged %q", buf.String())
+	}
+}
+
+// ownProvidedRouteRegistration gives t a registration of its own: nothing registered yet, the
+// sweep a registration starts cancelled and joined at cleanup, then the previous globals back.
+// Call it after the store's cleanup is registered, so the sweep is gone before the store closes.
+func ownProvidedRouteRegistration(t *testing.T) {
+	t.Helper()
+	prevStart := startProvidedRouteSweep
+	prev, prevGW := activeProvidedRoutes.Load(), activeProvidedRouteGateway.Load()
+	activeProvidedRoutes.Store(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	startProvidedRouteSweep = func(g *routegateway.Gateway) { wg.Go(func() { g.Run(ctx) }) }
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+		startProvidedRouteSweep = prevStart
+		activeProvidedRoutes.Store(prev)
+		activeProvidedRouteGateway.Store(prevGW)
+	})
+}
+
+// The sweep reads the store once a minute, so one that outlives its test logs "database is
+// closed" into whichever test is capturing the process-wide logger by then.
+func TestProvidedRouteSweepEndsWithItsTest(t *testing.T) {
+	before := runningRouteSweeps()
+	t.Run("registered", func(t *testing.T) {
+		smokeEnvWith(t, "provided-routes")
+		// The goroutine is not in its loop the moment it is started.
+		for end := time.Now().Add(10 * time.Second); runningRouteSweeps() != before+1; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d sweeps running, want %d: registration started none", runningRouteSweeps(), before+1)
+			}
+		}
+	})
+	if got := runningRouteSweeps(); got != before {
+		t.Errorf("%d sweeps running after the test that registered one ended, want %d", got, before)
+	}
+}
+
+// runningRouteSweeps counts the goroutines inside a gateway's sweep loop.
+func runningRouteSweeps() int {
+	for buf := make([]byte, 1<<16); ; buf = make([]byte, 2*len(buf)) {
+		if n := runtime.Stack(buf, true); n < len(buf) {
+			return strings.Count(string(buf[:n]), "routegateway.(*Gateway).sweepLoop(")
+		}
 	}
 }

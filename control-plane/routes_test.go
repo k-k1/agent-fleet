@@ -52,6 +52,7 @@ func smokeEnvWith(t *testing.T, on ...string) (config, *http.ServeMux) {
 		conns:           newConnRegistry(),
 	}
 	cfg := config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{}}
+	ownProvidedRouteRegistration(t)
 	return cfg, buildMux(cfg)
 }
 
