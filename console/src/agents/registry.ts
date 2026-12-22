@@ -384,7 +384,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
   },
   grok: {
     id: "grok",
-    icon: "brand:xai",
+    icon: "brand:grok",
     label: "Grok",
     displayName: "Grok Build",
     assistantName: "Grok",

@@ -42,6 +42,9 @@
 .bi-agent-copilot {
   mask-image: url("../assets/brandicons/agents/copilot.svg");
 }
+.bi-agent-grok {
+  mask-image: url("../assets/brandicons/agents/grok.svg");
+}
 .bi-agent-kiro {
   mask-image: url("../assets/brandicons/agents/kiro.svg");
 }
