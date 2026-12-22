@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -171,3 +173,39 @@ func cardText(content string) string {
 	walk(v, 0)
 	return strings.Join(lines, "\n")
 }
+
+var webAddress = regexp.MustCompile("https?://[!#-;=?-_a-z{|}~]+")
+
+// postHTML is plain text as the HTML that shows it unchanged. Teams joins the lines of a message sent
+// as text. Everything is escaped, so nothing becomes a mention or markup the member did not see on the
+// card; a web address becomes a link to exactly what it reads.
+func postHTML(text string) string {
+	var b strings.Builder
+	at := 0
+	for _, m := range webAddress.FindAllStringIndex(text, -1) {
+		// The address may go on in letters it should have escaped, or a sentence may follow without a
+		// space. A link cut short would lead somewhere else, so there is none.
+		if next, _ := utf8.DecodeRuneInString(text[m[1]:]); m[1] < len(text) && (unicode.IsLetter(next) || unicode.IsNumber(next)) {
+			continue
+		}
+		u := strings.TrimRight(text[m[0]:m[1]], ".,;:!?'*")
+		for strings.HasSuffix(u, ")") && strings.Count(u, ")") > strings.Count(u, "(") {
+			u = strings.TrimRight(u[:len(u)-1], ".,;:!?'*")
+		}
+		if strings.HasSuffix(u, "//") {
+			continue
+		}
+		b.WriteString(plainHTML(text[at:m[0]]))
+		e := html.EscapeString(u)
+		b.WriteString(`<a href="` + e + `">` + e + `</a>`)
+		at = m[0] + len(u)
+	}
+	b.WriteString(plainHTML(text[at:]))
+	// HTML drops a space at the start of a line.
+	return strings.ReplaceAll(b.String(), "<br> ", "<br>&nbsp;")
+}
+
+// Of two spaces HTML shows one.
+var plainBreaks = strings.NewReplacer("\n", "<br>", "\t", "&nbsp;&nbsp;&nbsp; ", "  ", "&nbsp; ")
+
+func plainHTML(s string) string { return plainBreaks.Replace(html.EscapeString(s)) }

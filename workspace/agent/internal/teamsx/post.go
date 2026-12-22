@@ -30,7 +30,7 @@ import (
 
 const (
 	postMaxRequest = 256 << 10
-	// postMaxUnits is the text's limit in UTF-16 units. Teams refuses a message of about 28 KB,
+	// postMaxUnits is the limit of the text as it is sent (postHTML), in UTF-16 units. Teams refuses a message of about 28 KB,
 	// counted in UTF-16 with what it adds itself.
 	postMaxUnits   = 12_000
 	postMaxSubject = 200
@@ -222,8 +222,8 @@ func checkText(in postIn) (subject, text string, _ error) {
 		return "", "", inputError("text is empty")
 	case bad(text, true) || bad(subject, false):
 		return "", "", inputError("text and subject must not contain control characters")
-	case len(utf16.Encode([]rune(text))) > postMaxUnits:
-		return "", "", inputError(fmt.Sprintf("text is too long for one Teams message; keep it under %d characters", postMaxUnits))
+	case len(utf16.Encode([]rune(postHTML(text)))) > postMaxUnits:
+		return "", "", inputError(fmt.Sprintf("text is too long for one Teams message; keep it well under %d characters. A line break counts as 4, and a web address more than twice", postMaxUnits))
 	case utf8.RuneCountInString(subject) > postMaxSubject:
 		return "", "", inputError(fmt.Sprintf("subject must be at most %d characters", postMaxSubject))
 	}
@@ -357,8 +357,7 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id st
 			Content     string `json:"content"`
 		} `json:"body"`
 	}
-	// Plain text: nothing in it becomes a mention, a link or markup the card did not show.
-	content.Subject, content.Body.ContentType, content.Body.Content = card.Subject, "text", card.Text
+	content.Subject, content.Body.ContentType, content.Body.Content = card.Subject, "html", postHTML(card.Text)
 	body, err := json.Marshal(content)
 	if err != nil {
 		return postOut{}, unsent, err

@@ -46,7 +46,7 @@ When the tenant allows posting, ask for it in the same way.
 
 A card appears in the Console with the destination, the account and the exact text. "**Post**" sends that text once. "**Don't post**", closing the card, or 10 minutes without an answer sends nothing.
 
-- The message is posted under your name, as plain text without mentions or attachments.
+- The message is posted under your name, as plain text. Line breaks are kept and web addresses become links. Markdown is not turned into formatting, and there are no mentions or attachments.
 - When the card says the channel is shared, people outside the team may read the message.
 - If the connection breaks while a message is sent, a notification says that it may or may not have arrived. Nothing is sent again by itself. Look in the channel first.
 
