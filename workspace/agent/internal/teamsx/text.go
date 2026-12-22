@@ -183,14 +183,18 @@ func postHTML(text string) string {
 	var b strings.Builder
 	at := 0
 	for _, m := range webAddress.FindAllStringIndex(text, -1) {
-		// The address may go on in letters it should have escaped, or a sentence may follow without a
-		// space. A link cut short would lead somewhere else, so there is none.
-		if next, _ := utf8.DecodeRuneInString(text[m[1]:]); m[1] < len(text) && (unicode.IsLetter(next) || unicode.IsNumber(next)) {
+		// The address may go on in characters it should have escaped, or a sentence may follow without
+		// a space. A link cut short would lead somewhere else, so there is none.
+		if next, _ := utf8.DecodeRuneInString(text[m[1]:]); m[1] < len(text) && next >= utf8.RuneSelf && !unicode.IsPunct(next) && !unicode.IsSpace(next) {
 			continue
 		}
-		u := strings.TrimRight(text[m[0]:m[1]], ".,;:!?'*")
-		for strings.HasSuffix(u, ")") && strings.Count(u, ")") > strings.Count(u, "(") {
-			u = strings.TrimRight(u[:len(u)-1], ".,;:!?'*")
+		// Punctuation at the end belongs to the sentence, as in every client that links addresses. The
+		// link still reads exactly where it leads.
+		const ends = ".,;:!?'*"
+		u := strings.TrimRight(text[m[0]:m[1]], ends)
+		for strings.HasSuffix(u, ")") && strings.Count(u, ")") > strings.Count(u, "(") ||
+			strings.HasSuffix(u, "]") && strings.Count(u, "]") > strings.Count(u, "[") {
+			u = strings.TrimRight(u[:len(u)-1], ends)
 		}
 		if strings.HasSuffix(u, "//") {
 			continue

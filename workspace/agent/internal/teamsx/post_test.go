@@ -349,6 +349,8 @@ func TestPostHTML(t *testing.T) {
 		"https://a.example/b_(c)":        link("https://a.example/b_(c)"),
 		"https://a.example/b。次":          link("https://a.example/b") + "。次",
 		"https://a.example/日本":           "https://a.example/日本",
+		"https://a.example/📁":            "https://a.example/📁",
+		"[https://a.example/b?c[]=1]":    "[" + link("https://a.example/b?c[]=1") + "]",
 		`https://a.example/"><b>x`:       link("https://a.example/") + "&#34;&gt;&lt;b&gt;x",
 		"javascript:alert(1) https://":   "javascript:alert(1) https://",
 	} {
