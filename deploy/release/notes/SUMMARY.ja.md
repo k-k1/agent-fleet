@@ -12,6 +12,39 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.60.0](0.60.0.ja.md) — 2026-12-22
+
+**CLI ピン** — Claude Code 2.1.354 / OpenCode 2.6.6 / Grok Build 2.0.25
+
+**New / Improved**
+
+- **[grok]** 新しいエージェント Grok Build。マネージドとターミナル（CLI）に対応し、Cursor アカウントでサインイン ([#6110](https://github.com/k-k1/agent-fleet/issues/6110), [#6707](https://github.com/k-k1/agent-fleet/issues/6707))
+- **[Teams]** Microsoft Teams（プレビュー）：セッションがチャネルとスレッドを読み、投稿ごとの承認を得て投稿 ([#6766](https://github.com/k-k1/agent-fleet/issues/6766))
+- **[SSM]** `af-ssm` で、登録済みの SSM ホストの一覧と接続をどのターミナルからでも実行 ([#6775](https://github.com/k-k1/agent-fleet/issues/6775))
+- **[ライセンス]** サードパーティのライセンス表示を Console とイメージに収録 ([#6681](https://github.com/k-k1/agent-fleet/issues/6681), [#6680](https://github.com/k-k1/agent-fleet/issues/6680), [#6679](https://github.com/k-k1/agent-fleet/issues/6679))
+- **[SSH]** 1 台のパソコンで複数のテナントと複数の Agent Fleet のアドレスに対応 ([#6605](https://github.com/k-k1/agent-fleet/issues/6605), [#6604](https://github.com/k-k1/agent-fleet/issues/6604))
+- **[SSH]** サインインのコマンド専用のコピー欄、WSL の案内、端末が失効したときの説明 ([#6637](https://github.com/k-k1/agent-fleet/issues/6637), [#6635](https://github.com/k-k1/agent-fleet/issues/6635), [#6771](https://github.com/k-k1/agent-fleet/issues/6771))
+- **[AWS]** Workspace SSH のターミナルでは、`af-aws-exec` がその場でサインイン ([#6774](https://github.com/k-k1/agent-fleet/issues/6774))
+- **[codex]** マネージドのセッションで、シェルコマンドやスクリプトが変えたファイルも変更ファイルに表示 ([#5333](https://github.com/k-k1/agent-fleet/issues/5333))
+- **[ターミナル]** 折り返した URL も含め、リンクのコピーと開く操作に対応 ([#6752](https://github.com/k-k1/agent-fleet/issues/6752))
+- **[スペース]** スペースの行からのセッション開始と、スペースのメニュー ([#6725](https://github.com/k-k1/agent-fleet/issues/6725))
+- **[claude]** claude.ai のコネクタのサインイン待ちをチャット表示で案内 ([#6733](https://github.com/k-k1/agent-fleet/issues/6733))
+- **[egress]** ポリシーが導入を止めたとき、ネットワークの失敗ではなくポリシーが理由だと表示 ([#3435](https://github.com/k-k1/agent-fleet/issues/3435))
+- **[課題管理]** セッションの行、ボード、ウォッチで、承認待ちのワークフローを実行中や失敗と扱わない ([#6464](https://github.com/k-k1/agent-fleet/issues/6464), [#6660](https://github.com/k-k1/agent-fleet/issues/6660))
+
+**Fixed**
+
+- **[ターミナル]** 送信中に開いたダイアログに、送信の Enter が回答しない ([#6522](https://github.com/k-k1/agent-fleet/issues/6522), [#6649](https://github.com/k-k1/agent-fleet/issues/6649), [#6695](https://github.com/k-k1/agent-fleet/issues/6695))
+- **[計画]** Console とチャットを通じて計画の決定は一度だけになり、本文なしで記録された計画も本文を表示 ([#6519](https://github.com/k-k1/agent-fleet/issues/6519), [#6528](https://github.com/k-k1/agent-fleet/issues/6528), [#6530](https://github.com/k-k1/agent-fleet/issues/6530), [#6520](https://github.com/k-k1/agent-fleet/issues/6520))
+- **[プレビュー]** 認証ゲートウェイのサインイン Cookie をプレビュー中のアプリに渡さない ([#6776](https://github.com/k-k1/agent-fleet/issues/6776))
+- **[ターミナル]** 起動時のプロンプトを配信済みと表示し、Copilot・Antigravity・Codex への送信の状態を正しく表示 ([#6620](https://github.com/k-k1/agent-fleet/issues/6620), [#6490](https://github.com/k-k1/agent-fleet/issues/6490), [#6770](https://github.com/k-k1/agent-fleet/issues/6770), [#6451](https://github.com/k-k1/agent-fleet/issues/6451), [#6452](https://github.com/k-k1/agent-fleet/issues/6452))
+- **[使用量]** Codex のサブエージェントを数え、OpenCode のサブエージェントのターンを一度だけ数える ([#6472](https://github.com/k-k1/agent-fleet/issues/6472), [#6439](https://github.com/k-k1/agent-fleet/issues/6439), [#6476](https://github.com/k-k1/agent-fleet/issues/6476))
+- **[メモ]** 状態の書き込みに失敗したあとも、キューへの差し戻しが無視されない ([#6665](https://github.com/k-k1/agent-fleet/issues/6665), [#6685](https://github.com/k-k1/agent-fleet/issues/6685), [#6714](https://github.com/k-k1/agent-fleet/issues/6714), [#6737](https://github.com/k-k1/agent-fleet/issues/6737))
+- **[Console]** 開いているダイアログの背後にキー操作が届かない ([#6497](https://github.com/k-k1/agent-fleet/issues/6497), [#6657](https://github.com/k-k1/agent-fleet/issues/6657), [#6688](https://github.com/k-k1/agent-fleet/issues/6688))
+- **[クリーンアップ]** シンボリックリンクが変わっても、作業コピーとスペースの削除が別の場所に及ばない ([#5327](https://github.com/k-k1/agent-fleet/issues/5327), [#5303](https://github.com/k-k1/agent-fleet/issues/5303), [#6729](https://github.com/k-k1/agent-fleet/issues/6729))
+- **[左ペイン]** 自動実行の開閉を保ち、リンク経由のワークツリーを表示でき、削除した LFS の行がすぐ消える ([#6505](https://github.com/k-k1/agent-fleet/issues/6505), [#6654](https://github.com/k-k1/agent-fleet/issues/6654), [#6498](https://github.com/k-k1/agent-fleet/issues/6498), [#6619](https://github.com/k-k1/agent-fleet/issues/6619))
+- **[Console]** 下書きの画像、復元後の再開時刻、保存済みクエリ、キューの接続の案内、`bkt` のエラー出力 ([#6516](https://github.com/k-k1/agent-fleet/issues/6516), [#6487](https://github.com/k-k1/agent-fleet/issues/6487), [#6380](https://github.com/k-k1/agent-fleet/issues/6380), [#6529](https://github.com/k-k1/agent-fleet/issues/6529), [#6540](https://github.com/k-k1/agent-fleet/issues/6540))
+
 ## [0.59.0](0.59.0.ja.md) — 2026-12-20
 
 **CLI ピン** — Claude Code 2.1.353 / OpenCode 2.6.5 / Codex 0.179.0 / Copilot 1.0.129 / Antigravity 1.6.1 / Kiro 3.13.0 / Muse 1.5.1-R11278.1

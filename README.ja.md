@@ -5,7 +5,7 @@
 Agent Fleet は、自組織のインフラで AI コーディングエージェントを実行し、ブラウザからセッションを管理するための運用基盤です。
 メンバーはホームディレクトリが永続化される専用のワークスペースで作業します。Git ワークツリーでエージェントを並行実行することも、リポジトリを使わずにスペースでセッションを開始することもできます。ブラウザを閉じたあとも、セッションはサーバー上で実行を続けられます。
 
-Claude Code、Codex CLI、GitHub Copilot CLI、Antigravity CLI、Cursor CLI、Kiro、OpenCode、Muse Code、および llama.cpp 用の組み込みエージェントに対応しています。
+Claude Code、Codex CLI、GitHub Copilot CLI、Antigravity CLI、Cursor CLI、Grok Build、Kiro、OpenCode、Muse Code、および llama.cpp 用の組み込みエージェントに対応しています。
 必要に応じて、メンバー自身のエージェントアカウントを使用します。利用できる実行方式と機能はエージェントによって異なります。[エージェントの機能一覧](guide/ref/agents.ja.md)を参照してください。
 
 ![Agent Fleet の Console に表示されたリポジトリ、実行中のセッション、会話ミラー、Git のコミットグラフ](docs/img/console-ja.webp)

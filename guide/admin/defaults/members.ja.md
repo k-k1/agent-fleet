@@ -16,7 +16,7 @@ source_of_truth: "Console のテナント設定 >「運用 › メンバーの�
 ## デフォルトのエージェントを選ぶ
 
 1. **テナント設定 → 運用 → メンバーのデフォルト**を開きます。
-2. **デフォルトのエージェント**で、Claude、Codex、Cursor、Copilot、Kiro、opencode、Muse のどれか、または **指定しない**を選びます。
+2. **デフォルトのエージェント**で、Claude、Codex、Cursor、Grok Build、Copilot、Kiro、opencode、Muse のどれか、または **指定しない**を選びます。
 3. **保存**を押します。
 
 ![「新しいメンバーに案内するエージェント」の画面。説明の下に「デフォルトのエージェント」の選択欄があり、起動のデフォルト値、チームのリポジトリ、運用ツールの設定と「保存」ボタンが続く](../../assets/admin-member-defaults-ja-light.webp)

@@ -13,6 +13,39 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.60.0](0.60.0.md) — 2026-12-22
+
+**CLI pins** — Claude Code 2.1.354 / OpenCode 2.6.6 / Grok Build 2.0.25
+
+**New / Improved**
+
+- **[grok]** Grok Build as a new agent, Managed and Terminal (CLI), signed in with a Cursor account ([#6110](https://github.com/k-k1/agent-fleet/issues/6110), [#6707](https://github.com/k-k1/agent-fleet/issues/6707))
+- **[teams]** Microsoft Teams (preview): sessions read channels and threads, and post after the member approves each post ([#6766](https://github.com/k-k1/agent-fleet/issues/6766))
+- **[ssm]** `af-ssm` lists the registered SSM hosts and opens a shell on one from any terminal ([#6775](https://github.com/k-k1/agent-fleet/issues/6775))
+- **[licences]** Third-party licence notices in the Console and in the images ([#6681](https://github.com/k-k1/agent-fleet/issues/6681), [#6680](https://github.com/k-k1/agent-fleet/issues/6680), [#6679](https://github.com/k-k1/agent-fleet/issues/6679))
+- **[ssh]** One computer keeps devices for several tenants and several Agent Fleet addresses ([#6605](https://github.com/k-k1/agent-fleet/issues/6605), [#6604](https://github.com/k-k1/agent-fleet/issues/6604))
+- **[ssh]** Sign-in command in its own copy box, WSL guidance, and a clear message for a revoked device ([#6637](https://github.com/k-k1/agent-fleet/issues/6637), [#6635](https://github.com/k-k1/agent-fleet/issues/6635), [#6771](https://github.com/k-k1/agent-fleet/issues/6771))
+- **[aws]** `af-aws-exec` signs in inside a Workspace SSH terminal ([#6774](https://github.com/k-k1/agent-fleet/issues/6774))
+- **[codex]** Changed files include what shell commands and scripts changed in Managed sessions ([#5333](https://github.com/k-k1/agent-fleet/issues/5333))
+- **[terminal]** Copy and open actions on links, wrapped ones included ([#6752](https://github.com/k-k1/agent-fleet/issues/6752))
+- **[spaces]** Start a session from a space's row, with a menu for the space ([#6725](https://github.com/k-k1/agent-fleet/issues/6725))
+- **[claude]** Show a waiting claude.ai connector sign-in in the chat view ([#6733](https://github.com/k-k1/agent-fleet/issues/6733))
+- **[egress]** Name the policy, not the network, when it blocks an install ([#3435](https://github.com/k-k1/agent-fleet/issues/3435))
+- **[issue tracker]** Workflows awaiting approval are not running or failed on session rows, the board and watches ([#6464](https://github.com/k-k1/agent-fleet/issues/6464), [#6660](https://github.com/k-k1/agent-fleet/issues/6660))
+
+**Fixed**
+
+- **[terminal]** A send's Enter no longer answers a dialog that opened meanwhile ([#6522](https://github.com/k-k1/agent-fleet/issues/6522), [#6649](https://github.com/k-k1/agent-fleet/issues/6649), [#6695](https://github.com/k-k1/agent-fleet/issues/6695))
+- **[plans]** A plan is decided only once across the Console and chat, and a plan recorded without its text shows it ([#6519](https://github.com/k-k1/agent-fleet/issues/6519), [#6528](https://github.com/k-k1/agent-fleet/issues/6528), [#6530](https://github.com/k-k1/agent-fleet/issues/6530), [#6520](https://github.com/k-k1/agent-fleet/issues/6520))
+- **[preview]** An authentication gateway's sign-in cookie is not passed to the previewed app ([#6776](https://github.com/k-k1/agent-fleet/issues/6776))
+- **[terminal]** Launch prompts are reported as delivered, and Copilot, Antigravity and Codex sends report the right state ([#6620](https://github.com/k-k1/agent-fleet/issues/6620), [#6490](https://github.com/k-k1/agent-fleet/issues/6490), [#6770](https://github.com/k-k1/agent-fleet/issues/6770), [#6451](https://github.com/k-k1/agent-fleet/issues/6451), [#6452](https://github.com/k-k1/agent-fleet/issues/6452))
+- **[usage]** Codex subagents are counted, and OpenCode subagent turns are counted once ([#6472](https://github.com/k-k1/agent-fleet/issues/6472), [#6439](https://github.com/k-k1/agent-fleet/issues/6439), [#6476](https://github.com/k-k1/agent-fleet/issues/6476))
+- **[memo]** Handing a memo back to the queue is no longer ignored after a failed status write ([#6665](https://github.com/k-k1/agent-fleet/issues/6665), [#6685](https://github.com/k-k1/agent-fleet/issues/6685), [#6714](https://github.com/k-k1/agent-fleet/issues/6714), [#6737](https://github.com/k-k1/agent-fleet/issues/6737))
+- **[Console]** Keys stay with the open dialog ([#6497](https://github.com/k-k1/agent-fleet/issues/6497), [#6657](https://github.com/k-k1/agent-fleet/issues/6657), [#6688](https://github.com/k-k1/agent-fleet/issues/6688))
+- **[cleanup]** Deleting a working copy or a space holds when a symbolic link changes ([#5327](https://github.com/k-k1/agent-fleet/issues/5327), [#5303](https://github.com/k-k1/agent-fleet/issues/5303), [#6729](https://github.com/k-k1/agent-fleet/issues/6729))
+- **[left pane]** Auto-run folds are kept, worktrees behind a link can be revealed, and deleted LFS rows go at once ([#6505](https://github.com/k-k1/agent-fleet/issues/6505), [#6654](https://github.com/k-k1/agent-fleet/issues/6654), [#6498](https://github.com/k-k1/agent-fleet/issues/6498), [#6619](https://github.com/k-k1/agent-fleet/issues/6619))
+- **[Console]** Draft images, restored resume times, saved queries, queue connection hints and `bkt` error output ([#6516](https://github.com/k-k1/agent-fleet/issues/6516), [#6487](https://github.com/k-k1/agent-fleet/issues/6487), [#6380](https://github.com/k-k1/agent-fleet/issues/6380), [#6529](https://github.com/k-k1/agent-fleet/issues/6529), [#6540](https://github.com/k-k1/agent-fleet/issues/6540))
+
 ## [0.59.0](0.59.0.md) — 2026-12-20
 
 **CLI pins** — Claude Code 2.1.353 / OpenCode 2.6.5 / Codex 0.179.0 / Copilot 1.0.129 / Antigravity 1.6.1 / Kiro 3.13.0 / Muse 1.5.1-R11278.1

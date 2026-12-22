@@ -267,10 +267,10 @@ mcporigin の判定バッジを確認して追加できます。テナント管�
   あります。受け取った人が原典を辿れるようにするためです。
 - 本配布物のイメージと rootfs は **lean 構成**（エージェント CLI を焼き込まない
   ビルド）です。エージェント CLI（Claude Code / Codex / GitHub Copilot /
-  Antigravity / Cursor / Kiro / OpenCode / Muse Code）の本体は同梱せず、利用者ごとに
+  Antigravity / Cursor / Grok Build / Kiro / OpenCode / Muse Code）の本体は同梱せず、利用者ごとに
   それぞれの公式配布元から検証済みのピン版を取得し、各自のアカウントでサインインします。
   取得するのは多くがワークスペースの初回起動時で、Kiro（約 855MB）は初めて Kiro
-  セッションを起動したとき、Muse Code は利用者が接続カードからインストールしたときです。
+  セッションを起動したとき、Grok Build と Muse Code は利用者が設定画面のカードからインストールしたときです。
   本配布物は、プロプライエタリな CLI を再配布しません。
 - 同梱している OSS の帰属表示は、各 tar 内の `NOTICE` を参照してください。
 

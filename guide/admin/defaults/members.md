@@ -15,7 +15,7 @@ When a default is selected, the step reads, for example, "Your team's default is
 ## Choose the default agent
 
 1. Open "**Tenant settings → Operations → Member defaults**".
-2. Under "**Default agent**", choose one of Claude, Codex, Cursor, Copilot, Kiro, opencode and Muse, or "**None**".
+2. Under "**Default agent**", choose one of Claude, Codex, Cursor, Grok Build, Copilot, Kiro, opencode and Muse, or "**None**".
 3. Press "**Save**".
 
 ![The "Agent to point new members at" screen: under the explanation, the "Default agent" selector and the "Save" button](../../assets/admin-member-defaults-en-light.webp)
