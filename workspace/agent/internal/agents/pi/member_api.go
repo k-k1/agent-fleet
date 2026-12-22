@@ -74,6 +74,7 @@ func (k memberAPIKey) env(base []string, name string) []string {
 func piSystemEnv(base []string) []string {
 	// Allow system settings explicitly so new provider overrides in pi
 	// cannot silently become part of a member route's launch environment.
+	// The Workspace proxy variables carry the deployment's egress path.
 	env := make([]string, 0, len(base)+3)
 	for _, entry := range base {
 		key, _, ok := strings.Cut(entry, "=")
@@ -82,7 +83,8 @@ func piSystemEnv(base []string) []string {
 		}
 		switch key {
 		case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LANGUAGE", "TZ",
-			"TMPDIR", "TMP", "TEMP", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS":
+			"TMPDIR", "TMP", "TEMP", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy":
 			env = append(env, entry)
 		default:
 			if strings.HasPrefix(key, "LC_") {

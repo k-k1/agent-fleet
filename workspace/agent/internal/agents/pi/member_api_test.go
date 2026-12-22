@@ -14,6 +14,8 @@ func TestMemberAPIUsesOnlySelectedCredential(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	base := []string{
 		"PATH=/usr/bin:/bin", "HOME=/dummy", "LC_ALL=C.UTF-8",
+		"HTTP_PROXY=http://proxy.invalid:8080", "HTTPS_PROXY=http://proxy.invalid:8080", "NO_PROXY=localhost,127.0.0.1",
+		"http_proxy=http://proxy.invalid:8080", "https_proxy=http://proxy.invalid:8080", "no_proxy=localhost,127.0.0.1",
 		"PI_CODING_AGENT_DIR=/other-agent", "OPENAI_API_KEY=other-openai",
 		"GEMINI_API_KEY=other-google", "GOOGLE_API_KEY=other-google",
 		"OPENAI_BASE_URL=https://other.invalid", "GOOGLE_APPLICATION_CREDENTIALS=/other-creds",
@@ -31,6 +33,8 @@ func TestMemberAPIUsesOnlySelectedCredential(t *testing.T) {
 			got := key.env(base, name)
 			want := []string{
 				"PATH=/usr/bin:/bin", "HOME=/dummy", "LC_ALL=C.UTF-8",
+				"HTTP_PROXY=http://proxy.invalid:8080", "HTTPS_PROXY=http://proxy.invalid:8080", "NO_PROXY=localhost,127.0.0.1",
+				"http_proxy=http://proxy.invalid:8080", "https_proxy=http://proxy.invalid:8080", "no_proxy=localhost,127.0.0.1",
 				tt.env + "=selected-fixture", "AF_SESSION_NAME=" + name,
 				"AF_WORK_DIR=" + agents.SessionWorkDir(name),
 			}
