@@ -108,6 +108,28 @@ func TestSSHRelayAnOpenStreamFollowsTheLeaseByItsRecheck(t *testing.T) {
 	echoes(t, c, "still open")
 }
 
+// The presence a stream registers ends at the lease it was made with, so a renewal has to replace it:
+// otherwise the stream would stop holding at the old end.
+func TestSSHWorkspaceARenewalOutlivesTheOldLease(t *testing.T) {
+	r := newRelayEnv(t)
+	r.withDevices()
+	old := time.Now().Add(time.Hour).Truncate(time.Second)
+	r.setLease(t, old.Unix())
+	c := r.open(t)
+	echoes(t, c, "x")
+	holdsAt := func(at time.Time) bool { return r.mgr.conns.watched(r.ws.ID, presenceGrace, at) }
+	if !holdsAt(old.Add(-time.Second)) || holdsAt(old) {
+		t.Fatal("the stream does not hold exactly until its lease's end")
+	}
+	if _, rec := r.sshState(t, http.MethodPost, sshWorkspaceHoldPath, ""); rec.Code != http.StatusOK {
+		t.Fatalf("renewing: %d", rec.Code)
+	}
+	waitSSH(t, "the hold to reach past the old end", func() bool { return holdsAt(old.Add(time.Hour)) })
+	if holdsAt(r.clock.Add(sshLeaseDefault + time.Minute)) {
+		t.Error("the renewed hold has no end")
+	}
+}
+
 // A stream past its lease writes nothing at its re-checks either: that would restart the idle clock.
 func TestSSHRelayRechecksPastTheLeaseRegisterNothing(t *testing.T) {
 	r := newRelayEnv(t)

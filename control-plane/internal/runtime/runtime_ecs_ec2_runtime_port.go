@@ -439,27 +439,62 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 // (umount before detach) still lives in releaseSlot, which is now reached only by
 // eviction, Destroy and drift repair.
 func (e *ecsEC2Runtime) Stop(ctx context.Context) error {
-	_, err := e.stopCounted(ctx)
-	return err
-}
-
-// stopCounted is Stop that also hands back the Start count its abort set. A caller that
-// goes on to act on the slot (the admin force-stop) fences that work on the count: any
-// Start accepted after this Stop moves it.
-func (e *ecsEC2Runtime) stopCounted(ctx context.Context) (int64, error) {
 	// First: a Start still converging in the background must find itself overtaken before
 	// desiredCount is touched, or it raises the count again after the scale-to-zero below.
+	if _, err := e.beginStart(ctx); err != nil {
+		return err
+	}
+	return e.stopAfterAbort(ctx, nil)
+}
+
+// noteStopping tells the CP that the pool itself is about to stop this workspace
+// (Config.OnWorkspaceStopping). It returns when the CP is done, so the caller issues the stop
+// request after it, once it has asked again whether the workspace is still its own to stop.
+func (e *ecsEC2Runtime) noteStopping(ctx context.Context) {
+	if e.onStopping != nil {
+		e.onStopping(ctx, e.base.membershipID, e.base.name)
+	}
+}
+
+// stopCounted is Stop for the pool's own use (the admin force-stop): it also hands back the
+// Start count its abort set, on which the caller fences what it goes on to do to the slot (any
+// Start accepted after this Stop moves it), and it tells the CP first. That call can take
+// seconds, so a Start counted meanwhile ends the stop with ErrSlotStartedAgain rather than
+// being scaled to zero. An error after the CP was told leaves SSH admission closed until the
+// next start, as a failed Stop does.
+func (e *ecsEC2Runtime) stopCounted(ctx context.Context) (int64, error) {
 	gen, err := e.beginStart(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return gen, e.stopAfterAbort(ctx)
+	return gen, e.stopAfterAbort(ctx, func(c context.Context) error {
+		e.noteStopping(c)
+		now, err := e.startGenNow(c)
+		if err != nil {
+			return fmt.Errorf("start count: %w", err)
+		}
+		if now != gen {
+			return ErrSlotStartedAgain
+		}
+		return nil
+	})
 }
 
-func (e *ecsEC2Runtime) stopAfterAbort(ctx context.Context) error {
-	if _, ok, err := e.base.describeService(ctx); err != nil {
+// stopAfterAbort is the rest of a Stop once the Start count has moved. before, when given, runs
+// right before a service that is up is scaled to zero, and its error ends the stop. It does not
+// run for one already at zero: the stop that put it there has closed admission, and a Start
+// about to take the count may have opened it for itself.
+func (e *ecsEC2Runtime) stopAfterAbort(ctx context.Context, before func(context.Context) error) error {
+	svc, ok, err := e.base.describeService(ctx)
+	if err != nil {
 		return err
-	} else if ok {
+	}
+	if ok && svc.DesiredCount > 0 && before != nil {
+		if err := before(ctx); err != nil {
+			return err
+		}
+	}
+	if ok {
 		if _, err := e.base.ecs.UpdateService(ctx, &ecs.UpdateServiceInput{
 			Cluster:      aws.String(e.base.cfg.cluster),
 			Service:      aws.String(e.base.name),

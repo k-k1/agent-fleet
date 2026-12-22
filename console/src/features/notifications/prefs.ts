@@ -77,6 +77,8 @@ const KIND_ROW: Record<string, NotifyRow> = {
   "schedule-failed": "schedule",
   "schedule-skipped": "schedule",
   "schedule-result": "schedule",
+  "teams-schedule-posted": "schedule",
+  "teams-schedule-problem": "schedule",
   "handoff-offer": "handoff",
   "handoff-accepted": "handoff",
   "handoff-expired": "handoff",

@@ -570,6 +570,11 @@ func (w *idleWatchers) stop() {
 	w.wg.Wait()
 }
 
+// StopIdleWatchersForTest ends the zero-demand watchers and waits for them. A test of another package
+// that started a serve calls it last: a watcher left behind reads globals, such as
+// tmuxx.OneShotTimeout, that a later test replaces.
+func StopIdleWatchersForTest() { idleWatch.stop() }
+
 // stopIfIdle re-checks zero demand INSIDE THE LOCK before folding the daemon up. A Resume
 // or an OAuth start landing between the watch loop's decision and the stop would pull the
 // ground out from under something that is running, so this is the one place the race is

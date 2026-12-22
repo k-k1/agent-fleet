@@ -814,6 +814,8 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.git_oauth_teams_scopes": "Add these delegated Microsoft Graph permissions and grant admin consent. Reading channel messages does not work without it.",
   "tenant.git_oauth_scope_group_teams_post": "Allow posting to channels as the member",
   "tenant.git_oauth_scope_group_teams_post_hint": "Off by default. Add the permission below to the app before turning this on. Members already connected have to sign in again.",
+  "tenant.git_oauth_scope_group_teams_unattended": "Let members permit scheduled runs to post without a confirmation",
+  "tenant.git_oauth_scope_group_teams_unattended_hint": "Off by default, and needs the setting above. Each member decides per schedule: one channel or thread, a number of posts per run, and an end date. Turning this off deletes the permissions already given.",
   "tenant.git_oauth_scope_group_jira_software": "The app also grants the Jira Software scopes (boards, sprints, epics)",
   "tenant.git_oauth_scope_group_jira_software_hint": "Needed for the jira CLI's board, sprint and epic commands and for jira init on an OAuth connection. Tick this only after adding the scopes listed below to the app under Permissions → Jira API → Configure → Granular scopes → Edit Scopes (the board-scope one is shown as “View boards, backlogs, and related items”, not “View board configuration”). Atlassian refuses an authorization that asks for a scope the app does not have, so ticking it first stops every member from connecting. Members who are already connected get the new scopes when they reconnect Jira.",
   "tenant.git_oauth_scope_group_confluence": "The app also grants the Confluence scopes (for the confluence CLI)",

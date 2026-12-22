@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-vi.mock("./api.ts", () => ({ scheduleUpdate: vi.fn(), scheduleApprove: vi.fn() }));
+vi.mock("./api.ts", () => ({ scheduleUpdate: vi.fn(), scheduleApprove: vi.fn(), teamsPermission: async () => null }));
 vi.mock("../../core/api/client.ts", () => ({
   api: async (url: string) => (url.includes("agents/kinds") ? { kinds: [{ kind: "codex" }], access: { policyConfirmed: true } } : {}),
   apiJSON: async () => ({}),

@@ -417,7 +417,8 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	// lease that has run out holds nothing, and registers no presence at all: a client that
 	// reconnects after it would otherwise restart the ordinary idle clock each time. The lease's
 	// end is an absolute instant, and what is left of it is worked out once the registration has
-	// returned, since the write can take as long as the database likes.
+	// returned, since the write can take as long as the database likes. The presence itself is
+	// bounded by the same instant, so a write or a release that is stuck past it holds nothing.
 	var registered func()
 	leaseEnd := time.Unix(adm.LeaseUntil, 0)
 	if time.Until(leaseEnd) > 0 {
@@ -430,7 +431,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		got := make(chan held, 1)
 		go func() {
-			h, err := m.trackWorkspaceConnection(hctx, ws.ID, "")
+			h, err := m.trackWorkspaceConnectionUntil(hctx, ws.ID, leaseEnd)
 			got <- held{h, err}
 		}()
 		select {
@@ -491,7 +492,9 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 
 // newSSHHold is the hold of a stream admitted to a Workspace's incarnation. ctx is the stream's.
 func (a *sshRelayAPI) newSSHHold(ctx context.Context, workspaceID string) *sshhold.Hold {
-	return sshhold.New(func() (func(), error) { return a.mgr.trackWorkspaceConnection(ctx, workspaceID, "") })
+	return sshhold.New(func(end time.Time) (func(), error) {
+		return a.mgr.trackWorkspaceConnectionUntil(ctx, workspaceID, end)
+	})
 }
 
 // noteSSHHold is the hold's note: good for as long as a stream may go without a re-check, so the

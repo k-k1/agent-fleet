@@ -50,7 +50,7 @@ func TestFailedOpencodeForkStartDiscardsItsCopy(t *testing.T) {
 	t.Setenv("AF_OPENCODE_SERVE_ADDR", srv.URL)
 	// Shutdown before Close: a supervisor that still counts the adopted daemon as up would report
 	// it lost and reconcile after this test is over.
-	t.Cleanup(func() { opencode.Serve().Shutdown(); srv.Close() })
+	t.Cleanup(func() { opencode.Serve().Shutdown(); opencode.StopIdleWatchersForTest(); srv.Close() })
 
 	src := session.Meta{Name: "ocfork-src", Dir: p.repo, Kind: session.KindOpencode, Driver: session.DriverManaged}
 	session.WriteMeta(src)

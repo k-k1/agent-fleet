@@ -426,6 +426,12 @@ func (e *ecsEC2Runtime) adoptRescue(ctx context.Context, cmds ssmSlotCommands, s
 	if svc, ok, err := e.base.describeService(lctx); err != nil {
 		return rescueMarker{}, nil, fmt.Errorf("%w: service: %w", errRescueAborted, err)
 	} else if ok && svc.DesiredCount > 0 {
+		// Only here: a service already at 0 was put there by a stop that closed admission itself,
+		// and telling the CP again could close it for a Start that is about to take the count.
+		if err := lapsed("before the workspace is announced as stopping"); err != nil {
+			return rescueMarker{}, nil, err
+		}
+		e.noteStopping(lctx)
 		if err := lapsed("before scaling the service down"); err != nil {
 			return rescueMarker{}, nil, err
 		}

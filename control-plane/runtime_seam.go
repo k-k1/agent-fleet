@@ -53,7 +53,11 @@ func awsConfigFor(ctx context.Context, region string) (aws.Config, error) {
 // it after boot — and a factory that had copied the value would keep re-basing homes
 // against the empty one.
 func newRuntimeFactory(profile string, m *manager) (runtime.RuntimeFactory, error) {
-	return runtime.NewFactory(profile, runtime.Config{
+	return runtime.NewFactory(profile, runtimeConfig(profile, m))
+}
+
+func runtimeConfig(profile string, m *manager) runtime.Config {
+	return runtime.Config{
 		Image:                m.image,
 		AgentHost:            m.agentHost,
 		Memory:               m.memory,
@@ -67,8 +71,9 @@ func newRuntimeFactory(profile string, m *manager) (runtime.RuntimeFactory, erro
 		OnSlotAutoReplace:    m.auditSlotAutoReplace,
 		OnSlotDark:           m.auditSlotDark,
 		OnSlotWedged:         m.auditSlotWedged,
+		OnWorkspaceStopping:  m.closeSSHAdmissionOfPoolStop,
 		OnAddressesReleasing: addressReleaseHook(m),
-	})
+	}
 }
 
 // dockerEgressGateway is AF_EGRESS_DOCKER_GATEWAY for the docker profile and "" for the

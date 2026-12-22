@@ -18,7 +18,7 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 
 func holdCounter(fail *atomic.Bool) (h *Hold, live, acquired *atomic.Int32) {
 	live, acquired = new(atomic.Int32), new(atomic.Int32)
-	return New(func() (func(), error) {
+	return New(func(time.Time) (func(), error) {
 		acquired.Add(1)
 		if fail != nil && fail.Load() {
 			return nil, errors.New("stopping")
@@ -88,8 +88,53 @@ func TestHoldFollowsTheLease(t *testing.T) {
 		h.Follow(later(), time.Now())
 		h.lapse() // the overtaken timer, had it fired already
 		time.Sleep(80 * time.Millisecond)
-		if live.Load() != 1 || acquired.Load() != 0 {
-			t.Errorf("live %d, acquired %d; want the first registration kept", live.Load(), acquired.Load())
+		if live.Load() != 1 || acquired.Load() != 1 {
+			t.Errorf("live %d, acquired %d; want one registration, made anew", live.Load(), acquired.Load())
+		}
+	})
+	t.Run("a renewal registers until the new end, once", func(t *testing.T) {
+		first, second := time.Now().Add(time.Hour), time.Now().Add(2*time.Hour)
+		ends := make(chan time.Time, 8)
+		var live atomic.Int32
+		live.Store(1)
+		h := New(func(end time.Time) (func(), error) {
+			if live.Load() == 0 {
+				t.Error("the old registration went before the new one was made")
+			}
+			ends <- end
+			live.Add(1)
+			return func() { live.Add(-1) }, nil
+		})
+		defer h.Close()
+		h.Start(func() { live.Add(-1) }, first, time.Now(), func() {})
+		h.Follow(first, time.Now())
+		h.Follow(second, time.Now())
+		if end := <-ends; !end.Equal(second) {
+			t.Errorf("registered until %s, want %s", end, second)
+		}
+		waitFor(t, "the old registration to go", func() bool { return live.Load() == 1 })
+		h.Follow(time.Unix(second.Unix(), 0), time.Now()) // the same end, as the database keeps it
+		time.Sleep(20 * time.Millisecond)
+		if len(ends) != 0 {
+			t.Error("registered again for an end that did not move")
+		}
+	})
+	t.Run("an end that moves while a registration waits is caught up with", func(t *testing.T) {
+		ends, gate := make(chan time.Time, 8), make(chan struct{})
+		h := New(func(end time.Time) (func(), error) {
+			ends <- end
+			<-gate
+			return func() {}, nil
+		})
+		defer h.Close()
+		last := time.Now().Add(3 * time.Hour)
+		h.Start(nil, time.Unix(1, 0), time.Now(), func() {})
+		h.Follow(later(), time.Now())
+		<-ends
+		h.Follow(last, time.Now())
+		close(gate)
+		if end := <-ends; !end.Equal(last) {
+			t.Errorf("registered until %s, want %s", end, last)
 		}
 	})
 	t.Run("a read that began before the last change does not undo it", func(t *testing.T) {
@@ -120,15 +165,17 @@ func TestHoldFollowsTheLease(t *testing.T) {
 	})
 	t.Run("a registration that returns after the end is undone", func(t *testing.T) {
 		h, live, _ := holdCounter(nil)
-		inner, gate := h.acquire, make(chan struct{})
+		inner, entered, gate := h.acquire, make(chan struct{}), make(chan struct{})
 		var returned atomic.Bool
-		h.acquire = func() (func(), error) {
+		h.acquire = func(end time.Time) (func(), error) {
+			close(entered)
 			<-gate
 			defer returned.Store(true)
-			return inner()
+			return inner(end)
 		}
 		h.Start(nil, time.Unix(1, 0), time.Now(), func() {})
 		h.Follow(later(), time.Now())
+		<-entered
 		h.Close()
 		close(gate)
 		waitFor(t, "the late registration to be undone", func() bool { return returned.Load() && live.Load() == 0 })

@@ -11,13 +11,14 @@ import (
 // Hold is one stream's hold. Nothing here waits on the database under mu, and Follow never waits on
 // it at all: it is called by the loop that has to end a stream on time.
 type Hold struct {
-	acquire func() (release func(), err error)
+	acquire func(end time.Time) (release func(), err error)
 	note    func()
 
 	mu      sync.Mutex
 	end     time.Time // the lease's end, as last read
 	asOf    time.Time // when that read began
 	release func()    // non-nil while the presence is registered
+	bound   time.Time // the end that registration was made with
 	timer   *time.Timer
 	// started is set once the hand-off has made the first registration (or found the lease over):
 	// until then Follow only remembers the lease, so there are never two registrations.
@@ -25,16 +26,19 @@ type Hold struct {
 	acquiring, noting bool
 }
 
-// New is a hold that registers nothing until Start. acquire registers the presence that holds the
-// Workspace and returns its release. It may wait on the database.
-func New(acquire func() (release func(), err error)) *Hold { return &Hold{acquire: acquire} }
+// New is a hold that registers nothing until Start. acquire registers a presence that holds
+// the Workspace until end at most, and returns its release. It may wait on the database.
+func New(acquire func(end time.Time) (release func(), err error)) *Hold {
+	return &Hold{acquire: acquire}
+}
 
-// Start takes over what the hand-off registered (nil: the lease was over, nothing is held) for a
-// lease that ends at end, read at asOf. A renewal or release that Follow brought meanwhile is newer
+// Start takes over what the hand-off registered until end (nil: the lease was over, nothing is
+// held), the lease's end as read at asOf. A renewal or release that Follow brought meanwhile is newer
 // and wins. note records that this stream holds the Workspace; it runs beside the
 // caller, once now and once at every Follow that finds the Workspace held.
 func (h *Hold) Start(release func(), end, asOf time.Time, note func()) {
 	h.mu.Lock()
+	h.bound = end
 	if asOf.Before(h.asOf) {
 		end, asOf = h.end, h.asOf
 	}
@@ -51,7 +55,8 @@ func (h *Hold) Start(release func(), end, asOf time.Time, note func()) {
 }
 
 // Follow makes the hold match a lease that ends at end: held until then, or not at all when that
-// is past. A registration that fails is tried again by the next call. asOf is when the read of the
+// is past. A registration ends at the instant it was made with, so another end needs another one,
+// made before the old one goes. A registration that fails is tried again by the next call. asOf is when the read of the
 // lease began: a re-check that started before a renewal or release and answers after it must not
 // undo it.
 func (h *Hold) Follow(end, asOf time.Time) {
@@ -77,14 +82,18 @@ func (h *Hold) Follow(end, asOf time.Time) {
 		return
 	}
 	h.timer = time.AfterFunc(left, h.lapse)
-	switch {
-	case h.release != nil:
+	if h.release != nil {
 		h.noteLocked()
-	case !h.acquiring:
+	}
+	if !h.acquiring && !h.registeredLocked() {
 		h.acquiring = true
 		go h.get()
 	}
 }
+
+// registeredLocked says whether the registration is for the lease's current end. The lease is kept
+// in whole seconds, and the replica that renewed it tells its streams before that rounding.
+func (h *Hold) registeredLocked() bool { return h.release != nil && h.bound.Unix() == h.end.Unix() }
 
 // lapse ends the hold when the lease has run out. A timer that a renewal overtook finds the new
 // end and leaves the hold alone: Follow has set another timer for it.
@@ -102,23 +111,36 @@ func (h *Hold) lapse() {
 	}
 }
 
+// get registers until the registration matches the lease, which may move while one waits.
 func (h *Hold) get() {
-	rel, err := h.acquire()
-	h.mu.Lock()
-	h.acquiring = false
-	if err != nil {
+	for {
+		h.mu.Lock()
+		end := h.end
+		if h.closed || time.Until(end) <= 0 || h.registeredLocked() {
+			h.acquiring = false
+			h.mu.Unlock()
+			return
+		}
 		h.mu.Unlock()
-		return
-	}
-	// The stream may have ended, or the lease been released, while the registration waited.
-	if h.closed || time.Until(h.end) <= 0 {
+		rel, err := h.acquire(end)
+		h.mu.Lock()
+		if err != nil {
+			h.acquiring = false
+			h.mu.Unlock()
+			return
+		}
+		// The stream may have ended, or the lease been released, while the registration waited:
+		// then the new one is what goes.
+		old := rel
+		if !h.closed && time.Until(h.end) > 0 {
+			old, h.release, h.bound = h.release, rel, end
+			h.noteLocked()
+		}
 		h.mu.Unlock()
-		rel()
-		return
+		if old != nil {
+			go old() // beside this: a stuck release must not keep the next renewal waiting
+		}
 	}
-	h.release = rel
-	h.noteLocked()
-	h.mu.Unlock()
 }
 
 // noteLocked records the hold beside the caller, one write at a time: a database that has stopped

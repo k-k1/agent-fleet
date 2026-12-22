@@ -107,6 +107,8 @@ type ecsEC2Runtime struct {
 	onSlotDark func(context.Context, SlotDark)
 	// onSlotWedged is Config.OnSlotWedged, for the wedged release's outcome (reportEpisode).
 	onSlotWedged func(context.Context, SlotWedged)
+	// onStopping is Config.OnWorkspaceStopping (noteStopping).
+	onStopping func(ctx context.Context, membershipID, workspace string)
 	// replica separates the process-local maps of two CPs a test stands up in one
 	// process (localKey). Always empty in production.
 	replica string

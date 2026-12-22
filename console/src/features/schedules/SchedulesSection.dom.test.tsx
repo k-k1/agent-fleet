@@ -15,6 +15,7 @@ const schedulePause = vi.fn();
 const scheduleRunNow = vi.fn();
 const scheduleDelete = vi.fn();
 vi.mock("./api.ts", () => ({
+  teamsPermission: async () => null,
   scheduleList: (...a: unknown[]) => scheduleList(...a),
   scheduleRuns: (...a: unknown[]) => scheduleRuns(...(a as [])),
   schedulePause: (...a: unknown[]) => schedulePause(...a),

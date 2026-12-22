@@ -316,10 +316,11 @@ const (
 	sshCloseTimeout  = 5 * time.Second
 )
 
-// closeSSHAdmission is called by the paths the Control Plane stops or destroys a Workspace by,
-// before it stops the runtime: once the write has committed the relay admits no stream for the
-// incarnation that is ending, whatever becomes of the stop. If every attempt fails the stop goes
-// on with the write undone, and what then ends admission is the Agent (below), not the database.
+// closeSSHAdmission is called by the paths that stop or destroy a Workspace (the pool's own
+// through closeSSHAdmissionOfPoolStop), before the runtime is stopped: once the write has
+// committed the relay admits no stream for the incarnation that is ending, whatever becomes of
+// the stop. If every attempt fails the stop goes on with the write undone, and what then ends
+// admission is the Agent (below), not the database.
 //
 // It does not depend on the deployment switch (a replica that serves no SSH may be the one that
 // stops a Workspace another one started), runs on a context of its own (the stop may be what is
@@ -331,8 +332,8 @@ const (
 //
 // What guarantees that no stream outlives the stop is not this write but the Agent: told to stop
 // (SIGTERM, which a container stop, an ECS task stop and a scale to zero send first) it refuses
-// new streams and ends the open ones (sshx.Drain). A stream admitted between the request to stop
-// and that signal ends with it. A stop that sends no signal takes the Agent with it.
+// new streams and ends the open ones (sshx.Drain). A stream admitted because the write failed
+// ends with that signal. A stop that sends no signal takes the Agent with it.
 func (m *manager) closeSSHAdmission(ctx context.Context, ws store.Workspace) {
 	// This replica's streams to the Workspace end now; other replicas' end at their next re-check.
 	// Twice: once so that nothing waits on the database, and once after the close has committed
@@ -342,6 +343,28 @@ func (m *manager) closeSSHAdmission(ctx context.Context, ws store.Workspace) {
 	m.sshStreams.closeWorkspace(ws.ID)
 	m.retrySSH(ctx, ws.ID, "", func(c context.Context) error { return m.store.CloseSSHIncarnation(c, ws.ID) })
 	m.sshStreams.closeWorkspace(ws.ID)
+}
+
+// closeSSHAdmissionOfPoolStop is runtime.Config.OnWorkspaceStopping: closeSSHAdmission for the
+// stops the ecs-ec2 pool issues from inside the runtime, which knows the Workspace only by the
+// membership and the name on its home volume. The lookup is retried like the close and bounded
+// apart from it, so the stop waits for twice sshCloseTimeout at most. A volume that names another
+// Workspace than the membership has now is not a reason to close the current one.
+func (m *manager) closeSSHAdmissionOfPoolStop(ctx context.Context, membershipID, workspace string) {
+	var ws store.Workspace
+	var found bool
+	m.retrySSH(ctx, workspace, "", func(c context.Context) (err error) {
+		ws, found, err = m.store.GetWorkspaceByMembership(c, membershipID)
+		return err
+	})
+	if !found {
+		return // the member is gone, or retrySSH has logged a lookup that kept failing
+	}
+	if ws.ContainerName != workspace {
+		log.Printf("ssh: the pool is stopping %s, which is not the Workspace of its member now (ws=%s); its admission is left as it is", workspace, ws.ID)
+		return
+	}
+	m.closeSSHAdmission(ctx, ws)
 }
 
 // closeSSHIncarnationIf takes back the incarnation a failed start opened, and only that one: a
