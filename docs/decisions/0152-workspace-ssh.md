@@ -461,3 +461,9 @@ The Control Plane side of "Idle stop" and "Host key" as built. The Console's scr
 ## Addendum (2026-12-23) — `SetEnv` for the names a login shell shows (#6860)
 
 `sshd_config` gains one line, `SetEnv`, with `AF_WS_TENANT`, `AF_WS_DEPLOYMENT` and `AF_WS_CONSOLE_URL`, so that an SSH login shows the same prompt and banner as a Console shell. Each value is cut down to a plain character set, and one that comes out empty is left off. Nothing else of the Agent's environment reaches a session. Measured with OpenSSH 10.0p2: a real `sshd` accepts the quoted form and the session sees a value with spaces and brackets as written (`TestRealSSHDHandsOnTheShellIdentity`).
+
+## Addendum (2026-12-23) — the helper's messages have one shape (#6852)
+
+- **Shape.** The result or the reason, then details, then what to do next. A URL or a command is alone on its line. One layout type in the helper builds every such message, so none is spaced by hand.
+- **The program's name in a suggestion.** The bare name only when the `PATH` finds the running file (compared as a file, never executed); otherwise the full path, quoted for a POSIX shell or PowerShell. A command with a word, or a path, that cannot be pasted back is not printed at all. The installers choose the bare name the same way.
+- **Unchanged.** The block `config` prints without `--write`, `connect`'s stdout and its silent stderr on success, and the exit codes.

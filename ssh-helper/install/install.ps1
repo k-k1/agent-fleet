@@ -44,6 +44,14 @@ Add the install directory to the user PATH.
     $DefaultChannel = '@@AF_SSH_HELPER_CHANNEL@@'
 
     function Write-Step([string]$Message) { Write-Output $Message }
+    # A path or URL goes into a printed command only when it stays on one line and reads as it is:
+    # no control or format character (direction marks included) and no line separator. The format
+    # characters are listed by number, not as \p{Cf}: the older Unicode tables of Windows
+    # PowerShell 5.1 let U+00AD, U+0890, U+0891 and U+08E2 through. .NET matches UTF-16 units, so
+    # those above U+FFFF are surrogate pairs. Get-Shown is the same text for a message.
+    $Unshowable = '[\p{Cc}\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\uFFF9-\uFFFB]|\uD804[\uDCBD\uDCCD]|\uD80D[\uDC30-\uDC3F]|\uD82F[\uDCA0-\uDCA3]|\uD834[\uDD73-\uDD7A]|\uDB40[\uDC01\uDC20-\uDC7F]'
+    function Test-Pasteable([string]$Text) { return -not ($Text -match $Unshowable) }
+    function Get-Shown([string]$Text) { return $Text -replace $Unshowable, '?' }
     function Exit-Install([string]$Message) { throw "af-ssh-helper install: $Message" }
 
     # PowerShell ends a statement whose command is missing or failed and carries on, which would
@@ -257,7 +265,7 @@ Add the install directory to the user PATH.
         try {
             try { $held = $mutex.WaitOne([TimeSpan]::FromSeconds(60)) }
             catch [System.Threading.AbandonedMutexException] { $held = $true }
-            if (-not $held) { Exit-Install "another install into $Dir has been running for a minute" }
+            if (-not $held) { Exit-Install "another install into $(Get-Shown $Dir) has been running for a minute" }
 
             New-Item -ItemType Directory -Force -Path $Dir | Out-Null
             $target = Join-Path $Dir 'af-ssh-helper.exe'
@@ -268,8 +276,8 @@ Add the install directory to the user PATH.
             # be old: a replayed old manifest still verifies, so this is the only check against it.
             if ((Test-Path $target) -and $env:AF_SSH_HELPER_ALLOW_DOWNGRADE -ne '1') {
                 $have = Get-InstalledVersion $target
-                if (-not $have) { Exit-Install "cannot tell which version $target is; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to replace it anyway" }
-                if (Test-Older $Version $have) { Exit-Install "$target is version $have, newer than $Version; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back" }
+                if (-not $have) { Exit-Install "cannot tell which version $(Get-Shown $target) is; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to replace it anyway" }
+                if (Test-Older $Version $have) { Exit-Install "$(Get-Shown $target) is version $have, newer than $Version; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back" }
             }
             # A file of this run's own next to the target, finished before anything is touched. A
             # running exe cannot be overwritten but can be renamed; the helper removes the .old file
@@ -367,8 +375,8 @@ Add the install directory to the user PATH.
         $sshKeygen = Get-Command ssh-keygen -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $sshKeygen) { Exit-Install 'needs ssh-keygen (Settings > Apps > Optional features > OpenSSH Client) to check the signature; not installing without it' }
 
-        Write-Step "af-ssh-helper: installing for windows/$arch into $dir"
-        Write-Step "  channel: $channel"
+        Write-Step "af-ssh-helper: installing for windows/$arch into $(Get-Shown $dir)"
+        Write-Step "  channel: $(Get-Shown $channel)"
 
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('af-ssh-helper.' + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -406,7 +414,7 @@ Add the install directory to the user PATH.
             if (-not (Test-FileMatch $bin ([int64]$f.size) $f.sha256)) { Exit-Install "$($f.name) does not match the signed size and checksum; nothing was installed" }
 
             $target = Install-Build $bin $dir $m.version
-            Write-Step "  installed $target"
+            Write-Step "  installed $(Get-Shown $target)"
             # Only said, never undone: the file is the verified one, and the install's status is
             # that of the install, not of what this machine lets run.
             if (-not (Test-HelperStart $target)) {
@@ -417,9 +425,11 @@ Add the install directory to the user PATH.
             Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
 
-        # A path inside a single-quoted PowerShell string: a quote in it is doubled.
-        $quotedDir = $dir -replace "'", "''"
-        $quotedTarget = $target -replace "'", "''"
+        # A path inside a single-quoted PowerShell string. PowerShell also ends such a string at the
+        # typographic quotes (U+2018 to U+201B), so every one of them is doubled with the plain one.
+        $quoteChars = '[\u0027\u2018\u2019\u201A\u201B]'
+        $quotedDir = $dir -replace $quoteChars, '$0$0'
+        $quotedTarget = $target -replace $quoteChars, '$0$0'
         # Two different questions. Whether a command named without a path works is answered by the
         # PATH this window has now; the user's stored PATH only says what a window opened from now
         # on will have, and a window that was open before the folder was added lacks it.
@@ -428,43 +438,74 @@ Add the install directory to the user PATH.
         $wanted = $dir.TrimEnd('\', '/')
         $onUserPath = @($userPath -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') }) -contains $wanted
         $onPath = @($windowPath -split [IO.Path]::PathSeparator | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') }) -contains $wanted
-        $added = $false
+        $shownDir = Get-Shown $dir
+        $pasteable = Test-Pasteable $dir
         if (-not $onPath) {
             Write-Step ''
             if ($onUserPath) {
-                Write-Step "$dir is on your user PATH, but this PowerShell window was opened before that and does not have it."
-                Write-Step 'For this window only:'
-                Write-Step "  `$env:Path += ';$quotedDir'"
-                Write-Step '(or open a new window)'
+                Write-Step "$shownDir is on your user PATH, but this PowerShell window was opened before that and does not have it."
+                if ($pasteable) {
+                    Write-Step 'For this window only:'
+                    Write-Step ''
+                    Write-Step "  `$env:Path += ';$quotedDir'"
+                    Write-Step ''
+                    Write-Step 'Or open a new window.'
+                }
             }
             elseif ($AddToPath -or $env:AF_SSH_HELPER_ADD_TO_PATH -eq '1') {
                 [Environment]::SetEnvironmentVariable('Path', (($userPath, $dir | Where-Object { $_ }) -join ';'), 'User')
-                Write-Step "  added $dir to your user PATH; open a new terminal to pick it up"
-                $added = $true
+                Write-Step "  added $shownDir to your user PATH; open a new terminal to pick it up"
             }
             else {
                 # Only printed, never run: the caller's session is not changed from here. -AddToPath
                 # cannot be passed under `irm | iex`, so the hint names the variable that can.
-                Write-Step "$dir is not on your PATH."
-                Write-Step 'For this PowerShell window only:'
-                Write-Step "  `$env:Path += ';$quotedDir'"
-                Write-Step 'To add it for your user for good (then open a new window):'
-                Write-Step "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$quotedDir', 'User')"
-                Write-Step "(or run the installer again with AF_SSH_HELPER_ADD_TO_PATH=1 set: `$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm $channel/install.ps1 | iex)"
+                Write-Step "$shownDir is not on your PATH."
+                if ($pasteable) {
+                    Write-Step 'For this PowerShell window only:'
+                    Write-Step ''
+                    Write-Step "  `$env:Path += ';$quotedDir'"
+                    Write-Step ''
+                    Write-Step 'To add it for your user for good (then open a new window):'
+                    Write-Step ''
+                    Write-Step "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$quotedDir', 'User')"
+                    # The URL is the member's own setting: quoted like the paths, or left out.
+                    $installer = "$channel/install.ps1"
+                    if (Test-Pasteable $installer) {
+                        $quotedInstaller = $installer -replace $quoteChars, '$0$0'
+                        Write-Step ''
+                        Write-Step 'Or run the installer again with AF_SSH_HELPER_ADD_TO_PATH=1 set:'
+                        Write-Step ''
+                        Write-Step "  `$env:AF_SSH_HELPER_ADD_TO_PATH='1'; irm '$quotedInstaller' | iex"
+                    }
+                }
             }
         }
-        Write-Step ''
-        if ($onPath) {
-            Write-Step 'Next: af-ssh-helper login <URL of your Agent Fleet>'
+        # The bare name is printed only when this window resolves that very name to the file just
+        # installed: an older install earlier on the PATH would run otherwise.
+        $found = Get-Command -Name 'af-ssh-helper' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $byName = $false
+        if ($found -and $found.CommandType -eq 'Application') {
+            $byName = [string]::Equals([IO.Path]::GetFullPath($found.Source), [IO.Path]::GetFullPath($target), [StringComparison]::OrdinalIgnoreCase)
         }
-        elseif ($added) {
-            # The user PATH was written, but this window keeps the PATH it started with.
-            Write-Step 'Next: in a new PowerShell window (this one does not have the PATH change yet), run: af-ssh-helper login <URL of your Agent Fleet>'
-            Write-Step "Or in this window: & '$quotedTarget' login <URL of your Agent Fleet>"
+        # A command is alone on its line, between blank lines, so it can be selected and pasted.
+        if ($onPath -and $found -and -not $byName) {
+            Write-Step ''
+            Write-Step "Another af-ssh-helper comes first in this window: $(Get-Shown $found.Source)"
+        }
+        Write-Step ''
+        Write-Step 'Next: sign in this computer'
+        Write-Step ''
+        if ($byName) {
+            Write-Step '  af-ssh-helper login <URL of your Agent Fleet>'
+        }
+        elseif ($pasteable) {
+            Write-Step "  & '$quotedTarget' login <URL of your Agent Fleet>"
         }
         else {
-            Write-Step "Next: & '$quotedTarget' login <URL of your Agent Fleet>"
+            Write-Step 'No command is shown: the folder name holds a character that cannot be pasted.'
+            Write-Step 'To get one, run the installer again with AF_SSH_HELPER_DIR set to another folder.'
         }
+        Write-Step ''
         $state.Installed = $true
     }
 

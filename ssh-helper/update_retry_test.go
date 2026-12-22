@@ -178,7 +178,7 @@ func TestUpdateSaysWhatHappenedWhenTheHostKeepsClosingTheConnection(t *testing.T
 			}
 			msg := finalError(a.errText())
 			first, rest, _ := strings.Cut(msg, "\n")
-			for _, want := range []string{"the release host closed the connection", "4 attempts", "running update again usually works"} {
+			for _, want := range []string{"the release host closed the connection", "4 attempts"} {
 				if !strings.Contains(first, want) {
 					t.Errorf("first line lacks %q: %q", want, first)
 				}
@@ -227,7 +227,7 @@ func TestUpdateGivesUpOnAnAnswerThatKeepsMeaningTryLater(t *testing.T) {
 		t.Fatalf("rc=%d, want %d", rc, exitNetwork)
 	}
 	msg := finalError(a.errText())
-	if !strings.Contains(msg, "the release host answered 503 (4 attempts); running update again usually works") || strings.Contains(msg, "details:") {
+	if msg != "af-ssh-helper: cannot download the update: the release host answered 503 (4 attempts)\n\nRunning update again usually works:\n\n  af-ssh-helper update\n\n" {
 		t.Errorf("message = %q", msg)
 	}
 	if c.count(pathBinary) != 4 || readFile(t, exe) != "old binary" || len(updateTemps(exe)) != 0 {

@@ -183,7 +183,7 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) != 0 {
-		return failf(exitUsage, "usage: af-ssh-helper update [--check]")
+		return a.usageError("update [--check]")
 	}
 	if a.releaseKey == "" {
 		return failf(exitFailed, "this binary was built without a release key, so it cannot verify or install updates; install a release build instead")
@@ -205,30 +205,30 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	}
 	before, err := os.Stat(a.exe)
 	if err != nil {
-		return failf(exitFailed, "cannot read %s: %v", a.exe, err)
+		return failf(exitFailed, "cannot read %s: %v", visible(a.exe), err)
 	}
 	// The file at the path must still be the program this process started from: if a newer one
 	// was installed after we began running, "unchanged since now" would be measured against it.
 	if a.startInfo == nil {
-		return failf(exitFailed, "cannot tell which program this process started from; run af-ssh-helper update again")
+		return a.failThen(exitFailed, "cannot tell which program this process started from.", "Run update again:", a.args...)
 	}
 	if !sameProgram(a.startInfo, before) {
-		return failf(exitFailed, "%s was replaced after this program started; run af-ssh-helper update again", a.exe)
+		return a.failThen(exitFailed, visible(a.exe)+" was replaced after this program started.", "Run update again:", a.args...)
 	}
 	manifest, err := a.fetchLimited(ctx, a.updateURL, maxManifestBytes, manifestTimeout)
 	if err != nil {
-		return failf(exitNetwork, "cannot fetch the release manifest: %v", err)
+		return a.updateFailed(exitNetwork, fmt.Errorf("cannot fetch the release manifest: %w", err))
 	}
 	sig, err := a.fetchLimited(ctx, a.updateURL+".sig", maxSigBytes, manifestTimeout)
 	if err != nil {
-		return failf(exitNetwork, "cannot fetch the manifest signature: %v", err)
+		return a.updateFailed(exitNetwork, fmt.Errorf("cannot fetch the manifest signature: %w", err))
 	}
 	m, err := verifyManifest(ed25519.PublicKey(raw), manifest, sig)
 	if err != nil {
 		return failf(exitRefused, "%v", err)
 	}
 	if !newerThan(m.Version, a.version) {
-		fmt.Fprintf(a.stdout, "af-ssh-helper %s is up to date (newest release: %s).\n", a.version, m.Version)
+		fmt.Fprintf(a.stdout, "OK  af-ssh-helper %s is up to date (newest release: %s).\n", a.version, m.Version)
 		return nil
 	}
 	f, err := m.pickFile(a.goos, a.goarch)
@@ -236,14 +236,14 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 		return failf(exitFailed, "%v", err)
 	}
 	if check {
-		fmt.Fprintf(a.stdout, "af-ssh-helper %s is available (this is %s). Run: af-ssh-helper update\n", m.Version, a.version)
+		a.newerHelper(m.Version).show(a.stdout)
 		return nil
 	}
 	tmp, err := a.download(ctx, f, filepath.Dir(a.exe), a.exe)
 	if err != nil {
 		var nf *netFailure
 		if errors.As(err, &nf) {
-			return failf(exitNetwork, "%v", err)
+			return a.updateFailed(exitNetwork, err)
 		}
 		return failf(exitFailed, "%v", err)
 	}
@@ -257,14 +257,25 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	defer release()
 	if now, err := os.Stat(a.exe); err != nil || !sameProgram(before, now) {
 		_ = os.Remove(tmp)
-		return failf(exitFailed, "%s changed while the update was downloading (another update?); run update again", a.exe)
+		return a.failThen(exitFailed, visible(a.exe)+" changed while the update was downloading (another update?).", "Run update again:", a.args...)
 	}
 	if err := replaceBinary(a.goos, a.exe, tmp); err != nil {
 		_ = os.Remove(tmp)
-		return failf(exitFailed, "cannot replace %s: %v", a.exe, err)
+		return failf(exitFailed, "cannot replace %s: %v", visible(a.exe), err)
 	}
-	fmt.Fprintf(a.stdout, "Updated af-ssh-helper %s -> %s.\n", a.version, m.Version)
+	fmt.Fprintf(a.stdout, "OK  Updated af-ssh-helper %s -> %s.\n", a.version, m.Version)
 	return nil
+}
+
+// updateFailed ends an update with err, and says that another run usually works when the network
+// is what failed.
+func (a *app) updateFailed(code int, err error) error {
+	out := failf(code, "%v", err)
+	var nf *netFailure
+	if errors.As(err, &nf) {
+		return a.then(out, "Running update again usually works:", a.args...)
+	}
+	return out
 }
 
 // download fetches a release file next to the binary and returns its path once size and SHA-256

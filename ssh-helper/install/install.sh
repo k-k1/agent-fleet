@@ -48,6 +48,34 @@ shquote() {
   printf "'%s'" "$q_acc"
 }
 
+# Whether $1 stays on one line when printed and can be pasted back. Refused: control characters,
+# line and paragraph separators, and every format character (zero-width and direction marks among
+# them). grep sees bytes, so each is listed as its UTF-8 encoding, in code point order.
+pasteable() {
+  case $1 in
+    *[[:cntrl:]]*) return 1 ;;
+  esac
+  # U+0080-009F, 00AD, 0600-0605, 061C, 06DD, 070F, 0890-0891, 08E2, 180E
+  u='\302[\200-\237\255]|\330[\200-\205\234]|\333\235|\334\217|\340\242[\220\221]|\340\243\242|\341\240\216'
+  # U+200B-200F, 2028-202E, 2060-2064, 2066-206F, FEFF, FFF9-FFFB
+  u=$u'|\342\200[\213-\217\250-\256]|\342\201[\240-\244\246-\257]|\357\273\277|\357\277[\271-\273]'
+  # U+110BD, 110CD, 13430-1343F, 1BCA0-1BCA3, 1D173-1D17A, E0001, E0020-E007F
+  u=$u'|\360\221\202\275|\360\221\203\215|\360\223\220[\260-\277]|\360\233\262[\240-\243]|\360\235\205[\263-\272]'
+  u=$u'|\363\240\200[\201\240-\277]|\363\240\201[\200-\277]'
+  # shellcheck disable=SC2059 # the variable is the format: printf turns its octal escapes into bytes
+  ! printf '%s' "$1" | LC_ALL=C grep -qE "$(printf "$u")"
+}
+
+# $1 as it can be shown: itself when pasteable, else with every byte outside printable ASCII
+# replaced.
+visible() {
+  if pasteable "$1"; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$1" | LC_ALL=C tr -c '\040-\176' '?'
+  fi
+}
+
 # Downloads $1 into $2 and leaves the number of attempts in $attempts. A transport failure
 # (reset, timeout, no route) or an HTTP 408, 429 or 5xx is tried again, up to 4 attempts in all,
 # waiting longer each time; anything else (a 404, a refused redirect, a bad certificate) is
@@ -147,6 +175,8 @@ main() {
   CHANNEL="${AF_SSH_HELPER_CHANNEL:-@@AF_SSH_HELPER_CHANNEL@@}"
   FILES="${AF_SSH_HELPER_FILES:-}"
   DIR="${AF_SSH_HELPER_DIR:-$HOME/.local/bin}"
+  # The folder as messages show it; the commands and the file operations use DIR itself.
+  dir_shown=$(visible "$DIR")
   retry_delay=${AF_SSH_HELPER_RETRY_DELAY:-2}
   is_short_number "$retry_delay" 3 || retry_delay=2
   retry_delay=$(decimal "$retry_delay")
@@ -184,8 +214,8 @@ main() {
     die "needs sha256sum or shasum"
   fi
 
-  say "af-ssh-helper: installing for $os/$arch into $DIR"
-  say "  channel: $CHANNEL"
+  say "af-ssh-helper: installing for $os/$arch into $dir_shown"
+  say "  channel: $(visible "$CHANNEL")"
 
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/af-ssh-helper.XXXXXX")
   new=
@@ -256,7 +286,7 @@ main() {
   until (set -C; echo $$ >"$lock") 2>/dev/null; do
     if [ "$waited" -ge "$limit" ]; then
       owner=$(cat "$lock" 2>/dev/null) || owner=
-      die "another install into $DIR has held its lock for $limit seconds (process ${owner:-unknown}); if it is not running, remove $lock and run this again"
+      die "another install into $dir_shown has held its lock for $limit seconds (process ${owner:-unknown}); if it is not running, remove $dir_shown/.af-ssh-helper.lock and run this again"
     fi
     waited=$((waited + 1))
     sleep 1
@@ -272,38 +302,62 @@ main() {
     have=$(printf '%s\n' "$out" | sed -n '1s/^af-ssh-helper \([^ ]*\)\( .*\)\{0,1\}$/\1/p')
     is_semver "$have" || have=
     if [ -z "$have" ]; then
-      die "cannot tell which version $DIR/af-ssh-helper is; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to replace it anyway"
+      die "cannot tell which version $dir_shown/af-ssh-helper is; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to replace it anyway"
     fi
     if older "$version" "$have"; then
-      die "$DIR/af-ssh-helper is version $have, newer than $version; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back"
+      die "$dir_shown/af-ssh-helper is version $have, newer than $version; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back"
     fi
   fi
   # A file of this run's own in the same directory, then one rename: a running helper keeps its
   # old file and nothing half-written is ever on the path.
-  new=$(mktemp "$DIR/.af-ssh-helper.XXXXXX") || die "cannot write to $DIR"
-  cp "$tmp/$name" "$new" || die "could not copy into $DIR"
+  new=$(mktemp "$DIR/.af-ssh-helper.XXXXXX") || die "cannot write to $dir_shown"
+  cp "$tmp/$name" "$new" || die "could not copy into $dir_shown"
   chmod 755 "$new" || die "could not make $new executable"
-  mv -f "$new" "$DIR/af-ssh-helper" || die "could not replace $DIR/af-ssh-helper"
+  mv -f "$new" "$DIR/af-ssh-helper" || die "could not replace $dir_shown/af-ssh-helper"
   new=
-  say "  installed $DIR/af-ssh-helper"
+  say "  installed $dir_shown/af-ssh-helper"
 
   # Only printed, never run: the caller's shell is not changed from here. Off the PATH, the next
-  # step names the file in full, so it works in this very shell.
+  # step names the file in full, so it works in this very shell. A command is alone on its line,
+  # between blank lines, so it can be selected and pasted.
   case ":$PATH:" in
     *":$DIR:"*) on_path=1 ;;
     *) on_path=0
        say ""
-       say "$DIR is not on your PATH."
-       say "For this shell only:"
-       say "  export PATH=$(shquote "$DIR"):\"\$PATH\""
-       say "To keep it, add that same line to ~/.profile or ~/.zshrc, then open a new terminal." ;;
+       say "$dir_shown is not on your PATH."
+       if pasteable "$DIR"; then
+         say "For this shell only:"
+         say ""
+         say "  export PATH=$(shquote "$DIR"):\"\$PATH\""
+         say ""
+         say "To keep it, add that same line to ~/.profile or ~/.zshrc, then open a new"
+         say "terminal."
+       fi ;;
   esac
-  say ""
-  if [ "$on_path" = 1 ]; then
-    say "Next: af-ssh-helper login <URL of your Agent Fleet>"
-  else
-    say "Next: $(shquote "$DIR/af-ssh-helper") login <URL of your Agent Fleet>"
+  # The bare name is printed only when the PATH finds the file just installed: an older install
+  # earlier on the PATH would run otherwise. -ef compares the files; dash, bash, busybox and zsh
+  # have it.
+  found=$(command -v af-ssh-helper 2>/dev/null) || found=
+  by_name=0
+  # shellcheck disable=SC3013
+  if [ -n "$found" ] && [ "$found" -ef "$DIR/af-ssh-helper" ]; then
+    by_name=1
+  elif [ "$on_path" = 1 ] && [ -n "$found" ]; then
+    say ""
+    say "Another af-ssh-helper comes first on your PATH: $(visible "$found")"
   fi
+  say ""
+  say "Next: sign in this computer"
+  say ""
+  if [ "$by_name" = 1 ]; then
+    say "  af-ssh-helper login <URL of your Agent Fleet>"
+  elif pasteable "$DIR"; then
+    say "  $(shquote "$DIR/af-ssh-helper") login <URL of your Agent Fleet>"
+  else
+    say "No command is shown: the folder name holds a character that cannot be pasted."
+    say "To get one, run the installer again with AF_SSH_HELPER_DIR set to another folder."
+  fi
+  say ""
 }
 
 { main "$@" </dev/null; }

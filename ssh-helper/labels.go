@@ -249,7 +249,7 @@ func (a *app) checkSlotMeta(sd slotDir, rec device) (*slotMeta, error) {
 	have, err := a.store.readSlotMeta(sd)
 	switch {
 	case err != nil:
-		return nil, failf(exitFailed, "the tenant folder's slot.json cannot be read (%v); nothing was changed. Remove the device with logout and sign in again", err)
+		return nil, a.signInAgain(exitFailed, fmt.Sprintf("the tenant folder's slot.json cannot be read (%v); nothing was changed.", err), "", rec)
 	case have != nil && (have.Origin != rec.Origin || have.Membership != rec.Membership || have.Slug != rec.Slot):
 		return nil, failf(exitFailed, "the tenant folder's slot.json names another tenant (%s); nothing was changed", have.Slug)
 	}

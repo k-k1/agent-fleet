@@ -176,7 +176,7 @@ func TestLoginKeepsTheDeviceWhenInterruptedWhilePinning(t *testing.T) {
 	if _, has, _ := a.store.pinned(d.Alias); has {
 		t.Fatal("something was pinned")
 	}
-	if !strings.Contains(out.String(), "interrupted") || !strings.Contains(out.String(), "Next: ") {
+	if !strings.Contains(out.String(), "interrupted") || !strings.Contains(out.String(), "Next:\n\n1. ") {
 		t.Errorf("stdout:\n%s", out)
 	}
 }
@@ -243,7 +243,7 @@ func TestLoginPinsAfterTheHostKeyIsChecked(t *testing.T) {
 		t.Fatalf("%d requests, waits %v", len(reqs), *waits)
 	}
 	distinctNonces(t, reqs)
-	if !strings.Contains(out.String(), "Pinned the Workspace's host key") {
+	if !strings.Contains(out.String(), "Host key pinned: SHA256:") {
 		t.Errorf("stdout:\n%s", out)
 	}
 }
@@ -261,7 +261,7 @@ func TestLoginStillSucceedsWhenTheHostKeyStaysUnverified(t *testing.T) {
 		// once while waiting, once as the reason nothing was pinned
 		t.Errorf("explanation printed %d times, want 2:\n%s", n, out)
 	}
-	if !strings.Contains(out.String(), "Next: ") {
+	if !strings.Contains(out.String(), "Next:\n\n1. ") {
 		t.Errorf("no next step:\n%s", out)
 	}
 }

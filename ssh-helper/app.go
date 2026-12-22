@@ -58,6 +58,8 @@ type app struct {
 	hostname       func() string
 	interactive    bool
 	loginTimeout   time.Duration
+	args           []string                                         // the command line of this run, for the commands suggested
+	lookPath       func(name string) (string, error)                // nil = exec.LookPath
 	hostKeyWait    time.Duration                                    // budget for host_key_unverified; zero = default
 	sleep          func(ctx context.Context, d time.Duration) error // replaces the real wait in tests
 	sshConfigPath  func() (string, error)
@@ -174,11 +176,13 @@ func (e *netError) Error() string { return e.err.Error() }
 func (e *netError) Unwrap() error { return e.err }
 
 // tooOldError is the server's 426 helper_too_old.
-type tooOldError struct{ min, latest, have string }
+type tooOldError struct{ min, latest, have, update string } // update is the command that fixes it
 
 func (e *tooOldError) Error() string {
-	return fmt.Sprintf("this helper (%s) is older than the server accepts (minimum %s, latest %s); run: af-ssh-helper update",
-		safeVersion(e.have), safeVersion(e.min), safeVersion(e.latest))
+	l := &layout{}
+	l.line(fmt.Sprintf("this helper (%s) is older than the server accepts (minimum %s, latest %s).",
+		safeVersion(e.have), safeVersion(e.min), safeVersion(e.latest)))
+	return l.gap().say("Update it:").alone(e.update).String()
 }
 
 func safeVersion(s string) string {
@@ -208,17 +212,22 @@ func (a *app) observe(status int, h http.Header, body []byte) error {
 	if status == http.StatusUpgradeRequired {
 		var w wireError
 		if json.Unmarshal(body, &w) == nil && w.Error == "helper_too_old" {
-			return &tooOldError{min: w.Min, latest: w.Latest, have: a.version}
+			return &tooOldError{min: w.Min, latest: w.Latest, have: a.version, update: a.command("update")}
 		}
 	}
 	return nil
 }
 
-// notice prints the one-line "a newer helper exists" hint when the server advertised one.
+// notice prints the "a newer helper exists" hint when the server advertised one.
 func (a *app) notice() {
 	if a.latest != "" && newerThan(a.latest, a.version) {
-		fmt.Fprintf(a.stderr, "af-ssh-helper %s is available (this is %s); run: af-ssh-helper update\n", safeVersion(a.latest), a.version)
+		a.newerHelper(safeVersion(a.latest)).show(a.stderr)
 	}
+}
+
+func (a *app) newerHelper(latest string) *layout {
+	l := &layout{}
+	return l.say("af-ssh-helper %s is available (this is %s). To update:", latest, a.version).alone(a.command("update"))
 }
 
 // clockFix reads the server's time from a refusal and returns the correction when ours is off
@@ -334,18 +343,73 @@ func (a *app) pickOrigin(arg string) (string, error) {
 	}
 	switch len(list) {
 	case 0:
-		return "", failf(exitNotReady, "not signed in; run: af-ssh-helper login <https://your-agent-fleet>")
+		return "", a.notSignedIn("", "")
 	case 1:
 		return list[0], nil
 	}
-	return "", failf(exitUsage, "signed in to several Agent Fleet addresses (%s); name one", strings.Join(list, ", "))
+	l := (&layout{}).line("signed in to several Agent Fleet addresses; name one.")
+	for _, o := range list {
+		l.alone(a.command(a.naming(o)...))
+	}
+	return "", &exitError{code: exitUsage, msg: l.String()}
+}
+
+// naming is this run's command line with sel as the words that name the device, in place of the
+// address and selectors that were typed. The other options are kept.
+func (a *app) naming(sel ...string) []string {
+	if len(a.args) == 0 {
+		return sel
+	}
+	out := append([]string{a.args[0]}, sel...)
+	for i := 1; i < len(a.args); i++ {
+		arg := a.args[i]
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		name, _, hasVal := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		takesValue := !hasVal && i+1 < len(a.args) && (name == "tenant" || name == "fingerprint" || name == "name" || name == "replace")
+		if name != "tenant" && name != "fingerprint" {
+			out = append(out, arg)
+			if takesValue {
+				out = append(out, a.args[i+1])
+			}
+		}
+		if takesValue {
+			i++
+		}
+	}
+	return out
+}
+
+// notSignedIn is the error for "there is no device": for the address when one was named, and for
+// the tenant when one was.
+func (a *app) notSignedIn(origin, tenant string) error {
+	if origin == "" {
+		return a.failThen(exitNotReady, "not signed in.", "Sign in with the address of your Agent Fleet:", "login", "<https://your-agent-fleet>")
+	}
+	reason, args := "not signed in to "+origin+".", []string{"login", origin}
+	if tenant != "" {
+		reason = "not signed in to " + origin + " as tenant " + tenant + "."
+		args = append(args, "--tenant", tenant)
+	}
+	return a.failThen(exitNotReady, reason, "Sign in:", args...)
+}
+
+// usageError shows how a command is written.
+func (a *app) usageError(synopsis string) error {
+	word, ok := a.programWord()
+	if ok {
+		word += " " + synopsis
+	}
+	l := (&layout{}).line("usage:").alone(word)
+	return &exitError{code: exitUsage, msg: l.String()}
 }
 
 // signedIn loads the device and its key for an origin.
 func (a *app) signedIn(origin string) (device, ed25519.PrivateKey, error) {
 	d, err := a.store.loadDevice(origin)
 	if errors.Is(err, errNotSignedIn) {
-		return device{}, nil, failf(exitNotReady, "not signed in to %s; run: af-ssh-helper login %s", origin, origin)
+		return device{}, nil, a.notSignedIn(origin, "")
 	}
 	if err != nil {
 		return device{}, nil, failf(exitNotReady, "%v", err)
@@ -371,7 +435,7 @@ var knownCodes = map[string]bool{
 func explainRefusal(what string, r *apiResult) error {
 	switch r.status {
 	case http.StatusUnauthorized:
-		return failf(exitRefused, "%s: the server does not accept this device (revoked, expired, or the clock is far off); run: af-ssh-helper logout --local, then login again", what)
+		return failf(exitRefused, "%s: the server does not accept this device (revoked, expired, or the clock is far off).", what)
 	case http.StatusForbidden:
 		return failf(exitRefused, "%s: not allowed (Workspace SSH is off for your tenant, or your network or sign-in provider is not permitted)", what)
 	case http.StatusNotFound:
@@ -383,4 +447,27 @@ func explainRefusal(what string, r *apiResult) error {
 		return failf(exitRefused, "%s: the server answered %d %s", what, r.status, c)
 	}
 	return failf(exitRefused, "%s: the server answered %d", what, r.status)
+}
+
+// deviceRefusal is explainRefusal for a request a stored device signed, with what to do when the
+// server no longer accepts it.
+func (a *app) deviceRefusal(what string, r *apiResult, d device) error {
+	err := explainRefusal(what, r)
+	if r.status != http.StatusUnauthorized {
+		return err
+	}
+	return a.signInAgain(exitCodeOf(err), err.Error(), "If this computer's clock is right:", d, "--local")
+}
+
+// signInAgain is an error that removing the device and signing in again fixes.
+func (a *app) signInAgain(code int, reason, lead string, d device, logoutFlags ...string) error {
+	logout := append([]string{"logout"}, logoutFlags...)
+	logout = append(logout, deviceArgs("", d)[1:]...)
+	l := (&layout{}).line(reason).gap()
+	if lead != "" {
+		l.say("%s", lead).gap()
+	}
+	l.say("1. Remove this device's key from this computer:").alone(a.command(logout...))
+	l.say("2. Sign in again:").alone(a.command(deviceArgs("login", d)...))
+	return &exitError{code: code, msg: l.String()}
 }

@@ -84,7 +84,7 @@ af-ssh-helper update
 
 `--check` は、新しいリリースがあるかどうかを表示します。`update` は、新しいリリースをダウンロードし、署名、サイズ、チェックサムを、ヘルパーに組み込まれた鍵で確認してから、プログラムを置き換えます。Windows では、古いファイルを `.old` に名前変更し、次の起動時に削除します。接続中には更新しません。
 
-Agent Fleet が新しいヘルパーを把握しているときは、ほかのコマンドが `af-ssh-helper <version> is available (this is <version>); run: af-ssh-helper update` と知らせます。これは案内であり、このために動かなくなることはありません。デプロイメント管理者は、最低バージョンを設定することもできます。通常はセキュリティ修正のときや古いプロトコルをやめるときだけで、事前に告知されます。最低バージョンより古いヘルパーは `this helper (…) is older than the server accepts` で拒否されるため、`update` で直します。
+Agent Fleet が新しいヘルパーを把握しているときは、ほかのコマンドが `af-ssh-helper <version> is available (this is <version>). To update:` と `update` のコマンドで知らせます。これは案内であり、このために動かなくなることはありません。デプロイメント管理者は、最低バージョンを設定することもできます。通常はセキュリティ修正のときや古いプロトコルをやめるときだけで、事前に告知されます。最低バージョンより古いヘルパーは `this helper (…) is older than the server accepts` で拒否されるため、`update` で直します。
 
 ソースからビルドしたヘルパーにはリリース鍵がなく、自分では更新できません。リリース版をインストールしてください。
 

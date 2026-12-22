@@ -93,7 +93,7 @@ Control Plane の任意の設定が 2 つあります。どちらも `1.4.0` の
 
 | 設定 | 動作 |
 |---|---|
-| `AF_SSH_HELPER_LATEST` | **案内だけです。** Agent Fleet はヘルパーへのすべての応答に付け、ヘルパーは 1 行の案内（`af-ssh-helper <version> is available (this is <version>); run: af-ssh-helper update`）を、コマンドの実行時に表示します。正常に動いている接続では表示しません。拒否にはなりません。 |
+| `AF_SSH_HELPER_LATEST` | **案内だけです。** Agent Fleet はヘルパーへのすべての応答に付け、ヘルパーは案内（`af-ssh-helper <version> is available (this is <version>). To update:` と `update` のコマンド）を、コマンドの実行時に表示します。正常に動いている接続では表示しません。拒否にはなりません。 |
 | `AF_SSH_HELPER_MIN` | このバージョンより古いヘルパーは、ほかの処理より先に `426 helper_too_old` で拒否されます（ヘルパーはメンバーに `update` を実行するよう伝えます）。サインインページには、「af-ssh-helper is too old」と表示されます。 |
 
 `AF_SSH_HELPER_MIN` は未設定のままにしてください。未設定なら何も拒否されず、それが通常の状態です。古いヘルパーに脆弱性があるとき、または古いワイヤ形式をやめるときだけ上げます。その場合も、メンバーに告知してから、`af-ssh-helper update` が使える状態で行ってください。これは更新を促す手段で、セキュリティの境界ではありません。クライアントは、どんなバージョンでも名乗れるからです。上げると、更新していないメンバーはすべて接続できなくなります。

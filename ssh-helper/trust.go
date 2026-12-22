@@ -55,23 +55,25 @@ func (a *app) fetchHostKey(ctx context.Context, d device, key ed25519.PrivateKey
 			return hostKeyAnswer{}, errHostKeyInterrupted
 		}
 		if err != nil && unverified && ctx.Err() != nil {
-			return hostKeyAnswer{}, hostKeyNotReady(d.Origin)
+			return hostKeyAnswer{}, a.hostKeyNotReady(d)
 		}
 		if retryAfter == 0 {
 			return ans, err
 		}
 		unverified = true
 		if waited+retryAfter > a.hostKeyBudget() {
-			return hostKeyAnswer{}, hostKeyNotReady(d.Origin)
+			return hostKeyAnswer{}, a.hostKeyNotReady(d)
 		}
 		if waited == 0 {
+			// One line, never wrapped: `config` without --write can reach here, and its stdout is
+			// the block the member appends to a file.
 			fmt.Fprintf(a.stdout, "The Workspace is still starting and its host key is being checked; waiting up to %d seconds.\n", int(a.hostKeyBudget()/time.Second))
 		}
 		if err := a.pause(ctx, retryAfter); err != nil {
 			if errors.Is(parent.Err(), context.Canceled) {
 				return hostKeyAnswer{}, errHostKeyInterrupted
 			}
-			return hostKeyAnswer{}, hostKeyNotReady(d.Origin)
+			return hostKeyAnswer{}, a.hostKeyNotReady(d)
 		}
 		waited += retryAfter
 	}
@@ -83,8 +85,9 @@ var errHostKeyInterrupted = failf(exitFailed, "interrupted while asking for the 
 
 // hostKeyNotReady is what ends the wait: the same explanation as while waiting, and the code for
 // "not ready".
-func hostKeyNotReady(origin string) error {
-	return failf(exitNotReady, "the Workspace is still starting and its host key is being checked; wait a little, then run: af-ssh-helper trust %s", origin)
+func (a *app) hostKeyNotReady(d device) error {
+	return a.failThen(exitNotReady, "the Workspace is still starting and its host key is being checked.",
+		"Wait a little, then run:", deviceArgs("trust", d)...)
 }
 
 func (a *app) hostKeyBudget() time.Duration {
@@ -172,7 +175,7 @@ func (a *app) fetchHostKeyOnce(ctx context.Context, d device, key ed25519.Privat
 		return hostKeyAnswer{}, retryAfterOf(res.header), nil
 	}
 	if res.status != http.StatusOK {
-		return hostKeyAnswer{}, 0, explainRefusal("trust", res)
+		return hostKeyAnswer{}, 0, a.deviceRefusal("trust", res, d)
 	}
 	var w struct {
 		State        string `json:"state"`
@@ -344,7 +347,8 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 				return lerr
 			}
 		}
-		return failf(exitRefused, "the Workspace has never started, so there is no host key to pin; start it once from the Console, then run: af-ssh-helper trust %s%s", origin, a.selectorFor(d))
+		return a.failThen(exitRefused, "the Workspace has never started, so there is no host key to pin.",
+			"To pin it, start it once from the Console, then run:", deviceArgs("trust", d)...)
 	}
 	if err != nil {
 		return err
@@ -370,7 +374,8 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 		return err
 	}
 	if !snap.same(now) {
-		return failf(exitFailed, "the helper's files changed while the host key was being asked for; nothing was written. Run trust again")
+		return a.failThen(exitFailed, "the helper's files changed while the host key was being asked for; nothing was written.",
+			"Run trust again:", deviceArgs("trust", d)...)
 	}
 	if ans.label != nil && d.Membership == "" {
 		if err := a.labelLegacyLocked(c.v, *ans.label, snap.epoch); err != nil {
@@ -402,7 +407,11 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 	if cur := a.store.inspectOrigin(origin); true {
 		for _, v := range cur.views {
 			if v.slot.dir == sd.dir && v.state == stDevice && !v.usable {
-				fmt.Fprintf(a.stdout, "Note: this device is still not used: %s\n", v.problem)
+				note := (&layout{}).line("Note: this device is still not used: " + v.problem)
+				if v.fix != nil {
+					note.gap().say("To fix it, run:").alone(a.command(v.fix...))
+				}
+				note.show(a.stdout)
 			}
 		}
 	}
@@ -422,7 +431,8 @@ func (a *app) writeLabelAfterAsk(v *view, d device, sd slotDir, origin string, s
 		return err
 	}
 	if !snap.same(now) {
-		return failf(exitFailed, "the helper's files changed while the host key was being asked for; nothing was written. Run trust again")
+		return a.failThen(exitFailed, "the helper's files changed while the host key was being asked for; nothing was written.",
+			"Run trust again:", deviceArgs("trust", d)...)
 	}
 	if d.Membership == "" {
 		return a.labelLegacyLocked(v, l, snap.epoch)
@@ -468,9 +478,9 @@ func (a *app) trustWrite(c *candidate, d device, snap trustSnap, ans hostKeyAnsw
 			if err := a.store.setOwnerLocked(d.Alias, me, "", nil); err != nil {
 				return err
 			}
-			fmt.Fprintln(a.stdout, "The pinned key equals the Workspace's: recorded this device as its owner.")
+			(&layout{}).say("The pinned key equals the Workspace's: recorded this device as its owner.").show(a.stdout)
 		}
-		fmt.Fprintf(a.stdout, "Already pinned: %s. Nothing to do.\n", ans.fingerprint)
+		(&layout{}).line("OK  Already pinned. Nothing to do.").detail("Fingerprint: %s", ans.fingerprint).show(a.stdout)
 	case pinNew:
 		var err error
 		if needOwner {
@@ -479,12 +489,14 @@ func (a *app) trustWrite(c *candidate, d device, snap trustSnap, ans hostKeyAnsw
 			err = a.store.pinLocked(d.Alias, ans.key, nil)
 		}
 		if err != nil {
-			return pinFailure(err)
+			return a.pinFailure(err, d)
 		}
-		fmt.Fprintf(a.stdout, "Pinned the Workspace's host key: %s\n", ans.fingerprint)
+		(&layout{}).line("OK  Pinned the Workspace's host key").detail("Fingerprint: %s", ans.fingerprint).show(a.stdout)
 	case pinConflict:
 		fmt.Fprintf(a.stdout, "A different host key is already pinned.\n  pinned:  %s\n  offered: %s\n", fingerprintOfLine(snap.pin), ans.fingerprint)
-		return failf(exitRefused, "not changed. If you know the Workspace's key was rotated, check the fingerprints above and run: af-ssh-helper trust %s%s --replace %s", d.Origin, a.selectorFor(d), ans.fingerprint)
+		return a.failThen(exitRefused, "not changed: a different host key is already pinned.",
+			"Only if you know the Workspace's key was rotated, check the fingerprints above, then run:",
+			deviceArgs("trust", d, "--replace", ans.fingerprint)...)
 	case pinReplace:
 		fmt.Fprintf(a.stdout, "  pinned:  %s\n  offered: %s\n", fingerprintOfLine(snap.pin), ans.fingerprint)
 		if replaceFP != ans.fingerprint {
@@ -501,17 +513,18 @@ func (a *app) trustWrite(c *candidate, d device, snap trustSnap, ans hostKeyAnsw
 			err = a.store.pinLocked(d.Alias, ans.key, &snap.pin)
 		}
 		if err != nil {
-			return pinFailure(err)
+			return a.pinFailure(err, d)
 		}
-		fmt.Fprintln(a.stdout, "Replaced the pinned host key.")
+		fmt.Fprintln(a.stdout, "OK  Replaced the pinned host key.")
 	}
 	return nil
 }
 
-func pinFailure(err error) error {
+// pinFailure never suggests --replace: the pin is not the one the member was shown.
+func (a *app) pinFailure(err error, d device) error {
 	switch {
 	case errors.Is(err, errAlreadyPinned), errors.Is(err, errPinChanged):
-		return failf(exitRefused, "%v; nothing was changed. Run trust again to see the current state", err)
+		return a.failThen(exitRefused, err.Error()+"; nothing was changed.", "To see the current state, run:", deviceArgs("trust", d)...)
 	}
 	return err
 }

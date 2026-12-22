@@ -148,7 +148,7 @@ func (s *store) rewriteKey(d device) error {
 		return err
 	}
 	if !isCanonicalPKCS8(data, priv) {
-		return errors.New("the key file holds more than the key (text around it, another block, or data inside the block); remove the extra content or run: af-ssh-helper logout --local, then login again")
+		return errors.New("the key file holds more than the key (text around it, another block, or data inside the block); remove the extra content, or sign out with logout --local and sign in again")
 	}
 	if fingerprintOf(sshKeyBlob("ssh-ed25519", priv.Public().(ed25519.PublicKey))) != d.Fingerprint {
 		return errors.New("the private key does not match the registered device")

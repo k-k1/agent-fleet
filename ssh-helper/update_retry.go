@@ -70,11 +70,11 @@ func (e *netFailure) what() string {
 	return "the connection to the release host failed"
 }
 
-// Error is the first line a member reads: what happened, how often it was tried, and that trying
-// again usually helps. The second line keeps the transport error for whoever has to diagnose it,
+// Error is the first line a member reads: what happened and how often it was tried (updateFailed
+// adds that trying again usually helps). The second line keeps the transport error for whoever has to diagnose it,
 // with the addresses taken out.
 func (e *netFailure) Error() string {
-	msg := fmt.Sprintf("%s (%d attempts); running update again usually works", e.what(), max(e.attempts, 1))
+	msg := fmt.Sprintf("%s (%d attempts)", e.what(), max(e.attempts, 1))
 	if e.cause != nil {
 		msg += "\n  details: " + plainCause(e.cause)
 	}

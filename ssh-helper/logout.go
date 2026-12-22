@@ -82,7 +82,8 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 	}
 	origin := c.origin()
 	if origin == "" {
-		return failf(exitUsage, "the address of this key cannot be told from its folder (%s); name it: af-ssh-helper logout <address> --fingerprint %s", c.v.slot.dir, c.fp())
+		return a.failThen(exitUsage, "the address of this key cannot be told from its folder ("+visible(c.v.slot.dir)+").",
+			"Name it:", "logout", "<address>", "--fingerprint", c.fp())
 	}
 	sd := c.v.slot
 	// The locks are held from reading the device to deleting it: a login or a second logout cannot
@@ -100,7 +101,7 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 	// Whatever was chosen, a fingerprint that shows in two slots of the address is not removed on
 	// the helper's guess which one is meant.
 	if dup := a.sameFingerprintElsewhere(cur); dup != "" {
-		return failf(exitFailed, "the fingerprint %s is also in %s; nothing is removed automatically. Remove the one you mean by its folder", c.fp(), dup)
+		return failf(exitFailed, "the fingerprint %s is also in %s; nothing is removed automatically. Remove the one you mean by its folder", visible(c.fp()), visible(dup))
 	}
 	d := v.rec
 	switch {
@@ -108,11 +109,16 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 		if err := a.store.removeOwned(sd.dir); err != nil {
 			return err
 		}
-		fmt.Fprintf(a.stdout, "Deleted a key with no record for %s from this machine (%s).\n", origin, v.keyFP)
+		done := (&layout{}).line("OK  Deleted a key with no record from this machine")
+		done.detail("Server: %s", origin).detail("Key:    %s", v.keyFP).show(a.stdout)
 		return nil
 	case v.recErr != nil:
 		if !local {
-			return failf(exitNotReady, "%v; run logout --local to remove it", v.recErr)
+			err := failf(exitNotReady, "%v", v.recErr)
+			if sel := cur.selector(true); sel != nil {
+				return a.then(err, "To remove it from this computer:", append(append([]string{"logout"}, sel...), "--local")...)
+			}
+			return err
 		}
 		d = device{Origin: origin}
 	}
@@ -120,17 +126,23 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 		if err := a.store.removeOwned(sd.dir); err != nil {
 			return err
 		}
-		fmt.Fprintf(a.stdout, "Deleted the device key for %s from this machine. The server was not asked: the device stays valid until it is revoked in the Console.\n", origin)
+		done := (&layout{}).line("OK  Deleted the device key from this machine").detail("Server: %s", origin)
+		done.gap().say("The server was not asked: the device stays valid until it is revoked in the Console.").show(a.stdout)
 		return nil
 	}
 	if err := a.revoke(ctx, d); err != nil {
-		fmt.Fprintf(a.stdout, "Could not confirm the revocation: %s\n%s\nThe key is still on this machine. To delete it anyway: af-ssh-helper logout %s --local\n", err, unconfirmedHint, cur.cmdArgs())
+		l := (&layout{}).line("Could not confirm the revocation: " + err.Error()).gap()
+		l.say("%s", unconfirmedHint).say("The key is still on this machine.")
+		if sel := cur.selector(true); sel != nil {
+			l.say("To delete it anyway:").alone(a.command(append(append([]string{"logout"}, sel...), "--local")...))
+		}
+		l.show(a.stdout)
 		return failf(exitCodeOf(err), "logout not confirmed")
 	}
 	if err := a.store.removeOwned(sd.dir); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.stdout, "Signed out: the server revoked this device and its key was deleted. The pinned host key was kept.\n")
+	(&layout{}).line("OK  Signed out").say("The server revoked this device and its key was deleted. The pinned host key was kept.").show(a.stdout)
 	return nil
 }
 
@@ -178,7 +190,7 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) != 0 {
-		return failf(exitUsage, "usage: af-ssh-helper uninstall [--keep-known-hosts]")
+		return a.usageError("uninstall [--keep-known-hosts]")
 	}
 	// store.lock is held for the whole run. The epoch is replaced before anything is removed, so a
 	// login that is waiting in a browser fails closed when it comes back; if that cannot be done,
@@ -253,8 +265,10 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 				if err := a.revoke(ctx, v.rec); err == nil {
 					fmt.Fprintf(a.stdout, "Revoked the device for %s.\n", who)
 				} else {
-					unconfirmed = append(unconfirmed, who+" "+v.rec.Fingerprint)
-					fmt.Fprintf(a.stdout, "Could not confirm the revocation for %s: %s\n", who, err)
+					unconfirmed = append(unconfirmed, who+" "+visible(v.rec.Fingerprint))
+					// The reason alone: what it may suggest to run is being removed.
+					reason, _, _ := strings.Cut(err.Error(), "\n")
+					fmt.Fprintf(a.stdout, "Could not confirm the revocation for %s: %s\n", who, reason)
 				}
 			}
 		}
@@ -274,10 +288,15 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		}
 	}
 	if len(unconfirmed) > 0 {
-		fmt.Fprintf(a.stdout, "%s Revoke it in the Console: %s\n", unconfirmedHint, strings.Join(unconfirmed, ", "))
+		l := (&layout{}).say("%s Revoke it in the Console:", unconfirmedHint)
+		for _, who := range unconfirmed {
+			l.detail("%s", who)
+		}
+		l.show(a.stdout)
 	}
 	if len(busy) > 0 {
-		return failf(exitFailed, "uninstall stopped: a login or logout is running for %s; finish it and run uninstall again", strings.Join(busy, ", "))
+		return a.failThen(exitFailed, "uninstall stopped: a login or logout is running for "+strings.Join(busy, ", ")+".",
+			"Finish it, then run uninstall again:", a.args...)
 	}
 	_ = os.Remove(dirJoin(a.store.root, "origins"))
 	if !keepKnown {
@@ -305,9 +324,9 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		}
 	}
 	_ = os.Remove(a.store.root) // only when empty: a kept known_hosts keeps its folder
-	fmt.Fprintln(a.stdout, "Removed the helper's keys and settings.")
+	fmt.Fprintln(a.stdout, "OK  Removed the helper's keys and settings.")
 	if a.goos == "windows" {
-		fmt.Fprintf(a.stdout, "Windows cannot delete a running program. Delete it yourself: %s\n", a.exe)
+		(&layout{}).say("Windows cannot delete a running program. Delete this file yourself:").alone(visible(a.exe)).show(a.stdout)
 		return nil
 	}
 	if a.exe != "" {
@@ -315,14 +334,14 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		// back; the lock file stays, as every lock file does.
 		release, err := lockPath(updateLockPath(a.exe), 5*time.Second, true)
 		if err != nil {
-			fmt.Fprintf(a.stdout, "Could not delete %s: an update is running (%v)\n", a.exe, err)
+			fmt.Fprintf(a.stdout, "Could not delete %s: an update is running (%v)\n", visible(a.exe), err)
 			return nil
 		}
 		defer release()
 		if err := os.Remove(a.exe); err != nil {
-			fmt.Fprintf(a.stdout, "Could not delete %s: %v\n", a.exe, err)
+			fmt.Fprintf(a.stdout, "Could not delete %s: %v\n", visible(a.exe), err)
 		} else {
-			fmt.Fprintf(a.stdout, "Deleted %s.\n", a.exe)
+			fmt.Fprintf(a.stdout, "Deleted %s.\n", visible(a.exe))
 		}
 	}
 	return nil

@@ -483,7 +483,8 @@ type view struct {
 	meta    *slotMeta
 	keyFP   string // fingerprint computed from the key file, "" when it cannot be read
 	usable  bool
-	problem string // why a device is not used, and what to run
+	problem string   // why a device is not used, on one line
+	fix     []string // the arguments of the command that fixes problem; nil when there is none
 }
 
 // originSet is everything the helper knows about one address.
@@ -591,8 +592,13 @@ func (s *store) inspectSlot(sd slotDir, claim *originClaim, claimErr error, owne
 		switch {
 		case claim != nil:
 			v.state, v.problem = stQuarantined, "a device without a label next to a claim for another device (made by an older helper); log out of it"
+			v.fix = []string{"logout", rec.Origin, "--fingerprint", rec.Fingerprint}
+			if v.keyFP != "" {
+				v.fix[3] = v.keyFP
+			}
 		case hasOwner:
-			v.problem = "this device has no label but its alias has an owner; run: af-ssh-helper trust " + rec.Origin
+			v.problem = "this device has no label but its alias has an owner"
+			v.fix = []string{"trust", rec.Origin}
 		default:
 			v.usable = true // a legacy device, used as 0.1.x used it
 		}
@@ -600,10 +606,16 @@ func (s *store) inspectSlot(sd slotDir, claim *originClaim, claimErr error, owne
 		switch {
 		case claim != nil && claim.PrimaryMembership != rec.Membership:
 			v.state, v.problem = stQuarantined, "this device is not the one the address's claim names; log out of it"
+			v.fix = []string{"logout", rec.Origin, "--fingerprint", rec.Fingerprint}
+			if v.keyFP != "" {
+				v.fix[3] = v.keyFP
+			}
 		case claim == nil:
-			v.problem = "the address has no claim for this device yet; run: af-ssh-helper trust " + rec.Origin + " --tenant " + rec.Slot
+			v.problem = "the address has no claim for this device yet"
+			v.fix = []string{"trust", rec.Origin, "--tenant", rec.Slot}
 		case !ownerNames():
-			v.problem = "the alias has no owner line for this device; run: af-ssh-helper trust " + rec.Origin + " --tenant " + rec.Slot
+			v.problem = "the alias has no owner line for this device"
+			v.fix = []string{"trust", rec.Origin, "--tenant", rec.Slot}
 		default:
 			v.usable = true
 		}
@@ -612,8 +624,10 @@ func (s *store) inspectSlot(sd slotDir, claim *originClaim, claimErr error, owne
 		case v.problem != "":
 		case v.meta == nil || v.meta.Origin != rec.Origin || v.meta.Membership != rec.Membership || v.meta.Slug != rec.Slot:
 			v.problem = "the tenant folder does not name this device (slot.json); log out of it and sign in again"
+			v.fix = []string{"logout", rec.Origin, "--tenant", rec.Slot}
 		case !ownerNames():
-			v.problem = "the alias has no owner line for this device; run: af-ssh-helper trust " + rec.Origin + " --tenant " + rec.Slot
+			v.problem = "the alias has no owner line for this device"
+			v.fix = []string{"trust", rec.Origin, "--tenant", rec.Slot}
 		default:
 			v.usable = true
 		}

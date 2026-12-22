@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 )
 
 // needTool skips locally and fails in CI (which sets AF_REQUIRE_INSTALLER_TESTS), so a
@@ -122,12 +123,15 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 	}
 	// Off the PATH the member can go on in this very shell: the line to put the directory on the
 	// PATH for it, and a next step that names the file in full.
-	for _, want := range []string{"For this shell only:", `export PATH='` + r.dir + `':"$PATH"`, `Next: '` + r.dir + `/af-ssh-helper' login <URL of your Agent Fleet>`} {
+	for _, want := range []string{
+		"For this shell only:\n\n  export PATH='" + r.dir + `':"$PATH"` + "\n\n",
+		"\nNext: sign in this computer\n\n  '" + r.dir + "/af-ssh-helper' login <URL of your Agent Fleet>\n\n",
+	} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("output lacks %q:\n%s", want, r.out)
 		}
 	}
-	if strings.Contains(r.out, "Next: af-ssh-helper login") {
+	if strings.Contains(r.out, "  af-ssh-helper login") {
 		t.Errorf("the next step does not work off the PATH:\n%s", r.out)
 	}
 	if es, _ := os.ReadDir(r.dir); len(es) != 1 {
@@ -150,7 +154,7 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 	if strings.Contains(r2.out, "is not on your PATH") {
 		t.Error("PATH hint printed although the directory is on PATH")
 	}
-	if !strings.Contains(r2.out, "Next: af-ssh-helper login <URL of your Agent Fleet>") || strings.Contains(r2.out, `" login`) {
+	if !strings.Contains(r2.out, "\nNext: sign in this computer\n\n  af-ssh-helper login <URL of your Agent Fleet>\n\n") || strings.Contains(r2.out, `" login`) {
 		t.Errorf("the plain next step is gone although the directory is on PATH:\n%s", r2.out)
 	}
 }
@@ -591,23 +595,20 @@ func TestInstallShRequiresAStrictVersionAnswer(t *testing.T) {
 // which a command substitution in the quoting would silently drop.
 func TestInstallShPathLinesSurviveAHostileDirectoryName(t *testing.T) {
 	for name, leaf := range map[string]string{
-		"syntax":  "a b 'q' \"d\" $HOME $(touch pwned) `touch pwned2` back\\slash",
-		"newline": "ends in a newline\n",
+		"syntax": "a b 'q' \"d\" $HOME $(touch pwned) `touch pwned2` back\\slash",
+		// Japanese, an ideographic space and typographic quotes are ordinary names.
+		"unicode": "\u30e6\u30fc\u30b6\u30fc\u3000\u592a\u90ce \u2019x\u201c\u201d",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			dir := filepath.Join(t.TempDir(), leaf, "bin")
-			if name == "newline" {
-				dir = filepath.Join(t.TempDir(), "bin\n")
-			}
 			r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
 			if r.err != nil {
 				t.Fatalf("install failed: %v\n%s", r.err, r.out)
 			}
-			// A name can hold a newline, so the lines are cut out by their markers.
 			_, rest, ok := strings.Cut(r.out, "  export PATH=")
 			export, _, ok2 := strings.Cut(rest, ":\"$PATH\"")
-			_, nextRest, ok3 := strings.Cut(r.out, "Next: ")
+			_, nextRest, ok3 := strings.Cut(r.out, "Next: sign in this computer\n\n  ")
 			next, _, ok4 := strings.Cut(nextRest, " login <URL of your Agent Fleet>")
 			if !ok || !ok2 || !ok3 || !ok4 {
 				t.Fatalf("no export line or Next line:\n%s", r.out)
@@ -634,4 +635,154 @@ func TestInstallShPathLinesSurviveAHostileDirectoryName(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A folder name that would not stay on one line, or would change what is read, gets no command to
+// paste: the reason instead. The install itself is done all the same.
+func TestInstallShPrintsNoCommandForAFolderThatCannotBePasted(t *testing.T) {
+	for name, leaf := range map[string]string{
+		"newline":          "a\nrm -rf ~\nb",
+		"trailing newline": "ends in a newline\n",
+		"escape":           "a\x1b[31mb",
+		"c1 control":       "a\u009bb",
+		"direction mark":   "a\u202eb",
+		"line separator":   "a\u2028b",
+		"arabic mark":      "a\u061cb",
+		"word joiner":      "a\u2060b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := filepath.Join(t.TempDir(), leaf)
+			r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
+			if r.err != nil {
+				t.Fatalf("install failed: %v\n%s", r.err, r.out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "af-ssh-helper")); err != nil {
+				t.Fatalf("not installed: %v", err)
+			}
+			checkNoCommandShown(t, r.out)
+		})
+	}
+}
+
+func checkNoCommandShown(t *testing.T, out string) {
+	t.Helper()
+	if !strings.Contains(out, "No command is shown: the folder name holds a character that cannot be pasted.") {
+		t.Errorf("no reason:\n%q", out)
+	}
+	for _, c := range []string{"\x1b", "\u009b", "\u061c", "\u202e", "\u2028", "\u2060", "\U000e0001"} {
+		if strings.Contains(out, c) {
+			t.Errorf("%q reaches the terminal:\n%q", c, out)
+		}
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.TrimSpace(l) == "rm -rf ~" || strings.HasPrefix(l, "  export ") || strings.HasPrefix(l, "  '") ||
+			strings.HasPrefix(l, "  & '") || strings.HasPrefix(l, "  $env:") || strings.HasPrefix(l, "  [Environment]") {
+			t.Errorf("a line to paste, or a line made by the name: %q\n%q", l, out)
+		}
+	}
+}
+
+// The other install's path is shown as well, and it is the PATH's, not this run's.
+func TestInstallShShowsAnotherInstallsPathOnOneLine(t *testing.T) {
+	f := newFixture(t)
+	older, dir := filepath.Join(t.TempDir(), "old\x1b[31m\nrm -rf ~\n"), filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(older, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(older, "af-ssh-helper"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "PATH="+older+":"+dir+":"+os.Getenv("PATH"))
+	if r.err != nil {
+		t.Fatalf("install failed: %v\n%s", r.err, r.out)
+	}
+	if strings.ContainsRune(r.out, 0x1b) || strings.Contains(r.out, "\nrm -rf ~\n") {
+		t.Errorf("the other path is shown as it is:\n%q", r.out)
+	}
+	if !strings.Contains(r.out, "\n  '"+dir+"/af-ssh-helper' login <URL of your Agent Fleet>\n") {
+		t.Errorf("the command for this install is gone:\n%q", r.out)
+	}
+}
+
+// An older install earlier on the PATH would run for the bare name, although the new folder is on
+// the PATH too.
+func TestInstallShNamesTheFileWhenAnotherComesFirstOnThePath(t *testing.T) {
+	f := newFixture(t)
+	older, dir := t.TempDir(), filepath.Join(t.TempDir(), "bin")
+	if err := os.WriteFile(filepath.Join(older, "af-ssh-helper"), []byte("#!/bin/sh\necho 'af-ssh-helper 1.0.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "PATH="+older+":"+dir+":"+os.Getenv("PATH"))
+	if r.err != nil {
+		t.Fatalf("install failed: %v\n%s", r.err, r.out)
+	}
+	for _, want := range []string{
+		"\nAnother af-ssh-helper comes first on your PATH: " + older + "/af-ssh-helper\n",
+		"\nNext: sign in this computer\n\n  '" + dir + "/af-ssh-helper' login <URL of your Agent Fleet>\n\n",
+	} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.out)
+		}
+	}
+	if strings.Contains(r.out, "  af-ssh-helper login") {
+		t.Errorf("the next step would run the older install:\n%s", r.out)
+	}
+}
+
+// unshowableRunes is every control, format and line or paragraph separator character. NUL is left
+// out: no file name or argument can hold it.
+func unshowableRunes() []rune {
+	var out []rune
+	for _, t := range []*unicode.RangeTable{unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp} {
+		for _, r := range t.R16 {
+			for c := rune(r.Lo); c <= rune(r.Hi); c += rune(r.Stride) {
+				if c != 0 {
+					out = append(out, c)
+				}
+			}
+		}
+		for _, r := range t.R32 {
+			for c := rune(r.Lo); c <= rune(r.Hi); c += rune(r.Stride) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// install.sh lists those characters by their bytes; a slip in the list shows here.
+func TestInstallShRefusesEveryControlAndFormatCharacter(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "install", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(src), "\npasteable() {\n")
+	body, _, ok2 := strings.Cut(rest, "\n}\n")
+	if !ok || !ok2 {
+		t.Fatal("pasteable was not found in install.sh")
+	}
+	script := "pasteable() {\n" + body + "\n}\n" + `want=$1; shift
+i=0
+for s; do
+  i=$((i + 1))
+  if pasteable "$s"; then got=pass; else got=refuse; fi
+  [ "$got" = "$want" ] || echo "argument $i: $got"
+done
+echo "done $i"`
+	check := func(want string, args []string) {
+		t.Helper()
+		out, err := exec.Command("sh", append([]string{"-c", script, "sh", want}, args...)...).CombinedOutput()
+		if err != nil || string(out) != fmt.Sprintf("done %d\n", len(args)) {
+			t.Errorf("want %s for all %d: %v\n%s", want, len(args), err, out)
+		}
+	}
+	var refused []string
+	for _, r := range unshowableRunes() {
+		refused = append(refused, "a"+string(r)+"b")
+	}
+	check("refuse", refused)
+	// Neighbours of the listed ranges and ordinary names.
+	check("pass", []string{"a b 'q'", "\u00a0", "\u00ac", "\u00ae", "\u061b", "\u061d", "\u2027", "\u202f", "\u205f", "\u3000", "\u2019",
+		"\u30e6\u30fc\u30b6\u30fc", "\uff01", "\U0001f600", "\U0001d172", "\U0001d17b"})
 }

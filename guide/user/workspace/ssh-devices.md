@@ -84,7 +84,7 @@ af-ssh-helper update
 
 `--check` says whether a newer release exists. `update` downloads it, checks its signature, size and checksum against the key built into your helper, and replaces the program. On Windows the old file is renamed to `.old` and removed at the next start. It never updates while a connection runs.
 
-Other commands tell you when Agent Fleet knows a newer helper: `af-ssh-helper <version> is available (this is <version>); run: af-ssh-helper update`. That is a hint and nothing stops working because of it. The deployment administrator can also set a minimum helper version, which is normally done only for a security fix or when an old protocol is dropped, and is announced first. A helper below it is refused with `this helper (…) is older than the server accepts`, and `update` fixes that.
+Other commands tell you when Agent Fleet knows a newer helper: `af-ssh-helper <version> is available (this is <version>). To update:`, followed by the `update` command. That is a hint and nothing stops working because of it. The deployment administrator can also set a minimum helper version, which is normally done only for a security fix or when an old protocol is dropped, and is announced first. A helper below it is refused with `this helper (…) is older than the server accepts`, and `update` fixes that.
 
 A helper built from source has no release key and cannot update itself. Install a released build instead.
 

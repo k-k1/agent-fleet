@@ -76,7 +76,9 @@ func TestConnectReportsRevocationDuringAStreamAndOnReconnect(t *testing.T) {
 	}
 	f.mu.Unlock()
 
-	want := "af-ssh-helper: this device was revoked. Run af-ssh-helper logout --local " + f.origin + ", then af-ssh-helper login " + f.origin + "\n"
+	want := "af-ssh-helper: this device was revoked.\n\n" +
+		"1. Remove this device's key from this computer:\n\n  af-ssh-helper logout --local " + f.origin + "\n\n" +
+		"2. Sign in again:\n\n  af-ssh-helper login " + f.origin + "\n\n"
 	for _, phase := range []string{"open stream", "reconnect"} {
 		out.Reset()
 		errOut.Reset()

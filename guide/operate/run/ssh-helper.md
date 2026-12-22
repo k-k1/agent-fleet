@@ -86,7 +86,7 @@ Two optional settings of the Control Plane. Both are semantic versions such as `
 
 | Setting | Effect |
 |---|---|
-| `AF_SSH_HELPER_LATEST` | **Advisory only.** Agent Fleet sends it on every answer to a helper, and the helper prints a one-line hint (`af-ssh-helper <version> is available (this is <version>); run: af-ssh-helper update`) from its commands, never from a connection that works. It is never a refusal. |
+| `AF_SSH_HELPER_LATEST` | **Advisory only.** Agent Fleet sends it on every answer to a helper, and the helper prints a hint (`af-ssh-helper <version> is available (this is <version>). To update:` and the `update` command) from its commands, never from a connection that works. It is never a refusal. |
 | `AF_SSH_HELPER_MIN` | A helper below this version is refused before anything else happens, with `426 helper_too_old` (the helper tells the member to run `update`). On the sign-in page the member sees "af-ssh-helper is too old". |
 
 Leave `AF_SSH_HELPER_MIN` unset. Nothing is refused then, which is the normal state. Raise it only for a vulnerability in older helpers, or when an old wire format is dropped, and only after announcing it to members and with `af-ssh-helper update` working for them. It is a way to make members update, not a security boundary: a client can report any version. Raising it cuts off every member who has not updated.
