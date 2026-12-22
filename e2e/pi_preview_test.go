@@ -5,14 +5,21 @@ package e2e
 import (
 	"encoding/json"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestPiPreviewRejectsLaunchWithoutCredentials(t *testing.T) {
-	base := startFleet(t, "e2e-pi-credentials",
-		"WS_ENV=AF_PI_GEMINI_PREVIEW=1,AF_PI_OPENAI_API_PREVIEW=1,AF_PI_CHATGPT_PREVIEW=1")
+	const user = "e2e-pi-credentials"
+	const metaDir = "/home/dev/pi-e2e-sessions"
+	const workspace = "af-ws-" + user
+	base := startFleet(t, user,
+		"WS_ENV=AF_PI_GEMINI_PREVIEW=1,AF_PI_OPENAI_API_PREVIEW=1,AF_PI_CHATGPT_PREVIEW=1,AF_SESSIONS_DIR="+metaDir)
+	if output, err := exec.CommandContext(t.Context(), "docker", "exec", workspace, "mkdir", "-p", metaDir).CombinedOutput(); err != nil {
+		t.Fatalf("prepare the session metadata directory: %v: %s", err, output)
+	}
 	for _, tc := range []struct {
 		route, model, setupMessage string
 		staticCatalog              bool
@@ -54,6 +61,13 @@ func TestPiPreviewRejectsLaunchWithoutCredentials(t *testing.T) {
 			if sessions, ok := list["sessions"].([]any); !ok || len(sessions) != 0 {
 				t.Fatalf("refused Pi launch left a session: %v", list)
 			}
+			// Read the isolated Agent's metadata directly so the check also
+			// sees archived sessions and cannot pass against the CP mirror.
+			output, err := exec.CommandContext(t.Context(), "docker", "exec", workspace,
+				"find", metaDir, "-maxdepth", "1", "-name", "*.json", "-print").CombinedOutput()
+			if err != nil || len(output) != 0 {
+				t.Fatalf("expected an empty session metadata directory: %v: %s", err, output)
+			}
 		})
 	}
 	if t.Failed() {
@@ -61,7 +75,10 @@ func TestPiPreviewRejectsLaunchWithoutCredentials(t *testing.T) {
 	}
 
 	seriesURL := base + "/api/usage/series?include=session"
-	getJSON(t, seriesURL+"&fold=force")
+	forced := getJSON(t, seriesURL+"&fold=force")
+	if forced["folding"] != true {
+		t.Fatalf("expected usage folding to start: %v", forced)
+	}
 	waitFor(t, 10*time.Second, "no session usage after the refused Pi launch", func() (bool, string) {
 		code, body := tryGet(seriesURL)
 		type usageTotals struct{ Calls, Spend, In, Out int }
