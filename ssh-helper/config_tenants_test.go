@@ -143,3 +143,28 @@ func TestProxyCommandParserReadsWhatTheHelperWrites(t *testing.T) {
 		}
 	}
 }
+
+// A block from helper 0.1.x names no tenant, and means the address's first tenant by the claim. Writing
+// that same tenant's block over it is not a replacement of one target by another, so nothing warns;
+// the rewrite itself still happens, because the new block carries the tenant.
+func TestConfigDoesNotWarnWhenAnOldBlockMeansTheSameDevice(t *testing.T) {
+	f, a, _, _ := twoTenants(t)
+	cfg, _ := a.sshConfigPath()
+	old, _ := sshBlock("af-workspace", f.origin, a.exe, a.store.knownHostsPath(), "/k", "alias", "linux")
+	if err := os.MkdirAll(cfg[:strings.LastIndex(cfg, "/")], 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.out().Reset()
+	if rc := a.runArgs("config", f.origin, "--tenant", "team-a", "--write", "--yes"); rc != 0 {
+		t.Fatalf("rc=%d stderr=%s", rc, a.stderr)
+	}
+	if strings.Contains(a.out().String(), "Warning") {
+		t.Fatalf("the same device warned:\n%s", a.out())
+	}
+	if got := readFile(t, cfg); got == old || !strings.Contains(got, "--tenant 'team-a'") {
+		t.Fatalf("the block was not rewritten:\n%s", got)
+	}
+}

@@ -299,3 +299,27 @@ func filesNamed(t *testing.T, root, base string) []string {
 
 // errs returns the stderr buffer of a test app.
 func (a *app) errs() *bytes.Buffer { return a.stderr.(*bytes.Buffer) }
+
+// The answer names a tenant this computer has no device for, but not the one --tenant asked for:
+// no other check catches it, so the device must be revoked rather than stored under that name.
+func TestLoginRevokesTheNewDeviceWhenTheAnswerIsForAThirdTenant(t *testing.T) {
+	f, a := tenantServer(t, "team-a", "team-b", "team-c")
+	loginAs(t, a, f, "")
+	f.mu.Lock()
+	f.defaultTenant = "team-c"
+	f.mu.Unlock()
+	a.openBrowser = func(page string) error {
+		u, _ := url.Parse(page)
+		q := u.Query()
+		q.Del("tenant_slug")
+		u.RawQuery = q.Encode()
+		return browserApproves(t, f, u.String(), nil)
+	}
+	revoked := revokedCount(f)
+	if rc := a.runArgs("login", f.origin, "--tenant", "team-b"); rc == 0 || !strings.Contains(a.errs().String(), "not team-b") {
+		t.Fatalf("rc=%d stderr=%s", rc, a.errs())
+	}
+	if revokedCount(f) != revoked+1 || len(setOf(a, f.origin).devices()) != 1 {
+		t.Fatalf("revoked %d->%d, devices %d", revoked, revokedCount(f), len(setOf(a, f.origin).devices()))
+	}
+}
