@@ -5,6 +5,7 @@ package pi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -40,7 +41,8 @@ func TestPiRPCContract(t *testing.T) {
 	defer cancel()
 
 	systems := make(chan string, 32)
-	var runTool atomic.Bool
+	userMessages := make(chan string, 1)
+	var runTool, capturedTool atomic.Bool
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
@@ -57,8 +59,16 @@ func TestPiRPCContract(t *testing.T) {
 			http.Error(w, "invalid fixture request", http.StatusBadRequest)
 			return
 		}
+		captureSystem := !runTool.Load() || !capturedTool.Swap(true)
 		for _, message := range payload.Messages {
-			if message.Role == "system" {
+			if message.Role == "user" && !runTool.Load() {
+				select {
+				case userMessages <- string(message.Content):
+				default:
+					t.Error("too many user messages")
+				}
+			}
+			if message.Role == "system" && captureSystem {
 				var system string
 				if err := json.Unmarshal(message.Content, &system); err != nil {
 					t.Error(err)
@@ -90,6 +100,12 @@ func TestPiRPCContract(t *testing.T) {
 	const firstMemberMarker = "first-member-contract-marker"
 	const nextMemberMarker = "updated-member-contract-marker"
 	instructionFixture(t, fleetMarker)
+	topics := t.TempDir()
+	t.Setenv("AF_WORKSPACE_NOTES_DIR", topics)
+	const skillBody = "fixture-native-skill-body"
+	if err := os.WriteFile(filepath.Join(topics, "probe.md"), []byte("---\nname: af-probe\ndescription: Fixture topic\n---\n"+skillBody+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	writePiInstructions(t, firstMemberMarker)
 	checkSystem := func(want []string, absent ...string) {
 		t.Helper()
@@ -122,7 +138,26 @@ func TestPiRPCContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	home, dir := t.TempDir(), t.TempDir()
+	home, dir := os.Getenv("HOME"), t.TempDir()
+	for _, root := range []string{
+		filepath.Join(home, ".agents", "skills", "member-skill"),
+		filepath.Join(home, ".agents", "skills", ".hidden-skill"),
+		filepath.Join(home, ".agents", "skills", "node_modules"),
+		filepath.Join(home, ".agents", "skills", "ignored-skill"),
+		filepath.Join(home, ".pi", "agent", "skills", "ambient-skill"),
+		filepath.Join(dir, ".pi", "skills", "project-skill"),
+	} {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\nname: " + filepath.Base(root) + "\ndescription: Fixture topic\n---\n"
+		if err := os.WriteFile(filepath.Join(root, "SKILL.md"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".agents", "skills", ".gitignore"), []byte("ignored-skill/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	start := func(resume *conversation) (*piRuntime, <-chan string) {
 		t.Helper()
 		events := make(chan string, 32)
@@ -201,8 +236,31 @@ func TestPiRPCContract(t *testing.T) {
 	if child.modelWindow != 12000 {
 		t.Fatalf("get_state model window = %d, want 12000", child.modelWindow)
 	}
-	prompt(child.rpc, "first turn")
+	var available struct {
+		Commands []struct{ Name, Source string }
+	}
+	if err := child.rpc.call(ctx, rpcCommand{Type: "get_commands"}, &available); err != nil {
+		t.Fatal(err)
+	}
+	skills := make(map[string]bool)
+	for _, row := range available.Commands {
+		if row.Source == "skill" {
+			skills[row.Name] = true
+		}
+	}
+	if len(skills) != 2 || !skills["skill:af-probe"] || !skills["skill:member-skill"] {
+		t.Fatalf("Pi loaded unexpected skills: %v", skills)
+	}
+	prompt(child.rpc, "/skill:af-probe fixture-arguments")
 	readUntil(events, "agent_settled")
+	select {
+	case msg := <-userMessages:
+		if !strings.Contains(msg, skillBody) || !strings.Contains(msg, "fixture-arguments") {
+			t.Fatal("Pi did not expand the native skill and its arguments")
+		}
+	case <-ctx.Done():
+		t.Fatal("provider did not receive the selected skill")
+	}
 	checkSystem([]string{fleetMarker, firstMemberMarker}, "<!-- agent-fleet:memory-guide -->")
 	first := stats(child.rpc)
 	if first.SessionID == "" || first.SessionFile == "" || first.Tokens.Total != 15 {
@@ -214,6 +272,26 @@ func TestPiRPCContract(t *testing.T) {
 	native, err := os.ReadFile(first.SessionFile)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var original, expanded, savedPrompt string
+	if scanErr := scanSession(bytes.NewReader(native), func(_ int, row sessionUsageLine) error {
+		if row.Type == "custom" && row.CustomType == "af-skill-input" {
+			var receipt struct{ Original, Expanded string }
+			if err := json.Unmarshal(row.Data, &receipt); err != nil {
+				return err
+			}
+			original, expanded = receipt.Original, receipt.Expanded
+		}
+		if row.Type == "message" && row.Message.Role == "user" {
+			savedPrompt, _ = readContent(row.Message.Content)
+		}
+		return nil
+	}, nil); scanErr != nil {
+		t.Fatal(scanErr)
+	}
+	if original != fmt.Sprintf("%x", sha256.Sum256([]byte("/skill:af-probe fixture-arguments"))) ||
+		expanded != fmt.Sprintf("%x", sha256.Sum256([]byte(savedPrompt))) || !strings.Contains(savedPrompt, skillBody) {
+		t.Fatal("Pi did not persist a receipt for the actual expanded user input")
 	}
 	usage, err := readSessionUsage(bytes.NewReader(native))
 	if err != nil || len(usage) != 1 || usage[0].Tokens != (sessionTokens{Input: 12, Output: 3, Total: 15}) {

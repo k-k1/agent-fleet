@@ -27,7 +27,7 @@ Agent Fleet provides 13 session kinds. Eleven run agents. lcpp, muse and Pi use 
 | Copy the conversation into a new session | ✓ | ✓ | ✓ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
 | Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
 | Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ | ✓ | —¹³ | — | — | — |
-| Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | — | — | — |
+| Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | ✓ | — | — |
 | Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | — | — |
 | Handoff to another session | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | — |
 | Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |

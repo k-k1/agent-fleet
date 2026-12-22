@@ -42,6 +42,9 @@ const (
 // "commands" (<dir>/**/*.md); sources are "project", "user" or "cli".
 type SkillsLayout struct {
 	Native SkillsNative
+	// SkillCommands supplies the kind's own inventory instead of a filesystem scan.
+	// An empty name requests launch candidates without starting a session.
+	SkillCommands func(name string) []AdvertisedCommand
 	// Invoke is the composer's invocation prefix for a native entry ("/" or "$").
 	Invoke string
 	// Project are the repository's roots, relative to each project directory, in the CLI's
@@ -58,6 +61,8 @@ type SkillsLayout struct {
 	// Shared is the kind's user root that other kinds' sessions are offered as foreign entries;
 	// nil when it holds nothing worth offering.
 	Shared *SharedSkillRoot
+	// NativeOnly omits entries that rely on the model opening a foreign skill file.
+	NativeOnly bool
 	// FenceToCWD: the kind reads files only below the session's CWD (lcpp's harness), so a
 	// foreign entry outside it is dropped and no other kind's user root is offered.
 	FenceToCWD bool

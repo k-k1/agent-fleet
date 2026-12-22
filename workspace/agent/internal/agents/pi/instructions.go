@@ -14,8 +14,12 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
 
+func instructionsDir() string {
+	return filepath.Join(paths.AgentStateDir(), "pi-instructions")
+}
+
 func instructionsPath() string {
-	return filepath.Join(paths.AgentStateDir(), "pi-instructions", "AGENTS.md")
+	return filepath.Join(instructionsDir(), "AGENTS.md")
 }
 
 func instructionDocument(body string) string {

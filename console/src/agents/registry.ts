@@ -657,7 +657,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
     planCycleKey: "",
     planEnterCmd: "",
     defaultModeLabel: "",
-    skillTrigger: "",
+    skillTrigger: "/skill:",
     tuiMemoryCost: "",
     caps: caps({
       liveModels: true,
@@ -665,6 +665,8 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
       chat: true,
       model: true,
       transcript: true,
+      slashSkills: true,
+      slashSkillsManaged: true,
       canRemoveStoppedQueue: true,
       runsInDir: true,
       launchableFromRepo: true,

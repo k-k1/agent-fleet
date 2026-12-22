@@ -60,11 +60,13 @@ func (p *sessionParent) UnmarshalJSON(data []byte) error {
 }
 
 type sessionUsageLine struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id"`
-	Parent    sessionParent   `json:"parentId"`
-	Version   json.RawMessage `json:"version"`
-	Timestamp string          `json:"timestamp"`
+	Type       string          `json:"type"`
+	ID         string          `json:"id"`
+	Parent     sessionParent   `json:"parentId"`
+	Version    json.RawMessage `json:"version"`
+	Timestamp  string          `json:"timestamp"`
+	CustomType string          `json:"customType"`
+	Data       json.RawMessage `json:"data"`
 	sessionUsageFields
 	Message struct {
 		Role       string          `json:"role"`

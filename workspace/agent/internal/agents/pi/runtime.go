@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -60,6 +61,7 @@ type piRuntime struct {
 	waitErr      error // Published by closing done after reaping.
 	contextGauge *contextGauge
 	modelWindow  int
+	skills       []agents.AdvertisedCommand
 
 	stopOnce sync.Once
 	stopErr  error
@@ -140,12 +142,12 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 	}
 	var readyCommands []string
 	if config.ManagedInstructions {
-		path, err := installInstructions(agentDir, memoryTool)
+		path, err := installManagedResources(agentDir, memoryTool)
 		if err != nil {
 			if removeAgentDir != nil {
 				removeAgentDir()
 			}
-			return nil, fmt.Errorf("install Pi instructions: %w", err)
+			return nil, fmt.Errorf("install Pi instructions and skills: %w", err)
 		}
 		args = append(args, "-e", path)
 		readyCommands = append(readyCommands, instructionsReadyCommand)
@@ -223,7 +225,7 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 
 func (c *piRuntime) checkExtensions(ctx context.Context, names []string) error {
 	var reply struct {
-		Commands []struct{ Name, Source string }
+		Commands []struct{ Name, Source, Description string }
 	}
 	if err := c.rpc.call(ctx, rpcCommand{Type: "get_commands"}, &reply); err != nil {
 		return err
@@ -232,6 +234,9 @@ func (c *piRuntime) checkExtensions(ctx context.Context, names []string) error {
 	for _, command := range reply.Commands {
 		if command.Source == "extension" {
 			loaded[command.Name] = true
+		}
+		if name, ok := strings.CutPrefix(command.Name, "skill:"); command.Source == "skill" && ok && name != "" {
+			c.skills = append(c.skills, agents.AdvertisedCommand{Name: name, Description: command.Description})
 		}
 	}
 	for _, name := range names {

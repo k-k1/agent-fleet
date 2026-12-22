@@ -568,6 +568,83 @@ func TestPiNativeHistoryConfirmsALostReply(t *testing.T) {
 	}
 }
 
+func TestPiExpandedSkillReceiptReconcilesOnlyCommittedInput(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt string
+		received     bool
+	}{
+		{"expanded", "/skill:fixture lose reply", true},
+		{"receipt only", "/skill:fixture receipt only", false},
+		{"different expansion", "/skill:fixture different expansion", false},
+		{"original after receipt", "/skill:fixture raw echo", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, m := managedPiFixture(t)
+			h, err := d.Resume(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Send(agents.TurnInput{Prompt: tc.prompt}); err != nil {
+				t.Fatal(err)
+			}
+			waitForPiTurn(t, h, agents.TurnUnknown)
+			th := h.(*threadHandle)
+			th.mu.Lock()
+			th.q.Accept(agents.TurnInput{Prompt: "following durable input"})
+			th.mu.Unlock()
+			dropHandle(m.Name)
+			resumed, err := d.Resume(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.received {
+				waitForPiTurn(t, resumed, agents.TurnCompleted)
+			}
+			history, _ := (agentImpl{}).Transcript(m)
+			if tc.received {
+				if len(history.Turns) != 4 || history.Turns[2].Text != "following durable input" || len(history.QueuedItems) != 0 {
+					t.Fatalf("durable queue did not proceed after the expanded skill: %+v", history)
+				}
+			} else {
+				states := make(map[string]agents.EntryState)
+				for _, item := range history.QueuedItems {
+					states[item.Text] = item.State
+				}
+				if len(states) != 2 || states[tc.prompt] != agents.EntryUnconfirmed || states["following durable input"] != agents.EntryQueued {
+					t.Fatalf("uncertain skill did not keep the queue blocked: %+v", history.QueuedItems)
+				}
+			}
+		})
+	}
+}
+
+func TestPiLoadedSkillsFollowTheChildLifetime(t *testing.T) {
+	d, m := managedPiFixture(t)
+	snapshot := filepath.Join(m.CWD(), "fixture-skills")
+	if err := os.WriteFile(snapshot, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Resume(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(snapshot, []byte("second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := loadedSkills(m.Name); !ok || len(got) != 1 || got[0].Name != "first" {
+		t.Fatalf("live skill list = %v, %v", got, ok)
+	}
+	dropHandle(m.Name)
+	if _, ok := loadedSkills(m.Name); ok {
+		t.Fatal("stopped Pi still reported a live skill list")
+	}
+	if _, err := d.Resume(m); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := loadedSkills(m.Name); !ok || len(got) != 1 || got[0].Name != "second" {
+		t.Fatalf("restarted skill list = %v, %v", got, ok)
+	}
+}
+
 func TestPiRejectsRotatedKeyAndKeepsPendingInput(t *testing.T) {
 	for _, trigger := range []string{"send", "dequeue"} {
 		t.Run(trigger, func(t *testing.T) {
@@ -934,6 +1011,7 @@ func TestManagedPiRejectsEveryApprovalReplyAfterAPIKeyReplacement(t *testing.T) 
 }
 
 const piDriverFixture = `#!/usr/bin/python3
+import hashlib
 import json
 import os
 import sys
@@ -994,6 +1072,10 @@ for line in sys.stdin:
             extension = Path(args[i + 1])
             assert extension.is_file()
             commands.append({"name": extension.stem + "-ready", "source": "extension"})
+        fixture_skills = Path("fixture-skills")
+        if fixture_skills.is_file():
+            commands.extend({"name": "skill:" + name, "source": "skill", "description": "Fixture skill"}
+                            for name in fixture_skills.read_text().splitlines())
         reply["data"] = {"commands": commands}
         emit(reply)
     elif typ == "extension_ui_response":
@@ -1018,9 +1100,21 @@ for line in sys.stdin:
         with session_path.open("a") as out:
             if count == 0:
                 print(json.dumps({"type": "session", "id": session_id}), file=out)
-            print(json.dumps({"type": "message", "id": f"user-{count}", "message": {"role": "user", "content": req["message"]}}), file=out)
+            prompt = req["message"]
+            if prompt.startswith("/skill:fixture "):
+                expanded = "<skill>fixture skill body</skill>\n\n" + prompt.split(" ", 1)[1]
+                data = {"original": hashlib.sha256(prompt.encode()).hexdigest(),
+                        "expanded": hashlib.sha256(expanded.encode()).hexdigest()}
+                print(json.dumps({"type": "custom", "id": f"receipt-{count}", "customType": "af-skill-input", "data": data}), file=out)
+                if prompt.endswith("receipt only"):
+                    sys.exit(0)
+                if prompt.endswith("different expansion"):
+                    expanded += " changed"
+                if not prompt.endswith("raw echo"):
+                    prompt = expanded
+            print(json.dumps({"type": "message", "id": f"user-{count}", "message": {"role": "user", "content": prompt}}), file=out)
             print(json.dumps({"type": "message", "id": f"assistant-{count}", "message": {"role": "assistant", "content": [{"type": "text", "text": "fixture reply"}], "provider": provider, "model": model, "usage": {"input": 12, "output": 3, "cost": {"total": 0.01}}}}), file=out)
-        if req["message"] == "record then lose reply":
+        if req["message"] == "record then lose reply" or req["message"].startswith("/skill:fixture "):
             sys.exit(0)
         reply["data"] = {"disposition": "started"}
         emit(reply)

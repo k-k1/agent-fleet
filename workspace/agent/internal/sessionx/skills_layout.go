@@ -51,6 +51,13 @@ func layoutNativeSkills(l agents.SkillsLayout, dir, cwd, live string) (skills []
 	skills = []sessionSkill{}
 	switch l.Native {
 	case agents.SkillsScan:
+		if l.SkillCommands != nil {
+			skills = advertisedEntries(l.SkillCommands(live), l.Invoke)
+			for i := range skills {
+				skills[i].Type = "skill"
+			}
+			return skills, l.NativeConvs
+		}
 		skills = scanLayout(l, cwd, dir)
 		if l.Bundled {
 			skills = appendBundledSkills(skills, claudeBundledSkills())
