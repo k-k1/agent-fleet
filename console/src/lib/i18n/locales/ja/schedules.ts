@@ -178,6 +178,7 @@ export const schedules = {
   "sched.teams_days": "終了までの日数",
   "sched.teams_most": "今後 1 週間で最大 {posts} 件（実行 {runs} 回）",
   "sched.teams_for_hours": "1 回の実行で投稿できる時間は {hours} 時間",
+  "sched.teams_for_minutes": "1 回の実行で投稿できる時間は {minutes} 分",
   "sched.teams_unread": "このスケジュールの Teams 投稿の許可を読み取れませんでした。許可が残っている可能性があります。",
   "sched.teams_retry": "もう一度読み込む",
   "sched.teams_until": "{at} まで",

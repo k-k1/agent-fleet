@@ -145,6 +145,9 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
     });
 
   const most = (perRun: number) => tr("sched.teams_most", { posts: String(perRun * info.runsPerWeek), runs: String(info.runsPerWeek) });
+  // The form gives whole hours; the route takes any second, and none of them may be rounded away.
+  const mayPostFor = (seconds: number) =>
+    seconds % 3600 === 0 ? tr("sched.teams_for_hours", { hours: String(seconds / 3600) }) : tr("sched.teams_for_minutes", { minutes: String(Math.ceil(seconds / 60)) });
   const where = (team: string, channel: string, root: string) => tr(root ? "sched.teams_where_thread" : "sched.teams_where_channel", { team, channel });
   const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
   const givable = info.unavailable === "";
@@ -157,7 +160,7 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
         <div className="sched-teams-current">
           <div>{where(p.team, p.channel, p.rootId)}</div>
           <div className="ui-field-hint">
-            {tr("sched.teams_as", { account: p.account })} · {most(p.postsPerRun)} · {tr("sched.teams_for_hours", { hours: String(Math.round(p.runSeconds / 360) / 10) })} · {tr("sched.teams_until", { at: fmtDateTime(p.endsAt, DATETIME_FULL) })}
+            {tr("sched.teams_as", { account: p.account })} · {most(p.postsPerRun)} · {mayPostFor(p.runSeconds)} · {tr("sched.teams_until", { at: fmtDateTime(p.endsAt, DATETIME_FULL) })}
           </div>
           {p.expired ? (
             <div className="ui-field-hint" data-invalid>{tr("sched.teams_expired")}</div>

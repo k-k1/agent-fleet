@@ -180,6 +180,7 @@ export const schedules: Record<keyof typeof jaSchedules, string> = {
   "sched.teams_days": "Days until it ends",
   "sched.teams_most": "At most {posts} posts in the coming week ({runs} runs)",
   "sched.teams_for_hours": "A run may post for {hours} h",
+  "sched.teams_for_minutes": "A run may post for {minutes} min",
   "sched.teams_unread": "Could not read whether this schedule may post to Teams. It may still be allowed.",
   "sched.teams_retry": "Try again",
   "sched.teams_until": "until {at}",

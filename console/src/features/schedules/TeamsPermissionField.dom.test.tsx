@@ -79,6 +79,12 @@ describe("TeamsPermissionField", () => {
     expect(host.textContent).toContain(t("sched.teams_for_hours", { hours: "6" }));
   });
 
+  it("shows a time that is not whole hours in minutes, never less than it is", async () => {
+    vi.mocked(api.teamsPermission).mockResolvedValue({ ...given, permission: { ...given.permission, run_seconds: 61 } });
+    await render();
+    expect(host.textContent).toContain(t("sched.teams_for_minutes", { minutes: "2" }));
+  });
+
   it("keeps a permission in reach after the schedule stopped starting new sessions", async () => {
     vi.mocked(api.teamsPermission).mockResolvedValue({ ...given, unavailable: "teams_schedule_unfit" });
     await render(false, { session_mode: "reuse" });
