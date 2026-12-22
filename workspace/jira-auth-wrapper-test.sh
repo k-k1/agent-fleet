@@ -20,6 +20,7 @@ cat >"$T/bin/workspace-agent" <<'STUB'
 #!/bin/sh
 set +x
 echo "$*" >>"$STUB_DIR/agent.calls"
+[ "$1" != jira-cred ] || tr '\0' ' ' <"/proc/$PPID/cmdline" >"$STUB_DIR/cred.parent.cmd" 2>/dev/null
 [ ! -f "$STUB_DIR/agent.hang" ] || exec sleep 60
 [ -z "${JIRA_API_TOKEN-}" ] || echo leaked >"$STUB_DIR/agent.leak"
 case "$1" in
@@ -130,7 +131,7 @@ run() {
   shift
   rm -f "$T/jira.seen" "$T/agent.calls" "$T/agent.leak" "$T/jira.count" "$T/jira.parent" "$T/stdin.seen" \
     "$T/desc.argv" "$T/desc.stdin" "$T/comment.argv" "$T/comment.stdin" "$T/comment.parent" \
-    "$T/attach.argv" "$T/attach.stdin" "$T/attach.parent"
+    "$T/attach.argv" "$T/attach.stdin" "$T/attach.parent" "$T/jira.parent.cmd" "$T/cred.parent.cmd"
   "${RUN_PRE[@]}" env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" \
     TMPDIR="$T/tmp" AF_JIRA_RETRY_WAIT=0 BASH_ENV="$T/unhurried.sh" "${envs[@]}" bash "$WRAPPER" "$@" >"$T/out" 2>"$T/err" <"${RUN_IN:-/dev/null}"
   rc=$?
@@ -140,6 +141,9 @@ expect() { # expect <label> <var> <want>
   local got
   got="$(seen "$2")"
   [ "$got" = "$3" ] || fail "$1: $2 = '$got', want '$3'"
+}
+bound() { # bound <cred|jira> <seconds>: the limit the last such stub was started under
+  grep -Eq "^timeout -k [0-9.]+ $2 " "$T/$1.parent.cmd" 2>/dev/null
 }
 no_leak() { # no_leak <label> <secret>: not in argv, not in any file under HOME, not in output
   if grep -q "^ARG=.*$2" "$T/jira.seen" 2>/dev/null; then fail "$1: secret in argv"; fi
@@ -1338,6 +1342,7 @@ for cmdline in "issue create -s x -b y" "issue edit K-1 -s x" "issue move K-1 Do
   errl | grep -q '^jira: jira did not answer within 2 s; the .* - check Jira before running it again$' || fail "write timeout [$cmdline]: stderr '$(cat "$T/err")'"
   [ "$(errl | wc -l)" = 1 ] || fail "write timeout [$cmdline]: more than one line on stderr"
   [ "$(cat "$T/jira.parent")" = timeout ] || fail "write [$cmdline]: not run under timeout"
+  bound jira 2 && bound cred 30 || fail "write [$cmdline]: hanging jira or answering jira-cred under the wrong limit"
   kill -0 "$(cat "$T/jira.pid")" 2>/dev/null && fail "write timeout [$cmdline]: jira left running"
   no_leak "write timeout [$cmdline]" fake-oauth-tok
 done
@@ -1354,6 +1359,7 @@ rm -f "$T/comment.hang"
 reset; oauth; echo 60 >"$T/plan.1.deaf"
 run AF_JIRA_TIMEOUT=2 AF_JIRA_KILL_GRACE=1 -- issue create -s x
 [ "$rc" = 124 ] && grep -q 'did not answer within 2 s' "$T/err" || fail "write kill grace: rc=$rc err='$(cat "$T/err")'"
+bound jira 2 || fail "write kill grace: a jira that ignores TERM was given more time: '$(cat "$T/jira.parent.cmd")'"
 # A write that answers in time passes its output and status through untouched.
 reset; oauth
 plan 1 3 "partial
@@ -1470,8 +1476,9 @@ run AF_JIRA_TIMEOUT=0.5 JIRA_API_TOKEN=own -- issue move K-1 Done
 # A helper of the Agent that never answers must not hang every command: jira runs as if there
 # were no connection (or, for comment edit, the call is cut off).
 reset; oauth; touch "$T/agent.hang"
-run AF_JIRA_TIMEOUT=0.5 -- issue list
+run AF_JIRA_TIMEOUT=2 -- issue list
 [ "$rc" = 0 ] && [ -f "$T/jira.seen" ] && expect "stuck helper" TOKEN '<unset>' || fail "stuck jira-cred: rc=$rc"
+bound cred 2 && bound jira 30 || fail "stuck jira-cred: wrong limits: '$(cat "$T/cred.parent.cmd" "$T/jira.parent.cmd")'"
 reset; oauth; touch "$T/agent.hang"
 run AF_JIRA_TIMEOUT=0.5 -- issue comment edit K-1 10001 -b x
 [ "$rc" = 124 ] || fail "stuck jira-comment: rc=$rc"
@@ -1504,6 +1511,7 @@ for cmdline in "issue list" "issue view K-1" "me"; do
   run AF_JIRA_TIMEOUT=2 -- $cmdline
   [ "$rc" = 0 ] && [ "$(count)" = 2 ] && [ "$(cat "$T/out")" = GOOD ] && [ -z "$(cat "$T/err")" ] || fail "read timeout [$cmdline]: rc=$rc attempts=$(count) out='$(cat "$T/out")' err='$(cat "$T/err")'"
   [ "$(cat "$T/jira.parent")" = timeout ] || fail "read [$cmdline]: not run under timeout"
+  bound jira 30 && bound cred 30 || fail "read [$cmdline]: an answering stub was not given 30 s: '$(cat "$T/jira.parent.cmd" "$T/cred.parent.cmd")'"
   no_leak "read timeout [$cmdline]" fake-oauth-tok
 done
 [ -z "$(ls -A "$T/tmp")" ] || fail "read timeout left files behind: $(ls -A "$T/tmp")"
@@ -1512,6 +1520,7 @@ reset; oauth
 for i in 1 2 3; do echo 60 >"$T/plan.$i.hang"; done
 run AF_JIRA_TIMEOUT=2 -- issue view K-1
 [ "$rc" = 124 ] && [ "$(count)" = 3 ] || fail "read timeouts: rc=$rc attempts=$(count), want 124 and 3"
+bound jira 2 || fail "read timeouts: a hanging jira was given more time: '$(cat "$T/jira.parent.cmd")'"
 grep -q 'no answer within 2 s' "$T/err" && grep -q 'giving up after 3 attempts' "$T/err" || fail "read timeouts: stderr '$(cat "$T/err")'"
 [ -z "$(ls -A "$T/tmp")" ] || fail "read timeouts left files behind"
 no_leak "read timeouts" fake-oauth-tok
@@ -1536,9 +1545,10 @@ if command -v script >/dev/null 2>&1; then
   echo 60 >"$T/plan.1.hang"
   plan 2 0 "GOOD
 " ""
-  rm -f "$T/jira.count"
+  rm -f "$T/jira.count" "$T/jira.parent.cmd"
   script -qec "env -i PATH='$T/bin:/usr/bin:/bin' HOME='$T/home' STUB_DIR='$T' AF_JIRA_REAL='$T/bin/jira-real' TMPDIR='$T/tmp' AF_JIRA_TIMEOUT=2 AF_JIRA_RETRY_WAIT=0 BASH_ENV='$T/unhurried.sh' bash '$WRAPPER' issue list 2>&1 | cat" /dev/null >"$T/out" 2>&1 </dev/null
   [ "$(count)" = 2 ] && grep -q GOOD "$T/out" || fail "tty stdin only: read not bounded (attempts=$(count))"
+  bound jira 30 || fail "tty stdin only: the answering attempt was not given 30 s: '$(cat "$T/jira.parent.cmd")'"
 fi
 
 # 20. After a timed-out `issue create` the wrapper asks the Agent for candidate issues (project and
@@ -1593,13 +1603,14 @@ printf 'AB-5 x\n' >"$T/find.out"; echo 2 >"$T/find.delay"
 run AF_JIRA_TIMEOUT=0.5 -- issue create -p AB -s slow
 [ "$rc" = 124 ] && grep -q 'possible matches: AB-5' "$T/err" || fail "find: lookup cut by AF_JIRA_TIMEOUT: '$(cat "$T/err")'"
 # A signal during the lookup ends the run with 130 and leaves nothing behind.
-reset; find_reset; oauth; echo 60 >"$T/plan.1.hang"; touch "$T/find.hang"; rm -f "$T/jira.count"
+reset; find_reset; oauth; echo 60 >"$T/plan.1.hang"; touch "$T/find.hang"; rm -f "$T/jira.count" "$T/cred.parent.cmd"
 ( env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" AF_JIRA_TIMEOUT=0.5 BASH_ENV="$T/unhurried.sh" \
     bash "$WRAPPER" issue create -p AB -s sig >"$T/out" 2>"$T/err" </dev/null & p=$!
   # The stub writes find.argv when the helper starts: the lookup is in flight from then on.
-  for _ in $(seq 1 150); do [ -f "$T/find.argv" ] && break; sleep 0.1; done
+  for _ in $(seq 1 400); do [ -f "$T/find.argv" ] && break; sleep 0.1; done
   kill -TERM "$p"; wait "$p"; echo $? >"$T/sig.rc" )
 [ "$(cat "$T/sig.rc")" = 130 ] || fail "find: signal during lookup, rc=$(cat "$T/sig.rc")"
+bound cred 30 || fail "find: signal case: jira-cred was not given 30 s"
 # Nothing found: the "may still appear" line.
 reset; find_reset; oauth; echo 60 >"$T/plan.1.hang"
 run AF_JIRA_TIMEOUT=0.5 -- issue create -p AB -s none
@@ -1854,7 +1865,7 @@ RUN_IN="$T/tmp" run -- issue create -p AB -s sum
 exec 9<>"$T/fifo"
 for spec in "stdin|issue create -p AB -s sum" "fifo|issue create -p AB -s sum -T $T/fifo" "edit|issue edit AB-1 -s new"; do
   reset; desc_reset; oauth; created AB-1
-  RUN_IN="$T/fifo"; RUN_PRE=(timeout -k 1 5)
+  RUN_IN="$T/fifo"; RUN_PRE=(timeout -k 1 40) # beyond the 30 s a slow jira-cred may take
   # shellcheck disable=SC2086
   run AF_JIRA_TIMEOUT=0.5 -- ${spec#*|}
   RUN_PRE=() RUN_IN=
