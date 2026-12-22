@@ -1190,8 +1190,8 @@ type HookPlan struct {
 //     the line the cursor must stay at, so the turn returns with its result. Without the hold a poll
 //     that ends before the decision moves past the call and the later one starts at the result line;
 //   - no result where the cursor cannot stay (a stopped session, a backward page, a fork preview),
-//     with hook naming this call: the block with the hook's text and no verdict. Its QID is what lets
-//     a later result reach it, which a tool line has no way to do;
+//     the call still open in the same sense and named by hook: the block with the hook's text and no
+//     verdict. Its QID is what lets a later result reach it, which a tool line has no way to do;
 //   - no result otherwise (the same pages without the hook's text, a call the conversation went on
 //     past or a turn ended after): the ExitPlanMode tool line it used to be.
 //
@@ -1214,16 +1214,19 @@ func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHol
 		ended bool // a final response or a terminal error came after the call: its dialog is gone
 	}
 	var calls []*openCall
-	if canHold && hi == len(lines) {
-		seen := map[string]bool{}
-		for _, t := range turns {
-			for _, p := range t.Parts {
-				if a := answers[p.QID]; need(p) && a.plan == "" && a.Text == "" && !seen[p.QID] {
-					seen[p.QID] = true
-					calls = append(calls, &openCall{PlanCall: PlanCall{ID: p.QID}})
-				}
+	holdable := canHold && hi == len(lines)
+	seen := map[string]bool{}
+	for _, t := range turns {
+		for _, p := range t.Parts {
+			a := answers[p.QID]
+			if !need(p) || a.plan != "" || a.Text != "" || seen[p.QID] || !holdable && p.QID != hook.Call {
+				continue
 			}
+			seen[p.QID] = true
+			calls = append(calls, &openCall{PlanCall: PlanCall{ID: p.QID}})
 		}
+	}
+	if len(calls) > 0 {
 		// Each line is parsed once, however many calls are open.
 		for _, ln := range lines {
 			ended := turnEndedAt(ln)
@@ -1261,13 +1264,13 @@ func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHol
 				p.Answer = planAnswerHead(a.Text)
 			case a.Text != "":
 				p.Answer = planAnswerHead(a.Text)
-			case open(p.QID):
+			case holdable && open(p.QID):
 				withheld = true
 				if hold < 0 || t.Idx < hold {
 					hold = t.Idx
 				}
 				continue
-			case !canHold && p.QID == hook.Call && hook.Text != "":
+			case p.QID == hook.Call && hook.Text != "" && open(p.QID):
 				p.Plan = hook.Text
 			default:
 				p = bodilessPlanTrace(p.QID)
@@ -1589,10 +1592,7 @@ func parsePlanRecord(ln []byte) (planRecord, bool) {
 	if json.Unmarshal(ln, &ev) != nil || ev.IsSidechain || len(ev.Message.Content) == 0 {
 		return planRecord{}, false
 	}
-	var stamp string
-	_ = json.Unmarshal(ev.Timestamp, &stamp)
 	rec := planRecord{typ: ev.Type}
-	_, rec.before = transcriptTimeWindow(stamp)
 	// A prompt is what something typed into the composer could have written. A record claude writes
 	// itself (isMeta, a task notification) can land while the dialog is up and proves nothing: it
 	// neither closes the call nor stands for a prompt that could have replaced the hook's.
@@ -1600,7 +1600,17 @@ func parsePlanRecord(ln []byte) (planRecord, bool) {
 	if json.Unmarshal(ev.Message.Content, &rec.blocks) != nil {
 		rec.blocks = nil // a prompt's content is a plain string
 	}
+	// Only a prompt or a plan call reads the time, and most lines are neither.
+	if rec.prompt || slices.ContainsFunc(rec.blocks, rec.isPlanCall) {
+		var stamp string
+		_ = json.Unmarshal(ev.Timestamp, &stamp)
+		_, rec.before = transcriptTimeWindow(stamp)
+	}
 	return rec, true
+}
+
+func (r planRecord) isPlanCall(b planBlock) bool {
+	return r.typ == "assistant" && b.Type == "tool_use" && b.Name == "ExitPlanMode"
 }
 
 func (c *PlanCall) apply(rec planRecord) {
@@ -1610,7 +1620,7 @@ func (c *PlanCall) apply(rec planRecord) {
 	}
 	for _, b := range rec.blocks {
 		switch {
-		case rec.typ == "assistant" && b.Type == "tool_use" && b.Name == "ExitPlanMode":
+		case rec.isPlanCall(b):
 			c.Latest = b.ID
 			c.Closed = c.Closed || c.seen && b.ID != c.ID
 			c.seen = c.seen || b.ID == c.ID

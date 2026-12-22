@@ -165,9 +165,9 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	turns := claude.CollectTurnsHiding(lines, lo, hi, rewound)
-	// A page of older history: the client keeps its cursor where it was and never asks for these
-	// lines again.
-	backwardPage := r.URL.Query().Get("before") != ""
+	// A page of older history, or a fork's preview of its source: the client never asks for these
+	// lines again, so nothing can be held back from them for a later poll.
+	neverReread := forkPreview || r.URL.Query().Get("before") != ""
 	resolveUserFiles(turns)       // SendUserFile paths → browse-root-relative, per each turn's cwd
 	tagInjectedTurns(name, turns) // Source=operator/discord/… on injected user turns (docs/log/30 ②, docs/log/37 P2a)
 	mt := jsonlMtime(jpath)       // hoisted: also feeds the title-suggestion idle check below
@@ -202,11 +202,11 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// and holds the cursor short of its line until it has one.
 	// The hold needs a live session and a poll whose cursor is a line number the client comes back
 	// with: not a fork preview (its cursor is a sentinel) and not a backward page.
-	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi, alive && !forkPreview && !backwardPage, hookPlan)
+	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi, alive && !neverReread, hookPlan)
 	// The pending question/plan above is ALSO in the transcript already (ask-time tool_use),
 	// so the same card would render twice. Drop the duplicate and hold the cursor short of
 	// its line, so it comes back — decided — once it resolves.
-	turns, hold := hidePendingInteraction(turns, pending, hookPlan.Call, answers, backwardPage)
+	turns, hold := hidePendingInteraction(turns, pending, hookPlan.Call, answers, neverReread)
 	if planHold >= 0 && (hold < 0 || planHold < hold) {
 		hold = planHold
 	}
@@ -1024,9 +1024,9 @@ func latest(a, b time.Time) time.Time {
 // named call, that is already ANSWERED means the payload is stale (a hook missed its clear), and then
 // it's the ghost card that goes, never the history.
 //
-// Nothing is removed from a backward page: the client never asks for those lines again, so a part
-// stripped there is lost until a reload, while a duplicate far up the history is only a duplicate.
-func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, planCall string, answers map[string]claude.InteractionAnswer, backwardPage bool) ([]transcript.Turn, int) {
+// Nothing is removed from lines the client never asks for again (neverReread: a backward page, a
+// fork preview): a part stripped there is lost until a reload, while a duplicate is only a duplicate.
+func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, planCall string, answers map[string]claude.InteractionAnswer, neverReread bool) ([]transcript.Turn, int) {
 	hold := -1
 	if plan, _ := pending["pendingPlan"].(string); strings.TrimSpace(plan) != "" {
 		match := func(p transcript.Part) bool {
@@ -1039,7 +1039,7 @@ func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, pla
 		if _, answered := answers[planCall]; answered {
 			drop() // decided, wherever its line is
 		} else {
-			turns, hold, _ = hideDuplicatePart(turns, hold, answers, backwardPage, match, drop)
+			turns, hold, _ = hideDuplicatePart(turns, hold, answers, neverReread, match, drop)
 		}
 	}
 	if raw, _ := pending["pendingQuestions"].(json.RawMessage); len(raw) > 0 {
@@ -1048,7 +1048,7 @@ func hidePendingInteraction(turns []transcript.Turn, pending map[string]any, pla
 		var want []transcript.Question
 		if json.Unmarshal(raw, &want) == nil && len(want) > 0 {
 			var hidden bool
-			turns, hold, hidden = hideDuplicatePart(turns, hold, answers, backwardPage,
+			turns, hold, hidden = hideDuplicatePart(turns, hold, answers, neverReread,
 				func(p transcript.Part) bool {
 					return p.Kind == "question" && reflect.DeepEqual(p.Questions, want)
 				},

@@ -217,10 +217,16 @@ func TestSettleBodilessPlans(t *testing.T) {
 		}
 		// Nor does a record that outlived its dialog bring back a call the conversation went on past:
 		// a block here would be taken for the pending one and stripped.
-		closed := keep([]string{prompt, planResultCall, next})
-		turns, hold = SettleBodilessPlans(CollectTurnsHiding(closed, 0, 3, nil), closed, 3, true, hook)
-		if partsOf(turns, "plan") != 0 || partsOf(turns, "tool") != 1 || hold != -1 {
-			t.Errorf("turns = %+v, hold = %d, want the tool line", turns, hold)
+		// Held or not, and whether a later prompt or the turn's end closed it.
+		apiError := `{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: 529"}]}}`
+		for name, end := range map[string]string{"a later prompt": next, "an ended turn": apiError} {
+			for _, canHold := range []bool{true, false} {
+				closed := keep([]string{prompt, planResultCall, end})
+				turns, hold := SettleBodilessPlans(CollectTurnsHiding(closed, 0, 3, nil), closed, 3, canHold, hook)
+				if partsOf(turns, "plan") != 0 || partsOf(turns, "tool") != 1 || hold != -1 {
+					t.Errorf("%s, canHold=%v: turns = %+v, hold = %d, want the tool line", name, canHold, turns, hold)
+				}
+			}
 		}
 	})
 	t.Run("every open call is followed in the same read", func(t *testing.T) {

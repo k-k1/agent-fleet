@@ -296,4 +296,11 @@ func TestMessagesForkPreviewShowsTheToolLineOfAnOpenBodilessPlan(t *testing.T) {
 	if bodilessPartOf(turns, "plan") != nil || bodilessPartOf(turns, "tool") == nil || cursor != forkPreviewCursor {
 		t.Fatalf("turns = %+v, cursor = %d, want the tool line under the preview's cursor", turns, cursor)
 	}
+
+	// The preview is sent once: a card the pending record would double stays in it, or it is gone.
+	status.WritePendingPlanCall(f.sid, "# Hook", "p1")
+	turns, cursor = f.poll("")
+	if p := bodilessPartOf(turns, "plan"); p == nil || p["plan"] != "# Hook" || cursor != forkPreviewCursor {
+		t.Fatalf("turns = %+v, cursor = %d, want the card left in the preview", turns, cursor)
+	}
 }
