@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 787
+# count: 789
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -697,7 +697,9 @@ sshHelperTooOldWire.error string
 sshHelperTooOldWire.latest string,omitempty
 sshHelperTooOldWire.min string
 sshHostKeyWire.host_key string,omitempty
+sshHostKeyWire.membership_id string,omitempty
 sshHostKeyWire.state string
+sshHostKeyWire.tenant string,omitempty
 sshLogoutWire.revoked bool
 usageHourlyResponse.from string
 usageHourlyResponse.interval_secs number

@@ -23,18 +23,22 @@ import (
 
 const usage = `usage: af-ssh-helper <command>
 
-  login <origin>               sign in through the browser and register this device
-  connect <origin>             the OpenSSH ProxyCommand (not for typing)
-  trust [origin] [--replace]   pin the Workspace's host key
-  logout [origin] [--local]    revoke this device; --local deletes the key without the server
-  config [origin] [--name N] [--write [--yes]]
+  login <origin> [--tenant T]  sign in through the browser and register this device;
+                               --tenant adds a device for another tenant of the same address
+  connect <origin> [--tenant T --membership ID]
+                               the OpenSSH ProxyCommand (not for typing)
+  trust [origin] [--tenant T] [--replace FINGERPRINT]
+                               pin the Workspace's host key
+  logout [origin] [--tenant T] [--fingerprint FP] [--local]
+                               revoke a device; --local deletes the key without the server
+  config [origin] [--tenant T] [--name N] [--write [--yes]]
                                print or install the ~/.ssh/config block
   update [--check]             replace this binary with the newest release
   uninstall [--keep-known-hosts]
                                revoke every device and remove the helper's files
   version                      print the version
 
-origin is your Agent Fleet address, such as https://af.example.com
+origin is your Agent Fleet address, such as https://af.example.com; T is a tenant's short name
 `
 
 func main() {

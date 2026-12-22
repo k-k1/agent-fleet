@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -21,6 +23,11 @@ func (a *app) revoke(ctx context.Context, d device) error {
 	if err != nil {
 		return failf(exitNotReady, "the device key cannot be used: %v", err)
 	}
+	return a.revokeWithKey(ctx, d, key)
+}
+
+// revokeWithKey is revoke for a caller that holds the key already (the sign-in's own compensation).
+func (a *app) revokeWithKey(ctx context.Context, d device, key ed25519.PrivateKey) error {
 	res, err := a.signedCall(ctx, d, key, purposeLogout, http.MethodPost, "/ssh/logout")
 	if err != nil {
 		var old *tooOldError
@@ -55,11 +62,13 @@ func exitCodeOf(err error) int {
 
 const unconfirmedHint = "The device was NOT confirmed revoked. It stays valid until it is revoked in the Console (Devices)."
 
-// cmdLogout revokes this device on the server and only then deletes the key. When the server
-// cannot confirm, it says so and leaves the key; --local deletes it anyway.
+// cmdLogout revokes a device on the server and only then deletes its key. When the server cannot
+// confirm, it says so and leaves the key; --local deletes it anyway. A device that this machine
+// holds no usable label for, and a key with no record, are named with --fingerprint.
 func (a *app) cmdLogout(ctx context.Context, args []string) error {
 	var local bool
-	pos, err := parseFlags(args, map[string]*bool{"local": &local}, nil)
+	var tenant, fp string
+	pos, err := parseFlags(args, map[string]*bool{"local": &local}, map[string]*string{"tenant": &tenant, "fingerprint": &fp})
 	if err != nil {
 		return err
 	}
@@ -67,49 +76,97 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	origin, err := a.pickOrigin(arg)
+	c, err := a.pick(arg, pickOpts{tenant: tenant, fingerprint: fp, manage: true})
 	if err != nil {
 		return err
 	}
-	dir := a.store.originDir(origin)
-	if err := a.store.checkChain(dir); errors.Is(err, fs.ErrNotExist) {
-		return failf(exitNotReady, "not signed in to %s", origin)
-	} else if err != nil {
-		return err
+	origin := c.origin()
+	if origin == "" {
+		return failf(exitUsage, "the address of this key cannot be told from its folder (%s); name it: af-ssh-helper logout <address> --fingerprint %s", c.v.slot.dir, c.fp())
 	}
-	// The origin's lock is held from reading the device to deleting it: a login or a second logout
-	// cannot swap the device while the server is being asked about the old one.
-	release, err := a.store.lockOrigin(dir, 2*time.Second, true)
+	sd := c.v.slot
+	// The locks are held from reading the device to deleting it: a login or a second logout cannot
+	// swap the device while the server is being asked about the old one.
+	ls, err := a.store.lockChain(origin, &sd, false, 2*time.Second)
 	if err != nil {
 		return failf(exitFailed, "%v", err)
 	}
-	defer release()
-	d, err := a.store.loadDevice(origin)
-	if errors.Is(err, errNotSignedIn) {
-		return failf(exitNotReady, "not signed in to %s", origin)
-	}
+	defer ls.release()
+	cur, err := a.recheck(c)
 	if err != nil {
+		return err
+	}
+	v := cur.v
+	// Whatever was chosen, a fingerprint that shows in two slots of the address is not removed on
+	// the helper's guess which one is meant.
+	if dup := a.sameFingerprintElsewhere(cur); dup != "" {
+		return failf(exitFailed, "the fingerprint %s is also in %s; nothing is removed automatically. Remove the one you mean by its folder", c.fp(), dup)
+	}
+	d := v.rec
+	switch {
+	case v.state == stOrphan:
+		if err := a.store.removeOwned(sd.dir); err != nil {
+			return err
+		}
+		fmt.Fprintf(a.stdout, "Deleted a key with no record for %s from this machine (%s).\n", origin, v.keyFP)
+		return nil
+	case v.recErr != nil:
 		if !local {
-			return failf(exitNotReady, "%v; run logout --local to remove it", err)
+			return failf(exitNotReady, "%v; run logout --local to remove it", v.recErr)
 		}
 		d = device{Origin: origin}
 	}
 	if local {
-		if err := a.store.removeOwned(dir); err != nil {
+		if err := a.store.removeOwned(sd.dir); err != nil {
 			return err
 		}
 		fmt.Fprintf(a.stdout, "Deleted the device key for %s from this machine. The server was not asked: the device stays valid until it is revoked in the Console.\n", origin)
 		return nil
 	}
 	if err := a.revoke(ctx, d); err != nil {
-		fmt.Fprintf(a.stdout, "Could not confirm the revocation: %s\n%s\nThe key is still on this machine. To delete it anyway: af-ssh-helper logout %s --local\n", err, unconfirmedHint, origin)
+		fmt.Fprintf(a.stdout, "Could not confirm the revocation: %s\n%s\nThe key is still on this machine. To delete it anyway: af-ssh-helper logout %s --local\n", err, unconfirmedHint, cur.cmdArgs())
 		return failf(exitCodeOf(err), "logout not confirmed")
 	}
-	if err := a.store.removeOwned(dir); err != nil {
+	if err := a.store.removeOwned(sd.dir); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.stdout, "Signed out: the server revoked this device and its key was deleted. The pinned host key was kept.\n")
 	return nil
+}
+
+// recheck reads the selected slot again under the locks and stops when it is not what was listed:
+// the record's device id and fingerprint, and for a key with no record or a quarantined device the
+// fingerprint of the key file and whether a record exists.
+func (a *app) recheck(c candidate) (candidate, error) {
+	changed := failf(exitFailed, "changed while you were choosing; run it again")
+	set := a.store.inspectOrigin(c.origin())
+	for i := range set.views {
+		v := &set.views[i]
+		if v.slot.dir != c.v.slot.dir {
+			continue
+		}
+		if v.state != c.v.state || v.keyFP != c.v.keyFP || v.rec.DeviceID != c.v.rec.DeviceID || v.rec.Fingerprint != c.v.rec.Fingerprint {
+			return candidate{}, changed
+		}
+		return candidate{set: &set, v: v}, nil
+	}
+	return candidate{}, changed
+}
+
+// sameFingerprintElsewhere names the folder of another slot of the address that shows the same
+// fingerprint.
+func (a *app) sameFingerprintElsewhere(c candidate) string {
+	for _, v := range c.set.views {
+		if v.slot.dir == c.v.slot.dir {
+			continue
+		}
+		for _, mine := range c.fps() {
+			if v.keyFP == mine || v.rec.Fingerprint == mine {
+				return v.slot.dir
+			}
+		}
+	}
+	return ""
 }
 
 // cmdUninstall revokes every device it can reach, then removes the helper's files. A revocation
@@ -123,44 +180,97 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 	if len(pos) != 0 {
 		return failf(exitUsage, "usage: af-ssh-helper uninstall [--keep-known-hosts]")
 	}
+	// store.lock is held for the whole run. The epoch is replaced before anything is removed, so a
+	// login that is waiting in a browser fails closed when it comes back; if that cannot be done,
+	// nothing is touched.
+	// Also when the store does not exist yet: a first login may be waiting in its browser having
+	// read no epoch, and it must find one that is not its own. lockStore creates the store's root.
+	rel, err := a.store.lockStore(5 * time.Second)
+	if err != nil {
+		return failf(exitFailed, "uninstall stopped: %v", err)
+	}
+	defer rel()
+	token, err := newEpochToken()
+	if err == nil {
+		err = a.store.writeEpoch(token)
+	}
+	if err != nil {
+		return failf(exitFailed, "uninstall stopped before removing anything: the store's epoch could not be replaced: %v", err)
+	}
 	dirs, err := a.store.originDirs()
 	if err != nil {
 		return err
 	}
+	sort.Strings(dirs)
 	var unconfirmed, busy []string
 	for _, dir := range dirs {
-		// Each origin is handled under its own lock from reading the device to deleting it, so a
-		// login that finishes meanwhile is neither skipped nor deleted without being revoked.
-		release, err := a.store.lockOrigin(dir, 2*time.Second, true)
-		if err != nil {
-			busy = append(busy, filepath.Base(dir))
-			fmt.Fprintf(a.stdout, "Skipped %s: %v\n", filepath.Base(dir), err)
+		name := filepath.Base(dir)
+		origin := a.store.originOfFolder(dir)
+		// Each address is handled under origin.lock and every slot's lock, in sorted order, from
+		// reading a device to deleting it, so a login that finishes meanwhile is neither skipped nor
+		// deleted without being revoked.
+		ls := &lockSet{}
+		var lockErr error
+		if rel, err := a.store.lock(dir, "origin.lock", 2*time.Second); err != nil {
+			lockErr = err
+		} else {
+			ls.add(rel)
+		}
+		set := a.store.inspectDir(origin, dir)
+		for _, v := range set.views {
+			if lockErr != nil {
+				break
+			}
+			if a.store.checkChain(v.slot.dir) != nil {
+				continue
+			}
+			rel, err := a.store.lock(v.slot.dir, "login.lock", 2*time.Second)
+			if err != nil {
+				lockErr = err
+				break
+			}
+			ls.add(rel)
+		}
+		if lockErr != nil {
+			ls.release()
+			busy = append(busy, name)
+			fmt.Fprintf(a.stdout, "Skipped %s: %v\n", name, busyMsg(lockErr, name))
 			continue
 		}
-		// The lock held is this folder's. A record whose origin maps to another folder (a restored
-		// backup, a copied folder) is damaged: acting on it would revoke and read that other
-		// origin's key without its lock.
-		origin, readErr := a.store.originOfDir(dir)
-		if errors.Is(readErr, fs.ErrNotExist) {
-			// Logout leaves the lock file behind. A remaining key can belong to a device
-			// registered before its record was saved, so still report that folder.
-			if _, err := os.Lstat(filepath.Join(dir, "key")); !errors.Is(err, fs.ErrNotExist) {
-				unconfirmed = append(unconfirmed, filepath.Base(dir))
+		// Read again under the locks: what was listed before them may have changed.
+		set = a.store.inspectDir(origin, dir)
+		for _, v := range set.views {
+			switch {
+			case v.state == stOrphan:
+				unconfirmed = append(unconfirmed, name+" (a key with no record, "+v.keyFP+")")
+			case v.recErr != nil:
+				unconfirmed = append(unconfirmed, name)
+			case v.hasRecord():
+				who := v.rec.Origin
+				if v.rec.Membership != "" {
+					who += " tenant " + v.rec.Tenant
+				}
+				if err := a.revoke(ctx, v.rec); err == nil {
+					fmt.Fprintf(a.stdout, "Revoked the device for %s.\n", who)
+				} else {
+					unconfirmed = append(unconfirmed, who+" "+v.rec.Fingerprint)
+					fmt.Fprintf(a.stdout, "Could not confirm the revocation for %s: %s\n", who, err)
+				}
 			}
-		} else if readErr != nil || origin == "" || !strings.Contains(origin, "://") || a.store.originDir(origin) != dir {
-			unconfirmed = append(unconfirmed, filepath.Base(dir))
-		} else if d, err := a.store.loadDevice(origin); err != nil {
-			unconfirmed = append(unconfirmed, origin)
-		} else if err := a.revoke(ctx, d); err == nil {
-			fmt.Fprintf(a.stdout, "Revoked the device for %s.\n", origin)
-		} else {
-			unconfirmed = append(unconfirmed, origin)
-			fmt.Fprintf(a.stdout, "Could not confirm the revocation for %s: %s\n", origin, err)
 		}
-		err = a.store.removeOwned(dir)
-		release()
-		if err != nil {
-			return err
+		var rmErr error
+		for i := len(set.views) - 1; i >= 0; i-- {
+			if err := a.store.removeSlotFiles(set.views[i].slot, true); err != nil && rmErr == nil {
+				rmErr = err
+			}
+		}
+		if err := a.store.removeOwnedFile(filepath.Join(dir, "origin.json")); err != nil && rmErr == nil {
+			rmErr = err
+		}
+		_ = os.Remove(filepath.Join(dir, "tenants")) // only when empty: lock files stay
+		ls.release()
+		if rmErr != nil {
+			return rmErr
 		}
 	}
 	if len(unconfirmed) > 0 {

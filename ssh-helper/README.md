@@ -6,11 +6,11 @@ signs the member in, keeps the device key and the Workspace's host key, and is t
 SSH.
 
 ```
-af-ssh-helper login <origin>               sign in through the browser, register this device
-af-ssh-helper trust [origin] [--replace <fingerprint>]   pin the Workspace's host key
-af-ssh-helper config [origin] [--write]    print or install the ~/.ssh/config block
+af-ssh-helper login <origin> [--tenant <slug>]   sign in through the browser, register this device (one per tenant of an address)
+af-ssh-helper trust [origin] [--tenant <slug>] [--replace <fingerprint>]   pin the Workspace's host key
+af-ssh-helper config [origin] [--tenant <slug>] [--write]    print or install the ~/.ssh/config block
 af-ssh-helper connect <origin>             the ProxyCommand (OpenSSH runs it, you do not)
-af-ssh-helper logout [origin] [--local]    revoke this device and delete its key
+af-ssh-helper logout [origin] [--tenant <slug> | --fingerprint <fp>] [--local]    revoke this device and delete its key
 af-ssh-helper update [--check]             replace this binary with the newest release
 af-ssh-helper uninstall                    revoke, then remove the helper's files
 af-ssh-helper version [--json]             --json: one JSON line with the compiled-in version, releaseKey and updateURL
@@ -39,11 +39,16 @@ Everything is under `os.UserConfigDir()/af-ssh-helper/`:
 |---|---|
 | `known_hosts` | the helper's own pinned host keys; the `config` block points `UserKnownHostsFile` here |
 | `origins/<host>-<hash>/key` | the device's ed25519 private key, readable by the user only (an access list on Windows); the helper refuses a key that is wider |
-| `origins/<host>-<hash>/device.json` | device id, name, fingerprint, `HostKeyAlias` |
+| `origins/<host>-<hash>/device.json` | device id, name, fingerprint, `HostKeyAlias`; for a labelled device also its membership id, tenant slug and slot |
+| `origins/<host>-<hash>/origin.json` | the claim: which tenant's device holds the address's own folder and alias |
+| `origins/<host>-<hash>/tenants/<slug>-<hash>/` | `key`, `device.json` and `slot.json` of each further tenant of the address |
+| `epoch` | a random token; `login` compares it before and after the browser, `uninstall` replaces it first |
 
 `connect` never writes any of this, and refuses when nothing is pinned. Only `trust --replace <fingerprint>`,
 which needs the fingerprint the command printed and applies only while the pin is still the one shown, changes an existing pin. `config --write` is the one command
 that writes outside the directory, and only between its marker comments at the top of `~/.ssh/config` (ssh uses the first value it finds, so the block has to come first to win over an earlier `Host *`). The block names the registered key with `IdentitiesOnly yes`, and the helper's `known_hosts` as both the user and the global list.
+
+One computer holds one device per tenant of an address, and devices for several addresses. The first tenant of an address keeps the address's folder, alias and host name (`af-workspace`); the others go to `tenants/` with `af-workspace-<slug>`. `trust`, `config` and `logout` ask which device when there are several (a terminal asks; otherwise they list the candidates and exit 2), and `connect` never asks: its block names the tenant. ADR 0152, "Addendum (2026-12-22)".
 
 `logout` deletes the key only after the server confirmed the revocation. When it cannot (offline),
 it says the device stays valid until it is revoked in the Console and offers `logout --local`.

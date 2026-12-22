@@ -3,7 +3,7 @@
 // a flag changed in the doc would leave the Console handing out the old command.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CHANNEL_PLACEHOLDER, INSTALL_TEMPLATES, LOGIN_TEMPLATES, ORIGIN_PLACEHOLDER, detectInstallOs, installCommand, isSafeChannelUrl, isSafeHost, loginCommand, safeLoginOrigin } from "./sshInstall.ts";
+import { CHANNEL_PLACEHOLDER, INSTALL_TEMPLATES, LOGIN_TEMPLATES, LOGIN_TENANT_TEMPLATES, ORIGIN_PLACEHOLDER, TENANT_PLACEHOLDER, isSafeTenantSlug, detectInstallOs, installCommand, isSafeChannelUrl, isSafeHost, loginCommand, safeLoginOrigin } from "./sshInstall.ts";
 
 // src/features/settings/connect/ -> the repository root is five levels up.
 const doc = readFileSync(new URL("../../../../../ssh-helper/install/oneliners.md", import.meta.url), "utf8");
@@ -67,6 +67,32 @@ describe("sign-in commands follow ssh-helper/install/oneliners.md", () => {
     expect(loginCommand("windows", origin)).toBe(`& "$env:LOCALAPPDATA\\af-ssh-helper\\bin\\af-ssh-helper.exe" login '${origin}'`);
     // A `$&` in the origin is text, not a replacement pattern.
     expect(loginCommand("unix", "https://x.example/$&")).toContain("login 'https://x.example/$&'");
+  });
+});
+
+describe("sign-in commands with a tenant follow ssh-helper/install/oneliners.md", () => {
+  it("macOS and Linux: the template is the documented command", () => {
+    expect(LOGIN_TENANT_TEMPLATES.unix).toBe(firstBlock("When you belong to several tenants", "sh"));
+  });
+  it("Windows: the template is the documented command", () => {
+    expect(LOGIN_TENANT_TEMPLATES.windows).toBe(firstBlock("When you belong to several tenants", "powershell"));
+  });
+  it("names the origin and tenant placeholders and no other", () => {
+    for (const t of Object.values(LOGIN_TENANT_TEMPLATES)) expect(t.match(/<[A-Z_]+>/g)).toEqual([ORIGIN_PLACEHOLDER, TENANT_PLACEHOLDER]);
+  });
+  it("writes the slug in single quotes after the origin", () => {
+    const origin = "https://af.example.com";
+    expect(loginCommand("unix", origin, "team-b")).toBe(`"$HOME/.local/bin/af-ssh-helper" login '${origin}' --tenant 'team-b'`);
+    expect(loginCommand("windows", origin, "team-b")).toBe(`& "$env:LOCALAPPDATA\\af-ssh-helper\\bin\\af-ssh-helper.exe" login '${origin}' --tenant 'team-b'`);
+  });
+  it("leaves out a slug that is not a slug, and an empty one", () => {
+    const plain = loginCommand("unix", "https://af.example.com");
+    for (const bad of ["", "Team-B", "a b", "x';rm -rf ~;'", "-a", "a-", "a".repeat(41), "$(id)", "a\n"]) {
+      expect(loginCommand("unix", "https://af.example.com", bad)).toBe(plain);
+      expect(isSafeTenantSlug(bad)).toBe(false);
+    }
+    expect(isSafeTenantSlug("a")).toBe(true);
+    expect(isSafeTenantSlug("a".repeat(40))).toBe(true);
   });
 });
 

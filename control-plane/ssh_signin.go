@@ -195,9 +195,12 @@ func (a *sshSigninAPI) gate(method string, h http.HandlerFunc) http.HandlerFunc 
 // --- what the helper sends -----------------------------------------------------
 
 var (
-	sshStateRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
-	sshTenantRE   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	sshCallbackRE = regexp.MustCompile(`^http://127\.0\.0\.1:([1-9][0-9]{3,4})/callback$`)
+	sshStateRE  = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+	sshTenantRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	// sshTenantSlugRE is the shape of a tenant slug (lower-case letters, digits and hyphens, at
+	// most 40), the name `af-ssh-helper login --tenant` sends.
+	sshTenantSlugRE = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
+	sshCallbackRE   = regexp.MustCompile(`^http://127\.0\.0\.1:([1-9][0-9]{3,4})/callback$`)
 )
 
 // parseSSHEd25519 accepts exactly "ssh-ed25519 <base64>" with no comment, options or second line,
@@ -274,6 +277,10 @@ type sshRequest struct {
 	versionParam string
 	// tenant is the membership the member chose on the chooser page, or "".
 	tenant string
+	// tenantSlug is the tenant `af-ssh-helper login --tenant` named, or "". It is a different
+	// parameter from tenant on purpose: one parameter meaning a slug or a membership id would let a
+	// tenant whose slug equals another membership's id steer the choice.
+	tenantSlug string
 	// skip is how many tenants the chooser has already shown.
 	skip int
 }
@@ -281,7 +288,7 @@ type sshRequest struct {
 // parseSSHRequest vets the query. Nothing may be redirected to until every part is valid, and a
 // repeated parameter is refused rather than resolved.
 func parseSSHRequest(q url.Values) (sshRequest, bool) {
-	for _, k := range []string{"pubkey", "state", "callback", "name", "os", "version", "tenant", "skip"} {
+	for _, k := range []string{"pubkey", "state", "callback", "name", "os", "version", "tenant", "tenant_slug", "skip"} {
 		if len(q[k]) > 1 {
 			return sshRequest{}, false
 		}
@@ -301,6 +308,13 @@ func parseSSHRequest(q url.Values) (sshRequest, bool) {
 	if t := q.Get("tenant"); t != "" && !sshTenantRE.MatchString(t) {
 		return sshRequest{}, false
 	}
+	// A slug that is present must be a slug (an empty one is not), and a slug with a tenant, empty or
+	// not, is two selectors: never resolved into one another.
+	if _, has := q["tenant_slug"]; has {
+		if _, both := q["tenant"]; both || !sshTenantSlugRE.MatchString(q.Get("tenant_slug")) {
+			return sshRequest{}, false
+		}
+	}
 	skip := 0
 	if v := q.Get("skip"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -315,7 +329,7 @@ func parseSSHRequest(q url.Values) (sshRequest, bool) {
 	}
 	req := sshRequest{versionParam: versionParam, key: canonical, fingerprint: fp, state: q.Get("state"), port: port,
 		name: cleanLabel(q.Get("name")), os: cleanLabel(q.Get("os")), helperVer: cleanLabel(q.Get("version")),
-		tenant: q.Get("tenant"), skip: skip}
+		tenant: q.Get("tenant"), tenantSlug: q.Get("tenant_slug"), skip: skip}
 	if req.name == "" {
 		req.name = "device"
 	}
@@ -477,11 +491,13 @@ func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 	lang := auth.PreferredUILang(r)
 
 	var chosen store.MembershipView
-	if req.tenant != "" {
-		// An explicit choice is that membership or nothing: it never turns into another one.
+	if req.tenant != "" || req.tenantSlug != "" {
+		// An explicit choice is that membership or nothing: it never turns into another one. A slug
+		// is looked up among the signed-in member's own memberships only, so one that is not theirs
+		// (unknown, or someone else's) gets the same refusal page and discloses nothing.
 		var mine []store.MembershipView
 		for _, mv := range all {
-			if mv.MembershipID == req.tenant {
+			if req.tenant != "" && mv.MembershipID == req.tenant || req.tenantSlug != "" && mv.TenantSlug == req.tenantSlug {
 				mine = append(mine, mv)
 			}
 		}
@@ -700,6 +716,10 @@ type sshExchangeResponse struct {
 	DeviceID    string `json:"device_id"`
 	Name        string `json:"name"`
 	Fingerprint string `json:"fingerprint"`
+	// MembershipID and Tenant name what the device is bound to, filled from the approval the code
+	// came from (never from the request), so a helper can keep one device per tenant.
+	MembershipID string `json:"membership_id,omitempty"`
+	Tenant       string `json:"tenant,omitempty"`
 }
 
 // sshExchangeMessage is what the device key signs: this purpose, the code and this deployment's
@@ -755,6 +775,17 @@ func (a *sshSigninAPI) exchange(w http.ResponseWriter, r *http.Request) {
 		a.exchangeErr(w, http.StatusBadRequest, "invalid_code")
 		return
 	}
+	// The tenant's slug is read before the code is spent, so a failed read leaves the code usable.
+	rules, haveTenant, err := a.mgr.store.GetSSHTenantRules(ctx, ap.TenantID)
+	if err != nil {
+		log.Printf("ssh signin: read tenant: %v", err)
+		a.exchangeErr(w, http.StatusInternalServerError, "unavailable")
+		return
+	}
+	if !haveTenant {
+		a.exchangeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	// The tenant's rules apply here as at the approval, checked inside the transaction that spends
 	// the code. This request has no session, so the provider is the one the member pressed Allow
 	// with, and the address is this request's.
@@ -776,7 +807,8 @@ func (a *sshSigninAPI) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(sshExchangeResponse{DeviceID: d.ID, Name: d.Name, Fingerprint: fp})
+	_ = json.NewEncoder(w).Encode(sshExchangeResponse{DeviceID: d.ID, Name: d.Name, Fingerprint: fp,
+		MembershipID: d.MembershipID, Tenant: rules.Slug})
 }
 
 // --- page text -----------------------------------------------------------------

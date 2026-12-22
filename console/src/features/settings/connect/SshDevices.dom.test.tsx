@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../../lib/i18n/index.ts";
+import { useTenantStore } from "../../../core/store/tenant.ts";
 
 const api = vi.fn(), raw = vi.fn(), confirm = vi.fn(), toast = vi.fn();
 // The install block asks its own route; keeping it apart leaves `api` for the device list, whose
@@ -16,6 +17,8 @@ vi.mock("../../../core/api/client.ts", () => ({
   raw: (...args: unknown[]) => raw(...args),
   apiJSON: vi.fn(),
   errText: (e: { message: string }) => e.message,
+  // The install block reads the tenant store, which imports these.
+  getTenant: () => "", getUser: () => "", isTransientErr: () => false, setTenant: vi.fn(), setUser: vi.fn(),
 }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => confirm }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
@@ -41,7 +44,7 @@ beforeEach(() => {
   confirm.mockResolvedValue(true);
   raw.mockResolvedValue({ ok: true, status: 204 });
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); setLocale("ja"); });
+afterEach(() => { act(() => root.unmount()); host.remove(); setLocale("ja"); useTenantStore.setState({ tenant: "", showPicker: false }); });
 const mount = async () => { await act(async () => { root.render(<SshDevices />); }); };
 const click = async (button: HTMLElement) => { await act(async () => button.click()); };
 const revokeButtons = () => Array.from(host.querySelectorAll<HTMLButtonElement>("tbody button"));
@@ -278,6 +281,28 @@ describe("Install the helper", () => {
     expect(loginBoxes()[0]!.readOnly).toBe(true);
     expect(loginBoxes()[0]!.getAttribute("aria-label")).toBe("Sign-in command");
     expect(host.textContent).toContain("The next step is to sign in");
+  });
+  it("keeps the plain sign-in command for a member of one tenant", async () => {
+    platform("MacIntel");
+    useTenantStore.setState({ tenant: "team-b", showPicker: false });
+    await mount();
+    expect(loginBoxes()[0]!.value).toBe(UNIX_LOGIN);
+    expect(host.textContent).not.toContain("belong to more than one tenant");
+  });
+  it("names the tenant on screen in the sign-in command for a member of several tenants", async () => {
+    platform("MacIntel");
+    useTenantStore.setState({ tenant: "team-b", showPicker: true });
+    await mount();
+    expect(loginBoxes()[0]!.value).toBe(UNIX_LOGIN + " --tenant 'team-b'");
+    expect(host.textContent).toContain("belong to more than one tenant");
+    await click(tabs()[1]!);
+    expect(loginBoxes()[0]!.value).toBe(WINDOWS_LOGIN + " --tenant 'team-b'");
+  });
+  it("never writes an odd tenant into the command", async () => {
+    platform("MacIntel");
+    useTenantStore.setState({ tenant: "x';id;'", showPicker: true });
+    await mount();
+    expect(loginBoxes()[0]!.value).toBe(UNIX_LOGIN);
   });
   it("switches the install box and the sign-in box together with the OS tab", async () => {
     platform("MacIntel");

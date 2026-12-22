@@ -278,7 +278,9 @@ func filesUnder(t *testing.T, root string) []string {
 	t.Helper()
 	var out []string
 	_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
-		if err == nil && !fi.IsDir() && !strings.HasSuffix(p, ".lock") {
+		// The epoch file is never removed, like the lock files: it holds no secret and `uninstall`
+		// only replaces its token.
+		if err == nil && !fi.IsDir() && !strings.HasSuffix(p, ".lock") && filepath.Base(p) != "epoch" {
 			out = append(out, p)
 		}
 		return nil

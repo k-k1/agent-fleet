@@ -43,7 +43,8 @@ type fakeServer struct {
 	reqs       []seenRequest
 	tooOld     bool
 	latest     string
-	hostSt     string // "trusted", "held", "never"
+	hostSt     string     // "trusted", "held", "never"
+	hostLabel  *[2]string // when set, the membership and tenant every host-key answer names, whatever the device
 	hostKey    string
 	stream     func(*websocket.Conn)
 	logoutSt   int    // 0 = normal, else forced status
@@ -56,6 +57,42 @@ type fakeServer struct {
 	retryAfter string                // the Retry-After it sends with that answer; "" = "5"
 	hostFail   int                   // when set, GET /ssh/hostkey answers this status with "unavailable"
 	hostHook   func(r *http.Request) // runs on each verified GET /ssh/hostkey, before it answers
+
+	// Tenants (ADR 0152 addendum 2026-12-22). With labelled set the server names the tenant of a
+	// device in the exchange answer and in the host-key answers, and honours tenant_slug on the
+	// login page; otherwise it is an older server that does none of that.
+	labelled      bool
+	tenants       map[string]string // slug -> membership id
+	defaultTenant string            // what the browser picks when the page names no tenant
+	codeTenant    map[string]string // code -> slug
+	devTenant     map[string]string // device id -> slug
+	tenantKeys    map[string]string // slug -> that Workspace's host key (default hostKey)
+	pages         []url.Values      // the query of every login page the "browser" opened
+	streamed      []string          // the device of every stream request that was accepted
+}
+
+// withTenants turns on the labelled server with the given slug -> membership id pairs; the first
+// slug is what a page without tenant_slug gets.
+func (f *fakeServer) withTenants(slugs ...string) *fakeServer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.labelled = true
+	f.tenants = map[string]string{}
+	f.tenantKeys = map[string]string{}
+	for i, s := range slugs {
+		f.tenants[s] = "mem_" + s + "_" + randHex(4)
+		if i == 0 {
+			f.defaultTenant = s
+		}
+	}
+	return f
+}
+
+// deviceOf says which tenant a device belongs to.
+func (f *fakeServer) deviceOf(id string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.devTenant[id]
 }
 
 // srvFail makes every GET /ssh/hostkey answer with status and the code "unavailable".
@@ -78,7 +115,8 @@ var (
 func newFake(t *testing.T, useTLS bool) *fakeServer {
 	t.Helper()
 	f := &fakeServer{t: t, devices: map[string]ed25519.PublicKey{}, revoked: map[string]bool{}, codes: map[string]ed25519.PublicKey{},
-		nonces: map[string]bool{}, hostSt: "trusted", hostKey: testHostKey(t)}
+		nonces: map[string]bool{}, hostSt: "trusted", hostKey: testHostKey(t),
+		codeTenant: map[string]string{}, devTenant: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ssh/login/exchange", f.exchange)
 	mux.HandleFunc("/ssh/stream", f.streamRoute)
@@ -220,6 +258,18 @@ func (f *fakeServer) approve(t *testing.T, page string) (callback, state, code s
 	code = "afssh_code_" + randHex(16)
 	f.mu.Lock()
 	f.codes[code] = pub
+	f.pages = append(f.pages, q)
+	if f.labelled {
+		slug := q.Get("tenant_slug")
+		if slug == "" {
+			slug = f.defaultTenant
+		}
+		if _, ok := f.tenants[slug]; !ok {
+			f.mu.Unlock()
+			t.Fatalf("the page asks for tenant %q, which the fake server does not have", slug)
+		}
+		f.codeTenant[code] = slug
+	}
 	f.mu.Unlock()
 	return q.Get("callback"), q.Get("state"), code
 }
@@ -250,9 +300,19 @@ func (f *fakeServer) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	id := "dev_" + randHex(8)
 	f.devices[id] = pub
+	slug := f.codeTenant[req.Code]
+	if f.labelled {
+		f.devTenant[id] = slug
+	}
+	membership := f.tenants[slug]
+	labelled := f.labelled
 	f.mu.Unlock()
 	blob := sshKeyBlobTest(pub)
-	writeJSON(w, 200, map[string]string{"device_id": id, "name": "test-box", "fingerprint": fingerprintOf(blob)})
+	ans := map[string]string{"device_id": id, "name": "test-box", "fingerprint": fingerprintOf(blob)}
+	if labelled {
+		ans["membership_id"], ans["tenant"] = membership, slug
+	}
+	writeJSON(w, 200, ans)
 }
 
 func (f *fakeServer) logout(w http.ResponseWriter, r *http.Request) {
@@ -282,11 +342,23 @@ func (f *fakeServer) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeServer) hostkey(w http.ResponseWriter, r *http.Request) {
-	if _, ok := f.verify(w, r, "af-ssh-trust/v1", http.MethodGet, "/ssh/hostkey"); !ok {
+	dev, ok := f.verify(w, r, "af-ssh-trust/v1", http.MethodGet, "/ssh/hostkey")
+	if !ok {
 		return
 	}
 	f.mu.Lock()
 	st, key := f.hostSt, f.hostKey
+	var lab map[string]string
+	if f.labelled {
+		slug := f.devTenant[dev]
+		lab = map[string]string{"membership_id": f.tenants[slug], "tenant": slug}
+		if k, has := f.tenantKeys[slug]; has {
+			key = k
+		}
+	}
+	if f.labelled && f.hostLabel != nil {
+		lab = map[string]string{"membership_id": f.hostLabel[0], "tenant": f.hostLabel[1]}
+	}
 	unverified, ra, fail, hook := f.unverified, f.retryAfter, f.hostFail, f.hostHook
 	if f.unverified > 0 {
 		f.unverified--
@@ -307,13 +379,19 @@ func (f *fakeServer) hostkey(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "host_key_unverified"})
 		return
 	}
+	with := func(m map[string]string) map[string]string {
+		for k, v := range lab {
+			m[k] = v
+		}
+		return m
+	}
 	switch st {
 	case "trusted":
-		writeJSON(w, 200, map[string]string{"state": "trusted", "host_key": key})
+		writeJSON(w, 200, with(map[string]string{"state": "trusted", "host_key": key}))
 	case "held":
-		writeJSON(w, 200, map[string]string{"state": "held"})
+		writeJSON(w, 200, with(map[string]string{"state": "held"}))
 	default:
-		writeJSON(w, 409, map[string]string{"error": "workspace_never_started"})
+		writeJSON(w, 409, with(map[string]string{"error": "workspace_never_started"}))
 	}
 }
 
@@ -324,6 +402,7 @@ func (f *fakeServer) streamRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	revoked, serve, forced, forcedCode := f.revoked[dev], f.stream, f.streamSt, f.streamCode
+	f.streamed = append(f.streamed, dev)
 	f.mu.Unlock()
 	if forced != 0 {
 		w.Header().Set("X-AF-Server-Time", strconv.FormatInt(f.serverNow().Unix(), 10))

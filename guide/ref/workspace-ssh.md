@@ -28,14 +28,14 @@ No other credential is accepted on the stream: not a personal access token, an M
 
 ## Sign-in
 
-1. The helper makes an ed25519 key, listens on `127.0.0.1` on an unprivileged port, and opens `GET /ssh/login` with the query `pubkey` (`ssh-ed25519 <base64>`), `state` (random, one attempt), `callback` (exactly `http://127.0.0.1:<port>/callback`, port 1024 to 65535), `name`, `os` and `version`. `name`, `os` and `version` are self-declared. `name` and `os` only label the device. `version` is also what the minimum-version check reads on this page.
+1. The helper makes an ed25519 key, listens on `127.0.0.1` on an unprivileged port, and opens `GET /ssh/login` with the query `pubkey` (`ssh-ed25519 <base64>`), `state` (random, one attempt), `callback` (exactly `http://127.0.0.1:<port>/callback`, port 1024 to 65535), `name`, `os` and `version`. `name`, `os` and `version` are self-declared. `name` and `os` only label the device. `version` is also what the minimum-version check reads on this page. An optional `tenant_slug` (a tenant slug: lower-case letters, digits and hyphens, at most 40) names the tenant to approve for. The page looks it up among the signed-in member's own memberships only and goes straight to that approval; an unknown slug, someone else's tenant and a tenant that SSH is off for get the same refusal page. `tenant_slug` together with the chooser's `tenant` (a membership id) is a bad request, and one is never turned into the other.
 2. The page shows the account, the tenant, the device and the key fingerprint. A member of several opted-in tenants chooses one. Pressing Allow posts `POST /ssh/login/allow`, which sends the browser to the callback with a one-time `code` and the `state`. The code lives 30 seconds and works once. The approval ticket lives 5 minutes.
 3. The helper checks the `state`, then calls `POST /ssh/login/exchange` with a JSON body `{"code","public_key","signature"}`. The signature is the base64 (standard) ed25519 signature over `af-ssh-signin/v1`, the code and the origin, joined by line feeds. Redeeming the code and registering the device are one transaction.
-4. `200 {"device_id","name","fingerprint"}`; `400 {"error":"invalid_request"}` for a malformed body or signature; `400 {"error":"invalid_code"}` for a code that is unknown, used, expired or for another key; `403 {"error":"forbidden"}` when the tenant switch, the membership or the network rule refuses; `426 helper_too_old` (the body of [Helper version policy](#helper-version-policy)); `429 {"error":"rate_limited"}`; `500 {"error":"unavailable"}`. Which request checks which part of the tenant's rule: the candidate list, the approval and the code exchange check the sign-in provider and the address; the stream and the host-key lookup check the address only; logout checks neither.
+4. `200 {"device_id","name","fingerprint","membership_id","tenant"}`, where `membership_id` and `tenant` (the slug) name what the code was approved for, read from the approval and never from the request. A server that does not send them is an older server; `400 {"error":"invalid_request"}` for a malformed body or signature; `400 {"error":"invalid_code"}` for a code that is unknown, used, expired or for another key; `403 {"error":"forbidden"}` when the tenant switch, the membership or the network rule refuses; `426 helper_too_old` (the body of [Helper version policy](#helper-version-policy)); `429 {"error":"rate_limited"}`; `500 {"error":"unavailable"}`. Which request checks which part of the tenant's rule: the candidate list, the approval and the code exchange check the sign-in provider and the address; the stream and the host-key lookup check the address only; logout checks neither.
 
    A code that was already used is not simply refused. The exchange first checks the signature and that the key is the one that was approved. Only when a used code is presented again with a valid signature by that approved key does it revoke the device the first redemption made, and answer `400 invalid_code`. A used code alone, or with another key, revokes nothing.
 
-A device belongs to one membership and so to one tenant. It ends 30 days after its last use and 90 days after sign-in. A new key needs a new approval.
+A device belongs to one membership and so to one tenant. A helper may hold one device per tenant of an address, each with its own key. It ends 30 days after its last use and 90 days after sign-in. A new key needs a new approval.
 
 ## Signed requests
 
@@ -91,9 +91,10 @@ The Control Plane's own refusals have the body `{"error":"<code>"}`. The excepti
 
 | Answer | Meaning |
 |---|---|
-| `200 {"state":"trusted","host_key":"ssh-ed25519 AAAA…"}` | The recorded key. |
-| `200 {"state":"held"}` | A changed key waits for approval. There is no key in the answer. |
-| `409 {"error":"workspace_never_started"}` | No key has been recorded yet. |
+| `200 {"state":"trusted","host_key":"ssh-ed25519 AAAA…","membership_id","tenant"}` | The recorded key, with the membership and tenant slug of the device that signed the request. |
+| `200 {"state":"held","membership_id","tenant"}` | A changed key waits for approval. There is no key in the answer. |
+| `409 {"error":"workspace_never_started","membership_id","tenant"}` | No key has been recorded yet. |
+| `503 {"error":"unavailable"}` | The tenant of the device could not be read; the answer is never sent without its labels, because a helper reads that as an older server. |
 | `503 {"error":"host_key_unverified"}` with `Retry-After: 5` | The Workspace runs and the Control Plane has not yet checked the key it carried over. No nonce is spent. After the `Retry-After` the request can be sent again, signed afresh with a new nonce and expiry; the original request can be resent only while its own expiry has not passed. |
 | `403 {"error":"forbidden"}` | The tenant switch is off, the member was removed, or the network rule refuses. Audited as `ssh.hostkey.deny`. |
 

@@ -264,25 +264,36 @@ func TestParseSSHRequest(t *testing.T) {
 		mod  func(url.Values)
 		want bool
 	}{
-		"valid":                 {nil, true},
-		"another loopback port": {func(q url.Values) { q.Set("callback", "http://127.0.0.1:49999/callback") }, true},
-		"key with a comment":    {func(q url.Values) { q.Set("pubkey", k.line+" me@host") }, false},
-		"key with options":      {func(q url.Values) { q.Set("pubkey", `command="x" `+k.line) }, false},
-		"two keys":              {func(q url.Values) { q.Set("pubkey", k.line+"\n"+other.line) }, false},
-		"rsa":                   {func(q url.Values) { q.Set("pubkey", "ssh-rsa AAAAB3NzaC1yc2E=") }, false},
-		"short state":           {func(q url.Values) { q.Set("state", "short") }, false},
-		"state with symbols":    {func(q url.Values) { q.Set("state", "0123456789abcdef012&") }, false},
-		"localhost":             {func(q url.Values) { q.Set("callback", "http://localhost:53682/callback") }, false},
-		"https callback":        {func(q url.Values) { q.Set("callback", "https://127.0.0.1:53682/callback") }, false},
-		"other host":            {func(q url.Values) { q.Set("callback", "http://127.0.0.2:53682/callback") }, false},
-		"another path":          {func(q url.Values) { q.Set("callback", "http://127.0.0.1:53682/other") }, false},
-		"query on callback":     {func(q url.Values) { q.Set("callback", sshTestCallback+"?x=1") }, false},
-		"userinfo":              {func(q url.Values) { q.Set("callback", "http://a@127.0.0.1:53682/callback") }, false},
-		"privileged port":       {func(q url.Values) { q.Set("callback", "http://127.0.0.1:80/callback") }, false},
-		"port too high":         {func(q url.Values) { q.Set("callback", "http://127.0.0.1:99999/callback") }, false},
-		"leading zero port":     {func(q url.Values) { q.Set("callback", "http://127.0.0.1:05368/callback") }, false},
-		"no callback":           {func(q url.Values) { q.Del("callback") }, false},
-		"repeated parameter":    {func(q url.Values) { q.Add("state", "fedcba9876543210fedc") }, false},
+		"valid":                       {nil, true},
+		"another loopback port":       {func(q url.Values) { q.Set("callback", "http://127.0.0.1:49999/callback") }, true},
+		"key with a comment":          {func(q url.Values) { q.Set("pubkey", k.line+" me@host") }, false},
+		"key with options":            {func(q url.Values) { q.Set("pubkey", `command="x" `+k.line) }, false},
+		"two keys":                    {func(q url.Values) { q.Set("pubkey", k.line+"\n"+other.line) }, false},
+		"rsa":                         {func(q url.Values) { q.Set("pubkey", "ssh-rsa AAAAB3NzaC1yc2E=") }, false},
+		"short state":                 {func(q url.Values) { q.Set("state", "short") }, false},
+		"state with symbols":          {func(q url.Values) { q.Set("state", "0123456789abcdef012&") }, false},
+		"localhost":                   {func(q url.Values) { q.Set("callback", "http://localhost:53682/callback") }, false},
+		"https callback":              {func(q url.Values) { q.Set("callback", "https://127.0.0.1:53682/callback") }, false},
+		"other host":                  {func(q url.Values) { q.Set("callback", "http://127.0.0.2:53682/callback") }, false},
+		"another path":                {func(q url.Values) { q.Set("callback", "http://127.0.0.1:53682/other") }, false},
+		"query on callback":           {func(q url.Values) { q.Set("callback", sshTestCallback+"?x=1") }, false},
+		"userinfo":                    {func(q url.Values) { q.Set("callback", "http://a@127.0.0.1:53682/callback") }, false},
+		"privileged port":             {func(q url.Values) { q.Set("callback", "http://127.0.0.1:80/callback") }, false},
+		"port too high":               {func(q url.Values) { q.Set("callback", "http://127.0.0.1:99999/callback") }, false},
+		"leading zero port":           {func(q url.Values) { q.Set("callback", "http://127.0.0.1:05368/callback") }, false},
+		"no callback":                 {func(q url.Values) { q.Del("callback") }, false},
+		"repeated parameter":          {func(q url.Values) { q.Add("state", "fedcba9876543210fedc") }, false},
+		"a tenant slug":               {func(q url.Values) { q.Set("tenant_slug", "team-a") }, true},
+		"a one-letter slug":           {func(q url.Values) { q.Set("tenant_slug", "a") }, true},
+		"an upper-case slug":          {func(q url.Values) { q.Set("tenant_slug", "Team-A") }, false},
+		"a slug with a slash":         {func(q url.Values) { q.Set("tenant_slug", "team/a") }, false},
+		"a slug that is too long":     {func(q url.Values) { q.Set("tenant_slug", strings.Repeat("a", 41)) }, false},
+		"a slug with a dash end":      {func(q url.Values) { q.Set("tenant_slug", "team-") }, false},
+		"both selectors":              {func(q url.Values) { q.Set("tenant_slug", "team-a"); q.Set("tenant", "mem_1") }, false},
+		"a repeated slug":             {func(q url.Values) { q.Add("tenant_slug", "team-a"); q.Add("tenant_slug", "team-b") }, false},
+		"an empty slug":               {func(q url.Values) { q.Set("tenant_slug", "") }, false},
+		"a slug with an empty tenant": {func(q url.Values) { q.Set("tenant_slug", "team-a"); q.Set("tenant", "") }, false},
+		"an empty tenant alone":       {func(q url.Values) { q.Set("tenant", "") }, true},
 	}
 	for name, c := range cases {
 		q := url.Values{"pubkey": {k.line}, "state": {"0123456789abcdef0123"}, "callback": {sshTestCallback}}
@@ -1205,5 +1216,132 @@ func TestSSHEligibilityIsOneRead(t *testing.T) {
 	rec := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
 	if rec.Code != http.StatusOK || !sshTicketRE.MatchString(rec.Body.String()) {
 		t.Fatalf("one tenant on among 20 that are off: %d", rec.Code)
+	}
+}
+
+// --- tenant_slug: the selector of `af-ssh-helper login --tenant` ------------------------
+
+// addTenantWithSlug is addTenant that also returns the new tenant's slug.
+func (e *sshEnv) addTenantWithSlug() (store.Membership, string) {
+	e.t.Helper()
+	mem := e.addTenant()
+	rules, ok, err := e.mgr.store.GetSSHTenantRules(context.Background(), mem.TenantID)
+	if err != nil || !ok {
+		e.t.Fatalf("rules: %v %v", ok, err)
+	}
+	return mem, rules.Slug
+}
+
+func withSlug(k sshKey, slug string) string {
+	return sshLoginQuery(k, func(q url.Values) { q.Set("tenant_slug", slug) })
+}
+
+// approveAt opens the given page address, presses Allow on what it shows and exchanges the code.
+func (e *sshEnv) approveAt(k sshKey, target string) sshExchangeResponse {
+	e.t.Helper()
+	page := e.request(http.MethodGet, target, "", nil, "")
+	ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String()), sshMembershipRE.FindStringSubmatch(page.Body.String())
+	if page.Code != http.StatusOK || ticket == nil || mem == nil {
+		e.t.Fatalf("page: %d %s", page.Code, page.Body)
+	}
+	rec := e.request(http.MethodPost, sshLoginAllow, url.Values{"ticket": {ticket[1]}, "membership": {mem[1]}}.Encode(), sameSite, "")
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if rec.Code != http.StatusFound || err != nil {
+		e.t.Fatalf("allow: %d %s", rec.Code, rec.Body)
+	}
+	ex := e.exchange(k, loc.Query().Get("code"), nil)
+	var out sshExchangeResponse
+	if ex.Code != http.StatusOK || json.Unmarshal(ex.Body.Bytes(), &out) != nil {
+		e.t.Fatalf("exchange: %d %s", ex.Code, ex.Body)
+	}
+	return out
+}
+
+// A slug picks the member's own membership of that tenant, with no chooser, whatever else the
+// member belongs to.
+func TestSSHSigninSlugSelectsThatTenantsMembership(t *testing.T) {
+	e := newSSHEnv(t, true, true)
+	mem2, slug2 := e.addTenantWithSlug()
+	k := newSSHKey(t)
+	page := e.request(http.MethodGet, withSlug(k, slug2), "", nil, "")
+	if page.Code != http.StatusOK || len(sshTicketRE.FindAllString(page.Body.String(), -1)) != 1 {
+		t.Fatalf("the approval page: %d", page.Code)
+	}
+	if got := sshMembershipRE.FindStringSubmatch(page.Body.String())[1]; got != mem2.ID {
+		t.Fatalf("the ticket is for %s, want %s", got, mem2.ID)
+	}
+	if n := e.approvalRows(); n != 1 {
+		t.Fatalf("%d rows, want one ticket", n)
+	}
+	// The default tenant, by its own slug.
+	k2 := newSSHKey(t)
+	page = e.request(http.MethodGet, withSlug(k2, e.tenant.Slug), "", nil, "")
+	if got := sshMembershipRE.FindStringSubmatch(page.Body.String()); got == nil || got[1] != e.mem.ID {
+		t.Fatalf("default tenant by slug: %d %s", page.Code, page.Body)
+	}
+}
+
+// A slug that is not one of the member's memberships, and one that is theirs but not allowed, get
+// the same refusal page and write nothing; a foreign tenant's existence cannot be learned.
+func TestSSHSigninSlugOfAnotherTenantOrAForbiddenOneIsRefusedAlike(t *testing.T) {
+	e := newSSHEnv(t, true, true)
+	_, mine := e.addTenantWithSlug()
+	ctx := context.Background()
+	foreign, err := e.mgr.store.CreateTenant(ctx, "someone-elses", "Not mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.mgr.store.SetTenantSSH(ctx, foreign.ID, true, e.ident.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	// Mine, with SSH switched off for it.
+	if err := e.mgr.store.SetTenantSSH(ctx, e.mem.TenantID, false, e.ident.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	for name, slug := range map[string]string{"foreign": "someone-elses", "unknown": "nobody-here", "mine but off": e.tenant.Slug} {
+		k := newSSHKey(t)
+		page := e.request(http.MethodGet, withSlug(k, slug), "", nil, "")
+		if page.Code != http.StatusForbidden || sshTicketRE.MatchString(page.Body.String()) {
+			t.Errorf("%s: %d, ticket on it: %v", name, page.Code, sshTicketRE.MatchString(page.Body.String()))
+		}
+		bodies = append(bodies, page.Body.String())
+	}
+	if bodies[0] != bodies[1] || bodies[1] != bodies[2] {
+		t.Error("the refusal pages differ, so they tell the cases apart")
+	}
+	if n := e.approvalRows(); n != 0 {
+		t.Errorf("a refusal wrote %d rows", n)
+	}
+	_ = mine
+}
+
+func TestSSHSigninRefusesASlugAndAMembershipTogether(t *testing.T) {
+	e := newSSHEnv(t, true, true)
+	k := newSSHKey(t)
+	page := e.request(http.MethodGet, sshLoginQuery(k, func(q url.Values) { q.Set("tenant_slug", e.tenant.Slug); q.Set("tenant", e.mem.ID) }), "", nil, "")
+	if page.Code != http.StatusBadRequest || e.approvalRows() != 0 {
+		t.Fatalf("%d, %d rows", page.Code, e.approvalRows())
+	}
+}
+
+// The exchange names the membership and the tenant the device was approved for, from the approval
+// and nothing the request said.
+func TestSSHExchangeNamesTheTenantOfTheDevice(t *testing.T) {
+	e := newSSHEnv(t, true, true)
+	mem2, slug2 := e.addTenantWithSlug()
+	k1 := newSSHKey(t)
+	out := e.approveAt(k1, withSlug(k1, e.tenant.Slug))
+	if out.MembershipID != e.mem.ID || out.Tenant != e.tenant.Slug {
+		t.Fatalf("answer = %+v", out)
+	}
+	k2 := newSSHKey(t)
+	out = e.approveAt(k2, withSlug(k2, slug2))
+	if out.MembershipID != mem2.ID || out.Tenant != slug2 {
+		t.Fatalf("answer = %+v, want %s %s", out, mem2.ID, slug2)
+	}
+	// A refused exchange carries neither.
+	if rec := e.exchange(k2, "afssh_code_nope", nil); strings.Contains(rec.Body.String(), "membership_id") || strings.Contains(rec.Body.String(), "tenant") {
+		t.Errorf("an error body names a tenant: %s", rec.Body)
 	}
 }

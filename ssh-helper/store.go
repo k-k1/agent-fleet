@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -42,6 +41,15 @@ type device struct {
 	Fingerprint string    `json:"fingerprint"`
 	Alias       string    `json:"alias"` // HostKeyAlias and known_hosts name
 	Created     time.Time `json:"created"`
+	// Membership and Tenant label the device with what the server bound it to; both are absent on a
+	// device made by helper 0.1.x. Slot is the slug the device was created under, the name its Host
+	// block and its folder keep even if the tenant is renamed.
+	Membership string `json:"membership,omitempty"`
+	Tenant     string `json:"tenant,omitempty"`
+	Slot       string `json:"slot,omitempty"`
+
+	// dir is the folder the record was read from (never stored).
+	dir string
 }
 
 func (s *store) originDir(origin string) string {
@@ -188,6 +196,10 @@ func (s *store) lockOpt(dir, name string, wait time.Duration, create bool) (func
 	return lockPath(filepath.Join(dir, name), wait, create)
 }
 
+// lockObserver, when set (by tests), is told of every lock taken and given back, so that the lock
+// order can be checked.
+var lockObserver func(path string, held bool)
+
 // lockPath takes an exclusive lock on a file, opened without following a link and required to be a
 // regular file, waiting up to wait.
 func lockPath(path string, wait time.Duration, create bool) (func(), error) {
@@ -203,7 +215,16 @@ func lockPath(path string, wait time.Duration, create bool) (func(), error) {
 	for {
 		err := tryLock(f)
 		if err == nil {
-			return func() { unlock(f); f.Close() }, nil
+			if lockObserver != nil {
+				lockObserver(path, true)
+			}
+			return func() {
+				if lockObserver != nil {
+					lockObserver(path, false)
+				}
+				unlock(f)
+				f.Close()
+			}, nil
 		}
 		if !errors.Is(err, errLocked) || !time.Now().Before(deadline) {
 			f.Close()
@@ -232,6 +253,9 @@ func (s *store) saveDevice(d device, priv ed25519.PrivateKey) error {
 		return err
 	}
 	dir := s.originDir(d.Origin)
+	if !d.isPrimary(s) {
+		dir = d.dir
+	}
 	if err := writeSecret(filepath.Join(dir, "key"), keyPEM); err != nil {
 		return err
 	}
@@ -240,24 +264,6 @@ func (s *store) saveDevice(d device, priv ed25519.PrivateKey) error {
 		return err
 	}
 	return writeSecret(filepath.Join(dir, "device.json"), append(meta, '\n'))
-}
-
-func (s *store) loadDevice(origin string) (device, error) {
-	data, err := s.readPrivate(filepath.Join(s.originDir(origin), "device.json"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return device{}, errNotSignedIn
-	}
-	if err != nil {
-		return device{}, err
-	}
-	var d device
-	if err := json.Unmarshal(data, &d); err != nil {
-		return device{}, fmt.Errorf("the device record is damaged: %w", err)
-	}
-	if d.Origin != origin || !validDeviceID(d.DeviceID) || d.Alias != hostAlias(origin) {
-		return device{}, errors.New("the device record does not match this origin")
-	}
-	return d, nil
 }
 
 // loadKey reads the private key, refusing one that other users could read. A key file in the
@@ -269,7 +275,7 @@ func (s *store) loadKey(d device) (ed25519.PrivateKey, error) { return s.loadKey
 func (s *store) loadKeyLocked(d device) (ed25519.PrivateKey, error) { return s.loadKeyHeld(d, true) }
 
 func (s *store) loadKeyHeld(d device, held bool) (ed25519.PrivateKey, error) {
-	data, err := s.readPrivate(filepath.Join(s.originDir(d.Origin), "key"))
+	data, err := s.readPrivate(s.slotOfDevice(d).keyPath())
 	if err != nil {
 		return nil, err
 	}
@@ -320,6 +326,42 @@ func (s *store) removeOwned(dir string) error {
 	return nil
 }
 
+// removeSlotFiles removes the helper's files from a slot: the key, the record and temporary
+// files, and with all also slot.json. Lock files stay (a held lock file must never be deleted).
+func (s *store) removeSlotFiles(sd slotDir, all bool) error {
+	if err := s.checkChain(sd.dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	ents, err := os.ReadDir(sd.dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		n := e.Name()
+		if n == "key" || n == "device.json" || strings.HasPrefix(n, ".tmp-") || all && n == "slot.json" {
+			if err := os.Remove(filepath.Join(sd.dir, n)); err != nil {
+				return err
+			}
+		}
+	}
+	if !sd.primary {
+		if err := os.Remove(sd.dir); err != nil && !errors.Is(err, fs.ErrNotExist) && !isNotEmpty(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeOwnedFile removes one named file of the helper's; absent is fine.
+func (s *store) removeOwnedFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func isNotEmpty(err error) bool {
 	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, fs.ErrExist)
 }
@@ -347,26 +389,8 @@ func (s *store) originDirs() ([]string, error) {
 	return out, nil
 }
 
-// origins lists the signed-in origins, sorted.
-func (s *store) origins() ([]string, error) {
-	dirs, err := s.originDirs()
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, d := range dirs {
-		data, err := s.readPrivate(filepath.Join(d, "device.json"))
-		if err != nil {
-			continue
-		}
-		var dev device
-		if json.Unmarshal(data, &dev) == nil && dev.Origin != "" {
-			out = append(out, dev.Origin)
-		}
-	}
-	sort.Strings(out)
-	return out, nil
-}
+// origins lists the addresses that hold a device, sorted.
+func (s *store) origins() ([]string, error) { return s.originsWithDevices() }
 
 // --- known_hosts ----------------------------------------------------------------
 
@@ -431,6 +455,11 @@ func (s *store) pin(alias, key string, expectOld *string) error {
 		return err
 	}
 	defer release()
+	return s.pinLocked(alias, key, expectOld)
+}
+
+// pinLocked is pin for a caller that holds known_hosts.lock.
+func (s *store) pinLocked(alias, key string, expectOld *string) error {
 	lines, old, has, err := s.pinnedLines(alias)
 	switch {
 	case err != nil:

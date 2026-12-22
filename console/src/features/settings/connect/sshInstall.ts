@@ -28,9 +28,29 @@ export const LOGIN_TEMPLATES: Record<InstallOs, string> = {
   windows: `& "$env:LOCALAPPDATA\\af-ssh-helper\\bin\\af-ssh-helper.exe" login '${ORIGIN_PLACEHOLDER}'`,
 };
 
-/** The sign-in command for one OS family with the Console's origin written in (see safeLoginOrigin). */
-export function loginCommand(os: InstallOs, origin: string): string {
-  return LOGIN_TEMPLATES[os].split(ORIGIN_PLACEHOLDER).join(origin);
+export const TENANT_PLACEHOLDER = "<TENANT>";
+
+// The same step for a member of several tenants: `--tenant` names the one the Console is showing
+// (ssh-helper/install/oneliners.md, "When you belong to several tenants").
+export const LOGIN_TENANT_TEMPLATES: Record<InstallOs, string> = {
+  unix: `${LOGIN_TEMPLATES.unix} --tenant '${TENANT_PLACEHOLDER}'`,
+  windows: `${LOGIN_TEMPLATES.windows} --tenant '${TENANT_PLACEHOLDER}'`,
+};
+
+// A tenant slug as the helper and the Control Plane accept it (`tenant_slug`): lower-case letters,
+// digits and inner hyphens, 40 at most. Checked here again because the value is written into a shell.
+const TENANT_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+
+export function isSafeTenantSlug(v: unknown): v is string {
+  return typeof v === "string" && TENANT_SLUG_RE.test(v);
+}
+
+/** The sign-in command for one OS family with the Console's origin written in (see safeLoginOrigin).
+ *  With a tenant slug it is the `--tenant` form; a slug that is not a slug is left out, so the
+ *  command is the plain one rather than one that carries what a shell could read. */
+export function loginCommand(os: InstallOs, origin: string, tenantSlug?: string): string {
+  const template = isSafeTenantSlug(tenantSlug) ? LOGIN_TENANT_TEMPLATES[os].split(TENANT_PLACEHOLDER).join(tenantSlug) : LOGIN_TEMPLATES[os];
+  return template.split(ORIGIN_PLACEHOLDER).join(origin);
 }
 
 /** The command for one OS family with the channel URL written in. split/join, not replace: a `$`

@@ -108,6 +108,7 @@ export function SshDevices() {
     <section>
       <h3>{tr("tokens.ssh_title")}</h3>
       <p className="muted ds-note">{tr("tokens.ssh_intro")}</p>
+      <p className="muted ds-note">{tr("tokens.ssh_devices_per_tenant")}</p>
       <SshInstallHelper />
       {error && <p role="alert">{error}</p>}
       {devices.length === 0 ? <p className="muted">{tr("tokens.ssh_empty")}</p> : (

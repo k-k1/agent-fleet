@@ -469,6 +469,11 @@ func (a *sshRelayAPI) logout(w http.ResponseWriter, r *http.Request) {
 type sshHostKeyWire struct {
 	State   string `json:"state"`
 	HostKey string `json:"host_key,omitempty"`
+	// MembershipID and Tenant say which membership and tenant the signing device is bound to. They
+	// come from the device's own membership, never from the request, and ride only in answers to a
+	// request signed by a live device (this 200 and the 409 below).
+	MembershipID string `json:"membership_id,omitempty"`
+	Tenant       string `json:"tenant,omitempty"`
 }
 
 // hostKey is what `af-ssh-helper trust` calls. It reads the key the Control Plane has recorded for
@@ -492,7 +497,12 @@ func (a *sshRelayAPI) hostKey(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusForbidden, "forbidden")
 		return
 	case errors.Is(err, store.ErrSSHNeverStarted):
-		a.refuse(w, http.StatusConflict, "workspace_never_started")
+		slug, ok := a.tenantSlugOf(ctx, dev)
+		if !ok {
+			a.refuse(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		a.refuseTenant(w, http.StatusConflict, "workspace_never_started", dev.MembershipID, slug)
 		return
 	case errors.Is(err, store.ErrSSHKeyUnverified):
 		// A start is under way and its key is not checked yet; the answer would be the previous
@@ -505,11 +515,16 @@ func (a *sshRelayAPI) hostKey(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
-	if got.Held {
-		a.reply(w, http.StatusOK, sshHostKeyWire{State: "held"})
+	slug, ok := a.tenantSlugOf(ctx, dev)
+	if !ok {
+		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
-	a.reply(w, http.StatusOK, sshHostKeyWire{State: "trusted", HostKey: got.Key})
+	if got.Held {
+		a.reply(w, http.StatusOK, sshHostKeyWire{State: "held", MembershipID: dev.MembershipID, Tenant: slug})
+		return
+	}
+	a.reply(w, http.StatusOK, sshHostKeyWire{State: "trusted", HostKey: got.Key, MembershipID: dev.MembershipID, Tenant: slug})
 }
 
 // --- the Console's devices ------------------------------------------------------------
@@ -630,4 +645,18 @@ func (d *sshDevicesAPI) revoke(w http.ResponseWriter, r *http.Request, ident sto
 	}
 	d.mgr.sshStreams.closeDevice(id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// tenantSlugOf is the slug of the tenant a device is bound to. false: it could not be read, and the
+// caller answers 503 rather than an answer without the label (which a helper reads as an older
+// server).
+func (a *sshRelayAPI) tenantSlugOf(ctx context.Context, dev store.SSHDevice) (string, bool) {
+	rules, ok, err := a.mgr.store.GetSSHTenantRules(ctx, dev.TenantID)
+	if err != nil || !ok {
+		if err != nil {
+			log.Printf("ssh hostkey: read tenant: %v", err)
+		}
+		return "", false
+	}
+	return rules.Slug, true
 }

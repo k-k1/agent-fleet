@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const defaultHostName = "af-workspace"
@@ -60,6 +61,13 @@ func blockMarkers(name string) (begin, end string) {
 // the helper's file: one known_hosts for both the user and the global list, the registered key
 // only, and no other source of host keys (DNS, updates from the server).
 func sshBlock(name, origin, exe, knownHosts, keyFile, alias, goos string) (string, error) {
+	return sshBlockFor(name, origin, exe, knownHosts, keyFile, alias, goos, "", "")
+}
+
+// sshBlockFor is sshBlock for a device that has a label: its ProxyCommand names the tenant (the
+// slug the device was created under) and the membership. Both are local lookup keys that
+// `connect` checks against its store before it signs; neither is sent to the server.
+func sshBlockFor(name, origin, exe, knownHosts, keyFile, alias, goos, tenant, membership string) (string, error) {
 	proxy, err := quoteProxyCommand(exe, goos)
 	if err != nil {
 		return "", err
@@ -67,6 +75,18 @@ func sshBlock(name, origin, exe, knownHosts, keyFile, alias, goos string) (strin
 	arg, err := quoteProxyCommand(origin, goos)
 	if err != nil {
 		return "", err
+	}
+	proxyTail := ""
+	if tenant != "" {
+		t, err := quoteProxyCommand(tenant, goos)
+		if err != nil {
+			return "", err
+		}
+		m, err := quoteProxyCommand(membership, goos)
+		if err != nil {
+			return "", err
+		}
+		proxyTail = " --tenant " + t + " --membership " + m
 	}
 	kh, err := quoteConfigPath(knownHosts, goos)
 	if err != nil {
@@ -84,7 +104,7 @@ func sshBlock(name, origin, exe, knownHosts, keyFile, alias, goos string) (strin
 		begin,
 		"Host " + name,
 		"  User dev",
-		"  ProxyCommand " + proxy + " connect " + arg,
+		"  ProxyCommand " + proxy + " connect " + arg + proxyTail,
 		"  IdentityFile " + id,
 		"  IdentitiesOnly yes",
 		"  HostKeyAlias " + alias,
@@ -279,11 +299,155 @@ func defaultSSHConfigPath() (string, error) {
 	return filepath.Join(home, ".ssh", "config"), nil
 }
 
+// proxyTarget is what a managed block's ProxyCommand points at.
+type proxyTarget struct {
+	origin, slug, membership string
+	primary                  bool // the target is the address's primary device (for a new block)
+}
+
+// splitQuoted splits a ProxyCommand the way the quoting of this helper writes it: single quotes
+// on Unix (with '\” for a quote inside), double quotes on Windows, %% for a literal %.
+func splitQuoted(s string) ([]string, bool) {
+	var out []string
+	var cur strings.Builder
+	in := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\'':
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 {
+				return nil, false
+			}
+			cur.WriteString(s[i+1 : i+1+j])
+			i += j + 1
+			in = true
+		case c == '"':
+			j := strings.IndexByte(s[i+1:], '"')
+			if j < 0 {
+				return nil, false
+			}
+			cur.WriteString(s[i+1 : i+1+j])
+			i += j + 1
+			in = true
+		case c == '\\' && i+1 < len(s) && s[i+1] == '\'':
+			cur.WriteByte('\'')
+			i++
+			in = true
+		case c == ' ' || c == '\t':
+			if in {
+				out = append(out, strings.ReplaceAll(cur.String(), "%%", "%"))
+				cur.Reset()
+				in = false
+			}
+		default:
+			cur.WriteByte(c)
+			in = true
+		}
+	}
+	if in {
+		out = append(out, strings.ReplaceAll(cur.String(), "%%", "%"))
+	}
+	return out, true
+}
+
+// existingTarget reads what the managed block called name in an ssh config points at. found: there
+// is such a block; ok: its ProxyCommand could be read.
+func existingTarget(existing, name string) (t proxyTarget, found, ok bool) {
+	lines := strings.SplitAfter(existing, "\n")
+	spans, err := findBlocks(lines)
+	if err != nil {
+		return proxyTarget{}, false, false
+	}
+	for _, sp := range spans {
+		if sp.name != name {
+			continue
+		}
+		for _, l := range lines[sp.begin : sp.end+1] {
+			rest, has := strings.CutPrefix(strings.TrimSpace(l), "ProxyCommand ")
+			if !has {
+				continue
+			}
+			toks, good := splitQuoted(rest)
+			at := -1
+			for i, tk := range toks {
+				if tk == "connect" {
+					at = i
+					break
+				}
+			}
+			if !good || at < 0 || at+1 >= len(toks) {
+				return proxyTarget{}, true, false
+			}
+			t.origin = toks[at+1]
+			if checkOrigin(t.origin) != nil {
+				return proxyTarget{}, true, false
+			}
+			// The rest is exactly what this helper writes: --tenant <slug> and --membership <id>, each
+			// at most once, each with a value of the right shape. Anything else is a block this helper
+			// cannot read (a hand edit), and says so rather than guessing.
+			tail := toks[at+2:]
+			if len(tail)%2 != 0 {
+				return proxyTarget{}, true, false
+			}
+			for i := 0; i < len(tail); i += 2 {
+				switch {
+				case tail[i] == "--tenant" && t.slug == "" && slugRE.MatchString(tail[i+1]):
+					t.slug = tail[i+1]
+				case tail[i] == "--membership" && t.membership == "" && membershipRE.MatchString(tail[i+1]):
+					t.membership = tail[i+1]
+				default:
+					return proxyTarget{}, true, false
+				}
+			}
+			return t, true, true
+		}
+		return proxyTarget{}, true, false
+	}
+	return proxyTarget{}, false, false
+}
+
+// describeTarget names a target for a person.
+func describeTarget(t proxyTarget) string {
+	switch {
+	case t.slug != "" && t.membership != "":
+		return t.origin + " tenant " + t.slug + " (membership " + t.membership + ")"
+	case t.slug != "":
+		return t.origin + " tenant " + t.slug
+	case t.membership != "":
+		return t.origin + " (membership " + t.membership + ")"
+	}
+	return t.origin
+}
+
+// targetsDiffer compares bindings, not names: a block with a membership by (address, membership);
+// one without names the address's primary by the current claim, so the block of a logged-out A,
+// whose slug now belongs to B, is a different target; one with only a slug (edited by hand) is
+// compared by the slug, and the answer is then not sure.
+func (a *app) targetsDiffer(old, nw proxyTarget) (differ, sure bool) {
+	if old.origin != nw.origin {
+		return true, true
+	}
+	switch {
+	case old.membership != "":
+		return old.membership != nw.membership, true
+	case old.slug != "":
+		return old.slug != nw.slug, false
+	}
+	claim, _ := a.store.readClaim(nw.origin)
+	if claim == nil {
+		return !nw.primary, true
+	}
+	return claim.PrimaryMembership != nw.membership, true
+}
+
 // cmdConfig prints the OpenSSH Host block, or with --write installs it between marker comments.
+// Before it replaces a block of the same name that points at another address or tenant, it says so
+// (the replacement itself is as before, and --yes still skips the question).
 func (a *app) cmdConfig(ctx context.Context, args []string) error {
 	var write, yes bool
-	var name string
-	pos, err := parseFlags(args, map[string]*bool{"write": &write, "yes": &yes}, map[string]*string{"name": &name})
+	var name, tenant string
+	pos, err := parseFlags(args, map[string]*bool{"write": &write, "yes": &yes}, map[string]*string{"name": &name, "tenant": &tenant})
 	if err != nil {
 		return err
 	}
@@ -291,21 +455,21 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	origin, err := a.pickOrigin(arg)
+	if name != "" && !hostNameRE.MatchString(name) {
+		return failf(exitUsage, "--name must be a plain host alias (letters, digits, . _ -)")
+	}
+	origin, d, keyFile, epoch, err := a.configTarget(ctx, arg, tenant)
 	if err != nil {
 		return err
 	}
 	if name == "" {
-		name = defaultHostName
+		name = defaultHostFor(d.isPrimary(a.store), d.Slot)
 	}
-	if !hostNameRE.MatchString(name) {
-		return failf(exitUsage, "--name must be a plain host alias (letters, digits, . _ -)")
+	alias := d.Alias
+	if alias == "" {
+		alias = hostAlias(origin)
 	}
-	alias := hostAlias(origin)
-	if d, err := a.store.loadDevice(origin); err == nil {
-		alias = d.Alias
-	}
-	block, err := sshBlock(name, origin, a.exe, a.store.knownHostsPath(), filepath.Join(a.store.originDir(origin), "key"), alias, a.goos)
+	block, err := sshBlockFor(name, origin, a.exe, a.store.knownHostsPath(), keyFile, alias, a.goos, d.Slot, d.Membership)
 	if err != nil {
 		return failf(exitFailed, "%v", err)
 	}
@@ -332,6 +496,7 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 	verb := "add this block at the top of"
 	if replaced {
 		verb = "replace the block of the same name, moving it to the top of"
+		a.warnReplace(string(existing), name, proxyTarget{origin: origin, slug: d.Slot, membership: d.Membership, primary: d.isPrimary(a.store)})
 	}
 	fmt.Fprintf(a.stdout, "Will %s %s (other lines are not touched):\n\n%s\n", verb, path, block)
 	if !yes {
@@ -344,14 +509,153 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 			return failf(exitFailed, "not written")
 		}
 	}
-	if err := writeIfUnchanged(path, string(existing), out); err != nil {
-		return failf(exitFailed, "%v", err)
+	// From the last check to the replacement of the file the store's locks are held, so nothing that
+	// changes the device (a logout, an uninstall) can run in between.
+	hold, err := a.holdTheDevice(d, epoch)
+	if err != nil {
+		return err
+	}
+	if a.beforeConfigWrite != nil {
+		a.beforeConfigWrite()
+	}
+	werr := writeIfUnchanged(path, string(existing), out)
+	hold()
+	if werr != nil {
+		return failf(exitFailed, "%v", werr)
 	}
 	fmt.Fprintf(a.stdout, "Wrote %s. Try: ssh %s\n", path, name)
-	if d, err := a.store.loadDevice(origin); err == nil {
+	if d.DeviceID != "" {
 		if _, has, _ := a.store.pinned(d.Alias); !has {
-			fmt.Fprintf(a.stderr, "note: no host key is pinned yet; run: af-ssh-helper trust %s\n", origin)
+			fmt.Fprintf(a.stderr, "note: no host key is pinned yet; run: af-ssh-helper trust %s%s\n", origin, a.selectorFor(d))
 		}
 	}
 	return nil
+}
+
+// holdTheDevice is the check made after the member confirmed, and it keeps what it checked: it takes
+// the store, origin, slot and known_hosts locks (in that order), finds the store's epoch and the
+// device unchanged (same record and binding, and still usable: its claim, owner line and slot.json
+// agree with it), and returns the function that lets the locks go. The caller replaces the ssh
+// config before calling it, so an `uninstall` or a logout cannot fall between the check and the
+// write. A block for a computer with no device (nothing to compare) takes no locks.
+func (a *app) holdTheDevice(d device, epoch string) (func(), error) {
+	if d.DeviceID == "" {
+		return func() {}, nil
+	}
+	sd := a.store.slotOfDevice(d)
+	ls, err := a.store.lockChain(d.Origin, &sd, true, 5*time.Second)
+	if err != nil {
+		return nil, failf(exitFailed, "%v", err)
+	}
+	changed := failf(exitFailed, "the device changed while you were confirming; nothing was written. Run config again")
+	if err := a.sameEpoch(epoch); err != nil {
+		ls.release()
+		return nil, err
+	}
+	set := a.store.inspectOrigin(d.Origin)
+	for i := range set.views {
+		v := &set.views[i]
+		if v.slot.dir != sd.dir {
+			continue
+		}
+		if v.state == stDevice && v.recErr == nil && v.usable && v.rec.DeviceID == d.DeviceID && v.rec.Fingerprint == d.Fingerprint && v.rec.Membership == d.Membership {
+			return ls.release, nil
+		}
+		break
+	}
+	ls.release()
+	return nil, changed
+}
+
+// warnReplace says what a replaced block pointed at, when that is not what the new one points at
+// (or cannot be read), so a second address or tenant does not silently take over a Host name.
+func (a *app) warnReplace(existing, name string, nw proxyTarget) {
+	old, found, ok := existingTarget(existing, name)
+	if !found {
+		return
+	}
+	if !ok {
+		fmt.Fprintf(a.stdout, "Warning: the block %q in your ssh config has a ProxyCommand this helper cannot read, so it cannot tell where it pointed; the new one points at %s. Use --name to keep both.\n\n", name, describeTarget(nw))
+		return
+	}
+	differ, sure := a.targetsDiffer(old, nw)
+	if !differ {
+		return
+	}
+	hedge := ""
+	if !sure {
+		hedge = " (the old block names only a tenant, so this helper cannot be sure)"
+	}
+	fmt.Fprintf(a.stdout, "Warning: the block %q in your ssh config points at %s; the new one points at %s%s. Replacing it makes `ssh %s` go to the new target. Use --name to keep both.\n\n", name, describeTarget(old), describeTarget(nw), hedge, name)
+}
+
+// configTarget resolves what `config` writes a block for. With no device on this computer it is
+// the address's primary names, as before; a labelled selection or an address with several devices
+// labels the devices that have no label first (one signed call each). A device that an interrupted
+// sign-in left without its claim or owner line is completed when nothing conflicts.
+func (a *app) configTarget(ctx context.Context, arg, tenant string) (origin string, d device, keyFile, epoch string, err error) {
+	// The arguments are checked before anything is asked of any server.
+	if tenant != "" && !slugRE.MatchString(tenant) {
+		return "", device{}, "", "", failf(exitUsage, "--tenant must be a tenant's short name (lower-case letters, digits and hyphens)")
+	}
+	cs, err := a.collect(arg, pickOpts{})
+	if err != nil {
+		return "", device{}, "", "", err
+	}
+	if len(cs) == 0 {
+		// A quarantined device holds the address's folder: no block is written as if it were not there.
+		if all, _ := a.collect(arg, pickOpts{manage: true}); len(all) > 0 {
+			for _, c := range all {
+				if c.v.state == stQuarantined {
+					return "", device{}, "", "", failf(exitNotReady, "%s holds a device that is not used (%s); run: af-ssh-helper logout %s", c.origin(), c.v.problem, c.cmdArgs())
+				}
+			}
+		}
+		if tenant != "" {
+			return "", device{}, "", "", a.noMatch(arg, pickOpts{tenant: tenant}, nil, 0)
+		}
+		o, err := a.pickOrigin(arg)
+		if err != nil {
+			return "", device{}, "", "", err
+		}
+		return o, device{Origin: o, Alias: hostAlias(o)}, filepath.Join(a.store.originDir(o), "key"), "", nil
+	}
+	// config may write a label, a claim or an owner line, so it secures the epoch like login and
+	// trust (a store made by 0.1.x has none).
+	if epoch, err = a.store.ensureEpoch(); err != nil {
+		return "", device{}, "", "", failf(exitNotReady, "%v", err)
+	}
+	// Devices without a label are asked for theirs only when the answer decides the choice, and only
+	// at the address the member named: without an address, --tenant picks among the labels already
+	// written (the ones it could not look at are counted), and nothing is sent to an address the
+	// member did not mean.
+	if arg != "" {
+		var here []candidate
+		for _, c := range cs {
+			here = append(here, c)
+		}
+		if tenant != "" || len(here) > 1 {
+			if older, err := a.labelAll(ctx, here, epoch); err != nil {
+				return "", device{}, "", "", err
+			} else if older && tenant != "" {
+				return "", device{}, "", "", failf(exitFailed, "this Agent Fleet does not support --tenant")
+			}
+		}
+	}
+	c, err := a.pick(arg, pickOpts{tenant: tenant})
+	if err != nil {
+		return "", device{}, "", "", err
+	}
+	if c.v.rec.Membership != "" && !c.v.usable {
+		if _, err := a.repairSimple(c.v, epoch); err != nil {
+			return "", device{}, "", "", err
+		}
+		if c, err = a.pick(arg, pickOpts{tenant: tenant}); err != nil {
+			return "", device{}, "", "", err
+		}
+	}
+	if !c.v.usable {
+		return "", device{}, "", "", failf(exitNotReady, "this device is not used: %s", c.v.problem)
+	}
+	return c.origin(), c.v.rec, c.v.slot.keyPath(), epoch, nil
 }

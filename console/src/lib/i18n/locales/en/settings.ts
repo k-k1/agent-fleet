@@ -52,6 +52,8 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "tokens.ssh_install_login_cmd_label": "Sign-in command",
   "tokens.ssh_install_login_copy": "Copy sign-in command",
   "tokens.ssh_install_login_copied": "Sign-in command copied.",
+  "tokens.ssh_install_login_tenant": "You belong to more than one tenant, so this signs in for \"{tenant}\", the one on screen. To connect to another tenant from the same computer, switch to it here and run its command; the helper keeps one device for each. This needs the newest helper.",
+  "tokens.ssh_devices_per_tenant": "Each tenant has its own device on a computer, and only the tenant on screen is listed. To sign in to a tenant again on a computer that already has a device for it, run af-ssh-helper logout there first.",
   "tokens.ssh_install_guide": "Step-by-step guide",
   "tokens.ssh_install_failed": "Could not load the install command.",
   "tokens.calls_loading": "Loading…",

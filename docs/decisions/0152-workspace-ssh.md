@@ -428,3 +428,13 @@ There is no replacement. `login` adds a device only where this computer has none
 - `guide/`, English and Japanese: `user/workspace/ssh.md` (several addresses and tenants, #6604), `user/workspace/ssh-devices.md`, `user/troubleshooting/ssh.md`, `ref/ssh-helper.md`, `ref/workspace-ssh.md`; and a short "as built" addendum here if the build differs from this one.
 
 Each of these gets a test that fails without the change, shown by breaking the guard with an edit.
+
+### As built (2026-12-22, PR 2)
+
+Where the build is narrower or stricter than the text above, the text above stays the decision:
+
+- **A key with no record at an unknown address needs the address named.** `logout --fingerprint <fp>` finds an orphan only under an address that holds a record or a claim; for any other, name it (`logout <origin> --fingerprint <fp>`).
+- **An alias is judged by the rule that makes it, not by what the record says.** `loadRecord` accepts a record only when its `HostKeyAlias` equals the alias the grammar gives for its address, tenant and membership, so a hand-edited alias makes the device unusable instead of pointing it at another pin.
+- **`config` creates the epoch only when it finds a device.** `trust` and `login` do so always; `config` with nothing signed in writes nothing.
+- **The host-key lookup answers `503 unavailable` when the tenant of the signing device cannot be read.** An answer without the labels would read as an older server, so none is sent.
+- **The Console adds `--tenant` from the tenant picker.** The picker shows from two memberships on, which is the rule above; a slug that does not match the helper's grammar is left out of the command.

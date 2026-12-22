@@ -765,7 +765,8 @@ func TestSSHHostKeyAnswersTrustedHeldAndNeverStarted(t *testing.T) {
 		t.Fatalf("%v %v", st, err)
 	}
 	rec = r.hostKey(r.trustReq().header())
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"state":"held"}` {
+	var heldAnswer sshHostKeyWire
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &heldAnswer) != nil || heldAnswer.State != "held" || heldAnswer.HostKey != "" {
 		t.Errorf("held: %d %s", rec.Code, rec.Body)
 	}
 	if strings.Contains(rec.Body.String(), "ssh-ed25519") {
@@ -1804,5 +1805,42 @@ func TestSSHHelperInstallIsAPlainText404WhileNotServed(t *testing.T) {
 	chain.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testBase+sshHelperInstallPath, nil))
 	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "channel_url") {
 		t.Errorf("signed-out with SSH on: %d %q, want 401", rec.Code, rec.Body)
+	}
+}
+
+// The answers to a request signed by a live device name its membership and tenant; no other body
+// does, and they come from the device's own membership.
+func TestSSHHostKeyAnswersNameTheDevicesTenant(t *testing.T) {
+	r := newRelayEnv(t)
+	check := func(what string, rec *httptest.ResponseRecorder, wantCode int) {
+		t.Helper()
+		var got struct {
+			MembershipID string `json:"membership_id"`
+			Tenant       string `json:"tenant"`
+		}
+		if rec.Code != wantCode || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.MembershipID != r.mem.ID || got.Tenant != r.tenant.Slug {
+			t.Errorf("%s: %d %s, want membership %s tenant %s", what, rec.Code, rec.Body, r.mem.ID, r.tenant.Slug)
+		}
+	}
+	check("never started", r.hostKey(r.trustReq().header()), http.StatusConflict)
+	r.recordHostKey(t, newSSHKey(t).line)
+	check("trusted", r.hostKey(r.trustReq().header()), http.StatusOK)
+	if err := r.mgr.store.BeginSSHIncarnation(context.Background(), r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-2", r.clock.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.mgr.store.RecordSSHHostKey(context.Background(), r.ws.ID, "inc-2", newSSHKey(t).line, r.clock.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	check("held", r.hostKey(r.trustReq().header()), http.StatusOK)
+	// A request nobody signed names nothing.
+	rec := r.hostKey(http.Header{})
+	if strings.Contains(rec.Body.String(), "membership_id") || strings.Contains(rec.Body.String(), r.tenant.Slug) {
+		t.Errorf("an unsigned request learned the tenant: %s", rec.Body)
+	}
+	// A device the tenant has switched off for is refused, and the refusal names nothing either.
+	r.setRule("ssh_enabled", "0")
+	rec = r.hostKey(r.trustReq().header())
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "membership_id") {
+		t.Errorf("a refused device: %d %s", rec.Code, rec.Body)
 	}
 }
