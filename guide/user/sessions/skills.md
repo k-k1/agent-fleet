@@ -24,6 +24,8 @@ Click the button to the left of the input box to open the picker. The button ico
 - Items bundled with the CLI are collapsed initially; press **"Show N more bundled with the CLI"** to expand them.
 - Check the "Skill / command picker" row of the [Agents reference](../../ref/agents.md) to see which agent kinds provide this picker.
 
+For Pi, type `/skill:` to open the picker. The launch form and stopped sessions list the workspace guide’s skills. Once Pi is running, its picker also shows the personal skills that Pi loaded from `~/.agents/skills`.
+
 ## Pick and send
 
 Selecting an entry **only inserts it into the input box without sending.** Add any required arguments, then submit.

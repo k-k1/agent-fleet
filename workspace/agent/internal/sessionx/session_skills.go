@@ -119,6 +119,9 @@ func enumerateSkills(kind, dir, cwd, live string) []sessionSkill {
 		return []sessionSkill{}
 	}
 	skills, nativeConvs := layoutNativeSkills(l, dir, cwd, live)
+	if l.NativeOnly {
+		return skills
+	}
 	ownNative := len(skills) > 0 // a scanned root, or the live list when there is one
 	// A kind fenced to its CWD (lcpp's file tools refuse any path outside it, harness
 	// resolvePath) would be offered a tree above a Subdir CWD, a SKILL.md symlinked out of it or

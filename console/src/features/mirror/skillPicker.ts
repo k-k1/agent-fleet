@@ -20,7 +20,11 @@ export interface SlashToken {
 // Full-width aliases: a Japanese IME types "/" and "$" as full-width characters (／ and ＄), so
 // accept them as equivalent triggers. On confirmation the whole token is replaced by invoke (the
 // correct half-width form), so a full-width character can never be sent by accident.
-const TRIGGER_ALIASES: Record<string, string[]> = { "/": ["/", "／"], $: ["$", "＄"] };
+const TRIGGER_ALIASES: Record<string, string[]> = {
+  "/": ["/", "／"],
+  $: ["$", "＄"],
+  "/skill:": ["/skill:", "／skill:"],
+};
 
 // triggerHead: if text starts with the trigger (or a full-width alias), return the matched string.
 function triggerHead(text: string, trigger: string): string | null {
