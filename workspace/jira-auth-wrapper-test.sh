@@ -2094,10 +2094,20 @@ for v in 0 1 0:errexit; do
 done
 # Waiting for the relay is not jira's time: jira killed at once, with a child holding stderr, is
 # no timeout (137, no "may have been applied"), however long the relay is waited for.
-reset; oauth; rm -f "$T/bg.pid"
+# The wrapper counts limit-1 whole seconds of $SECONDS as a timeout and waits only 1 s for the
+# relay, so a longer limit alone could not see that wait. BASH_ENV stretches it by 5 s: under a
+# 6 s limit jira has 4 s to start and die, and a decision taken after the wait is past 5 s.
+cat >"$T/slow-relay-wait.sh" <<'STUB'
+read() {
+  [ "${2-} ${3-} ${4-}" != "-t 1 -u" ] || { : >"$STUB_DIR/stretched"; sleep 5; }
+  builtin read "$@"
+}
+STUB
+reset; oauth; rm -f "$T/bg.pid" "$T/stretched"
 plan 1 1 "" "$E503"; echo 8 >"$T/plan.1.bg"; : >"$T/plan.1.selfkill"
-run AF_JIRA_TIMEOUT=2 -- issue move AB-1 Done
+run BASH_ENV="$T/slow-relay-wait.sh" AF_JIRA_TIMEOUT=6 -- issue move AB-1 Done
 [ "$rc" = 137 ] && ! grep -q 'may have been' "$T/err" || fail "relay wait counted as jira's: rc=$rc stderr '$(cat "$T/err")'"
+[ -f "$T/stretched" ] || fail "relay wait counted as jira's: the relay's wait was not stretched"
 kill "$(cat "$T/bg.pid")" 2>/dev/null
 rm -f "$T/plan.1.selfkill"
 # The relay's wait needs no signal: an ignored SIGUSR1 inherited from the caller changes nothing.
