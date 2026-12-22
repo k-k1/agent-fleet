@@ -291,11 +291,11 @@ See [Agent capabilities](https://github.com/k-k1/agent-fleet/blob/main/guide/ref
   Fleet, Apache-2.0 §4(d) requires you to carry the notices in `NOTICE` forward
   (they include that URL), so recipients can find the original.
 - The distributed images and rootfs are a **lean build**: the agent CLIs
-  (Claude Code / Codex / GitHub Copilot / Antigravity / Cursor / Kiro / OpenCode /
+  (Claude Code / Codex / GitHub Copilot / Antigravity / Cursor / Grok Build / Kiro / OpenCode /
   Muse Code) are not bundled. Each user fetches verified, pinned versions from the
   respective upstream and signs in with their own account. Most CLIs are fetched on a
   workspace's first start, while Kiro (~855MB) is fetched the first time a Kiro session starts and
-  Muse Code when the user installs it from its connection card. This distribution
+  Grok Build and Muse Code when the user installs them from their cards in Settings. This distribution
   intentionally does not redistribute the proprietary CLIs.
 - For attribution of the bundled OSS, see the `NOTICE` file inside each tar.
 
