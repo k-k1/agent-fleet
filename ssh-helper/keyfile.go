@@ -113,7 +113,7 @@ func isCanonicalPKCS8(data []byte, priv ed25519.PrivateKey) bool {
 // (logout, uninstall); otherwise the lock is taken, waiting up to keyLockWait.
 func (s *store) upgradeKey(d device, held bool) {
 	if !held {
-		release, err := s.lockOpt(s.originDir(d.Origin), "login.lock", keyLockWait, true)
+		release, err := s.lockOpt(s.slotOfDevice(d).dir, "login.lock", keyLockWait, true)
 		if errors.Is(err, errLocked) {
 			return
 		}
@@ -138,7 +138,7 @@ func (s *store) upgradeKey(d device, held bool) {
 // replaced it is judged by what is there now. The new bytes are parsed back and compared before
 // they replace anything: the old file is never given up for one that does not hold the same key.
 func (s *store) rewriteKey(d device) error {
-	path := filepath.Join(s.originDir(d.Origin), "key")
+	path := s.slotOfDevice(d).keyPath()
 	data, err := s.readPrivate(path)
 	if err != nil {
 		return err

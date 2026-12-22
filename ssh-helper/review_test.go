@@ -134,29 +134,30 @@ func TestConfigWriteDoesNotOverwriteAnEditMadeMeanwhile(t *testing.T) {
 	}
 }
 
+// Two logins to one address may both open a browser (no lock is held while the member approves);
+// the one that comes back second finds the device the first one made, and stops before the
+// exchange, so one device is registered and the loser sends nothing.
 func TestTwoLoginsToOneOriginRegisterOneDevice(t *testing.T) {
 	f := newFake(t, false)
-	a, _, _ := testApp(t, f)
-	b, _, bErr := testApp(t, f)
+	a, _, aErr := testApp(t, f)
+	b, _, _ := testApp(t, f)
 	b.store = a.store // the same machine and directory
 	release := make(chan struct{})
-	a.openBrowser = func(page string) error { <-release; return browserApproves(t, f, page, nil) }
+	opened := make(chan struct{})
+	a.openBrowser = func(page string) error { close(opened); <-release; return browserApproves(t, f, page, nil) }
 	var wg sync.WaitGroup
+	var arc int
 	wg.Add(1)
-	go func() { defer wg.Done(); a.runArgs("login", f.origin) }()
-	// Wait for the first to hold the lock.
-	deadline := time.Now().Add(5 * time.Second)
-	for len(f.requests("")) == 0 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-		if _, err := os.Stat(filepath.Join(a.store.originDir(f.origin), "login.lock")); err == nil {
-			break
-		}
-	}
-	if rc := b.runArgs("login", f.origin); rc == 0 || !strings.Contains(bErr.String(), "in progress") {
-		t.Fatalf("second login rc=%d stderr=%s", rc, bErr)
+	go func() { defer wg.Done(); arc = a.runArgs("login", f.origin) }()
+	<-opened
+	if rc := b.runArgs("login", f.origin); rc != 0 {
+		t.Fatalf("second login rc=%d", rc)
 	}
 	close(release)
 	wg.Wait()
+	if arc == 0 || !strings.Contains(aErr.String(), "nothing was registered") {
+		t.Fatalf("the first login should have stopped: rc=%d stderr=%s", arc, aErr)
+	}
 	f.mu.Lock()
 	n := len(f.devices)
 	f.mu.Unlock()

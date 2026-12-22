@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -136,4 +137,49 @@ func hostAlias(origin string) string {
 		return '-'
 	}, h)
 	return "af-ssh-" + truncate(h, 40) + "-" + hex.EncodeToString(sum[:4])
+}
+
+// slugRE is the tenant slug the server makes (lower-case letters, digits and hyphens, at most 40,
+// sanitizeUser in the Control Plane); membershipRE is a membership id. The helper uses nothing
+// else in a path, an alias or a command line (ADR 0152, "What identifies a tenant").
+var (
+	slugRE       = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
+	membershipRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+// plainName maps a host or slug to [a-z0-9.-] and cuts it, so it can sit in an alias or a folder name.
+func plainName(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' {
+			return r
+		}
+		return '-'
+	}, s)
+	return truncate(s, n)
+}
+
+// tenantAlias is the HostKeyAlias of a device that is not the address's primary. The two shapes
+// differ at the 7th character ("af-ssh-" against "af-ssht"), so it is never an origin-only alias.
+func tenantAlias(origin, slug, membership string) string {
+	sum := sha256.Sum256([]byte(origin + "\x00" + membership))
+	h := origin[strings.Index(origin, "://")+3:]
+	return "af-ssht-" + plainName(h, 32) + "-" + plainName(slug, 24) + "-" + hex.EncodeToString(sum[:4])
+}
+
+// tenantFolder is the name of a tenant's folder under tenants/: the slug cut to 32, then 8 hex
+// digits of the membership id's hash, so a reserved Windows name never appears bare, a
+// case-folding file system cannot merge two folders, and the same slug under another membership is
+// another folder.
+func tenantFolder(slug, membership string) string {
+	sum := sha256.Sum256([]byte(membership))
+	return truncate(slug, 32) + "-" + hex.EncodeToString(sum[:4])
+}
+
+// defaultHostFor is the Host name `config` uses when --name is not given: the first tenant of an
+// address keeps "af-workspace", every other one carries its slug.
+func defaultHostFor(primary bool, slug string) string {
+	if primary || slug == "" {
+		return defaultHostName
+	}
+	return defaultHostName + "-" + slug
 }

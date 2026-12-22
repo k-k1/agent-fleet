@@ -68,6 +68,10 @@ type app struct {
 	builtURL     string // the channel address compiled in, before AF_SSH_HELPER_UPDATE_URL
 	updateClient *http.Client
 
+	// afterFetch runs between fetching a new device's host key and writing the pin; tests use it to
+	// change the store at that point.
+	afterFetch func()
+
 	// state of one run
 	startInfo os.FileInfo // this program's file as it was when the process began
 

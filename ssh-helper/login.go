@@ -23,15 +23,17 @@ import (
 
 // cmdLogin signs this machine in: it makes a key, sends the member to a Console page to approve
 // it, receives the one-time code on a loopback port, and exchanges the code with a signature by
-// the same key (ADR 0152, "Sign-in").
+// the same key (ADR 0152, "Sign-in"). With --tenant it adds a device for another tenant of an
+// address that already has one here (ADR 0152 addendum 2026-12-22, "Login: adding a tenant").
 func (a *app) cmdLogin(ctx context.Context, args []string) error {
-	pos, err := parseFlags(args, nil, nil)
+	var tenant string
+	pos, err := parseFlags(args, nil, map[string]*string{"tenant": &tenant})
 	if err != nil {
 		return err
 	}
 	arg, err := oneOrigin(pos)
 	if err != nil || arg == "" {
-		return failf(exitUsage, "usage: af-ssh-helper login <origin>")
+		return failf(exitUsage, "usage: af-ssh-helper login <origin> [--tenant <slug>]")
 	}
 	origin, err := normalizeOrigin(arg)
 	if err != nil {
@@ -40,22 +42,19 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	if err := checkOrigin(origin); err != nil {
 		return failf(exitUsage, "%v", err)
 	}
-	// One login per origin at a time: two would register two devices and could leave a key from
-	// one with the record of the other.
+	if tenant != "" && !slugRE.MatchString(tenant) {
+		return failf(exitUsage, "--tenant must be a tenant's short name (lower-case letters, digits and hyphens)")
+	}
+	// The epoch is secured before anything else this command does, so an `uninstall` that runs
+	// while the member is in the browser is noticed when the browser returns.
+	epoch, err := a.store.ensureEpoch()
+	if err != nil {
+		return failf(exitNotReady, "%v", err)
+	}
 	if err := a.store.ensureDirs(origin); err != nil {
 		return failf(exitNotReady, "%v", err)
 	}
-	release, err := a.store.lock(a.store.originDir(origin), "login.lock", 0)
-	if errors.Is(err, errLocked) {
-		return failf(exitFailed, "another login to %s is in progress", origin)
-	}
-	if err != nil {
-		return err
-	}
-	defer release()
-	if _, err := a.store.loadDevice(origin); err == nil {
-		return failf(exitFailed, "already signed in to %s; run: af-ssh-helper logout %s (or logout --local) first", origin, origin)
-	} else if !errors.Is(err, errNotSignedIn) {
+	if err := a.loginChecks(ctx, origin, tenant); err != nil {
 		return err
 	}
 
@@ -89,8 +88,12 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 		"os":       {a.goos},
 		"version":  {a.version},
 	}
+	if tenant != "" {
+		q.Set("tenant_slug", tenant)
+	}
 	page := origin + "/ssh/login?" + q.Encode()
-	fmt.Fprintf(a.stdout, "Opening your browser to approve this device on %s.\n", origin)
+	fp := fingerprintOf(sshKeyBlob("ssh-ed25519", pub))
+	fmt.Fprintf(a.stdout, "Opening your browser to approve this device on %s (key %s).\n", origin, fp)
 	if err := a.openBrowser(page); err != nil {
 		fmt.Fprintf(a.stdout, "Could not open a browser (%v).\n", err)
 	}
@@ -118,16 +121,325 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	_ = srv.Shutdown(shut)
 	stop()
 
-	d, err := a.exchange(ctx, origin, code, pub, priv)
+	return a.registerDevice(ctx, origin, tenant, epoch, code, pub, priv)
+}
+
+// loginChecks is "Before the browser": it stops a login that cannot succeed, and labels the
+// devices that are here already when a tenant is being added.
+func (a *app) loginChecks(ctx context.Context, origin, tenant string) error {
+	set := a.store.inspectOrigin(origin)
+	for _, v := range set.views {
+		if v.recErr != nil {
+			return failf(exitNotReady, "%v", v.recErr)
+		}
+	}
+	devs := set.devices()
+	switch {
+	case len(devs) == 0:
+	case tenant == "":
+		return failf(exitFailed, "already signed in to %s; run: af-ssh-helper logout %s (or logout --local) first\nTo add another tenant, name it: af-ssh-helper login %s --tenant <slug>", origin, origin, origin)
+	default:
+		var cs []candidate
+		for _, v := range devs {
+			cs = append(cs, candidate{set: &set, v: v})
+		}
+		older, err := a.labelAll(ctx, cs)
+		if err != nil {
+			return err
+		}
+		if older {
+			return failf(exitFailed, "already signed in to %s; run: af-ssh-helper logout %s (or logout --local) first\nThis Agent Fleet does not support --tenant", origin, origin)
+		}
+		set = a.store.inspectOrigin(origin)
+		if v := set.bySlug(tenant); v != nil {
+			return failf(exitFailed, "already signed in to %s as tenant %s; run: af-ssh-helper logout %s --tenant %s first", origin, tenant, origin, tenant)
+		}
+	}
+	// A login that is running now would register a device of its own.
+	rel, err := a.store.lock(a.store.originDir(origin), "login.lock", 0)
+	if errors.Is(err, errLocked) {
+		return failf(exitFailed, "another login to %s is in progress", origin)
+	}
 	if err != nil {
 		return err
 	}
-	if err := a.store.saveDevice(d, priv); err != nil {
-		return fmt.Errorf("cannot store the device key: %w", err)
+	rel()
+	return nil
+}
+
+// errStoreReset is what a login ends with when the store's epoch is not the one it started under.
+var errStoreReset = failf(exitFailed, "the helper's files were reset while the approval was open (uninstall); nothing was registered. Run login again")
+
+// registerDevice is the sequence after the approval, under the locks (steps a to f of the
+// addendum). The key has been in memory since the start.
+func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code string, pub ed25519.PublicKey, priv ed25519.PrivateKey) error {
+	ls := &lockSet{}
+	defer ls.release()
+	// a. Locks and re-reading. Order: store, origin, the slot's, known_hosts.
+	rel, err := a.store.lockStore(5 * time.Second)
+	if err != nil {
+		return failf(exitFailed, "%v", err)
+	}
+	ls.add(rel)
+	if rel, err = a.store.lockOriginFile(origin, 5*time.Second); err != nil {
+		return failf(exitFailed, "%v", err)
+	}
+	ls.add(rel)
+	if rel, err = a.store.lockSlot(a.store.primarySlot(origin), 0); errors.Is(err, errLocked) {
+		return failf(exitFailed, "another login to %s is in progress", origin)
+	} else if err != nil {
+		return err
+	}
+	ls.add(rel)
+	// The epoch is compared first, before anything is read or written.
+	if cur, err := a.store.readEpoch(); err != nil || cur != epoch {
+		return errStoreReset
+	}
+	set := a.store.inspectOrigin(origin)
+	for _, v := range set.views {
+		if v.recErr != nil {
+			return failf(exitNotReady, "%v", v.recErr)
+		}
+	}
+	switch {
+	case tenant != "" && set.bySlug(tenant) != nil:
+		return failf(exitFailed, "already signed in to %s as tenant %s; nothing was registered. Run logout first", origin, tenant)
+	case tenant == "" && len(set.devices()) > 0:
+		return failf(exitFailed, "another sign-in to %s finished while the approval was open; nothing was registered. Run: af-ssh-helper login %s --tenant <slug>", origin, origin)
+	}
+
+	// b. The exchange, under those locks. No key and no record of the new device are on disk yet.
+	ans, err := a.exchange(ctx, origin, code, pub, priv)
+	if err != nil {
+		return err
+	}
+	d := device{Origin: origin, DeviceID: ans.DeviceID, Name: cleanDeviceName(ans.Name), Fingerprint: ans.Fingerprint,
+		Alias: hostAlias(origin), Created: a.now().UTC()}
+	fail := func(err error) error {
+		a.compensate(d, priv)
+		return err
+	}
+
+	// c. Check the answer.
+	if want := fingerprintOf(sshKeyBlob("ssh-ed25519", pub)); ans.Fingerprint != want {
+		return fail(failf(exitFailed, "the server registered a different key than ours; not storing it"))
+	}
+	lab, err := parseLabels(ans.MembershipID, ans.Tenant)
+	if err != nil {
+		return fail(err)
+	}
+	switch {
+	case lab == nil && tenant != "":
+		return fail(failf(exitFailed, "this Agent Fleet does not name the tenant of a device, so --tenant cannot be honoured; the new device was removed. Update the server or sign in without --tenant"))
+	case lab != nil && tenant != "" && lab.tenant != tenant:
+		return fail(failf(exitFailed, "the approval was for tenant %s, not %s; the new device was removed", lab.tenant, tenant))
+	case lab != nil && set.byMembership(lab.membership) != nil:
+		return fail(failf(exitFailed, "this computer is signed in to %s as that tenant already (under another name); the new device was removed", origin))
+	case lab != nil && set.bySlug(lab.tenant) != nil:
+		return fail(failf(exitFailed, "this computer already has a device for a tenant named %s at %s; the new device was removed", lab.tenant, origin))
+	}
+
+	// e. The slot: the first row that fits.
+	kh, err := a.store.lockKnownHosts(5 * time.Second)
+	if err != nil {
+		return fail(failf(exitFailed, "%v", err))
+	}
+	ls.add(kh)
+	set.owners, set.ownersErr = a.store.readOwners()
+	if set.ownersErr != nil {
+		return fail(failf(exitFailed, "%v", set.ownersErr))
+	}
+	pl, err := a.placeDevice(ctx, &set, origin, lab, d, priv)
+	if err != nil {
+		return fail(err)
+	}
+	if lab != nil {
+		d.Membership, d.Tenant, d.Slot = lab.membership, lab.tenant, lab.tenant
+		d.Alias = pl.alias
+	}
+	if !pl.sd.primary {
+		if err := a.store.ensureSlotDir(pl.sd); err != nil {
+			return fail(failf(exitFailed, "%v", err))
+		}
+		rel, err := a.store.lockSlot(pl.sd, 0)
+		if err != nil {
+			return fail(failf(exitFailed, "%v", err))
+		}
+		ls.add(rel)
+	}
+
+	// f. The write order: the key, the record, for the primary the claim, then the owner line.
+	if err := a.writeDevice(&set, pl, d, priv, lab); err != nil {
+		return fail(failf(exitFailed, "cannot store the device key: %v", err))
 	}
 	fmt.Fprintf(a.stdout, "Signed in: device %q (%s).\n", d.Name, d.Fingerprint)
-	a.afterLogin(ctx, d, priv)
+	if lab != nil {
+		fmt.Fprintf(a.stdout, "Tenant: %s\n", lab.tenant)
+	}
+	ownerOK := !pl.ownerPending
+	ls.release()
+	d.dir = pl.sd.dir
+	a.afterLogin(ctx, d, priv, pl.sd, epoch, ownerOK)
 	return nil
+}
+
+// placement is where a new device goes and what is written with it.
+type placement struct {
+	sd           slotDir
+	alias        string
+	claim        bool // write origin.json
+	owner        bool // write the alias's owner line
+	ownerPending bool // the alias is pinned and its owner could not be confirmed: `trust` finishes it
+}
+
+// placeDevice is step e. The slot table, read under origin.lock and known_hosts.lock.
+func (a *app) placeDevice(ctx context.Context, set *originSet, origin string, lab *labels, d device, priv ed25519.PrivateKey) (placement, error) {
+	primary := a.store.primarySlot(origin)
+	if lab == nil {
+		// An older server: a single unlabelled device, no claim, no owner line (as 0.1.x).
+		if set.claim != nil {
+			return placement{}, failf(exitFailed, "the server did not name the tenant of this device, and this address has a claim; the new device was removed")
+		}
+		return placement{sd: primary, alias: hostAlias(origin)}, nil
+	}
+	n := owner{origin: origin, membership: lab.membership}
+	prim := set.primary()
+	originAlias := hostAlias(origin)
+	ownerO, hasOwner := set.owners[originAlias]
+	claim := set.claim
+	_, pinKey, pinned, err := a.store.pinnedLines(originAlias)
+	if err != nil {
+		return placement{}, failf(exitFailed, "%v", err)
+	}
+	inTenants := func() (placement, error) { return a.placeTenant(set, origin, lab) }
+	toPrimary := func(pl placement) placement {
+		pl.sd, pl.alias, pl.claim = primary, originAlias, claim == nil
+		return pl
+	}
+
+	switch {
+	case prim != nil && (prim.hasRecord() || prim.recErr != nil):
+		return inTenants()
+	case claim != nil && hasOwner && (claim.PrimaryMembership != ownerO.membership || ownerO.origin != origin):
+		return placement{}, failf(exitFailed, "the helper's store contradicts itself: the claim on %s names one tenant and the owner of %s another; the new device was removed. Only `uninstall` resets a claim", origin, originAlias)
+	case claim != nil && claim.PrimaryMembership == lab.membership:
+		pl := toPrimary(placement{})
+		switch {
+		case hasOwner:
+		case !pinned:
+			pl.owner = true
+		default:
+			// A pin with no owner (an interrupted migration): the signed host key decides.
+			if ans, err := a.fetchHostKey(ctx, d, priv); err == nil && ans.state == "trusted" && ans.key == pinKey {
+				pl.owner = true
+			} else {
+				pl.ownerPending = true
+			}
+		}
+		return pl, nil
+	case claim != nil:
+		return inTenants()
+	case hasOwner && ownerO == n:
+		return toPrimary(placement{}), nil
+	case hasOwner:
+		return inTenants()
+	case pinned:
+		ans, err := a.fetchHostKey(ctx, d, priv)
+		switch {
+		case err != nil || ans.state != "trusted":
+			return placement{}, failf(exitFailed, "cannot tell whether the key pinned for %s is this tenant's (the server gave no host key); nothing is guessed, and the new device was removed. Run login again when the Workspace has started", origin)
+		case ans.key == pinKey:
+			pl := toPrimary(placement{})
+			pl.owner = true
+			return pl, nil
+		}
+		return inTenants()
+	}
+	pl := toPrimary(placement{})
+	pl.owner = true
+	return pl, nil
+}
+
+// placeTenant picks tenants/<slug32>-<h8> and checks that nothing there belongs to someone else.
+func (a *app) placeTenant(set *originSet, origin string, lab *labels) (placement, error) {
+	sd := a.store.tenantSlot(origin, lab.tenant, lab.membership)
+	alias := tenantAlias(origin, lab.tenant, lab.membership)
+	collide := func(why string) (placement, error) {
+		return placement{}, failf(exitFailed, "%s; nothing was replaced and the new device was removed", why)
+	}
+	if a.store.checkChain(sd.dir) == nil {
+		cur := a.store.inspectSlot(sd, set.claim, set.claimErr, set.owners, set.ownersErr)
+		if cur.hasRecord() || cur.recErr != nil {
+			return collide("the folder for this tenant holds another device")
+		}
+		if cur.meta != nil && (cur.meta.Origin != origin || cur.meta.Membership != lab.membership) {
+			return collide("the folder for this tenant belongs to another tenant (" + cur.meta.Slug + ")")
+		}
+	}
+	_, _, pinned, err := a.store.pinnedLines(alias)
+	if err != nil {
+		return placement{}, failf(exitFailed, "%v", err)
+	}
+	if o, has := set.owners[alias]; has && (o.origin != origin || o.membership != lab.membership) {
+		return collide("the name " + alias + " belongs to another tenant")
+	} else if !has && pinned {
+		return collide("the name " + alias + " is pinned with no owner")
+	}
+	return placement{sd: sd, alias: alias, owner: true}, nil
+}
+
+// writeDevice is step f's writes; an error removes what was written, in the reverse order.
+func (a *app) writeDevice(set *originSet, pl placement, d device, priv ed25519.PrivateKey, lab *labels) (err error) {
+	var undo []func()
+	defer func() {
+		if err != nil {
+			for i := len(undo) - 1; i >= 0; i-- {
+				undo[i]()
+			}
+		}
+	}()
+	if err := a.store.ensureSlotDir(pl.sd); err != nil {
+		return err
+	}
+	if !pl.sd.primary {
+		if err := a.store.writeSlotMeta(pl.sd, slotMeta{Origin: d.Origin, Membership: lab.membership, Slug: lab.tenant}); err != nil {
+			return err
+		}
+		undo = append(undo, func() { _ = os.Remove(pl.sd.metaPath()) })
+	}
+	if err := a.store.writeKey(pl.sd, priv); err != nil {
+		return err
+	}
+	undo = append(undo, func() { _ = os.Remove(pl.sd.keyPath()) })
+	if err := a.store.writeRecord(pl.sd, d); err != nil {
+		return err
+	}
+	undo = append(undo, func() { _ = os.Remove(pl.sd.recordPath()) })
+	if pl.claim {
+		if err := a.store.writeClaim(d.Origin, originClaim{PrimaryMembership: lab.membership, PrimaryTenant: lab.tenant}); err != nil {
+			return err
+		}
+		undo = append(undo, func() { _ = os.Remove(a.store.claimPath(d.Origin)) })
+	}
+	if pl.owner {
+		if err := a.store.setOwnerLocked(pl.alias, owner{origin: d.Origin, membership: lab.membership}, "", nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// compensate revokes a device that was registered but cannot be stored, with its own key, in a
+// separate short context that Ctrl-C does not cancel. When that cannot be confirmed, it says which
+// device to remove in the Console, where an unused device expires after 30 days.
+func (a *app) compensate(d device, priv ed25519.PrivateKey) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := a.revokeWithKey(ctx, d, priv); err == nil {
+		fmt.Fprintf(a.stdout, "The device that was just registered was revoked again.\n")
+		return
+	}
+	fmt.Fprintf(a.stdout, "The device %q (%s) was registered but could not be stored, and revoking it was not confirmed. Revoke it in the Console (Devices); an unused device expires in 30 days.\n", d.Name, d.Fingerprint)
 }
 
 // inRemoteShell reports whether this process was started from an SSH session: sshd sets
@@ -156,16 +468,27 @@ func (a *app) printRemoteShellHint(port int) {
 }
 
 // afterLogin pins the host key when the server already knows it and nothing is pinned, and prints
-// what to do next. It never changes an existing pin: only `trust --replace` does.
-func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey) {
+// what to do next. It never changes an existing pin: only `trust --replace` does. The key is
+// fetched without any lock; it is written only under the locks again, after the store's epoch, the
+// device's record and the alias's owner line are found as they were when the key was asked for, so
+// a stale answer can neither recreate known_hosts after an `uninstall` nor put this device's pin
+// on an alias another one has taken since.
+func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey, sd slotDir, epoch string, ownerOK bool) {
 	pinned := false
+	before, _ := a.store.readOwners()
 	ans, err := a.fetchHostKey(ctx, d, priv)
-	if err == nil && ans.state == "trusted" {
-		if err := a.store.pin(d.Alias, ans.key, nil); err == nil {
+	if a.afterFetch != nil {
+		a.afterFetch()
+	}
+	if err == nil && ans.state == "trusted" && ownerOK {
+		switch perr := a.pinFirst(d, sd, ans.key, epoch, before); {
+		case perr == nil:
 			fmt.Fprintf(a.stdout, "Pinned the Workspace's host key %s.\n", ans.fingerprint)
 			pinned = true
-		} else if errors.Is(err, errAlreadyPinned) {
+		case errors.Is(perr, errAlreadyPinned):
 			pinned = true
+		case errors.Is(perr, errStoreMoved):
+			fmt.Fprintln(a.stdout, "The helper's files changed while the host key was being fetched; nothing was pinned.")
 		}
 	}
 	// The sign-in itself worked, so login still ends 0; only the reason it did not pin is added.
@@ -173,17 +496,66 @@ func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey)
 	if errors.As(err, &ee) && (ee.code == exitNotReady || errors.Is(err, errHostKeyInterrupted)) {
 		fmt.Fprintln(a.stdout, ee.msg)
 	}
-	if !pinned {
-		fmt.Fprintf(a.stdout, "Next: start your Workspace once if it has never run, then run: af-ssh-helper trust %s\n", d.Origin)
+	sel := a.selectorFor(d)
+	if !ownerOK {
+		fmt.Fprintf(a.stdout, "Next: the key pinned for %s has no owner yet; run: af-ssh-helper trust %s%s\n", d.Origin, d.Origin, sel)
+	} else if !pinned {
+		fmt.Fprintf(a.stdout, "Next: start your Workspace once if it has never run, then run: af-ssh-helper trust %s%s\n", d.Origin, sel)
 	}
-	fmt.Fprintf(a.stdout, "Then add it to OpenSSH: af-ssh-helper config %s --write\n", d.Origin)
+	fmt.Fprintf(a.stdout, "Then add it to OpenSSH: af-ssh-helper config %s%s --write\n", d.Origin, sel)
+}
+
+// selectorFor is " --tenant <slug>" for a labelled device, and nothing for one made by 0.1.x.
+func (a *app) selectorFor(d device) string {
+	if d.Membership == "" {
+		return ""
+	}
+	return " --tenant " + d.Slot
+}
+
+// errStoreMoved: the files a pin depends on are not what they were when the key was fetched.
+var errStoreMoved = errors.New("the store changed")
+
+// pinFirst writes the first pin of a new device under the locks, after the checks above.
+func (a *app) pinFirst(d device, sd slotDir, key, epoch string, before map[string]owner) error {
+	ls, err := a.store.lockChain(d.Origin, &sd, true, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer ls.release()
+	if cur, err := a.store.readEpoch(); err != nil || cur != epoch {
+		return errStoreMoved
+	}
+	rec, err := a.store.loadRecord(sd)
+	if err != nil || rec.DeviceID != d.DeviceID || rec.Fingerprint != d.Fingerprint {
+		return errStoreMoved
+	}
+	now, err := a.store.readOwners()
+	if err != nil {
+		return errStoreMoved
+	}
+	b, bHas := before[d.Alias]
+	n, nHas := now[d.Alias]
+	if bHas != nHas || b != n {
+		return errStoreMoved
+	}
+	return a.store.pinLocked(d.Alias, key, nil)
+}
+
+// exchangeAnswer is the sign-in answer as it came, not yet vetted for its labels.
+type exchangeAnswer struct {
+	DeviceID     string `json:"device_id"`
+	Name         string `json:"name"`
+	Fingerprint  string `json:"fingerprint"`
+	MembershipID string `json:"membership_id"`
+	Tenant       string `json:"tenant"`
 }
 
 // exchange trades the approval code for a registered device, signing the request so the code
 // alone is no use to anyone who saw it.
-func (a *app) exchange(ctx context.Context, origin, code string, pub ed25519.PublicKey, priv ed25519.PrivateKey) (device, error) {
+func (a *app) exchange(ctx context.Context, origin, code string, pub ed25519.PublicKey, priv ed25519.PrivateKey) (exchangeAnswer, error) {
 	if err := checkOrigin(origin); err != nil {
-		return device{}, failf(exitUsage, "refusing to send the sign-in signature: %v", err)
+		return exchangeAnswer{}, failf(exitUsage, "refusing to send the sign-in signature: %v", err)
 	}
 	sig := ed25519.Sign(priv, signinMessage(code, origin))
 	body, _ := json.Marshal(map[string]string{
@@ -195,30 +567,22 @@ func (a *app) exchange(ctx context.Context, origin, code string, pub ed25519.Pub
 	if err != nil {
 		var old *tooOldError
 		if errors.As(err, &old) {
-			return device{}, failf(exitTooOld, "%v", err)
+			return exchangeAnswer{}, failf(exitTooOld, "%v", err)
 		}
-		return device{}, failf(exitNetwork, "cannot reach %s: %v", origin, err)
+		return exchangeAnswer{}, failf(exitNetwork, "cannot reach %s: %v", origin, err)
 	}
 	if res.status != http.StatusOK {
 		switch res.code() {
 		case "invalid_code", "invalid_request":
-			return device{}, failf(exitRefused, "the approval was not accepted (it lives 30 seconds and works once); run login again")
+			return exchangeAnswer{}, failf(exitRefused, "the approval was not accepted (it lives 30 seconds and works once); run login again")
 		}
-		return device{}, explainRefusal("sign-in", res)
+		return exchangeAnswer{}, explainRefusal("sign-in", res)
 	}
-	var out struct {
-		DeviceID    string `json:"device_id"`
-		Name        string `json:"name"`
-		Fingerprint string `json:"fingerprint"`
-	}
+	var out exchangeAnswer
 	if err := json.Unmarshal(res.body, &out); err != nil || !validDeviceID(out.DeviceID) {
-		return device{}, failf(exitFailed, "the server's sign-in answer is not understood")
+		return exchangeAnswer{}, failf(exitFailed, "the server's sign-in answer is not understood")
 	}
-	if want := fingerprintOf(sshKeyBlob("ssh-ed25519", pub)); out.Fingerprint != want {
-		return device{}, failf(exitFailed, "the server registered a different key than ours; not storing it")
-	}
-	return device{Origin: origin, DeviceID: out.DeviceID, Name: cleanDeviceName(out.Name), Fingerprint: out.Fingerprint,
-		Alias: hostAlias(origin), Created: a.now().UTC()}, nil
+	return out, nil
 }
 
 // validDeviceID keeps an id that goes into a header and a file to a plain token.

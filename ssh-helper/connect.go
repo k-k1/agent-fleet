@@ -29,34 +29,44 @@ var writeWait = 30 * time.Second
 
 var errDeviceRevoked = errors.New("device revoked")
 
-func deviceRevokedError(origin string) error {
-	return failf(exitRefused, "this device was revoked. Run af-ssh-helper logout --local %s, then af-ssh-helper login %s", origin, origin)
+func deviceRevokedError(d device) error {
+	sel := ""
+	if d.Membership != "" {
+		sel = " --tenant " + d.Slot
+	}
+	return failf(exitRefused, "this device was revoked. Run af-ssh-helper logout --local %s%s, then af-ssh-helper login %s%s", d.Origin, sel, d.Origin, sel)
 }
 
 // cmdConnect is the OpenSSH ProxyCommand. It never writes known_hosts: a connection that could
 // change it could be talked into trusting a different host. The one thing it may write is the
 // device key file, once, to convert a key made by helper 0.1.0 (see store.upgradeKey), because ssh
-// reads that file right after this command has connected.
+// reads that file right after this command has connected. It never asks anything: stdin is the SSH
+// stream, so the device is named by the block (--tenant and --membership, both local lookup keys
+// that are not sent), or is the address's primary by its claim when the block names neither.
 func (a *app) cmdConnect(ctx context.Context, args []string) error {
-	pos, err := parseFlags(args, nil, nil)
+	var tenant, membership string
+	pos, err := parseFlags(args, nil, map[string]*string{"tenant": &tenant, "membership": &membership})
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
-		return failf(exitUsage, "usage: af-ssh-helper connect <origin>")
+		return failf(exitUsage, "usage: af-ssh-helper connect <origin> [--tenant <slug> --membership <id>]")
 	}
 	origin, err := normalizeOrigin(pos[0])
 	if err != nil {
 		return failf(exitUsage, "%v", err)
 	}
-	d, key, err := a.signedIn(origin)
+	if membership != "" && !membershipRE.MatchString(membership) || tenant != "" && !slugRE.MatchString(tenant) {
+		return failf(exitUsage, "the tenant or membership in the ssh config is not in a form this helper accepts")
+	}
+	d, key, err := a.connectDevice(origin, tenant, membership)
 	if err != nil {
 		return err
 	}
 	if _, has, err := a.store.pinned(d.Alias); err != nil {
 		return failf(exitNotReady, "cannot read the helper's known_hosts: %v", err)
 	} else if !has {
-		return failf(exitNotReady, "no host key is pinned for %s; run: af-ssh-helper trust %s", origin, origin)
+		return failf(exitNotReady, "no host key is pinned for %s; run: af-ssh-helper trust %s%s", origin, origin, a.selectorFor(d))
 	}
 	conn, err := a.dialStream(ctx, d, key)
 	if err != nil {
@@ -70,7 +80,7 @@ func (a *app) cmdConnect(ctx context.Context, args []string) error {
 	select {
 	case err := <-done:
 		if errors.Is(err, errDeviceRevoked) {
-			return deviceRevokedError(origin)
+			return deviceRevokedError(d)
 		}
 		if err != nil {
 			return failf(exitFailed, "%v", err)
@@ -119,7 +129,7 @@ func (a *app) dialStream(ctx context.Context, d device, key ed25519.PrivateKey) 
 		}
 		res := &apiResult{status: resp.StatusCode, body: body, header: resp.Header}
 		if res.status == http.StatusUnauthorized && res.code() == deviceRevokedCode {
-			return nil, deviceRevokedError(d.Origin)
+			return nil, deviceRevokedError(d)
 		}
 		if off, ok := a.clockFix(resp.StatusCode, resp.Header); ok && attempt == 0 {
 			a.clockOffset = off
@@ -236,4 +246,43 @@ func relay(ctx context.Context, conn *websocket.Conn, stdin io.Reader, stdout io
 			return err
 		}
 	}
+}
+
+// connectDevice finds the device a ProxyCommand signs as, and loads its key. Before anything is
+// signed the device must be the one the block names and must be consistent with the store (the
+// claim, its owner line, its slot); any mismatch is exit 3.
+func (a *app) connectDevice(origin, tenant, membership string) (device, ed25519.PrivateKey, error) {
+	set := a.store.inspectOrigin(origin)
+	var v *view
+	switch {
+	case membership != "":
+		v = set.byMembership(membership)
+		if v != nil && tenant != "" && v.rec.Slot != tenant && v.rec.Tenant != tenant {
+			return device{}, nil, failf(exitNotReady, "the ssh config names tenant %s for this device, but this computer knows it as %s; run: af-ssh-helper config %s --tenant %s --write", tenant, v.rec.Slot, origin, v.rec.Slot)
+		}
+	case tenant != "":
+		v = set.bySlug(tenant)
+	default:
+		if p := set.primary(); p != nil && p.state != stEmpty {
+			v = p
+		}
+	}
+	if v == nil || !v.hasRecord() && v.recErr == nil {
+		name := ""
+		if tenant != "" {
+			name = " --tenant " + tenant
+		}
+		return device{}, nil, failf(exitNotReady, "not signed in to %s%s; run: af-ssh-helper login %s%s", origin, name, origin, name)
+	}
+	if v.recErr != nil {
+		return device{}, nil, failf(exitNotReady, "%v", v.recErr)
+	}
+	if !v.usable {
+		return device{}, nil, failf(exitNotReady, "this device is not used: %s", v.problem)
+	}
+	key, err := a.store.loadKey(v.rec)
+	if err != nil {
+		return device{}, nil, failf(exitNotReady, "refusing to use the device key: %v", err)
+	}
+	return v.rec, key, nil
 }
