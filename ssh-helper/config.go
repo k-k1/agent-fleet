@@ -483,14 +483,14 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 	}
 	existing, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return failf(exitFailed, "%s", visible(err.Error()))
 	}
 	out, replaced, err := applySSHBlock(string(existing), name, block)
 	if err != nil {
 		return failf(exitFailed, "%v", err)
 	}
 	if out == string(existing) {
-		fmt.Fprintf(a.stdout, "OK  %s already has this block; nothing to do.\n", path)
+		fmt.Fprintf(a.stdout, "OK  %s already has this block; nothing to do.\n", visible(path))
 		return nil
 	}
 	verb := "add this block at the top of"
@@ -498,7 +498,7 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 		verb = "replace the block of the same name, moving it to the top of"
 		a.warnReplace(string(existing), name, proxyTarget{origin: origin, slug: d.Slot, membership: d.Membership, primary: d.isPrimary(a.store)})
 	}
-	preview := (&layout{}).line(fmt.Sprintf("Will %s %s", verb, path)).line("Other lines are not touched.")
+	preview := (&layout{}).line(fmt.Sprintf("Will %s %s", verb, visible(path))).line("Other lines are not touched.")
 	preview.block(block).show(a.stdout)
 	if !yes {
 		if !a.interactive {
@@ -523,9 +523,9 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 	werr := writeIfUnchanged(path, string(existing), out)
 	hold()
 	if werr != nil {
-		return failf(exitFailed, "%v", werr)
+		return failf(exitFailed, "%s", visible(werr.Error()))
 	}
-	done := (&layout{}).line("OK  Wrote " + path).gap()
+	done := (&layout{}).line("OK  Wrote " + visible(path)).gap()
 	pinned := true
 	if d.DeviceID != "" {
 		_, pinned, _ = a.store.pinned(d.Alias)

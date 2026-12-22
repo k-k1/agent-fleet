@@ -66,11 +66,12 @@ func (l *layout) alone(items ...string) *layout {
 	return l
 }
 
-// block adds lines that belong together (a file's contents), indented between blank lines.
+// block shows lines that belong together (a file's contents), indented between blank lines, each
+// through visible: it is for reading, never what gets written.
 func (l *layout) block(text string) *layout {
 	l.gap()
 	for _, s := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
-		l.lines = append(l.lines, "  "+s)
+		l.lines = append(l.lines, "  "+visible(s))
 	}
 	return l.gap()
 }

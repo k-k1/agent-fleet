@@ -594,20 +594,17 @@ func TestInstallShRequiresAStrictVersionAnswer(t *testing.T) {
 // which a command substitution in the quoting would silently drop.
 func TestInstallShPathLinesSurviveAHostileDirectoryName(t *testing.T) {
 	for name, leaf := range map[string]string{
-		"syntax":  "a b 'q' \"d\" $HOME $(touch pwned) `touch pwned2` back\\slash",
-		"newline": "ends in a newline\n",
+		"syntax": "a b 'q' \"d\" $HOME $(touch pwned) `touch pwned2` back\\slash",
+		// Japanese, an ideographic space and typographic quotes are ordinary names.
+		"unicode": "\u30e6\u30fc\u30b6\u30fc\u3000\u592a\u90ce \u2019x\u201c\u201d",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			dir := filepath.Join(t.TempDir(), leaf, "bin")
-			if name == "newline" {
-				dir = filepath.Join(t.TempDir(), "bin\n")
-			}
 			r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
 			if r.err != nil {
 				t.Fatalf("install failed: %v\n%s", r.err, r.out)
 			}
-			// A name can hold a newline, so the lines are cut out by their markers.
 			_, rest, ok := strings.Cut(r.out, "  export PATH=")
 			export, _, ok2 := strings.Cut(rest, ":\"$PATH\"")
 			_, nextRest, ok3 := strings.Cut(r.out, "Next: sign in this computer\n\n  ")
@@ -636,6 +633,72 @@ func TestInstallShPathLinesSurviveAHostileDirectoryName(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A folder name that would not stay on one line, or would change what is read, gets no command to
+// paste: the reason instead. The install itself is done all the same.
+func TestInstallShPrintsNoCommandForAFolderThatCannotBePasted(t *testing.T) {
+	for name, leaf := range map[string]string{
+		"newline":          "a\nrm -rf ~\nb",
+		"trailing newline": "ends in a newline\n",
+		"escape":           "a\x1b[31mb",
+		"c1 control":       "a\u009bb",
+		"direction mark":   "a\u202eb",
+		"line separator":   "a\u2028b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := filepath.Join(t.TempDir(), leaf)
+			r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
+			if r.err != nil {
+				t.Fatalf("install failed: %v\n%s", r.err, r.out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "af-ssh-helper")); err != nil {
+				t.Fatalf("not installed: %v", err)
+			}
+			checkNoCommandShown(t, r.out)
+		})
+	}
+}
+
+func checkNoCommandShown(t *testing.T, out string) {
+	t.Helper()
+	if !strings.Contains(out, "No command is shown: the folder name holds a character that cannot be pasted.") {
+		t.Errorf("no reason:\n%q", out)
+	}
+	for _, c := range []string{"\x1b", "\u009b", "\u202e", "\u2028"} {
+		if strings.Contains(out, c) {
+			t.Errorf("%q reaches the terminal:\n%q", c, out)
+		}
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.TrimSpace(l) == "rm -rf ~" || strings.HasPrefix(l, "  export ") || strings.HasPrefix(l, "  '") ||
+			strings.HasPrefix(l, "  & '") || strings.HasPrefix(l, "  $env:") || strings.HasPrefix(l, "  [Environment]") {
+			t.Errorf("a line to paste, or a line made by the name: %q\n%q", l, out)
+		}
+	}
+}
+
+// The other install's path is shown as well, and it is the PATH's, not this run's.
+func TestInstallShShowsAnotherInstallsPathOnOneLine(t *testing.T) {
+	f := newFixture(t)
+	older, dir := filepath.Join(t.TempDir(), "old\x1b[31m\nrm -rf ~\n"), filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(older, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(older, "af-ssh-helper"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "PATH="+older+":"+dir+":"+os.Getenv("PATH"))
+	if r.err != nil {
+		t.Fatalf("install failed: %v\n%s", r.err, r.out)
+	}
+	if strings.ContainsRune(r.out, 0x1b) || strings.Contains(r.out, "\nrm -rf ~\n") {
+		t.Errorf("the other path is shown as it is:\n%q", r.out)
+	}
+	if !strings.Contains(r.out, "\n  '"+dir+"/af-ssh-helper' login <URL of your Agent Fleet>\n") {
+		t.Errorf("the command for this install is gone:\n%q", r.out)
 	}
 }
 

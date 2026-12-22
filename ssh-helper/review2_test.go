@@ -224,3 +224,62 @@ func TestAQuotedCommandOnWindowsSaysItIsForPowerShell(t *testing.T) {
 		t.Errorf("stderr:\n%s", got)
 	}
 }
+
+// The preview and the result of `config --write` show paths and the block; none of it can add a
+// line or drive the terminal. The file, and the block printed without --write, are not touched by
+// that.
+func TestConfigEscapesWhatItShowsAndWritesTheBlockAsItIs(t *testing.T) {
+	f := newFake(t, false)
+	a, out, errOut := testApp(t, f)
+	loginOK(t, a, f)
+	a.exe = "/opt/h\x1b[31m/af-ssh-helper"
+	cfg := filepath.Join(t.TempDir(), "a\nrm -rf ~\n", ".ssh", "config")
+	a.sshConfigPath = func() (string, error) { return cfg, nil }
+
+	out.Reset()
+	if rc := a.runArgs("config", f.origin); rc != 0 {
+		t.Fatalf("rc=%d stderr=%s", rc, errOut)
+	}
+	block := out.String()
+	if !strings.Contains(block, a.exe) {
+		t.Fatalf("the printed block is not the real one:\n%q", block)
+	}
+
+	shown := func(args ...string) string {
+		out.Reset()
+		if rc := a.runArgs(args...); rc != 0 {
+			t.Fatalf("%v: rc=%d stderr=%s", args, rc, errOut)
+		}
+		got := out.String()
+		noLine(t, got, "rm -rf ~")
+		if strings.ContainsRune(got, 0x1b) {
+			t.Errorf("%v: an escape reaches the terminal:\n%q", args, got)
+		}
+		return got
+	}
+	got := shown("config", f.origin, "--write", "--yes")
+	for _, want := range []string{"Will add this block at the top of \"", "OK  Wrote \"", `\x1b[31m`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+	written, err := os.ReadFile(cfg)
+	if err != nil || !strings.Contains(string(written), block) {
+		t.Errorf("the file does not hold the block as printed (%v):\n%q", err, written)
+	}
+	if got := shown("config", f.origin, "--write", "--yes"); !strings.Contains(got, "already has this block") {
+		t.Errorf("output:\n%s", got)
+	}
+
+	// A config that cannot be read: the error names the path.
+	bad := filepath.Join(t.TempDir(), "b\nrm -rf ~\n")
+	if err := os.MkdirAll(bad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.sshConfigPath = func() (string, error) { return bad, nil }
+	errOut.Reset()
+	if rc := a.runArgs("config", f.origin, "--write", "--yes"); rc != exitFailed {
+		t.Fatalf("rc=%d stderr=%s", rc, errOut)
+	}
+	noLine(t, errOut.String(), "rm -rf ~")
+}

@@ -116,6 +116,24 @@ func psNext(command string) string {
 	return "\nNext: sign in this computer\n\n  " + command + " login <URL of your Agent Fleet>\n\n"
 }
 
+// runPSNext runs the command printed under "Next:", with `version` in place of the sign-in, in a
+// new shell of the same kind with the PATH the installer had.
+func runPSNext(t *testing.T, shell, out, path string) {
+	t.Helper()
+	_, rest, ok := strings.Cut(psText(out), "\nNext: sign in this computer\n\n  ")
+	command, _, ok2 := strings.Cut(rest, " login <URL of your Agent Fleet>\n")
+	if !ok || !ok2 {
+		t.Fatalf("no next step:\n%s", out)
+	}
+	c := exec.Command(shell, "-NoProfile", "-NonInteractive", "-Command", command+" version")
+	c.Env = append(os.Environ(), "PATH="+path)
+	// The stand-in ends with a failing status; what it prints shows that it was found and started.
+	got, _ := c.CombinedOutput()
+	if !strings.Contains(string(got), "af-ssh-helper 9.9.9 (stand-in)") {
+		t.Errorf("the next step %q did not start the installed helper:\n%s", command, got)
+	}
+}
+
 // psText is the installer's output with the line endings of one OS.
 func psText(out string) string { return strings.ReplaceAll(out, "\r\n", "\n") }
 
@@ -126,7 +144,10 @@ func psText(out string) string { return strings.ReplaceAll(out, "\r\n", "\n") }
 // the next step names the file in full, because `af-ssh-helper login` would fail right there.
 // The text is only printed; the session is not changed (the iex tests prove that).
 func TestInstallPSOffThePathNextStepWorksInThisWindow(t *testing.T) {
+	bin := buildRunnableHelper(t)
 	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		f.winBuild = bin
+		f.publish(f.priv)
 		for name, dir := range map[string]string{
 			"plain": filepath.Join(t.TempDir(), "bin"),
 			"quote": filepath.Join(t.TempDir(), "o'brien", "bin"),
@@ -149,6 +170,7 @@ func TestInstallPSOffThePathNextStepWorksInThisWindow(t *testing.T) {
 					t.Errorf("%s: output lacks %q:\n%s", name, want, r.out)
 				}
 			}
+			runPSNext(t, shell, r.out, os.Getenv("PATH"))
 			for _, banned := range []string{"-AddToPath", "  af-ssh-helper login"} {
 				if strings.Contains(r.out, banned) {
 					t.Errorf("%s: output has %q, which does not work here:\n%s", name, banned, r.out)
@@ -180,7 +202,10 @@ func TestInstallPSAddedToThePathNextStepNamesTheFile(t *testing.T) {
 // PATH does not. With the folder on this window's PATH nothing is said about it, and the next
 // step is the plain command.
 func TestInstallPSOnThisWindowsPathKeepsThePlainNextStep(t *testing.T) {
+	bin := buildRunnableHelper(t)
 	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		f.winBuild = bin
+		f.publish(f.priv)
 		dir := filepath.Join(t.TempDir(), "bin")
 		sep := string(os.PathListSeparator)
 		// The folder goes in front of the real PATH: the installer needs ssh-keygen from it.
@@ -188,10 +213,16 @@ func TestInstallPSOnThisWindowsPathKeepsThePlainNextStep(t *testing.T) {
 		if r.err != nil {
 			t.Fatalf("install failed: %v\n%s", r.err, r.out)
 		}
-		if !strings.Contains(psText(r.out), psNext("af-ssh-helper")) {
-			t.Errorf("the plain next step is missing:\n%s", r.out)
+		want, banned := "af-ssh-helper", []string{"is not on your PATH", "user PATH", "$env:Path +=", "  & '"}
+		if runtime.GOOS != "windows" {
+			// The installed file is af-ssh-helper.exe, which the bare name does not find here.
+			want, banned = "& '"+filepath.Join(dir, "af-ssh-helper.exe")+"'", banned[:3]
 		}
-		for _, banned := range []string{"is not on your PATH", "user PATH", "$env:Path +=", "  & '"} {
+		if !strings.Contains(psText(r.out), psNext(want)) {
+			t.Errorf("the next step is not %q:\n%s", want, r.out)
+		}
+		runPSNext(t, shell, r.out, dir+sep+os.Getenv("PATH"))
+		for _, banned := range banned {
 			if strings.Contains(r.out, banned) {
 				t.Errorf("output has %q although the folder is on this window's PATH:\n%s", banned, r.out)
 			}
@@ -250,7 +281,10 @@ func TestInstallPSOnTheUserPathButNotThisWindowsNamesTheFile(t *testing.T) {
 
 // An older install earlier on this window's PATH would run for the bare name.
 func TestInstallPSNamesTheFileWhenAnotherComesFirstOnThePath(t *testing.T) {
+	bin := buildRunnableHelper(t)
 	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		f.winBuild = bin
+		f.publish(f.priv)
 		older, dir := t.TempDir(), filepath.Join(t.TempDir(), "bin")
 		name := "af-ssh-helper"
 		if runtime.GOOS == "windows" {
@@ -277,6 +311,7 @@ func TestInstallPSNamesTheFileWhenAnotherComesFirstOnThePath(t *testing.T) {
 		if strings.Contains(out, "  af-ssh-helper login") {
 			t.Errorf("the next step would run the older install:\n%s", r.out)
 		}
+		runPSNext(t, shell, r.out, older+sep+dir+sep+os.Getenv("PATH"))
 	})
 }
 
@@ -286,7 +321,10 @@ func TestInstallPSDoublesTypographicQuotes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("redirected PowerShell output on Windows does not carry these characters")
 	}
+	bin := buildRunnableHelper(t)
 	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		f.winBuild = bin
+		f.publish(f.priv)
 		dir := filepath.Join(t.TempDir(), "o\u2019brien \u2018x\u201a\u201b", "bin")
 		r := runInstallPS(t, shell, f, execMode(), f.Channel, "AF_SSH_HELPER_DIR="+dir)
 		if r.err != nil {
@@ -298,6 +336,7 @@ func TestInstallPSDoublesTypographicQuotes(t *testing.T) {
 			}
 			return s
 		}
+		runPSNext(t, shell, r.out, os.Getenv("PATH"))
 		out := psText(r.out)
 		for _, want := range []string{
 			"\n\n  $env:Path += ';" + q(dir) + "'\n\n",
@@ -306,6 +345,30 @@ func TestInstallPSDoublesTypographicQuotes(t *testing.T) {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q:\n%s", want, r.out)
 			}
+		}
+	})
+}
+
+// The same rule as install.sh: no command for a folder name that cannot be pasted.
+func TestInstallPSPrintsNoCommandForAFolderThatCannotBePasted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not allow control characters in a name, and drops the others here")
+	}
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		for name, leaf := range map[string]string{
+			"newline":        "a\nrm -rf ~\nb",
+			"escape":         "a\x1bb",
+			"direction mark": "a\u202eb",
+		} {
+			dir := filepath.Join(t.TempDir(), leaf)
+			r := runInstallPS(t, shell, f, execMode(), f.Channel, "AF_SSH_HELPER_DIR="+dir)
+			if r.err != nil {
+				t.Fatalf("%s: install failed: %v\n%s", name, r.err, r.out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "af-ssh-helper.exe")); err != nil {
+				t.Fatalf("%s: not installed: %v", name, err)
+			}
+			checkNoCommandShown(t, psText(r.out))
 		}
 	})
 }
