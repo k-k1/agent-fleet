@@ -43,7 +43,10 @@ func newAgyPaneIn(t *testing.T, name, first string, withHelper bool) *bootPane {
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	t.Cleanup(p.cancel)
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindAgy, Driver: session.DriverTUI})
-	script := `echo "$FIRST"; while [ ! -e "$FLAG" ]; do if read -r -t 0.05 l; then echo "$l" >>"$GOT.boot"; fi; done; ` +
+	// A read that times out in the middle of a line still consumes the bytes it got: b keeps them for
+	// the rest of the line, and IFS= keeps a space at the cut.
+	script := `echo "$FIRST"; b=; while [ ! -e "$FLAG" ]; do ` +
+		`if IFS= read -r -t 0.05 l; then echo "$b$l" >>"$GOT.boot"; b=; else b=$b$l; fi; done; ` +
 		`clear; echo '? for shortcuts      Gemini · high'; : >"$FLAG.booted"; read -r line; echo "$line" >"$GOT"; sleep 60`
 	env := []string{"-e", "FIRST=" + first, "-e", "FLAG=" + p.flag, "-e", "GOT=" + p.got}
 	start := "bash --norc -c " + session.ShellQuote(script)
