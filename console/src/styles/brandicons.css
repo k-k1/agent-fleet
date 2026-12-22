@@ -89,6 +89,9 @@
 .bi-service-slack {
   mask-image: url("../assets/brandicons/services/slack.svg");
 }
+.bi-service-teams {
+  mask-image: url("../assets/brandicons/services/teams.svg");
+}
 .bi-service-zabbix {
   mask-image: url("../assets/brandicons/services/zabbix.svg");
 }

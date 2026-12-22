@@ -85,7 +85,7 @@
 
 .p-badge.pb-slack { background: #4a154b; }
 
-.p-badge.pb-teams { background: #7b83eb; }
+.p-badge.pb-teams { background: #5059c9; }
 
 .p-badge.pb-grafana { background: #f46800; }
 
@@ -103,6 +103,7 @@
 .p-badge.pb-zabbix { background: #d40000; }
 
 .p-badge.pb-slack,
+.p-badge.pb-teams,
 .p-badge.pb-zabbix,
 .p-badge.pb-discord,
 .p-badge.pb-cloudwatch,
