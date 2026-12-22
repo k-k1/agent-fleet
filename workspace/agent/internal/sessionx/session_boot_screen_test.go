@@ -15,10 +15,63 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
+
+// agyBootLoop records in $GOT.boot what the pane receives until $FLAG exists. A read that times
+// out in the middle of a line still consumes the bytes it got: b keeps them for the rest of the
+// line, IFS= keeps a space at the cut, and what is left when the flag ends the loop is recorded.
+const agyBootLoop = `echo "$FIRST"; b=; while [ ! -e "$FLAG" ]; do ` +
+	`if IFS= read -r -t 0.05 l; then echo "$b$l" >>"$GOT.boot"; b=; else b=$b$l; fi; done; ` +
+	`[ -z "$b" ] || echo "$b" >>"$GOT.boot"; `
+
+// The flag can appear while b holds the start of a line whose rest the boot loop never reads: that
+// start was typed into the boot all the same. A pipe, not a pane, so that the cut is certain.
+func TestAgyBootLoopRecordsALineCutByTheBootsEnd(t *testing.T) {
+	dir := t.TempDir()
+	flag, got := filepath.Join(dir, "flag"), filepath.Join(dir, "got")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "--norc", "-c", agyBootLoop)
+	cmd.Env = append(os.Environ(), "FIRST=boot", "FLAG="+flag, "GOT="+got)
+	cmd.Stdin = r
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString("MUT"); err != nil {
+		t.Fatal(err)
+	}
+	// An empty pipe means read holds the bytes, so the flag cannot get in front of them.
+	for ctx.Err() == nil {
+		n, err := unix.IoctlGetInt(int(r.Fd()), unix.TIOCINQ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(got + ".boot"); string(b) != "MUT\n" {
+		t.Errorf("the boot recorded %q, want the cut line", b)
+	}
+}
 
 // newAgyPane is an agy session whose pane shows first until finishBoot, then the composer footer.
 // What is typed before that lands in the file bootTyped reads.
@@ -43,10 +96,7 @@ func newAgyPaneIn(t *testing.T, name, first string, withHelper bool) *bootPane {
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	t.Cleanup(p.cancel)
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindAgy, Driver: session.DriverTUI})
-	// A read that times out in the middle of a line still consumes the bytes it got: b keeps them for
-	// the rest of the line, and IFS= keeps a space at the cut.
-	script := `echo "$FIRST"; b=; while [ ! -e "$FLAG" ]; do ` +
-		`if IFS= read -r -t 0.05 l; then echo "$b$l" >>"$GOT.boot"; b=; else b=$b$l; fi; done; ` +
+	script := agyBootLoop +
 		`clear; echo '? for shortcuts      Gemini · high'; : >"$FLAG.booted"; read -r line; echo "$line" >"$GOT"; sleep 60`
 	env := []string{"-e", "FIRST=" + first, "-e", "FLAG=" + p.flag, "-e", "GOT=" + p.got}
 	start := "bash --norc -c " + session.ShellQuote(script)
