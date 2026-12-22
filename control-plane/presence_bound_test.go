@@ -187,6 +187,28 @@ func TestPresenceBoundOutlivesAStuckHeartbeat(t *testing.T) {
 	})
 }
 
+// Past the bound the lease is no longer renewed, even when nobody releases it; the release then
+// writes its one activity record.
+func TestPresenceBoundEndsTheHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, ws, m := reaperLifecycleFixture(t)
+		var writes atomic.Int32
+		m.store = relayStore{Store: st, activity: &writes}
+		release, err := m.trackWorkspaceConnectionUntil(context.Background(), ws.ID, time.Now().Add(7*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		if n := writes.Load(); n != 2 {
+			t.Errorf("%d presence writes in a minute, want the registration and the heartbeat at 5 s", n)
+		}
+		release()
+		if n := writes.Load(); n != 3 {
+			t.Errorf("%d presence writes after the release, want 3", n)
+		}
+	})
+}
+
 // The bound is one connection's own: an unbounded connection beside it keeps its full lease, and
 // a request that comes after the bound is not swallowed by the coalescing of the bounded write.
 func TestPresenceBoundLeavesOtherActivityAlone(t *testing.T) {

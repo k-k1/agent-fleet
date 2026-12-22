@@ -208,7 +208,8 @@ func (r *connRegistry) addAttentionConnAt(wsID string, at time.Time) {
 
 // addConnUntil registers a connection that is unconditional presence before notAfter and none
 // from then on, and returns the call that unregisters it. The connection stays in wsConns until
-// that call; watched is what stops counting it.
+// that call; watched is what stops counting it. A zero notAfter is a bound already past, not
+// "no bound": an unbounded connection goes through addConn.
 func (r *connRegistry) addConnUntil(wsID string, notAfter time.Time) (done func()) {
 	if r == nil || wsID == "" {
 		return func() {}
@@ -371,7 +372,7 @@ func (r *connRegistry) watched(wsID string, grace time.Duration, now time.Time) 
 			total--
 		}
 	}
-	if total == 0 {
+	if total <= 0 {
 		return false
 	}
 	if total > r.wsAttn[wsID] {
@@ -505,7 +506,8 @@ func (m *manager) trackWorkspaceConnection(ctx context.Context, wsID, session st
 
 // trackWorkspaceConnectionUntil is the same lease with an upper bound: from notAfter on the
 // connection holds the workspace neither here nor on another replica, whether or not the
-// release (or a write it waits for) has come through. The caller still releases it.
+// release (or a write it waits for) has come through. The caller still releases it. notAfter
+// must be set: a connection without a bound goes through trackWorkspaceConnection.
 func (m *manager) trackWorkspaceConnectionUntil(ctx context.Context, wsID string, notAfter time.Time) (func(), error) {
 	return m.holdPresence(ctx, wsID, false, notAfter, m.conns.addConnUntil(wsID, notAfter))
 }
