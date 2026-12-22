@@ -145,7 +145,7 @@ You need an administrator of your Microsoft 365 organization, because reading ch
 2. Add a redirect URI of the type **Web** with the callback URL shown on the Microsoft Teams card. Use the exact URL.
 3. Under **API permissions**, add these **delegated** Microsoft Graph permissions, then press **Grant admin consent**.
 4. Under **Certificates & secrets**, create a client secret and copy its **value** (not its ID). It is shown only once.
-5. On the card, enter the application (client) ID as client_id, the secret's value as client_secret, and the "**Directory (tenant) ID**" from the app's overview. Press "**Save**".
+5. On the card, enter the "**Application (client) ID**" and the "**Directory (tenant) ID**" from the app's overview, and the secret's value as "**Client secret (value)**". Press "**Save**".
 
 | Permission | Used for |
 |---|---|

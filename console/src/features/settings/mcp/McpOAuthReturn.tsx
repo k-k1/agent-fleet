@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Button } from "../../../ui/Button.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { useSettingsUI } from "../store.ts";
+import { SignInReturnCard } from "../parts/SignInReturnCard.tsx";
 import { parseOAuthReturn, rememberReturn, stripOAuthReturn } from "./mcpOAuth.ts";
 import type { OAuthStatus } from "./mcpOAuth.ts";
 import { isOk } from "../api.ts";
@@ -20,9 +20,6 @@ import type { SignInDone } from "./mcpOAuthSignal.ts";
 // the old behaviour applies: a notice, and Settings on the MCP tab. Either way the parameters are
 // removed so a reload does not replay the notice. Nothing in the query is shown as received:
 // the reason picks one of our own texts.
-// How long to wait after window.close() before concluding the browser refused: a tab it will
-// close is gone well within this, and one it will not (not opened by script) stays put.
-const CLOSE_GRACE_MS = 300;
 
 // resolveSubject names the server a return is about from the Console's own registry and the Agent's
 // status, never from the URL. Best effort: any failure, or an id the registry does not hold, reads
@@ -44,9 +41,6 @@ async function resolveSubject(tr: ReturnType<typeof useT>, id: string): Promise<
 
 export function McpOAuthReturn({ booted }: { booted: boolean }) {
   const tr = useT();
-  const [closeFailed, setCloseFailed] = useState(false);
-  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(closeTimer.current), []);
   const toast = useToast();
   // False once this component is gone; a name still being resolved must not raise a toast or set
   // state then. A ref, not a flag local to the effect: StrictMode runs that effect's cleanup after
@@ -95,40 +89,15 @@ export function McpOAuthReturn({ booted }: { booted: boolean }) {
     setShown(outcome);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [booted]);
-  // Only ever called from the button: closing on mount would hide the result before it is read.
-  const closeTab = () => {
-    window.close();
-    clearTimeout(closeTimer.current);
-    closeTimer.current = setTimeout(() => {
-      if (!window.closed) setCloseFailed(true);
-    }, CLOSE_GRACE_MS);
-  };
   if (!shown) return null;
   return (
-    <div className="mcp-oauth-return" role="dialog" aria-modal="true" data-testid="mcp-oauth-return">
-      <div className="mcp-oauth-return-card">
-        <strong>{outcomeText(tr, shown, subject)}</strong>
-        <p className="muted">{tr("mcp.oauth_return_tab_close")}</p>
-        {closeFailed && (
-          <p className="muted" role="status" data-testid="mcp-oauth-return-close-failed">
-            {tr("mcp.oauth_return_close_failed")}
-          </p>
-        )}
-        <div className="mcp-actions">
-          <Button variant="primary" onClick={closeTab}>
-            {tr("mcp.oauth_return_close")}
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setShown(null);
-              useSettingsUI.getState().openSettings("mcp");
-            }}
-          >
-            {tr("mcp.oauth_return_stay")}
-          </Button>
-        </div>
-      </div>
-    </div>
+    <SignInReturnCard
+      testId="mcp-oauth-return"
+      text={outcomeText(tr, shown, subject)}
+      onStay={() => {
+        setShown(null);
+        useSettingsUI.getState().openSettings("mcp");
+      }}
+    />
   );
 }

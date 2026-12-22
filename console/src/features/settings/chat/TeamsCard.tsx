@@ -8,7 +8,7 @@ import { openSignInTab } from "../parts/signInTab.ts";
 import { safeAuthorizeUrl } from "../mcp/mcpOAuth.ts";
 import { getConnections, replyError } from "../connect/connectApi.ts";
 import { confirmTeams, deleteTeams, discardTeams, startTeamsOAuth, type TeamsAccount, type TeamsConn } from "./chatApi.ts";
-import { announceTeams, onTeams } from "./teamsReturn.ts";
+import { announceTeams, onTeams, setTeamsSameTab } from "./teamsReturn.ts";
 
 const accountText = (a: TeamsAccount | undefined) => [a?.name, a?.username].filter(Boolean).join(" · ");
 
@@ -58,6 +58,7 @@ export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined
   };
 
   const start = async () => {
+    setTeamsSameTab(false);
     const tab = openSignInTab(); // inside the click, before the first await
     setBusy(true);
     try {
@@ -72,6 +73,7 @@ export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined
         return;
       }
       if (!tab) {
+        setTeamsSameTab(true);
         window.location.assign(url); // the browser blocked the new tab
         return;
       }

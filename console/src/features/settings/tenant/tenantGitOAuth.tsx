@@ -54,6 +54,13 @@ type GitHubSource = "builtin_oauth" | "builtin_app" | "custom" | "none";
 
 const PROVIDER_LABEL: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira", teams: "Microsoft Teams" };
 
+// The fields carry the names the provider's own registration screen uses, so they can be matched up.
+const FIELD_NAMES = {
+  jira: { id: "tenant.git_oauth_client_id", secret: "tenant.git_oauth_client_secret", hint: "tenant.git_oauth_secret_unit" },
+  bitbucket: { id: "tenant.git_oauth_bb_key", secret: "tenant.git_oauth_bb_secret", hint: "tenant.git_oauth_secret_unit" },
+  teams: { id: "tenant.git_oauth_teams_client_id", secret: "tenant.git_oauth_teams_secret", hint: "tenant.git_oauth_teams_secret_unit" },
+} as const satisfies Record<string, { id: string; secret: string; hint: string }>;
+
 // Where to register: without a destination an admin is stuck on "where do I get a client_id".
 // Bitbucket's OAuth consumers live under a workspace (/{workspace}/workspace/settings/api) and
 // we do not know the workspace name, so guessing a URL would send them to a 404 — point at the
@@ -155,9 +162,11 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
 
   if (!apps) return <p className="muted pad">{tr("common.loading")}</p>;
   return (
-    <section className="admin-panel">
-      <p className="admin-hint">{tr("tenant.git_oauth_intro")}</p>
-      <p className="admin-hint">{tr("tenant.git_oauth_optional")}</p>
+    <>
+      <section className="admin-panel">
+        <p className="admin-hint">{tr("tenant.git_oauth_intro")}</p>
+        <p className="admin-hint">{tr("tenant.git_oauth_optional")}</p>
+      </section>
       {apps.map((app) =>
         app.provider === "github" ? (
           <GitHubOAuthCard key={app.provider} slug={slug} app={app} onChanged={load} />
@@ -165,7 +174,7 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
           <GitOAuthCard key={app.provider} slug={slug} app={app} onChanged={load} />
         ),
       )}
-    </section>
+    </>
   );
 }
 
@@ -191,6 +200,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
   const base = `api/admin/tenants/${encodeURIComponent(slug)}/git-oauth/${encodeURIComponent(app.provider)}`;
   const registered = !!app.client_id;
   const isTeams = app.provider === "teams";
+  const names = FIELD_NAMES[app.provider as keyof typeof FIELD_NAMES] ?? FIELD_NAMES.jira;
 
   const save = async () => {
     setBusy(true);
@@ -224,14 +234,14 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
   };
 
   return (
-    <div className="admin-fgroup">
+    <section className="admin-panel admin-fgroup">
       <h4>
         {PROVIDER_LABEL[app.provider] || app.provider}
         <span className="af-note">{registered ? tr("tenant.git_oauth_on") : tr("tenant.git_oauth_off")}</span>
       </h4>
       <div className="admin-fgrid">
         <label className="admin-fld wide">
-          <span className="af-cap">{tr("tenant.git_oauth_client_id")}</span>
+          <span className="af-cap">{tr(names.id)}</span>
           <input {...NO_AUTOFILL} type="text" value={clientID} onChange={(e) => setClientID(e.target.value)} />
         </label>
         {isTeams && (
@@ -244,7 +254,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
             greying it out: never show a field whose contents nobody can guess. */}
         {app.needs_secret && (
           <div className="admin-fld wide">
-            <FieldLabel htmlFor={`oauth-secret-${app.provider}`} plain className="af-cap" info={tr("tenant.git_oauth_secret_unit")}>{tr("tenant.git_oauth_client_secret")}</FieldLabel>
+            <FieldLabel htmlFor={`oauth-secret-${app.provider}`} plain className="af-cap" info={tr(names.hint)}>{tr(names.secret)}</FieldLabel>
             <input {...NO_AUTOFILL} id={`oauth-secret-${app.provider}`}
               type="password"
               placeholder={app.has_secret ? tr("tenant.git_oauth_secret_kept") : ""}
@@ -329,7 +339,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
           </span>
         )}
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -397,7 +407,7 @@ function GitHubOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuth
   const label = (s: GitHubSource) => tr(`tenant.gh_src_${s}`);
   const canSave = source !== "custom" || !!clientID.trim();
   return (
-    <div className="admin-fgroup">
+    <section className="admin-panel admin-fgroup">
       <h4>
         GitHub
         <span className="af-note">
@@ -478,7 +488,7 @@ function GitHubOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuth
           </span>
         )}
       </div>
-    </div>
+    </section>
   );
 }
 

@@ -169,6 +169,10 @@ describe("git provider OAuth", () => {
     apiJSON.mockResolvedValue({ provider: "teams" });
     await mount();
     const card = groupFor("Microsoft Teams");
+    // Entra's own names, and nothing about another provider.
+    for (const k of ["tenant.git_oauth_teams_client_id", "tenant.git_oauth_teams_secret", "tenant.git_oauth_teams_secret_unit"] as const)
+      expect(card.textContent).toContain(t(k));
+    expect(card.textContent).not.toContain("Bitbucket");
     expect(card.textContent).toContain("https://af.example/oauth2/teams/callback");
     expect(card.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
     // The second box is a setting alone: no scope list, so no word of a missing one either.
@@ -466,7 +470,7 @@ describe("moved field explanations", () => {
     await mount();
     const secret = groupFor("Bitbucket").querySelector<HTMLInputElement>('input[type="password"]')!;
     expect(secret.id).toBe("oauth-secret-bitbucket");
-    await checkPairing(secret, "tenant.git_oauth_client_secret", "tenant.git_oauth_secret_unit");
+    await checkPairing(secret, "tenant.git_oauth_bb_secret", "tenant.git_oauth_secret_unit");
   });
 
   it("pairs the GitHub App install page with its own explanation, and leaves the client_id plain", async () => {
