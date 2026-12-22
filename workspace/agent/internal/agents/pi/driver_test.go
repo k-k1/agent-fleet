@@ -856,7 +856,7 @@ import sys
 from pathlib import Path
 
 args = sys.argv
-approval = "-e" in args
+approval = any(arg == "-e" and Path(args[i + 1]).stem == "af-approval" for i, arg in enumerate(args))
 assert approval != ("--no-tools" in args)
 provider, model = args[args.index("--model") + 1].split("/", 1)
 selected = {"google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}[provider]
@@ -902,9 +902,15 @@ for line in sys.stdin:
         pct = context_tokens / 12000 * 100 if context_tokens is not None else None
         reply["data"] = {"contextUsage": {"tokens": context_tokens, "contextWindow": 12000, "percent": pct}}
         emit(reply)
-    elif typ == "get_commands" and approval:
-        assert Path(args[args.index("-e") + 1]).is_file()
-        reply["data"] = {"commands": [{"name": "af-approval-ready", "source": "extension"}]}
+    elif typ == "get_commands":
+        commands = []
+        for i, arg in enumerate(args):
+            if arg != "-e":
+                continue
+            extension = Path(args[i + 1])
+            assert extension.is_file()
+            commands.append({"name": extension.stem + "-ready", "source": "extension"})
+        reply["data"] = {"commands": commands}
         emit(reply)
     elif typ == "extension_ui_response":
         assert pending is not None and pending == req["id"]

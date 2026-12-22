@@ -35,7 +35,7 @@ Agent Fleet provides 13 session kinds. Eleven run agents. lcpp, muse and Pi use 
 | Chat bridge (Discord / Slack) | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — | — |
 | Usable as the assistant chat | ✓ | ✓ | ✓ | — | ✓⁷ | — | — | ✓ | — | ✓¹¹ | — | — | — |
 | Usage / remaining-quota chip | ✓ | ✓ | — | ✓ | — | — | — | ✓ | — | ✓¹⁵ | — | — | — |
-| Receives your agent instructions | ✓ | ✓ | ✓ | ✓ | —⁸ | ✓ | ✓ | ✓ | ✓¹⁰ | ✓¹⁶ | — | — | — |
+| Receives your agent instructions | ✓ | ✓ | ✓ | ✓ | —⁸ | ✓ | ✓ | ✓ | ✓¹⁰ | ✓¹⁶ | ✓ | — | — |
 | Receives integration (MCP) servers | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹⁸ | ✓¹⁷ | — | — | — |
 | Shares Agent Fleet memory (af memory tools) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | — |
 | The agent's own memory is version-managed | ✓ | ✓ | — | — | — | — | — | — | — | — | — | — | — |

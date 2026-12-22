@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ func TestManagedPiCopiesInstructionsAtChildStart(t *testing.T) {
 		if _, err := d.Resume(m); err != nil {
 			t.Fatal(err)
 		}
-		docs, err := filepath.Glob(filepath.Join(openStore(m).dir, "run-*", "AGENTS.md"))
+		docs, err := filepath.Glob(filepath.Join(openStore(m).dir, "run-*", "af-instructions.json"))
 		if err != nil || len(docs) != 1 {
 			t.Fatalf("private Pi instructions = %v, %v", docs, err)
 		}
@@ -55,8 +56,12 @@ func TestManagedPiCopiesInstructionsAtChildStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body := string(data)
-		if strings.Count(body, fleet) != 1 || strings.Contains(body, "memory-guide") {
+		var snapshot launchInstructions
+		if err := json.Unmarshal(data, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		body := snapshot.Document
+		if strings.Count(body, fleet) != 1 || snapshot.Memory != "" || snapshot.MemoryTool != "" {
 			t.Fatalf("unexpected fleet or memory block in %q", body)
 		}
 		if wantMember {

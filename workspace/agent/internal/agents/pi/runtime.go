@@ -127,9 +127,9 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 			return nil, err
 		}
 	}
-	memoryTools := false
+	memoryTool := ""
 	if config.FleetMCP {
-		env, memoryTools, err = prepareFleetMCP(agentDir, config.Name, config.Env, env)
+		env, memoryTool, err = prepareFleetMCP(agentDir, config.Name, config.Env, env)
 		if err != nil {
 			if removeAgentDir != nil {
 				removeAgentDir()
@@ -137,13 +137,17 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 			return nil, fmt.Errorf("configure Pi Agent Fleet MCP: %w", err)
 		}
 	}
+	var readyCommands []string
 	if config.ManagedInstructions {
-		if err := installInstructions(agentDir, memoryTools); err != nil {
+		path, err := installInstructions(agentDir, memoryTool)
+		if err != nil {
 			if removeAgentDir != nil {
 				removeAgentDir()
 			}
 			return nil, fmt.Errorf("install Pi instructions: %w", err)
 		}
+		args = append(args, "-e", path)
+		readyCommands = append(readyCommands, instructionsReadyCommand)
 	}
 	var ui chan extensionUIRequest
 	var uiOverflow chan struct{}
@@ -156,6 +160,7 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 			return nil, fmt.Errorf("install Pi approval extension: %w", err)
 		}
 		args = append(args, "-e", path)
+		readyCommands = append(readyCommands, approvalReadyCommand)
 		ui, uiOverflow = make(chan extensionUIRequest, 32), make(chan struct{})
 		forward := onEvent
 		overflow := sync.OnceFunc(func() { close(uiOverflow) })
@@ -203,8 +208,8 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 	if err == nil && config.Resume != nil && identity != *config.Resume {
 		err = errors.New("pi resumed a different conversation")
 	}
-	if err == nil && config.ApproveTools {
-		err = child.checkApprovalExtension(ready)
+	if err == nil && len(readyCommands) != 0 {
+		err = child.checkExtensions(ready, readyCommands)
 	}
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("start pi runtime: %w", err), child.stop())
@@ -213,6 +218,27 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 	child.route, child.authFile = route, authFile
 	child.ui, child.uiOverflow = ui, uiOverflow
 	return child, nil
+}
+
+func (c *piRuntime) checkExtensions(ctx context.Context, names []string) error {
+	var reply struct {
+		Commands []struct{ Name, Source string }
+	}
+	if err := c.rpc.call(ctx, rpcCommand{Type: "get_commands"}, &reply); err != nil {
+		return err
+	}
+	loaded := make(map[string]bool)
+	for _, command := range reply.Commands {
+		if command.Source == "extension" {
+			loaded[command.Name] = true
+		}
+	}
+	for _, name := range names {
+		if !loaded[name] {
+			return fmt.Errorf("Pi's extension did not register %s", name)
+		}
+	}
+	return nil
 }
 
 func privatePiAgentDir(parent, authFile string) (string, func(), error) {

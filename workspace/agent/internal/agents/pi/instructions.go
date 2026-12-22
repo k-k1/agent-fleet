@@ -1,6 +1,8 @@
 package pi
 
 import (
+	_ "embed"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,20 +38,35 @@ func (agentImpl) Instructions() agents.InstructionsOps {
 	}
 }
 
-func installInstructions(dir string, memoryTools bool) error {
+//go:embed instructions.ts
+var instructionsExtension []byte
+
+const instructionsReadyCommand = "af-instructions-ready"
+
+type launchInstructions struct {
+	Document   string `json:"document"`
+	Memory     string `json:"memory,omitempty"`
+	MemoryTool string `json:"memoryTool,omitempty"`
+}
+
+func installInstructions(dir, memoryTool string) (string, error) {
 	b, err := os.ReadFile(instructionsPath())
 	if errors.Is(err, os.ErrNotExist) {
 		b = []byte(instructionDocument(userinstr.Load().Body(session.KindPi)))
 	} else if err != nil {
-		return err
+		return "", err
 	}
-	if memoryTools {
-		// Use the MCP run arguments chosen for this child, at launch time.
-		b = append(b, '\n')
-		b = append(b, mdblock.Set("", "memory-guide", userinstr.MemoryGuide)...)
+	snapshot := launchInstructions{Document: string(b), MemoryTool: memoryTool}
+	if memoryTool != "" {
+		snapshot.Memory = mdblock.Set("", "memory-guide", userinstr.MemoryGuide)
 	}
-	if len(b) == 0 {
-		return nil
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return "", err
 	}
-	return os.WriteFile(filepath.Join(dir, "AGENTS.md"), b, 0600)
+	if err := os.WriteFile(filepath.Join(dir, "af-instructions.json"), data, 0600); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "af-instructions.ts")
+	return path, os.WriteFile(path, instructionsExtension, 0600)
 }
