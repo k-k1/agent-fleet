@@ -41,6 +41,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	ownProvidedRouteRegistration(t) // every switch is on, so buildMux starts a sweep
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

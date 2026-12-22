@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -226,6 +227,18 @@ func TestEngineGatewayDoesNotHoldWhatItCannotKnow(t *testing.T) {
 	}
 }
 
+// pendingRefusalLines is the guard's refusal records for model in what captureLog caught. The
+// logger is process-wide, so lines of other goroutines land in the same buffer.
+func pendingRefusalLines(captured, model string) []string {
+	var lines []string
+	for line := range strings.Lines(captured) {
+		if strings.HasPrefix(line, "engines: image: refusing a request for "+model+" with engine_waking") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
 // 🔴 The refusal has to leave a trace on the SERVER, not only in a response body nobody
 // keeps. Until this line existed, pendingGuard's 503 went out through writeAPIErr and
 // nowhere else — and the caller that hits it in practice, `generate_image`, retries on every
@@ -241,10 +254,11 @@ func TestEnginePendingRefusalIsLoggedOncePerMinute(t *testing.T) {
 	if aerr := pendingAsk(t, g, e, "z-image-turbo"); aerr == nil {
 		t.Fatal("nothing was refused, so there is nothing to log about")
 	}
-	line := buf.String()
-	if n := strings.Count(line, "\n"); n != 1 {
-		t.Fatalf("the refusal wrote %d line(s), want exactly 1:\n%s", n, line)
+	refusals := pendingRefusalLines(buf.String(), "z-image-turbo")
+	if len(refusals) != 1 {
+		t.Fatalf("the refusal wrote %d record(s), want exactly 1:\n%s", len(refusals), buf.String())
 	}
+	line := refusals[0]
 	// Role, model, how many files are left, and when to come back — the four things an
 	// operator reading this needs to tell a sync apart from a broken engine.
 	for _, want := range []string{"image", "z-image-turbo", "1 file(s)", "engine_waking",
@@ -262,8 +276,8 @@ func TestEnginePendingRefusalIsLoggedOncePerMinute(t *testing.T) {
 			t.Fatal("the retry was not refused")
 		}
 	}
-	if buf.Len() != 0 {
-		t.Errorf("a retry within the minute wrote to the log:\n%s", buf.String())
+	if n := len(pendingRefusalLines(buf.String(), "z-image-turbo")); n != 0 {
+		t.Errorf("retries within the minute wrote %d refusal record(s):\n%s", n, buf.String())
 	}
 
 	// A DIFFERENT model is a different fact, and is not suppressed by the first one's slot.
@@ -274,7 +288,7 @@ func TestEnginePendingRefusalIsLoggedOncePerMinute(t *testing.T) {
 	if aerr := pendingAsk(t, g, e, "flux-2-klein"); aerr == nil {
 		t.Fatal("the other model was not refused")
 	}
-	if !strings.Contains(buf.String(), "flux-2-klein") {
+	if len(pendingRefusalLines(buf.String(), "flux-2-klein")) != 1 {
 		t.Errorf("a second model's refusal was suppressed:\n%s", buf.String())
 	}
 }
@@ -295,9 +309,11 @@ func TestEnginePendingRefusalLogThrottleIsWhatSuppressesTheSecondLine(t *testing
 		if aerr := pendingAsk(t, g, e, "z-image-turbo"); aerr == nil {
 			t.Fatal("the request was not refused")
 		}
+		// Another goroutine's line in the same buffer, which must not be counted.
+		log.Print("provided routes: orphan sweep: sql: database is closed")
 	}
-	if n := strings.Count(buf.String(), "\n"); n != 2 {
-		t.Fatalf("with the throttle defeated the log has %d line(s), want 2 — the suppression "+
+	if n := len(pendingRefusalLines(buf.String(), "z-image-turbo")); n != 2 {
+		t.Fatalf("with the throttle defeated the log has %d refusal record(s), want 2 — the suppression "+
 			"in the test above was not the throttle:\n%s", n, buf.String())
 	}
 }
