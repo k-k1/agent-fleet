@@ -20,8 +20,9 @@ While the workspace is running, Agent Fleet uses the member's GitHub or Bitbucke
 Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers are recorded the same way, so the [work-item board](overview.md#see-work-items-by-lane) can place them. The notifications below and PR feedback are for GitHub and Bitbucket only.
 
 - When a pull request recorded as open or draft is merged or closed, the notification appears under **Pull requests** in the notification center. This also applies to the pull request for a session's branch.
-- On GitHub, a pull request that merges or closes after its link was created and before its first check also generates a notification if the change occurred less than 24 hours before the check.
-- A pull request reopened and closed again between two checks generates another notification.
+- On GitHub, a pull request that merges or closes after its link was created and before its first check also generates a notification if the change occurred less than 24 hours before the check. For a session that was recreated, forked or moved from one launched from the pull request, the link counts as created when that original launch was.
+- On GitHub, a pull request reopened and then closed or merged again between two checks generates another notification. Bitbucket reports no close time, so there a pull request is told again only when a check sees it open in between.
+- A merge or close is one notification. It names a session that holds the pull request, chosen by the order under [Session routing](#session-routing), so one that is not archived where there is one.
 
 ## Notification events
 

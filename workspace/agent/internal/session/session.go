@@ -1054,6 +1054,10 @@ type Meta struct {
 	// WorkItemFacts are the launch PR's merge conditions as last observed (links.go SetLinkFacts),
 	// kept beside WorkItemState for the same reason.
 	WorkItemFacts *PRFacts `json:"workItemFacts,omitempty"`
+	// WorkItemSince is when the launch item was first linked, set on a session that was recreated,
+	// moved or forked from another (CarryWorkItems, RFC3339); "" means CreatedAt. Without it a
+	// successor made before the PR's first read takes a merge that happened in between as history.
+	WorkItemSince string `json:"workItemSince,omitempty"`
 	// Links are the session's other work items and PRs, each with its role (#3134, links.go).
 	// Written only through AddLink / RemoveLink, which keep one link per item and the list
 	// bounded.

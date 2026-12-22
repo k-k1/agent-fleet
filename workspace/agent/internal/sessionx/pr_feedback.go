@@ -173,7 +173,10 @@ type prWatched struct {
 // owner picks the holder feedback is for: a session not archived over one that is (whoever
 // still works on the PR is told rather than the member), then the strongest role, the newest
 // link on a tie, the name last so the answer does not depend on map order.
-func (w *prWatched) owner() prHolder {
+func (w *prWatched) owner() prHolder { return w.ranked()[0] }
+
+// ranked is the holders, the one owner() picks first.
+func (w *prWatched) ranked() []prHolder {
 	hs := append([]prHolder(nil), w.holders...)
 	sort.Slice(hs, func(i, j int) bool {
 		if hs[i].archived != hs[j].archived {
@@ -188,7 +191,24 @@ func (w *prWatched) owner() prHolder {
 		}
 		return hs[i].name < hs[j].name
 	})
-	return hs[0]
+	return hs
+}
+
+// noticeSession is the session a merge or close notification of w names: the first holder in
+// ranked order whose meta can be read, so the member is sent to a live session that owns the PR
+// where there is one, whichever holder's link saw the change. fallback is that holder's meta.
+func (w *prWatched) noticeSession(fallback session.Meta) session.Session {
+	m := fallback
+	for _, h := range w.ranked() {
+		if h.name == fallback.Name {
+			break
+		}
+		if om, ok := session.ReadMeta(h.name); ok {
+			m = om
+			break
+		}
+	}
+	return session.Session{Name: m.Name, Kind: m.Kind, Display: session.Display(m)}
 }
 
 // prFeedbackOwns reports whether a role can own a PR's feedback.
@@ -1047,14 +1067,15 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 			// The merge or close of a working link is what recordBranchPRs tells, on this same
 			// change of the recorded state: recorded here first (the branch lookup not answered
 			// yet), the list would never see the change. So it is told here, under the list's own
-			// once key, and recorded only once it is in the outbox.
+			// once key, and recorded only once it is in the outbox. A second close (prClosedAnew)
+			// moves no state, only the recorded close time.
 			// Asked as working whatever the link's own role: the list tells the session on a PR's
 			// branch as working too, and every holder here owns the PR.
 			// A notice that could not be queued holds back the whole read, facts included: they are
 			// one observation with the state, and the next tick tries both again.
-			if moved && prIsTold(w.provider) {
+			if prIsTold(w.provider) {
 				if kind, _ := prNotice(w.provider, w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
-					s := session.Session{Name: m.Name, Kind: m.Kind, Display: session.Display(m)}
+					s := w.noticeSession(m)
 					if !tellPRClose(&s, kind, w.provider, w.linkKey, w.pr) {
 						continue
 					}

@@ -89,7 +89,8 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	for _, h := range holds {
 		subject := prSubject(h.provider, h.key)
 		var baseline []string
-		if h.link.State != "open" && h.link.State != "draft" && !prClosedSinceLinked(h.provider, h.pr, h.link, now) {
+		if h.link.State != "open" && h.link.State != "draft" && !prClosedSinceLinked(h.provider, h.pr, h.link, now) &&
+			!prClosedAnew(h.provider, h.pr, h.link) {
 			baseline = []string{"pr.merged", "pr.closed"}
 		}
 		spec := watch.BuiltinSpec{
@@ -259,16 +260,18 @@ func linkNumber(key string) int {
 // same once keys. before is the state the link held before this poll. Only the session working on the PR is told, not a child that watches
 // it from a shared working copy: one PR, one notification.
 //
-// Merged and closed are told on a change seen from open or draft, and on a first read of a link
-// (link has no state yet) whose PR was closed after the link was made, which is a close the first
-// read was too late to see as a change. A link first seen already merged (a branch checked out
-// after its merge) is history, not news; so is any link recorded before states were, unless it
-// was closed within prFirstReadWindow.
+// Merged and closed are told on a change seen from open or draft, on a GitHub PR closed again
+// since the link recorded it closed (prClosedAnew), and on a first read of a link (link has no
+// state yet) whose PR was closed after the link was made, which is a close the first read was too
+// late to see as a change. A link first seen already merged (a branch checked out after its merge)
+// is history, not news; so is any link recorded before states were, unless it was closed within
+// prFirstReadWindow.
 func prNotice(provider string, pr *branchpr.PR, role string, link session.WorkItemLink, now time.Time) (kind, onceKey string) {
 	if pr == nil || role != session.LinkWorking {
 		return "", ""
 	}
-	open := link.State == "open" || link.State == "draft" || prClosedSinceLinked(provider, pr, link, now)
+	open := link.State == "open" || link.State == "draft" || prClosedSinceLinked(provider, pr, link, now) ||
+		prClosedAnew(provider, pr, link)
 	switch {
 	case pr.State == "merged" && open:
 		return prMergedNotice, pr.ClosedAt
@@ -282,6 +285,31 @@ func prNotice(provider string, pr *branchpr.PR, role string, link session.WorkIt
 		return prReadyNotice, pr.Head
 	}
 	return "", ""
+}
+
+// prClosedAnew reports whether pr was closed or merged again since link recorded it closed: a PR
+// reopened and then closed or merged between two reads, which no change of state shows (or, for a
+// merge, shows only as closed turning into merged). The close time is what says so, so only GitHub's
+// counts (Bitbucket's stands for the last update), and a link that recorded none says nothing.
+func prClosedAnew(provider string, pr *branchpr.PR, link session.WorkItemLink) bool {
+	if provider != "github" || link.State != "closed" || link.Facts == nil || (pr.State != "merged" && pr.State != "closed") {
+		return false
+	}
+	was, err := time.Parse(time.RFC3339, link.Facts.ClosedAt)
+	if err != nil {
+		return false
+	}
+	closed, err := time.Parse(time.RFC3339, pr.ClosedAt)
+	return err == nil && closed.After(was)
+}
+
+// prNewsSince is the time news about link counts from: the original launch's on a successor
+// (WorkItemLink.Since), else the time the link was made.
+func prNewsSince(link session.WorkItemLink) string {
+	if link.Since != "" {
+		return link.Since
+	}
+	return link.At
 }
 
 // prFirstReadWindow bounds how long after a close a first read still tells it. A link recorded
@@ -304,7 +332,7 @@ func prClosedSinceLinked(provider string, pr *branchpr.PR, link session.WorkItem
 	if err != nil {
 		return false
 	}
-	linked, err := time.Parse(time.RFC3339, link.At)
+	linked, err := time.Parse(time.RFC3339, prNewsSince(link))
 	if err != nil {
 		return false
 	}
@@ -325,7 +353,7 @@ func prReadBeforeLink(pr *branchpr.PR, link session.WorkItemLink, now time.Time)
 	if pr == nil || pr.ObservedAt.IsZero() {
 		return false
 	}
-	at, err := time.Parse(time.RFC3339, link.At)
+	at, err := time.Parse(time.RFC3339, prNewsSince(link))
 	// A link time well after now came from a clock that has since been set back (an Agent restart): it
 	// bounds nothing, and holding every read to it would keep the link stateless until the clock
 	// catches up. At is stamped down to the second, so a read inside the link's own second is taken

@@ -66,6 +66,10 @@ type WorkItemLink struct {
 	Title    string `json:"title,omitempty"`
 	URL      string `json:"url,omitempty"`
 	At       string `json:"at,omitempty"`
+	// Since is the time news about this item counts from when it is older than At: the original
+	// launch's, on a session that was recreated, moved or forked (Meta.WorkItemSince). Never on the
+	// wire: only the Agent decides what is news, and At stays what orders the holders of a PR.
+	Since string `json:"-"`
 	// Kind is ItemKindPR or ItemKindIssue when the launch named it, "" otherwise.
 	Kind string `json:"kind,omitempty"`
 	// State is the last state seen for a pull request link: "open", "draft", "merged" or
@@ -92,6 +96,10 @@ type PRFacts struct {
 	// Ready is the Agent's own branchpr.PR.Ready() verdict. A reader must not rebuild it from the
 	// other facts: that would be a second definition of "ready to merge".
 	Ready bool `json:"ready,omitempty"`
+	// ClosedAt is when a merged or closed GitHub PR was closed, "" otherwise. A later one on a link
+	// still recorded closed is a second close: the PR was reopened and closed or merged between two
+	// reads. Bitbucket has no close time, so it is never set there.
+	ClosedAt string `json:"closedAt,omitempty"`
 	// ObservedAt is when the provider was asked for these facts (RFC3339, UTC). A card draws
 	// "as of" from it, so it is never later than the read that produced the facts.
 	ObservedAt string `json:"observedAt"`
@@ -152,7 +160,7 @@ func PRFactsDue(held *PRFacts, f PRFacts) bool {
 		return false
 	}
 	same := held.Checks == f.Checks && held.AwaitingApproval == f.AwaitingApproval && held.ChangesRequested == f.ChangesRequested &&
-		held.Conflict == f.Conflict && held.Ready == f.Ready
+		held.Conflict == f.Conflict && held.Ready == f.Ready && held.ClosedAt == f.ClosedAt
 	return !same || at.Sub(heldAt) >= PRFactsRefresh
 }
 
@@ -399,6 +407,9 @@ func LinksOf(m Meta) []WorkItemLink {
 		if t, err := time.Parse(time.RFC3339, m.CreatedAt); wi.Kind == ItemKindPR && err == nil {
 			l.At = t.UTC().Format(time.RFC3339)
 		}
+		if t, err := time.Parse(time.RFC3339, m.WorkItemSince); wi.Kind == ItemKindPR && err == nil {
+			l.Since = t.UTC().Format(time.RFC3339)
+		}
 		out = append(out, l)
 	}
 	for _, l := range m.Links {
@@ -537,11 +548,23 @@ func ForgetUnlinked(m *Meta, provider, key string) bool {
 	return true
 }
 
+// LaunchItemSince is when m's launch item was first linked: the original launch's time on a
+// successor, m's own creation otherwise.
+func LaunchItemSince(m Meta) string {
+	if m.WorkItemSince != "" {
+		return m.WorkItemSince
+	}
+	return m.CreatedAt
+}
+
 // CarryWorkItems gives dst the launch item and links of src, with their last seen states and PR
 // facts: a slot made again (recreate) or forked works on the same items. One helper, so a field
 // added to the item record reaches both paths.
 func CarryWorkItems(dst *Meta, src Meta) {
 	dst.WorkItem, dst.WorkItemState, dst.WorkItemFacts = src.WorkItem, src.WorkItemState, src.WorkItemFacts
+	if src.WorkItem != nil {
+		dst.WorkItemSince = LaunchItemSince(src)
+	}
 	dst.Links, dst.Unlinked = src.Links, src.Unlinked
 }
 
