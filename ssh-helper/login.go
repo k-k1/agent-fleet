@@ -307,8 +307,7 @@ func (a *app) registerDevice(ctx context.Context, origin, tenant, epoch, code st
 	ownerOK := !pl.ownerPending
 	ls.release()
 	d.dir = pl.sd.dir
-	a.afterLogin(ctx, d, priv, pl.sd, epoch, ownerOK)
-	return nil
+	return a.afterLogin(ctx, d, priv, pl.sd, epoch, ownerOK)
 }
 
 // placement is where a new device goes and what is written with it.
@@ -327,6 +326,9 @@ func (a *app) placeDevice(ctx context.Context, set *originSet, origin string, la
 		// An older server: a single unlabelled device, no claim, no owner line (as 0.1.x).
 		if set.claim != nil {
 			return placement{}, failf(exitFailed, "the server did not name the tenant of this device, and this address has a claim; the new device was removed")
+		}
+		if _, has := set.owners[hostAlias(origin)]; has {
+			return placement{}, failf(exitFailed, "the server did not name the tenant of this device, and the name %s has an owner in the helper's files; the new device was removed", hostAlias(origin))
 		}
 		return placement{sd: primary, alias: hostAlias(origin)}, nil
 	}
@@ -509,7 +511,7 @@ func (a *app) printRemoteShellHint(port int) {
 // device's record and the alias's owner line are found as they were when the key was asked for, so
 // a stale answer can neither recreate known_hosts after an `uninstall` nor put this device's pin
 // on an alias another one has taken since.
-func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey, sd slotDir, epoch string, ownerOK bool) {
+func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey, sd slotDir, epoch string, ownerOK bool) error {
 	pinned := false
 	before, _ := a.store.readOwners()
 	ans, err := a.fetchHostKey(ctx, d, priv)
@@ -527,6 +529,12 @@ func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey,
 			fmt.Fprintln(a.stdout, "The helper's files changed while the host key was being fetched; nothing was pinned.")
 		}
 	}
+	// An answer for another membership than the device's own is not "not ready": the device is
+	// registered and kept, nothing is pinned, and login ends 1 with the reason.
+	if errors.Is(err, errBindingMismatch) {
+		fmt.Fprintf(a.stdout, "The device is registered, but no host key was pinned: %s.\n", errBindingMismatch.Error())
+		return errBindingMismatch
+	}
 	// The sign-in itself worked, so login still ends 0; only the reason it did not pin is added.
 	var ee *exitError
 	if errors.As(err, &ee) && (ee.code == exitNotReady || errors.Is(err, errHostKeyInterrupted)) {
@@ -539,6 +547,7 @@ func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey,
 		fmt.Fprintf(a.stdout, "Next: start your Workspace once if it has never run, then run: af-ssh-helper trust %s%s\n", d.Origin, sel)
 	}
 	fmt.Fprintf(a.stdout, "Then add it to OpenSSH: af-ssh-helper config %s%s --write\n", d.Origin, sel)
+	return nil
 }
 
 // selectorFor is " --tenant <slug>" for a labelled device, and nothing for one made by 0.1.x.

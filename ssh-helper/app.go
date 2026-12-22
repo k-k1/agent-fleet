@@ -74,6 +74,9 @@ type app struct {
 	// afterSelect runs between choosing a device and reading the store under the locks for the
 	// first time; tests use it to change the store there.
 	afterSelect func()
+	// beforeConfigWrite runs under the locks, after config's final check and before it replaces the
+	// ssh config; tests use it to try to change the store there.
+	beforeConfigWrite func()
 
 	// state of one run
 	startInfo os.FileInfo // this program's file as it was when the process began

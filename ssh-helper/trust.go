@@ -211,8 +211,11 @@ func checkBinding(d device, l *labels) error {
 	if l == nil || d.Membership == "" || l.membership == d.Membership {
 		return nil
 	}
-	return failf(exitFailed, "the server says this device belongs to another membership than the one it was signed in under; nothing was changed")
+	return errBindingMismatch
 }
+
+// errBindingMismatch is the one error checkBinding returns, so a caller can tell it from the rest.
+var errBindingMismatch = failf(exitFailed, "the server says this device belongs to another membership than the one it was signed in under; nothing was changed")
 
 type pinAction int
 
@@ -347,6 +350,13 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 		return err
 	}
 	if ans.state == "held" {
+		// A held answer still names the device's tenant: a label or a new tenant name is recorded
+		// (under the locks, if the store is still what the request was made under); the key is not.
+		if ans.label != nil {
+			if lerr := a.writeLabelAfterAsk(c.v, d, sd, origin, snap, *ans.label); lerr != nil {
+				return lerr
+			}
+		}
 		return failf(exitRefused, "the Workspace's host key has changed and is held: it has to be approved in the Console (an administrator, or you there) before it can be pinned; nothing was changed")
 	}
 
@@ -443,11 +453,8 @@ func (a *app) trustWrite(c *candidate, d device, snap trustSnap, ans hostKeyAnsw
 		snap.claim = &originClaim{PrimaryMembership: d.Membership, PrimaryTenant: d.Slot}
 	}
 	if labelled && !primary {
-		sd := c.v.slot
-		if c.v.meta == nil {
-			if err := a.store.writeSlotMeta(sd, slotMeta{Origin: d.Origin, Membership: d.Membership, Slug: d.Slot}); err != nil {
-				return err
-			}
+		if err := a.ensureSlotMetaLocked(c.v.slot, d); err != nil {
+			return err
 		}
 	}
 	needOwner := labelled && !snap.hasOwner

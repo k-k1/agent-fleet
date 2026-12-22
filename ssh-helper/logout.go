@@ -97,10 +97,10 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 		return err
 	}
 	v := cur.v
-	if v.state == stOrphan || v.state == stQuarantined {
-		if dup := a.sameFingerprintElsewhere(cur); dup != "" {
-			return failf(exitFailed, "the fingerprint %s is also in %s; nothing is removed automatically. Remove the one you mean by its folder", c.fp(), dup)
-		}
+	// Whatever was chosen, a fingerprint that shows in two slots of the address is not removed on
+	// the helper's guess which one is meant.
+	if dup := a.sameFingerprintElsewhere(cur); dup != "" {
+		return failf(exitFailed, "the fingerprint %s is also in %s; nothing is removed automatically. Remove the one you mean by its folder", c.fp(), dup)
 	}
 	d := v.rec
 	switch {

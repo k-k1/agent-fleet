@@ -50,13 +50,19 @@ func TestTrustWritesNothingWhenTheAnswerNamesAnotherMembership(t *testing.T) {
 	}
 }
 
-func TestLoginDoesNotPinAKeyAnsweredForAnotherMembership(t *testing.T) {
+func TestLoginDoesNotPinAKeyAnsweredForAnotherMembershipAndSaysWhy(t *testing.T) {
 	f, a := tenantServer(t, "team-a", "team-b")
 	setHostLabel(f, f.tenants["team-b"], "team-b")
-	if rc := a.runArgs("login", f.origin, "--tenant", "team-a"); rc != 0 {
-		t.Fatalf("login rc=%d stderr=%s", rc, a.errs())
+	rc := a.runArgs("login", f.origin, "--tenant", "team-a")
+	if rc != exitFailed || !strings.Contains(a.errs().String(), "another membership") {
+		t.Fatalf("login rc=%d stderr=%s: it must end 1 with the reason", rc, a.errs())
 	}
-	p := setOf(a, f.origin).primary()
+	// The registered device is kept, and nothing is pinned.
+	set := setOf(a, f.origin)
+	p := set.primary()
+	if p == nil || !p.hasRecord() || revokedCount(f) != 0 {
+		t.Fatalf("the device was not kept: %+v, revoked %d", p, revokedCount(f))
+	}
 	if _, has, _ := a.store.pinned(p.rec.Alias); has {
 		t.Fatal("a key answered for another membership was pinned")
 	}
@@ -457,5 +463,200 @@ func TestConfigWarnsAboutAHandEditedBlockAndTellsTwoMembershipsOfOneSlugApart(t 
 	nw := proxyTarget{origin: f.origin, slug: "team-a", membership: pa.rec.Membership}
 	if describeTarget(old) == describeTarget(nw) {
 		t.Fatalf("both targets read %q", describeTarget(old))
+	}
+}
+
+// --- config keeps the store from its last check to the write ---------------------------------
+
+func TestConfigKeepsTheLocksFromTheLastCheckToTheWrite(t *testing.T) {
+	f, a, _, _ := twoTenants(t)
+	var uninstallRC = -1
+	a.beforeConfigWrite = func() {
+		a.beforeConfigWrite = nil
+		uninstallRC = a.runArgs("uninstall")
+	}
+	if rc := a.runArgs("config", f.origin, "--tenant", "team-b", "--write", "--yes"); rc != 0 {
+		t.Fatalf("config rc=%d stderr=%s", rc, a.errs())
+	}
+	if uninstallRC == 0 || uninstallRC == -1 {
+		t.Fatalf("an uninstall ran between config's last check and its write: rc=%d", uninstallRC)
+	}
+	if len(setOf(a, f.origin).devices()) != 2 {
+		t.Fatal("a device was removed under config's feet")
+	}
+	cfg, _ := a.sshConfigPath()
+	if !strings.Contains(readFile(t, cfg), "af-workspace-team-b") {
+		t.Fatal("the block was not written")
+	}
+}
+
+func TestConfigWritesNoBlockWhenTheSlotJSONWentWhileItAsked(t *testing.T) {
+	f, a, _, _ := twoTenants(t)
+	a.interactive = true
+	var once sync.Once
+	a.stdin = readerFunc(func(p []byte) (int, error) {
+		once.Do(func() {
+			b := setOf(a, f.origin).bySlug("team-b")
+			if err := os.Remove(b.slot.metaPath()); err != nil {
+				t.Fatal(err)
+			}
+		})
+		return copy(p, "y\n"), io.EOF
+	})
+	cfg, _ := a.sshConfigPath()
+	if rc := a.runArgs("config", f.origin, "--tenant", "team-b", "--write"); rc == 0 {
+		t.Fatal("config wrote a block for a device whose slot.json is gone")
+	}
+	if _, err := os.Stat(cfg); err == nil {
+		t.Fatal("an ssh config was created")
+	}
+}
+
+// --- slot.json: missing, damaged and another binding's are three different things --------------
+
+func TestTrustAndConfigNeverRewriteADamagedOrForeignSlotJSON(t *testing.T) {
+	for name, body := range map[string]string{
+		"damaged": "{broken",
+		"foreign": `{"origin":"https://elsewhere.example.com","membership":"mem_other","slug":"team-x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := tenantServer(t, "team-a", "team-b")
+			loginAs(t, a, f, "")
+			loginAs(t, a, f, "team-b")
+			b := setOf(a, f.origin).bySlug("team-b")
+			if err := os.WriteFile(b.slot.metaPath(), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rec := readFile(t, b.slot.recordPath())
+			kh := readFile(t, a.store.knownHostsPath())
+			if rc := a.runArgs("trust", f.origin, "--tenant", "team-b"); rc == 0 {
+				t.Fatal("trust must refuse")
+			}
+			a.out().Reset()
+			if rc := a.runArgs("config", f.origin, "--tenant", "team-b"); rc == 0 {
+				t.Fatalf("config must not offer a device whose slot.json is not its own:\n%s", a.out())
+			}
+			if got := readFile(t, b.slot.metaPath()); got != body {
+				t.Fatalf("slot.json was rewritten: %s", got)
+			}
+			if readFile(t, b.slot.recordPath()) != rec || readFile(t, a.store.knownHostsPath()) != kh {
+				t.Fatal("the record or known_hosts changed")
+			}
+		})
+	}
+}
+
+func TestTrustDoesNotWriteSlotJSONOverOneThatAppearedWhileItWaited(t *testing.T) {
+	f, a := tenantServer(t, "team-a", "team-b")
+	loginAs(t, a, f, "")
+	loginAs(t, a, f, "team-b")
+	b := setOf(a, f.origin).bySlug("team-b")
+	if err := os.Remove(b.slot.metaPath()); err != nil {
+		t.Fatal(err)
+	}
+	foreign := `{"origin":"` + f.origin + `","membership":"mem_other","slug":"team-x"}`
+	a.afterFetch = func() {
+		a.afterFetch = nil
+		if err := os.WriteFile(b.slot.metaPath(), []byte(foreign), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rc := a.runArgs("trust", f.origin, "--tenant", "team-b"); rc == 0 {
+		t.Fatal("trust must refuse")
+	}
+	if got := readFile(t, b.slot.metaPath()); got != foreign {
+		t.Fatalf("slot.json was overwritten: %s", got)
+	}
+}
+
+// --- a held answer still names the tenant -----------------------------------------------------
+
+func TestTrustLabelsAnOldDeviceFromAHeldAnswerAndPinsNothing(t *testing.T) {
+	f, a, d := oldStore(t)
+	upgradeServer(f, d)
+	f.mu.Lock()
+	f.hostSt = "held"
+	f.mu.Unlock()
+	pinBefore, _, _ := a.store.pinned(d.Alias)
+	if rc := a.runArgs("trust", f.origin); rc == 0 {
+		t.Fatal("a held key must not be pinned")
+	}
+	p := setOf(a, f.origin).primary()
+	if p.rec.Membership == "" || p.rec.Tenant != "team-a" {
+		t.Fatalf("the held answer's label was dropped: %+v", p.rec)
+	}
+	if got, _, _ := a.store.pinned(d.Alias); got != pinBefore {
+		t.Fatal("the pin changed on a held answer")
+	}
+}
+
+func TestTrustRecordsATenantRenameFromAHeldAnswer(t *testing.T) {
+	f, a := tenantServer(t, "team-a")
+	loginAs(t, a, f, "")
+	p := setOf(a, f.origin).primary()
+	f.mu.Lock()
+	f.hostSt = "held"
+	f.mu.Unlock()
+	setHostLabel(f, p.rec.Membership, "team-renamed")
+	if rc := a.runArgs("trust", f.origin); rc == 0 {
+		t.Fatal("held")
+	}
+	q := setOf(a, f.origin).primary()
+	if q.rec.Tenant != "team-renamed" || q.rec.Slot != "team-a" || q.rec.Alias != p.rec.Alias {
+		t.Fatalf("after the rename: %+v", q.rec)
+	}
+}
+
+// --- an older server's answer never takes a name that has an owner ----------------------------
+
+func TestAnUnlabelledAnswerDoesNotTakeAnAliasThatHasAnOwner(t *testing.T) {
+	f, a := tenantServer(t, "team-a")
+	loginAs(t, a, f, "")
+	if rc := a.runArgs("logout", f.origin); rc != 0 {
+		t.Fatal(rc)
+	}
+	// What `uninstall --keep-known-hosts` leaves: the owner line stays, the claim is gone.
+	if err := os.Remove(a.store.claimPath(f.origin)); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.labelled = false // an older server now
+	f.mu.Unlock()
+	revoked := revokedCount(f)
+	if rc := a.runArgs("login", f.origin); rc == 0 || revokedCount(f) != revoked+1 {
+		t.Fatalf("rc=%d revoked %d->%d stderr=%s", rc, revoked, revokedCount(f), a.errs())
+	}
+	if len(setOf(a, f.origin).devices()) != 0 {
+		t.Fatal("an unlabelled device was stored under an alias with an owner")
+	}
+}
+
+// --- the same fingerprint in two slots is never removed on a guess -------------------------------
+
+func TestLogoutRefusesWhateverIsChosenWhenTheFingerprintIsInTwoSlots(t *testing.T) {
+	f, a, _, pb := twoTenants(t)
+	orphan := a.store.tenantSlot(f.origin, "team-c", "mem_c")
+	if err := a.store.ensureSlotDir(orphan); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphan.keyPath(), []byte(readFile(t, pb.slot.keyPath())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp := pb.rec.Fingerprint
+	if rc := a.runArgs("logout", f.origin, "--tenant", "team-b"); rc == 0 || revokedCount(f) != 0 {
+		t.Fatalf("logout by tenant: rc=%d revoked=%d", rc, revokedCount(f))
+	}
+	for _, in := range []string{"1\n", "2\n"} {
+		a.interactive = true
+		a.stdin = strings.NewReader(in)
+		if rc := a.runArgs("logout", f.origin, "--fingerprint", fp); rc == 0 || revokedCount(f) != 0 {
+			t.Fatalf("logout by fingerprint, answer %q: rc=%d revoked=%d", in, rc, revokedCount(f))
+		}
+	}
+	if _, err := os.Stat(pb.slot.keyPath()); err != nil {
+		t.Fatal("a key was removed")
+	}
+	if _, err := os.Stat(orphan.keyPath()); err != nil {
+		t.Fatal("the other key was removed")
 	}
 }

@@ -185,11 +185,15 @@ func (a *app) repairSimple(v *view, epoch string) (bool, error) {
 		} else if set.claim.PrimaryMembership != rec.Membership {
 			return false, nil
 		}
-	} else if cur.meta == nil {
-		if err := a.store.writeSlotMeta(sd, slotMeta{Origin: rec.Origin, Membership: rec.Membership, Slug: rec.Slot}); err != nil {
+	} else if have, merr := a.store.readSlotMeta(sd); merr != nil {
+		return false, nil // damaged: left as it is; the device stays unused and says why
+	} else if have == nil {
+		if err := a.ensureSlotMetaLocked(sd, rec); err != nil {
 			return false, err
 		}
 		wrote = true
+	} else if have.Origin != rec.Origin || have.Membership != rec.Membership || have.Slug != rec.Slot {
+		return false, nil // another binding's: not ours to rewrite
 	}
 	if o, has := set.owners[rec.Alias]; !has {
 		_, _, pinned, err := a.store.pinnedLines(rec.Alias)
@@ -206,6 +210,23 @@ func (a *app) repairSimple(v *view, epoch string) (bool, error) {
 		return wrote, nil
 	}
 	return wrote, nil
+}
+
+// ensureSlotMetaLocked is the repair of a tenant slot's slot.json, decided on what is on disk now
+// (the caller holds the slot's lock): none is written; one of this very binding is left alone; one
+// that cannot be read, or names another binding, is a refusal and nothing is written. A view made
+// before the locks cannot tell "missing" from "damaged", so it is never the basis.
+func (a *app) ensureSlotMetaLocked(sd slotDir, rec device) error {
+	have, err := a.store.readSlotMeta(sd)
+	switch {
+	case err != nil:
+		return failf(exitFailed, "the tenant folder's slot.json cannot be read (%v); nothing was changed. Remove the device with logout and sign in again", err)
+	case have == nil:
+		return a.store.writeSlotMeta(sd, slotMeta{Origin: rec.Origin, Membership: rec.Membership, Slug: rec.Slot})
+	case have.Origin != rec.Origin || have.Membership != rec.Membership || have.Slug != rec.Slot:
+		return failf(exitFailed, "the tenant folder's slot.json names another tenant (%s); nothing was changed", have.Slug)
+	}
+	return nil
 }
 
 // sayLabelled prints what a command did to a store, so the member can see it.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const defaultHostName = "af-workspace"
@@ -508,11 +509,19 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 			return failf(exitFailed, "not written")
 		}
 	}
-	if err := a.stillTheDevice(d, epoch); err != nil {
+	// From the last check to the replacement of the file the store's locks are held, so nothing that
+	// changes the device (a logout, an uninstall) can run in between.
+	hold, err := a.holdTheDevice(d, epoch)
+	if err != nil {
 		return err
 	}
-	if err := writeIfUnchanged(path, string(existing), out); err != nil {
-		return failf(exitFailed, "%v", err)
+	if a.beforeConfigWrite != nil {
+		a.beforeConfigWrite()
+	}
+	werr := writeIfUnchanged(path, string(existing), out)
+	hold()
+	if werr != nil {
+		return failf(exitFailed, "%v", werr)
 	}
 	fmt.Fprintf(a.stdout, "Wrote %s. Try: ssh %s\n", path, name)
 	if d.DeviceID != "" {
@@ -523,22 +532,39 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 	return nil
 }
 
-// stillTheDevice is the check made after the member confirmed: the store is the one the block was
-// made from (same epoch) and the device is still the one chosen, so an `uninstall` or a logout that
-// ran while the question was open does not get a block written for what is gone. A block for a
-// computer with no device (nothing to compare) is not checked.
-func (a *app) stillTheDevice(d device, epoch string) error {
+// holdTheDevice is the check made after the member confirmed, and it keeps what it checked: it takes
+// the store, origin, slot and known_hosts locks (in that order), finds the store's epoch and the
+// device unchanged (same record and binding, and still usable: its claim, owner line and slot.json
+// agree with it), and returns the function that lets the locks go. The caller replaces the ssh
+// config before calling it, so an `uninstall` or a logout cannot fall between the check and the
+// write. A block for a computer with no device (nothing to compare) takes no locks.
+func (a *app) holdTheDevice(d device, epoch string) (func(), error) {
 	if d.DeviceID == "" {
-		return nil
+		return func() {}, nil
 	}
+	sd := a.store.slotOfDevice(d)
+	ls, err := a.store.lockChain(d.Origin, &sd, true, 5*time.Second)
+	if err != nil {
+		return nil, failf(exitFailed, "%v", err)
+	}
+	changed := failf(exitFailed, "the device changed while you were confirming; nothing was written. Run config again")
 	if err := a.sameEpoch(epoch); err != nil {
-		return err
+		ls.release()
+		return nil, err
 	}
-	cur, err := a.store.loadRecord(a.store.slotOfDevice(d))
-	if err != nil || cur.DeviceID != d.DeviceID || cur.Fingerprint != d.Fingerprint {
-		return failf(exitFailed, "the device changed while you were confirming; nothing was written. Run config again")
+	set := a.store.inspectOrigin(d.Origin)
+	for i := range set.views {
+		v := &set.views[i]
+		if v.slot.dir != sd.dir {
+			continue
+		}
+		if v.state == stDevice && v.recErr == nil && v.usable && v.rec.DeviceID == d.DeviceID && v.rec.Fingerprint == d.Fingerprint && v.rec.Membership == d.Membership {
+			return ls.release, nil
+		}
+		break
 	}
-	return nil
+	ls.release()
+	return nil, changed
 }
 
 // warnReplace says what a replaced block pointed at, when that is not what the new one points at
