@@ -239,7 +239,7 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 	if err != nil {
 		return nil, nil, err
 	}
-	modelWindow := child.modelWindow
+	modelWindow := optionalContextNumber(child.modelWindow)
 	if modelWindow <= 0 {
 		modelWindow = record.ModelWindow
 	}

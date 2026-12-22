@@ -26,7 +26,7 @@ type storedConversation struct {
 	Route       agents.RouteSelection `json:"route"`
 	Model       string                `json:"model"`
 	Persisted   bool                  `json:"persisted,omitempty"`
-	ModelWindow int                   `json:"modelWindow,omitempty"`
+	ModelWindow optionalContextNumber `json:"modelWindow,omitempty"`
 }
 
 type sessionStore struct{ dir string }
@@ -196,7 +196,7 @@ func (s sessionStore) openNative(identity conversation) (*os.File, error) {
 
 func readTurns(r io.Reader, record storedConversation, accounting bool) ([]transcript.Turn, error) {
 	var turns []transcript.Turn
-	context := storedContext{byEntry: make(map[string]int)}
+	context := storedContext{indexes: make(map[string]int)}
 	header := false
 	provider, billing := storedPiProvider(record.Route.Route)
 	err := scanSession(r, func(index int, entry sessionUsageLine) error {
@@ -262,10 +262,10 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 		err = io.ErrUnexpectedEOF
 	}
 	if len(turns) > 0 {
-		snapshot := &transcript.Context{Preferred: true, Unknown: true, Model: record.Model}
-		if err == nil && context.tokens > 0 && record.ModelWindow > 0 {
-			snapshot.Unknown, snapshot.Tokens = false, context.tokens
-			snapshot.Window, snapshot.WindowSource = record.ModelWindow, "recorded"
+		snapshot := &transcript.Context{Preferred: true, Unknown: true, Incomplete: err != nil, Model: record.Model}
+		if tokens := context.latestTokens(); err == nil && tokens > 0 && record.ModelWindow > 0 {
+			snapshot.Unknown, snapshot.Tokens = false, tokens
+			snapshot.Window, snapshot.WindowSource = int(record.ModelWindow), "recorded"
 		}
 		turns[len(turns)-1].ContextSnapshot = snapshot
 	}
@@ -273,33 +273,66 @@ func readTurns(r io.Reader, record storedConversation, accounting bool) ([]trans
 }
 
 type storedContext struct {
-	byEntry map[string]int
-	tokens  int
+	indexes map[string]int
+	entries []contextEntry
 	linked  bool
 }
 
-// Remember the reading at each native entry so an appended branch can inherit
-// its parent's context without borrowing the reading of the previous branch.
+type contextEntry struct {
+	parent int
+	tokens int
+	reset  bool
+}
+
+const (
+	contextRoot   = -1
+	contextBroken = -2
+)
+
+// Link entries to committed parents instead of using chronological adjacency,
+// which crosses between branches.
 func (c *storedContext) observe(e sessionUsageLine) {
+	parent := len(c.entries) - 1
 	c.linked = c.linked || e.Parent.present
 	if c.linked {
-		c.tokens = c.byEntry[e.Parent.id]
-	}
-	if e.Parent.present && !e.Parent.valid {
-		// A bad parent affects the reading, independently of billed usage.
-		return
-	}
-	switch e.Type {
-	case "compaction", "context_edit":
-		c.tokens = 0
-	default:
-		if tokens := e.assistantContextTokens(); tokens > 0 {
-			c.tokens = tokens
+		parent = contextBroken
+		if e.Parent.null {
+			parent = contextRoot
+		} else if index, ok := c.indexes[e.Parent.id]; e.Parent.valid && ok {
+			parent = index
 		}
 	}
 	if e.ID != "" {
-		c.byEntry[e.ID] = c.tokens
+		if previous, duplicate := c.indexes[e.ID]; duplicate {
+			if previous >= 0 {
+				c.entries[previous].parent = contextBroken
+			}
+			parent, c.indexes[e.ID] = contextBroken, contextBroken
+		} else {
+			c.indexes[e.ID] = len(c.entries)
+		}
 	}
+	c.entries = append(c.entries, contextEntry{
+		parent: parent, tokens: e.assistantContextTokens(),
+		reset: e.Type == "compaction" || e.Type == "context_edit",
+	})
+}
+
+func (c *storedContext) latestTokens() int {
+	var tokens int
+	var decided bool
+	index := len(c.entries) - 1
+	for index >= 0 {
+		entry := c.entries[index]
+		if !decided && (entry.reset || entry.tokens > 0) {
+			decided, tokens = true, entry.tokens
+		}
+		index = entry.parent
+	}
+	if index != contextRoot {
+		return 0
+	}
+	return tokens
 }
 
 // assistantContextTokens follows Pi's usage basis for the last valid answer.

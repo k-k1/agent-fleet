@@ -135,3 +135,24 @@ func TestStoppedPiContextUsesNativeCompactionBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinedUsagePassSuppressesEarlierSavedContext(t *testing.T) {
+	m := session.Meta{Name: "pi-joined-pass", Kind: session.KindPi}
+	u := sessionUsage{
+		Context: &usagex.ContextUsage{Tokens: 80}, savedContext: true,
+		Cumulative: cumulativeUsage{InTok: 75, OutTok: 5},
+	}
+	request := time.Now()
+	p := &usagePass{res: map[string]usagePassRow{
+		usagePassKey(m): {usage: u, readAt: request.Add(-time.Second)},
+	}}
+	rows, pending := p.collect([]session.Meta{m}, request)
+	if pending != 0 || len(rows) != 1 || rows[0].Context != nil || rows[0].Cumulative != u.Cumulative {
+		t.Fatalf("joined pass kept stale context or changed cumulative usage: %+v, pending=%d", rows, pending)
+	}
+	p.res[usagePassKey(m)] = usagePassRow{usage: u, readAt: request}
+	rows, pending = p.collect([]session.Meta{m}, request)
+	if pending != 0 || len(rows) != 1 || rows[0].Context == nil || rows[0].Context.Tokens != 80 {
+		t.Fatalf("fresh pass dropped its saved context: %+v, pending=%d", rows, pending)
+	}
+}

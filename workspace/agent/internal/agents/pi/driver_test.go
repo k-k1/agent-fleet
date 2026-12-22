@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -184,6 +185,21 @@ func testManagedPiMemberAPITurnAndResume(t *testing.T, route memberAPIRoute) {
 		t.Fatalf("saved model window = %d, want 12000", first.ModelWindow)
 	}
 	dropHandle(m.Name)
+	manifest := filepath.Join(openStore(m).dir, "conversation.json")
+	raw, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	malformed := bytes.Replace(raw, []byte(`"modelWindow":12000`), []byte(`"modelWindow":"invalid"`), 1)
+	if bytes.Equal(raw, malformed) {
+		t.Fatal("test did not corrupt the model window")
+	}
+	if err := os.WriteFile(manifest, malformed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := openStore(m).load(); err != nil || record.Identity != first.Identity || record.ModelWindow != 0 {
+		t.Fatalf("corrupt window made saved identity unavailable: %+v, %v", record, err)
+	}
 	turn("second message")
 	after, err := openStore(m).load()
 	if err != nil || first != after {

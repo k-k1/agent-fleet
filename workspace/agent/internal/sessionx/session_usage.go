@@ -48,7 +48,8 @@ type sessionUsage struct {
 	Cumulative cumulativeUsage      `json:"cumulative"`
 	// Subagents is the part of Cumulative that the session's subagents and Workflow agents
 	// spent (claude only; absent when it delegated nothing).
-	Subagents *cumulativeUsage `json:"subagents,omitempty"`
+	Subagents    *cumulativeUsage `json:"subagents,omitempty"`
+	savedContext bool
 }
 
 func (c *cumulativeUsage) add(o cumulativeUsage) {
@@ -147,7 +148,12 @@ func kindGaugeWindow(m session.Meta, u *sessionUsage) {
 type usagePass struct {
 	done chan struct{}
 	mu   sync.Mutex
-	res  map[string]sessionUsage // by usagePassKey
+	res  map[string]usagePassRow // by usagePassKey
+}
+
+type usagePassRow struct {
+	usage  sessionUsage
+	readAt time.Time
 }
 
 var (
@@ -165,7 +171,7 @@ func joinUsagePass(metas []session.Meta) *usagePass {
 	if usagePassCur != nil {
 		return usagePassCur
 	}
-	p := &usagePass{done: make(chan struct{}), res: make(map[string]sessionUsage, len(metas))}
+	p := &usagePass{done: make(chan struct{}), res: make(map[string]usagePassRow, len(metas))}
 	usagePassCur = p
 	go p.run(metas)
 	return p
@@ -179,9 +185,10 @@ func (p *usagePass) run(metas []session.Meta) {
 		close(p.done)
 	}()
 	for _, m := range metas {
-		u := completeUsage(m, mainUsage.get(m, time.Now()))
+		readAt := time.Now()
+		u := completeUsage(m, mainUsage.get(m, readAt))
 		p.mu.Lock()
-		p.res[usagePassKey(m)] = u
+		p.res[usagePassKey(m)] = usagePassRow{usage: u, readAt: readAt}
 		p.mu.Unlock()
 	}
 }
@@ -197,6 +204,7 @@ func (p *usagePass) run(metas []session.Meta) {
 // A joined pass may have started before this call, so a figure can be as old as the pass; a
 // session it did not list (created since) is pending until the next pass.
 func allSessionsUsage(metas []session.Meta, budget time.Duration) ([]sessionUsage, int) {
+	requestedAt := time.Now()
 	p := joinUsagePass(metas)
 	if budget <= 0 {
 		// A spent budget answers nothing, deterministically; the pass still warms the caches.
@@ -208,12 +216,22 @@ func allSessionsUsage(metas []session.Meta, budget time.Duration) ([]sessionUsag
 	case <-p.done:
 	case <-timer.C:
 	}
+	return p.collect(metas, requestedAt)
+}
+
+func (p *usagePass) collect(metas []session.Meta, requestedAt time.Time) ([]sessionUsage, int) {
 	out := make([]sessionUsage, 0, len(metas))
 	for _, m := range metas {
 		p.mu.Lock()
-		u, ok := p.res[usagePassKey(m)]
+		row, ok := p.res[usagePassKey(m)]
 		p.mu.Unlock()
 		if ok {
+			u := row.usage
+			// A request joining an older pass cannot confirm its saved reading
+			// still matches the stopped conversation. Prefer a fresh live sample.
+			if u.savedContext && row.readAt.Before(requestedAt) {
+				u.Context = nil
+			}
 			// Read snapshots that can supersede stored context without extending
 			// the time budget if their runtime is busy.
 			overlayNonblockingLiveUsage(m, &u)
@@ -429,6 +447,7 @@ func AggregateUsage(turns []transcript.Turn) sessionUsage {
 	}
 	fold()
 	if snapshot := transcript.LatestContextSnapshot(turns); snapshot != nil {
+		u.savedContext = true
 		live := agents.LiveContext{
 			Unknown: snapshot.Unknown, Tokens: snapshot.Tokens, Model: snapshot.Model,
 			Window: snapshot.Window, WindowSource: snapshot.WindowSource,

@@ -63,12 +63,15 @@ func TestStoredContextUsesLastValidAssistantAfterCompaction(t *testing.T) {
 		{"valid reply restores context", before + compact + after + invalid, 12000, 18, 12000, "recorded", false},
 		{"a sibling compaction does not reset this branch", branch, 12000, 100, 12000, "recorded", false},
 		{"context edit clears the branch's last reading", branch + `{"type":"context_edit","id":"edit","parentId":"branch"}` + "\n", 12000, 0, 0, "", false},
+		{"a later answer cannot repair a missing parent", strings.Replace(branch, `"parentId":"compact"`, `"parentId":"missing"`, 1) + `{"type":"message","id":"late","parentId":"answer","message":{"role":"assistant","usage":{"input":8}}}` + "\n", 12000, 0, 0, "", false},
+		{"a later answer cannot repair an invalid parent", strings.Replace(branch, `"parentId":"compact"`, `"parentId":17`, 1) + `{"type":"message","id":"late","parentId":"answer","message":{"role":"assistant","usage":{"input":8}}}` + "\n", 12000, 0, 0, "", false},
+		{"a duplicate nonbilling ID makes its branch ambiguous", branch + `{"type":"label","id":"compact","parentId":"branch"}` + "\n" + `{"type":"message","id":"late","parentId":"answer","message":{"role":"assistant","usage":{"input":8}}}` + "\n", 12000, 0, 0, "", false},
 		{"incomplete tail cannot prove context", before + `{"type":"compaction"`, 12000, 0, 0, "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, accounting := range []bool{false, true} {
-				record := storedConversation{Identity: conversation{ID: "session"}, Model: "fixture/echo", ModelWindow: tc.modelWindow}
+				record := storedConversation{Identity: conversation{ID: "session"}, Model: "fixture/echo", ModelWindow: optionalContextNumber(tc.modelWindow)}
 				turns, err := readTurns(strings.NewReader(header+tc.entries), record, accounting)
 				if (err != nil) != tc.wantError {
 					t.Fatalf("readTurns(accounting=%v): %v", accounting, err)

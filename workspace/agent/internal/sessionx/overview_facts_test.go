@@ -274,6 +274,34 @@ func TestOverviewFactsStoppedFailedReadRetried(t *testing.T) {
 	}
 }
 
+func TestOverviewFactsRetriesAnIncompleteContextSnapshot(t *testing.T) {
+	var complete atomic.Bool
+	stubOverviewFacts(t, func(session.Meta) ([]transcript.Turn, bool) {
+		snapshot := &transcript.Context{Preferred: true, Unknown: true, Incomplete: true}
+		if complete.Load() {
+			snapshot = &transcript.Context{Preferred: true, Tokens: 12, Window: 1000}
+		}
+		return []transcript.Turn{{Role: "assistant", Text: "answer", ContextSnapshot: snapshot}}, true
+	})
+	m := session.Meta{Name: "pi-incomplete", Kind: session.KindPi}
+	overviewFactsFor(m, false)
+	waitOverviewFactsIdle(t)
+	overviewFactsMu.Lock()
+	e := overviewFactsCache[m.Name]
+	initial, cached := e.facts, e.ok
+	e.at = time.Now().Add(-overviewFactsRefresh)
+	overviewFactsMu.Unlock()
+	if cached || initial.ctx != nil || initial.say != "answer" {
+		t.Fatalf("incomplete reading was treated like a completed snapshot: %+v, %v", initial, cached)
+	}
+	complete.Store(true)
+	overviewFactsFor(m, false)
+	waitOverviewFactsIdle(t)
+	if f := overviewFactsFor(m, false); f.ctx == nil || f.ctx.Fresh != 12 {
+		t.Fatalf("stopped overview kept the incomplete snapshot: %+v", f.ctx)
+	}
+}
+
 // TestOverviewFactsPanicRecovered: a kind's parser panicking must neither take the Agent down
 // (an unrecovered goroutine panic exits the process) nor wedge the entry or the semaphore.
 func TestOverviewFactsPanicRecovered(t *testing.T) {

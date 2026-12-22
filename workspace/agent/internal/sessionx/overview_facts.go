@@ -116,6 +116,7 @@ func overviewFactsFor(m session.Meta, alive bool) overviewFacts {
 func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 	var facts overviewFacts
 	ok := false
+	partial := false
 	defer func() {
 		// Transcript() runs outside any HTTP handler here, so nothing else would recover a
 		// panic in one kind's parser — and an unrecovered panic in a goroutine exits the whole
@@ -128,9 +129,9 @@ func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 		defer overviewFactsMu.Unlock()
 		e.busy = false
 		e.at, e.alive, e.ok = time.Now(), alive, ok
-		// A failed read keeps what was known: it says nothing about the conversation, and a
-		// card that blanks on a transient error reads as a reset.
-		if ok {
+		// Keep facts on an unusable read. A partial snapshot can still show the
+		// committed transcript, while a stopped card continues retrying its context.
+		if ok || partial {
 			e.facts = facts
 		}
 	}()
@@ -150,8 +151,11 @@ func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 	turns, read := overviewFactsRead(m)
 	if read {
 		facts = foldOverviewFacts(turns) // inside the recovered region, like the read
+		if snapshot := transcript.LatestContextSnapshot(turns); snapshot != nil {
+			partial = snapshot.Incomplete
+		}
 	}
-	ok = read
+	ok = read && !partial
 }
 
 // pruneOverviewFacts drops the entries of sessions that no longer exist, so the cache cannot

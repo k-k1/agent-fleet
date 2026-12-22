@@ -14,17 +14,18 @@ type sessionTokens struct {
 	Output     int                     `json:"output"`
 	CacheRead  int                     `json:"cacheRead"`
 	CacheWrite int                     `json:"cacheWrite"`
-	Total      sessionTokenTotal       `json:"totalTokens"`
+	Total      optionalContextNumber   `json:"totalTokens"`
 	Cost       struct{ Total float64 } `json:"cost"`
 }
 
-type sessionTokenTotal int
+type optionalContextNumber int
 
-func (n *sessionTokenTotal) UnmarshalJSON(data []byte) error {
+func (n *optionalContextNumber) UnmarshalJSON(data []byte) error {
 	// Context-only metadata must not drop an otherwise billable record.
+	*n = 0
 	var total int
 	if json.Unmarshal(data, &total) == nil {
-		*n = sessionTokenTotal(total)
+		*n = optionalContextNumber(total)
 	}
 	return nil
 }
@@ -48,10 +49,12 @@ type sessionParent struct {
 	id      string
 	present bool
 	valid   bool
+	null    bool
 }
 
 func (p *sessionParent) UnmarshalJSON(data []byte) error {
 	p.present = true
+	p.null = string(data) == "null"
 	p.valid = json.Unmarshal(data, &p.id) == nil
 	return nil
 }

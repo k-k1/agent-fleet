@@ -219,6 +219,7 @@ type Context struct {
 	Unknown      bool   `json:"unknown,omitempty"`
 	Model        string `json:"-"`
 	WindowSource string `json:"-"`
+	Incomplete   bool   `json:"-"`
 }
 
 // LatestContextSnapshot is the session-level reading attached by the parser.
