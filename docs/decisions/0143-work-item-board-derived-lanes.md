@@ -9,8 +9,7 @@ English | [日本語](0143-work-item-board-derived-lanes.ja.md)
   changed on 2026-12-08 (#6058, the owner's option (b)): a newer inbox row retires a link's `ready`
   only when it disagrees. It was changed again on 2026-12-17 (#6078, the owner's decision): a tracker
   update later than the verdict retires `ready` too.
-- Follow-ups: #5062 (link kind), #6495 (no PR facts for GitLab and Gitea / Forgejo), #6496 (an update
-  in the same second as the PR read).
+- Follow-ups: #5062 (link kind), #6495 (no PR facts for GitLab and Gitea / Forgejo).
 - Related: [0061](0061-work-item-inbox.md) (decisions 1, 2, 6, 8, 9, 15, and the 2026-10-25 note on
   the human-gated merge) / [0078](0078-sessions-overview-pane.md) (decisions 1, 5, 11) /
   [0096](0096-fleet-session-graph.md) / [0073](0073-session-spawned-sessions.md) /
@@ -101,9 +100,11 @@ has to be added so that the sources say enough.
   CI `failure` or `pending`, or of a `conflict`. While the inbox holds such a row the verdict stays
   retired, even if another, newer row is green, until a newer Agent observation supplies a fresh one,
   because the inbox row has no review decision and the Console must not recompute `ready`.
-  - Update times arrive in whole seconds, cut down (GitHub sends no more; the Agent cuts the fraction
-    off the other providers'). `observedAt` is when the Agent sent its read. The comparison is
-    strict: cutting never puts an update made before that send after it.
+  - `observedAt` is when the Agent sent its read. Update times are cut down: GitHub and Gitea /
+    Forgejo send whole seconds, and the Agent keeps the fraction Bitbucket and GitLab send, which the
+    Console reads to the millisecond (#6496). The comparison is strict: cutting never puts an update
+    made before that send after it. With fractions, rows are ordered by parsed time, not as strings,
+    and the unread mark still compares whole seconds.
   - The update time is what shows a change the row cannot: a review that asks for changes, or a new
     head whose CI is already green when the row is read. A comment or a label moves it too, so those
     clear a still-valid verdict until the Agent's next rewrite (unchanged facts are rewritten every
@@ -349,8 +350,9 @@ All six were the owner's and are answered (#5051, 2026-11-30), each as recommend
   row reports it: once reads of the inbox leave no row reporting it before the Agent reads the PR,
   the old verdict counts again. A pull request that leaves the inbox takes its
   update time with it, with the same result. Before the inbox is read again, the board knows of
-  neither. An update made within the verdict's own second, after the Agent's read was sent, is not
-  later by the whole-second time and does not retire it (#6496).
+  neither. On GitHub and Gitea / Forgejo, which send whole seconds, an update made within the
+  verdict's own second, after the Agent's read was sent, is not later by that time and does not retire
+  it.
 - **A verdict the Agent cannot renew stays retired.** A held link is re-read by number only for a
   session that drives the PR, so a verdict a watching or reviewing session left behind is not renewed
   once that session is off the branch.

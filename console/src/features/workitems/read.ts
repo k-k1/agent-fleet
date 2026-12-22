@@ -762,10 +762,13 @@ export function sortWorkItems(items: WorkItem[]): WorkItem[] {
   return [...items].sort((a, b) => {
     const r = rank(a.state) - rank(b.state);
     if (r) return r;
-    if (a.updatedAt !== b.updatedAt) return a.updatedAt < b.updatedAt ? 1 : -1;
-    return a.key.localeCompare(b.key);
+    return updatedMs(b) - updatedMs(a) || a.key.localeCompare(b.key);
   });
 }
+
+// Compared as times, never as strings: only some providers send a fraction of a second, and
+// "07:00:00.5Z" sorts before "07:00:00Z".
+const updatedMs = (item: WorkItem): number => Date.parse(item.updatedAt) || 0;
 
 /** One row per ticket (docs/log/80 §80.20).
  *
@@ -796,7 +799,8 @@ export function dedupeWorkItems(items: WorkItem[]): WorkItem[] {
 
 function better(a: WorkItem, b: WorkItem, rank: (s: string) => number): boolean {
   if (rank(a.state) !== rank(b.state)) return rank(a.state) < rank(b.state);
-  if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt;
+  const newer = updatedMs(a) - updatedMs(b);
+  if (newer) return newer > 0;
   return a.queryId < b.queryId;
 }
 

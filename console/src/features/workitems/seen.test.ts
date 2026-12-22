@@ -24,6 +24,12 @@ describe("work item unread baseline (#2779)", () => {
     expect(unreadOf(m, item("a/b#1", "2026-10-01T00:00:00Z", 5))).toBe("");
   });
 
+  it("does not mark an item unread when only a fraction of the same second appeared", () => {
+    const m = seedSeen({}, [item("a/b#1", "2026-10-01T00:00:00Z")]);
+    expect(unreadOf(m, item("a/b#1", "2026-10-01T00:00:00.5Z"))).toBe("");
+    expect(unreadOf(m, item("a/b#1", "2026-10-01T00:00:01.5Z"))).toBe("updated");
+  });
+
   it("clears once the item is marked seen", () => {
     const newer = item("a/b#1", "2026-10-03T00:00:00Z", 3);
     const m = markSeenIn(seedSeen({}, [item("a/b#1", "2026-10-01T00:00:00Z")]), newer);

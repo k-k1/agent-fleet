@@ -456,6 +456,12 @@ describe("boardCards: one PR, one entry", () => {
     expect(only([s], [prRow(PR, { updatedAt: at(10) }, 11)]).ready).toBe(true);
     expect(only([s], [prRow(PR, { updatedAt: "2026-12-01T10:00:01Z" }, 11)]).ready).toBe(false);
   });
+  it("retires ready on a later update in the verdict's own second when the time has a fraction", () => {
+    const s = sess("s1", [prLink(PR, {}, { ready: true, observedAt: "2026-12-01T10:00:00.400Z" }, 10)]);
+    const ready = (updatedAt: string) => only([s], [prRow(PR, { updatedAt }, 11)]).ready;
+    expect(ready("2026-12-01T10:00:00.5Z")).toBe(false);
+    expect(ready("2026-12-01T10:00:00.049604Z")).toBe(true);
+  });
   it("retires ready on the latest update any row reports, whichever row was read last", () => {
     const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
     const rows = [prRow(PR, { updatedAt: at(11) }, 11), prRow(PR, { queryId: "q2", updatedAt: at(9) }, 12)];

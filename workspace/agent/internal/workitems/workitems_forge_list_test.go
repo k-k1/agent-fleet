@@ -73,7 +73,7 @@ func TestForgeListGitLabRows(t *testing.T) {
 	r := rows[0]
 	if r.QueryID != "q1" || r.Provider != "gitlab" || r.Kind != "pr" || r.Key != "git.example:8443/grp/sub/web!3" ||
 		r.URL != "https://git.example:8443/gitlab/grp/sub/web/-/merge_requests/3" || r.State != "in_progress" ||
-		r.Assignee != "ann" || r.Repo != "git.example:8443/grp/sub/web" || r.UpdatedAt != "2026-12-01T00:00:00Z" ||
+		r.Assignee != "ann" || r.Repo != "git.example:8443/grp/sub/web" || r.UpdatedAt != "2026-12-01T00:00:00.5Z" ||
 		r.CommentCount == nil || *r.CommentCount != 4 || r.CanComment || r.Mergeable == "clean" {
 		t.Errorf("row = %+v", r)
 	}

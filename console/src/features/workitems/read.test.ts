@@ -324,6 +324,15 @@ describe("sortWorkItems", () => {
     expect(sortWorkItems(rows).map((r) => r.id)).toEqual(["new", "old", "done"]);
   });
 
+  it("orders times within one second as times, not as strings", () => {
+    const rows = [
+      item({ id: "whole", updatedAt: "2026-08-26T00:00:00Z" }),
+      item({ id: "half", updatedAt: "2026-08-26T00:00:00.5Z" }),
+      item({ id: "quarter", updatedAt: "2026-08-26T00:00:00.25Z" }),
+    ];
+    expect(sortWorkItems(rows).map((r) => r.id)).toEqual(["half", "quarter", "whole"]);
+  });
+
   it("does not mutate the input array", () => {
     const rows = [item({ id: "a" }), item({ id: "b", updatedAt: "2026-08-27T00:00:00Z" })];
     sortWorkItems(rows);
@@ -356,6 +365,13 @@ describe("dedupeWorkItems", () => {
       jira({ id: "fresh", queryId: "q2", state: "open", updatedAt: "2026-08-20T00:00:00Z" }),
     ];
     expect(dedupeWorkItems(rows).map((r) => r.id)).toEqual(["fresh"]);
+  });
+
+  it("keeps the later row of one second, not the later string", () => {
+    const whole = jira({ id: "whole", queryId: "q1", updatedAt: "2026-08-26T00:00:00Z" });
+    const half = jira({ id: "half", queryId: "q2", updatedAt: "2026-08-26T00:00:00.5Z" });
+    expect(dedupeWorkItems([whole, half]).map((r) => r.id)).toEqual(["half"]);
+    expect(dedupeWorkItems([half, whole]).map((r) => r.id)).toEqual(["half"]);
   });
 
   it("breaks ties on queryId, so the winning row does not change from fetch to fetch", () => {

@@ -284,13 +284,14 @@ func normalizeBitbucketPRState(state string, draft bool) string {
 	}
 }
 
-// bitbucketTimeToRFC3339 converts Bitbucket's "2026-08-24T07:10:55.049604+00:00" to UTC
-// RFC3339.
+// bitbucketTimeToRFC3339 converts Bitbucket's "2026-08-24T07:10:55.049604+00:00" (and the
+// forges' stamps) to UTC RFC3339, keeping any fraction of a second.
 //
-// Not cosmetic. sortWorkItems compares updatedAt as a STRING across providers, so an
-// offset-bearing stamp sorts wrong the moment a Bitbucket row meets a GitHub one — and
-// the rail's whole claim is "newest first". A value that will not parse is passed through
-// rather than dropped (a row with an odd stamp still beats no row), same as Jira's.
+// The board retires Ready to merge when this time is later than the Agent's PR read; cut to
+// whole seconds, an update in the read's own second is missed. Because of the fraction the
+// strings do not order as times ('.' sorts before 'Z'): parse before comparing. A value that
+// will not parse is passed through rather than dropped (a row with an odd stamp still beats
+// no row), same as Jira's.
 func bitbucketTimeToRFC3339(v string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -298,7 +299,7 @@ func bitbucketTimeToRFC3339(v string) string {
 	}
 	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05.999999-0700"} {
 		if t, err := time.Parse(layout, v); err == nil {
-			return t.UTC().Format(time.RFC3339)
+			return t.UTC().Format(time.RFC3339Nano)
 		}
 	}
 	return v

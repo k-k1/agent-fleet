@@ -94,7 +94,7 @@ func TestParseBitbucketPullRequests(t *testing.T) {
 		t.Errorf("url = %q", got.URL)
 	}
 	// Break this and the ordering of a mixed list goes with it: sortWorkItems compares strings.
-	if got.UpdatedAt != "2026-08-24T07:10:55Z" {
+	if got.UpdatedAt != "2026-08-24T07:10:55.049604Z" {
 		t.Errorf("updatedAt = %q, want UTC RFC3339", got.UpdatedAt)
 	}
 	if rows[1].UpdatedAt != "2026-08-22T15:00:00Z" {

@@ -92,9 +92,11 @@ export function markSeenIn(m: SeenMap, item: WorkItem): SeenMap {
   return trim({ ...rest, [id]: { u: item.updatedAt, c: commentsOf(item) } });
 }
 
+// Whole seconds: a stored baseline may have been cut to the second while the row now carries a
+// fraction, which would mark an untouched item unread.
 const stamp = (s: string) => {
   const n = Date.parse(s);
-  return Number.isFinite(n) ? n : null;
+  return Number.isFinite(n) ? Math.floor(n / 1000) : null;
 };
 
 /** "" = nothing new (or no baseline), "comments" = the count grew, "updated" = updatedAt moved
