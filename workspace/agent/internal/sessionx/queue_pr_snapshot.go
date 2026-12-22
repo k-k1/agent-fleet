@@ -109,7 +109,7 @@ type prSnapshotAsk struct {
 	provider string
 	bucket   string // the cache that answers it (originRepo.bucket)
 	link     string // the link key for a PR asked by number, "" for the branch
-	url      string // a forge PR's page as it was asked, "" when none was given
+	url      string // a forge PR's page on the server it is asked of, "" on any other provider
 	key      branchpr.Key
 }
 
@@ -127,9 +127,10 @@ func prSnapshotLinkAsk(l session.WorkItemLink) (a prSnapshotAsk, known, ok bool)
 	}
 	a = prSnapshotAsk{provider: l.Provider, link: l.Key}
 	if session.IsForgeLinkProvider(l.Provider) {
-		a.url = linkURL(l.URL)
+		a.bucket, a.key, a.url, ok = forgePRReadOf(l)
+	} else {
+		a.bucket, a.key, ok = prReadOf(l)
 	}
-	a.bucket, a.key, ok = prReadOf(l)
 	return a, true, ok
 }
 
@@ -159,7 +160,9 @@ func HandleQueuePRSnapshot(w http.ResponseWriter, r *http.Request) {
 				httpx.WriteErr(w, http.StatusBadRequest, prSnapshotBadRequest, "a pull request is not a provider and its key")
 				return
 			}
-			if !ok {
+			// A caller that asks for a forge's PR without taking one (a Control Plane rolled back past
+			// Forges) refuses the answer, so the forge is not read for it.
+			if !ok || (!req.Forges && session.IsForgeLinkProvider(p.Provider)) {
 				httpx.WriteErr(w, http.StatusServiceUnavailable, prSnapshotUnanswered, "the server of a pull request is not connected just now")
 				return
 			}
@@ -341,13 +344,21 @@ func prSnapshotRead(ctx context.Context, asks []prSnapshotAsk, since time.Time, 
 			if first && session.IsUnlinked(m, p, k) {
 				continue // a PR the member unlinked by hand is no longer the session's
 			}
-			add(PRSnapshotPR{Provider: p, Key: k, State: prLinkState(pr), URL: linkURL(pr.URL)})
+			page := linkURL(pr.URL)
+			if session.IsForgeLinkProvider(p) {
+				page = pr.URL // built from the connection's base URL, and useless when clipped
+			}
+			add(PRSnapshotPR{Provider: p, Key: k, State: prLinkState(pr), URL: page})
 			continue
 		}
-		// A PR the provider does not show keeps the page it was asked by: the next read needs it.
+		// A forge PR keeps the page it was asked by, shown or not: it is what the next read tells
+		// the server by, and the answer may be one read under another spelling of the repository.
 		snap := PRSnapshotPR{Provider: a.provider, Key: a.link, URL: a.url}
 		if pr != nil && pr.Number == a.key.Number {
-			snap.State, snap.URL = prLinkState(pr), linkURL(pr.URL)
+			snap.State = prLinkState(pr)
+			if a.url == "" {
+				snap.URL = linkURL(pr.URL)
+			}
 		}
 		add(snap)
 	}

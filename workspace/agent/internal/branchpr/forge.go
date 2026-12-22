@@ -167,9 +167,15 @@ type forgeRun struct {
 	// reads counts the bodies this run read (gtPull.seq).
 	reads int
 	// stuck names the branch keys whose list read was sent and cut by the hold, whether its first
-	// page or a later one: the list does not fit the window, and without a place of its own it would
-	// head every refresh and starve the keys behind it. A list the hold refused unsent is not.
+	// page or a later one, or on GitLab the project's read after it: the reads do not fit the
+	// window, and without a place of its own the key would head every refresh and starve the keys
+	// behind it. A list the hold refused unsent is not.
 	stuck map[Key]bool
+	// projectCut: the hold fell on a GitLab project's own read (gitlabProjectOf).
+	projectCut bool
+	// mrsOff is each GitLab project's answer to gitlabMRsOff in this run, so the branches of one
+	// project cost one read.
+	mrsOff map[string]bool
 }
 
 func (r *forgeRun) answer(k Key, pr *PR) {
@@ -332,6 +338,10 @@ func (r *forgeRun) gitlabFetch(repo string, keys []Key) {
 				// The MR itself was read, so the hold fell on its follow-ups; only an open one has
 				// any.
 				r.cut[k] = pr.State == "open"
+			} else if r.projectCut {
+				// The list was answered and the project behind it was not: without a place of its own
+				// the key would head every refresh, spend the window the same way and starve the rest.
+				r.stuck = map[Key]bool{k: true}
 			}
 			return
 		case err != nil:
@@ -393,6 +403,7 @@ func (r *forgeRun) gitlabProjectOf(repo string) (glProject, error) {
 	var p glProject
 	body, _, err := r.get(gitlabProject(repo))
 	if err != nil {
+		r.projectCut = r.held != nil
 		return p, err
 	}
 	if err := json.Unmarshal(body, &p); err != nil {
@@ -405,12 +416,21 @@ func (r *forgeRun) gitlabProjectOf(repo string) (glProject, error) {
 // with a 403 then, which it also gives a token that may not read them; only the first means the
 // branch has none.
 func (r *forgeRun) gitlabMRsOff(repo string) bool {
-	p, err := r.gitlabProjectOf(repo)
-	return err == nil && p.MRLevel == "disabled"
+	off, ok := r.mrsOff[repo]
+	if !ok {
+		p, err := r.gitlabProjectOf(repo)
+		off = err == nil && p.MRLevel == "disabled"
+		if r.mrsOff == nil {
+			r.mrsOff = map[string]bool{}
+		}
+		r.mrsOff[repo] = off
+	}
+	return off
 }
 
-// gitlabMain is repo's default branch, "" when the project does not show one, from a cache held
-// for forgeMainTTL.
+// gitlabMain is repo's default branch, from a cache held for forgeMainTTL. A project that cannot be
+// read, a 404 included, is an error: it has just listed an MR, and calling its default branch
+// unknown would show a release MR as the branch's.
 func (r *forgeRun) gitlabMain(repo string) (string, error) {
 	now := time.Now()
 	r.f.mu.Lock()
@@ -420,7 +440,7 @@ func (r *forgeRun) gitlabMain(repo string) (string, error) {
 		return e.name, nil
 	}
 	p, err := r.gitlabProjectOf(repo)
-	if err != nil && !errors.Is(err, errNotVisible) {
+	if err != nil {
 		return "", err
 	}
 	r.f.mu.Lock()

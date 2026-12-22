@@ -76,3 +76,22 @@ func TestForgeReference(t *testing.T) {
 		}
 	}
 }
+
+func TestForgePage(t *testing.T) {
+	for _, tc := range []struct{ provider, key, page, want string }{
+		{"gitlab", "git.example/g/sub/p!7", "https://git.example/base/g/sub/p/-/merge_requests/7", "https://git.example/base/g/sub/p/-/merge_requests/7"},
+		{"gitea", "git.example:3000/o/r#7", "https://git.example:3000/o/r/pulls/7", "https://git.example:3000/o/r/pulls/7"},
+		{"gitea", "[2001:db8::1]:8443/o/r#7", "https://[2001:db8::1]:8443/o/r/pulls/7", "https://[2001:db8::1]:8443/o/r/pulls/7"},
+		{"gitea", "git.example/o/r#7", "https://git.example/o/r/pulls/7?tab=1#note", "https://git.example/o/r/pulls/7"},
+		{"gitlab", "git.example/" + strings.Repeat("g", KeyMax) + "/p!7", "https://git.example/" + strings.Repeat("g", KeyMax) + "/p/-/merge_requests/7",
+			"https://git.example/" + strings.Repeat("g", KeyMax) + "/p/-/merge_requests/7"}, // a stored reference's key limit is not a PR's
+		{"gitea", "git.example/o/r#7", "https://git.example/o/r/pulls/8", ""},
+		{"gitea", "git.example/o/r#7", "https://other.example/o/r/pulls/7", ""},
+		{"gitea", "git.example/o/r#7", "javascript:alert(1)", ""},
+		{"gitea", "git.example/o/r#7", "", ""},
+	} {
+		if got := ForgePage(tc.provider, tc.key, tc.page); got != tc.want {
+			t.Errorf("ForgePage(%s, %s, %s) = %q, want %q", tc.provider, tc.key, tc.page, got, tc.want)
+		}
+	}
+}
