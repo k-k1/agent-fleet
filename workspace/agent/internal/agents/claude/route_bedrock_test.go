@@ -237,7 +237,7 @@ func TestBedrockIsItsOwnCredentialAndMetered(t *testing.T) {
 }
 
 // routeOverridesFrom is the CLI version routeOverrides was taken from.
-const routeOverridesFrom = "2.1.353"
+const routeOverridesFrom = "2.1.354"
 
 // The list was read off the pinned CLI's own lists of provider switches, credentials, base URLs
 // and auth skips. A bump of the pin has to look again: read the new binary's stored strings and
@@ -260,7 +260,7 @@ func TestRouteOverridesCoverTheCLIsLists(t *testing.T) {
 	}
 	for _, n := range []string{
 		"CLAUDE_CODE_USE_MANTLE", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "ANTHROPIC_AWS_BASE_URL",
-		"ANTHROPIC_AWS_API_KEY", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_GATEWAY", "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+		"ANTHROPIC_AWS_API_KEY", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_GATEWAY", "CLAUDE_CODE_USE_GATEWAY_AUTH", "CLAUDE_CODE_SKIP_MANTLE_AUTH",
 		"AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
 	} {
 		if !slices.Contains(routeOverrides, n) {
