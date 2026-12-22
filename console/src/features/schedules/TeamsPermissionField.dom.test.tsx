@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 vi.mock("./api.ts", () => ({ teamsPermission: vi.fn(), teamsPermissionGive: vi.fn(), teamsPermissionStop: vi.fn(), teamsDestination: vi.fn() }));
-vi.mock("../../core/api/client.ts", () => ({ errText: (e: { message?: string }) => e?.message ?? "" }));
+vi.mock("../../core/api/client.ts", () => ({ apiJSON: async () => ({}), errText: (e: { message?: string }) => e?.message ?? "" }));
 
 const { TeamsPermissionField } = await import("./TeamsPermissionField.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
