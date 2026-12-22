@@ -63,7 +63,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [Grok Build (`grok`)](https://grok.com/) | Grok Build's coding agent | `2.0.25` | [Vendor terms](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.13.0` | [Vendor terms](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta's coding agent | `1.5.1-R11278.1` | [Vendor terms](https://dev.meta.ai/legal) |
-| [Pi](https://github.com/earendil-works/pi) | Managed agent with a Gemini API route | `1.10.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE) |
+| [Pi](https://github.com/earendil-works/pi) | Managed agent with a Gemini API route | `1.11.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE) |
 
 ## Utilities
 
