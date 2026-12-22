@@ -105,7 +105,7 @@ func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQ
 	runNow := func(t *testing.T, kind, spec string) store.Schedule {
 		t.Helper()
 		sc := create(t, kind, spec)
-		if err := st.MarkManualFirePending(ctx, sc.ID, mid, past, past); err != nil {
+		if err := st.MarkManualFirePending(ctx, sc.ID, mid, store.ScheduleOriginConsole, past, past); err != nil {
 			t.Fatal(err)
 		}
 		return sc
@@ -231,7 +231,7 @@ func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQ
 		var at string
 		tick(sc.ID, func() {
 			at = store.NowTS()
-			must(t, st.MarkManualFirePending(ctx, sc.ID, mid, at, at))
+			must(t, st.MarkManualFirePending(ctx, sc.ID, mid, store.ScheduleOriginConsole, at, at))
 		})
 		got := get(t, sc.ID)
 		if !got.Enabled || got.NextRun != at || !got.ManualFirePending {
@@ -256,7 +256,7 @@ func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQ
 		// The fire's own clock is a minute behind the press, as it is after a slow delivery.
 		tickAt(time.Now().Add(-time.Minute).UTC(), sc.ID, func() {
 			at = store.NowTS()
-			must(t, st.MarkManualFirePending(ctx, sc.ID, mid, at, at))
+			must(t, st.MarkManualFirePending(ctx, sc.ID, mid, store.ScheduleOriginConsole, at, at))
 		})
 		got := get(t, sc.ID)
 		if got.NextRun != at || !got.ManualFirePending {

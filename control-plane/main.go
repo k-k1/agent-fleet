@@ -178,6 +178,13 @@ func main() {
 		os.Exit(rc)
 	}
 
+	// Subcommand: `control-plane suspend-teams-permissions` is the step after restoring the
+	// database outside deploy/compose/restore.sh (teams_permission.go).
+	if len(os.Args) > 1 && os.Args[1] == "suspend-teams-permissions" {
+		runSuspendTeamsPermissions()
+		return
+	}
+
 	portBase, _ := strconv.Atoi(envx.Or("WS_AGENT_PORT", "7700"))
 	mgr := &manager{
 		rts:         map[string]cachedRT{},
@@ -286,6 +293,9 @@ func main() {
 	ctx := context.Background()
 	if err := st.Migrate(ctx); err != nil {
 		log.Fatalf("db migrate: %v", err)
+	}
+	if err := suspendTeamsAfterRestore(ctx, st, mgr.dataRoot); err != nil {
+		log.Fatalf("suspend the permissions of a restored database: %v", err)
 	}
 	reconcileSSMSignIns(ctx, st)
 	mgr.store = st

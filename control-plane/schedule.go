@@ -696,6 +696,10 @@ func (a scheduleAPI) resume(w http.ResponseWriter, r *http.Request, mv store.Mem
 		writeAPIErr(w, aerr)
 		return
 	}
+	if aerr := a.teamsPermissionTokenRefusal(r, sch); aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
 	// A spent `once` whose instant is in the past must not be resumed: initialNextRun
 	// would return that past instant and it would fire again immediately. Reject so the
 	// operator creates a fresh schedule instead of silently re-running a one-shot.
@@ -734,6 +738,10 @@ func (a scheduleAPI) runNow(w http.ResponseWriter, r *http.Request, mv store.Mem
 		writeAPIErr(w, aerr)
 		return
 	}
+	if aerr := a.teamsPermissionTokenRefusal(r, sch); aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
 	if sch.ApprovalPending {
 		writeAPIErr(w, &apiError{http.StatusConflict, "approval_pending", "schedule is waiting for the member's approval"})
 		return
@@ -749,7 +757,11 @@ func (a scheduleAPI) runNow(w http.ResponseWriter, r *http.Request, mv store.Mem
 	next := now.Add(-jitterForSchedule(sch)).Format(time.RFC3339)
 	// Flag manual_fire_pending too so the resulting run history row is tagged as a manual
 	// run-now rather than an automatic scheduled fire (both go through the same ticker path).
-	if err := a.store.MarkManualFirePending(r.Context(), id, mv.MembershipID, next, store.NowTS()); err != nil {
+	origin := store.ScheduleOriginConsole
+	if viaScheduleToken(r) {
+		origin = store.ScheduleOriginSession
+	}
+	if err := a.store.MarkManualFirePending(r.Context(), id, mv.MembershipID, origin, next, store.NowTS()); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -774,12 +786,22 @@ func (a scheduleAPI) runs(w http.ResponseWriter, r *http.Request, mv store.Membe
 		writeAPIErr(w, internalErr(err))
 		return
 	}
+	posts, err := a.mgr.store.ListTeamsRunResults(r.Context(), id, mv.MembershipID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, rn := range rows {
-		out = append(out, map[string]any{
+		run := map[string]any{
 			"fired_at": rn.FiredAt, "status": rn.Status, "detail": rn.Detail,
 			"session": rn.Session, "trigger": rn.Trigger,
-		})
+		}
+		// A run-now can carry the due time of a timed run; only the timed one could post.
+		if p, ok := posts[rn.Slot]; ok && rn.Origin == store.ScheduleOriginTimer {
+			run["teams"] = teamsRunResultDTO{State: p.State, Reason: p.Reason, Posted: p.Posted, Unknown: p.Unknown, Failed: p.Failed}
+		}
+		out = append(out, run)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"schedule_id": id, "runs": out})
 }

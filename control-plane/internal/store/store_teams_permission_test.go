@@ -1,0 +1,585 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
+)
+
+const teamsTestSlot = "2026-12-22T09:00:00Z"
+
+type teamsEnv struct {
+	t        *testing.T
+	st       *SQL
+	ctx      context.Context
+	tenant   string
+	mid, sid string
+	now      time.Time
+}
+
+// eachTeamsDialect runs f on both databases, on a member with a daily schedule and a Teams app that
+// allows posts without a card.
+func eachTeamsDialect(t *testing.T, f func(e *teamsEnv)) {
+	t.Helper()
+	run := func(t *testing.T, st *SQL) {
+		e := &teamsEnv{t: t, st: st, ctx: context.Background(), sid: "sch_1", now: time.Date(2026, 12, 22, 9, 0, 5, 0, time.UTC)}
+		e.must(st.Migrate(e.ctx))
+		tn, err := st.CreateTenant(e.ctx, "acme", "Acme")
+		e.must(err)
+		id, err := st.UpsertIdentity(e.ctx, "a@example.com", "a", "")
+		e.must(err)
+		m, err := st.EnsureMembership(e.ctx, id.ID, tn.ID, "member")
+		e.must(err)
+		e.tenant, e.mid = tn.ID, m.ID
+		e.app("app", "teams_post,teams_unattended")
+		e.must(st.CreateSchedule(e.ctx, Schedule{ID: e.sid, MembershipID: e.mid, TenantID: tn.ID, SpecKind: "cron", Spec: "0 9 * * *",
+			SpecLabel: "daily", SessionMode: "new", Prompt: "review", Enabled: true, NextRun: teamsTestSlot}))
+		f(e)
+	}
+	t.Run("sqlite", func(t *testing.T) {
+		st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		run(t, st)
+	})
+	t.Run("postgres", func(t *testing.T) {
+		url, ok := pgtest.Schema(t)
+		if !ok {
+			t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
+		}
+		st, err := OpenPostgres(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		run(t, st)
+	})
+}
+
+func (e *teamsEnv) must(err error) {
+	e.t.Helper()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *teamsEnv) app(client, groups string) {
+	e.t.Helper()
+	e.must(e.st.PutTenantGitOAuth(e.ctx, TenantGitOAuth{ID: "app", TenantID: e.tenant, Provider: "teams", ClientID: client, DirectoryID: "dir", ScopeGroups: groups}))
+}
+
+func (e *teamsEnv) schedule() Schedule {
+	e.t.Helper()
+	sc, ok, err := e.st.GetSchedule(e.ctx, e.sid)
+	if err != nil || !ok {
+		e.t.Fatalf("schedule: %v %v", ok, err)
+	}
+	return sc
+}
+
+func (e *teamsEnv) wish(posts int) TeamsPermission {
+	return TeamsPermission{ScheduleID: e.sid, MembershipID: e.mid, AccountID: "acct", AccountName: "A", ClientID: "app", DirectoryID: "dir",
+		TeamID: "team", ChannelID: "chan", TeamName: "T", ChannelName: "C", PostsPerRun: posts, RunSeconds: 3600, EndsAt: e.now.Add(30 * 24 * time.Hour).Unix()}
+}
+
+func (e *teamsEnv) give(posts int) TeamsPermission {
+	e.t.Helper()
+	p, err := e.st.GiveTeamsPermission(e.ctx, e.wish(posts), e.schedule().Generation, e.now)
+	e.must(err)
+	return p
+}
+
+func (e *teamsEnv) permission() (TeamsPermission, bool) {
+	e.t.Helper()
+	p, ok, err := e.st.GetTeamsPermission(e.ctx, e.sid, e.mid)
+	e.must(err)
+	return p, ok
+}
+
+func (e *teamsEnv) open(slot string) bool {
+	e.t.Helper()
+	ok, err := e.st.OpenTeamsRun(e.ctx, e.schedule(), slot, e.now)
+	e.must(err)
+	return ok
+}
+
+// fired is what the scheduler does after the session started, so the next slot can open.
+func (e *teamsEnv) fired(next string) {
+	e.t.Helper()
+	sc := e.schedule()
+	_, err := e.st.RecordScheduleFire(e.ctx, e.sid, sc.Arm(), NowTS(), "fired", next, true, NowTS())
+	e.must(err)
+}
+
+func (e *teamsEnv) claimOf(id, slot, root string) TeamsClaim {
+	return TeamsClaim{ID: id, MembershipID: e.mid, ScheduleID: e.sid, Slot: slot, Session: "s1", AccountID: "acct", TeamID: "team", ChannelID: "chan", RootID: root}
+}
+
+func (e *teamsEnv) claim(c TeamsClaim) string {
+	e.t.Helper()
+	a, err := e.st.ClaimTeamsPost(e.ctx, c, e.now)
+	e.must(err)
+	if a.Reason != "" {
+		return a.State + ":" + a.Reason
+	}
+	return a.State
+}
+
+func (e *teamsEnv) want(got, want string) {
+	e.t.Helper()
+	if got != want {
+		e.t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func (e *teamsEnv) report(id string, o TeamsOutcome) string {
+	e.t.Helper()
+	a, ok, err := e.st.ReportTeamsPost(e.ctx, e.mid, id, o, e.now)
+	e.must(err)
+	if !ok {
+		return "not found"
+	}
+	return a.State
+}
+
+// notes are the notifications filed, as kind/state/reason.
+func (e *teamsEnv) notes() []string {
+	e.t.Helper()
+	ns, err := e.st.ListNotifications(e.ctx, e.mid, "", 50)
+	e.must(err)
+	var out []string
+	for _, n := range ns {
+		var p map[string]string
+		e.must(json.Unmarshal([]byte(n.Payload), &p))
+		out = append(out, strings.TrimPrefix(n.Kind, "teams-schedule-")+"/"+p["state"]+"/"+p["reason"])
+	}
+	return out
+}
+
+func (e *teamsEnv) result(slot string) string {
+	e.t.Helper()
+	m, err := e.st.ListTeamsRunResults(e.ctx, e.sid, e.mid)
+	e.must(err)
+	r := m[slot]
+	return r.State + "/" + r.Reason + "/" + strconv.Itoa(r.Posted) + strconv.Itoa(r.Unknown) + strconv.Itoa(r.Failed)
+}
+
+func TestTeamsClaimOnceAndCount(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:no_permission")
+		e.give(2)
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:no_permission") // no run is open
+		if !e.open(teamsTestSlot) {
+			t.Fatal("the timed run did not open")
+		}
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "go")
+		// The answer was lost: the same id allows no second send and counts nothing.
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "open")
+		e.want(e.claim(e.claimOf("post-2", teamsTestSlot, "")), "denied:busy")
+		other := e.claimOf("post-3", teamsTestSlot, "")
+		other.Session = "s2"
+		e.want(e.claim(other), "denied:no_permission")
+		e.want(e.report("post-1", TeamsOutcome{State: TeamsClaimPosted, MessageID: "m1"}), "posted")
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "posted")
+		// Only a root posted under this permission, in this channel.
+		e.want(e.claim(e.claimOf("post-4", teamsTestSlot, "m9")), "denied:destination")
+		away := e.claimOf("post-4", teamsTestSlot, "")
+		away.ChannelID = "elsewhere"
+		e.want(e.claim(away), "denied:destination")
+		e.want(e.claim(e.claimOf("post-4", teamsTestSlot, "m1")), "go")
+		e.want(e.report("post-4", TeamsOutcome{State: TeamsClaimPosted, MessageID: "m2"}), "posted")
+		// A reply is no root.
+		e.want(e.claim(e.claimOf("post-5", teamsTestSlot, "m2")), "denied:destination")
+		e.want(e.claim(e.claimOf("post-5", teamsTestSlot, "")), "denied:count")
+		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, TeamsRunEnded, e.now))
+		e.want(e.claim(e.claimOf("post-6", teamsTestSlot, "")), "denied:run_closed")
+		e.want(e.result(teamsTestSlot), "posted/run_closed/201")
+		if got := e.notes(); !reflect.DeepEqual(got, []string{"posted/posted/", "posted/posted/"}) {
+			t.Fatalf("notifications = %v", got)
+		}
+	})
+}
+
+// Two calls at once: one may send.
+func TestTeamsClaimConcurrent(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.give(5)
+		e.open(teamsTestSlot)
+		var wg sync.WaitGroup
+		states := make([]string, 6)
+		for i := range states {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				id := "same-post"
+				if i%2 == 0 {
+					id = "post-" + strconv.Itoa(i)
+				}
+				a, err := e.st.ClaimTeamsPost(e.ctx, e.claimOf(id, teamsTestSlot, ""), e.now)
+				if err != nil {
+					t.Error(err)
+				}
+				states[i] = a.State
+			}()
+		}
+		wg.Wait()
+		n := 0
+		for _, s := range states {
+			if s == TeamsClaimGo {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("%d of %v may send", n, states)
+		}
+	})
+}
+
+// A repeated fire of one due time gets no new posts and no more time; a run-now opens nothing.
+func TestTeamsRunOpensOnce(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		if e.open(teamsTestSlot) {
+			t.Fatal("opened without a permission")
+		}
+		e.give(1)
+		stale := e.schedule()
+		if !e.open(teamsTestSlot) || !e.open(teamsTestSlot) {
+			t.Fatal("the run is not open")
+		}
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "go")
+		e.report("post-1", TeamsOutcome{State: TeamsClaimPosted, MessageID: "m1"})
+		e.open(teamsTestSlot)
+		e.want(e.claim(e.claimOf("post-2", teamsTestSlot, "")), "denied:count")
+		e.now = e.now.Add(time.Hour)
+		if e.open(teamsTestSlot) {
+			t.Fatal("a repeated fire got more time")
+		}
+		// Another Control Plane still holds the booking this one has spent.
+		next := "2026-12-23T09:00:00Z"
+		e.fired(next)
+		if ok, err := e.st.OpenTeamsRun(e.ctx, stale, "2026-12-22T09:30:00Z", e.now); err != nil || ok {
+			t.Fatalf("a spent booking opened: %v %v", ok, err)
+		}
+		e.must(e.st.MarkManualFirePending(e.ctx, e.sid, e.mid, ScheduleOriginSession, next, NowTS()))
+		if sc := e.schedule(); sc.FireOrigin() != ScheduleOriginSession || e.open(next) {
+			t.Fatalf("a run-now (%s) opened the permission", sc.FireOrigin())
+		}
+		e.fired(next)
+		if e.schedule().FireOrigin() != ScheduleOriginTimer || !e.open(next) {
+			t.Fatal("the next timed run did not open")
+		}
+	})
+}
+
+func TestTeamsPauseClosesTheRun(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.give(1)
+		e.open(teamsTestSlot)
+		e.must(e.st.SetScheduleEnabled(e.ctx, e.sid, e.mid, false, "", NowTS()))
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:run_closed")
+		next := "2026-12-23T09:00:00Z"
+		e.must(e.st.SetScheduleEnabled(e.ctx, e.sid, e.mid, true, next, NowTS()))
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:run_closed")
+		if p, ok := e.permission(); !ok || p.Suspended != "" || !e.open(next) {
+			t.Fatalf("a pause and a resume touched the permission: %+v %v", p, ok)
+		}
+	})
+}
+
+func TestTeamsEditSuspends(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		first := e.give(1)
+		e.open(teamsTestSlot)
+		sc := e.schedule()
+		sc.ShowInSessions = true
+		e.must(e.st.UpdateSchedule(e.ctx, sc, sc.Arm()))
+		if p, _ := e.permission(); p.Suspended != "" {
+			t.Fatal("showing the schedule elsewhere suspended the permission")
+		}
+		sc = e.schedule()
+		sc.Prompt = "something else"
+		e.must(e.st.UpdateSchedule(e.ctx, sc, sc.Arm()))
+		if p, _ := e.permission(); p.Suspended != TeamsSuspendedEdited {
+			t.Fatalf("suspended = %q", p.Suspended)
+		}
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:suspended")
+		// Undoing the edit does not bring it back.
+		sc = e.schedule()
+		sc.Prompt = "review"
+		e.must(e.st.UpdateSchedule(e.ctx, sc, sc.Arm()))
+		if p, _ := e.permission(); p.Suspended == "" {
+			t.Fatal("undoing the edit revived the permission")
+		}
+		if _, err := e.st.GiveTeamsPermission(e.ctx, e.wish(1), sc.Generation, e.now); !errors.Is(err, ErrScheduleChanged) {
+			t.Fatalf("given for a version the member did not see: %v", err)
+		}
+		if again := e.give(1); again.ID != first.ID || again.Generation != first.Generation+1 {
+			t.Fatalf("given again = %+v, first %+v", again, first)
+		}
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:run_closed") // the old run stays closed
+	})
+}
+
+// An older Control Plane edits the row and knows nothing of the permission.
+func TestTeamsEditByAnOlderControlPlane(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.give(1)
+		e.open(teamsTestSlot)
+		_, err := e.st.db.ExecContext(e.ctx, `UPDATE schedule SET prompt='x', generation=generation+1 WHERE id=?`, e.sid)
+		e.must(err)
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "denied:suspended")
+		if p, _ := e.permission(); p.Suspended != TeamsSuspendedEdited {
+			t.Fatalf("suspended = %q", p.Suspended)
+		}
+	})
+}
+
+// The Agent stopped after the send: the post counts as unknown, and the second in a row suspends.
+func TestTeamsUnknownTwiceSuspends(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.give(5)
+		e.open(teamsTestSlot)
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "go")
+		e.must(e.st.SettleTeamsPosts(e.ctx, e.now))
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "open")
+		e.now = e.now.Add(TeamsSettleAfter)
+		e.must(e.st.SettleTeamsPosts(e.ctx, e.now))
+		e.must(e.st.SettleTeamsPosts(e.ctx, e.now))
+		if p, _ := e.permission(); p.UnknownStreak != 1 || p.Suspended != "" {
+			t.Fatalf("after one unknown: %+v", p)
+		}
+		// Late: the history learns of it, the permission does not change.
+		e.want(e.report("post-1", TeamsOutcome{State: TeamsClaimPosted, MessageID: "m1"}), "posted")
+		if p, _ := e.permission(); p.UnknownStreak != 1 {
+			t.Fatalf("a late report changed the permission: %+v", p)
+		}
+		e.want(e.claim(e.claimOf("post-2", teamsTestSlot, "")), "go")
+		e.report("post-2", TeamsOutcome{State: TeamsClaimRefused, Reason: "http_400"})
+		if p, _ := e.permission(); p.UnknownStreak != 0 {
+			t.Fatal("a refusal did not start the count again")
+		}
+		for _, id := range []string{"post-3", "post-4"} {
+			e.want(e.claim(e.claimOf(id, teamsTestSlot, "")), "go")
+			e.want(e.report(id, TeamsOutcome{State: TeamsClaimUnknown}), "unknown")
+		}
+		if p, _ := e.permission(); p.Suspended != TeamsSuspendedUnknown {
+			t.Fatalf("suspended = %q", p.Suspended)
+		}
+		e.want(e.claim(e.claimOf("post-5", teamsTestSlot, "")), "denied:suspended")
+		e.want(e.result(teamsTestSlot), "unknown/http_400/122")
+	})
+}
+
+func TestTeamsRefusalSuspends(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.give(3)
+		e.open(teamsTestSlot)
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "go")
+		old := e.now
+		// Given again while the send is under way: its report is about the earlier permission.
+		e.give(3)
+		e.report("post-1", TeamsOutcome{State: TeamsClaimRefused, Reason: "http_403", Suspend: TeamsSuspendedNoAccess})
+		if p, _ := e.permission(); p.Suspended != "" {
+			t.Fatal("a report suspended a permission given since")
+		}
+		e.fired("2026-12-23T09:00:00Z")
+		e.now = old
+		e.open("2026-12-23T09:00:00Z")
+		e.want(e.claim(e.claimOf("post-2", "2026-12-23T09:00:00Z", "")), "go")
+		e.report("post-2", TeamsOutcome{State: TeamsClaimRefused, Reason: "http_403", Suspend: TeamsSuspendedNoAccess})
+		if p, _ := e.permission(); p.Suspended != TeamsSuspendedNoAccess {
+			t.Fatalf("suspended = %q", p.Suspended)
+		}
+	})
+}
+
+func TestTeamsRunWithoutAPost(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.give(1)
+		e.open(teamsTestSlot)
+		if ok, err := e.st.StateTeamsNothing(e.ctx, e.mid, e.sid, teamsTestSlot, "s1", e.now); err != nil || !ok {
+			t.Fatalf("nothing to post: %v %v", ok, err)
+		}
+		if ok, _ := e.st.StateTeamsNothing(e.ctx, e.mid, e.sid, teamsTestSlot, "s2", e.now); ok {
+			t.Fatal("another session spoke for the run")
+		}
+		e.want(e.result(teamsTestSlot), "running//000")
+		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, teamsTestSlot, TeamsRunEnded, e.now))
+		e.want(e.result(teamsTestSlot), "nothing//000")
+		if n := e.notes(); len(n) != 0 {
+			t.Fatalf("notifications = %v", n)
+		}
+		// Silence is a failure, told once, also when nobody reports the end of the turn.
+		silent := "2026-12-23T09:00:00Z"
+		e.fired(silent)
+		e.open(silent)
+		e.now = e.now.Add(2 * time.Hour)
+		e.must(e.st.SettleTeamsPosts(e.ctx, e.now))
+		e.must(e.st.EndTeamsRun(e.ctx, e.mid, e.sid, silent, TeamsRunEnded, e.now))
+		e.want(e.result(silent), "failed/time_up/000")
+		if n := e.notes(); !reflect.DeepEqual(n, []string{"problem/failed/no_post"}) {
+			t.Fatalf("notifications = %v", n)
+		}
+	})
+}
+
+func TestTeamsPermissionEnds(t *testing.T) {
+	stops := []struct {
+		name string
+		stop func(e *teamsEnv)
+	}{
+		{"member stops", func(e *teamsEnv) { _, err := e.st.StopTeamsPermission(e.ctx, e.sid, e.mid, "x"); e.must(err) }},
+		{"disconnect", func(e *teamsEnv) { e.must(e.st.DropTeamsPermissions(e.ctx, e.mid, "", TeamsRunDisconnected)) }},
+		{"another account", func(e *teamsEnv) { e.must(e.st.DropTeamsPermissions(e.ctx, e.mid, "acct2", TeamsRunDisconnected)) }},
+		{"unattended off", func(e *teamsEnv) { e.app("app", "teams_post") }},
+		{"posting off", func(e *teamsEnv) { e.app("app", "teams_unattended") }},
+		{"app replaced", func(e *teamsEnv) { e.app("app2", "teams_post,teams_unattended") }},
+		{"app removed", func(e *teamsEnv) { e.must(e.st.DeleteTenantGitOAuth(e.ctx, e.tenant, "teams")) }},
+		{"member removed", func(e *teamsEnv) { e.must(e.st.SetMembershipStatus(e.ctx, e.mid, "inactive")) }},
+		{"claim as another", func(e *teamsEnv) {
+			c := e.claimOf("post-9", e.schedule().NextRun, "")
+			c.AccountID = "acct2"
+			e.want(e.claim(c), "denied:account")
+		}},
+	}
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		day := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+		for i, c := range stops {
+			slot := TeamsSlot(day.AddDate(0, 0, i))
+			e.give(1)
+			if !e.open(slot) {
+				t.Fatalf("%s: the run did not open", c.name)
+			}
+			c.stop(e)
+			if _, ok := e.permission(); ok {
+				t.Fatalf("%s: the permission is still there", c.name)
+			}
+			// Putting the setting or the member back revives nothing.
+			e.app("app", "teams_post,teams_unattended")
+			e.must(e.st.SetMembershipStatus(e.ctx, e.mid, "active"))
+			if _, ok := e.permission(); ok {
+				t.Fatalf("%s: the permission came back", c.name)
+			}
+			if got := e.claim(e.claimOf("post-"+strconv.Itoa(i), slot, "")); !strings.HasPrefix(got, "denied:") {
+				t.Fatalf("%s: claim = %s", c.name, got)
+			}
+			e.fired(TeamsSlot(day.AddDate(0, 0, i+1)))
+		}
+		// The rows go with the schedule, whichever way it is deleted.
+		e.give(1)
+		e.open(e.schedule().NextRun)
+		e.want(e.claim(e.claimOf("post-last", e.schedule().NextRun, "")), "go")
+		e.must(e.st.DeleteSchedule(e.ctx, e.sid, e.mid))
+		for _, table := range []string{"teams_permission", "teams_permission_run", "teams_permission_claim"} {
+			if n := countRows(t, e.st, table); n != 0 {
+				t.Fatalf("%d rows left in %s", n, table)
+			}
+		}
+		e.want(e.report("post-last", TeamsOutcome{State: TeamsClaimPosted}), "not found")
+	})
+	t.Run("same account keeps it", func(t *testing.T) {
+		eachTeamsDialect(t, func(e *teamsEnv) {
+			e.give(1)
+			e.must(e.st.DropTeamsPermissions(e.ctx, e.mid, "acct", TeamsRunDisconnected))
+			e.app("app", "teams_post,teams_unattended") // a new secret, say
+			if _, ok := e.permission(); !ok {
+				t.Fatal("the permission is gone")
+			}
+		})
+	})
+}
+
+func TestTeamsRestoreSuspendsAll(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.give(5)
+		e.open(teamsTestSlot)
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "go")
+		if n, err := e.st.SuspendAllTeamsPermissions(e.ctx, TeamsSuspendedRestored, e.now); err != nil || n != 1 {
+			t.Fatalf("suspended %d, %v", n, err)
+		}
+		e.want(e.claim(e.claimOf("post-1", teamsTestSlot, "")), "unknown:restored")
+		e.want(e.claim(e.claimOf("post-2", teamsTestSlot, "")), "denied:suspended")
+		if e.open(teamsTestSlot) {
+			t.Fatal("the run is still open")
+		}
+		if p, _ := e.permission(); p.Suspended != TeamsSuspendedRestored {
+			t.Fatalf("suspended = %q", p.Suspended)
+		}
+	})
+}
+
+func TestTeamsPermissionLimits(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		gen := e.schedule().Generation
+		for name, change := range map[string]func(*TeamsPermission){
+			"posts": func(p *TeamsPermission) { p.PostsPerRun = TeamsMaxPostsPerRun + 1 },
+			"time":  func(p *TeamsPermission) { p.RunSeconds = TeamsMaxRunSeconds + 1 },
+			"end":   func(p *TeamsPermission) { p.EndsAt = e.now.Add(91 * 24 * time.Hour).Unix() },
+			"past":  func(p *TeamsPermission) { p.EndsAt = e.now.Unix() },
+			"app":   func(p *TeamsPermission) { p.ClientID = "other" },
+		} {
+			p := e.wish(1)
+			change(&p)
+			if _, err := e.st.GiveTeamsPermission(e.ctx, p, gen, e.now); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}
+		_, err := e.st.db.ExecContext(e.ctx, `UPDATE schedule SET session_mode='reuse' WHERE id=?`, e.sid)
+		e.must(err)
+		if _, err := e.st.GiveTeamsPermission(e.ctx, e.wish(1), gen, e.now); !errors.Is(err, ErrTeamsScheduleUnfit) {
+			t.Fatalf("a reused session: %v", err)
+		}
+		_, err = e.st.db.ExecContext(e.ctx, `UPDATE schedule SET session_mode='new' WHERE id=?`, e.sid)
+		e.must(err)
+		e.give(1)
+		e.now = e.now.Add(31 * 24 * time.Hour)
+		if e.open(teamsTestSlot) {
+			t.Fatal("opened after its end date")
+		}
+	})
+}
+
+// ScheduleShape covers every field of a schedule but those named here, so a field added later has to
+// be judged: does it change what the member permitted?
+func TestScheduleShapeCoversTheSchedule(t *testing.T) {
+	free := map[string]bool{
+		"ID": true, "MembershipID": true, "TenantID": true, "OwnerConv": true, "ShowInSessions": true, "Enabled": true,
+		"NextRun": true, "LastRun": true, "LastStatus": true, "CreatedAt": true, "UpdatedAt": true,
+		"ReuseSession": true, "ReuseStartedAt": true, "ReuseRunCount": true, "ManualFirePending": true, "ManualFireOrigin": true,
+		"HeldByRemoval": true, "RearmedAfterRun": true, "ApprovalPending": true, "ManagedKind": true, "Generation": true,
+		"GateFiredFingerprint": true, "GateFiredAt": true, "GateWindowStart": true, "GateWindowCount": true,
+		"GateLastEvalAt": true, "GateLastVerdict": true, "GateRefs": true,
+	}
+	base := ScheduleShape(Schedule{})
+	typ := reflect.TypeOf(Schedule{})
+	for i := range typ.NumField() {
+		var sc Schedule
+		f := reflect.ValueOf(&sc).Elem().Field(i)
+		switch f.Kind() {
+		case reflect.String:
+			f.SetString("x")
+		case reflect.Bool:
+			f.SetBool(true)
+		case reflect.Int:
+			f.SetInt(7)
+		case reflect.Slice:
+			f.Set(reflect.ValueOf([]string{"x"}))
+		default:
+			t.Fatalf("%s: unexpected kind %s", typ.Field(i).Name, f.Kind())
+		}
+		if name := typ.Field(i).Name; (ScheduleShape(sc) == base) != free[name] {
+			t.Errorf("%s: in the digest = %v, want %v", name, ScheduleShape(sc) != base, !free[name])
+		}
+	}
+}

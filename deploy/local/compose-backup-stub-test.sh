@@ -264,6 +264,8 @@ printf 'cp running\n' > "$R/state"
 RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$R/calls.log" STUB_DOCKER_LOG="$R/docker.log" STUB_STATE="$R/state" \
        STUB_SERVICES=$'cp\negress' "$R/deploy/restore.sh" "$R/one.tar.gz" 2>&1)" || RC=$?
 [ "$RC" = 0 ] || fail "9: restore rc=$RC: $OUT"
+# The CP suspends the permissions to post to Teams when it sees the marker (ADR 0154).
+[ -e "$R/parent/data/.af-restored" ] || fail "9: restore.sh left no marker for the CP"
 grep -qF "restoring $R/one.tar.gz -> $R/parent/data" <<<"$OUT" || fail "9: wrong DATA_DIR: $OUT"
 [ ! -e "$R/deploy/PWNED" ] && [ ! -e "$R/deploy/PWNED2" ] || fail "9: .env was executed by restore.sh"
 

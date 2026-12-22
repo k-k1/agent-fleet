@@ -90,6 +90,9 @@ echo "==> restoring $ARCHIVE -> $DATA_DIR"
 mkdir -p "$(dirname "$DATA_DIR")"
 # --numeric-owner: restore the stored uid(1000) as-is (keeps ownership when run as root).
 tar --numeric-owner -xzf "$ARCHIVE" -C "$(dirname "$DATA_DIR")"
+# The CP reads this at its next start: a permission to post to Teams that the member stopped after
+# the backup was made is back in the database, so every permission is suspended (ADR 0154).
+: > "$DATA_DIR/.af-restored"
 
 echo "==> restored. next:"
 echo "   1) confirm AF_MASTER_KEY in .env matches the backup source (separate vault)"

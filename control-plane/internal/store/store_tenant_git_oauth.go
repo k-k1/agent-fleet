@@ -94,8 +94,16 @@ func (s *SQL) GetTenantGitOAuth(ctx context.Context, tenantID, provider string) 
 
 // PutTenantGitOAuth upserts on the (tenant_id, provider) unique index. created_at is
 // left alone on conflict so the row keeps the date it was first registered.
+//
+// A Teams app that no longer allows posts without a card, or that is another app, takes the
+// permissions given under it along in the same transaction (ADR 0154 decision 8).
 func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO tenant_git_oauth(id, tenant_id, provider, client_id, secret_enc, key_ref,
 		   source, app_type, app_type_by, install_url, scope_groups, directory_id,
 		   updated_by, created_at, updated_at)
@@ -108,7 +116,19 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 		g.ID, g.TenantID, g.Provider, g.ClientID, g.SecretEnc, g.KeyRef,
 		g.Source, g.AppType, g.AppTypeBy, g.InstallURL, g.ScopeGroups, g.DirectoryID,
 		g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	if g.Provider == teamsProvider {
+		where, args := "tenant_id=?", []any{g.TenantID}
+		if teamsUnattendedAllowed(g) {
+			where, args = "tenant_id=? AND (client_id<>? OR directory_id<>?)", append(args, g.ClientID, g.DirectoryID)
+		}
+		if err := deleteTeamsPermissionsWhere(ctx, tx, where, args, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *SQL) SetTenantGitOAuthAppType(ctx context.Context, tenantID, provider, clientID, appType, by string) error {
@@ -119,6 +139,18 @@ func (s *SQL) SetTenantGitOAuthAppType(ctx context.Context, tenantID, provider, 
 }
 
 func (s *SQL) DeleteTenantGitOAuth(ctx context.Context, tenantID, provider string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM tenant_git_oauth WHERE tenant_id=? AND provider=?`, tenantID, provider)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_git_oauth WHERE tenant_id=? AND provider=?`, tenantID, provider); err != nil {
+		return err
+	}
+	if provider == teamsProvider {
+		if err := deleteTeamsPermissions(ctx, tx, "tenant_id=?", tenantID, TeamsRunSwitchedOff, "system", ""); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

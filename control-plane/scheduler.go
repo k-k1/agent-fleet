@@ -227,6 +227,11 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 	if _, _, err := schedlimit.ReleaseHeld(ctx, sc.store, now, scheduleRetryWindow, sc.pendingLimitResumeID); err != nil {
 		log.Printf("scheduler: release held usage-limit resumes: %v", err)
 	}
+	if st, ok := sc.store.(teamsPostSettler); ok {
+		if err := st.SettleTeamsPosts(ctx, now); err != nil {
+			log.Printf("scheduler: settle posts to Teams: %v", err)
+		}
+	}
 	due, err := sc.store.ListDueSchedules(ctx, now.Format(time.RFC3339))
 	if err != nil {
 		log.Printf("scheduler: list due: %v", err)
@@ -313,6 +318,7 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 			return
 		}
 		status = "error:" + truncStatus(ferr.Error())
+		sc.endUnstartedTeamsRun(ctx, sch, slot, now)
 	}
 	// Compute the next fire strictly after `now` (not after the slot) so a backlog
 	// from a stopped CP collapses to a single catch-up fire rather than replaying
@@ -366,7 +372,7 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 	if sch.ManualFirePending {
 		trigger = "manual"
 	}
-	run := store.ScheduleRun{ID: store.NewID(), ScheduleID: sch.ID, MembershipID: sch.MembershipID, FiredAt: nowRFC, Status: status, Session: session, Trigger: trigger,
+	run := store.ScheduleRun{ID: store.NewID(), ScheduleID: sch.ID, MembershipID: sch.MembershipID, FiredAt: nowRFC, Status: status, Session: session, Trigger: trigger, Origin: sch.FireOrigin(),
 		Slot: slot.UTC().Format(time.RFC3339)}
 	if err := sc.store.AppendScheduleRun(ctx, run, scheduleRunKeep); err != nil {
 		log.Printf("scheduler: append run %s: %v", sch.ID, err)

@@ -296,8 +296,8 @@ failure and unknown outcome files a notification. A request that does not fit ge
 ## Consequences
 
 - **Control Plane:** a fourth provider in the tenant's OAuth apps, with the directory id; the sign-in, callback
-  and token bridge; later the permissions, the opened runs, the claims, the origin of a fire, the schedule's run
-  version, and the restore step, also in the bundled restore.
+  and token bridge; later the permissions, the opened runs, the claims, the origin of a fire, a digest of
+  what the schedule runs, and the restore step, also in the bundled restore.
   Migrations are for both databases.
 - **Agent:** the grant, the Graph client, the stdio server, and a second way into the held-call list, which is
   written for the relay's HTTP calls today.
