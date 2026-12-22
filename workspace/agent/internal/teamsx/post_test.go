@@ -352,6 +352,7 @@ func TestPostHTML(t *testing.T) {
 		"https://a.example/📁":            "https://a.example/📁",
 		"[https://a.example/b?c[]=1]":    "[" + link("https://a.example/b?c[]=1") + "]",
 		`https://a.example/"><b>x`:       link("https://a.example/") + "&#34;&gt;&lt;b&gt;x",
+		`https://a.example\@b.example`:   `https://a.example\@b.example`,
 		"javascript:alert(1) https://":   "javascript:alert(1) https://",
 	} {
 		if got := postHTML(in); got != want {

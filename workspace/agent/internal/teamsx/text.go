@@ -196,7 +196,8 @@ func postHTML(text string) string {
 			strings.HasSuffix(u, "]") && strings.Count(u, "]") > strings.Count(u, "[") {
 			u = strings.TrimRight(u[:len(u)-1], ends)
 		}
-		if strings.HasSuffix(u, "//") {
+		// A browser reads a backslash as a slash, so such a link would not lead where it reads.
+		if strings.HasSuffix(u, "//") || strings.Contains(u, `\`) {
 			continue
 		}
 		b.WriteString(plainHTML(text[at:m[0]]))
