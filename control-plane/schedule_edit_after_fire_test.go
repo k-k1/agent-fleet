@@ -115,7 +115,7 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 		// A run-now booked at the very slot the edit read moves only manual_fire_pending.
 		{name: "a run-now at the same instant", kind: "interval", spec: "3600", patch: `{"generation":0,"spec_label":"renamed"}`, via: doJSON,
 			race: func(t *testing.T, id string) {
-				if err := st.MarkManualFirePending(ctx, id, mid, past, store.NowTS()); err != nil {
+				if err := st.MarkManualFirePending(ctx, id, mid, store.ScheduleOriginConsole, past, store.NowTS()); err != nil {
 					t.Error(err)
 				}
 			},

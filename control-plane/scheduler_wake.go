@@ -293,9 +293,24 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	if sch.SessionMode == "reuse" {
 		return f.fireReuse(ctx, res, sch, slot)
 	}
-	session, err := f.injectSession(ctx, res.rt, buildInjectBody(sch, slot))
+	// The clock of a permission to post starts here and not at the wake. Nothing was delivered yet,
+	// so a store that does not answer is worth the same slot again.
+	mayPost, err := f.mgr.store.OpenTeamsRun(ctx, sch, store.TeamsSlot(slot), time.Now())
+	if err != nil {
+		return "", "", retryableFireErr(fmt.Errorf("open its Teams run: %w", err))
+	}
+	session, err := f.injectSession(ctx, res.rt, buildInjectBodyFor(sch, slot, mayPost))
 	if err != nil {
 		return "", "", fmt.Errorf("inject: %w", err)
+	}
+	if mayPost {
+		// The same slot again finds the same session by its idempotency key, and binds that.
+		if session == "" {
+			return "", "", retryableFireErr(errors.New("the Agent's answer named no session for a run that may post to Teams"))
+		}
+		if err := f.mgr.store.BindTeamsRun(ctx, sch.ID, store.TeamsSlot(slot), session); err != nil {
+			return "", "", retryableFireErr(fmt.Errorf("bind its Teams run: %w", err))
+		}
 	}
 	return "fired", session, nil
 }
@@ -535,6 +550,11 @@ func scheduleIdempotencyKey(scheduleID string, slot time.Time) string {
 
 // buildInjectBody marshals the Agent create_session request for a scheduled fire.
 func buildInjectBody(sch store.Schedule, slot time.Time) []byte {
+	return buildInjectBodyFor(sch, slot, false)
+}
+
+// buildInjectBodyFor is buildInjectBody for a run that may post to Teams without a card.
+func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsRun bool) []byte {
 	kind := scheduleInjectKind(sch.AgentKind)
 	body := map[string]any{
 		"dir":             sch.Repo, // P2 verbatim passthrough; repo/worktree resolution is P3
@@ -557,6 +577,9 @@ func buildInjectBody(sch store.Schedule, slot time.Time) []byte {
 	}
 	if r := scheduleRouteBody(sch); r != nil {
 		body["route"] = r
+	}
+	if teamsRun {
+		body["teams_run"] = true
 	}
 	b, _ := json.Marshal(body)
 	return b

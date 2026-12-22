@@ -180,6 +180,7 @@ func dataRootJoinViolations(fset *token.FileSet, path string, src []byte) (bad [
 	constVal := map[string]string{
 		"GitDir": datalayout.GitDir, "DBFile": datalayout.DBFile,
 		"GitTokenMasterFile": datalayout.GitTokenMasterFile, "DrawioStencilsDir": datalayout.DrawioStencilsDir,
+		"RestoredMarker": datalayout.RestoredMarker,
 	}
 	text := func(e ast.Expr) string {
 		return string(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset])
@@ -265,7 +266,7 @@ func TestDataRootJoinsUseReservedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Positive control: the walk must have found the writers that exist today.
-	for _, name := range []string{"GitDir", "DBFile", "GitTokenMasterFile", "DrawioStencilsDir"} {
+	for _, name := range []string{"GitDir", "DBFile", "GitTokenMasterFile", "DrawioStencilsDir", "RestoredMarker"} {
 		if !seen[name] {
 			t.Errorf("no filepath.Join(dataRoot, datalayout.%s) found; the scan has stopped seeing the writers", name)
 		}

@@ -27,6 +27,9 @@ const (
 	GitTokenMasterFile = "git-token-master.key"
 	// DrawioStencilsDir is the draw.io stencil cache (also drawio-preseed's default).
 	DrawioStencilsDir = "drawio-stencils"
+	// RestoredMarker is what deploy/compose/restore.sh leaves: the database is a backup's, and a
+	// Teams permission in it may have been stopped since.
+	RestoredMarker = ".af-restored"
 )
 
 // sqliteSidecars are the files SQLite writes beside DBFile (WAL mode and rollback journal).
@@ -39,7 +42,7 @@ var deployNames = []string{"shared", "caddy", "guide-staged"}
 
 // Reserved returns every name a tenant slug or a default-tenant user key must not take.
 func Reserved() []string {
-	out := []string{GitDir, DBFile, GitTokenMasterFile, DrawioStencilsDir}
+	out := []string{GitDir, DBFile, GitTokenMasterFile, DrawioStencilsDir, RestoredMarker}
 	for _, s := range sqliteSidecars {
 		out = append(out, DBFile+s)
 	}
