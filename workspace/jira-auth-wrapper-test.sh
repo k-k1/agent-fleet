@@ -2099,16 +2099,17 @@ hint_case "write, byte 0xff" 503 "$SITE" 1 "$EFF" LC_ALL=C.utf8 -- issue move AB
 # timeout only writes the line. The relay's helpers must have run.
 mkdir -p "$T/spybin"
 for b in mktemp mkfifo rm sleep timeout printf tee awk; do
-  printf '#!/bin/sh\necho %s >>"$STUB_DIR/helper.calls"\n[ -z "${JIRA_API_TOKEN-}" ] || echo %s >>"$STUB_DIR/helper.leak"\nexec /usr/bin/%s "$@"\n' "$b" "$b" "$b" >"$T/spybin/$b"
+  printf '#!/bin/sh\n[ -z "${JIRA_API_TOKEN-}" ] || echo %s >>"$STUB_DIR/helper.leak"\necho %s >>"$STUB_DIR/helper.calls"\nexec /usr/bin/%s "$@"\n' "$b" "$b" "$b" >"$T/spybin/$b"
   chmod +x "$T/spybin/$b"
 done
 # cat: only the relay's (no argument, output to /dev/null); the wrapper's other cats predate it.
-printf '#!/bin/sh\nif [ "$#" = 0 ] && [ "$(readlink /proc/$$/fd/1)" = /dev/null ]; then\n  echo cat >>"$STUB_DIR/helper.calls"\n  [ -z "${JIRA_API_TOKEN-}" ] || echo cat >>"$STUB_DIR/helper.leak"\nfi\nexec /usr/bin/cat "$@"\n' >"$T/spybin/cat"
+printf '#!/bin/sh\nif [ "$#" = 0 ] && [ "$(readlink /proc/$$/fd/1)" = /dev/null ]; then\n  [ -z "${JIRA_API_TOKEN-}" ] || echo cat >>"$STUB_DIR/helper.leak"\n  echo cat >>"$STUB_DIR/helper.calls"\nfi\nexec /usr/bin/cat "$@"\n' >"$T/spybin/cat"
 chmod +x "$T/spybin/cat"
 reset; oauth; rm -f "$T/helper.leak" "$T/helper.calls"
 plan 1 1 "" "$E503"
 run PATH="$T/spybin:$T/bin:/usr/bin:/bin" AF_JIRA_TIMEOUT=0 -- issue move AB-1 Done
-# The relay's cat runs on after the wrapper has its answer: give it a moment to be recorded.
+# The relay's cat runs on after the wrapper has its answer: give it a moment to be recorded. Its
+# stub writes this record last, so a token it was given is already on file.
 for _ in $(seq 50); do grep -qx cat "$T/helper.calls" 2>/dev/null && break; sleep 0.1; done
 [ "$(hints)" = 1 ] && [ ! -f "$T/helper.leak" ] || fail "helpers got the token: $(cat "$T/helper.leak" 2>/dev/null) hints=$(hints)"
 for b in tee awk cat timeout printf; do
