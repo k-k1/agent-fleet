@@ -74,6 +74,53 @@ func TestPRMergeNoticeNamesTheOwnerOfTheHeldPR(t *testing.T) {
 	}
 }
 
+// A holder that is gone, or that unlinked the PR since the tick collected it, is not named: the
+// next in order is, and the holder whose link saw the change after that.
+func TestPRMergeNoticeSkipsAHolderThatNoLongerHoldsThePR(t *testing.T) {
+	newFeedbackFixture(t)
+	session.WriteMeta(session.Meta{Name: "unlinked", Kind: session.KindClaude, Unlinked: []string{"o/r#1"}})
+	session.WriteMeta(session.Meta{Name: "next", Kind: session.KindClaude})
+	fallback := session.Meta{Name: "saw", Kind: session.KindClaude}
+	gone := prHolder{name: "gone", role: session.LinkStarted}
+	unlinked := prHolder{name: "unlinked", role: session.LinkStarted}
+	next := prHolder{name: "next", role: session.LinkCreated}
+	saw := prHolder{name: "saw", role: session.LinkWorking}
+	for _, c := range []struct {
+		name    string
+		holders []prHolder
+		want    string
+	}{
+		{"the next holder", []prHolder{saw, next, unlinked, gone}, "next"},
+		{"the holder that saw it", []prHolder{saw, unlinked, gone}, "saw"},
+	} {
+		w := &prWatched{provider: "github", linkKey: "o/r#1", holders: c.holders}
+		if got := w.noticeSession(fallback).Name; got != c.want {
+			t.Errorf("%s: names %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A link recorded closed before close times were takes the time from its next read and tells
+// nothing: an old close is not news after an upgrade.
+func TestPRClosedLinkWithoutACloseTimeRecordsItUntold(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.on = false
+	sent := outbox(t)
+	l := prLink(1, session.LinkCreated, "")
+	l.State = "closed"
+	f.session("a", l)
+	pr := f.pr(1, "h1")
+	pr.State, pr.ClosedAt, pr.ObservedAt = "closed", "2026-11-04T08:00:00Z", f.now.Add(time.Hour)
+	f.ticks(int(prClosedRecheck/time.Minute) + 2)
+	m, _ := session.ReadMeta("a")
+	if got, _ := heldLink(session.LinksOf(m), "github", "o/r#1"); got.Facts == nil || got.Facts.ClosedAt != pr.ClosedAt {
+		t.Fatalf("link %+v, want the close time recorded", got)
+	}
+	if len(*sent) != 0 {
+		t.Fatalf("sent %+v, want nothing for a close recorded before", *sent)
+	}
+}
+
 // A session recreated, forked or moved from a PR launch before the PR's first read is told of a
 // merge made since the original launch, and of none made before it.
 func TestPRMergeNoticeReachesASuccessorOfTheLaunch(t *testing.T) {
@@ -130,6 +177,22 @@ func TestPRMergeNoticeReachesASuccessorOfTheLaunch(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A successor still waits out an answer read before the original launch.
+func TestPRSuccessorTakesNoReadFromBeforeTheLaunch(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.on = false
+	sent := outbox(t)
+	session.WriteMeta(session.Meta{Name: "next", Kind: session.KindClaude, Dir: t.TempDir(),
+		CreatedAt: "2026-11-04T08:30:00Z", WorkItemSince: "2026-11-04T07:00:00Z",
+		WorkItem: &session.WorkItemRef{Provider: "github", Key: "o/r#1", Kind: session.ItemKindPR}})
+	pr := f.pr(1, "h1")
+	pr.State, pr.ClosedAt, pr.ObservedAt = "merged", "2026-11-04T06:00:00Z", time.Date(2026, 11, 4, 6, 30, 0, 0, time.UTC)
+	f.ticks(3)
+	if got := linkState(t, "next", 1); got != "" || len(*sent) != 0 {
+		t.Fatalf("link %q, sent %+v: an answer from before the launch is not the link's first state", got, *sent)
 	}
 }
 

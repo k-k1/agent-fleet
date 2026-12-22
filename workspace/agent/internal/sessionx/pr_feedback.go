@@ -195,15 +195,16 @@ func (w *prWatched) ranked() []prHolder {
 }
 
 // noticeSession is the session a merge or close notification of w names: the first holder in
-// ranked order whose meta can be read, so the member is sent to a live session that owns the PR
-// where there is one, whichever holder's link saw the change. fallback is that holder's meta.
+// ranked order whose meta can be read and that has not unlinked the PR since it was collected, so
+// the member is sent to a live session that owns the PR where there is one, whichever holder's
+// link saw the change. fallback is that holder's meta.
 func (w *prWatched) noticeSession(fallback session.Meta) session.Session {
 	m := fallback
 	for _, h := range w.ranked() {
 		if h.name == fallback.Name {
 			break
 		}
-		if om, ok := session.ReadMeta(h.name); ok {
+		if om, ok := session.ReadMeta(h.name); ok && !session.IsUnlinked(om, w.provider, w.linkKey) {
 			m = om
 			break
 		}
