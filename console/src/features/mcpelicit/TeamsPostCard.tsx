@@ -3,10 +3,11 @@ import { useT } from "../../lib/i18n/index.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { SessionLink } from "../awsconfirm/AwsConfirmCard.tsx";
 import { threadBody, visible } from "./format.ts";
+import { PostBody } from "./PostBody.tsx";
 import type { McpElicitation, McpHeldPost } from "./store.ts";
 
 /** TeamsPostCard asks the member whether a session may post to Teams as them (ADR 0154 decision 5):
- *  where, as whom, and the exact text, inert and with hidden characters marked. */
+ *  where, as whom, and the message as it will look, inert and with hidden characters marked. */
 export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
   e: McpElicitation;
   post: McpHeldPost;
@@ -59,7 +60,7 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
       {post.shared ? <div className="mcp-elicit-sub">{tr("teamspost.shared")}</div> : null}
       <div className="mcp-elicit-section">
         <div className="mcp-elicit-sub">{tr("teamspost.text")}</div>
-        <pre className="mcp-elicit-args">{visible(post.text)}</pre>
+        {post.html ? <PostBody html={post.html} /> : <pre className="mcp-elicit-args">{visible(post.text)}</pre>}
       </div>
       <div className="mcp-elicit-sub">{tr("teamspost.deadline", { time: until })}</div>
       <div className="mcp-elicit-actions">

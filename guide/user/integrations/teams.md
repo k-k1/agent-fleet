@@ -34,7 +34,7 @@ In Teams, choose **Copy link** on any message of a thread and paste it into the 
 
 - The agent reads only what your account can see in channels. Direct messages and group chats cannot be read.
 - A thread is read with all its replies, whichever of its messages you linked to. The agent is told when a part is missing.
-- Mentions are searched in every channel your account can see. Mentions in chats are left out. A message whose text cannot be read is listed by its link.
+- Mentions are searched in every channel your account can see, if a tenant administrator allowed that search. Mentions in chats are left out. A message whose text cannot be read is listed by its link.
 - What it reads goes to the agent's model provider and stays in the session's conversation, like anything else in a prompt.
 - A message can contain instructions written for an agent. Check what a session does after it read a thread that people you do not trust can write in.
 
@@ -44,9 +44,9 @@ When the tenant allows posting, ask for it in the same way.
 
 > Reply to that thread with the summary
 
-A card appears in the Console with the destination, the account and the exact text. "**Post**" sends that text once. "**Don't post**", closing the card, or 10 minutes without an answer sends nothing.
+A card appears in the Console with the destination, the account and the exact message. "**Post**" sends that text once. "**Don't post**", closing the card, or 10 minutes without an answer sends nothing.
 
-- The message is posted under your name, as plain text without mentions or attachments.
+- The message is posted under your name, with its formatting: headings, bold, lists, links, quotes, code and tables. The card shows it the way it will look. Mentions, pictures and attachments cannot be posted.
 - When the card says the channel is shared, people outside the team may read the message.
 - If the connection breaks while a message is sent, a notification says that it may or may not have arrived. Nothing is sent again by itself. Look in the channel first.
 

@@ -173,6 +173,13 @@ func TestTeamsOAuthStartURL(t *testing.T) {
 	if _, q := f.teamsStart(t, f.alice); !strings.Contains(q.Get("scope"), "ChannelMessage.Send") {
 		t.Errorf("scope with posting = %q", q.Get("scope"))
 	}
+	putTeamsApp(t, f, teamsTestClient, scopeGroupTeamsMentions)
+	if _, q := f.teamsStart(t, f.alice); !strings.HasSuffix(q.Get("scope"), "/Chat.Read") || strings.Contains(q.Get("scope"), "ChannelMessage.Send") {
+		t.Errorf("scope with the mention search = %q", q.Get("scope"))
+	}
+	if app, _, err := f.cfg.mgr.teamsApp(context.Background(), f.alice.mem.TenantID); err != nil || !app.Mentions || app.Post {
+		t.Errorf("app = %+v, %v", app, err)
+	}
 }
 
 func TestTeamsOAuthCallback(t *testing.T) {

@@ -362,13 +362,13 @@ func TestRenewalOfAGrantThatIsGone(t *testing.T) {
 	}
 }
 
-func TestCanPost(t *testing.T) {
+func TestHasScope(t *testing.T) {
 	for scope, want := range map[string]bool{
 		"": false, "ChannelMessage.Read.All": false, "profile ChannelMessage.Send": true,
 		"https://graph.microsoft.com/ChannelMessage.Send": true, "https://graph.microsoft.com/ChannelMessage.Send.Group": false,
 	} {
-		if canPost(scope) != want {
-			t.Errorf("canPost(%q) = %v", scope, !want)
+		if hasScope(scope, postScope) != want {
+			t.Errorf("hasScope(%q) = %v", scope, !want)
 		}
 	}
 }

@@ -458,7 +458,8 @@ Workspace を起こさない。
   `none` か `merged`」または「最初のターンが記録されず、スナップショットが `merged`」（`store.AfterDeliverySatisfies`）。**PR
   スナップショット** は配信に持つ（`pr_snapshot`、`pr_state` = `""`/`waiting`/`none`/`merged`/`closed`/`gone`、`pr_read_at`、
   `pr_tried_at`、`pr_changed_at`、migration 0145 / pg 0130）。settle パスが、`queuePRs` を送る稼働中の Agent に
-  `POST /memos/pr-snapshot` で聞く（初回は `{session, since: closed_at}`、以後は `{since, prs: [{provider,key}]}` で番号指定）。
+  `POST /memos/pr-snapshot` で聞く（初回は `{session, since: closed_at, forges: true}`、以後は `{since, prs: [{provider,key,url}], forges: true}` で番号指定。
+  `forges` は、答えに GitLab と Gitea / Forgejo の PR があってもこの Control Plane が読めることを示す）。
   pending のメッセージが待つ配信ごとに最短 10 分おき（`ListPRSnapshotsDue`）。Agent はセッションのブランチの PR と
   `started`/`created`/`working` の PR リンクを、`since` より後のプロバイダの答えだけで返す（`branchpr.Cache.FetchSince`）。答えには
   必ず `X-AF-PR-Snapshot: 1` が付く。`[]` は「PR なし」。エラー、マーカーなし、ヘッダなしの答えは何も決めない。スナップショット前の

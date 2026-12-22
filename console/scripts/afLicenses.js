@@ -20,10 +20,10 @@
 //     half (`workerPlugin()`) that reports the worker build's packages to the main one; vite.config.js
 //     wires it, so a new `?worker` import needs nothing else.
 //   - a font or image under `assetsInlineLimit` (4 kB) is inlined into the CSS as a data URI and is
-//     neither a module nor an asset, so the `url()` references of the stylesheets are read too.
-//   - CSS `@import` files are merged into the importing stylesheet. The PostCSS companion reports
-//     their resolved paths before the bundler loses them, and each of those files is read for its
-//     own `url()` references.
+//     neither a module nor an asset, and CSS `@import` files are merged into the importing
+//     stylesheet. The PostCSS companion sees both before they are lost: it reports the imported
+//     files, and resolves the `url()` and `image-set()` references of the merged stylesheet the
+//     way Vite does (relative, alias or package specifier).
 import fs from "node:fs";
 import path from "node:path";
 
@@ -543,47 +543,55 @@ const resolvesUrls = (id) => {
   return /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)$/i.test(file) && !/(?:^|&)(?:raw|url)(?:&|=|$)/.test(query);
 };
 
-const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
-const CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s][^)]*?))\s*\)/gi;
+// The patterns of Vite's url rewrite (vite:css: UrlRewritePostcssPlugin and parseSrcset), copied so
+// that what is resolved here is what Vite inlines. A wider match names files that never ship, or
+// fails a build on text Vite leaves alone (`URL()`, `my-url()`, an unclosed `image-set(` in a
+// string); a narrower one drops a notice.
+const CSS_URL = /(?<!@import\s+)(?<=^|[^\w\-\u0080-\uffff])url\((\s*('[^']+'|"[^"]+")\s*|(?:\\.|[^'")\\])+)\)/g;
+const CSS_IMAGE_SET = /(?<=image-set\()((?:[\w-]{1,256}\([^)]*\)|[^)])*)(?=\))/g;
+const IMAGE_CANDIDATE = /(?:^|\s|(?<=,))([\w-]+\([^)]*\)|"[^"]*"|'[^']*'|[^,]\S*[^,])\s*(?:\s(\w[^,]+))?(?:,|$)/g;
+const NOT_REWRITTEN = /(?:gradient|element|cross-fade|image)\(/;
+
+/** The candidates of every `image-set()`: `"a.png" 1x` names a file without `url()`. */
+function imageSetCandidates(value) {
+  return [...value.matchAll(CSS_IMAGE_SET)].flatMap(([, list]) => {
+    const srcset = list
+      .trim()
+      .replace(/(?: |\\t|\\n|\\f|\\r)+/g, " ")
+      .replace(/\r?\n/, "")
+      .replace(/,\s+/, ", ")
+      .replaceAll(/\s+/g, " ");
+    return [...srcset.matchAll(IMAGE_CANDIDATE)].map((m) => m[1].trim()).filter((url) => !NOT_REWRITTEN.test(url));
+  });
+}
 
 /**
- * The files under `node_modules` that a stylesheet's `url()` references name, as absolute paths.
- * Read from the source file, because by the time the bundle exists a small font is a data URI.
- * References that are not files on disk (`data:`, `http(s):`, `#fragment`, a public-dir path that
- * does not exist) name nothing; a query or fragment (`f.woff2?v=1#x`) is not part of the path.
+ * The files a CSS declaration value refers to, as Vite would resolve them (quotes and CSS escapes
+ * removed). What Vite leaves alone names nothing: `data:`, `scheme://` and protocol-relative URLs,
+ * `#fragment`, and a function such as `var()`.
  */
-export function stylesheetPackageFiles(id, root) {
-  const file = id.split("?")[0];
-  let css;
-  try {
-    css = fs.readFileSync(file, "utf8");
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const m of css.replace(CSS_COMMENT, "").matchAll(CSS_URL)) {
-    const ref = (m[1] ?? m[2] ?? m[3] ?? "").trim().split(/[?#]/)[0];
-    if (ref === "" || /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith("//")) continue;
-    // Vite resolves a root-absolute reference against the project root.
-    const abs = ref.startsWith("/") ? path.join(root, ref) : path.resolve(path.dirname(file), ref);
-    if (!packageDirOf(abs)) continue;
-    try {
-      if (fs.statSync(abs).isFile()) out.push(abs);
-    } catch {
-      /* not a file on disk: Vite leaves such a reference alone, and so does the notice */
-    }
-  }
-  return out;
+export function cssReferences(value) {
+  const urls = [...value.matchAll(CSS_URL)].map((m) => m[1].trim());
+  // Vite rewrites url() first and reads image-set() from the result, so a url() candidate is
+  // already counted and a ")" inside it does not end the list.
+  return [...urls, ...imageSetCandidates(value.replace(CSS_URL, "url()"))]
+    .map((raw) => (/^["']/.test(raw) ? raw.slice(1, -1) : raw))
+    .filter((ref) => ref !== "" && !ref.startsWith("#") && !/^(?:[a-z]+:)?\/\//.test(ref))
+    .filter((ref) => !/^\s*data:/i.test(ref) && !/^[a-z_][.\w-]*\(/i.test(ref))
+    .map((ref) => ref.replace(/\\(\W)/g, "$1"));
 }
 
 /**
  * @param {{components?: Parameters<typeof readPackages>[1]}} [opts] `components`: parts of a package
  *   that the build copies into dist/ outside the bundle graph, with their own licence file.
  * @returns a Vite plugin with companions for `worker.plugins` and `css.postcss.plugins`, which
- *   report packages used by worker bundles and CSS `@import` respectively.
+ *   report packages used by worker bundles, and by CSS `@import` and stylesheet references.
  */
 export function afThirdPartyLicenses(opts = {}) {
   let root = process.cwd();
+  // Vite's own resolver for stylesheet references. Unset outside a build (`apply` below), where the
+  // PostCSS companion still runs but nothing reads what it would collect.
+  let resolveCssRef;
   // The main build starts from an empty set on every generateBundle, so a rebuild of the same plugin
   // instance (`vite build --watch`) drops a package that was removed. A worker build's packages
   // arrive earlier, while the main build transforms the `?worker` import, and are kept per worker
@@ -595,18 +603,17 @@ export function afThirdPartyLicenses(opts = {}) {
   // a removed worker from one that is merely cached.
   const workers = new Map();
   const cssImports = new Map();
+  const cssAssets = new Map();
   const collect = (ctx, bundle, dirs) => {
     const add = (file) => {
       const d = packageDirOf(file);
       if (d) dirs.add(d);
     };
     const addStylesheet = (id) => {
-      for (const f of stylesheetPackageFiles(id, root)) add(f);
-      // An imported file's url() references are relative to that file, not to the importer.
-      for (const file of cssImports.get(id) ?? []) {
-        add(file);
-        for (const f of stylesheetPackageFiles(file, root)) add(f);
-      }
+      // PostCSS is given the id without Vite's `?direct` (removeDirectQuery), and that is the key.
+      const key = id.replace(/(\?|&)direct=?(?:&|$)/, "$1").replace(/[?&]$/, "");
+      for (const file of cssImports.get(key) ?? []) add(file);
+      for (const file of cssAssets.get(key) ?? []) add(file);
     };
     for (const item of Object.values(bundle)) {
       if (item.type === "chunk") {
@@ -631,6 +638,9 @@ export function afThirdPartyLicenses(opts = {}) {
     apply: "build",
     configResolved(config) {
       root = config.root;
+      // The options of the resolver vite:css uses for url() and image-set(): relative to the
+      // declaring file first, then as a package, with aliases.
+      resolveCssRef = config.createResolver({ preferRelative: true, tryIndex: false, extensions: [] });
     },
   };
   return {
@@ -639,7 +649,7 @@ export function afThirdPartyLicenses(opts = {}) {
     postcssPlugin() {
       return {
         postcssPlugin: "af-css-import-licenses",
-        OnceExit(_css, { result }) {
+        async OnceExit(css, { result }) {
           // Vite inlines CSS imports before bundling. These messages retain the actual resolved
           // paths, including nested imports. Key them by stylesheet ID so unused ?inline
           // modules can be ignored and a retransform replaces its previous dependencies.
@@ -648,6 +658,19 @@ export function afThirdPartyLicenses(opts = {}) {
             .map((m) => m.file);
           if (files.length) cssImports.set(result.opts.from, files);
           else cssImports.delete(result.opts.from);
+          if (!resolveCssRef) return;
+          // Vite's url rewrite runs after this hook, on the same declarations: imports are already
+          // merged in, and each declaration still knows which file it came from.
+          const refs = [];
+          css.walkDecls((decl) => {
+            for (const ref of cssReferences(decl.value)) refs.push([ref, decl.source?.input.file]);
+          });
+          const resolved = await Promise.all(
+            refs.map(([ref, importer]) => resolveCssRef(decodeURI(ref).split("#")[0], importer)),
+          );
+          const assets = resolved.filter(Boolean).map((file) => file.replace(/[?#].*$/, ""));
+          if (assets.length) cssAssets.set(result.opts.from, assets);
+          else cssAssets.delete(result.opts.from);
         },
       };
     },

@@ -53,10 +53,14 @@ const (
 	prSnapshotCallTimeout = 18 * time.Second
 )
 
-// PRSnapshotKey names one PR: provider "github" or "bitbucket", key "owner/repo#N".
+// PRSnapshotKey names one PR: provider "github" or "bitbucket" with key "owner/repo#N", or a forge
+// ("gitlab", "gitea") with the key its link has, "<host>/<path>!N" or "<host>/<path>#N". URL is the
+// page an earlier answer gave: a forge's says which base path on that host the key was made under
+// (prReadOf), so a connection replaced since never answers for another server's PR.
 type PRSnapshotKey struct {
 	Provider string `json:"provider"`
 	Key      string `json:"key"`
+	URL      string `json:"url,omitempty"`
 }
 
 // PRSnapshotRequest is the route's body. Since is the delivery's close, RFC 3339.
@@ -64,6 +68,10 @@ type PRSnapshotRequest struct {
 	Session string          `json:"session,omitempty"`
 	Since   string          `json:"since"`
 	PRs     []PRSnapshotKey `json:"prs,omitempty"`
+	// Forges says the caller can read a forge's PR in the answer. A Control Plane that cannot
+	// refuses the whole answer that names one, and would ask again for good, so without it a first
+	// read leaves forge PRs out.
+	Forges bool `json:"forges,omitempty"`
 }
 
 // PRSnapshotPR is one PR of the answer. State is "open", "draft", "merged" or "closed", and ""
@@ -81,23 +89,49 @@ type PRSnapshotResponse struct {
 	ReadAt string         `json:"readAt"`
 }
 
-// prSnapshotFetch asks one provider, with since as the lower bound of every answer. Replaced in
-// tests.
-var prSnapshotFetch = func(ctx context.Context, provider string, keys []branchpr.Key, since time.Time) (map[branchpr.Key]*branchpr.PR, error) {
-	switch provider {
+// prSnapshotFetch asks the cache of one bucket (originRepo.bucket), with since as the lower bound
+// of every answer. Replaced in tests.
+var prSnapshotFetch = func(ctx context.Context, bucket string, keys []branchpr.Key, since time.Time) (map[branchpr.Key]*branchpr.PR, error) {
+	switch bucket {
 	case "github":
 		return sessionPRs.FetchSince(ctx, keys, since)
 	case "bitbucket":
 		return sessionBBPRs.FetchSince(ctx, keys, since)
 	}
-	return nil, errors.New("unknown provider")
+	if c := forgeBucketCache(bucket); c != nil {
+		return c.FetchSince(ctx, keys, since)
+	}
+	return nil, errors.New("unknown provider, or its connection just changed")
 }
 
 // prSnapshotAsk is one key the read asks about: a PR by number (link set), or the branch.
 type prSnapshotAsk struct {
 	provider string
-	link     string // "owner/repo#N" for a PR asked by number, "" for the branch
+	bucket   string // the cache that answers it (originRepo.bucket)
+	link     string // the link key for a PR asked by number, "" for the branch
+	url      string // a forge PR's page on the server it is asked of, "" on any other provider
 	key      branchpr.Key
+}
+
+// prSnapshotLinkAsk is the ask of one PR by its link key. known is false for a key that names no
+// PR of a provider this Agent reads. ok is false for one it cannot ask now: a forge that is not
+// connected, cannot be read just now, or is connected under another base path than the link's.
+func prSnapshotLinkAsk(l session.WorkItemLink) (a prSnapshotAsk, known, ok bool) {
+	if session.IsForgeLinkProvider(l.Provider) {
+		fk, named := session.ParseForgeLinkKey(l.Provider, l.Key)
+		if !named || fk.MR != (l.Provider == session.LinkGitLab) {
+			return a, false, false
+		}
+	} else if _, named := prKeyOfLink(l.Key); !named || (l.Provider != "github" && l.Provider != "bitbucket") {
+		return a, false, false
+	}
+	a = prSnapshotAsk{provider: l.Provider, link: l.Key}
+	if session.IsForgeLinkProvider(l.Provider) {
+		a.bucket, a.key, a.url, ok = forgePRReadOf(l)
+	} else {
+		a.bucket, a.key, ok = prReadOf(l)
+	}
+	return a, true, ok
 }
 
 // HandleQueuePRSnapshot is POST /memos/pr-snapshot.
@@ -121,12 +155,18 @@ func HandleQueuePRSnapshot(w http.ResponseWriter, r *http.Request) {
 	var meta session.Meta
 	if len(req.PRs) > 0 {
 		for _, p := range req.PRs {
-			k, ok := prKeyOfLink(p.Key)
-			if (p.Provider != "github" && p.Provider != "bitbucket") || !ok {
-				httpx.WriteErr(w, http.StatusBadRequest, prSnapshotBadRequest, "a pull request is not provider and owner/repo#N")
+			a, known, ok := prSnapshotLinkAsk(session.WorkItemLink{Provider: p.Provider, Key: p.Key, URL: p.URL})
+			if !known {
+				httpx.WriteErr(w, http.StatusBadRequest, prSnapshotBadRequest, "a pull request is not a provider and its key")
 				return
 			}
-			asks = append(asks, prSnapshotAsk{provider: p.Provider, link: p.Key, key: k})
+			// A caller that asks for a forge's PR without taking one (a Control Plane rolled back past
+			// Forges) refuses the answer, so the forge is not read for it.
+			if !ok || (!req.Forges && session.IsForgeLinkProvider(p.Provider)) {
+				httpx.WriteErr(w, http.StatusServiceUnavailable, prSnapshotUnanswered, "the server of a pull request is not connected just now")
+				return
+			}
+			asks = append(asks, a)
 		}
 	} else {
 		if req.Session == "" {
@@ -145,8 +185,8 @@ func HandleQueuePRSnapshot(w http.ResponseWriter, r *http.Request) {
 		}
 		meta = m
 		var ok bool
-		if asks, ok = prSnapshotSessionAsks(m); !ok {
-			httpx.WriteErr(w, http.StatusServiceUnavailable, prSnapshotUnreadable, "the session's working copy could not be read")
+		if asks, ok = prSnapshotSessionAsks(m, req.Forges); !ok {
+			httpx.WriteErr(w, http.StatusServiceUnavailable, prSnapshotUnreadable, "the session's working copy or the server of its pull request could not be read")
 			return
 		}
 		if len(asks) > prSnapshotMax {
@@ -166,12 +206,13 @@ func HandleQueuePRSnapshot(w http.ResponseWriter, r *http.Request) {
 
 // prSnapshotSessionAsks is what a first read asks about: the branches of the session's working
 // copy and its held PR links. ok is false when the working copy exists in the meta but cannot be
-// read: its branch PR is then unknown, which must not read as none.
+// read, or a held PR's forge cannot be asked: its PR is then unknown, which must not read as none.
+// Forge PRs are left out unless forges is set (PRSnapshotRequest.Forges).
 //
 // Both the branch the copy is on now and the branch the session started on are asked: a session
 // that opened its PR and then checked out another branch, or detached HEAD, still has that PR. A
 // default branch asked this way has no PR, as the provider ignores it.
-func prSnapshotSessionAsks(m session.Meta) ([]prSnapshotAsk, bool) {
+func prSnapshotSessionAsks(m session.Meta, forges bool) ([]prSnapshotAsk, bool) {
 	var asks []prSnapshotAsk
 	if m.Dir != "" {
 		if _, err := os.Stat(m.Dir); err != nil {
@@ -181,8 +222,9 @@ func prSnapshotSessionAsks(m session.Meta) ([]prSnapshotAsk, bool) {
 		if !ok {
 			return nil, false
 		}
-		// A copy that is not on github.com or bitbucket.org has no PR this Agent can read.
-		if o.repo != "" {
+		// A copy on none of github.com, bitbucket.org and the connected forges has no PR this Agent
+		// can read.
+		if o.repo != "" && (forges || o.host == "") {
 			cur, _ := gitx.GitDirInfo(m.Dir)
 			seen := map[string]bool{}
 			for _, b := range []string{cur, m.Branch} {
@@ -190,31 +232,34 @@ func prSnapshotSessionAsks(m session.Meta) ([]prSnapshotAsk, bool) {
 					continue
 				}
 				seen[b] = true
-				asks = append(asks, prSnapshotAsk{provider: o.provider, key: branchpr.Key{Repo: o.repo, Branch: b}})
+				asks = append(asks, prSnapshotAsk{provider: o.provider, bucket: o.bucket(), key: branchpr.Key{Repo: o.repo, Branch: b}})
 			}
 		}
 	}
 	seen := map[string]bool{}
 	for _, l := range session.LinksOf(m) {
-		if (l.Provider != "github" && l.Provider != "bitbucket") || !prFeedbackOwns(l.Role) || !prLinkIsPR(l) {
+		if !prFeedbackOwns(l.Role) || !prLinkIsPR(l) || (!forges && session.IsForgeLinkProvider(l.Provider)) {
 			continue
 		}
-		k, ok := prKeyOfLink(l.Key)
+		a, known, ok := prSnapshotLinkAsk(l)
 		id := l.Provider + ":" + strings.ToLower(l.Key)
-		if !ok || seen[id] {
+		if !known || seen[id] {
 			continue
+		}
+		if !ok {
+			return nil, false
 		}
 		seen[id] = true
-		asks = append(asks, prSnapshotAsk{provider: l.Provider, link: l.Key, key: k})
+		asks = append(asks, a)
 	}
 	return asks, true
 }
 
-// prSnapshotOrigin is the working copy's repository on github.com or bitbucket.org, zero for a
-// copy that is not a git working tree, has no origin, or has one on another host. ok is false
-// when the copy is a git working tree and its origin could not be read: the session list's
-// cached origin (originOf) cannot tell that from "no origin", and a snapshot must. Replaced in
-// tests.
+// prSnapshotOrigin is the working copy's repository on github.com, bitbucket.org or a connected
+// forge, zero for a copy that is not a git working tree, has no origin, or has one on another host.
+// ok is false when the copy is a git working tree and its origin, or the forge connections it is
+// matched against, could not be read: the session list's cached origin (originOf) cannot tell that
+// from "no origin", and a snapshot must. Replaced in tests.
 var prSnapshotOrigin = func(dir string) (originRepo, bool) {
 	if origin, ok := gitx.GitOriginURL(dir); ok {
 		if r := gitx.GitHubRepoOf(origin); r != "" {
@@ -223,7 +268,7 @@ var prSnapshotOrigin = func(dir string) (originRepo, bool) {
 		if r := gitx.BitbucketRepoOf(origin); r != "" {
 			return originRepo{provider: "bitbucket", repo: r}, true
 		}
-		return originRepo{}, true
+		return prSnapshotForgeOrigin(origin)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".git")); errors.Is(err, fs.ErrNotExist) {
 		return originRepo{}, true // not a working tree
@@ -240,20 +285,37 @@ var prSnapshotOrigin = func(dir string) (originRepo, bool) {
 	return originRepo{}, true
 }
 
-// prSnapshotRead asks every key, per provider, and builds the answer. ok is false when any key
+// prSnapshotForgeOrigin is origin's repository on a connected forge, zero when it is on none. The
+// two lookups must name one connection: one saved again between them is asked about next time.
+func prSnapshotForgeOrigin(origin string) (originRepo, bool) {
+	kind, host, repo, base, err := gitx.ForgeOriginSite(origin)
+	if err != nil {
+		return originRepo{}, false
+	}
+	if repo == "" {
+		return originRepo{}, true
+	}
+	k, fp, b, err := gitx.ForgeIdentity(host)
+	if err != nil || k != kind || b != base {
+		return originRepo{}, false
+	}
+	return originRepo{provider: kind, repo: repo, host: host, fp: fp}, true
+}
+
+// prSnapshotRead asks every key, per cache, and builds the answer. ok is false when any key
 // went unanswered: a partial set would read as fewer PRs than the session has.
 func prSnapshotRead(ctx context.Context, asks []prSnapshotAsk, since time.Time, m session.Meta, first bool) ([]PRSnapshotPR, bool) {
-	byProvider := map[string][]branchpr.Key{}
+	byBucket := map[string][]branchpr.Key{}
 	for _, a := range asks {
-		byProvider[a.provider] = append(byProvider[a.provider], a.key)
+		byBucket[a.bucket] = append(byBucket[a.bucket], a.key)
 	}
 	got := map[string]map[branchpr.Key]*branchpr.PR{}
-	for provider, keys := range byProvider {
-		ans, err := prSnapshotFetch(ctx, provider, keys, since)
+	for bucket, keys := range byBucket {
+		ans, err := prSnapshotFetch(ctx, bucket, keys, since)
 		if err != nil {
 			return nil, false
 		}
-		got[provider] = ans
+		got[bucket] = ans
 	}
 	out := []PRSnapshotPR{}
 	seen := map[string]bool{}
@@ -266,7 +328,7 @@ func prSnapshotRead(ctx context.Context, asks []prSnapshotAsk, since time.Time, 
 		out = append(out, p)
 	}
 	for _, a := range asks {
-		pr, answered := got[a.provider][a.key]
+		pr, answered := got[a.bucket][a.key]
 		if !answered {
 			return nil, false
 		}
@@ -282,12 +344,21 @@ func prSnapshotRead(ctx context.Context, asks []prSnapshotAsk, since time.Time, 
 			if first && session.IsUnlinked(m, p, k) {
 				continue // a PR the member unlinked by hand is no longer the session's
 			}
-			add(PRSnapshotPR{Provider: p, Key: k, State: prLinkState(pr), URL: linkURL(pr.URL)})
+			page := linkURL(pr.URL)
+			if session.IsForgeLinkProvider(p) {
+				page = pr.URL // built from the connection's base URL, and useless when clipped
+			}
+			add(PRSnapshotPR{Provider: p, Key: k, State: prLinkState(pr), URL: page})
 			continue
 		}
-		snap := PRSnapshotPR{Provider: a.provider, Key: a.link}
+		// A forge PR keeps the page it was asked by, shown or not: it is what the next read tells
+		// the server by, and the answer may be one read under another spelling of the repository.
+		snap := PRSnapshotPR{Provider: a.provider, Key: a.link, URL: a.url}
 		if pr != nil && pr.Number == a.key.Number {
-			snap.State, snap.URL = prLinkState(pr), linkURL(pr.URL)
+			snap.State = prLinkState(pr)
+			if a.url == "" {
+				snap.URL = linkURL(pr.URL)
+			}
 		}
 		add(snap)
 	}

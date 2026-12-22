@@ -386,36 +386,28 @@ describe("rendering", () => {
   });
 });
 
-describe("stylesheetPackageFiles", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "af-css-urls-"));
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
-  const nm = (p: string) => path.join(dir, "node_modules", p);
-  mkdirSync(nm("a"), { recursive: true });
-  mkdirSync(nm("b/sub"), { recursive: true });
-  mkdirSync(path.join(dir, "src"), { recursive: true });
-  for (const f of ["a/f.woff2", "a/g.png", "b/sub/i.svg"]) writeFileSync(nm(f), "x");
-  const css = path.join(dir, "src", "app.css");
-  const refs = (source: string) => {
-    writeFileSync(css, source);
-    return lic.stylesheetPackageFiles(css, dir).map((f: string) => path.relative(dir, f).replace(/\\/g, "/"));
-  };
-
+describe("cssReferences", () => {
   it.each([
-    ["quoted, single-quoted and bare", `a{b:url("../node_modules/a/f.woff2")}c{d:url('../node_modules/a/g.png')}e{f:url(../node_modules/b/sub/i.svg)}`, ["node_modules/a/f.woff2", "node_modules/a/g.png", "node_modules/b/sub/i.svg"]],
-    ["upper case and inner spaces", `a{b:URL( "../node_modules/a/f.woff2" )}`, ["node_modules/a/f.woff2"]],
-    ["several in one src list and image-set()", `@font-face{src:url(../node_modules/a/f.woff2) format("woff2"),url(../node_modules/a/g.png)}i{background:image-set(url(../node_modules/b/sub/i.svg) 1x)}`, ["node_modules/a/f.woff2", "node_modules/a/g.png", "node_modules/b/sub/i.svg"]],
-    ["query and fragment", `a{b:url(../node_modules/a/f.woff2?v=1#iefix)}`, ["node_modules/a/f.woff2"]],
-    ["root-absolute resolves against the project root", `a{b:url(/node_modules/a/g.png)}`, ["node_modules/a/g.png"]],
-    ["data:, http(s):, protocol-relative and fragment-only name nothing", `a{b:url(data:image/png;base64,AAAA)}c{d:url(https://x.invalid/node_modules/a/f.woff2)}e{f:url(//x.invalid/node_modules/a/f.woff2)}g{h:url(#frag)}`, []],
-    ["a file that does not exist, and a directory, name nothing", `a{b:url(../node_modules/a/missing.woff2)}c{d:url(../node_modules/b)}e{f:url(../node_modules/b/sub)}`, []],
-    ["a reference that is not under node_modules names nothing", `a{b:url(./local.png)}`, []],
-    ["a commented-out reference names nothing", `/* a{b:url(../node_modules/a/f.woff2)} */`, []],
-  ])("%s", (_name, source, want) => {
-    expect(refs(source as string)).toEqual(want);
+    ["quoted, single-quoted and bare url()", `url("../a/f.woff2"), url('pkg/g.png'), url(~alias/i.svg)`, ["../a/f.woff2", "pkg/g.png", "~alias/i.svg"]],
+    ["inner spaces", `url( "../a/f.woff2" )`, ["../a/f.woff2"]],
+    ["image-set() strings, one per candidate, not the descriptor or type()", `image-set("a.png" 1x, 'b.png' 2x type("image/png"))`, ["a.png", "b.png"]],
+    ["a prefixed image-set() with an unquoted candidate", `-webkit-image-set(../a.png 1x)`, ["../a.png"]],
+    ["url() and functions inside image-set()", `image-set(url(a.png) 1x, var(--x) 2x, linear-gradient(red, blue) 3x, "b.png" 4x)`, ["a.png", "b.png"]],
+    ["CSS escapes are removed", `url("a\\ b.png") url(c\\)d.png)`, ["a b.png", "c)d.png"]],
+    ["an escaped ) in a url() does not end the image-set() around it", `image-set(url(a\\)b.png) 1x, "c.png" 2x)`, ["a)b.png", "c.png"]],
+    ["data:, http(s):, protocol-relative and fragment-only name nothing", `url(data:image/png;base64,AAAA) url(https://x.invalid/f) url(//x.invalid/f) url(#frag) image-set("data:image/png;base64,AAAA" 1x)`, []],
+    ["a function inside url() names nothing", `url(var(--x))`, []],
+    ["what Vite does not rewrite names nothing", `URL("a.png") my-url("b.png") IMAGE-SET("c.png" 1x) image-set("d element(1).png" 1x)`, []],
+    ["an unclosed image-set( in a string names nothing", `"use image-set(100%"`, []],
+    ["a value with no reference", `"Fira Code", monospace`, []],
+  ])("%s", (_name, value, want) => {
+    expect(lic.cssReferences(value as string)).toEqual(want);
   });
 
-  it("returns nothing for a stylesheet that is not on disk", () => {
-    expect(lic.stylesheetPackageFiles(path.join(dir, "gone.css"), dir)).toEqual([]);
+  it("the PostCSS companion does nothing outside a build, where no resolver was configured", async () => {
+    const companion = lic.afThirdPartyLicenses().postcssPlugin();
+    const css = { walkDecls: () => expect.fail("no declaration is read without a resolver") };
+    await companion.OnceExit(css, { result: { messages: [], opts: { from: "/x/a.css" } } });
   });
 });
 
@@ -437,7 +429,7 @@ describe("the plugin in a real build", () => {
 
   // `inline`: keep Vite's default `assetsInlineLimit` (4 kB) instead of 0, so a small file is inlined into the CSS.
   // `worker`: pass the plugin's worker half to `worker.plugins`, the way vite.config.js does.
-  async function run(entry: string, opts: { components?: unknown[]; inline?: boolean; worker?: boolean; plugin?: any } = {}) {
+  async function run(entry: string, opts: { components?: unknown[]; inline?: boolean; worker?: boolean; plugin?: any; alias?: Record<string, string> } = {}) {
     const out = path.join(root, "dist-" + Math.random().toString(36).slice(2));
     writeFileSync(path.join(root, "index.html"), '<script type="module" src="/main.js"></script>');
     writeFileSync(path.join(root, "main.js"), entry);
@@ -457,6 +449,7 @@ describe("the plugin in a real build", () => {
       root,
       configFile: false,
       customLogger: logger,
+      resolve: opts.alias ? { alias: opts.alias } : undefined,
       plugins: [licenses],
       worker: opts.worker ? { plugins: () => [licenses.workerPlugin()] } : undefined,
       css: { postcss: { plugins: [licenses.postcssPlugin()] } },
@@ -615,6 +608,7 @@ describe("the plugin in a real build", () => {
   it("lists a package whose inlined asset is referenced only by an @imported stylesheet, resolved from that file", async () => {
     fakePkg("imported-inline-font", "MIT", MIT("Imported Inline Authors"), { "f.woff2": "wOF2-tiny" });
     fakePkg("imported-inline-img", "ISC", ISC, { "i.svg": "<svg/>" });
+    fakePkg("imported-inline-set", "MIT", MIT("Image Set Authors"), { "s.png": "tiny" });
     // The stylesheet of one package pointing at a file of another: only the second url() names it.
     fakePkg("imported-theme", "MIT", MIT("Theme Authors"), { "style.css": 'i{background:url("../imported-inline-img/i.svg")}' });
     mkdirSync(path.join(root, "src", "deep"), { recursive: true });
@@ -622,7 +616,7 @@ describe("the plugin in a real build", () => {
     // One level below the importing stylesheet: the reference resolves only from this file's directory.
     writeFileSync(
       path.join(root, "src", "deep", "nested.css"),
-      '@font-face{font-family:F;src:url("../../node_modules/imported-inline-font/f.woff2")}\nbody{font-family:F}',
+      '@font-face{font-family:F;src:url("../../node_modules/imported-inline-font/f.woff2")}\nbody{font-family:F}\ni{background-image:image-set("../../node_modules/imported-inline-set/s.png" 1x)}',
     );
     const r = await run('import "./src/outer.css";\nconsole.log(1);\n', { inline: true });
     const assets = readdirSync(path.join(r.out, "assets"));
@@ -630,6 +624,7 @@ describe("the plugin in a real build", () => {
     expect(r.md()).toContain("### imported-inline-font 2.0.0");
     expect(r.md()).toContain("Copyright (c) Imported Inline Authors");
     expect(r.md()).toContain("### imported-inline-img 2.0.0");
+    expect(r.md()).toContain("### imported-inline-set 2.0.0");
   });
 
   it("fails on a forbidden licence on an asset inlined from an @imported stylesheet, only when the stylesheet ships", async () => {
@@ -642,6 +637,78 @@ describe("the plugin in a real build", () => {
     const unused = await run('import css from "./gpl-outer.css?inline";\nconsole.log(1);', { inline: true });
     expect(unused.md()).not.toContain("imported-gpl-font");
     await expect(run('import css from "./gpl-outer.css?inline";\nconsole.log(css);', { inline: true })).rejects.toThrow(forbidden);
+  });
+
+  it.each([
+    ["a package specifier in url()", "spec", (pkg: string) => `url("${pkg}/f.png")`],
+    ["a scoped specifier with query and fragment", "scoped", (pkg: string) => `url(${pkg}/f.png?v=1#x/y)`],
+    ["a resolve alias in url()", "aliased", () => `url("@assets/f.png")`],
+    ["an image-set() string", "imageset", (pkg: string) => `image-set("./node_modules/${pkg}/f.png" 1x)`],
+    ["a package specifier as an image-set() string", "imageset-spec", (pkg: string) => `image-set("${pkg}/f.png" 1x)`],
+    ["a root-absolute url()", "rooted", (pkg: string) => `url(/node_modules/${pkg}/f.png)`],
+    ["a relative url() without ./", "relative", (pkg: string) => `url(node_modules/${pkg}/f.png)`],
+    ["a percent-encoded url()", "encoded", (pkg: string) => `url("${pkg}/f%20g.png")`],
+  ])("finds an inlined asset referenced by %s, imported or not, and fails on a GPL one", async (_name, kind, ref) => {
+    const scope = kind === "scoped" ? "@fixture/" : "";
+    const ok = `${scope}ref-${kind}`;
+    const gpl = `${scope}ref-${kind}-gpl`;
+    const files = { "f.png": "tiny", "f g.png": "tiny" };
+    fakePkg(ok, "MIT", MIT("Ref Authors"), files);
+    fakePkg(gpl, "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE", files);
+    const alias = (pkg: string) => ({ "@assets": path.join(root, "node_modules", pkg) });
+    const entry = `import "./${kind}.css";`;
+    for (const imported of [false, true]) {
+      const write = (pkg: string) => {
+        const rule = `body{background-image:${ref(pkg)}}`;
+        writeFileSync(path.join(root, `${kind}.css`), imported ? `@import "./${kind}-part.css";` : rule);
+        writeFileSync(path.join(root, `${kind}-part.css`), rule);
+      };
+      write(ok);
+      const r = await run(entry, { inline: true, alias: alias(ok) });
+      const assets = readdirSync(path.join(r.out, "assets"));
+      expect(assets.filter((f) => !f.endsWith(".js") && !f.endsWith(".css"))).toEqual([]);
+      expect(assets.filter((f) => f.endsWith(".css")).map((f) => readFileSync(path.join(r.out, "assets", f), "utf8")).join("")).toContain("data:");
+      expect(r.md()).toContain(`### ${ok} 2.0.0`);
+
+      write(gpl);
+      const escaped = gpl.replace("/", "\\/");
+      await expect(run(entry, { inline: true, alias: alias(gpl) })).rejects.toThrow(new RegExp(`forbidden licence.*${escaped}@2\\.0\\.0`));
+    }
+  });
+
+  it("does not fail a build on text Vite leaves alone, however much it looks like a reference", async () => {
+    fakePkg("ref-ignored-gpl", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE", { "f.png": "tiny" });
+    const value = [
+      'URL("ref-ignored-gpl/f.png")',
+      'my-url("ref-ignored-gpl/f.png")',
+      "my-url(100%)",
+      'IMAGE-SET("ref-ignored-gpl/f.png" 1x)',
+      '"use image-set(100%"',
+      '"image-set(ref-ignored-gpl/f.png"',
+    ];
+    writeFileSync(path.join(root, "ignored.css"), `body{${value.map((v, i) => `--v${i}:${v}`).join(";")}}`);
+    const r = await run('import "./ignored.css";', { inline: true });
+    expect(r.md()).not.toContain("ref-ignored-gpl");
+  });
+
+  it("finds an inlined asset of a stylesheet imported with ?direct, which PostCSS sees without the query", async () => {
+    fakePkg("ref-direct", "MIT", MIT("Direct Ref"), { "f.png": "tiny", "style.css": "p{color:blue}" });
+    fakePkg("ref-direct-import", "ISC", ISC, { "style.css": "p{color:red}" });
+    writeFileSync(path.join(root, "direct.css"), '@import "ref-direct-import/style.css";\nbody{background:url("ref-direct/f.png")}');
+    const r = await run('import "./direct.css?direct";', { inline: true });
+    expect(r.md()).toContain("### ref-direct 2.0.0");
+    expect(r.md()).toContain("### ref-direct-import 2.0.0");
+  });
+
+  it("forgets a stylesheet reference that a rebuild of the same plugin instance no longer has", async () => {
+    fakePkg("ref-removed", "MIT", MIT("Removed Ref"), { "f.png": "tiny" });
+    writeFileSync(path.join(root, "removed.css"), 'body{background:url("ref-removed/f.png")}');
+    const plugin = lic.afThirdPartyLicenses();
+    const first = await run('import "./removed.css";', { inline: true, plugin });
+    expect(first.md()).toContain("### ref-removed 2.0.0");
+    writeFileSync(path.join(root, "removed.css"), "body{color:black}");
+    const second = await run('import "./removed.css";', { inline: true, plugin });
+    expect(second.md()).not.toContain("ref-removed");
   });
 
   it("does not list, or fail on, a package whose only trace is a loaded JSON file that tree-shaking dropped", async () => {

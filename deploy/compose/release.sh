@@ -48,8 +48,8 @@ VERSION="${VERSION:?set VERSION=<tag> (e.g. VERSION=1.0.0)}"
 # Image refs match docker-compose.yml (${REGISTRY}/control-plane) and the
 # WS_IMAGE the CP launches (${REGISTRY}/workspace).
 REGISTRY="${REGISTRY:-agent-fleet}"
-# The commit the CP image's Console stamp shows (Dockerfile ARG AF_BUILD_SHA). Empty when
-# not in a git checkout: the stamp then carries the build time alone, as it did before.
+# The commit the CP image's Console stamp and the Workspace's login banner show (Dockerfile ARG
+# AF_BUILD_SHA). Empty when not in a git checkout: both then carry the build time or date alone.
 AF_BUILD_SHA="${AF_BUILD_SHA:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)}"
 CP_IMAGE="$REGISTRY/control-plane:$VERSION"
 WS_IMAGE="$REGISTRY/workspace:$VERSION"
@@ -133,6 +133,7 @@ build_workspace() {
   local args=(
     -t "$image"
     --build-arg "VERSION=$VERSION"
+    --build-arg "AF_BUILD_SHA=$AF_BUILD_SHA"
     --build-arg "BAKE_AGENT_CLIS=$BAKE_AGENT_CLIS"
     --build-arg "BAKE_OPTIONAL_TOOLS=$BAKE_OPTIONAL_TOOLS"
     --build-arg "BAKE_LANGUAGE_TOOLCHAINS=$languages"

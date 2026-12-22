@@ -140,6 +140,14 @@ func TestMemoDeferDroppedWhenTheRunWentOn(t *testing.T) {
 		{"a merged PR", func(a *fakeQueueAgent, _ string) {
 			a.setPRs(true, func(memoPRSnapshotRequest) (int, any) { return http.StatusOK, prAnswer("merged") })
 		}, store.DeferDroppedPR},
+		{"an open merge request on a forge", func(a *fakeQueueAgent, _ string) {
+			a.setPRs(true, func(req memoPRSnapshotRequest) (int, any) {
+				if !req.Forges {
+					return http.StatusOK, prAnswer() // the Agent names no forge PR to a caller that takes none
+				}
+				return http.StatusOK, map[string]any{"prs": []map[string]any{{"provider": "gitlab", "key": "git.example/g/p!7", "state": "open"}}}
+			})
+		}, store.DeferDroppedPR},
 		{"no PR answer", func(a *fakeQueueAgent, _ string) { a.setPRs(true, nil) }, store.DeferDroppedUnread},
 		{"an Agent without the turn starts", func(a *fakeQueueAgent, _ string) {
 			a.mu.Lock()

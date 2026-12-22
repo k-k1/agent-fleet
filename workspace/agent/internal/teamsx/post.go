@@ -30,7 +30,7 @@ import (
 
 const (
 	postMaxRequest = 256 << 10
-	// postMaxUnits is the text's limit in UTF-16 units. Teams refuses a message of about 28 KB,
+	// postMaxUnits is the limit of the text as it is sent (postHTML), in UTF-16 units. Teams refuses a message of about 28 KB,
 	// counted in UTF-16 with what it adds itself.
 	postMaxUnits   = 12_000
 	postMaxSubject = 200
@@ -78,7 +78,8 @@ const (
 	ToolNothing = "nothing_to_post"
 )
 
-// postError is an ending without a post, or without knowing of one.
+// postError is a refusal of Agent Fleet itself, already worded: mostly an ending without a post, or
+// without knowing of one.
 type postError refusal
 
 func (e postError) Error() string { return e.msg }
@@ -114,13 +115,7 @@ func HandlePost(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(io.Discard, r.Body)
 	out, err := post(r, in)
 	if err != nil {
-		var pe postError
-		e := refusal{}
-		if errors.As(err, &pe) {
-			e = refusal(pe)
-		} else {
-			e = describe(err)
-		}
+		e := describe(err)
 		httpx.WriteErr(w, e.status, e.code, e.msg)
 		return
 	}
@@ -158,7 +153,7 @@ func post(r *http.Request, in postIn) (postOut, error) {
 		return postOut{}, err
 	}
 	card.Account = accountLabel(&g.grant)
-	card.Subject, card.Text = subject, text
+	card.Subject, card.Text, card.HTML = subject, text, postHTML(text)
 
 	key := strings.Join([]string{card.TeamID, card.ChannelID, card.RootID, subject, text}, "\x00")
 	if _, dup := waiting.LoadOrStore(key, true); dup {
@@ -222,8 +217,8 @@ func checkText(in postIn) (subject, text string, _ error) {
 		return "", "", inputError("text is empty")
 	case bad(text, true) || bad(subject, false):
 		return "", "", inputError("text and subject must not contain control characters")
-	case len(utf16.Encode([]rune(text))) > postMaxUnits:
-		return "", "", inputError(fmt.Sprintf("text is too long for one Teams message; keep it under %d characters", postMaxUnits))
+	case len(utf16.Encode([]rune(postHTML(text)))) > postMaxUnits:
+		return "", "", inputError(fmt.Sprintf("text is too long for one Teams message; keep it well under %d characters. Formatting counts too: a line break as 4, a web address more than twice", postMaxUnits))
 	case utf8.RuneCountInString(subject) > postMaxSubject:
 		return "", "", inputError(fmt.Sprintf("subject must be at most %d characters", postMaxSubject))
 	}
@@ -256,17 +251,30 @@ func postTarget(in postIn, directory string) (messageRef, error) {
 	return ref, inputError("unknown tool")
 }
 
-// mayPost checks the grant and the tenant's switch, which a grant given earlier does not follow.
+// tenantApp is the tenant's app as the Control Plane states it now. A grant given earlier does not
+// follow the tenant's switches, so they are asked for on each use.
+type tenantApp struct {
+	ClientID    string `json:"clientId"`
+	DirectoryID string `json:"directoryId"`
+	Post        bool   `json:"post"`
+	Mentions    bool   `json:"mentions"`
+}
+
+func readApp(ctx context.Context) (app tenantApp, err error) {
+	err = callBridge(ctx, http.MethodGet, "/internal/teams/app", nil, &app)
+	return app, err
+}
+
+func (a tenantApp) gave(g secrets.TeamsGrant) bool {
+	return a.ClientID == g.ClientID && a.DirectoryID == g.DirectoryID
+}
+
+// mayPost checks the grant and the tenant's switch.
 func mayPost(ctx context.Context, g secrets.TeamsGrant) error {
-	if !canPost(g.Scope) {
+	if !hasScope(g.Scope, postScope) {
 		return errNoPost
 	}
-	var app struct {
-		ClientID    string `json:"clientId"`
-		DirectoryID string `json:"directoryId"`
-		Post        bool   `json:"post"`
-	}
-	err := callBridge(ctx, http.MethodGet, "/internal/teams/app", nil, &app)
+	app, err := readApp(ctx)
 	var be *BridgeError
 	switch {
 	case errors.As(err, &be) && be.Code == "not_configured":
@@ -275,7 +283,7 @@ func mayPost(ctx context.Context, g secrets.TeamsGrant) error {
 		return postError{http.StatusBadGateway, "teams_post_not_checked", "Agent Fleet could not check whether posting is allowed. Nothing was posted"}
 	case !app.Post:
 		return errPostingOff
-	case app.ClientID != g.ClientID || app.DirectoryID != g.DirectoryID:
+	case !app.gave(g):
 		return ErrSignInAgain
 	}
 	return nil
@@ -357,8 +365,7 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id st
 			Content     string `json:"content"`
 		} `json:"body"`
 	}
-	// Plain text: nothing in it becomes a mention, a link or markup the card did not show.
-	content.Subject, content.Body.ContentType, content.Body.Content = card.Subject, "text", card.Text
+	content.Subject, content.Body.ContentType, content.Body.Content = card.Subject, "html", postHTML(card.Text)
 	body, err := json.Marshal(content)
 	if err != nil {
 		return postOut{}, unsent, err
@@ -432,17 +439,24 @@ type toolsOut struct {
 	Post bool `json:"post"`
 	// Run: the session is a scheduled run that may post without a card.
 	Run bool `json:"run,omitempty"`
+	// Mentions: the search for mentions works.
+	Mentions bool `json:"mentions,omitempty"`
 }
 
-// HandleTools — GET /connections/teams/tools: whether to offer the tools that post. A tenant that
-// does not allow posting never shows them to a session.
+// HandleTools — GET /connections/teams/tools: whether to offer the tools that post, and the search. A
+// tenant that does not allow one never shows it to a session.
 func HandleTools(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	data, err := secrets.LoadContext(ctx)
-	ok := err == nil && data.Teams != nil && !data.Teams.SignInAgain && mayPost(ctx, *data.Teams) == nil
-	out := toolsOut{Post: ok}
-	if ok {
+	var out toolsOut
+	if err == nil && data.Teams != nil && !data.Teams.SignInAgain {
+		if app, err := readApp(ctx); err == nil && app.gave(*data.Teams) {
+			out.Post = app.Post && hasScope(data.Teams.Scope, postScope)
+			out.Mentions = app.Mentions && hasScope(data.Teams.Scope, searchScope)
+		}
+	}
+	if out.Post {
 		// The tools are listed while the session starts, before the turn that makes the run usable.
 		name, verified := callerSession(r)
 		run, armed := runs.Read(name)

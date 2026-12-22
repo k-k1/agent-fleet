@@ -67,9 +67,13 @@ func registerProvidedRouteRoutes(mux *http.ServeMux, cfg config) {
 		log.Printf("provided routes: on (%s=1): the route gateway serves %s/ (in-flight cap %d per member, upstream deadline %s, drain %s); "+
 			"the deployment source is registered with PUT /api/admin/provided-routes/deployment", routegateway.EnvSwitch, routegateway.Prefix,
 			rc.MaxInFlight, rc.Deadline, rc.Drain)
-		go g.Run(context.Background())
+		startProvidedRouteSweep(g)
 	}
 }
+
+// startProvidedRouteSweep runs g's sweep for the life of the process. A variable so that a test
+// which registers the gateway can join the sweep before it closes the store the sweep reads.
+var startProvidedRouteSweep = func(g *routegateway.Gateway) { go g.Run(context.Background()) }
 
 func providedRouteRoutes(mux *http.ServeMux, mgr *manager, g *routegateway.Gateway) {
 	// Session-exempt like /engine/: the caller is a Workspace with a bearer, not a browser.

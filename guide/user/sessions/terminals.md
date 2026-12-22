@@ -44,6 +44,33 @@ Each shell and SSM session renders as a card showing live status without opening
 
 Values identical across every card (such as all shells running `bash`) are omitted from the cards and kept in tooltips. Stopped cards omit command and folder details, rendering on one line.
 
+## Tell which workspace you are on
+
+A shell in your workspace names your tenant and the deployment in its prompt, so you can tell them apart when you use more than one:
+
+```text
+dev@acme.prod:~/repos/app$
+```
+
+After the `@` comes your tenant's short name, then the deployment's name: the [deployment label](../../operate/run/deployment-label.md) if an administrator set one, otherwise the Console's host name. A label with letters or digits outside ASCII (Japanese, say) is not used; the host name appears instead. Over SSH your terminal's window title says the same. The Console's shells leave the title alone, because a shell card takes its name from it.
+
+A shell you open, and each SSH login, starts with a banner:
+
+```text
+    _    _____     Agent Fleet Workspace 0.61.0
+   / \  |  ___|    build 1a2b3c4 (2026-12-23)
+  / _ \ | |_
+ / ___ \|  _|      Tenant : acme (prod)
+/_/   \_\_|        Console: https://af.example.com
+```
+
+`ssh af-workspace <command>`, `scp` and `sftp` print nothing extra, and neither do the shells the agents run commands in.
+
+- **Your own prompt.** Set `PS1` in `~/.bashrc`; it wins. `AF_WS_LABEL` holds the `acme.prod` part, for example `PS1='\u@$AF_WS_LABEL:\w\$ '`. A login shell reads `~/.bashrc` when your home has no `~/.bash_profile`, `~/.bash_login` or `~/.profile`, or only an empty one. If the first of those that exists has content, it decides: add `[ -f ~/.bashrc ] && . ~/.bashrc` to it.
+- **No banner.** Create the file `~/.hushlogin`: `touch ~/.hushlogin`.
+
+A new label applies the next time the workspace starts. A workspace on the native runtime runs on your own computer, and its shell is left as it is.
+
 ## Duplicate a terminal
 
 Right-click a card or press **⋯**, then select **"Duplicate"**.

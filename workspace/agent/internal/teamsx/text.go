@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -171,3 +173,47 @@ func cardText(content string) string {
 	walk(v, 0)
 	return strings.Join(lines, "\n")
 }
+
+var webAddress = regexp.MustCompile("https?://[!#-;=?-_a-z{|}~]+")
+
+// linkedHTML is plain text as the HTML that shows it unchanged, with each web address a link to exactly
+// what it reads. more says that something follows the text directly, which may belong to an address at
+// its end.
+func linkedHTML(text string, more bool) string {
+	var b strings.Builder
+	at := 0
+	for _, m := range webAddress.FindAllStringIndex(text, -1) {
+		// The address may go on in characters it should have escaped, or a sentence may follow without
+		// a space. A link cut short would lead somewhere else, so there is none.
+		if more && m[1] == len(text) {
+			continue
+		}
+		if next, _ := utf8.DecodeRuneInString(text[m[1]:]); m[1] < len(text) && next >= utf8.RuneSelf && !unicode.IsPunct(next) && !unicode.IsSpace(next) {
+			continue
+		}
+		// Punctuation at the end belongs to the sentence, as in every client that links addresses. The
+		// link still reads exactly where it leads.
+		const ends = ".,;:!?'*"
+		u := strings.TrimRight(text[m[0]:m[1]], ends)
+		for strings.HasSuffix(u, ")") && strings.Count(u, ")") > strings.Count(u, "(") ||
+			strings.HasSuffix(u, "]") && strings.Count(u, "]") > strings.Count(u, "[") {
+			u = strings.TrimRight(u[:len(u)-1], ends)
+		}
+		// A browser reads a backslash as a slash, so such a link would not lead where it reads.
+		if strings.HasSuffix(u, "//") || strings.Contains(u, `\`) {
+			continue
+		}
+		b.WriteString(plainHTML(text[at:m[0]]))
+		e := html.EscapeString(u)
+		b.WriteString(`<a href="` + e + `">` + e + `</a>`)
+		at = m[0] + len(u)
+	}
+	b.WriteString(plainHTML(text[at:]))
+	// HTML drops a space at the start of a line.
+	return strings.ReplaceAll(b.String(), "<br> ", "<br>&nbsp;")
+}
+
+// Of two spaces HTML shows one.
+var plainBreaks = strings.NewReplacer("\n", "<br>", "\t", "&nbsp;&nbsp;&nbsp; ", "  ", "&nbsp; ")
+
+func plainHTML(s string) string { return plainBreaks.Replace(html.EscapeString(s)) }

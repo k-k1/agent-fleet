@@ -97,6 +97,67 @@ func TestMemoPRSnapshotReadsUntilMerged(t *testing.T) {
 	})
 }
 
+// A GitLab or Gitea / Forgejo PR holds the dependent as a GitHub one does. The Control Plane says it
+// takes them, and hands back the page it kept, which names the server beside the key.
+func TestMemoPRSnapshotOnAForge(t *testing.T) {
+	for _, p := range []memoafter.PR{
+		{Provider: "gitlab", Key: "git.example/grp/sub/app!7", URL: "https://git.example/base/grp/sub/app/-/merge_requests/7"},
+		{Provider: "gitea", Key: "git.example:3000/o/r#7", URL: "https://git.example:3000/o/r/pulls/7"},
+	} {
+		t.Run(p.Provider, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				agent, q, da, b := e.prChain("clean", now.Add(-time.Minute))
+				state := "open"
+				agent.setPRs(true, func(memoPRSnapshotRequest) (int, any) {
+					return http.StatusOK, map[string]any{"prs": []map[string]any{{"provider": p.Provider, "key": p.Key, "state": state, "url": p.URL}}}
+				})
+				e.settleNow(now)
+				if got := e.delivery(da.ID); got.PRState != store.PRStateWaiting {
+					t.Fatalf("after an open PR: %+v", got)
+				}
+				e.notReady(q, b.ID, memoNotReadyPrerequisites)
+				state = "merged"
+				e.settleNow(now.Add(11 * time.Minute))
+				calls := agent.prCallsSoFar()
+				want := memoPRSnapshotKey{Provider: p.Provider, Key: p.Key, URL: p.URL}
+				if len(calls) != 2 || !calls[0].Forges || !calls[1].Forges || len(calls[1].PRs) != 1 || calls[1].PRs[0] != want {
+					t.Fatalf("reads %+v, want the second for %+v", calls, want)
+				}
+				if got := e.delivery(da.ID); got.PRState != store.PRStateMerged {
+					t.Fatalf("after a merge: %+v", got)
+				}
+				if d := e.fired(q); !sameIDs(d.MessageIDs, b.ID) {
+					t.Fatalf("claimed %v, want b", d.MessageIDs)
+				}
+			})
+		})
+	}
+}
+
+// A URL is kept only as a page of the PR it came with.
+func TestMemoPRURL(t *testing.T) {
+	for _, tc := range []struct {
+		pr   memoafter.PR
+		keep bool
+	}{
+		{memoafter.PR{Provider: "github", Key: "o/r#7", URL: "https://github.com/o/r/pull/7"}, true},
+		{memoafter.PR{Provider: "github", Key: "o/r#7", URL: "https://git.example/o/r/pulls/7"}, false},
+		{memoafter.PR{Provider: "gitea", Key: "git.example/o/r#7", URL: "https://git.example/o/r/pulls/7"}, true},
+		{memoafter.PR{Provider: "gitea", Key: "git.example/o/r#7", URL: "https://git.example/o/r/pulls/8"}, false},
+		{memoafter.PR{Provider: "gitlab", Key: "git.example/o/r!7", URL: "https://other.example/o/r/-/merge_requests/7"}, false},
+		{memoafter.PR{Provider: "gitlab", Key: "git.example/o/r!7"}, false},
+	} {
+		want := ""
+		if tc.keep {
+			want = tc.pr.URL
+		}
+		if got := memoPRURL(tc.pr); got != want {
+			t.Errorf("memoPRURL(%+v) = %q, want %q", tc.pr, got, want)
+		}
+	}
+}
+
 func TestMemoPRSnapshotRecoversBadFirstTurn(t *testing.T) {
 	for _, tc := range []struct {
 		name, turn string
@@ -209,7 +270,7 @@ func TestMemoPRSnapshotNoAnswerKeepsWaiting(t *testing.T) {
 		step(func(memoPRSnapshotRequest) (int, any) { return http.StatusOK, map[string]any{"readAt": "x"} })
 		waiting("no list")
 		step(func(memoPRSnapshotRequest) (int, any) {
-			return http.StatusOK, map[string]any{"prs": []map[string]any{{"provider": "gitlab", "key": "o/r#1", "state": "merged"}}}
+			return http.StatusOK, map[string]any{"prs": []map[string]any{{"provider": "svn", "key": "o/r#1", "state": "merged"}}}
 		})
 		waiting("another provider")
 		step(func(memoPRSnapshotRequest) (int, any) {

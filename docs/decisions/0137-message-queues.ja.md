@@ -900,6 +900,12 @@ defer と、人の「キューに戻す」。
 表（`memo_pr_wake`）に数え、PR がマージ済みと読めればそのメッセージを起動できるときだけ行う: 枠が空き、1 日の発火数が残り、
 back-off も利用上限の待ちもないとき。
 
+2026-12-23 追記（#6820 のパート 1）: スナップショットは、接続済みの GitLab のマージリクエストと Gitea / Forgejo の
+プルリクエストも読む。これまでは「PR なし」と答えていたので、待つ側がマージ前に動くことがあった。Control Plane は
+`forges: true` を付けて求め、Agent はそれが無ければ含めない（古い Control Plane は知らないプロバイダのある答えを捨て、
+いつまでも待つため）。どちらのフォージでも、GitHub・Bitbucket と同じく既定ブランチ自身の PR は無いものとする。
+読めないフォージがある間、待つ側は待ち続ける。
+
 2026-11-20 追記（追記の段 3、B を作った。#4541 の PR）: 依頼は配信に（`defer_reason`・`defer_not_before`・`defer_at`・
 `defer_result`・`return_blocked`・`returned_at`）、差し戻しはメッセージに（`not_before`・`defer_count`・`defer_reasons`）置く。
 migration 0146 / pg 0131。`defer_at` は呼び出しを中継する Agent が刻むので、ターンの開始と同じ時計で比べられる。Control Plane は

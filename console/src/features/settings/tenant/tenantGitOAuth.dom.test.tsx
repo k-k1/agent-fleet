@@ -158,10 +158,11 @@ describe("git provider OAuth", () => {
           client_id: "",
           needs_secret: true,
           redirect_uri: "https://af.example/oauth2/teams/callback",
-          scope_groups_available: ["teams_post", "teams_unattended"],
+          scope_groups_available: ["teams_post", "teams_unattended", "teams_mentions"],
           scope_group_scopes: [
             { group: "base", classic: ["ChannelMessage.Read.All"] },
             { group: "teams_post", classic: ["ChannelMessage.Send"] },
+            { group: "teams_mentions", classic: ["Chat.Read"] },
           ],
         },
       ],
@@ -174,10 +175,10 @@ describe("git provider OAuth", () => {
       expect(card.textContent).toContain(t(k));
     expect(card.textContent).not.toContain("Bitbucket");
     expect(card.textContent).toContain("https://af.example/oauth2/teams/callback");
-    expect(card.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
+    expect([...card.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].map((b) => b.checked)).toEqual([false, false, false]);
+    expect(card.textContent).toContain("Chat.Read");
     // The second box is a setting alone: no scope list, so no word of a missing one either.
-    expect(card.querySelectorAll('input[type="checkbox"]').length).toBe(2);
-    expect(card.querySelectorAll("details").length).toBe(2);
+    expect(card.querySelectorAll("details").length).toBe(3);
     const [client, directory] = card.querySelectorAll<HTMLInputElement>('input[type="text"]');
     await typeInto(client, "cid-1");
     expect(buttonIn(card, "保存").disabled).toBe(true);

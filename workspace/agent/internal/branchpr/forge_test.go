@@ -109,6 +109,7 @@ func glListPage(branch string, page int) string {
 
 func TestForgeGitLabBranchMR(t *testing.T) {
 	stub := &forgeStub{routes: map[string]string{
+		glBase: `{"default_branch":"main"}`,
 		glList("feat%2Fa"): `[
 			{"id":900,"iid":8,"project_id":1,"source_project_id":2,"title":"fork","state":"opened","source_branch":"feat/a","sha":"aaaa"},
 			{"id":901,"iid":7,"project_id":1,"source_project_id":1,"title":"Fix A","state":"opened","source_branch":"feat/a","sha":"c0ffee"}]`,
@@ -391,6 +392,7 @@ func TestForgeGiteaHeldStatusesKeepThePR(t *testing.T) {
 func TestForgeGitLabListMRSurvivesAHeldDetail(t *testing.T) {
 	stub := &forgeStub{
 		routes: map[string]string{
+			glBase:         `{"default_branch":"main"}`,
 			glList("feat"): `[{"id":907,"iid":7,"project_id":1,"source_project_id":1,"title":"F","state":"opened","source_branch":"feat","sha":"c0ffee","detailed_merge_status":"mergeable"}]`,
 		},
 		codes: map[string]int{glBase + "/merge_requests/7": http.StatusTooManyRequests},
@@ -486,22 +488,23 @@ func TestForgeForbiddenFollowUpIsThatReadsFailure(t *testing.T) {
 func TestForgeGitLabBranchMRPastForksPage(t *testing.T) {
 	var forks []string
 	for i := 0; i < 3; i++ {
-		forks = append(forks, `{"id":`+strconv.Itoa(950+i)+`,"iid":`+strconv.Itoa(50+i)+`,"project_id":1,"source_project_id":2,"state":"opened","source_branch":"main"}`)
+		forks = append(forks, `{"id":`+strconv.Itoa(950+i)+`,"iid":`+strconv.Itoa(50+i)+`,"project_id":1,"source_project_id":2,"state":"opened","source_branch":"feat"}`)
 	}
 	stub := &forgeStub{
 		routes: map[string]string{
-			glListPage("main", 1): `[` + strings.Join(forks, ",") + `]`,
-			glListPage("main", 2): `[{"id":904,"iid":4,"project_id":1,"source_project_id":1,"state":"merged","source_branch":"main"}]`,
+			glBase:                `{"default_branch":"main"}`,
+			glListPage("feat", 1): `[` + strings.Join(forks, ",") + `]`,
+			glListPage("feat", 2): `[{"id":904,"iid":4,"project_id":1,"source_project_id":1,"state":"merged","source_branch":"feat"}]`,
 		},
-		header: map[string]http.Header{glListPage("main", 1): {"X-Next-Page": {"2"}}},
+		header: map[string]http.Header{glListPage("feat", 1): {"X-Next-Page": {"2"}}},
 	}
-	k := Key{Repo: "grp/sub/proj", Branch: "main"}
+	k := Key{Repo: "grp/sub/proj", Branch: "feat"}
 	got, err := newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{k})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if p := got[k]; p == nil || p.Number != 4 || p.State != "merged" {
-		t.Fatalf("main = %+v, want !4 from the second page", p)
+		t.Fatalf("feat = %+v, want !4 from the second page", p)
 	}
 }
 
@@ -891,5 +894,146 @@ func TestForgeGiteaByNumber(t *testing.T) {
 	}
 	if got[gone] != nil {
 		t.Fatalf("99 = %+v", got[gone])
+	}
+}
+
+// The default branch is the base of everyone's MRs: a release MR from it is no session's work. The
+// project is asked for it once an MR of a branch turned up, and once an hour.
+func TestForgeGitLabDefaultBranchHasNoMR(t *testing.T) {
+	mr := func(iid, branch string) string {
+		return `[{"id":9` + iid + `,"iid":` + iid + `,"project_id":1,"source_project_id":1,"state":"merged","source_branch":"` + branch + `"}]`
+	}
+	stub := &forgeStub{routes: map[string]string{
+		glBase:         `{"default_branch":"main"}`,
+		glList("main"): mr("3", "main"),
+		glList("feat"): mr("4", "feat"),
+		glList("none"): `[]`,
+	}}
+	c := newForgeCache(t, "gitlab", stub)
+	key := func(b string) Key { return Key{Repo: "grp/sub/proj", Branch: b} }
+	if _, err := c.Fetch(t.Context(), []Key{key("none")}); err != nil || len(stub.asked) != 1 {
+		t.Fatalf("err=%v asked=%v, want no project read for a branch with no MR", err, stub.asked)
+	}
+	got, err := c.Fetch(t.Context(), []Key{key("main"), key("feat")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr, ok := got[key("main")]; !ok || pr != nil {
+		t.Fatalf("main = %+v (answered %v), want an answered none", pr, ok)
+	}
+	if pr := got[key("feat")]; pr == nil || pr.Number != 4 {
+		t.Fatalf("feat = %+v, want !4", pr)
+	}
+	if n := len(stub.asked); n != 4 {
+		t.Fatalf("asked %v, want the project once", stub.asked)
+	}
+}
+
+// A project that cannot be read just now, a passing 404 included, leaves the branch unanswered
+// rather than guessed, and nothing is remembered of it.
+func TestForgeGitLabUnreadProjectIsNoAnswer(t *testing.T) {
+	k := Key{Repo: "grp/sub/proj", Branch: "feat"}
+	for _, code := range []int{http.StatusBadGateway, http.StatusNotFound} {
+		stub := &forgeStub{
+			routes: map[string]string{
+				glBase:         `{"default_branch":"feat"}`,
+				glList("feat"): `[{"id":94,"iid":4,"project_id":1,"source_project_id":1,"state":"merged","source_branch":"feat"}]`},
+			codes: map[string]int{glBase: code},
+		}
+		c := newForgeCache(t, "gitlab", stub)
+		if got, err := c.Fetch(t.Context(), []Key{k}); err != nil || len(got) != 0 {
+			t.Fatalf("%d: got %+v, %v, want no answer for the branch", code, got, err)
+		}
+		stub.mu.Lock()
+		stub.codes = nil
+		stub.mu.Unlock()
+		if got, err := c.Fetch(t.Context(), []Key{k}); err != nil || len(got) != 1 || got[k] != nil {
+			t.Fatalf("%d, then readable: got %+v, %v, want none for the default branch", code, got, err)
+		}
+	}
+}
+
+func TestForgeGiteaDefaultBranchHasNoPR(t *testing.T) {
+	pr := func(n, branch string) string {
+		return `{"id":9` + n + `,"number":` + n + `,"state":"closed","merged":true,"head":{"ref":"` + branch +
+			`","label":"` + branch + `","repo":{"full_name":"o/r"}},"base":{"repo":{"default_branch":"main"}}}`
+	}
+	stub := &forgeStub{routes: map[string]string{
+		"/sub/api/v1/repos/o/r/pulls?limit=50&page=1&state=all": "[" + pr("3", "main") + "," + pr("4", "feat") + "]",
+	}}
+	c := newForgeCache(t, "gitea", stub)
+	main, feat := Key{Repo: "o/r", Branch: "main"}, Key{Repo: "o/r", Branch: "feat"}
+	got, err := c.Fetch(t.Context(), []Key{main, feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr, ok := got[main]; !ok || pr != nil {
+		t.Fatalf("main = %+v (answered %v), want an answered none", pr, ok)
+	}
+	if pr := got[feat]; pr == nil || pr.Number != 4 {
+		t.Fatalf("feat = %+v, want #4", pr)
+	}
+}
+
+// GitLab answers 403 for the merge requests of a project that has them turned off, and for a token
+// that may not read them. Only the first is "no MR".
+func TestForgeGitLabMergeRequestsTurnedOff(t *testing.T) {
+	k := Key{Repo: "grp/sub/proj", Branch: "feat"}
+	for _, tc := range []struct {
+		project  string
+		answered bool
+	}{
+		{`{"merge_requests_access_level":"disabled"}`, true},
+		{`{"merge_requests_access_level":"private"}`, false},
+		{"", false}, // the project is refused too
+	} {
+		stub := &forgeStub{routes: map[string]string{glBase: tc.project}, codes: map[string]int{glList("feat"): http.StatusForbidden}}
+		if tc.project == "" {
+			stub.codes[glBase] = http.StatusForbidden
+		}
+		got, err := newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{k})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pr, ok := got[k]; ok != tc.answered || pr != nil {
+			t.Errorf("project %q: %+v (answered %v), want answered %v with no MR", tc.project, pr, ok, tc.answered)
+		}
+	}
+	// Several branches of one project cost one read of it.
+	stub := &forgeStub{routes: map[string]string{glBase: `{"merge_requests_access_level":"disabled"}`},
+		codes: map[string]int{glList("feat"): http.StatusForbidden, glList("other"): http.StatusForbidden}}
+	got, err := newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{k, {Repo: k.Repo, Branch: "other"}})
+	if err != nil || len(got) != 2 || len(stub.asked) != 3 {
+		t.Fatalf("got %+v, %v after %v, want two answers and one project read", got, err, stub.asked)
+	}
+}
+
+// GitLab locks an MR while it merges it: that is not a close, which a reader takes as final.
+func TestForgeGitLabLockedMRIsOpen(t *testing.T) {
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"locked","sha":"abc1","detailed_merge_status":"not_open"}`,
+	}}
+	k := Key{Repo: "grp/sub/proj", Number: 5}
+	got, err := newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr := got[k]; pr == nil || pr.State != "open" || pr.Ready() {
+		t.Fatalf("locked = %+v, want open and not ready", pr)
+	}
+	// By its branch too, with the MR's own read behind the list as for any open one.
+	stub = &forgeStub{routes: map[string]string{
+		glBase:         `{"default_branch":"main"}`,
+		glList("feat"): `[{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"locked","source_branch":"feat"}]`,
+		glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"locked","source_branch":"feat",
+			"detailed_merge_status":"not_open","head_pipeline":{"id":61,"status":"success"}}`,
+		glBase + "/pipelines/61/jobs?per_page=100&page=1": `[{"name":"t","status":"success"}]`,
+	}}
+	b := Key{Repo: "grp/sub/proj", Branch: "feat"}
+	if got, err = newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{b}); err != nil {
+		t.Fatal(err)
+	}
+	if pr := got[b]; pr == nil || pr.State != "open" || pr.Checks != "success" {
+		t.Fatalf("locked by branch = %+v, want open with its pipeline read", pr)
 	}
 }

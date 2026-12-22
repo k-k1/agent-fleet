@@ -33,7 +33,7 @@ export interface McpElicitInput {
   fields: McpElicitField[];
 }
 
-/** A Microsoft Teams post the Agent holds: the names are Microsoft's, the text is what is sent. */
+/** A Microsoft Teams post the Agent holds: the names are Microsoft's. */
 export interface McpHeldPost {
   teamId: string;
   channelId: string;
@@ -50,6 +50,8 @@ export interface McpHeldPost {
   account: string;
   subject?: string;
   text: string;
+  /** What is sent: the text's Markdown as HTML. An older Agent sends the text itself. */
+  html?: string;
 }
 
 /** One held call. `session` is a label for where to show it, "" when the relay could not tell. */

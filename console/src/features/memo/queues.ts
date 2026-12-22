@@ -439,11 +439,9 @@ export function recipeParts(m: Pick<Memo, "agentKind" | "model" | "effort" | "ro
   return [r.agentKind, r.model, r.effort, r.route].filter((v) => v !== "");
 }
 
-/** The PR number of a key "owner/repo#N", with its # ("#N"), else the key. */
-const prNumberOf = (key: string) => {
-  const i = key.lastIndexOf("#");
-  return i >= 0 ? key.slice(i) : key;
-};
+/** The PR number of a key "owner/repo#N", with its # ("#N"), or "!N" of a GitLab merge request's
+ *  "<host>/<path>!N", else the key. */
+const prNumberOf = (key: string) => /[#!]\d+$/.exec(key)?.[0] ?? key;
 
 /** The words for how a note another waits for stands, with the PRs it waits for when its run's PRs
  *  are not all merged yet ("waiting for PR #12 to merge"). */

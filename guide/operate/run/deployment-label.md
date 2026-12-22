@@ -21,6 +21,7 @@ Open "**Admin**" from the account menu and pick "**Appearance**" under "**Deploy
 | **Label** | A short name put in front of the app name as `[staging] Agent Fleet`, up to 16 characters. It shows in the browser tab, the installed PWA's name, the sign-in screen and the Console's top bar (as a chip in the same color). |
 
 - The label appears before the app name so it remains visible when tab bars or phone launchers truncate the end, as in `[staging] Agent Fle…`.
+- The label also names the deployment in the prompt and login banner of [workspace shells](../../user/sessions/terminals.md#tell-which-workspace-you-are-on), from each workspace's next start. A label with letters or digits outside ASCII is not used there; the Console's host name is.
 - Saved settings apply from the next request without restarting the Control Plane. The open tab updates immediately.
 - Console settings take precedence over the environment. Select "**Follow the environment**" to resume using environment variables.
 - "Follow the environment" only appears when this screen has a saved value.

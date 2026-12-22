@@ -487,7 +487,14 @@ func (a *sshRelayAPI) hostKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	got, err := a.mgr.store.ReadSSHHostKey(ctx, dev.ID, req.nonce, req.expires, func() int64 { return a.now().Unix() }, ruleCheck("", clientIPFrom(ctx)))
+	// Bounded by the request's expiry, like the device read in signed: behind a lock or a database
+	// that does not answer, the handler, its pool slot and the row locks already taken would otherwise
+	// wait for the client. Logout's write is deliberately not bounded: a deadline firing after its
+	// commit would answer 503 for a revocation that went through. The only write here is the nonce,
+	// and every request is signed with a fresh one.
+	rctx, rcancel := context.WithDeadline(ctx, sshRequestDeadline(begun, seen, req.expires))
+	got, err := a.mgr.store.ReadSSHHostKey(rctx, dev.ID, req.nonce, req.expires, func() int64 { return a.now().Unix() }, ruleCheck("", clientIPFrom(ctx)))
+	rcancel()
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrSSHReplay), errors.Is(err, store.ErrSSHDeviceGone), errors.Is(err, store.ErrSSHRequestExpired):

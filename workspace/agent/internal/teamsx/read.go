@@ -436,7 +436,10 @@ type refusal struct {
 func describe(err error) refusal {
 	var in inputError
 	var ge *GraphError
+	var pe postError
 	switch {
+	case errors.As(err, &pe):
+		return refusal(pe)
 	case errors.As(err, &in):
 		return refusal{http.StatusBadRequest, "teams_bad_request", in.Error()}
 	case errors.Is(err, ErrNotConnected), errors.Is(err, ErrSignInAgain):

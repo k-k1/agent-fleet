@@ -161,7 +161,7 @@ export const chat: Record<keyof typeof jaChat, string> = {
   "teams.return_token_exchange_failed": "Microsoft did not complete the sign-in. Start again from Settings.",
   "teams.return_id_token_invalid": "Microsoft's answer did not prove who signed in, so nothing was stored.",
   "teams.return_failed": "The sign-in failed. Start again from Settings.",
-  "teams.hint": "Signs in with your own Microsoft account. The tokens stay in your workspace. Sessions you start after connecting can read the channels you can see. If your tenant allows posting, they can also ask to post as you: each post is sent only after you approve it. Direct messages and group chats are never requested.",
+  "teams.hint": "Signs in with your own Microsoft account. The tokens stay in your workspace. Sessions you start after connecting can read the channels you can see. If your tenant allows posting, they can also ask to post as you: each post is sent only after you approve it. What is written in direct messages and group chats is never given to a session. If your tenant allows the search for mentions, the sign-in asks to read your chats, because Microsoft requires that for the search.",
   "teams.connect": "Sign in to Microsoft",
   "teams.reconnect": "Sign in again",
   "teams.sign_in_again": "sign in again",

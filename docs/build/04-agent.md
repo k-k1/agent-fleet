@@ -184,8 +184,11 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
     `GET /sessions` carries `"queuePRs": 1` (`queuePRsVersion`, read with `>=`). `POST /memos/pr-snapshot`
     (Agent token, no Control Plane relay) takes `{session, since}` for a first read, and answers the PR of the
     branch the session's working copy is on and of the branch it started on, plus its PR links held as
-    `started`, `created` or `working`; later reads take `{since, prs:[{provider,key}]}` and answer those PRs
-    by number, with no session needed. It answers `200 {prs:[{provider,key,state,url}], readAt}`, `[]` meaning
+    `started`, `created` or `working`; later reads take `{since, prs:[{provider,key,url}]}` and answer those PRs
+    by number, with no session needed. PRs of a connected GitLab or Gitea / Forgejo are included only when the
+    request has `forges: true` (a Control Plane that cannot read them would refuse the whole answer). Their key is
+    the link's, `<host>/<path>!N` or `<host>/<path>#N`, and `url` places it under the base path it was made for: a
+    server not connected now, or connected under another base path, is a `503`. It answers `200 {prs:[{provider,key,state,url}], readAt}`, `[]` meaning
     no PR, built only from provider answers whose call was sent after `since` (`branchpr.Cache.FetchSince`).
     A key the provider did not answer, a provider error, a PR it cannot name, an unreadable meta, working copy or
     origin are `503` (`pr_snapshot_unanswered` / `pr_snapshot_unreadable`); an absent meta is

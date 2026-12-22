@@ -416,6 +416,11 @@ describe("notes that wait for others", () => {
       key: "memo.after_r_pr_merge",
       params: { prs: "#12, #13" },
     });
+    // A forge's key names its host too, and GitLab writes a merge request's number with "!".
+    expect(afterItemMessage({ state: "waiting", reason: "pr", prs: [pr("git.example/g/sub/p!12", "open"), pr("git.example:3000/o/r#13", "open")] })).toEqual({
+      key: "memo.after_r_pr_merge",
+      params: { prs: "!12, #13" },
+    });
     // Not read yet: no PR to name.
     expect(afterItemMessage({ state: "waiting", reason: "pr" })).toEqual({ key: "memo.after_r_pr" });
     expect(afterItemMessage({ state: "failed", reason: "pr_closed", prs: [pr("o/r#7", "merged"), pr("o/r#9", "closed")] })).toEqual({
