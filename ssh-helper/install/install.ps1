@@ -45,10 +45,11 @@ Add the install directory to the user PATH.
 
     function Write-Step([string]$Message) { Write-Output $Message }
     # A path or URL goes into a printed command only when it stays on one line and reads as it is:
-    # no control or format character (direction marks included) and no line separator. .NET matches
-    # UTF-16 units, so the format characters above U+FFFF are listed as surrogate pairs. Get-Shown
-    # is the same text for a message.
-    $Unshowable = '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\uD804[\uDCBD\uDCCD]|\uD80D[\uDC30-\uDC3F]|\uD82F[\uDCA0-\uDCA3]|\uD834[\uDD73-\uDD7A]|\uDB40[\uDC01\uDC20-\uDC7F]'
+    # no control or format character (direction marks included) and no line separator. The format
+    # characters are listed by number, not as \p{Cf}: the older Unicode tables of Windows
+    # PowerShell 5.1 let U+00AD, U+0890, U+0891 and U+08E2 through. .NET matches UTF-16 units, so
+    # those above U+FFFF are surrogate pairs. Get-Shown is the same text for a message.
+    $Unshowable = '[\p{Cc}\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\uFFF9-\uFFFB]|\uD804[\uDCBD\uDCCD]|\uD80D[\uDC30-\uDC3F]|\uD82F[\uDCA0-\uDCA3]|\uD834[\uDD73-\uDD7A]|\uDB40[\uDC01\uDC20-\uDC7F]'
     function Test-Pasteable([string]$Text) { return -not ($Text -match $Unshowable) }
     function Get-Shown([string]$Text) { return $Text -replace $Unshowable, '?' }
     function Exit-Install([string]$Message) { throw "af-ssh-helper install: $Message" }
