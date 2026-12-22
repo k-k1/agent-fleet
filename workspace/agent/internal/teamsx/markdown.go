@@ -226,20 +226,22 @@ func (w *postWriter) anchor(to string, label func()) {
 // link writes a link, or a picture as a link to it. One that cannot be followed, or whose words are
 // another address than where it leads, shows its address too.
 func (w *postWriter) link(n ast.Node, to string) {
-	words := strings.TrimSpace(sourceText(n, w.src))
-	switch {
-	case w.inLink:
+	if w.inLink {
 		w.inlines(n)
+		return
+	}
+	// Judged as it will read, not as it is written: an escape can spell an address.
+	label := &postWriter{src: w.src, depth: w.depth, inLink: true}
+	label.inlines(n)
+	w.tooDeep = w.tooDeep || label.tooDeep
+	words := strings.TrimSpace(tagsOff(label.String()))
+	switch {
 	case linkable(to) && words == "":
 		w.anchor(to, func() { w.WriteString(plainHTML(to)) })
-	case linkable(to) && (words == to || !strings.Contains(words, "://")):
-		w.anchor(to, func() { w.inlines(n) })
+	case linkable(to) && (words == to || !readsAsAddress(words)):
+		w.anchor(to, func() { w.WriteString(label.String()) })
 	default:
-		// Without links of its own: the words may be an address.
-		w.inLink = true
-		w.inlines(n)
-		w.inLink = false
-		w.WriteString(" (")
+		w.WriteString(label.String() + " (")
 		if linkable(to) {
 			w.anchor(to, func() { w.WriteString(plainHTML(to)) })
 		} else {
@@ -247,6 +249,22 @@ func (w *postWriter) link(n ast.Node, to string) {
 		}
 		w.WriteString(")")
 	}
+}
+
+func readsAsAddress(words string) bool {
+	return strings.Contains(words, "://") || strings.HasPrefix(strings.ToLower(words), "www.")
+}
+
+// tagsOff is the text of HTML written here.
+func tagsOff(s string) string {
+	var b strings.Builder
+	z := html.NewTokenizer(strings.NewReader(s))
+	for tt := z.Next(); tt != html.ErrorToken; tt = z.Next() {
+		if tt == html.TextToken {
+			b.WriteString(z.Token().Data)
+		}
+	}
+	return b.String()
 }
 
 // linkable is a full web address that a browser reads as it is written.

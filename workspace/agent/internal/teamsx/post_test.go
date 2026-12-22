@@ -374,6 +374,10 @@ func TestPostHTML(t *testing.T) {
 		// Links that are written as such.
 		"[the *PR*](https://a.example/b)":                          `<p><a href="https://a.example/b">the <em>PR</em></a></p>`,
 		"[https://good.example](https://evil.example/)":            "<p>https://good.example (" + link("https://evil.example/") + ")</p>",
+		"[https&#58;//good.example](https://evil.example/)":        "<p>https://good.example (" + link("https://evil.example/") + ")</p>",
+		"[https:*//good*.example](https://evil.example/)":          "<p>https:<em>//good</em>.example (" + link("https://evil.example/") + ")</p>",
+		"[www.good.example](https://evil.example/)":                "<p>www.good.example (" + link("https://evil.example/") + ")</p>",
+		"[main.go](https://a.example/b)":                           `<p><a href="https://a.example/b">main.go</a></p>`,
 		"[x](javascript:alert(1)) [y](//b.example)":                "<p>x (javascript:alert(1)) y (//b.example)</p>",
 		"[x](https://good.example@evil.example/)":                  "<p>x (https://good.example@evil.example/)</p>",
 		`[x](https://a.example/"onclick="y)`:                       `<p><a href="https://a.example/&#34;onclick=&#34;y">x</a></p>`,
