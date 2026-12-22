@@ -57,6 +57,8 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | サインイン済みの `gh`・`bkt`・`glab`・`tea` をセッションで使う | メンバー | どのセッションでも | [GitHub の CLI を使う](../user/integrations/github-cli.ja.md)、[Bitbucket の CLI を使う](../user/integrations/bitbucket-cli.ja.md)、[GitLab と Gitea の CLI を使う](../user/integrations/gitlab-gitea-cli.ja.md)。サインイン済みの CLI の一覧は [コマンド](cli/README.ja.md#cli-の認証) |
 | サインイン済みの `jira` をセッションで使う | メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md) |
 | サインイン済みの `confluence`（Jira の接続）をセッションで使う | メンバー | どのセッションでも | [Confluence を使う](../user/integrations/confluence.ja.md) |
+| Microsoft Teams のチャネルのスレッドを読み、確認のうえで投稿・返信する | メンバー | 設定 → チャット連携、そのあとどのセッションでも | [Microsoft Teams を使う](../user/integrations/teams.ja.md) |
+| スケジュールが Teams のチャネルまたはスレッド 1 つに、確認なしで投稿することを許可する（Claude Code のターミナル（CLI）） | メンバー | スケジュール → 詳細・編集 | [Microsoft Teams を使う](../user/integrations/teams.ja.md#スケジュールに自動で投稿させる) |
 | Jira コメントの編集と削除（`jira issue comment edit` / `delete`）| メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md#エージェントに頼む) |
 | Jira 課題へのファイル添付、添付ファイルの一覧表示、ダウンロード、削除（`jira issue attachment`）| メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md#エージェントに頼む) |
 | Subversion の作業コピー（更新、ログ表示、ローカル変更の表示） | メンバー | リポジトリ → SVN の行 | [Subversion のリポジトリを使う](../user/code/svn.ja.md) |

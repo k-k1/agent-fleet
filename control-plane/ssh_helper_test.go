@@ -1217,7 +1217,8 @@ func TestSSHDevicesAreA404BehindTheAuthGateWhileNotServed(t *testing.T) {
 	mux := http.NewServeMux()
 	registerSSHDeviceRoutes(mux, cfg, time.Now, "")
 	chain := cfg.authGate(cfg.mgr.sshSigninGate(browserWriteGate(mux))) // the order main.go builds
-	for _, c := range []struct{ method, target string }{{http.MethodGet, sshDevicesPath}, {http.MethodDelete, sshDevicesPath + "/dv-1"}} {
+	for _, c := range []struct{ method, target string }{{http.MethodGet, sshDevicesPath}, {http.MethodDelete, sshDevicesPath + "/dv-1"},
+		{http.MethodGet, sshWorkspacePath}, {http.MethodPost, sshWorkspaceHoldPath}, {http.MethodDelete, sshWorkspaceHoldPath}, {http.MethodPost, sshWorkspaceHostKeyPath}} {
 		for _, hdr := range []map[string]string{{"Accept": "text/html"}, {}, {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}} {
 			req := httptest.NewRequest(c.method, testBase+c.target, nil)
 			for k, v := range hdr {

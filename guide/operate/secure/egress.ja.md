@@ -53,6 +53,7 @@ source_of_truth: "Console の 管理 >「通信」、Control Plane の egress �
 | このデプロイメントの Control Plane | 公開 URL と、設定していれば内部 URL のホスト。「**組み込み**」として出て、取り消せません。ワークスペースは egress の経路を通って Control Plane に届くためです。 |
 
 - `www.googleapis.com` もデフォルトに入っていません。Cloud Storage のアップロード API も提供しており、`storage.googleapis.com` と同じ危険があるためです。Antigravity のログインを使うワークスペースがあるときに足してください。
+- `graph.microsoft.com` はデフォルトに入っていません。ファイルのアップロードも受け付けるホストだからです。テナントが Microsoft Teams を使うときに足してください。サインインは Control Plane が処理するため、ワークスペースに `login.microsoftonline.com` は不要です。
 - Cursor はログインの宛先を `accounts.spacexsi.com` に移しています。このホストはまだデフォルトに入っていません。入るまでは、enforce で Cursor を使うワークスペースがあるときに足してください。
 - Antigravity の付随通信（`www.gstatic.com`、`lh3.googleusercontent.com`、`play.googleapis.com`、`antigravity-unleash.goog`: 画像、アバター、テレメトリ、機能フラグ）は意図して外してあります。enforce で Antigravity が動かないときは、Egress の記録に出たホストを足してください。
 - 実測で通信を確認したのは一覧で measured と付けたホストだけです。残りはベンダーのドキュメント由来で、enforce ではまだ動かしていません。

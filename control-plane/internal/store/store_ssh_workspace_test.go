@@ -81,10 +81,10 @@ func TestSSHHostKeyIsHeldWhenItChanges(t *testing.T) {
 			t.Errorf("%s: repeating the pending key moved the record: %+v", name, got)
 		}
 		// Approval has to name the key that is pending.
-		if ok, err := st.ApproveSSHHostKey(ctx, w.ID, "key-C", 60); err != nil || ok {
+		if ok, err := st.ApproveSSHHostKey(ctx, w.ID, "key-C", 60, sshAudit(w.TenantID)); err != nil || ok {
 			t.Errorf("%s: approved a key that is not pending: %v %v", name, ok, err)
 		}
-		if ok, err := st.ApproveSSHHostKey(ctx, w.ID, "key-B", 60); err != nil || !ok {
+		if ok, err := st.ApproveSSHHostKey(ctx, w.ID, "key-B", 60, sshAudit(w.TenantID)); err != nil || !ok {
 			t.Fatalf("%s: the rotation: %v %v", name, ok, err)
 		}
 		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.HostKey != "key-B" || got.PendingHostKey != "" {

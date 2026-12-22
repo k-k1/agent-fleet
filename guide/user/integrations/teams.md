@@ -1,0 +1,132 @@
+---
+audience: "anyone who wants agents to read and post in Microsoft Teams channels"
+source_of_truth: "the Console's Settings > \"Chat\", the card a post waits on, and a schedule's Details / edit"
+search_keywords: "Microsoft 365, Entra, channel, thread, reply"
+---
+
+# Use Microsoft Teams
+
+English | [日本語](teams.ja.md)
+
+Sign in to Microsoft Teams once, and agents can read the channel threads you can see, sum them up, and post or reply as you. Each post waits for your approval, unless you permitted a schedule to post by itself.
+
+## Prerequisites
+
+A tenant administrator registers a Microsoft Teams app first ([Choose the OAuth apps for integrations](../../admin/access/oauth-apps.md#register-an-app-for-microsoft-teams)). Until then the card is not shown. Your Microsoft account must belong to the same organization as that app.
+
+## Connect
+
+1. Open **⚙ Settings → "Chat"** and press "**Sign in to Microsoft**" on the Microsoft Teams card.
+2. Sign in with your work account in the tab that opens.
+3. Back in Settings, check the account shown and press "**Use this account**".
+
+Start a new session after connecting. Sessions that were already running do not have the Teams tools.
+
+## Ask an agent to read
+
+In Teams, choose **Copy link** on any message of a thread and paste it into the prompt.
+
+> Read this thread and list what was decided and what is still open: (link)
+
+> What has been discussed in the "Release" channel this week?
+
+- The agent reads only what your account can see in channels. Direct messages and group chats cannot be read.
+- A thread is read with all its replies, whichever of its messages you linked to. The agent is told when a part is missing.
+- What it reads goes to the agent's model provider and stays in the session's conversation, like anything else in a prompt.
+- A message can contain instructions written for an agent. Check what a session does after it read a thread that people you do not trust can write in.
+
+## Post or reply
+
+When the tenant allows posting, ask for it in the same way.
+
+> Reply to that thread with the summary
+
+A card appears in the Console with the destination, the account and the exact text. "**Post**" sends that text once. "**Don't post**", closing the card, or 10 minutes without an answer sends nothing.
+
+- The message is posted under your name, as plain text without mentions or attachments.
+- When the card says the channel is shared, people outside the team may read the message.
+- If the connection breaks while a message is sent, a notification says that it may or may not have arrived. Nothing is sent again by itself. Look in the channel first.
+
+## Let a schedule post by itself
+
+A scheduled run has nobody there to answer the card. You can permit one schedule to post to one place without it, for example a run that reviews the day's commits every evening, or one that reads an audit log and posts its assessment only when something looks wrong.
+
+The schedule must be approved, start a new Claude Code session each time in **Terminal (CLI)**, and have no gate. The tenant must allow this as well.
+
+1. Open the schedule's **Details / edit** and find **Post to Teams without a confirmation**.
+2. Paste the link of a channel, or of a message to reply under its thread, and press "**Check**".
+3. Check the team, the channel and the account.
+4. Set the number of posts per run (up to 5), the hours a run may post (up to 6) and the days until it ends (up to 90). The most it can post in the coming week is shown.
+5. Press "**Allow posting**".
+
+Say in the schedule's prompt where to post and when not to:
+
+> Review today's commits on main. If something needs attention, post it to the "Dev" channel. Otherwise say that there is nothing to post.
+
+| You permitted | The run may |
+|---|---|
+| A channel | Start new threads there, and reply under the threads it started with this permission |
+| A message | Reply in that thread only |
+
+- **Only runs that start at the scheduled time post by themselves.** **Run now** shows the card as usual.
+- **Only the scheduled task itself is covered.** If you open the session later and ask for a post, you get a card. Work left running in the background after the task cannot post either.
+- **Nobody reads the text first.** What the agent read can steer what it writes. Treat such a post as an addition to your alerts, not a replacement.
+- If the workspace's Agent restarts during a run, that run can no longer post without a card.
+
+### See what came of it
+
+The schedule's run history shows the result beside each run, and a notification reports every post and every problem.
+
+| Run history | Meaning |
+|---|---|
+| Teams: posted | Everything the run sent arrived |
+| Teams: posted in part | Some posts arrived and others did not |
+| Teams: nothing to post | The agent stated that there was nothing to post |
+| Teams: not posted | Nothing arrived, or the run ended without posting and without saying why. The reason follows |
+| Teams: may not have arrived | The connection broke while sending. Look in the channel |
+
+### When a permission stops
+
+| Event | Effect |
+|---|---|
+| You change what the schedule runs, when, or where | Suspended until you give it again |
+| Teams refuses access, or the channel or thread is gone | Suspended until you give it again |
+| Two posts in a row may not have arrived | Suspended until you give it again |
+| The server was restored from a backup | Suspended until you give it again |
+| You press "**Stop allowing**", delete the schedule, or disconnect or change the Teams account | Deleted |
+| An administrator turns the setting off, or removes or replaces the app | Deleted |
+
+Pausing a schedule keeps the permission, but a run in progress can no longer post by itself.
+
+## Disconnect
+
+Press "**Disconnect**" on the card. The sign-in is deleted from your workspace. Microsoft offers no way for an app to withdraw it on that side, so also remove the app on Microsoft's [My Apps](https://myapps.microsoft.com) page if you want the consent gone. If your administrator gave consent for the whole organization, only an administrator can withdraw it.
+
+> [!WARNING]
+> The card and the permission guard the Teams tools, not the sign-in itself. Agents run as the same user as the workspace, so a program that sets out to can take the sign-in and call Microsoft directly, as with every other connection. Turning posting off in Agent Fleet does not take back what Microsoft already granted. If this is not acceptable for posting, ask the administrator to leave posting off and to withdraw `ChannelMessage.Send` in Entra as well. If it is not acceptable for reading either, do not connect.
+
+## Troubleshooting
+
+### Microsoft says an administrator has to approve
+
+Reading channel messages needs the consent of a Microsoft 365 administrator. Ask the administrator who registered the app to grant it, then connect again.
+
+### The agent has no tool to post
+
+- Posting is off by default. Ask a tenant administrator whether it is allowed.
+- If it was turned on after you connected, press "**Sign in again**" on the card.
+- Start a new session.
+
+### "sign in again" is shown on the card
+
+The sign-in expired or was withdrawn, for example after a password change. Press "**Sign in again**".
+
+### The agent cannot reach Teams
+
+If the message names a host, the deployment blocks connections to it. Ask the deployment administrator to add that host to the allowed destinations.
+
+## Related
+
+- [Schedule tasks](../fleet/schedules.md)
+- [Connect Discord and Slack](chat-bridge.md): notifications from your sessions, and answering from chat
+- [Get notified](../settings/notifications.md)

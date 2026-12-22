@@ -21,6 +21,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshhold"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -75,6 +76,9 @@ type sshStreamRegistry struct {
 type sshStreamEntry struct {
 	device, membership, workspace, tenant string
 	cancel                                context.CancelCauseFunc
+	// hold is the stream's hold on idle stop, so a renewal or release this replica handles reaches
+	// it at once. nil in an entry that holds nothing.
+	hold *sshhold.Hold
 }
 
 // addIfRoom files the stream unless its device already has max. The count and the filing are one
@@ -145,6 +149,23 @@ func (r *sshStreamRegistry) closeTenant(id string) int {
 
 func (r *sshStreamRegistry) closeWorkspace(id string) int {
 	return r.closeWhere(func(e sshStreamEntry) bool { return e.workspace == id }, nil)
+}
+
+// followWorkspace gives this replica's streams of a Workspace the lease a member just moved. Other
+// replicas' streams read it at their next re-check.
+func (r *sshStreamRegistry) followWorkspace(id string, end time.Time) {
+	r.mu.Lock()
+	var holds []*sshhold.Hold
+	for _, e := range r.m {
+		if e.workspace == id && e.hold != nil {
+			holds = append(holds, e.hold)
+		}
+	}
+	r.mu.Unlock()
+	now := time.Now()
+	for _, h := range holds {
+		h.Follow(end, now)
+	}
 }
 
 type sshRelayAPI struct {
@@ -284,7 +305,9 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	defer untrackMember()
 	sctx, cancel := context.WithCancelCause(mctx)
 	defer cancel(nil)
-	if !m.sshStreams.addIfRoom(streamID, sshStreamEntry{device: dev.ID, membership: dev.MembershipID, workspace: ws.ID, tenant: dev.TenantID, cancel: cancel}, sshStreamsPerDevice) {
+	hold := a.newSSHHold(sctx, ws.ID)
+	defer hold.Close()
+	if !m.sshStreams.addIfRoom(streamID, sshStreamEntry{device: dev.ID, membership: dev.MembershipID, workspace: ws.ID, tenant: dev.TenantID, cancel: cancel, hold: hold}, sshStreamsPerDevice) {
 		a.refuse(w, http.StatusTooManyRequests, "too_many_streams")
 		return
 	}
@@ -389,14 +412,14 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	stopWatch := context.AfterFunc(hctx, func() { _ = down.Close() })
 	defer stopWatch()
 
-	// The hold on idle stop: bounded by the incarnation's lease, which keepalives do not move. A
+	// The hold on idle stop: bounded by the incarnation's lease, which keepalives do not move and
+	// only the member does (the re-check brings a renewal or a release to an open stream). A
 	// lease that has run out holds nothing, and registers no presence at all: a client that
 	// reconnects after it would otherwise restart the ordinary idle clock each time. The lease's
 	// end is an absolute instant, and what is left of it is worked out once the registration has
 	// returned, since the write can take as long as the database likes. The presence itself is
 	// bounded by the same instant, so a write or a release that is stuck past it holds nothing.
-	var releaseOnce sync.Once
-	release := func() {}
+	var registered func()
 	leaseEnd := time.Unix(adm.LeaseUntil, 0)
 	if time.Until(leaseEnd) > 0 {
 		// The registration waits on a lock that no context reaches, so it runs beside the handler:
@@ -411,14 +434,13 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 			h, err := m.trackWorkspaceConnectionUntil(hctx, ws.ID, leaseEnd)
 			got <- held{h, err}
 		}()
-		var hold func()
 		select {
 		case res := <-got:
 			if res.err != nil {
 				writeAPIErr(w, workspaceActivityAPIError(res.err))
 				return
 			}
-			hold = res.hold
+			registered = res.hold
 		case <-hctx.Done():
 			go func() {
 				if res := <-got; res.hold != nil {
@@ -428,15 +450,8 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 			a.refuse(w, http.StatusServiceUnavailable, "workspace_unavailable")
 			return
 		}
-		release = func() { releaseOnce.Do(hold) }
-		defer release()
-		if d := time.Until(leaseEnd); d > 0 {
-			t := time.AfterFunc(d, release)
-			defer t.Stop()
-		} else {
-			release()
-		}
 	}
+	hold.Start(registered, leaseEnd, admitted, func() { a.noteSSHHold(sctx, ws.ID, adm.Workspace.Incarnation) })
 	if sctx.Err() != nil || !time.Now().Before(expiry) {
 		// A stop or revocation came meanwhile, or the hand-off ran past the deadline.
 		if errors.Is(context.Cause(sctx), store.ErrSSHDeviceRevoked) {
@@ -466,13 +481,30 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		defer close(opened)
 		a.audit(ctx, dev.TenantID, dev.IdentityID, "ssh.stream.open", dev.ID, "workspace "+ws.ID+" from "+addrOf(ip, r))
 	}()
-	reason := a.carry(sctx, cancel, up, down, dev.ID, adm.Workspace.Incarnation, ip, admitted)
+	reason := a.carry(sctx, cancel, up, down, dev.ID, adm.Workspace.Incarnation, ip, admitted, hold)
 	// What the stream held goes before anything that can wait on the database.
 	m.sshStreams.remove(streamID)
-	release()
+	hold.Close()
 	<-opened
 	a.audit(ctx, dev.TenantID, dev.IdentityID, "ssh.stream.close", dev.ID,
 		fmt.Sprintf("workspace %s after %s: %s", ws.ID, time.Since(admitted).Round(time.Second), reason))
+}
+
+// newSSHHold is the hold of a stream admitted to a Workspace's incarnation. ctx is the stream's.
+func (a *sshRelayAPI) newSSHHold(ctx context.Context, workspaceID string) *sshhold.Hold {
+	return sshhold.New(func(end time.Time) (func(), error) {
+		return a.mgr.trackWorkspaceConnectionUntil(ctx, workspaceID, end)
+	})
+}
+
+// noteSSHHold is the hold's note: good for as long as a stream may go without a re-check, so the
+// record of a stream that ended lapses within that time.
+func (a *sshRelayAPI) noteSSHHold(ctx context.Context, workspaceID, incarnation string) {
+	nctx, cancel := context.WithTimeout(ctx, sshReauthTimeout)
+	defer cancel()
+	if err := a.mgr.store.NoteSSHHold(nctx, workspaceID, incarnation, a.now().Add(a.deadline).Unix()); err != nil && ctx.Err() == nil {
+		sshLogAsync("ssh relay: note the hold (ws=%s): %v", workspaceID, err)
+	}
 }
 
 // sshStreamHeaderName is the Agent's header for the Control Plane's signature on a stream.
@@ -486,8 +518,9 @@ func addrOf(ip clientIPInfo, r *http.Request) string {
 }
 
 // carry moves the bytes both ways until one end or the re-check ends the stream, and says why.
-// admitted is the monotonic start of admission: the re-check's first deadline runs from it.
-func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelCauseFunc, up, down *websocket.Conn, deviceID, incarnation string, ip clientIPInfo, admitted time.Time) string {
+// admitted is the monotonic start of admission: the re-check's first deadline runs from it. Each
+// re-check that lets the stream go on also brings hold to the lease as it stands.
+func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelCauseFunc, up, down *websocket.Conn, deviceID, incarnation string, ip clientIPInfo, admitted time.Time, hold *sshhold.Hold) string {
 	defer up.Close()
 	defer func() {
 		_ = down.Close()
@@ -567,6 +600,7 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelCauseFunc,
 	// dropped, whichever of the timer and the result the scheduler picks first.
 	go func() {
 		type look struct {
+			lease int64
 			err   error
 			began time.Time
 		}
@@ -592,8 +626,8 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelCauseFunc,
 				go func(began time.Time) {
 					rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), sshReauthTimeout)
 					defer rcancel()
-					err := a.mgr.store.ReauthorizeSSHStream(rctx, deviceID, incarnation, a.now().Unix(), ruleCheck("", ip))
-					looks <- look{err, began}
+					lease, err := a.mgr.store.ReauthorizeSSHStream(rctx, deviceID, incarnation, a.now().Unix(), ruleCheck("", ip))
+					looks <- look{lease, err, began}
 				}(time.Now())
 			case l := <-looks:
 				inflight = false
@@ -611,6 +645,7 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelCauseFunc,
 					}
 					expiry = l.began.Add(a.deadline)
 					dl.Reset(time.Until(expiry))
+					hold.Follow(time.Unix(l.lease, 0), l.began)
 				case errors.Is(l.err, store.ErrSSHDeviceRevoked):
 					cancel(store.ErrSSHDeviceRevoked)
 					return

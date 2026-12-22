@@ -127,6 +127,7 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | [Bitbucket の CLI を使う](integrations/bitbucket-cli.ja.md) | エージェントに、`bkt` で Bitbucket のプルリクエストを作ったり、パイプラインを見たりしてもらう |
 | [GitLab と Gitea の CLI を使う](integrations/gitlab-gitea-cli.ja.md) | エージェントに、`glab` と `tea` で GitLab のマージリクエストや Gitea / Forgejo のプルリクエストを扱ってもらう |
 | [Discord・Slack とつなぐ](integrations/chat-bridge.ja.md) | セッションの通知を Discord や Slack で受け、返信やボタンで答える |
+| [Microsoft Teams を使う](integrations/teams.ja.md) | エージェントに、チャネルのスレッドを読んだり、投稿や返信をしたりしてもらう。定時実行からも投稿できる |
 | [監視ツールとつなぐ](integrations/ops-monitoring.ja.md) | PagerDuty・Grafana・CloudWatch・Zabbix・AWS を見ながら、アシスタントにインシデントの整理を手伝ってもらう |
 
 ## 画像

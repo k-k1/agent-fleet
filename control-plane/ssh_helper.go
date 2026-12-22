@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/netip"
@@ -571,6 +572,10 @@ func (d *sshDevicesAPI) mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+sshDevicesPath, d.gate(a.withMembership(d.list)))
 	mux.HandleFunc("DELETE "+sshDevicesPath+"/{id}", d.gate(a.withMembership(d.revoke)))
 	mux.HandleFunc("GET "+sshHelperInstallPath, d.gate(a.withMembership(d.install)))
+	mux.HandleFunc("GET "+sshWorkspacePath, d.gate(a.withMembership(d.workspace)))
+	mux.HandleFunc("POST "+sshWorkspaceHoldPath, d.gate(a.withMembership(d.renewHold)))
+	mux.HandleFunc("DELETE "+sshWorkspaceHoldPath, d.gate(a.withMembership(d.releaseHold)))
+	mux.HandleFunc("POST "+sshWorkspaceHostKeyPath, d.gate(a.withMembership(d.approveHostKey)))
 }
 
 // sshHelperInstallWire is what the Console needs to write the install command: the channel URL
@@ -645,6 +650,204 @@ func (d *sshDevicesAPI) revoke(w http.ResponseWriter, r *http.Request, ident sto
 	}
 	d.mgr.sshStreams.closeDevice(id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- the Console's view of the Workspace ------------------------------------------------
+//
+// The member's own Workspace as SSH sees it (ADR 0152, "Idle stop" and "Host key"): whether external
+// access holds it awake and until when, and a host key that changed and waits for approval, with the
+// three actions only a member takes: renew the hold, release it, and approve the changed key. The
+// gate, the session and the membership scope are the device list's, and nothing here creates or
+// starts a Workspace.
+
+const (
+	sshWorkspacePath        = "/api/ssh/workspace"
+	sshWorkspaceHoldPath    = sshWorkspacePath + "/hold"
+	sshWorkspaceHostKeyPath = sshWorkspacePath + "/host-key"
+
+	sshApproveMaxBody = 1 << 10
+)
+
+// The states of sshWorkspaceKeyWire.
+const (
+	sshKeyNone    = "none"    // no key has been recorded: the Workspace has not started since SSH is served
+	sshKeyTrusted = "trusted" // the recorded key is the one the Workspace presents
+	sshKeyHeld    = "held"    // the Workspace presents another key: connections are refused until it is approved
+)
+
+// sshWorkspaceHoldWire is the hold on idle stop. Times are Unix seconds.
+type sshWorkspaceHoldWire struct {
+	// Active: an open connection is holding the Workspace awake. It can stay true for up to a
+	// minute after the last connection closed.
+	Active bool `json:"active"`
+	// Until is when connections stop (or stopped) holding it; 0 when none has been opened since the
+	// Workspace started.
+	Until int64 `json:"until"`
+	// Renewable: POST moves Until to MaxSeconds from now.
+	Renewable  bool  `json:"renewable"`
+	MaxSeconds int64 `json:"max_seconds"`
+}
+
+// sshWorkspaceKeyWire is the host key's state, by OpenSSH fingerprints and never the key lines.
+type sshWorkspaceKeyWire struct {
+	State              string `json:"state"`
+	Fingerprint        string `json:"fingerprint"`
+	PendingFingerprint string `json:"pending_fingerprint"`
+	ChangedAt          int64  `json:"changed_at"`
+	// Checked is false while a start's key has not been compared with the recorded one yet: the
+	// state is then the previous start's.
+	Checked bool `json:"checked"`
+}
+
+type sshWorkspaceWire struct {
+	// Open: the Workspace admits SSH connections, which it does from a start until it is stopped.
+	Open    bool                 `json:"open"`
+	Hold    sshWorkspaceHoldWire `json:"hold"`
+	HostKey sshWorkspaceKeyWire  `json:"host_key"`
+}
+
+// sshApproveHostKeyWire is the body of the approval: the fingerprint the member was shown.
+type sshApproveHostKeyWire struct {
+	Fingerprint string `json:"fingerprint"`
+}
+
+func sshFingerprintOf(key string) string {
+	_, _, fp, _ := parseSSHEd25519(key)
+	return fp
+}
+
+func sshWorkspaceWireOf(row store.SSHWorkspace, now time.Time) sshWorkspaceWire {
+	at := now.Unix()
+	open := row.Incarnation != ""
+	out := sshWorkspaceWire{
+		Open: open,
+		Hold: sshWorkspaceHoldWire{
+			Active: open && row.LeaseUntil > at && row.HoldSeenUntil > at,
+			Until:  row.LeaseUntil, Renewable: open && row.LeaseUntil > 0,
+			MaxSeconds: int64(sshLeaseDefault / time.Second),
+		},
+		HostKey: sshWorkspaceKeyWire{State: sshKeyNone, Checked: !open || row.HostKeyVerified},
+	}
+	if row.HostKey != "" {
+		out.HostKey.State = sshKeyTrusted
+		out.HostKey.Fingerprint = sshFingerprintOf(row.HostKey)
+		out.HostKey.ChangedAt = row.HostKeyChangedAt
+	}
+	if row.PendingHostKey != "" {
+		out.HostKey.State = sshKeyHeld
+		out.HostKey.PendingFingerprint = sshFingerprintOf(row.PendingHostKey)
+	}
+	return out
+}
+
+// sshRow reads the member's Workspace row. A member with no Workspace, or one that never started
+// with SSH served, has the zero row. ok is false once an error has been answered.
+func (d *sshDevicesAPI) sshRow(w http.ResponseWriter, r *http.Request, mv store.MembershipView) (row store.SSHWorkspace, ok bool) {
+	ws, found, err := d.mgr.store.GetWorkspaceByMembership(r.Context(), mv.MembershipID)
+	if err == nil && found {
+		row, _, err = d.mgr.store.GetSSHWorkspace(r.Context(), ws.ID)
+	}
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return store.SSHWorkspace{}, false
+	}
+	return row, true
+}
+
+func (d *sshDevicesAPI) workspace(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+	if row, ok := d.sshRow(w, r, mv); ok {
+		writeJSON(w, http.StatusOK, sshWorkspaceWireOf(row, d.now()))
+	}
+}
+
+func (d *sshDevicesAPI) auditOf(ident store.Identity, mv store.MembershipView, action, workspaceID, detail string) store.AuditLog {
+	return store.AuditLog{ID: store.NewID(), TenantID: mv.TenantID, ActorKind: "user", ActorID: ident.ID,
+		Action: action, Target: workspaceID, Detail: detail, At: store.NowTS()}
+}
+
+// renewHold gives the hold its full length again, from now. This replica's open streams follow at
+// once and the others' at their next re-check; a stream that had stopped holding holds again.
+func (d *sshDevicesAPI) renewHold(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+	row, ok := d.sshRow(w, r, mv)
+	if !ok {
+		return
+	}
+	now := d.now()
+	renewed := false
+	if row.WorkspaceID != "" {
+		var err error
+		renewed, err = d.mgr.store.RenewSSHLease(r.Context(), row.WorkspaceID, now.Unix(), int64(sshLeaseDefault/time.Second),
+			d.auditOf(ident, mv, "ssh.hold.renew", row.WorkspaceID, "until "+now.Add(sshLeaseDefault).UTC().Format(time.RFC3339)))
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+	}
+	if !renewed {
+		writeAPIErr(w, &apiError{http.StatusConflict, "ssh_no_hold", "no SSH connection has been opened since the workspace started"})
+		return
+	}
+	d.mgr.sshStreams.followWorkspace(row.WorkspaceID, now.Add(sshLeaseDefault))
+	d.workspace(w, r, ident, mv)
+}
+
+// releaseHold ends the hold now. Open connections stay open and stop counting as use, and later
+// ones do not count either until the member renews. Repeating it, or releasing a hold that ran
+// out, changes nothing and is not an error.
+func (d *sshDevicesAPI) releaseHold(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+	row, ok := d.sshRow(w, r, mv)
+	if !ok {
+		return
+	}
+	if row.WorkspaceID != "" {
+		now := d.now()
+		released, err := d.mgr.store.ReleaseSSHLease(r.Context(), row.WorkspaceID, now.Unix(),
+			d.auditOf(ident, mv, "ssh.hold.release", row.WorkspaceID, ""))
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+		if released {
+			d.mgr.sshStreams.followWorkspace(row.WorkspaceID, now)
+		}
+	}
+	d.workspace(w, r, ident, mv)
+}
+
+// approveHostKey is the explicit rotation: the held key becomes the trusted one. The body names the
+// fingerprint the member was shown, and only that key is approved: one that changed again since
+// the page was drawn is a 409, never approved unseen. Devices keep their own pin until
+// `af-ssh-helper trust` replaces it.
+func (d *sshDevicesAPI) approveHostKey(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+	var body sshApproveHostKeyWire
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, sshApproveMaxBody))
+	if err := dec.Decode(&body); err != nil || body.Fingerprint == "" || !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "the body must name the fingerprint to approve"})
+		return
+	}
+	row, ok := d.sshRow(w, r, mv)
+	if !ok {
+		return
+	}
+	approved := false
+	if row.PendingHostKey != "" && sshFingerprintOf(row.PendingHostKey) == body.Fingerprint {
+		was := sshFingerprintOf(row.HostKey)
+		var err error
+		// Conditional on the very key whose fingerprint matched, so one recorded in between is not
+		// what gets approved.
+		approved, err = d.mgr.store.ApproveSSHHostKey(r.Context(), row.WorkspaceID, row.PendingHostKey, d.now().Unix(),
+			d.auditOf(ident, mv, "ssh.hostkey.approve", row.WorkspaceID, was+" replaced by "+body.Fingerprint))
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+	}
+	if !approved {
+		writeAPIErr(w, &apiError{http.StatusConflict, "ssh_host_key_not_held", "no host key with that fingerprint is waiting for approval"})
+		return
+	}
+	log.Printf("ssh: host key of ws=%s approved by its member", row.WorkspaceID)
+	d.workspace(w, r, ident, mv)
 }
 
 // tenantSlugOf is the slug of the tenant a device is bound to. false: it could not be read, and the
