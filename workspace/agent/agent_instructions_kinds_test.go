@@ -28,53 +28,54 @@ import (
 // agents.InstructionsUnsupported with a reason.
 var noInstructionTargets = []string{"shell", "ssm"}
 
-// legacyInstr is what applyInstructionsLocked, instrState, instrDeliveryOf and the preview
-// carried as per-kind switches before agents.Instructions: one row per supported kind.
-type legacyInstrRow struct {
-	delivery, measure, path string
-	preview                 string // marker block the preview shows; "" = the whole file
-	fleet, skills, user     bool   // which apply steps the kind took part in
+// instructionContractRow records how the settings apply, status, and preview paths
+// expect each agent kind to deliver instructions.
+type instructionContractRow struct {
+	delivery, measure, path     string
+	preview                     string // marker block the preview shows; "" = the whole file
+	fleet, skills, user, memory bool   // which apply steps the kind took part in
 }
 
-func legacyInstr() map[string]legacyInstrRow {
-	oc := legacyInstrRow{delivery: agents.DeliveryCompose, measure: agents.MeasureBlock, path: opencode.AgentsPath(),
-		preview: "user-notes", fleet: true, skills: true, user: true}
-	return map[string]legacyInstrRow{
-		"claude":   {agents.DeliveryFile, agents.MeasureBlock, claude.UserInstructionsPath(), "", false, true, true},
-		"codex":    {agents.DeliveryCompose, agents.MeasureBlock, codex.AgentsPath(), "", true, true, true},
+func instructionContract() map[string]instructionContractRow {
+	oc := instructionContractRow{delivery: agents.DeliveryCompose, measure: agents.MeasureBlock, path: opencode.AgentsPath(),
+		preview: "user-notes", fleet: true, skills: true, user: true, memory: true}
+	return map[string]instructionContractRow{
+		"claude":   {agents.DeliveryFile, agents.MeasureBlock, claude.UserInstructionsPath(), "", false, true, true, true},
+		"codex":    {agents.DeliveryCompose, agents.MeasureBlock, codex.AgentsPath(), "", true, true, true, true},
 		"opencode": oc,
-		"grok":     {agents.DeliveryCompose, agents.MeasureBlock, filepath.Join(homeDir(), ".grok", "AGENTS.md"), "user-notes", true, true, true},
-		"copilot":  {agents.DeliveryFile, agents.MeasureFile, copilot.UserInstructionsPath(), "", true, false, true},
-		"agy":      {agents.DeliveryCompose, agents.MeasureBlock, agy.AgentsPath(), "", true, false, true},
-		"kiro":     {agents.DeliveryFile, agents.MeasureFile, kiro.UserInstructionsPath(), "", true, false, true},
-		"lcpp":     {agents.DeliveryPrompt, agents.MeasurePrompt, "", "", false, false, false},
-		"muse":     {agents.DeliveryCompose, agents.MeasureBlock, muse.AgentsPath(), "", true, true, true},
+		"grok":     {agents.DeliveryCompose, agents.MeasureBlock, filepath.Join(homeDir(), ".grok", "AGENTS.md"), "user-notes", true, true, true, true},
+		"copilot":  {agents.DeliveryFile, agents.MeasureFile, copilot.UserInstructionsPath(), "", true, false, true, true},
+		"agy":      {agents.DeliveryCompose, agents.MeasureBlock, agy.AgentsPath(), "", true, false, true, true},
+		"kiro":     {agents.DeliveryFile, agents.MeasureFile, kiro.UserInstructionsPath(), "", true, false, true, true},
+		"lcpp":     {agents.DeliveryPrompt, agents.MeasurePrompt, "", "", false, false, false, false},
+		"muse":     {agents.DeliveryCompose, agents.MeasureBlock, muse.AgentsPath(), "", true, true, true, true},
+		"pi":       {agents.DeliveryCompose, agents.MeasureBlock, filepath.Join(paths.AgentStateDir(), "pi-instructions", "AGENTS.md"), "user-notes", false, false, true, false},
 	}
 }
 
-func TestInstructionsShapeMatchesLegacySwitches(t *testing.T) {
+func TestInstructionsShapeMatchesSettingsContract(t *testing.T) {
 	instrEnv(t)
-	legacy := legacyInstr()
+	contract := instructionContract()
 	for _, kind := range append(sessionx.RegisteredKinds(), "", "Claude", "CODEX", "kiro-cli", "open-code", "fleet", "unknown") {
-		row, supported := legacy[kind]
+		row, supported := contract[kind]
 		ops, ok := instrOpsOf(kind)
 		if ok != supported {
-			t.Errorf("%q: instrOpsOf = %v, legacy supported = %v", kind, ok, supported)
+			t.Errorf("%q: instrOpsOf = %v, contract supported = %v", kind, ok, supported)
 			continue
 		}
 		if got := instrDeliveryOf(kind); got != row.delivery {
-			t.Errorf("%q: delivery %q, legacy %q", kind, got, row.delivery)
+			t.Errorf("%q: delivery %q, contract %q", kind, got, row.delivery)
 		}
 		if !ok {
 			continue
 		}
 		s := ops.Shape()
 		if s.Delivery != row.delivery || s.Measure != row.measure || s.Path != row.path || s.PreviewBlock != row.preview {
-			t.Errorf("%q: shape %+v, legacy %+v", kind, s, row)
+			t.Errorf("%q: shape %+v, contract %+v", kind, s, row)
 		}
 		if (ops.Fleet != nil) != row.fleet || (ops.SkillsDir != nil) != row.skills ||
-			(ops.User != nil) != row.user || (ops.Memory != nil) != row.user {
-			t.Errorf("%q: apply steps fleet=%v skills=%v user=%v memory=%v, legacy %+v", kind,
+			(ops.User != nil) != row.user || (ops.Memory != nil) != row.memory {
+			t.Errorf("%q: apply steps fleet=%v skills=%v user=%v memory=%v, contract %+v", kind,
 				ops.Fleet != nil, ops.SkillsDir != nil, ops.User != nil, ops.Memory != nil, row)
 		}
 	}

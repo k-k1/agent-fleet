@@ -137,8 +137,6 @@ func (a agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 func (agentImpl) UsageMeasured() string { return usagex.MeasuredExact }
 func (agentImpl) NoHeadlessChat()       {}
 
-func (agentImpl) InstructionsUnsupported() string { return "not_wired" }
-
 func (agentImpl) MigratesPositionalUsage() {}
 
 // MoveTarget refuses a handoff while the Managed runtime disables file tools.

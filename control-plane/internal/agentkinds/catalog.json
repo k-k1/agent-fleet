@@ -146,15 +146,14 @@
       "managedOnly": true,
       "managedDefault": true,
       "mcpClient": "no",
-      "instructions": "no",
+      "instructions": "yes",
       "caps": {
         "canFork": false,
         "canForkAt": false,
         "canTranscript": true,
         "usesLabel": false,
         "permissionChoice": false
-      },
-      "instructionsReason": "not_wired"
+      }
     },
     {
       "kind": "shell",

@@ -17,6 +17,7 @@ import (
 )
 
 const approvalPreviewEnv = "AF_PI_APPROVALS_PREVIEW"
+const approvalReadyCommand = "af-approval-ready"
 
 //go:embed approval.ts
 var approvalExtension []byte
@@ -25,21 +26,6 @@ func approvalPreviewEnabled() bool { return os.Getenv(approvalPreviewEnv) == "1"
 
 func (d driver) LiveInteractionHandle(m session.Meta) (agents.ThreadHandle, bool) {
 	return d.LiveHandle(m)
-}
-
-func (c *piRuntime) checkApprovalExtension(ctx context.Context) error {
-	var reply struct {
-		Commands []struct{ Name, Source string }
-	}
-	if err := c.rpc.call(ctx, rpcCommand{Type: "get_commands"}, &reply); err != nil {
-		return err
-	}
-	for _, command := range reply.Commands {
-		if command.Name == "af-approval-ready" && command.Source == "extension" {
-			return nil
-		}
-	}
-	return errors.New("Pi's tool approval extension did not load")
 }
 
 type extensionUIRequest struct {

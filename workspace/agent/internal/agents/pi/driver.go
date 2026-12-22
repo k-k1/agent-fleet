@@ -108,6 +108,7 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 	config := runtimeConfig{
 		Name: m.Name, Dir: m.CWD(), Bin: bin, SessionDir: store.dir, AgentDir: store.dir,
 		Model: m.Model, NoTools: !previewTools, ApproveTools: previewTools, FleetMCP: mcpPreviewEnabled(), Env: os.Environ(),
+		ManagedInstructions: true,
 	}
 	var ref *agents.RouteRefusal
 	authFile := ""
