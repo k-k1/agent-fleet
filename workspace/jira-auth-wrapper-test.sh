@@ -97,6 +97,26 @@ fi
 exit "${STUB_JIRA_EXIT:-0}"
 STUB
 chmod +x "$T/bin/"*
+# The small limits below (0.5 or 2 s) exist to cut a stub that hangs. A jira-cred or jira stub that
+# is going to answer gets 30 s instead, or a loaded host cuts a good answer and fails the case.
+# The wrapper still sees the small value: only the `timeout` it starts is stretched. No function is
+# defined for other limits: a function changes what bash reports when a probe under it is killed.
+cat >"$T/unhurried.sh" <<'STUB'
+case "${AF_JIRA_TIMEOUT-}" in
+  0.5 | 2)
+    timeout() { # timeout -k GRACE LIMIT CMD ARGS...
+      local n
+      case "${3-}:${4##*/}:${5-}" in
+        "$AF_JIRA_TIMEOUT":workspace-agent:jira-cred)
+          [ -f "$STUB_DIR/agent.hang" ] || set -- "$1" "$2" 30 "${@:4}" ;;
+        "$AF_JIRA_TIMEOUT":jira-real:*)
+          n=$(($(cat "$STUB_DIR/jira.count" 2>/dev/null || echo 0) + 1))
+          [ -f "$STUB_DIR/plan.$n.hang" ] || [ -f "$STUB_DIR/plan.$n.deaf" ] || set -- "$1" "$2" 30 "${@:4}" ;;
+      esac
+      exec timeout "$@"
+    } ;;
+esac
+STUB
 
 fails=0
 RUN_PRE=()
@@ -112,7 +132,7 @@ run() {
     "$T/desc.argv" "$T/desc.stdin" "$T/comment.argv" "$T/comment.stdin" "$T/comment.parent" \
     "$T/attach.argv" "$T/attach.stdin" "$T/attach.parent"
   "${RUN_PRE[@]}" env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" \
-    TMPDIR="$T/tmp" AF_JIRA_RETRY_WAIT=0 "${envs[@]}" bash "$WRAPPER" "$@" >"$T/out" 2>"$T/err" <"${RUN_IN:-/dev/null}"
+    TMPDIR="$T/tmp" AF_JIRA_RETRY_WAIT=0 BASH_ENV="$T/unhurried.sh" "${envs[@]}" bash "$WRAPPER" "$@" >"$T/out" 2>"$T/err" <"${RUN_IN:-/dev/null}"
   rc=$?
 }
 seen() { sed -n "s/^$1=//p" "$T/jira.seen"; }
@@ -1305,16 +1325,17 @@ RUN_PRE=() RUN_IN=
 [ "$rc" = 0 ] && [ ! -s "$T/stdin.seen" ] || fail "stdin: a character device was passed on (rc=$rc, $(wc -c <"$T/stdin.seen") bytes)"
 
 # 19. jira-cli has no request timeout. A run with no terminal is bounded: 120 s for a write, 45 s
-#     per attempt for a read, AF_JIRA_TIMEOUT overriding both (0 = off). Small values here.
+#     per attempt for a read, AF_JIRA_TIMEOUT overriding both (0 = off). Small values here: 0.5 s,
+#     and 2 s where the hanging stub has to record itself (or ignore TERM) before it is cut.
 errl() { grep -v '^jira: this config has no issue types' "$T/err"; } # the config-less create hint is not under test
 # A write is never re-run: 124, one line on stderr, the issue/comment may exist.
 for cmdline in "issue create -s x -b y" "issue edit K-1 -s x" "issue move K-1 Done"; do
   reset; oauth
   echo 60 >"$T/plan.1.hang"
   # shellcheck disable=SC2086
-  run AF_JIRA_TIMEOUT=0.5 -- $cmdline
+  run AF_JIRA_TIMEOUT=2 -- $cmdline
   [ "$rc" = 124 ] && [ "$(count)" = 1 ] || fail "write timeout [$cmdline]: rc=$rc attempts=$(count), want 124 and 1"
-  errl | grep -q '^jira: jira did not answer within 0.5 s; the .* - check Jira before running it again$' || fail "write timeout [$cmdline]: stderr '$(cat "$T/err")'"
+  errl | grep -q '^jira: jira did not answer within 2 s; the .* - check Jira before running it again$' || fail "write timeout [$cmdline]: stderr '$(cat "$T/err")'"
   [ "$(errl | wc -l)" = 1 ] || fail "write timeout [$cmdline]: more than one line on stderr"
   [ "$(cat "$T/jira.parent")" = timeout ] || fail "write [$cmdline]: not run under timeout"
   kill -0 "$(cat "$T/jira.pid")" 2>/dev/null && fail "write timeout [$cmdline]: jira left running"
@@ -1325,14 +1346,14 @@ run AF_JIRA_TIMEOUT=0.5 -- issue create -s x
 grep -q 'the issue may have been created' "$T/err" || fail "write timeout: create wording '$(cat "$T/err")'"
 # comment add is the helper's call, bounded the same way.
 reset; oauth; touch "$T/comment.hang"
-run AF_JIRA_TIMEOUT=0.5 -- issue comment add K-1 hi
+run AF_JIRA_TIMEOUT=2 -- issue comment add K-1 hi
 [ "$rc" = 124 ] && [ "$(cat "$T/comment.parent")" = timeout ] || fail "write timeout [comment add]: rc=$rc parent=$(cat "$T/comment.parent" 2>/dev/null)"
-[ "$(cat "$T/err")" = "jira: jira did not answer within 0.5 s; the comment may have been added - check Jira before running it again" ] || fail "write timeout: comment wording '$(cat "$T/err")'"
+[ "$(cat "$T/err")" = "jira: jira did not answer within 2 s; the comment may have been added - check Jira before running it again" ] || fail "write timeout: comment wording '$(cat "$T/err")'"
 rm -f "$T/comment.hang"
 # A jira that ignores TERM is killed after the grace period, and still reported as a timeout.
 reset; oauth; echo 60 >"$T/plan.1.deaf"
-run AF_JIRA_TIMEOUT=0.5 AF_JIRA_KILL_GRACE=1 -- issue create -s x
-[ "$rc" = 124 ] && grep -q 'did not answer within 0.5 s' "$T/err" || fail "write kill grace: rc=$rc err='$(cat "$T/err")'"
+run AF_JIRA_TIMEOUT=2 AF_JIRA_KILL_GRACE=1 -- issue create -s x
+[ "$rc" = 124 ] && grep -q 'did not answer within 2 s' "$T/err" || fail "write kill grace: rc=$rc err='$(cat "$T/err")'"
 # A write that answers in time passes its output and status through untouched.
 reset; oauth
 plan 1 3 "partial
@@ -1480,7 +1501,7 @@ for cmdline in "issue list" "issue view K-1" "me"; do
   plan 2 0 "GOOD
 " ""
   # shellcheck disable=SC2086
-  run AF_JIRA_TIMEOUT=0.5 -- $cmdline
+  run AF_JIRA_TIMEOUT=2 -- $cmdline
   [ "$rc" = 0 ] && [ "$(count)" = 2 ] && [ "$(cat "$T/out")" = GOOD ] && [ -z "$(cat "$T/err")" ] || fail "read timeout [$cmdline]: rc=$rc attempts=$(count) out='$(cat "$T/out")' err='$(cat "$T/err")'"
   [ "$(cat "$T/jira.parent")" = timeout ] || fail "read [$cmdline]: not run under timeout"
   no_leak "read timeout [$cmdline]" fake-oauth-tok
@@ -1489,9 +1510,9 @@ done
 # Three silent attempts: 124, why, and the give-up line.
 reset; oauth
 for i in 1 2 3; do echo 60 >"$T/plan.$i.hang"; done
-run AF_JIRA_TIMEOUT=0.5 -- issue view K-1
+run AF_JIRA_TIMEOUT=2 -- issue view K-1
 [ "$rc" = 124 ] && [ "$(count)" = 3 ] || fail "read timeouts: rc=$rc attempts=$(count), want 124 and 3"
-grep -q 'no answer within 0.5 s' "$T/err" && grep -q 'giving up after 3 attempts' "$T/err" || fail "read timeouts: stderr '$(cat "$T/err")'"
+grep -q 'no answer within 2 s' "$T/err" && grep -q 'giving up after 3 attempts' "$T/err" || fail "read timeouts: stderr '$(cat "$T/err")'"
 [ -z "$(ls -A "$T/tmp")" ] || fail "read timeouts left files behind"
 no_leak "read timeouts" fake-oauth-tok
 
@@ -1516,7 +1537,7 @@ if command -v script >/dev/null 2>&1; then
   plan 2 0 "GOOD
 " ""
   rm -f "$T/jira.count"
-  script -qec "env -i PATH='$T/bin:/usr/bin:/bin' HOME='$T/home' STUB_DIR='$T' AF_JIRA_REAL='$T/bin/jira-real' TMPDIR='$T/tmp' AF_JIRA_TIMEOUT=0.5 AF_JIRA_RETRY_WAIT=0 bash '$WRAPPER' issue list 2>&1 | cat" /dev/null >"$T/out" 2>&1 </dev/null
+  script -qec "env -i PATH='$T/bin:/usr/bin:/bin' HOME='$T/home' STUB_DIR='$T' AF_JIRA_REAL='$T/bin/jira-real' TMPDIR='$T/tmp' AF_JIRA_TIMEOUT=2 AF_JIRA_RETRY_WAIT=0 BASH_ENV='$T/unhurried.sh' bash '$WRAPPER' issue list 2>&1 | cat" /dev/null >"$T/out" 2>&1 </dev/null
   [ "$(count)" = 2 ] && grep -q GOOD "$T/out" || fail "tty stdin only: read not bounded (attempts=$(count))"
 fi
 
@@ -1573,7 +1594,7 @@ run AF_JIRA_TIMEOUT=0.5 -- issue create -p AB -s slow
 [ "$rc" = 124 ] && grep -q 'possible matches: AB-5' "$T/err" || fail "find: lookup cut by AF_JIRA_TIMEOUT: '$(cat "$T/err")'"
 # A signal during the lookup ends the run with 130 and leaves nothing behind.
 reset; find_reset; oauth; echo 60 >"$T/plan.1.hang"; touch "$T/find.hang"; rm -f "$T/jira.count"
-( env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" AF_JIRA_TIMEOUT=0.5 \
+( env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" AF_JIRA_TIMEOUT=0.5 BASH_ENV="$T/unhurried.sh" \
     bash "$WRAPPER" issue create -p AB -s sig >"$T/out" 2>"$T/err" </dev/null & p=$!
   # The stub writes find.argv when the helper starts: the lookup is in flight from then on.
   for _ in $(seq 1 150); do [ -f "$T/find.argv" ] && break; sleep 0.1; done
