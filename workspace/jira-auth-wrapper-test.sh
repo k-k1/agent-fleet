@@ -20,7 +20,9 @@ cat >"$T/bin/workspace-agent" <<'STUB'
 #!/bin/sh
 set +x
 echo "$*" >>"$STUB_DIR/agent.calls"
-[ "$1" != jira-cred ] || tr '\0' ' ' <"/proc/$PPID/cmdline" >"$STUB_DIR/cred.parent.cmd" 2>/dev/null
+case "$1:${AF_JIRA_TIMEOUT-}" in
+  jira-cred:0.5 | jira-cred:2) tr '\0' ' ' <"/proc/$PPID/cmdline" >"$STUB_DIR/cred.parent.cmd" 2>/dev/null ;;
+esac
 [ ! -f "$STUB_DIR/agent.hang" ] || exec sleep 60
 [ -z "${JIRA_API_TOKEN-}" ] || echo leaked >"$STUB_DIR/agent.leak"
 case "$1" in
@@ -60,7 +62,8 @@ echo "$$" >"$STUB_DIR/jira.pid"
 # Who started this process, and with which argv: `timeout` when the wrapper bounded the run.
 cat "/proc/$PPID/comm" >"$STUB_DIR/jira.parent" 2>/dev/null
 tr '\0' ' ' <"/proc/$PPID/cmdline" >"$STUB_DIR/jira.parent.cmd" 2>/dev/null
-{ cat "$STUB_DIR/jira.parent.cmd"; echo; } >>"$STUB_DIR/jira.parent.cmds" 2>/dev/null
+# Builtins only: a process more here lands inside the elapsed-time bounds of other cases.
+read -r parent <"$STUB_DIR/jira.parent.cmd"; printf '%s\n' "$parent" >>"$STUB_DIR/jira.parent.cmds"
 # What jira-cli does: read all of stdin (until EOF) whatever -b says. Capped for a char device.
 [ -z "${STUB_READ_STDIN-}" ] || head -c 65536 >"$STUB_DIR/stdin.seen"
 {
