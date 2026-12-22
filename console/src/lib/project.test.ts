@@ -444,6 +444,15 @@ describe("spaces", () => {
     expect(spaceGroups([sessions[0], sessions[4]])).toEqual([]);
   });
 
+  it("lists a running alias in its space and a stopped alias in Other", () => {
+    const alias = sess("alias", { kind: "claude", place: { kind: "other" }, space: "notes", spaceFromRoot: true, alive: true });
+    const stopped = { ...alias, space: "redirected", spaceFromRoot: undefined, alive: false };
+    expect(spaceGroups([alias])).toEqual([{ folder: "notes", sessions: [alias] }]);
+    expect(orphanSessions([alias], repos)).toEqual([]);
+    expect(spaceGroups([stopped])).toEqual([]);
+    expect(orphanSessions([stopped], repos)).toEqual([stopped]);
+  });
+
   it("lists a running row under the space its process entered, not its stored place", () => {
     const row = { name: "moved", kind: "claude", alive: true, space: "b", spaceFromRoot: true, place: { kind: "space", id: "a" }, createdAt: "2026-01-01T00:00:00Z" } as Session;
     expect(spaceGroups([row]).map((g) => [g.folder, g.sessions.map((s) => s.name)])).toEqual([["b", ["moved"]]]);
