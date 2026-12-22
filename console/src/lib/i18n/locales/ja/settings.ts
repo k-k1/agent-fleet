@@ -50,6 +50,8 @@ export const settings = {
   "tokens.ssh_install_login_cmd_label": "サインインコマンド",
   "tokens.ssh_install_login_copy": "サインインコマンドをコピー",
   "tokens.ssh_install_login_copied": "サインインコマンドをコピーしました。",
+  "tokens.ssh_install_login_tenant": "複数のテナントに所属しているため、このコマンドは画面に表示中の「{tenant}」でサインインします。同じコンピューターから別のテナントにも接続するときは、ここでそのテナントに切り替えて、そのコマンドを実行します。ヘルパーはテナントごとに 1 台のデバイスを持ちます。最新のヘルパーが必要です。",
+  "tokens.ssh_devices_per_tenant": "コンピューターには、テナントごとに別々のデバイスがあります。ここに並ぶのは、画面に表示中のテナントのものだけです。そのテナントのデバイスがすでにあるコンピューターで入り直すときは、先にそこで af-ssh-helper logout を実行します。",
   "tokens.ssh_install_guide": "手順を詳しく見る",
   "tokens.ssh_install_failed": "インストールコマンドを読み込めませんでした。",
   "tokens.calls_loading": "読み込み中…",

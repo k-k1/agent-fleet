@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { getSshHelperInstall } from "./connectApi.ts";
-import { detectInstallOs, installCommand, isSafeChannelUrl, loginCommand, safeLoginOrigin, type InstallOs } from "./sshInstall.ts";
+import { detectInstallOs, installCommand, isSafeChannelUrl, isSafeTenantSlug, loginCommand, safeLoginOrigin, type InstallOs } from "./sshInstall.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { guideLinkProps } from "../../../lib/guideDocs.ts";
+import { useTenantStore } from "../../../core/store/tenant.ts";
 
 // The "Install the helper" block of the Workspace SSH tab (#6546): the one-line command for the
 // member's OS, with the channel URL the Control Plane reports (it alone knows an operator's mirror),
@@ -21,6 +22,9 @@ const OS_TABS: { os: InstallOs; label: "tokens.ssh_install_os_unix" | "tokens.ss
 export function SshInstallHelper() {
   const tr = useT();
   const toast = useToast();
+  // The picker is shown from two memberships on; only then does the sign-in name the tenant, so
+  // the device is the one for the tenant on screen (a single-tenant member has nothing to choose).
+  const activeSlug = useTenantStore((s) => (s.showPicker ? s.tenant : ""));
   const [os, setOs] = useState<InstallOs>(() => detectInstallOs());
   // null until the answer is in; "" after a failed load, so a command is never built from nothing.
   const [channel, setChannel] = useState<string | null>(null);
@@ -40,7 +44,7 @@ export function SshInstallHelper() {
   if (channel === "") return <p className="muted">{tr("tokens.ssh_install_failed")}</p>;
   const command = installCommand(os, channel);
   const origin = safeLoginOrigin(window.location.origin);
-  const login = origin ? loginCommand(os, origin) : null;
+  const login = origin ? loginCommand(os, origin, activeSlug) : null;
   const copy = (text: string, done: string) => {
     if (!navigator.clipboard?.writeText) return toast(tr("common.copy_failed"));
     navigator.clipboard.writeText(text).then(
@@ -85,6 +89,7 @@ export function SshInstallHelper() {
       {login && (
         <>
           <p className="muted ds-note">{tr("tokens.ssh_install_login_intro")}</p>
+          {isSafeTenantSlug(activeSlug) && <p className="muted ds-note">{tr("tokens.ssh_install_login_tenant", { tenant: activeSlug })}</p>}
           <textarea
             {...NO_AUTOFILL}
             className="ssh-install-cmd"

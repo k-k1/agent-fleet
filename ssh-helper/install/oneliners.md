@@ -153,3 +153,18 @@ they differ.
 ```powershell
 & "$env:LOCALAPPDATA\af-ssh-helper\bin\af-ssh-helper.exe" login '<ORIGIN>'
 ```
+
+## When you belong to several tenants
+
+With two or more memberships the Console adds the active tenant's slug, `<TENANT>`, in single
+quotes, so the sign-in is for the tenant you are looking at. The helper keeps one device per tenant
+of an address; signing in to another tenant is the same command with its slug. `--tenant` needs a
+helper release that has it, so the Console shows this form next to the install command above.
+
+```sh
+"$HOME/.local/bin/af-ssh-helper" login '<ORIGIN>' --tenant '<TENANT>'
+```
+
+```powershell
+& "$env:LOCALAPPDATA\af-ssh-helper\bin\af-ssh-helper.exe" login '<ORIGIN>' --tenant '<TENANT>'
+```
