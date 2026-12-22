@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"golang.org/x/sys/unix"
 )
 
@@ -31,16 +32,19 @@ type conversation struct {
 }
 
 type runtimeConfig struct {
-	Name       string
-	Bin        string
-	Dir        string
-	AgentDir   string // Parent for a transient agent directory on a member API route.
-	SessionDir string
-	Model      string
-	Env        []string
-	MemberAPI  *memberAPIKey
-	Resume     *conversation
-	NoTools    bool
+	Name         string
+	Bin          string
+	Dir          string
+	AgentDir     string // Parent for a transient route-specific agent directory.
+	SessionDir   string
+	Model        string
+	Env          []string
+	MemberAPI    *memberAPIKey
+	ChatGPT      *chatGPTRegistration
+	Resume       *conversation
+	NoTools      bool
+	ApproveTools bool
+	FleetMCP     bool
 }
 
 type piRuntime struct {
@@ -48,6 +52,9 @@ type piRuntime struct {
 	rpc          *rpcClient
 	conversation conversation
 	route        agents.RouteSelection
+	authFile     string
+	ui           <-chan extensionUIRequest
+	uiOverflow   <-chan struct{}
 	done         chan struct{}
 	waitErr      error // Published by closing done after reaping.
 
@@ -72,6 +79,9 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 	if config.Model == "" || config.Env == nil {
 		return nil, errors.New("pi launch requires a model and prepared environment")
 	}
+	if config.FleetMCP && (!config.ApproveTools || config.NoTools) {
+		return nil, errors.New("Pi's Agent Fleet MCP requires tool approvals")
+	}
 	sessionDir, err := filepath.EvalSymlinks(config.SessionDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve pi session directory: %w", err)
@@ -90,27 +100,78 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 	agentDir, env := config.AgentDir, config.Env
 	var removeAgentDir func()
 	var route agents.RouteSelection
+	authFile := ""
+	if config.ChatGPT != nil && config.MemberAPI != nil {
+		return nil, errors.New("Pi requires exactly one credential source")
+	}
 	if config.MemberAPI != nil {
 		key := *config.MemberAPI
 		route, err = key.bind(config.Model, config.Resume != nil)
 		if err != nil {
 			return nil, err
 		}
-		dir, err := os.MkdirTemp(agentDir, "api-")
-		if err != nil {
-			return nil, fmt.Errorf("create pi agent directory: %w", err)
+		env = key.env(config.Env, config.Name)
+	}
+	if config.ChatGPT != nil {
+		route, authFile = config.ChatGPT.bound, config.ChatGPT.authFile
+		if route.Route != routes.RouteChatGPTSubscription || route.Connection == "" || !filepath.IsAbs(authFile) {
+			return nil, errors.New("Pi requires a bound ChatGPT registration")
 		}
-		removeAgentDir = func() {
-			if err := os.RemoveAll(dir); err != nil {
-				log.Printf("clean up private pi agent directory: %v", err)
+		env = agents.WithSessionEnv(piSystemEnv(config.Env), config.Name)
+	}
+	if config.MemberAPI != nil || config.ChatGPT != nil {
+		agentDir, removeAgentDir, err = privatePiAgentDir(agentDir, authFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if config.FleetMCP {
+		env, err = prepareFleetMCP(agentDir, config.Name, config.Env, env)
+		if err != nil {
+			if removeAgentDir != nil {
+				removeAgentDir()
+			}
+			return nil, fmt.Errorf("configure Pi Agent Fleet MCP: %w", err)
+		}
+	}
+	var ui chan extensionUIRequest
+	var uiOverflow chan struct{}
+	if config.ApproveTools {
+		path := filepath.Join(agentDir, "af-approval.ts")
+		if err := os.WriteFile(path, approvalExtension, 0600); err != nil {
+			if removeAgentDir != nil {
+				removeAgentDir()
+			}
+			return nil, fmt.Errorf("install Pi approval extension: %w", err)
+		}
+		args = append(args, "-e", path)
+		ui, uiOverflow = make(chan extensionUIRequest, 32), make(chan struct{})
+		forward := onEvent
+		overflow := sync.OnceFunc(func() { close(uiOverflow) })
+		onEvent = func(kind string, raw json.RawMessage) {
+			if kind != "extension_ui_request" {
+				if forward != nil {
+					forward(kind, raw)
+				}
+				return
+			}
+			var req extensionUIRequest
+			if json.Unmarshal(raw, &req) != nil {
+				overflow()
+				return
+			}
+			select {
+			case ui <- req:
+			default:
+				overflow()
 			}
 		}
-		const settings = `{"defaultProjectTrust":"never","enableInstallTelemetry":false}`
-		if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(settings), 0600); err != nil {
+	}
+	if err := ctx.Err(); err != nil {
+		if removeAgentDir != nil {
 			removeAgentDir()
-			return nil, fmt.Errorf("write pi settings: %w", err)
 		}
-		agentDir, env = dir, key.env(config.Env, config.Name)
+		return nil, err
 	}
 	// ctx bounds the handshake. A successful child belongs to the session,
 	// so cancelling the request that started it must leave the child running.
@@ -131,12 +192,40 @@ func startRuntime(ctx context.Context, config runtimeConfig, onEvent func(string
 	if err == nil && config.Resume != nil && identity != *config.Resume {
 		err = errors.New("pi resumed a different conversation")
 	}
+	if err == nil && config.ApproveTools {
+		err = child.checkApprovalExtension(ready)
+	}
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("start pi runtime: %w", err), child.stop())
 	}
 	child.conversation = identity
-	child.route = route
+	child.route, child.authFile = route, authFile
+	child.ui, child.uiOverflow = ui, uiOverflow
 	return child, nil
+}
+
+func privatePiAgentDir(parent, authFile string) (string, func(), error) {
+	dir, err := os.MkdirTemp(parent, "run-")
+	if err != nil {
+		return "", nil, fmt.Errorf("create pi agent directory: %w", err)
+	}
+	cleanup := func() {
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("clean up private pi agent directory: %v", err)
+		}
+	}
+	const settings = `{"defaultProjectTrust":"never","enableInstallTelemetry":false}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(settings), 0600); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("write pi settings: %w", err)
+	}
+	if authFile != "" {
+		if err := os.Symlink(authFile, filepath.Join(dir, "auth.json")); err != nil {
+			cleanup()
+			return "", nil, fmt.Errorf("link Pi ChatGPT registration: %w", err)
+		}
+	}
+	return dir, cleanup, nil
 }
 
 func resumeFilename(dir string, identity conversation) (string, error) {

@@ -6,7 +6,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { agentOf } from "../../agents/registry.ts";
 import { resolveEffortChoice, resolveEffortOverride, writeRepoLast, resolveModel, resolveStartMode } from "../../lib/repoLast.ts";
 import { agentLaunchDefault, useSettings } from "../../lib/settings.ts";
-import { requiresConcreteModel, resolveQuickLaunchModel } from "../../lib/agentModels.ts";
+import { requiresConcreteModel, resolveQuickLaunchModel, resolveQuickLaunchRouteModel } from "../../lib/agentModels.ts";
 import { autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { openSessionTerminal, openSessionTerminalSplit, openSessionChat, openSessionChatSplit } from "../sessions/open.ts";
@@ -52,13 +52,22 @@ export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
     const plan: ReturnType<typeof quickLaunchRoute> =
       space && kind === "shell" ? {} : quickLaunchRoute(kind, access.kinds, settings.agentLaunchDefaults[kind]?.route);
     if (plan === "dialog") return "dialog";
+    const route = plan.route?.route ?? "";
+    const accepts = routeModelFilter(kind, route);
+    const resolvedModel = hasModel ? resolveModel(kind, repo, defaults.model) : "";
+    const scoped = hasModel && route && agentOf(kind).routeScopedModels
+      ? await resolveQuickLaunchRouteModel(kind, route, resolvedModel, accepts)
+      : undefined;
     const model = hasModel
-      ? await resolveQuickLaunchModel(kind, resolveModel(kind, repo, defaults.model), routeModelFilter(kind, plan.route?.route ?? ""))
+      ? scoped?.model ?? await resolveQuickLaunchModel(kind, resolvedModel, accepts)
       : "";
     if (!current()) return;
     if (!model && requiresConcreteModel(kind)) return "dialog";
     const body: Record<string, unknown> = "space" in target ? { space: { folder: space }, kind } : { dir: target.path, kind };
-    if (plan.route) body.route = routeSelectionBody(plan.route.route, plan.route.connection);
+    if (plan.route) {
+      if (scoped?.connection && plan.route.connection && scoped.connection !== plan.route.connection) return "dialog";
+      body.route = routeSelectionBody(plan.route.route, scoped?.connection || plan.route.connection);
+    }
     // A quick launch defaults to managed like any new session (docs/log/27 §9.2 —
     // opencode). The CLI is reachable through the driver choice in the start-work modal.
     if (agentOf(kind).managedDriver) body.driver = "managed";

@@ -32,6 +32,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/kiro"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/pi"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/awsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/browserx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
@@ -906,6 +907,11 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("DELETE /connections/cursor", cursor.HandleDisconnect)
 	mux.HandleFunc("POST /connections/grok/start", grok.HandleStart)
 	mux.HandleFunc("POST /connections/grok/poll", grok.HandlePoll)
+	mux.HandleFunc("GET /connections/pi", pi.HandleLoginStatus)
+	mux.HandleFunc("POST /connections/pi/start", pi.HandleLoginStart)
+	mux.HandleFunc("POST /connections/pi/complete", pi.HandleLoginComplete)
+	mux.HandleFunc("POST /connections/pi/cancel", pi.HandleLoginCancel)
+	mux.HandleFunc("DELETE /connections/pi", pi.HandleLoginDisconnect)
 	mux.HandleFunc("DELETE /connections/grok", grok.HandleDisconnect)
 	mux.HandleFunc("GET /connections/grok/install", grok.HandleInstall)
 	mux.HandleFunc("POST /connections/grok/install", grok.HandleInstall)

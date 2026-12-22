@@ -2341,7 +2341,17 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"kind\" for list_models: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
-## list_models full {"kind":"v"}
+## list_models badtype-route {"route":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags session-spawn session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"route\" for list_models: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
+## list_models badtype-route_connection {"route_connection":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags session-spawn session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"route_connection\" for list_models: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_models","type":"text"}],"isError":true,"resultType":"complete"}}
+## list_models full {"kind":"v","route":"v","route_connection":"v"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはモデル一覧の取得を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser session-spawn session-all session-all-write]

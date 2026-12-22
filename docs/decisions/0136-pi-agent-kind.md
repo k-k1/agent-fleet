@@ -199,7 +199,14 @@ key, as claude's `anthropic-api` is (`claude/route.go`). With pi 1.10.0,
 `chatgpt-subscription` binds to the fingerprint of the issued OAuth `clientId`
 in the stored OpenAI login. The ID identifies a registration bound to an
 authorized user and workspace. Require an issued ID when binding the session.
-A token refresh preserves the registration. A changed key or registration
+A token refresh preserves the registration. The active login points to a
+registration-specific directory. A session resolves that directory when it starts and keeps
+its direct path across refreshes. Re-login switches the active pointer and retires the
+previous directory, so an existing child cannot follow the new credential.
+AF stores the validated binding alongside the login and keeps the active binding in memory.
+It pauses dispatch while a replacement or removal is being committed. Route monitoring and
+prompt dispatch can check the binding while Pi is rewriting its tokens or the login store is slow.
+A changed key or registration
 produces a visible refusal at start and resume, and the route guard sweep
 stops a running session. This applies when re-login issues a new registration
 for the same account too. [OpenAI's registration model](https://developers.openai.com/siwc/token-sharing-open-source)
@@ -217,6 +224,10 @@ for the same account too. [OpenAI's registration model](https://developers.opena
 
 The Managed Gemini candidate is available only in a test Workspace whose Agent starts with
 `AF_PI_GEMINI_PREVIEW=1`. The live turn, ledger and no-key check in #6763 gate public availability.
+The OpenAI API candidate is available in a test Workspace with
+`AF_PI_OPENAI_API_PREVIEW=1` and lists GPT-6 Luna from the pinned RPC contract. Its account
+entitlement, model response and ledger attribution require the live check in #4141. The separate
+`AF_PI_CHATGPT_PREVIEW=1` enables the ChatGPT connection and Managed route in a test Workspace. The Managed path requires a registration-specific login file. The live subscription check is tracked in #4141.
 
 Before rolling a preview Workspace back to an Agent without durable Pi cancellation, quiesce
 Pi and finish its pending removals on the current Agent, including any held by a restorable trash
@@ -230,14 +241,23 @@ routes, `google/…` for the Gemini API candidate, `amazon-bedrock/…` for Bedr
 account-specific `GET /v1/models` using the OAuth login for that route. Keep
 the display entries in server order, intersected with Pi's chat models and
 matched by model ID. P0 measured `gpt-5.5` in Pi's local list followed by
-`model_not_found` on the signed-in connection. For the other routes, use
+`model_not_found` on the signed-in connection. For dynamic catalogs on the other routes, use
 `get_available_models` from a short-lived child on a temporary agent directory
 built for the route and connection. Cache by route and bound connection,
 and use that entry's last successful list during transient failures.
-Today's listing contract cannot ask that: `agents.ModelQuery`
-(`internal/agents/modellist.go:14`) carries no route or connection, and the models endpoint passes none. P1 extends
-it with both, and the Console launch dialog and MCP `create_session` send them.
 [OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+
+The ChatGPT preview requests the account catalog when the Console or MCP selects its route.
+It keeps the server's order after filtering to visible models supported by the pinned Pi.
+The answer carries the connection binding to use at launch. A request can also name an existing
+ChatGPT binding to check. The static API previews accept a route scope only. The Agent reuses the last catalog
+for that registration for up to five minutes during a transient read failure. AF checks the
+active registration and policy after Pi acquires the credential lock and before it starts the
+OAuth exchange. An admitted refresh may finish saving its credential after a catalog caller
+leaves. AF rechecks admission before using the bearer token and returning the list.
+The picker waits up to eight seconds. A lookup still active after 30 seconds stops offering models
+and asks the member to reconnect. The original task retains the registration's refresh slot until
+it exits so a second exchange cannot race a delayed save.
 
 **What isolation does not claim.** Every session runs as the same user. An agent in a session on `openai-api` that
 sets `PI_CODING_AGENT_DIR` to another directory, or reads the login file, reaches the subscription; `pi auth
@@ -313,6 +333,10 @@ whole round trip has been driven from the Console on the real CLI (§20.4). Othe
 come only from AF's own extension (decision 7 keeps every other out); an unknown blocking request is answered
 cancel and logged, never left pending. `Questions` stays false: pi has no built-in question tool.
 
+A test Workspace can opt in with `AF_PI_APPROVALS_PREVIEW=1`. In this preview every tool call
+requires confirmation through the existing Console approval card. AF checks that Pi loaded
+the extension before the runtime can take a prompt. The live Console check is tracked in #4141.
+
 ### 10. af MCP over stdio, with no token in the file
 
 The session's `mcp.json` lists the af server as stdio, `workspace-agent mcp-stdio --self-report …`
@@ -324,6 +348,11 @@ and `AGENT_ADDR` are inherited. So no token is written (measured on 1.0.0, G2; r
 headers as `${VAR}` references, which pi expands *(docs)*. `exposure: "direct"` for every server AF writes:
 pi's default `codemode` runs scripts in workers of up to 256 MB each *(docs)*, a cost the shared host does not need
 for a handful of tools. `Caps().MCPClient = "yes"` after P1's gate.
+
+In a test Workspace with `AF_PI_APPROVALS_PREVIEW=1`, `AF_PI_MCP_PREVIEW=1` writes the built-in
+Agent Fleet server to the private runtime directory. Tool calls go through the approval card.
+The pinned contract runs Pi and `workspace-agent mcp-stdio` together against loopback fixtures,
+and checks that two sessions in the same working copy report with distinct session names.
 
 ### 11. Instructions and skills
 
@@ -339,8 +368,8 @@ URL emitted by `pi auth login openai --no-browser`. The pinned pi accepts the
 callback on `127.0.0.1:1455` and supports returning the browser's final redirect
 URL to the waiting process. The Agent drives that flow with the callback kept in
 the member's Workspace. Decision 6's API keys are member keys. Connection status
-comes from `pi auth check --provider openai --json` on the
-login file. Login and status routes are relayed by the Control Plane like codex's (`restLogin`). The login file and
+comes from `pi auth check --provider openai --json --no-refresh` on the durable login file.
+Reading this card does not refresh the OAuth token. Login and status routes are relayed by the Control Plane like codex's (`restLogin`). The login file and
 every session agent directory are added to the file browser's denylist. Whether the ChatGPT route is offered on a
 multi-member deployment was open question 1; the owner's answer is yes, on every deployment, each member signing in
 with their own account (it is individual use: the login is the member's and never leaves their Workspace, exactly as

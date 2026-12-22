@@ -129,8 +129,16 @@ func (c *createRun) checkRoute() bool {
 	// Stored in the form the adapter binds to the connection instance it was just checked on.
 	if c.req.Route != nil {
 		if a, _ := RegisteredAgent(NormalizeKind(c.req.Kind)); a != nil {
-			if b, ok := a.(agents.RouteBinder); ok {
-				bound, ref := b.BindRoute(*c.req.Route.Normalize())
+			var bind func(agents.RouteSelection) (agents.RouteSelection, *agents.RouteRefusal)
+			if b, ok := a.(agents.RouteModelBinder); ok {
+				bind = func(sel agents.RouteSelection) (agents.RouteSelection, *agents.RouteRefusal) {
+					return b.BindModelRoute(c.r.Context(), sel, c.req.Model)
+				}
+			} else if b, ok := a.(agents.RouteBinder); ok {
+				bind = b.BindRoute
+			}
+			if bind != nil {
+				bound, ref := bind(*c.req.Route.Normalize())
 				if ref != nil && c.fromDefault {
 					ref = defaultRouteRefusal(c.req.Kind)
 				}

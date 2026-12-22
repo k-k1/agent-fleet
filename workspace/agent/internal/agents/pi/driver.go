@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -42,29 +44,31 @@ type driver struct {
 
 func NewDriver() agents.Driver { return driver{bin: executable} }
 func (driver) Capabilities() agents.Capabilities {
-	return agents.Capabilities{ProcessModel: "per-session-child"}
+	return agents.Capabilities{ProcessModel: "per-session-child", Permissions: approvalPreviewEnabled()}
 }
 
 type threadHandle struct {
-	launchMu sync.Mutex
-	mu       sync.Mutex
-	meta     session.Meta
-	child    *piRuntime
-	revoked  bool
-	settled  <-chan agents.TurnState
-	retired  bool
-	pumping  bool
-	pumpDone chan struct{}
-	stopPump context.CancelFunc
-	cancel   context.CancelFunc
-	state    agents.TurnState
-	q        *agents.TurnQueue
-	events   chan agents.Event
+	launchMu    sync.Mutex
+	mu          sync.Mutex
+	meta        session.Meta
+	child       *piRuntime
+	revoked     bool
+	settled     <-chan agents.TurnState
+	retired     bool
+	pumping     bool
+	pumpDone    chan struct{}
+	stopPump    context.CancelFunc
+	cancel      context.CancelFunc
+	state       agents.TurnState
+	q           *agents.TurnQueue
+	events      chan agents.Event
+	approvals   []*agents.Interaction
+	approvalCtx context.Context
 }
 
 func (d driver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 	if m.Kind != session.KindPi || m.Route == nil || m.Route.Connection == "" {
-		return nil, errors.New("Pi requires a bound Gemini API route")
+		return nil, errors.New("Pi requires a bound credential route")
 	}
 	if !session.DirExists(m.CWD()) {
 		return nil, agents.DirGoneErr(m.CWD())
@@ -99,19 +103,39 @@ func (d driver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	key, _, ref := checkedKey(ctx, *m.Route, m.Model)
+	store := openStore(m)
+	previewTools := approvalPreviewEnabled()
+	config := runtimeConfig{
+		Name: m.Name, Dir: m.CWD(), Bin: bin, SessionDir: store.dir, AgentDir: store.dir,
+		Model: m.Model, NoTools: !previewTools, ApproveTools: previewTools, FleetMCP: mcpPreviewEnabled(), Env: os.Environ(),
+	}
+	var ref *agents.RouteRefusal
+	authFile := ""
+	if m.Route.Route == routes.RouteChatGPTSubscription {
+		var registration chatGPTRegistration
+		registration, ref = checkChatGPTRoute(ctx, *m.Route, m.Model)
+		config.ChatGPT, authFile = &registration, registration.authFile
+	} else {
+		var key memberAPIKey
+		key, _, ref = checkedKey(ctx, *m.Route, m.Model)
+		config.MemberAPI = &key
+	}
 	h.mu.Lock()
 	if h.retired {
 		h.mu.Unlock()
 		return errors.New("Pi session is stopping")
 	}
 	if ref != nil {
+		if ref.Status == http.StatusServiceUnavailable {
+			h.mu.Unlock()
+			return ref
+		}
 		child := h.revokeLocked()
 		h.mu.Unlock()
 		stopRevoked(child)
 		return ref
 	}
-	if h.availableLocked() {
+	if h.availableLocked() && h.child.authFile == authFile {
 		current := h.child.route
 		h.mu.Unlock()
 		if current != *m.Route {
@@ -131,13 +155,18 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 		}
 	}
 
-	store := openStore(m)
-	child, settled, err := store.start(ctx, runtimeConfig{
-		Name: m.Name, Dir: m.CWD(), Bin: bin, SessionDir: store.dir, AgentDir: store.dir,
-		Model: m.Model, MemberAPI: &key, NoTools: true, Env: os.Environ(),
-	})
+	child, settled, err := store.start(ctx, config)
 	if err != nil {
 		return err
+	}
+	if config.ChatGPT != nil {
+		current, ref := checkChatGPTRoute(ctx, *m.Route, m.Model)
+		if ref != nil {
+			return errors.Join(ref, child.stop())
+		}
+		if current.authFile != child.authFile {
+			return errors.Join(errors.New("Pi's ChatGPT registration changed during launch"), child.stop())
+		}
 	}
 	h.mu.Lock()
 	if h.retired {
@@ -153,9 +182,15 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 	record, err := s.load()
 	switch {
 	case err == nil:
-		key := config.MemberAPI
-		if key == nil || record.Route != (agents.RouteSelection{Route: string(key.Route), Connection: key.BoundConnection}) ||
-			record.Model != config.Model {
+		var bound agents.RouteSelection
+		if config.MemberAPI != nil {
+			key := config.MemberAPI
+			bound = agents.RouteSelection{Route: string(key.Route), Connection: key.BoundConnection}
+		}
+		if config.ChatGPT != nil {
+			bound = config.ChatGPT.bound
+		}
+		if bound.Route == "" || record.Route != bound || record.Model != config.Model {
 			return nil, nil, errors.New("Pi conversation belongs to a different model or connection")
 		}
 		if _, err := resumeFilename(s.dir, record.Identity); err == nil {
@@ -234,8 +269,27 @@ func (h *threadHandle) availableLocked() bool {
 }
 
 func (h *threadHandle) routeRefusal(ctx context.Context) *agents.RouteRefusal {
+	if h.meta.Route.Route == routes.RouteChatGPTSubscription {
+		chatGPTCurrent.RLock()
+		defer chatGPTCurrent.RUnlock()
+		if chatGPTUnconfirmedLocked() {
+			return nil // Keep the input queued while the registration is being read.
+		}
+		return registrationRefusalLocked(h.child.authFile, *h.meta.Route, h.meta.Model)
+	}
 	_, _, ref := checkedKey(ctx, *h.meta.Route, h.meta.Model)
 	return ref
+}
+
+func registrationRefusalLocked(authFile string, sel agents.RouteSelection, model string) *agents.RouteRefusal {
+	r, ref := checkChatGPTRouteLocked(sel, model)
+	if ref != nil {
+		return ref
+	}
+	if r.authFile != authFile {
+		return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable, Message: "The Pi ChatGPT login was replaced; resume on its current registration"}
+	}
+	return nil
 }
 
 func (h *threadHandle) revokeLocked() *piRuntime {
@@ -391,12 +445,23 @@ func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
 			}
 			return
 		}
-		if opened := routepolicy.Active().WhenGateOpens(); opened != nil {
+		opened := routepolicy.Active().WhenGateOpens()
+		var retryDelay time.Duration
+		if opened == nil && h.child.route.Route == routes.RouteChatGPTSubscription {
+			opened, retryDelay = startChatGPTRead()
+		}
+		if opened != nil || retryDelay > 0 {
 			child := h.child
 			h.mu.Unlock()
 			lease.Release()
+			var retry <-chan time.Time
+			if retryDelay > 0 {
+				retry = time.After(retryDelay)
+			}
 			select {
 			case <-opened:
+				continue
+			case <-retry:
 				continue
 			case <-pumpCtx.Done():
 			case <-child.done:
@@ -489,6 +554,7 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	}
 	h.q.Settle(t)
 	h.cancel = nil
+	h.approvals, h.approvalCtx = nil, nil
 	agents.MarkTurnEndErr(sid, state, failure)
 	if !advance {
 		h.pumping = false
@@ -499,6 +565,13 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 }
 
 func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken, sid string, attempt *promptAttempt) agents.TurnState {
+	defer func() {
+		// The reader processes agent_settled after this turn's UI frames.
+		// A cancelled turn may have left a frame the pump didn't consume.
+		for len(child.ui) > 0 {
+			<-child.ui
+		}
+	}()
 	// After writing the request, let the reply establish whether there is a
 	// turn to abort. The writer still checks cancellation before committing.
 	deadline := time.Now().Add(15 * time.Second)
@@ -522,7 +595,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 		return agents.TurnFailed
 	}
 	if !attempted {
-		attempt.waitGate = errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded)
+		attempt.waitGate = errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded) || errors.Is(err, errChatGPTChanging)
 		if revoked || routepolicy.Cancelled(ctx) || errors.Is(err, routepolicy.ErrCancelled) {
 			stopRevoked(child)
 		}
@@ -540,7 +613,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 		h.setState(agents.TurnRunning)
 	}
 	h.mu.Unlock()
-	if !stop {
+	for !stop {
 		select {
 		case state := <-settled:
 			return state
@@ -548,7 +621,20 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 			return agents.TurnAborted
 		case <-child.rpc.done:
 			return agents.TurnAborted
+		case <-child.uiOverflow:
+			_ = child.stop()
+			return agents.TurnAborted
+		case req := <-child.ui:
+			if err := h.handleUIRequest(ctx, child, req); err != nil {
+				if ctx.Err() != nil {
+					stop = true
+					continue
+				}
+				_ = child.stop()
+				return agents.TurnAborted
+			}
 		case <-ctx.Done():
+			stop = true
 		}
 	}
 	abortChild(child, settled)
@@ -566,15 +652,7 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 	}
 	lock, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return secrets.Inspect(lock, func(data *secrets.Data) error {
-		key, err := keyFromStore(data, child.route)
-		if err == nil {
-			_, err = key.bind(h.meta.Model, false)
-		}
-		if err != nil || !previewEnabled() {
-			h.revokeLocked()
-			return errors.New("Pi's bound Gemini key is no longer available")
-		}
+	commit := func() error {
 		if err := lock.Err(); err != nil {
 			return err
 		}
@@ -582,10 +660,47 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 			return errors.New("Pi could not preserve the input before dispatch")
 		}
 		return routepolicy.Dispatch(lock, child.route.Route, func() error {
+			if child.route.Route == routes.RouteChatGPTSubscription {
+				chatGPTCurrent.RLock()
+				defer chatGPTCurrent.RUnlock()
+				if chatGPTUnconfirmedLocked() {
+					return errChatGPTChanging
+				}
+				if ref := registrationRefusalLocked(child.authFile, child.route, h.meta.Model); ref != nil {
+					h.revokeLocked()
+					return ref
+				}
+			}
+			var err error
 			attempt.attempted, err = write()
 			return err
 		})
+	}
+	if child.route.Route == routes.RouteChatGPTSubscription {
+		return commit()
+	}
+	return secrets.Inspect(lock, func(data *secrets.Data) error {
+		if err := checkPiRuntimeKey(data, child.route, h.meta.Model); err != nil {
+			h.revokeLocked()
+			return err
+		}
+		return commit()
 	})
+}
+
+func checkPiRuntimeKey(data *secrets.Data, route agents.RouteSelection, model string) error {
+	p, _ := apiPreviewFor(route.Route)
+	if !p.enabled() {
+		return errors.New("The selected Pi API preview is disabled on this workspace")
+	}
+	key, err := p.keyFromStore(data, route)
+	if err == nil {
+		_, err = key.bind(model, false)
+	}
+	if err != nil {
+		return errors.New("Pi's bound API key is no longer available")
+	}
+	return nil
 }
 
 func abortChild(child *piRuntime, settled <-chan agents.TurnState) {
@@ -672,7 +787,7 @@ func (h *threadHandle) Snapshot() (agents.ThreadSnapshot, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return agents.ThreadSnapshot{
-		TurnState: h.state, Settings: agents.ThreadSettings{Model: h.meta.Model},
+		TurnState: h.state, Interaction: h.activeApprovalLocked(), Settings: agents.ThreadSettings{Model: h.meta.Model},
 	}, nil
 }
 
@@ -694,8 +809,4 @@ func (h *threadHandle) UpdateSettings(settings agents.ThreadSettings) error {
 		return nil
 	}
 	return fmt.Errorf("Pi uses its launch model %s", h.meta.Model)
-}
-
-func (h *threadHandle) Respond(agents.InteractionReply) error {
-	return agents.ErrInteractionNotPending
 }

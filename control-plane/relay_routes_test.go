@@ -212,6 +212,7 @@ var agentProbeAnswers = map[string]string{
 	"POST /connections/claude/complete":     `{"connected":true,"stored":true}`,
 	"POST /connections/codex/device/poll":   `{"connected":true,"stored":true}`,
 	"POST /connections/cursor/poll":         `{"connected":true,"stored":true}`,
+	"POST /connections/pi/complete":         `{"connected":true,"stored":true,"audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`,
 	"POST /connections/grok/poll":           `{"connected":true,"stored":true}`,
 	"POST /connections/kiro/poll":           `{"connected":true,"stored":true}`,
 	"POST /connections/muse/poll":           `{"connected":true,"stored":true}`,
@@ -229,6 +230,11 @@ func probeRelays(t *testing.T) []relayProbe {
 // probeRelaysWith probes the routes only accepts (all when nil), with the fake Agent answering
 // from answers.
 func probeRelaysWith(t *testing.T, only func(route string) bool, answers map[string]string) []relayProbe {
+	t.Helper()
+	return probeRelaysRepeated(t, only, answers, 1)
+}
+
+func probeRelaysRepeated(t *testing.T, only func(route string) bool, answers map[string]string, times int) []relayProbe {
 	t.Helper()
 	cfg, mux := smokeEnvWith(t, allRouteSwitches(t)...)
 	mgr := cfg.mgr
@@ -313,14 +319,16 @@ func probeRelaysWith(t *testing.T, only func(route string) bool, answers map[str
 		mu.Unlock()
 		before := auditRows()
 
-		// The bound is for CP-owned streams (GET /api/events), which hold the request open.
-		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		if resp, err := cp.Client().Do(relayProbeRequest(t, rctx, cp.URL, method, pattern, p.concrete)); err == nil {
-			p.status = resp.StatusCode
-			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
+		for range times {
+			// The bound is for CP-owned streams (GET /api/events), which hold the request open.
+			rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			if resp, err := cp.Client().Do(relayProbeRequest(t, rctx, cp.URL, method, pattern, p.concrete)); err == nil {
+				p.status = resp.StatusCode
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}
+			cancel()
 		}
-		cancel()
 
 		mu.Lock()
 		p.hits = append([]agentHit(nil), hits...)

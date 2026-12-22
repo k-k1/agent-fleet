@@ -370,7 +370,9 @@
     {
       "kind": "pi",
       "routes": [
-        "gemini-api"
+        "chatgpt-subscription",
+        "gemini-api",
+        "openai-api"
       ],
       "fixed": []
     },

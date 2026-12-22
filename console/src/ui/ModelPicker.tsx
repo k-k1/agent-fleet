@@ -22,11 +22,12 @@ interface ModelPickerProps {
   onChange: (model: string) => void;
   /** Narrows the live catalog to the ids a chosen model route can run ("" is the default entry). */
   filter?: (id: string) => boolean;
+  catalogRoute?: string;
 }
 
-export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps) {
+export function ModelPicker({ kind, model, onChange, filter, catalogRoute }: ModelPickerProps) {
   const tr = useT();
-  const { options: fetched, awaiting } = useRouteModelOptions(kind, filter);
+  const { options: fetched, awaiting } = useRouteModelOptions(kind, catalogRoute ? undefined : filter, catalogRoute);
   const options = useMemo(() => (fetched && filter ? fetched.filter(([v]) => filter(v)) : fetched), [fetched, filter]);
   // claude's registered full ids: asked for whenever there is one, not only once one is chosen,
   // because the retiring mark on the <option> is there to warn BEFORE the pick.
@@ -39,9 +40,9 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
   }, [kind]);
 
   const hidden = useHiddenModel(kind, model);
-  const settled = useModelCatalogSettled(kind);
+  const settled = useModelCatalogSettled(kind, catalogRoute);
   const dynamicOptions = useMemo(() => {
-    if (!options || kind === "claude") return options;
+    if (!options || kind === "claude" || catalogRoute) return options;
     // A stored last-used model can be missing from the fetched list (deprecated /
     // provider since disconnected, or the list hasn't loaded yet): keep it in the
     // full catalog rather than showing "default" while actually sending it. EXCEPT when the
@@ -55,7 +56,7 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
     // (useAutoConcreteModel) — appending ["", ""] here would flash a blank row in the combo.
     if (hidden || !model || (filter && !filter(model))) return options;
     return options.some(([v]) => v === model) ? options : [...options, [model, model] as ModelOption];
-  }, [kind, model, options, hidden, filter]);
+  }, [kind, model, options, hidden, filter, catalogRoute]);
 
   if (!options) return null;
   if (kind !== "claude") {
@@ -63,25 +64,28 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
     const loading = !settled || awaiting;
     // Check model IDs because the route can remove the default entry.
     const noConcreteModels = !loading && !dynamicOptions?.some(([id]) => id);
-    // A route that requires its own model rejects the default entry. The Agent's empty
-    // reason describes the entire catalog, which may include models for other routes.
-    const reason = noConcreteModels ? modelCatalogReason(kind) : "";
+    // An unscoped list's reason cannot explain what a local route filter removed.
+    const reason = noConcreteModels ? modelCatalogReason(kind, catalogRoute) : "";
+    const routeNote = catalogRoute ? "ui.model_none_selected_route" : "";
     const note =
-      filter && !filter("")
-        ? "ui.model_none_selected_route"
+      !catalogRoute && filter && !filter("") ? "ui.model_none_selected_route"
         : reason === "hidden"
           ? "ui.model_none_hidden"
-          : reason === "route"
-            ? "ui.model_none_route"
-            : reason === "unreachable"
-              ? "ui.model_unreachable"
-              : requiresConcreteModel(kind)
-                ? "ui.model_none_concrete"
-                : "ui.model_default_only";
+          : reason === "route_policy"
+            ? "ui.model_none_route_policy"
+            : reason === "reconnect_required"
+              ? "ui.model_reconnect_chatgpt"
+              : reason === "route_scope_unsupported"
+                ? "ui.model_none_route_scope_unsupported"
+                : reason === "route"
+                  ? "ui.model_none_route"
+                  : reason === "unreachable"
+                    ? "ui.model_unreachable"
+                    : routeNote || (requiresConcreteModel(kind) ? "ui.model_none_concrete" : "ui.model_default_only");
     return (
       <div className="model-picker-dynamic">
-        <ModelCombo kind={kind} options={dynamicOptions ?? []} value={model} onChange={onChange} />
-        <ModelInfoLine kind={kind} model={model} />
+        <ModelCombo kind={kind} catalogRoute={catalogRoute} options={dynamicOptions ?? []} value={model} onChange={onChange} />
+        <ModelInfoLine kind={kind} model={model} catalogRoute={catalogRoute} />
         {loading && (
           <span className="ui-field-hint model-picker-loading">
             <Icon name="loading" spin /> {tr("ui.model_loading")}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,10 +41,17 @@ func (e *rpcRefusal) Error() string { return fmt.Sprintf("pi RPC %s: %s", e.comm
 
 type rpcWrite struct {
 	ctx     context.Context
-	request rpcRequest
+	request any
 	guard   func(func() (bool, error)) error
 	failed  chan error
+	oneWay  *atomic.Uint32
 }
+
+const (
+	rpcUIQueued uint32 = iota
+	rpcUIWriting
+	rpcUICancelled
+)
 
 // rpcClient speaks pi's stdio JSONL protocol. In particular, pi emits
 // agent_settled before it replies to abort, so the reader must consume events
@@ -77,6 +85,35 @@ func newRPCClient(stdin io.WriteCloser, stdout io.ReadCloser, onEvent func(strin
 
 func (c *rpcClient) call(ctx context.Context, command rpcCommand, dst any) error {
 	return c.callGuarded(ctx, ctx, command, dst, nil)
+}
+
+// Pi does not acknowledge an extension UI response. Preserve its interaction
+// ID and wait for the pipe write rather than a reply that never arrives.
+func (c *rpcClient) sendUIResponse(ctx context.Context, frame extensionUIResponse, guard func(func() (bool, error)) error) error {
+	result := make(chan error, 1)
+	state := &atomic.Uint32{}
+	select {
+	case c.writes <- rpcWrite{ctx: ctx, request: frame, guard: guard, failed: result, oneWay: state}:
+	case <-c.done:
+		return c.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-result:
+		return err
+	case <-c.done:
+		if state.CompareAndSwap(rpcUIQueued, rpcUICancelled) {
+			return c.err
+		}
+	case <-ctx.Done():
+		if state.CompareAndSwap(rpcUIQueued, rpcUICancelled) {
+			return ctx.Err()
+		}
+	}
+	// The bounded pipe write started. Cancellation can follow from the
+	// answer itself settling the turn, so return the writer's result.
+	return <-result
 }
 
 func (c *rpcClient) callGuarded(ctx, writeCtx context.Context, command rpcCommand, dst any, guard func(func() (bool, error)) error) error {
@@ -188,7 +225,7 @@ func (c *rpcClient) writeLoop() {
 				if err := w.ctx.Err(); err != nil {
 					return false, err
 				}
-				if w.guard != nil {
+				if w.guard != nil || w.oneWay != nil {
 					// A provider key update must be able to take the shared
 					// lock even if Pi stops reading its input pipe.
 					pipe, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error })
@@ -204,18 +241,27 @@ func (c *rpcClient) writeLoop() {
 					}
 					defer pipe.SetWriteDeadline(time.Time{})
 				}
+				if w.oneWay != nil && !w.oneWay.CompareAndSwap(rpcUIQueued, rpcUIWriting) {
+					return false, io.ErrClosedPipe
+				}
 				if err := enc.Encode(w.request); err != nil {
 					return true, fmt.Errorf("write pi RPC: %w", err)
 				}
 				return true, nil
 			}
 			if w.guard != nil {
-				if err := w.guard(write); err != nil {
+				if err := w.guard(write); err != nil || w.oneWay != nil {
 					w.failed <- err
 				}
-			} else if attempted, err := write(); attempted && err != nil {
-				c.closeWithError(err)
-				return
+			} else {
+				attempted, err := write()
+				if w.oneWay != nil {
+					w.failed <- err
+				}
+				if attempted && err != nil {
+					c.closeWithError(err)
+					return
+				}
 			}
 		}
 	}

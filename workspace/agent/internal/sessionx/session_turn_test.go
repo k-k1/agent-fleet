@@ -306,6 +306,55 @@ func TestHandleSessionRespondUnsupportedForTUI(t *testing.T) {
 	}
 }
 
+type liveRespondDriver struct {
+	agents.Driver
+	handle  agents.ThreadHandle
+	resumed bool
+}
+
+func (d *liveRespondDriver) Resume(session.Meta) (agents.ThreadHandle, error) {
+	d.resumed = true
+	return nil, errors.New("a stale response tried to start the runtime")
+}
+
+func (d *liveRespondDriver) LiveInteractionHandle(session.Meta) (agents.ThreadHandle, bool) {
+	return d.handle, d.handle != nil
+}
+
+type liveRespondHandle struct {
+	agents.ThreadHandle
+	got agents.InteractionReply
+}
+
+func (h *liveRespondHandle) Respond(reply agents.InteractionReply) error {
+	h.got = reply
+	return nil
+}
+
+func TestHandleSessionRespondUsesOnlyPiLiveInteraction(t *testing.T) {
+	const name = "respond_stopped_pi"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindPi, Driver: session.DriverManaged})
+	d := &liveRespondDriver{}
+	old := managedDrivers[session.KindPi]
+	managedDrivers[session.KindPi] = d
+	t.Cleanup(func() { managedDrivers[session.KindPi] = old })
+	respond := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/sessions/"+name+"/respond", strings.NewReader(`{"id":"approval-one","decision":"deny"}`))
+		req.SetPathValue("name", name)
+		rec := httptest.NewRecorder()
+		HandleSessionRespond(rec, req)
+		return rec
+	}
+	if rec := respond(); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"interaction_not_pending"`) || d.resumed {
+		t.Fatalf("stopped reply: %d %s, resumed=%v", rec.Code, rec.Body.String(), d.resumed)
+	}
+	h := &liveRespondHandle{}
+	d.handle = h
+	if rec := respond(); rec.Code != http.StatusOK || h.got.ID != "approval-one" || h.got.Decision != agents.DecisionDeny || d.resumed {
+		t.Fatalf("live reply: %d %s, got=%+v, resumed=%v", rec.Code, rec.Body.String(), h.got, d.resumed)
+	}
+}
+
 // Validation of op / decision / id.
 func TestHandleSessionTurnValidation(t *testing.T) {
 	fakeTmux(t)

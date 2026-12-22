@@ -47,6 +47,9 @@ const (
 // PiGeminiPreview is the sole model accepted for the measured Gemini preview.
 const PiGeminiPreview = "google/gemini-4-hydrogen"
 
+// PiOpenAIPreview is the model covered by the pinned Pi OpenAI API contract.
+const PiOpenAIPreview = "openai/gpt-6-luna"
+
 // Entry documents one pinned id.
 type Entry struct {
 	ID string
@@ -66,6 +69,11 @@ var Entries = []Entry{
 		ID: PiGeminiPreview, Kind: "pi", Owner: "Managed Pi Gemini preview (pi.ListModels)",
 		Source:           "the hosted Gemini API acceptance probe on Pi 1.10.0 (docs/log/142 and #6763)",
 		WhyNotDiscovered: "the preview exposes only its measured candidate; catalog membership does not establish route acceptance",
+	},
+	{
+		ID: PiOpenAIPreview, Kind: "pi", Owner: "Managed Pi OpenAI API preview (pi.ListModels)",
+		Source:           "pinned Pi RPC model enumeration",
+		WhyNotDiscovered: "the preview limits launches to the candidate covered by the RPC contract",
 	},
 	{
 		ID: ChatClaude, Kind: "claude", Owner: "assistant chat (chatx.chatModel)",

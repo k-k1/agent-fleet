@@ -1025,7 +1025,7 @@
             "type": "string"
           },
           "route": {
-            "description": "モデル経路 ID（任意。省略時はその種類のデフォルト経路を使用）。経路を受け付ける種別は claude（anthropic-subscription | anthropic-api | bedrock）と opencode（bedrock）だけで、それ以外の種別や宣言していない経路は理由つきで拒否される。bedrock には route_connection と、その経路専用のモデル（claude は Bedrock のモデル ID、opencode は amazon-bedrock/<id>）が必要です。デフォルトの経路へ黙って戻ることはない。",
+            "description": "モデル経路 ID（任意。省略時はその種類のデフォルト経路を使用）。Pi は有効なプレビューの経路を明示する。ChatGPT は chatgpt-subscription を選び、list_models の結果の connection を route_connection に渡す。宣言していない経路は理由つきで拒否される。bedrock には route_connection と、その経路専用のモデル（claude は Bedrock のモデル ID、opencode は amazon-bedrock/<id>）が必要です。デフォルトの経路へ黙って戻ることはない。",
             "type": "string"
           },
           "route_connection": {
@@ -1091,7 +1091,7 @@
             "type": "boolean"
           },
           "route": {
-            "description": "Model route id (optional; omit to keep the kind's own default). claude accepts anthropic-subscription, anthropic-api or bedrock, and opencode accepts bedrock. bedrock needs route_connection and a model that runs only on that route (a Bedrock model id for claude, amazon-bedrock/<id> for opencode). Any other kind, or a route the kind does not declare, is refused with the reason - never run on the default route instead",
+            "description": "Model route id (optional; omit to keep the kind's own default). claude accepts anthropic-subscription, anthropic-api or bedrock, and opencode accepts bedrock. bedrock needs route_connection and a model that runs only on that route (a Bedrock model id for claude, amazon-bedrock/<id> for opencode). Pi requires an enabled explicit route. For chatgpt-subscription use list_models on that route and pass its connection as route_connection. Undeclared routes are refused",
             "type": "string"
           },
           "route_connection": {
@@ -1827,6 +1827,14 @@
           "kind": {
             "description": "claude / agy / codex / copilot / cursor / grok / kiro / lcpp / muse / opencode / pi",
             "type": "string"
+          },
+          "route": {
+            "description": "モデルを調べる経路 ID（任意）。Pi の ChatGPT は chatgpt-subscription。結果に connection があれば起動時に route_connection として渡す。",
+            "type": "string"
+          },
+          "route_connection": {
+            "description": "照合する接続の参照（任意、route と一緒に指定）。",
+            "type": "string"
           }
         },
         "required": [
@@ -1843,6 +1851,14 @@
         "properties": {
           "kind": {
             "description": "claude | agy | codex | copilot | cursor | grok | kiro | lcpp | muse | opencode | pi",
+            "type": "string"
+          },
+          "route": {
+            "description": "Optional Pi model route. For chatgpt-subscription, pass the returned connection as route_connection at launch.",
+            "type": "string"
+          },
+          "route_connection": {
+            "description": "Optional existing Pi ChatGPT registration binding to check with chatgpt-subscription.",
             "type": "string"
           }
         },

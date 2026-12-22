@@ -141,6 +141,8 @@ export interface AgentDescriptor {
   // launch dialog offers only those ids, and without it it hides them. opencode: its
   // amazon-bedrock provider on the bedrock route.
   routeModelPrefix?: Record<string, string>;
+  // The selected route has its own catalog and may return a credential binding.
+  routeScopedModels?: boolean;
   // The route a create with no route selection runs on, for a kind whose CLI picks it the same
   // way every time (ADR 0138 D11b). Its available() checks that route's login alone, so the
   // launch menus judge such a kind on the catalogue's usable routes instead, and a launch with no
@@ -650,7 +652,8 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
     cssClass: "pi",
     launchHintKey: "agent.launch_hint.pi",
     launchSuffix: "-pi",
-    routeModelPrefix: { "gemini-api": "google/" },
+    routeModelPrefix: { "gemini-api": "google/", "openai-api": "openai/", "chatgpt-subscription": "openai/" },
+    routeScopedModels: true,
     planCycleKey: "",
     planEnterCmd: "",
     defaultModeLabel: "",

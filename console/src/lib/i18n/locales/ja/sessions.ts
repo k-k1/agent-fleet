@@ -577,6 +577,7 @@ export const sessions = {
   "launch.effort_use_unspecified": "設定に従う（未指定）",
   "launch.field.start_mode": "開始モード",
   "launch.field.route": "モデル経路",
+  "launch.route_connection_changed": "保存済みのモデル接続が変わりました。現在の接続で起動するには、経路を選び直してください。",
   "launch.route_default": "デフォルト（これまでどおり）",
   "launch.route_hint": "このセッションのモデル呼び出しの行き先と、課金されるアカウントです。デフォルトならエージェント自身のこれまでの挙動のままです。",
   "launch.field.bedrock_profile": "Bedrock に使う AWS プロファイル",

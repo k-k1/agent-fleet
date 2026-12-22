@@ -254,6 +254,105 @@ func TestPiMemberAPIContract(t *testing.T) {
 	}
 }
 
+func TestPiApprovalRPCContract(t *testing.T) {
+	bin := os.Getenv("AGENT_PI_BIN")
+	if bin == "" {
+		t.Skip("set AGENT_PI_BIN to run the installed Pi approval contract")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	var target atomic.Value
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Messages []struct{ Role string } }
+		if r.URL.Path != "/v1/chat/completions" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Messages) == 0 {
+			http.Error(w, "unexpected fixture request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if body.Messages[len(body.Messages)-1].Role == "tool" {
+			fmt.Fprint(w, "data: {\"id\":\"done\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"fixture done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		name := target.Load().(string)
+		args, _ := json.Marshal(map[string]string{"path": name, "content": "fixture\n"})
+		fmt.Fprintf(w, "data: {\"id\":\"approval\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":%q,\"type\":\"function\",\"function\":{\"name\":\"write\",\"arguments\":%q}}]},\"finish_reason\":null}]}\n\n", name, args)
+		fmt.Fprint(w, "data: {\"id\":\"approval\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(fixture.Close)
+	agentDir, dir := t.TempDir(), t.TempDir()
+	models := fmt.Sprintf(`{"providers":{"fixture":{"baseUrl":%q,"api":"openai-completions","apiKey":"loopback-fixture","models":[{"id":"echo","name":"fixture","contextWindow":12000,"maxTokens":1024}]}}}`, fixture.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(models), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"defaultProjectTrust":"never","enableInstallTelemetry":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settled := make(chan struct{}, 1)
+	child, err := startRuntime(ctx, runtimeConfig{
+		Name: "pi-approval-contract", Bin: bin, Dir: dir, AgentDir: agentDir, SessionDir: t.TempDir(),
+		Model: "fixture/echo", ApproveTools: true,
+		Env: []string{"PATH=" + filepath.Dir(node) + ":/usr/bin:/bin", "HOME=" + t.TempDir()},
+	}, func(kind string, _ json.RawMessage) {
+		if kind == "agent_settled" {
+			settled <- struct{}{}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.stop() })
+	for _, tt := range []struct {
+		name     string
+		decision agents.Decision
+	}{
+		{"denied.txt", agents.DecisionDeny},
+		{"allowed.txt", agents.DecisionAllow},
+		{"interrupted.txt", agents.DecisionCancel},
+	} {
+		target.Store(tt.name)
+		message := "fixture write " + tt.name
+		if err := child.rpc.call(ctx, rpcCommand{Type: "prompt", Message: &message}, nil); err != nil {
+			t.Fatal(err)
+		}
+		var req extensionUIRequest
+		select {
+		case req = <-child.ui:
+		case <-ctx.Done():
+			t.Fatal("Pi did not ask before the tool ran")
+		}
+		if approval := req.approval(); approval == nil || approval.Approval.Summary != "write "+tt.name {
+			t.Fatalf("unexpected approval: %+v", approval)
+		}
+		path := filepath.Join(dir, tt.name)
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("tool ran before the decision")
+		}
+		if tt.decision == agents.DecisionCancel {
+			if err := child.interrupt(ctx); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			frame := extensionUIResponse{Type: "extension_ui_response", ID: req.ID, Confirmed: tt.decision == agents.DecisionAllow}
+			if err := child.rpc.sendUIResponse(ctx, frame, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case <-settled:
+		case <-ctx.Done():
+			t.Fatal("Pi did not settle after the decision")
+		}
+		_, err := os.Stat(path)
+		if (tt.decision == agents.DecisionAllow && err != nil) || (tt.decision != agents.DecisionAllow && !os.IsNotExist(err)) {
+			t.Fatalf("fixture file after %s: %v", tt.decision, err)
+		}
+	}
+}
+
 func openContractTool(t *testing.T, ctx context.Context, pidFile string) int {
 	t.Helper()
 	tick := time.NewTicker(10 * time.Millisecond)

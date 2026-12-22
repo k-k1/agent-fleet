@@ -94,6 +94,7 @@ function decorateLabel(kind: string, label: string, all: ModelDescriptor[]): str
 // tenant or user is another Agent's answer, so a route held per kind showed the previous
 // tenant's (no Zen-rescue warning where one was due) and a late answer could overwrite it.
 const opencodeRoutes = new Map<string, string>();
+const catalogConnections = new WeakMap<ModelOption[], string>();
 
 // Why the last fetch for this kind came back with no model: either as the Agent named it
 // ("catalog_empty" | "route" | "hidden" — agent_models.go's emptyReason) or "unreachable",
@@ -102,8 +103,8 @@ const opencodeRoutes = new Map<string, string>();
 // the four. Cleared as soon as a list arrives.
 const emptyReasons = new Map<string, string>();
 
-export function modelCatalogReason(kind: string): string {
-  return emptyReasons.get(kind) || "";
+export function modelCatalogReason(kind: string, route = ""): string {
+  return emptyReasons.get(questionKey(questionFor(kind, route))) || "";
 }
 
 /** Retry intervals (ms) for a catalog fetch that could not reach the Agent — the same policy
@@ -133,9 +134,10 @@ interface CatalogQuestion {
   hidden: string; // JSON array of the kind's hidden-models entry, as this tab holds it
   catalog: string; // opencode's billing route; "" for every other kind
   custom: string; // JSON array of claude's registered models; "" for every other kind
+  route: string;
 }
 
-function questionFor(kind: string): CatalogQuestion {
+function questionFor(kind: string, route = ""): CatalogQuestion {
   const s = getSettings();
   const raw = s.hiddenModels?.[kind];
   const hidden = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string" && !!v.trim()) : [];
@@ -146,10 +148,11 @@ function questionFor(kind: string): CatalogQuestion {
     hidden: JSON.stringify(hidden),
     catalog: kind === "opencode" ? s.opencodeCatalog : "",
     custom: kind === "claude" ? JSON.stringify(s.claudeCustomModels) : "",
+    route,
   };
 }
 
-const questionKey = (q: CatalogQuestion): string => [q.tenant, q.user, q.kind, q.hidden, q.catalog, q.custom].join("|");
+const questionKey = (q: CatalogQuestion): string => [q.tenant, q.user, q.kind, q.hidden, q.catalog, q.custom, q.route].join("|");
 
 /** Is this tab still asking as the same tenant and user? api() sends whichever is current at
  *  call time, so a question begun under one and retried after a switch would be answered by the
@@ -167,8 +170,17 @@ async function requestModels(q: CatalogQuestion): Promise<Record<string, unknown
   const params = new URLSearchParams({ hidden: q.hidden, info: "1" });
   if (q.kind === "opencode") params.set("catalog", q.catalog);
   if (q.kind === "claude") params.set("custom", q.custom);
+  if (q.route) params.set("route", q.route);
   const d = await api(`api/agents/${q.kind}/models?${params}`).catch(() => null);
-  if (!d || isTransientErr(d) || !Array.isArray(d.models) || !stillAsker(q)) return null;
+  if (!d || !stillAsker(q)) return null;
+  if (q.route && d.error?.code === "model_route_scope_unsupported") return { models: [], reason: "route_scope_unsupported" };
+  if (q.route && d.error?.code === "model_catalog_reconnect_required") return { models: [], reason: "reconnect_required" };
+  if (isTransientErr(d) || !Array.isArray(d.models)) return null;
+  if (q.route && d.route !== q.route) return { models: [], reason: "route_scope_unsupported" };
+  if (q.route === "chatgpt-subscription" && d.models.length &&
+      (typeof d.connection !== "string" || !d.connection.trim())) {
+    return { models: [], reason: "route_scope_unsupported" };
+  }
   recordModelInfo(q, d.models);
   return d;
 }
@@ -229,9 +241,9 @@ function recordModelInfo(q: CatalogQuestion, models: unknown[]): void {
 
 /** modelInfoOf reads a model's info off the last answer for this kind under the current
  *  question, like modelProviderOf: any render that can see the row can see its info. */
-export function modelInfoOf(kind: string, id: string): ModelInfo | null {
+export function modelInfoOf(kind: string, id: string, route = ""): ModelInfo | null {
   if (!id) return null;
-  return modelInfos.get(questionKey(questionFor(kind)))?.get(id) ?? null;
+  return modelInfos.get(questionKey(questionFor(kind, route)))?.get(id) ?? null;
 }
 
 /** Is this model on its way out — the CLI's own retirement notice or models.dev's deprecated mark? */
@@ -244,28 +256,28 @@ const CLAUDE_ALIAS_IDS = new Set(CLAUDE_MODELS.map(([id]) => id));
 // useModelInfos asks for this kind's model info (when `wanted`) and re-renders once it lands,
 // returning everything known under the current question. claude has no live catalog, so its
 // answer rides on the recommendation's request.
-export function useModelInfos(kind: string, wanted = true): ReadonlyMap<string, ModelInfo> | undefined {
+export function useModelInfos(kind: string, wanted = true, route = ""): ReadonlyMap<string, ModelInfo> | undefined {
   useSettings(); // re-render on a settings change: the question below reads them
-  const key = questionKey(questionFor(kind));
+  const key = questionKey(questionFor(kind, route));
   const wants = wanted && (isDynamic(kind) || kind === "claude");
   const [, bump] = useState(0);
   useEffect(() => {
     if (!wants) return;
     let alive = true;
-    const p: Promise<unknown> = isDynamic(kind) ? fetchModels(kind) : fetchRecommended(questionFor(kind));
+    const p: Promise<unknown> = isDynamic(kind) ? fetchModels(kind, route) : fetchRecommended(questionFor(kind));
     void p.then(() => alive && bump((n) => n + 1));
     return () => {
       alive = false;
     };
-  }, [kind, key, wants]);
+  }, [kind, key, wants, route]);
   return wants ? modelInfos.get(key) : undefined;
 }
 
 // useModelInfo is one model's info, for the selected model's line under a picker. claude's tier
 // aliases are never priced (which model an alias runs is the installed CLI's business).
-export function useModelInfo(kind: string, id: string): ModelInfo | null {
+export function useModelInfo(kind: string, id: string, route = ""): ModelInfo | null {
   const wants = !!id && !(kind === "claude" && CLAUDE_ALIAS_IDS.has(id));
-  const infos = useModelInfos(kind, wants);
+  const infos = useModelInfos(kind, wants, route);
   return wants ? (infos?.get(id) ?? null) : null;
 }
 
@@ -290,12 +302,12 @@ function cachedOptions(kind: string): ModelOption[] | undefined {
   return hit && hit.ident === questionKey(questionFor(kind)) ? hit.opts : undefined;
 }
 
-function fetchModels(kind: string): Promise<ModelOption[]> {
-  const cacheable = !VOLATILE_MODEL_KINDS.has(kind);
-  const ident = questionKey(questionFor(kind));
+function fetchModels(kind: string, route = ""): Promise<ModelOption[]> {
+  const cacheable = !route && !VOLATILE_MODEL_KINDS.has(kind) && !agentOf(kind).routeScopedModels;
+  const q = questionFor(kind, route);
+  const ident = questionKey(q);
   const hit = cacheable ? cachedOptions(kind) : undefined;
   if (hit) return Promise.resolve(hit);
-  const q = questionFor(kind);
   const flight = ident;
   let p = inflight.get(flight);
   if (!p) {
@@ -307,7 +319,7 @@ function fetchModels(kind: string): Promise<ModelOption[]> {
         if (attempt >= MODELS_RETRY_MS.length) {
           // Out of attempts. "Could not reach the Agent" is its own answer — the picker
           // must not fall back to naming the account's plan for it.
-          emptyReasons.set(kind, "unreachable");
+          emptyReasons.set(ident, "unreachable");
           throw new Error("empty");
         }
         await sleep(MODELS_RETRY_MS[attempt]);
@@ -335,12 +347,13 @@ function fetchModels(kind: string): Promise<ModelOption[]> {
         if (!opts.length) {
           // The Agent answered, and the answer was "none" — a different fact from a fetch
           // that never landed, and the only path on which it says why.
-          emptyReasons.set(kind, typeof d?.reason === "string" ? d.reason : "catalog_empty");
+          emptyReasons.set(ident, typeof d?.reason === "string" ? d.reason : "catalog_empty");
           throw new Error("empty"); // workspace stopped / CLI absent — retry next open
         }
-        emptyReasons.delete(kind);
+        emptyReasons.delete(ident);
         const full = [...defaultOnly(kind), ...opts];
-        descriptors.set(kind, desc);
+        if (route && typeof d?.connection === "string" && d?.route === route) catalogConnections.set(full, d.connection);
+        descriptors.set(ident, desc);
         if (cacheable) cache.set(kind, { ident, opts: full });
         else inflight.delete(flight);
         return full;
@@ -351,7 +364,7 @@ function fetchModels(kind: string): Promise<ModelOption[]> {
         // A fetch that did not land tells us nothing about why the menu is empty, so the
         // previous answer must not be left standing as an explanation of this one. The
         // "empty" throw above is not that case — it IS the answer, reason and all.
-        if (!(e instanceof Error && e.message === "empty")) emptyReasons.delete(kind);
+        if (!(e instanceof Error && e.message === "empty")) emptyReasons.delete(ident);
         return defaultOnly(kind);
       });
     inflight.set(flight, p);
@@ -471,9 +484,9 @@ export function useRecommendedModels(kind: string): RecommendedModels | null {
 // rescued back into the list from a stored setting, or one the Agent could not place. The
 // caller must draw no mark then; there is no house default, because a wrong logo beside a
 // model someone is about to pay for is worse than a plain row.
-export function modelProviderOf(kind: string, id: string): string {
+export function modelProviderOf(kind: string, id: string, route = ""): string {
   if (!id) return "";
-  return descriptors.get(kind)?.find((m) => m.id === id)?.provider || "";
+  return descriptors.get(questionKey(questionFor(kind, route)))?.find((m) => m.id === id)?.provider || "";
 }
 
 const FALLBACK_EFFORTS: Record<string, string[]> = {
@@ -497,7 +510,7 @@ export function useEffortOptions(kind: string, model: string, emptyLabel?: strin
     };
   }, [kind]);
   void version;
-  const rows = descriptors.get(kind) || [];
+  const rows = descriptors.get(questionKey(questionFor(kind))) || [];
   const selected = rows.find((m) => m.id === model);
   // Haiku 4.x and older take no effort, whether named by id or registered full id; Haiku 5+ and
   // the bare `haiku` alias do. The Agent's claude.EffortsFor draws the same line.
@@ -549,7 +562,8 @@ export function useModelOptions(kind: string): ModelOption[] | null {
 export function useRouteModelOptions(
   kind: string,
   needed?: (id: string) => boolean,
-): { options: ModelOption[] | null; awaiting: boolean } {
+  route = "",
+): { options: ModelOption[] | null; awaiting: boolean; connection: string } {
   // Held with the identity it was fetched under, so the render right after a tenant / hidden /
   // route change shows no list from before it (#972 review, round 4).
   const [held, setHeld] = useState<{ ident: string; opts: ModelOption[] } | null>(null);
@@ -557,15 +571,15 @@ export function useRouteModelOptions(
   // belongs to one tenant and user, so any change to those refetches (catalogIdent) — otherwise
   // the picker keeps showing the old list until the Console is reloaded.
   const s = useSettings();
-  const ident = questionKey(questionFor(kind));
+  const ident = questionKey(questionFor(kind, route));
   useEffect(() => {
     if (!isDynamic(kind)) return;
     let alive = true;
-    void fetchModels(kind).then((l) => alive && setHeld({ ident, opts: l }));
+    void fetchModels(kind, route).then((l) => alive && setHeld({ ident, opts: l }));
     return () => {
       alive = false;
     };
-  }, [kind, ident]);
+  }, [kind, ident, route]);
   const missing = !!needed && isDynamic(kind) && held?.ident === ident && !held.opts.some(([id]) => needed(id));
   const [gaveUp, setGaveUp] = useState<{ ident: string; needed: (id: string) => boolean } | null>(null);
   useEffect(() => {
@@ -578,7 +592,7 @@ export function useRouteModelOptions(
         return;
       }
       timer = setTimeout(() => {
-        void fetchModels(kind).then((l) => {
+        void fetchModels(kind, route).then((l) => {
           if (!alive) return;
           // Only an answer that has them replaces the list: a refetch that failed resolves to
           // Default alone, which must not empty what the picker already holds.
@@ -593,18 +607,19 @@ export function useRouteModelOptions(
       alive = false;
       clearTimeout(timer);
     };
-  }, [missing, needed, kind, ident]);
+  }, [missing, needed, kind, ident, route]);
   const awaiting = missing && !(gaveUp?.ident === ident && gaveUp.needed === needed);
-  const opts = (held?.ident === ident ? held.opts : undefined) || cachedOptions(kind) || defaultOnly(kind);
+  const opts = (held?.ident === ident ? held.opts : undefined) || (route ? undefined : cachedOptions(kind)) || defaultOnly(kind);
+  const connection = held?.ident === ident ? catalogConnections.get(held.opts) ?? "" : "";
   // Drop the models the user hides (settings.hiddenModels). The Agent filters
   // /agents/{kind}/models with the same setting, but claude's fixed list lives in the Console
   // (CLAUDE_MODELS) and never goes through that fetch, so filter here too. Dynamic kinds are
   // filtered as well, because a fetched cache can be older than the setting change.
   if (kind === "claude") {
     const custom = s.claudeCustomModels.map((id): ModelOption => [id, id]);
-    return { options: visibleModelOptions(s.hiddenModels, kind, [...CLAUDE_MODELS, ...custom]), awaiting };
+    return { options: visibleModelOptions(s.hiddenModels, kind, [...CLAUDE_MODELS, ...custom]), awaiting, connection };
   }
-  return { options: isDynamic(kind) ? visibleModelOptions(s.hiddenModels, kind, opts) : null, awaiting };
+  return { options: isDynamic(kind) ? visibleModelOptions(s.hiddenModels, kind, opts) : null, awaiting, connection };
 }
 
 // useAutoConcreteModel is the launch dialogs' auto-pick guard for a kind with no CLI-picked
@@ -619,8 +634,9 @@ export function useAutoConcreteModel(
   model: string,
   onChange: (model: string) => void,
   accepts?: (id: string) => boolean,
+  route = "",
 ): void {
-  const options = useModelOptions(kind);
+  const { options } = useRouteModelOptions(kind, undefined, route);
   useEffect(() => {
     if (!requiresConcreteModel(kind) || model) return;
     const first = options?.find(([id]) => id && (!accepts || accepts(id)))?.[0];
@@ -647,6 +663,18 @@ export async function resolveQuickLaunchModel(
   if (resolved || !requiresConcreteModel(kind)) return resolved;
   const options = await fetchModels(kind);
   return options.find(([id]) => id)?.[0] || "";
+}
+
+export async function resolveQuickLaunchRouteModel(
+  kind: string,
+  route: string,
+  resolved: string,
+  accepts?: (id: string) => boolean,
+): Promise<{ model: string; connection?: string }> {
+  const catalog = await fetchModels(kind, route);
+  const options = catalog.filter(([id]) => id && (!accepts || accepts(id)));
+  const model = resolved ? options.find(([id]) => id === resolved)?.[0] ?? "" : options[0]?.[0] ?? "";
+  return { model, connection: catalogConnections.get(catalog) };
 }
 
 // useOpencodeAppliedRoute returns the billing route the Agent actually shaped the launch list
@@ -681,20 +709,20 @@ export function useOpencodeAppliedRoute(): string {
 //
 // fetchModels folds duplicates through cache / inflight, so calling it for the same kind as
 // useModelOptions still fetches once.
-export function useModelCatalogSettled(kind: string): boolean {
+export function useModelCatalogSettled(kind: string, route = ""): boolean {
   // Settled for the identity the list is fetched under (catalogIdent), not for the kind alone:
   // after a tenant / hidden / route change the new list is in flight, and the note must wait.
-  const ident = questionKey(questionFor(kind));
+  const ident = questionKey(questionFor(kind, route));
   const [settledFor, setSettledFor] = useState<string | null>(null);
   useEffect(() => {
     if (!isDynamic(kind)) return;
     let alive = true;
-    void fetchModels(kind).then(() => alive && setSettledFor(ident));
+    void fetchModels(kind, route).then(() => alive && setSettledFor(ident));
     return () => {
       alive = false;
     };
-  }, [kind, ident]);
-  return !isDynamic(kind) || settledFor === ident || cachedOptions(kind) !== undefined;
+  }, [kind, ident, route]);
+  return !isDynamic(kind) || settledFor === ident || (!route && cachedOptions(kind) !== undefined);
 }
 
 // visibleModelOptions drops hidden models from the choices. "" (Default) is not an id, so it
