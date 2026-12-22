@@ -205,11 +205,14 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 		return nil, nil, err
 	}
 	settled := make(chan agents.TurnState, 1)
+	gauge := &contextGauge{refresh: make(chan struct{}, 1), value: agents.LiveContext{Unknown: true}}
 	var failed bool
 	child, err := startRuntime(ctx, config, func(kind string, frame json.RawMessage) {
 		switch kind {
 		case "agent_start":
 			failed = false
+		case "compaction_start":
+			gauge.compactionStarted()
 		case "message_end":
 			var event struct {
 				Message struct{ Role, StopReason string }
@@ -218,6 +221,7 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 				failed = event.Message.StopReason == "error"
 			}
 		case "agent_settled":
+			gauge.turnSettled()
 			var event struct{ Aborted bool }
 			_ = json.Unmarshal(frame, &event)
 			state := agents.TurnCompleted
@@ -240,6 +244,11 @@ func (s sessionStore) start(ctx context.Context, config runtimeConfig) (*piRunti
 	}
 	if err := s.save(record); err != nil {
 		return nil, nil, errors.Join(err, child.stop())
+	}
+	child.contextGauge = gauge
+	go gauge.run(child.rpc, config.Model)
+	if config.Resume != nil {
+		gauge.request()
 	}
 	return child, settled, nil
 }

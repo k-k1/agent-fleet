@@ -86,6 +86,72 @@ func TestManagedPiMemberAPITurnAndResume(t *testing.T) {
 	}
 }
 
+func TestManagedPiReportsContextThroughCompactionAndResume(t *testing.T) {
+	d, m := managedPiFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	report := func(tokens, window int) {
+		t.Helper()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			if c, ok := (agentImpl{}).TryLiveContext(m.Name); ok && c.Model == m.Model && c.Tokens == tokens && c.Window == window {
+				return
+			}
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+				t.Fatalf("Pi context = %+v, want %d/%d", (agentImpl{}).ContextFill(m), tokens, window)
+			}
+		}
+	}
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlesMu.Lock()
+	unknown := make(chan bool, 1)
+	go func() {
+		c, ok := (agentImpl{}).TryLiveContext(m.Name)
+		unknown <- ok && c.Unknown
+	}()
+	select {
+	case ok := <-unknown:
+		handlesMu.Unlock()
+		if !ok {
+			t.Fatal("contended context read did not report unknown")
+		}
+	case <-ctx.Done():
+		handlesMu.Unlock()
+		t.Fatal("context read blocked on the handle registry")
+	}
+	for _, prompt := range []string{"first context", "reject two stats", "ordinary context", "compact without response", "restored context"} {
+		if err := h.Send(agents.TurnInput{Prompt: prompt}); err != nil {
+			t.Fatal(err)
+		}
+		waitForPiTurn(t, h, agents.TurnCompleted)
+		switch prompt {
+		case "reject two stats":
+			report(0, 0)
+		case "compact without response":
+			report(0, 12000)
+			if c, ok := (agentImpl{}).TryLiveContext(m.Name); !ok || !c.Unknown {
+				t.Fatalf("context after compaction = %+v, %v", c, ok)
+			}
+		default:
+			report(15, 12000)
+		}
+	}
+	dropHandle(m.Name)
+	if c, ok := (agentImpl{}).TryLiveContext(m.Name); ok {
+		t.Fatalf("stopped Pi still has live context: %+v", c)
+	}
+	if _, err := d.Resume(m); err != nil {
+		t.Fatal(err)
+	}
+	report(15, 12000)
+}
+
 func testManagedPiMemberAPITurnAndResume(t *testing.T, route memberAPIRoute) {
 	t.Helper()
 	d, m := memberAPIFixture(t, route)
@@ -817,12 +883,24 @@ def emit(value):
     print(json.dumps(value), flush=True)
 
 pending = None
+context_tokens = 15 if "--session" in args else 0
+reject_stats = int("--session" in args)
 for line in sys.stdin:
     req = json.loads(line)
     typ = req["type"]
     reply = {"type": "response", "command": typ, "id": req["id"], "success": True}
     if typ == "get_state":
         reply["data"] = {"sessionId": session_id, "sessionFile": str(session_path), "model": {"provider": provider, "id": model}}
+        emit(reply)
+    elif typ == "get_session_stats":
+        if reject_stats:
+            reject_stats -= 1
+            reply["success"] = False
+            reply["error"] = "fixture stats temporarily unavailable"
+            emit(reply)
+            continue
+        pct = context_tokens / 12000 * 100 if context_tokens is not None else None
+        reply["data"] = {"contextUsage": {"tokens": context_tokens, "contextWindow": 12000, "percent": pct}}
         emit(reply)
     elif typ == "get_commands" and approval:
         assert Path(args[args.index("-e") + 1]).is_file()
@@ -856,6 +934,12 @@ for line in sys.stdin:
             sys.exit(0)
         reply["data"] = {"disposition": "started"}
         emit(reply)
+        context_tokens = 15
+        if req["message"] == "reject two stats":
+            reject_stats = 2
+        if req["message"] == "compact without response":
+            context_tokens = None
+            emit({"type": "compaction_start"})
         if approval:
             pending = f"approval-{count}"
             message = json.dumps({"tool": "write", "input": {"path": pending + ".txt"}})

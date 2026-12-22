@@ -463,11 +463,12 @@ function MirrorViewBody({
   // The transcript's reading borrows the window from the sessions list (agentWindow), where the
   // Agent puts claude's auto-compact point.
   const logCtx = latestContext(groups);
-  const ctxUsage = logCtx
+  const reportedCtx = agentCtx && (agentCtx.preferred || agentCtx.tokens > 0)
+    ? { read: 0, create: 0, fresh: agentCtx.tokens, window: agentCtx.window, unknown: agentCtx.unknown }
+    : null;
+  const ctxUsage = logCtx && !agentCtx?.preferred
     ? { ...logCtx, window: agentWindow(logCtx, sessionRow?.context) }
-    : (agentCtx && agentCtx.tokens > 0
-      ? { read: 0, create: 0, fresh: agentCtx.tokens, model: undefined, window: agentCtx.window }
-      : null);
+    : reportedCtx;
 
   // Per-assistant-turn "spend" = newly-consumed tokens (uncached input + cache creation +
   // output). Cache reads are reused context, not fresh spend, so they're excluded (the ↑
