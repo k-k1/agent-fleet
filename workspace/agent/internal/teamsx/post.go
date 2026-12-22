@@ -319,8 +319,10 @@ func describeTarget(ctx context.Context, g *graph, ref messageRef) (mcpreg.HeldP
 	}
 	m := root.out()
 	card.RootID, card.RootFrom = root.ID, clip(m.From, 300)
-	card.RootSubject, card.RootText = excerpt(m.Subject), excerpt(m.Text)
-	if card.RootSubject == "" && card.RootText == "" {
+	card.RootSubject = excerpt(m.Subject)
+	// The subject heads the text too: a Console that does not know RootSubject shows only the text.
+	card.RootText = strings.TrimSpace(card.RootSubject + "\n" + excerpt(m.Text))
+	if card.RootText == "" {
 		card.RootText = "—"
 	}
 	return card, nil

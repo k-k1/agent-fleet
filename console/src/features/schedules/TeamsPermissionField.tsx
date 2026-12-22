@@ -12,6 +12,7 @@ import { DATETIME_FULL, fmtDateTime } from "../../lib/intl.ts";
 import { teamsDestination, teamsPermission, teamsPermissionGive, teamsPermissionStop } from "./api.ts";
 import { isScheduleChanged, type ScheduleDTO } from "./read.ts";
 import { readTeamsDestination, readTeamsPermission, teamsSuspendedKey, teamsUnsupported, type TeamsDestination, type TeamsPermissionInfo } from "./teams.ts";
+import { threadBody, visible } from "../mcpelicit/format.ts";
 
 const DEFAULT_DAYS = 30;
 
@@ -217,9 +218,9 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
               <div>{where(dest.team, dest.channel, dest.rootId)}</div>
               {dest.rootId && (
                 <blockquote className="sched-teams-root">
-                  {dest.rootFrom && <div>{dest.rootFrom}</div>}
-                  {dest.rootSubject && <strong>{dest.rootSubject}</strong>}
-                  <div>{dest.rootText}</div>
+                  {dest.rootFrom && <div>{visible(dest.rootFrom)}</div>}
+                  {dest.rootSubject && <strong>{visible(dest.rootSubject)}</strong>}
+                  <div>{visible(threadBody(dest.rootSubject, dest.rootText))}</div>
                 </blockquote>
               )}
               <div className="ui-field-hint">{tr("sched.teams_as", { account: dest.account })}</div>

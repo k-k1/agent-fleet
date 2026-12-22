@@ -2,7 +2,7 @@ import { Trans } from "../../lib/i18n/Trans.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { SessionLink } from "../awsconfirm/AwsConfirmCard.tsx";
-import { visible } from "./format.ts";
+import { threadBody, visible } from "./format.ts";
 import type { McpElicitation, McpHeldPost } from "./store.ts";
 
 /** TeamsPostCard asks the member whether a session may post to Teams as them (ADR 0154 decision 5):
@@ -45,7 +45,7 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
               <tr>
                 <th scope="row">{tr("teamspost.reply_to")}</th>
                 <td>
-                  {[post.rootFrom, post.rootSubject, post.rootText].map((v, i) =>
+                  {[post.rootFrom, post.rootSubject, threadBody(post.rootSubject, post.rootText)].map((v, i) =>
                     v ? <div key={i} className="mcp-elicit-value">{i === 1 ? <strong>{visible(v)}</strong> : visible(v)}</div> : null,
                   )}
                 </td>

@@ -93,7 +93,7 @@ const click = async (el: HTMLElement) => act(async () => el.click());
 describe("the Teams post card", () => {
   const post = {
     teamId: "t", channelId: "c", rootId: "1", team: "Ops", channel: "General", shared: true, rootFrom: "Adele",
-    rootSubject: "Release <i>9</i>", rootText: "Deploy <b>now</b>?", account: "Megan (megan@contoso.example)", text: "Done.\n<at>all</at> \u202Etxt",
+    rootSubject: "Release <i>9</i>", rootText: "Release <i>9</i>\nDeploy <b>now</b>?", account: "Megan (megan@contoso.example)", text: "Done.\n<at>all</at> \u202Etxt",
   };
   beforeEach(async () => {
     listed = [{ ...held, serverId: "teams", tool: "reply_to_thread", inputs: [], post }];
@@ -104,6 +104,7 @@ describe("the Teams post card", () => {
     await render("s1");
     const text = host.textContent!;
     for (const part of ["Ops", "General", "Adele", "Release <i>9</i>", "Deploy <b>now</b>?", "Megan (megan@contoso.example)", t("teamspost.shared")]) expect(text).toContain(part);
+    expect(text.split("Release <i>9</i>").length).toBe(2);
     expect(host.querySelector("pre")!.textContent).toBe("Done.\n<at>all</at> ⟨U+202E⟩txt");
     expect(host.querySelector("pre")!.children.length).toBe(0);
   });

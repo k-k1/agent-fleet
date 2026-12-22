@@ -20,7 +20,8 @@ type HeldPost struct {
 	Channel   string `json:"channel"`
 	// Shared says people outside the team can read the channel.
 	Shared bool `json:"shared,omitempty"`
-	// RootFrom, RootSubject and RootText show the thread a reply goes to. The last two are excerpts.
+	// RootFrom, RootSubject and RootText show the thread a reply goes to. The last two are excerpts,
+	// and RootText starts with RootSubject.
 	RootFrom    string `json:"rootFrom,omitempty"`
 	RootSubject string `json:"rootSubject,omitempty"`
 	RootText    string `json:"rootText,omitempty"`

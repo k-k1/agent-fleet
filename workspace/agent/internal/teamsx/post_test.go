@@ -333,7 +333,7 @@ func TestALongThreadIsShownByItsSubjectAndAnExcerpt(t *testing.T) {
 	if w := p.post(aReply); w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
-	if c := p.cards[0]; c.RootSubject != "Dummy data" || c.RootText != strings.Repeat("長", 100)+"…" {
+	if c := p.cards[0]; c.RootSubject != "Dummy data" || c.RootText != "Dummy data\n"+strings.Repeat("長", 100)+"…" {
 		t.Errorf("card %+v", c)
 	}
 }
