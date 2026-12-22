@@ -841,6 +841,73 @@ func TestSSHRelayPreAdmissionReadsEndWithTheRequestsExpiry(t *testing.T) {
 	})
 }
 
+// The host-key lookup's own transaction ends with the signed request's expiry too: held on any of
+// its locks, it answers 503 when the signature lapses, returns, keeps no pool connection, spends no
+// nonce and lets go of the rows it had already locked.
+func TestSSHHostKeyReadEndsWithTheRequestsExpiry(t *testing.T) {
+	const ttl = 2 * time.Second
+	for _, c := range []struct{ name, lock string }{
+		{"behind a lock on the tenant, its first", `UPDATE tenant SET id=id`},
+		{"behind a lock on the Workspace row's table, its last", `LOCK TABLE ssh_workspace IN ACCESS EXCLUSIVE MODE`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newReplicaEnv(t)
+			r.recordHostKey(t, newSSHKey(t).line)
+			ask := func(q helperReq) (int, error) {
+				req, err := http.NewRequest(http.MethodGet, r.a.srv.URL+sshHostKeyPath, nil)
+				if err != nil {
+					return 0, err
+				}
+				req.Header = q.header()
+				resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+				if err != nil {
+					return 0, err
+				}
+				resp.Body.Close()
+				return resp.StatusCode, nil
+			}
+			_, release := holdLock(t, r.a.st, c.lock)
+			defer release()
+			pending := helperReq{r.signedFor(r.device, r.key, ttl), sshTrustMessage}
+			held := r.a.st.DB().Stats().InUse // the lock's own transaction
+			asked := time.Now()
+			status, err := ask(pending)
+			took := time.Since(asked)
+			if err != nil {
+				t.Fatalf("no answer after %s (%v): the request was held until its client gave up", took, err)
+			}
+			if status != http.StatusServiceUnavailable {
+				t.Errorf("got %d, want 503", status)
+			}
+			if took < 800*time.Millisecond || took > ttl+2*time.Second {
+				t.Errorf("the refusal came after %s, want about the request's %s expiry", took, ttl)
+			}
+			tr := r.a.trace(pending.nonce)
+			if tr == nil || !closedWithin(tr.finished, time.Second) {
+				t.Fatal("the handler of the request is still waiting on its read")
+			}
+			// database/sql rolls a lapsed transaction back on its own goroutine, so the slot can
+			// come back just after the handler does.
+			waitSSH(t, "the abandoned transaction's pool slot", func() bool { return r.a.st.DB().Stats().InUse == held })
+			// The abandoned transaction keeps no row of its own: a write to the device, which the
+			// read had locked by the time it reached the Workspace, goes through.
+			wctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if _, err := r.a.st.DB().ExecContext(wctx, `UPDATE ssh_device SET revoked_at=revoked_at WHERE id=?`, r.device); err != nil {
+				t.Errorf("the device row stayed locked: %v", err)
+			}
+			release()
+			if n := r.nonceRowsOf(t, r.device, pending.nonce); n != 0 {
+				t.Errorf("the abandoned request spent its nonce (%d rows)", n)
+			}
+			// The control: with the lock gone the same route answers.
+			if status, err := ask(helperReq{r.signed(), sshTrustMessage}); err != nil || status != http.StatusOK {
+				t.Errorf("a lookup after the lock was released got %d (%v), want 200", status, err)
+			}
+		})
+	}
+}
+
 // A revocation whose write is blocked is not yet a revocation, and until it commits nothing may be
 // admitted behind it: admission waits on the device row the revocation holds and fails closed by
 // its own expiry, and the streams stay where they were. When the write goes through, the open
