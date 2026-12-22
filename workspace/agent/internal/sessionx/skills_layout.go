@@ -51,6 +51,15 @@ func layoutNativeSkills(l agents.SkillsLayout, dir, cwd, live string) (skills []
 	skills = []sessionSkill{}
 	switch l.Native {
 	case agents.SkillsScan:
+		if live != "" && l.LoadedSkills != nil {
+			if loaded, ok := l.LoadedSkills(live); ok {
+				skills = advertisedEntries(loaded, l.Invoke)
+				for i := range skills {
+					skills[i].Type = "skill"
+				}
+				return skills, l.NativeConvs
+			}
+		}
 		skills = scanLayout(l, cwd, dir)
 		if l.Bundled {
 			skills = appendBundledSkills(skills, claudeBundledSkills())
@@ -78,7 +87,7 @@ func scanLayout(l agents.SkillsLayout, cwd, dir string) []sessionSkill {
 	for _, u := range l.User {
 		roots = append(roots, skillRoot{u.Dir(), u.Source, u.Form})
 	}
-	return scanSkillRoots(roots, l.Invoke)
+	return scanSkillRoots(roots, l.Invoke, l.RequireDescription)
 }
 
 // sharedSkillRoots are the member's own skills of the kinds whose layout shares a user root
@@ -103,5 +112,5 @@ func advertisedSkills(l agents.SkillsLayout, live, dir string) []sessionSkill {
 	if adv := agents.AdvertisedCommands(live); len(adv) > 0 {
 		return advertisedEntries(adv, l.Invoke)
 	}
-	return scanSkillRoots(layoutProjectRoots(l, dir, dir), l.Invoke)
+	return scanSkillRoots(layoutProjectRoots(l, dir, dir), l.Invoke, l.RequireDescription)
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/pathguard"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"gopkg.in/yaml.v3"
 )
 
 // Per-session skill list (docs/log/50 / ADR0034, made cross-agent in v2): what the mirror view's
@@ -349,7 +350,7 @@ type skillRoot struct {
 // scanSkillRoots reads roots in order and dedupes by name, first one wins. Callers order the
 // roots so that user ranks below project and a skill beats a command. invokePrefix is the kind's
 // invocation form ("/" or "$").
-func scanSkillRoots(roots []skillRoot, invokePrefix string) []sessionSkill {
+func scanSkillRoots(roots []skillRoot, invokePrefix string, requireDescription bool) []sessionSkill {
 	out := []sessionSkill{}
 	seen := map[string]bool{}
 	for _, r := range roots {
@@ -358,7 +359,7 @@ func scanSkillRoots(roots []skillRoot, invokePrefix string) []sessionSkill {
 		}
 		var items []sessionSkill
 		if r.form == "skills" {
-			items = readSkillEntries(r.dir, r.source)
+			items = readSkillEntries(r.dir, r.source, requireDescription)
 		} else {
 			items = readCommandEntries(r.dir, r.source)
 		}
@@ -476,7 +477,7 @@ func advertisedEntries(adv []agents.AdvertisedCommand, invoke string) []sessionS
 // call it. `disable-model-invocation` is NOT excluded: it only means the model must not reach for
 // the skill on its own, and user invocation stays allowed (measured on cursor's bundled review
 // skill).
-func readSkillEntries(root, source string) []sessionSkill {
+func readSkillEntries(root, source string, requireDescription bool) []sessionSkill {
 	ents, err := os.ReadDir(root)
 	if err != nil {
 		return nil
@@ -490,7 +491,15 @@ func readSkillEntries(root, source string) []sessionSkill {
 		if err != nil {
 			continue
 		}
-		meta, _ := splitFrontmatter(string(b))
+		var meta map[string]string
+		if requireDescription {
+			meta = describedSkillMetadata(string(b))
+			if meta == nil {
+				continue
+			}
+		} else {
+			meta, _ = splitFrontmatter(string(b))
+		}
 		if isNo(meta["user-invocable"]) {
 			continue
 		}
@@ -507,6 +516,39 @@ func readSkillEntries(root, source string) []sessionSkill {
 		})
 	}
 	return out
+}
+
+// describedSkillMetadata preserves YAML scalar types so an empty, missing,
+// or non-string description cannot shadow a valid skill in a later root.
+func describedSkillMetadata(text string) map[string]string {
+	text = strings.TrimPrefix(text, "\ufeff")
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	body, ok := strings.CutPrefix(text, "---\n")
+	if !ok {
+		return nil
+	}
+	header, _, ok := strings.Cut(body, "\n---")
+	if !ok {
+		return nil
+	}
+	var fields map[string]any
+	if err := yaml.Unmarshal([]byte(header), &fields); err != nil {
+		return nil
+	}
+	description, _ := fields["description"].(string)
+	if strings.TrimSpace(description) == "" {
+		return nil
+	}
+	meta := map[string]string{"description": description}
+	for _, key := range []string{"name", "argument-hint", "user-invocable"} {
+		if value, ok := fields[key].(string); ok {
+			meta[key] = value
+		}
+	}
+	if value, ok := fields["user-invocable"].(bool); ok && !value {
+		meta["user-invocable"] = "false"
+	}
+	return meta
 }
 
 // readCommandEntries reads <root>/**/*.md. The invocation name is the file name without its

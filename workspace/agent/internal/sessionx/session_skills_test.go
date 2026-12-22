@@ -807,6 +807,8 @@ func TestPiSkillPickerOffersOnlyNativeCommands(t *testing.T) {
 	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
 	const frontmatter = "---\nname: member-skill\ndescription: A personal skill\n---\n"
 	writeFile(t, filepath.Join(home, ".agents", "skills", "member-skill", "SKILL.md"), frontmatter)
+	writeFile(t, filepath.Join(home, ".agents", "skills", "missing-description", "SKILL.md"), "---\nname: missing-description\n---\n")
+	writeFile(t, filepath.Join(home, ".agents", "skills", "numeric-description", "SKILL.md"), "---\nname: numeric-description\ndescription: 123\n---\n")
 	writeFile(t, filepath.Join(repo, ".claude", "skills", "foreign", "SKILL.md"), "---\nname: foreign\ndescription: A foreign skill\n---\n")
 	writeFile(t, filepath.Join(repo, ".pi", "skills", "project-skill", "SKILL.md"), "---\nname: project-skill\ndescription: A project skill\n---\n")
 	a, _ := RegisteredAgent(session.KindPi)

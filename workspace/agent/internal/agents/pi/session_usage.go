@@ -32,9 +32,11 @@ type sessionUsageFields struct {
 }
 
 type sessionUsageLine struct {
-	Type      string `json:"type"`
-	ID        string `json:"id"`
-	Timestamp string `json:"timestamp"`
+	Type       string          `json:"type"`
+	ID         string          `json:"id"`
+	Timestamp  string          `json:"timestamp"`
+	CustomType string          `json:"customType"`
+	Data       json.RawMessage `json:"data"`
 	sessionUsageFields
 	Message struct {
 		Role       string          `json:"role"`

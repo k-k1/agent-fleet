@@ -4,6 +4,7 @@ package pi
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -262,6 +263,29 @@ func TestPiRPCContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	usage, err := readSessionUsage(native)
+	if _, seekErr := native.Seek(0, 0); seekErr != nil {
+		t.Fatal(seekErr)
+	}
+	var original, expanded, savedPrompt string
+	if scanErr := scanSession(native, func(_ int, row sessionUsageLine) error {
+		if row.Type == "custom" && row.CustomType == "af-skill-input" {
+			var receipt struct{ Original, Expanded string }
+			if err := json.Unmarshal(row.Data, &receipt); err != nil {
+				return err
+			}
+			original, expanded = receipt.Original, receipt.Expanded
+		}
+		if row.Type == "message" && row.Message.Role == "user" {
+			savedPrompt, _ = readContent(row.Message.Content)
+		}
+		return nil
+	}, nil); scanErr != nil {
+		t.Fatal(scanErr)
+	}
+	if original != fmt.Sprintf("%x", sha256.Sum256([]byte("/skill:af-probe fixture-arguments"))) ||
+		expanded != fmt.Sprintf("%x", sha256.Sum256([]byte(savedPrompt))) || !strings.Contains(savedPrompt, skillBody) {
+		t.Fatal("Pi did not persist a receipt for the actual expanded user input")
+	}
 	_ = native.Close()
 	if err != nil || len(usage) != 1 || usage[0].Tokens != (sessionTokens{Input: 12, Output: 3}) {
 		t.Fatalf("usage from the native session = %+v, %v", usage, err)

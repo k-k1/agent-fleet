@@ -12,8 +12,10 @@ func fleetSkillsDir() string { return filepath.Join(instructionsDir(), "skills")
 
 func (agentImpl) SkillsLayout() agents.SkillsLayout {
 	return agents.SkillsLayout{
-		Native: agents.SkillsScan,
-		Invoke: "/skill:",
+		Native:             agents.SkillsScan,
+		Invoke:             "/skill:",
+		LoadedSkills:       loadedSkills,
+		RequireDescription: true,
 		User: []agents.UserSkillRoot{
 			{Dir: fleetSkillsDir, Source: "cli", Form: "skills"},
 			{Dir: func() string { return filepath.Join(paths.HomeDir(), ".agents", "skills") }, Source: "user", Form: "skills"},
@@ -29,4 +31,17 @@ func installManagedResources(dir, memoryTool string) (string, error) {
 		return "", err
 	}
 	return path, fleetskills.Apply(filepath.Join(dir, "skills"), fleetskills.Load(paths.FleetNotesDir()))
+}
+
+func loadedSkills(name string) ([]agents.AdvertisedCommand, bool) {
+	h, ok := lifecycle.Get(name)
+	if !ok {
+		return nil, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.availableLocked() {
+		return nil, false
+	}
+	return h.child.skills, true
 }

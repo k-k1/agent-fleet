@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -147,10 +148,19 @@ func (s sessionStore) received(prompt string, start agents.UnconfirmedStart) boo
 	match := errors.New("pi recorded the input")
 	mismatch := errors.New("the next pi user input differs")
 	corrupt := false
+	expansionDigest := ""
 	err = scanSession(f, func(_ int, entry sessionUsageLine) error {
+		if entry.Type == "custom" && entry.CustomType == "af-skill-input" {
+			var receipt struct{ Original, Expanded string }
+			expansionDigest = ""
+			if err := json.Unmarshal(entry.Data, &receipt); err == nil &&
+				receipt.Original == fmt.Sprintf("%x", sha256.Sum256([]byte(prompt))) {
+				expansionDigest = receipt.Expanded
+			}
+		}
 		if entry.Type == "message" && entry.Message.Role == "user" {
 			text, _ := readContent(entry.Message.Content)
-			if text == prompt {
+			if text == prompt || expansionDigest != "" && expansionDigest == fmt.Sprintf("%x", sha256.Sum256([]byte(text))) {
 				return match
 			}
 			return mismatch
