@@ -238,6 +238,7 @@ func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *ht
 			writeAPIErr(w, aerr)
 			return
 		}
+		defer c.mgr.lockTeams(res.mv.MembershipID)()
 		q := url.Values{"team": {in.TeamID}, "channel": {in.ChannelID}}
 		if in.RootID != "" {
 			q.Set("message", in.RootID)

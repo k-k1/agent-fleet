@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,10 +28,13 @@ type teamsScheduleFixture struct {
 	fail    bool
 	// garbled cuts the answer to a create short.
 	garbled bool
+	mu      sync.Mutex
 	// account is the one the Agent is connected with.
 	account string
 	// after is the account from the moment a destination was read, when it changes then.
 	after string
+	// asked runs before a destination is answered.
+	asked func()
 }
 
 func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
@@ -56,13 +60,15 @@ func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
 		q := r.URL.Query()
 		switch r.URL.Path {
 		case "/connections/teams/account":
-			_ = json.NewEncoder(w).Encode(map[string]string{"accountId": f.account})
+			_ = json.NewEncoder(w).Encode(map[string]string{"accountId": f.connected("")})
 		case "/connections/teams/destination":
-			_ = json.NewEncoder(w).Encode(teamsDestination{AccountID: f.account, Account: "Alice", ClientID: teamsTestClient, DirectoryID: teamsTestDir,
-				TeamID: q.Get("team"), ChannelID: q.Get("channel"), RootID: q.Get("message"), Team: "Team", Channel: "General"})
-			if f.after != "" {
-				f.account = f.after
+			account := f.connected("")
+			if f.asked != nil {
+				f.asked()
 			}
+			_ = json.NewEncoder(w).Encode(teamsDestination{AccountID: account, Account: "Alice", ClientID: teamsTestClient, DirectoryID: teamsTestDir,
+				TeamID: q.Get("team"), ChannelID: q.Get("channel"), RootID: q.Get("message"), Team: "Team", Channel: "General"})
+			f.connected(f.after)
 		default:
 			_, _ = io.WriteString(w, `{"sessions":[]}`)
 		}
@@ -87,6 +93,16 @@ func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
 	t.Cleanup(firer.waitReleases)
 	f.sched = newScheduler(f.st, firer, time.Minute)
 	return f
+}
+
+// connected returns the account in use, after changing it when to is not empty.
+func (f *teamsScheduleFixture) connected(to string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if to != "" {
+		f.account = to
+	}
+	return f.account
 }
 
 func (f *teamsScheduleFixture) give() {
@@ -361,6 +377,36 @@ func TestTeamsPermissionStopsAtAnotherAccount(t *testing.T) {
 	}
 	if confirm(http.StatusOK) {
 		t.Fatal("another account kept the permission")
+	}
+}
+
+// Another account and back while a permission is being given: the switch ends that permission too.
+func TestTeamsPermissionEndsWithASwitchThereAndBack(t *testing.T) {
+	f := newTeamsScheduleFixture(t)
+	switched := make(chan struct{})
+	f.asked = func() {
+		go func() {
+			defer close(switched)
+			for _, to := range []string{"another", "oid"} {
+				h := f.cfg.teamsConfirm(func(w http.ResponseWriter, _ *http.Request) { f.connected(to) })
+				r := f.asMember(httptest.NewRequest(http.MethodPost, "/api/connections/teams/confirm", nil), f.alice)
+				newAgentProxyAPI(f.cfg.mgr).withResolved(h)(httptest.NewRecorder(), r)
+			}
+		}()
+		// Unordered, both confirmations are through before the destination is answered.
+		select {
+		case <-switched:
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	b, _ := json.Marshal(teamsPermissionIn{AccountID: "oid", TeamID: "team2", ChannelID: "19:d@thread.tacv2", PostsPerRun: 1, RunSeconds: 600, Days: 7})
+	r := f.asMember(httptest.NewRequest(http.MethodPut, "/api/schedules/sch_t/teams-permission", strings.NewReader(string(b))), f.alice)
+	r.SetPathValue("id", "sch_t")
+	w := httptest.NewRecorder()
+	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newScheduleAPI(f.cfg.mgr)))(w, r)
+	<-switched
+	if p, ok, err := f.st.GetTeamsPermission(context.Background(), "sch_t", f.alice.mem.ID); err != nil || ok {
+		t.Fatalf("give: %d; permission left = %+v %v", w.Code, p, err)
 	}
 }
 

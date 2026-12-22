@@ -76,8 +76,10 @@ func CloseRun(name string) {
 	}
 }
 
-// sendGate orders a send without a card and the end of its run: once CloseRun returned, such a send
-// has either left or never will. It is held only up to the request, not for its answer.
+// sendGate orders the decision to send without a card and the end of its run: after CloseRun returned
+// no send is decided on, and none that was decided on still has local work before its request. The
+// request itself may leave a moment later. It is the run's own post either way, fixed before the other
+// input, and waiting for the network here would hold that input up.
 var sendGate sync.Mutex
 
 // CloseRuns ends every run at the Agent's start, before it serves anything: the turn may have ended
