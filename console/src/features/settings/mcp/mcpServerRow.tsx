@@ -20,6 +20,11 @@ export function OriginBadge({ origin }: { origin: string }) {
   return <span className={"mcp-origin mcp-origin-" + origin}>{label}</span>;
 }
 
+// builtinNote names the place where a built-in server is set up. "af" needs no setup, and Teams is
+// connected on the chat tab: the general note would send the member to a tab without its card.
+const builtinNote = (id: string) =>
+  id === "af" ? "mcp.builtin_af_note" : id === "teams" ? "mcp.builtin_teams_note" : "mcp.builtin_note";
+
 export function ServerRow({
   s,
   probe,
@@ -154,7 +159,7 @@ export function ServerRow({
           self-reporting fast path, docs/log/51 Phase 3), so showing it the same "configure this
           under Connections" note as the operational integrations would be a lie. */}
       {s.origin === "builtin" && (
-        <p className="ps-note">{tr(s.id === "af" ? "mcp.builtin_af_note" : "mcp.builtin_note")}</p>
+        <p className="ps-note">{tr(builtinNote(s.id))}</p>
       )}
       {s.origin === "tenant" && (
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
