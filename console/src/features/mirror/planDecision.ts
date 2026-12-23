@@ -57,6 +57,13 @@ export function isRejected(outcome?: string): boolean {
   return /keep planning|not approv|reject|refine|declin|interrupt|却下|中止|やり直/i.test(outcomeHead(outcome));
 }
 
+// sendRejects reports whether sending comments on `plan` rejects the dialog that is up. The route
+// (usePlanActions.sendPlanComments) and the button's label both read it, so a card in the history
+// with the pending plan's text cannot reject under a label that only says "send".
+export function sendRejects(pendingPlan: string | null | undefined, plan: string): boolean {
+  return !!pendingPlan && pendingPlan.trim() === plan.trim();
+}
+
 export type PlanOutcome = "approved" | "rejected" | "decided";
 
 // planOutcome badges a plan, reconciling the OPTIMISTIC reject mark (set the instant the

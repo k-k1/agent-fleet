@@ -167,9 +167,10 @@ func TestSharedTranscriptDTOKeepsDeclinedFlag(t *testing.T) {
 		"kind": "question", "answer": "(No answer provided)", "declined": true, "qid": "toolu_1",
 	}}}},
 		// The whole-transcript map, for an answer that arrives after the window closed.
-		// Only the text and the declined flag pass.
+		// Only the text, the declined flag and an edited plan's body pass.
 		"answers": map[string]any{"toolu_1": map[string]any{
 			"text": `"どちらにしますか"="A 案"`, "declined": false, "cwd": "/home/dev/repos/private",
+			"editedPlan": "# Edited plan",
 		}},
 	}
 	encoded, _ := json.Marshal(sharedTranscriptDTO(v))
@@ -178,6 +179,9 @@ func TestSharedTranscriptDTOKeepsDeclinedFlag(t *testing.T) {
 	}
 	if !strings.Contains(string(encoded), `"toolu_1"`) || !strings.Contains(string(encoded), `A 案`) {
 		t.Fatalf("answers map dropped, a late answer never reaches the recipient: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), `"editedPlan":"# Edited plan"`) {
+		t.Fatalf("editedPlan dropped, the recipient keeps the plan as presented: %s", encoded)
 	}
 	if strings.Contains(string(encoded), "/home/dev/repos/private") {
 		t.Fatalf("coordinate inside answers survived: %s", encoded)

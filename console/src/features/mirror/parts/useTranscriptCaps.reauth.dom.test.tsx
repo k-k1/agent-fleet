@@ -9,8 +9,13 @@ import { settingsDefaults } from "../../../lib/settings.ts";
 import type { TranscriptCaps } from "../transcript/capabilities.ts";
 
 const stub = () => new Proxy({ wiring: undefined, current: new Set() }, { get: (t, k) => (k in t ? (t as never)[k] : () => {}) });
+// Values the memo depends on, the same across renders (stub() makes a new function on every read).
+const STABLE_ACTIONS = { resendBlocked: undefined };
+const STABLE_PLAN = { planSendBlocked: "" };
 
-function Probe({ kind, out, meta = {} }: { kind: string; out: { caps?: TranscriptCaps }; meta?: object }) {
+type ProbeProps = { kind: string; out: { caps?: TranscriptCaps }; meta?: object; pendingPlan?: string | null; stable?: boolean };
+
+function Probe({ kind, out, meta = {}, pendingPlan = null, stable }: ProbeProps) {
   out.caps = useTranscriptCaps({
     session: "s1",
     sessionMeta: { kind, ...meta } as never,
@@ -18,9 +23,9 @@ function Probe({ kind, out, meta = {} }: { kind: string; out: { caps?: Transcrip
     managed: true,
     readOnly: false,
     agentName: "x",
-    st: { setLightbox() {}, rejectedPlansRef: { current: new Set() }, rejectedGen: 0 } as never,
-    actions: stub() as never,
-    plan: stub() as never,
+    st: { setLightbox() {}, rejectedPlansRef: { current: new Set() }, rejectedGen: 0, pendingPlan } as never,
+    actions: (stable ? STABLE_ACTIONS : stub()) as never,
+    plan: (stable ? STABLE_PLAN : stub()) as never,
     openForkAt: () => {},
     canForkAt: false,
     tts: { wiring: undefined } as never,
@@ -62,5 +67,22 @@ describe("useTranscriptCaps repo", () => {
     expect(capsFor({ repo: "notes", place: { kind: "space", id: "notes" } }).repo).toBeNull();
     expect(capsFor({ repo: "dev", place: { kind: "home" } }).repo).toBeNull();
     expect(capsFor({ repo: "notes" }).repo).toBe("notes");
+  });
+});
+
+// #6871: a history card's comment button reads planSendRejects while its turn renders, and a turn
+// renders again only when caps changes.
+describe("useTranscriptCaps planSendRejects", () => {
+  it("is a new capability object when the pending plan changes", () => {
+    const out: { caps?: TranscriptCaps } = {};
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(<Probe kind="claude" out={out} stable />));
+    const none = out.caps!;
+    expect(none.planSendRejects!("# Plan")).toBe(false);
+    act(() => root.render(<Probe kind="claude" out={out} stable pendingPlan="# Plan" />));
+    expect(out.caps).not.toBe(none);
+    expect(out.caps!.planSendRejects!("# Plan\n")).toBe(true);
+    expect(out.caps!.planSendRejects!("# Other")).toBe(false);
+    act(() => root.unmount());
   });
 });

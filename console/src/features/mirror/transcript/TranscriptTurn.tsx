@@ -371,6 +371,7 @@ function TranscriptTurnImpl({
             caps.sendPlanComments && item.p.plan?.trim() ? () => caps.sendPlanComments!(item.p.plan || "") : undefined
           }
           sendDisabled={caps.planSendDisabled}
+          sendRejects={!!caps.planSendRejects?.(item.p.plan || "")}
           previewLinks={caps.previewLinks}
         />
       ) : item.p.kind === "userfile" ? (
