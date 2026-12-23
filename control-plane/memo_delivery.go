@@ -2082,13 +2082,6 @@ const (
 	memoAnswerSlimPages = 6
 	// memoAnswerReplyMax bounds one page's reply: a page of tool output can be large.
 	memoAnswerReplyMax = 8 << 20
-	// memoAnswerPinSlack makes the pinned turn end the first instant of the second after the
-	// end's own second. An Agent stamps a turn end to the second (older ones, kiro) or with
-	// fractions (status.go now writes RFC3339Nano), and the turn's start and lines carry
-	// fractions; memoAnswerPin truncates the stamp to the second first, so both forms give the same
-	// boundary. A turn that starts at that instant or later is a later turn's: no more, or a
-	// person's quick resume is read as the run.
-	memoAnswerPinSlack = time.Second
 )
 
 // memoAnswerReply is the part of GET /sessions/{name}/messages the answer is read from.
@@ -2584,7 +2577,7 @@ func (r *memoQueueRunner) readAnswersOf(ctx context.Context, views map[string]*m
 // again, a transcript read empty, or an answer further back than the pages read.
 //
 // When the read a clean close was based on saw the root session's last turn end, the read is
-// pinned to the end of that second (memoAnswerPin): the list's turn start is compared with it on
+// pinned to that end (memoAnswerPin): the list's turn start is compared with it on
 // the Agent's one clock, and the answer is read from the turns before the first user turn stamped
 // at or after it, from pages read back until a user turn is seen before the answer
 // (memoafter.PinnedAnswer). A person who resumes the session between the list read and the
@@ -2602,7 +2595,7 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	turnAfter := func(start string) bool {
 		if pinned {
 			st, err := time.Parse(time.RFC3339Nano, start)
-			return err == nil && !st.Before(pin)
+			return err == nil && !st.Before(pin.End)
 		}
 		return memoTurnAfterClose(start, d.ClosedAt)
 	}
@@ -2749,18 +2742,18 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 // and answer. Their answer is read without the pin. A kind not listed is not pinned.
 var memoAnswerPinKinds = map[string]bool{"claude": true, "codex": true, "opencode": true, "muse": true, "lcpp": true}
 
-// memoAnswerPin is the first instant a delivery's answer read takes as past the run: the end of
-// the root session's turn the close's read saw, plus memoAnswerPinSlack. false when that read saw
+// memoAnswerPin is where a delivery's answer read takes the run to end (memoafter.NewPin): the end
+// of the root session's turn the close's read saw. false when that read saw
 // none, the stamp does not parse, the read the close was based on is not the one that wrote it,
 // or the close was not made on a read (only a clean close, with or without a hand-back, is: a
 // person's end from the run history comes at any time, by this Control Plane or an older one).
-func memoAnswerPin(d store.MemoDelivery) (time.Time, bool) {
+func memoAnswerPin(d store.MemoDelivery) (memoafter.Pin, bool) {
 	if d.CloseTurnGen == 0 || d.CloseTurnGen != d.HeldGen ||
 		(d.Outcome != store.DeliveryClean && d.Outcome != store.DeliveryDeferred) {
-		return time.Time{}, false
+		return memoafter.Pin{}, false
 	}
 	t, err := time.Parse(time.RFC3339Nano, d.CloseTurnEndAt)
-	return t.Truncate(time.Second).Add(memoAnswerPinSlack), err == nil
+	return memoafter.NewPin(t), err == nil
 }
 
 // memoTurnAfterClose reports whether the session's latest turn (the Agent's clock) started after

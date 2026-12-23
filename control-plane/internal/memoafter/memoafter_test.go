@@ -182,7 +182,7 @@ func TestLastAnswer(t *testing.T) {
 // a subagent's turn, an assistant turn (it may be stamped when read) and a turn without a time
 // never cut.
 func TestTurnsBefore(t *testing.T) {
-	pin := time.Date(2026, 11, 24, 10, 0, 1, 0, time.UTC)
+	pin := time.Date(2026, 11, 24, 10, 0, 1, 0, time.UTC) // of an end stamped 10:00:00
 	at := func(d time.Duration) string { return pin.Add(d).Format(time.RFC3339Nano) }
 	run := []Turn{
 		{Role: "user", TS: at(-time.Hour), Text: "the task"},
@@ -203,7 +203,7 @@ func TestTurnsBefore(t *testing.T) {
 		{"a user turn without a time", []Turn{{Role: "user", Text: "more"}, {Role: "user", TS: "yesterday", Text: "more"}}, 4},
 	} {
 		turns := append(append([]Turn{}, run...), c.tail...)
-		if kept := TurnsBefore(turns, pin); len(kept) != c.keep {
+		if kept := TurnsBefore(turns, NewPin(pin.Add(-time.Second))); len(kept) != c.keep {
 			t.Errorf("%s: kept %d, want %d", c.name, len(kept), c.keep)
 		}
 	}
@@ -212,7 +212,7 @@ func TestTurnsBefore(t *testing.T) {
 // An answer before the pin counts once a user turn of the session is seen before it, or the turns
 // start at the transcript's first line.
 func TestPinnedAnswer(t *testing.T) {
-	pin := time.Date(2026, 11, 24, 10, 0, 1, 0, time.UTC)
+	pin := time.Date(2026, 11, 24, 10, 0, 1, 0, time.UTC) // of an end stamped 10:00:00
 	at := func(d time.Duration) string { return pin.Add(d).Format(time.RFC3339Nano) }
 	text := func(s string) []TurnPart { return []TurnPart{{Kind: "text", Text: s}} }
 	user := func(d time.Duration) Turn { return Turn{Role: "user", TS: at(d), Parts: text("input")} }
@@ -243,8 +243,43 @@ func TestPinnedAnswer(t *testing.T) {
 			{Role: "assistant", TS: at(time.Minute), AnchorID: "msg_2", Parts: []TurnPart{{Kind: "error", Text: "failed"}}}}, true, "Done: run", true},
 		{"the run's error stamped when read", []Turn{user(-time.Hour), said("Done: first"), user(-time.Minute),
 			{Role: "assistant", TS: at(time.Hour), Parts: []TurnPart{{Kind: "error", Text: "refused"}}}}, false, "", true},
+		{"a later refusal, with the time it was refused", []Turn{user(-time.Hour), said("Done: run"),
+			{Role: "assistant", TS: at(time.Hour + time.Millisecond), Parts: []TurnPart{{Kind: "error", Text: "refused"}}}}, false, "Done: run", true},
+		{"the run's own refusal, with the time it was refused", []Turn{user(-time.Hour), said("Done: first"),
+			{Role: "assistant", TS: at(-1500 * time.Millisecond), Parts: []TurnPart{{Kind: "error", Text: "refused"}}}}, false, "", true},
 	} {
-		if got, found := PinnedAnswer(c.turns, pin, c.atStart); got != c.want || found != c.found {
+		if got, found := PinnedAnswer(c.turns, NewPin(pin.Add(-time.Second)), c.atStart); got != c.want || found != c.found {
+			t.Errorf("%s: %q/%v, want %q/%v", c.name, got, found, c.want, c.found)
+		}
+	}
+}
+
+// A turn end stamped with its fraction is the boundary itself for an input, so a person's resume in
+// the second the run ended in is a later turn's. What is stamped between the end and the next
+// second without such an input before it stays the run's, once its input is seen.
+func TestPinnedAnswerInTheSecondOfTheEnd(t *testing.T) {
+	end := time.Date(2026, 11, 24, 10, 0, 0, 300_000_000, time.UTC)
+	turn := func(role string, d time.Duration, s string) Turn {
+		return Turn{Role: role, TS: end.Add(d).Format(time.RFC3339Nano), Parts: []TurnPart{{Kind: "text", Text: s}}}
+	}
+	task, run := turn("user", -time.Hour, "the task"), turn("assistant", -100*time.Millisecond, "Partial: run")
+	resume, other := turn("user", 200*time.Millisecond, "go on"), turn("assistant", 500*time.Millisecond, "Done: other")
+	late := turn("assistant", 100*time.Millisecond, "Done: written as the turn ended")
+	for _, c := range []struct {
+		name    string
+		turns   []Turn
+		atStart bool
+		want    string
+		found   bool
+	}{
+		{"a resume in that second", []Turn{task, run, resume, other}, true, "Partial: run", true},
+		{"an input at the very end", []Turn{task, run, turn("user", 0, "go on"), other}, true, "Partial: run", true},
+		{"a page that starts inside the resume", []Turn{other}, false, "", false},
+		{"the run's answer stamped just after the end", []Turn{task, late}, false, "Done: written as the turn ended", true},
+		{"the same, at the first line", []Turn{late}, true, "Done: written as the turn ended", true},
+		{"the same, its input not read yet", []Turn{late}, false, "", false},
+	} {
+		if got, found := PinnedAnswer(c.turns, NewPin(end), c.atStart); got != c.want || found != c.found {
 			t.Errorf("%s: %q/%v, want %q/%v", c.name, got, found, c.want, c.found)
 		}
 	}

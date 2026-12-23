@@ -1343,6 +1343,10 @@ func managedEnrich(m session.Meta, td *agents.TranscriptData) {
 // from that field), and the parser renders it there. A copy would take a slot in the Console's
 // turn-count cursor from a snapshot read before the record landed; when it lands among turns
 // that arrived in between, the copy stays beside it and the cursor skips a real turn.
+//
+// The turn carries the time of the refusal, with its fraction, and not the time of the read: the
+// Control Plane compares it with a turn end to tell the run's own refusal from a later turn's
+// (control-plane memoafter.PinnedAnswer), and takes a whole second for an older Agent's read time.
 func withLastError(turns []transcript.Turn, ce *codexError) []transcript.Turn {
 	if ce == nil || ce.turnID != "" {
 		return turns
@@ -1353,7 +1357,7 @@ func withLastError(turns []transcript.Turn, ce *codexError) []transcript.Turn {
 	}
 	return append(turns, transcript.Turn{
 		Role: "assistant", Parts: []transcript.Part{ce.part()}, Text: ce.summary(),
-		Idx: idx, TS: time.Now().Format(time.RFC3339),
+		Idx: idx, TS: ce.at.Format(time.RFC3339Nano),
 	})
 }
 

@@ -35,19 +35,42 @@ type Turn struct {
 	AnchorID string `json:"anchorId"`
 }
 
+// Pin is where a run's transcript ends: the end of the root session's last turn as the read its
+// delivery was closed on saw it (the Agent's clock).
+type Pin struct {
+	// End is the first instant an input is a later turn's. The run's inputs came before its turn
+	// ended, so an exact turn end is that instant itself.
+	End time.Time
+	// Past is the first instant anything written is a later turn's: the start of the second after
+	// the one the turn ended in. What the run itself wrote as it ended can be stamped a moment
+	// after the Agent stamped the end, so between the two a stamp alone tells nothing.
+	Past time.Time
+}
+
+// NewPin is the pin of a turn that ended at end. An end on a whole second is one stamped to the
+// second (an older Agent's): the turn ended somewhere in that second, and it may have begun in it
+// as well, so an input counts as later only from the next one.
+func NewPin(end time.Time) Pin {
+	second := end.Truncate(time.Second)
+	past := second.Add(time.Second)
+	if end.Equal(second) {
+		return Pin{End: past, Past: past}
+	}
+	return Pin{End: end, Past: past}
+}
+
 // TurnsBefore is turns up to the first user turn of the session itself (not a subagent's) stamped
-// at or after pin, the first instant past the run's end: a person's input that came later, and
-// everything after it, is not the run's. Only a user turn cuts: an assistant turn may be stamped
-// when it is read rather than when it was written (measured: codex's synthetic error turn of a
-// refused turn/start is stamped time.Now()), and dropping the run's own last error would read an
-// earlier Done:. A turn whose time is missing or does not parse is kept, as nothing tells it
-// apart: such a kind reads as it did without the pin.
-func TurnsBefore(turns []Turn, pin time.Time) []Turn {
+// at or after pin.End: a person's input that came later, and everything after it, is not the run's.
+// Only a user turn cuts: an assistant turn may be stamped when it is read rather than when it was
+// written (readStamped), and dropping the run's own last error would read an earlier Done:. A turn
+// whose time is missing or does not parse is kept, as nothing tells it apart: such a kind reads as
+// it did without the pin.
+func TurnsBefore(turns []Turn, pin Pin) []Turn {
 	for i, t := range turns {
 		if t.Role != "user" || t.Sidechain {
 			continue
 		}
-		if at, err := time.Parse(time.RFC3339Nano, t.TS); err == nil && !at.Before(pin) {
+		if at, err := time.Parse(time.RFC3339Nano, t.TS); err == nil && !at.Before(pin.End) {
 			return turns[:i]
 		}
 	}
@@ -55,22 +78,20 @@ func TurnsBefore(turns []Turn, pin time.Time) []Turn {
 }
 
 // PinnedAnswer is LastAnswer of the turns before pin (TurnsBefore), turns being the transcript
-// from some line to its end. Every line of the run was written before pin, so an assistant turn
-// stamped at or after it is a later turn's even when no user turn of that turn is seen (opencode
-// drops an input of attachments alone from its turns): it is passed over. Only an error turn the
-// Agent made up (no AnchorID) is not, as it is stamped when it is read (codex's synthetic error of
-// a refused turn/start), and passing over the run's own last error would read an earlier Done:. An
-// error the kind stored (opencode's, with its message id) carries its own time and is passed over
-// like any other.
+// from some line to its end. Every line of the run was written before pin.Past, so an assistant
+// turn stamped at or after it is a later turn's even when no user turn of that turn is seen
+// (opencode drops an input of attachments alone from its turns, and codex records no input of a
+// refused turn/start): it is passed over. Only an error turn stamped when it is read
+// (readStamped) is not: passing over the run's own last error would read an earlier Done:.
 //
-// A page can start inside a person's later turn, whose input, stamped after pin, is on the page
-// before: an answer counts when its own turn is stamped before pin, or else once a user turn of
-// the session itself is seen before it (an answer stamped late, or not at all). found is false
-// until then, so the caller reads back a page; atStart says turns begin at the transcript's first
-// line, where nothing earlier can be such an input. A run that called tools for more lines than
-// the pages read holds no user turn in them: its own answer, stamped before pin, is taken all the
-// same.
-func PinnedAnswer(turns []Turn, pin time.Time, atStart bool) (text string, found bool) {
+// A page can start inside a person's later turn, whose input, stamped at or after pin.End, is on
+// the page before: an answer counts when its own turn is stamped before pin.End, or else once a
+// user turn of the session itself is seen before it (an answer stamped as the turn ended, when
+// read, or not at all). found is false until then, so the caller reads back a page; atStart says
+// turns begin at the transcript's first line, where nothing earlier can be such an input. A run
+// that called tools for more lines than the pages read holds no user turn in them: its own answer,
+// stamped before pin.End, is taken all the same.
+func PinnedAnswer(turns []Turn, pin Pin, atStart bool) (text string, found bool) {
 	kept := TurnsBefore(turns, pin)
 	var at int
 	for {
@@ -79,11 +100,11 @@ func PinnedAnswer(turns []Turn, pin time.Time, atStart bool) (text string, found
 			return "", false
 		}
 		ts, err := time.Parse(time.RFC3339Nano, kept[at].TS)
-		if err == nil && ts.Before(pin) {
+		if err == nil && ts.Before(pin.End) {
 			return text, true
 		}
-		if err != nil || (kept[at].AnchorID == "" && hasError(kept[at])) {
-			break // stamped late, or not at all
+		if err != nil || ts.Before(pin.Past) || readStamped(kept[at], ts) {
+			break // its own stamp does not tell whose it is
 		}
 		kept = kept[:at] // a later turn's
 	}
@@ -108,6 +129,14 @@ func PinnedAnswer(turns []Turn, pin time.Time, atStart bool) (text string, found
 func LastAnswer(turns []Turn) (text string, found bool) {
 	text, _, found = lastAnswerAt(turns)
 	return text, found
+}
+
+// readStamped reports whether t, whose TS parses as ts, may be stamped when it was read rather than
+// when it happened: an error turn the Agent made up (no AnchorID) with a time to the second. An
+// older Agent stamps codex's synthetic error of a refused turn/start so. One that keeps the time of
+// the refusal writes it with its fraction, which is all that tells the two apart.
+func readStamped(t Turn, ts time.Time) bool {
+	return t.AnchorID == "" && ts.Nanosecond() == 0 && hasError(t)
 }
 
 // hasError reports whether t holds an error part.
