@@ -31,6 +31,8 @@ type scheduledRun struct {
 	Schedule string `json:"schedule"`
 	Slot     string `json:"slot"`
 	ArmedAt  int64  `json:"armedAt"`
+	// Self: the permission is for the member's own chat, so send_to_self goes through it.
+	Self bool `json:"self,omitempty"`
 	// Closed: the run is over here and only the report of it is still owed.
 	Closed bool `json:"closed,omitempty"`
 }
@@ -45,10 +47,10 @@ var (
 	callerSession = mcpreg.CallerSession
 )
 
-// ArmRun marks name as the run of schedule at slot. It is called after status.ArmFirstTurn and
+// ArmRun marks name as the run of schedule at slot; self says that it posts to the member's own chat. It is called after status.ArmFirstTurn and
 // before anything can start a turn.
-func ArmRun(name, sid, schedule, slot string) error {
-	return runs.Write(name, scheduledRun{SID: sid, Schedule: schedule, Slot: slot, ArmedAt: time.Now().Unix()})
+func ArmRun(name, sid, schedule, slot string, self bool) error {
+	return runs.Write(name, scheduledRun{SID: sid, Schedule: schedule, Slot: slot, Self: self, ArmedAt: time.Now().Unix()})
 }
 
 // CloseRun ends name's run before other input reaches the session, or because no session came of the
@@ -396,7 +398,8 @@ type destination struct {
 
 // HandleDestination — GET /connections/teams/destination?link= or ?team=&channel=&message=: what the
 // member sees before giving a permission, and what the Control Plane stores of it. link names a
-// channel, or a message of the one thread to reply in.
+// channel, or a message of the one thread to reply in. selfRef is the member's own chat, which has no
+// names: the Console words it.
 func HandleDestination(w http.ResponseWriter, r *http.Request) {
 	out, err := findDestination(r.Context(), r.URL.Query())
 	if err != nil {
@@ -420,10 +423,17 @@ func findDestination(ctx context.Context, q url.Values) (destination, error) {
 	if err != nil {
 		return destination{}, err
 	}
+	ref := messageRef{Team: q.Get("team"), Channel: q.Get("channel"), Message: q.Get("message")}
+	if ref == selfRef && q.Get("link") == "" {
+		if err := mayChat(ctx, g.grant, chatSendScope); err != nil {
+			return destination{}, err
+		}
+		return destination{AccountID: g.grant.ObjectID, Account: accountLabel(&g.grant), ClientID: g.grant.ClientID, DirectoryID: g.grant.DirectoryID,
+			TeamID: ref.Team, ChannelID: ref.Channel}, nil
+	}
 	if err := mayPost(ctx, g.grant); err != nil {
 		return destination{}, err
 	}
-	ref := messageRef{Team: q.Get("team"), Channel: q.Get("channel"), Message: q.Get("message")}
 	if link := q.Get("link"); link != "" {
 		var isChannel bool
 		if ref, isChannel, err = parseChannelLink(link, g.grant.DirectoryID); !isChannel {

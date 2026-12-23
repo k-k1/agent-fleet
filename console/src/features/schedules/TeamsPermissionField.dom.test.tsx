@@ -160,6 +160,25 @@ describe("TeamsPermissionField", () => {
     expect(button(t("sched.teams_give"))).toBeDefined();
   });
 
+  it("offers the own chat by its own setting, and gives it", async () => {
+    const self = { ...dest, teamId: "self", channelId: "48:notes", team: "", channel: "" };
+    vi.mocked(api.teamsPermission).mockResolvedValue({ ...none, unavailable: "teams_unattended_off", self_available: true });
+    vi.mocked(api.teamsDestination).mockResolvedValue(self);
+    vi.mocked(api.teamsPermissionGive).mockResolvedValue({
+      ...given, permission: { ...given.permission, team_id: "self", channel_id: "48:notes", team: "", channel: "" }, unavailable: "teams_unattended_off", self_available: true,
+    });
+    await render();
+    expect(host.querySelector('input[type="text"]')).toBeNull();
+    await press(t("sched.teams_self"));
+    expect(api.teamsDestination).toHaveBeenCalledWith({ team: "self", channel: "48:notes", message: "" });
+    expect(host.textContent).toContain(t("sched.teams_self_hint"));
+    await press(t("sched.teams_give"));
+    expect(vi.mocked(api.teamsPermissionGive).mock.calls[0]![1]).toMatchObject({ team_id: "self", channel_id: "48:notes", root_id: "" });
+    expect(host.textContent).toContain(t("sched.teams_where_self"));
+    expect(button(t("sched.teams_self"))).toBeUndefined();
+    expect(button(t("sched.teams_same"))).toBeDefined();
+  });
+
   it("stops a permission", async () => {
     vi.mocked(api.teamsPermission).mockResolvedValue({ ...given, unavailable: "teams_unattended_off" });
     vi.mocked(api.teamsPermissionStop).mockResolvedValue(none);

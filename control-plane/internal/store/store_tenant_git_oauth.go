@@ -105,7 +105,7 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 	defer tx.Rollback()
 	// A row that does not allow them now, or no row, means that they ended when it was written, also if
 	// an older Control Plane wrote it and left them behind.
-	allowed := false
+	allowed, self := false, false
 	if g.Provider == teamsProvider {
 		if _, err := tx.ExecContext(ctx, `UPDATE tenant_git_oauth SET provider=provider WHERE tenant_id=? AND provider=?`, g.TenantID, g.Provider); err != nil {
 			return err
@@ -114,7 +114,7 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		allowed = err == nil && TeamsUnattendedAllowed(old)
+		allowed, self = err == nil && TeamsUnattendedAllowed(old), err == nil && TeamsSelfAllowed(old)
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO tenant_git_oauth(id, tenant_id, provider, client_id, secret_enc, key_ref,
@@ -133,12 +133,18 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 		return err
 	}
 	if g.Provider == teamsProvider {
-		where, args := "tenant_id=?", []any{g.TenantID}
-		if allowed && TeamsUnattendedAllowed(g) {
-			where, args = "tenant_id=? AND (client_id<>? OR directory_id<>?)", append(args, g.ClientID, g.DirectoryID)
-		}
-		if err := deleteTeamsPermissionsWhere(ctx, tx, where, args, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
-			return err
+		// The own chat and channels each have a setting of their own.
+		for _, k := range []struct {
+			which string
+			keep  bool
+		}{{"channel_id<>?", allowed && TeamsUnattendedAllowed(g)}, {"channel_id=?", self && TeamsSelfAllowed(g)}} {
+			where, args := "tenant_id=? AND "+k.which, []any{g.TenantID, TeamsSelfChannel}
+			if k.keep {
+				where, args = where+" AND (client_id<>? OR directory_id<>?)", append(args, g.ClientID, g.DirectoryID)
+			}
+			if err := deleteTeamsPermissionsWhere(ctx, tx, where, args, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

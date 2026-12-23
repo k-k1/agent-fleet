@@ -494,6 +494,8 @@ type CreateReq struct {
 	// TeamsRun: the Control Plane opened this scheduled run for posts to Teams that the member
 	// permitted beforehand (ADR 0154 decision 8).
 	TeamsRun bool `json:"teams_run,omitempty"`
+	// TeamsSelf: with TeamsRun, the posts go to the member's own chat.
+	TeamsSelf bool `json:"teams_self,omitempty"`
 	// QueueDelivery is a message queue's fire (ADR 0137 §6), sent by the Control Plane with
 	// source=queue. The Agent composes the first prompt from it (session_queue.go); with it,
 	// initial_prompt must be empty.

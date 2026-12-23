@@ -695,3 +695,55 @@ func TestTeamsRunIsEndedByItsOwnSession(t *testing.T) {
 		e.want(e.claim(e.claimOf("post-3", teamsTestSlot, "")), "denied:run_closed")
 	})
 }
+
+func TestTeamsPermissionForTheOwnChat(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		self := e.wish(1)
+		self.TeamID, self.ChannelID, self.TeamName, self.ChannelName = TeamsSelfTeam, TeamsSelfChannel, "", ""
+		give := func(p TeamsPermission) error {
+			_, err := e.st.GiveTeamsPermission(e.ctx, p, e.schedule().Generation, e.now)
+			return err
+		}
+		if err := give(self); !errors.Is(err, ErrTeamsNotAllowed) {
+			t.Fatalf("without the setting for chats: %v", err)
+		}
+		e.app("app", "teams_chats")
+		if err := give(e.wish(1)); !errors.Is(err, ErrTeamsNotAllowed) {
+			t.Fatalf("a channel with the setting for chats alone: %v", err)
+		}
+		for name, change := range map[string]func(*TeamsPermission){
+			"a thread":     func(p *TeamsPermission) { p.RootID = "1" },
+			"a team":       func(p *TeamsPermission) { p.TeamID = "team" },
+			"another chat": func(p *TeamsPermission) { p.ChannelID = "19:x@thread.v2" },
+		} {
+			p := self
+			if change(&p); give(p) == nil {
+				t.Fatalf("%s was taken", name)
+			}
+		}
+		e.must(give(self))
+		if !e.open(teamsTestSlot) {
+			t.Fatal("the run did not open")
+		}
+		c := e.claimOf("post-1", teamsTestSlot, "")
+		e.want(e.claim(c), "denied:destination")
+		c.TeamID, c.ChannelID = TeamsSelfTeam, TeamsSelfChannel
+		e.want(e.claim(c), "go")
+		// Each destination follows its own setting.
+		e.app("app", "teams_chats,teams_post,teams_unattended")
+		e.app("app", "teams_chats")
+		if _, ok := e.permission(); !ok {
+			t.Fatal("the settings for channels ended it")
+		}
+		e.app("app", "teams_post,teams_unattended")
+		if _, ok := e.permission(); ok {
+			t.Fatal("it outlived the setting for chats")
+		}
+		e.app("app", "teams_chats,teams_post,teams_unattended")
+		e.give(1)
+		e.app("app", "teams_post,teams_unattended")
+		if _, ok := e.permission(); !ok {
+			t.Fatal("the setting for chats ended a permission for a channel")
+		}
+	})
+}

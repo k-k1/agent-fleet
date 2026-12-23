@@ -28,6 +28,13 @@ const (
 	TeamsGroupPost = "teams_post"
 	// TeamsGroupUnattended lets a member permit a schedule's posts beforehand. It needs TeamsGroupPost.
 	TeamsGroupUnattended = "teams_unattended"
+	// TeamsGroupChats lets sessions read the member's chats and send to the member's own.
+	TeamsGroupChats = "teams_chats"
+
+	// TeamsSelfChannel is the member's chat with themselves as a destination, with TeamsSelfTeam in
+	// the place of a team. A run can send there without a permission too: one for it makes the
+	// outcome count, in the history and in a notification.
+	TeamsSelfTeam, TeamsSelfChannel = "self", "48:notes"
 )
 
 // Limits of a permission.
@@ -233,6 +240,22 @@ func TeamsUnattendedAllowed(g TenantGitOAuth) bool {
 	return g.ClientID != "" && slices.Contains(groups, TeamsGroupPost) && slices.Contains(groups, TeamsGroupUnattended)
 }
 
+// TeamsSelfAllowed says whether the tenant's app lets sessions send to the member's own chat.
+func TeamsSelfAllowed(g TenantGitOAuth) bool {
+	return g.ClientID != "" && slices.Contains(strings.Split(g.ScopeGroups, ","), TeamsGroupChats)
+}
+
+// Self says whether the permission is for the member's own chat.
+func (p TeamsPermission) Self() bool { return p.ChannelID == TeamsSelfChannel }
+
+// allowedBy says whether the tenant's app lets a run post where p says.
+func (p TeamsPermission) allowedBy(g TenantGitOAuth) bool {
+	if p.Self() {
+		return TeamsSelfAllowed(g)
+	}
+	return TeamsUnattendedAllowed(g)
+}
+
 // teamsTx runs f in one transaction and hands its notifications on after the commit.
 func (s *SQL) teamsTx(ctx context.Context, f func(tx *sqlTx, notify func(Notification) error) error) error {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -325,7 +348,7 @@ func teamsPlace(team, channel, root string) string {
 func (s *SQL) GiveTeamsPermission(ctx context.Context, p TeamsPermission, generation int, now time.Time) (TeamsPermission, error) {
 	if p.PostsPerRun < 1 || p.PostsPerRun > TeamsMaxPostsPerRun || p.RunSeconds < 60 || p.RunSeconds > TeamsMaxRunSeconds ||
 		p.EndsAt <= now.Unix() || p.EndsAt > now.Add(TeamsMaxDays*24*time.Hour).Unix() ||
-		p.AccountID == "" || p.TeamID == "" || p.ChannelID == "" {
+		p.AccountID == "" || p.TeamID == "" || p.ChannelID == "" || p.Self() != (p.TeamID == TeamsSelfTeam) || p.Self() && p.RootID != "" {
 		return p, fmt.Errorf("store: a permission outside its limits")
 	}
 	err := s.teamsTx(ctx, func(tx *sqlTx, _ func(Notification) error) error {
@@ -337,7 +360,7 @@ func (s *SQL) GiveTeamsPermission(ctx context.Context, p TeamsPermission, genera
 			return ErrScheduleChanged
 		case !TeamsScheduleFits(sch):
 			return ErrTeamsScheduleUnfit
-		case !TeamsUnattendedAllowed(app) || app.ClientID != p.ClientID || app.DirectoryID != p.DirectoryID:
+		case !p.allowedBy(app) || app.ClientID != p.ClientID || app.DirectoryID != p.DirectoryID:
 			return ErrTeamsNotAllowed
 		}
 		old, had, err := getTeamsPermission(ctx, tx, p.ScheduleID)
@@ -529,7 +552,7 @@ func (r teamsRun) open(now time.Time) bool { return r.ClosedAt == 0 && now.Unix(
 // a Control Plane that knew nothing of permissions.
 func usableTeamsPermission(ctx context.Context, tx *sqlTx, p TeamsPermission, sch Schedule, app TenantGitOAuth, now time.Time) (string, error) {
 	switch {
-	case !TeamsUnattendedAllowed(app) || app.ClientID != p.ClientID || app.DirectoryID != p.DirectoryID:
+	case !p.allowedBy(app) || app.ClientID != p.ClientID || app.DirectoryID != p.DirectoryID:
 		return TeamsDenySwitchedOff, nil
 	case p.Suspended != "":
 		return TeamsDenySuspended, nil

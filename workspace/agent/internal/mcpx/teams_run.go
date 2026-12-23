@@ -24,6 +24,8 @@ import (
 const (
 	// teamsToolTimeout is above what the Agent allows itself for one read and a token renewal.
 	teamsToolTimeout = 100 * time.Second
+	// teamsSelfTimeout adds a claim and its report at the Control Plane.
+	teamsSelfTimeout = 4 * time.Minute
 	// teamsPostTimeout is above the member's time to answer and the send after it; the Agent ends
 	// both by itself.
 	teamsPostTimeout = 15 * time.Minute
@@ -72,7 +74,7 @@ func teamsServer() mcpserve.Server {
 			if may.Post {
 				tools = append(tools, teamsPostTools(may)...)
 			}
-			if may.Post && may.Run {
+			if may.Run {
 				tools = append(tools, teamsNothingTool())
 			}
 			return tools
@@ -149,7 +151,7 @@ func teamsChatTools() []map[string]any {
 				"name":  teamsStr("Only chats with this in the name of a person or of the group."),
 				"limit": teamsInt("At most this many chats. Default 30.", 100),
 			}),
-		teamsTool("read_chat", "Read one direct or group chat of the member, latest message first. Chats are private: read only a chat the member asked for, and when several fit, ask which one is meant.", true,
+		teamsTool("read_chat", "Read one direct or group chat of the member, latest message first. fromMember marks what the member wrote themselves. Chats are private: read only a chat the member asked for, and when several fit, ask which one is meant.", true,
 			map[string]any{
 				"chat":   teamsStr("The chat's id from list_chats, a link to the chat or to a message in it, or \"self\" for the member's chat with themselves."),
 				"limit":  teamsInt("At most this many messages. Default 50.", 500),
@@ -280,15 +282,17 @@ func callTeams(ctx context.Context, name string, args json.RawMessage) (string, 
 		}
 		return askTeams(ctx, http.MethodPost, "/connections/teams/post", body)
 	}
-	ctx, cancel := context.WithTimeout(ctx, teamsToolTimeout)
-	defer cancel()
 	if name == teamsSelfName {
+		ctx, cancel := context.WithTimeout(ctx, teamsSelfTimeout)
+		defer cancel()
 		body, err := json.Marshal(map[string]string{"text": a.Text})
 		if err != nil {
 			return "", err
 		}
 		return askTeams(ctx, http.MethodPost, teamsSelfPath, body)
 	}
+	ctx, cancel := context.WithTimeout(ctx, teamsToolTimeout)
+	defer cancel()
 	if name == teamsx.ToolNothing {
 		return askTeams(ctx, http.MethodPost, "/connections/teams/nothing", []byte("{}"))
 	}

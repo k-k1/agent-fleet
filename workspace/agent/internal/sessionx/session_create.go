@@ -1344,7 +1344,7 @@ func (c *createRun) launch(meta session.Meta) {
 			teamsx.CloseRun(name)
 		}
 		if teamsRun {
-			if err := teamsx.ArmRun(name, sid, req.ScheduleID, req.ScheduleSlot); err != nil {
+			if err := teamsx.ArmRun(name, sid, req.ScheduleID, req.ScheduleSlot, req.TeamsSelf); err != nil {
 				// The run then posts with a card, which is the careful side.
 				log.Printf("session %s: its leave to post to Teams was not stored: %v", name, err)
 			}

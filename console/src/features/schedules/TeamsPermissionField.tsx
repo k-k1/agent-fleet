@@ -11,7 +11,7 @@ import { errText } from "../../core/api/client.ts";
 import { DATETIME_FULL, fmtDateTime } from "../../lib/intl.ts";
 import { teamsDestination, teamsPermission, teamsPermissionGive, teamsPermissionStop } from "./api.ts";
 import { isScheduleChanged, type ScheduleDTO } from "./read.ts";
-import { readTeamsDestination, readTeamsPermission, teamsSuspendedKey, teamsUnsupported, type TeamsDestination, type TeamsPermissionInfo } from "./teams.ts";
+import { readTeamsDestination, readTeamsPermission, teamsSuspendedKey, teamsUnsupported, isTeamsSelf, TEAMS_SELF, type TeamsDestination, type TeamsPermissionInfo } from "./teams.ts";
 import { threadBody, visible } from "../mcpelicit/format.ts";
 
 const DEFAULT_DAYS = 30;
@@ -80,7 +80,7 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
   // Nothing to stop and nothing to offer. An unfit schedule is told why only where a change of its
   // other settings would help.
   const startsNew = !s.session_mode || s.session_mode === "new";
-  if (!p && (info.unavailable === "teams_unattended_off" || (info.unavailable && !startsNew))) return null;
+  if (!p && !info.selfAvailable && (info.unavailable === "teams_unattended_off" || (info.unavailable && !startsNew))) return null;
 
   const run = async (call: () => Promise<void>) => {
     if (busy) return;
@@ -149,7 +149,8 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
   // The form gives whole hours; the route takes any second, and none of them may be rounded away.
   const mayPostFor = (seconds: number) =>
     seconds % 3600 === 0 ? tr("sched.teams_for_hours", { hours: String(seconds / 3600) }) : tr("sched.teams_for_minutes", { minutes: String(Math.ceil(seconds / 60)) });
-  const where = (team: string, channel: string, root: string) => tr(root ? "sched.teams_where_thread" : "sched.teams_where_channel", { team, channel });
+  const where = (at: { channelId: string; team: string; channel: string; rootId: string }) =>
+    isTeamsSelf(at.channelId) ? tr("sched.teams_where_self") : tr(at.rootId ? "sched.teams_where_thread" : "sched.teams_where_channel", { team: at.team, channel: at.channel });
   const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
   const givable = info.unavailable === "";
 
@@ -159,7 +160,7 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
 
       {p && (
         <div className="sched-teams-current">
-          <div>{where(p.team, p.channel, p.rootId)}</div>
+          <div>{where(p)}</div>
           <div className="ui-field-hint">
             {tr("sched.teams_as", { account: p.account })} · {most(p.postsPerRun)} · {mayPostFor(p.runSeconds)} · {tr("sched.teams_until", { at: fmtDateTime(p.endsAt, DATETIME_FULL) })}
           </div>
@@ -172,7 +173,7 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
             <Button type="button" variant="ghost" disabled={busy} onClick={() => void stop()}>
               {tr("sched.teams_stop")}
             </Button>
-            {givable && (
+            {(isTeamsSelf(p.channelId) ? info.selfAvailable : givable) && (
               <Button type="button" variant="ghost" disabled={busy} onClick={() => void check({ team: p.teamId, channel: p.channelId, message: p.rootId })}>
                 {tr("sched.teams_same")}
               </Button>
@@ -181,78 +182,83 @@ export function TeamsPermissionField({ s, blocked, onStale }: Props) {
         </div>
       )}
 
-      {!givable && <div className="ui-field-hint">{tr(info.unavailable === "teams_unattended_off" ? "sched.teams_off" : "sched.teams_unfit")}</div>}
+      {!givable && !info.selfAvailable && <div className="ui-field-hint">{tr(info.unavailable === "teams_unattended_off" ? "sched.teams_off" : "sched.teams_unfit")}</div>}
+      {info.selfAvailable && !(p && isTeamsSelf(p.channelId)) && (
+        <div className="ui-field">
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => void check(TEAMS_SELF)}>
+            {tr("sched.teams_self")}
+          </Button>
+        </div>
+      )}
       {givable && (
-        <>
-          <div className="ui-field">
-            <label className="ui-field-label" htmlFor={id + "link"}>
-              {tr(p ? "sched.teams_link_again" : "sched.teams_link")}
-            </label>
-            <div className="sched-teams-link">
-              <input {...NO_AUTOFILL}
-                id={id + "link"}
-                type="text"
-                value={link}
-                spellCheck={false}
-                placeholder="https://teams.microsoft.com/l/channel/…"
-                onChange={(e) => {
-                  setLink(e.target.value);
-                  wanted.current = "";
-                  setDest(null);
-                }}
-                onKeyDown={(e) => {
-                  // Enter here must not submit the schedule's own form.
-                  if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-                  e.preventDefault();
-                  if (link.trim()) void check({ link: link.trim() });
-                }}
-              />
-              <Button type="button" variant="ghost" disabled={busy || !link.trim()} onClick={() => void check({ link: link.trim() })}>
-                {tr("sched.teams_check")}
-              </Button>
+        <div className="ui-field">
+          <label className="ui-field-label" htmlFor={id + "link"}>
+            {tr(p ? "sched.teams_link_again" : "sched.teams_link")}
+          </label>
+          <div className="sched-teams-link">
+            <input {...NO_AUTOFILL}
+              id={id + "link"}
+              type="text"
+              value={link}
+              spellCheck={false}
+              placeholder="https://teams.microsoft.com/l/channel/…"
+              onChange={(e) => {
+                setLink(e.target.value);
+                wanted.current = "";
+                setDest(null);
+              }}
+              onKeyDown={(e) => {
+                // Enter here must not submit the schedule's own form.
+                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                if (link.trim()) void check({ link: link.trim() });
+              }}
+            />
+            <Button type="button" variant="ghost" disabled={busy || !link.trim()} onClick={() => void check({ link: link.trim() })}>
+              {tr("sched.teams_check")}
+            </Button>
+          </div>
+        </div>
+      )}
+      {dest && (
+        <div className="sched-teams-new">
+          <div>{where(dest)}</div>
+          {dest.rootId && (
+            <blockquote className="sched-teams-root">
+              {dest.rootFrom && <div>{visible(dest.rootFrom)}</div>}
+              {dest.rootSubject && <strong>{visible(dest.rootSubject)}</strong>}
+              <div>{visible(threadBody(dest.rootSubject, dest.rootText))}</div>
+            </blockquote>
+          )}
+          <div className="ui-field-hint">{tr("sched.teams_as", { account: dest.account })}</div>
+          {isTeamsSelf(dest.channelId) && <div className="ui-field-hint">{tr("sched.teams_self_hint")}</div>}
+          {dest.shared && <div className="ui-field-hint" data-invalid>{tr("sched.teams_shared")}</div>}
+          <div className="ui-field-row">
+            <div className="ui-field sched-narrow">
+              <label className="ui-field-label" htmlFor={id + "posts"}>{tr("sched.teams_posts")}</label>
+              <select id={id + "posts"} value={posts} onChange={(e) => setPosts(Number(e.target.value))}>
+                {range(info.maxPostsPerRun).map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </div>
+            <div className="ui-field sched-narrow">
+              <FieldLabel htmlFor={id + "hours"} info={tr("sched.teams_hours_hint")}>{tr("sched.teams_hours")}</FieldLabel>
+              <select id={id + "hours"} value={hours} onChange={(e) => setHours(Number(e.target.value))}>
+                {range(info.maxHours).map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </div>
+            <div className="ui-field sched-narrow">
+              <label className="ui-field-label" htmlFor={id + "days"}>{tr("sched.teams_days")}</label>
+              <select id={id + "days"} value={days} onChange={(e) => setDays(Number(e.target.value))}>
+                {[1, 7, 14, 30, 60, 90].filter((n) => n <= info.maxDays).map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
             </div>
           </div>
-
-          {dest && (
-            <div className="sched-teams-new">
-              <div>{where(dest.team, dest.channel, dest.rootId)}</div>
-              {dest.rootId && (
-                <blockquote className="sched-teams-root">
-                  {dest.rootFrom && <div>{visible(dest.rootFrom)}</div>}
-                  {dest.rootSubject && <strong>{visible(dest.rootSubject)}</strong>}
-                  <div>{visible(threadBody(dest.rootSubject, dest.rootText))}</div>
-                </blockquote>
-              )}
-              <div className="ui-field-hint">{tr("sched.teams_as", { account: dest.account })}</div>
-              {dest.shared && <div className="ui-field-hint" data-invalid>{tr("sched.teams_shared")}</div>}
-              <div className="ui-field-row">
-                <div className="ui-field sched-narrow">
-                  <label className="ui-field-label" htmlFor={id + "posts"}>{tr("sched.teams_posts")}</label>
-                  <select id={id + "posts"} value={posts} onChange={(e) => setPosts(Number(e.target.value))}>
-                    {range(info.maxPostsPerRun).map((n) => <option key={n} value={n}>{n}</option>)}
-                  </select>
-                </div>
-                <div className="ui-field sched-narrow">
-                  <FieldLabel htmlFor={id + "hours"} info={tr("sched.teams_hours_hint")}>{tr("sched.teams_hours")}</FieldLabel>
-                  <select id={id + "hours"} value={hours} onChange={(e) => setHours(Number(e.target.value))}>
-                    {range(info.maxHours).map((n) => <option key={n} value={n}>{n}</option>)}
-                  </select>
-                </div>
-                <div className="ui-field sched-narrow">
-                  <label className="ui-field-label" htmlFor={id + "days"}>{tr("sched.teams_days")}</label>
-                  <select id={id + "days"} value={days} onChange={(e) => setDays(Number(e.target.value))}>
-                    {[1, 7, 14, 30, 60, 90].filter((n) => n <= info.maxDays).map((n) => <option key={n} value={n}>{n}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div className="sched-teams-most">{most(posts)}</div>
-              {blocked && <div className="ui-field-hint">{tr("sched.teams_save_first")}</div>}
-              <Button type="button" variant="primary" disabled={busy || blocked} onClick={() => void give()}>
-                {tr("sched.teams_give")}
-              </Button>
-            </div>
-          )}
-        </>
+          <div className="sched-teams-most">{most(posts)}</div>
+          {blocked && <div className="ui-field-hint">{tr("sched.teams_save_first")}</div>}
+          <Button type="button" variant="primary" disabled={busy || blocked} onClick={() => void give()}>
+            {tr("sched.teams_give")}
+          </Button>
+        </div>
       )}
       {error && <div className="ui-field-hint" data-invalid role="alert">{error}</div>}
     </fieldset>

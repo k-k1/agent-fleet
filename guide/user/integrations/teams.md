@@ -50,7 +50,7 @@ If a tenant administrator allowed chats, agents can read them and send messages 
 
 - Name the person or the group, or paste a link to the chat or to a message in it. The agent finds the chat in a list of names and times, without reading the others.
 - What the others wrote goes to the agent's model provider too. Ask for a chat only if that is acceptable to them.
-- A message to yourself is sent at once, without a card, and only you see it. This also works in a scheduled run. Write yourself one message in Teams first if you never have, or the chat is not found.
+- A message to yourself is sent at once, without a card, and only you see it. This also works in a scheduled run. To see in the run history whether it arrived, [choose your own chat as the destination](#let-a-schedule-post-by-itself). Write yourself one message in Teams first if you never have, or the chat is not found.
 - An agent cannot send to other people's chats.
 
 ## Post or reply
@@ -71,10 +71,10 @@ A card appears in the Console with the destination, the account and the exact me
 
 A scheduled run has nobody there to answer the card. You can permit one schedule to post to one place without it, for example a run that reviews the day's commits every evening, or one that reads an audit log and posts its assessment only when something looks wrong.
 
-The schedule must be approved, start a new Claude Code session each time in **Terminal (CLI)**, and have no gate. The tenant must allow this as well.
+The schedule must be approved, start a new Claude Code session each time in **Terminal (CLI)**, and have no gate. The tenant must allow this as well. For your own chat, it must allow chats instead.
 
 1. Open the schedule's **Details / edit** and find **Post to Teams without a confirmation**.
-2. Paste the link of a channel, or of a message to reply under its thread, and press "**Check**".
+2. Paste the link of a channel, or of a message to reply under its thread, and press "**Check**". For a message to yourself, press "**Use your own chat in Teams**" instead.
 3. Check the team, the channel and the account.
 4. Set the number of posts per run (up to 5), the hours a run may post (up to 6) and the days until it ends (up to 90). The most it can post in the coming week is shown.
 5. Press "**Allow posting**".
@@ -87,6 +87,9 @@ Say in the schedule's prompt where to post and when not to:
 |---|---|
 | A channel | Start new threads there, and reply under the threads it started with this permission |
 | A message | Reply in that thread only |
+| Your own chat | Send messages to you |
+
+For your own chat the permission adds the result to the run history and a notification when nothing arrived. Stopping it does not keep a prompt from asking for a message to you; change the prompt for that.
 
 - **Only runs that start at the scheduled time post by themselves.** **Run now** shows the card as usual.
 - **Only the scheduled task itself is covered.** If you open the session later and ask for a post, you get a card. Work left running in the background after the task cannot post either.

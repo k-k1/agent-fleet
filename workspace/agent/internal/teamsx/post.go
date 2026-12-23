@@ -416,6 +416,9 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, files
 		return postOut{}, unsent, err
 	}
 	u := graphBase + channelPath(card.TeamID, card.ChannelID) + "/messages"
+	if card.ChannelID == selfChat {
+		u = graphBase + chatPath(selfChat) + "/messages"
+	}
 	if card.RootID != "" {
 		u += "/" + card.RootID + "/replies"
 	}
@@ -487,7 +490,7 @@ func sendOnce(ctx context.Context, token, u string, body []byte) (postOut, sendi
 
 type toolsOut struct {
 	Post bool `json:"post"`
-	// Run: the session is a scheduled run that may post without a card.
+	// Run: the session is a scheduled run that may post without a card, to a channel or to the own chat.
 	Run bool `json:"run,omitempty"`
 	// Mentions: the search for mentions works.
 	Mentions bool `json:"mentions,omitempty"`
@@ -514,7 +517,7 @@ func HandleTools(w http.ResponseWriter, r *http.Request) {
 			out.Mentions = app.Mentions && hasScope(data.Teams.Scope, searchScope)
 		}
 	}
-	if out.Post {
+	if out.Post || out.Self {
 		// The tools are listed while the session starts, before the turn that makes the run usable.
 		name, verified := callerSession(r)
 		run, armed := runs.Read(name)

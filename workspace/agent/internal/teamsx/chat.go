@@ -40,6 +40,10 @@ const (
 	maxInChat     = 500
 )
 
+// selfRef is the own chat where a team and a channel are expected: in a permission and its claims
+// (store.TeamsSelfTeam in the Control Plane).
+var selfRef = messageRef{Team: ownChat, Channel: selfChat}
+
 var chatRE = regexp.MustCompile(`^19:[A-Za-z0-9_.-]{1,250}@(thread\.v2|unq\.gbl\.spaces)$`)
 
 var (
@@ -243,6 +247,9 @@ func readChat(ctx context.Context, g *graph, q url.Values) (any, error) {
 		}
 	}
 	out := chatMessagesOut{Note: untrustedNote, Chat: id, Messages: outs(items), More: more}
+	for i, m := range items {
+		out.Messages[i].Own = m.From != nil && m.From.User != nil && m.From.User.ID != "" && strings.EqualFold(m.From.User.ID, g.grant.ObjectID)
+	}
 	if id == selfChat {
 		out.Chat = ownChat
 	}
@@ -302,7 +309,8 @@ type selfIn struct {
 }
 
 // HandleSelf — POST /connections/teams/self: a message to the member's own chat. No card: only the
-// member sees it.
+// member sees it. In a scheduled run with a permission for that chat the send is claimed and reported
+// like any other of the run, so that its history shows it.
 func HandleSelf(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, postMaxRequest)
 	var in selfIn
@@ -310,7 +318,7 @@ func HandleSelf(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = io.Copy(io.Discard, r.Body)
-	out, err := sendSelf(r.Context(), in.Text)
+	out, err := sendSelf(r, in.Text)
 	if err != nil {
 		e := describe(err)
 		httpx.WriteErr(w, e.status, e.code, e.msg)
@@ -319,13 +327,21 @@ func HandleSelf(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-func sendSelf(ctx context.Context, text string) (postOut, error) {
+func sendSelf(r *http.Request, text string) (postOut, error) {
 	_, text, err := checkText(postIn{Text: text})
 	if err != nil {
 		return postOut{}, err
 	}
+	if name, verified := callerSession(r); name != "" {
+		if run, open := openRun(name); open && run.Self {
+			if !verified {
+				return postOut{}, errNotVouched
+			}
+			return sendSelfPermitted(r, name, run, text)
+		}
+	}
 	// The caller leaving must not cut a request that may already be out.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renewBudget+postTimeout+20*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), renewBudget+postTimeout+20*time.Second)
 	defer cancel()
 	g, err := Token(ctx)
 	if err != nil {
@@ -344,6 +360,23 @@ func sendSelf(ctx context.Context, text string) (postOut, error) {
 		return out, errSelfUnknown
 	case sent.status == http.StatusNotFound:
 		return out, errNoSelfChat
+	}
+	return out, err
+}
+
+func sendSelfPermitted(r *http.Request, name string, run scheduledRun, text string) (postOut, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), postPrepare)
+	defer cancel()
+	g, err := newGraph(ctx)
+	if err != nil {
+		return postOut{}, err
+	}
+	if err := mayChat(ctx, g.grant, chatSendScope); err != nil {
+		return postOut{}, err
+	}
+	out, err := postPermitted(r, g, selfRef, name, run, "", text)
+	if err == error(errUnknown) {
+		err = errSelfUnknown
 	}
 	return out, err
 }

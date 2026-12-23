@@ -339,6 +339,28 @@ func TestTeamsPermissionIsGivenForWhatWasShown(t *testing.T) {
 	if n := teamsRunNote(p); !strings.Contains(n, "message 17") || strings.Contains(n, "post_message") || strings.Contains(n, "General") {
 		t.Errorf("note = %s", n)
 	}
+	self := func(in *teamsPermissionIn) {
+		in.TeamID, in.ChannelID, in.RootID = store.TeamsSelfTeam, store.TeamsSelfChannel, ""
+	}
+	if w := put(f.alice, self); w.Code != http.StatusForbidden {
+		t.Errorf("the own chat without its setting: %d %s", w.Code, w.Body.String())
+	}
+	putTeamsApp(t, f.mcpClientFixture, teamsTestClient, "teams_chats")
+	if w := put(f.alice, func(in *teamsPermissionIn) { self(in); in.TeamID = "team2" }); w.Code != http.StatusBadRequest {
+		t.Errorf("the own chat in a team: %d", w.Code)
+	}
+	if w := put(f.alice, self); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"unavailable":"teams_unattended_off","self_available":true`) {
+		t.Errorf("the own chat: %d %s", w.Code, w.Body.String())
+	}
+	p, _, _ = f.st.GetTeamsPermission(context.Background(), "sch_t", f.alice.mem.ID)
+	if n := teamsRunNote(p); !strings.Contains(n, "send_to_self") || strings.Contains(n, "post_message") {
+		t.Errorf("note = %s", n)
+	}
+	var body map[string]any
+	if _ = json.Unmarshal(buildInjectBodyFor(store.Schedule{}, time.Now(), "note", p.Self()), &body); body["teams_run"] != true || body["teams_self"] != true {
+		t.Errorf("create = %v", body)
+	}
+	putTeamsApp(t, f.mcpClientFixture, teamsTestClient, "teams_post,teams_unattended")
 	f.after = "another"
 	if w := put(f.alice, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "teams_account_changed") {
 		t.Errorf("the account changed meanwhile: %d %s", w.Code, w.Body.String())

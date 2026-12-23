@@ -299,17 +299,17 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	if err != nil {
 		return "", "", retryableFireErr(fmt.Errorf("open its Teams run: %w", err))
 	}
-	teamsNote := ""
+	teamsNote, teamsSelf := "", false
 	if mayPost {
 		p, ok, err := f.mgr.store.GetTeamsPermission(ctx, sch.ID, sch.MembershipID)
 		if err != nil {
 			return "", "", retryableFireErr(fmt.Errorf("read its Teams permission: %w", err))
 		}
 		if ok {
-			teamsNote = teamsRunNote(p)
+			teamsNote, teamsSelf = teamsRunNote(p), p.Self()
 		}
 	}
-	session, err := f.injectSession(ctx, res.rt, buildInjectBodyFor(sch, slot, teamsNote))
+	session, err := f.injectSession(ctx, res.rt, buildInjectBodyFor(sch, slot, teamsNote, teamsSelf))
 	if err != nil {
 		return "", "", fmt.Errorf("inject: %w", err)
 	}
@@ -560,12 +560,12 @@ func scheduleIdempotencyKey(scheduleID string, slot time.Time) string {
 
 // buildInjectBody marshals the Agent create_session request for a scheduled fire.
 func buildInjectBody(sch store.Schedule, slot time.Time) []byte {
-	return buildInjectBodyFor(sch, slot, "")
+	return buildInjectBodyFor(sch, slot, "", false)
 }
 
 // buildInjectBodyFor is buildInjectBody for a run that may post to Teams without a card, which
-// teamsNote tells the agent; empty for any other run.
-func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsNote string) []byte {
+// teamsNote tells the agent; empty for any other run. teamsSelf: it posts to the member's own chat.
+func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsNote string, teamsSelf bool) []byte {
 	kind := scheduleInjectKind(sch.AgentKind)
 	prompt := schedulePrompt(sch, slot)
 	if teamsNote != "" {
@@ -595,6 +595,9 @@ func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsNote string) []
 	}
 	if teamsNote != "" {
 		body["teams_run"] = true
+		if teamsSelf {
+			body["teams_self"] = true
+		}
 	}
 	b, _ := json.Marshal(body)
 	return b

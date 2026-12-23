@@ -14,6 +14,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
@@ -60,7 +61,7 @@ func newScheduled(t *testing.T) *scheduled {
 	callerSession, reportWait = func(*http.Request) (string, bool) { return runName, true }, time.Millisecond
 	t.Cleanup(func() { callerSession, reportWait = oldCaller, oldWait })
 	status.ArmFirstTurn(runSID, false)
-	if err := ArmRun(runName, runSID, "sch_1", "2026-12-22T09:00:00Z"); err != nil {
+	if err := ArmRun(runName, runSID, "sch_1", "2026-12-22T09:00:00Z", false); err != nil {
 		t.Fatal(err)
 	}
 	status.MarkFirstTurnDelivering(runSID, "")
@@ -268,5 +269,86 @@ func TestTheDestinationOfAPermission(t *testing.T) {
 		if _, code := find(q); code != http.StatusBadRequest {
 			t.Errorf("%q = %d", q, code)
 		}
+	}
+}
+
+// newSelfRun is a scheduled run whose permission is for the member's own chat.
+func newSelfRun(t *testing.T) *scheduled {
+	t.Helper()
+	s := newScheduled(t)
+	s.bridge.app = chatsOn
+	update(t, func(d *secrets.Data) { d.Teams.Scope = "Chat.Read ChatMessage.Send" })
+	if err := ArmRun(runName, runSID, "sch_1", "2026-12-22T09:00:00Z", true); err != nil {
+		t.Fatal(err)
+	}
+	s.routes[selfPath] = s.routes[testMessages]
+	return s
+}
+
+func TestARunForTheOwnChatClaimsItsMessage(t *testing.T) {
+	s := newSelfRun(t)
+	const claim = `posts/claim {"account":"o","channel":"48:notes",` + runBody + `,"team":"self"}`
+	if w := toSelf("done"); !strings.Contains(w.Body.String(), `"posted":true`) || len(s.sent) != 1 || !strings.HasPrefix(s.sent[0], selfPath) {
+		t.Fatalf("%s, sent %v", w.Body.String(), s.sent)
+	}
+	s.wantTold(t, claim, `report {"messageId":"900","state":"posted"}`)
+	s.status = http.StatusNotFound
+	toSelf("done")
+	s.wantTold(t, claim, `report {"reason":"graph_404","state":"refused","suspend":"gone"}`)
+	s.status = http.StatusBadGateway
+	if w := toSelf("done"); !strings.Contains(w.Body.String(), "chat with themselves") {
+		t.Errorf("a lost answer: %s", w.Body.String())
+	}
+	s.told = nil
+	s.claim = `{"state":"denied","reason":"count"}`
+	if w := toSelf("done"); !strings.Contains(w.Body.String(), denied["count"]) || len(s.sent) != 3 {
+		t.Errorf("over the count: %s", w.Body.String())
+	}
+	callerSession = func(*http.Request) (string, bool) { return runName, false }
+	if w := toSelf("done"); !strings.Contains(w.Body.String(), "teams_post_not_permitted") {
+		t.Errorf("not vouched for: %s", w.Body.String())
+	}
+}
+
+func TestOnlyARunForTheOwnChatClaimsIt(t *testing.T) {
+	s := newSelfRun(t)
+	s.routes[selfPath] = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"id":"1"}`)) }
+	sent := func(name string) {
+		t.Helper()
+		if w := toSelf("done"); !strings.Contains(w.Body.String(), `"posted":true`) {
+			t.Errorf("%s: %s", name, w.Body.String())
+		}
+		s.wantTold(t)
+	}
+	CloseRun(runName)
+	sent("after the run")
+	if err := ArmRun(runName, runSID, "sch_1", "2026-12-22T09:00:00Z", false); err != nil {
+		t.Fatal(err)
+	}
+	sent("a run for a channel")
+}
+
+func TestTheOwnChatAsTheDestinationOfAPermission(t *testing.T) {
+	s := newSelfRun(t)
+	find := func(q string) string {
+		w := httptest.NewRecorder()
+		HandleDestination(w, httptest.NewRequest(http.MethodGet, "/?"+q, nil))
+		return w.Body.String()
+	}
+	if got := find("team=self&channel=48:notes"); !strings.Contains(got, `"teamId":"self","channelId":"48:notes"`) {
+		t.Errorf("destination %s", got)
+	}
+	if got := find("team=self&channel=48:notes&message=1"); strings.Contains(got, `"teamId"`) {
+		t.Errorf("a thread of it: %s", got)
+	}
+	s.bridge.app = postingOn
+	if got := find("team=self&channel=48:notes"); !strings.Contains(got, "teams_chats_off") {
+		t.Errorf("chats off: %s", got)
+	}
+	s.bridge.app = chatsOn
+	w := httptest.NewRecorder()
+	HandleTools(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := strings.TrimSpace(w.Body.String()); got != `{"post":false,"run":true,"chats":true,"self":true}` {
+		t.Errorf("tools %s", got)
 	}
 }
