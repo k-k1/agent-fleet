@@ -383,7 +383,6 @@
 /* Spaces section (ADR 0142 decision 9): one row per space, its sessions beneath it in the
    same nested list the repository nodes use. */
 .space-group-row {
-  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -403,24 +402,21 @@
   flex: none;
   margin-left: auto;
 }
-/* As on a repository row (repos.css): hidden until the row is hovered / focused or the quick
-   menu is open, overlaid on the right edge. Touch keeps it in flow and always visible. */
+/* As on a repository row: the button shows on hover / focus or while the quick menu is open.
+   It takes no width while hidden instead of overlaying the right edge, because a long name
+   pushes the shell count chip there and an overlay would cover it. Touch always shows it. */
 @media (hover: hover) {
   .space-group-launch {
-    position: absolute;
-    top: 50%;
-    right: 0;
-    z-index: 1;
-    transform: translateY(-50%);
+    width: 0;
+    overflow: hidden;
     opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.1s;
   }
   .space-group-row:hover .space-group-launch,
   .space-group-row:focus-within .space-group-launch,
   .space-group-row .space-group-launch--open {
+    width: auto;
+    overflow: visible;
     opacity: 1;
-    pointer-events: auto;
   }
 }
 /* The long press opens the row menu: keep iOS from selecting text or showing its callout. */

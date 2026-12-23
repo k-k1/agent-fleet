@@ -48,6 +48,15 @@ export function useLongPressMenu(): LongPressMenu {
     },
     [press],
   );
+  // The lift's click, when the browser sends one anyway, comes straight after. A flag that
+  // outlived it would eat the next unrelated click.
+  const expireSwallow = () => {
+    dropSwallowTimer();
+    swallowTimer.current = window.setTimeout(() => {
+      swallow.current = false;
+      swallowTimer.current = null;
+    }, SWALLOW_MS);
+  };
   return {
     props: (open) => ({
       // The press that dismisses an open menu never reaches here (useDismiss eats it), which is
@@ -79,17 +88,15 @@ export function useLongPressMenu(): LongPressMenu {
       onTouchEnd: (e) => {
         if (swallow.current) {
           if (e.cancelable) e.preventDefault();
-          // The lift's click, when the browser sends one anyway, comes straight after. A flag
-          // that outlived it would eat the next unrelated click.
-          dropSwallowTimer();
-          swallowTimer.current = window.setTimeout(() => {
-            swallow.current = false;
-            swallowTimer.current = null;
-          }, SWALLOW_MS);
+          expireSwallow();
         }
         press.end();
       },
-      onTouchCancel: press.end,
+      // A system gesture can cancel a fired press, so no touchend ever expires the flag.
+      onTouchCancel: () => {
+        if (swallow.current) expireSwallow();
+        press.end();
+      },
     }),
     onContextMenu: (e) => {
       press.cancel();

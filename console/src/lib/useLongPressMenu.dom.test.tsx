@@ -8,10 +8,12 @@ const open = vi.fn();
 let root: Root;
 let host: HTMLDivElement;
 let hideRow: () => void = () => {};
+let clickSwallowed: () => boolean = () => false;
 
 // Two rows sharing ONE hook, like the Files tree; "b" can be removed while the hook stays.
 function Rows() {
   const lp = useLongPressMenu();
+  clickSwallowed = lp.clickSwallowed;
   const [showB, setShowB] = useState(true);
   hideRow = () => setShowB(false);
   return (
@@ -55,6 +57,18 @@ describe("useLongPressMenu lifetime", () => {
       vi.advanceTimersByTime(600);
     });
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("a fired press that is cancelled stops swallowing clicks", async () => {
+    await act(async () => root.render(<Rows />));
+    await act(async () => {
+      press(host.querySelector("#a")!);
+      vi.advanceTimersByTime(600);
+      touch(host.querySelector("#a")!, "touchcancel");
+      vi.advanceTimersByTime(1000);
+    });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(clickSwallowed()).toBe(false);
   });
 
   it("an unmount during the hold cancels it", async () => {
