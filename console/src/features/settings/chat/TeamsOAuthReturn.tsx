@@ -5,8 +5,8 @@ import { useSettingsUI } from "../store.ts";
 import { SignInReturnCard } from "../parts/SignInReturnCard.tsx";
 import { announceTeams, parseTeamsReturn, stripTeamsReturn, takeTeamsSameTab, type TeamsOutcome } from "./teamsReturn.ts";
 
-// TeamsOAuthReturn is what the tab Microsoft sends back shows: how the sign-in went, and that the
-// account still has to be confirmed. The tab the member started in finds the sign-in by polling. When
+// TeamsOAuthReturn is what the tab Microsoft sends back shows: how the sign-in went, and whether
+// the account still has to be confirmed. The tab the member started in finds the sign-in by polling. When
 // the browser blocked the new tab, this is that tab, and it goes back to Settings.
 export function TeamsOAuthReturn({ booted }: { booted: boolean }) {
   const tr = useT();

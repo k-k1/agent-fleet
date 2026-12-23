@@ -1,5 +1,5 @@
-// The Teams connection (ADR 0154). Pinned: a sign-in that came back is not a connection until the
-// member confirms the account shown, and the card is not drawn while the tenant has no app.
+// The Teams connection (ADR 0154). Pinned: a sign-in that waits for the member is not a
+// connection until they confirm the account shown, and the card is not drawn while the tenant has no app.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -165,6 +165,7 @@ describe("TeamsCard", () => {
 describe("TeamsOAuthReturn", () => {
   it.each([
     ["?teams_oauth=ok&keep=1", "teams.return_ok", "?keep=1"],
+    ["?teams_oauth=confirm", "teams.return_confirm", ""],
     ["?teams_oauth=failed&reason=admin_consent_required", "teams.return_admin_consent_required", ""],
     ["?teams_oauth=failed&reason=%3Cb%3Emade-up", "teams.return_failed", ""],
   ] as const)("reads %s", async (search, key, left) => {

@@ -122,7 +122,13 @@ URL as the resource and drops the ID token, and Entra needs scopes and a check o
   Graph scopes from the tenant's app, never from the request. The tokens cross it and are neither stored nor
   logged there.
 - The Control Plane checks the ID token (signature, issuer, audience, nonce, directory) and passes on only the
-  account's ids and name. The member confirms that account before the grant is used.
+  account's ids and name.
+- The Agent keeps the new grant aside until it gets a request the Control Plane signed for the member (0113), because
+  its callback route accepts the token every session holds. The Control Plane sends that request itself once it has
+  checked the browser, so the sign-in needs no further click: the member chose the account at Microsoft, and the
+  card shows it. Only a sign-in that would replace another account waits for the member's click, because posts then go
+  out under another name and the permissions given for the old account end. The first version asked every time;
+  members took the consent at Microsoft for the end, and went on with the old grant (seen 2026-12-23).
 - The grant is stored in the workspace's store, as for every connection: encrypted when the deployment has a key,
   in plain text when it has none. The app's secret in the Control Plane is the same. One renewal runs at a time, and the new refresh token is stored before its access token is used. A
   refusal that needs the person shows as "sign in again".

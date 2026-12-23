@@ -18,7 +18,9 @@ A tenant administrator registers a Microsoft Teams app first ([Choose the OAuth 
 
 1. Open **⚙ Settings → "Chat"** and press "**Sign in to Microsoft**" on the Microsoft Teams card.
 2. Sign in with your work account in the tab that opens.
-3. Back in Settings, check the account shown and press "**Use this account**".
+3. Close that tab, go back to Settings and check that the card shows your account.
+
+If another account is already connected, it is not replaced right away. Press "**Use this account**" on the card to replace it; automatic posts you permitted for schedules with the old account end.
 
 Start a new session after connecting. Sessions that were already running do not have the Teams tools.
 

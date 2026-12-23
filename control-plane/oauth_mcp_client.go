@@ -127,10 +127,19 @@ type agentOAuthError struct {
 // callAgentOAuth sends one request to the member's Agent and returns the status and the
 // (bounded) body.
 func (c config) callAgentOAuth(ctx context.Context, res *resolved, method, path string, body any) (int, []byte, error) {
+	var raw []byte
+	if body != nil {
+		raw, _ = json.Marshal(body)
+	}
+	return c.callAgentMarked(ctx, res, method, path, raw, "")
+}
+
+// callAgentMarked is callAgentOAuth for a JSON body already encoded, with the member's mark
+// (memberOriginSign) over it; "" sends none.
+func (c config) callAgentMarked(ctx context.Context, res *resolved, method, path string, body []byte, mark string) (int, []byte, error) {
 	var rd io.Reader
 	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
+		rd = bytes.NewReader(body)
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpClientOAuthAgentTimeout)
 	defer cancel()
@@ -143,6 +152,9 @@ func (c config) callAgentOAuth(ctx context.Context, res *resolved, method, path 
 	}
 	if res.rt.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	}
+	if mark != "" {
+		req.Header.Set(memberOriginHeader, mark)
 	}
 	resp, err := agentHTTPClient.Do(req)
 	if err != nil {
