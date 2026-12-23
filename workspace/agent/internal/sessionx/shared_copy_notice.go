@@ -340,7 +340,7 @@ func sharedCopyNoticeStepOne(child string) bool {
 }
 
 // sharedCopyNoticeTakes reports whether the sibling can take the notice now: no stop-after-turn
-// in force (injectSessionPrompt refuses a notice then; an expired or unreadable arm is none, as for every other
+// in force (injectPrompt refuses a notice then; an expired or unreadable arm is none, as for every other
 // reader of it) and ready on this look and the one before, so a read caught while an answer
 // resumes a turn is not taken for idle (the pending-peer loop's rule).
 func sharedCopyNoticeTakes(key string, m session.Meta) bool {
@@ -383,10 +383,11 @@ func removeSharedCopyNotice(child string) bool {
 
 // sendSharedCopyNotice types the notice into the sibling as an Agent notice, through the same
 // injection primitive and with the same records as the watch and stalled-tree notices (recorded
-// before the send, so the mirror badges the turn from its first poll).
+// before the send, so the mirror badges the turn from its first poll). Live only: a Managed sibling
+// stopped since it was seen ready is not started again by the notice, which waits for it instead.
 func sendSharedCopyNotice(sibling, text string) noticeOutcome {
 	recordInjection(sibling, text, TurnSourceNotice)
-	err := injectSessionPrompt(sibling, text, agents.Origin{Kind: agents.OriginNotice})
+	err := injectLiveSessionPrompt(sibling, text, agents.Origin{Kind: agents.OriginNotice})
 	if err == nil {
 		recordFleetGraphInstruct(sibling, TurnSourceNotice, "", "", text)
 		log.Printf("shared-copy notice: %s: told", sibling)
@@ -400,9 +401,9 @@ func sendSharedCopyNotice(sibling, text string) noticeOutcome {
 
 // classifyNoticeErr sorts a failed send. A refusal made before anything reached the session is
 // retried, and so is a move still running (it may roll back). Dropped: a move that is done, and a
-// kind that takes no input — but only on a meta that read, because injectSessionPrompt answers an
+// kind that takes no input — but only on a meta that read, because injectPrompt answers an
 // unreadable meta with the same error. A failure after the text went out never comes here:
-// injectSessionPrompt already counts it as sent for an Agent notice.
+// injectPrompt already counts it as sent for an Agent notice.
 func classifyNoticeErr(err error, m session.Meta, st session.MetaState) noticeOutcome {
 	var moved *lifegate.MovedError
 	switch {

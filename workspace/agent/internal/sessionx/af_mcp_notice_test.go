@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -184,6 +186,59 @@ func TestAFMissingGivesUpAndSurvivesARefusal(t *testing.T) {
 	writeAFMissingMeta("parent03", "")
 	writeAFMissingMeta("child03", "parent03")
 	tellAFServerMissing("child03", "af_0123abcd", "x") // must return, not retry or block
+}
+
+// A target whose folder is being deleted is tried again: the delete may give up and leave it
+// running. Parent and child are each told once.
+func TestAFMissingIsRetriedWhileTheFolderIsBeingDeleted(t *testing.T) {
+	st := stageAFMissing(t, nil)
+	send := afMissingInject
+	refusals := map[string]int{"parent04": 2, "child04": 3}
+	afMissingInject = func(name, prompt string, origin agents.Origin) error {
+		if refusals[name] > 0 {
+			refusals[name]--
+			return &StartRefusalError{&SpawnRefusal{Code: gitx.ErrCodeDeleteInProgress()}}
+		}
+		return send(name, prompt, origin)
+	}
+	st.alive["parent04"], st.alive["child04"], st.started["child04"] = true, true, true
+	writeAFMissingMeta("parent04", "")
+	writeAFMissingMeta("child04", "parent04")
+	tellAFServerMissing("child04", "af_0123abcd", "x")
+	if st.targets() != "parent04,child04" || st.sent[0].poll != 2 || st.sent[1].poll != 3 {
+		t.Fatalf("sent %+v, want the parent on look 2 and the child on look 3", st.sent)
+	}
+}
+
+// A parent's notice held back by a delete outlives the child: it is told once the delete gives up,
+// although the child has stopped, or is gone, by then.
+func TestAFMissingParentIsToldAfterTheChildStopped(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		st := stageAFMissing(t, nil)
+		send := afMissingInject
+		upAt := int(afMissingDownFor/afMissingPoll) + 5 // later than the child is given up on
+		afMissingInject = func(name, prompt string, origin agents.Origin) error {
+			if st.polls < upAt {
+				return &StartRefusalError{&SpawnRefusal{Code: gitx.ErrCodeDeleteInProgress()}}
+			}
+			return send(name, prompt, origin)
+		}
+		st.alive["parent05"], st.alive["child05"] = true, true
+		writeAFMissingMeta("parent05", "")
+		writeAFMissingMeta("child05", "parent05")
+		st.step = func(poll int) {
+			if poll == 1 {
+				st.alive["child05"] = false
+				if gone {
+					_ = os.Remove(session.MetaPath("child05"))
+				}
+			}
+		}
+		tellAFServerMissing("child05", "af_0123abcd", "x")
+		if st.targets() != "parent05" || st.sent[0].poll != upAt {
+			t.Fatalf("gone %v: sent %+v, want the parent alone on look %d", gone, st.sent, upAt)
+		}
+	}
 }
 
 // The live-only delivery never starts a Managed session: a session whose handle is gone (stopped

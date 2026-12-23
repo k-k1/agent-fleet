@@ -259,9 +259,10 @@ var managedAlive = ManagedAlive
 
 // sessionsInDir is the core of LiveSessionsInDir (tmux kept out so it is testable): from metas +
 // the liveness test, the display names of running, non-archived sessions that may run in dir, by
-// the rule a delete's guards refuse on (gitx.SessionMayRunIn).
+// the rule a delete's guards refuse a running session on (gitx.LiveIn). alive must be a real
+// liveness test: the rule trusts the folder recorded at launch, which is stale once m stopped.
 func sessionsInDir(metas []session.Meta, alive func(session.Meta) bool, dir string) []string {
-	in := gitx.MayRunIn(dir)
+	in := gitx.LiveIn(dir)
 	var names []string
 	for _, m := range metas {
 		if m.Archived || !alive(m) {
@@ -273,6 +274,19 @@ func sessionsInDir(metas []session.Meta, alive func(session.Meta) bool, dir stri
 	}
 	sort.Strings(names)
 	return names
+}
+
+// countSessionsInDir is how many non-archived sessions, running or stopped, dir may hold
+// (gitx.SessionMayRunIn).
+func countSessionsInDir(metas []session.Meta, dir string) int {
+	in := gitx.MayRunIn(dir)
+	n := 0
+	for _, m := range metas {
+		if !m.Archived && in(m) {
+			n++
+		}
+	}
+	return n
 }
 
 // LastActivityInDir is the newest moment any session whose cwd is dir or beneath it (stopped

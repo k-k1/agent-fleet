@@ -138,7 +138,7 @@ refused by one step and missed by the next. What a delete settles, and what a re
 every folder the kernel passes through, the comparison a launch's reservation is judged by. What a delete or a
 checkout refuses on (running or locked sessions, the mark's names) is `gitx.SessionMayRunIn`, that rule or the
 lexical clean of the same paths: a session started through a link re-pointed since still runs where its process
-entered. An entry that is itself a link is removed as the link alone, and only the sessions spelt through it are
+entered. (Since 2026-12-24, #5484, a running session is also counted in the folder recorded at its launch, `gitx.LiveIn`.) An entry that is itself a link is removed as the link alone, and only the sessions spelt through it are
 settled; a link to a linked worktree is the exception, since `git worktree remove` takes the worktree it points
 at: the link is resolved once, first, to the worktree's physical path, which must be an entry of the
 repositories folder (a restore accepts the entry under either spelling of that folder, and runs on the path it

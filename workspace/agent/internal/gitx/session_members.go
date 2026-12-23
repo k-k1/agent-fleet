@@ -26,7 +26,8 @@ import (
 // elsewhere would take it from a folder that stays. SessionMayRunIn adds the lexical clean of
 // those paths and decides what a delete or a checkout refuses: a session started through a link
 // that has been re-pointed since still runs in the folder its process entered, which the clean
-// names when the link preceded `..`, and refusing for one too many is the safe side.
+// names when the link preceded `..`, and refusing for one too many is the safe side. For a session
+// that runs, LiveIn adds the folder its launch recorded, which no later re-pointing hides.
 
 // SessionLivesIn reports whether m lives in dir: its Meta.Dir, or the folder its process starts in
 // (Dir joined with the stored Subdir), lies at or under dir, by its spelling or by where the kernel
@@ -54,6 +55,18 @@ func MayRunIn(dir string) func(session.Meta) bool {
 		return func(session.Meta) bool { return false }
 	}
 	return newDirMatch(dir).mayRun
+}
+
+// LiveIn is MayRunIn for sessions that run now. It also counts the folder m's process entered when
+// it was launched (Meta.LaunchRoot), so a session started through a link stays in the folder it
+// runs in after the link is re-pointed. Never ask it about a stopped session: that one enters
+// whatever its Dir leads to at its next launch, and its recorded root would hold a folder it left.
+func LiveIn(dir string) func(session.Meta) bool {
+	if dir == "" {
+		return func(session.Meta) bool { return false }
+	}
+	d := newDirMatch(dir)
+	return func(m session.Meta) bool { return d.mayRun(m) || d.entered(m) }
 }
 
 type dirMatch struct{ raw, real, key string }
@@ -118,10 +131,16 @@ func (d dirMatch) mayRun(m session.Meta) bool {
 	return false
 }
 
+// entered reports whether the folder m's process was launched in lies in dir, false when the launch
+// recorded none (a shell, a row from before the field). It says where m is only while m runs.
+func (d dirMatch) entered(m session.Meta) bool {
+	return m.LaunchRoot != "" && d.mayRun(session.Meta{Dir: m.LaunchRoot, Subdir: m.Subdir})
+}
+
 // DirSessions is one read of the sessions in a folder, with whether each runs.
 type DirSessions struct {
-	// members live in the folder (SessionLivesIn); guarded may run in it (SessionMayRunIn), a
-	// superset.
+	// members live in the folder (SessionLivesIn); guarded may run in it (SessionMayRunIn, and
+	// LiveIn for the ones that run), a superset.
 	members, guarded []session.Meta
 	live             map[string]bool
 }
@@ -171,14 +190,14 @@ func ReadDirSessions(dir string) (DirSessions, error) {
 		case d.has(m):
 			out.members = append(out.members, m)
 			out.guarded = append(out.guarded, m)
-		case d.mayRun(m):
+		case d.mayRun(m), d.entered(m) && out.alive(m):
 			out.guarded = append(out.guarded, m)
 		}
 	}
 	for _, m := range unpublished {
 		if !out.alive(*m) {
 			unpublishedLaunches.CompareAndDelete(session.MetaPath(m.Name), m)
-		} else if d.mayRun(*m) {
+		} else if d.mayRun(*m) || d.entered(*m) {
 			out.guarded = append(out.guarded, *m)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -498,14 +499,15 @@ func TestLaunchKeepsItsFolder(t *testing.T) {
 			l = x
 		}
 	}
-	if l.Dir() != a || !MayLaunchIn(a)(l) || !MayLaunchIn(filepath.Join(a, "sub"))(l) || MayLaunchIn(b)(l) {
+	if l.Roots()[0] != a || !MayLaunchIn(a)(l) || !MayLaunchIn(filepath.Join(a, "sub"))(l) || MayLaunchIn(b)(l) {
 		t.Fatalf("launch through a link re-pointed since: dir %q, in a %v, in b %v; want a only",
-			l.Dir(), MayLaunchIn(a)(l), MayLaunchIn(b)(l))
+			l.Roots(), MayLaunchIn(a)(l), MayLaunchIn(b)(l))
 	}
 }
 
-// `link/..` is the parent of link's target, where the process goes, not link's own parent.
-func TestLaunchDirBehindALink(t *testing.T) {
+// `link/..` is the parent of link's target, where the kernel goes, and link's own parent, where a
+// lexical clean leads: a launch may enter either.
+func TestLaunchRootsBehindALink(t *testing.T) {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	app, wt := filepath.Join(root, "app"), filepath.Join(root, "app@task")
 	for _, d := range []string{app, filepath.Join(wt, "sub")} {
@@ -521,8 +523,8 @@ func TestLaunchDirBehindALink(t *testing.T) {
 	defer w.Close()
 	r, _ := ReserveLaunch("s", dir)
 	defer r()
-	if l := w.Launches()[0]; l.Dir() != wt || LaunchDir(dir) != wt {
-		t.Fatalf("Dir = %q, LaunchDir = %q, want %q", l.Dir(), LaunchDir(dir), wt)
+	if l := w.Launches()[0]; !reflect.DeepEqual(l.Roots(), []string{wt, app}) {
+		t.Fatalf("Roots = %q, want %q and %q", l.Roots(), wt, app)
 	}
 }
 

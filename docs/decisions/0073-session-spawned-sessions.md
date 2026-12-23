@@ -531,6 +531,30 @@ that moment, so a link re-pointed since does not move it.
   runs, so one that comes after the spawn's reservation is the same case as one that comes after the
   child is up; refusing it for a second or two would protect nothing.
 
+**Amendment (2026-12-24, #5484): a running session also counts where its process was
+launched.** The guard compared the stored `Dir`, cleaned lexically and resolved now, so a session
+started through a link vanished from the folder it runs in once the link was re-pointed, and one
+spelt `link/..` was looked for only in the link's own parent.
+
+- A running session is counted in the root recorded at its launch (`Meta.LaunchRoot`) **as well as**
+  wherever its `Dir` may lead: when in doubt the answer stays "busy". The recorded root does not
+  replace the `Dir`, because its write can fail and a stale one would hide the session. The
+  guards of a delete and of a checkout do the same (`gitx.LiveIn`).
+- `link/..` counts in both places it can name, the parent of the link's target and the link's own
+  parent, for a running session, one still starting and the spawn itself. Which one a process enters
+  depends on its subdir and its CLI.
+- A share is granted only for a `dir` that names one folder. A `link/..` that can name two is refused,
+  naming both, so the caller passes the plain path of the one it means.
+- A stopped session is judged by its `Dir` alone, since its next launch follows it.
+- A parent, or a running child, whose recorded root is another folder than its `Dir` is no basis for
+  a share, even if that `Dir` is canonical now.
+- Not covered: a shell records no launch root, so one started through a link that is re-pointed
+  later is still judged by where the link leads.
+- The shared-copy notice and the stalled-tree notice reach a Managed session through its live handle
+  only. One stopped between the readiness look and the send is not started by them, and one whose
+  folder is being deleted takes no new turn; the notice is retried. The `af-mcp-missing` notice uses
+  the same path and is retried in that case too.
+
 ### 8. `kind=shell` and `ssm` are refused
 
 The reasoning of ADR 0041 decision 5. Launching a shell is arbitrary command execution, and a

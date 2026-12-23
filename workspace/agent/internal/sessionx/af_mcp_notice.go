@@ -8,7 +8,8 @@ package sessionx
 // The codex driver reports the failure once per thread (codex.AFServerFailed). This tells the
 // session itself, so the missing tools show on the session and its model stops reaching for
 // them, and the parent that started it with create_session, which is the one left waiting.
-// Both are Agent notices (origin notice), and each is tried once.
+// Both are Agent notices (origin notice), and each is tried once, or again while the target's
+// folder is being deleted.
 //
 // The failure usually arrives while the session is still being created: the driver opens the
 // thread before the create writes the meta and before it sends the first prompt. So the parent
@@ -50,10 +51,28 @@ func init() { codex.AFServerFailed = tellAFServerMissing }
 
 // tellAFServerMissing runs on a goroutine of its own (codex.reportAFFailure), so it may wait.
 func tellAFServerMissing(name, server, reason string) {
+	// The parent is read once, the first time the session is seen running, and told from then on
+	// whatever the session does: a notice held back by a delete must not be lost with the child.
+	parent, parentKnown := "", false
 	parentDone, selfDone := false, false
 	downSince := time.Duration(-1)
 	for waited := time.Duration(0); ; waited += afMissingPoll {
-		if m, ok := session.ReadMeta(name); ok && !afMissingAlive(m) {
+		m, ok := session.ReadMeta(name)
+		up := ok && afMissingAlive(m)
+		if up && !parentKnown {
+			parent, parentKnown = stalledTreeParent(m), true
+			parentDone = parent == ""
+		}
+		if parentKnown && !parentDone {
+			parentDone = sendAFMissingNotice(parent, afMissingParentNotice(name, server, reason))
+		}
+		switch {
+		case up:
+			downSince = -1
+			if !selfDone && afMissingTurnStarted(m) {
+				selfDone = sendAFMissingNotice(name, afMissingSelfNotice(server, reason))
+			}
+		case ok && !selfDone:
 			// The failure can arrive while resumeThread still holds the handle short of alive,
 			// so a look is not proof; a session that stays down was stopped.
 			if downSince < 0 {
@@ -61,45 +80,40 @@ func tellAFServerMissing(name, server, reason string) {
 			}
 			if waited-downSince >= afMissingDownFor {
 				log.Printf("af-mcp-missing notice: %s: not running, not told", name)
-				return
-			}
-		} else if ok {
-			downSince = -1
-			if !parentDone {
-				parentDone = true
-				if parent := stalledTreeParent(m); parent != "" {
-					sendAFMissingNotice(parent, afMissingParentNotice(name, server, reason))
-				}
-			}
-			if !selfDone && afMissingTurnStarted(m) {
 				selfDone = true
-				sendAFMissingNotice(name, afMissingSelfNotice(server, reason))
+				parentDone = parentDone || !parentKnown // never seen running, so nobody waits for it
 			}
 		}
 		if parentDone && selfDone {
 			return
 		}
 		if waited >= afMissingWait {
-			log.Printf("af-mcp-missing notice: %s: gave up waiting (meta read: %v, told itself: %v)", name, parentDone, selfDone)
+			log.Printf("af-mcp-missing notice: %s: gave up waiting (parent done: %v, told itself: %v)", name, parentDone, selfDone)
 			return
 		}
 		afMissingSleep(afMissingPoll)
 	}
 }
 
-func sendAFMissingNotice(to, text string) {
+// sendAFMissingNotice tries the notice once, and reports whether that was the last try: only a
+// folder being deleted is worth another, because a delete that gives up leaves the session running.
+func sendAFMissingNotice(to, text string) (done bool) {
 	m, ok := session.ReadMeta(to)
 	if !ok || !afMissingAlive(m) {
 		log.Printf("af-mcp-missing notice: %s: not running, not told", to)
-		return
+		return true
 	}
 	// Recorded before the send so the mirror badges the turn from its first poll.
 	recordInjection(to, text, TurnSourceNotice)
 	if err := afMissingInject(to, text, agents.Origin{Kind: agents.OriginNotice}); err != nil {
+		if refusedForDelete(err) {
+			return false
+		}
 		log.Printf("af-mcp-missing notice: %s: not delivered: %v", to, err)
-		return
+		return true
 	}
 	recordFleetGraphInstruct(to, TurnSourceNotice, "", "", text)
+	return true
 }
 
 const afMissingOpen = "[agent-fleet:notice kind=af-mcp-missing reply=none] "

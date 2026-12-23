@@ -30,6 +30,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -234,6 +235,31 @@ func liveManagedHandle(d agents.Driver, m session.Meta) (agents.ThreadHandle, er
 		return nil, errInjectNotRunning
 	}
 	return h, nil
+}
+
+// reserveLiveInput holds m's folder for input to its live runtime, until release. A delete stops
+// the sessions it was told to only after it has marked their folder, so a turn started in between
+// would write into a folder being removed. The delete is met by the folder, and by the names its
+// mark records when m's link has been re-pointed since; held through the send, the reservation
+// keeps a delete from marking the folder in the middle of it.
+func reserveLiveInput(m session.Meta) (release func(), err error) {
+	release, ref := reserveLaunch(m, &m)
+	if ref != nil {
+		return nil, &StartRefusalError{ref}
+	}
+	if gitx.SessionUnderDeletion(m.Name, m.Dir) {
+		release()
+		return nil, &StartRefusalError{&SpawnRefusal{Status: http.StatusConflict, Code: gitx.ErrCodeDeleteInProgress(),
+			Message: "the folder of this session is being deleted, so nothing was sent to it"}}
+	}
+	return release, nil
+}
+
+// refusedForDelete reports whether a send was refused because the session's folder is being
+// deleted. The delete may still give up, and the session then goes on.
+func refusedForDelete(err error) bool {
+	var ref *StartRefusalError
+	return errors.As(err, &ref) && ref.Ref.Code == gitx.ErrCodeDeleteInProgress()
 }
 
 // writeTmuxLaunchErr answers a failed Terminal (CLI) launch. Refusals that waiting does not fix

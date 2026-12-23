@@ -158,6 +158,45 @@ func TestReadDirSessions(t *testing.T) {
 	}
 }
 
+// A running session is guarded in the folder it was launched in after its link is re-pointed, but
+// not settled with it; a stopped one is judged by its Dir alone.
+func TestReadDirSessionsFollowsTheLaunchRootOfARunningSession(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(home, "sessions"))
+	was, now, link := filepath.Join(home, "was"), filepath.Join(home, "now"), filepath.Join(home, "link")
+	mkdirs(t, filepath.Join(was, "sub"), now)
+	if err := os.Symlink(now, link); err != nil {
+		t.Fatal(err)
+	}
+	session.WriteMeta(session.Meta{Name: "run0001", Dir: link, LaunchRoot: was, Kind: session.KindClaude, Locked: true})
+	session.WriteMeta(session.Meta{Name: "run0002", Dir: link, Subdir: "was/sub", LaunchRoot: home, Kind: session.KindClaude})
+	session.WriteMeta(session.Meta{Name: "stop001", Dir: link, LaunchRoot: was, Kind: session.KindClaude, Locked: true})
+	fakeTmuxIn(t, "echo "+session.TmuxPrefix+"run0001\necho "+session.TmuxPrefix+"run0002\n")
+
+	s, err := ReadDirSessions(was)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.RunningNames(), []string{"run0001", "run0002"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("RunningNames = %v, want %v", got, want)
+	}
+	if got := s.RunningExcept(map[string]bool{"run0001": true}); len(got) != 2 {
+		t.Fatalf("RunningExcept = %v, want both: the delete would stop run0001 and settle nothing", got)
+	}
+	if got := s.Locked(); len(got) != 1 {
+		t.Fatalf("Locked = %v, want the running one alone", got)
+	}
+	if got := s.ToSettle(); len(got) != 0 {
+		t.Fatalf("ToSettle = %+v, want none", got)
+	}
+	if LiveIn("")(session.Meta{Dir: was, LaunchRoot: was}) {
+		t.Fatal("an empty folder holds sessions")
+	}
+}
+
 func TestReadDirSessionsGuardsAnUnpublishedLiveLaunch(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AF_SESSIONS_DIR", filepath.Join(home, "sessions"))
