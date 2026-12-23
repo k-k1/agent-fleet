@@ -17,6 +17,7 @@ export function TerminalChip({ groupKey }: { groupKey: string }) {
     <button
       type="button"
       className="term-chip"
+      data-term-chip=""
       title={label}
       aria-label={label}
       // The row around it folds or opens on a click; the chip only travels.

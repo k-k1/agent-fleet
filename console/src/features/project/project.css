@@ -413,7 +413,7 @@
     opacity: 0;
     pointer-events: none;
   }
-  .space-group-row:has(.term-chip) .space-group-launch {
+  .space-group-row:has([data-term-chip]) .space-group-launch {
     width: auto;
   }
   .space-group-row:hover .space-group-launch,
