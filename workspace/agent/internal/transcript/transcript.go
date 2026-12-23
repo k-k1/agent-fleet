@@ -181,8 +181,13 @@ type Turn struct {
 	// Connection is the per-call binding of the credential that served the call (ADR 0138 D5b,
 	// internal/credbind), under the same rule as Route: only from the call's own record.
 	Connection string `json:"-"`
-	TS         string `json:"ts"`  // RFC3339 from the transcript line, "" if absent
-	Idx        int    `json:"idx"` // transcript line index — a stable render key
+	TS         string `json:"ts"` // RFC3339 from the transcript line, "" if absent
+	// ExactTS is TS with the fraction the agent recorded, set only by a parser that writes TS to the
+	// second (opencode). TS keeps the second there because the usage ledger's row keys and
+	// watermarks are built from it and compared as text: another format would count recorded calls
+	// again. Served by GET /answer-turns alone.
+	ExactTS string `json:"-"`
+	Idx     int    `json:"idx"` // transcript line index — a stable render key
 	// AnchorID is the AGENT's own stable identifier for this turn, opaque to the Console:
 	// claude = message uuid, codex = turn id, opencode = message id ("msg_…"). It is the
 	// handle "branch from this message" (docs/log/55) passes back to POST /fork {"at": …}.

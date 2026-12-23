@@ -193,7 +193,8 @@ func parseMessage(msgID string, data []byte, partRows [][]byte, idx int, win win
 	}
 	if md.Time.Created > 0 {
 		// opencode stores epoch milliseconds.
-		t.TS = time.UnixMilli(md.Time.Created).UTC().Format(time.RFC3339)
+		created := time.UnixMilli(md.Time.Created).UTC()
+		t.TS, t.ExactTS = created.Format(time.RFC3339), created.Format(time.RFC3339Nano)
 	}
 	if md.Role == "assistant" {
 		// One opencode message IS one whole turn (text + every tool part), so created is

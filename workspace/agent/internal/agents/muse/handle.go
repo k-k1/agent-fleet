@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -1465,21 +1466,40 @@ func (h *threadHandle) pump() {
 			lease.Release()
 			continue
 		}
+		// The turn's start is marked here, not only on its turn/started: with that notice lost, a
+		// queued turn that ends in the second the one before it ended in would read as a repeat of
+		// that end (status.sameSecondEnd). turn/started confirms the same input.
+		agents.MarkTurnStartingRun(h.slotSid, t.In)
+		marked, _ := status.Read(h.slotSid)
 		_, err = h.launch(t, id)
 		if err == nil {
 			lease.Release()
 			return
 		}
 		report := h.startFailed(t, id, err)
-		lease.Release()
 		if !report {
+			h.dropStartingMark(marked)
+			lease.Release()
 			return
 		}
+		lease.Release()
 		// Refused by a live host: resending the same input would be refused again, so it is
 		// dropped — but as a failed turn the member can see, not a log line — and the queue
 		// moves on.
 		log.Printf("muse: %s: queued turn failed to start: %v", h.name, err)
 		h.reportStartFailure(err.Error())
+	}
+}
+
+// dropStartingMark takes back the pump's working mark (marked) of a start that failed with nothing
+// to report, which would otherwise read working until the next turn. It leaves a running turn and
+// any status written since alone: a turn/started, an end, a failure or a lost host said more.
+func (h *threadHandle) dropStartingMark(marked status.SessionStatus) {
+	h.mu.Lock()
+	running := h.running
+	h.mu.Unlock()
+	if !running && marked.State == "working" {
+		status.PersistIf(h.slotSid, "idle", marked.Rev, true)
 	}
 }
 

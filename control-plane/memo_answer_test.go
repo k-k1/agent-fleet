@@ -2202,7 +2202,8 @@ func TestMemoAnswerPinKindsAndEnd(t *testing.T) {
 }
 
 // Round 3 of the review of #5030: a run that called tools for more lines than the pages read has
-// its answer read from the tail page, and a kind whose turn end is read off a poll is not pinned.
+// its answer read from the tail page, and a kind whose turn end is read off a poll is not pinned to
+// its lastTurnEndAt.
 func TestMemoAnswerPinLongRunAndPolledKinds(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		now := time.Now()

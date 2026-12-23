@@ -270,15 +270,15 @@ const StateSpendLimit = "spend_limit"
 // excerpt so the operator report can say the turn errored and the chat bridge can post
 // the reason. Drivers that don't yet distinguish failures keep calling MarkTurnEnd.
 func MarkTurnEndErr(sid string, st TurnState, failure string) {
-	markTurnEnd(sid, st, failure, st == TurnCompleted)
+	markTurnEnd(sid, st, failure, false)
 }
 
 // MarkPolledTurnCompleted reports an inferred turn end without recording a driver's completion.
 func MarkPolledTurnCompleted(sid string) {
-	markTurnEnd(sid, TurnCompleted, "", false)
+	markTurnEnd(sid, TurnCompleted, "", true)
 }
 
-func markTurnEnd(sid string, st TurnState, failure string, managedCompleted bool) {
+func markTurnEnd(sid string, st TurnState, failure string, polled bool) {
 	previous, _ := status.Read(sid)
 	if st == TurnUnknown {
 		// We only lost sight of the runtime. idle is written (so nothing sticks on "in
@@ -307,9 +307,12 @@ func markTurnEnd(sid string, st TurnState, failure string, managedCompleted bool
 		// though the status record keeps no reason (a resume or a report would act on one).
 		status.NoteFirstTurnCancelled(sid)
 	}
-	if managedCompleted {
+	switch {
+	case polled:
+		status.PersistPolledTurnEnd(sid)
+	case st == TurnCompleted:
 		status.PersistManagedTurnCompleted(sid)
-	} else {
+	default:
 		status.PersistTurnEndReason(sid, "idle", reason)
 	}
 	recordTurnEnd(sid, time.Now(), reason, runOf(sid))

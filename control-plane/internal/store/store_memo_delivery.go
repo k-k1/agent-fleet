@@ -174,7 +174,9 @@ type DeliveryObservation struct {
 	// ActIncarnation the identity that came with it ("" when none).
 	ActMark        int64
 	ActIncarnation string
-	// RootTurnEndAt is the root session's lastTurnEndAt in this read, "" when it had none.
+	// RootTurnEndAt is where the root session's last turn had ended in this read (the Agent's clock):
+	// its lastTurnEndAt, or its turnEndReadAt for a kind whose end is polled. "" when it had none or
+	// the end is not known to be that turn's.
 	RootTurnEndAt string
 	RunSession    string
 	RunMoveKey    string

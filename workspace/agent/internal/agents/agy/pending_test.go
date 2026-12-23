@@ -485,3 +485,59 @@ func TestInputSeen(t *testing.T) {
 		t.Fatal("a reset conversation was compared")
 	}
 }
+
+// Before a slot's first prompt the mark is certain only while agy has created no conversation since
+// the launch: the first turn's end then has an identity too. In doubt there is no mark.
+func TestTurnMarkBeforeTheFirstPrompt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir, conv := "/home/dev/repos/proj", "conv-first"
+	m := session.Meta{Dir: dir, Name: "slot-first", Kind: session.KindAgy}
+	sid := session.UUID(dir, m.Name)
+	mkBrain := func(name string) {
+		if err := os.MkdirAll(filepath.Join(brainDir(), name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mark, ok := TurnMark(m); ok { // a resume: its conversation may just not be known
+		t.Fatalf("no launch snapshot, yet a mark %q", mark)
+	}
+	mkBrain("conv-old")
+	prelaunch.Write(sid, "")
+	brainPrelaunch.Write(sid, "conv-old")
+	mark, ok := TurnMark(m)
+	if !ok || mark != firstPromptMark {
+		t.Fatalf("mark %q %v", mark, ok)
+	}
+	managed := m
+	managed.Driver = session.DriverManaged
+	if mark, ok := TurnMark(managed); ok {
+		t.Fatalf("a managed slot has a mark %q", mark)
+	}
+	// Two conversations nobody can tell apart: one may be this slot's, already ended.
+	mkBrain("conv-x")
+	mkBrain("conv-y")
+	if mark, ok := TurnMark(m); ok {
+		t.Fatalf("a conversation created since the launch, yet a mark %q", mark)
+	}
+
+	if after, known := EndedAfter(m, mark); after || known {
+		t.Fatalf("no conversation: after=%v known=%v", after, known)
+	}
+	sids.Write(sid, conv)
+	mkConvDBWithTurns(t, conv, [][3]any{{14, stepStatusDone, []byte("x")}}, nil)
+	if after, known := EndedAfter(m, firstPromptMark); after || !known {
+		t.Fatalf("the first turn still runs: after=%v known=%v", after, known)
+	}
+	db, err := sql.Open("sqlite", conversationDBPath(conv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.Exec(`INSERT INTO steps (idx, step_type, status, step_payload) VALUES (1,15,?,?)`, stepStatusDone, []byte("x"))
+	if _, err := db.Exec(`INSERT INTO executor_metadata (idx, data) VALUES (0, ?)`, executorRow(4, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if after, known := EndedAfter(m, firstPromptMark); !after || !known {
+		t.Fatalf("the first turn's end did not count: after=%v known=%v", after, known)
+	}
+}

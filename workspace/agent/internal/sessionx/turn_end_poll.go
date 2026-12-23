@@ -51,13 +51,14 @@ func notifyPolledTurnEnd(m session.Meta, state string) {
 		agents.MarkObservedTurnFailed(sid, st.Rev)
 		return
 	}
-	if !idleEndsThisTurn(m, sid) {
+	ended, exact := idleEndsThisTurn(m, sid)
+	if !ended {
 		return
 	}
 	if t := liveStateTraits(m.Kind); t.TurnFailure != nil {
 		if mark, ok := status.TurnMarkOf(sid); ok {
 			if failure := t.TurnFailure(m, mark); failure != "" {
-				status.RecordTurnEndFailure(sid, st.Rev, failure)
+				status.RecordTurnEndSeen(sid, st.Rev, failure, exact)
 				agents.MarkObservedTurnFailed(sid, st.Rev)
 				return
 			}
@@ -65,6 +66,11 @@ func notifyPolledTurnEnd(m session.Meta, state string) {
 	}
 	if current, _ := status.Read(sid); current.Rev != st.Rev {
 		return
+	}
+	if exact {
+		// The settle below adopts it with its exactness. It is recorded against the Rev read above,
+		// so an input that comes in between is not given an exact end.
+		status.RecordTurnEndSeen(sid, st.Rev, "", true)
 	}
 	agents.MarkPolledTurnCompleted(sid)
 }
@@ -99,8 +105,9 @@ func captureTurnMark(name string) turnMarkBaseline {
 // at the working write and a source that can say where its newest end lies) the answer is exact
 // and immediate: an end after the mark counts at once, however quickly the turn ran, and one
 // before it never does. Without one (kiro, no mark because the Agent never saw the start, an
-// unreadable or rotated source) it is the settle window below.
-func idleEndsThisTurn(m session.Meta, sid string) bool {
+// unreadable or rotated source) it is the settle window below. exact says which of the two it was
+// (status.SessionStatus.TurnEndExact).
+func idleEndsThisTurn(m session.Meta, sid string) (ended, exact bool) {
 	t := liveStateTraits(m.Kind)
 	if t.EndedAfter != nil {
 		if mark, ok := status.TurnMarkOf(sid); ok {
@@ -108,11 +115,11 @@ func idleEndsThisTurn(m session.Meta, sid string) bool {
 				// A readable source that denies this turn's end is believed: no elapsed time turns
 				// it into a completion (a long tool run can look idle through a tail read, and
 				// a synthesized end would be told, then reused by the real one).
-				return after
+				return after, after
 			}
 		}
 	}
-	return !turnJustStarted(sid)
+	return !turnJustStarted(sid), false
 }
 
 // polledEndSettleDefault is the production value of polledEndSettle. It is a heuristic, not a
@@ -168,7 +175,11 @@ func recordPolledTurnEnd(m session.Meta, state string) {
 	if !traits.PolledTurnEnd {
 		return
 	}
-	if state != "idle" || !idleEndsThisTurn(m, sid) || turnEndHeld(m) {
+	if state != "idle" {
+		return
+	}
+	ended, exact := idleEndsThisTurn(m, sid)
+	if !ended || turnEndHeld(m) {
 		return
 	}
 	failure := ""
@@ -177,7 +188,36 @@ func recordPolledTurnEnd(m session.Meta, state string) {
 			failure = traits.TurnFailure(m, mark)
 		}
 	}
-	status.RecordTurnEndFailure(sid, st.Rev, failure)
+	status.RecordTurnEndSeen(sid, st.Rev, failure, exact)
+}
+
+// polledRead is the instant before a PolledTurnEnd kind's source is read for the list, and the
+// status revision in force then.
+type polledRead struct {
+	at  time.Time
+	rev string
+}
+
+// beginPolledRead must run before the kind's WireLive reads its source.
+func beginPolledRead(m session.Meta) polledRead {
+	if !liveStateTraits(m.Kind).PolledTurnEnd {
+		return polledRead{}
+	}
+	at := time.Now() // before the record, so a revision seen here was written before it
+	return polledRead{at: at, rev: status.LatestTurnEndExact(session.UUID(m.Dir, m.Name)).Rev}
+}
+
+// turnEndReadAt is session.Session.TurnEndReadAt for a row whose source read idle: the instant the
+// read began, when the turn's end is exact. The stored end would not do as that boundary: a poll
+// stamps it when it first sees an idle, and a turn can go on after it with no new input (agy's
+// follow-up to a background command, an idle caught between two model calls), so the run's last
+// answer could lie past it. A record written since the read began may be a new input the source
+// did not show yet, or one whose turn already ended, so the read says nothing then.
+func (r polledRead) turnEndReadAt(state string, end status.TurnEndRead) string {
+	if state != "idle" || !end.Exact || end.At == "" || r.rev == "" || r.rev != end.Rev {
+		return ""
+	}
+	return r.at.Format(time.RFC3339Nano)
 }
 
 // seenInputRev remembers, per sid, the status Rev whose input was already seen in the source, so

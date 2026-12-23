@@ -119,6 +119,17 @@ func PinnedAnswer(turns []Turn, pin Pin, atStart bool) (text string, found bool)
 	return "", false
 }
 
+// UntimedAnswer is LastAnswer of turns none of which has a time (agy and cursor record none), for a
+// pinned read that has no page left to look for an input in. found is false when any turn has one.
+func UntimedAnswer(turns []Turn) (text string, found bool) {
+	for _, t := range turns {
+		if t.TS != "" {
+			return "", false
+		}
+	}
+	return LastAnswer(turns)
+}
+
 // LastAnswer is the text of the session's last answer in turns: of the last assistant turn of the
 // session itself (not a subagent's) that holds anything but thinking, the run of text parts after
 // its last other part (a tool call, a question, an error). A kind may put a whole response, tool

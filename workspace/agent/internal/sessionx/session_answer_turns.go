@@ -115,8 +115,8 @@ func slimParts(parts []transcript.Part) []answerPart {
 	return out
 }
 
-// slimTurns drops what an answer read never looks at: a turn is its role, its time, its ids and
-// slimParts. A turn holds at most three parts and about 1 KiB of text, so a page costs about
+// slimTurns drops what an answer read never looks at: a turn is its role, its time (as exact as the
+// kind records it: the read compares it with the run's turn end), its ids and slimParts. A turn holds at most three parts and about 1 KiB of text, so a page costs about
 // 1 KiB of text per turn, not per line: up to about 5.9 MiB for 1000 turns when every byte is
 // escaped to 6 bytes (about 1 MiB unescaped), plus the JSON fields. 4000 lines can pass 8 MiB; the
 // Control Plane retries such a reply with a smaller limit.
@@ -124,6 +124,9 @@ func slimTurns(turns []transcript.Turn) []answerTurn {
 	out := make([]answerTurn, 0, len(turns))
 	for _, t := range turns {
 		s := answerTurn{Role: t.Role, Sidechain: t.Sidechain, TS: t.TS, AnchorID: t.AnchorID, Parts: []answerPart{}}
+		if t.ExactTS != "" {
+			s.TS = t.ExactTS
+		}
 		if len(t.Parts) == 0 {
 			s.Text = headOf(t.Text) // a turn with no parts is read from its text
 		} else {

@@ -126,8 +126,10 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	pendingPeers := pendingPeersOf(m.Name)
 	// The live-dependent fields (state / remote URL / context / resumable / bg-busy)
 	// diverge by kind — the agent computes them (see WireLive per implementation).
+	var polled polledRead
 	if alive {
 		reconcileInputDelivery(m)
+		polled = beginPolledRead(m)
 	}
 	li := AgentOf(m.Kind).WireLive(m, alive)
 	if alive && li.State == "idle" {
@@ -152,7 +154,8 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	if alive {
 		recordPolledTurnEnd(m, li.State)
 	}
-	turnEndAt, turnEndReason := status.LatestTurnEnd(session.UUID(m.Dir, m.Name))
+	turnEnd := status.LatestTurnEndExact(session.UUID(m.Dir, m.Name))
+	turnEndReason := turnEnd.Reason
 	if !queueTurnFailureCounts(m) {
 		turnEndReason = ""
 	}
@@ -171,7 +174,8 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		Locked: m.Locked, Archived: m.Archived,
 		KeepAwakeUntil: m.KeepAwakeUntil, StopAfterTurnAt: stopArmVisible(m),
 		SpendCapUSD: m.SpendCapUSD, SpendCapHitAt: m.SpendCapHitAt,
-		LastTurnEndAt: turnEndAt, LastTurnEndReason: turnEndReason,
+		LastTurnEndAt: turnEnd.At, LastTurnEndReason: turnEndReason,
+		TurnEndReadAt: polled.turnEndReadAt(li.State, turnEnd),
 		// A queue run's hand-back is dropped when a turn of its tree started after the call
 		// (ADR 0137, addendum 2026-11-19, part B).
 		LastTurnStartAt: status.LastTurnStart(session.UUID(m.Dir, m.Name)),
