@@ -469,7 +469,7 @@ ARG RUST_VERSION=1.100.1
 # The AWS CLI archive carries THIRD_PARTY_LICENSES but no licence file of its own, so the project's
 # LICENSE.txt and the Apache-2.0 text it refers to (licenses/aws-cli/, with their source) go beside it,
 # unless a later archive carries a file of the same name at its top (the archive's own wins).
-ARG AWSCLI_VERSION=2.44.6
+ARG AWSCLI_VERSION=2.44.7
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -667,9 +667,9 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # rebuild, then Stop→Start each Workspace. Check latest with `npm view <pkg> version`.
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
-ARG CLAUDE_CODE_VERSION=2.1.355
+ARG CLAUDE_CODE_VERSION=2.1.356
 ARG OPENCODE_VERSION=2.6.7
-ARG CODEX_VERSION=0.179.0
+ARG CODEX_VERSION=0.180.0
 ARG COPILOT_VERSION=1.0.129
 # opencode is the npm package @opencode/cli (it also installs an `opencode2` bin). Only opencode 2
 # is supported (ADR 0127): a rollback is an earlier 2.x pin, never a 1.x one (the opencode 1
@@ -832,9 +832,9 @@ ARG KIRO_SHA256_ARM64=cdb6f2963c436e84bac844c43d84d350d918620f1caf14a31cc3abf5a2
 # The version string is `Muse Code 1.3.0 (1.3.0-R3401.1)`: the build id in parentheses is what
 # is matched against the pin. agy's `tr -dc '0-9.'` approach would drop `-R3401.1` and never
 # match (agents/muse/install.go).
-ARG MUSE_VERSION=1.5.1-R11278.1
-ARG MUSE_SHA256_X64=2b1058e2aff3ed9e5d80c07a9e293ba90f27409efae0b1d9dff728c32197fbec
-ARG MUSE_SHA256_ARM64=132420aa4fc4fc53adfea24443274bc62fe5648a44987854096803fc47e9f0de
+ARG MUSE_VERSION=1.5.4-R11531.1
+ARG MUSE_SHA256_X64=1c0648c6ebae998b31b94e5ff9f5d6779332ec4cd6b61b0e68b273905bb7f8c8
+ARG MUSE_SHA256_ARM64=517597153eda8db27efa99b318e663b6e8efb7ea88f0c4131626a77ceda6c018
 # Postgres supply pin (ADR 0086 P0 supply lane): hash of the Zonky embedded-postgres 17.11.0 jar,
 # checked with `curl -sfL <jar-url> | sha256sum`.
 # For the other majors (16/17/18) install-postgres fetches Maven Central's .sha256 sidecar at run time.
