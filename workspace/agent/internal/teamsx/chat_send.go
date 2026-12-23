@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ const (
 
 var (
 	errChatRun     = postError{http.StatusForbidden, "teams_post_not_permitted", "a scheduled run that posts without a confirmation cannot send to other people's chats. Nothing was sent"}
+	errChatChanged = postError{http.StatusConflict, "teams_chat_changed", "the people in this chat changed while the message waited for confirmation, so it was not sent. Tell the member; they can ask for it again to see who is in the chat now"}
 	errChatUnknown = postError{http.StatusBadGateway, "teams_post_unknown", "the message may or may not have arrived: Microsoft's answer was lost. Do NOT send it again. Tell the member to look in the chat"}
 )
 
@@ -76,7 +78,7 @@ func sendToChat(r *http.Request, in chatIn) (postOut, error) {
 	if id == selfChat {
 		return postOut{}, inputError("this is the member's chat with themselves; use send_to_self")
 	}
-	card, err := describeChat(ctx, g, id, in.Quote)
+	card, people, err := describeChat(ctx, g, id, in.Quote)
 	if err != nil {
 		return postOut{}, err
 	}
@@ -96,7 +98,7 @@ func sendToChat(r *http.Request, in chatIn) (postOut, error) {
 	}
 
 	// Approved: the caller leaving no longer stops it.
-	ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), sendBudget(0))
+	ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), sendBudget(0)+readBudget)
 	defer cancel()
 	now, err := sameSignIn(ctx, g.grant)
 	if err != nil {
@@ -105,6 +107,16 @@ func sendToChat(r *http.Request, in chatIn) (postOut, error) {
 	if err := mayChat(ctx, now, chatSendScope); err != nil {
 		return postOut{}, err
 	}
+	// The yes was for the people on the card. Graph takes no condition with a message, so somebody who
+	// joins between this and the send still gets it.
+	g.grant = now
+	members, err := readMembers(ctx, g, id)
+	if err != nil {
+		return postOut{}, err
+	}
+	if members.ids() != people {
+		return postOut{}, errChatChanged
+	}
 	out, sent, err := send(ctx, now, card, nil, held.ID, nil)
 	if sent.state == postUnknown {
 		err = errChatUnknown
@@ -112,37 +124,69 @@ func sendToChat(r *http.Request, in chatIn) (postOut, error) {
 	return out, err
 }
 
+type chatMember struct {
+	// ID is the membership's, which everybody has; a caller from outside Microsoft 365 has no UserID.
+	ID        string   `json:"id"`
+	Name      string   `json:"displayName"`
+	Email     string   `json:"email"`
+	UserID    string   `json:"userId"`
+	Directory string   `json:"tenantId"`
+	Roles     []string `json:"roles"`
+}
+
+type chatMembers []chatMember
+
+func readMembers(ctx context.Context, g *graph, id string) (chatMembers, error) {
+	all, more, err := collect[chatMember](ctx, g, chatPath(id)+"/members", maxMembers)
+	if err == nil && more {
+		err = inputError("this chat has too many people to show them on the confirmation")
+	}
+	return all, err
+}
+
+// ids tells whether two readings of a chat found the same people.
+func (ms chatMembers) ids() string {
+	var ids []string
+	for _, m := range ms {
+		ids = append(ids, strings.ToLower(cmp.Or(m.UserID, m.ID)))
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, "\n")
+}
+
+// label names a person with their address: two people can share a name.
+func (m chatMember) label() string {
+	name, email := clip(strings.TrimSpace(m.Name), 300), clip(strings.TrimSpace(m.Email), 300)
+	if name != "" && email != "" && name != email {
+		return name + " (" + email + ")"
+	}
+	return cmp.Or(name, email, "?")
+}
+
 // describeChat reads who is in the chat, and the quoted message, from Graph and never from the caller.
-func describeChat(ctx context.Context, g *graph, id, quote string) (mcpreg.HeldPost, error) {
-	card := mcpreg.HeldPost{TeamID: chatTeam, ChannelID: id, RootID: quote, Team: "Chat"}
+// people is what the members are compared by before the send.
+func describeChat(ctx context.Context, g *graph, id, quote string) (card mcpreg.HeldPost, people string, _ error) {
+	card = mcpreg.HeldPost{TeamID: chatTeam, ChannelID: id, RootID: quote, Team: "Chat"}
 	var chat struct {
 		Topic string `json:"topic"`
 	}
 	if err := g.get(ctx, chatPath(id), &chat); err != nil {
-		return card, err
+		return card, "", err
 	}
-	members, more, err := collect[struct {
-		Name      string `json:"displayName"`
-		Email     string `json:"email"`
-		UserID    string `json:"userId"`
-		Directory string `json:"tenantId"`
-	}](ctx, g, chatPath(id)+"/members", maxMembers)
+	members, err := readMembers(ctx, g, id)
 	if err != nil {
-		return card, err
-	}
-	if more {
-		return card, inputError("this chat has too many people to show them on the confirmation")
+		return card, "", err
 	}
 	to := &mcpreg.HeldChat{Topic: clip(chat.Topic, 300), People: []string{}}
 	for _, m := range members {
 		if m.UserID != "" && strings.EqualFold(m.UserID, g.grant.ObjectID) {
 			continue
 		}
-		to.People = append(to.People, clip(cmp.Or(strings.TrimSpace(m.Name), m.Email, "?"), 300))
-		to.Outside = to.Outside || !strings.EqualFold(m.Directory, g.grant.DirectoryID)
+		to.People = append(to.People, m.label())
+		to.Outside = to.Outside || slices.Contains(m.Roles, "guest") || !strings.EqualFold(m.Directory, g.grant.DirectoryID)
 	}
 	if len(to.People) == 0 {
-		return card, inputError("nobody but the member is in this chat")
+		return card, "", inputError("nobody but the member is in this chat")
 	}
 	slices.Sort(to.People)
 	if n := len(to.People) - maxChatPeople; n > 0 {
@@ -150,22 +194,25 @@ func describeChat(ctx context.Context, g *graph, id, quote string) (mcpreg.HeldP
 	}
 	card.Chat, card.Channel = to, strings.Join(to.People, ", ")
 	if to.More > 0 {
-		card.Channel += ", …"
+		card.Channel += fmt.Sprintf(" and %d more", to.More)
 	}
 	if to.Topic != "" {
-		card.Channel = to.Topic + " (" + card.Channel + ")"
+		card.Channel = to.Topic + ": " + card.Channel
+	}
+	if to.Outside {
+		card.Channel += " [may include people outside your organization]"
 	}
 	if quote == "" {
-		return card, nil
+		return card, members.ids(), nil
 	}
 	var m graphMessage
 	if err := g.get(ctx, chatPath(id)+"/messages/"+quote, &m); err != nil {
-		return card, err
+		return card, "", err
 	}
 	o := m.out()
 	if m.Deleted != "" || o.Event {
-		return card, inputError("this message was deleted or is not one a person wrote, so it cannot be quoted")
+		return card, "", inputError("this message was deleted or is not one a person wrote, so it cannot be quoted")
 	}
 	card.RootFrom, card.RootText = clip(o.From, 300), cmp.Or(excerpt(o.Text), "—")
-	return card, nil
+	return card, members.ids(), nil
 }

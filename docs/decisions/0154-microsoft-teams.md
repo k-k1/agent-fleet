@@ -313,8 +313,11 @@ The owner asked for it on 2026-12-23 (#6889).
 - **A message to oneself needs no card,** because nobody else sees it. The tool takes a text and no destination, so it cannot
   be turned to another chat. It works in a scheduled run too, without the permission of decision 8.
 - **A message to anybody else waits for the card of decision 5.** The Agent reads who is in the chat, the group's name and the
-  quoted message from Graph, and the card shows them with the text and the account. It says when somebody may belong to
-  another organization. A chat with too many people to read is refused. Somebody who joins while the card waits is not shown.
+  quoted message from Graph, and the card shows them with the text and the account. It says when somebody may be a guest or belong to
+  another organization. People are named with
+  their addresses, because two can share a name. A chat with too many people to read is refused. After the approval the Agent reads
+  the people again and sends nothing when they changed. Graph takes no condition with a message, so somebody who joins in the moment
+  between that and the send still gets it.
   Record, single send and the unknown ending are those of a post; the audit row has `team=chat` and the chat's id.
 - **Only chats that exist.** Starting one needs `Chat.Create`. Chats have no threads, so a reply is a quote. Files are left
   out: they would go to the member's OneDrive and need sharing with each person.

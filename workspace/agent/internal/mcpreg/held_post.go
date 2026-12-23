@@ -43,10 +43,10 @@ type HeldPost struct {
 type HeldChat struct {
 	// Topic is a group's name, if it has one.
 	Topic string `json:"topic,omitempty"`
-	// People are the others in the chat, and More counts those left out of the list.
+	// People are the others in the chat, with their addresses, and More counts those left out of the list.
 	People []string `json:"people"`
 	More   int      `json:"more,omitempty"`
-	// Outside says that somebody in it belongs to another organization, or that this is not known.
+	// Outside says that somebody in it is a guest or belongs to another organization, or that this is not known.
 	Outside bool `json:"outside,omitempty"`
 }
 

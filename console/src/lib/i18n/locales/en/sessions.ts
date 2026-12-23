@@ -1176,7 +1176,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "teamspost.people": "To",
   "teamspost.more_people": "and {n} more",
   "teamspost.quote": "Quoted message",
-  "teamspost.outside": "Somebody in this chat may belong to another organization.",
+  "teamspost.outside": "Somebody in this chat may be a guest or belong to another organization.",
   "teamspost.account": "Posted as",
   "teamspost.subject": "Subject",
   "teamspost.shared": "This channel is shared: people outside the team may read it.",

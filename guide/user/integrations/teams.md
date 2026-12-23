@@ -58,8 +58,9 @@ If a tenant administrator allowed chats, agents can read them and send messages.
 
 An agent can send, under your name, to a direct message or group chat you already have. As with [a post to a channel](#post-or-reply), a card shows everybody it goes to, the account and the text, and it is sent only when you press "**Post**".
 
-- Always check the people and the name of the group on the card. A large group shows 20 names and the number of the others.
-- The card says when somebody in the chat may belong to another organization.
+- Always check the people and the name of the group on the card. The address tells two people of the same name apart. A large group shows 20 names and the number of the others.
+- If the people in the chat change while the card is open, nothing is sent even if you approve. Ask again to see who is in it now.
+- The card says when somebody in the chat may be a guest or belong to another organization.
 - Chats have no threads. To answer one message the agent quotes it, and the card shows the quoted message.
 - An agent cannot start a new chat, attach files, or send from a scheduled run that posts without a confirmation.
 

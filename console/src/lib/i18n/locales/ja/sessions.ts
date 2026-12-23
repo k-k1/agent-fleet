@@ -1186,7 +1186,7 @@ export const sessions = {
   "teamspost.people": "送信先",
   "teamspost.more_people": "ほか {n} 人",
   "teamspost.quote": "引用するメッセージ",
-  "teamspost.outside": "このチャットには、組織外の人がいる可能性があります。",
+  "teamspost.outside": "このチャットには、ゲストや組織外の人がいる可能性があります。",
   "teamspost.account": "投稿するアカウント",
   "teamspost.subject": "件名",
   "teamspost.shared": "共有チャネルです。チーム外の人も読める場合があります。",

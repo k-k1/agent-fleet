@@ -17,7 +17,7 @@ import (
 const otherDirectory = "99999999-0000-4000-8000-000000000009"
 
 func person(name, id, directory string) map[string]any {
-	return map[string]any{"displayName": name, "email": id + "@contoso.example", "userId": id, "tenantId": directory}
+	return map[string]any{"displayName": name, "email": strings.ToLower(id) + "@contoso.example", "userId": id, "tenantId": directory}
 }
 
 // newChatSender is a poster whose tenant allows chats alone, with one group chat.
@@ -70,8 +70,8 @@ func TestAChatMessageIsSentAsShown(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	c := p.cards[0]
-	want := &mcpreg.HeldChat{Topic: "Launch", People: []string{"Alice", "Bob"}}
-	if !reflect.DeepEqual(c.Chat, want) || c.TeamID != "chat" || c.ChannelID != testChat || c.Channel != "Launch (Alice, Bob)" || c.Account == "" || c.RootID != "" {
+	want := &mcpreg.HeldChat{Topic: "Launch", People: []string{"Alice (a@contoso.example)", "Bob (b@contoso.example)"}}
+	if !reflect.DeepEqual(c.Chat, want) || c.TeamID != "chat" || c.ChannelID != testChat || c.Channel != "Launch: Alice (a@contoso.example), Bob (b@contoso.example)" || c.Account == "" || c.RootID != "" {
 		t.Errorf("card %+v %+v", c, c.Chat)
 	}
 	var body struct {
@@ -125,10 +125,21 @@ func TestTheCardNamesEverybodyInTheChat(t *testing.T) {
 	if len(c.People) != maxChatPeople || c.More != 2 || !c.Outside {
 		t.Errorf("%+v", c)
 	}
+	// A Console that does not know chats shows this line alone.
+	if line := p.cards[0].Channel; !strings.Contains(line, " and 2 more [may include people outside") {
+		t.Errorf("%s", line)
+	}
+	guest := person("Gil", "g", testDirectory)
+	guest["roles"] = []string{"guest"}
+	p.json("/v1.0/chats/"+testChat+"/members", map[string]any{"value": []any{guest}})
+	p.toChat(testChat, "", "hi")
+	if !p.cards[1].Chat.Outside {
+		t.Error("a guest counts as one of the organization")
+	}
 	// The address stands in for a missing name.
 	p.json("/v1.0/chats/"+testChat+"/members", map[string]any{"value": members[:2]})
 	p.toChat(testChat, "", "hi")
-	if c := p.cards[1].Chat; fmt.Sprint(c.People) != "[z@contoso.example]" || c.Outside {
+	if c := p.cards[2].Chat; fmt.Sprint(c.People) != "[z@contoso.example]" || c.Outside {
 		t.Errorf("%+v", c)
 	}
 	p.json("/v1.0/chats/"+testChat+"/members", map[string]any{"value": members[:1]})
@@ -147,6 +158,15 @@ func TestAChatMessageNeedsAYes(t *testing.T) {
 	p.wantChat(t, testChannel, "", "teams_bad_request", 0, 0)
 
 	// What changed while the card waited counts.
+	base := "/v1.0/chats/" + testChat + "/members"
+	before := p.routes[base]
+	p.asked = func() {
+		p.json(base, map[string]any{"value": []any{person("Me", testMember, testDirectory), person("Bob", "b", testDirectory), person("Eve", "e", otherDirectory)}})
+	}
+	p.wantChat(t, testChat, "", "teams_chat_changed", 1, 0)
+	p.asked = func() { delete(p.routes, base) }
+	p.wantChat(t, testChat, "", "teams_not_found", 1, 0)
+	p.routes[base] = before
 	p.asked = func() { p.bridge.app = postingOn }
 	p.wantChat(t, testChat, "", "teams_chats_off", 1, 0)
 	p.asked = nil
