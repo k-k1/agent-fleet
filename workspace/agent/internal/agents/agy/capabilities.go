@@ -43,7 +43,7 @@ func (agentImpl) ConnectionStatus(agents.StatusInputs) map[string]any { return S
 // LiveStateTraits reads the lifecycle hooks and conversation DB. The status
 // store's working marker is settled by a poll of those sources.
 func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
-	return agents.LiveStateTraits{State: LiveState, PolledTurnEnd: true, StaleWorkingIdle: true, TurnMark: TurnMark, EndedAfter: EndedAfter, InputSeen: InputSeen, InputWindow: 45 * time.Second, TurnFailure: turnFailure, QueueTurnFailure: true}
+	return agents.LiveStateTraits{State: LiveState, PolledTurnEnd: true, StaleWorkingIdle: true, TurnMark: TurnMark, EndedAfter: EndedAfter, InputSeen: InputSeen, InitialPromptSeen: PromptSeenSince, InitialPromptMark: PromptMark, InputWindow: 45 * time.Second, TurnFailure: turnFailure, QueueTurnFailure: true}
 }
 
 // UsageMeasured is agents.UsageMeasurer: usagex.MeasuredNone: no tokens in the transcript.

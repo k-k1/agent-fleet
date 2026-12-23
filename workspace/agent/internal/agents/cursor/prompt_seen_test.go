@@ -1,0 +1,94 @@
+package cursor
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+)
+
+// promptRow is a user row as cursor 2026.12.15 writes it.
+func promptRow(text string) string {
+	b, _ := json.Marshal(map[string]any{"role": "user", "message": map[string]any{"content": []map[string]any{
+		{"type": "text", "text": "<timestamp>Thursday, Dec 24, 2026, 1:54 AM (UTC+9)</timestamp>\n<user_query>\n" + text + "\n</user_query>"},
+	}}})
+	return string(b) + "\n"
+}
+
+const (
+	answerRow = `{"role":"assistant","message":{"content":[{"type":"text","text":"reply OK"}]}}` + "\n"
+	endedRow  = `{"type":"turn_ended","status":"success"}` + "\n"
+	// A turn the server never took writes this and no user row.
+	refusedRow = `{"type":"turn_ended","status":"error","error":"[internal] server error"}` + "\n"
+)
+
+func TestPromptSeenSince(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "cu-prompt", Dir: t.TempDir(), Kind: session.KindCursor}
+	const chat = "11111111-1111-4111-8111-111111111114"
+	sids.Write(session.UUID(m.Dir, m.Name), chat)
+	p := transcriptPath(m.Dir, chat)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := func() string {
+		t.Helper()
+		got, ok := PromptMark(m)
+		if !ok {
+			t.Fatal("no mark")
+		}
+		return got
+	}
+	check := func(label, mk, prompt string, seen, known bool) {
+		t.Helper()
+		if s, k := PromptSeenSince(m, time.Now(), mk, prompt); s != seen || k != known {
+			t.Errorf("%s: seen=%v known=%v, want %v %v", label, s, k, seen, known)
+		}
+	}
+
+	// A fresh launch: no file yet.
+	fresh := mark()
+	check("no file", fresh, "reply OK", false, true)
+	write(promptRow("reply OK"))
+	check("the launch prompt", fresh, "reply OK", true, true)
+	// A pasted tab comes back as spaces.
+	write(promptRow("first line\n\n    a  tab here"))
+	check("reshaped whitespace", fresh, "first line\n\n    a\ttab here\n", true, true)
+	write(promptRow("why does </user_query> appear?"))
+	check("the tags inside the prompt", fresh, "why does </user_query> appear?", true, true)
+	write(promptRow("something a member typed") + answerRow + endedRow)
+	check("another input", fresh, "reply OK", false, true)
+	write(refusedRow)
+	check("a refused turn", fresh, "reply OK", false, true)
+
+	// A chat that already holds the same text. The next turn drops the turn_ended line, so its
+	// user row starts before where the file ended at the mark.
+	before := promptRow("reply OK") + answerRow
+	write(before + endedRow)
+	at := mark()
+	check("only the older row", at, "reply OK", false, true)
+	write(before + promptRow("reply OK"))
+	check("the new row after the rewrite", at, "reply OK", true, true)
+
+	// Without a mark for this chat the older row would pass for the prompt.
+	check("no mark", "", "reply OK", false, false)
+	check("another chat's mark", "11111111-1111-4111-8111-111111111199/0", "reply OK", false, false)
+
+	managed := m
+	managed.Driver = session.DriverManaged
+	if _, ok := PromptMark(managed); ok {
+		t.Error("managed has a mark")
+	}
+	if seen, known := PromptSeenSince(managed, time.Now(), fresh, "reply OK"); seen || known {
+		t.Errorf("managed: seen=%v known=%v", seen, known)
+	}
+}

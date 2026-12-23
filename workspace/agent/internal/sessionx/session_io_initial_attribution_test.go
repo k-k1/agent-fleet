@@ -1,11 +1,13 @@
 package sessionx
 
 // Which line in a kind's source is the create's initial prompt (#6639): the slot's own
-// conversation for opencode, the lines after the rollout's end at typing time for codex.
+// conversation for opencode, the lines after the rollout's end at typing time for codex, the steps
+// or rows after the ones already there for agy and cursor.
 
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,5 +89,91 @@ func TestCodexInitialPromptIsReadFromTheRolloutsEndBeforeTheKeys(t *testing.T) {
 				t.Fatalf("typeInitialPrompt = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// agy and cursor settle delivered from their own transcript, and only from a line that was not
+// there before the keys: a resumed conversation that already holds the text stays unknown until the
+// new line lands.
+func TestAgyAndCursorInitialPromptIsReadFromTheTranscript(t *testing.T) {
+	const id = "0199aaaa-0000-7000-8000-0000000006639"
+	for _, k := range []struct {
+		kind, frame, ends, sids string
+		path                    []string
+		line                    func() string
+	}{
+		{kind: session.KindAgy, frame: "agy-idle.txt", ends: "? for shortcuts", sids: "agy-sid",
+			path: []string{".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript_full.jsonl"},
+			line: func() string {
+				return `{"step_index":STEP,"type":"USER_INPUT","created_at":"` + time.Now().UTC().Format(time.RFC3339) +
+					`","content":"<USER_REQUEST>\nreply OK\n</USER_REQUEST>"}` + "\n"
+			}},
+		{kind: session.KindCursor, frame: "cursor-idle.txt", ends: "Add a follow-up", sids: "cursor-sid",
+			path: []string{".cursor", "projects", "proj", "agent-transcripts", id, id + ".jsonl"},
+			line: func() string {
+				return `{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\nreply OK\n</user_query>"}]}}` + "\n"
+			}},
+	} {
+		for _, tc := range []struct {
+			name           string
+			resumed, taken bool
+			want           string
+		}{
+			{name: "fresh_taken", taken: true, want: session.InitialPromptDelivered},
+			{name: "fresh_not_taken", want: session.InitialPromptUnknown},
+			{name: "resumed_taken", resumed: true, taken: true, want: session.InitialPromptDelivered},
+			{name: "resumed_not_taken", resumed: true, want: session.InitialPromptUnknown},
+		} {
+			t.Run(k.kind+"_"+tc.name, func(t *testing.T) {
+				p := newBootPane(t, k.kind+"_"+tc.name, "ready", "../../../sessionx/testdata/"+k.frame)
+				p.ends = k.ends
+				m, ok := session.ReadMeta(p.name)
+				if !ok {
+					t.Fatal("no meta")
+				}
+				m.Kind = k.kind
+				session.WriteMeta(m)
+				p.finishBoot()
+
+				transcript := filepath.Join(append([]string{os.Getenv("HOME")}, k.path...)...)
+				if err := os.MkdirAll(filepath.Dir(transcript), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				store := agents.NewSidStore(k.sids)
+				uuid := session.UUID(m.Dir, m.Name)
+				add := func(step string) {
+					f, err := os.OpenFile(transcript, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer f.Close()
+					if _, err := f.WriteString(strings.ReplaceAll(k.line(), "STEP", step)); err != nil {
+						t.Error(err)
+					}
+				}
+				// cursor's chat id is minted at launch; agy names its conversation on the first prompt.
+				if tc.resumed || k.kind == session.KindCursor {
+					store.Write(uuid, id)
+				}
+				if tc.resumed {
+					add("0")
+				}
+
+				prev, prevWindow := initialNudgePause, initialSourceWindow
+				t.Cleanup(func() { initialNudgePause, initialSourceWindow = prev, prevWindow })
+				initialSourceWindow = 200 * time.Millisecond
+				initialNudgePause = func() {
+					if !tc.taken {
+						return
+					}
+					store.Write(uuid, id)
+					add("1")
+				}
+				if got := typeInitialPrompt(p.name, "reply OK"); got != tc.want {
+					t.Fatalf("typeInitialPrompt = %q, want %q", got, tc.want)
+				}
+			})
+		}
 	}
 }

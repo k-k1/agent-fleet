@@ -158,12 +158,18 @@ func TestInitialPromptRaiselessDeliveryDoesNotBlockALaterOne(t *testing.T) {
 	}
 }
 
-// Only the kinds whose first-prompt read was checked take part: agy's mark can belong to a resumed
-// conversation, so its next user step must not read as the create's prompt (#6639).
+// Only the kinds whose first-prompt read was checked take part. agy's and cursor's read the prompt's
+// own text: a user step after agy's mark can belong to a resumed conversation, and cursor's mark is
+// past the next turn's user row, so InputSeen stays out for both (#6639).
 func TestInitialPromptReadIsLimitedToCheckedKinds(t *testing.T) {
+	for _, kind := range []string{session.KindAgy, session.KindCursor} {
+		if initialPromptTraits(kind).InputSeen != nil {
+			t.Errorf("%s: the initial prompt reads InputSeen", kind)
+		}
+	}
 	for kind, want := range map[string]bool{
 		session.KindCopilot: true, session.KindOpencode: true, session.KindCodex: true,
-		session.KindAgy: false, session.KindCursor: false,
+		session.KindAgy: true, session.KindCursor: true, session.KindKiro: false,
 	} {
 		m := session.Meta{Name: "k-" + kind, Kind: kind}
 		pre := turnMarkBaseline{mark: "m", ok: true}
@@ -232,7 +238,7 @@ func TestInitialPromptSlashCommandIsNotLookedFor(t *testing.T) {
 
 // Every kind this fix names has a source read that reaches typeInitialPrompt.
 func TestInitialPromptKindsHaveASourceRead(t *testing.T) {
-	for _, kind := range []string{session.KindCodex, session.KindOpencode, session.KindCopilot} {
+	for _, kind := range []string{session.KindCodex, session.KindOpencode, session.KindCopilot, session.KindAgy, session.KindCursor} {
 		tr := liveStateTraits(kind)
 		if tr.InitialPromptSeen == nil && tr.PromptSeen == nil && tr.InputSeen == nil {
 			t.Errorf("%s: no way to see the initial prompt in the kind's source", kind)

@@ -6,10 +6,9 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"strings"
 	"time"
-	"unicode"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -28,7 +27,7 @@ const promptSeenWindow = 32 << 20
 // once the file was read from its start to its end: a file longer than promptSeenWindow is read
 // from its tail, which cannot rule out a line before it.
 func PromptSeenSince(m session.Meta, since time.Time, prompt string) (seen, known bool) {
-	want := comparable(prompt)
+	want := agents.ComparableTypedText(prompt)
 	if m.DriverKind() == session.DriverManaged || want == "" {
 		return false, false
 	}
@@ -83,16 +82,5 @@ func userMessageHolds(line []byte, since time.Time, want string) bool {
 	if err != nil || ts.Before(since.Truncate(time.Millisecond)) {
 		return false
 	}
-	return comparable(ev.Data.Content) == want
-}
-
-// comparable drops what a paste or a terminal can reshape (whitespace, control characters), so a
-// prompt compares equal to the text Copilot recorded for it.
-func comparable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
+	return agents.ComparableTypedText(ev.Data.Content) == want
 }
