@@ -194,6 +194,7 @@ func TestQueueArmMetaRefusesARepositoryReplacedByALink(t *testing.T) {
 	rec := httptest.NewRecorder()
 	run := &createRun{w: rec, r: httptest.NewRequest(http.MethodPost, "/sessions", nil), name: "qarm0001",
 		origin: session.OriginQueue, req: &CreateReq{Dir: "repos/" + sp.Folder, QueueDelivery: &QueueDelivery{ID: "d1", Queue: "cat-1"}}}
+	defer run.releaseQueueDir()
 	if !run.resolveWorkingCopy() {
 		t.Fatalf("the real repository was refused: %d %s", rec.Code, rec.Body)
 	}
@@ -217,6 +218,7 @@ func TestQueueArmMetaRefusesARepositoryReplacedByALinkToAnother(t *testing.T) {
 	rec := httptest.NewRecorder()
 	run := &createRun{w: rec, r: httptest.NewRequest(http.MethodPost, "/sessions", nil), name: "qarm0002",
 		origin: session.OriginQueue, req: &CreateReq{Dir: "repos/target", QueueDelivery: &QueueDelivery{ID: "d1", Queue: "cat-1"}}}
+	defer run.releaseQueueDir()
 	if !run.resolveWorkingCopy() {
 		t.Fatalf("the real repository was refused: %d %s", rec.Code, rec.Body)
 	}
@@ -374,6 +376,119 @@ func TestQueueLaunchStartsNothingInAReplacedRepository(t *testing.T) {
 	}
 	if _, ok := session.ReadMeta(run.name); ok {
 		t.Error("a refused launch wrote a meta")
+	}
+}
+
+// armMeta refuses a real repository put in the place of the checked one, and the checked one
+// itself once ~/repos no longer holds it (a ~/repos that is a link, pointed elsewhere).
+func TestQueueArmMetaRefusesWhatIsNoLongerTheCheckedRepository(t *testing.T) {
+	for _, by := range []string{"nothing", "another repository", "another repos root"} {
+		t.Run(by, func(t *testing.T) {
+			p := newCreateProbe(t)
+			rootA, rootB := filepath.Join(p.home, "roota"), filepath.Join(p.home, "rootb")
+			if err := os.Rename(filepath.Join(p.home, "repos"), rootA); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(rootB, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			repos := filepath.Join(p.home, "repos")
+			if err := os.Symlink(rootA, repos); err != nil {
+				t.Fatal(err)
+			}
+			repo := filepath.Join(rootA, "app")
+			rec := httptest.NewRecorder()
+			run := &createRun{w: rec, r: httptest.NewRequest(http.MethodPost, "/sessions", nil), name: "qarm0003",
+				origin: session.OriginQueue, req: &CreateReq{Dir: repo, QueueDelivery: &QueueDelivery{ID: "d1", Queue: "cat-1"}}}
+			defer run.releaseQueueDir()
+			if !run.resolveWorkingCopy() {
+				t.Fatalf("the real repository was refused: %d %s", rec.Code, rec.Body)
+			}
+			switch by {
+			case "another repository":
+				if err := os.Rename(repo, repo+".moved"); err != nil {
+					t.Fatal(err)
+				}
+				gitInit(t, repo)
+			case "another repos root":
+				if err := os.Remove(repos); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(rootB, repos); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, ok := run.armMeta()
+			if by == "nothing" {
+				if !ok {
+					t.Fatalf("armMeta refused the checked repository: %d %s", rec.Code, rec.Body)
+				}
+				return
+			}
+			if ok || rec.Code != http.StatusBadRequest || spaceErrCode(t, rec.Body.Bytes()) != "queue_dir_not_repository" {
+				t.Fatalf("armMeta = %v %d %s, want 400 queue_dir_not_repository", ok, rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+// The second look compares with the directory the first one held: another real repository put there
+// between the two is refused, not held in its turn.
+func TestQueueDirLookedAtAgainIsTheOneHeld(t *testing.T) {
+	p := newCreateProbe(t)
+	rec := httptest.NewRecorder()
+	run := &createRun{w: rec, r: httptest.NewRequest(http.MethodPost, "/sessions", nil), queueRepo: true,
+		req: &CreateReq{Dir: "repos/app", QueueDelivery: &QueueDelivery{ID: "d1", Queue: "cat-1"}}}
+	defer run.releaseQueueDir()
+	if !run.queueDirIsRepository() {
+		t.Fatalf("the real repository was refused: %d %s", rec.Code, rec.Body)
+	}
+	held := run.queueDir
+	run.req.Dir = p.repo // the absolute spelling resolveWorkingCopy gives it
+	if !run.queueDirIsRepository() || run.queueDir != held {
+		t.Fatalf("the same repository was refused or bound anew: %d %s", rec.Code, rec.Body)
+	}
+	if err := os.Rename(p.repo, p.repo+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, p.repo)
+	if run.queueDirIsRepository() || rec.Code != http.StatusBadRequest || spaceErrCode(t, rec.Body.Bytes()) != "queue_dir_not_repository" {
+		t.Fatalf("a replacement was accepted: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A repository replaced before the worktree is made, by one whose origin is ahead of its local
+// base: the worktree is taken back before it is brought forward, since a branch that has moved is
+// kept as somebody's work. The whole create runs through the real handler.
+func TestQueueCreateTakesBackAWorktreeOfAReplacementBehindItsOrigin(t *testing.T) {
+	p := newCreateProbe(t)
+	launchTmuxFn = func(session.Meta, bool) error { t.Error("the process was started"); return nil }
+	origin := filepath.Join(p.home, "origin")
+	gitInit(t, origin)
+	other := filepath.Join(p.home, "repos", "other")
+	runIntegrationGit(t, p.home, "clone", "-q", origin, other)
+	runIntegrationGit(t, origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "ahead")
+	repo := filepath.Join(p.home, "repos", "target")
+	gitInit(t, repo)
+	old := beforeWorktreeAdd
+	t.Cleanup(func() { beforeWorktreeAdd = old })
+	swapped := false
+	beforeWorktreeAdd = func() {
+		if !swapped {
+			swapped = true
+			swapForLink(t, repo, other)
+		}
+	}
+	reserveDurable(p, "q_d-behind")
+	body := queueBody(p, []map[string]any{{"id": "m-1", "kind": "text", "body": "x", "provenance": "member"}})
+	body["dir"], body["worktree"], body["idempotency_key"] = repo, true, "q_d-behind"
+	rec := p.post(body, "")
+	if !swapped || rec.Code != http.StatusBadRequest || spaceErrCode(t, rec.Body.Bytes()) != "queue_dir_not_repository" ||
+		rec.Result().Header.Get(createOutcomeHeader) != "refused" {
+		t.Fatalf("create = %d %v %s, want 400 queue_dir_not_repository, refused", rec.Code, rec.Result().Header, rec.Body)
+	}
+	if left, _ := filepath.Glob(filepath.Join(p.home, "repos", "*@*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }
 

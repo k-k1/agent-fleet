@@ -54,3 +54,29 @@ func TestBoundDirTellsAReplacementApart(t *testing.T) {
 		t.Error("a new directory at the same path passed for the bound one")
 	}
 }
+
+// A directory that may be entered but not read can be started in, so it is bound as well, by its
+// identity alone.
+func TestBindDirTakesADirectoryItCannotRead(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "app")
+	if err := os.Mkdir(dir, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadDir(dir); err == nil {
+		t.Skip("the directory stays readable here (running as root?)")
+	}
+	b := bindDir(dir)
+	if !b.at(dir) {
+		t.Fatal("a directory without read permission was not bound")
+	}
+	b.close()
+	if err := os.Rename(dir, dir+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if b.at(dir) {
+		t.Error("a replacement passed for it")
+	}
+}

@@ -519,7 +519,7 @@ var beforeWorktreeAdd = func() {}
 // branch, is the one copy a create may reuse.
 func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (string, error) {
 	madeAt := ""
-	if newBranch != "" && hasForgePage(c.req.WorkItem) { // only these creates can be undone
+	if newBranch != "" && (c.queueRepo || hasForgePage(c.req.WorkItem)) { // only these creates can be undone
 		at := base
 		if at == "" {
 			at = "HEAD"
@@ -595,7 +595,13 @@ func reviewHeadGone(ref string) string {
 // checkNewWorktree compares the origin of the worktree a create has just made. It can differ from
 // the parent's: git lets a working copy have settings of its own, and the session and its CLI see
 // the new one's. left is undoWorktree's.
+//
+// A queue's repository replaced before the worktree was made is caught here, before the worktree is
+// brought forward to origin: undoWorktree keeps one whose branch has moved.
 func (c *createRun) checkNewWorktree(dir string) (left string, err error) {
+	if c.queueRepo && !c.queueDir.at(c.queueDir.dir) {
+		return c.undoWorktree(), errQueueDirReplaced
+	}
 	if err := checkOrigin(dir, c.req.WorkItem); err != nil {
 		return c.undoWorktree(), err
 	}
@@ -816,7 +822,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 				}
 			}
 			if occ == "" {
-				if err != nil && !errors.Is(err, errOriginChanged) && !errors.Is(err, errOriginRewritten) && c.queueNamed {
+				if err != nil && !errors.Is(err, errOriginChanged) && !errors.Is(err, errOriginRewritten) && !errors.Is(err, errQueueDirReplaced) && c.queueNamed {
 					fallback()
 				}
 			}
@@ -917,6 +923,10 @@ func (c *createRun) resolveWorkingCopy() bool {
 				httpx.WriteErr(c.w, http.StatusConflict, "branch_exists",
 					fmt.Sprintf("branch %q already exists locally; choose another name", strings.TrimSpace(c.req.NewBranch)))
 			}
+			return false
+		}
+		if errors.Is(err, errQueueDirReplaced) {
+			c.refuseQueueDirReplaced(left)
 			return false
 		}
 		if refuseOrigin(c.w, err, left) {
@@ -1042,27 +1052,36 @@ func (c *createRun) queueDirIsRepository() bool {
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_dir", "dir does not exist: "+dir)
 		return false
 	}
-	left := ""
-	if c.queueDir == nil || c.queueDir.at(c.queueDir.dir) {
-		bound := bindDir(dir)
-		place := PlaceOf(dir).Kind
-		if (place == session.PlaceRepo || place == session.PlaceWorktree) && bound.at(dir) {
+	// The same dir looked at again is compared with what the first look held; binding it anew would
+	// accept whatever repository is there now.
+	next := c.queueDir
+	if next == nil || next.dir != dir {
+		next = bindDir(dir)
+	}
+	place := PlaceOf(dir).Kind
+	valid := (place == session.PlaceRepo || place == session.PlaceWorktree) && next.at(dir)
+	// Asked last: the repository checked first has to have been there until the next one is held.
+	replaced := c.queueDir != nil && !c.queueDir.at(c.queueDir.dir)
+	if valid && !replaced {
+		if next != c.queueDir {
 			c.releaseQueueDir()
-			c.queueDir = bound
-			return true
+			c.queueDir = next
 		}
-		bound.close()
-	} else {
-		// The repository checked first was replaced while the working copy was made, so a new
-		// worktree may be one of whatever is there now.
-		left = c.undoWorktree()
+		return true
+	}
+	if next != c.queueDir {
+		next.close()
+	}
+	if replaced {
+		c.refuseQueueDirReplaced(c.undoWorktree())
+		return false
 	}
 	if hasForgePage(c.req.WorkItem) {
-		refuseOrigin(c.w, errOriginChanged, left)
+		refuseOrigin(c.w, errOriginChanged, "")
 		return false
 	}
 	httpx.WriteErr(c.w, http.StatusBadRequest, "queue_dir_not_repository",
-		"a queue runs in a repository directly under ~/repos, and this is not one: "+c.req.Dir+left)
+		"a queue runs in a repository directly under ~/repos, and this is not one: "+c.req.Dir)
 	return false
 }
 
@@ -1145,6 +1164,14 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		// From the member's setting only, never the request: a session can call create_session,
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
 		MuseContributorMode: contributorModeOn(c.kind),
+	}
+	if c.queueRepo {
+		// The same directory can have left ~/repos (a ~/repos that is a link, pointed elsewhere).
+		if k := PlaceOf(req.Dir).Kind; k != session.PlaceRepo && k != session.PlaceWorktree {
+			httpx.WriteErr(c.w, http.StatusBadRequest, "queue_dir_not_repository",
+				"a queue runs in a repository directly under ~/repos, and this is not one: "+req.Dir)
+			return session.Meta{}, false
+		}
 	}
 	// After the place and the branch above were read: they are the checked directory's only while
 	// the path still leads to it.
