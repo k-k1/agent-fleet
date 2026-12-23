@@ -187,10 +187,11 @@ Both settings for posting are off by default.
 
 ### Allow chats
 
-"**Let sessions read members' chats, and send to the member's own chat**" is off by default.
+"**Let sessions read members' chats and send messages to them**" is off by default.
 
 - A session can list the member's direct and group chats, and read the one the member asks for. What it reads, including what others wrote there, goes to the agent's model provider without a confirmation. Check that this fits your organization's rules first.
-- A session can send messages to the member's chat with themselves without a confirmation, in a scheduled run too. Nobody else sees them, and the audit log does not record them. Agent Fleet's tools cannot send to other people.
+- A session can ask to send a message, as the member, to a chat they already take part in. The member sees the people and the text on a card and approves each one. The audit log keeps the answer and the chat's ID, not the text.
+- A session can send messages to the member's chat with themselves without a confirmation, in a scheduled run too. Nobody else sees them, and the audit log does not record them.
 - Add `Chat.Read` and `ChatMessage.Send` to the app and grant consent before you turn the setting on. Members already connected sign in again.
 - The warning above applies here too: a program in a member's workspace that sets out to can use the sign-in to read all of that member's chats, and to send messages to anybody in them as the member. If you do not accept that, leave the setting off. If you turn it off later, also withdraw `ChatMessage.Send` in Entra, and `Chat.Read` unless you allow the search for mentions.
 

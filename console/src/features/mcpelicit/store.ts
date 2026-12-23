@@ -48,6 +48,8 @@ export interface McpHeldPost {
   rootId?: string;
   team: string;
   channel: string;
+  /** For a message to a chat: `teamId` is then "chat" and `rootId` the message it quotes. */
+  chat?: { topic?: string; people: string[]; more?: number; outside?: boolean };
   /** People outside the team can read the channel. */
   shared?: boolean;
   rootFrom?: string;

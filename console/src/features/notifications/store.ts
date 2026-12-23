@@ -1,4 +1,4 @@
-import { teamsChannelUrl } from "./teamsLink.ts";
+import { teamsPostUrl } from "./teamsLink.ts";
 import { create } from "zustand";
 import { api, apiJSON, chatGet, isTransientErr } from "../../core/api/client.ts";
 import { pushHealthy } from "../../core/push/events.ts";
@@ -199,9 +199,9 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
     void useAwsLoginStore.getState().openProfile(n.payload.profile);
     return { opened: true };
   }
-  // A Teams post that may or may not have arrived (ADR 0154): the channel is where to look.
+  // A Teams post that may or may not have arrived (ADR 0154): the channel or chat is where to look.
   if (n.kind === "teams-post-unknown") {
-    const url = teamsChannelUrl(n.payload);
+    const url = teamsPostUrl(n.payload);
     if (!url) return { opened: false, noDestination: true };
     window.open(url, "_blank", "noopener,noreferrer");
     return { opened: true };

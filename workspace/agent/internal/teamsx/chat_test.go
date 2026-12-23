@@ -76,7 +76,7 @@ func TestChatsNeedTheSwitchAndTheScope(t *testing.T) {
 		HandleTools(w, httptest.NewRequest(http.MethodGet, "/", nil))
 		var out toolsOut
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
-		return fmt.Sprint(out.Chats, out.Self)
+		return fmt.Sprint(out.Chats, out.Self, out.ChatSend)
 	}
 	check := func(name, offer, code string) {
 		t.Helper()
@@ -95,16 +95,16 @@ func TestChatsNeedTheSwitchAndTheScope(t *testing.T) {
 			}
 		}
 	}
-	check("allowed", "true true", "")
+	check("allowed", "true true true", "")
 	f.bridge.app = strings.Replace(chatsOn, `"chats":true`, `"mentions":true`, 1)
-	check("the search alone", "false false", "teams_chats_off")
+	check("the search alone", "false false false", "teams_chats_off")
 	f.bridge.app = ""
-	check("no app", "false false", "teams_chats_off")
+	check("no app", "false false false", "teams_chats_off")
 	f.bridge.app = chatsOn
 	update(t, func(s *secrets.Data) { s.Teams.Scope = "ChannelMessage.Read.All" })
-	check("an earlier sign-in", "false false", "teams_chats_not_granted")
+	check("an earlier sign-in", "false false false", "teams_chats_not_granted")
 	update(t, func(s *secrets.Data) { s.Teams.Scope = "Chat.Read" })
-	check("reading alone", "true false", "")
+	check("reading alone", "true false false", "")
 }
 
 func TestChatsAreListedWithoutWhatWasWritten(t *testing.T) {

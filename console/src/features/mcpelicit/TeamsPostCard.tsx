@@ -19,6 +19,7 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
   go: (accept: boolean) => void;
 }) {
   const tr = useT();
+  const chat = post.chat;
   const row = (label: string, value: string) => (
     <tr>
       <th scope="row">{label}</th>
@@ -42,11 +43,26 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
       <div className="mcp-elicit-args-scroll">
         <table className="mcp-elicit-args-table">
           <tbody>
-            {row(tr("teamspost.team"), post.team)}
-            {row(tr("teamspost.channel"), post.channel)}
+            {chat ? (
+              <>
+                {chat.topic ? row(tr("teamspost.chat"), chat.topic) : null}
+                <tr>
+                  <th scope="row">{tr("teamspost.people")}</th>
+                  <td>
+                    {chat.people.map((name, i) => <div key={i} className="mcp-elicit-value">{visible(name)}</div>)}
+                    {chat.more ? <div>{tr("teamspost.more_people", { n: chat.more })}</div> : null}
+                  </td>
+                </tr>
+              </>
+            ) : (
+              <>
+                {row(tr("teamspost.team"), post.team)}
+                {row(tr("teamspost.channel"), post.channel)}
+              </>
+            )}
             {post.rootId ? (
               <tr>
-                <th scope="row">{tr("teamspost.reply_to")}</th>
+                <th scope="row">{tr(chat ? "teamspost.quote" : "teamspost.reply_to")}</th>
                 <td>
                   {[post.rootFrom, post.rootSubject, threadBody(post.rootSubject, post.rootText)].map((v, i) =>
                     v ? <div key={i} className="mcp-elicit-value">{i === 1 ? <strong>{visible(v)}</strong> : visible(v)}</div> : null,
@@ -59,6 +75,7 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
           </tbody>
         </table>
       </div>
+      {chat?.outside ? <div className="mcp-elicit-sub">{tr("teamspost.outside")}</div> : null}
       {post.shared ? <div className="mcp-elicit-sub">{tr("teamspost.shared")}</div> : null}
       <div className="mcp-elicit-section">
         <div className="mcp-elicit-sub">{tr("teamspost.text")}</div>

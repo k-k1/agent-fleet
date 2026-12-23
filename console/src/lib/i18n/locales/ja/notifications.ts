@@ -270,7 +270,7 @@ export const notifications = {
   "notif.mcp_elicitation.body": "カードで回答するか断ってください",
   "notif.mcp_elicitation.speech": "MCP ツールの呼び出しが確認を待っています。",
   "notif.teams_post_unknown.title": "Teams への投稿が届いたか確認できませんでした",
-  "notif.teams_post_unknown.body": "もう一度投稿する前に、チャネルを見て確かめてください",
+  "notif.teams_post_unknown.body": "もう一度投稿する前に、チャネルやチャットを見て確かめてください",
   "notif.teams_post_unknown.speech": "Teams への投稿が届いたか確認できませんでした。",
   "noti.kind_teams_post_unknown": "結果が分からない Teams 投稿",
   "notif.teams_schedule_posted.title": "定時実行が Teams に投稿しました",

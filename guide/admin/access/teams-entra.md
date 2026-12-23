@@ -34,13 +34,13 @@ Agree with the tenant administrator of Agent Fleet on the features to use. Each 
 | `ChannelMessage.Send` | Posting to channels | Post and reply under the person's name |
 | `Files.ReadWrite.All` | Files on posts | Add files to a channel's files |
 | `Chat.Read` | Searching for mentions of oneself, or reading chats | Read the chats the person takes part in |
-| `ChatMessage.Send` | Chats | Send to the person's own chat with themselves |
+| `ChatMessage.Send` | Chats | Send to chats under the person's name |
 
 ### What to consider
 
 - **`Files.ReadWrite.All` is wider than its use here.** It covers every file the person can open in SharePoint and OneDrive, including changing and deleting them. Agent Fleet's tools only add files.
 - **`Chat.Read` includes what the other people in a chat wrote.** Chats the person does not take part in cannot be read.
-- **`ChatMessage.Send` allows sending to any chat the person takes part in.** Agent Fleet's tools send only to the person's own chat.
+- **`ChatMessage.Send` allows sending to any chat the person takes part in.** Agent Fleet's tools ask the person to approve each message to others. A message to their own chat with themselves needs no approval.
 - **The settings in Agent Fleet limit Agent Fleet's tools.** A program in a person's workspace that sets out to can take the token and use Microsoft Graph directly, within the permissions you consented to. Do not add a permission for which you cannot accept that.
 
 ## Prerequisites

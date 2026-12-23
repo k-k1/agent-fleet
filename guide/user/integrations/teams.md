@@ -42,16 +42,26 @@ In Teams, choose **Copy link** on any message of a thread and paste it into the 
 
 ## Use your chats
 
-If a tenant administrator allowed chats, agents can read them and send messages to your chat with yourself.
+If a tenant administrator allowed chats, agents can read them and send messages.
 
 > Sum up what Alice and I agreed on in our chat today
+
+> Quote Alice's last question and answer that I will fix it tomorrow morning
 
 > When the tests are done, send me the result on Teams
 
 - Name the person or the group, or paste a link to the chat or to a message in it. The agent finds the chat in a list of names and times, without reading the others.
 - What the others wrote goes to the agent's model provider too. Ask for a chat only if that is acceptable to them.
 - A message to yourself is sent at once, without a card, and only you see it. This also works in a scheduled run. To see in the run history whether it arrived, [choose your own chat as the destination](#let-a-schedule-post-by-itself). Write yourself one message in Teams first if you never have, or the chat is not found.
-- An agent cannot send to other people's chats.
+
+### Send to other people
+
+An agent can send, under your name, to a direct message or group chat you already have. As with [a post to a channel](#post-or-reply), a card shows everybody it goes to, the account and the text, and it is sent only when you press "**Post**".
+
+- Always check the people and the name of the group on the card. A large group shows 20 names and the number of the others.
+- The card says when somebody in the chat may belong to another organization.
+- Chats have no threads. To answer one message the agent quotes it, and the card shows the quoted message.
+- An agent cannot start a new chat, attach files, or send from a scheduled run that posts without a confirmation.
 
 ## Post or reply
 

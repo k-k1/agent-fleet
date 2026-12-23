@@ -124,6 +124,16 @@ describe("the Teams post card", () => {
     expect(posts).toEqual([{ id: "e1", action: "accept", choices: {}, files: 1 }]);
   });
 
+  it("shows who is in a chat, and the quoted message", async () => {
+    const chat = { topic: "Launch <b>", people: ["Alice", "Bob \u202Ex"], more: 3, outside: true };
+    listed = [{ ...held, serverId: "teams", tool: "send_to_chat", inputs: [], post: { ...post, shared: false, teamId: "chat", team: "Chat", channel: "fallback", rootSubject: "", rootText: "Shall we?", chat } }];
+    await useMcpElicitStore.getState().refresh();
+    await render("s1");
+    const text = host.textContent!;
+    for (const part of ["Launch <b>", "Alice", "Bob ⟨U+202E⟩x", t("teamspost.more_people", { n: 3 }), t("teamspost.outside"), t("teamspost.quote"), "Shall we?"]) expect(text).toContain(part);
+    for (const part of ["fallback", t("teamspost.channel")]) expect(text).not.toContain(part);
+  });
+
   it("posts only on the member's own press", async () => {
     await render("s1");
     expect(posts).toEqual([]);
