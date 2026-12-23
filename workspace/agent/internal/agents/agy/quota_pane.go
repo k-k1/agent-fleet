@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -59,12 +60,19 @@ func compact(s string) string {
 // quotaRefusalSource is the episode's Source for a reset read off the banner.
 const quotaRefusalSource = "agy:quota-banner"
 
+// contentLine is one non-blank transcript line, trimmed. inEcho: the line reads as the continuation
+// of a prompt echo (inPromptEcho).
+type contentLine struct {
+	text   string
+	inEcho bool
+}
+
 // contentAboveComposer returns the non-blank transcript lines just above the idle composer,
 // oldest first. The composer is the footer, its rules and exactly ONE input row: a second row
 // starting with ">" above it is the echo of a user prompt, a turn boundary that ends the
 // search for the refusal of the turn before it. A dismissable notice between the transcript and
 // the composer is skipped, and viaNotice says so. ok=false without the idle footer.
-func contentAboveComposer(frame string) (content []string, viaNotice, ok bool) {
+func contentAboveComposer(frame string) (content []contentLine, viaNotice, ok bool) {
 	if !hasIdleFooter(frame) {
 		return nil, false, false
 	}
@@ -92,7 +100,7 @@ func contentAboveComposer(frame string) (content []string, viaNotice, ok bool) {
 		}
 		// The notice has no first line of its own, so a reply drawn with the same bar just above it
 		// is skipped with it. A block touching the transcript is kept (agy leaves blank lines
-		// there); for one set off, the caller asks the conversation (bannerUnderNotice).
+		// there); for one set off, the caller asks the conversation (bannerRecorded).
 		if j >= 0 && strings.TrimSpace(lines[j]) != "" && !isRule(strings.TrimSpace(lines[j])) {
 			break
 		}
@@ -102,10 +110,30 @@ func contentAboveComposer(frame string) (content []string, viaNotice, ok bool) {
 	}
 	for ; i >= 0 && len(content) < quotaBannerLines; i-- {
 		if t := strings.TrimSpace(lines[i]); t != "" && !isRule(t) {
-			content = append([]string{t}, content...)
+			content = append([]contentLine{{t, inPromptEcho(lines, i)}}, content...)
 		}
 	}
 	return content, viaNotice, true
+}
+
+// inPromptEcho: line i is indented, and so is every line from it up to the nearest one that starts
+// with ">" (or the top of the frame, which can cut a long echo off). agy draws the echo of a
+// multi-line prompt so, and its own banner at the left edge (measured on 1.5.20), so a banner the
+// user pasted into a prompt is told from a refusal by the indentation.
+func inPromptEcho(lines []string, i int) bool {
+	for ; i >= 0; i-- {
+		t := strings.TrimSpace(lines[i])
+		if t == "" {
+			continue
+		}
+		if strings.HasPrefix(t, ">") {
+			return true
+		}
+		if strings.TrimLeftFunc(lines[i], unicode.IsSpace) == lines[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // quotaBannerInFrame returns the refusal text, and only that, when the frame's newest
@@ -117,23 +145,27 @@ func quotaBannerInFrame(frame string) (text string, ok bool) {
 	return text, ok
 }
 
-// quotaBannerSeen is quotaBannerInFrame that also says whether a notice was skipped to reach the
-// banner.
-func quotaBannerSeen(frame string) (text string, viaNotice, ok bool) {
+// quotaBannerSeen is quotaBannerInFrame that also says whether the frame alone leaves it doubtful
+// that the banner is the newest turn's refusal: a notice was skipped to reach it, or it stands where
+// the echo of a multi-line prompt does.
+func quotaBannerSeen(frame string) (text string, doubtful, ok bool) {
 	content, viaNotice, ok := contentAboveComposer(frame)
 	if !ok {
 		return "", false, false
 	}
 	// Newest candidate first: the banner may be wrapped over several lines.
 	for k := len(content) - 1; k >= 0; k-- {
-		joined := strings.Join(content[k:], " ")
+		joined := content[k].text
+		for _, l := range content[k+1:] {
+			joined += " " + l.text
+		}
 		c := stripErrorID(compact(joined))
 		loc := quotaHeadRe.FindStringIndex(c)
 		if loc == nil {
 			continue
 		}
 		if tail := c[loc[1]:]; quotaTailRe.MatchString(tail) && strings.Trim(tail, ".:,") != "" {
-			return joined, viaNotice, true
+			return joined, viaNotice || content[k].inEcho, true
 		}
 	}
 	return "", false, false
@@ -169,26 +201,27 @@ func isRule(t string) bool { return strings.Trim(t, "─━-═ ") == "" }
 // sweep's start time, which a slow earlier session can leave seconds behind).
 var quotaNow = time.Now
 
-// sessionQuotaBanner is the session's refusal in frame. A banner reached only by skipping a
-// notice also needs the conversation to name that refusal as its newest step
-// (bannerUnderNotice), since a reply drawn with the notice's bar would have been skipped with it.
+// sessionQuotaBanner is the session's refusal in frame. A doubtful banner also needs the
+// conversation to name that refusal as its newest step (bannerRecorded): a reply drawn with the
+// notice's bar would have been skipped with the notice, and a prompt that quotes the banner is
+// drawn like one. On a build that records no such step a doubtful banner is not read.
 // shown says the frame itself has the banner, whatever the conversation says.
 func sessionQuotaBanner(m session.Meta, frame string) (text string, shown, ok bool) {
-	text, viaNotice, shown := quotaBannerSeen(frame)
+	text, doubtful, shown := quotaBannerSeen(frame)
 	if !shown {
 		return "", false, false
 	}
-	if viaNotice && !bannerUnderNotice(m, text) {
+	if doubtful && !bannerRecorded(m, text) {
 		return "", true, false
 	}
 	return text, true, true
 }
 
-// bannerUnderNotice: the conversation's newest step is the refusal the banner shows, an error
+// bannerRecorded: the conversation's newest step is the refusal the banner shows, an error
 // step whose message carries the same phrase and countdown (measured on 1.5.20: agy records the
 // RESOURCE_EXHAUSTED text there). A newer reply or tool step, an older refusal with another
 // countdown, or a conversation that cannot be read all answer false.
-func bannerUnderNotice(m session.Meta, banner string) bool {
+func bannerRecorded(m session.Meta, banner string) bool {
 	r, ok := lastStep(m)
 	if !ok {
 		return false
@@ -226,6 +259,37 @@ func stoppedAtQuotaLimit(m session.Meta) (agents.LimitKind, bool) {
 	return agents.LimitWindow, refused
 }
 
+// refusalID is agents.UsageLimitTraits.RefusalID: refusedRequest, unless the conversation records
+// another refusal than the pane shows. The pane can lag the conversation, and the reset is read off
+// the pane: the newer refusal must not be weighed with the older one's countdown.
+func refusalID(m session.Meta) (string, bool) {
+	id, ok := refusedRequest(m)
+	if !ok {
+		return "", false
+	}
+	if r, ok := lastStep(m); ok {
+		if _, recorded := refusalStep(r); recorded {
+			text, shown := quotaBannerInFrame(capturePaneFrame(session.TmuxName(m.Name)))
+			if !shown || !bannerRecorded(m, text) {
+				return "", false
+			}
+		}
+	}
+	return id, true
+}
+
+// refusedRequest is the conversation and its newest user step, which is the request the newest
+// refusal answered. The banner's countdown cannot stand in for it: it is relative, so the same
+// quota refuses the next request with another text.
+func refusedRequest(m session.Meta) (string, bool) {
+	conv := sids.Read(session.UUID(m.Dir, m.Name))
+	idx, ok := newestUserStep(conv)
+	if !ok {
+		return "", false
+	}
+	return conv + ":" + strconv.Itoa(idx), true
+}
+
 // paneQuotaBanner is sessionQuotaBanner on the session's live pane.
 func paneQuotaBanner(m session.Meta) (string, bool) {
 	text, _, ok := sessionQuotaBanner(m, capturePaneFrame(session.TmuxName(m.Name)))
@@ -241,20 +305,28 @@ var quotaSeen = struct {
 	m map[string]quotaSighting
 }{m: map[string]quotaSighting{}}
 
+// quotaSighting's request is the refusal's refusedRequest, "" while it could not be read: a later
+// request refused with the very same countdown is a sighting of its own.
 type quotaSighting struct {
-	text string
-	at   time.Time
+	text, request string
+	at            time.Time
 }
 
-func firstSeenQuota(name, text string, now time.Time) time.Time {
+func firstSeenQuota(m session.Meta, text string, now time.Time) time.Time {
+	name := m.Name
+	request, _ := refusedRequest(m)
 	quotaSeen.Lock()
 	defer quotaSeen.Unlock()
 	// Keyed by the compact text: a resize that wraps the same banner differently is the same refusal.
 	key := compact(text)
-	if e, ok := quotaSeen.m[name]; ok && e.text == key {
+	if e, ok := quotaSeen.m[name]; ok && e.text == key && (e.request == request || e.request == "" || request == "") {
+		if e.request == "" {
+			e.request = request
+			quotaSeen.m[name] = e
+		}
 		return e.at
 	}
-	quotaSeen.m[name] = quotaSighting{text: key, at: now}
+	quotaSeen.m[name] = quotaSighting{text: key, request: request, at: now}
 	return now
 }
 
@@ -305,7 +377,7 @@ func atQuotaLimit(m session.Meta) (agents.LimitKind, bool) {
 	if !newestTurnEnded(m) {
 		return agents.LimitWindow, false
 	}
-	firstSeenQuota(m.Name, text, quotaNow())
+	firstSeenQuota(m, text, quotaNow())
 	return agents.LimitWindow, true
 }
 
@@ -322,7 +394,7 @@ func quotaResetAt(m session.Meta, _ bool, _ time.Time) (time.Time, string, bool)
 	if !ok {
 		return time.Time{}, "", false
 	}
-	return firstSeenQuota(m.Name, text, quotaNow()).Add(d), quotaRefusalSource, true
+	return firstSeenQuota(m, text, quotaNow()).Add(d), quotaRefusalSource, true
 }
 
 // ranTurnSince is agents.UsageLimitTraits.RanTurnSince: the session finished a turn successfully

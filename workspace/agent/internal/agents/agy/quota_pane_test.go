@@ -2,6 +2,7 @@ package agy
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -473,8 +474,8 @@ func TestQuotaBannerUnderANoticeNeedsTheRefusalStep(t *testing.T) {
 	defer func() { capturePaneFrame = old }()
 	const banner = "Individual quota reached. Resets in 81h5m42s.\n"
 	underNotice := banner + "\n ┃ Done.\n ┃ Gemini 4 Carbon now available!\n ┃ esc to dismiss\n" + idleChrome
-	if _, viaNotice, ok := quotaBannerSeen(underNotice); !ok || !viaNotice {
-		t.Fatalf("control: the frame alone reads ok=%v viaNotice=%v", ok, viaNotice)
+	if _, doubtful, ok := quotaBannerSeen(underNotice); !ok || !doubtful {
+		t.Fatalf("control: the frame alone reads ok=%v doubtful=%v", ok, doubtful)
 	}
 	const user, model = 14, 15
 	refusal := func(msg string) [3]any {
@@ -522,7 +523,7 @@ func TestQuotaBannerUnderANoticeNeedsTheRefusalStep(t *testing.T) {
 			t.Errorf("at limit %v, booked %v from an unreadable conversation", at, booked)
 		}
 	})
-	if bannerUnderNotice(session.Meta{Dir: "/home/dev/repos/proj", Name: "slot-notice-none"}, banner) {
+	if bannerRecorded(session.Meta{Dir: "/home/dev/repos/proj", Name: "slot-notice-none"}, banner) {
 		t.Error("a session with no conversation read as refused")
 	}
 }
@@ -551,5 +552,84 @@ func TestStoppedAtQuotaLimitReadsTheRefusalStep(t *testing.T) {
 	}
 	if _, got := stoppedAtQuotaLimit(session.Meta{Dir: "/home/dev/repos/proj", Name: "slot-stopped-none"}); got {
 		t.Error("a session with no conversation read as refused")
+	}
+}
+
+// A prompt that quotes the whole banner is drawn as its echo, indented under the ">" line. Ended with
+// no reply below it, the echo is the newest line on screen, so the conversation decides; a real
+// banner stands at the left edge and needs no such record.
+func TestQuotaBannerInAPromptEchoNeedsTheRefusalStep(t *testing.T) {
+	old := capturePaneFrame
+	defer func() { capturePaneFrame = old }()
+	const real = "⚠ " + quotaLine + "\n"
+	user := [3]any{stepTypeUser, stepStatusDone, []byte("x")}
+	refused := [3]any{stepTypeError, stepStatusDone, failurePayload("RESOURCE_EXHAUSTED (code 429): " + quotaLine)}
+	long := strings.Repeat("  more of the paste\n", quotaBannerLines+2)
+	for _, tc := range []struct {
+		name, frame string
+		newest      [3]any
+		want        bool
+	}{
+		{"echo of a prompt that quotes the banner", "● Done.\n\n  > What is this?\n  " + quotaLine + idleChrome, user, false},
+		{"the quote wrapped, with its Error ID", "> What is this?\n  Individual quota reached. Please upgrade your subscription to\n  increase your limits. Resets in 1h39m46s.\n  Error ID: 0f1e2d3c-1" + idleChrome, user, false},
+		{"the echo has blank lines", "> What is this?\n\n  " + quotaLine + idleChrome, user, false},
+		{"the echo's first line is far above", "● Done.\n> What is this?\n" + long + "  " + real + idleChrome, user, false},
+		{"the echo's first line is off screen", long + "  " + real + idleChrome, user, false},
+		{"an indented banner the conversation records", "> go on\n  " + quotaLine + idleChrome, refused, true},
+		{"a real banner right under a multi-line echo", "  > Reply with a token.\n  Use no tools.\n" + real + idleChrome, user, true},
+		{"an indented banner under a reply", "> go on\n● Ran ls\n  " + real + idleChrome, user, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := [][3]any{{stepTypeUser, stepStatusDone, []byte("x")}, tc.newest}
+			m, _ := staleFixture(t, "slot-echo", rows, [][]byte{executorRow(2, 1)}, time.Minute)
+			defer forgetQuota(m.Name)
+			capturePaneFrame = func(string) string { return tc.frame }
+			if _, ok := quotaBannerInFrame(tc.frame); !ok {
+				t.Fatal("control: the frame alone does not show the banner")
+			}
+			_, at := atQuotaLimit(m)
+			_, _, booked := quotaResetAt(m, false, time.Time{})
+			if at != tc.want || booked != tc.want {
+				t.Errorf("at limit %v, booked %v, want %v", at, booked, tc.want)
+			}
+		})
+	}
+}
+
+// refusalID follows the request, not the steps agy appends after the refusal, and a later request
+// refused with the very same countdown counts from its own sighting.
+func TestRefusalIDFollowsTheRequest(t *testing.T) {
+	old, oldNow := capturePaneFrame, quotaNow
+	defer func() { capturePaneFrame, quotaNow = old, oldNow }()
+	capturePaneFrame = func(string) string { return quotaLine + idleChrome }
+	t0 := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	quotaNow = func() time.Time { return t0 }
+	step := func(kind int) [3]any { return [3]any{kind, stepStatusDone, []byte("x")} }
+	read := func(end int, rows ...[3]any) (string, time.Time) {
+		t.Helper()
+		m, _ := staleFixture(t, "slot-refusal-id", rows, [][]byte{executorRow(4, end)}, time.Minute)
+		id, ok := refusalID(m)
+		at, _, booked := quotaResetAt(m, false, time.Time{})
+		if !ok || !booked {
+			t.Fatalf("refusalID %q ok=%v booked=%v", id, ok, booked)
+		}
+		return id, at
+	}
+	defer forgetQuota("slot-refusal-id")
+	id1, at1 := read(1, step(stepTypeUser), step(stepTypeError))
+	quotaNow = func() time.Time { return t0.Add(time.Hour) }
+	id2, at2 := read(2, step(stepTypeUser), step(stepTypeError), step(98))
+	if id2 != id1 || !at2.Equal(at1) {
+		t.Errorf("a step after the refusal changed it: %q %v, then %q %v", id1, at1, id2, at2)
+	}
+	id3, at3 := read(3, step(stepTypeUser), step(stepTypeError), step(stepTypeUser), step(stepTypeError))
+	if id3 == id1 || !at3.Equal(at1.Add(time.Hour)) {
+		t.Errorf("the next refusal reads %q %v, want another id and its own sighting", id3, at3)
+	}
+	if id, ok := refusalID(session.Meta{Dir: "/home/dev/repos/proj", Name: "slot-refusal-none"}); ok {
+		t.Errorf("a session with no conversation named refusal %q", id)
+	}
+	if (agentImpl{}).UsageLimitTraits().RefusalID == nil {
+		t.Error("RefusalID is not wired")
 	}
 }

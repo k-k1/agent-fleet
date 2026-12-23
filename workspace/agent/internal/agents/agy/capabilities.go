@@ -59,6 +59,6 @@ func (agentImpl) ProgressSignals() agents.ProgressTraits {
 func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 	return agents.UsageLimitTraits{
 		AtLimit: atQuotaLimit, StoppedAtLimit: stoppedAtQuotaLimit, ResetAt: quotaResetAt, RanTurnSince: ranTurnSince,
-		CompletedAfterMark: completedAfterMark, ListProbe: true,
+		CompletedAfterMark: completedAfterMark, RefusalID: refusalID, ListProbe: true,
 	}
 }
