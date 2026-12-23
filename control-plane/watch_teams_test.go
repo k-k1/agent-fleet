@@ -57,7 +57,7 @@ func (f *wtFixture) call(mv store.MembershipView, method, path, body string) *ht
 type wtChannelAnswer struct {
 	ID, URL, Subscription string
 	Seq                   int64
-	Maker                 bool
+	Maker, Live           bool
 	ClientState           string `json:"client_state"`
 }
 
@@ -150,7 +150,8 @@ func TestTeamsIngressSharesOneSubscription(t *testing.T) {
 	if w := f.deliver(a.ID, body); w.Code != http.StatusAccepted {
 		t.Fatalf("delivery: %d %s", w.Code, w.Body)
 	}
-	want := watchingress.TeamsNews{Channel: a.ID, From: 0, To: 3, Messages: []watchingress.TeamsMessage{{ID: "101", Root: "100"}, {ID: "200"}}}
+	// The new subscription counts as one.
+	want := watchingress.TeamsNews{Channel: a.ID, From: 1, To: 4, Messages: []watchingress.TeamsMessage{{ID: "101", Root: "100"}, {ID: "200"}}}
 	for _, who := range []string{"ann@x", "bob@x"} {
 		if got := f.told(f.ws[who].ID, 1); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 			t.Errorf("%s was told %+v, want %+v", who, got, want)
@@ -158,7 +159,7 @@ func TestTeamsIngressSharesOneSubscription(t *testing.T) {
 	}
 	// What cannot be read as a message of this channel is counted and marked, never passed on.
 	f.deliver(a.ID, `{"value":[`+strings.Replace(wtChange(a.ClientState, "messages('400')"), "19:abc", "19:zzz", 1)+`]}`)
-	if got := f.told(f.ws["ann@x"].ID, 2); len(got) != 2 || !got[1].Incomplete || len(got[1].Messages) != 0 || got[1].From != 3 || got[1].To != 4 {
+	if got := f.told(f.ws["ann@x"].ID, 2); len(got) != 2 || !got[1].Incomplete || len(got[1].Messages) != 0 || got[1].From != 4 || got[1].To != 5 {
 		t.Errorf("another channel's message: %+v", got)
 	}
 	if w := f.deliver(a.ID, `{"value":[`+wtChange("forged", "messages('1')")+`]}`); w.Code != http.StatusUnauthorized {
@@ -170,8 +171,8 @@ func TestTeamsIngressSharesOneSubscription(t *testing.T) {
 			t.Errorf("%s was told: %+v", who, got)
 		}
 	}
-	if c := f.watch(bob); c.Seq != 4 {
-		t.Errorf("the count is %d, want 4", c.Seq)
+	if c := f.watch(bob); c.Seq != 5 || !c.Live {
+		t.Errorf("the count is %d, want 5; live %v", c.Seq, c.Live)
 	}
 }
 
@@ -197,7 +198,7 @@ func TestTeamsIngressChangeOfHands(t *testing.T) {
 		t.Fatal("a request to reauthorize ended the lease")
 	}
 	life("subscriptionRemoved")
-	if got := f.told(f.ws["bob@x"].ID, 2); len(got) != 2 || !got[1].Renew || !got[1].Incomplete || got[1].To != 1 {
+	if got := f.told(f.ws["bob@x"].ID, 2); len(got) != 2 || !got[1].Renew || !got[1].Incomplete || got[1].To != 2 {
 		t.Fatalf("removed: %+v", got)
 	}
 	if w := f.deliver(a.ID, `{"value":[`+wtChange(a.ClientState, "messages('1')")+`]}`); w.Code != http.StatusUnauthorized {

@@ -38,7 +38,8 @@ type TeamsChannelStore interface {
 	GetTeamsChannel(ctx context.Context, id string) (TeamsChannel, bool, error)
 	// HoldTeamsChannel extends the maker's lease, never shortens it, and records the subscription
 	// unless that is "". A maker calls it before it asks Microsoft, so that a slow answer cannot
-	// leave a subscription nobody has a lease for. false: the caller is not the maker any more.
+	// leave a subscription nobody has a lease for. A new subscription raises the count by one, because
+	// what happened before it was there went unreported. false: the caller is not the maker any more.
 	HoldTeamsChannel(ctx context.Context, id, membershipID, subscriptionID string, now, leaseUntil int64) (bool, error)
 	// LeaveTeamsChannel ends the maker's lease at once, so it is only for a maker who knows that
 	// Microsoft has no subscription of theirs. One who does not know lets the lease run out. The
@@ -123,9 +124,9 @@ func (s *SQL) GetTeamsChannel(ctx context.Context, id string) (TeamsChannel, boo
 
 func (s *SQL) HoldTeamsChannel(ctx context.Context, id, membershipID, subscriptionID string, now, leaseUntil int64) (bool, error) {
 	return s.teamsChannelWrite(ctx,
-		`UPDATE teams_channel SET subscription_id=CASE WHEN ?='' THEN subscription_id ELSE ? END,
+		`UPDATE teams_channel SET seq=seq+CASE WHEN ?<>'' AND ?<>subscription_id THEN 1 ELSE 0 END, subscription_id=CASE WHEN ?='' THEN subscription_id ELSE ? END,
 		 lease_until=CASE WHEN lease_until>? THEN lease_until ELSE ? END WHERE id=? AND maker_id=? AND lease_until>?`,
-		subscriptionID, subscriptionID, leaseUntil, leaseUntil, id, membershipID, now)
+		subscriptionID, subscriptionID, subscriptionID, subscriptionID, leaseUntil, leaseUntil, id, membershipID, now)
 }
 
 func (s *SQL) LeaveTeamsChannel(ctx context.Context, id, membershipID string, restUntil int64) (bool, error) {

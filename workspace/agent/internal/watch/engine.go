@@ -400,7 +400,7 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 	}
 	now := e.now()
 	sub := Subscription{
-		ID: newID(), Owner: r.Owner, Requester: r.Requester, Source: r.Source, Subject: res.Subject, Ref: r.Ref, URL: res.URL,
+		ID: newID(), Owner: r.Owner, Requester: r.Requester, Source: r.Source, Subject: res.Subject, Ref: r.Ref, URL: res.URL, Name: CleanText(res.Name, 200),
 		Types: append([]string(nil), r.Types...), Until: until, Created: now.UTC(), Expires: now.Add(life).UTC(),
 	}
 	if len(res.Told) > 0 {
@@ -892,6 +892,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		var stale func(Subscription, Event) bool
 		var rebase func(Event, json.RawMessage) (Event, bool)
 		var settle func(json.RawMessage) json.RawMessage
+		var narrow func(Event, Subscription) (Event, bool)
 		if src, ok := e.Source(p.source); ok {
 			if j, ok := src.(StaleJudge); ok && len(late) > 0 {
 				stale = func(s Subscription, ev Event) bool {
@@ -899,12 +900,15 @@ func (e *Engine) Tick(ctx context.Context) {
 					return made && len(seed) > 0 && j.Stale(ev, p.cursor, seed)
 				}
 			}
+			if n, ok := src.(Narrower); ok {
+				narrow = func(ev Event, s Subscription) (Event, bool) { return n.Narrow(ev, p.cursor, s, s.Told[ev.Type]) }
+			}
 			if bs, ok := src.(BaselineSeeder); ok {
 				rebase = func(ev Event, own json.RawMessage) (Event, bool) { return bs.Rebase(ev, p.cursor, own) }
 				settle = func(own json.RawMessage) json.RawMessage { return bs.Settle(own, p.cursor) }
 			}
 		}
-		e.matchLocked(p.id, p.events, stale, rebase, settle, late)
+		e.matchLocked(p.id, p.events, stale, narrow, rebase, settle, late)
 	}
 	if dirty {
 		e.save()
@@ -1446,11 +1450,11 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 // that version. A newer state of a type replaces an older one still pending, so a session that
 // could not be told for a while hears the latest state per type, not the whole history. stale,
 // when set, keeps from a watch made during the read an event its source shows had ended for it
-// (StaleJudge). rebase, when set, narrows an event to what is news to a watch that holds its
-// own history (BaselineSeeder), and settle then narrows that history after a read made for the
-// watch. late holds the watches made while the read was in flight: the read was not made for
+// (StaleJudge). narrow, when set, keeps of an event what the watch was not told yet (Narrower).
+// rebase, when set, narrows an event to what is news to a watch that holds its own history
+// (BaselineSeeder), and settle then narrows that history after a read made for the watch. late holds the watches made while the read was in flight: the read was not made for
 // them, so their Own stays as it is.
-func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool,
+func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool, narrow func(Event, Subscription) (Event, bool),
 	rebase func(Event, json.RawMessage) (Event, bool), settle func(json.RawMessage) json.RawMessage,
 	late map[string]json.RawMessage) {
 	for i := range e.state.Subs {
@@ -1468,6 +1472,12 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			e.recallRun(s, ev)
 			if stale != nil && stale(*s, ev) {
 				continue
+			}
+			if narrow != nil {
+				var news bool
+				if ev, news = narrow(ev, *s); !news {
+					continue
+				}
 			}
 			if rebase != nil && len(s.Own) > 0 {
 				var news bool

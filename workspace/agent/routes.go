@@ -193,6 +193,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/links", sessionx.HandleSessionLink)
 	// The watch engine (ADR 0133): a session subscribes to a PR and is told when it changes.
 	mux.HandleFunc("POST /watch/poke", sessionx.HandleWatchPoke)
+	mux.HandleFunc("POST /teams/channel-news", sessionx.HandleTeamsNews)
 	// af-watch-hook: tenant webhook hooks for private repositories, created at the Control Plane
 	// and installed at the forge with the member's own token (the Control Plane token stays here).
 	mux.HandleFunc("GET /watch/hooks", func(w http.ResponseWriter, r *http.Request) { watchhook.Default().List(w, r) })

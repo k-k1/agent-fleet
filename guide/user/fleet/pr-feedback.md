@@ -191,6 +191,10 @@ A session that waits for a Jira ticket (a fix another team is making, a ticket a
 - Only what each read shows is compared: a move to another status and back between two reads is not seen. A status the ticket entered before the watch was made is not told. That is judged by the ticket's update time in the first answer that showed the status, against the Workspace's clock, so a skewed clock or an edit right after the move can shift it by that much.
 - A ticket that is deleted or that you can no longer read, or a Jira connection that now points to another site, ends the watch with a notice saying so. A disconnected or rejected connection keeps the watch and shows the error in the watch list until you reconnect.
 
+### Mentions in a Microsoft Teams channel
+
+A session can wait for somebody to mention you in a Teams channel (`watch` with `source: teams`, type `teams.mention`). What to ask for, and what counts, is in [Use Microsoft Teams](../integrations/teams.md#have-a-session-watch-a-channel).
+
 ### Hosted service status pages
 
 When GitHub or an Atlassian cloud service has an outage, an agent can wait for the recovery instead of setting timers and reading the status page by hand (`watch` with `source: status`). It reads the service's public status page (Statuspage API), so no credentials are needed. This is for the hosted services only: Bitbucket Data Center and self-hosted Jira have no public status page.
@@ -313,6 +317,7 @@ A GitHub or Bitbucket PR entry shows its title in plain text on one line, trunca
 | Bitbucket watches | 10 per workspace, read about every 5 minutes (to stay within Bitbucket's hourly request limit) |
 | Bitbucket Pipelines watches | 5 per workspace, counted separately from the pull request watches above |
 | Jira watches | 20 per workspace, read about every 2 minutes |
+| Teams channel watches | 20 per workspace, told by Microsoft |
 
 - On Bitbucket, new unresolved review threads cannot be watched: Bitbucket does not report which threads are resolved.
 - On Bitbucket, a pull request counts as ready to merge once someone approved it and nobody asks for changes.

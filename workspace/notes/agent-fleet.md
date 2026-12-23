@@ -235,6 +235,12 @@ work you could simply do.
     moves within it) or `PROJ-12:In Review` (a status of its issue type, checked when the watch is made).
     `jira.resolved`: a resolution is set (at once if it already is). Read with the member's Jira
     connection about every 2 minutes; status and resolution names arrive as quoted data.
+  - **Mentions in a Teams channel** (`source: teams`; a `teams.*` type or a Teams link sends it there):
+    `teams.mention`, `ref` a link of the channel or `<team id>/<channel id>`. Find both with `list_teams` and
+    `list_channels`, tell your user the names and call `watch` once they agree; `until: deadline` keeps it going.
+    Mentions in quick succession are one notice, which names authors and links and no text: read each
+    thread with `get_thread` and answer all mentions of one thread in one reply. A stopped Workspace is not
+    started for it.
   - **Timers: `source: time`** instead of `sleep` or a wait loop. `ref` is an RFC 3339 time with
     an offset or a wait (`in 20m`, `2h30m`, `3d`), at most 30 days ahead; no `types`; the notice
     is `time.fired`. A timer fires while the Workspace runs. One that fell due while the Workspace

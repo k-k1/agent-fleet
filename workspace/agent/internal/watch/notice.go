@@ -71,6 +71,10 @@ func dataShown(data []DataItem) int {
 	return len(data)
 }
 
+// Shown is how many of data's items a notice has room for, for a source that keeps the rest for the
+// next one.
+func Shown(data []DataItem) int { return dataShown(data) }
+
 func token(s string) string {
 	if TokenOK(s) {
 		return s
