@@ -157,6 +157,8 @@ export const notifications = {
   "noti.kind_pr_ready": "マージできます",
   "noti.kind_pr_merged": "プルリクエストがマージされました",
   "noti.kind_pr_closed": "プルリクエストがクローズされました",
+  "noti.kind_mr_merged": "マージリクエストがマージされました",
+  "noti.kind_mr_closed": "マージリクエストがクローズされました",
   "noti.row_pull_request": "プルリクエスト",
   "noti.kind_pr_feedback": "プルリクエストへのフィードバック",
   "noti.kind_pr_conflict": "マージのコンフリクト",

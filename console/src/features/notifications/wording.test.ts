@@ -364,6 +364,10 @@ describe("pull request notifications", () => {
     expect(notificationWording(n)).toEqual({ title: "A merge request was merged", body: "a — gl.example/g/p!7", speech: "a's merge request was merged." });
     expect(notificationWording({ ...n, kind: "pr-ready" }).title).toBe("A merge request is ready to merge");
     expect(notificationWording({ ...n, kind: "pr-closed" }).title).toBe("A merge request was closed");
+    expect(notificationKindLabel("pr-merged", n.payload)).toBe("Merge request merged");
+    expect(notificationKindLabel("pr-closed", n.payload)).toBe("Merge request closed");
+    expect(notificationKindLabel("pr-ready", n.payload)).toBe("Ready to merge");
+    expect(notificationKindLabel("pr-merged", { provider: "gitea" })).toBe("Pull request merged");
     expect(notificationWording({ ...n, payload: { provider: "gitea", key: "gt.example/o/r#7" } }).title).toBe("A pull request was merged");
     setLocale("ja");
     expect(notificationWording(n).title).toBe("マージリクエストがマージされました");

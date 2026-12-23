@@ -161,7 +161,7 @@ function FleetRow({ n, onActivate }: { n: FleetNotification; onActivate: (n: Fle
           : n.kind === "pr-merged" ? "git-merge"
           : n.kind.startsWith("pr-") ? "git-pull-request"
             : ["usage-reset", "rate-limit-reached", "rate-limit-resumed", "spend-budget"].includes(n.kind) ? "pulse" : "comment-discussion"} />
-      <span><b>{notificationKindLabel(n.kind)}</b><small>{notificationRowSubtitle(n)} · {relative(n.createdAt)}</small></span>
+      <span><b>{notificationKindLabel(n.kind, n.payload)}</b><small>{notificationRowSubtitle(n)} · {relative(n.createdAt)}</small></span>
     </Button>
     {canRaise && <Button className="notification-action" small onClick={() => budgetSession && openBudget(budgetSession)}>{tr("noti.budget_action")}</Button>}
     <Button className="notification-replay" title={tr("noti.replay")} aria-label={tr("noti.replay")} onClick={() => replayNotification(n)}><Icon name="unmute" /></Button>

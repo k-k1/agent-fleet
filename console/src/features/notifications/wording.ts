@@ -66,8 +66,15 @@ export const NOTIFICATION_KIND_LABELS: Record<string, MsgKey> = {
   "memo-delivery-unconfirmed": "noti.kind_memo_delivery_unconfirmed",
 };
 
-/** Translated row heading; only an unknown kind (new CP with an old Console) falls back to the raw identifier. */
-export function notificationKindLabel(kind: string): string {
+/**
+ * Translated row heading; only an unknown kind (new CP with an old Console) falls back to the raw identifier.
+ * payload words a GitLab request as a merge request, as notificationWording does.
+ */
+export function notificationKindLabel(kind: string, payload: Record<string, unknown> = {}): string {
+  if (isMergeRequest(payload)) {
+    if (kind === "pr-merged") return t("noti.kind_mr_merged");
+    if (kind === "pr-closed") return t("noti.kind_mr_closed");
+  }
   const key = NOTIFICATION_KIND_LABELS[kind];
   return key ? t(key) : kind;
 }

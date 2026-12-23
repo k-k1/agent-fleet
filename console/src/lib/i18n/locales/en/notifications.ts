@@ -159,6 +159,8 @@ export const notifications: Record<keyof typeof jaNotifications, string> = {
   "noti.kind_pr_ready": "Ready to merge",
   "noti.kind_pr_merged": "Pull request merged",
   "noti.kind_pr_closed": "Pull request closed",
+  "noti.kind_mr_merged": "Merge request merged",
+  "noti.kind_mr_closed": "Merge request closed",
   "noti.row_pull_request": "Pull requests",
   "noti.kind_pr_feedback": "Pull request feedback",
   "noti.kind_pr_conflict": "Merge conflict",

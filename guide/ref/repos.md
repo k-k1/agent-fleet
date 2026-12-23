@@ -33,7 +33,7 @@ This page lists supported repository sources and the operations available in the
 | Comments on work items | ✓ | ✓⁸ | ✓¹¹ | — | — | — |
 | Pull request chip in the session list (state, draft, checks) | ✓ | ✓ | ✓ | — | — | — |
 | Notification when the branch's pull request is merged or closed | ✓ | ✓ | ✓ | — | — | — |
-| Notification when the branch's pull request is ready to merge | ✓ | — | ✓ | — | — | — |
+| Notification when the branch's pull request is ready to merge | ✓ | ✓ | ✓ | — | — | — |
 
 ¹ The deployment hosts Internal Git. Credentials are derived on demand per membership and are never stored. No manual connection is required.
 
