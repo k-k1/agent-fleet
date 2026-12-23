@@ -269,6 +269,17 @@ func forgePRURL(s ForgeSite, repo string, n int) string {
 	return s.BaseURL + "/" + repo + "/pulls/" + strconv.Itoa(n)
 }
 
+// forgeTime is a forge's time in one spelling (RFC3339, UTC), "" for one that does not read. The
+// server writes it in its own time zone, and a close is told once per close time: a zone changed
+// on the server would tell every close again (measured on Gitea 28.4: +09:00 became Z).
+func forgeTime(s string) string {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
 // --- GitLab ----------------------------------------------------------------------------------
 
 type glMR struct {
@@ -518,9 +529,9 @@ func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 	}
 	switch state {
 	case "merged":
-		pr.ClosedAt = m.MergedAt
+		pr.ClosedAt = forgeTime(m.MergedAt)
 	case "closed":
-		pr.ClosedAt = m.ClosedAt
+		pr.ClosedAt = forgeTime(m.ClosedAt)
 	}
 	if state != "open" {
 		return pr
@@ -934,9 +945,9 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 	}
 	switch state {
 	case "merged":
-		pr.ClosedAt = p.MergedAt
+		pr.ClosedAt = forgeTime(p.MergedAt)
 	case "closed":
-		pr.ClosedAt = p.ClosedAt
+		pr.ClosedAt = forgeTime(p.ClosedAt)
 	}
 	if state != "open" {
 		r.f.giteaConflict(repo, p, time.Now()) // forgets it

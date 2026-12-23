@@ -175,6 +175,22 @@ func (f *Forge) subject(r forgeRef) SubjectID {
 	return SubjectID(fmt.Sprintf("%s:%s/%s#%d:%s", f.ForgeKind, forgeSubjectHost(strings.ToLower(r.host)), strings.ToLower(r.repo), r.n, r.baseID))
 }
 
+// nameable is r's subject, and whether a watch can carry it: one Poll cannot read back (an unusual
+// host), or one past the notice header's 200 characters, cannot.
+func (f *Forge) nameable(r forgeRef) (SubjectID, bool) {
+	sub := f.subject(r)
+	back, ok := f.parseSubject(sub)
+	return sub, ok && back == r && TokenOK(string(sub))
+}
+
+// ForgePRSubject is the subject a watch of number n of repo gets, on the kind forge connected at
+// base (its web base URL, sub-path included). ok is false for one no watch can name.
+func ForgePRSubject(kind, base, repo string, n int) (id SubjectID, ok bool) {
+	_, host, _ := splitForgeBase(base)
+	f := &Forge{ForgeKind: kind}
+	return f.nameable(forgeRef{host: forgehost.Canon(host), repo: strings.ToLower(repo), n: n, baseID: ForgeBaseID(base)})
+}
+
 func (f *Forge) parseSubject(id SubjectID) (forgeRef, bool) {
 	m := forgeSubjectRE.FindStringSubmatch(string(id))
 	if m == nil || m[1] != f.ForgeKind || !validForgeRepo(f.ForgeKind, m[3]) {
@@ -371,10 +387,9 @@ func (f *Forge) Resolve(ctx context.Context, ref, defaultRepo string) (Resolved,
 		return Resolved{}, err
 	}
 	r.host, r.repo = forgehost.Canon(r.host), strings.ToLower(r.repo)
-	sub := f.subject(r)
-	if back, ok := f.parseSubject(sub); !ok || back != r || !TokenOK(string(sub)) {
-		// A host Poll cannot read back, or a path past the notice header's 200 characters: refused
-		// before any read, never a watch that cannot be polled.
+	sub, ok := f.nameable(r)
+	if !ok {
+		// Refused before any read, never a watch that cannot be polled.
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s/%s cannot be named in a watch notice (an unusual host, or longer than the 200 characters a notice header holds)", r.host, r.repo)}
 	}
 	pr, err := f.read(ctx, r)

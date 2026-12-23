@@ -1,6 +1,8 @@
 package sessionx
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"sort"
@@ -56,7 +58,7 @@ type prNoticeHold struct {
 // prHoldBefore orders holds by PR, then the strongest and newest holder first: the one a PR's
 // notice names.
 func prHoldBefore(a, b prNoticeHold) bool {
-	if sa, sb := prSubject(a.provider, a.key), prSubject(b.provider, b.key); sa != sb {
+	if sa, sb := prSubject(a.provider, a.key, a.pr), prSubject(b.provider, b.key, b.pr); sa != sb {
 		return sa < sb
 	}
 	if ra, rb := session.LinkRoleRank(a.link.Role), session.LinkRoleRank(b.link.Role); ra != rb {
@@ -68,9 +70,26 @@ func prHoldBefore(a, b prNoticeHold) bool {
 	return a.name < b.name
 }
 
-// prSubject is the watch subject of a PR link, as a session's own watch names it.
-func prSubject(provider, key string) watch.SubjectID {
-	return watch.SubjectID(provider + ":" + strings.ToLower(key))
+// prItemID names a PR link's item in any case of its key.
+func prItemID(provider, key string) string { return provider + ":" + strings.ToLower(key) }
+
+// prSubject is the watch subject of a PR link, as a session's own watch names it. A forge's also
+// names the connection's base URL, which pr's page is under: the same key on a server connected
+// later at that host is another PR. One no watch can name (watch.ForgePRSubject) is told all the
+// same, under a subject of its own.
+func prSubject(provider, key string, pr *branchpr.PR) watch.SubjectID {
+	id := prItemID(provider, key)
+	fk, ok := session.ParseForgeLinkKey(provider, key)
+	if !ok || pr == nil {
+		return watch.SubjectID(id)
+	}
+	base, _ := forgeLinkBase(provider, fk, pr.URL)
+	base = "https://" + fk.Host + base
+	if s, ok := watch.ForgePRSubject(provider, base, fk.Repo, fk.Number); ok {
+		return s
+	}
+	sum := sha256.Sum256([]byte(id + "|" + base))
+	return watch.SubjectID(provider + ":" + hex.EncodeToString(sum[:]))
 }
 
 // syncPRNotices makes the PR notices' built-in subscriptions the PRs the poll saw, and feeds
@@ -87,7 +106,7 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	var specs []watch.BuiltinSpec
 	var fed []prNoticeHold
 	for _, h := range holds {
-		subject := prSubject(h.provider, h.key)
+		subject := prSubject(h.provider, h.key, h.pr)
 		var baseline []string
 		if h.link.State != "open" && h.link.State != "draft" && !prClosedSinceLinked(h.provider, h.pr, h.link, now) &&
 			!prClosedAnew(h.provider, h.pr, h.link) {
@@ -112,7 +131,7 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	e := prNoticesEngine()
 	e.SyncBuiltins(prNoticesPurpose, specs)
 	for _, h := range fed {
-		observePRRead(e, prSubject(h.provider, h.key), h.pr, now)
+		observePRRead(e, prSubject(h.provider, h.key, h.pr), h.pr, now)
 	}
 }
 
@@ -202,7 +221,7 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 	})
 }
 
-// namedPRClose is pr as the engine is to see it: a Bitbucket close under the version every teller
+// namedPRClose is pr as the engine is to see it: a recorded close under the version every teller
 // shares (settlePRClose). errPRReadLate is the one error: such a read is no observation. When the
 // record cannot be read or kept, pr goes to the engine as it is: its link may hold the close
 // already, so an observation skipped for that could be lost.
@@ -240,16 +259,17 @@ func notifyPRNotices(sub watch.Subscription, evs []watch.Event) error {
 		default:
 			continue
 		}
-		if !sendPRNotice(&s, kind, sub.Source, sub.Ref, ev.Version, pr) {
+		if !sendPRNotice(&s, kind, sub.Subject, sub.Source, sub.Ref, ev.Version, pr) {
 			return errors.New("the notification outbox could not be written")
 		}
 	}
 	return nil
 }
 
-// linkNumber is N of "owner/repo#N", 0 when there is none.
+// linkNumber is N of "owner/repo#N" or a GitLab merge request's "<host>/<path>!N", 0 when there is
+// none.
 func linkNumber(key string) int {
-	if k, ok := prKeyOfLink(key); ok {
+	if k, ok := prKeyOfLink(strings.Replace(key, "!", "#", 1)); ok {
 		return k.Number
 	}
 	return 0
@@ -260,7 +280,7 @@ func linkNumber(key string) int {
 // same once keys. before is the state the link held before this poll. Only the session working on the PR is told, not a child that watches
 // it from a shared working copy: one PR, one notification.
 //
-// Merged and closed are told on a change seen from open or draft, on a GitHub PR closed again
+// Merged and closed are told on a change seen from open or draft, on a PR closed again
 // since the link recorded it closed (prClosedAnew), and on a first read of a link (link has no
 // state yet) whose PR was closed after the link was made, which is a close the first read was too
 // late to see as a change. A link first seen already merged (a branch checked out after its merge)
@@ -289,18 +309,13 @@ func prNotice(provider string, pr *branchpr.PR, role string, link session.WorkIt
 
 // prClosedAnew reports whether pr was closed or merged again since link recorded it closed: a PR
 // reopened and then closed or merged between two reads, which no change of state shows (or, for a
-// merge, shows only as closed turning into merged). The close time is what says so, so only GitHub's
-// counts (Bitbucket's stands for the last update), and a link that recorded none says nothing.
+// merge, shows only as closed turning into merged). The close time is what says so, so only a real one
+// counts (watch.RealCloseTime), and a link that recorded none says nothing.
 func prClosedAnew(provider string, pr *branchpr.PR, link session.WorkItemLink) bool {
-	if provider != "github" || link.State != "closed" || link.Facts == nil || (pr.State != "merged" && pr.State != "closed") {
+	if link.State != "closed" || link.Facts == nil || (pr.State != "merged" && pr.State != "closed") {
 		return false
 	}
-	was, err := time.Parse(time.RFC3339, link.Facts.ClosedAt)
-	if err != nil {
-		return false
-	}
-	closed, err := time.Parse(time.RFC3339, pr.ClosedAt)
-	return err == nil && closed.After(was)
+	return watch.ClosedAgain(provider, link.Facts.ClosedAt, pr.ClosedAt)
 }
 
 // prNewsSince is the time news about link counts from: the original launch's on a successor
@@ -321,11 +336,10 @@ const prFirstReadWindow = 24 * time.Hour
 // was merged or closed after the link was made and within prFirstReadWindow of now. Such a link
 // went from no state to a closed one only because its first read came late (#5658), so the close
 // is news, as it would have been had the link been read open first. A PR that gives no close time,
-// or a link that gives no time it was made, is history. Only GitHub's close time is the close:
-// Bitbucket has none, and its last update stands in, which a comment on a PR merged long ago moves
-// into the window.
+// or a link that gives no time it was made, is history. Only a real close time counts
+// (watch.RealCloseTime): on Bitbucket a comment on a PR merged long ago would move it into the window.
 func prClosedSinceLinked(provider string, pr *branchpr.PR, link session.WorkItemLink, now time.Time) bool {
-	if provider != "github" || pr == nil || link.State != "" || (pr.State != "merged" && pr.State != "closed") {
+	if !watch.RealCloseTime(provider) || pr == nil || link.State != "" || (pr.State != "merged" && pr.State != "closed") {
 		return false
 	}
 	closed, err := time.Parse(time.RFC3339, pr.ClosedAt)
@@ -373,9 +387,13 @@ func prReadBeforeLaunch(pr *branchpr.PR, link session.WorkItemLink, now time.Tim
 // sendPRNotice puts one notification for the PR provider/key of session s, and reports whether it
 // is in the outbox (now or earlier). An outbox that cannot be written answers false: the engine
 // offers the notification again on its next tick, and the PR feedback watch keeps the state
-// change that prompted it so its next tick tries again.
-func sendPRNotice(s *session.Session, kind, provider, key, extra string, pr *branchpr.PR) bool {
+// change that prompted it so its next tick tries again. A forge's once key takes the subject, which
+// tells two servers connected at one host apart; the others keep the key they always had.
+func sendPRNotice(s *session.Session, kind string, subject watch.SubjectID, provider, key, extra string, pr *branchpr.PR) bool {
 	once := kind + "|" + provider + ":" + key
+	if session.IsForgeLinkProvider(provider) {
+		once = kind + "|" + string(subject)
+	}
 	if extra != "" {
 		once += "|" + extra
 	}

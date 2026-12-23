@@ -246,10 +246,10 @@ func TestAFailedOutboxWriteIsRetriedOnTheNextPoll(t *testing.T) {
 	}
 	s := &session.Session{Name: "a"}
 	pr := &branchpr.PR{Number: 1, State: "merged", URL: "https://github.com/o/r/pull/1"}
-	sendPRNotice(s, prMergedNotice, "github", "o/r#1", "", pr)
+	sendPRNotice(s, prMergedNotice, "github:o/r#1", "github", "o/r#1", "", pr)
 	fail = false
-	sendPRNotice(s, prMergedNotice, "github", "o/r#1", "", pr)
-	sendPRNotice(s, prMergedNotice, "github", "o/r#1", "", pr)
+	sendPRNotice(s, prMergedNotice, "github:o/r#1", "github", "o/r#1", "", pr)
+	sendPRNotice(s, prMergedNotice, "github:o/r#1", "github", "o/r#1", "", pr)
 	if len(*sent) != 1 {
 		t.Fatalf("sent %d, want the failed one retried once and then held", len(*sent))
 	}
@@ -824,7 +824,7 @@ func TestABitbucketMergeToldWhileTheWatchStateCannotBeReadIsNotToldAgainWhenItsU
 			st, _ := store.memWatchStore.Load()
 			told := ""
 			for _, s := range st.Subs {
-				if s.ID == watch.BuiltinID(prNoticesPurpose, prSubject("bitbucket", "w/r#7")) {
+				if s.ID == watch.BuiltinID(prNoticesPurpose, prSubject("bitbucket", "w/r#7", nil)) {
 					told = s.Told["pr.merged"]
 				}
 			}
@@ -1081,7 +1081,7 @@ func TestABitbucketCloseReadWhileTheTickRecordsAReopenIsTold(t *testing.T) {
 	}
 	f.poll(prRowsOf(read("closed", "t1", 0), "a"))
 	open := read("open", "", time.Minute)
-	observePRRead(f.e, prSubject("bitbucket", "w/r#7"), open, time.Now()) // the tick, up to its links
+	observePRRead(f.e, prSubject("bitbucket", "w/r#7", nil), open, time.Now()) // the tick, up to its links
 	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude, Links: bbLinks("open")})
 	again := read("closed", "t2", 2*time.Minute)
 	f.poll(prRowsOf(again, "a"))
@@ -1152,7 +1152,7 @@ func TestABitbucketCloseToldWithoutAUsableRecordIsLeftToTheEngine(t *testing.T) 
 				f, store, restart, reread, pr, notices := bbMergeFixture(t)
 				session.WriteMeta(session.Meta{Name: "b", Dir: "/wt/b", Kind: session.KindClaude, Links: bbLinks("open")})
 				f.poll(prRowsOf(pr("merged", "2026-11-01T00:00:00Z"), "a"))
-				key := prCloseIDKey(prSubject("bitbucket", "w/r#7"))
+				key := prCloseIDKey(prSubject("bitbucket", "w/r#7", nil))
 				if damaged {
 					if err := os.WriteFile(prCloseIDs.Path(key), []byte("{"), 0o600); err != nil {
 						t.Fatal(err)
@@ -1377,7 +1377,7 @@ func TestABitbucketMergeWhoseVersionCannotBeKeptIsTriedAgain(t *testing.T) {
 			f, store, restart, _, pr, notices := bbMergeFixture(t)
 			store.broken = true
 			restart()
-			path := prCloseIDs.Path(prCloseIDKey(prSubject("bitbucket", "w/r#7")))
+			path := prCloseIDs.Path(prCloseIDKey(prSubject("bitbucket", "w/r#7", nil)))
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -1518,7 +1518,7 @@ func TestAPollBegunWhileTheWatchStateCannotBeReadDoesNotRetireNoticesWhenTheRead
 	}
 	subOf := func(key string) (live, retired bool) {
 		st, _ := store.memWatchStore.Load()
-		id := watch.BuiltinID(prNoticesPurpose, prSubject("github", key))
+		id := watch.BuiltinID(prNoticesPurpose, prSubject("github", key, nil))
 		for _, s := range st.Subs {
 			if s.ID == id && !s.Done {
 				live = true
@@ -1591,7 +1591,7 @@ func TestAnOlderReadFedAfterANewerOneDoesNotReachTheEngine(t *testing.T) {
 // carries no read time without letting it move the order.
 func TestObservePRReadSkipsAnOlderAnswerAndFeedsOneWithoutReadTime(t *testing.T) {
 	f := newPRNoticeFixture(t)
-	subject := prSubject("github", "o/r#7")
+	subject := prSubject("github", "o/r#7", nil)
 	f.e.SyncBuiltins(prNoticesPurpose, []watch.BuiltinSpec{{Subject: subject, Owner: "a", Ref: "o/r#7",
 		URL: "https://github.com/o/r/pull/7", Types: prNoticeTypes, Notify: watch.NotifyMember}})
 	// Read two days ago, as a cache holds an answer through a long provider outage: the order is
@@ -1637,7 +1637,7 @@ func TestAMergeReadBeforeOneTheEngineTookIsLeftForTheNextPoll(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
 		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
 	url := "https://github.com/o/r/pull/7"
-	subject := prSubject("github", "o/r#7")
+	subject := prSubject("github", "o/r#7", nil)
 	f.e.SyncBuiltins(prFeedbackConflictPurpose, []watch.BuiltinSpec{{Subject: subject, Owner: "a", Ref: "o/r#7",
 		URL: url, Types: []string{"pr.conflict"}, Notify: watch.NotifyMember}})
 	start := time.Now()

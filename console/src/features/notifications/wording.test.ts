@@ -357,6 +357,18 @@ describe("pull request notifications", () => {
     setLocale("ja");
   });
 
+  // GitLab calls it a merge request; Gitea / Forgejo a pull request, as GitHub does.
+  it("names a GitLab merge request as one", () => {
+    const n = { kind: "pr-merged", displayName: "a", payload: { provider: "gitlab", key: "gl.example/g/p!7", number: 7 } };
+    setLocale("en");
+    expect(notificationWording(n)).toEqual({ title: "A merge request was merged", body: "a — gl.example/g/p!7", speech: "a's merge request was merged." });
+    expect(notificationWording({ ...n, kind: "pr-ready" }).title).toBe("A merge request is ready to merge");
+    expect(notificationWording({ ...n, kind: "pr-closed" }).title).toBe("A merge request was closed");
+    expect(notificationWording({ ...n, payload: { provider: "gitea", key: "gt.example/o/r#7" } }).title).toBe("A pull request was merged");
+    setLocale("ja");
+    expect(notificationWording(n).title).toBe("マージリクエストがマージされました");
+  });
+
   // Feedback the owning session could not be told, and a merge conflict (#3129).
   it("words PR feedback by what it is, and a conflict", () => {
     setLocale("en");

@@ -16,8 +16,8 @@ package sessionx
 // see a reopen.
 //
 // A held link on a connected forge is read the same way, from that connection's cache
-// (prReadOf), so its state and facts stay true too. Nothing is told about a forge PR (prIsTold):
-// no built-in, no merge or close notice.
+// (prReadOf), so its state and facts stay true too, and its merge or close is told. It has no
+// feedback built-ins (prHasFeedback).
 //
 // The same reads write each held link's state and facts back (recordWatchedLinkStates), which is
 // what keeps a PR the session has left from showing open after its merge. That observation runs
@@ -618,11 +618,11 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 			peeked[bucket] = prFeedbackForgePeek(bucket, k)
 		}
 	}
-	// One answer per PR (provider and link key in any case, prSubject), settled before any holder is
+	// One answer per PR (provider and link key in any case, prItemID), settled before any holder is
 	// placed, so neither whose turn asked it nor which session's branch brought it decides who
 	// owns it: the newest read among them, since a refresh can land between two of this sweep's
 	// reads. A PR no read answers leaves the watch, as it always has.
-	settled := map[watch.SubjectID]*branchpr.PR{}
+	settled := map[string]*branchpr.PR{}
 	settle := func(provider string, pr *branchpr.PR) {
 		if pr == nil || pr.Number <= 0 {
 			return
@@ -631,7 +631,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		if !ok || p != provider {
 			return
 		}
-		if ak := prSubject(p, linkKey); settled[ak] == nil || pr.ObservedAt.After(settled[ak].ObservedAt) {
+		if ak := prItemID(p, linkKey); settled[ak] == nil || pr.ObservedAt.After(settled[ak].ObservedAt) {
 			settled[ak] = pr
 		}
 	}
@@ -656,7 +656,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		}
 		add(provider, linkKey, h)
 		if w := byID[provider+":"+linkKey]; w.pr == nil {
-			w.pr = settled[prSubject(provider, linkKey)]
+			w.pr = settled[prItemID(provider, linkKey)]
 		}
 	}
 	for _, b := range onBranch {
@@ -687,7 +687,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		place(b.ask.provider, pr, prHolder{name: b.name, role: role, at: at, viaBranch: true})
 	}
 	for _, n := range numbers {
-		pr := settled[prSubject(n.provider, n.link.Key)]
+		pr := settled[prItemID(n.provider, n.link.Key)]
 		if n.link.State == "closed" {
 			id := prLinkReadID(n.name, n.link)
 			switch {
@@ -819,7 +819,7 @@ const prLegacyForget = 30 * 24 * time.Hour
 // when the condition clears, so the first observation is the right moment to take them as told.
 // A record the old watch would have forgotten seeds nothing.
 func prFeedbackSpecs(w *prWatched, owner string, legacy map[string]prLegacyRecord, now time.Time) (ci, review, conflict watch.BuiltinSpec) {
-	subject, id := prSubject(w.provider, w.linkKey), prRecordID(w)
+	subject, id := prSubject(w.provider, w.linkKey, w.pr), prRecordID(w)
 	base := watch.BuiltinSpec{Subject: subject, Owner: owner, Ref: w.linkKey, URL: w.pr.URL, Tag: id, Fallback: watch.NotifyMember}
 	ci, review, conflict = base, base, base
 	ci.Types = []string{"pr.checks.failed"}
@@ -935,7 +935,7 @@ func prFeedbackTick(now time.Time) {
 	legacy := prLegacy()
 	var ci, review, conflict []watch.BuiltinSpec
 	for _, w := range watched {
-		if prFeedbackSettled(w.pr) || !prIsTold(w.provider) {
+		if prFeedbackSettled(w.pr) || !prHasFeedback(w.provider) {
 			continue
 		}
 		c, r, k := prFeedbackSpecs(w, w.owner().name, legacy, now)
@@ -950,13 +950,17 @@ func prFeedbackTick(now time.Time) {
 	e.SyncBuiltins(prFeedbackReviewPurpose, review)
 	e.SyncBuiltins(prFeedbackConflictPurpose, conflict)
 	for _, w := range watched {
-		if prIsTold(w.provider) {
-			observePRRead(e, prSubject(w.provider, w.linkKey), w.pr, now)
+		if prHasFeedback(w.provider) {
+			observePRRead(e, prSubject(w.provider, w.linkKey, w.pr), w.pr, now)
 		}
 	}
 	recordBranchPRsMu.Unlock()
 	recordWatchedLinkStates(watched, now)
 }
+
+// prHasFeedback reports whether provider's PRs get the feedback built-ins (CI, review, conflict):
+// github.com's and bitbucket.org's only.
+func prHasFeedback(provider string) bool { return !session.IsForgeLinkProvider(provider) }
 
 // prFeedbackSettled reports whether pr is merged or closed. Such a PR has no CI, review or
 // conflict left to tell, and its built-ins must go: a session still on the merged PR's branch
@@ -1046,7 +1050,7 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 	for _, w := range watched {
 		state := prLinkState(w.pr)
 		facts := prLinkFacts(w.pr)
-		if notePRRead(prSubject(w.provider, w.linkKey), w.pr) {
+		if notePRRead(prSubject(w.provider, w.linkKey, w.pr), w.pr) {
 			continue
 		}
 		for _, h := range w.holders {
@@ -1085,12 +1089,10 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 			// branch as working too, and every holder here owns the PR.
 			// A notice that could not be queued holds back the whole read, facts included: they are
 			// one observation with the state, and the next tick tries both again.
-			if prIsTold(w.provider) {
-				if kind, _ := prNotice(w.provider, w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
-					s := w.noticeSession(m)
-					if !tellPRClose(&s, kind, w.provider, w.linkKey, w.pr) {
-						continue
-					}
+			if kind, _ := prNotice(w.provider, w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
+				s := w.noticeSession(m)
+				if !tellPRClose(&s, kind, w.provider, w.linkKey, w.pr) {
+					continue
 				}
 			}
 			if _, wrote := UpdateSessionMeta(h.name, func(m *session.Meta) bool {

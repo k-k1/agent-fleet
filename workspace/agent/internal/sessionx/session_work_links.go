@@ -508,8 +508,7 @@ var recordBranchPRsMu sync.Mutex
 // a row can tell a merged PR from one still in flight after the session has left its branch,
 // and so are its merge conditions (prLinkFacts), so a board can tell its lane after that too. Only
 // metas that lack the link, hold an older state or have facts due (session.PRFactsDue) are
-// written, so a steady list writes nothing between refreshes. A forge's PR is recorded the same
-// way and nobody is told about it (prIsTold).
+// written, so a steady list writes nothing between refreshes.
 //
 // One poll at a time, from recording a state to feeding the PR notices (syncPRNotices): a poll that
 // recorded a merge before the other had fed it would otherwise let that one read the recorded merge
@@ -523,7 +522,7 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// Before any row is judged: one poll can hold two reads of a PR that show different states.
 		if s.PR != nil {
 			if provider, key, ok := prLinkKey(s.PR); ok {
-				notePRRead(prSubject(provider, key), s.PR)
+				notePRRead(prSubject(provider, key, s.PR), s.PR)
 			}
 		}
 	}
@@ -565,9 +564,9 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// not be recorded either: a merge recorded here but never observed by a PR notice made on
 		// this poll would be baselined as history on the next. The hold still goes to the notices,
 		// or its subscription would be retired.
-		subject := prSubject(provider, key)
+		subject := prSubject(provider, key, s.PR)
 		behind := prReadIsLate(subject, s.PR) || (held && prReadBehind(eng, subject, s.PR.ObservedAt))
-		if held && !takes && (cur.State != state || prClosedAnew(provider, s.PR, cur)) && prIsTold(provider) {
+		if held && !takes && (cur.State != state || prClosedAnew(provider, s.PR, cur)) {
 			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
 				!toldNow[subject] {
 				continue // facts included: they are one read with the state, tried again next poll
@@ -576,7 +575,7 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// Told only about a PR the row still holds: a PR removed by hand is no longer the
 		// session's, and a PR seen for the first time is linked on this poll and told from the next.
 		// Only the session working on it is told, not a child watching from a shared copy.
-		if held && role == session.LinkWorking && prIsTold(provider) {
+		if held && role == session.LinkWorking {
 			notices = append(notices, prNoticeHold{name: s.Name, provider: provider, key: key, link: cur, pr: s.PR})
 		}
 		if behind {
@@ -627,8 +626,8 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 // as recordWatchedLinkStates tells one. It reports, per PR, whether the notice is in the outbox:
 // only then may the poll record the change, which might otherwise never be told (the link
 // unlinked or its session deleted before the read passes). The once key is the one the engine's
-// notice uses, so the two never both tell it: GitHub's close time is stable, and a Bitbucket close,
-// whose time is its last update and moves, is keyed by the version both share (settlePRClose). One
+// notice uses, so the two never both tell it: GitHub's close time is stable, and any other provider's
+// close is keyed by the version both share (settlePRClose). One
 // that may have been told under a version nobody can know now (canTellPRCloseNow) is left unrecorded
 // for the engine to tell.
 func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time.Time) map[watch.SubjectID]bool {
@@ -643,23 +642,23 @@ func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time
 			continue
 		}
 		provider, key, ok := prLinkKey(s.PR)
-		if !ok || !prIsTold(provider) {
+		if !ok {
 			continue
 		}
 		cur, held := heldLink(s.Links, provider, key)
-		if !held || session.PRReadStale(cur.Facts, prLinkFacts(s.PR)) ||
+		if !held || linkOfAnotherServer(cur, provider, s.PR) || session.PRReadStale(cur.Facts, prLinkFacts(s.PR)) ||
 			(cur.State == prLinkState(s.PR) && !prClosedAnew(provider, s.PR, cur)) {
 			continue
 		}
 		if kind, _ := prNotice(provider, s.PR, session.LinkWorking, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
-			canTellPRCloseNow(prSubject(provider, key), s.PR) {
+			canTellPRCloseNow(prSubject(provider, key, s.PR), s.PR) {
 			cands = append(cands, cand{prNoticeHold{name: s.Name, provider: provider, key: key, link: cur, pr: s.PR}, s})
 		}
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return prHoldBefore(cands[i].hold, cands[j].hold) })
 	told := map[watch.SubjectID]bool{}
 	for _, c := range cands {
-		subject := prSubject(c.hold.provider, c.hold.key)
+		subject := prSubject(c.hold.provider, c.hold.key, c.hold.pr)
 		if _, done := told[subject]; done {
 			continue
 		}
@@ -722,10 +721,6 @@ func linkOfAnotherServer(l session.WorkItemLink, provider string, pr *branchpr.P
 	return placed && otherServerLink([]session.WorkItemLink{l}, provider, l.Key, base) == 0
 }
 
-// prIsTold reports whether a PR's readiness, merge, close, CI and review are told: github.com and
-// bitbucket.org only. A forge PR's state and facts are recorded on its link and nobody is told.
-func prIsTold(provider string) bool { return !session.IsForgeLinkProvider(provider) }
-
 // carryUnreadReview keeps the held answer on a requested change when this read could not read the
 // reviews (branchpr.PR.ReviewUnread): "not read" is not "withdrawn". Ready is already false then.
 func carryUnreadReview(f, held *session.PRFacts, pr *branchpr.PR) {
@@ -771,13 +766,13 @@ func prLinkFacts(pr *branchpr.PR) *session.PRFacts {
 	return f
 }
 
-// prClosedAtFact is the close time a link records (session.PRFacts.ClosedAt): GitHub's alone,
-// which is the close itself.
+// prClosedAtFact is the close time a link records (session.PRFacts.ClosedAt), only where it is the
+// close itself (watch.RealCloseTime).
 func prClosedAtFact(pr *branchpr.PR) string {
 	if pr.State != "merged" && pr.State != "closed" {
 		return ""
 	}
-	if provider, _, ok := prLinkKey(pr); !ok || provider != "github" {
+	if provider, _, ok := prLinkKey(pr); !ok || !watch.RealCloseTime(provider) {
 		return ""
 	}
 	return pr.ClosedAt

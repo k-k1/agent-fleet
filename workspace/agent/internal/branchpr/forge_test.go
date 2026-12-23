@@ -1037,3 +1037,17 @@ func TestForgeGitLabLockedMRIsOpen(t *testing.T) {
 		t.Fatalf("locked by branch = %+v, want open with its pipeline read", pr)
 	}
 }
+
+// A forge writes a close in its own time zone, which an administrator can change; the close stays the
+// same one.
+func TestAForgesCloseTimeIsReadInOneSpelling(t *testing.T) {
+	for in, want := range map[string]string{
+		"2026-12-01T09:00:00+09:00": "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z": "2026-12-01T00:00:00Z",
+		"2026-12-01T09:00:00.250+09:00": "2026-12-01T00:00:00.25Z", "2026-12-01T00:00:00.250Z": "2026-12-01T00:00:00.25Z",
+		"": "", "yesterday": "",
+	} {
+		if got := forgeTime(in); got != want {
+			t.Errorf("forgeTime(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

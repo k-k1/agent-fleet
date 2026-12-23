@@ -130,6 +130,9 @@ function prWordingOf(kind: string, payload: Record<string, unknown>): "ready" | 
   return "closed";
 }
 
+// isMergeRequest is whether a PR payload is GitLab's: its page and its number (!7) say merge request.
+const isMergeRequest = (payload: Record<string, unknown>) => payload.provider === "gitlab";
+
 // prKeyOf is the PR as the Agent keys it ("owner/repo#7"), "" when the payload has none.
 function prKeyOf(payload: Record<string, unknown>): string {
   return typeof payload.key === "string" ? payload.key : "";
@@ -441,6 +444,13 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
     // conflict (#3129). The spoken form names the session, not the PR key, which reads badly aloud.
     const which = prWordingOf(n.kind, n.payload);
     const pr = prKeyOf(n.payload);
+    if (isMergeRequest(n.payload) && (which === "ready" || which === "merged" || which === "closed")) {
+      return {
+        title: t(`notif.mr_${which}.title`),
+        body: pr ? `${name} — ${pr}` : name,
+        speech: t(`notif.mr_${which}.speech`, { name }),
+      };
+    }
     return {
       title: t(`notif.pr_${which}.title`),
       body: pr ? `${name} — ${pr}` : name,

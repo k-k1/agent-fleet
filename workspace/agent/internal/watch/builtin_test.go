@@ -658,14 +658,20 @@ func TestAClosedPRsLaterUpdatesAreNotANewClose(t *testing.T) {
 	}
 }
 
-// GitHub's close time is a real one: a PR reopened and closed again between two observations is a
+// The close time of every provider but Bitbucket is a real one: a PR reopened and closed again between two observations is a
 // new close even though the cursor never saw it open, and an older or missing close time (a lite
 // read, a stale answer) moves nothing.
-func TestAGitHubPRClosedAgainBetweenObservationsIsANewClose(t *testing.T) {
+func TestAPRClosedAgainBetweenObservationsIsANewClose(t *testing.T) {
+	for _, subject := range []SubjectID{"github:o/r#1", "gitlab:gl.example/g/p#1:0011aabb", "gitea:gt.example/o/r#1:0011aabb"} {
+		t.Run(sourceOf(subject), func(t *testing.T) { checkClosedAgain(t, subject) })
+	}
+}
+
+func checkClosedAgain(t *testing.T, subject SubjectID) {
 	now := time.Now()
 	var cur json.RawMessage
 	version := func(pr branchpr.PR) string {
-		evs, next, _ := PRConditions("github:o/r#1", &pr, cur, now)
+		evs, next, _ := PRConditions(subject, &pr, cur, now)
 		cur = next
 		for _, e := range evs {
 			if e.Type == "pr.merged" || e.Type == "pr.closed" {

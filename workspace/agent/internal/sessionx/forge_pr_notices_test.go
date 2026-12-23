@@ -1,0 +1,227 @@
+package sessionx
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
+)
+
+// A forge PR's notices live under the subject a session's own watch of it gets, or the two could
+// not be told to be one PR: any case, port, sub-path or address.
+func TestAForgePRsSubjectIsTheOneASessionsWatchGets(t *testing.T) {
+	for _, c := range []struct{ kind, host, base, repo string }{
+		{"gitlab", "gl.example", "https://gl.example", "Grp/Sub/Proj"},
+		{"gitlab", "gl.example", "https://GL.example:443/Forge/x", "g/p"},
+		{"gitea", "gt.example:3000", "https://gt.example:3000/sub", "Own/demo"},
+		{"gitea", "[::1]:3000", "https://[::1]:3000/a%7Eb", "own/demo"},
+	} {
+		page, mark := c.base+"/"+c.repo+"/pulls/7", "#"
+		if c.kind == "gitlab" {
+			page, mark = c.base+"/"+c.repo+"/-/merge_requests/7", "!"
+		}
+		pr := &branchpr.PR{Number: 7, State: "open", Provider: c.kind, Repo: c.repo, URL: page}
+		src := watch.NewForge(c.kind, func(string) (string, string, error) { return c.kind, c.base, nil },
+			func(context.Context, string, string, string, int) (*branchpr.PR, error) { return pr, nil })
+		res, err := src.Resolve(context.Background(), page, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider, key, ok := prLinkKey(pr)
+		if !ok || provider != c.kind || !strings.HasSuffix(key, mark+"7") {
+			t.Fatalf("%s: link key %s %s %v", page, provider, key, ok)
+		}
+		for _, k := range []string{key, strings.Replace(key, c.repo, strings.ToUpper(c.repo), 1)} {
+			if got := prSubject(provider, k, pr); got != res.Subject {
+				t.Errorf("prSubject(%s) = %s, a watch gets %s", k, got, res.Subject)
+			}
+		}
+	}
+}
+
+// forgeNoticeFixture is a forge PR's notices with the real outbox. row and watched read !7 / #7 for
+// the holder: the list's branch lookup, and the PR feedback tick's read by number.
+type forgeNoticeFixture struct {
+	*prNoticeFixture
+	t               *testing.T
+	provider        string
+	key, page       string
+	store           *brokenWatchStore
+	restart, reread func()
+}
+
+func newForgeNoticeFixture(t *testing.T, provider string) *forgeNoticeFixture {
+	t.Helper()
+	f := &forgeNoticeFixture{t: t, provider: provider, key: "f.example/own/demo#7", page: "https://f.example/sub/own/demo/pulls/7"}
+	if provider == "gitlab" {
+		f.key, f.page = "f.example/own/demo!7", "https://f.example/sub/own/demo/-/merge_requests/7"
+	}
+	f.prNoticeFixture, f.store, f.restart, f.reread = brokenWatchFixture(t)
+	putPRNotice = notice.PutOnce // capturePRNotices restores it
+	return f
+}
+
+func (f *forgeNoticeFixture) hold(name, state string) {
+	session.WriteMeta(session.Meta{Name: name, Dir: "/wt/" + name, Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: f.provider, Key: f.key, Role: session.LinkWorking, State: state, URL: f.page}}})
+}
+
+func (f *forgeNoticeFixture) pr(state, closedAt string) *branchpr.PR {
+	return &branchpr.PR{Number: 7, State: state, Provider: f.provider, Repo: "own/demo", URL: f.page, ClosedAt: closedAt,
+		Checks: "pending", Mergeable: "MERGEABLE", Head: "h1", ObservedAt: time.Now()}
+}
+
+func (f *forgeNoticeFixture) row(name string, pr *branchpr.PR) { f.poll(prRowsOf(pr, name)) }
+
+func (f *forgeNoticeFixture) watched(name string, pr *branchpr.PR) {
+	recordWatchedLinkStates([]*prWatched{{provider: f.provider, linkKey: f.key, pr: pr,
+		holders: []prHolder{{name: name, role: session.LinkWorking}}}}, time.Now())
+}
+
+func (f *forgeNoticeFixture) want(step string, want ...string) {
+	f.t.Helper()
+	var got []string
+	for _, ev := range notice.List() {
+		got = append(got, ev.Kind+":"+ev.SessionName)
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		f.t.Fatalf("%s: outbox %v, want %v", step, got, want)
+	}
+}
+
+func bothForges(t *testing.T, run func(t *testing.T, f *forgeNoticeFixture)) {
+	for _, provider := range []string{"gitlab", "gitea"} {
+		t.Run(provider, func(t *testing.T) { run(t, newForgeNoticeFixture(t, provider)) })
+	}
+}
+
+// GitLab writes a close before its time: a read in between has none (or the previous close's). The
+// list poll and the PR feedback tick tell it as one close all the same, across an Agent restart.
+func TestAForgeCloseReadBeforeItsTimeIsToldOnce(t *testing.T) {
+	for _, state := range []string{"merged", "closed"} {
+		t.Run(state, func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				f.hold("a", "open")
+				f.hold("b", "open")
+				f.row("a", f.pr("open", ""))
+				f.row("a", f.pr(state, ""))
+				f.want("no time yet", "pr-"+state+":a")
+				timed := f.pr(state, "2026-12-01T00:00:00Z")
+				f.restart()
+				f.watched("b", timed)
+				f.row("a", timed)
+				f.want("with its time", "pr-"+state+":a")
+				if m, _ := session.ReadMeta("b"); m.Links[0].State != state || m.Links[0].Facts.ClosedAt != timed.ClosedAt {
+					t.Fatalf("b's link = %+v, want %s at %s", m.Links[0], state, timed.ClosedAt)
+				}
+			})
+		})
+	}
+}
+
+// A forge's close time is the close itself, so a PR reopened and closed again between two reads is
+// told again, by whichever reader comes first and once.
+func TestAForgePRClosedAgainBetweenTwoReadsIsToldAgain(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for _, reader := range []string{"list", "tick"} {
+		t.Run(reader, func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				f.hold("a", "open")
+				f.row("a", f.pr("open", ""))
+				late := f.pr("closed", first)
+				f.row("a", late)
+				f.row("a", f.pr("closed", first))
+				f.want("first close", "pr-closed:a")
+				if reader == "tick" {
+					f.watched("a", f.pr("closed", second))
+				}
+				f.row("a", f.pr("closed", second))
+				f.watched("a", f.pr("closed", second))
+				f.want("second close", "pr-closed:a", "pr-closed:a")
+				f.row("a", late) // a read from before the second close
+				f.want("a late read", "pr-closed:a", "pr-closed:a")
+			})
+		})
+	}
+}
+
+// The first read of a link that finds the PR merged is news when the merge came after the link,
+// and history when it came before.
+func TestAForgePRMergedBeforeItsLinksFirstRead(t *testing.T) {
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		now := time.Now().UTC()
+		f.hold("a", "")
+		for _, c := range []struct {
+			linked time.Duration
+			want   []string
+		}{{-5 * time.Minute, nil}, {-20 * time.Minute, []string{"pr-merged:a"}}} {
+			m, _ := session.ReadMeta("a")
+			m.Links[0].State, m.Links[0].Facts, m.Links[0].At = "", nil, now.Add(c.linked).Format(time.RFC3339)
+			session.WriteMeta(m)
+			f.watched("a", f.pr("merged", now.Add(-10*time.Minute).Format(time.RFC3339)))
+			f.want("linked "+c.linked.String(), c.want...)
+		}
+	})
+}
+
+// While the watch state cannot be read the poll tells a merge itself, once; but not to a link made
+// on the server connected at that host before, whose key names another PR.
+func TestAForgeMergeWhileTheWatchStateCannotBeRead(t *testing.T) {
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.hold("old", "open")
+		old, _ := session.ReadMeta("old")
+		old.Links[0].URL = strings.Replace(f.page, "/sub/", "/before/", 1)
+		session.WriteMeta(old)
+		f.row("a", f.pr("open", ""))
+		f.store.broken = true
+		f.restart()
+		merged := f.pr("merged", "2026-12-01T00:00:00Z")
+		f.row("old", merged)
+		f.want("another server's link")
+		f.row("a", merged)
+		f.want("while unreadable", "pr-merged:a")
+		f.store.broken = false
+		f.reread()
+		f.row("a", merged)
+		f.row("a", merged)
+		f.want("once readable", "pr-merged:a")
+	})
+}
+
+// The same key on a server connected later at the host is another PR: its merge is news of its own.
+func TestAForgePRsMergeIsToldPerServer(t *testing.T) {
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		for _, base := range []string{"/sub/", "/moved/"} {
+			f.page = strings.Replace(f.page, "/sub/", base, 1)
+			f.hold("a", "open")
+			f.row("a", f.pr("open", ""))
+			f.row("a", f.pr("merged", "2026-12-01T00:00:00Z"))
+		}
+		f.want("both servers", "pr-merged:a", "pr-merged:a")
+	})
+}
+
+// A path too long for a watch's subject has no watch, and its notices are still told.
+func TestAForgePRNoWatchCanNameIsStillTold(t *testing.T) {
+	f := newForgeNoticeFixture(t, "gitlab")
+	repo := strings.Repeat("long-group/", 18) + "proj"
+	f.key, f.page = "f.example/"+repo+"!7", "https://f.example/"+repo+"/-/merge_requests/7"
+	ready := f.pr("open", "")
+	ready.Repo, ready.Checks = repo, "success"
+	if _, ok := watch.ForgePRSubject("gitlab", "https://f.example", repo, 7); ok {
+		t.Fatal("the path can be watched; the test needs a longer one")
+	}
+	f.hold("a", "open")
+	f.row("a", ready)
+	f.want("ready", "pr-ready:a")
+	if got := notice.List()[0].Payload["number"]; fmt.Sprint(got) != "7" {
+		t.Fatalf("number = %v, want 7", got)
+	}
+}
