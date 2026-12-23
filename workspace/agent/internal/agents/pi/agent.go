@@ -229,26 +229,46 @@ func (agentImpl) ListModels(query agents.ModelQuery) agents.ModelListing {
 	return list
 }
 
-func (agentImpl) UsableRoutes() []string {
+func (a agentImpl) UsableRoutes() []string {
 	if _, err := os.Stat(executable); err != nil {
 		return nil
 	}
+	return a.usableCredentialRoutes()
+}
+
+func (a agentImpl) usableCredentialRoutes() []string {
+	offered := a.Routes()
+	if policy, hides := routepolicy.Hiding(); hides {
+		offered = policy.Filter(offered)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	var subscription <-chan bool
+	if slices.Contains(offered, routes.RouteChatGPTSubscription) {
+		// A cold registration read and the API key store can each use the
+		// probe budget without delaying the start of the other check.
+		ready := make(chan bool, 1)
+		subscription = ready
+		go func() {
+			_, ref := checkChatGPTRoute(ctx, agents.RouteSelection{Route: routes.RouteChatGPTSubscription}, "")
+			ready <- ref == nil
+		}()
+		offered = slices.DeleteFunc(offered, func(route string) bool { return route == routes.RouteChatGPTSubscription })
+	}
 	var usable []string
-	if _, ref := checkChatGPTRoute(ctx, agents.RouteSelection{Route: routes.RouteChatGPTSubscription}, ""); ref == nil {
-		usable = append(usable, routes.RouteChatGPTSubscription)
-	}
-	data, err := secrets.LoadContext(ctx)
-	if err != nil {
-		return usable
-	}
-	for _, p := range apiModelRoutes {
-		route := string(p.route)
-		key, err := p.keyFromStore(data, agents.RouteSelection{Route: route})
-		if err == nil && key.checkModel(p.model) == nil {
-			usable = append(usable, route)
+	if len(offered) > 0 {
+		if data, err := secrets.LoadContext(ctx); err == nil {
+			for _, route := range offered {
+				p, _ := apiModelRouteFor(route)
+				key, err := p.keyFromStore(data, agents.RouteSelection{Route: route})
+				if err == nil && key.checkModel(p.model) == nil {
+					usable = append(usable, route)
+				}
+			}
 		}
+	}
+	if subscription != nil && <-subscription {
+		usable = append([]string{routes.RouteChatGPTSubscription}, usable...)
 	}
 	return usable
 }

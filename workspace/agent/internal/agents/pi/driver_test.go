@@ -734,6 +734,50 @@ func TestPiRoutesRequireTheirCredentialsByDefault(t *testing.T) {
 	}
 }
 
+func TestPiUsableRoutesKeepAPIKeysIndependentOfChatGPT(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	data, err := secrets.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data.Opencode = map[string]string{"GEMINI_API_KEY": "gemini-route-test-fixture"}
+	if err := data.Save(); err != nil {
+		t.Fatal(err)
+	}
+	a := agentImpl{}
+	assertOnlyGemini := func(t *testing.T) {
+		t.Helper()
+		if got := a.usableCredentialRoutes(); !slices.Equal(got, []string{routes.RouteGeminiAPI}) {
+			t.Fatalf("usable Pi routes = %v, want Gemini API", got)
+		}
+	}
+	t.Run("ChatGPT registration read stalls", func(t *testing.T) {
+		finish := beginChatGPTChange(loginRoot())
+		t.Cleanup(func() { finish(chatGPTRegistration{}, os.ErrNotExist) })
+		assertOnlyGemini(t)
+	})
+	t.Run("tenant forbids ChatGPT", func(t *testing.T) {
+		store := routepolicy.Open(filepath.Join(t.TempDir(), "policy.json"), "")
+		if _, err := store.Accept(routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}}); err != nil {
+			t.Fatal(err)
+		}
+		routepolicy.WaitListeners()
+		old := routepolicy.Active
+		routepolicy.Active = func() *routepolicy.Store { return store }
+		t.Cleanup(func() { routepolicy.Active = old })
+		previousRoot := t.TempDir()
+		beginChatGPTChange(previousRoot)(chatGPTRegistration{}, os.ErrNotExist)
+		t.Cleanup(func() { beginChatGPTChange(loginRoot())(chatGPTRegistration{}, os.ErrNotExist) })
+
+		assertOnlyGemini(t)
+		chatGPTCurrent.RLock()
+		defer chatGPTCurrent.RUnlock()
+		if chatGPTCurrent.root != previousRoot {
+			t.Fatal("a catalog probe read the forbidden ChatGPT registration")
+		}
+	})
+}
+
 func TestPiResumesPendingQueueAfterChildExit(t *testing.T) {
 	d, m := managedPiFixture(t)
 	handle, err := d.Resume(m)
