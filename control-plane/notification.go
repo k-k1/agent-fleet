@@ -74,9 +74,9 @@ const (
 	maxNotificationPayloadValue = 8 << 10
 )
 
-// omittedPayload replaces a payload that is not a JSON object. The rest of the notification is
-// still stored and acked: dropping the whole entry would leave it queued at the Agent, where it
-// holds back every entry after it.
+// omittedPayload replaces a payload that is not a JSON object, or one of an entry too large to
+// read (cutEntryHead). The rest of the notification is still stored and acked: dropping the whole
+// entry would leave it queued at the Agent, where it holds back every entry after it.
 const omittedPayload = `{"payloadOmitted":true}`
 
 // payloadTruncatedKey marks a payload shrinkPayload cut; the Agent uses the same key.
@@ -353,11 +353,49 @@ func agentNotificationRow(in agentNotification, membershipID string) store.Notif
 // returns at most 100 entries and caps each entry's payload, but an older Agent does not, and the
 // drain runs on a timer for every workspace, so the CP stops reading at a byte count and an entry
 // count far above anything a healthy Agent sends. Entries read whole before a bound is hit are stored and
-// acked; the rest stays queued for the next drain.
+// acked; the rest stays queued for the next drain. An entry that alone passes the byte bound is
+// stored without its payload (cutEntryHead).
 var (
 	maxOutboxBody    int64 = 64 << 20
 	maxOutboxEntries       = 200
 )
+
+// maxCutEntryHead bounds what cutEntryHead reads ahead of the payload.
+const maxCutEntryHead = 64 << 10
+
+// cutEntryHead reads an entry whose payload the byte bound cut, from the bytes the decoder still
+// holds: the members ahead of "payload", which is where the Agent encodes all but the origin, so
+// the origin is lost and reads as the member's own. ok only when those members are whole, hold an
+// id to ack and fit maxCutEntryHead; the payload is never read.
+func cutEntryHead(r io.Reader) (agentNotification, bool) {
+	dec := json.NewDecoder(io.LimitReader(r, maxCutEntryHead))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return agentNotification{}, false
+	}
+	head := map[string]json.RawMessage{}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			break
+		}
+		k, _ := kt.(string)
+		if k == "payload" {
+			var in agentNotification
+			b, err := json.Marshal(head)
+			if err != nil || json.Unmarshal(b, &in) != nil || in.ID == "" {
+				break
+			}
+			in.Payload = json.RawMessage(omittedPayload)
+			return in, true
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			break
+		}
+		head[k] = v
+	}
+	return agentNotification{}, false
+}
 
 // boundedReader is io.LimitReader that remembers it stopped the read, so a body cut by the
 // bound can be told from one the Agent cut short.
@@ -384,7 +422,9 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 // empty success (the Agent sends null for an empty outbox). The body must be complete: a
 // connection cut mid-body is not ok and yields nothing. Only a bound (bytes or entries) may
 // end the read early; then the entries read whole are returned with more=true, and the caller
-// asks again after acking them.
+// asks again after acking them. When the byte bound cuts the first entry, so that no later read
+// could hold it either, that entry is returned without its payload (cutEntryHead), also with
+// more=true.
 func readOutboxEntries(r io.Reader, limit int64) (entries []agentNotification, more, ok bool) {
 	br := &boundedReader{r: r, n: limit}
 	dec := json.NewDecoder(br)
@@ -425,6 +465,14 @@ func readOutboxEntries(r io.Reader, limit int64) (entries []agentNotification, m
 			}
 			var in agentNotification
 			if dec.Decode(&in) != nil {
+				// The first entry only: a later one may be cut just because the ones ahead of
+				// it used up the bound, and it reads whole once they are acked.
+				if br.hit && len(entries) == 0 {
+					if head, ok := cutEntryHead(dec.Buffered()); ok {
+						log.Printf("notification: entry %q is past the outbox read bound, stored without its payload", head.ID)
+						return []agentNotification{head}, true, true
+					}
+				}
 				return cut()
 			}
 			// Bounded here as well as in agentNotificationRow, so an oversized payload is not
@@ -497,8 +545,8 @@ func drainAgentOutboxOnce(ctx context.Context, st store.NotificationStore, rt ru
 		return "offline", false, nil
 	}
 	// Bounded by maxOutboxBody / maxOutboxEntries; see there. An unreadable first entry stores
-	// nothing, so a single entry past the byte bound stays queued; only an Agent without the
-	// payload cap in package notice can send one.
+	// nothing, except one past the byte bound, which only an Agent without the payload cap in
+	// package notice can send: it is stored without its payload so it does not block the rest.
 	entries, more, ok := readOutboxEntries(resp.Body, maxOutboxBody)
 	resp.Body.Close() // before the ack, so one connection is not held across both requests
 	if !ok {

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -279,5 +281,124 @@ func TestQuestionHeadsIgnoresAMistypedField(t *testing.T) {
 	got := questionHeads([]byte(`[{"question":"Which way?","header":7,"options":[]},{"question":3,"header":"H"}]`), maxNotificationPayloadValue)
 	if string(got) != `[{"question":"Which way?"},{"question":"","header":"H"}]` {
 		t.Fatalf("got %s", got)
+	}
+}
+
+// bigPayloadEntry is an entry as an Agent without the payload cap encodes it: every member but
+// the origin ahead of the payload.
+func bigPayloadEntry(id string, size int) string {
+	return `{"id":"` + id + `","kind":"question","sessionName":"s","sessionKind":"claude","displayName":"Project",` +
+		`"createdAt":"2026-12-01T00:00:00Z","payload":{"body":"` + strings.Repeat("x", size) + `"},"originRoot":"autorun"}`
+}
+
+// An entry that alone passes the byte bound is read without its payload, so it can be acked. An
+// entry cut only because the ones ahead of it used up the bound waits for the next read.
+func TestReadOutboxEntriesSkipsThePayloadOfAnOversizedEntry(t *testing.T) {
+	const limit = 1 << 20
+	read := func(entries ...string) ([]agentNotification, bool, bool) {
+		return readOutboxEntries(strings.NewReader(`{"notifications":[`+strings.Join(entries, ",")+`]}`), limit)
+	}
+
+	got, more, ok := read(bigPayloadEntry("big", 2*limit), bigPayloadEntry("next", 10))
+	if !ok || !more || len(got) != 1 {
+		t.Fatalf("oversized first entry: %d entries more=%v ok=%v, want 1, true, true", len(got), more, ok)
+	}
+	in := got[0]
+	if in.ID != "big" || in.Kind != "question" || in.SessionName != "s" || in.SessionKind != "claude" ||
+		in.DisplayName != "Project" || in.CreatedAt != "2026-12-01T00:00:00Z" || string(in.Payload) != omittedPayload {
+		t.Fatalf("read %+v payload %s", in, in.Payload)
+	}
+	// The origin follows the payload, so it is unread.
+	if root, child := in.originOf(); root != "own" || child {
+		t.Fatalf("origin = %s/%v", root, child)
+	}
+
+	got, more, ok = read(bigPayloadEntry("a", limit*6/10), bigPayloadEntry("b", limit*6/10))
+	if !ok || !more || len(got) != 1 || got[0].ID != "a" {
+		t.Fatalf("second entry over the rest of the bound: %d entries more=%v ok=%v", len(got), more, ok)
+	}
+
+	// The body arrives in small reads off a connection; what the decoder still holds starts at
+	// the entry all the same.
+	chunked := iotest.OneByteReader(strings.NewReader(`{"notifications": [ ` + bigPayloadEntry("big", 4<<10) + `]}`))
+	got, more, ok = readOutboxEntries(chunked, 1<<10)
+	if !ok || !more || len(got) != 1 || got[0].ID != "big" || string(got[0].Payload) != omittedPayload {
+		t.Fatalf("one byte at a time: %d entries more=%v ok=%v", len(got), more, ok)
+	}
+
+	// An entry that ends exactly on the bound is read whole, payload and all.
+	exact := `{"notifications":[` + bigPayloadEntry("exact", 100)
+	got, more, ok = readOutboxEntries(strings.NewReader(exact+`]}`), int64(len(exact)))
+	if !ok || !more || len(got) != 1 || string(got[0].Payload) == omittedPayload || string(got[0].OriginRoot) != `"autorun"` {
+		t.Fatalf("entry ending on the bound: %d entries more=%v ok=%v", len(got), more, ok)
+	}
+
+	long := strings.Repeat("n", 2*maxCutEntryHead)
+	for name, entry := range map[string]string{
+		"no id":                    `{"kind":"question","payload":{"body":"` + strings.Repeat("x", 2*limit) + `"}}`,
+		"head past its own bound":  `{"id":"h","displayName":"` + long + `","payload":{"body":"` + strings.Repeat("x", 2*limit) + `"}}`,
+		"cut ahead of the payload": `{"id":"h","displayName":"` + strings.Repeat("x", 2*limit) + `","payload":{}}`,
+	} {
+		if got, _, ok := read(entry); ok || len(got) != 0 {
+			t.Errorf("%s: %d entries ok=%v, want none, false", name, len(got), ok)
+		}
+	}
+
+	// Cut by the Agent, not by the bound: nothing is read from it.
+	cut := `{"notifications":[` + bigPayloadEntry("short", 100)[:200]
+	if got, _, ok := readOutboxEntries(strings.NewReader(cut), limit); ok || len(got) != 0 {
+		t.Fatalf("body cut under the bound: %d entries ok=%v", len(got), ok)
+	}
+}
+
+// An entry past the byte bound from an older Agent no longer holds back the entries after it:
+// one drain stores it without its payload, acks it and goes on.
+func TestDrainAgentOutboxPassesAnEntryPastTheByteBound(t *testing.T) {
+	old := maxOutboxBody
+	maxOutboxBody = 1 << 20
+	defer func() { maxOutboxBody = old }()
+	st, mem := drainFixture(t)
+	var mu sync.Mutex
+	pending := []string{"a", "big", "c"}
+	var acked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/notifications/ack" {
+			var b struct {
+				IDs []string `json:"ids"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			acked = append(acked, b.IDs...)
+			pending = slices.DeleteFunc(pending, func(id string) bool { return slices.Contains(b.IDs, id) })
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		list := make([]string, 0, len(pending))
+		for _, id := range pending {
+			size := 10
+			if id == "big" {
+				size = 2 << 20
+			}
+			list = append(list, bigPayloadEntry(id, size))
+		}
+		_, _ = w.Write([]byte(`{"notifications":[` + strings.Join(list, ",") + `]}`))
+	}))
+	defer srv.Close()
+	if got := drainAgentOutbox(context.Background(), st, drainFakeRT{state: "running", endpoint: srv.URL}, mem); got != "ready" {
+		t.Fatalf("drain = %q", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pending) != 0 || strings.Join(acked, ",") != "a,big,c" {
+		t.Fatalf("pending %v acked %v", pending, acked)
+	}
+	rows, _ := st.ListNotifications(context.Background(), mem, "2000-01-01T00:00:00Z", 50)
+	payloads := map[string]string{}
+	for _, n := range rows {
+		payloads[n.EventID] = n.Payload
+	}
+	if len(rows) != 3 || payloads[agentEventIDPrefix+"big"] != omittedPayload || payloads[agentEventIDPrefix+"c"] != `{"body":"xxxxxxxxxx"}` {
+		t.Fatalf("stored %d rows, payloads big=%.80s c=%.80s", len(rows), payloads[agentEventIDPrefix+"big"], payloads[agentEventIDPrefix+"c"])
 	}
 }

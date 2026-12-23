@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -222,10 +223,20 @@ func List() []Event {
 			if p[0] != '{' {
 				continue
 			}
+			// Repaired before it is measured, as Put does: an older file can hold invalid UTF-8,
+			// which the decode below would triple past the bound.
+			if !utf8.Valid(p) {
+				p = repairUTF8(p)
+			}
 			if len(p) > maxPayloadBytes {
 				p = shrinkPayload(p, maxPayloadBytes, maxPayloadValue)
 			}
-			if json.Unmarshal(p, &e.Payload) != nil {
+			// UseNumber: the handler encodes this map again, and a float64 would write 1e20 out
+			// in full, growing a payload within maxPayloadBytes past the Control Plane's bound.
+			// A number in a listed payload is therefore a json.Number.
+			dec := json.NewDecoder(bytes.NewReader(p))
+			dec.UseNumber()
+			if dec.Decode(&e.Payload) != nil {
 				continue
 			}
 		}

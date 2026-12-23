@@ -2,6 +2,7 @@ package memconsol
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -392,7 +393,7 @@ func TestRaiseNoticeCarriesOnlyTheCount(t *testing.T) {
 		t.Fatalf("outbox = %v", evs)
 	}
 	ev := evs[0]
-	if ev.Kind != NoticeKind || ev.TargetType != "workspace" || len(ev.Payload) != 1 || ev.Payload["pending"] != float64(3) { // read back from JSON
+	if ev.Kind != NoticeKind || ev.TargetType != "workspace" || len(ev.Payload) != 1 || ev.Payload["pending"] != json.Number("3") { // read back from JSON
 		t.Fatalf("event = %+v", ev)
 	}
 }
