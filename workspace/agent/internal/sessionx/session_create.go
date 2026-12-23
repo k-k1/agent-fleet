@@ -78,6 +78,9 @@ type createRun struct {
 	queueNamed bool
 	// queueRepo is a queue's create that names its repository by dir (queueDirIsRepository).
 	queueRepo bool
+	// queueDir is the directory queueDirIsRepository checked last, held until the launch is over
+	// (boundDir). createSession defers its release.
+	queueDir *boundDir
 	// defaultFixed is the member's default route when it is one the kind resolves by itself (a
 	// fixed route): the create stays empty and checkRoute requires the judged launch to be on it,
 	// and on its saved connection when it names one.
@@ -520,8 +523,11 @@ var beforeWorktreeAdd = func() {}
 // refuses with errWorktreeTaken one it did not make. The parent itself, launched from its own
 // branch, is the one copy a create may reuse.
 func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (string, error) {
+	if c.queueRepo && !c.queueDir.at(c.queueDir.dir) {
+		return "", errQueueDirReplaced // the fetches before this took their time
+	}
 	madeAt := ""
-	if newBranch != "" && hasForgePage(c.req.WorkItem) { // only these creates can be undone
+	if newBranch != "" && hasForgePage(c.req.WorkItem) { // only these creates and a queue's can be undone
 		at := base
 		if at == "" {
 			at = "HEAD"
@@ -535,6 +541,13 @@ func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (s
 	case err != nil:
 	case created:
 		c.createdWorktree = dir
+		if newBranch != "" && c.queueRepo {
+			// Read from the worktree itself: the parent can have been replaced since it was looked at,
+			// and undoWorktree would take the replacement's commit for a branch that has moved.
+			if at, err := gitx.Run(dir, "rev-parse", "HEAD"); err == nil {
+				madeAt = at
+			}
+		}
 		c.created = gitx.NewWorktree{Parent: parent, Dir: dir, Branch: newBranch, MadeAt: madeAt}
 		if newBranch == "" {
 			c.created.Branch = base
@@ -597,7 +610,13 @@ func reviewHeadGone(ref string) string {
 // checkNewWorktree compares the origin of the worktree a create has just made. It can differ from
 // the parent's: git lets a working copy have settings of its own, and the session and its CLI see
 // the new one's. left is undoWorktree's.
+//
+// A queue's repository replaced before the worktree was made is caught here, before the worktree is
+// brought forward to origin: undoWorktree keeps one whose branch has moved.
 func (c *createRun) checkNewWorktree(dir string) (left string, err error) {
+	if c.queueRepo && !c.queueDir.at(c.queueDir.dir) {
+		return c.undoWorktree(), errQueueDirReplaced
+	}
 	if err := checkOrigin(dir, c.req.WorkItem); err != nil {
 		return c.undoWorktree(), err
 	}
@@ -821,7 +840,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 				}
 			}
 			if occ == "" {
-				if err != nil && !errors.Is(err, errOriginChanged) && !errors.Is(err, errOriginRewritten) && c.queueNamed {
+				if err != nil && !errors.Is(err, errOriginChanged) && !errors.Is(err, errOriginRewritten) && !errors.Is(err, errQueueDirReplaced) && c.queueNamed {
 					fallback()
 				}
 			}
@@ -922,6 +941,10 @@ func (c *createRun) resolveWorkingCopy() bool {
 				httpx.WriteErr(c.w, http.StatusConflict, "branch_exists",
 					fmt.Sprintf("branch %q already exists locally; choose another name", strings.TrimSpace(c.req.NewBranch)))
 			}
+			return false
+		}
+		if errors.Is(err, errQueueDirReplaced) {
+			c.refuseQueueDirReplaced(left)
 			return false
 		}
 		if refuseOrigin(c.w, err, left) {
@@ -1039,6 +1062,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 // the common bucket sends no dir. It runs on the dir as named and again on the dir the session
 // will start in, so a link put in place while the working copy is resolved is caught too; a dir
 // that cannot be read is refused rather than let through to a later read that may follow a link.
+// The directory it accepts is held in c.queueDir, which the later stages compare the path with.
 func (c *createRun) queueDirIsRepository() bool {
 	if !c.queueRepo {
 		return true
@@ -1055,9 +1079,29 @@ func (c *createRun) queueDirIsRepository() bool {
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_dir", "dir does not exist: "+dir)
 		return false
 	}
-	switch PlaceOf(dir).Kind {
-	case session.PlaceRepo, session.PlaceWorktree:
+	// The same dir looked at again is compared with what the first look held; binding it anew would
+	// accept whatever repository is there now.
+	next := c.queueDir
+	if next == nil || next.dir != dir {
+		next = bindDir(dir)
+	}
+	place := PlaceOf(dir).Kind
+	valid := (place == session.PlaceRepo || place == session.PlaceWorktree) && next.at(dir)
+	// Asked last: the repository checked first has to have been there until the next one is held.
+	replaced := c.queueDir != nil && !c.queueDir.at(c.queueDir.dir)
+	if valid && !replaced {
+		if next != c.queueDir {
+			c.releaseQueueDir()
+			c.queueDir = next
+		}
 		return true
+	}
+	if next != c.queueDir {
+		next.close()
+	}
+	if replaced {
+		c.refuseQueueDirReplaced(c.undoWorktree())
+		return false
 	}
 	if hasForgePage(c.req.WorkItem) {
 		refuseOrigin(c.w, errOriginChanged, "")
@@ -1149,14 +1193,18 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		MuseContributorMode: contributorModeOn(c.kind),
 	}
 	if c.queueRepo {
-		// Read again after queueDirIsRepository, on the dir itself (the stored place follows a
-		// subdir's launch rule): a working copy replaced by a link since is caught where it is
-		// seen, not launched into.
+		// The same directory can have left ~/repos (a ~/repos that is a link, pointed elsewhere).
 		if k := PlaceOf(req.Dir).Kind; k != session.PlaceRepo && k != session.PlaceWorktree {
 			httpx.WriteErr(c.w, http.StatusBadRequest, "queue_dir_not_repository",
 				"a queue runs in a repository directly under ~/repos, and this is not one: "+req.Dir)
 			return session.Meta{}, false
 		}
+	}
+	// After the place and the branch above were read: they are the checked directory's only while
+	// the path still leads to it.
+	if ref := c.queueDirReplaced(); ref != nil {
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return session.Meta{}, false
 	}
 	if c.origin == session.OriginSchedule {
 		meta.ScheduleID = cleanScheduleID(req.ScheduleID)
@@ -1274,6 +1322,13 @@ func (c *createRun) launch(meta session.Meta) {
 		return
 	}
 	defer releaseLaunch()
+	// The last look before the process starts, so a CLI is not started (and its project hooks not
+	// run) in a directory nobody checked. A replacement after this is caught once it is up.
+	if ref := c.queueDirReplaced(); ref != nil {
+		unbindStudioAfterFailedLaunch(c.studio, name)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	// dropLedger forgets the ledger armed below when the start itself failed, so no session
 	// came of the create. Publication failures also discard it; no first prompt was sent.
 	dropLedger := func() {}
@@ -1306,6 +1361,13 @@ func (c *createRun) launch(meta session.Meta) {
 			dropLedger()
 			unbindStudioAfterFailedLaunch(c.studio, name)
 			writeRuntimeErr(c.w, err)
+			return
+		}
+		if ref := c.queueDirReplaced(); ref != nil {
+			abandonLaunch(meta)
+			dropLedger()
+			unbindStudioAfterFailedLaunch(c.studio, name)
+			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return
 		}
 		if ref := confirmLaunchRecord(&meta, c.launchCheck); ref != nil {
@@ -1355,6 +1417,13 @@ func (c *createRun) launch(meta session.Meta) {
 		dropLedger()
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		writeTmuxLaunchErr(c.w, err)
+		return
+	}
+	if ref := c.queueDirReplaced(); ref != nil {
+		abandonLaunch(meta)
+		dropLedger()
+		unbindStudioAfterFailedLaunch(c.studio, name)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return
 	}
 	stampLaunchRoot(&meta)
