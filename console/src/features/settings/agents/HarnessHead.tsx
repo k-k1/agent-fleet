@@ -1,5 +1,6 @@
 import { useT } from "../../../lib/i18n/index.ts";
 import { agentLaunchDefault, getSettings, setSettings, useSettings } from "../../../lib/settings.ts";
+import { agentOf } from "../../../agents/registry.ts";
 import { OnOff, Select } from "../parts/controls.tsx";
 import { SettingRow } from "../parts/cardSettings.tsx";
 import { useSettingsUI } from "../store.ts";
@@ -43,15 +44,16 @@ export function HarnessHead({
   const saved = s.agentLaunchDefaults[kind]?.route;
   const savedKey = saved ? choiceKey(saved) : "";
   const savedMatches = choices.some((c) => choiceKey(c) === savedKey);
-  // The member catalogue has route availability but no Pi registration identifier.
-  const savedPiLogin = kind === "pi" && saved?.route === "chatgpt-subscription" && !!saved.connection
+  // For route-scoped models the launch catalogue, rather than the member catalogue, identifies
+  // the ChatGPT registration that supplied the models.
+  const savedScopedLogin = agentOf(kind).routeScopedModels && saved?.route === "chatgpt-subscription" && !!saved.connection
     && choices.some((c) => c.route === saved.route);
   const savedUsable = !saved || savedMatches || (!connectionsKnown && !!saved.connection);
-  const defaultNote = savedPiLogin ? "agents.default_route_check_connection"
+  const defaultNote = savedScopedLogin ? "agents.default_route_check_connection"
     : savedUsable ? "agents.default_route_note" : "agents.default_route_unusable";
   const options: [string, string][] = [["", tr("agents.default_route_none")]];
   if (saved && !savedMatches) {
-    options.push([SAVED_DEFAULT, savedPiLogin
+    options.push([SAVED_DEFAULT, savedScopedLogin
       ? tr("agents.default_route_saved_connection", { route: routeLabel(saved.route) })
       : tr("agents.default_route_saved")]);
   }
