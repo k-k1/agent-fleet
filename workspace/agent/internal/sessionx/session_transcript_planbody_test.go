@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -132,7 +133,7 @@ func TestMessagesDeliversABodilessPlanWhenItsResultLands(t *testing.T) {
 }
 
 // The poll that comes back for a held call can have more than the response cap (1 MiB) written
-// after it: the call is older than the cap then, and its card still has to come back.
+// after it: the call comes back first, and the rest on the next poll.
 func TestMessagesDeliversAHeldBodilessPlanBeyondTheResponseCap(t *testing.T) {
 	f := newBodilessPlanFixture(t, true)
 	f.write(bodilessPrompt, bodilessCall)
@@ -145,10 +146,10 @@ func TestMessagesDeliversAHeldBodilessPlanBeyondTheResponseCap(t *testing.T) {
 	turns, cursor := f.poll("since=1")
 	p := bodilessPartOf(turns, "plan")
 	if p == nil || p["plan"] != "# The plan\n- one" || !strings.HasPrefix(p["answer"].(string), "User has approved") {
-		t.Fatalf("plan part = %v, want the body and the verdict although it is older than the cap", p)
+		t.Fatalf("plan part = %v, want the body and the verdict although more than the cap follows it", p)
 	}
-	if cursor != 8 {
-		t.Errorf("cursor = %d, want 8", cursor)
+	if cursor != 7 {
+		t.Errorf("cursor = %d, want 7, the first turn the cap left out", cursor)
 	}
 	// It comes back at the line it was held at, not at the end.
 	for _, tn := range turns {
@@ -157,6 +158,9 @@ func TestMessagesDeliversAHeldBodilessPlanBeyondTheResponseCap(t *testing.T) {
 				t.Errorf("the plan card is at idx %v, want 1", tn["idx"])
 			}
 		}
+	}
+	if rest, cursor := f.poll("since=" + itoa(cursor)); !slices.Equal(turnIdxs(rest), []int{7}) || cursor != 8 {
+		t.Errorf("turns %v, cursor %d, want the last line and the cursor at the end", turnIdxs(rest), cursor)
 	}
 }
 
