@@ -67,3 +67,44 @@ func TestMemoAnswerPinResumeInTheSecondOfTheEnd(t *testing.T) {
 		})
 	}
 }
+
+// Through the slim route, a codex refusal after the run (no id) is told by its time: one stamped
+// with its fraction is a later turn's and leaves the run's answer; one stamped to the second is an
+// older Agent's read time and may be the run's own; one stamped before the end is the run's own.
+func TestMemoAnswerPinCodexRefusalTime(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		at    time.Duration // from the turn end
+		form  string
+		class string
+	}{
+		{"a later refusal", 4 * time.Minute, time.RFC3339Nano, store.AnswerDone},
+		{"an older Agent's read time", 4 * time.Minute, time.RFC3339, store.AnswerUnknown},
+		{"the run's own refusal", -50 * time.Millisecond, time.RFC3339Nano, store.AnswerUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				end := now.Add(-10 * time.Minute).Truncate(time.Second).Add(300 * time.Millisecond)
+				at := func(d time.Duration, form string) string { return end.Add(d).UTC().Format(form) }
+				agent, _, da, _ := e.noPRChain(end.Add(time.Minute))
+				agent.setSlim(true)
+				e.setCloseTurnEnd(da.ID, at(0, time.RFC3339Nano), 7)
+				agent.setAnswer("q-a", func() (int, any) {
+					return http.StatusOK, map[string]any{"name": "q-a", "status": "stopped", "firstLine": 0, "hasMore": false, "messages": []map[string]any{
+						{"role": "user", "ts": at(-time.Hour, time.RFC3339Nano), "parts": []map[string]any{{"kind": "text", "text": "the task"}}},
+						{"role": "assistant", "ts": at(-time.Second, time.RFC3339Nano), "parts": []map[string]any{{"kind": "text", "text": "Done: the run"}}},
+						{"role": "assistant", "ts": at(tc.at, tc.form), "parts": []map[string]any{{"kind": "error"}}},
+					}}
+				})
+				e.settleNow(now)
+				if routes := agent.routesSoFar(); len(routes) == 0 || routes[0] != "/answer-turns" {
+					t.Fatalf("routes %v", routes)
+				}
+				if got := e.delivery(da.ID); got.AnswerClass != tc.class {
+					t.Fatalf("kept %q %q, want %q", got.AnswerHead, got.AnswerClass, tc.class)
+				}
+			})
+		})
+	}
+}

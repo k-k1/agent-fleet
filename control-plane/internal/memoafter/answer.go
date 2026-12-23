@@ -41,9 +41,9 @@ type Pin struct {
 	// End is the first instant an input is a later turn's. The run's inputs came before its turn
 	// ended, so an exact turn end is that instant itself.
 	End time.Time
-	// Past is the first instant anything written is a later turn's: the second after End's. What
-	// the run itself wrote as it ended can be stamped a moment after the Agent stamped the end, so
-	// between the two a stamp alone tells nothing.
+	// Past is the first instant anything written is a later turn's: the start of the second after
+	// the one the turn ended in. What the run itself wrote as it ended can be stamped a moment
+	// after the Agent stamped the end, so between the two a stamp alone tells nothing.
 	Past time.Time
 }
 
@@ -84,14 +84,13 @@ func TurnsBefore(turns []Turn, pin Pin) []Turn {
 // refused turn/start): it is passed over. Only an error turn stamped when it is read
 // (readStamped) is not: passing over the run's own last error would read an earlier Done:.
 //
-// A page can start inside a person's later turn, whose input, stamped after pin, is on the page
-// before: an answer counts when its own turn is stamped before pin.End, or else once a user turn
-// of the session itself is seen before it (an answer stamped as the turn ended, when read, or not
-// at all). found is false
-// until then, so the caller reads back a page; atStart says turns begin at the transcript's first
-// line, where nothing earlier can be such an input. A run that called tools for more lines than
-// the pages read holds no user turn in them: its own answer, stamped before pin, is taken all the
-// same.
+// A page can start inside a person's later turn, whose input, stamped at or after pin.End, is on
+// the page before: an answer counts when its own turn is stamped before pin.End, or else once a
+// user turn of the session itself is seen before it (an answer stamped as the turn ended, when
+// read, or not at all). found is false until then, so the caller reads back a page; atStart says
+// turns begin at the transcript's first line, where nothing earlier can be such an input. A run
+// that called tools for more lines than the pages read holds no user turn in them: its own answer,
+// stamped before pin.End, is taken all the same.
 func PinnedAnswer(turns []Turn, pin Pin, atStart bool) (text string, found bool) {
 	kept := TurnsBefore(turns, pin)
 	var at int

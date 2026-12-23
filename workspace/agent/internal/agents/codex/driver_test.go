@@ -829,8 +829,8 @@ func TestTurnStartRejectionSurfacesReason(t *testing.T) {
 	if ce := h.turnError(); ce == nil || ce.message != "usage limit exceeded" {
 		t.Fatalf("h.turnError() = %+v, want the rejected call's message", ce)
 	}
-	// The Control Plane takes an error stamped after the run's turn end for a later turn's
-	// (memoafter.PinnedAnswer), so the run's own refusal must be stamped before its end.
+	// The Control Plane takes an error stamped past the run's turn end for a later turn's
+	// (memoafter.PinnedAnswer), so the run's own refusal must not be stamped after its end.
 	turns := withLastError(nil, h.turnError())
 	refused, err := time.Parse(time.RFC3339Nano, turns[0].TS)
 	if err != nil {
