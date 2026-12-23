@@ -2,9 +2,9 @@ package agy
 
 // A quota-refused turn in an agy Terminal session.
 //
-// agy has no hook for a failed turn and its conversation DB records the refusal on no step
-// (error_details stays empty), so the only per-session evidence is the line the TUI draws as the
-// last thing of the turn. The sweep's usage-limit capability reads it from the pane, and the
+// agy has no hook for a failed turn, and not every build records the refusal in its conversation DB
+// (1.5.20 writes an error step, which is what a stopped session is judged by: stoppedAtQuotaLimit),
+// so a live session's evidence is the line the TUI draws as the last thing of the turn. The sweep's usage-limit capability reads it from the pane, and the
 // banner counts only when it is the LAST thing in the transcript above the composer: a newer
 // successful turn draws its reply below an older refusal that is still on screen, and booking a
 // resume against that refusal would send a prompt onto unrelated work. The refused turn is NOT

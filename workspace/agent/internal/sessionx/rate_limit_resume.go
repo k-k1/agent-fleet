@@ -571,7 +571,7 @@ func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, no
 		}
 		return
 	}
-	if _, done := rateLimitMovedOn(m, st, now, alive); done {
+	if _, done := s.rateLimitMovedOn(m, st, now, alive); done {
 		return
 	}
 	if next := scheduleRateLimitResume(m, st, now); next != st {
@@ -689,8 +689,10 @@ const rateLimitSourceResetEarly = "codex:reset-early"
 // stopped, or idle at the limit, is not evidence: only a completed turn is (the kind's
 // RanTurnSince). A stopped session of a kind whose RanTurnSince reads the pane is judged by
 // CompletedAfterMark instead: stopped before the sweep saw its newer turn, it would otherwise be
-// woken to continue work it already finished. done reports whether it acted.
-func rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bool) (rateLimitState, bool) {
+// woken to continue work it already finished. That one asks the CP first: a paused row is a
+// person's, so it is released, not deleted (bookingReleased), and only a row the CP says is still
+// pending or gone is cancelled. done reports whether it acted.
+func (s *rateLimitSweep) rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bool) (rateLimitState, bool) {
 	if st.Spend || st.ScheduleID == "" || futureInstant(st.ResumeAt, now) == "" {
 		return st, false
 	}
@@ -702,8 +704,18 @@ func rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bo
 	if err != nil {
 		return st, false
 	}
-	if !tr.RanTurnSince(m, episode) && (alive || tr.CompletedAfterMark == nil || !completedTurnSince(m, st)) {
-		return st, false
+	if !tr.RanTurnSince(m, episode) {
+		if alive || tr.CompletedAfterMark == nil || !completedTurnSince(m, st) {
+			return st, false
+		}
+		switch s.readOutcome(m.Name, st.ScheduleID) {
+		case outcomePending, outcomeGone:
+		case outcomePaused:
+			RateLimitStates.Remove(m.Name)
+			return rateLimitState{}, true
+		default:
+			return st, false // unread, or an older CP: the clock decides later, as before
+		}
 	}
 	if err := cancelRateLimitSchedule(m.Name, st.ScheduleID); err != nil {
 		return st, false // keep the episode so the next sweep tries again
@@ -779,9 +791,9 @@ func rateLimitWaiting(m session.Meta, now time.Time) (state, resumeAt string, ok
 	return state, futureInstant(st.ResumeAt, now), true
 }
 
-// limitOverIdle is the usage-limit state that replaces a live session's idle, for the list
-// (wireSession) and the chat / mirror chip (DriveState) alike: both ask here, so they cannot
-// disagree about one session.
+// limitOverIdle is the usage-limit state that replaces a live session's idle in the list
+// (wireSession), and in the chat / mirror chip (DriveState) of a kind with a live state of its own
+// (agy), so the two cannot disagree about one session.
 func limitOverIdle(m session.Meta, now time.Time) (state, resumeAt string, ok bool) {
 	if !rateLimitWatched(m) {
 		return "", "", false
@@ -822,6 +834,11 @@ func currentRateLimitEpisode(m session.Meta, now time.Time, alive bool) (rateLim
 	}
 	probe := atUsageLimit
 	if tr, _ := usageLimitTraits(m); !alive && tr.StoppedAtLimit != nil {
+		if st.Unlanded != "" {
+			// The reset has passed and the resume did not land. The refusal stays the newest step for
+			// as long as the session is stopped, so reading it would hold a queue run for ever.
+			return rateLimitState{}, ""
+		}
 		probe = tr.StoppedAtLimit
 	}
 	kind, atLimit := probe(m)
