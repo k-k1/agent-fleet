@@ -345,18 +345,15 @@ type Launch struct {
 	keys  []string // markKey of each path
 }
 
-// Dir is where the session's working copy (its Meta.Dir) was on disk, as LaunchDir resolves it;
-// "" without one.
-func (l Launch) Dir() string {
+// Roots is every place the session's working copy (its Meta.Dir) may have been on disk: where the
+// kernel took it, and where its lexical clean led. They differ for a `link/..`, and which of the two
+// the process enters depends on its Subdir and its CLI. nil without a Dir.
+func (l Launch) Roots() []string {
 	if len(l.paths) == 0 {
-		return ""
+		return nil
 	}
-	return l.paths[0].lands()
+	return []string{l.paths[0].lands(), l.keys[0]}
 }
-
-// LaunchDir is the directory a launch in dir enters: resolved as the kernel does, not cleaned
-// first, so `link/..` is the parent of link's target.
-func LaunchDir(dir string) string { return launchRealPath(dir) }
 
 // id is the same only for launches every question here answers alike, so it spells out every field:
 // one left out would let a later launch replace an earlier one that a spawn must be refused for.

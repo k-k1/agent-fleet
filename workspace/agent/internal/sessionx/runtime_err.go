@@ -229,6 +229,13 @@ func liveManagedHandle(d agents.Driver, m session.Meta) (agents.ThreadHandle, er
 	if err := liveInputRefusal(m); err != nil {
 		return nil, err
 	}
+	// A delete stops the sessions it was told to only after it has marked their folder: a turn
+	// started in between would write into a folder being removed (resumeManagedAs reserves too).
+	release, ref := reserveLaunch(m, &m)
+	if ref != nil {
+		return nil, &StartRefusalError{ref}
+	}
+	defer release()
 	h, ok := lh.LiveHandle(m)
 	if !ok || h == nil {
 		return nil, errInjectNotRunning

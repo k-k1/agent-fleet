@@ -639,6 +639,36 @@ func TestManagedInputReservesEvenForALiveLookingRuntime(t *testing.T) {
 	}
 }
 
+// Input for a live runtime only is refused while the session's folder is being deleted, as other
+// input is: the delete stops the session a moment later, and must not find a new turn in it.
+func TestLiveOnlyInputIsRefusedWhileTheFolderIsBeingDeleted(t *testing.T) {
+	home := writebackEnv(t)
+	dir := filepath.Join(home, "app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := session.Meta{Name: "minput2", Dir: dir, Kind: session.KindCodex, Driver: session.DriverManaged}
+	session.WriteMeta(m)
+	deliveries, _ := useHaltableDriver(t)
+	end, ok, why := gitx.BeginDelete(dir, "")
+	if !ok {
+		t.Fatal(why)
+	}
+	defer end()
+	err := injectLiveSessionPrompt(m.Name, "a notice", noticeOrigin)
+	var ref *StartRefusalError
+	if !errors.As(err, &ref) || ref.Ref.Code != gitx.ErrCodeDeleteInProgress() || len(deliveries) != 0 {
+		t.Fatalf("inject = %v, %d delivered; want %s and none", err, len(deliveries), gitx.ErrCodeDeleteInProgress())
+	}
+	if got := classifyNoticeErr(err, m, session.MetaOK); got != noticeRetry {
+		t.Fatalf("the notice is %v, want it retried", got)
+	}
+	end()
+	if err := injectLiveSessionPrompt(m.Name, "a notice", noticeOrigin); err != nil || len(deliveries) != 1 {
+		t.Fatalf("after the delete gave up: %v, %d delivered; want one", err, len(deliveries))
+	}
+}
+
 // A recreate of a shelved shell whose folder was removed by hand starts as it does on main (the
 // shell falls back to home): only a delete's settlement refuses it.
 func TestRecreateOfAShelvedShellWithItsFolderRemovedByHand(t *testing.T) {

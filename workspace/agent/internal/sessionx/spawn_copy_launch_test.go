@@ -396,7 +396,7 @@ func TestRecreateReservesWithoutTheOldName(t *testing.T) {
 	if code, raw := roundtrip(t, env.srv, "POST", "/sessions/impl/recreate", nil); code >= 300 {
 		t.Fatalf("recreate = %d %s", code, raw)
 	}
-	if len(held) != 1 || held[0].Dir() != wt || held[0].Name != "" {
+	if len(held) != 1 || held[0].Roots()[0] != wt || held[0].Name != "" {
 		t.Fatalf("held during the recreate = %+v, want one nameless launch in %s", held, wt)
 	}
 }

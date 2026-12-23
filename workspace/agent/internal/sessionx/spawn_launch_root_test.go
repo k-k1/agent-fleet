@@ -46,34 +46,33 @@ func busyFor(ref *SpawnRefusal, name string) bool {
 	return ref != nil && ref.Code == "spawn_working_copy_busy" && strings.Contains(ref.Message, name)
 }
 
-// A running session holds the folder it was launched in, not the one its link leads to now; a
-// stopped one holds neither.
+// A running session holds the folder it was launched in after its link is re-pointed, and still the
+// one the link leads to now: its recorded root may be stale (the write is best effort), so it does
+// not clear that one. A stopped session holds neither.
 func TestSpawnGuardFollowsTheLaunchRootOfARepointedAlias(t *testing.T) {
 	env, _, _, _ := sharedCopyEnv(t)
-	d := emptyDirs(t, env, "was", "now")
-	was, now := d[0], d[1]
-	repointedAlias(t, env, "alias1", was, now)
+	d := emptyDirs(t, env, "was", "now", "free")
+	repointedAlias(t, env, "alias1", d[0], d[1])
 	sessionAliveFn = func(m session.Meta) bool { return m.Name == "alias1" }
-	ref := spawnWorkingCopyRefusal(was, "parent1", false)
-	if !busyFor(ref, "alias1") || !strings.Contains(ref.Message, was) {
-		t.Fatalf("the folder the process runs in: %+v, want a refusal naming it and alias1", ref)
+	for _, dir := range d[:2] {
+		ref := spawnWorkingCopyRefusal(dir, "parent1", false)
+		if !busyFor(ref, "alias1") || !strings.Contains(ref.Message, dir) {
+			t.Errorf("%s: %+v, want a refusal naming it and alias1", dir, ref)
+		}
 	}
-	if ref := spawnWorkingCopyRefusal(now, "parent1", false); ref != nil {
-		t.Fatalf("the folder only the link leads to: %+v, want no refusal", ref)
+	if ref := spawnWorkingCopyRefusal(d[2], "parent1", false); ref != nil {
+		t.Errorf("a folder it was never in: %+v, want no refusal", ref)
 	}
 	sessionAliveFn = func(session.Meta) bool { return false }
-	if ref := spawnWorkingCopyRefusal(was, "parent1", false); ref != nil {
-		t.Fatalf("a stopped session still holds the folder: %+v", ref)
+	if ref := spawnWorkingCopyRefusal(d[0], "parent1", false); ref != nil {
+		t.Errorf("a stopped session still holds the folder: %+v", ref)
 	}
 }
 
-// `link/..` is the parent of link's target, for the running session (with or without a recorded
-// root) and for the spawn. With a subdir a launch cleans the path first, so there it is link's own
-// parent.
-func TestSpawnGuardReadsLinkDotDotAsTheKernelDoes(t *testing.T) {
-	env, _, _, _ := sharedCopyEnv(t)
-	d := emptyDirs(t, env, "target", "holder")
-	target, holder := d[0], d[1]
+// linkDotDot is a spelling that names target to the kernel and holder to a lexical clean, both of
+// them folders with a sub in them.
+func linkDotDot(t *testing.T, env *spawnEnv, target, holder string) string {
+	t.Helper()
 	for _, dir := range []string{filepath.Join(target, "sub"), filepath.Join(holder, "sub")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -83,31 +82,64 @@ func TestSpawnGuardReadsLinkDotDotAsTheKernelDoes(t *testing.T) {
 	if err := os.Symlink(filepath.Join(target, "sub"), jump); err != nil {
 		t.Fatal(err)
 	}
-	behind := jump + "/.."
+	return jump + "/.."
+}
+
+// `link/..` is the parent of link's target to the kernel and link's own parent once cleaned. Which
+// one a process enters depends on its subdir and its CLI, so both are occupied: by a session that
+// runs, by one still starting, and for a spawn spelt that way.
+func TestSpawnGuardCountsBothReadingsOfLinkDotDot(t *testing.T) {
+	env, _, _, _ := sharedCopyEnv(t)
+	d := emptyDirs(t, env, "target", "holder", "free")
+	target, holder, free := d[0], d[1], d[2]
+	behind := linkDotDot(t, env, target, holder)
 	sessionAliveFn = func(m session.Meta) bool { return m.Name == "runs1" }
-	check := func(what, dir, subdir string, busy bool) {
+	check := func(what, dir string, busy bool) {
 		t.Helper()
-		if ref, _ := spawnWorkingCopyCheck(dir, subdir, "parent1", false); busyFor(ref, "runs1") != busy {
+		if ref := spawnWorkingCopyRefusal(dir, "parent1", false); busyFor(ref, "runs1") != busy {
 			t.Errorf("%s: refusal = %+v, want busy %v", what, ref, busy)
 		}
 	}
-
-	for _, recorded := range []bool{true, false} {
-		m := session.Meta{Name: "runs1", Kind: session.KindClaude, Dir: behind, Origin: session.OriginUser}
-		if recorded {
-			stampLaunchRoot(&m)
-		}
-		env.fixture(m)
-		check("into the target's parent", target, "", true)
-		check("into the link's parent", holder, "", false)
+	for _, subdir := range []string{"", "sub"} {
+		env.fixture(session.Meta{Name: "runs1", Kind: session.KindClaude, Dir: behind, Subdir: subdir, Origin: session.OriginUser})
+		check("runs behind link/.., into the target's parent", target, true)
+		check("runs behind link/.., into the link's parent", holder, true)
+		check("runs behind link/.., elsewhere", free, false)
 	}
-	env.fixture(session.Meta{Name: "runs1", Kind: session.KindClaude, Dir: target, Origin: session.OriginUser})
-	check("spawn spelt link/..", behind, "", true)
-	check("spawn spelt link/.. with a subdir", behind, "sub", false)
+	for _, dir := range []string{target, holder} {
+		env.fixture(session.Meta{Name: "runs1", Kind: session.KindClaude, Dir: dir, Origin: session.OriginUser})
+		check("spawn spelt link/.. while one runs in "+dir, behind, true)
+	}
+	env.fixture(session.Meta{Name: "runs1", Kind: session.KindClaude, Dir: free, Origin: session.OriginUser})
+	check("spawn spelt link/.. while one runs elsewhere", behind, false)
 
-	code, raw := env.create(spawnBody(map[string]any{"dir": behind, "worktree": false, "subdir": "sub", "idempotency_key": "sub"}))
-	if code != http.StatusCreated {
-		t.Errorf("create spelt link/.. with a subdir = %d %s, want 201: it runs in %s", code, raw, holder)
+	sessionAliveFn = func(session.Meta) bool { return false }
+	for i, c := range []struct{ starting, spawn string }{{behind, holder}, {behind, target}, {holder, behind}, {target, behind}} {
+		before := len(session.ListMetas())
+		published := startsNow(t, session.Meta{Name: "console1", Kind: session.KindClaude, Dir: c.starting, Subdir: "sub"})
+		code, raw := env.create(spawnBody(map[string]any{"dir": c.spawn, "worktree": false, "subdir": "sub",
+			"idempotency_key": "starting" + string(rune('0'+i))}))
+		wantLaunchingRefusal(t, code, raw, before)
+		published()
+	}
+}
+
+// A share is granted for the one folder the launch would enter, so a subdir decides which copy a
+// `link/..` dir names, and the child starts there.
+func TestShareOfLinkDotDotIsTheFolderTheLaunchEnters(t *testing.T) {
+	env, wt, _, _, _ := childCopyEnv(t)
+	parent, _ := session.ReadMeta("parent1")
+	parent.Dir = realOf(t, parent.Dir)
+	session.WriteMeta(parent)
+	behind := linkDotDot(t, env, wt, parent.Dir) // the child's copy to the kernel, the parent's once cleaned
+	for subdir, want := range map[string]string{"": wt, "sub": parent.Dir} {
+		code, raw := env.create(sharedBody(behind, map[string]any{"subdir": subdir, "idempotency_key": "share" + subdir}))
+		if code != http.StatusCreated {
+			t.Fatalf("subdir %q = %d %s, want 201", subdir, code, raw)
+		}
+		if m := createdMeta(t, raw); m.Dir != want || m.CWD() != filepath.Join(want, subdir) {
+			t.Errorf("subdir %q: Dir %q, CWD %q, want the copy %q", subdir, m.Dir, m.CWD(), want)
+		}
 	}
 }
 
