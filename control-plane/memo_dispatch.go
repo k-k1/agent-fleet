@@ -1296,7 +1296,8 @@ type memoPRSnapshotReply struct {
 // has the endpoint is asked; every other read decides nothing, and the dependent waits. The list
 // is paged as collectAnswers pages its waited-for one: the members recorded as stopped whose
 // runtime is stopped are left out from the first page, and any other member whose rows are left
-// unstamped from the next pages. The stopped-member look-up runs under memoStoppedLookupBudget
+// unstamped from the next pages; when those use up the pages or the budget, later ticks also go on
+// from there (memoResume). The stopped-member look-up runs under memoStoppedLookupBudget
 // before the pass's own budget (memoPRSnapshotBudget) starts; a background poll finds the left-out
 // members that start meanwhile, and their rows are read before the next row.
 func (r *memoQueueRunner) collectPRSnapshots(tick context.Context, views map[string]*memoMemberView, now time.Time) {
@@ -1304,7 +1305,8 @@ func (r *memoQueueRunner) collectPRSnapshots(tick context.Context, views map[str
 	r.retry = nil
 	read := 0
 	before := store.DeliveryTS(now.Add(-memoPRSnapshotEvery))
-	var after *store.MemoDelivery
+	walk := memoWalk{from: r.prPlace.from()}
+	after := walk.from
 	var except memoExcept
 	lctx, lcancel := context.WithTimeout(tick, memoStoppedLookupBudget)
 	ms, err := r.mgr.store.ListPRSnapshotStoppedMembers(lctx, before, memoPRSnapshotListPages*memoPRSnapshotsListed)
@@ -1337,7 +1339,7 @@ func (r *memoQueueRunner) collectPRSnapshots(tick context.Context, views map[str
 			return ds
 		},
 		read: func(ds []store.MemoDelivery) {
-			r.readPRSnapshotsOf(ctx, views, ds, &read, &memoExcept{}, now, nil)
+			r.readPRSnapshotsOf(ctx, views, ds, &read, &memoExcept{}, now, nil, nil)
 		},
 	}
 	defer func() {
@@ -1346,19 +1348,23 @@ func (r *memoQueueRunner) collectPRSnapshots(tick context.Context, views map[str
 	}()
 	for p := 0; p < memoPRSnapshotListPages; p++ {
 		if ctx.Err() != nil || read >= memoPRSnapshotsPerTick {
-			return
+			break
 		}
 		ds, err := r.mgr.store.ListPRSnapshotsDue(ctx, before, after, except.ids, "", memoPRSnapshotsListed)
 		if err != nil {
 			log.Printf("memo queue: list PR snapshots due: %v", err)
-			return
+			break
 		}
-		r.readPRSnapshotsOf(ctx, views, ds, &read, &except, now, started.before)
-		if len(ds) < memoPRSnapshotsListed {
-			return
+		all := r.readPRSnapshotsOf(ctx, views, ds, &read, &except, now, started.before, &walk)
+		if all && len(ds) < memoPRSnapshotsListed {
+			walk.ended = true
+			break
 		}
-		after = &ds[len(ds)-1]
+		if len(ds) > 0 {
+			after = &ds[len(ds)-1]
+		}
 	}
+	r.prPlace.keep(walk, store.DeliveryTS(now), func(d store.MemoDelivery) string { return d.PRTriedAt })
 }
 
 // memoPRSnapshotsListed is a page of collectPRSnapshots' list. A variable only so a test can page
@@ -1379,36 +1385,51 @@ func (r *memoQueueRunner) prView(ctx context.Context, views map[string]*memoMemb
 }
 
 // readPRSnapshotsOf reads the snapshots of one page of collectPRSnapshots' list,
-// adding to *read the reads made; pre, when set, runs before each row.
-func (r *memoQueueRunner) readPRSnapshotsOf(ctx context.Context, views map[string]*memoMemberView, ds []store.MemoDelivery, read *int, except *memoExcept, now time.Time, pre func(*store.MemoDelivery)) {
+// adding to *read the reads made; pre, when set, runs before each row. walk, when set, records how
+// far the rows were got through; false means the budget or the read bound ended them early.
+func (r *memoQueueRunner) readPRSnapshotsOf(ctx context.Context, views map[string]*memoMemberView, ds []store.MemoDelivery, read *int, except *memoExcept, now time.Time, pre func(*store.MemoDelivery), walk *memoWalk) bool {
 	for _, d := range ds {
 		if pre != nil {
 			pre(&d)
 		}
 		if ctx.Err() != nil || *read >= memoPRSnapshotsPerTick {
-			return
+			return false
 		}
-		if except.in[d.MembershipID] {
-			continue
+		skipped := r.readPRSnapshotRow(ctx, views, d, read, except, now)
+		if walk != nil {
+			walk.skipped = walk.skipped || skipped
 		}
-		// Only a read that is made is stamped: a stamp on a stopped workspace's snapshot would keep
-		// the wake made for it from being read for 10 minutes after the start.
-		v := r.prView(ctx, views, d.MembershipID)
-		if v == nil || !v.liveOK || !v.prs {
-			except.add(d.MembershipID)
-			continue
+		if !walk.past(ctx, d) {
+			return false
 		}
-		// Stamped before it is tried, as the first-turn pass stamps: the next tick goes on with
-		// the ones this one did not reach.
-		sctx, cancel := memoProgressCtx(ctx)
-		err := r.mgr.store.MarkPRTried(sctx, d.ID, store.DeliveryTS(now))
-		cancel()
-		if err != nil {
-			log.Printf("memo queue: delivery %s: stamp the PR snapshot tried: %v", d.ID, err)
-		}
-		*read++
-		r.readPRSnapshot(ctx, v.res, d)
 	}
+	return true
+}
+
+// readPRSnapshotRow is readPRSnapshotsOf's work on one row. It answers whether the row was left
+// unstamped as unreadable.
+func (r *memoQueueRunner) readPRSnapshotRow(ctx context.Context, views map[string]*memoMemberView, d store.MemoDelivery, read *int, except *memoExcept, now time.Time) bool {
+	if except.in[d.MembershipID] {
+		return false
+	}
+	// Only a read that is made is stamped: a stamp on a stopped workspace's snapshot would keep
+	// the wake made for it from being read for 10 minutes after the start.
+	v := r.prView(ctx, views, d.MembershipID)
+	if v == nil || !v.liveOK || !v.prs {
+		except.add(d.MembershipID)
+		return true
+	}
+	// Stamped before it is tried, as the first-turn pass stamps: the next tick goes on with
+	// the ones this one did not reach.
+	sctx, cancel := memoProgressCtx(ctx)
+	err := r.mgr.store.MarkPRTried(sctx, d.ID, store.DeliveryTS(now))
+	cancel()
+	if err != nil {
+		log.Printf("memo queue: delivery %s: stamp the PR snapshot tried: %v", d.ID, err)
+	}
+	*read++
+	r.readPRSnapshot(ctx, v.res, d)
+	return false
 }
 
 // readPRSnapshot asks the Agent for one delivery's snapshot and keeps the answer. The first read
