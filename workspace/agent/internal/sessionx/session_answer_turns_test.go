@@ -77,7 +77,8 @@ func TestAnswerTurnsDropsEditBodies(t *testing.T) {
 	lines = append(lines, claudeAssistant(1, "Done: shipped"))
 	name := claudeLog(t, "answer_turns_slim", lines)
 
-	if full := getMessagesBody(t, name, "since=0&tail=1&limit=50"); len(full) < 8<<20 {
+	// /messages stops its turns at turnWireBudget, so its page is megabytes of edit bodies, not more.
+	if full := getMessagesBody(t, name, "since=0&tail=1&limit=50"); len(full) < 4<<20 {
 		t.Fatalf("the plain page is %d bytes: the test no longer builds the failure it guards: %.300s", len(full), full)
 	}
 	code, body := getAnswerTurns(t, name, "limit=50")

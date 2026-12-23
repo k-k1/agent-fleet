@@ -109,6 +109,9 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	lo, hi := since, len(lines)
 	firstLine := -1
 	rewound := claude.RewoundPrompts(lines)
+	// resume: the client appends these turns to the ones it holds and comes back from the cursor.
+	// Every other window is one the client pages back from, or takes whole.
+	resume := false
 	switch {
 	case forkPreview && since == forkPreviewCursor:
 		// The client's cursor is already parked at the sentinel, i.e. it holds the
@@ -162,6 +165,8 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		} else if r.URL.Query().Get("tail") != "" && since == 0 {
 			lo = max(0, len(lines)-limit)
 			firstLine = lo
+		} else {
+			resume = since > 0
 		}
 	}
 	turns := claude.CollectTurnsHiding(lines, lo, hi, rewound)
@@ -217,6 +222,27 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	if planHold >= 0 && (hold < 0 || planHold < hold) {
 		hold = planHold
 	}
+	// The response budget, applied to the turns as they will be sent. A resumed read keeps the
+	// oldest and leaves the cursor at the first turn it could not send, for the next poll. Any other
+	// keeps the newest and moves firstLine up, so what it left out is paged in like older history.
+	waiting := false // turns wait behind a resumed read's cursor
+	if n := fitTurns(turns, resume, turnWireBudget); n < len(turns) {
+		if resume {
+			waiting = true
+			cursor = turns[n].Idx
+			turns = turns[:n]
+		} else {
+			turns = turns[len(turns)-n:]
+			if firstLine >= 0 {
+				firstLine = turns[0].Idx
+			}
+			// A line held below the window is the next page's, not the next poll's: an increment
+			// from there would put older turns after newer ones.
+			if hold < turns[0].Idx {
+				hold = -1
+			}
+		}
+	}
 	// A generate_image call whose result has not landed yet holds the cursor too (ADR 0069).
 	// Same reason as a pending interaction: claude writes the tool_use line now and the
 	// tool_result ~30 s later on a line that is not a turn of its own, so without the hold the
@@ -233,7 +259,10 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// forkPreview's cursor is not a line number but the sentinel that makes the next poll swap
 	// onto the fork's own jsonl. Turning it into a line number breaks the swap itself, so that
 	// one case is left alone.
-	if !forkPreview && hold >= 0 && hold < cursor {
+	//
+	// A hold at or before since while turns wait would hand out the same page forever, so it gives
+	// way: a modal or a call still open has nothing like a response's worth of turns after it.
+	if !forkPreview && hold >= 0 && hold < cursor && !(waiting && hold <= since) {
 		cursor = hold
 	}
 	resp := map[string]any{
@@ -412,7 +441,20 @@ func genericMessageWindow(all []transcript.Turn, query url.Values, alive bool) (
 	}
 	turns = []transcript.Turn{}
 	if lo < hi {
-		turns = capTurnsNewest(all[lo:hi])
+		turns = all[lo:hi]
+		// The same budget as claude's /messages: a resumed read keeps the oldest and the cursor
+		// (a turn count) stops there, any other keeps the newest and firstLine moves up to it.
+		if since > 0 && firstLine < 0 {
+			if n := fitTurns(turns, true, turnWireBudget); n < len(turns) {
+				turns = turns[:n]
+				cursor = lo + n
+			}
+		} else {
+			turns = capTurnsNewest(turns)
+			if firstLine >= 0 {
+				firstLine = hi - len(turns)
+			}
+		}
 	}
 	// OpenCode (and other store-backed agents) can add parts to an existing
 	// assistant message: reasoning/tool parts arrive before the final text, but
@@ -686,7 +728,18 @@ func stepIndexedMessageWindow(all []transcript.Turn, query url.Values, alive boo
 			turns = append(turns, t)
 		}
 	}
-	return append(turns, capTurnsNewest(all[lo:])...), cursor, firstLine, false, false
+	if since == 0 {
+		return append(turns, capTurnsNewest(all[lo:])...), cursor, firstLine, false, false
+	}
+	// The refreshed turns are copies of turns the reader holds: the newest of them that fit, then as
+	// many new ones as the rest of the budget takes, the cursor staying at the first one left out.
+	turns = capTurnsNewest(turns)
+	rest := all[lo:]
+	if n := fitTurns(rest, true, turnWireBudget-turnsWireSize(turns)); n < len(rest) {
+		cursor = rest[n].Idx
+		rest = rest[:n]
+	}
+	return append(turns, rest...), cursor, firstLine, false, false
 }
 
 // stepIndexedPageBounds is the half-open range of the newest limit turns whose Idx is below
@@ -717,19 +770,48 @@ func genericMutableTail(all []transcript.Turn, since int) []transcript.Turn {
 	return []transcript.Turn{all[len(all)-1]}
 }
 
-// capTurnsNewest bounds a returned window to ~1 MiB of text, keeping the NEWEST turns
-// (walk from the end, keep until the budget is spent). Mirrors CollectTurns' cap so a
-// huge single response can't bloat the payload.
-func capTurnsNewest(turns []transcript.Turn) []transcript.Turn {
-	budget := 0
-	start := 0
-	for i := len(turns) - 1; i >= 0; i-- {
-		if budget += len(turns[i].Text); budget > 1<<20 {
-			start = i
-			break
+// The two bounds of the turns in one /messages response. The text one is what a reader can use at
+// once. The wire one is their serialized size, which the text says little about (edits, tool output,
+// JSON escaping): a share reads at most 16 MiB of a response (control-plane/session_share.go,
+// ownerGET), and half of that is left for everything beside the turns.
+const (
+	turnTextBudget = 1 << 20
+	turnWireBudget = 8 << 20
+)
+
+// fitTurns is how many turns, counted from the oldest end or else the newest, one response takes.
+// The turn that crosses the text budget is still taken and the one that would cross wire is not, but
+// at least one always is: a reader must get past a turn larger than the whole budget.
+func fitTurns(turns []transcript.Turn, oldest bool, wire int) int {
+	text, size := 0, 0
+	for n := range turns {
+		i := n
+		if !oldest {
+			i = len(turns) - 1 - n
+		}
+		if size += turnsWireSize(turns[i : i+1]); size > wire && n > 0 {
+			return n
+		}
+		if text += len(turns[i].Text); text > turnTextBudget {
+			return n + 1
 		}
 	}
-	return turns[start:]
+	return len(turns)
+}
+
+// turnsWireSize is what the turns take in a response, their separators included.
+func turnsWireSize(turns []transcript.Turn) int {
+	size := 0
+	for i := range turns {
+		b, _ := json.Marshal(&turns[i]) // the encoder httpx.WriteJSON uses, HTML escaping and all
+		size += len(b) + 1
+	}
+	return size
+}
+
+// capTurnsNewest bounds a returned window to the response budget, keeping the NEWEST turns.
+func capTurnsNewest(turns []transcript.Turn) []transcript.Turn {
+	return turns[len(turns)-fitTurns(turns, false, turnWireBudget):]
 }
 
 // clampWindowLimit parses the window line-limit query param, with sane defaults/bounds.

@@ -1,0 +1,272 @@
+package sessionx
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
+)
+
+// shareReadLimit is what a share reads of one /messages response (control-plane ownerGET).
+const shareReadLimit = 16 << 20
+
+type budgetPage struct {
+	Messages  []transcript.Turn `json:"messages"`
+	Cursor    int               `json:"cursor"`
+	FirstLine *int              `json:"firstLine"`
+	HasMore   bool              `json:"hasMore"`
+	size      int
+}
+
+func (p budgetPage) idxs() []int {
+	var out []int
+	for _, t := range p.Messages {
+		out = append(out, t.Idx)
+	}
+	return out
+}
+
+// newBudgetSession is a live claude session holding lines, and a poll of its /messages.
+func newBudgetSession(t *testing.T, lines []string) (sid string, poll func(query string) budgetPage) {
+	t.Helper()
+	home := withTempHome(t)
+	const name = "budget_sess"
+	fakeTmuxOnlyFor(t, session.TmuxName(name))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	dir := t.TempDir()
+	session.WriteMeta(session.Meta{Name: name, Dir: dir, Kind: session.KindClaude})
+	sid = session.UUID(dir, name)
+	writeFile(t, filepath.Join(home, ".claude", "projects", "p", sid+".jsonl"), strings.Join(lines, "\n")+"\n")
+	return sid, func(query string) budgetPage {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/sessions/"+name+"/messages?"+query, nil)
+		req.SetPathValue("name", name)
+		rec := httptest.NewRecorder()
+		HandleSessionMessages(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("?%s: status = %d, body = %s", query, rec.Code, rec.Body.String())
+		}
+		out := budgetPage{size: rec.Body.Len()}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+}
+
+const budgetPrompt = `{"type":"user","message":{"role":"user","content":"go"}}`
+
+func textLine(size int) string {
+	return `{"type":"assistant","message":{"content":[{"type":"text","text":"` + strings.Repeat("x", size) + `"}]}}`
+}
+
+// editLine is a turn with no text at all whose edits are about 4.8 MB once serialized: "<" goes out
+// as six bytes.
+func editLine() string {
+	side := strings.Repeat("<", 20000)
+	edit := `{"old_string":"` + side + `","new_string":"` + side + `"}`
+	edits := strings.TrimSuffix(strings.Repeat(edit+",", 20), ",")
+	return `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"m1","name":"MultiEdit","input":{"file_path":"/r/a.html","edits":[` + edits + `]}}]}}`
+}
+
+func seq(lo, hi int) []int {
+	var out []int
+	for i := lo; i < hi; i++ {
+		out = append(out, i)
+	}
+	return out
+}
+
+// An increment that does not fit is read in pieces: each poll carries on from the first line the
+// last one could not send, so nothing is dropped and nothing comes twice.
+func TestMessagesResumesAnIncrementThatDoesNotFit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		line  string
+		lines int
+	}{
+		"text":  {textLine(300 << 10), 11},
+		"edits": {editLine(), 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := []string{budgetPrompt}
+			for range tc.lines {
+				lines = append(lines, tc.line)
+			}
+			_, poll := newBudgetSession(t, lines)
+			var got []int
+			since, polls := 1, 0
+			for since < len(lines) {
+				p := poll("since=" + itoa(since))
+				if p.size >= shareReadLimit {
+					t.Fatalf("since=%d: response is %d bytes, over the share's limit", since, p.size)
+				}
+				if p.Cursor <= since {
+					t.Fatalf("since=%d: cursor = %d, want it further on", since, p.Cursor)
+				}
+				got = append(got, p.idxs()...)
+				since = p.Cursor
+				polls++
+			}
+			if !slices.Equal(got, seq(1, len(lines))) {
+				t.Errorf("turns read = %v, want every line once in order", got)
+			}
+			if polls < 2 {
+				t.Errorf("polls = %d, want the increment split", polls)
+			}
+		})
+	}
+}
+
+// A window that does not fit keeps the newest turns and says where they begin, so the rest is paged
+// in like older history: a tail window, a backward page and a reset alike.
+func TestMessagesPagesBackOverWhatAWindowLeftOut(t *testing.T) {
+	lines := []string{budgetPrompt}
+	for range 6 {
+		lines = append(lines, editLine())
+	}
+	_, poll := newBudgetSession(t, lines)
+	for name, query := range map[string]string{"tail": "since=0&tail=1&limit=400", "reset": "since=999"} {
+		t.Run(name, func(t *testing.T) {
+			p := poll(query)
+			var got []int
+			for {
+				if p.size >= shareReadLimit {
+					t.Fatalf("response is %d bytes, over the share's limit", p.size)
+				}
+				if p.FirstLine == nil || len(p.Messages) == 0 || p.Messages[0].Idx != *p.FirstLine && *p.FirstLine != 0 {
+					t.Fatalf("turns %v, firstLine %v, want firstLine at the oldest turn sent", p.idxs(), p.FirstLine)
+				}
+				got = append(p.idxs(), got...)
+				if !p.HasMore {
+					break
+				}
+				p = poll("before=" + itoa(*p.FirstLine) + "&limit=400")
+			}
+			if !slices.Equal(got, seq(0, len(lines))) {
+				t.Errorf("turns read = %v, want every line once in order", got)
+			}
+		})
+	}
+}
+
+// A load with no window parameters is not an increment: it keeps the newest turns.
+func TestMessagesFullLoadKeepsTheNewest(t *testing.T) {
+	lines := []string{budgetPrompt}
+	for range 6 {
+		lines = append(lines, textLine(300<<10))
+	}
+	_, poll := newBudgetSession(t, lines)
+	p := poll("")
+	if !slices.Equal(p.idxs(), seq(3, 7)) || p.Cursor != 7 || p.FirstLine != nil {
+		t.Errorf("turns %v, cursor %d, firstLine %v, want the newest four and the cursor at the end", p.idxs(), p.Cursor, p.FirstLine)
+	}
+}
+
+// A line that holds the cursor must not pin it while turns wait behind the budget: the same page
+// would come back for good.
+func TestMessagesGivesUpAHoldThatWouldRepeatThePage(t *testing.T) {
+	const call = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"g1","name":"mcp__af_40ed9852__generate_image","input":{"prompt":"x"}}]}}`
+	lines := []string{budgetPrompt, call}
+	for range 9 {
+		lines = append(lines, textLine(300<<10))
+	}
+	_, poll := newBudgetSession(t, lines)
+
+	// The hold still applies to the first read, which moves the cursor up to the call.
+	p := poll("since=0&tail=1&limit=400")
+	if p.FirstLine == nil || *p.FirstLine <= 1 || p.Cursor != len(lines) {
+		t.Fatalf("tail: firstLine %v, cursor %d, want the call left to paging and no hold for it", p.FirstLine, p.Cursor)
+	}
+	since := 0
+	p = poll("since=0")
+	if p.Cursor != len(lines) {
+		t.Fatalf("full load: cursor = %d, want %d", p.Cursor, len(lines))
+	}
+	for since = 1; since < len(lines); since = p.Cursor {
+		p = poll("since=" + itoa(since))
+		if p.Cursor <= since {
+			t.Fatalf("since=%d: cursor = %d, turns %v: the hold pins the cursor", since, p.Cursor, p.idxs())
+		}
+	}
+}
+
+// A pending question older than a tail window's budget is left to paging: holding the cursor at it
+// would bring the next poll's older turns in after the newer ones.
+func TestMessagesTailDoesNotHoldBelowItsWindow(t *testing.T) {
+	const call = `{"type":"assistant","message":{"content":[{"type":"text","text":"ask"},{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":{"questions":[{"question":"which?","options":[{"label":"a"},{"label":"b"}]}]}}]}}`
+	lines := []string{budgetPrompt, call}
+	for range 6 {
+		lines = append(lines, textLine(300<<10))
+	}
+	sid, poll := newBudgetSession(t, lines)
+	status.WritePendingQuestion(sid, json.RawMessage(`[{"question":"which?","options":[{"label":"a"},{"label":"b"}]}]`))
+	p := poll("since=0&tail=1&limit=400")
+	if p.Cursor != len(lines) || p.FirstLine == nil || *p.FirstLine != 4 {
+		t.Errorf("cursor %d, firstLine %v, turns %v, want the cursor at the end", p.Cursor, p.FirstLine, p.idxs())
+	}
+}
+
+func bigTurns(n, size int) []transcript.Turn {
+	var out []transcript.Turn
+	for i := range n {
+		out = append(out, transcript.Turn{Role: "assistant", Idx: i * 2, Text: strings.Repeat("x", size)})
+	}
+	return out
+}
+
+func idxsOf(turns []transcript.Turn) []int {
+	return budgetPage{Messages: turns}.idxs()
+}
+
+func TestFitTurns(t *testing.T) {
+	turns := bigTurns(3, 1000)
+	one := turnsWireSize(turns[:1])
+	for _, tc := range []struct{ wire, want int }{{3*one + 8, 3}, {2*one + 4, 2}, {one - 1, 1}, {0, 1}} {
+		for _, oldest := range []bool{true, false} {
+			if got := fitTurns(turns, oldest, tc.wire); got != tc.want {
+				t.Errorf("fitTurns(oldest=%v, wire=%d) = %d, want %d", oldest, tc.wire, got, tc.want)
+			}
+		}
+	}
+	// The turn that crosses the text budget is still taken.
+	if got := fitTurns(bigTurns(8, 300<<10), true, turnWireBudget); got != 4 {
+		t.Errorf("text budget took %d turns, want 4", got)
+	}
+}
+
+// The other kinds' windows take the same budget, each with its own cursor.
+func TestGenericWindowsResumeAndPageWithinTheBudget(t *testing.T) {
+	all := bigTurns(10, 300<<10)
+	q := func(s string) url.Values { v, _ := url.ParseQuery(s); return v }
+
+	turns, cursor, _, _, _ := genericMessageWindow(all, q("since=1"), true)
+	if len(turns) != 4 || turns[0].Idx != 2 || cursor != 5 {
+		t.Errorf("count increment: turns %v, cursor %d, want four from position 1 and the cursor at 5", idxsOf(turns), cursor)
+	}
+	turns, cursor, firstLine, _, hasMore := genericMessageWindow(all, q("since=0&tail=1"), true)
+	if len(turns) != 4 || cursor != 10 || firstLine != 6 || !hasMore {
+		t.Errorf("count tail: turns %v, cursor %d, firstLine %d, want the newest four from 6", idxsOf(turns), cursor, firstLine)
+	}
+	turns, _, firstLine, _, _ = genericMessageWindow(all, q("before=6"), true)
+	if len(turns) != 4 || turns[0].Idx != 4 || firstLine != 2 {
+		t.Errorf("count page: turns %v, firstLine %d, want four below position 6, from 2", idxsOf(turns), firstLine)
+	}
+
+	turns, cursor, _, _, _ = stepIndexedMessageWindow(all, q("since=1"), true)
+	if want := []int{0, 2, 4, 6, 8}; !slices.Equal(idxsOf(turns), want) || cursor != 10 {
+		// position(1) is 1: the turn before it is refreshed, then four new ones fit.
+		t.Errorf("indexed increment: turns %v, cursor %d, want %v and the cursor at 10", idxsOf(turns), cursor, want)
+	}
+	turns, cursor, _, _, _ = stepIndexedMessageWindow(all, q("since=0"), true)
+	if len(turns) != 4 || turns[0].Idx != 12 || cursor != 19 {
+		t.Errorf("indexed full load: turns %v, cursor %d, want the newest four", idxsOf(turns), cursor)
+	}
+}
