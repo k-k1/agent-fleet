@@ -174,6 +174,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.not_ready":
     "Missing required values, so it is not handed out even while enabled (a header has no value).",
   "mcp.builtin_note": "A built-in integration. Its credentials are configured under Connections › Ops & monitoring.",
+  "mcp.builtin_teams_note": "A built-in integration. Sign in, sign in again or disconnect under Connections › Chat, on the Microsoft Teams card.",
   "mcp.name_clash": "Not added to {kinds}: that CLI's own settings already have a server named \"{name}\", which is left as it is. Rename or remove that entry to get this one from the next session.",
   "mcp.builtin_af_note": "Agent Fleet's own server, handed to every session. It lets a session report that the instruction it was given is done, so the completion report reaches the operator sooner. No setup needed.",
   "mcp.tenant_note":

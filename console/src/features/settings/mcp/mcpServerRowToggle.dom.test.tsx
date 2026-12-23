@@ -73,3 +73,15 @@ describe("a built-in whose name the CLI's own config holds", () => {
     expect(host!.querySelector(".ps-note-warn")).toBeNull();
   });
 });
+
+describe("where a built-in is set up", () => {
+  const notes = () => Array.from(host!.querySelectorAll(".ps-note")).map((n) => n.textContent).join(" ");
+
+  it("sends Teams to the chat tab and the others to the ops tab", async () => {
+    await mount(server({ id: "teams", name: "teams", origin: "builtin" }));
+    expect(notes()).toContain("Connections › Chat");
+    expect(notes()).not.toContain("Ops & monitoring");
+    await mount(server({ id: "pagerduty", name: "pagerduty", origin: "builtin" }));
+    expect(notes()).toContain("Connections › Ops & monitoring");
+  });
+});
