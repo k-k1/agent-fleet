@@ -433,7 +433,16 @@ func (m *meterStore) syncLogDay(date string) error {
 	m.logCommitMu.Lock()
 	made := m.logMadeTop
 	m.logCommitMu.Unlock()
-	return syncParents(m.logDir, made)
+	if err := syncParents(m.logDir, made); err != nil {
+		return err
+	}
+	// Linked: its parents are not new any more, unless the directory was made again meanwhile.
+	m.logCommitMu.Lock()
+	if m.logMadeTop == made {
+		m.logMadeTop = ""
+	}
+	m.logCommitMu.Unlock()
+	return nil
 }
 
 // pruneLogLocked deletes the detail log of dates past the retention window, once each time the

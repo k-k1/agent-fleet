@@ -436,10 +436,10 @@ func TestMeterNewEntryParentCannotSync(t *testing.T) {
 	}
 }
 
-// A directory above that was there before, and cannot be synced or opened, refuses nothing: neither
-// the parent of an existing meter directory nor one above a directory just made.
-func TestMeterExistingParentCannotSyncRefusesNothing(t *testing.T) {
-	for _, errno := range cannotSync {
+// A directory above that was there before refuses nothing however its sync fails: neither the parent
+// of an existing meter directory nor one above a directory just made.
+func TestMeterExistingParentSyncFailureRefusesNothing(t *testing.T) {
+	for _, errno := range append([]syscall.Errno{syscall.EIO}, cannotSync...) {
 		for name, dir := range map[string]func() string{
 			"parent":            func() string { return filepath.Dir(meterDir()) },
 			"above the new one": paths.AgentDataDir,
@@ -469,16 +469,21 @@ func TestMeterExistingParentCannotSyncRefusesNothing(t *testing.T) {
 	}
 }
 
-// An I/O error is not passed over, above the new entries either.
-func TestMeterExistingParentIOErrorRefuses(t *testing.T) {
-	clock := withMeterHome(t, at("2027-01-10", "08:00"))
-	on := failParent(t, paths.AgentDataDir, syscall.EIO)
-	cleanStart(t, clock).close()
-	on.Store(true)
+// Once a stop has linked the log directory its parent is not new any more: a later failure to open
+// it does not take the claim back.
+func TestMeterLinkedLogDirectoryStaysClaimed(t *testing.T) {
+	date := completeDate(t)
+	on := failParent(t, func() string { return filepath.Dir(meterLogDir()) }, syscall.EACCES)
 	m := startMeter()
-	defer m.close()
-	if a := m.reserveWriting("d1", OriginUser); a.verdict != meterNoEntry {
-		t.Fatalf("%v", a.verdict)
+	countWithRow(t, m, date) // makes the log directory
+	m.stop()
+	if r := ownRun(t, date, m.run); !r.Logged {
+		t.Fatalf("precondition: %+v", r)
+	}
+	on.Store(true)
+	m.close()
+	if r := ownRun(t, date, m.run); !r.Ended || !r.Logged {
+		t.Fatalf("the claim was taken back: %+v", r)
 	}
 }
 

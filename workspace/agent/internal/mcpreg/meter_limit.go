@@ -387,12 +387,14 @@ func madeFrom(dir, before string) string {
 // that is higher. Syncing a file and its directory does not keep a directory just made: on some
 // file systems a host reset loses it, contents included, until its parent is synced.
 //
-// madeTop is what existed when dir was made ("" when nothing was): each directory from dir's parent
-// up to it holds a new entry, and every failure there is returned. One that cannot be opened or
-// synced at all reads as a file system that cannot sync a directory (dirSyncUnsupported), so only
-// a limited reservation is refused for it. The others hold entries that were there before, synced
-// for what an earlier run or another writer of usage/ may have left: there such a directory is
-// passed over, so that nothing is refused that was not before.
+// madeTop is what existed when dir was made ("" when nothing was, or once synced): each directory
+// from dir's parent up to it holds a new entry, and a failure there is returned. One the Agent may
+// not open reads as a file system that cannot sync a directory (dirSyncUnsupported), so only a
+// limited reservation is refused for it, as for one that cannot.
+//
+// The directories above hold entries that were there before. Their sync only covers what an earlier
+// run or another writer of usage/ may have left, so it is best-effort: a failure there refuses
+// nothing that was not refused before.
 func syncParents(dir, madeTop string) error {
 	top := paths.AgentDataDir()
 	if madeTop != "" && len(madeTop) < len(top) {
@@ -400,14 +402,11 @@ func syncParents(dir, madeTop string) error {
 	}
 	made := madeTop != ""
 	for p := filepath.Dir(dir); ; p = filepath.Dir(p) {
-		if err := meterDirSync(p); err != nil {
-			cannot := errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP)
-			switch {
-			case !cannot:
-				return err
-			case made:
+		if err := meterDirSync(p); err != nil && made {
+			if errors.Is(err, os.ErrPermission) {
 				return fmt.Errorf("%w: %v", syscall.ENOTSUP, err)
 			}
+			return err
 		}
 		if p == madeTop {
 			made = false
