@@ -82,6 +82,40 @@ func TestPromptSeenSince(t *testing.T) {
 	// Without a mark for this chat the older row would pass for the prompt.
 	check("no mark", "", "reply OK", false, false)
 	check("another chat's mark", "11111111-1111-4111-8111-111111111199/0", "reply OK", false, false)
+	check("a negative count", chat+"/-1", "reply OK", false, false)
+	check("an empty prompt", fresh, " ", false, false)
+
+	// A transcript that cannot be read gives no mark and judges nothing.
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := PromptMark(m); ok {
+		t.Errorf("an unreadable transcript has mark %q", got)
+	}
+	check("unreadable", fresh, "reply OK", false, false)
+	// Nor does one whose open fails for another reason than that it is not there yet.
+	chatDir := filepath.Dir(p)
+	if err := os.RemoveAll(chatDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(chatDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := PromptMark(m); ok {
+		t.Errorf("an unopenable transcript has mark %q", got)
+	}
+	check("unopenable", fresh, "reply OK", false, false)
+
+	noChat := session.Meta{Name: "cu-nochat", Dir: t.TempDir(), Kind: session.KindCursor}
+	if got, ok := PromptMark(noChat); ok {
+		t.Errorf("a slot with no chat id has mark %q", got)
+	}
+	if seen, known := PromptSeenSince(noChat, time.Now(), "/0", "reply OK"); seen || known {
+		t.Errorf("no chat id: seen=%v known=%v", seen, known)
+	}
 
 	managed := m
 	managed.Driver = session.DriverManaged

@@ -29,7 +29,7 @@ func PromptMark(m session.Meta) (string, bool) {
 		return "", false
 	}
 	rows := 0
-	if !eachUserRow(transcriptPath(m.Dir, chatID), func(int, []byte) bool { rows++; return false }) {
+	if !eachUserRow(transcriptPath(m.Dir, chatID), func(int, line) bool { rows++; return false }) {
 		return "", false
 	}
 	return chatID + "/" + strconv.Itoa(rows), true
@@ -53,11 +53,11 @@ func PromptSeenSince(m session.Meta, _ time.Time, mark, prompt string) (seen, kn
 	chatID := ChatID(m)
 	markedChat, count, _ := strings.Cut(mark, "/")
 	before, err := strconv.Atoi(count)
-	if chatID == "" || markedChat != chatID || err != nil {
+	if chatID == "" || markedChat != chatID || err != nil || before < 0 {
 		return false, false
 	}
-	read := eachUserRow(transcriptPath(m.Dir, chatID), func(i int, line []byte) bool {
-		seen = i >= before && agents.ComparableTypedText(userQuery(line)) == want
+	read := eachUserRow(transcriptPath(m.Dir, chatID), func(i int, row line) bool {
+		seen = i >= before && agents.ComparableTypedText(userQuery(row)) == want
 		return seen
 	})
 	return seen, seen || read
@@ -66,7 +66,7 @@ func PromptSeenSince(m session.Meta, _ time.Time, mark, prompt string) (seen, kn
 // eachUserRow calls fn with each user row of the transcript and its index among them, until fn
 // returns true. It reports whether the file was read that far; a file not written yet holds no
 // row. The whole file is read, because the index has to count from its start.
-func eachUserRow(path string, fn func(i int, line []byte) bool) bool {
+func eachUserRow(path string, fn func(i int, row line) bool) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return os.IsNotExist(err)
@@ -74,10 +74,11 @@ func eachUserRow(path string, fn func(i int, line []byte) bool) bool {
 	defer f.Close()
 	br := bufio.NewReader(f)
 	for i := 0; ; {
-		line, err := br.ReadBytes('\n')
+		data, err := br.ReadBytes('\n')
+		var row line
 		// The cheap filter spares the decode of the assistant rows.
-		if bytes.Contains(line, []byte(`"user"`)) && isUserRow(line) {
-			if fn(i, line) {
+		if bytes.Contains(data, []byte(`"user"`)) && json.Unmarshal(data, &row) == nil && row.Role == "user" {
+			if fn(i, row) {
 				return true
 			}
 			i++
@@ -91,13 +92,9 @@ func eachUserRow(path string, fn func(i int, line []byte) bool) bool {
 // userQuery is the text typed for a user row. The wrapper is cut from the first opening tag to the
 // last closing one, so a prompt that itself holds the tags stays whole (cleanUserText, for the
 // mirror, stops at the first closing tag).
-func userQuery(row []byte) string {
-	var ln line
-	if json.Unmarshal(row, &ln) != nil {
-		return ""
-	}
+func userQuery(row line) string {
 	var b strings.Builder
-	for _, c := range ln.Message.Content {
+	for _, c := range row.Message.Content {
 		if c.Type == "text" {
 			b.WriteString(c.Text)
 		}

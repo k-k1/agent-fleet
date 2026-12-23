@@ -100,17 +100,17 @@ func TestAgyAndCursorInitialPromptIsReadFromTheTranscript(t *testing.T) {
 	for _, k := range []struct {
 		kind, frame, ends, sids string
 		path                    []string
-		line                    func() string
+		line                    func(at time.Time) string
 	}{
 		{kind: session.KindAgy, frame: "agy-idle.txt", ends: "? for shortcuts", sids: "agy-sid",
 			path: []string{".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript_full.jsonl"},
-			line: func() string {
-				return `{"step_index":STEP,"type":"USER_INPUT","created_at":"` + time.Now().UTC().Format(time.RFC3339) +
+			line: func(at time.Time) string {
+				return `{"step_index":STEP,"type":"USER_INPUT","created_at":"` + at.UTC().Format(time.RFC3339) +
 					`","content":"<USER_REQUEST>\nreply OK\n</USER_REQUEST>"}` + "\n"
 			}},
 		{kind: session.KindCursor, frame: "cursor-idle.txt", ends: "Add a follow-up", sids: "cursor-sid",
 			path: []string{".cursor", "projects", "proj", "agent-transcripts", id, id + ".jsonl"},
-			line: func() string {
+			line: func(time.Time) string {
 				return `{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\nreply OK\n</user_query>"}]}}` + "\n"
 			}},
 	} {
@@ -141,14 +141,14 @@ func TestAgyAndCursorInitialPromptIsReadFromTheTranscript(t *testing.T) {
 				}
 				store := agents.NewSidStore(k.sids)
 				uuid := session.UUID(m.Dir, m.Name)
-				add := func(step string) {
+				add := func(step string, at time.Time) {
 					f, err := os.OpenFile(transcript, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 					if err != nil {
 						t.Error(err)
 						return
 					}
 					defer f.Close()
-					if _, err := f.WriteString(strings.ReplaceAll(k.line(), "STEP", step)); err != nil {
+					if _, err := f.WriteString(strings.ReplaceAll(k.line(at), "STEP", step)); err != nil {
 						t.Error(err)
 					}
 				}
@@ -156,8 +156,12 @@ func TestAgyAndCursorInitialPromptIsReadFromTheTranscript(t *testing.T) {
 				if tc.resumed || k.kind == session.KindCursor {
 					store.Write(uuid, id)
 				}
+				// The clock stepped back on a resumed conversation: the old line is stamped after the
+				// keys and the new one before them, so only the position can tell them apart.
+				stamped := time.Duration(0)
 				if tc.resumed {
-					add("0")
+					stamped = -time.Hour
+					add("0", time.Now().Add(time.Hour))
 				}
 
 				prev, prevWindow := initialNudgePause, initialSourceWindow
@@ -168,7 +172,7 @@ func TestAgyAndCursorInitialPromptIsReadFromTheTranscript(t *testing.T) {
 						return
 					}
 					store.Write(uuid, id)
-					add("1")
+					add("1", time.Now().Add(stamped))
 				}
 				if got := typeInitialPrompt(p.name, "reply OK"); got != tc.want {
 					t.Fatalf("typeInitialPrompt = %q, want %q", got, tc.want)

@@ -33,12 +33,18 @@ func PromptMark(m session.Meta) (string, bool) {
 		return "", false
 	}
 	last := -1
-	if !eachStep(transcriptPath(conv), func(s promptStep) bool {
-		if s.Index != nil {
+	read, cut := eachStep(transcriptPath(conv), func(line []byte) bool {
+		var s struct {
+			Index *int `json:"step_index"`
+		}
+		if json.Unmarshal(line, &s) == nil && s.Index != nil {
 			last = max(last, *s.Index)
 		}
 		return false
-	}) {
+	})
+	// The newest step is in the tail, so a cut read marks as well as a whole one, unless no step
+	// was in it at all.
+	if !read || cut && last < 0 {
 		return "", false
 	}
 	return conv + "/" + strconv.Itoa(last), true
@@ -74,9 +80,13 @@ func PromptSeenSince(m session.Meta, since time.Time, mark, prompt string) (seen
 			after, marked = n, true
 		}
 	}
-	plan := agents.ComparableTypedText("/plan") + want
-	read := eachStep(transcriptPath(conv), func(s promptStep) bool {
-		if s.Type != "USER_INPUT" {
+	read, cut := eachStep(transcriptPath(conv), func(line []byte) bool {
+		// The cheap filter spares the decode of everything a turn writes: this runs on every poll.
+		if !bytes.Contains(line, []byte(`"USER_INPUT"`)) {
+			return false
+		}
+		var s promptStep
+		if json.Unmarshal(line, &s) != nil || s.Type != "USER_INPUT" {
 			return false
 		}
 		if marked {
@@ -89,11 +99,14 @@ func PromptSeenSince(m session.Meta, since time.Time, mark, prompt string) (seen
 				return false
 			}
 		}
-		got := agents.ComparableTypedText(userRequest(s.Content))
-		seen = got == want || got == plan
+		typed := strings.TrimSpace(userRequest(s.Content))
+		seen = agents.ComparableTypedText(typed) == want
+		if rest, plan := strings.CutPrefix(typed, "/plan "); plan && !seen {
+			seen = agents.ComparableTypedText(rest) == want
+		}
 		return seen
 	})
-	return seen, seen || read
+	return seen, seen || read && !cut
 }
 
 // promptStep is what the initial prompt's reads take from a transcript row.
@@ -104,32 +117,32 @@ type promptStep struct {
 	Content   string `json:"content"`
 }
 
-// eachStep calls fn with each row of the transcript's last promptSeenWindow bytes until fn returns
-// true. It reports whether the rows were read from the file's start to its end, or fn stopped it.
-func eachStep(path string, fn func(promptStep) bool) bool {
+// eachStep calls fn with each line of the transcript's last promptSeenWindow bytes until fn returns
+// true. read reports that the lines were read to the end of the file, or that fn stopped there;
+// cut that the file is longer than the window, so its start was not read.
+func eachStep(path string, fn func(line []byte) bool) (read, cut bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer f.Close()
-	cut := false
 	if fi, err := f.Stat(); err == nil && fi.Size() > promptSeenWindow {
 		if _, err := f.Seek(fi.Size()-promptSeenWindow, io.SeekStart); err != nil {
-			return false
+			return false, false
 		}
 		cut = true
 	}
 	// Read forward, a line at a time: a tool output the turn wrote can be larger than any fixed
-	// line buffer, and the rows after it still count.
+	// line buffer, and the rows after it still count. The partial line a cut read starts in does
+	// not decode.
 	br := bufio.NewReader(f)
 	for {
 		line, err := br.ReadBytes('\n')
-		var s promptStep
-		if json.Unmarshal(bytes.TrimRight(line, "\n"), &s) == nil && fn(s) {
-			return true
+		if fn(line) {
+			return true, cut
 		}
 		if err != nil {
-			return err == io.EOF && !cut
+			return err == io.EOF, cut
 		}
 	}
 }
