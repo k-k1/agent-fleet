@@ -33,6 +33,13 @@ export interface McpElicitInput {
   fields: McpElicitField[];
 }
 
+/** A file that goes with a post; `path` opens it in the file view. */
+export interface McpHeldFile {
+  name: string;
+  path: string;
+  size: number;
+}
+
 /** A Microsoft Teams post the Agent holds: the names are Microsoft's. */
 export interface McpHeldPost {
   teamId: string;
@@ -53,7 +60,7 @@ export interface McpHeldPost {
   /** What is sent: the text's Markdown as HTML. An older Agent sends the text itself. */
   html?: string;
   /** Files of the workspace that go with the post. */
-  files?: { name: string; path: string; size: number }[];
+  files?: McpHeldFile[];
 }
 
 /** One held call. `session` is a label for where to show it, "" when the relay could not tell. */
