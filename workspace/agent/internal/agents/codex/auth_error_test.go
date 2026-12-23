@@ -108,10 +108,14 @@ func TestRolloutTaskCompleteErrorRendersAsErrorTurn(t *testing.T) {
 // that started is shown by its own task_complete record.
 func TestWithLastErrorOnlyForRejectedStarts(t *testing.T) {
 	turns := []transcript.Turn{{Role: "user", Idx: 4, Text: "again"}}
-	rejected := codexError{label: "usageLimitExceeded", message: "You've hit your usage limit."}
+	at := time.Date(2026, 11, 28, 12, 0, 0, 300_000_000, time.UTC)
+	rejected := codexError{label: "usageLimitExceeded", message: "You've hit your usage limit.", at: at}
 	got := withLastError(turns, &rejected)
 	if len(got) != 2 || got[1].Parts[0].Kind != "error" || got[1].Idx != 5 {
 		t.Fatalf("turn/start rejection: turns = %+v, want a trailing error turn at Idx 5", got)
+	}
+	if got[1].TS != "2026-11-28T12:00:00.3Z" {
+		t.Fatalf("TS = %q, want the time of the refusal", got[1].TS)
 	}
 	started := codexError{label: "unauthorized", message: revokedLoginMsg, turnID: "t2"}
 	if got := withLastError(turns, &started); len(got) != 1 {

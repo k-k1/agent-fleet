@@ -829,6 +829,17 @@ func TestTurnStartRejectionSurfacesReason(t *testing.T) {
 	if ce := h.turnError(); ce == nil || ce.message != "usage limit exceeded" {
 		t.Fatalf("h.turnError() = %+v, want the rejected call's message", ce)
 	}
+	// The Control Plane takes an error stamped after the run's turn end for a later turn's
+	// (memoafter.PinnedAnswer), so the run's own refusal must be stamped before its end.
+	turns := withLastError(nil, h.turnError())
+	refused, err := time.Parse(time.RFC3339Nano, turns[0].TS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endAt, _ := status.LatestTurnEnd(h.slotSid)
+	if end, err := time.Parse(time.RFC3339Nano, endAt); err != nil || refused.After(end) {
+		t.Fatalf("refused at %q, turn end %q (%v): want the refusal first", turns[0].TS, endAt, err)
+	}
 }
 
 // TestManagedEnrichAppendsErrorTurn pins the mirror-visibility half of the fix:
