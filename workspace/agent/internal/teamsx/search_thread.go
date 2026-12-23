@@ -39,16 +39,22 @@ type channelThreads struct {
 	replies map[string]graphMessage
 	// long are the threads whose replies are not all in replies.
 	long []string
-	// quiet is the latest activity on the last page read: every thread active after it is read.
+	// quiet is the latest activity on the last page read: every thread active after it is read. Zero
+	// when that page does not tell.
 	quiet time.Time
 	err   error
 }
 
-type threadItem struct {
+type threadMessage struct {
 	graphMessage
-	Modified string         `json:"lastModifiedDateTime"`
-	Replies  []graphMessage `json:"replies"`
-	More     string         `json:"replies@odata.nextLink"`
+	// Modified also moves with an edit, a deletion and a reaction, which count for Graph's order.
+	Modified string `json:"lastModifiedDateTime"`
+}
+
+type threadItem struct {
+	threadMessage
+	Replies []threadMessage `json:"replies"`
+	More    string          `json:"replies@odata.nextLink"`
 }
 
 // reply finds the reply ref names, sent at the time given.
@@ -93,14 +99,19 @@ func (f *threadFinder) read(ctx context.Context, c *channelThreads) {
 		return
 	}
 	var latest time.Time
+	told := true
 	for _, t := range p.Value {
 		active := []string{t.Created, t.Modified}
 		for _, r := range t.Replies {
-			c.replies[r.ID] = r
-			active = append(active, r.Created)
+			c.replies[r.ID] = r.graphMessage
+			active = append(active, r.Created, r.Modified)
 		}
-		if t.More != "" && messageRE.MatchString(t.ID) {
-			c.long = append(c.long, t.ID)
+		if t.More != "" {
+			// What moved this thread up may be a reply that is not here.
+			told = false
+			if messageRE.MatchString(t.ID) {
+				c.long = append(c.long, t.ID)
+			}
 		}
 		for _, s := range active {
 			if at, err := time.Parse(time.RFC3339, s); err == nil && at.After(latest) {
@@ -108,8 +119,8 @@ func (f *threadFinder) read(ctx context.Context, c *channelThreads) {
 			}
 		}
 	}
-	if !latest.IsZero() {
-		c.quiet = latest
+	if c.quiet = latest; !told {
+		c.quiet = time.Time{}
 	}
 	if p.Next == c.next || p.Next != "" && !onGraph(p.Next) {
 		p.Next = ""

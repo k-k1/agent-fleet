@@ -158,6 +158,42 @@ func TestAMentionInAReplyIsReadFromItsThread(t *testing.T) {
 	}
 }
 
+// A page whose threads look old, but for an edit or for replies that are not included, says nothing
+// about what follows it.
+func TestAThreadThatOnlyLooksQuietDoesNotEndTheSearch(t *testing.T) {
+	edited := msg("801", 2, "800", "x")
+	edited["lastModifiedDateTime"] = "2026-01-01T09:00:00Z"
+	for name, first := range map[string]map[string]any{
+		"an edited reply":      {"replies": []any{edited}},
+		"replies not included": {"replies": []any{msg("801", 2, "800", "x")}, "replies@odata.nextLink": "more"},
+	} {
+		f := newSearcher(t)
+		root := msg("800", 1, "", "root")
+		for k, v := range first {
+			root[k] = v
+		}
+		second := msg("900", 1, "", "root")
+		second["replies"] = []any{msg("901", 400, "900", "found")}
+		f.routes[testMessages] = func(w http.ResponseWriter, r *http.Request) {
+			p := map[string]any{"value": []any{second}}
+			if !r.URL.Query().Has("$skiptoken") {
+				p = map[string]any{"value": []any{root}, "@odata.nextLink": f.url + strings.Replace(testMessages, ":", "%3a", 1) + "?$skiptoken=1"}
+			}
+			_ = json.NewEncoder(w).Encode(p)
+		}
+		var bodies []string
+		searchFor(t, f, &bodies, []any{hit("901", map[string]any{"createdDateTime": "2026-01-01T06:40:03Z",
+			"channelIdentity": map[string]any{"teamId": testTeam, "channelId": testChannel}})})
+		v, err := searchMentions(t.Context(), mustGraph(t), url.Values{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := v.(mentionsOut); len(out.Messages) != 1 || out.Messages[0].Text != "found" {
+			t.Errorf("%s: %+v", name, out)
+		}
+	}
+}
+
 func TestMentionsStopAtTheLimit(t *testing.T) {
 	f := newSearcher(t)
 	in := map[string]any{"channelIdentity": map[string]any{"teamId": testTeam, "channelId": testChannel}}
