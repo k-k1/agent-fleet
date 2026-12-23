@@ -63,6 +63,8 @@ export function useLongPressMenu(): LongPressMenu {
       // what stops that tap from reopening the menu 500 ms later; see createLongPress.
       onPointerDown: (e) => press.pointerDown(e.pointerType),
       onTouchStart: (e) => {
+        // A timer left by the previous press would clear the flag this one is about to set.
+        dropSwallowTimer();
         swallow.current = false;
         const t = e.touches[0];
         if (!t || e.touches.length > 1) {

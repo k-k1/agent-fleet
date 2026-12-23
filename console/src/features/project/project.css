@@ -403,13 +403,18 @@
   margin-left: auto;
 }
 /* As on a repository row: the button shows on hover / focus or while the quick menu is open.
-   It takes no width while hidden instead of overlaying the right edge, because a long name
-   pushes the shell count chip there and an overlay would cover it. Touch always shows it. */
+   It takes no width while hidden instead of overlaying the right edge. A row with a shell count
+   chip keeps the width reserved: a long name puts the chip where the button would appear, and
+   the chip must not move under the pointer. Touch always shows it. */
 @media (hover: hover) {
   .space-group-launch {
     width: 0;
     overflow: hidden;
     opacity: 0;
+    pointer-events: none;
+  }
+  .space-group-row:has(.term-chip) .space-group-launch {
+    width: auto;
   }
   .space-group-row:hover .space-group-launch,
   .space-group-row:focus-within .space-group-launch,
@@ -417,6 +422,7 @@
     width: auto;
     overflow: visible;
     opacity: 1;
+    pointer-events: auto;
   }
 }
 /* The long press opens the row menu: keep iOS from selecting text or showing its callout. */

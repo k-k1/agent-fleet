@@ -71,6 +71,20 @@ describe("useLongPressMenu lifetime", () => {
     expect(clickSwallowed()).toBe(false);
   });
 
+  it("a press right after a cancelled one keeps its own swallow", async () => {
+    await act(async () => root.render(<Rows />));
+    const a = () => host.querySelector("#a")!;
+    await act(async () => {
+      press(a());
+      vi.advanceTimersByTime(600);
+      touch(a(), "touchcancel");
+      vi.advanceTimersByTime(50);
+      press(a());
+      vi.advanceTimersByTime(900); // fired, and past the first press's expiry
+    });
+    expect(touch(a(), "touchend").defaultPrevented).toBe(true);
+  });
+
   it("an unmount during the hold cancels it", async () => {
     await act(async () => root.render(<Rows />));
     await act(async () => press(host.querySelector("#a")!));
