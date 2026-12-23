@@ -30,6 +30,13 @@ import (
 // The optional parenthetical is the "(edited by user)" of a plan the user changed before approving.
 var planBodyMarker = regexp.MustCompile(`(?im)^[ \t]*#{1,6}[ \t]*(approved plan|承認されたプラン)([ \t]*[(（][^)）\n]*[)）])?[ \t]*[:：]`)
 
+// planWasEdited reports whether the plan body in an approval result is one the user changed before
+// approving: its header carries the parenthetical.
+func planWasEdited(s string) bool {
+	m := planBodyMarker.FindStringSubmatch(s)
+	return m != nil && m[2] != ""
+}
+
 // planAnswerHead drops the approved plan that claude appends to an ExitPlanMode
 // tool_result:
 //

@@ -326,3 +326,38 @@ func TestPlanFromToolUseResultCountsResultsWithoutAnID(t *testing.T) {
 		}
 	}
 }
+
+// A plan edited in the dialog travels with its verdict, but only for a call recorded without a
+// plan: that card may hold the hook's unedited text, while a call with its own plan keeps it.
+func TestInteractionAnswersCarryAnEditedPlanOfABodilessCall(t *testing.T) {
+	edited := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p1","content":"User has approved your plan.\n\n## Approved Plan (edited by user):\n# Edited\n- two"}]}}`
+	got := CollectInteractionAnswers([][]byte{[]byte(planResultCall), []byte(edited)})["p1"]
+	if got.Text != "User has approved your plan." || got.EditedPlan != "# Edited\n- two" {
+		t.Errorf("answer = %+v", got)
+	}
+
+	// The structured body wins over the header's copy, as it does for the block itself.
+	structured := strings.TrimSuffix(edited, "}") + `,"toolUseResult":{"plan":"# Structured"}}`
+	lines := [][]byte{[]byte(planResultCall), []byte(structured)}
+	if got := CollectInteractionAnswers(lines)["p1"].EditedPlan; got != "# Structured" {
+		t.Errorf("edited plan = %q", got)
+	}
+	if p := planPartOf(t, CollectAllTurns(lines)); p.Plan != "# Structured" {
+		t.Errorf("block plan = %q", p.Plan)
+	}
+
+	withInput := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p1","name":"ExitPlanMode","input":{"plan":"# From input"}}]}}`
+	if got := CollectInteractionAnswers([][]byte{[]byte(withInput), []byte(edited)})["p1"].EditedPlan; got != "" {
+		t.Errorf("a call with its own plan got %q", got)
+	}
+}
+
+// A result with no text still closed the dialog: the call is listed, so its history card is not
+// taken for the pending one.
+func TestInteractionAnswersListAPlanResultWithoutText(t *testing.T) {
+	noText := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p1","content":""}]},"toolUseResult":{"plan":"# Plan"}}`
+	got, ok := CollectInteractionAnswers([][]byte{[]byte(planResultCall), []byte(noText)})["p1"]
+	if !ok || got != (InteractionAnswer{}) {
+		t.Errorf("answer = %+v, listed = %v", got, ok)
+	}
+}

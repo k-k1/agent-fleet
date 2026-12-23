@@ -1149,6 +1149,7 @@ export function PlanBlock({
   reviewAuto,
   onSendComments,
   sendDisabled,
+  sendRejects,
   sending,
   previewLinks,
 }: {
@@ -1173,6 +1174,8 @@ export function PlanBlock({
   /** The "review automatically, up to N rounds" control (#2810), shown beside "Review again". */
   reviewAuto?: PlanAutoControl;
   onSendComments?: () => void;
+  /** Sending from this card rejects the dialog that is up, though the card is not the pending one. */
+  sendRejects?: boolean;
   /** Why sending is blocked ("" or absent = allowed); blocks the button on a stopped session. */
   sendDisabled?: string;
   sending?: boolean;
@@ -1262,7 +1265,7 @@ export function PlanBlock({
         {unsent.length > 0 && onSendComments && (
           // While approval is pending this is "reject and send": the text cannot arrive until
           // the dialog is closed, so sending and rejecting are one action. Otherwise it just
-          // sends.
+          // sends. A history card with the pending plan's text takes the same route.
           <button
             type="button"
             className="btn primary mt-plan-send"
@@ -1271,7 +1274,7 @@ export function PlanBlock({
             onClick={onSendComments}
           >
             <Icon name="comment-discussion" />{" "}
-            {pending
+            {pending || sendRejects
               ? tr("plan.send_and_keep_planning", { count: unsent.length })
               : tr("plan.send_comments", { count: unsent.length })}
           </button>

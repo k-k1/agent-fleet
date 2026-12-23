@@ -10,7 +10,7 @@ import { loadMark, onJump, type ScrollMark } from "../scrollMark.ts";
 import { reachTurn, type ReachOutcome } from "../reachTurn.ts";
 import { MIRROR_POLL_FAST, pollDelay } from "../pollCadence.ts";
 import { echoNeedsResync } from "../pendingEcho.ts";
-import { type InteractionAnswerWire, patchAnswers } from "../interactionAnswers.ts";
+import { type InteractionAnswerWire, pageAnswers, patchAnswers } from "../interactionAnswers.ts";
 import { emptyDiscardNotices } from "../stopQueue.ts";
 import type { Turn } from "../transcript/types.ts";
 import { isPendingApproval } from "../transcript/types.ts";
@@ -61,7 +61,7 @@ export function useTranscriptPoll({
     setPendingApproval, setCarried, setRestoredAt, setLogId, rejectedPlansRef, setMode, lastNonPlanMode, setAgentCtx,
     setSuggestedTitle, setTitleActing, setManagedSettingsOpen, setManagedSettings, setPasting, setLightbox,
     setHistIdx, cursorRef, firstLineRef, setHasMore, setLoadingOlder, loadingOlderRef, diagRef, statusRef,
-    bgBusyRef, lastPayloadRef, unchangedRef, lastPollAtRef, aggSigRef, tickRef,
+    bgBusyRef, lastPayloadRef, unchangedRef, lastPollAtRef, aggSigRef, answersRef, tickRef,
   } = st;
 
   // Reset accumulated turns when the session changes (cursor is a line index into
@@ -83,6 +83,7 @@ export function useTranscriptPoll({
     lastPayloadRef.current = ""; // another session's payload must never read as "unchanged"
     unchangedRef.current = 0;
     aggSigRef.current = ""; // the aggregates belong to the session being left
+    answersRef.current = null;
     setTurns([]);
     setLogId("");
     rejectedPlansRef.current = new Set(); // optimistic reject marks belong to the old session
@@ -208,6 +209,8 @@ export function useTranscriptPoll({
             // hold after the append/reset below.
             const answers =
               d.answers && typeof d.answers === "object" ? (d.answers as Record<string, InteractionAnswerWire>) : null;
+            // Kept for the older pages (pageAnswers). aggSame sends none of it: what is held stays.
+            if (d.aggSame !== true) answersRef.current = answers;
             if (d.reset) {
               setTurns(patchAnswers(Array.isArray(d.messages) ? d.messages : [], answers));
               // Servers now resend a TAIL window on reset and set firstLine/hasMore
@@ -431,7 +434,7 @@ export function useOlderHistory({
   scroll: ReturnType<typeof useMirrorScroll>;
   toast: (msg: string) => void;
 }) {
-  const { turns, setTurns, firstLineRef, hasMore, setHasMore, setLoadingOlder, loadingOlderRef, topSentinelRef, loaded, stateSession } = st;
+  const { turns, setTurns, firstLineRef, hasMore, setHasMore, setLoadingOlder, loadingOlderRef, topSentinelRef, loaded, stateSession, answersRef } = st;
   const { bodyRef } = scroll;
   // Bumped whenever the transcript this hook serves changes under an async fetch (session switch,
   // unmount): a page, a toast or a jump that started under an older value is dropped, and so is the
@@ -484,7 +487,7 @@ export function useOlderHistory({
       if (d && !d.error && Array.isArray(d.messages)) {
         if (d.messages.length) {
           scroll.capturePrependAnchor(); // keep the viewport steady across the prepend
-          const older: Turn[] = d.messages;
+          const older = patchAnswers<Turn>(d.messages, pageAnswers(d.answers, answersRef.current));
           for (const t of older) if (typeof t.idx === "number" && t.idx < oldestRef.current) oldestRef.current = t.idx;
           setTurns((t) => d.stepIndexed === true ? mergeTurns(older, t) : [...older, ...t]);
         }

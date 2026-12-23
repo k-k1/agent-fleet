@@ -18,7 +18,7 @@ import type { TranscriptCaps } from "../mirror/transcript/capabilities.ts";
 import type { Question, Turn } from "../mirror/transcript/types.ts";
 import { coalesceUserActions, groupTurns, mergeTurns } from "../mirror/transcript/model.ts";
 import { useStableBlockIds } from "../mirror/transcript/blockIdentity.ts";
-import { patchAnswers } from "../mirror/interactionAnswers.ts";
+import { type InteractionAnswerWire, pageAnswers, patchAnswers } from "../mirror/interactionAnswers.ts";
 import { ownerLabel, useSharedSessionsStore } from "./store.ts";
 import { HandoffInboxModal } from "./HandoffInboxModal.tsx";
 import { senderLabel, startHandoffPolling, useHandoffStore } from "./handoffStore.ts";
@@ -158,6 +158,8 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
   const pendingMark = useRef<ScrollMark | null>(null);
   const markTimer = useRef(0);
   const loadingOlderRef = useRef(false);
+  // The newest whole-transcript interaction map a poll applied, for the pages loaded after it.
+  const heldAnswers = useRef<Record<string, InteractionAnswerWire> | null>(null);
   // Set while prepending older history, to keep the reader's position put (below).
   const anchor = useRef<number | null>(null);
 
@@ -194,6 +196,7 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     setPendingText("");
     setPendingPlan(null);
     lastPayload.current = ""; // another session's payload must never read as "unchanged"
+    heldAnswers.current = null;
     unchanged.current = 0;
     cursor.current = entry?.cursor ?? 0;
     firstLine.current = entry?.firstLine ?? 0;
@@ -253,7 +256,8 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
         // turn we hold stays unanswered, so answers are patched in afterwards from a whole-
         // transcript map keyed by qid (patchAnswers, as in the mirror). This runs even on a poll
         // that brought no new turn at all — that is exactly the case it exists for.
-        const answers = d.answers && typeof d.answers === "object" ? (d.answers as Record<string, { text: string; declined?: boolean }>) : null;
+        const answers = d.answers && typeof d.answers === "object" ? (d.answers as Record<string, InteractionAnswerWire>) : null;
+        heldAnswers.current = answers;
         if (d.reset) setTurns(patchAnswers(incoming, answers));
         else setTurns((old) => patchAnswers(incoming.length ? mergeTurns(old, incoming) : old, answers));
       }
@@ -348,7 +352,7 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     const keep = el.scrollHeight - el.scrollTop; // distance from the bottom, held across the prepend
     const d = await api(`${path}/messages?before=${firstLine.current}&limit=${WINDOW}`).catch(() => null);
     if (d && !d.error) {
-      const incoming: SharedTurn[] = Array.isArray(d.messages) ? d.messages : [];
+      const incoming = patchAnswers<SharedTurn>(Array.isArray(d.messages) ? d.messages : [], pageAnswers(d.answers, heldAnswers.current));
       if (typeof d.firstLine === "number") firstLine.current = d.firstLine;
       setHasMore(!!d.hasMore);
       if (incoming.length) {

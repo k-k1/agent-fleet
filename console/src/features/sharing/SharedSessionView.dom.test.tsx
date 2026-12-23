@@ -129,6 +129,36 @@ it("updates a backfilled Antigravity error inside the shared history window", as
   }
 });
 
+it("puts a verdict an earlier poll applied on the card of a page loaded after it (#6871)", async () => {
+  vi.useFakeTimers();
+  const messagesPath = "api/shared-sessions/catalog-plan/messages";
+  const answers = { p1: { text: "User has approved your plan.", editedPlan: "# Edited plan" } };
+  api.mockImplementation(async (path: string) => {
+    if (path.startsWith(messagesPath + "?since=0")) {
+      return { cursor: 900, firstLine: 500, hasMore: true, messages: [{ role: "assistant", idx: 800, text: "Still working." }] };
+    }
+    // The Agent served the page before the result was written: the card is open and so is its map.
+    if (path.startsWith(messagesPath + "?before=")) {
+      return { firstLine: 100, hasMore: false, messages: [{ role: "assistant", idx: 100, parts: [{ kind: "plan", qid: "p1", plan: "# Presented plan" }] }] };
+    }
+    if (path.startsWith(messagesPath)) return { cursor: 900, messages: [], answers };
+    return { sessions: [] };
+  });
+  try {
+    const el = await render("catalog-plan");
+    // Two polls of the same payload: the second is skipped as unchanged, so nothing sends it again.
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_POLL_REST));
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_POLL_REST));
+    await act(async () => el.querySelector<HTMLButtonElement>(".mirror-loadmore-btn")!.click());
+    expect(el.querySelector(".mt-plan-badge")?.textContent).toBeTruthy();
+    expect(el.querySelector(".mt-plan-title")?.textContent).toBe("Edited plan");
+  } finally {
+    act(() => root?.unmount());
+    root = null;
+    vi.useRealTimers();
+  }
+});
+
 describe("SharedSessionView handoff poll guards (#4786)", () => {
   it("drops a proposal read for the previous session after a pane swaps sessions in place", async () => {
     let resolveOld!: (v: unknown) => void;

@@ -32,7 +32,8 @@ function Harness({ session, loaded = true, first = 1000 }: { session: string; lo
   const loadingOlderRef = useRef(false);
   const topSentinelRef = useRef(null);
   const bodyRef = useRef(null);
-  const st = { turns, setTurns, firstLineRef, hasMore, setHasMore, setLoadingOlder, loadingOlderRef, topSentinelRef, loaded, stateSession: session };
+  const answersRef = useRef(null);
+  const st = { turns, setTurns, firstLineRef, hasMore, setHasMore, setLoadingOlder, loadingOlderRef, topSentinelRef, loaded, stateSession: session, answersRef };
   const scroll = {
     bodyRef,
     inputSeqRef: inputSeq,

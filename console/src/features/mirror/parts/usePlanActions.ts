@@ -11,6 +11,7 @@ import { handoffLaunchTarget, targetDir } from "../handoffLaunch.ts";
 import { openSpaceLaunch, settleSpace } from "../spaceLaunch.ts";
 import { discardCarriedAfterReview } from "../carriedPlanReview.ts";
 import { deliverPlanComments, planKey } from "../planComments.ts";
+import { sendRejects } from "../planDecision.ts";
 import {
   AUTO_REVIEW_DEFAULT_ROUNDS, liveReviewer, rememberReviewer, reviewerLabel, runRereview, setReviewAuto, useHasRememberedReviewer, useReviewAuto, useReviewer,
 } from "../reviewAgain.ts";
@@ -406,7 +407,7 @@ export function usePlanActions({
       return;
     }
     if (wsDown()) return;
-    const isPending = !!pendingPlan && pendingPlan.trim() === plan.trim();
+    const isPending = sendRejects(pendingPlan, plan);
     if (isPending) {
       // The route that carries a rejection: block the send button and clear the badge and
       // awaiting-reply state up front. (sendPrompt manages `sending` itself, so the
