@@ -6,6 +6,8 @@ package sessionx
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -22,6 +25,16 @@ func agyRefusalFrame(countdown string) string {
 		countdown = " Resets in " + countdown + "."
 	}
 	return strings.Replace(agyQuotaFrame, " Resets in 1h39m46s.", countdown, 1)
+}
+
+// agyNoPane is a tmux in which the session is gone.
+func agyNoPane(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 type newerRefusalFixture struct {
@@ -57,15 +70,14 @@ func newNewerRefusalFixture(t *testing.T) *newerRefusalFixture {
 	return f
 }
 
-// sweep is the recover step the sweep takes for a live session at its limit.
+// sweep is the session's step of one sweep, which must find it at its limit.
 func (f *newerRefusalFixture) sweep(t *testing.T, now time.Time) {
 	t.Helper()
 	kind, at := atUsageLimit(f.m)
 	if !at || kind != agents.LimitWindow {
 		t.Fatalf("control: the session does not read as at its limit (%q %v)", kind, at)
 	}
-	st, _ := RateLimitStates.Read(f.m.Name)
-	rateLimitRecover(f.m, st, now, false, kind)
+	rateLimitTickSession(f.m, now)
 }
 
 func (f *newerRefusalFixture) refuseAgain(t *testing.T, countdown string) {
@@ -185,22 +197,6 @@ func TestRateLimitNewerRefusalKeepsTheBooking(t *testing.T) {
 	}
 }
 
-// A cancellation that could not be recorded is settled before the booking moves again: replacing it
-// first would forget the row it names.
-func TestRateLimitNewerRefusalWaitsForAnUnsettledReplacement(t *testing.T) {
-	f := newNewerRefusalFixture(t)
-	st := f.first
-	st.MovedFrom = "sch_0"
-	if err := RateLimitStates.Write(f.m.Name, st); err != nil {
-		t.Fatal(err)
-	}
-	f.refuseAgain(t, "90h")
-	f.sweep(t, time.Now())
-	if st := stateOf(t, f.m.Name); st.MovedFrom != "sch_0" || f.scheduled != 1 {
-		t.Fatalf("bookings=%d episode %+v, want MovedFrom kept and nothing booked", f.scheduled, st)
-	}
-}
-
 // limitCP stands in for the Control Plane's rows: a request within five minutes of a live row is a
 // resend and gets that row, as POST /internal/schedules/limit-resume answers.
 type limitCP struct {
@@ -211,7 +207,9 @@ type limitCP struct {
 	after func() error
 	// onOutcome runs on every state read, before it is answered.
 	onOutcome func(id string)
-	dropErr   error
+	// answer, when set and ok, is given instead of the row's state.
+	answer  func(id string) (o bookingOutcome, ok bool)
+	dropErr error
 }
 
 func useLimitCP(t *testing.T, f *newerRefusalFixture) *limitCP {
@@ -247,6 +245,11 @@ func useLimitCP(t *testing.T, f *newerRefusalFixture) *limitCP {
 	readRateLimitOutcome = func(id string, _ time.Duration) bookingOutcome {
 		if cp.onOutcome != nil {
 			cp.onOutcome(id)
+		}
+		if cp.answer != nil {
+			if o, ok := cp.answer(id); ok {
+				return o
+			}
 		}
 		switch _, ok := cp.rows[id]; {
 		case !ok:
@@ -412,5 +415,179 @@ func TestRateLimitReplacedBookingInFlightIsRefused(t *testing.T) {
 	}
 	if !refused("sch_9") {
 		t.Error("a replaced booking whose cancellation is not recorded yet was let through")
+	}
+}
+
+// The answer to the new booking was lost, and the session is not at the newer limit any more when the
+// next sweep comes, or the reset is so near that it could not be booked afresh: the row is still
+// found, so that what follows cancels or keeps the one booking there is.
+func TestRateLimitUnrecordedBookingIsSettledFirst(t *testing.T) {
+	lose := func(t *testing.T, countdown string) (*newerRefusalFixture, *limitCP) {
+		f := newNewerRefusalFixture(t)
+		cp := useLimitCP(t, f)
+		cp.after = func() error { return errors.New("no answer") }
+		f.refuseAgain(t, countdown)
+		f.sweep(t, time.Now())
+		cp.after = nil
+		if st := stateOf(t, f.m.Name); st.Rebook == nil || !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) {
+			t.Fatalf("control: rows %v episode %+v", cp.ids(), st)
+		}
+		return f, cp
+	}
+	for _, alive := range []bool{true, false} {
+		t.Run("the work was finished, alive="+strconv.FormatBool(alive), func(t *testing.T) {
+			f, cp := lose(t, "90h")
+			f.add([][2]int{{4, 14}, {5, 15}}, 5)
+			agyFakePane(t, agyIdleFrame)
+			if !alive {
+				agyNoPane(t)
+			}
+			if SessionAlive(f.m) != alive {
+				t.Fatalf("control: SessionAlive = %v", !alive)
+			}
+			rateLimitTickSession(f.m, time.Now().Add(time.Minute))
+			if _, has := RateLimitStates.Read(f.m.Name); has || len(cp.rows) != 0 {
+				t.Errorf("rows %v, episode kept %v; want neither booking left", cp.ids(), has)
+			}
+		})
+	}
+	t.Run("the CP stays out of reach", func(t *testing.T) {
+		f, cp := lose(t, "90h")
+		f.add([][2]int{{4, 14}, {5, 15}}, 5)
+		agyFakePane(t, agyIdleFrame)
+		cp.after = func() error { return errors.New("no answer") }
+		rateLimitTickSession(f.m, time.Now())
+		if st := stateOf(t, f.m.Name); st.Rebook == nil || st.ScheduleID != "sch_1" {
+			t.Errorf("episode %+v, want the unrecorded booking still on file", st)
+		}
+	})
+	t.Run("due within the lead", func(t *testing.T) {
+		f, cp := lose(t, "30s")
+		f.sweep(t, time.Now().Add(time.Minute))
+		if st := stateOf(t, f.m.Name); st.ScheduleID != "sch_2" || !slices.Equal(cp.ids(), []string{"sch_2"}) {
+			t.Errorf("rows %v episode %+v, want the row that was made", cp.ids(), st)
+		}
+	})
+	t.Run("already due", func(t *testing.T) {
+		f, cp := lose(t, "30s")
+		delete(cp.rows, "sch_2") // it has fired
+		f.sweep(t, time.Now().Add(rateLimitResumeLead+time.Second))
+		if st := stateOf(t, f.m.Name); st.Rebook != nil || !slices.Equal(cp.ids(), []string{st.ScheduleID}) {
+			t.Errorf("rows %v episode %+v, want the newer refusal weighed afresh", cp.ids(), st)
+		}
+	})
+}
+
+// A definite refusal by the CP made no row: nothing is left to find, and the older booking stays.
+func TestRateLimitNewerRefusalRefusedByTheCP(t *testing.T) {
+	f := newNewerRefusalFixture(t)
+	f.scheduleErr = &mcpx.CPScheduleError{Status: 400, Body: "bad_spec"}
+	f.refuseAgain(t, "90h")
+	f.sweep(t, time.Now())
+	if st := stateOf(t, f.m.Name); st.Rebook != nil || st.ScheduleID != "sch_1" || len(f.deleted) != 0 {
+		t.Fatalf("deleted=%v episode %+v, want the first booking and nothing pending", f.deleted, st)
+	}
+	f.scheduleErr = &mcpx.CPScheduleError{Status: 502, Body: "bad gateway"}
+	f.sweep(t, time.Now())
+	if st := stateOf(t, f.m.Name); st.Rebook == nil {
+		t.Error("a 502 may have made the row, but nothing was kept to find it")
+	}
+}
+
+// Another turn that starts while the refusal is being read leaves it to the next sweep.
+func TestRateLimitNewerRefusalOvertakenByATurn(t *testing.T) {
+	f := newNewerRefusalFixture(t)
+	f.refuseAgain(t, "90h")
+	calls := 0
+	editUsageLimitTraits(t, session.KindAgy, func(tr *agents.UsageLimitTraits) {
+		read := tr.RefusalID
+		tr.RefusalID = func(m session.Meta) (string, bool) {
+			id, ok := read(m)
+			if calls++; calls == 1 { // it completes at once, before the pane is painted again
+				f.add([][2]int{{4, 14}, {5, 15}}, 5)
+			}
+			return id, ok
+		}
+	})
+	f.sweep(t, time.Now())
+	if st := stateOf(t, f.m.Name); calls != 2 || f.scheduled != 1 || st.Refusal != f.first.Refusal {
+		t.Errorf("RefusalID calls=%d bookings=%d episode %+v, want nothing moved", calls, f.scheduled, st)
+	}
+}
+
+// Only an answer that says the row is not paused deletes it: an error page in between keeps it.
+func TestRateLimitReplacedRowIsNotDeletedOnAnUnclearAnswer(t *testing.T) {
+	for _, unclear := range []bookingOutcome{outcomeUnknown, outcomeUnread} {
+		f := newNewerRefusalFixture(t)
+		cp := useLimitCP(t, f)
+		cp.after = func() error {
+			cp.paused["sch_1"] = true
+			cp.answer = func(string) (bookingOutcome, bool) { return unclear, true }
+			return nil
+		}
+		f.refuseAgain(t, "90h")
+		f.sweep(t, time.Now())
+		if _, ok := pendingRateLimitCleanups()["sch_1"]; !ok || !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) {
+			t.Fatalf("%q: rows %v, kept for a retry %v", unclear, cp.ids(), ok)
+		}
+		cp.answer = nil
+		retryRateLimitScheduleCleanups()
+		if _, ok := pendingRateLimitCleanups()["sch_1"]; ok || !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) {
+			t.Errorf("%q: rows %v once it read paused, still pending %v", unclear, cp.ids(), ok)
+		}
+	}
+}
+
+// The refusal of a replaced id counts from the confirmed delete, however long that took.
+func TestRateLimitReplacedIDIsRefusedFromTheDelete(t *testing.T) {
+	f := newNewerRefusalFixture(t)
+	cp := useLimitCP(t, f)
+	cp.dropErr = errors.New("unreachable")
+	f.refuseAgain(t, "90h")
+	f.sweep(t, time.Now())
+	if c := pendingRateLimitCleanups()["sch_1"]; c.Session == "" || c.KeepUntil != "" {
+		t.Fatalf("before the delete: %+v, want no end yet", c)
+	}
+	cp.dropErr = nil
+	retryRateLimitScheduleCleanups()
+	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
+	until, err := time.Parse(time.RFC3339, all["sch_1"].KeepUntil)
+	if err != nil || time.Until(until) < replacedCancelKeep-time.Minute {
+		t.Errorf("after the delete: %+v, want it refused for %s from now", all["sch_1"], replacedCancelKeep)
+	}
+}
+
+// With the ledger unreadable the replaced row is cancelled all the same, and when the CP is out of
+// reach too the episode holds on to it.
+func TestRateLimitReplacedRowWithoutALedger(t *testing.T) {
+	f := newNewerRefusalFixture(t)
+	cp := useLimitCP(t, f)
+	if err := rateLimitCleanups.Write(rateLimitCleanupKey, map[string]rateLimitScheduleCleanup{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rateLimitCleanups.Path(rateLimitCleanupKey), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp.dropErr = errors.New("unreachable")
+	f.refuseAgain(t, "90h")
+	f.sweep(t, time.Now())
+	if st := stateOf(t, f.m.Name); st.ScheduleID != "sch_2" || st.MovedFrom != "sch_1" {
+		t.Fatalf("episode %+v, want the older row still named", st)
+	}
+	// Past the newer booking's end the episode must not be dropped with the older row in it.
+	st := stateOf(t, f.m.Name)
+	st.ResumeAt = time.Now().Add(-rateLimitCleanupGrace - rateLimitOutcomeHold).Format(time.RFC3339)
+	if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+		t.Fatal(err)
+	}
+	agyFakePane(t, agyIdleFrame)
+	rateLimitTickSession(f.m, time.Now())
+	if st, has := RateLimitStates.Read(f.m.Name); !has || st.MovedFrom != "sch_1" {
+		t.Fatalf("episode kept %v %+v, want the older row still named", has, st)
+	}
+	cp.dropErr = nil
+	rateLimitTickSession(f.m, time.Now())
+	if len(cp.rows) != 0 {
+		t.Errorf("rows %v, want both gone", cp.ids())
 	}
 }
