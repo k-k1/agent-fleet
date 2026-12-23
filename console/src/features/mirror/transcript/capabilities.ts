@@ -93,6 +93,8 @@ export interface TranscriptCaps {
   session?: string;
   /** Send the plan review comments collected in the doc pane. */
   sendPlanComments?: (plan: string) => void;
+  /** Sending comments on this plan text rejects the approval dialog that is up (the button says so). */
+  planSendRejects?: (plan: string) => boolean;
   /** Why sending is blocked ("" / undefined = allowed). */
   planSendDisabled?: string;
   /** Branch from a past user turn (docs/log/55). Absent → no turn offers it. */

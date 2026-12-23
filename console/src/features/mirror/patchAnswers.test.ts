@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { patchAnswers } from "./interactionAnswers.ts";
+import { pageAnswers, patchAnswers } from "./interactionAnswers.ts";
 
 describe("patchAnswers", () => {
   it("replaces a stale plan result with the authoritative answer for its tool-use id", () => {
@@ -75,5 +75,32 @@ describe("patchAnswers", () => {
     ];
 
     expect(patchAnswers(turns, { q1: { text: "declined text", declined: true } })).toBe(turns);
+  });
+
+  it("replaces the text of a plan the user edited, once", () => {
+    const answer = "User has approved your plan.";
+    const turns = [{ parts: [{ kind: "plan", qid: "p1", plan: "# Presented", answer }] }];
+    const answers = { p1: { text: answer, editedPlan: "# Edited" } };
+
+    const patched = patchAnswers(turns, answers);
+
+    expect(patched[0].parts[0].plan).toBe("# Edited");
+    expect(patchAnswers(patched, answers)).toBe(patched);
+  });
+
+  it("leaves a card alone for an empty text, which only says the dialog is closed", () => {
+    const turns = [{ parts: [{ kind: "plan", qid: "p1", plan: "# Plan" }] }];
+
+    expect(patchAnswers(turns, { p1: { text: "" } })).toBe(turns);
+  });
+});
+
+describe("pageAnswers", () => {
+  it("lays the held map over the page's own", () => {
+    expect(pageAnswers({ a: { text: "page" }, b: { text: "page" } }, { b: { text: "held" } })).toEqual({
+      a: { text: "page" },
+      b: { text: "held" },
+    });
+    expect(pageAnswers(undefined, null)).toEqual({});
   });
 });

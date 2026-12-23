@@ -4,6 +4,7 @@ import { agentOf } from "../../../agents/registry.ts";
 import type { Session } from "../../../types/session.ts";
 import { sessionRepo } from "../../../lib/project.ts";
 import { expandThinking, type Settings } from "../../../lib/settings.ts";
+import { sendRejects } from "../planDecision.ts";
 // Used by the failure block's re-auth link to open Settings > Agents (ErrorBlock).
 import { useSettingsUI } from "../../settings/store.ts";
 import { previewEdge } from "../../viewer/previewEdge.ts";
@@ -86,6 +87,7 @@ export function useTranscriptCaps({
     openDiff,
     openPlan,
     sendPlanComments: (plan: string) => void sendPlanComments(plan),
+    planSendRejects: (plan: string) => sendRejects(st.pendingPlan, plan),
     forkAt: openForkAt,
     // The card of the agent whose login failed: the session's own kind, not Claude by default.
     onReauth: () => useSettingsUI.getState().openSettings("credentials", { target: sessionMeta?.kind || undefined }),
@@ -125,6 +127,7 @@ export function useTranscriptCaps({
       openPlan: (plan) => actsRef.current.openPlan!(plan),
       session,
       sendPlanComments: (plan) => actsRef.current.sendPlanComments!(plan),
+      planSendRejects: (plan) => actsRef.current.planSendRejects!(plan),
       planSendDisabled: planSendBlocked,
       // Presence is what decides whether the affordance renders at all, so it stays reactive;
       // only the call behind it is routed.
@@ -171,6 +174,7 @@ export function useTranscriptCaps({
     }),
     [
       rejectedGen,
+      st.pendingPlan, // read through planSendRejects while a turn renders
       agentName,
       metaRepo,
       sessionMeta?.authOkAt,

@@ -305,3 +305,21 @@ func TestMessagesForkPreviewShowsTheToolLineOfAnOpenBodilessPlan(t *testing.T) {
 		t.Fatalf("turns = %+v, cursor = %d, want the card left in the preview", turns, cursor)
 	}
 }
+
+// A result with a plan body and no text closed the dialog too: a pending record the sweep left
+// behind is dropped, and the decided call keeps its card in the history.
+func TestMessagesTextlessPlanResultKeepsItsCardFromALeftoverRecord(t *testing.T) {
+	f := newBodilessPlanFixture(t, true)
+	const noText = `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"p1","content":""}]},"toolUseResult":{"plan":"# Decided"}}`
+	f.write(bodilessPrompt, bodilessCall, noText)
+	// Written after the result, so the time-based sweep reads it as newer and keeps it.
+	status.WritePendingPlanCall(f.sid, "# Decided", "p1")
+
+	turns, cursor := f.poll("")
+	if p := bodilessPartOf(turns, "plan"); p == nil || p["plan"] != "# Decided" {
+		t.Errorf("turns = %+v, want the decided card", turns)
+	}
+	if f.pendingPlan() != "" || cursor != 3 {
+		t.Errorf("pending = %q, cursor = %d, want no pending card and the cursor at the end", f.pendingPlan(), cursor)
+	}
+}

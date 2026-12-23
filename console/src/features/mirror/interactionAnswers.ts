@@ -3,6 +3,7 @@ type AnswerPart = {
   qid?: string;
   answer?: string;
   declined?: boolean;
+  plan?: string;
   output?: string;
   status?: string;
 };
@@ -14,8 +15,19 @@ type AnswerTurn = {
 // One interaction tool's resolved tool_result, as the Agent sends it (claude.
 // InteractionAnswer): the text, plus whether it was a decline (an Escape out of the
 // AskUserQuestion modal) rather than a genuine answer. declined is only meaningful for
-// kind=question — ExitPlanMode/delegation entries never set it.
-export type InteractionAnswerWire = { text: string; declined?: boolean };
+// kind=question — ExitPlanMode/delegation entries never set it. editedPlan is the body of a plan
+// the user edited in the dialog, for a card that may still hold the text it was presented with.
+export type InteractionAnswerWire = { text: string; declined?: boolean; editedPlan?: string };
+
+// The map for a page of older turns: the page's own was taken when the Agent served it, and a poll
+// carrying a later verdict can be applied before the page arrives. Neither aggSame nor an unchanged
+// response sends that verdict again, so the newest map held is laid over the page's.
+export function pageAnswers(
+  page: Record<string, InteractionAnswerWire> | null | undefined,
+  held: Record<string, InteractionAnswerWire> | null | undefined,
+): Record<string, InteractionAnswerWire> {
+  return { ...page, ...held };
+}
 
 // Reconcile the whole-transcript interaction map onto turns already held by the
 // Console. The map is authoritative, so it also repairs a stale window-local answer.
@@ -35,9 +47,11 @@ export function patchAnswers<T extends AnswerTurn>(
         pchanged = true;
         return { ...p, answer: a.text, declined: a.declined };
       }
-      if (p.kind === "plan" && p.answer !== a.text) {
+      if (p.kind === "plan") {
+        const plan = a.editedPlan || p.plan;
+        if (p.answer === a.text && plan === p.plan) return p;
         pchanged = true;
-        return { ...p, answer: a.text };
+        return { ...p, answer: a.text, plan };
       }
       if (p.kind === "delegation" && p.status !== "completed") {
         pchanged = true;

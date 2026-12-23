@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { InteractionAnswerWire } from "../interactionAnswers.ts";
 import type {
   CarriedInteraction,
   Discard,
@@ -251,6 +252,8 @@ export function useMirrorState({
   // back on each steady-state poll so the Agent can leave them out of the response instead of
   // rebuilding and re-sending them every tick (session_transcript_agg.go).
   const aggSigRef = useRef("");
+  // The newest whole-transcript interaction map a poll applied, for the pages loaded after it.
+  const answersRef = useRef<Record<string, InteractionAnswerWire> | null>(null);
   const tickRef = useRef<(() => void) | null>(null); // lets send() trigger an immediate refresh
   const inputRef = useRef<HTMLTextAreaElement>(null);
   return {
@@ -271,7 +274,7 @@ export function useMirrorState({
     attachments, pasting, setPasting, dragging, setDragging, dragDepth, filePickRef, lightbox, setLightbox,
     histIdx, setHistIdx, cursorRef, firstLineRef, hasMore, setHasMore, loadingOlder, setLoadingOlder,
     loadingOlderRef, topSentinelRef, diagRef, statusRef, bgBusyRef, lastPayloadRef, unchangedRef,
-    lastPollAtRef, aggSigRef, tickRef, inputRef,
+    lastPollAtRef, aggSigRef, answersRef, tickRef, inputRef,
   };
 }
 

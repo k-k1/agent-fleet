@@ -1050,6 +1050,11 @@ type InteractionAnswer struct {
 	// set only by the window-local collectAnswers. It stays out of the wire form: the whole-file
 	// map is sent on every poll and a plan runs to tens of kilobytes.
 	plan string
+	// EditedPlan is the body of a plan the user edited in the dialog, set only by
+	// CollectInteractionAnswers and only for a call recorded without a plan. A card of such a call
+	// can be holding the hook's unedited text (SettleBodilessPlans), and the client patches it with
+	// this. Edits are rare, so it does not bring the whole-file map's plan bodies back.
+	EditedPlan string `json:"editedPlan,omitempty"`
 }
 
 // isDeclinedAnswer recognizes claude's AskUserQuestion decline boilerplate, surfaced as
@@ -1093,27 +1098,17 @@ func collectAnswers(lines [][]byte) map[string]InteractionAnswer {
 		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
 			continue
 		}
-		// toolUseResult belongs to the record, not to one of its results: it is read only when the
-		// record has a single result to give it to.
 		results := 0
 		for _, b := range blocks {
 			if b.Type == "tool_result" {
 				results++
 			}
 		}
-		recordPlan := ""
-		if results == 1 {
-			recordPlan = toolUseResultPlan(ln)
-		}
+		recordPlan := recordResultPlan(ln, results)
 		for _, b := range blocks {
 			if b.Type == "tool_result" && b.ToolUseID != "" {
 				t := contentText(b.Content)
-				// The approval result repeats the plan under a header, which is the body's second
-				// source for a record that has no structured one.
-				plan := recordPlan
-				if plan == "" {
-					plan = planBodyFromResult(t)
-				}
+				plan := resultPlan(recordPlan, t)
 				if t != "" {
 					out[b.ToolUseID] = InteractionAnswer{Text: t, Declined: isDeclinedAnswer(t, b.IsError), plan: plan}
 				} else if plan != "" {
@@ -1137,6 +1132,24 @@ func turnEndedAt(ln []byte) bool {
 		return false
 	}
 	return r.IsAPIError || r.Message.StopReason == "end_turn"
+}
+
+// recordResultPlan is the record's structured plan. toolUseResult belongs to the record, not to one
+// of its results, so it is read only when the record has a single result to give it to.
+func recordResultPlan(ln []byte, results int) string {
+	if results != 1 {
+		return ""
+	}
+	return toolUseResultPlan(ln)
+}
+
+// resultPlan is the plan body one result carries: the record's structured one, or else the copy the
+// approval text repeats under its header. "" for neither.
+func resultPlan(recordPlan, text string) string {
+	if recordPlan != "" {
+		return recordPlan
+	}
+	return planBodyFromResult(text)
 }
 
 // planBodyFromResult is the plan Markdown an approval result carries under its header (the text
@@ -1316,12 +1329,15 @@ func toolUseResultPlan(ln []byte) string {
 // Console patches the answer onto the already-held turn by qid using this map. Only these
 // tools are included (not every tool_result) so the payload stays small — a Bash/Read
 // round-trip resolves within its own turn and never needs a late patch. Delegation outputs
-// are capped like CollectTurns; question/plan answers are small and kept whole.
+// are capped like CollectTurns; question/plan answers are small and kept whole. A plan call whose
+// result has no text is listed with an empty one: hidePendingInteraction reads presence as "the
+// dialog is closed", and the Console skips an empty text.
 func CollectInteractionAnswers(lines [][]byte) map[string]InteractionAnswer {
 	interactive := map[string]bool{} // qid the Console may need to patch later
 	delegation := map[string]bool{}  // subset whose value is a (capped) delegation output
 	question := map[string]bool{}    // subset that can be Declined (AskUserQuestion only)
 	plan := map[string]bool{}        // subset whose result embeds the approved plan body
+	bodiless := map[string]bool{}    // subset of plan recorded with no plan in its input
 	out := map[string]InteractionAnswer{}
 	for _, ln := range lines {
 		var ev struct {
@@ -1344,6 +1360,12 @@ func CollectInteractionAnswers(lines [][]byte) map[string]InteractionAnswer {
 		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
 			continue
 		}
+		results := 0
+		for _, b := range blocks {
+			if b.Type == "tool_result" {
+				results++
+			}
+		}
 		// tool_use precedes its tool_result in the transcript, so a single in-order pass
 		// registers the interaction qid before its answer line is reached.
 		for _, b := range blocks {
@@ -1357,6 +1379,12 @@ func CollectInteractionAnswers(lines [][]byte) map[string]InteractionAnswer {
 							question[b.ID] = true
 						} else {
 							plan[b.ID] = true
+							var in struct {
+								Plan string `json:"plan"`
+							}
+							if json.Unmarshal(b.Input, &in) != nil || in.Plan == "" {
+								bodiless[b.ID] = true
+							}
 						}
 					}
 				case "Agent", "Task":
@@ -1376,14 +1404,21 @@ func CollectInteractionAnswers(lines [][]byte) map[string]InteractionAnswer {
 						if delegation[b.ToolUseID] {
 							t = transcript.CapOutput(t)
 						}
+						edited := ""
 						if plan[b.ToolUseID] {
 							notePlanVerdict(b.ToolUseID, t) // drift canary (plan_verdict.go)
-							t = planAnswerHead(t)           // drop the plan body the approval result repeats in full
+							if bodiless[b.ToolUseID] && planWasEdited(t) {
+								edited = resultPlan(recordResultPlan(ln, results), t)
+							}
+							t = planAnswerHead(t) // drop the plan body the approval result repeats in full
 						}
 						out[b.ToolUseID] = InteractionAnswer{
-							Text:     t,
-							Declined: question[b.ToolUseID] && isDeclinedAnswer(t, b.IsError),
+							Text:       t,
+							Declined:   question[b.ToolUseID] && isDeclinedAnswer(t, b.IsError),
+							EditedPlan: edited,
 						}
+					} else if plan[b.ToolUseID] {
+						out[b.ToolUseID] = InteractionAnswer{}
 					}
 				}
 			}

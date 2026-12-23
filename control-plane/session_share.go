@@ -700,7 +700,7 @@ func sharedAnswers(raw any) map[string]any {
 			continue
 		}
 		a := map[string]any{}
-		copyAllowed(a, answer, "text", "declined")
+		copyAllowed(a, answer, "text", "declined", "editedPlan")
 		out[qid] = a
 	}
 	return out
