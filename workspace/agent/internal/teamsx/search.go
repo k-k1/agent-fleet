@@ -108,13 +108,19 @@ type searchAnswer struct {
 // a chat; a message of a channel whose team is not known comes with an error.
 func (h searchHit) place(directory string) (at found, channel bool, _ error) {
 	at.created = h.Created
+	id := h.ChannelIdentity
 	for _, link := range []string{h.WebURL, h.WebLink} {
-		if l, err := parseLink(link, directory); err == nil && l.Message == h.ID {
+		l, err := parseLink(link, directory)
+		if err == nil && l.Message == h.ID {
 			at.ref, at.link = l, link
 			break
 		}
+		// What a search returns (seen 2026-12-23): it opens in Teams, but names neither the team nor
+		// the thread.
+		if errors.Is(err, errNoTeam) && l.Message == h.ID && l.Channel == id.ChannelID {
+			at.link = link
+		}
 	}
-	id := h.ChannelIdentity
 	if id.ChannelID == "" && at.ref.Channel == "" {
 		return at, false, nil
 	}
@@ -145,7 +151,12 @@ func searchMentions(ctx context.Context, g *graph, q url.Values) (any, error) {
 			return nil, inputError("after must be the nextAfter of the previous answer")
 		}
 	}
-	kql := "IsMentioned:true"
+	// "IsMentioned:true", documented for the same purpose, finds nothing (seen 2026-12-23 for a message
+	// that this one finds).
+	if !guidRE.MatchString(g.grant.ObjectID) {
+		return nil, errors.New("the connected account has no usable id")
+	}
+	kql := "mentions:" + strings.ToLower(strings.ReplaceAll(g.grant.ObjectID, "-", ""))
 	var first time.Time
 	if since := q.Get("since"); since != "" {
 		if first, err = time.ParseInLocation(time.DateOnly, since, time.Local); err != nil {
@@ -205,10 +216,11 @@ search:
 		}
 	}
 
+	threads := threadFinder{g: g, channels: map[string]*channelThreads{}}
 	names := map[string]string{}
 	budget := maxAnswer
 	for i, at := range hits {
-		m := readMention(ctx, g, at)
+		m := readMention(ctx, &threads, at)
 		key := at.ref.Team + "/" + at.ref.Channel
 		if _, ok := names[key]; !ok {
 			var c channelOut
@@ -245,8 +257,8 @@ func searchBody(kql string, from int) []byte {
 
 // readMention reads the message from its channel. Of a hit that cannot be read there only the place,
 // the time and the link are passed on.
-func readMention(ctx context.Context, g *graph, at found) mentionOut {
-	ref := at.ref
+func readMention(ctx context.Context, threads *threadFinder, at found) mentionOut {
+	ref, g := at.ref, threads.g
 	out := mentionOut{Team: ref.Team, Channel: ref.Channel}
 	path := channelPath(ref.Team, ref.Channel) + "/messages/"
 	if ref.Parent != "" && ref.Parent != ref.Message {
@@ -254,6 +266,12 @@ func readMention(ctx context.Context, g *graph, at found) mentionOut {
 	}
 	var m graphMessage
 	err := g.get(ctx, path+ref.Message, &m)
+	var ge *GraphError
+	if ref.Parent == "" && errors.As(err, &ge) && ge.Status == http.StatusNotFound {
+		// Graph has a reply only under its thread, which a hit does not name.
+		sent, _ := time.Parse(time.RFC3339, at.created)
+		m, err = threads.reply(ctx, ref, sent)
+	}
 	if err == nil && m.ID != ref.Message {
 		err = errors.New("Microsoft Graph answered with another message than the one asked for")
 	}
