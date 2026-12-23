@@ -116,6 +116,10 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	if got := names(); got != "list_chats read_chat send_to_self" {
 		t.Errorf("with chats %q", got)
 	}
+	answer = `{"run":true,"self":true}`
+	if got := names(); got != "send_to_self nothing_to_post" {
+		t.Errorf("a run for the own chat is offered %q", got)
+	}
 	asked = nil
 	call("list_chats", `{"name":"Al"}`)
 	call("read_chat", `{"chat":"self","before":"b"}`)

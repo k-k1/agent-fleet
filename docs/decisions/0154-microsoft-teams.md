@@ -210,7 +210,7 @@ frequency and the count per run. It belongs to the account connected then. A ses
 | Part | Choice |
 |---|---|
 | Schedule | One that runs at a time and starts a new session each time (`session_mode=new`, no gate). At most one permission each |
-| Destination | One channel, for new posts and for replies under this permission's own posts; or one thread, for replies |
+| Destination | One channel, for new posts and for replies under this permission's own posts; one thread, for replies; or the member's own chat (decision 10) |
 | How much | Posts per run. One unless the member raises it, up to a fixed ceiling |
 | How long a run may post | One hour unless the member raises it, at most six |
 | Until when | An end date, at most 90 days ahead |
@@ -311,6 +311,10 @@ The owner asked for it on 2026-12-23 (#6889). Sending to anybody else is not bui
   that one. This is guidance to a model, not a barrier.
 - **A message to oneself needs no card,** because nobody else sees it. The tool takes a text and no destination, so it cannot
   be turned to another chat. It works in a scheduled run too, without the permission of decision 8.
+- **A schedule can still name the own chat as its destination,** so that a run which sent nothing is noticed. The
+  machinery of decision 8 then claims, counts and reports `send_to_self` for that run. The setting for chats allows it, not the ones for
+  posts. No other chat can be named. When such a permission is suspended or ends, nothing is tracked or counted
+  any more, but a run can still send to the member; the form says that a prompt alone is enough.
 - **`48:notes` is not in Microsoft's reference.** Reading and sending with it worked on a real tenant (2026-12-23).
   When Microsoft answers 404 the tool says that the chat was not found. It never looks for another one to send to.
 - **One try.** A lost answer is reported as unknown, and the agent is told not to send again. There is no audit row, as for

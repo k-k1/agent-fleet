@@ -85,6 +85,8 @@ type teamsPermissionOut struct {
 	// Unavailable says why the member cannot give one now: teams_unattended_off or
 	// teams_schedule_unfit, "" when they can.
 	Unavailable string `json:"unavailable,omitempty"`
+	// SelfAvailable: one for the member's own chat can be given, which has a tenant setting of its own.
+	SelfAvailable bool `json:"self_available,omitempty"`
 	// RunsPerWeek is how often the schedule fires in the coming week, for the most it can post.
 	RunsPerWeek    int   `json:"runs_per_week"`
 	MaxPostsPerRun int   `json:"max_posts_per_run"`
@@ -100,12 +102,15 @@ func (a scheduleAPI) teamsPermissionAnswer(ctx context.Context, sch store.Schedu
 	if err != nil {
 		return out, err
 	}
+	channels, self := store.TeamsUnattendedAllowed(app), store.TeamsSelfAllowed(app)
+	fits := store.TeamsScheduleFits(sch) && teamsRunKind(sch.AgentKind)
 	switch {
-	case !store.TeamsUnattendedAllowed(app):
-		out.Unavailable = "teams_unattended_off"
-	case !store.TeamsScheduleFits(sch) || !teamsRunKind(sch.AgentKind):
+	case !fits && (channels || self):
 		out.Unavailable = teamsUnfit.code
+	case !channels:
+		out.Unavailable = "teams_unattended_off"
 	}
+	out.SelfAvailable = self && fits
 	return out, nil
 }
 
@@ -166,6 +171,13 @@ func (a scheduleAPI) teamsPermission(w http.ResponseWriter, r *http.Request, mv 
 // teamsRunNote tells the agent that its run may post, where and how often. It names the destination by
 // ids only: the names are text from Teams, which anybody there can write.
 func teamsRunNote(p store.TeamsPermission) string {
+	if p.Self() {
+		return fmt.Sprintf("[agent-fleet] この定時実行の結果は、Microsoft Teams の本人のチャット（自分宛て）に送ることになっています。teams の send_to_self で、確認なしで %d 件まで送れます。"+
+			"送ることが無いと判断したら、最後に nothing_to_post を呼んでください。どちらもしないと失敗として扱われます。この注記自体への返答は不要で、回答の言語も変えないでください。 / "+
+			"The result of this scheduled run is expected in the member's own Microsoft Teams chat with themselves. Send it with send_to_self of the teams server, without a confirmation, at most %d time(s). "+
+			"If you decide that there is nothing to send, call nothing_to_post at the end. A run that does neither counts as failed. No reply to this note is needed; keep your output language unchanged.",
+			p.PostsPerRun, p.PostsPerRun)
+	}
 	where := "team " + p.TeamID + ", channel " + p.ChannelID
 	jaHow, enHow := "post_message（自分の投稿への返信は reply_to_thread）", "post_message (reply_to_thread for replies under your own posts)"
 	if p.RootID != "" {
@@ -227,6 +239,7 @@ func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *ht
 		}
 		switch {
 		case !teamsPlaceRe.MatchString(in.TeamID) || !teamsPlaceRe.MatchString(in.ChannelID) || (in.RootID != "" && !teamsPlaceRe.MatchString(in.RootID)) || in.AccountID == "",
+			(in.TeamID == store.TeamsSelfTeam) != (in.ChannelID == store.TeamsSelfChannel), in.ChannelID == store.TeamsSelfChannel && in.RootID != "",
 			in.PostsPerRun < 1 || in.PostsPerRun > store.TeamsMaxPostsPerRun,
 			in.RunSeconds < 60 || in.RunSeconds > store.TeamsMaxRunSeconds,
 			in.Days < 1 || in.Days > store.TeamsMaxDays:
@@ -272,7 +285,7 @@ func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *ht
 		case errors.Is(err, store.ErrTeamsScheduleUnfit):
 			writeAPIErr(w, teamsUnfit)
 		case errors.Is(err, store.ErrTeamsNotAllowed):
-			writeAPIErr(w, &apiError{http.StatusForbidden, "teams_unattended_off", "a tenant administrator has to allow posts of scheduled runs without a confirmation first"})
+			writeAPIErr(w, &apiError{http.StatusForbidden, "teams_unattended_off", "a tenant administrator has to allow this destination for scheduled runs first"})
 		case err != nil:
 			writeAPIErr(w, internalErr(err))
 		default:

@@ -24,6 +24,8 @@ import (
 const (
 	// teamsToolTimeout is above what the Agent allows itself for one read and a token renewal.
 	teamsToolTimeout = 100 * time.Second
+	// teamsSelfTimeout adds a claim and its report at the Control Plane.
+	teamsSelfTimeout = 4 * time.Minute
 	// teamsPostTimeout is above the member's time to answer and the send after it; the Agent ends
 	// both by itself.
 	teamsPostTimeout = 15 * time.Minute
@@ -72,7 +74,7 @@ func teamsServer() mcpserve.Server {
 			if may.Post {
 				tools = append(tools, teamsPostTools(may)...)
 			}
-			if may.Post && may.Run {
+			if may.Run {
 				tools = append(tools, teamsNothingTool())
 			}
 			return tools
@@ -280,15 +282,17 @@ func callTeams(ctx context.Context, name string, args json.RawMessage) (string, 
 		}
 		return askTeams(ctx, http.MethodPost, "/connections/teams/post", body)
 	}
-	ctx, cancel := context.WithTimeout(ctx, teamsToolTimeout)
-	defer cancel()
 	if name == teamsSelfName {
+		ctx, cancel := context.WithTimeout(ctx, teamsSelfTimeout)
+		defer cancel()
 		body, err := json.Marshal(map[string]string{"text": a.Text})
 		if err != nil {
 			return "", err
 		}
 		return askTeams(ctx, http.MethodPost, teamsSelfPath, body)
 	}
+	ctx, cancel := context.WithTimeout(ctx, teamsToolTimeout)
+	defer cancel()
 	if name == teamsx.ToolNothing {
 		return askTeams(ctx, http.MethodPost, "/connections/teams/nothing", []byte("{}"))
 	}

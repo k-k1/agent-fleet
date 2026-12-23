@@ -147,7 +147,7 @@ const scopeGroupTeamsFiles = "teams_files"
 
 // scopeGroupTeamsChats lets sessions read the member's chats and send to them (ADR 0154 decision 10).
 // Off by default.
-const scopeGroupTeamsChats = "teams_chats"
+const scopeGroupTeamsChats = store.TeamsGroupChats
 
 // gitOAuthScopeGroupsFor is the closed set of optional scope groups per provider.
 //

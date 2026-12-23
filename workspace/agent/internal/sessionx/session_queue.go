@@ -192,7 +192,7 @@ func checkQueueCreate(req *CreateReq) *queueRefusal {
 		req.WorkItem = item
 	}
 	req.ReportTo = ""
-	req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery, req.TeamsRun = "", "", nil, false
+	req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery, req.TeamsRun, req.TeamsSelf = "", "", nil, false, false
 	req.Origin, req.OriginConv, req.OriginSession, req.OriginProposal = "", "", "", ""
 	return nil
 }

@@ -17,10 +17,16 @@ export interface TeamsPermission {
   expired: boolean;
 }
 
+/** The member's own chat as a destination (store.TeamsSelfTeam and TeamsSelfChannel). It has no names. */
+export const TEAMS_SELF = { team: "self", channel: "48:notes", message: "" };
+export const isTeamsSelf = (channelId: string): boolean => channelId === TEAMS_SELF.channel;
+
 export interface TeamsPermissionInfo {
   permission: TeamsPermission | null;
   /** Why none can be given now: "teams_unattended_off", "teams_schedule_unfit", or "". */
   unavailable: string;
+  /** The member's own chat can be chosen; it has a tenant setting of its own. */
+  selfAvailable: boolean;
   runsPerWeek: number;
   maxPostsPerRun: number;
   maxHours: number;
@@ -94,6 +100,7 @@ export function readTeamsPermission(res: unknown): TeamsPermissionInfo | null {
       expired: p.expired === true,
     },
     unavailable: str(o.unavailable),
+    selfAvailable: o.self_available === true,
     runsPerWeek: num(o.runs_per_week),
     maxPostsPerRun: num(o.max_posts_per_run),
     maxHours: Math.max(1, Math.floor(num(o.max_run_seconds) / 3600)),
