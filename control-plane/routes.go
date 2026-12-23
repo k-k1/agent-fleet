@@ -19,6 +19,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 )
 
@@ -1203,8 +1204,15 @@ func (d watchDeps) Store() watchingress.Store { return d.m.store }
 func (d watchDeps) VerifyBridge(ctx context.Context, signKey []byte, token string, verify func([]byte, string) (string, bool)) (string, bool) {
 	return d.m.verifyBridge(ctx, signKey, token, verify)
 }
-func (d watchDeps) SigningRoot() []byte       { return d.m.tokenSigningRoot() }
-func (d watchDeps) PublicBaseURL() string     { return d.m.publicBaseURL }
+func (d watchDeps) SigningRoot() []byte   { return d.m.tokenSigningRoot() }
+func (d watchDeps) PublicBaseURL() string { return d.m.publicBaseURL }
+func (d watchDeps) TeamsClientID(ctx context.Context, tenantID string) (string, error) {
+	row, found, err := d.m.store.GetTenantGitOAuth(ctx, tenantID, gitOAuthTeams)
+	if err != nil || !found || !teamsauth.ValidDirectoryID(row.DirectoryID) {
+		return "", err
+	}
+	return row.ClientID, nil
+}
 func (d watchDeps) AgentClient() *http.Client { return agentHTTPClient }
 func (d watchDeps) RecordPRRead(ctx context.Context, membershipID, key string, r watchingress.PRRead, readAt time.Time) (int64, error) {
 	return recordWatchPRRead(ctx, d.m.store, membershipID, key, r, readAt)

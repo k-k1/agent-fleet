@@ -499,6 +499,10 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM teams_permission_claim WHERE membership_id=?`, id},
 		{`DELETE FROM watch_subject WHERE membership_id=?`, id},
 		{`DELETE FROM watch_hook WHERE membership_id=?`, id},
+		{`DELETE FROM teams_channel_watcher WHERE membership_id=?`, id},
+		// The lease stays: the subscription lives on at Microsoft until then, and a second one
+		// for the channel would be refused.
+		{`UPDATE teams_channel SET maker_id='' WHERE maker_id=?`, id},
 		{`DELETE FROM memo WHERE membership_id=?`, id},
 		{`DELETE FROM memo_category WHERE membership_id=?`, id},
 		{`DELETE FROM memo_queue WHERE membership_id=?`, id},
