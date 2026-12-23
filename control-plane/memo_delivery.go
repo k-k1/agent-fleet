@@ -676,6 +676,10 @@ type memoQueueRunner struct {
 	// correctness never depends on them. Only the tick's goroutine touches them.
 	settleOrder memoFairOrder
 	retireOrder memoFairOrder
+	// answerPlace and prPlace are where the answer pass's waited-for list and the PR snapshot
+	// pass's list go on in the next tick (memoResume). Only the tick's goroutine touches them.
+	answerPlace memoResume
+	prPlace     memoResume
 	// tickViews is the settle pass's view of each member's workspace in this tick, which the
 	// dispatch pass that follows reuses. A tick is one goroutine, so no lock.
 	tickViews map[string]*memoMemberView
@@ -2102,7 +2106,9 @@ type memoAnswerReply struct {
 // is known to be stopped, so it is read as soon as the workspace runs (a dependent's wait wakes
 // it, prWake). The waited-for list leaves out the members recorded as stopped whose runtime is
 // stopped (memoLookUpStopped), and any other member whose row it left so from its next pages, so
-// their rows cannot hide a running workspace's behind them.
+// their rows cannot hide a running workspace's behind them. A member the look-up does not reach is
+// left out only once its row is listed; when such members use up the pages or the budget, the next
+// tick goes on from there (memoResume).
 //
 // Budgets: the query and the state look-ups of stopped members run first under
 // memoStoppedLookupBudget, and the pass's own budget (memoAnswerBudget) starts after them. A
@@ -2135,7 +2141,7 @@ func (r *memoQueueRunner) collectAnswers(tick context.Context, views map[string]
 			log.Printf("memo queue: list answers due of %s: %v", m, err)
 			return
 		}
-		r.readAnswersOf(ctx, views, ds, waited, &read, &memoExcept{}, now, started, nil)
+		r.readAnswersOf(ctx, views, ds, waited, &read, &memoExcept{}, now, started, nil, nil)
 	}
 	// started holds the waited-for rows of the members the poll saw running, merged into the
 	// pages by the pages' own order.
@@ -2156,7 +2162,7 @@ func (r *memoQueueRunner) collectAnswers(tick context.Context, views map[string]
 			return ds
 		},
 		read: func(ds []store.MemoDelivery) {
-			r.readAnswersOf(ctx, views, ds, true, &read, &memoExcept{}, now, true, nil)
+			r.readAnswersOf(ctx, views, ds, true, &read, &memoExcept{}, now, true, nil, nil)
 		},
 	}
 	defer func() {
@@ -2165,6 +2171,11 @@ func (r *memoQueueRunner) collectAnswers(tick context.Context, views map[string]
 	}()
 	for _, waited := range []bool{true, false} {
 		var after *store.MemoDelivery
+		var walk memoWalk
+		if waited {
+			// Only the waited-for list leaves rows unstamped; the history list's rotate by stamp.
+			after = r.answerPlace.after
+		}
 		var except memoExcept
 		var pre func(*store.MemoDelivery)
 		if watch != nil {
@@ -2180,18 +2191,27 @@ func (r *memoQueueRunner) collectAnswers(tick context.Context, views map[string]
 		}
 		for p := 0; p < memoAnswerListPages; p++ {
 			if ctx.Err() != nil || read >= memoAnswersPerTick {
-				return
+				break
 			}
 			ds, err := r.mgr.store.ListAnswersDue(ctx, since, before, waited, after, except.ids, "", memoAnswersListed)
 			if err != nil {
 				log.Printf("memo queue: list answers due: %v", err)
-				return
-			}
-			r.readAnswersOf(ctx, views, ds, waited, &read, &except, now, false, pre)
-			if len(ds) < memoAnswersListed {
 				break
 			}
-			after = &ds[len(ds)-1]
+			all := r.readAnswersOf(ctx, views, ds, waited, &read, &except, now, false, pre, &walk)
+			if all && len(ds) < memoAnswersListed {
+				walk.ended = true
+				break
+			}
+			if len(ds) > 0 {
+				after = &ds[len(ds)-1]
+			}
+		}
+		if waited {
+			r.answerPlace.keep(walk, read, store.DeliveryTS(now), func(d store.MemoDelivery) string { return d.AnswerTriedAt })
+		}
+		if ctx.Err() != nil || read >= memoAnswersPerTick {
+			return
 		}
 	}
 	// The members the PR pass could not reach, after the normal rows of both lists.
@@ -2235,6 +2255,54 @@ func (e *memoExcept) add(membershipID string) {
 	}
 	e.in[membershipID] = true
 	e.ids = append(e.ids, membershipID)
+}
+
+// memoWalk is one tick's walk of a list: the last row it got past, and whether it reached the end.
+type memoWalk struct {
+	last  *store.MemoDelivery
+	ended bool
+}
+
+// past records that the walk is done with d. A row the budget ran out on is walked again, unless it
+// is the walk's first: a member whose Agent holds every call for the whole budget must not be where
+// every tick stops.
+func (w *memoWalk) past(ctx context.Context, d store.MemoDelivery) {
+	if w != nil && (ctx.Err() == nil || w.last == nil) {
+		w.last = &d
+	}
+}
+
+// memoResume is where a pass's list goes on in the next tick. Members the stopped look-up does not
+// leave out (a workspace still recorded as running, past the look-up's bound or budget) are left
+// out only as their rows are listed, and their rows stay unstamped: enough of them would take every
+// page or the whole budget on every tick, and the rows behind would never be read. A walk from the
+// head that read nothing and did not reach the end therefore leaves its place, and the next ticks
+// go on from it, at no cost to their reads, until the list ends. Process memory only: losing it
+// costs one walk.
+type memoResume struct {
+	after *store.MemoDelivery // nil: the head of the list
+	began string              // the stamp of the tick that left the head
+}
+
+// keep settles where the next tick starts. reads is the reads the tick made, stamp the tick's own
+// stamp and tried the list's stamp column.
+func (p *memoResume) keep(w memoWalk, reads int, stamp string, tried func(store.MemoDelivery) string) {
+	switch {
+	case w.ended:
+		p.after = nil
+	case w.last == nil: // got past nothing: the place stays
+	case p.after == nil && reads > 0: // the head still gives reads
+	default:
+		if p.after == nil {
+			p.began = stamp
+		}
+		p.after = w.last
+		// Rows stamped since the walk left the head sort behind all the others: passing one means
+		// every row it set out to pass has been passed, however many are stamped behind it.
+		if tried(*w.last) >= p.began {
+			p.after = nil
+		}
+	}
 }
 
 const (
@@ -2524,46 +2592,54 @@ func (r *memoQueueRunner) memoRuntimeState(ctx context.Context, membershipID str
 // made. pre, when set, runs before each row with that row (it reads the rows of members a start was seen of that come before it). A member
 // the PR snapshot pass could not reach has its rows put off (memoRetrySet), as far as the cap
 // allows; the others go on with the failed view. started is a member that was left out as stopped:
-// its row is stamped only once its view can be read.
-func (r *memoQueueRunner) readAnswersOf(ctx context.Context, views map[string]*memoMemberView, ds []store.MemoDelivery, waited bool, read *int, except *memoExcept, now time.Time, started bool, pre func(*store.MemoDelivery)) {
+// its row is stamped only once its view can be read. walk, when set, records how far the rows were
+// got through; false means the budget or the read bound ended them early.
+func (r *memoQueueRunner) readAnswersOf(ctx context.Context, views map[string]*memoMemberView, ds []store.MemoDelivery, waited bool, read *int, except *memoExcept, now time.Time, started bool, pre func(*store.MemoDelivery), walk *memoWalk) bool {
 	for _, d := range ds {
 		if pre != nil {
 			pre(&d)
 		}
 		if ctx.Err() != nil || *read >= memoAnswersPerTick {
+			return false
+		}
+		r.readAnswerRow(ctx, views, d, waited, read, except, now, started)
+		walk.past(ctx, d)
+	}
+	return true
+}
+
+// readAnswerRow is readAnswersOf's work on one row.
+func (r *memoQueueRunner) readAnswerRow(ctx context.Context, views map[string]*memoMemberView, d store.MemoDelivery, waited bool, read *int, except *memoExcept, now time.Time, started bool) {
+	if except.in[d.MembershipID] {
+		return
+	}
+	if r.prFailed[d.MembershipID] && !started {
+		if r.retry == nil {
+			r.retry = &memoRetrySet{}
+		}
+		if r.retry.add(d.MembershipID, waited) {
+			except.add(d.MembershipID)
 			return
 		}
-		if except.in[d.MembershipID] {
-			continue
-		}
-		if r.prFailed[d.MembershipID] && !started {
-			if r.retry == nil {
-				r.retry = &memoRetrySet{}
-			}
-			if r.retry.add(d.MembershipID, waited) {
-				except.add(d.MembershipID)
-				continue
-			}
-			delete(r.prFailed, d.MembershipID) // over the cap: the failed view, as the PR pass left it
-		}
-		v := r.view(ctx, views, d.MembershipID)
-		if waited && v != nil && v.mirrorOK {
-			except.add(d.MembershipID)
-			continue // stopped: read at the start
-		}
-		if started && (v == nil || !v.liveOK) {
-			continue // not readable yet: left unstamped for the next tick
-		}
-		sctx, cancel := memoProgressCtx(ctx)
-		err := r.mgr.store.MarkAnswerTried(sctx, d.ID, store.DeliveryTS(now))
-		cancel()
-		if err != nil {
-			log.Printf("memo queue: delivery %s: stamp the answer tried: %v", d.ID, err)
-		}
-		if v != nil && v.liveOK {
-			*read++
-			r.readAnswer(ctx, v, d)
-		}
+		delete(r.prFailed, d.MembershipID) // over the cap: the failed view, as the PR pass left it
+	}
+	v := r.view(ctx, views, d.MembershipID)
+	if waited && v != nil && v.mirrorOK {
+		except.add(d.MembershipID)
+		return // stopped: read at the start
+	}
+	if started && (v == nil || !v.liveOK) {
+		return // not readable yet: left unstamped for the next tick
+	}
+	sctx, cancel := memoProgressCtx(ctx)
+	err := r.mgr.store.MarkAnswerTried(sctx, d.ID, store.DeliveryTS(now))
+	cancel()
+	if err != nil {
+		log.Printf("memo queue: delivery %s: stamp the answer tried: %v", d.ID, err)
+	}
+	if v != nil && v.liveOK {
+		*read++
+		r.readAnswer(ctx, v, d)
 	}
 }
 
