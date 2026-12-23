@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -465,9 +466,12 @@ func TestQueueCreateTakesBackAWorktreeOfAReplacementBehindItsOrigin(t *testing.T
 	launchTmuxFn = func(session.Meta, bool) error { t.Error("the process was started"); return nil }
 	origin := filepath.Join(p.home, "origin")
 	gitInit(t, origin)
+	// Not the first commit gitInit makes in the queue's own repository, which has the same id when
+	// both are made in one second: the undo compares the commit the worktree was made at.
+	runIntegrationGit(t, origin, "commit", "-q", "--allow-empty", "-m", "another history")
 	other := filepath.Join(p.home, "repos", "other")
 	runIntegrationGit(t, p.home, "clone", "-q", origin, other)
-	runIntegrationGit(t, origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "ahead")
+	runIntegrationGit(t, origin, "commit", "-q", "--allow-empty", "-m", "ahead")
 	repo := filepath.Join(p.home, "repos", "target")
 	gitInit(t, repo)
 	old := beforeWorktreeAdd
@@ -505,7 +509,9 @@ func TestQueueCreateRefusesAWorktreeOfAReplacedRepository(t *testing.T) {
 	if !run.queueDirIsRepository() {
 		t.Fatalf("the real repository was refused: %d %s", rec.Code, rec.Body)
 	}
-	swapForLink(t, repo, p.repo)
+	old := beforeWorktreeAdd
+	t.Cleanup(func() { beforeWorktreeAdd = old })
+	beforeWorktreeAdd = func() { swapForLink(t, repo, p.repo) }
 	made, err := run.ensureWorktree(repo, "", "temp/x1", "wip-x1")
 	if err != nil {
 		t.Fatal(err)
@@ -516,5 +522,12 @@ func TestQueueCreateRefusesAWorktreeOfAReplacedRepository(t *testing.T) {
 	}
 	if _, err := os.Stat(made); !os.IsNotExist(err) {
 		t.Errorf("the worktree %s was left behind (err %v)", made, err)
+	}
+
+	// Replaced already when the worktree is about to be made, which a fetch leaves time for:
+	// nothing is made in the replacement.
+	beforeWorktreeAdd = func() { t.Error("a worktree of the replacement was about to be made") }
+	if _, err := run.ensureWorktree(repo, "", "temp/x2", "wip-x2"); !errors.Is(err, errQueueDirReplaced) {
+		t.Errorf("ensureWorktree in a replaced repository = %v, want errQueueDirReplaced", err)
 	}
 }

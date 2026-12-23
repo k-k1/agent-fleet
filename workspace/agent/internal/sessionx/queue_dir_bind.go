@@ -2,11 +2,12 @@ package sessionx
 
 import (
 	"errors"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 )
@@ -21,8 +22,8 @@ import (
 // boundDir is a checked directory, held open. The open handle keeps the inode number from being
 // given to a directory made after this one was removed, which os.SameFile could not tell apart.
 type boundDir struct {
-	dir string   // the path it was checked under
-	f   *os.File // nil for a directory that may be entered but not read, compared without the pin
+	dir string // the path it was checked under
+	f   *os.File
 	fi  os.FileInfo
 }
 
@@ -38,14 +39,12 @@ func bindDir(dir string) *boundDir {
 	if !ok {
 		return nil
 	}
-	f, err := os.Open(filepath.Join(parent, last))
-	if errors.Is(err, fs.ErrPermission) {
-		return &boundDir{dir: dir, fi: entry}
-	}
+	// O_PATH, because a directory that may be entered but not read can be started in too.
+	f, err := os.OpenFile(filepath.Join(parent, last), unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil
 	}
-	// The open follows a link put there since the entry was read; the comparison refuses it.
+	// Another directory put there since the entry was read is not the one that was asked for.
 	fi, err := f.Stat()
 	if err != nil || !os.SameFile(entry, fi) {
 		_ = f.Close()
@@ -65,7 +64,7 @@ func (b *boundDir) at(dir string) bool {
 }
 
 func (b *boundDir) close() {
-	if b != nil && b.f != nil {
+	if b != nil {
 		_ = b.f.Close()
 	}
 }

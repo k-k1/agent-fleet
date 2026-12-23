@@ -518,8 +518,11 @@ var beforeWorktreeAdd = func() {}
 // refuses with errWorktreeTaken one it did not make. The parent itself, launched from its own
 // branch, is the one copy a create may reuse.
 func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (string, error) {
+	if c.queueRepo && !c.queueDir.at(c.queueDir.dir) {
+		return "", errQueueDirReplaced // the fetches before this took their time
+	}
 	madeAt := ""
-	if newBranch != "" && (c.queueRepo || hasForgePage(c.req.WorkItem)) { // only these creates can be undone
+	if newBranch != "" && hasForgePage(c.req.WorkItem) { // only these creates and a queue's can be undone
 		at := base
 		if at == "" {
 			at = "HEAD"
@@ -533,6 +536,13 @@ func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (s
 	case err != nil:
 	case created:
 		c.createdWorktree = dir
+		if newBranch != "" && c.queueRepo {
+			// Read from the worktree itself: the parent can have been replaced since it was looked at,
+			// and undoWorktree would take the replacement's commit for a branch that has moved.
+			if at, err := gitx.Run(dir, "rev-parse", "HEAD"); err == nil {
+				madeAt = at
+			}
+		}
 		c.created = gitx.NewWorktree{Parent: parent, Dir: dir, Branch: newBranch, MadeAt: madeAt}
 		if newBranch == "" {
 			c.created.Branch = base

@@ -55,8 +55,8 @@ func TestBoundDirTellsAReplacementApart(t *testing.T) {
 	}
 }
 
-// A directory that may be entered but not read can be started in, so it is bound as well, by its
-// identity alone.
+// A directory that may be entered but not read can be started in, so it is held as well: its
+// inode number is not given to a directory made after it was removed.
 func TestBindDirTakesADirectoryItCannotRead(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "app")
 	if err := os.Mkdir(dir, 0o100); err != nil {
@@ -69,8 +69,8 @@ func TestBindDirTakesADirectoryItCannotRead(t *testing.T) {
 	if !b.at(dir) {
 		t.Fatal("a directory without read permission was not bound")
 	}
-	b.close()
-	if err := os.Rename(dir, dir+".moved"); err != nil {
+	defer b.close()
+	if err := os.Remove(dir); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(dir, 0o755); err != nil {
