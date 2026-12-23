@@ -281,10 +281,6 @@ func readMention(ctx context.Context, threads *threadFinder, at found) mentionOu
 		return out
 	}
 	out.messageOut = m.out()
-	for _, who := range m.Mentions {
-		if u := who.Mentioned.User; u != nil && strings.EqualFold(u.ID, g.grant.ObjectID) {
-			out.Direct = true
-		}
-	}
+	out.Direct = m.mentions(g.grant.ObjectID)
 	return out
 }

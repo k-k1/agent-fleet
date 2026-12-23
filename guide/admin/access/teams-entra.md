@@ -42,6 +42,7 @@ Agree with the tenant administrator of Agent Fleet on the features to use. Each 
 - **`Chat.Read` includes what the other people in a chat wrote.** Chats the person does not take part in cannot be read.
 - **`ChatMessage.Send` allows sending to any chat the person takes part in.** Agent Fleet's tools ask the person to approve each message to others. A message to their own chat with themselves needs no approval.
 - **The settings in Agent Fleet limit Agent Fleet's tools.** A program in a person's workspace that sets out to can take the token and use Microsoft Graph directly, within the permissions you consented to. Do not add a permission for which you cannot accept that.
+- **Watching a channel for mentions needs a way in from the internet.** It uses the permission to read channel messages and no other. Microsoft reports new messages to `/webhooks/teams/` at the public https address of Agent Fleet, by id and without text. Where Microsoft cannot reach that address, everything else works.
 
 ## Prerequisites
 

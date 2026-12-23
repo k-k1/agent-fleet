@@ -216,10 +216,11 @@ func TestMentionsStopAtTheLimit(t *testing.T) {
 }
 
 func TestMentionsStartAtTheLocalDay(t *testing.T) {
-	f := newSearcher(t)
+	// Set before the servers start and put back after they stopped: they read it.
 	old := time.Local
 	time.Local = time.FixedZone("JST", 9*3600)
 	t.Cleanup(func() { time.Local = old })
+	f := newSearcher(t)
 	at := func(id, sent string) any {
 		return hit(id, map[string]any{"createdDateTime": sent, "channelIdentity": map[string]any{"teamId": testTeam, "channelId": testChannel}})
 	}

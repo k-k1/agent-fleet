@@ -40,6 +40,23 @@ In Teams, choose **Copy link** on any message of a thread and paste it into the 
 - What it reads goes to the agent's model provider and stays in the session's conversation, like anything else in a prompt.
 - A message can contain instructions written for an agent. Check what a session does after it read a thread that people you do not trust can write in.
 
+## Have a session watch a channel
+
+A session can wait until somebody mentions you in a channel, and prepare the answer.
+
+> Watch the "Questions" channel of the Support team. When somebody mentions me, look into it and reply
+
+1. The session tells you which team and channel it found. Confirm them.
+2. When you are mentioned, the session gets a notice with who wrote and the links, and reads the threads.
+3. Each reply is shown to you on a card before it is posted, as [any other post](#post-or-reply).
+
+- Mentions in quick succession arrive together: a minute after the last one, and at most five minutes after the first. The session is told to answer each thread once.
+- Only mentions of you count, not those of a whole team, channel or tag, and not your own messages. Anybody who can write in the channel can cause a notice.
+- A watch lasts 7 days unless you name another time, at most 30 days. To end it sooner, tell the session to stop watching.
+- A stopped session is started for a notice. **A stopped workspace is not.** Mentions that came meanwhile are told after its next start. After a long stop some may be missing, and the notice says so.
+- Several people can watch the same channel.
+- Microsoft has to reach your Agent Fleet from the internet. Where it cannot, the watch is refused.
+
 ## Use your chats
 
 If a tenant administrator allowed chats, agents can read them and send messages.

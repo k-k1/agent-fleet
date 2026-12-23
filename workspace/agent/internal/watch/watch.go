@@ -132,6 +132,7 @@ type ViewChecks struct {
 type Resolved struct {
 	Subject SubjectID
 	URL     string // the subject's web page, https only; "" when unknown
+	Name    string // the subject's name as its provider gives it; "" when the reference says enough
 	// At is the instant a timed subject fires (the time source); zero for every other source.
 	At time.Time
 	// Told seeds the versions the subscription counts as already delivered, so a source can say
@@ -213,6 +214,15 @@ type BaselineSeeder interface {
 	SplitSeed(cursor, seed json.RawMessage) (next, own json.RawMessage)
 	Rebase(ev Event, cursor, own json.RawMessage) (Event, bool)
 	Settle(own, cursor json.RawMessage) json.RawMessage
+}
+
+// Narrower is a Source whose event stands for everything it still knows of, such as a list of
+// mentions, where a watch should hear only what it was not told yet. Narrow returns ev as sub is to
+// hear it, from cursor, the read's answer; told is the version sub was last told, "" for none. ok
+// false when nothing in it is news. What waits undelivered is replaced by the next narrowed event,
+// which therefore has to cover it.
+type Narrower interface {
+	Narrow(ev Event, cursor json.RawMessage, sub Subscription, told string) (Event, bool)
 }
 
 // StaleJudge is a Source that can show that a read which began before a watch was made reports,
@@ -312,6 +322,8 @@ type Subscription struct {
 	Source  string    `json:"source"`
 	Subject SubjectID `json:"subject"`
 	Ref     string    `json:"ref"` // the reference as the session gave it, for list_watches
+	// Name is the subject's name as its provider gives it. Third-party text.
+	Name string `json:"untrusted_name,omitempty"`
 	// Requester is the session that asked when it is not the owner: a child that subscribed
 	// with notify parent. The subscription belongs to the owner (ADR 0133 §5).
 	Requester string    `json:"requester,omitempty"`

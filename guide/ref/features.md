@@ -58,6 +58,7 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 | Use `jira` in a session, already signed in | member | any session | [Use Jira](../user/integrations/jira.md) |
 | Use `confluence` in a session, already signed in (the Jira connection) | member | any session | [Use Confluence](../user/integrations/confluence.md) |
 | Read Microsoft Teams channels and chats, post, send and reply after a confirmation | member | Settings → Chat, then any session | [Use Microsoft Teams](../user/integrations/teams.md) |
+| Have a session watch a Teams channel for mentions of you | member | ask any session | [Use Microsoft Teams](../user/integrations/teams.md#have-a-session-watch-a-channel) |
 | Let a schedule post to one Teams channel or thread without a confirmation (Claude Code, Terminal (CLI)) | member | Schedules → Details / edit | [Use Microsoft Teams](../user/integrations/teams.md#let-a-schedule-post-by-itself) |
 | Edit and delete Jira comments (`jira issue comment edit` / `delete`) | member | any session | [Use Jira](../user/integrations/jira.md#ask-an-agent) |
 | Attach files to Jira issues, list, download and delete attachments (`jira issue attachment`) | member | any session | [Use Jira](../user/integrations/jira.md#ask-an-agent) |

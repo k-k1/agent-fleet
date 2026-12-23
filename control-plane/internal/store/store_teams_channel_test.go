@@ -86,9 +86,11 @@ func teamsChannelStoreCase(t *testing.T, st *SQL) {
 	}
 	if g, _, _ := st.GetTeamsChannel(ctx, c.ID); g.LeaseUntil != 0 {
 		t.Fatal("a removed subscription kept its lease")
+	} else if g.Seq != 2 {
+		t.Fatalf("two subscriptions were made and the count is %d", g.Seq)
 	}
 	live, _, _ := st.GetTeamsChannel(ctx, c.ID)
-	for i, want := range []int64{3, 6} {
+	for i, want := range []int64{5, 8} {
 		if got, ok, err := st.RaiseTeamsChannel(ctx, c.ID, live.Generation, 3); err != nil || !ok || got != want {
 			t.Fatalf("raise %d = %d %v %v", i, got, ok, err)
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
@@ -100,13 +101,34 @@ func watchEngine() *watch.Engine {
 		gt := watch.NewForge(gitx.ForgeGitea, watchForgeSite, watchForgePR(gitx.ForgeGitea))
 		watchEngineInst = watch.New(watchDiskStore{}, newWatchSink(), gh, bb, gl, gt, &watch.Time{}, watch.NewGitHubActions(gh),
 			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh), watch.NewStatus(), &watch.Jira{Get: watchJiraGet},
-			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}})
+			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}}, watchTeams)
+		watchTeams.Poke = func(s watch.SubjectID) { watchEngineInst.Poke(teamsx.WatchKind, s) }
 		watchEngineInst.SetWaker(cpWaker{})
 		watchEngineInst.Barred = watchBarred
 		watchEngineInst.OnRead = watchReads().observe
 		watchEngineInst.Dynamic = watchMCPSources().Lookup
 	})
 	return watchEngineInst
+}
+
+// watchTeams is the source for mentions in a Microsoft Teams channel (ADR 0155).
+var watchTeams = teamsx.NewMentionWatch()
+
+// HandleTeamsNews (POST /teams/channel-news) takes what Microsoft reported on a watched channel.
+func HandleTeamsNews(w http.ResponseWriter, r *http.Request) {
+	watchEngine() // so that the source can poke it
+	watchTeams.HandleNews(w, r)
+}
+
+// syncTeams keeps the watched Teams channels registered and subscribed.
+func syncTeams(ctx context.Context) {
+	var subjects []watch.SubjectID
+	for _, s := range watchEngine().Subjects() {
+		if s.Source == teamsx.WatchKind {
+			subjects = append(subjects, s.Subject)
+		}
+	}
+	watchTeams.Sync(ctx, subjects)
 }
 
 var (
@@ -144,6 +166,16 @@ func StartWatchEngine() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			watchEngine().Tick(ctx)
 			watchSubjectRegistrar().sync(ctx, time.Now())
+			cancel()
+			time.Sleep(watchInterval)
+		}
+	}()
+	// By itself: it waits for Microsoft, which must not hold up the other watches.
+	go func() {
+		time.Sleep(40 * time.Second)
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			syncTeams(ctx)
 			cancel()
 			time.Sleep(watchInterval)
 		}
@@ -495,6 +527,11 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 	// Jira types means the Jira source.
 	if src == "github" {
 		if k := watch.JiraKindFor(req.Types); k != "" {
+			src = k
+		}
+	}
+	if src == "github" {
+		if k := teamsx.WatchKindFor(req.Ref, req.Types); k != "" {
 			src = k
 		}
 	}

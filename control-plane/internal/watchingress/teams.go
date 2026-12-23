@@ -269,6 +269,8 @@ type teamsChannelWire struct {
 	Team    string `json:"team"`
 	Channel string `json:"channel"`
 	Seq     int64  `json:"seq"`
+	// Live says that somebody's subscription reports on the channel.
+	Live bool `json:"live"`
 	// Maker says that the caller makes and renews the subscription. Only then are the fields below set.
 	Maker        bool   `json:"maker"`
 	Subscription string `json:"subscription,omitempty"`
@@ -344,7 +346,7 @@ func (wi *Ingress) putTeams(w http.ResponseWriter, r *http.Request, mv store.Mem
 	}
 	out := teamsChannelsResp{Channels: []teamsChannelWire{}, TTLSeconds: int(TeamsWatchTTL / time.Second)}
 	for _, c := range rows {
-		t := teamsChannelWire{ID: c.ID, Team: c.TeamID, Channel: c.ChannelID, Seq: c.Seq}
+		t := teamsChannelWire{ID: c.ID, Team: c.TeamID, Channel: c.ChannelID, Seq: c.Seq, Live: c.SubscriptionID != "" && c.LeaseUntil > now.Unix()}
 		if c.MakerID == mv.MembershipID && c.LeaseUntil > now.Unix() {
 			t.Maker, t.Subscription, t.LeaseUntil = true, c.SubscriptionID, c.LeaseUntil
 			t.URL, t.ClientState = base+"/webhooks/teams/"+c.ID, teamsSecret(wi.d.SigningRoot(), c)

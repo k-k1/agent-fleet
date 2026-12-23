@@ -2,7 +2,7 @@
 
 English | [日本語](0155-teams-mention-sessions.ja.md)
 
-- Status: **proposed** (2026-12-23). Not built
+- Status: **proposed** (2026-12-23). Decisions 1 to 3 are built, without `from`. Not tried on a real tenant yet
 - Follow-ups: #6900
 - Related: [0133](0133-external-watch-engine.md) (the `watch` tool and its engine) /
   [0154](0154-microsoft-teams.md) (the Teams connection, the card, posts without one)
@@ -56,7 +56,7 @@ Facts from Microsoft's documentation (read 2026-12-23, not tried on a real tenan
 - The Control Plane receives the notification at a public address, checks its secret, raises a stored counter of the
   channel, answers, and hands the path of each message and the counter to the running workspaces that watch the channel.
   An Agent that finds it missed a number, from the next hand-over or when it renews its registration, has a gap. So a
-  crash after the answer is noticed, and the threads are read as decision 3 says, within its limits. No text is stored, and the subscription asks for none.
+  crash after the answer is noticed, a new subscription counts as one too (what came before it went unreported), and the threads are read as decision 3 says, within its limits. No text is stored, and the subscription asks for none.
 - The path is kept whole, with the parent of a reply: a reply cannot always be read by its own id. If Microsoft leaves the
   parent out, the Agent looks for the thread as it does for a link today, and treats a failure as a gap.
 - Each Agent reads the message with its own member's token and keeps it only if it mentions that member. Mentions wait

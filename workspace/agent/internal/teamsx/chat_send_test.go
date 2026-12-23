@@ -59,6 +59,8 @@ func (p *poster) wantChat(t *testing.T, chat, quote, code string, cards, sent in
 	t.Helper()
 	p.cards, p.sent = nil, nil
 	w := p.toChat(chat, quote, "hi")
+	p.answering.Lock()
+	defer p.answering.Unlock()
 	if !strings.Contains(w.Body.String(), `"`+code+`"`) || len(p.cards) != cards || len(p.sent) != sent {
 		t.Errorf("%s %s: want %s after %d cards and %d requests, got %d %s after %d and %v", chat, quote, code, cards, sent, w.Code, w.Body.String(), len(p.cards), p.sent)
 	}

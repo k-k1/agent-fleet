@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,16 +26,21 @@ const (
 
 // fakeGraph answers each path from routes and records what was asked.
 type fakeGraph struct {
-	url    string
-	asked  []string
-	routes map[string]http.HandlerFunc
-	bridge *bridge
+	// answering is held while a request is answered. A test needs it where the answer was cut off, because
+	// then nothing else orders the handler before the test.
+	answering sync.Mutex
+	url       string
+	asked     []string
+	routes    map[string]http.HandlerFunc
+	bridge    *bridge
 }
 
 func newFakeGraph(t *testing.T) *fakeGraph {
 	t.Helper()
 	f := &fakeGraph{routes: map[string]http.HandlerFunc{}, bridge: setup(t)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.answering.Lock()
+		defer f.answering.Unlock()
 		f.asked = append(f.asked, r.Method+" "+r.URL.Path)
 		if r.Header.Get("Authorization") != "Bearer synthetic-access" {
 			t.Errorf("%s carries no member token", r.URL.Path)
