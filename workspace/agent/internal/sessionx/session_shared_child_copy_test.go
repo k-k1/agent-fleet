@@ -851,7 +851,7 @@ func TestSharedChildCopyBasisIsACheckoutRoot(t *testing.T) {
 		t.Fatalf("a folder inside a checkout qualified: %+v", sibs)
 	}
 
-	ref, grant := spawnWorkingCopyCheck(filepath.Join(env.home, "repos", "gone")+"/..", "", "parent1", true)
+	ref, grant := spawnWorkingCopyCheck(filepath.Join(env.home, "repos", "gone")+"/..", "parent1", true)
 	if ref == nil || ref.Code != "spawn_working_copy_busy" || grant != nil {
 		t.Fatalf("unresolvable dir = %+v %+v, want 409 and no grant", ref, grant)
 	}

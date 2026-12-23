@@ -1,6 +1,10 @@
 package sessionx
 
 import (
+	"errors"
+	"log"
+	"time"
+
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -56,12 +60,29 @@ func recordProcessStarted(m session.Meta) {
 	}
 	root := resolveLaunchRoot(m)
 	// A new session has no meta yet, and its caller stamps the value it publishes. The write
-	// happens only while the meta still has the Dir and Subdir the root was resolved from.
-	UpdateSessionMeta(m.Name, func(cur *session.Meta) bool {
-		if cur.LaunchRoot == root || cur.Dir != m.Dir || cur.Subdir != m.Subdir {
-			return false
+	// happens only while the meta still has the Dir and Subdir the root was resolved from. It is
+	// tried again when it fails: the root left on disk is the previous process's, and the guards
+	// would hold that folder for as long as this one runs.
+	for try := 1; ; try++ {
+		_, _, err := updateSessionMetaChecked(m.Name, func(cur *session.Meta) bool {
+			if cur.LaunchRoot == root || cur.Dir != m.Dir || cur.Subdir != m.Subdir {
+				return false
+			}
+			cur.LaunchRoot = root
+			return true
+		})
+		if err == nil || errors.Is(err, session.ErrMetaDeleted) {
+			return
 		}
-		cur.LaunchRoot = root
-		return true
-	})
+		if try == launchRootTries {
+			log.Printf("session %s: its launch root %s was not recorded: %v", m.Name, root, err)
+			return
+		}
+		launchRootRetryWait()
+	}
 }
+
+const launchRootTries = 3
+
+// launchRootRetryWait spaces the tries; a variable so a test can repair the disk between two.
+var launchRootRetryWait = func() { time.Sleep(50 * time.Millisecond) }

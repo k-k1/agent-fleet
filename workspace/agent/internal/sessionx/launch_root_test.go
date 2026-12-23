@@ -198,6 +198,54 @@ func TestProcessStartedRecordsTheRootOfARunningSession(t *testing.T) {
 	}
 }
 
+// A root that could not be written is tried again: the one left on disk would hold the folder the
+// session has left for as long as it runs.
+func TestRestartRecordsItsRootAfterAFailedWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	newCreateProbe(t)
+	f := newRepointFixture(t)
+	was, now := realOf(t, f.a.Dir), realOf(t, f.b.Dir)
+	m := session.Meta{Name: "again1", Kind: session.KindClaude, Dir: f.link, LaunchRoot: was}
+	session.WriteMeta(m)
+	f.repoint(t)
+	sessionAliveFn = func(m session.Meta) bool { return m.Name == "again1" }
+	if err := os.Chmod(session.MetaDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	prev := launchRootRetryWait
+	repair := func() { _ = os.Chmod(session.MetaDir(), 0o700) }
+	t.Cleanup(func() { launchRootRetryWait = prev; repair() })
+	failed := 0
+	launchRootRetryWait = func() { failed++; repair() }
+
+	recordProcessStarted(m)
+	if failed != 1 {
+		t.Fatalf("failed writes = %d, want 1: the fault was not staged", failed)
+	}
+	if got, _ := session.ReadMeta(m.Name); got.LaunchRoot != now {
+		t.Fatalf("root = %q, want %q", got.LaunchRoot, now)
+	}
+	if ref := spawnWorkingCopyRefusal(now, "parent1", false); ref == nil {
+		t.Error("the folder the session runs in is free to a spawn")
+	}
+	if ref := spawnWorkingCopyRefusal(was, "parent1", false); ref != nil {
+		t.Errorf("the folder it left is still held: %+v", ref)
+	}
+
+	// A disk that stays broken does not keep the start waiting for ever.
+	session.WriteMeta(m) // the old root again
+	if err := os.Chmod(session.MetaDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	failed, launchRootRetryWait = 0, func() { failed++ }
+	recordProcessStarted(m)
+	if failed != launchRootTries-1 {
+		t.Errorf("waits = %d, want %d and then no more", failed, launchRootTries-1)
+	}
+}
+
 // The root is the one the process entered when it came up, not the one Dir led to when the start
 // began: a start takes seconds, and a link re-pointed meanwhile is what the thread entered. Each
 // Managed start path of a session on disk resolves it after Resume returned (#5303).

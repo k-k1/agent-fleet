@@ -124,21 +124,34 @@ func TestSpawnGuardCountsBothReadingsOfLinkDotDot(t *testing.T) {
 	}
 }
 
-// A share is granted for the one folder the launch would enter, so a subdir decides which copy a
-// `link/..` dir names, and the child starts there.
-func TestShareOfLinkDotDotIsTheFolderTheLaunchEnters(t *testing.T) {
+// A share is refused for a `link/..` that names two folders, whichever of them the parent or its
+// child is in and with or without a subdir, and the refusal names both. Spelt plainly, the same
+// copy is shared.
+func TestShareRefusesADirThatNamesTwoFolders(t *testing.T) {
 	env, wt, _, _, _ := childCopyEnv(t)
 	parent, _ := session.ReadMeta("parent1")
 	parent.Dir = realOf(t, parent.Dir)
 	session.WriteMeta(parent)
-	behind := linkDotDot(t, env, wt, parent.Dir) // the child's copy to the kernel, the parent's once cleaned
-	for subdir, want := range map[string]string{"": wt, "sub": parent.Dir} {
-		code, raw := env.create(sharedBody(behind, map[string]any{"subdir": subdir, "idempotency_key": "share" + subdir}))
-		if code != http.StatusCreated {
-			t.Fatalf("subdir %q = %d %s, want 201", subdir, code, raw)
+	other := emptyDirs(t, env, "other-holder")[0]
+	for i, d := range [][2]string{{wt, parent.Dir}, {parent.Dir, wt}, {wt, other}, {other, wt}} {
+		behind := linkDotDot(t, env, d[0], d[1])
+		for _, subdir := range []string{"", "sub"} {
+			before := len(session.ListMetas())
+			code, raw := env.create(sharedBody(behind, map[string]any{"subdir": subdir,
+				"idempotency_key": "two" + subdir + string(rune('0'+i))}))
+			if code != http.StatusConflict || len(session.ListMetas()) != before {
+				t.Fatalf("case %d, subdir %q = %d %s, want 409 and nothing started", i, subdir, code, raw)
+			}
+			wantRefusalText(t, raw, "spawn_working_copy_busy", d[0]+" とも", d[1]+" とも")
 		}
-		if m := createdMeta(t, raw); m.Dir != want || m.CWD() != filepath.Join(want, subdir) {
-			t.Errorf("subdir %q: Dir %q, CWD %q, want the copy %q", subdir, m.Dir, m.CWD(), want)
+		if err := os.Remove(filepath.Join(d[1], "jump")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{wt, parent.Dir} {
+		code, raw := env.create(sharedBody(dir, map[string]any{"idempotency_key": "plain" + dir}))
+		if code != http.StatusCreated || createdMeta(t, raw).Dir != dir {
+			t.Fatalf("share of %s = %d %s, want 201 there", dir, code, raw)
 		}
 	}
 }

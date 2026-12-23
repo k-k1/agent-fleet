@@ -669,6 +669,72 @@ func TestLiveOnlyInputIsRefusedWhileTheFolderIsBeingDeleted(t *testing.T) {
 	}
 }
 
+// The delete is met by the session's name too: its link may lead elsewhere since the folder was
+// marked, while the runtime is still in it.
+func TestLiveOnlyInputIsRefusedAfterTheLinkOfADeletedFolderMoved(t *testing.T) {
+	home := writebackEnv(t)
+	was, now, link := filepath.Join(home, "was"), filepath.Join(home, "now"), filepath.Join(home, "link")
+	for _, d := range []string{was, now} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(now, link); err != nil { // led to was when the mark took the names
+		t.Fatal(err)
+	}
+	m := session.Meta{Name: "minput3", Dir: link, Kind: session.KindCodex, Driver: session.DriverManaged}
+	session.WriteMeta(m)
+	deliveries, _ := useHaltableDriver(t)
+	end, ok, why := gitx.BeginDelete(was, "", m.Name)
+	if !ok {
+		t.Fatal(why)
+	}
+	defer end()
+	if err := injectLiveSessionPrompt(m.Name, "a notice", noticeOrigin); !refusedForDelete(err) || len(deliveries) != 0 {
+		t.Fatalf("inject = %v, %d delivered; want %s and none", err, len(deliveries), gitx.ErrCodeDeleteInProgress())
+	}
+	if gitx.LaunchingUnder(now) {
+		t.Fatal("the refused input still holds the folder")
+	}
+}
+
+// reservedSendDriver records whether the folder is held while the live handle takes the input.
+type reservedSendDriver struct {
+	agents.Driver
+	sending func()
+}
+
+type reservedSendHandle struct {
+	agents.ThreadHandle
+	sending func()
+}
+
+func (d reservedSendDriver) LiveHandle(session.Meta) (agents.ThreadHandle, bool) {
+	return reservedSendHandle{sending: d.sending}, true
+}
+
+func (h reservedSendHandle) Send(agents.TurnInput) error { h.sending(); return nil }
+
+// The folder is held through the send, so no delete marks it between the look and the turn.
+func TestLiveOnlyInputHoldsTheFolderThroughTheSend(t *testing.T) {
+	home := writebackEnv(t)
+	dir := filepath.Join(home, "app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := session.Meta{Name: "minput4", Dir: dir, Kind: session.KindCodex, Driver: session.DriverManaged}
+	session.WriteMeta(m)
+	useHaltableDriver(t)
+	held := false
+	managedDrivers[session.KindCodex] = reservedSendDriver{sending: func() { held = gitx.LaunchingUnder(dir) }}
+	if err := injectLiveSessionPrompt(m.Name, "a notice", noticeOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if !held || gitx.LaunchingUnder(dir) {
+		t.Fatalf("held during the send %v, after it %v; want true, false", held, gitx.LaunchingUnder(dir))
+	}
+}
+
 // A recreate of a shelved shell whose folder was removed by hand starts as it does on main (the
 // shell falls back to home): only a delete's settlement refuses it.
 func TestRecreateOfAShelvedShellWithItsFolderRemovedByHand(t *testing.T) {

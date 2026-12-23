@@ -8,7 +8,8 @@ package sessionx
 // The codex driver reports the failure once per thread (codex.AFServerFailed). This tells the
 // session itself, so the missing tools show on the session and its model stops reaching for
 // them, and the parent that started it with create_session, which is the one left waiting.
-// Both are Agent notices (origin notice), and each is tried once.
+// Both are Agent notices (origin notice), and each is tried once, or again while the target's
+// folder is being deleted.
 //
 // The failure usually arrives while the session is still being created: the driver opens the
 // thread before the create writes the meta and before it sends the first prompt. So the parent
@@ -66,40 +67,43 @@ func tellAFServerMissing(name, server, reason string) {
 		} else if ok {
 			downSince = -1
 			if !parentDone {
-				parentDone = true
-				if parent := stalledTreeParent(m); parent != "" {
-					sendAFMissingNotice(parent, afMissingParentNotice(name, server, reason))
-				}
+				parent := stalledTreeParent(m)
+				parentDone = parent == "" || sendAFMissingNotice(parent, afMissingParentNotice(name, server, reason))
 			}
 			if !selfDone && afMissingTurnStarted(m) {
-				selfDone = true
-				sendAFMissingNotice(name, afMissingSelfNotice(server, reason))
+				selfDone = sendAFMissingNotice(name, afMissingSelfNotice(server, reason))
 			}
 		}
 		if parentDone && selfDone {
 			return
 		}
 		if waited >= afMissingWait {
-			log.Printf("af-mcp-missing notice: %s: gave up waiting (meta read: %v, told itself: %v)", name, parentDone, selfDone)
+			log.Printf("af-mcp-missing notice: %s: gave up waiting (parent done: %v, told itself: %v)", name, parentDone, selfDone)
 			return
 		}
 		afMissingSleep(afMissingPoll)
 	}
 }
 
-func sendAFMissingNotice(to, text string) {
+// sendAFMissingNotice tries the notice once, and reports whether that was the last try: only a
+// folder being deleted is worth another, because a delete that gives up leaves the session running.
+func sendAFMissingNotice(to, text string) (done bool) {
 	m, ok := session.ReadMeta(to)
 	if !ok || !afMissingAlive(m) {
 		log.Printf("af-mcp-missing notice: %s: not running, not told", to)
-		return
+		return true
 	}
 	// Recorded before the send so the mirror badges the turn from its first poll.
 	recordInjection(to, text, TurnSourceNotice)
 	if err := afMissingInject(to, text, agents.Origin{Kind: agents.OriginNotice}); err != nil {
+		if refusedForDelete(err) {
+			return false
+		}
 		log.Printf("af-mcp-missing notice: %s: not delivered: %v", to, err)
-		return
+		return true
 	}
 	recordFleetGraphInstruct(to, TurnSourceNotice, "", "", text)
+	return true
 }
 
 const afMissingOpen = "[agent-fleet:notice kind=af-mcp-missing reply=none] "

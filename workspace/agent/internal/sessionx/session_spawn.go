@@ -346,7 +346,7 @@ func sharedRoot(a, b []string) string {
 // session another session owns has not agreed to a second writer. An unreadable parent meta also
 // refuses: when in doubt the answer is "busy".
 func spawnWorkingCopyRefusal(dir, parent string, allowShared bool) *SpawnRefusal {
-	ref, _ := spawnWorkingCopyCheck(dir, "", parent, allowShared)
+	ref, _ := spawnWorkingCopyCheck(dir, parent, allowShared)
 	return ref
 }
 
@@ -369,22 +369,22 @@ type sharedCopyGrant struct {
 // The caller launches in exactly that directory and builds the warning and the siblings' notice
 // from THAT answer — neither liveness nor an alias may be resolved a second time, or a session
 // that stops, or a symlink that is retargeted, between the check and the launch moves the child
-// somewhere never checked. subdir is the one the spawn asks for: it takes no part in the
-// comparison, but it decides which folder a `link/..` dir names when a share is granted.
-func spawnWorkingCopyCheck(dir, subdir, parent string, allowShared bool) (ref *SpawnRefusal, grant *sharedCopyGrant) {
+// somewhere never checked.
+func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefusal, grant *sharedCopyGrant) {
 	if allowShared {
-		// The one folder this launch would enter (resolveLaunchRoot's rule), without its fallback:
-		// the grant is what the child is started in.
-		entered := dir
-		if subdir != "" {
-			entered = filepath.Clean(dir)
-		}
-		phys, err := physicalDir(entered)
+		phys, err := physicalDir(dir)
 		if err != nil {
 			// A share is only ever granted on the directory as it resolves on disk: falling back
 			// to a lexical clean here could name another child's copy.
 			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
 				Message: fmt.Sprintf("%s を解決できず、共有できるかを確かめられません。worktree=true（デフォルト）で起動してください", dir)}, nil
+		}
+		if clean := workingCopyKey(dir); clean != phys {
+			// `link/..`: which of the two the launch means depends on its subdir and its CLI
+			// (copyRoots), and a grant would start the child in one the caller may not have meant.
+			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
+				Message: fmt.Sprintf("%s は %s とも %s とも読めるため、共有できません。"+
+					"共有したい方のパスを dir にそのまま指定するか、worktree=true（デフォルト）で起動してください", dir, phys, clean)}, nil
 		}
 		if spawnOwnWorkingCopy(parent, phys) {
 			return nil, &sharedCopyGrant{Dir: phys}

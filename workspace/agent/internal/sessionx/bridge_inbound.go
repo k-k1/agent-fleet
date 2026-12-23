@@ -360,6 +360,11 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 	var h agents.ThreadHandle
 	var err error
 	if liveOnly {
+		release, rerr := reserveLiveInput(meta)
+		if rerr != nil {
+			return rerr
+		}
+		defer release()
 		h, err = liveManagedHandle(d, meta)
 	} else if deliberateOrigin(origin) {
 		h, err = resumeManagedDeliberate(d, meta)
