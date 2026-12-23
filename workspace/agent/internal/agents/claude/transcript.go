@@ -512,6 +512,12 @@ func CollectTurnsHiding(lines [][]byte, lo, hi int, rewound map[int]int) []trans
 	return collectTurns(lines, lo, hi, false, false, true, rewound)
 }
 
+// CollectTurnsHidingNewest is CollectTurnsHiding under the 1 MiB cap, for a /messages read that
+// never asks for the older turns: it stops there instead of parsing every line.
+func CollectTurnsHidingNewest(lines [][]byte, lo, hi int, rewound map[int]int) []transcript.Turn {
+	return collectTurns(lines, lo, hi, false, true, true, rewound)
+}
+
 // CollectTurnsUncapped is CollectTurns without the 1 MiB cap on a window: every line of
 // [lo,hi) is read, so a caller that reports lo as the window's first line never skips a line
 // between it and the turns it returns. For a caller that slims the turns itself.

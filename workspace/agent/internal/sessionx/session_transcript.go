@@ -169,7 +169,14 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 			resume = since > 0
 		}
 	}
-	turns := claude.CollectTurnsHiding(lines, lo, hi, rewound)
+	// A load with no window parameters and a fork preview keep the newest turns and page nothing back,
+	// so the collector may stop at the text budget instead of parsing the whole file into turns. Every
+	// other read needs the turns it leaves out, to say where to read on.
+	collect := claude.CollectTurnsHiding
+	if !resume && firstLine < 0 {
+		collect = claude.CollectTurnsHidingNewest
+	}
+	turns := collect(lines, lo, hi, rewound)
 	// A page of older history, or a fork's preview of its source: the client never asks for these
 	// lines again, so nothing can be held back from them for a later poll.
 	neverReread := forkPreview || r.URL.Query().Get("before") != ""
@@ -215,33 +222,29 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		fill = hookPlan
 	}
 	turns, planHold := claude.SettleBodilessPlans(turns, lines, hi, alive && !neverReread, fill)
-	// The pending question/plan above is ALSO in the transcript already (ask-time tool_use),
-	// so the same card would render twice. Drop the duplicate and hold the cursor short of
-	// its line, so it comes back — decided — once it resolves.
-	turns, hold := hidePendingInteraction(turns, pending, hookPlan.Call, answers, neverReread)
-	if planHold >= 0 && (hold < 0 || planHold < hold) {
-		hold = planHold
-	}
 	// The response budget, applied to the turns as they will be sent. A resumed read keeps the
 	// oldest and leaves the cursor at the first turn it could not send, for the next poll. Any other
 	// keeps the newest and moves firstLine up, so what it left out is paged in like older history.
-	waiting := false // turns wait behind a resumed read's cursor
-	if n := fitTurns(turns, resume, turnWireBudget); n < len(turns) {
-		if resume {
-			waiting = true
-			cursor = turns[n].Idx
-			turns = turns[:n]
-		} else {
-			turns = turns[len(turns)-n:]
-			if firstLine >= 0 {
-				firstLine = turns[0].Idx
-			}
-			// A line held below the window is the next page's, not the next poll's: an increment
-			// from there would put older turns after newer ones.
-			if hold < turns[0].Idx {
-				hold = -1
-			}
+	keep := fitTurns(turns, resume, turnWireBudget)
+	waiting := resume && keep < len(turns) // turns wait behind a resumed read's cursor
+	if !resume && keep < len(turns) {
+		turns = turns[len(turns)-keep:]
+		if firstLine >= 0 {
+			firstLine = turns[0].Idx
 		}
+	}
+	// The pending question/plan above is ALSO in the transcript already (ask-time tool_use),
+	// so the same card would render twice. Drop the duplicate and hold the cursor short of
+	// its line, so it comes back — decided — once it resolves.
+	// While turns wait, nothing is taken out: the cursor will not stay short of a line, so a part
+	// stripped here would never come again. The whole window is still what says a payload is stale.
+	turns, hold := hidePendingInteraction(turns, pending, hookPlan.Call, answers, neverReread || waiting)
+	if planHold >= 0 && (hold < 0 || planHold < hold) {
+		hold = planHold
+	}
+	if waiting {
+		cursor = turns[keep].Idx
+		turns = turns[:keep]
 	}
 	// A generate_image call whose result has not landed yet holds the cursor too (ADR 0069).
 	// Same reason as a pending interaction: claude writes the tool_use line now and the
@@ -260,8 +263,8 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// onto the fork's own jsonl. Turning it into a line number breaks the swap itself, so that
 	// one case is left alone.
 	//
-	// A hold at or before since while turns wait would hand out the same page forever, so it gives
-	// way: a modal or a call still open has nothing like a response's worth of turns after it.
+	// A generate_image hold at or before since while turns wait would hand out the same page forever,
+	// so it gives way: a call still running has nothing like a response's worth of turns after it.
 	if !forkPreview && hold >= 0 && hold < cursor && !(waiting && hold <= since) {
 		cursor = hold
 	}
@@ -733,8 +736,14 @@ func stepIndexedMessageWindow(all []transcript.Turn, query url.Values, alive boo
 	}
 	// The refreshed turns are copies of turns the reader holds: the newest of them that fit, then as
 	// many new ones as the rest of the budget takes, the cursor staying at the first one left out.
+	// The first new one is always sent, so the copies get only what it leaves, which may be nothing.
 	turns = capTurnsNewest(turns)
 	rest := all[lo:]
+	if len(rest) > 0 {
+		for left := turnWireBudget - turnsWireSize(rest[:1]); len(turns) > 0 && turnsWireSize(turns) > left; {
+			turns = turns[1:]
+		}
+	}
 	if n := fitTurns(rest, true, turnWireBudget-turnsWireSize(turns)); n < len(rest) {
 		cursor = rest[n].Idx
 		rest = rest[:n]

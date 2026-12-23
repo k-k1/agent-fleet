@@ -19,11 +19,12 @@ import (
 const shareReadLimit = 16 << 20
 
 type budgetPage struct {
-	Messages  []transcript.Turn `json:"messages"`
-	Cursor    int               `json:"cursor"`
-	FirstLine *int              `json:"firstLine"`
-	HasMore   bool              `json:"hasMore"`
-	size      int
+	Messages    []transcript.Turn `json:"messages"`
+	Cursor      int               `json:"cursor"`
+	FirstLine   *int              `json:"firstLine"`
+	HasMore     bool              `json:"hasMore"`
+	PendingText string            `json:"pendingText"`
+	size        int
 }
 
 func (p budgetPage) idxs() []int {
@@ -198,6 +199,73 @@ func TestMessagesGivesUpAHoldThatWouldRepeatThePage(t *testing.T) {
 	}
 }
 
+// A pending question or plan is taken out of a response only while the cursor can stay at its line.
+// With turns waiting it cannot, so the card's line is sent: taken out, it would never come again.
+func TestMessagesKeepsAPendingCardWhoseLineCannotBeHeld(t *testing.T) {
+	const (
+		question = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":{"questions":[{"question":"which?","options":[{"label":"a"},{"label":"b"}]}]}}]}}`
+		plan     = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"q1","name":"ExitPlanMode","input":{"plan":"# P"}}]}}`
+	)
+	for name, tc := range map[string]struct {
+		call    string
+		pending func(sid string)
+	}{
+		"question": {question, func(sid string) {
+			status.WritePendingQuestion(sid, json.RawMessage(`[{"question":"which?","options":[{"label":"a"},{"label":"b"}]}]`))
+		}},
+		"plan": {plan, func(sid string) { status.WritePendingPlanCall(sid, "# P", "q1") }},
+	} {
+		// The call at the line polled from, and one line later, where the first poll holds it.
+		for _, before := range []int{0, 1} {
+			t.Run(name+"/"+itoa(before), func(t *testing.T) {
+				lines := []string{budgetPrompt}
+				for range before {
+					lines = append(lines, textLine(10))
+				}
+				at := len(lines)
+				lines = append(lines, tc.call, editLine(), editLine())
+				sid, poll := newBudgetSession(t, lines)
+				tc.pending(sid)
+				var got []int
+				for since, polls := 1, 0; since < len(lines) && polls < 5; polls++ {
+					p := poll("since=" + itoa(since))
+					got = append(got, p.idxs()...)
+					since = p.Cursor
+				}
+				if !slices.Contains(got, at) {
+					t.Errorf("turns read = %v, want the pending call's line %d", got, at)
+				}
+			})
+		}
+	}
+}
+
+// The prose before a pending question travels beside the card until the transcript copy of it is
+// sent: a question whose line still waits keeps it.
+func TestMessagesKeepsPendingTextWhileTheQuestionWaits(t *testing.T) {
+	const call = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":{"questions":[{"question":"which?","options":[{"label":"a"},{"label":"b"}]}]}}]}}`
+	lines := []string{budgetPrompt, textLine(10), editLine(), editLine(), call}
+	sid, poll := newBudgetSession(t, lines)
+	status.WritePendingQuestion(sid, json.RawMessage(`[{"question":"which?","options":[{"label":"a"},{"label":"b"}]}]`))
+	status.AppendPendingText(sid, "before I ask")
+	if p := poll("since=1"); p.PendingText != "before I ask" || p.Cursor >= 4 {
+		t.Errorf("pendingText %q, cursor %d, want the prose while the question waits", p.PendingText, p.Cursor)
+	}
+}
+
+// A load that pages nothing back stops collecting at the text budget, so an old call left open
+// further back does not hold the newest turns out of it.
+func TestMessagesFullLoadIgnoresAnOpenCallBeyondTheBudget(t *testing.T) {
+	lines := []string{budgetPrompt, bodilessCall}
+	for range 6 {
+		lines = append(lines, textLine(300<<10))
+	}
+	_, poll := newBudgetSession(t, lines)
+	if p := poll(""); !slices.Equal(p.idxs(), seq(4, 8)) || p.Cursor != len(lines) {
+		t.Errorf("turns %v, cursor %d, want the newest four", p.idxs(), p.Cursor)
+	}
+}
+
 // A pending question older than a tail window's budget is left to paging: holding the cursor at it
 // would bring the next poll's older turns in after the newer ones.
 func TestMessagesTailDoesNotHoldBelowItsWindow(t *testing.T) {
@@ -268,5 +336,56 @@ func TestGenericWindowsResumeAndPageWithinTheBudget(t *testing.T) {
 	turns, cursor, _, _, _ = stepIndexedMessageWindow(all, q("since=0"), true)
 	if len(turns) != 4 || turns[0].Idx != 12 || cursor != 19 {
 		t.Errorf("indexed full load: turns %v, cursor %d, want the newest four", idxsOf(turns), cursor)
+	}
+}
+
+// wireTurns are turns with no text whose serialized size is about six times size.
+func wireTurns(n, size int) []transcript.Turn {
+	var out []transcript.Turn
+	for i := range n {
+		out = append(out, transcript.Turn{Role: "assistant", Idx: i * 2,
+			Parts: []transcript.Part{{Kind: "tool", Output: strings.Repeat("<", size)}}})
+	}
+	return out
+}
+
+// A step-indexed increment sends copies of turns the reader holds ahead of the new ones, and both
+// come out of one budget.
+func TestStepIndexedIncrementSharesOneBudget(t *testing.T) {
+	q := func(s string) url.Values { v, _ := url.ParseQuery(s); return v }
+	for _, tc := range []struct {
+		size   int
+		want   []int
+		cursor int
+	}{
+		{700 << 10, []int{2}, 4},       // one new turn leaves no room for the copy
+		{500 << 10, []int{0, 2}, 4},    // room for the copy and one new turn
+		{200 << 10, []int{0, 2, 4}, 5}, // all of them
+	} {
+		all := wireTurns(3, tc.size)
+		turns, cursor, _, _, _ := stepIndexedMessageWindow(all, q("since=1"), true)
+		if !slices.Equal(idxsOf(turns), tc.want) || cursor != tc.cursor {
+			t.Errorf("size %d: turns %v, cursor %d, want %v and %d", tc.size, idxsOf(turns), cursor, tc.want, tc.cursor)
+		}
+		if got := turnsWireSize(turns); got > turnWireBudget {
+			t.Errorf("size %d: %d bytes of turns, over the budget", tc.size, got)
+		}
+	}
+	// With nothing new the copy goes out however large it is.
+	all := wireTurns(1, 1500<<10)
+	if turns, _, _, _, _ := stepIndexedMessageWindow(all, q("since=1"), true); len(turns) != 1 {
+		t.Errorf("refresh alone: turns %v, want the one", idxsOf(turns))
+	}
+}
+
+// A step-indexed tail window and backward page name the oldest turn they sent.
+func TestStepIndexedWindowsPageWithinTheBudget(t *testing.T) {
+	q := func(s string) url.Values { v, _ := url.ParseQuery(s); return v }
+	all := bigTurns(10, 300<<10)
+	for query, want := range map[string]int{"since=0&tail=1": 12, "before=12": 4} {
+		turns, _, firstLine, _, hasMore := stepIndexedMessageWindow(all, q(query), true)
+		if len(turns) != 4 || firstLine != want || !hasMore {
+			t.Errorf("?%s: turns %v, firstLine %d, want four from %d", query, idxsOf(turns), firstLine, want)
+		}
 	}
 }
