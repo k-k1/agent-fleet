@@ -53,7 +53,13 @@ const storeDeviceId = (id: string) => {
 };
 // The release token pushApi keeps beside the id; it ends with the id it belongs to.
 const RELEASE_TOKEN_KEY = "af-push-release-token";
-const forgetDeviceId = () => {
+/**
+ * `was` is the binding the caller started from: a stored one that differs was written by a
+ * registration made since (another tab), and both it and the id are then that one's.
+ */
+const forgetDeviceId = (was: ReleaseBinding | null) => {
+  const now = snapshotReleaseBinding();
+  if (now && (now.token !== was?.token || now.endpoint !== was.endpoint)) return;
   try {
     localStorage.removeItem(RELEASE_TOKEN_KEY);
     localStorage.removeItem(ID_KEY);
@@ -121,6 +127,36 @@ const SIGN_OUT_BLOCK_EXTRA_MS = 5_000;
 const running = new Set<Promise<unknown>>();
 
 const KEY_READ_TIMEOUT_MS = 5_000;
+const RELEASE_TIMEOUT_MS = 10_000;
+
+// The subscription and the release binding are shared by every tab of this browser, so the steps
+// that change them run one tab at a time: otherwise a late answer of an older registration
+// overwrites a newer one's binding, and taking back a failed one removes the row another tab just
+// made. The wait is bounded because a holder can be stuck (a browser call that never settles, a
+// suspended tab); running unordered then beats never running. It outlasts one holder whose requests
+// all run to their limits (release, add, take-back).
+const LOCK_NAME = "af-push-registration";
+const LOCK_WAIT_MS = 60_000;
+
+async function oneTabAtATime<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = navigator.locks;
+  if (!locks) return fn();
+  const wait = new AbortController();
+  const timer = setTimeout(() => wait.abort(), LOCK_WAIT_MS);
+  let granted = false;
+  try {
+    return await locks.request(LOCK_NAME, { signal: wait.signal }, () => {
+      granted = true;
+      clearTimeout(timer);
+      return fn();
+    });
+  } catch (e) {
+    if (granted) throw e;
+    return fn();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const READY_TIMEOUT_MS = 10_000;
 // serviceWorker.ready never settles when the worker failed to register; bound it so the UI recovers.
@@ -156,7 +192,6 @@ async function doEnable(key: string | null, begin: () => void, onKey?: (used: st
   const gone = () => epoch !== mine;
   if (pushSupport() !== "ok") return "unsupported";
   if (!key) return "unavailable";
-  let created: PushSubscription | null = null;
   try {
     const perm = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
     if (gone()) return "cancelled"; // an answer that arrives while the page is leaving says nothing worth showing
@@ -167,6 +202,20 @@ async function doEnable(key: string | null, begin: () => void, onKey?: (used: st
     onKey?.(fresh);
     const reg = await swReady();
     if (gone()) return "cancelled";
+    // The subscription is read inside the turn: another tab's enable may replace or end it.
+    return await oneTabAtATime(() => register(reg, fresh, gone, begin));
+  } catch (e) {
+    // A failure on the way out (a permission or key read, a worker that is gone) is not news.
+    if (gone()) return "cancelled";
+    throw e;
+  }
+}
+
+/** The part of an enable that changes the subscription or its CP row. */
+async function register(reg: ServiceWorkerRegistration, fresh: string, gone: () => boolean, begin: () => void): Promise<EnableResult> {
+  if (gone()) return "cancelled"; // signed out while waiting for another tab's turn
+  let created: PushSubscription | null = null;
+  try {
     let sub = await reg.pushManager.getSubscription();
     if (gone()) return "cancelled";
     begin();
@@ -174,10 +223,11 @@ async function doEnable(key: string | null, begin: () => void, onKey?: (used: st
       // Made with a key the CP no longer sends with (rotation): its pushes would be refused, so end
       // it on both sides first (the old row also frees a slot at the device cap) and start over.
       // The CP row goes first and its failure stops the swap: the old keys are needed to retry.
-      await releasePushEndpoint(sub.toJSON());
+      const was = snapshotReleaseBinding();
+      await releasePushEndpoint(sub.toJSON(), AbortSignal.timeout(RELEASE_TIMEOUT_MS), was);
       if (gone()) return "cancelled";
       await sub.unsubscribe().catch(() => {});
-      forgetDeviceId();
+      forgetDeviceId(was);
       sub = null;
     }
     if (gone()) return "cancelled";
@@ -194,35 +244,36 @@ async function doEnable(key: string | null, begin: () => void, onKey?: (used: st
     // The endpoint and keys are taken before the POST: whatever the POST's fate, a sign-out that
     // started meanwhile can still release this exact subscription.
     const json = sub.toJSON();
-    let id: string;
+    const before = snapshotReleaseBinding();
+    let added: Awaited<ReturnType<typeof addPushDevice>>;
     try {
-      id = await addPushDevice(json);
+      added = await addPushDevice(json, () => !gone());
     } catch (e) {
       // A subscription the CP does not know would be a device that silently gets nothing. When the
-      // answer was lost the CP may have the row anyway, so a sign-out also releases it.
+      // answer was lost the CP may have the row anyway, so a sign-out also releases it. By the keys
+      // alone: the token of a lost answer is unknown, and a stored one belongs to an earlier add.
       if (gone()) {
-        await takeBack(json, sub, null);
+        await takeBack(json, sub, null, before);
         return "cancelled";
       }
       if (created) await created.unsubscribe().catch(() => {});
       if (gone()) {
         // The sign-out started while the local end was being ended: its own read found nothing,
         // so the CP row (if the lost answer hid one) is released here with the keys taken above.
-        await releasePushEndpoint(json).catch(() => {});
+        await releasePushEndpoint(json, AbortSignal.timeout(RELEASE_TIMEOUT_MS), null).catch(() => {});
         return "cancelled";
       }
       throw e;
     }
-    const binding = snapshotReleaseBinding();
     if (gone()) {
       // The CP accepted it after the sign-out released this browser: take it off again.
-      await takeBack(json, sub, binding);
+      await takeBack(json, sub, added.binding, before);
       return "cancelled";
     }
-    storeDeviceId(id);
+    storeDeviceId(added.id);
     return "ok";
   } catch (e) {
-    // A failure on the way out (a permission or key read, a worker that is gone) is not news.
+    // Ended inside the turn, so the next tab does not register a subscription that is about to go.
     if (gone()) {
       if (created) await created.unsubscribe().catch(() => {});
       return "cancelled";
@@ -247,9 +298,9 @@ async function readKey(cached: string): Promise<string | null> {
 }
 
 /** Ends a subscription on both sides at once; neither half waits for the other. */
-async function takeBack(json: PushSubscriptionJSON, sub: PushSubscription, binding?: ReleaseBinding | null): Promise<void> {
-  await Promise.allSettled([releasePushEndpoint(json, undefined, binding), sub.unsubscribe()]);
-  forgetDeviceId();
+async function takeBack(json: PushSubscriptionJSON, sub: PushSubscription, release: ReleaseBinding | null, was: ReleaseBinding | null): Promise<void> {
+  await Promise.allSettled([releasePushEndpoint(json, AbortSignal.timeout(RELEASE_TIMEOUT_MS), release), sub.unsubscribe()]);
+  forgetDeviceId(was);
 }
 
 /**
@@ -262,20 +313,24 @@ export async function dropLocalSubscription(endpoint: string): Promise<void> {
   // answering; that one is a different device registration and stays. The endpoint is the one the
   // screen showed for this device (no hashing here: nothing after the CP's answer may wait).
   if (!sub || !endpoint || sub.endpoint !== endpoint) return;
-  forgetDeviceId();
+  // Unconditional: the subscription ends here, so any binding stored for it is dead.
+  forgetDeviceId(snapshotReleaseBinding());
   await sub?.unsubscribe().catch(() => {});
 }
 
 /** Removes this browser's subscription from the CP and the push service. */
 export async function disablePush(): Promise<void> {
-  const sub = await currentSubscription();
-  if (!sub) return;
-  // Server first: if it fails the browser keeps the subscription and the UI still shows the device.
-  const id = thisDeviceId();
-  if (id) await removePushDevice(id);
-  else await releasePushEndpoint(sub.toJSON());
-  forgetDeviceId();
-  await sub.unsubscribe().catch(() => {});
+  await oneTabAtATime(async () => {
+    const sub = await currentSubscription();
+    if (!sub) return;
+    const was = snapshotReleaseBinding();
+    // Server first: if it fails the browser keeps the subscription and the UI still shows the device.
+    const id = thisDeviceId();
+    if (id) await removePushDevice(id, AbortSignal.timeout(RELEASE_TIMEOUT_MS));
+    else await releasePushEndpoint(sub.toJSON(), AbortSignal.timeout(RELEASE_TIMEOUT_MS), was);
+    forgetDeviceId(was);
+    await sub.unsubscribe().catch(() => {});
+  });
 }
 
 /**

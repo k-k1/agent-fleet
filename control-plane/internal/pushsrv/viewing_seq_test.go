@@ -80,7 +80,7 @@ func TestViewingKeepsAClearUnderChurn(t *testing.T) {
 	}
 }
 
-func TestViewingFullSeqMarksKeepTheLiveOnes(t *testing.T) {
+func TestViewingFullSeqMarksKeepTheYoungOnes(t *testing.T) {
 	var v viewing
 	now := time.Now()
 	v.set("m1", "d", "", 3, now) // the oldest mark by a clear margin
@@ -94,7 +94,7 @@ func TestViewingFullSeqMarksKeepTheLiveOnes(t *testing.T) {
 	}
 	v.set("m1", "d", "s1", 2, at) // the heartbeat that overtook the clear
 	if v.on("m1", "s1", at) {
-		t.Fatal("a recorded clear was evicted by other devices")
+		t.Fatal("a young mark was evicted by other devices")
 	}
 	// A device that did not get a mark still works in arrival order.
 	late := "otherZ" + "Z"
@@ -105,5 +105,37 @@ func TestViewingFullSeqMarksKeepTheLiveOnes(t *testing.T) {
 	v.set("m1", late, "", 2, at)
 	if v.on("m1", "s5", at) {
 		t.Fatal("an unrecorded device's clear was not applied")
+	}
+}
+
+func TestViewingFullSeqMarksGiveUpTheOldestSettledOne(t *testing.T) {
+	var v viewing
+	now := time.Now()
+	v.set("m1", "oldest", "", 3, now)
+	v.set("m1", "second", "", 3, now.Add(time.Millisecond))
+	for i := 2; i < maxSeqDevices; i++ {
+		v.set("m1", "other"+string(rune('a'+i%26))+string(rune('A'+i/26)), "", 1, now.Add(time.Second))
+	}
+	if n := len(v.seqs["m1"]); n != maxSeqDevices {
+		t.Fatalf("%d seq marks on record, want a full set", n)
+	}
+	// At the settle age the oldest mark is still kept.
+	at := now.Add(seqSettle)
+	v.set("m1", "early", "", 1, at)
+	if _, ok := v.seqs["m1"]["early"]; ok {
+		t.Fatal("a mark no older than seqSettle was given up")
+	}
+	at = at.Add(time.Millisecond)
+	v.set("m1", "new", "s1", 1, at)
+	v.set("m1", "new", "", 3, at)
+	v.set("m1", "new", "s1", 2, at) // the heartbeat that overtook the clear
+	if v.on("m1", "s1", at) {
+		t.Fatal("a new device at the bound was not protected")
+	}
+	if _, ok := v.seqs["m1"]["oldest"]; ok {
+		t.Fatal("the oldest mark was not the one given up")
+	}
+	if _, ok := v.seqs["m1"]["second"]; !ok || len(v.seqs["m1"]) != maxSeqDevices {
+		t.Fatalf("more than one mark was given up: %d on record", len(v.seqs["m1"]))
 	}
 }

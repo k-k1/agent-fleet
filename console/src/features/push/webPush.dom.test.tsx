@@ -6,16 +6,29 @@ let releaseFails = false;
 let probe: () => Promise<string | null> = () => Promise.resolve("AQAB");
 let addDevice: () => Promise<string> = () => Promise.resolve("dev1");
 let bindingNow: { endpoint: string; token: string } | null = null;
+let addBinding: { endpoint: string; token: string } | null = null;
 const releasedWith: unknown[] = [];
+// The signal of every release / remove request, in order.
+const signals: (AbortSignal | undefined)[] = [];
 vi.mock("./pushApi.ts", () => ({
   snapshotReleaseBinding: () => bindingNow,
   probePushKey: () => probe(),
-  addPushDevice: () => addDevice(),
-  removePushDevice: (id: string) => {
+  // Stores like the real one, unless the caller says the attempt is no longer wanted.
+  addPushDevice: (_sub: unknown, keep: () => boolean = () => true) =>
+    addDevice().then((id) => {
+      if (addBinding && keep()) {
+        bindingNow = addBinding;
+        localStorage.setItem("af-push-release-token", addBinding.token);
+      }
+      return { id, binding: addBinding };
+    }),
+  removePushDevice: (id: string, signal?: AbortSignal) => {
+    signals.push(signal);
     removed.push(id);
     return Promise.resolve();
   },
-  releasePushEndpoint: (sub: unknown, _signal?: AbortSignal, binding?: unknown) => {
+  releasePushEndpoint: (sub: unknown, signal?: AbortSignal, binding?: unknown) => {
+    signals.push(signal);
     releasedWith.push(binding);
     if (releaseFails) return Promise.reject(new Error("offline"));
     released.push(sub);
@@ -52,7 +65,10 @@ beforeEach(async () => {
   ({ deviceIdFor, disablePush, dropLocalSubscription, enablePush, releasePushForSignOut, subscriptionMatchesKey } = await import("./webPush.ts"));
   released.length = 0;
   releasedWith.length = 0;
+  signals.length = 0;
   bindingNow = null;
+  addBinding = null;
+  Object.defineProperty(navigator, "locks", { value: undefined, configurable: true });
   removed.length = 0;
   unsubscribed = 0;
   releaseFails = false;
@@ -436,5 +452,258 @@ describe("web push device lifecycle", () => {
     expect(await deviceIdFor(s)).toBe("");
     localStorage.setItem("af-push-sub-id", "dev1");
     expect(await deviceIdFor(s)).toBe("dev1");
+  });
+
+  it("releases a cancelled registration with the binding of its own attempt, not the stored one", async () => {
+    addBinding = { endpoint: "https://push.example/x", token: "mine" };
+    let answer!: (id: string) => void;
+    addDevice = () => new Promise((r) => (answer = r));
+    const p = enablePush("AQAB");
+    await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+    await releasePushForSignOut();
+    releasedWith.length = 0;
+    bindingNow = { endpoint: "https://push.example/x", token: "another-tabs" };
+    localStorage.setItem("af-push-release-token", "another-tabs");
+    localStorage.setItem("af-push-sub-id", "dev1");
+    answer("dev1");
+    expect(await p).toBe("cancelled");
+    expect(releasedWith).toEqual([addBinding]);
+    expect(localStorage.getItem("af-push-release-token")).toBe("another-tabs");
+    expect(localStorage.getItem("af-push-sub-id")).toBe("dev1");
+  });
+  it("an answer that arrives after a sign-out is not stored, and the unchanged earlier binding is forgotten", async () => {
+    bindingNow = { endpoint: "https://push.example/x", token: "before" };
+    addBinding = { endpoint: "https://push.example/x", token: "late" };
+    localStorage.setItem("af-push-release-token", "before");
+    let answer!: (id: string) => void;
+    addDevice = () => new Promise((r) => (answer = r));
+    const set = vi.spyOn(Storage.prototype, "setItem");
+    const p = enablePush("AQAB");
+    await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+    await releasePushForSignOut(50);
+    answer("dev1");
+    expect(await p).toBe("cancelled");
+    expect(set).not.toHaveBeenCalled();
+    expect(localStorage.getItem("af-push-release-token")).toBeNull();
+  });
+  it("a lost answer releases by the keys and leaves a binding written since the attempt started", async () => {
+    bindingNow = { endpoint: "https://push.example/x", token: "before" };
+    let fail!: (e: Error) => void;
+    addDevice = () => new Promise((_, rej) => (fail = rej));
+    const p = enablePush("AQAB");
+    await vi.waitFor(() => expect(fail).toBeTypeOf("function"));
+    await releasePushForSignOut(50);
+    releasedWith.length = 0;
+    bindingNow = { endpoint: "https://push.example/x", token: "another-tabs" };
+    localStorage.setItem("af-push-release-token", "another-tabs");
+    fail(new Error("network"));
+    expect(await p).toBe("cancelled");
+    expect(releasedWith).toEqual([null]);
+    expect(localStorage.getItem("af-push-release-token")).toBe("another-tabs");
+  });
+  it("a lost answer forgets a binding that has not changed since the attempt started", async () => {
+    bindingNow = { endpoint: "https://push.example/x", token: "before" };
+    localStorage.setItem("af-push-release-token", "before");
+    let fail!: (e: Error) => void;
+    addDevice = () => new Promise((_, rej) => (fail = rej));
+    const p = enablePush("AQAB");
+    await vi.waitFor(() => expect(fail).toBeTypeOf("function"));
+    await releasePushForSignOut(50);
+    fail(new Error("network"));
+    expect(await p).toBe("cancelled");
+    expect(localStorage.getItem("af-push-release-token")).toBeNull();
+  });
+});
+
+/** Every AbortSignal.timeout made from here on, to tell which request got which limit. */
+function timeoutSignals() {
+  const real = AbortSignal.timeout.bind(AbortSignal);
+  const made = new Map<AbortSignal, number>();
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const s = real(ms);
+    made.set(s, ms);
+    return s;
+  });
+  return (s: AbortSignal | undefined) => s && made.get(s);
+}
+
+describe("web push requests sent from inside the turn are bounded", () => {
+  const limits = () => {
+    const of = timeoutSignals();
+    return () => signals.map(of);
+  };
+
+  it("releasing the old row at a key swap", async () => {
+    const got = limits();
+    sub.options.applicationServerKey = keyBytes("AgAB");
+    expect(await enablePush("AQAB")).toBe("ok");
+    expect(got()).toEqual([10_000]);
+  });
+  it("turning push off, by id and by keys", async () => {
+    const got = limits();
+    localStorage.setItem("af-push-sub-id", "dev1");
+    await disablePush();
+    current = sub;
+    await disablePush();
+    expect(removed).toEqual(["dev1"]);
+    expect(got()).toEqual([10_000, 10_000]);
+  });
+  it.each(["answered", "lost"])("taking back a registration whose answer was %s after a sign-out", async (how) => {
+    const got = limits();
+    let settle!: () => void;
+    addDevice = () => new Promise((res, rej) => (settle = () => (how === "lost" ? rej(new Error("network")) : res("dev1"))));
+    const p = enablePush("AQAB");
+    await vi.waitFor(() => expect(settle).toBeTypeOf("function"));
+    await releasePushForSignOut(20);
+    signals.length = 0;
+    settle();
+    expect(await p).toBe("cancelled");
+    expect(got()).toEqual([10_000]);
+  });
+  it("releasing after a sign-out that started while the failed enable ended its subscription", async () => {
+    const got = limits();
+    current = null;
+    let finishUnsub!: () => void;
+    addDevice = () => Promise.reject(new Error("network"));
+    const reg = (await navigator.serviceWorker.getRegistration())!;
+    vi.spyOn(reg.pushManager, "subscribe").mockResolvedValue({
+      ...sub,
+      unsubscribe: () => new Promise<boolean>((r) => (finishUnsub = () => r(true))),
+    } as never);
+    const p = enablePush("AQAB");
+    await vi.waitFor(() => expect(finishUnsub).toBeTypeOf("function"));
+    await releasePushForSignOut(20);
+    finishUnsub();
+    expect(await p).toBe("cancelled");
+    expect(got()).toEqual([10_000]);
+  });
+});
+
+/** The part of the Web Locks API the module uses: one holder at a time, a pending request can abort. */
+function fakeLocks() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return {
+    request: (_name: string, opts: { signal?: AbortSignal }, fn: () => Promise<unknown>) =>
+      new Promise((resolve, reject) => {
+        let dropped = false;
+        opts.signal?.addEventListener("abort", () => {
+          dropped = true;
+          reject(new DOMException("aborted", "AbortError"));
+        });
+        tail = tail.then(() => (dropped ? undefined : fn().then(resolve, reject)));
+      }),
+  };
+}
+
+describe("web push across tabs", () => {
+  // A second copy of the module is a second tab: its own sign-out state, the same storage and locks.
+  const otherTab = async (): Promise<WebPush> => {
+    vi.resetModules();
+    return import("./webPush.ts");
+  };
+  beforeEach(() => Object.defineProperty(navigator, "locks", { value: fakeLocks(), configurable: true }));
+
+  it("registers one tab at a time, so answers cannot arrive out of order", async () => {
+    const answers: ((id: string) => void)[] = [];
+    addDevice = () => new Promise((r) => answers.push(r));
+    const first = enablePush("AQAB");
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    const second = (await otherTab()).enablePush("AQAB");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(answers).toHaveLength(1);
+    answers[0]!("dev1");
+    expect(await first).toBe("ok");
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]!("dev1");
+    expect(await second).toBe("ok");
+  });
+
+  it("lets another tab register only after a cancelled attempt is taken back, with a new subscription", async () => {
+    const reg = (await navigator.serviceWorker.getRegistration())!;
+    vi.spyOn(sub, "unsubscribe").mockImplementation(() => {
+      current = null;
+      return Promise.resolve(true);
+    });
+    const subscribe = vi.spyOn(reg.pushManager, "subscribe");
+    let fail!: (e: Error) => void;
+    addDevice = () => new Promise((_, rej) => (fail = rej));
+    const first = enablePush("AQAB");
+    await vi.waitFor(() => expect(fail).toBeTypeOf("function"));
+    const tabB = await otherTab();
+    await releasePushForSignOut(20);
+    const add = vi.fn(() => {
+      expect(released.length).toBeGreaterThan(1); // the sign-out's release and the take-back
+      return Promise.resolve("dev2");
+    });
+    const failFirst = fail;
+    addDevice = add;
+    const second = tabB.enablePush("AQAB");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(add).not.toHaveBeenCalled();
+    failFirst(new Error("network"));
+    expect(await first).toBe("cancelled");
+    expect(await second).toBe("ok");
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns push off only after an enable running in another tab has finished", async () => {
+    let answer!: (id: string) => void;
+    addDevice = () => new Promise((r) => (answer = r));
+    const on = enablePush("AQAB");
+    await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+    const off = (await otherTab()).disablePush();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(unsubscribed).toBe(0);
+    answer("dev1");
+    expect(await on).toBe("ok");
+    await off;
+    expect(removed).toEqual(["dev1"]);
+    expect(unsubscribed).toBe(1);
+    expect(localStorage.getItem("af-push-sub-id")).toBeNull();
+  });
+
+  it("does not wait for ever on a tab that never lets go", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    addDevice = () => (++calls === 1 ? new Promise<string>(() => {}) : Promise.resolve("dev2"));
+    void enablePush("AQAB");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    const second = (await otherTab()).enablePush("AQAB");
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await second).toBe("ok");
+  });
+
+  it("an enable still waiting for its turn is dropped by a sign-out, which does not wait for it", async () => {
+    let answer!: (id: string) => void;
+    const add = vi.fn(() => new Promise<string>((r) => (answer = r)));
+    addDevice = add;
+    const other = await otherTab();
+    const holder = other.enablePush("AQAB");
+    await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    const reg = (await navigator.serviceWorker.getRegistration())!;
+    const read = vi.spyOn(reg.pushManager, "getSubscription");
+    const waiting = enablePush("AQAB");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(read).not.toHaveBeenCalled();
+    const t0 = Date.now();
+    await releasePushForSignOut(5000);
+    expect(Date.now() - t0).toBeLessThan(1500);
+    read.mockClear(); // the sign-out's own read
+    answer("dev1");
+    expect(await holder).toBe("ok");
+    expect(await waiting).toBe("cancelled");
+    expect(read).not.toHaveBeenCalled();
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes on a failure from inside the turn instead of running the enable twice", async () => {
+    const add = vi.fn(() => Promise.reject(new DOMException("timed out", "TimeoutError")));
+    addDevice = add;
+    await expect(enablePush("AQAB")).rejects.toThrow("timed out");
+    expect(add).toHaveBeenCalledTimes(1);
   });
 });

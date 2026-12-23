@@ -40,8 +40,15 @@ type seqMark struct {
 // does not depend on when the last sweep ran.
 const seqTTL = 5 * time.Minute
 
-// maxSeqDevices bounds the seq marks one member can have on record; at the bound a new device is not recorded.
+// maxSeqDevices bounds the seq marks one member can have on record. At the bound a new device takes
+// the oldest mark's slot, or goes unrecorded while every mark is younger than seqSettle.
 const maxSeqDevices = 64
+
+// seqSettle is the age past which a live mark may be given up. A Console aborts a report after 10 s
+// and only then sends the next, so no earlier report of that device is expected to arrive any more.
+// New tabs and reloads each bring a new device id, so without this a churny member stays at the
+// bound and the newest device, the one in use, is the one left unprotected.
+const seqSettle = 30 * time.Second
 
 // maxViewDevices bounds the devices one member can have on record, so a client that sends a new
 // device id every time cannot grow the map or make each report scan an ever longer list.
@@ -145,16 +152,21 @@ func (v *viewing) acceptSeq(member, device string, seq int64, now time.Time) boo
 		v.seqs[member] = ds
 	}
 	if _, known := ds[device]; !known && len(ds) >= maxSeqDevices {
-		// Drop only expired marks. When every mark is still live the new device goes unrecorded
-		// (its reports apply in arrival order, as before): evicting a live mark would let a late
-		// report of that device revive a view inside the TTL.
+		oldest, oldAt := "", now
 		for d, k := range ds {
 			if now.Sub(k.at) > seqTTL {
 				delete(ds, d)
+			} else if oldest == "" || k.at.Before(oldAt) {
+				oldest, oldAt = d, k.at
 			}
 		}
 		if len(ds) >= maxSeqDevices {
-			return true
+			if now.Sub(oldAt) <= seqSettle {
+				// The new device's reports apply in arrival order: evicting a mark this young
+				// would let a late report of that device revive its view.
+				return true
+			}
+			delete(ds, oldest)
 		}
 	}
 	ds[device] = seqMark{seq, now}
