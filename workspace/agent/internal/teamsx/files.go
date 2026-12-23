@@ -225,7 +225,7 @@ func uploadOne(ctx context.Context, g *graph, to folder, name string, body []byt
 	req.GetBody = nil
 	req.Header.Set("Authorization", "Bearer "+g.grant.AccessToken)
 	req.Header.Set("Content-Type", "application/octet-stream")
-	unknown := postError{http.StatusBadGateway, "teams_upload_unknown", fmt.Sprintf("it is not known whether the file %q arrived in the channel's files. Nothing was posted", name)}
+	unknown := postError{http.StatusBadGateway, "teams_upload_unknown", fmt.Sprintf("it is not known whether the file %q arrived in the channel's files, perhaps under a name with a number added. Nothing was posted. Do NOT try again: each try can leave another copy. Tell the member to look in the channel's files first", name)}
 	resp, err := uploadClient.Do(req)
 	if err != nil {
 		return uploaded{}, unknown
@@ -278,5 +278,5 @@ func leftBehind(err error, files []uploaded) error {
 		names = append(names, fmt.Sprintf("%q", f.name))
 	}
 	e := describe(err)
-	return postError{e.status, e.code, e.msg + ". Already uploaded, and still in the channel's files: " + strings.Join(names, ", ") + ". Tell the member"}
+	return postError{e.status, e.code, e.msg + ". Already uploaded, and still in the channel's files: " + strings.Join(names, ", ") + ". Tell the member. Another try would upload them again under other names, so do not try again unless the member tells you to"}
 }

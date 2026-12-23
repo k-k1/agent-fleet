@@ -3,6 +3,7 @@ package mcpreg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -83,4 +84,27 @@ func TestAHeldPostEndsOnce(t *testing.T) {
 	if elicitations.bytes != 0 {
 		t.Errorf("%d bytes still counted", elicitations.bytes)
 	}
+}
+
+// A page that does not know of files approves without naming them, and must not send what it never showed.
+func TestAnApprovalNamesTheFilesItSaw(t *testing.T) {
+	resetElicitations(t)
+	setElicitTimes(t, time.Minute, time.Minute)
+	ch := make(chan HoldEnd, 1)
+	go func() {
+		end, _, _ := HoldPost(httptest.NewRequest(http.MethodPost, "/", nil), ServerDef{ID: BuiltinTeams, Name: "teams"}, "post_message",
+			json.RawMessage(`{}`), HeldPost{TeamID: "t", Files: []HeldFile{{Name: "r.pdf", Path: "out/r.pdf", Size: 3}}})
+		ch <- end
+	}()
+	id := waitPending(t, 1)[0].ID
+	for _, n := range []int{0, 2} {
+		if _, err := AnswerElicitation(id, ElicitAnswer{Files: n}); !errors.Is(err, ErrElicitationFiles) {
+			t.Errorf("%d files: %v", n, err)
+		}
+	}
+	got, err := AnswerElicitation(id, ElicitAnswer{Files: 1})
+	if err != nil || got.Post.FileCount != 1 || got.Post.Files != nil {
+		t.Errorf("answered %+v, %v", got.Post, err)
+	}
+	wantEnd(t, ch, HoldApproved)
 }

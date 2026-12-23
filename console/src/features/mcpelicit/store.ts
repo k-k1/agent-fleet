@@ -178,7 +178,9 @@ export const useMcpElicitStore = create<McpElicitState>((set, get) => ({
     if (sending.has(e.id)) return { code: "busy" };
     sending.add(e.id);
     set((s) => ({ answering: { ...s.answering, [e.id]: true } }));
-    const body = choices ? { id: e.id, action: "accept", choices } : { id: e.id, action: "decline" };
+    // The count tells the Agent that this page listed the files: it refuses an approval without it.
+    const files = e.post?.files?.length;
+    const body = choices ? { id: e.id, action: "accept", choices, ...(files ? { files } : {}) } : { id: e.id, action: "decline" };
     let err: ApiError | null = null;
     try {
       const d = await apiJSON("api/mcp-elicitations/answer", "POST", body);

@@ -284,7 +284,10 @@ the file has to be in SharePoint first.
 - **The card first.** It lists name and size and opens each file. The Agent keeps a digest from before the card, and
   reads the files again after the approval: when one differs, nothing is uploaded and nothing is posted. A session
   that changes a file while the member looks at it and changes it back is not noticed.
-- **One try each.** An upload is not repeated, because a second one could leave a second file. When the files are
+- **The approval says how many files the card listed,** and the Agent refuses one with another number. A Console tab
+  left open since before this change would otherwise approve files it never showed.
+- **One try each.** An upload is not repeated, because a second one could leave a second file, and the agent is told
+  not to repeat the call. When the files are
   there and the post is not, the answer names them; Agent Fleet does not delete them.
 - **Never without a card.** A scheduled run that posts by itself (decision 8) is refused files: nobody would have
   looked at them.

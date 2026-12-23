@@ -120,6 +120,8 @@ describe("the Teams post card", () => {
     await click(host.querySelector<HTMLElement>(`[aria-label="${t("teamspost.open_file", { name: "report.pdf" })}"]`)!);
     expect(posts).toEqual([]);
     expect(allPanes(useLayoutStore.getState().layout).some((p) => p.content.kind === "file" && p.content.filePath === "repos/a/report.pdf")).toBe(true);
+    await click(button(t("teamspost.send")));
+    expect(posts).toEqual([{ id: "e1", action: "accept", choices: {}, files: 1 }]);
   });
 
   it("posts only on the member's own press", async () => {

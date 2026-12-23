@@ -163,7 +163,13 @@ func TestAnUploadIsTriedOnce(t *testing.T) {
 		code   string
 	}{{403, "teams_upload_refused"}, {500, "teams_upload_unknown"}, {302, "teams_upload_unknown"}, {0, "teams_upload_unknown"}} {
 		f.put = c.status
-		f.want(t, f.with("out/report.pdf"), c.code, 0)
+		s := f.post(f.with("out/report.pdf")).Body.String()
+		if !strings.Contains(s, `"`+c.code+`"`) || strings.Contains(s, "private detail") || len(f.sent) != 0 {
+			t.Errorf("%d: %s, sent %v", c.status, s, f.sent)
+		}
+		if again := strings.Contains(s, "Do NOT try again"); again != (c.code == "teams_upload_unknown") {
+			t.Errorf("%d: %s", c.status, s)
+		}
 		if len(f.puts) != i+1 {
 			t.Errorf("%d: %d uploads", c.status, len(f.puts))
 		}
