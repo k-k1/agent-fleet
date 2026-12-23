@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -13,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
 // Chats (ADR 0154 decision 10): a list without any message, one chat at a time to read, and messages
-// to the member's own chat, which nobody else sees and which therefore need no card.
+// to the member's own chat, which nobody else sees and which therefore need no card. chat_send.go
+// sends to the others.
 
 const (
 	chatReadScope = searchScope
@@ -312,19 +311,7 @@ type selfIn struct {
 // member sees it. In a scheduled run with a permission for that chat the send is claimed and reported
 // like any other of the run, so that its history shows it.
 func HandleSelf(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, postMaxRequest)
-	var in selfIn
-	if !httpx.DecodeJSON(w, r, &in) {
-		return
-	}
-	_, _ = io.Copy(io.Discard, r.Body)
-	out, err := sendSelf(r, in.Text)
-	if err != nil {
-		e := describe(err)
-		httpx.WriteErr(w, e.status, e.code, e.msg)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+	answerSend(w, r, func(r *http.Request, in selfIn) (postOut, error) { return sendSelf(r, in.Text) })
 }
 
 func sendSelf(r *http.Request, text string) (postOut, error) {

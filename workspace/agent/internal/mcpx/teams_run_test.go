@@ -116,6 +116,15 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	if got := names(); got != "list_chats read_chat send_to_self" {
 		t.Errorf("with chats %q", got)
 	}
+	answer = `{"chats":true,"self":true,"chatSend":true}`
+	if got := names(); got != "list_chats read_chat send_to_self send_to_chat" {
+		t.Errorf("with sending %q", got)
+	}
+	asked = nil
+	call("send_to_chat", `{"chat":"19:x@thread.v2","quote":"7","text":"hi"}`)
+	if got := strings.Join(asked, "|"); got != `POST /connections/teams/chat {"chat":"19:x@thread.v2","quote":"7","text":"hi"}` {
+		t.Errorf("asked %s", got)
+	}
 	answer = `{"run":true,"self":true}`
 	if got := names(); got != "send_to_self nothing_to_post" {
 		t.Errorf("a run for the own chat is offered %q", got)
@@ -142,6 +151,12 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	srv.Close()
 	if _, err := askTeams(context.Background(), http.MethodPost, "/connections/teams/post", []byte("{}")); err == nil || !strings.Contains(err.Error(), "Do NOT send it again") {
 		t.Errorf("a lost answer to a post = %v", err)
+	}
+	if _, err := askTeams(context.Background(), http.MethodPost, teamsChatSendPath, []byte("{}")); err == nil || !strings.Contains(err.Error(), "Do NOT send it again") {
+		t.Errorf("a lost answer to a chat message = %v", err)
+	}
+	if _, err := askTeams(context.Background(), http.MethodGet, teamsChatSendPath+"?chat=self", nil); err == nil || strings.Contains(err.Error(), "send it again") {
+		t.Errorf("a lost answer to reading a chat = %v", err)
 	}
 	if _, err := askTeams(context.Background(), http.MethodPost, teamsSelfPath, []byte("{}")); err == nil || !strings.Contains(err.Error(), "Do NOT send it again") {
 		t.Errorf("a lost answer to a message to oneself = %v", err)

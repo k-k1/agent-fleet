@@ -231,7 +231,17 @@ func agentContractFamilies() []contractFamily {
 			binding: heldPostBinding,
 			tsPath:  "../../console/src/features/mcpelicit/store.ts",
 			tsName:  "McpHeldPost",
-			tsKeys:  keySet("teamId", "channelId", "rootId", "team", "channel", "shared", "rootFrom", "rootSubject", "rootText", "account", "subject", "text", "html", "files"),
+			tsKeys:  keySet("teamId", "channelId", "rootId", "team", "channel", "shared", "rootFrom", "rootSubject", "rootText", "account", "subject", "text", "html", "files", "chat"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
+		},
+		{
+			name:    "mcpreg.HeldChat",
+			goType:  reflect.TypeOf(mcpreg.HeldChat{}),
+			binding: heldChatBinding,
+			tsPath:  "../../console/src/features/mcpelicit/store.ts",
+			tsName:  "McpHeldChat",
+			tsKeys:  keySet("topic", "people", "more", "outside"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -515,8 +525,10 @@ var pendingElicitationBinding = map[string]string{
 var heldPostBinding = map[string]string{
 	"TeamID": "teamId", "ChannelID": "channelId", "RootID": "rootId", "Team": "team", "Channel": "channel", "Shared": "shared",
 	"RootFrom": "rootFrom", "RootSubject": "rootSubject", "RootText": "rootText", "Account": "account", "Subject": "subject", "Text": "text", "HTML": "html",
-	"Files": "files",
+	"Files": "files", "Chat": "chat",
 }
+
+var heldChatBinding = map[string]string{"Topic": "topic", "People": "people", "More": "more", "Outside": "outside"}
 
 var heldFileBinding = map[string]string{"Name": "name", "Path": "path", "Size": "size"}
 
@@ -576,7 +588,7 @@ func TestContractFamilies(t *testing.T) {
 	fams := agentContractFamilies()
 	// Guard the population being scanned (the #320 shape): a family that silently
 	// disappears is caught here.
-	if len(fams) != 28 {
+	if len(fams) != 29 {
 		t.Fatalf("only %d families - one has dropped out of the table (if you added one, fix the count too)", len(fams))
 	}
 	for _, f := range fams {

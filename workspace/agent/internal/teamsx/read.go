@@ -454,7 +454,7 @@ func describe(err error) refusal {
 		case http.StatusForbidden:
 			return refusal{http.StatusBadGateway, "teams_forbidden", "Microsoft does not allow this account to read it (" + ge.Code + "). The account may not be a member, or the organization has not approved the app's permissions"}
 		case http.StatusNotFound:
-			return refusal{http.StatusNotFound, "teams_not_found", "Microsoft found no such team, channel or message for this account. A reply is found by its link from Teams, not by its id alone"}
+			return refusal{http.StatusNotFound, "teams_not_found", "Microsoft found no such team, channel, chat or message for this account. A reply is found by its link from Teams, not by its id alone"}
 		case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			return refusal{http.StatusServiceUnavailable, "teams_busy", "Microsoft is limiting requests right now. Try again in a few minutes"}
 		}

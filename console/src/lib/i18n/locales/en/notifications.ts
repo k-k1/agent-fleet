@@ -272,7 +272,7 @@ export const notifications: Record<keyof typeof jaNotifications, string> = {
   "notif.mcp_elicitation.body": "Answer or decline it on its card",
   "notif.mcp_elicitation.speech": "An MCP tool call waits for your confirmation.",
   "notif.teams_post_unknown.title": "A Teams post may or may not have arrived",
-  "notif.teams_post_unknown.body": "Look in the channel before posting it again",
+  "notif.teams_post_unknown.body": "Look in the channel or chat before posting it again",
   "notif.teams_post_unknown.speech": "A Teams post may or may not have arrived.",
   "noti.kind_teams_post_unknown": "Teams post with an unknown result",
   "notif.teams_schedule_posted.title": "A scheduled run posted to Teams",

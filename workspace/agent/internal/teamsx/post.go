@@ -109,15 +109,17 @@ var waiting sync.Map
 
 // HandlePost — POST /connections/teams/post, for `mcp-run teams`. It answers once the post was sent
 // or the card ended another way.
-func HandlePost(w http.ResponseWriter, r *http.Request) {
+func HandlePost(w http.ResponseWriter, r *http.Request) { answerSend(w, r, post) }
+
+func answerSend[T any](w http.ResponseWriter, r *http.Request, do func(*http.Request, T) (postOut, error)) {
 	r.Body = http.MaxBytesReader(w, r.Body, postMaxRequest)
-	var in postIn
+	var in T
 	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
 	// The body is read to its end here, or the server would not notice the caller leaving.
 	_, _ = io.Copy(io.Discard, r.Body)
-	out, err := post(r, in)
+	out, err := do(r, in)
 	if err != nil {
 		e := describe(err)
 		httpx.WriteErr(w, e.status, e.code, e.msg)
@@ -179,47 +181,29 @@ func post(r *http.Request, in postIn) (postOut, error) {
 	for _, f := range files {
 		key += "\x00" + f.Path + string(f.sum[:])
 	}
-	if _, dup := waiting.LoadOrStore(key, true); dup {
-		return postOut{}, errTwice
+	done, err := waitOnce(key)
+	if err != nil {
+		return postOut{}, err
 	}
-	defer waiting.Delete(key)
-	args, err := json.Marshal(struct {
+	defer done()
+	held, err := askMember(r, in.Tool, struct {
 		Team    string            `json:"team"`
 		Channel string            `json:"channel"`
 		ReplyTo string            `json:"replyTo,omitempty"`
 		Subject string            `json:"subject,omitempty"`
 		Text    string            `json:"text"`
 		Files   []mcpreg.HeldFile `json:"files,omitempty"`
-	}{card.Team, card.Channel, card.RootID, subject, text, card.Files})
+	}{card.Team, card.Channel, card.RootID, subject, text, card.Files}, card)
 	if err != nil {
 		return postOut{}, err
-	}
-	server := mcpreg.ServerDef{ID: mcpreg.BuiltinTeams, Name: mcpreg.BuiltinTeams, Label: "Microsoft Teams"}
-	end, held, err := holdPost(r, server, in.Tool, args, card)
-	if err != nil {
-		return postOut{}, postError{http.StatusConflict, "teams_post_not_asked", err.Error()}
-	}
-	switch end {
-	case mcpreg.HoldApproved:
-	case mcpreg.HoldDeclined:
-		return postOut{}, errDeclined
-	case mcpreg.HoldTimedOut:
-		return postOut{}, errNoAnswer
-	case mcpreg.HoldClosed:
-		return postOut{}, errClosed
-	default:
-		return postOut{}, errGone
 	}
 
 	// Approved: the caller leaving no longer stops it, or the member's yes would be lost unsaid.
 	ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), sendBudget(len(files)))
 	defer cancel()
-	now, err := Token(ctx)
+	now, err := sameSignIn(ctx, g.grant)
 	if err != nil {
 		return postOut{}, err
-	}
-	if now.SignInID != g.grant.SignInID {
-		return postOut{}, errClosed
 	}
 	if err := mayPost(ctx, now); err != nil {
 		return postOut{}, err
@@ -235,6 +219,50 @@ func post(r *http.Request, in postIn) (postOut, error) {
 	}
 	out, _, err := send(ctx, now, card, refs, held.ID, nil)
 	return out, leftBehind(err, refs)
+}
+
+// waitOnce takes key, which makes two calls the same post, until done: through the send, so that a
+// repeated call cannot ask again while the first one is on its way.
+func waitOnce(key string) (done func(), _ error) {
+	if _, dup := waiting.LoadOrStore(key, true); dup {
+		return nil, errTwice
+	}
+	return func() { waiting.Delete(key) }, nil
+}
+
+// askMember puts the card to the member and returns without an error only when they approved it. args
+// is the call for a Console that does not know posts.
+func askMember(r *http.Request, tool string, args any, card mcpreg.HeldPost) (mcpreg.PendingElicitation, error) {
+	var none mcpreg.PendingElicitation
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return none, err
+	}
+	server := mcpreg.ServerDef{ID: mcpreg.BuiltinTeams, Name: mcpreg.BuiltinTeams, Label: "Microsoft Teams"}
+	end, held, err := holdPost(r, server, tool, raw, card)
+	if err != nil {
+		return none, postError{http.StatusConflict, "teams_post_not_asked", err.Error()}
+	}
+	switch end {
+	case mcpreg.HoldApproved:
+		return held, nil
+	case mcpreg.HoldDeclined:
+		return none, errDeclined
+	case mcpreg.HoldTimedOut:
+		return none, errNoAnswer
+	case mcpreg.HoldClosed:
+		return none, errClosed
+	}
+	return none, errGone
+}
+
+// sameSignIn is the grant to send with, if it is still the one the card named.
+func sameSignIn(ctx context.Context, shown secrets.TeamsGrant) (secrets.TeamsGrant, error) {
+	now, err := Token(ctx)
+	if err == nil && now.SignInID != shown.SignInID {
+		err = errClosed
+	}
+	return now, err
 }
 
 // sendBudget is the time after an approval.
@@ -415,12 +443,21 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, files
 	if err != nil {
 		return postOut{}, unsent, err
 	}
-	u := graphBase + channelPath(card.TeamID, card.ChannelID) + "/messages"
-	if card.ChannelID == selfChat {
-		u = graphBase + chatPath(selfChat) + "/messages"
-	}
-	if card.RootID != "" {
-		u += "/" + card.RootID + "/replies"
+	u := graphBase
+	switch {
+	case card.TeamID == chatTeam || card.ChannelID == selfChat:
+		u += chatPath(card.ChannelID) + "/messages"
+		if card.RootID != "" {
+			u += "/replyWithQuote"
+			if body, err = json.Marshal(quoteReply{[]string{card.RootID}, body}); err != nil {
+				return postOut{}, unsent, err
+			}
+		}
+	default:
+		u += channelPath(card.TeamID, card.ChannelID) + "/messages"
+		if card.RootID != "" {
+			u += "/" + card.RootID + "/replies"
+		}
 	}
 	rec := postRecord{ID: id, Account: g.ObjectID, Directory: g.DirectoryID, Team: card.TeamID, Channel: card.ChannelID, Root: card.RootID, At: time.Now().Unix(), State: postOpen, Permitted: leaving != nil}
 	if err := putRecord(rec); err != nil {
@@ -499,6 +536,8 @@ type toolsOut struct {
 	// Chats: chats can be listed and read; Self: the member's own chat takes messages.
 	Chats bool `json:"chats,omitempty"`
 	Self  bool `json:"self,omitempty"`
+	// ChatSend: other chats take messages that wait for a card.
+	ChatSend bool `json:"chatSend,omitempty"`
 }
 
 // HandleTools — GET /connections/teams/tools: whether to offer the tools that post, and the search. A
@@ -523,6 +562,7 @@ func HandleTools(w http.ResponseWriter, r *http.Request) {
 		run, armed := runs.Read(name)
 		out.Run = name != "" && verified && armed && !run.Closed && !status.FirstTurnOver(run.SID)
 		out.Files = out.Files && !out.Run
+		out.ChatSend = out.Chats && out.Self && !out.Run
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

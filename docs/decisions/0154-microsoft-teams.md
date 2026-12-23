@@ -293,15 +293,16 @@ the file has to be in SharePoint first.
   looked at them.
 - The audit row of the answer has the number of files, not their names.
 
-### 10. A member's chats can be read, and their own chat takes messages without a card
+### 10. A member's chats can be read and written to, with a card for everybody but the member
 
-The owner asked for it on 2026-12-23 (#6889). Sending to anybody else is not built yet, and will wait for the card.
+The owner asked for it on 2026-12-23 (#6889).
 
 | Tool | Graph `v1.0` call |
 |---|---|
 | `list_chats` | `GET /me/chats` with members and the time of the last message |
 | `read_chat` | `GET /chats/{id}/messages`, latest first |
 | `send_to_self` | `POST /chats/48:notes/messages` |
+| `send_to_chat` | `POST /chats/{id}/messages`, or `/messages/replyWithQuote` to quote one message |
 
 - **A setting of the tenant, off by default.** It asks for `Chat.Read` and `ChatMessage.Send`. It is separate from the
   search for mentions, which needs `Chat.Read` too: a grant given for the search does not open the chats, because the Agent
@@ -311,6 +312,16 @@ The owner asked for it on 2026-12-23 (#6889). Sending to anybody else is not bui
   that one. This is guidance to a model, not a barrier.
 - **A message to oneself needs no card,** because nobody else sees it. The tool takes a text and no destination, so it cannot
   be turned to another chat. It works in a scheduled run too, without the permission of decision 8.
+- **A message to anybody else waits for the card of decision 5.** The Agent reads who is in the chat, the group's name and the
+  quoted message from Graph, and the card shows them with the text and the account. It says when somebody may be a guest or belong to
+  another organization. People are named with
+  their addresses, or their ids where Graph gives none, because two can share a name. A chat with too many people to read is refused. After the approval the Agent reads
+  the people and the quoted message again and sends nothing when they changed. Graph takes no condition with a message, so a change in the moment
+  between that and the send is not noticed.
+  Record, single send and the unknown ending are those of a post; the audit row has `team=chat` and the chat's id.
+- **Only chats that exist.** Starting one needs `Chat.Create`. Chats have no threads, so a reply is a quote. Files are left
+  out: they would go to the member's OneDrive and need sharing with each person.
+- **A scheduled run with a permission cannot send to others,** card or not, because nobody is there to answer.
 - **A schedule can still name the own chat as its destination,** so that a run which sent nothing is noticed. The
   machinery of decision 8 then claims, counts and reports `send_to_self` for that run. The setting for chats allows it, not the ones for
   posts. No other chat can be named. When such a permission is suspended or ends, nothing is tracked or counted
@@ -331,8 +342,8 @@ The owner asked for it on 2026-12-23 (#6889). Sending to anybody else is not bui
   makes sure in Entra that the app has no consent to send, also from earlier; reading then remains.
 - **With files allowed, the token reaches every file the member can open.** The limit above then covers reading,
   changing and deleting them, and not only messages. The setting and the guide say so.
-- **With chats allowed, the token can read all the member's chats and send to them** as the member. The card that will
-  guard sending to others guards the tool, as above. What the others in a chat wrote reaches the model's provider
+- **With chats allowed, the token can read all the member's chats and send to them** as the member. The card guards
+  the tool, as above. What the others in a chat wrote reaches the model's provider
   without their being asked. The setting and the guide say so.
 - **A permission lets text out that nobody read first.** What an agent writes can be wrong, and what it read can
   steer it. An attacker writes part of an audit log, and anyone who can commit writes part of a review's input.

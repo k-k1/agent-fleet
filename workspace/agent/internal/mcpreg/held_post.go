@@ -18,6 +18,9 @@ type HeldPost struct {
 	RootID    string `json:"rootId,omitempty"`
 	Team      string `json:"team"`
 	Channel   string `json:"channel"`
+	// Chat is set for a message to a chat. TeamID is then "chat", ChannelID the chat, RootID the
+	// message it quotes, and Channel names the people for a Console that does not know chats.
+	Chat *HeldChat `json:"chat,omitempty"`
 	// Shared says people outside the team can read the channel.
 	Shared bool `json:"shared,omitempty"`
 	// RootFrom, RootSubject and RootText show the thread a reply goes to. The last two are excerpts,
@@ -36,6 +39,17 @@ type HeldPost struct {
 	FileCount int `json:"-"`
 }
 
+// HeldChat is who receives a message to a chat.
+type HeldChat struct {
+	// Topic is a group's name, if it has one.
+	Topic string `json:"topic,omitempty"`
+	// People are the others in the chat, each with an address or id, and More counts those left out of the list.
+	People []string `json:"people"`
+	More   int      `json:"more,omitempty"`
+	// Outside says that somebody in it is a guest or belongs to another organization, or that this is not known.
+	Outside bool `json:"outside,omitempty"`
+}
+
 // HeldFile is a file of the workspace that goes with a post.
 type HeldFile struct {
 	Name string `json:"name"`
@@ -48,11 +62,17 @@ func (p *HeldPost) size() int {
 	if p == nil {
 		return 0
 	}
-	files := 0
+	lists := 0
 	for _, f := range p.Files {
-		files += elicitItemCost + len(f.Name) + len(f.Path)
+		lists += elicitItemCost + len(f.Name) + len(f.Path)
 	}
-	return files + elicitItemCost + len(p.TeamID) + len(p.ChannelID) + len(p.RootID) + len(p.Team) + len(p.Channel) +
+	if p.Chat != nil {
+		lists += len(p.Chat.Topic)
+		for _, name := range p.Chat.People {
+			lists += elicitItemCost + len(name)
+		}
+	}
+	return lists + elicitItemCost + len(p.TeamID) + len(p.ChannelID) + len(p.RootID) + len(p.Team) + len(p.Channel) +
 		len(p.RootFrom) + len(p.RootSubject) + len(p.RootText) + len(p.Account) + len(p.Subject) + len(p.Text) + len(p.HTML)
 }
 

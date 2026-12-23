@@ -40,6 +40,15 @@ export interface McpHeldFile {
   size: number;
 }
 
+/** Who receives a message to a chat; `more` counts the people left out of the list. */
+export interface McpHeldChat {
+  topic?: string;
+  people: string[];
+  more?: number;
+  /** Somebody in it is a guest or belongs to another organization, or this is not known. */
+  outside?: boolean;
+}
+
 /** A Microsoft Teams post the Agent holds: the names are Microsoft's. */
 export interface McpHeldPost {
   teamId: string;
@@ -48,6 +57,8 @@ export interface McpHeldPost {
   rootId?: string;
   team: string;
   channel: string;
+  /** For a message to a chat: `teamId` is then "chat" and `rootId` the message it quotes. */
+  chat?: McpHeldChat;
   /** People outside the team can read the channel. */
   shared?: boolean;
   rootFrom?: string;
