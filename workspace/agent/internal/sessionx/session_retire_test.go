@@ -1034,6 +1034,14 @@ func TestStartDoesNotClaimSuccessWhenClearingTheMarkFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
+	// A person's start writes the act to the meta before the launch, unless the process-wide
+	// actMarks says this name already holds the current mark. Record it here, so the clearing is the
+	// one write left to fail; reset first, or another test's "a" would stand in for this one.
+	resetActMarks()
+	t.Cleanup(resetActMarks)
+	if err := recordPersonAct("a"); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(session.MetaDir(), 0o500); err != nil {
 		t.Fatal(err)
 	}
