@@ -52,13 +52,13 @@ To keep a third chip on the bar all the time, choose "**Always show**".
 
 Agents with a context gauge show a "**Context**" gauge (`ctx` when narrow) at the top of the session view.
 
-- Hover it for the tokens in use and the limit, broken down into cache reuse, new cache and uncached.
+- Hover it for the tokens in use and the limit. Agents that report a breakdown also show cache reuse, new cache, and uncached tokens.
 - Near the limit it warns "**May be auto-compacted soon**".
 - The chat view also shows how token use moved turn by turn.
 
 Check the gauge if an agent appears to lose earlier context during a long task. See the "Context usage gauge" row in the [Agents reference](../../ref/agents.md) for supported agents.
 
-In a Workspace with the Pi preview enabled, the gauge shows the total context tokens against the model’s window. While Pi is running, it uses the latest reading from Pi. For a stopped session in a running Workspace, it uses the last valid reading from saved history. The gauge is hidden when a reading is unavailable, for example just after compaction.
+In a Workspace with the Pi preview enabled, the gauge shows a single context token total against the model’s window. While Pi is running, it uses the latest reading from Pi. For a stopped session in a running Workspace, it uses the last valid reading from saved history. The gauge is hidden when a reading is unavailable, for example just after compaction.
 
 ## Token usage breakdown
 
