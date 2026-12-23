@@ -805,6 +805,12 @@
     "effort": "",
     "startMode": "normal",
     "skipPermissions": true
+   },
+   "pi": {
+    "model": "",
+    "effort": "",
+    "startMode": "normal",
+    "skipPermissions": true
    }
   },
   "hiddenModels": {
@@ -1043,6 +1049,12 @@
     "skipPermissions": true
    },
    "muse": {
+    "model": "",
+    "effort": "",
+    "startMode": "normal",
+    "skipPermissions": true
+   },
+   "pi": {
     "model": "",
     "effort": "",
     "startMode": "normal",
@@ -1894,6 +1906,12 @@
      "effort": "",
      "startMode": "normal",
      "skipPermissions": true
+    },
+    "pi": {
+     "model": "",
+     "effort": "",
+     "startMode": "normal",
+     "skipPermissions": true
     }
    },
    "hiddenModels": {
@@ -2361,6 +2379,12 @@
      "effort": "",
      "startMode": "normal",
      "skipPermissions": true
+    },
+    "pi": {
+     "model": "",
+     "effort": "",
+     "startMode": "normal",
+     "skipPermissions": true
     }
    },
    "hiddenModels": {},
@@ -2464,6 +2488,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -2783,6 +2813,12 @@
       "effort": "",
       "startMode": "normal",
       "skipPermissions": true
+     },
+     "pi": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
      }
     },
     "hiddenModels": {
@@ -3096,6 +3132,12 @@
       "effort": "",
       "startMode": "normal",
       "skipPermissions": true
+     },
+     "pi": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
      }
     },
     "hiddenModels": [
@@ -3297,6 +3339,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -3662,6 +3710,12 @@
         "effort": "",
         "startMode": "normal",
         "skipPermissions": true
+       },
+       "pi": {
+        "model": "",
+        "effort": "",
+        "startMode": "normal",
+        "skipPermissions": true
        }
       },
       "imageProviderOrder": [],
@@ -3763,6 +3817,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -3987,6 +4047,12 @@
         "effort": "",
         "startMode": "normal",
         "skipPermissions": true
+       },
+       "pi": {
+        "model": "",
+        "effort": "",
+        "startMode": "normal",
+        "skipPermissions": true
        }
       },
       "imageProviderOrder": [],
@@ -4088,6 +4154,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -4320,6 +4392,12 @@
         "skipPermissions": true
        },
        "muse": {
+        "model": "",
+        "effort": "",
+        "startMode": "normal",
+        "skipPermissions": true
+       },
+       "pi": {
         "model": "",
         "effort": "",
         "startMode": "normal",
@@ -4657,6 +4735,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -5349,6 +5433,12 @@
         "effort": "",
         "startMode": "normal",
         "skipPermissions": true
+       },
+       "pi": {
+        "model": "",
+        "effort": "",
+        "startMode": "normal",
+        "skipPermissions": true
        }
       },
       "hiddenModels": {
@@ -5544,6 +5634,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -6094,6 +6190,12 @@
       "effort": "",
       "startMode": "normal",
       "skipPermissions": true
+     },
+     "pi": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
      }
     },
     "autoTitleSuggest": false,
@@ -6434,6 +6536,12 @@
         "effort": "",
         "startMode": "normal",
         "skipPermissions": true
+       },
+       "pi": {
+        "model": "",
+        "effort": "",
+        "startMode": "normal",
+        "skipPermissions": true
        }
       },
       "imageProviderOrder": [],
@@ -6548,6 +6656,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -6712,6 +6826,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -7056,6 +7176,12 @@
         "effort": "",
         "startMode": "normal",
         "skipPermissions": true
+       },
+       "pi": {
+        "model": "",
+        "effort": "",
+        "startMode": "normal",
+        "skipPermissions": true
        }
       },
       "hiddenModels": {
@@ -7251,6 +7377,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -7797,6 +7929,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -8489,6 +8627,12 @@
         "effort": "",
         "startMode": "normal",
         "skipPermissions": true
+       },
+       "pi": {
+        "model": "",
+        "effort": "",
+        "startMode": "normal",
+        "skipPermissions": true
        }
       },
       "hiddenModels": {
@@ -8684,6 +8828,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -10869,6 +11019,12 @@
         "effort": "",
         "startMode": "normal",
         "skipPermissions": true
+       },
+       "pi": {
+        "model": "",
+        "effort": "",
+        "startMode": "normal",
+        "skipPermissions": true
        }
       },
       "claudeCustomModels": [
@@ -11141,6 +11297,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -11394,6 +11556,12 @@
         "effort": "",
         "startMode": "normal",
         "skipPermissions": true
+       },
+       "pi": {
+        "model": "",
+        "effort": "",
+        "startMode": "normal",
+        "skipPermissions": true
        }
       },
       "claudeCustomModels": [
@@ -11670,6 +11838,12 @@
       "effort": "",
       "startMode": "normal",
       "skipPermissions": true
+     },
+     "pi": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
      }
     },
     "claudeCustomModels": [
@@ -11788,6 +11962,12 @@
       "skipPermissions": true
      },
      "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
       "model": "",
       "effort": "",
       "startMode": "normal",
@@ -12008,6 +12188,12 @@
        "skipPermissions": true
       },
       "muse": {
+       "model": "",
+       "effort": "",
+       "startMode": "normal",
+       "skipPermissions": true
+      },
+      "pi": {
        "model": "",
        "effort": "",
        "startMode": "normal",
@@ -12420,6 +12606,12 @@
          "effort": "",
          "startMode": "normal",
          "skipPermissions": true
+        },
+        "pi": {
+         "model": "",
+         "effort": "",
+         "startMode": "normal",
+         "skipPermissions": true
         }
        },
        "autoTitleSuggest": false,
@@ -12539,6 +12731,12 @@
        "skipPermissions": true
       },
       "muse": {
+       "model": "",
+       "effort": "",
+       "startMode": "normal",
+       "skipPermissions": true
+      },
+      "pi": {
        "model": "",
        "effort": "",
        "startMode": "normal",

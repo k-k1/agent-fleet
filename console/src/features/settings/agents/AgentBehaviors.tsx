@@ -352,6 +352,14 @@ export function LcppBehavior({ head }: { head?: ReactNode }) {
   );
 }
 
+export function PiBehavior({ head }: { head?: ReactNode }) {
+  return (
+    <ProviderCard id="pi" name={kindDisplayName("pi")} status={undefined}>
+      {head}
+    </ProviderCard>
+  );
+}
+
 export function MuseBehavior({ head, running = false, supported }: { head?: ReactNode; running?: boolean; supported?: boolean }) {
   return (
     <ProviderCard id="muse" name={kindDisplayName("muse")} status={undefined}>

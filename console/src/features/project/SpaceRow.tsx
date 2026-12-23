@@ -8,6 +8,7 @@ import { useT } from "../../lib/i18n/index.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { shellPlaceKey } from "../../lib/project.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
+import { useLongPressMenu } from "../../lib/useLongPressMenu.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { useViewShown } from "../../lib/viewShown.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -46,6 +47,7 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
   const [menu, setMenu] = useState<RowMenu | null>(null);
   const [launching, setLaunching] = useState(false);
   const pending = useRef(false);
+  const longPress = useLongPressMenu();
   const kinds = ctx.launchKinds.filter((kind) => agentOf(kind).caps.runsInDir || kind === "shell");
   const usedUp = usedUpKinds(ctx.access.kinds);
   const hasAgents = kinds.some((kind) => agentOf(kind).caps.runsInDir);
@@ -130,7 +132,19 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
         tabIndex={-1}
         data-rail-row=""
         title={space?.dir || tr("pj.space_folder_hint", { folder })}
+        // iOS Safari fires no contextmenu on a long press, and this row has no overflow button.
+        {...longPress.props((x, y) => {
+          const el = rowRef.current;
+          if (el) setMenu({ kind: "actions", opener: el, point: { x, y } });
+        })}
+        // A fired long press must not also press the launch button it started on.
+        onClickCapture={(e) => {
+          if (!longPress.clickSwallowed()) return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
         onContextMenu={(e) => {
+          longPress.onContextMenu(e);
           e.preventDefault();
           e.currentTarget.focus({ preventScroll: true });
           setMenu({ kind: "actions", opener: e.currentTarget, point: { x: e.clientX, y: e.clientY } });
@@ -139,7 +153,7 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
         <Icon name="folder" />
         <span className="space-group-name">{label}</span>
         <TerminalChip groupKey={shellPlaceKey({ kind: "space", folder })} />
-        <div className="space-group-launch">
+        <div className={"space-group-launch" + (quickOpen ? " space-group-launch--open" : "")}>
           <LaunchSplit
             running={ctx.running}
             hasAgents={hasAgents}
@@ -163,20 +177,6 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
             }}
           />
         </div>
-        <button
-          type="button"
-          className="space-group-actions"
-          title={menuLabel}
-          aria-label={menuLabel}
-          aria-haspopup="menu"
-          aria-expanded={actionsOpen}
-          onClick={(e) => {
-            if (actionsOpen) close();
-            else setMenu({ kind: "actions", opener: e.currentTarget });
-          }}
-        >
-          <Icon name="ellipsis" />
-        </button>
       </div>
       {open && createPortal(
         <div

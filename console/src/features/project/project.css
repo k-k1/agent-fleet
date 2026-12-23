@@ -381,8 +381,7 @@
 }
 
 /* Spaces section (ADR 0142 decision 9): one row per space, its sessions beneath it in the
-   same nested list the repository nodes use. Keep actions in flow so they stay clear of the
-   name and shell count, including in nested rows and on touch. */
+   same nested list the repository nodes use. */
 .space-group-row {
   display: flex;
   align-items: center;
@@ -403,33 +402,35 @@
   flex: none;
   margin-left: auto;
 }
-.space-group-actions {
-  flex: none;
-  align-self: stretch;
-  display: grid;
-  place-items: center;
-  padding: 1px 4px;
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-  border-radius: 4px;
-  cursor: pointer;
+/* As on a repository row: the button shows on hover / focus or while the quick menu is open.
+   It takes no width while hidden instead of overlaying the right edge. A row with a shell count
+   chip keeps the width reserved: a long name puts the chip where the button would appear, and
+   the chip must not move under the pointer. Touch always shows it. */
+@media (hover: hover) {
+  .space-group-launch {
+    width: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .space-group-row:has([data-term-chip]) .space-group-launch {
+    width: auto;
+  }
+  .space-group-row:hover .space-group-launch,
+  .space-group-row:focus-within .space-group-launch,
+  .space-group-row .space-group-launch--open {
+    width: auto;
+    overflow: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
-.space-group-actions .codicon {
-  font-size: var(--fs-12);
-}
-.space-group-actions:hover,
-.space-group-actions[aria-expanded="true"] {
-  color: var(--text);
-  background: color-mix(in srgb, var(--fg) 9%, transparent);
-}
-.space-group-actions:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
+/* The long press opens the row menu: keep iOS from selecting text or showing its callout. */
 @media (hover: none), (any-pointer: coarse) {
-  .space-group-actions {
-    min-width: 28px;
+  .space-group-row {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
 }
 .sess-list.space-list {

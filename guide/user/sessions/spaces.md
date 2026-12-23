@@ -51,7 +51,7 @@ A space with an active AI session is marked **Running**. Because spaces have no 
 
 ## Rename a space
 
-In the **Spaces** section of the Sessions view, hover over a space row, click the pencil icon, enter the new name, and click **"Save"** (on touch screens, the pencil icon stays visible). Saving an empty name reverts to the folder name.
+In the **Spaces** section of the Sessions view, right-click a space row (on a touch screen, long-press it; on a keyboard, press the Menu key or Shift+F10), choose **"Rename this space"**, enter the new name, and click **"Save"**. Saving an empty name reverts to the folder name.
 
 - Renaming updates only the Console display name; the folder path, files, and sessions remain unchanged.
 - A space appears in the Sessions view only while it contains at least one session or shell; deleting the last one hides the row while keeping the space and files on disk.
@@ -59,7 +59,7 @@ In the **Spaces** section of the Sessions view, hover over a space row, click th
 
 ## Delete a space
 
-In the **Spaces** section of the Sessions view, hover over a space row and click the trash icon (on a touch screen, the trash icon is always visible; for spaces with no row, use the trash icon beside the space under **"Place"** on the Start screen). The confirmation dialog lists everything that will move: the folder and all files move to the trash, while sessions move just like [deleting a working copy](cleanup.md#delete-one-jobs-working-copies) (stopped AI sessions to the archive, shells and SSM sessions to the trash).
+In the **Spaces** section of the Sessions view, open the same menu on the space row and choose **"Delete this space"** (for spaces with no row, use the trash icon beside the space under **"Place"** on the Start screen). The confirmation dialog lists everything that will move: the folder and all files move to the trash, while sessions move just like [deleting a working copy](cleanup.md#delete-one-jobs-working-copies) (stopped AI sessions to the archive, shells and SSM sessions to the trash).
 
 - **Running or deletion-locked sessions block deletion.** The dialog lists blocking sessions and disables the delete button until you stop or unlock them.
 - **Files are not permanently deleted immediately.** The folder moves to the trash with contents and modification times intact. Choose **Clean up → "Trash (restore)" → "Restore"** to restore the folder under its original name in `~/spaces` and return its archived AI sessions to the session list, where you can resume them.

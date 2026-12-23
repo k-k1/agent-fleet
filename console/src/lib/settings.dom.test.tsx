@@ -355,6 +355,13 @@ describe("migrateAiAssistPrefs", () => {
 // see: the picker simply reads "Default" again. copilot was lost that way once (the comment in
 // normalizeAgentLaunchDefaults records it), and lcpp shipped the same way.
 describe("normalizeAgentLaunchDefaults / the kinds it covers", () => {
+  it("fills the missing launch fields of a Pi row that only saved a route", () => {
+    const route = { route: "chatgpt-subscription", connection: "pi-chatgpt@fixture" };
+    expect(normalizeAgentLaunchDefaults({ pi: { route } }).pi).toEqual({
+      model: "", effort: "", startMode: "normal", skipPermissions: true, route,
+    });
+  });
+
   it("keeps the saved model of every kind that offers the control", () => {
     const rows = normalizeAgentLaunchDefaults({
       lcpp: { model: "qwen3-30b-a3b" },
