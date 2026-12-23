@@ -2,9 +2,9 @@ package agy
 
 // A quota-refused turn in an agy Terminal session.
 //
-// agy has no hook for a failed turn and its conversation DB records the refusal on no step
-// (error_details stays empty), so the only per-session evidence is the line the TUI draws as the
-// last thing of the turn. The sweep's usage-limit capability reads it from the pane, and the
+// agy has no hook for a failed turn, and not every build records the refusal in its conversation DB
+// (1.5.20 writes an error step, which is what a stopped session is judged by: stoppedAtQuotaLimit),
+// so a live session's evidence is the line the TUI draws as the last thing of the turn. The sweep's usage-limit capability reads it from the pane, and the
 // banner counts only when it is the LAST thing in the transcript above the composer: a newer
 // successful turn draws its reply below an older refusal that is still on screen, and booking a
 // resume against that refusal would send a prompt onto unrelated work. The refused turn is NOT
@@ -190,11 +190,11 @@ func sessionQuotaBanner(m session.Meta, frame string) (text string, shown, ok bo
 // countdown, or a conversation that cannot be read all answer false.
 func bannerUnderNotice(m session.Meta, banner string) bool {
 	r, ok := lastStep(m)
-	if !ok || r.stepType != stepTypeError || r.status != stepStatusDone {
+	if !ok {
 		return false
 	}
-	step := strings.ToLower(compact(string(r.payload)))
-	if !strings.Contains(step, "individualquotareached") {
+	step, ok := refusalStep(r)
+	if !ok {
 		return false
 	}
 	reset := strings.ToLower(quotaResetRe.FindString(stripErrorID(compact(banner))))
@@ -203,6 +203,27 @@ func bannerUnderNotice(m session.Meta, banner string) bool {
 	}
 	// Whole countdown only: "resetsin1h5m" must not match inside "resetsin1h5m42s".
 	return regexp.MustCompile(regexp.QuoteMeta(reset) + `(?:[^0-9a-z]|$)`).MatchString(step)
+}
+
+// refusalStep is the compact lower-case text of a step that records a quota refusal.
+func refusalStep(r lastStepRow) (text string, ok bool) {
+	if r.stepType != stepTypeError || r.status != stepStatusDone {
+		return "", false
+	}
+	text = strings.ToLower(compact(string(r.payload)))
+	return text, strings.Contains(text, "individualquotareached")
+}
+
+// stoppedAtQuotaLimit is agents.UsageLimitTraits.StoppedAtLimit: with no pane left to read, the
+// conversation's newest step must be the refusal itself. An agy build that records no such step
+// answers false. The conversation is not captured here: a stopped session adopts none.
+func stoppedAtQuotaLimit(m session.Meta) (agents.LimitKind, bool) {
+	r, ok := lastStepOf(sids.Read(session.UUID(m.Dir, m.Name)))
+	if !ok {
+		return agents.LimitWindow, false
+	}
+	_, refused := refusalStep(r)
+	return agents.LimitWindow, refused
 }
 
 // paneQuotaBanner is sessionQuotaBanner on the session's live pane.

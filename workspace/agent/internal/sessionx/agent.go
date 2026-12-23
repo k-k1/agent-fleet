@@ -100,6 +100,12 @@ func DriveState(m session.Meta, alive, heal bool) string {
 			if live.PolledTurnEnd {
 				notifyPolledTurnEnd(m, st)
 			}
+			// After the notification, which needs the kind's own idle: a refused turn ended too.
+			if st == "idle" {
+				if limited, _, waiting := limitOverIdle(m, time.Now()); waiting {
+					return limited
+				}
+			}
 			return st
 		}
 		// No opinion: also what agy's stale "working" (withdrawn after an hour with no tool

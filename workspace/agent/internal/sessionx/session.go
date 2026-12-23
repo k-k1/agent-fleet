@@ -207,29 +207,15 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	// turn error is the evidence, and it needs no episode file), so what this adds for it is
 	// the booked instant — without it the chip could only say "waiting for the limit" with no
 	// time, which is what it did before the booking existed (§4-12).
-	if alive && (s.State == "idle" || s.State == agents.StateLimited) && rateLimitWatched(m) {
-		if state, at, waiting := rateLimitWaiting(m, time.Now()); waiting {
+	if alive && (s.State == "idle" || s.State == agents.StateLimited) {
+		if state, at, waiting := limitOverIdle(m, time.Now()); waiting {
 			s.State = state
 			s.RateLimitResumeAt = at
 		}
 	}
-	// A queue run that stopped on a quota refusal must read limited before the sweep opened an
-	// episode: an idle read is taken for a finished run and closes it (control-plane
-	// memoSessionLimit). Same AtLimit the sweep asks, so the list and the sweep cannot disagree.
-	if alive && s.State == "idle" && m.QueueDelivery != "" && rateLimitWatched(m) {
-		if tr, ok := usageLimitTraits(m); ok && tr.ListProbe && tr.AtLimit != nil {
-			if kind, atLimit := tr.AtLimit(m); atLimit {
-				// The kind decides the state as rateLimitWaiting does: a spend limit is no wait.
-				s.State = agents.StateLimited
-				if kind == agents.LimitSpend {
-					s.State = agents.StateSpendLimit
-				}
-			}
-		}
-	}
 	if !alive && rateLimitWatched(m) {
 		now := time.Now()
-		episode, limit := currentRateLimitEpisode(m, now)
+		episode, limit := currentRateLimitEpisode(m, now, false)
 		s.StoppedLimit = limit
 		// A candidate resume time without a scheduler booking is no promise to restart.
 		if limit == agents.StateLimited && episode.ScheduleID != "" {
