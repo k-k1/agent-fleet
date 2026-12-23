@@ -270,15 +270,18 @@ const StateSpendLimit = "spend_limit"
 // excerpt so the operator report can say the turn errored and the chat bridge can post
 // the reason. Drivers that don't yet distinguish failures keep calling MarkTurnEnd.
 func MarkTurnEndErr(sid string, st TurnState, failure string) {
-	markTurnEnd(sid, st, failure, false)
+	markTurnEnd(sid, st, failure, nil)
 }
 
-// MarkPolledTurnCompleted reports an inferred turn end without recording a driver's completion.
-func MarkPolledTurnCompleted(sid string) {
-	markTurnEnd(sid, TurnCompleted, "", true)
+// MarkPolledTurnCompleted reports an inferred turn end without recording a driver's completion. rev
+// is the working revision the end was read for: when the record moved on since, nothing is written
+// and nothing is notified (status.SettlePolledTurnEnd).
+func MarkPolledTurnCompleted(sid, rev string, exact bool) {
+	markTurnEnd(sid, TurnCompleted, "", func() bool { return status.SettlePolledTurnEnd(sid, rev, exact) })
 }
 
-func markTurnEnd(sid string, st TurnState, failure string, polled bool) {
+// markTurnEnd is MarkTurnEndErr; settle, when set, writes the end instead and says whether it did.
+func markTurnEnd(sid string, st TurnState, failure string, settle func() bool) {
 	previous, _ := status.Read(sid)
 	if st == TurnUnknown {
 		// We only lost sight of the runtime. idle is written (so nothing sticks on "in
@@ -308,8 +311,10 @@ func markTurnEnd(sid string, st TurnState, failure string, polled bool) {
 		status.NoteFirstTurnCancelled(sid)
 	}
 	switch {
-	case polled:
-		status.PersistPolledTurnEnd(sid)
+	case settle != nil:
+		if !settle() {
+			return
+		}
 	case st == TurnCompleted:
 		status.PersistManagedTurnCompleted(sid)
 	default:

@@ -36,7 +36,12 @@ func TestTurnEndReadAtOfAnExactEnd(t *testing.T) {
 	if at := readAt(t, m); !at.IsZero() {
 		t.Fatalf("a running turn: read at %v", at)
 	}
+	// The first read to see the end may have begun before the turn's own input landed (a whole turn
+	// inside one read), so only the next one tells.
 	appendEvents(t, m, `{"type":"assistant.turn_end"}`)
+	if at := readAt(t, m); !at.IsZero() {
+		t.Fatalf("the read that first saw the end: read at %v", at)
+	}
 	before := time.Now()
 	first := readAt(t, m)
 	if first.Before(before) || first.After(time.Now()) {
@@ -99,15 +104,17 @@ func TestTurnEndReadAtNeedsATurnIdentity(t *testing.T) {
 
 // A record written since the read began may be a new input the source did not show.
 func TestTurnEndReadAtGivesWayToANewerRecord(t *testing.T) {
-	r := polledRead{at: time.Now(), rev: "a"}
 	end := status.TurnEndRead{Rev: "a", At: "2026-12-24T00:00:00Z", Exact: true}
+	r := polledRead{at: time.Now(), end: end}
 	if r.turnEndReadAt("idle", end) == "" {
 		t.Fatal("control: nothing told")
 	}
-	moved, inferred, none := end, end, end
-	moved.Rev, inferred.Exact, none.At = "b", false, ""
+	moved := end
+	moved.Rev = "b"
+	inferred, none := r, r
+	inferred.end.Exact, none.end.At = false, ""
 	for name, got := range map[string]string{
-		"newer record": r.turnEndReadAt("idle", moved), "inferred": r.turnEndReadAt("idle", inferred), "no end": r.turnEndReadAt("idle", none),
+		"newer record": r.turnEndReadAt("idle", moved), "inferred before": inferred.turnEndReadAt("idle", end), "no end before": none.turnEndReadAt("idle", end),
 		"working": r.turnEndReadAt("working", end), "another kind": polledRead{}.turnEndReadAt("idle", status.TurnEndRead{At: end.At, Exact: true}),
 	} {
 		if got != "" {
@@ -143,5 +150,80 @@ func TestSlimTurnsServeTheExactTime(t *testing.T) {
 	})
 	if got[0].TS != "2026-12-24T10:00:00.25Z" || got[1].TS != "2026-12-24T10:00:01Z" {
 		t.Fatalf("%q, %q", got[0].TS, got[1].TS)
+	}
+}
+
+// An end taken on elapsed time alone because the source could not be read for a moment becomes
+// exact on the list alone, with the time it was first given: nobody may ever open the session.
+func TestInferredEndBecomesExactOnTheList(t *testing.T) {
+	m, sid, turnEnded := polledTurnEndFixture(t, "copilot_readat_upgrade")
+	turnEnded()
+	rev := startTurn(m)
+	status.RecordTurnEndSeen(sid, rev, "", false)
+	seen := status.LatestTurnEndExact(sid)
+	if seen.At == "" || seen.Exact {
+		t.Fatalf("control: %+v", seen)
+	}
+	wireSession(m, true) // the source still shows the previous turn's idle
+	if got := status.LatestTurnEndExact(sid); got != seen {
+		t.Fatalf("a stale idle changed the end: %+v, was %+v", got, seen)
+	}
+	appendEvents(t, m, `{"type":"user.message"}`, `{"type":"assistant.turn_end"}`)
+	wireSession(m, true)
+	if got := status.LatestTurnEndExact(sid); got.At != seen.At || !got.Exact {
+		t.Fatalf("%+v, want the end of %s made exact", got, seen.At)
+	}
+	if readAt(t, m).IsZero() {
+		t.Fatal("an end made exact is not told")
+	}
+}
+
+// The end of a turn read before the next input must not settle that input's record, nor be told.
+func TestPolledEndGivesWayToANewInput(t *testing.T) {
+	m, sid, _ := polledTurnEndFixture(t, "copilot_readat_race")
+	fired := make(chan string, 8) // the notifier runs on its own goroutine
+	agents.SetStateNotifier(func(_, _, state, _ string) { fired <- state })
+	t.Cleanup(func() { agents.SetStateNotifier(nil) })
+	old := startTurn(m)
+	status.RecordTurnEndSeen(sid, old, "", true)
+	next := startTurn(m)
+	agents.MarkPolledTurnCompleted(sid, old, true)
+	if st, _ := status.Read(sid); st.State != "working" || st.Rev != next {
+		t.Fatalf("the new input's record is %+v", st)
+	}
+	if end := status.LatestTurnEndExact(sid); end.At != "" {
+		t.Fatalf("the new turn has the old one's end: %+v", end)
+	}
+	select {
+	case state := <-fired:
+		t.Fatalf("%q was notified for a turn that did not end", state)
+	case <-time.After(100 * time.Millisecond):
+	}
+	agents.MarkPolledTurnCompleted(sid, next, false)
+	if st, _ := status.Read(sid); st.State != "idle" || !st.TurnEnd || st.TurnEndExact {
+		t.Fatalf("control: %+v, want a settled, inferred end", st)
+	}
+	select {
+	case <-fired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("control: the settled end was not notified")
+	}
+}
+
+// While the initial prompt is being typed its input may be in without a working write, so another
+// sender's mark could lie before it.
+func TestSenderTakesNoMarkDuringTheInitialPrompt(t *testing.T) {
+	m, _, turnEnded := polledTurnEndFixture(t, "copilot_readat_initial")
+	turnEnded()
+	if !captureSenderTurnMark(m.Name).ok {
+		t.Fatal("control: no mark")
+	}
+	m.InitialPromptState = session.InitialPromptPending
+	session.WriteMeta(m)
+	if pre := captureSenderTurnMark(m.Name); pre.ok {
+		t.Fatalf("mark %q", pre.mark)
+	}
+	if !captureTurnMark(m.Name).ok {
+		t.Fatal("the initial prompt itself lost its mark")
 	}
 }

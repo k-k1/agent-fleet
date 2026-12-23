@@ -29,6 +29,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -416,12 +417,15 @@ func TurnMark(m session.Meta) (string, bool) {
 const firstPromptMark = "-1"
 
 // noConversationYet reports that the slot cannot have had a prompt since its launch: it has adopted
-// no conversation, and agy has created none anywhere since the launch snapshot. A conversation
+// no conversation, no turn start is recorded for it, and agy has created none anywhere since the
+// launch snapshot. An input already sent whose conversation is not on disk yet leaves only the turn
+// start: a second input given the same mark would take the first one's end, or failure, for its own.
+// A conversation
 // created since may be this slot's, its end not this turn's, so it answers false then, as it does
 // for a slot with no snapshot (a resume). Ask after captureConversation has run.
 func noConversationYet(m session.Meta) bool {
 	sid := session.UUID(m.Dir, m.Name)
-	if conv, ok := conversationOf(sid); !ok || conv != "" {
+	if conv, ok := conversationOf(sid); !ok || conv != "" || status.LastTurnStart(sid) != "" {
 		return false
 	}
 	snap, ok := brainSnapshot(sid)

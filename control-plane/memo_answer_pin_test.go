@@ -175,3 +175,49 @@ func TestMemoAnswerPinUntimedTurns(t *testing.T) {
 		})
 	}
 }
+
+// A person's turn that began and ended between the list read and the transcript read leaves no
+// time in an agy or cursor transcript: the turn start, asked again before the answer is kept, is
+// what tells it. A read that gets no answer to that keeps nothing.
+func TestMemoAnswerPinUntimedAsksTheTurnStartAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start time.Duration // the turn start GET /status sends, from the pin; 0: none there or on the list
+		down  bool
+		head  string
+		class string
+	}{
+		{"no later turn", -time.Hour, false, "Done: the last answer", store.AnswerDone},
+		{"a person's turn since the list", time.Second, false, "", store.AnswerUnknown},
+		{"the status read fails", -time.Hour, true, "", ""},
+		{"no turn start anywhere", 0, false, "Done: the last answer", store.AnswerDone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				end := now.Add(-10 * time.Minute).Truncate(time.Second).Add(300 * time.Millisecond)
+				at := func(d time.Duration) string { return end.Add(d).UTC().Format(time.RFC3339Nano) }
+				agent, _, da, _ := e.noPRChain(end.Add(time.Minute))
+				agent.setSlim(true)
+				e.setCloseTurnEnd(da.ID, at(0), 7)
+				row, start := map[string]any{"alive": true, "state": "idle", "kind": "agy"}, ""
+				if tc.start != 0 {
+					row["lastTurnStartAt"], start = at(-time.Hour), at(tc.start)
+				}
+				agent.addSession("q-a", row)
+				agent.setTurnStart(start, tc.down)
+				agent.setAnswer("q-a", func() (int, any) {
+					text := func(role, text string) map[string]any {
+						return map[string]any{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}
+					}
+					return http.StatusOK, map[string]any{"name": "q-a", "status": "idle", "firstLine": 0, "hasMore": false, "stepIndexed": true,
+						"messages": []map[string]any{text("user", "P"), text("assistant", "Done: the last answer")}}
+				})
+				e.settleNow(now)
+				if got := e.delivery(da.ID); got.AnswerHead != tc.head || got.AnswerClass != tc.class {
+					t.Fatalf("kept %q %q, want %q %q", got.AnswerHead, got.AnswerClass, tc.head, tc.class)
+				}
+			})
+		})
+	}
+}

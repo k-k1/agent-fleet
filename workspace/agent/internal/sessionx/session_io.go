@@ -960,7 +960,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// is not swallowed while their input widget is still consuming the paste.
 	// The turn identity's baseline is taken BEFORE the input reaches the CLI: a turn that ends
 	// before markSessionWorking runs would otherwise end before the mark and read as stale.
-	pre := captureTurnMark(name)
+	pre := captureSenderTurnMark(name)
 	at := time.Now()
 	var guard func() error
 	if gated {

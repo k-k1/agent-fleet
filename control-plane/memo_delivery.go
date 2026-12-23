@@ -2731,8 +2731,12 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	var indexed *bool
 	restarted := false
 	var tailEnd *memoafter.Turn // the last turn of the read's first tail
+	//
+	// A pinned read whose turns carry no time (agy, cursor) is checked the same way: a person's turn
+	// that began and ended between the list and the transcript is cut by no stamp. There a session
+	// with no turn start anywhere passes, as it does at the top.
 	keep := func(head, class string) {
-		if restarted {
+		if untimed := pinned && memoafter.Untimed(read); restarted || untimed {
 			start, ok := r.askTurnStart(ctx, v.res, d.CurrentSession())
 			if ok && start == "" {
 				// An Agent from before /status carried the start (a rollback in between): the
@@ -2749,7 +2753,7 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 			}
 			// No start is no proof here, unlike the list's empty one at the top: the run's own
 			// turn wrote one.
-			if !ok || start == "" {
+			if !ok || (start == "" && restarted) {
 				return
 			}
 			if turnAfter(start) {

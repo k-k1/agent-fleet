@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // mkConvDB writes a minimal conversations/<conv>.db with the columns Probe
@@ -507,6 +508,18 @@ func TestTurnMarkBeforeTheFirstPrompt(t *testing.T) {
 	mark, ok := TurnMark(m)
 	if !ok || mark != firstPromptMark {
 		t.Fatalf("mark %q %v", mark, ok)
+	}
+	// An input was sent and its conversation is not on disk yet: a second one must not share its mark.
+	sent := session.Meta{Dir: dir, Name: "slot-sent", Kind: session.KindAgy}
+	sentSid := session.UUID(dir, sent.Name)
+	prelaunch.Write(sentSid, "")
+	brainPrelaunch.Write(sentSid, "conv-old")
+	if _, ok := TurnMark(sent); !ok {
+		t.Fatal("control: no mark before the first input")
+	}
+	status.Persist(sentSid, "working")
+	if mark, ok := TurnMark(sent); ok {
+		t.Fatalf("a second input before the conversation shows has a mark %q", mark)
 	}
 	managed := m
 	managed.Driver = session.DriverManaged

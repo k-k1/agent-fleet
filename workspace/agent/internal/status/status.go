@@ -288,21 +288,45 @@ func PersistTurnEndReason(sid, state, reason string) {
 // PersistTurnEndFor is PersistTurnEndReason that also closes turn promptID in the ledger
 // (SessionStatus.PromptID). An empty promptID writes no ledger entry.
 func PersistTurnEndFor(sid, state, reason, promptID string) {
-	persistTurnEnd(sid, state, reason, promptID, false, true)
+	persistTurnEnd(sid, state, reason, promptID, false)
 }
 
-// PersistPolledTurnEnd is PersistTurnEnd for an end a poll inferred. Whether it is exact is what
-// the observation of this turn says; without one it is not.
-func PersistPolledTurnEnd(sid string) { persistTurnEnd(sid, "idle", "", "", false, false) }
+// SettlePolledTurnEnd is PersistTurnEnd for an end a poll inferred for the working revision rev.
+// exact is what that poll could tell (SessionStatus.TurnEndExact); an earlier observation of the
+// same revision counts too. The revision is checked under the lock the end is written with: an
+// input that came in after the poll read its source must not be settled with the end of the turn
+// before it. It reports whether it wrote; only then may the caller notify. After a lock timeout
+// the next poll settles it.
+func SettlePolledTurnEnd(sid, rev string, exact bool) bool {
+	now := time.Now()
+	unlock, locked := lockSid(sid)
+	defer unlock()
+	if !locked {
+		return false
+	}
+	st, ok := Read(sid)
+	if !ok || rev == "" || st.State != "working" || st.Rev != rev {
+		return false
+	}
+	observed := observedTurnEnd(sid, rev)
+	at := observed.At
+	if at == "" {
+		at = sameSecondEnd(sid, now)
+	}
+	WriteCompletionKey(sid, at)
+	persistLocked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: at, TurnEndExact: exact || observed.Exact})
+	return true
+}
 
 // PersistManagedTurnCompleted records a driver's positive completion event. Other idle writes
 // include inferred poll results and cancellations whose wire reason is also empty.
 func PersistManagedTurnCompleted(sid string) {
-	persistTurnEnd(sid, "idle", "", "", true, true)
+	persistTurnEnd(sid, "idle", "", "", true)
 }
 
-// told says the caller ran the turn and reports its end, against a poll that inferred it.
-func persistTurnEnd(sid, state, reason, promptID string, managedCompleted, told bool) {
+// persistTurnEnd writes an end its caller was told of (a hook, or the driver that ran the turn), so
+// it is always exact; an end a poll inferred goes through SettlePolledTurnEnd.
+func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) {
 	cur, _ := Read(sid)
 	observed := observedTurnEnd(sid, cur.Rev)
 	// Taken here, before any wait for the lock: a duplicate Stop that reached this point in the
@@ -323,7 +347,7 @@ func persistTurnEnd(sid, state, reason, promptID string, managedCompleted, told 
 	}
 	WriteCompletionKey(sid, at) // idempotent — first write wins; survives status.Remove
 	persistLocked(sid, SessionStatus{
-		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, TurnEndExact: told || observed.Exact, PromptID: promptID,
+		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, TurnEndExact: true, PromptID: promptID,
 		managedCompleted: managedCompleted,
 	})
 }

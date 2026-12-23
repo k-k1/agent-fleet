@@ -190,6 +190,7 @@ func (h *threadHandle) tq() *agents.TurnQueue {
 
 // spawn starts the host, runs the handshake and starts or reloads the muse session.
 func (h *threadHandle) spawn(st agents.ThreadSettings) error {
+	left, _ := status.Read(h.slotSid)
 	h.mu.Lock()
 	contributor, startDone := h.contributor, h.startDone
 	h.mu.Unlock()
@@ -281,6 +282,7 @@ func (h *threadHandle) spawn(st agents.ThreadSettings) error {
 		h.reportStartFailure(agents.ErrDeliveryUnconfirmed.Error() +
 			". The queued input is held. Stop it to continue with the rest of the queue.")
 	}
+	h.dropStartingMark(left)
 	go h.pump() // what a lost host left queued, in order, ahead of whatever Resume is for
 	return nil
 }
@@ -1461,16 +1463,19 @@ func (h *threadHandle) pump() {
 			return
 		}
 		id, ok := h.commitLocked(t, true)
-		h.mu.Unlock()
 		if !ok {
+			h.mu.Unlock()
 			lease.Release()
 			continue
 		}
 		// The turn's start is marked here, not only on its turn/started: with that notice lost, a
 		// queued turn that ends in the second the one before it ended in would read as a repeat of
-		// that end (status.sameSecondEnd). turn/started confirms the same input.
+		// that end (status.sameSecondEnd). turn/started confirms the same input. Under h.mu, so
+		// that a turn the host started by itself, whose notice comes in now, writes its start after
+		// this mark and keeps it: this input may only join that turn, or wait behind it.
 		agents.MarkTurnStartingRun(h.slotSid, t.In)
 		marked, _ := status.Read(h.slotSid)
+		h.mu.Unlock()
 		_, err = h.launch(t, id)
 		if err == nil {
 			lease.Release()
@@ -1491,9 +1496,11 @@ func (h *threadHandle) pump() {
 	}
 }
 
-// dropStartingMark takes back the pump's working mark (marked) of a start that failed with nothing
-// to report, which would otherwise read working until the next turn. It leaves a running turn and
-// any status written since alone: a turn/started, an end, a failure or a lost host said more.
+// dropStartingMark takes back a working record (marked) that no turn stands behind, which would
+// otherwise read working until the next turn: the pump's mark of a start that failed with nothing
+// to report, or one an Agent that died left behind (spawn: the host it started or ran the turn on
+// died with it). It leaves a running turn and any status written since alone: a turn/started, an
+// end, a failure or a lost host said more.
 func (h *threadHandle) dropStartingMark(marked status.SessionStatus) {
 	h.mu.Lock()
 	running := h.running
