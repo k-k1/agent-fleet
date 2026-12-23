@@ -587,6 +587,7 @@ func (c *createRun) undoWorktree() string {
 		return ""
 	}
 	c.createdWorktree = ""
+	defer c.releaseCreated()
 	name := filepath.Base(c.created.Dir)
 	err := c.created.Undo()
 	if err == nil {

@@ -209,8 +209,11 @@ type NewWorktree struct {
 	owner *worktreeOwner
 }
 
-// Close lets go of what is held for Undo.
-func (w NewWorktree) Close() { w.owner.close() }
+// Close lets go of what is held for Undo, which afterwards has only Parent to go by.
+func (w *NewWorktree) Close() {
+	w.owner.close()
+	w.owner = nil
+}
 
 // Head is the commit the worktree is at, read past a repository moved since it was added.
 func (w NewWorktree) Head() (string, error) {

@@ -25,6 +25,9 @@ type worktreeOwner struct {
 // errOwnerGone: the repository a worktree was added to is no longer on this filesystem.
 var errOwnerGone = errors.New("the repository it was made from is gone")
 
+// errOwnerOther: the worktree is linked to an entry that is not the one held.
+var errOwnerOther = errors.New("it belongs to another repository, or was made again")
+
 // holdWorktreeOwner holds the entry the worktree at dir is linked to, or answers nil when it cannot
 // be read. Call it right after `git worktree add`: it trusts the link it finds.
 func holdWorktreeOwner(dir string) *worktreeOwner {
@@ -97,9 +100,9 @@ type ownedWorktree struct {
 	link string
 }
 
-// owned finds the repository w was made from by what was held, not by path. It answers nil without
-// an error when that decides nothing, and w.Parent is all there is to go by: nothing was held, or
-// the worktree is linked to another repository's entry by now.
+// owned finds the repository w was made from by what was held, not by path. A worktree linked to
+// any other entry is refused, a copy of the repository at its old path included. It answers nil
+// without an error when there is nothing to compare, and w.Parent is all there is to go by.
 func (w NewWorktree) owned() (*ownedWorktree, error) {
 	if w.owner == nil {
 		return nil, nil
@@ -111,11 +114,11 @@ func (w NewWorktree) owned() (*ownedWorktree, error) {
 	fi, err := os.Stat(at)
 	switch {
 	case err == nil && !os.SameFile(fi, w.owner.fi):
-		return nil, nil
+		return nil, errOwnerOther
 	case err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR):
 		return nil, nil
 	case err != nil && link != w.owner.link:
-		return nil, nil // not the link this create left
+		return nil, errOwnerOther
 	}
 	entry, entryErr := w.owner.entry()
 	if entryErr != nil {
@@ -161,7 +164,7 @@ func (o *ownedWorktree) remove() (string, error) {
 	}
 	out, err := Combined(o.gitDir(), "--git-dir="+o.gitDir(), "worktree", "remove", o.dir)
 	if err != nil && o.link != "" {
-		if _, statErr := os.Lstat(file); statErr == nil {
+		if fi, statErr := os.Lstat(file); statErr == nil && fi.Mode().IsRegular() {
 			_ = os.WriteFile(file, []byte(o.link), 0o644)
 		}
 	}

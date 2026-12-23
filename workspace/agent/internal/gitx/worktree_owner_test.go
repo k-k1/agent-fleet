@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,13 @@ func moveUndo(t *testing.T, from, to string) {
 	}
 }
 
+func copyUndoRepo(t *testing.T, repo string) {
+	t.Helper()
+	if err := os.CopyFS(repo+".copy", os.DirFS(repo)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func readUndoLink(t *testing.T, dir string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, ".git"))
@@ -60,24 +68,29 @@ func TestUndoNewWorktreeOfAMovedRepository(t *testing.T) {
 	for _, c := range []struct {
 		name      string
 		meanwhile func(t *testing.T, repo, moved string, w NewWorktree)
-		copy      bool // the working copy is left
+		stays     string // why the working copy is left, "" when it goes
 	}{
-		{"moved", func(*testing.T, string, string, NewWorktree) {}, false},
+		{"moved", func(*testing.T, string, string, NewWorktree) {}, ""},
 		{"another repository in its place", func(t *testing.T, repo, _ string, _ NewWorktree) {
 			initUndoRepo(t, repo, "another")
-		}, false},
+		}, ""},
 		{"a link in its place", func(t *testing.T, repo, _ string, _ NewWorktree) {
 			other := filepath.Join(t.TempDir(), "other")
 			initUndoRepo(t, other, "another")
 			if err := os.Symlink(other, repo); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
+		}, ""},
+		{"a copy in its place", func(t *testing.T, repo, moved string, _ NewWorktree) {
+			if err := os.CopyFS(repo, os.DirFS(moved)); err != nil {
+				t.Fatal(err)
+			}
+		}, errOwnerOther.Error()},
 		{"repaired by hand", func(t *testing.T, _, moved string, _ NewWorktree) {
 			mustGit(t, moved, "worktree", "repair")
-		}, false},
-		{"an untracked file", func(t *testing.T, _, _ string, w NewWorktree) { writeUndo(t, w.Dir, "notes") }, true},
-		{"an ignored file", func(t *testing.T, _, _ string, w NewWorktree) { writeUndo(t, w.Dir, "build") }, true},
+		}, ""},
+		{"an untracked file", func(t *testing.T, _, _ string, w NewWorktree) { writeUndo(t, w.Dir, "notes") }, "it holds files"},
+		{"an ignored file", func(t *testing.T, _, _ string, w NewWorktree) { writeUndo(t, w.Dir, "build") }, "it holds files"},
 		{"a commit on its branch", func(t *testing.T, _, moved string, w NewWorktree) {
 			tree, err := Run(moved, "rev-parse", "HEAD^{tree}")
 			if err != nil {
@@ -88,11 +101,15 @@ func TestUndoNewWorktreeOfAMovedRepository(t *testing.T) {
 				t.Fatal(err)
 			}
 			mustGit(t, moved, "update-ref", "refs/heads/x", next)
-		}, true},
+		}, `the branch "x" has moved`},
+		{"another branch", func(t *testing.T, _, moved string, w NewWorktree) {
+			mustGit(t, moved, "branch", "other", "x")
+			mustGit(t, w.Dir, "--git-dir="+filepath.Join(moved, ".git", "worktrees", "app@x"), "symbolic-ref", "HEAD", "refs/heads/other")
+		}, `no longer on "x"`},
 		// git itself turns this one down, after the link was pointed at the moved entry.
 		{"locked", func(t *testing.T, _, moved string, w NewWorktree) {
 			mustGit(t, moved, "worktree", "lock", w.Dir)
-		}, true},
+		}, "locked"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			repo, w := heldWorktree(t)
@@ -101,22 +118,22 @@ func TestUndoNewWorktreeOfAMovedRepository(t *testing.T) {
 			mustGit(t, repo, "worktree", "add", "--quiet", "-b", "y", sibling)
 			moveUndo(t, repo, moved)
 			c.meanwhile(t, repo, moved, w)
-			if at, err := w.Head(); !c.copy && (err != nil || at != w.MadeAt) {
+			if at, err := w.Head(); c.stays == "" && (err != nil || at != w.MadeAt) {
 				t.Errorf("Head = %q, %v, want %q", at, err, w.MadeAt)
 			}
 			link, siblingLink := readUndoLink(t, w.Dir), readUndoLink(t, sibling)
 
 			err := w.Undo()
-			if (err != nil) != c.copy {
-				t.Errorf("Undo: %v", err)
+			if (err != nil) != (c.stays != "") || err != nil && !strings.Contains(err.Error(), c.stays) {
+				t.Errorf("Undo = %v, want %q", err, c.stays)
 			}
-			if _, err := os.Stat(w.Dir); (err == nil) != c.copy {
-				t.Errorf("the working copy is there: %v, want %v", err == nil, c.copy)
+			if _, err := os.Stat(w.Dir); (err == nil) != (c.stays != "") {
+				t.Errorf("the working copy is there: %v", err == nil)
 			}
-			if _, err := os.Stat(filepath.Join(moved, ".git", "worktrees", "app@x")); (err == nil) != c.copy {
-				t.Errorf("the repository's entry is there: %v, want %v", err == nil, c.copy)
+			if _, err := os.Stat(filepath.Join(moved, ".git", "worktrees", "app@x")); (err == nil) != (c.stays != "") {
+				t.Errorf("the repository's entry is there: %v", err == nil)
 			}
-			if c.copy && readUndoLink(t, w.Dir) != link {
+			if c.stays != "" && readUndoLink(t, w.Dir) != link {
 				t.Errorf("a copy that stays was linked elsewhere: %q, was %q", readUndoLink(t, w.Dir), link)
 			}
 			if got := readUndoLink(t, sibling); got != siblingLink {
@@ -134,13 +151,11 @@ func TestUndoNewWorktreeKeepsOneWhoseRepositoryIsGone(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		away func(t *testing.T, repo string)
+		back bool // the copy takes the repository's place
 	}{
-		{"deleted", func(*testing.T, string) {}},
-		{"copied away and deleted", func(t *testing.T, repo string) {
-			if err := os.CopyFS(repo+".copy", os.DirFS(repo)); err != nil {
-				t.Fatal(err)
-			}
-		}},
+		{"deleted", func(*testing.T, string) {}, false},
+		{"copied away and deleted", copyUndoRepo, false},
+		{"replaced by its copy", copyUndoRepo, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			repo, w := heldWorktree(t)
@@ -148,9 +163,17 @@ func TestUndoNewWorktreeKeepsOneWhoseRepositoryIsGone(t *testing.T) {
 			if err := os.RemoveAll(repo); err != nil {
 				t.Fatal(err)
 			}
+			want := errOwnerGone
+			if c.back {
+				moveUndo(t, repo+".copy", repo)
+				want = errOwnerOther
+			}
 			link := readUndoLink(t, w.Dir)
-			if err := w.Undo(); !errors.Is(err, errOwnerGone) {
-				t.Errorf("Undo = %v, want errOwnerGone", err)
+			if err := w.Undo(); !errors.Is(err, want) {
+				t.Errorf("Undo = %v, want %v", err, want)
+			}
+			if _, err := os.Stat(filepath.Join(w.Dir, ".gitignore")); err != nil {
+				t.Errorf("the worktree lost its files: %v", err)
 			}
 			if got := readUndoLink(t, w.Dir); got != link {
 				t.Errorf("the link is %q, was %q", got, link)
@@ -171,15 +194,42 @@ func TestUndoNewWorktreeKeepsAnotherWorktreeAtItsPath(t *testing.T) {
 	other := filepath.Join(filepath.Dir(repo), "other")
 	initUndoRepo(t, other, "another")
 	mustGit(t, other, "worktree", "add", "--quiet", "-b", "x", w.Dir)
-	if err := w.Undo(); err == nil {
-		t.Error("another repository's worktree was taken back")
+	if err := w.Undo(); !errors.Is(err, errOwnerOther) {
+		t.Errorf("Undo of another repository's worktree = %v, want errOwnerOther", err)
 	}
 	moveUndo(t, other, other+".moved")
-	if err := w.Undo(); err == nil {
-		t.Error("another repository's worktree was taken back once that repository was moved")
+	if err := w.Undo(); !errors.Is(err, errOwnerOther) {
+		t.Errorf("Undo once that repository was moved = %v, want errOwnerOther", err)
 	}
 	if _, err := os.Stat(filepath.Join(w.Dir, ".gitignore")); err != nil {
 		t.Errorf("the other worktree lost its files: %v", err)
+	}
+}
+
+// A worktree made again at the same path, on the same branch of the same repository, is somebody
+// else's.
+func TestUndoNewWorktreeKeepsOneMadeAgain(t *testing.T) {
+	repo, w := heldWorktree(t)
+	mustGit(t, repo, "worktree", "remove", w.Dir)
+	mustGit(t, repo, "worktree", "add", "--quiet", w.Dir, "x")
+	if err := w.Undo(); !errors.Is(err, errOwnerOther) {
+		t.Errorf("Undo = %v, want errOwnerOther", err)
+	}
+	if _, err := os.Stat(w.Dir); err != nil {
+		t.Errorf("the worktree made again is gone: %v", err)
+	}
+}
+
+// Close leaves the worktree one that was never held: a parent that is where it was still does.
+func TestUndoNewWorktreeAfterClose(t *testing.T) {
+	_, w := heldWorktree(t)
+	w.Close()
+	w.Close()
+	if err := w.Undo(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(w.Dir); !os.IsNotExist(err) {
+		t.Errorf("the working copy is still there (err %v)", err)
 	}
 }
 

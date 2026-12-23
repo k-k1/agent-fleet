@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -508,6 +507,7 @@ func TestQueueCreateRefusesAWorktreeOfAReplacedRepository(t *testing.T) {
 	run := &createRun{w: rec, r: httptest.NewRequest(http.MethodPost, "/sessions", nil), queueRepo: true,
 		req: &CreateReq{Dir: repo, Worktree: true, QueueDelivery: &QueueDelivery{ID: "d1", Queue: "cat-1"}}}
 	defer run.releaseQueueDir()
+	defer run.releaseCreated()
 	if !run.queueDirIsRepository() {
 		t.Fatalf("the real repository was refused: %d %s", rec.Code, rec.Body)
 	}
@@ -567,12 +567,12 @@ func TestQueueCreateTakesBackAWorktreeWhoseParentWasMoved(t *testing.T) {
 			if _, err := os.Stat(made); (err == nil) != written {
 				t.Errorf("the worktree is there: %v, want %v", err == nil, written)
 			}
-			want := `the branch "temp/x1"`
+			want := ` (the branch "temp/x1" made for this launch is still there)`
 			if written {
-				want = `the working copy "target@wip-x1"`
+				want = ` (the working copy "target@wip-x1" made for this launch is still there: it holds files)`
 			}
-			if !strings.Contains(left, want) {
-				t.Errorf("the refusal adds %q, want it to name %s", left, want)
+			if left != want {
+				t.Errorf("the refusal adds %q, want %q", left, want)
 			}
 		})
 	}
