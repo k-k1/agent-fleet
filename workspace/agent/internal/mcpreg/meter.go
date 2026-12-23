@@ -282,10 +282,12 @@ type meterStore struct {
 	// logUnclaimed are the dates whose detail log this run never claims whole: it failed to sync at a
 	// stop, or an append found rows this run had written gone (the file replaced or cut).
 	logUnclaimed map[string]bool
-	// parentsSynced: the entries on the way to dir are synced, from its parent up to parentsTop
-	// (makeDirLocked). Until then no write of the counter is durable.
+	// parentsSynced: the directories above dir are synced (syncParents); until then no write of the
+	// counter is durable. madeTop is what existed when this run made dir, while those new entries are
+	// not synced yet. logMadeTop is the same for logDir, under logCommitMu.
 	parentsSynced bool
-	parentsTop    string
+	madeTop       string
+	logMadeTop    string
 	touched       map[string]bool // dates this run wrote its entry into
 	// resend are dates the CP's hand-back changed (applyCollected): the next report moves its cursor
 	// back to the oldest, which the CP may already be past. A report whose range covers one clears
@@ -1070,28 +1072,11 @@ func (m *meterStore) ensureDirLocked() error {
 	return nil
 }
 
-// makeDirLocked makes the counter's directory when it is missing. Its entries count as unsynced
-// again, up to the first directory that already existed and never less far than the Agent's data
-// directory: a run that could not sync them, or another writer of usage/, leaves them so.
+// makeDirLocked makes the counter's directory when it is missing, noting what existed already: the
+// entries above that are new.
 func (m *meterStore) makeDirLocked() error {
-	top := paths.AgentDataDir()
-	// The root of the path ("/", or "." for a relative one) is looked at too: it can be the first
-	// directory that exists.
-	for p := m.dir; ; p = filepath.Dir(p) {
-		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-			if len(p) < len(top) {
-				top = p
-			}
-			break
-		}
-		if p == filepath.Dir(p) {
-			break
-		}
-	}
 	m.parentsSynced = false
-	if m.parentsTop == "" || len(top) < len(m.parentsTop) {
-		m.parentsTop = top
-	}
+	m.madeTop = madeFrom(m.dir, m.madeTop)
 	return os.MkdirAll(m.dir, 0o700)
 }
 
@@ -1102,10 +1087,10 @@ func (m *meterStore) writeDurableLocked(path string, b []byte) error {
 	if err := writeFileDurable(path, b, 0o600); err != nil || m.parentsSynced {
 		return err
 	}
-	if err := syncParents(m.dir, m.parentsTop); err != nil {
+	if err := syncParents(m.dir, m.madeTop); err != nil {
 		return dirSyncError{err}
 	}
-	m.parentsSynced = true
+	m.parentsSynced, m.madeTop = true, ""
 	return nil
 }
 

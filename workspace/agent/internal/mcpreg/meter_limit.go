@@ -40,6 +40,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
 // limitSet is one adopted set of daily limits by definition id; a definition absent has none.
@@ -365,18 +367,50 @@ func dirSyncUnsupported(err error) bool {
 	return errors.As(err, &d) && (errors.Is(d.err, syscall.EINVAL) || errors.Is(d.err, syscall.ENOTSUP))
 }
 
-// syncParents syncs the directories that hold the entries on the way to dir: its parent, then each
-// one above it up to top. Syncing a file and its directory does not keep a directory just made: on
-// some file systems a host reset loses it, contents included, until its parent is synced.
+// madeFrom is called before dir is made: the first directory on the way to it that exists, or
+// before when that one is higher or dir is not missing.
+func madeFrom(dir, before string) string {
+	p := dir
+	// The root of the path ("/", or "." for a relative one) is looked at too.
+	for ; p != filepath.Dir(p); p = filepath.Dir(p) {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+	}
+	if p == dir || (before != "" && len(before) <= len(p)) {
+		return before
+	}
+	return p
+}
+
+// syncParents syncs the directories above dir, up to the Agent's data directory or to madeTop when
+// that is higher. Syncing a file and its directory does not keep a directory just made: on some
+// file systems a host reset loses it, contents included, until its parent is synced.
 //
-// It stops at a directory the Agent may not open: the Agent made none it cannot read, and refusing
-// calls over one that was there already would not make it any safer.
-func syncParents(dir, top string) error {
+// madeTop is what existed when dir was made ("" when nothing was): each directory from dir's parent
+// up to it holds a new entry, and every failure there is returned. One that cannot be opened or
+// synced at all reads as a file system that cannot sync a directory (dirSyncUnsupported), so only
+// a limited reservation is refused for it. The others hold entries that were there before, synced
+// for what an earlier run or another writer of usage/ may have left: there such a directory is
+// passed over, so that nothing is refused that was not before.
+func syncParents(dir, madeTop string) error {
+	top := paths.AgentDataDir()
+	if madeTop != "" && len(madeTop) < len(top) {
+		top = madeTop
+	}
+	made := madeTop != ""
 	for p := filepath.Dir(dir); ; p = filepath.Dir(p) {
-		if err := meterDirSync(p); errors.Is(err, os.ErrPermission) {
-			return nil
-		} else if err != nil {
-			return err
+		if err := meterDirSync(p); err != nil {
+			cannot := errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP)
+			switch {
+			case !cannot:
+				return err
+			case made:
+				return fmt.Errorf("%w: %v", syscall.ENOTSUP, err)
+			}
+		}
+		if p == madeTop {
+			made = false
 		}
 		if p == top || p == filepath.Dir(p) {
 			return nil

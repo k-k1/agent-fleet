@@ -358,7 +358,8 @@ func TestMeterCallsWaitForTheParentSync(t *testing.T) {
 	}
 }
 
-// A directory made again mid-run is linked again before a limited reservation counts as written.
+// A directory made again mid-run is linked again before a limited reservation counts as written;
+// once linked it is not synced again.
 func TestMeterDirectoryMadeAgainSyncsItsParents(t *testing.T) {
 	clock := withMeterHome(t, at("2027-01-10", "08:00"))
 	setLimits(t, limitDef("g", 5))
@@ -368,6 +369,10 @@ func TestMeterDirectoryMadeAgainSyncsItsParents(t *testing.T) {
 	defer m.close()
 	if a := admit(m, "g"); a.verdict != meterAdmitted {
 		t.Fatalf("precondition: %v", a.verdict)
+	}
+	take()
+	if a := admit(m, "g"); a.verdict != meterAdmitted || take()[filepath.Dir(meterDir())] {
+		t.Fatalf("a linked directory's parent was synced again (%v)", a.verdict)
 	}
 	if err := os.RemoveAll(meterDir()); err != nil {
 		t.Fatal(err)
@@ -386,55 +391,116 @@ func TestMeterDirectoryMadeAgainSyncsItsParents(t *testing.T) {
 	}
 }
 
-// A parent that cannot sync a directory counts as the directory that cannot: the run entry and
-// state.json are taken as written, a limited reservation is refused.
-func TestMeterParentSyncUnsupported(t *testing.T) {
-	for _, errno := range []syscall.Errno{syscall.EINVAL, syscall.ENOTSUP} {
+// failParent makes meterDirSync fail on dir with errno while the returned switch is on.
+func failParent(t *testing.T, dir func() string, errno syscall.Errno) *atomic.Bool {
+	t.Helper()
+	old := meterDirSync
+	t.Cleanup(func() { meterDirSync = old })
+	on := &atomic.Bool{}
+	meterDirSync = func(p string) error {
+		if on.Load() && p == dir() {
+			return &os.PathError{Op: "sync", Path: p, Err: errno}
+		}
+		return old(p)
+	}
+	return on
+}
+
+var cannotSync = []syscall.Errno{syscall.EINVAL, syscall.ENOTSUP, syscall.EACCES}
+
+// A parent of a directory just made that cannot be synced or opened counts as a directory that
+// cannot be synced: the run entry and state.json are taken as written, a limited reservation is
+// refused.
+func TestMeterNewEntryParentCannotSync(t *testing.T) {
+	for _, errno := range cannotSync {
 		t.Run(errno.Error(), func(t *testing.T) {
 			clock := withMeterHome(t, at("2027-01-10", "08:00"))
 			setLimits(t, limitDef("g", 5))
-			old := meterDirSync
-			t.Cleanup(func() { meterDirSync = old })
-			meterDirSync = func(dir string) error {
-				if dir == filepath.Dir(meterDir()) {
-					return &os.PathError{Op: "sync", Path: dir, Err: errno}
-				}
-				return old(dir)
-			}
+			on := failParent(t, func() string { return filepath.Dir(meterDir()) }, errno)
 			m := cleanStart(t, clock)
 			defer m.close()
+			if err := os.RemoveAll(meterDir()); err != nil {
+				t.Fatal(err)
+			}
+			on.Store(true)
+			if a := admit(m, "g"); a.verdict == meterAdmitted {
+				t.Fatal("a limited reservation under an unsynced parent was admitted")
+			}
 			if a := m.reserveWriting("d1", OriginUser); a.verdict != meterAdmitted {
 				t.Fatalf("an unlimited call: %v", a.verdict)
 			}
 			if m.stateDirty {
 				t.Fatal("state.json was not taken as written")
 			}
-			if a := admit(m, "g"); a.verdict == meterAdmitted {
-				t.Fatal("a limited reservation under an unsynced parent was admitted")
-			}
 		})
 	}
 }
 
-// A directory above that the Agent may not open was not made by it: calls are not refused for it.
-func TestMeterUnreadableParentRefusesNothing(t *testing.T) {
-	clock := withMeterHome(t, at("2027-01-10", "08:00"))
-	setLimits(t, limitDef("g", 5))
-	old := meterDirSync
-	t.Cleanup(func() { meterDirSync = old })
-	meterDirSync = func(dir string) error {
-		if dir == paths.AgentDataDir() {
-			return &os.PathError{Op: "open", Path: dir, Err: syscall.EACCES}
+// A directory above that was there before, and cannot be synced or opened, refuses nothing: neither
+// the parent of an existing meter directory nor one above a directory just made.
+func TestMeterExistingParentCannotSyncRefusesNothing(t *testing.T) {
+	for _, errno := range cannotSync {
+		for name, dir := range map[string]func() string{
+			"parent":            func() string { return filepath.Dir(meterDir()) },
+			"above the new one": paths.AgentDataDir,
+		} {
+			t.Run(name+" "+errno.Error(), func(t *testing.T) {
+				clock := withMeterHome(t, at("2027-01-10", "08:00"))
+				setLimits(t, limitDef("g", 5))
+				on := failParent(t, dir, errno)
+				cleanStart(t, clock).close()
+				on.Store(true)
+				m := startMeter()
+				defer m.close()
+				if a := admit(m, "g"); a.verdict != meterAdmitted {
+					t.Fatalf("an existing directory: %v", a.verdict)
+				}
+				if name == "parent" {
+					return
+				}
+				if err := os.RemoveAll(meterDir()); err != nil {
+					t.Fatal(err)
+				}
+				if a := admit(m, "g"); a.verdict != meterAdmitted {
+					t.Fatalf("above a directory made again: %v", a.verdict)
+				}
+			})
 		}
-		return old(dir)
 	}
-	m := cleanStart(t, clock)
+}
+
+// An I/O error is not passed over, above the new entries either.
+func TestMeterExistingParentIOErrorRefuses(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	on := failParent(t, paths.AgentDataDir, syscall.EIO)
+	cleanStart(t, clock).close()
+	on.Store(true)
+	m := startMeter()
 	defer m.close()
-	if a := m.reserveWriting("d1", OriginUser); a.verdict != meterAdmitted {
-		t.Fatalf("an unlimited call: %v", a.verdict)
+	if a := m.reserveWriting("d1", OriginUser); a.verdict != meterNoEntry {
+		t.Fatalf("%v", a.verdict)
 	}
-	if a := admit(m, "g"); a.verdict != meterAdmitted {
-		t.Fatalf("a limited call: %v", a.verdict)
+}
+
+// A log directory just made whose parent cannot be opened is not claimed whole, though the meter's
+// own directory is linked already.
+func TestMeterNewLogDirectoryParentUnreadableIsNotClaimed(t *testing.T) {
+	date := completeDate(t)
+	on := failParent(t, func() string { return filepath.Dir(meterLogDir()) }, syscall.EACCES)
+	m := startMeter()
+	on.Store(true)
+	countWithRow(t, m, date) // makes the log directory
+	m.close()
+	if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
+		t.Fatalf("claimed whole: %+v", r)
+	}
+
+	// The next run made nothing: the same parent is passed over.
+	m2 := startMeter()
+	countWithRow(t, m2, date)
+	m2.close()
+	if r := ownRun(t, date, m2.run); !r.Ended || !r.Logged {
+		t.Fatalf("an existing log directory: %+v", r)
 	}
 }
 

@@ -372,6 +372,10 @@ func (m *meterStore) logCall(row meterLogRow) {
 func (m *meterStore) openLogDir() (int, error) {
 	fd, err := unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
+		made := madeFrom(m.logDir, m.logMadeTop) // written only here, under logMu
+		m.logCommitMu.Lock()
+		m.logMadeTop = made
+		m.logCommitMu.Unlock()
 		if err = os.MkdirAll(filepath.Dir(m.logDir), 0o700); err == nil {
 			if err = unix.Mkdir(m.logDir, 0o700); err == nil || errors.Is(err, unix.EEXIST) {
 				fd, err = unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -426,7 +430,10 @@ func (m *meterStore) syncLogDay(date string) error {
 	if err := meterDirSync(m.logDir); err != nil {
 		return err
 	}
-	return syncParents(m.logDir, paths.AgentDataDir())
+	m.logCommitMu.Lock()
+	made := m.logMadeTop
+	m.logCommitMu.Unlock()
+	return syncParents(m.logDir, made)
 }
 
 // pruneLogLocked deletes the detail log of dates past the retention window, once each time the
