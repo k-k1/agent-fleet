@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { agentOf } from "../../agents/registry.ts";
+import { getTenant } from "../../core/api/client.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { makeAttachment, type Attachment } from "../../lib/attachDraft.ts";
 import { setLaunchSeed } from "../../lib/launchSeed.ts";
@@ -23,10 +24,11 @@ function focusAfterDelivery() {
 }
 
 type DialogState = { open: boolean };
-type ActionStatus = "locked" | "unavailable";
+type ActionStatus = "locked" | "unavailable" | "mismatch";
 const actionMessage = {
   locked: "rp.delivery_other_tab",
   unavailable: "rp.delivery_storage_unavailable",
+  mismatch: "rp.delivery_scope_mismatch",
 } as const;
 
 export function LaunchDeliveryRecovery() {
@@ -116,6 +118,10 @@ function RetryDialog({ draft, dialog }: { draft: HeldLaunchDraft; dialog: Dialog
     const tenant = useTenantStore.getState();
     return !tenant.notProvisioned && launchDraftOwner(tenant).prefix === draft.owner;
   };
+  // Requests are stamped with the API client's tenant, which a switch whose storage write fails
+  // moves without the store. Local edits and discards need only the screen; a send needs both.
+  const inStep = () => getTenant() === useTenantStore.getState().tenant;
+  const sendable = () => inScope() && inStep();
   const reportStatus = (status: ActionStatus | void) => {
     if (!status || !inScope()) return;
     if (dialog.open) setStatus(status);
@@ -143,8 +149,9 @@ function RetryDialog({ draft, dialog }: { draft: HeldLaunchDraft; dialog: Dialog
     if (!inScope() || busy || deliveryPending) return;
     setStatus(undefined);
     let switched = false;
+    let posted = false;
     const unsubscribe = useTenantStore.subscribe(() => { if (!inScope()) switched = true; });
-    const current = () => !switched && inScope();
+    const current = () => !switched && sendable();
     const deliveryToast: typeof toast = (...args) => { if (current()) toast(...args); };
     try {
       const blocked = await withLaunchDraft(key, async (draft, signal, phase) => {
@@ -163,6 +170,7 @@ function RetryDialog({ draft, dialog }: { draft: HeldLaunchDraft; dialog: Dialog
           return;
         }
         phase("sending");
+        posted = true;
         const result = await deliverLaunchPrompt(session, kind, prompt.trim(), uploaded, deliveryToast, signal);
         if (result.unknown) return;
         if (!result.ok && !await markLaunchDraftDelivery(key, false) && current()) reportStatus("unavailable");
@@ -173,7 +181,9 @@ function RetryDialog({ draft, dialog }: { draft: HeldLaunchDraft; dialog: Dialog
         pushPromptHistory(repo, prompt);
         if (dialog.open) focusAfterDelivery();
       });
-      if (current()) reportStatus(blocked);
+      // Stopped short of the prompt because the request side moved: say why the draft is still here.
+      if (!posted && !inStep()) reportStatus("mismatch");
+      else if (current()) reportStatus(blocked);
     } finally {
       unsubscribe();
     }
@@ -289,6 +299,7 @@ function RetryDialog({ draft, dialog }: { draft: HeldLaunchDraft; dialog: Dialog
             {deliveryPending && !busy ? (
               <button type="button" className="primary" onClick={() => {
                 if (!inScope()) return;
+                if (!inStep()) return reportStatus("mismatch");
                 toggleDialog(false);
                 (agentOf(kind).caps.chat ? openSessionChat : openSessionTerminal)(session);
               }}>{tr("rp.delivery_open_session")}</button>

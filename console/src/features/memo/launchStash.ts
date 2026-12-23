@@ -42,16 +42,17 @@ export const pendingMemoUploads = (): string[] => [...inFlight];
 
 /** stashLaunchDraft saves a Start working draft as a memo in the repo's bucket. Nothing is
  *  created unless every file uploaded: a memo missing one of the screenshots it was written
- *  around would be cleared from the dialog as if it were whole. */
-export async function stashLaunchDraft(repo: string, prompt: string, files: File[]): Promise<StashResult> {
+ *  around would be cleared from the dialog as if it were whole. `owner` is the tenant every
+ *  request goes to; a launch already under way passes the one it was sent to, because the
+ *  selection can have moved since. */
+export async function stashLaunchDraft(repo: string, prompt: string, files: File[], owner = getTenant()): Promise<StashResult> {
   const attachments: MemoAttachment[] = [];
   // The files are stored held, as the memo composer's are (composerHold.ts): inFlight protects
   // them from this tab's sweep only, and a stash that stalls past the upload's grace period
   // would otherwise lose them to a sweep from another tab or device that listed the queue just
-  // before the memo was created. The uploads, the memo and the release all go to the tenant
-  // selected at the start, however the picker moves meanwhile: a memo created in another
-  // tenant's queue could open none of its files.
-  const owner = getTenant();
+  // before the memo was created. The uploads, the memo and the release all go to `owner`,
+  // however the picker moves meanwhile: a memo created in another tenant's queue could open
+  // none of its files.
   try {
     for (const f of files) {
       const res = await memoPasteImage(f, { hold: true, tenant: owner });

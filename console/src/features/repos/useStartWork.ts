@@ -5,7 +5,7 @@
 // `dir: ""` launches in the home directory (repo-less session) — worktree options
 // and repo-scoped bookkeeping (repoLast / prompt history) are skipped there.
 import { watchWorktreePointers } from "./worktreePointers.ts";
-import { apiJSON, errDetail } from "../../core/api/client.ts";
+import { apiJSON, errDetail, getTenant } from "../../core/api/client.ts";
 import { routeSelectionBody } from "./bedrockProfiles.ts";
 import { policyRefusalKey, policyRefusalOf } from "./launchPolicy.ts";
 import { t } from "../../lib/i18n/index.ts";
@@ -84,6 +84,9 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       toast(t("rp.delivery_identity_pending"), { kind: "warn" });
       return { ok: false };
     }
+    // The tenant the create was stamped with, and so where the session lives: the API client's
+    // selection, which a switch whose storage write fails moves without the store.
+    let sentTo = getTenant();
     // False once the launch's scope moved: everything after the create that acts on this screen
     // (last-used memory, the working set, the pane) belongs to the tenant the launch began in, so
     // it is skipped; the result the original scope needs (the session's name) is still returned.
@@ -91,7 +94,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       if (take?.sameScope && !take.sameScope()) return false;
       if (!withImages) return true;
       const active = useTenantStore.getState();
-      return !active.notProvisioned && launchDraftOwner(active).prefix === owner.prefix;
+      return !active.notProvisioned && launchDraftOwner(active).prefix === owner.prefix && getTenant() === sentTo;
     };
     const deliveryToast: typeof toast = (...args) => {
       if (current()) toast(...args);
@@ -174,11 +177,13 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // gives the take back, the second keeps it so the next press can ask the Agent (#2040).
     // No answer, or an answer that is not the server's own JSON error (a gateway page, the
     // proxy's "unreachable"), is the second.
-    const post = () =>
-      apiJSON(createPath, "POST", body).catch((e: unknown) => {
+    const post = () => {
+      sentTo = getTenant();
+      return apiJSON(createPath, "POST", body).catch((e: unknown) => {
         if (take) return { lost: true };
         throw e;
       });
+    };
     // The take was made under the scope the launch began in; the create must go to the same one.
     if (take?.sameScope && !take.sameScope()) return { ok: false };
     const announcePointers = worktree ? watchWorktreePointers() : null;
@@ -255,9 +260,10 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // saved paths into the first prompt (claude opens them with its Read tool).
     let seed = prompt;
     let promptLost = false;
-    let retryFiles: Awaited<ReturnType<typeof uploadLaunchFiles>> = [];
+    let uploaded: Awaited<ReturnType<typeof uploadLaunchFiles>> = [];
+    let retryFiles: typeof uploaded = [];
     if (withImages) {
-      const uploaded = await uploadLaunchFiles(res.name, (images ?? []).map((file) => ({ file, path: "" })), deliveryToast, current);
+      uploaded = await uploadLaunchFiles(res.name, (images ?? []).map((file) => ({ file, path: "" })), deliveryToast, current);
       if (!current() || uploaded.some((entry) => !entry.path)) {
         // Releasing part of the first prompt would make the member repeat it when retrying.
         seed = "";
@@ -291,12 +297,28 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // tell the owner WHICH session took it. Callers may look at ok alone.
     // Keep the launch seed memo on incomplete delivery. The launch form uses the result
     // to know when responsibility for the draft has passed to the recovery UI.
+    if (promptLost && !retryFiles.length) {
+      let stash = await stashLaunchDraft(repo, prompt, images ?? [], sentTo);
+      let textOnly = false;
+      if (!stash.ok && prompt.trim() && images?.length) {
+        stash = await stashLaunchDraft(repo, prompt, [], sentTo);
+        textOnly = stash.ok;
+      }
+      // The member left while the draft was being saved and the queue does not hold all of it: it
+      // goes back to them as a held draft, and nothing is said on the screen they are on now.
+      if (!current() && (!stash.ok || textOnly)) {
+        retryFiles = uploaded;
+      } else {
+        if (current()) toast(t(!stash.ok ? "rp.draft_kept" : textOnly ? "rp.draft_saved_text" : "rp.draft_saved"));
+        return { ok: true, name: res.name, incomplete: { files: [], prompt: true, saved: stash.ok } };
+      }
+    }
     if (retryFiles.length) {
       const saved = await holdLaunchDraft(owner.prefix, { session: res.name, kind, repo, prompt, files: retryFiles });
       if (!saved && current()) {
         toast(t("rp.delivery_storage_failed"), { kind: "warn" });
         // The text memo still gives the member a way back if the browser refused the files.
-        const backedUp = !!prompt.trim() && (await stashLaunchDraft(repo, prompt, [])).ok;
+        const backedUp = !!prompt.trim() && (await stashLaunchDraft(repo, prompt, [], sentTo)).ok;
         if (backedUp && current()) toast(t("rp.delivery_text_backup"), { kind: "info" });
       }
       return {
@@ -304,16 +326,6 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
         name: res.name,
         incomplete: { files: retryFiles.filter((entry) => !entry.path).map((entry) => entry.file.name), prompt: true, saved: false, held: true },
       };
-    }
-    if (promptLost) {
-      let stash = await stashLaunchDraft(repo, prompt, images ?? []);
-      let textOnly = false;
-      if (!stash.ok && prompt.trim() && images?.length) {
-        stash = await stashLaunchDraft(repo, prompt, []);
-        textOnly = stash.ok;
-      }
-      toast(t(!stash.ok ? "rp.draft_kept" : textOnly ? "rp.draft_saved_text" : "rp.draft_saved"));
-      return { ok: true, name: res.name, incomplete: { files: [], prompt: true, saved: stash.ok } };
     }
     return { ok: true, name: res.name };
   };

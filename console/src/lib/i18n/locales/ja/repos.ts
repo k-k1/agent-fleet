@@ -315,6 +315,7 @@ export const repos = {
   "rp.delivery_other_tab": "別のタブがこの下書きを処理しています。処理が終わったら再試行してください。",
   "rp.delivery_storage_unavailable": "ブラウザーに保存された下書きを確認または更新できませんでした。再試行してください。",
   "rp.delivery_text_backup": "元のメッセージの本文をメモにも保存しました。",
+  "rp.delivery_scope_mismatch": "Console と通信先で現在のテナントが食い違っているため、何も送っていません。下書きは残してあります。ページを再読み込みしてからもう一度お試しください。",
   "rp.delivery_storage_failed": "下書きの最新版を再読み込み用に保存できませんでした。このタブでは引き続き使えます。",
   "rp.delivery_identity_pending": "アカウント情報の読み込みが終わってから、添付付きのセッションを開始してください。",
   "rp.delivery_discard": "下書きを破棄",

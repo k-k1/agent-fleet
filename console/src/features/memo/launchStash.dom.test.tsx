@@ -394,6 +394,14 @@ describe("held uploads", () => {
     expect(holdMock.mock.calls).toEqual([released(["paste-1-a.png", "paste-1-b.png"], "t1")]);
   });
 
+  it("sends everything to the tenant the caller names, not the one selected now", async () => {
+    tenant = "t2";
+    expect(await stashLaunchDraft("app", "p", [new File(["x"], "a.png", { type: "image/png" })], "t1")).toEqual({ ok: true });
+    expect(pasteMock.mock.lastCall?.[1]).toEqual({ hold: true, tenant: "t1" });
+    expect(createdIn).toEqual(["t1"]);
+    expect(holdMock.mock.lastCall?.slice(0, 3)).toEqual([["paste-1-a.png"], "t1", true]);
+  });
+
   it("releases what was uploaded when the stash fails", async () => {
     const failures: Array<[string, () => void]> = [
       ["the create answers an error", () => createMock.mockResolvedValueOnce({ error: { code: "x" } })],
