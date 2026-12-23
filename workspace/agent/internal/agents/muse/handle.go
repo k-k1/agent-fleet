@@ -18,7 +18,6 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -190,7 +189,6 @@ func (h *threadHandle) tq() *agents.TurnQueue {
 
 // spawn starts the host, runs the handshake and starts or reloads the muse session.
 func (h *threadHandle) spawn(st agents.ThreadSettings) error {
-	left, _ := status.Read(h.slotSid)
 	h.mu.Lock()
 	contributor, startDone := h.contributor, h.startDone
 	h.mu.Unlock()
@@ -282,7 +280,6 @@ func (h *threadHandle) spawn(st agents.ThreadSettings) error {
 		h.reportStartFailure(agents.ErrDeliveryUnconfirmed.Error() +
 			". The queued input is held. Stop it to continue with the rest of the queue.")
 	}
-	h.dropStartingMark(left)
 	go h.pump() // what a lost host left queued, in order, ahead of whatever Resume is for
 	return nil
 }
@@ -959,8 +956,14 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		h.mu.Unlock()
 		return
 	}
+	var unseen *agents.TurnInput // the input of a turn that ended before it was ever reported started
+	ours := matched
 	if h.unconfirmed == nil && p.TurnID != "" && p.TurnID == h.starting {
-		h.starting = "" // ended before it was ever reported started
+		h.starting, ours = "", true
+	}
+	if t := h.tq().Head(); ours && t != nil {
+		in := t.In
+		unseen = &in
 	}
 	h.settleHeadLocked()
 	h.dropResumedLocked(true)
@@ -973,6 +976,12 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		}
 	}
 	h.mu.Unlock()
+	if unseen != nil {
+		// Its start is recorded late rather than not at all: with none, an end in the second the
+		// turn before it ended in reads as a repeat of that end (status.sameSecondEnd), and is
+		// attributed to that turn's input. Not at the pump, where the host may never get the input.
+		agents.MarkTurnStartRun(h.slotSid, *unseen)
+	}
 	agents.MarkTurnEndErr(h.slotSid, st, failure)
 	h.emit(agents.Event{Kind: "turn_state", TurnState: st})
 	// Never on this goroutine: finishTurn runs on the client's reader, and pump waits for the
@@ -1463,50 +1472,26 @@ func (h *threadHandle) pump() {
 			return
 		}
 		id, ok := h.commitLocked(t, true)
+		h.mu.Unlock()
 		if !ok {
-			h.mu.Unlock()
 			lease.Release()
 			continue
 		}
-		// The turn's start is marked here, not only on its turn/started: with that notice lost, a
-		// queued turn that ends in the second the one before it ended in would read as a repeat of
-		// that end (status.sameSecondEnd). turn/started confirms the same input. Under h.mu, so
-		// that a turn the host started by itself, whose notice comes in now, writes its start after
-		// this mark and keeps it: this input may only join that turn, or wait behind it.
-		agents.MarkTurnStartingRun(h.slotSid, t.In)
-		marked, _ := status.Read(h.slotSid)
-		h.mu.Unlock()
 		_, err = h.launch(t, id)
 		if err == nil {
 			lease.Release()
 			return
 		}
 		report := h.startFailed(t, id, err)
+		lease.Release()
 		if !report {
-			h.dropStartingMark(marked)
-			lease.Release()
 			return
 		}
-		lease.Release()
 		// Refused by a live host: resending the same input would be refused again, so it is
 		// dropped — but as a failed turn the member can see, not a log line — and the queue
 		// moves on.
 		log.Printf("muse: %s: queued turn failed to start: %v", h.name, err)
 		h.reportStartFailure(err.Error())
-	}
-}
-
-// dropStartingMark takes back a working record (marked) that no turn stands behind, which would
-// otherwise read working until the next turn: the pump's mark of a start that failed with nothing
-// to report, or one an Agent that died left behind (spawn: the host it started or ran the turn on
-// died with it). It leaves a running turn and any status written since alone: a turn/started, an
-// end, a failure or a lost host said more.
-func (h *threadHandle) dropStartingMark(marked status.SessionStatus) {
-	h.mu.Lock()
-	running := h.running
-	h.mu.Unlock()
-	if !running && marked.State == "working" {
-		status.PersistIf(h.slotSid, "idle", marked.Rev, true)
 	}
 }
 

@@ -1,10 +1,13 @@
 package sessionx
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -102,24 +105,37 @@ func TestTurnEndReadAtNeedsATurnIdentity(t *testing.T) {
 	}
 }
 
-// A record written since the read began may be a new input the source did not show.
-func TestTurnEndReadAtGivesWayToANewerRecord(t *testing.T) {
-	end := status.TurnEndRead{Rev: "a", At: "2026-12-24T00:00:00Z", Exact: true}
-	r := polledRead{at: time.Now(), end: end}
-	if r.turnEndReadAt("idle", end) == "" {
-		t.Fatal("control: nothing told")
-	}
-	moved := end
-	moved.Rev = "b"
-	inferred, none := r, r
-	inferred.end.Exact, none.end.At = false, ""
-	for name, got := range map[string]string{
-		"newer record": r.turnEndReadAt("idle", moved), "inferred before": inferred.turnEndReadAt("idle", end), "no end before": none.turnEndReadAt("idle", end),
-		"working": r.turnEndReadAt("working", end), "another kind": polledRead{}.turnEndReadAt("idle", status.TurnEndRead{At: end.At, Exact: true}),
+// What the source or the record says after the read began is not covered by its instant: the same
+// run's next model call, or a new input. Only the settling of the same end is.
+func TestTurnEndReadAtGivesWayToWhatCameSince(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		since func(t *testing.T, m session.Meta)
+		told  bool
+	}{
+		{"nothing", func(*testing.T, session.Meta) {}, true},
+		{"the same end settled", func(t *testing.T, m session.Meta) { DriveState(m, true, false) }, true},
+		{"another model call", func(t *testing.T, m session.Meta) {
+			appendEvents(t, m, `{"type":"assistant.turn_start"}`, `{"type":"assistant.turn_end"}`)
+		}, false},
+		{"a new input", func(_ *testing.T, m session.Meta) { startTurn(m) }, false},
 	} {
-		if got != "" {
-			t.Errorf("%s: %q", name, got)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			m, sid, turnEnded := polledTurnEndFixture(t, "copilot_readat_since")
+			turnEnded()
+			startTurn(m)
+			appendEvents(t, m, `{"type":"user.message"}`, `{"type":"assistant.turn_end"}`)
+			wireSession(m, true)
+			known := status.LatestTurnEndExact(sid)
+			read := beginPolledRead(m)
+			tc.since(t, m)
+			if got := read.turnEndReadAt("idle", status.LatestTurnEndExact(sid)); (got != "") != tc.told {
+				t.Fatalf("read at %q, want told=%v", got, tc.told)
+			}
+			if got := read.turnEndReadAt("working", known); got != "" {
+				t.Fatalf("a working row is told %q", got)
+			}
+		})
 	}
 }
 
@@ -138,6 +154,14 @@ func TestTurnEndReadAtOfToldEnds(t *testing.T) {
 		read = beginPolledRead(m)
 		if got := read.turnEndReadAt("idle", status.LatestTurnEndExact(sid)); (got != "") != want {
 			t.Fatalf("%s: read at %q, want told=%v", kind, got, want)
+		}
+		// A whole turn while the row was read: its end is another one, and its input may lie past
+		// the instant.
+		read = beginPolledRead(m)
+		agents.MarkTurnStart(sid)
+		agents.MarkTurnEnd(sid, agents.TurnCompleted)
+		if got := read.turnEndReadAt("idle", status.LatestTurnEndExact(sid)); got != "" {
+			t.Fatalf("%s: another turn's end is told as read at %q", kind, got)
 		}
 	}
 }
@@ -220,10 +244,79 @@ func TestSenderTakesNoMarkDuringTheInitialPrompt(t *testing.T) {
 	}
 	m.InitialPromptState = session.InitialPromptPending
 	session.WriteMeta(m)
+	if pre := initialTurnMark(m.Name, captureTurnMark(m.Name)); !pre.ok {
+		t.Fatal("control: the initial prompt has no mark with nobody else typing")
+	}
 	if pre := captureSenderTurnMark(m.Name); pre.ok {
 		t.Fatalf("mark %q", pre.mark)
 	}
-	if !captureTurnMark(m.Name).ok {
-		t.Fatal("the initial prompt itself lost its mark")
+	// The sender's keys may have gone in first, so the initial prompt keeps none either.
+	if pre := initialTurnMark(m.Name, captureTurnMark(m.Name)); pre.ok {
+		t.Fatalf("the initial prompt kept mark %q", pre.mark)
+	}
+}
+
+// With the first turn's end seen by the list alone the record still says working; the next input
+// is a turn start all the same, which is all that tells it on a kind that records no times.
+func TestInputAfterAnEndOnlyTheListSawIsATurnStart(t *testing.T) {
+	m, sid, turnEnded := polledTurnEndFixture(t, "copilot_readat_nextstart")
+	turnEnded()
+	startTurn(m)
+	start := status.LastTurnStart(sid)
+	startTurn(m)
+	if got := status.LastTurnStart(sid); start == "" || got != start {
+		t.Fatalf("control: an input into a running turn moved its start from %q to %q", start, got)
+	}
+	appendEvents(t, m, `{"type":"user.message"}`, `{"type":"assistant.turn_end"}`)
+	wireSession(m, true)
+	if st, _ := status.Read(sid); st.State != "working" || !status.LatestTurnEndExact(sid).Exact {
+		t.Fatalf("control: %+v", st)
+	}
+	startTurn(m)
+	if got := status.LastTurnStart(sid); got == start {
+		t.Fatalf("the next input is not a turn start: still %s", got)
+	}
+}
+
+// An end that could not be written is not notified; the poll after it settles and notifies once.
+func TestPolledEndNotWrittenIsNotNotified(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only directory")
+	}
+	m, sid, turnEnded := polledTurnEndFixture(t, "copilot_readat_diskfull")
+	turnEnded()
+	startTurn(m)
+	appendEvents(t, m, `{"type":"user.message"}`, `{"type":"assistant.turn_end"}`)
+	fired := make(chan string, 8) // the notifier runs on its own goroutine
+	agents.SetStateNotifier(func(_, _, state, _ string) { fired <- state })
+	t.Cleanup(func() { agents.SetStateNotifier(nil) })
+	dir := filepath.Join(paths.AgentStateDir(), "session-status")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	DriveState(m, true, false)
+	select {
+	case state := <-fired:
+		t.Fatalf("%q notified with the record unwritten", state)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	DriveState(m, true, false)
+	DriveState(m, true, false)
+	select {
+	case <-fired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the retry did not notify")
+	}
+	select {
+	case state := <-fired:
+		t.Fatalf("%q notified twice", state)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if st, _ := status.Read(sid); st.State != "idle" || !st.TurnEnd {
+		t.Fatalf("after the retry: %+v", st)
 	}
 }

@@ -314,8 +314,11 @@ func SettlePolledTurnEnd(sid, rev string, exact bool) bool {
 		at = sameSecondEnd(sid, now)
 	}
 	WriteCompletionKey(sid, at)
-	persistLocked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: at, TurnEndExact: exact || observed.Exact})
-	return true
+	written := persistLocked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: at, TurnEndExact: exact || observed.Exact})
+	// A write that failed (a full disk) leaves the record working: it is settled, and notified, by a
+	// later poll instead.
+	st, _ = Read(sid)
+	return st.Rev == written
 }
 
 // PersistManagedTurnCompleted records a driver's positive completion event. Other idle writes

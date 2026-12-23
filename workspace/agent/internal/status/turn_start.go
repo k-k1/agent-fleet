@@ -149,7 +149,10 @@ func noteTurnStart(sid string, s SessionStatus) {
 			}
 			return
 		}
-		if had && !(prev.State == "idle" && !prev.InputNotDelivered) && !newPrompt {
+		// A poll that may only record an end leaves the record working (RecordTurnEndSeen). Once that
+		// turn is known to be over, the next input is a turn of its own.
+		over := had && prev.State == "working" && observedTurnEnd(sid, prev.Rev).Exact
+		if had && !(prev.State == "idle" && !prev.InputNotDelivered) && !newPrompt && !over {
 			// The hook can arrive after the optimistic working write for this same turn.
 			if s.startConfirmed && hasCur && cur.StartKey == "" && prev.State == "working" {
 				confirmTurnStart(sid, cur)

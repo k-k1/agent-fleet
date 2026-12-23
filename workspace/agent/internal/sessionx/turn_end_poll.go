@@ -92,14 +92,28 @@ func captureTurnMark(name string) turnMarkBaseline {
 	return turnMarkBaseline{mark: mark, ok: ok}
 }
 
+// sentDuringInitial holds the sessions another sender typed into while their initial prompt was
+// being delivered (captureSenderTurnMark), until that delivery takes note of it.
+var sentDuringInitial sync.Map // session name -> struct{}
+
 // captureSenderTurnMark is captureTurnMark for every input but the initial prompt. While the
-// initial prompt is being delivered its keys may be in with no working write yet, so a mark taken
-// now could lie before that input and take its end for the sender's.
+// initial prompt is being delivered neither of the two may keep a mark: each one's keys can be in
+// with no working write yet, so the other's mark could lie before both and take the wrong end.
 func captureSenderTurnMark(name string) turnMarkBaseline {
 	if m, ok := session.ReadMeta(name); ok && m.InitialPromptState == session.InitialPromptPending && liveStateTraits(m.Kind).PolledTurnEnd {
+		sentDuringInitial.Store(name, struct{}{}) // before this sender's keys go in
 		return turnMarkBaseline{}
 	}
 	return captureTurnMark(name)
+}
+
+// initialTurnMark is the mark the initial prompt keeps once its keys are in: pre, or none when
+// another sender typed meanwhile.
+func initialTurnMark(name string, pre turnMarkBaseline) turnMarkBaseline {
+	if _, sent := sentDuringInitial.LoadAndDelete(name); sent {
+		return turnMarkBaseline{}
+	}
+	return pre
 }
 
 // idleEndsThisTurn reports whether an idle just read from m's source is the end of the turn the
@@ -204,20 +218,34 @@ func recordPolledTurnEnd(m session.Meta, state string) {
 	status.RecordTurnEndSeen(sid, st.Rev, failure, exact)
 }
 
-// polledRead is the instant before a PolledTurnEnd kind's source is read for the list, and the turn
-// end known before it.
+// polledRead is the instant before a PolledTurnEnd kind's source is read for the list, the turn end
+// known before it and where the source stood then.
 type polledRead struct {
-	at  time.Time
-	end status.TurnEndRead
+	at   time.Time
+	end  status.TurnEndRead
+	mark func() (string, bool) // the source's position now; nil when the driver tells the ends
+	from string
 }
 
 // beginPolledRead must run before the kind's WireLive reads its source.
 func beginPolledRead(m session.Meta) polledRead {
-	if !liveStateTraits(m.Kind).PolledTurnEnd {
+	t := liveStateTraits(m.Kind)
+	if !t.PolledTurnEnd {
 		return polledRead{}
 	}
-	end := status.LatestTurnEndExact(session.UUID(m.Dir, m.Name))
-	return polledRead{at: time.Now(), end: end} // the instant after the record: an end seen in it lies before
+	r := polledRead{end: status.LatestTurnEndExact(session.UUID(m.Dir, m.Name))}
+	if !r.end.Exact || r.end.At == "" {
+		return polledRead{} // nothing to tell: do not pay for the source's position
+	}
+	if m.DriverKind() != session.DriverManaged && t.TurnMark != nil {
+		from, ok := t.TurnMark(m)
+		if !ok {
+			return polledRead{}
+		}
+		r.from, r.mark = from, func() (string, bool) { return t.TurnMark(m) }
+	}
+	r.at = time.Now() // after both: what they show was written before it
+	return r
 }
 
 // turnEndReadAt is session.Session.TurnEndReadAt for a row whose source read idle: the instant the
@@ -226,11 +254,18 @@ func beginPolledRead(m session.Meta) polledRead {
 // boundary before it would cut the run's answer. The stored end would not do as that boundary: a poll
 // stamps it when it first sees an idle, and a turn can go on after it with no new input (agy's
 // follow-up to a background command, an idle caught between two model calls), so the run's last
-// answer could lie past it. A record written since the read began may be a new input the source
-// did not show yet, so the read says nothing then.
+// answer could lie past it. For the same reason the source must not have moved while it was read:
+// what it holds was then written before the instant. An end other than the one known when the read
+// began, or none, is a record written since, which may be a new input the source did not show yet:
+// the read says nothing then. The same end under another revision is only its settling.
 func (r polledRead) turnEndReadAt(state string, end status.TurnEndRead) string {
-	if state != "idle" || !r.end.Exact || r.end.At == "" || r.end.Rev == "" || r.end.Rev != end.Rev {
+	if state != "idle" || r.at.IsZero() || !end.Exact || end.At != r.end.At {
 		return ""
+	}
+	if r.mark != nil {
+		if now, ok := r.mark(); !ok || now != r.from {
+			return ""
+		}
 	}
 	return r.at.Format(time.RFC3339Nano)
 }
