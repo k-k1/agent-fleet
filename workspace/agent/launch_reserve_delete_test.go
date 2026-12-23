@@ -23,7 +23,7 @@ func TestDeleteSpaceRefusesWhileASessionIsStarting(t *testing.T) {
 	sp := newSpace(t, "Starting")
 	writeAt(t, filepath.Join(sp.Dir, "f.md"), "x")
 
-	release, ok := gitx.ReserveLaunch(e.home, filepath.Join(sp.Dir, "sub"))
+	release, ok := gitx.ReserveLaunch("", e.home, filepath.Join(sp.Dir, "sub"))
 	if !ok {
 		t.Fatal("reservation refused")
 	}
@@ -53,7 +53,7 @@ func TestRepoDeleteRefusedWhileASessionIsStarting(t *testing.T) {
 	dir := filepath.Join(home, "repos", "app")
 	gitInit(t, dir)
 
-	release, ok := gitx.ReserveLaunch(dir)
+	release, ok := gitx.ReserveLaunch("", dir)
 	if !ok {
 		t.Fatal("reservation refused")
 	}
@@ -105,7 +105,7 @@ func TestDeleteWaitingForTmuxDoesNotHoldLaunches(t *testing.T) {
 	reserved := make(chan struct{})
 	go func() {
 		gitx.WithLaunchGate(func() {
-			if r, ok := gitx.ReserveLaunch(filepath.Join(e.home, "elsewhere")); ok {
+			if r, ok := gitx.ReserveLaunch("", filepath.Join(e.home, "elsewhere")); ok {
 				r()
 			}
 		})
@@ -188,7 +188,7 @@ func TestDeleteReadsAgainWhenALaunchPublishedDuringItsRead(t *testing.T) {
 			var release func()
 			gitx.WithLaunchGate(func() {
 				var ok bool
-				if release, ok = gitx.ReserveLaunch(dir); !ok {
+				if release, ok = gitx.ReserveLaunch("", dir); !ok {
 					t.Error("the launch was refused before the delete marked")
 				}
 			})

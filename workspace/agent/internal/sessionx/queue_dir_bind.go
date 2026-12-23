@@ -28,8 +28,8 @@ type boundDir struct {
 }
 
 // bindDir opens the directory entry dir names, or answers nil when it is a link, is no directory
-// or cannot be read. The caller judges the path after binding it and asks at once more, so what
-// was judged is what is held.
+// or cannot be looked up or opened. The caller judges the path after binding it and asks at once
+// more, so what was judged is what is held.
 func bindDir(dir string) *boundDir {
 	entry, ok := dirEntry(dir)
 	if !ok {
