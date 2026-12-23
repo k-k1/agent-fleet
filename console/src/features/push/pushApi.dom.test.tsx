@@ -56,6 +56,14 @@ describe("release token", () => {
     expect(timeout).toHaveBeenCalledWith(20_000);
     expect((spy.mock.calls[0]![1] as RequestInit).signal).toBe(timeout.mock.results[0]!.value);
   });
+  it("stores nothing for an attempt the caller no longer wants, and still answers its binding", async () => {
+    const spy = reply(200, { id: "d", releaseToken: "other-tabs" });
+    await addPushDevice(sub);
+    spy.mockResolvedValue(new Response(JSON.stringify({ id: "d", releaseToken: "late" }), { status: 201 }));
+    const added = await addPushDevice(sub, () => false);
+    expect(added.binding).toEqual({ endpoint: sub.endpoint, token: "late" });
+    expect(snapshotReleaseBinding()?.token).toBe("other-tabs");
+  });
   it("does not send a token issued for another subscription, and uses a binding taken earlier", async () => {
     const spy = reply(200, { id: "d", releaseToken: "tokA" });
     await addPushDevice(sub);

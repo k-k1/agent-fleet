@@ -133,9 +133,10 @@ const RELEASE_TIMEOUT_MS = 10_000;
 // that change them run one tab at a time: otherwise a late answer of an older registration
 // overwrites a newer one's binding, and taking back a failed one removes the row another tab just
 // made. The wait is bounded because a holder can be stuck (a browser call that never settles, a
-// suspended tab); running unordered then beats never running.
+// suspended tab); running unordered then beats never running. It outlasts one holder whose requests
+// all run to their limits (release, add, take-back).
 const LOCK_NAME = "af-push-registration";
-const LOCK_WAIT_MS = 30_000;
+const LOCK_WAIT_MS = 60_000;
 
 async function oneTabAtATime<T>(fn: () => Promise<T>): Promise<T> {
   const locks = navigator.locks;
@@ -246,7 +247,7 @@ async function register(reg: ServiceWorkerRegistration, fresh: string, gone: () 
     const before = snapshotReleaseBinding();
     let added: Awaited<ReturnType<typeof addPushDevice>>;
     try {
-      added = await addPushDevice(json);
+      added = await addPushDevice(json, () => !gone());
     } catch (e) {
       // A subscription the CP does not know would be a device that silently gets nothing. When the
       // answer was lost the CP may have the row anyway, so a sign-out also releases it. By the keys
@@ -266,7 +267,7 @@ async function register(reg: ServiceWorkerRegistration, fresh: string, gone: () 
     }
     if (gone()) {
       // The CP accepted it after the sign-out released this browser: take it off again.
-      await takeBack(json, sub, added.binding, added.binding);
+      await takeBack(json, sub, added.binding, before);
       return "cancelled";
     }
     storeDeviceId(added.id);
@@ -325,8 +326,8 @@ export async function disablePush(): Promise<void> {
     const was = snapshotReleaseBinding();
     // Server first: if it fails the browser keeps the subscription and the UI still shows the device.
     const id = thisDeviceId();
-    if (id) await removePushDevice(id);
-    else await releasePushEndpoint(sub.toJSON(), undefined, was);
+    if (id) await removePushDevice(id, AbortSignal.timeout(RELEASE_TIMEOUT_MS));
+    else await releasePushEndpoint(sub.toJSON(), AbortSignal.timeout(RELEASE_TIMEOUT_MS), was);
     forgetDeviceId(was);
     await sub.unsubscribe().catch(() => {});
   });

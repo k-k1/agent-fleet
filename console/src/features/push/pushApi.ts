@@ -8,8 +8,8 @@ import { raw, rawJSON } from "../../core/api/client.ts";
 // prefix makes clearLocalState drop it at sign-out.
 // webPush.ts removes it by the same key when it forgets the device id.
 const RELEASE_TOKEN_KEY = "af-push-release-token";
-// webPush.ts holds a cross-tab lock over the add: an add that never answers must end well inside
-// the time the other tabs wait for that lock, or its late answer could overwrite a newer binding.
+// webPush.ts holds a cross-tab lock over the add and other tabs wait a bounded time for it: an add
+// that could answer long after that would overwrite a newer binding.
 const ADD_TIMEOUT_MS = 20_000;
 /** The token and the subscription (by endpoint) it was issued for. */
 export interface ReleaseBinding {
@@ -81,9 +81,14 @@ export async function listPushDevices(): Promise<PushDevice[]> {
 /**
  * Registers the subscription. `binding` is what this attempt's own answer bound (null when the CP
  * sent no token), whether or not storage took it: a caller that takes the attempt back releases with
- * it rather than with whatever is stored by then.
+ * it rather than with whatever is stored by then. `keep` is asked when the answer arrives: a
+ * cancelled attempt must write nothing, since storage is shared with other tabs and the sign-out
+ * clears it.
  */
-export async function addPushDevice(sub: PushSubscriptionJSON): Promise<{ id: string; binding: ReleaseBinding | null }> {
+export async function addPushDevice(
+  sub: PushSubscriptionJSON,
+  keep: () => boolean = () => true,
+): Promise<{ id: string; binding: ReleaseBinding | null }> {
   const r = await raw("api/push/subscriptions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -101,12 +106,12 @@ export async function addPushDevice(sub: PushSubscriptionJSON): Promise<{ id: st
   }
   const j = await r.json();
   const binding = typeof j?.releaseToken === "string" && j.releaseToken ? { endpoint: String(sub.endpoint), token: j.releaseToken } : null;
-  storeReleaseBinding(binding);
+  if (keep()) storeReleaseBinding(binding);
   return { id: String(j?.id || ""), binding };
 }
 
-export async function removePushDevice(id: string): Promise<void> {
-  const r = await raw(`api/push/subscriptions/${encodeURIComponent(id)}`, { method: "DELETE" });
+export async function removePushDevice(id: string, signal?: AbortSignal): Promise<void> {
+  const r = await raw(`api/push/subscriptions/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   if (!r.ok && r.status !== 404) throw new Error(String(r.status));
 }
 
