@@ -689,8 +689,9 @@ func sharedTranscriptDTO(payload map[string]any) map[string]any {
 // lines, all the recipient holds is an unanswered card, and the answer that arrives later is
 // not carried by an increment that does not resend the same turn. The owner's side fixes this
 // by applying this map after the fact, keyed by qid (patchAnswers), so the recipient needs the
-// same material. Only the body and the decline flag pass; the tool_use id used as the key is
-// an opaque identifier and carries no coordinate.
+// same material. Only the body, the decline flag and an edited plan's text (conversation content,
+// like a part's plan) pass; the tool_use id used as the key is an opaque identifier and carries no
+// coordinate.
 func sharedAnswers(raw any) map[string]any {
 	items, _ := raw.(map[string]any)
 	out := make(map[string]any, len(items))
