@@ -548,6 +548,11 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(guardBody))
 	}
+	// Before the wake and the demand mark: a path that will never be relayed must not buy a box.
+	if !enginePathSafe(r.PathValue("path")) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid engine path"})
+		return
+	}
 	// An engine whose catalogue is empty has nothing to answer with, and waking it would buy a
 	// GPU box to run `sleep infinity` (ADR 0072 decision 1). `engine_unavailable` rather than
 	// `engine_waking`: the sdcpp provider retries the second for a quarter of an hour, and no
@@ -1506,11 +1511,30 @@ func engineUpstreamTarget(eng *engineRuntimeState, r *http.Request) (string, err
 		}
 		middle = far + "/"
 	}
-	target := base + middle + r.PathValue("path")
+	rest := r.PathValue("path")
+	if !enginePathSafe(rest) {
+		return "", errors.New("invalid engine path")
+	}
+	target := base + middle + rest
 	if q := r.URL.RawQuery; q != "" {
 		target += "?" + q
 	}
 	return target, nil
+}
+
+// enginePathSafe reports whether the decoded path after /engine/<key>/v1/ can be appended to an
+// upstream URL without leaving the prefix engineUpstreamTarget puts in front of it. ServeMux does
+// not fold %2e%2e, so a dot segment does arrive here, and an upstream that normalizes paths would
+// then serve its root endpoints with the engine's own key attached.
+//
+// The value is parsed as a URL a second time, so what is still an escape after one decoding is an
+// escape for the upstream: %252e%252e arrives as %2e%2e. No path an engine serves needs a literal
+// "%", so it is refused outright rather than decoded to some chosen depth.
+func enginePathSafe(p string) bool {
+	if strings.HasPrefix(p, "/") || strings.ContainsAny(p, `%\?#`) || unsafeRelayPath(p) {
+		return false
+	}
+	return !strings.ContainsFunc(p, func(c rune) bool { return c < 0x20 || c == 0x7f })
 }
 
 // engineRelayErr maps the LOCAL hold running out while relaying to a borrowed engine onto
