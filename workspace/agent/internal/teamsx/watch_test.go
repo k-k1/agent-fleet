@@ -526,3 +526,27 @@ func TestWatchSaysThatMentionsWereDropped(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchTellsNoMentionAgainHoweverMany(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cur := mentionCursor{Start: now}
+	take := func(i int, edited string) {
+		at := now.Add(time.Duration(i) * time.Second)
+		m := by(msg(fmt.Sprint(at.UnixMilli()), 0, "", "a"), "bob", "o")
+		m["createdDateTime"], m["lastEditedDateTime"] = at.Format(time.RFC3339), edited
+		var g graphMessage
+		b, _ := json.Marshal(m)
+		_ = json.Unmarshal(b, &g)
+		cur.take(g, "o", now.Add(time.Hour))
+	}
+	n := keptMentions + keptIDs + 5
+	for i := range n {
+		take(i, "")
+	}
+	for i := range n {
+		take(i, now.Add(time.Hour).Format(time.RFC3339))
+	}
+	if cur.N != n {
+		t.Errorf("%d mentions of %d messages", cur.N, n)
+	}
+}

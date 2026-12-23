@@ -76,6 +76,9 @@ type mentionCursor struct {
 	Dropped   int       `json:"dropped,omitempty"`
 	DroppedAt time.Time `json:"dropped_at"`
 	IDs       []string  `json:"ids,omitempty"`
+	// Forgot is when the latest message whose id is no longer kept was written. Anything as old
+	// counts as known: telling a mention twice is worse than missing one an edit adds that late.
+	Forgot time.Time `json:"forgot"`
 }
 
 // watchedChannel is what this process knows of a channel's registration.
@@ -308,7 +311,7 @@ func (cur *mentionCursor) take(m graphMessage, me string, now time.Time) {
 		cur.Last = sent
 	}
 	// A reaction changes a message too, but is no edit: it does not bring up what is older than the watch.
-	if sent.Before(cur.Start) || m.Deleted != "" || m.out().Event ||
+	if sent.Before(cur.Start) || !sentAt(m).After(cur.Forgot) || m.Deleted != "" || m.out().Event ||
 		m.From == nil || m.From.User == nil || strings.EqualFold(m.From.User.ID, me) || !m.mentions(me) {
 		return
 	}
@@ -337,8 +340,12 @@ func (cur *mentionCursor) add(m mention) {
 			cur.IDs = append(cur.IDs, old.ID)
 		}
 	}
-	if n := len(cur.IDs) - keptIDs; n > 0 {
-		cur.IDs = cur.IDs[n:]
+	for len(cur.IDs) > keptIDs {
+		// A message's id is its time in milliseconds.
+		if ms, err := strconv.ParseInt(cur.IDs[0], 10, 64); err == nil && time.UnixMilli(ms).After(cur.Forgot) {
+			cur.Forgot = time.UnixMilli(ms).UTC()
+		}
+		cur.IDs = cur.IDs[1:]
 	}
 }
 
