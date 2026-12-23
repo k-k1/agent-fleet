@@ -6,7 +6,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { clearAttachDraftSnapshot, readAttachDraftSnapshots, resetAttachDraftDB, settleAttachDraft, writeAttachDraftSnapshot } from "../../lib/attachDraft.ts";
+import { clearAttachDraftSnapshot, readAttachDraftSnapshots, resetAttachDraftDB, setAttachDraftDelivery, settleAttachDraft, writeAttachDraftSnapshot } from "../../lib/attachDraft.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { launchDraftOwner, useHeldLaunchDrafts } from "./launchDeliveryDraft.ts";
 
@@ -117,13 +117,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const launch = async (images: File[]) => {
+const launch = async (images: File[], driver = "") => {
   let r!: Awaited<ReturnType<NonNullable<typeof start>>>;
   await act(async () => {
     r = await start!(
       { dir: "/repos/x", repo: "x" },
       {
-        kind: "claude", driver: "", model: "", effort: "", startMode: "normal",
+        kind: "claude", driver, model: "", effort: "", startMode: "normal",
         prompt: "look at these", title: "", images, subdir: "", base: "", newBranch: "", worktree: false,
       },
     );
@@ -736,6 +736,9 @@ describe("after a switch that moved only the request side", () => {
     expect(pasteImage).not.toHaveBeenCalled();
     expect(apiJSON).not.toHaveBeenCalled();
     expect(statusText()).toContain(t("rp.delivery_scope_mismatch"));
+    // Editing sends nothing, so it still works and is kept.
+    await editPrompt("edited meanwhile");
+    expect(recoveryDialog()!.querySelector("textarea")?.value).toBe("edited meanwhile");
     expect(await storedFiles()).toEqual([["b.png", ""], ["c.png", ""]]);
 
     setTenant("first");
@@ -770,6 +773,28 @@ describe("after a switch that moved only the request side", () => {
     expect(await storedFiles()).toEqual([["b.png", "/p/b.png"], ["c.png", "/p/c.png"]]);
   });
 
+  it("still says why the session refused a prompt that was already out", async () => {
+    const dialog = await openRetry();
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/x.png" });
+    apiJSON.mockImplementation(async () => {
+      setTenant("second");
+      return { error: { code: "busy", message: "no", status: 409 } };
+    });
+    await submitRetry(dialog);
+    expect(toasts().join()).toContain(t("rp.first_prompt_failed", { err: "no" }));
+    expect(statusText()).not.toContain(t("rp.delivery_scope_mismatch"));
+  });
+
+  it("adds nothing about the request side to a draft another tab is already sending", async () => {
+    const dialog = await openRetry();
+    const data = { session: "s1", kind: "claude", repo: "x", prompt: "look at these" };
+    await setAttachDraftDelivery(draftKey(), { data, files: useHeldLaunchDrafts.getState().drafts[draftKey()].files });
+    setTenant("second");
+    await submitRetry(dialog);
+    expect(statusText()).toContain(t("rp.delivery_unknown", { session: "s1" }));
+    expect(statusText()).not.toContain(t("rp.delivery_scope_mismatch"));
+  });
+
   it("does not open the session of an unconfirmed send", async () => {
     const dialog = await openRetry();
     pasteImage.mockResolvedValue({ status: 200, path: "/p/x.png" });
@@ -794,6 +819,40 @@ describe("after a switch that moved only the request side", () => {
     expect(r.incomplete).toEqual({ files: ["a.png"], prompt: true, saved: false, held: true });
     expect(openSessionChat).not.toHaveBeenCalled();
     expect(stash).not.toHaveBeenCalled();
+  });
+
+  it("launches nothing with attachments when the two already disagree", async () => {
+    setTenant("second");
+    const r = await launch([file("a.png")]);
+    expect(r).toEqual({ ok: false });
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(toasts()).toContain(t("handoff.scope_mismatch"));
+  });
+
+  it("sends no second create when the request side moved during the managed driver's refusal", async () => {
+    apiJSON.mockImplementation(async () => {
+      setTenant("second");
+      return { error: { code: "driver_unsupported", message: "no managed" } };
+    });
+    const r = await launch([file("a.png")], "managed");
+    expect(r).toEqual({ ok: false });
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+    expect(pasteImage).not.toHaveBeenCalled();
+    expect(toasts()).toContain(t("handoff.scope_mismatch"));
+    expect(toasts()).not.toContain(t("rp.managed_unsupported"));
+  });
+
+  it("holds the draft when it moves while a refused prompt is out", async () => {
+    apiJSON.mockImplementation(async (p: string) => {
+      if (p === "api/sessions") return { name: "s1" };
+      setTenant("second");
+      return { error: { code: "busy" } };
+    });
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/a.png" });
+    const r = await launch([file("a.png")]);
+    expect(r.incomplete).toEqual({ files: [], prompt: true, saved: false, held: true });
+    expect(stash).not.toHaveBeenCalled();
+    expect(await storedFiles()).toEqual([["a.png", "/p/a.png"]]);
   });
 
   const refusePrompt = () => {

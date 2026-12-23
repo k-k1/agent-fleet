@@ -151,8 +151,11 @@ function RetryDialog({ draft, dialog }: { draft: HeldLaunchDraft; dialog: Dialog
     let switched = false;
     let posted = false;
     const unsubscribe = useTenantStore.subscribe(() => { if (!inScope()) switched = true; });
-    const current = () => !switched && sendable();
-    const deliveryToast: typeof toast = (...args) => { if (current()) toast(...args); };
+    // Two questions: may this screen still be told and updated, and may something still be sent.
+    // A request already out answers to the first only.
+    const onScreen = () => !switched && inScope();
+    const current = () => onScreen() && sendable();
+    const deliveryToast: typeof toast = (...args) => { if (onScreen()) toast(...args); };
     try {
       const blocked = await withLaunchDraft(key, async (draft, signal, phase) => {
         const { session, kind, prompt, files, repo } = draft;
@@ -162,28 +165,30 @@ function RetryDialog({ draft, dialog }: { draft: HeldLaunchDraft; dialog: Dialog
         if (uploaded.some((entry, index) => entry !== files[index])) await save({ files: uploaded });
         if (!current() || signal.aborted || uploaded.some((entry) => !entry.path)) return;
         if (!await markLaunchDraftDelivery(key, true)) {
-          if (current()) reportStatus("unavailable");
+          if (onScreen()) reportStatus("unavailable");
           return;
         }
         if (!current() || signal.aborted) {
-          if (!await markLaunchDraftDelivery(key, false) && current()) reportStatus("unavailable");
+          if (!await markLaunchDraftDelivery(key, false) && onScreen()) reportStatus("unavailable");
           return;
         }
         phase("sending");
         posted = true;
         const result = await deliverLaunchPrompt(session, kind, prompt.trim(), uploaded, deliveryToast, signal);
         if (result.unknown) return;
-        if (!result.ok && !await markLaunchDraftDelivery(key, false) && current()) reportStatus("unavailable");
+        if (!result.ok && !await markLaunchDraftDelivery(key, false) && onScreen()) reportStatus("unavailable");
         if (!result.ok) return;
         await clearLaunchDraft(key);
-        if (!current()) return;
+        if (!onScreen()) return;
         if (agentOf(kind).caps.chat) setLaunchSeed(session, result.seed);
         pushPromptHistory(repo, prompt);
         if (dialog.open) focusAfterDelivery();
       });
-      // Stopped short of the prompt because the request side moved: say why the draft is still here.
-      if (!posted && !inStep()) reportStatus("mismatch");
-      else if (current()) reportStatus(blocked);
+      // Stopped short of the prompt because the request side moved: say why the draft is still
+      // here. One another tab cleared or sent meanwhile has its own message.
+      const left = useHeldLaunchDrafts.getState().drafts[key];
+      if (!posted && !inStep() && left && !left.deliveryPending) reportStatus("mismatch");
+      else if (onScreen()) reportStatus(blocked);
     } finally {
       unsubscribe();
     }

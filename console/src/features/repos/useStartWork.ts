@@ -84,9 +84,15 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       toast(t("rp.delivery_identity_pending"), { kind: "warn" });
       return { ok: false };
     }
-    // The tenant the create was stamped with, and so where the session lives: the API client's
+    // The tenant the create is stamped with, and so where the session lives: the API client's
     // selection, which a switch whose storage write fails moves without the store.
-    let sentTo = getTenant();
+    const sentTo = getTenant();
+    // A held draft is filed under the store's tenant, so with the two already apart it would be
+    // offered for a session that lives elsewhere. Nothing is launched.
+    if (withImages && sentTo !== tenant.tenant) {
+      toast(t("handoff.scope_mismatch"), { kind: "warn" });
+      return { ok: false };
+    }
     // False once the launch's scope moved: everything after the create that acts on this screen
     // (last-used memory, the working set, the pane) belongs to the tenant the launch began in, so
     // it is skipped; the result the original scope needs (the session's name) is still returned.
@@ -177,13 +183,11 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // gives the take back, the second keeps it so the next press can ask the Agent (#2040).
     // No answer, or an answer that is not the server's own JSON error (a gateway page, the
     // proxy's "unreachable"), is the second.
-    const post = () => {
-      sentTo = getTenant();
-      return apiJSON(createPath, "POST", body).catch((e: unknown) => {
+    const post = () =>
+      apiJSON(createPath, "POST", body).catch((e: unknown) => {
         if (take) return { lost: true };
         throw e;
       });
-    };
     // The take was made under the scope the launch began in; the create must go to the same one.
     if (take?.sameScope && !take.sameScope()) return { ok: false };
     const announcePointers = worktree ? watchWorktreePointers() : null;
@@ -195,6 +199,11 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       // The refusal came from a tenant the launch has left: neither its notice nor a second create
       // belongs to the screen the member is on now.
       if (take?.sameScope && !take.sameScope()) return { ok: false };
+      if (getTenant() !== sentTo) {
+        // Said only while the screen still shows the launch's tenant; after a real switch it moved too.
+        if (useTenantStore.getState().tenant === tenant.tenant) toast(t("handoff.scope_mismatch"), { kind: "warn" });
+        return { ok: false };
+      }
       toast(t("rp.managed_unsupported"));
       delete body.driver;
       if (!agentOf(kind).caps.tuiEffort) delete body.effort;
