@@ -99,42 +99,73 @@ describe("Model credentials page", () => {
     expect(host!.textContent).not.toContain(t("cred.group_meta"));
   });
 
-  it("completes a Pi sign-in with the browser redirect", async () => {
-    let connected = false;
-    const signIn = "https://auth.openai.com/api/accounts/authorize?state=fixture-state";
-    api.mockImplementation((path: string) => Promise.resolve({
-      "api/connections": {},
-      "api/agents/kinds": catalogOf([{ kind: "pi", routes: ["chatgpt-subscription"] }]),
-      "api/connections/pi": { supported: true, connected },
-      "api/connections/pi/start": { url: signIn, flow_id: "fixture-flow" },
-    }[path] ?? {}));
-    apiJSON.mockImplementation(async () => {
-      connected = true;
-      return { connected };
-    });
-    await mount();
+  it.each(["manual", "clipboard", "wrong flow", "unrelated clipboard", "clipboard denied"])(
+    "completes Pi sign-in from the browser redirect (%s)",
+    async (inputMethod) => {
+      let connected = false;
+      const signIn = "https://auth.openai.com/api/accounts/authorize?state=fixture-state";
+      const redirect = "http://127.0.0.1:1455/auth/callback?code=fixture-code&state=fixture-state&client_id=fixture-client";
+      const readText = vi.fn(async () => {
+        if (inputMethod === "clipboard denied") throw new Error("clipboard unavailable");
+        if (inputMethod === "unrelated clipboard") return "some other text";
+        return inputMethod === "wrong flow" ? redirect.replace("fixture-state", "another-state") : redirect;
+      });
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: inputMethod === "manual" ? undefined : { readText },
+      });
+      try {
+        api.mockImplementation((path: string) => Promise.resolve({
+          "api/connections": {},
+          "api/agents/kinds": catalogOf([{ kind: "pi", routes: ["chatgpt-subscription"] }]),
+          "api/connections/pi": { supported: true, connected },
+          "api/connections/pi/start": { url: signIn, flow_id: "fixture-flow" },
+        }[path] ?? {}));
+        apiJSON.mockImplementation(async () => {
+          connected = true;
+          return { connected };
+        });
+        await mount();
 
-    const card = host!.querySelector("[data-settings-target=pi]")!;
-    expect(card).toBeTruthy();
-    const click = async (key: Parameters<typeof t>[0]) => {
-      const button = Array.from(card.querySelectorAll("button")).find((b) => b.textContent === t(key));
-      expect(button).toBeTruthy();
-      await act(async () => button!.click());
-    };
-    await click("conn.connect");
-    expect(card.querySelector("a")?.href).toBe(signIn);
-    const input = card.querySelector("input")!;
-    expect(input.type).toBe("password");
-    const redirect = "http://127.0.0.1:1455/auth/callback?code=fixture-code&state=fixture-state&client_id=fixture-client";
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, redirect);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await click("agents.complete");
-    expect(apiJSON).toHaveBeenCalledWith("api/connections/pi/complete", "POST", { flow_id: "fixture-flow", code: redirect });
-    expect(card.querySelector("input")).toBeNull();
-    expect(card.textContent).toContain(t("conn.connected"));
-  });
+        const card = host!.querySelector("[data-settings-target=pi]")!;
+        expect(card).toBeTruthy();
+        const click = async (key: Parameters<typeof t>[0]) => {
+          const button = Array.from(card.querySelectorAll("button")).find((b) => b.textContent === t(key));
+          expect(button).toBeTruthy();
+          await act(async () => button!.click());
+        };
+        await click("conn.connect");
+        expect(card.querySelector("a")?.href).toBe(signIn);
+        const field = card.querySelector("input")!;
+        expect(field.type).toBe("password");
+        expect(readText).not.toHaveBeenCalled();
+
+        if (inputMethod === "manual") {
+          expect(card.textContent).not.toContain(t("conn.pi_chatgpt_clipboard_complete"));
+        } else {
+          await click("conn.pi_chatgpt_clipboard_complete");
+          expect(readText).toHaveBeenCalledTimes(1);
+        }
+        if (inputMethod !== "clipboard") {
+          expect(apiJSON).not.toHaveBeenCalled();
+          expect(field.value).toBe("");
+          if (inputMethod !== "manual") expect(document.activeElement).toBe(field);
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, redirect);
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          await click("agents.complete");
+        }
+        expect(apiJSON).toHaveBeenCalledExactlyOnceWith("api/connections/pi/complete", "POST", { flow_id: "fixture-flow", code: redirect });
+        expect(card.querySelector("input")).toBeNull();
+        expect(card.textContent).toContain(t("conn.connected"));
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
+    },
+  );
 
   it.each([
     ["the tenant bans the sign-in route", catalogOf([{ kind: "pi", routes: ["gemini-api"] }], { restricted: true })],
