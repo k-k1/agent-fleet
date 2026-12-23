@@ -665,6 +665,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
       chat: true,
       model: true,
       transcript: true,
+      contextBar: true,
       slashSkills: true,
       slashSkillsManaged: true,
       canRemoveStoppedQueue: true,

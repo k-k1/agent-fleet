@@ -22,7 +22,7 @@ Agent Fleet provides 13 session kinds. Eleven run agents. lcpp, muse and Pi use 
 | Model choice at launch | ✓ | ✓ | ✓ | ✓¹ | ✓²² | ✓ | ✓²² | ✓ | ✓¹⁹ | ✓¹⁴ | ✓ | — | — |
 | Reasoning effort | ✓ | ✓ | ✓ | ✓ | —² | — | —⁵ | —² | — | ✓ | — | — | — |
 | Plan mode | ✓ | ✓ | ✓ | ✓²¹ | ✓ | ✓ | — | — | ✓ | — | — | — | — |
-| Context usage gauge | ✓ | ✓ | ✓ | — | — | — | ✓ | — | ✓ | ✓ | — | — | — |
+| Context usage gauge | ✓ | ✓ | ✓ | — | — | — | ✓ | — | ✓ | ✓ | ✓ | — | — |
 | Image paste | ✓ | ✓ | ✓⁶ | — | — | — | — | ✓ | — | ✓ | — | — | — |
 | Copy the conversation into a new session | ✓ | ✓ | ✓ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
 | Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
@@ -332,7 +332,7 @@ Choose an agent based on the accounts or authentication methods you already use 
 | muse | Meta account or Meta Model API key |
 | lcpp | Deployment engine or network llama-server, without a vendor sign-in or subscription limit |
 
-The coding agents support viewing conversations, replying from the mirror, and handing off to another session. See the capability table for image paste and Managed execution support. The context gauge is available on claude, codex, opencode, kiro, lcpp, and muse. Codex and opencode normally run without a dedicated process for each Managed session, reducing overhead when multiple sessions run at once.
+The coding agents support viewing conversations, replying from the mirror, and handing off to another session. See the capability table for image paste and Managed execution support. The context gauge is available on claude, codex, opencode, kiro, lcpp, muse, and Pi. Codex and opencode normally run without a dedicated process for each Managed session, reducing overhead when multiple sessions run at once.
 
 ## lcpp hardware measurements
 
