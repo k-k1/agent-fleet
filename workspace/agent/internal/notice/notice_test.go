@@ -214,7 +214,7 @@ func TestPutBoundsTheOutboxPayload(t *testing.T) {
 	}
 	p := got[0].Payload
 	body, _ := p["body"].(string)
-	if p[payloadTruncatedKey] != true || p["conversation_id"] != "c1" || p["count"] != float64(3) ||
+	if p[payloadTruncatedKey] != true || p["conversation_id"] != "c1" || p["count"] != json.Number("3") ||
 		len(body) > maxPayloadValue || !utf8.ValidString(body) || body == "" {
 		t.Fatalf("bounded payload: truncated=%v conversation_id=%v count=%v body=%d bytes valid=%v",
 			p[payloadTruncatedKey], p["conversation_id"], p["count"], len(body), utf8.ValidString(body))
@@ -297,7 +297,7 @@ func TestListBoundsEachStoredPayloadShape(t *testing.T) {
 	if b, _ := json.Marshal(got["big"].Payload); string(b) != `{"key":"k","payloadTruncated":true,"questions":[{"question":"Q?"}]}` {
 		t.Fatalf("oversized stored payload listed as %s", b)
 	}
-	if got["bare"].Payload != nil || got["null"].Payload != nil || got["small"].Payload["a"] != float64(1) {
+	if got["bare"].Payload != nil || got["null"].Payload != nil || got["small"].Payload["a"] != json.Number("1") {
 		t.Fatalf("bare=%v null=%v small=%v", got["bare"].Payload, got["null"].Payload, got["small"].Payload)
 	}
 }
@@ -344,5 +344,28 @@ func TestShrinkRuleMatchesTheControlPlane(t *testing.T) {
 	head := strings.Repeat("😀", 160)
 	if b := fitString(head+strings.Repeat("<", 1216), 1856); len(b) > 1856 || len(b) < 1850 || !strings.HasPrefix(string(b), `"`+head) {
 		t.Fatalf("fitString kept %d bytes", len(b))
+	}
+}
+
+// List keeps each number as written, so encoding the payload again (handleNotifications) does
+// not grow one within maxPayloadBytes: a float64 would write 1e20 in 21 bytes.
+func TestListKeepsNumberLiterals(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	e := New("question", "s1", "claude", "Project")
+	raw := "[" + strings.Repeat("1e20,", 20000) + "12345678901234567890,1.50]"
+	e.Payload["values"] = json.RawMessage(raw)
+	if err := Put(e); err != nil {
+		t.Fatal(err)
+	}
+	got := List()
+	if len(got) != 1 {
+		t.Fatalf("listed %d events", len(got))
+	}
+	b, err := json.Marshal(got[0].Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"values":` + raw + `}`; string(b) != want {
+		t.Fatalf("payload encodes again in %d bytes, want the %d written", len(b), len(want))
 	}
 }

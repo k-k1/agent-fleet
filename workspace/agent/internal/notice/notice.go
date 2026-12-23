@@ -225,7 +225,12 @@ func List() []Event {
 			if len(p) > maxPayloadBytes {
 				p = shrinkPayload(p, maxPayloadBytes, maxPayloadValue)
 			}
-			if json.Unmarshal(p, &e.Payload) != nil {
+			// UseNumber: the handler encodes this map again, and a float64 would write 1e20 out
+			// in full, growing a payload within maxPayloadBytes past the Control Plane's bound.
+			// A number in a listed payload is therefore a json.Number.
+			dec := json.NewDecoder(bytes.NewReader(p))
+			dec.UseNumber()
+			if dec.Decode(&e.Payload) != nil {
 				continue
 			}
 		}
