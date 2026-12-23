@@ -68,15 +68,18 @@ type graphMessage struct {
 }
 
 type graphIdentity struct {
+	ID          string `json:"id"`
 	DisplayName string `json:"displayName"`
 }
 
 type messageOut struct {
 	ID string `json:"id"`
 	// Event marks what Teams wrote itself, such as a member being added.
-	Event   bool   `json:"event,omitempty"`
-	From    string `json:"from,omitempty"`
-	App     bool   `json:"fromApp,omitempty"`
+	Event bool   `json:"event,omitempty"`
+	From  string `json:"from,omitempty"`
+	App   bool   `json:"fromApp,omitempty"`
+	// Own marks the member's own message in a chat: a display name does not tell.
+	Own     bool   `json:"fromMember,omitempty"`
 	SentAt  string `json:"sentAt"`
 	Edited  string `json:"editedAt,omitempty"`
 	Deleted bool   `json:"deleted,omitempty"`

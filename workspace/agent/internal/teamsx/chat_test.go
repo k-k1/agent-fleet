@@ -146,12 +146,17 @@ func TestAChatIsReadLatestFirst(t *testing.T) {
 	var query url.Values
 	f.routes["/v1.0/chats/"+testChat+"/messages"] = func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.Query()
-		_ = json.NewEncoder(w).Encode(map[string]any{"value": []any{msg("3", 3, "", "three"), msg("2", 2, "", "two"), msg("1", 1, "", "one")}})
+		mine := msg("3", 3, "", "three")
+		mine["from"] = map[string]any{"user": map[string]any{"displayName": "Alice", "id": strings.ToLower(testMember)}}
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": []any{mine, msg("2", 2, "", "two"), msg("1", 1, "", "one")}})
 	}
 	var out chatMessagesOut
 	ask(t, HandleChat, url.Values{"chat": {testChat}, "limit": {"2"}}, &out)
 	if ids(out.Messages) != ids([]messageOut{{ID: "3"}, {ID: "2"}}) || !out.More || out.NextBefore != out.Messages[1].SentAt+"/2" {
 		t.Fatalf("%+v", out)
+	}
+	if !out.Messages[0].Own || out.Messages[1].Own {
+		t.Errorf("own messages: %+v", out.Messages)
 	}
 	out = chatMessagesOut{}
 	ask(t, HandleChat, url.Values{"chat": {testChat}, "before": {"2026-01-01T00:02:00.000Z/2"}}, &out)

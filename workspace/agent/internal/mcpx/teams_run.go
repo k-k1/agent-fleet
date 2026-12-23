@@ -149,7 +149,7 @@ func teamsChatTools() []map[string]any {
 				"name":  teamsStr("Only chats with this in the name of a person or of the group."),
 				"limit": teamsInt("At most this many chats. Default 30.", 100),
 			}),
-		teamsTool("read_chat", "Read one direct or group chat of the member, latest message first. Chats are private: read only a chat the member asked for, and when several fit, ask which one is meant.", true,
+		teamsTool("read_chat", "Read one direct or group chat of the member, latest message first. fromMember marks what the member wrote themselves. Chats are private: read only a chat the member asked for, and when several fit, ask which one is meant.", true,
 			map[string]any{
 				"chat":   teamsStr("The chat's id from list_chats, a link to the chat or to a message in it, or \"self\" for the member's chat with themselves."),
 				"limit":  teamsInt("At most this many messages. Default 50.", 500),

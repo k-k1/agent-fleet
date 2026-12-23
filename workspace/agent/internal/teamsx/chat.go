@@ -243,6 +243,9 @@ func readChat(ctx context.Context, g *graph, q url.Values) (any, error) {
 		}
 	}
 	out := chatMessagesOut{Note: untrustedNote, Chat: id, Messages: outs(items), More: more}
+	for i, m := range items {
+		out.Messages[i].Own = m.From != nil && m.From.User != nil && m.From.User.ID != "" && strings.EqualFold(m.From.User.ID, g.grant.ObjectID)
+	}
 	if id == selfChat {
 		out.Chat = ownChat
 	}
