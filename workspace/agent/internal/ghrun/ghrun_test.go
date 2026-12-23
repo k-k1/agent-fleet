@@ -441,7 +441,7 @@ func TestGroupInterruptSeenLateEndsAStalledCall(t *testing.T) {
 		start(t, cmd)
 		pid := ghPid(t, cmd)
 		_ = cmd.Process.Signal(syscall.SIGSTOP)
-		waitFor(t, "the wrapper to stop", func() bool { return procState(cmd.Process.Pid) == "T" })
+		waitFor(t, "the wrapper to stop", func() bool { return allThreadsStopped(cmd.Process.Pid) })
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
 		waitFor(t, "gh to exit", func() bool { return procState(pid) == "Z" })
 		_ = cmd.Process.Signal(syscall.SIGCONT)
@@ -510,6 +510,21 @@ func procState(pid int) string {
 		return ""
 	}
 	return string(b[bytes.LastIndexByte(b, ')')+2:][:1])
+}
+
+// allThreadsStopped reports whether every thread of pid is stopped. /proc/<pid>/stat shows the
+// first thread alone, and each of the others stops only when it is next scheduled: the one in
+// wait4 can still reap a child that exits in that window, so the child is never seen as a zombie
+// (measured under load: a thread still "R" while the first was "T").
+func allThreadsStopped(pid int) bool {
+	tasks, _ := filepath.Glob("/proc/" + strconv.Itoa(pid) + "/task/*")
+	for _, task := range tasks {
+		tid, err := strconv.Atoi(filepath.Base(task))
+		if err != nil || procState(tid) != "T" {
+			return false
+		}
+	}
+	return len(tasks) > 0
 }
 
 // A stop request to the wrapper alone stops gh as well.
