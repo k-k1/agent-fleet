@@ -481,7 +481,8 @@ var initialSourceWindow = 15 * time.Second
 
 // initialPromptReader returns the read that settles a create's initial prompt from the kind's own
 // source, for a kind that has no conversation log to diff (deliveryBaseline): the prompt's text in
-// the source (opencode's store, codex's rollout, copilot's events.jsonl) or the input's own line
+// the source (opencode's store, codex's rollout, copilot's events.jsonl, the agy and cursor
+// transcripts) or the input's own line
 // after the mark taken before typing. It is nil when there is nothing to read: a kind without one, or a slash
 // command, which starts no turn and leaves nothing to find. The read returns true once the source
 // shows the prompt; false is "cannot tell" as much as "not seen", so the caller settles unknown
@@ -500,7 +501,7 @@ func initialPromptReader(m session.Meta, pre turnMarkBaseline, typedAt time.Time
 // initialPromptTraits is the kind's live-state traits narrowed to the reads checked against a
 // create's first prompt. InputSeen counts any user line after the mark, which is the prompt's only
 // where the session is new and its source was seen to behave so (InputSeenFirstPrompt); another kind's mark can
-// belong to an existing conversation, so it stays out until it is checked too (#6639).
+// belong to an existing conversation or miss the new line, so it stays out (#6639).
 func initialPromptTraits(kind string) agents.LiveStateTraits {
 	t := liveStateTraits(kind)
 	if !t.InputSeenFirstPrompt {

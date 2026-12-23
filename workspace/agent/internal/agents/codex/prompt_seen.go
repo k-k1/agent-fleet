@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -63,7 +62,7 @@ func markedOffset(mark, sid, path string, size int64) (int64, bool) {
 // not there yet or cannot be read, and for a Managed session, whose driver reports its own turns.
 // A "not seen" is a known negative only once the rollout was read to its end.
 func PromptSeenSince(m session.Meta, since time.Time, mark, prompt string) (seen, known bool) {
-	want := comparable(prompt)
+	want := agents.ComparableTypedText(prompt)
 	if m.DriverKind() == session.DriverManaged || want == "" {
 		return false, false
 	}
@@ -145,18 +144,7 @@ func rolloutHoldsUserText(line []byte, since time.Time, want string) bool {
 	if ev.Type == "response_item" {
 		text = withoutLeadingContext(text)
 	}
-	return comparable(text) == want
-}
-
-// comparable drops what a paste or a terminal can reshape (whitespace, control characters), so a
-// prompt compares equal to the text codex recorded for it.
-func comparable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
+	return agents.ComparableTypedText(text) == want
 }
 
 // withoutLeadingContext removes the complete injected context blocks a response_item can lead with
