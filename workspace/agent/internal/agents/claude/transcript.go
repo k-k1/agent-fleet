@@ -504,13 +504,21 @@ func CollectTurns(lines [][]byte, lo, hi int) []transcript.Turn {
 	return collectTurns(lines, lo, hi, false, true, false, RewoundPrompts(lines))
 }
 
-// CollectTurnsHiding is CollectTurns for a caller that already holds RewoundPrompts(lines),
-// which is a pass over the whole file.
+// CollectTurnsHiding is the collector of /messages: it takes the RewoundPrompts(lines) the caller
+// already holds, and leaves a body-less plan block open for SettleBodilessPlans. It has no cap: the
+// handler bounds the response once the turns have their final content, and it needs the turns it
+// leaves out to say where to read on.
 func CollectTurnsHiding(lines [][]byte, lo, hi int, rewound map[int]int) []transcript.Turn {
+	return collectTurns(lines, lo, hi, false, false, true, rewound)
+}
+
+// CollectTurnsHidingNewest is CollectTurnsHiding under the 1 MiB cap, for a /messages read that
+// never asks for the older turns: it stops there instead of parsing every line.
+func CollectTurnsHidingNewest(lines [][]byte, lo, hi int, rewound map[int]int) []transcript.Turn {
 	return collectTurns(lines, lo, hi, false, true, true, rewound)
 }
 
-// CollectTurnsUncapped is CollectTurnsHiding without the 1 MiB cap on a window: every line of
+// CollectTurnsUncapped is CollectTurns without the 1 MiB cap on a window: every line of
 // [lo,hi) is read, so a caller that reports lo as the window's first line never skips a line
 // between it and the turns it returns. For a caller that slims the turns itself.
 func CollectTurnsUncapped(lines [][]byte, lo, hi int, rewound map[int]int) []transcript.Turn {
@@ -582,25 +590,13 @@ func collectTurns(lines [][]byte, lo, hi int, all, capped, keepOpenPlans bool, r
 	seenReq := map[string]bool{}
 	// Walk newest→oldest so the 1 MiB cap keeps the LATEST turns (the old oldest-first cap
 	// could drop the newest of a huge transcript); reverse to chronological before return.
-	// Past the cap a caller that settles body-less plan calls (keepOpenPlans) still gets the turn at
-	// the first line of its window when that holds such a call: the poll that held the cursor there
-	// comes back with since = that line, and finding it older than the cap would otherwise move on
-	// without ever returning its card. Only that line, so the response stays within its budget (a
-	// share reads at most 16 MiB of it) however many old plans the file holds.
-	overCap := false
 	for i := hi - 1; i >= lo; i-- {
 		if _, gone := rewound[i]; gone {
-			continue
-		}
-		if overCap && (i != lo || !bytes.Contains(lines[i], []byte(`"ExitPlanMode"`))) {
 			continue
 		}
 		t, ok := parseTurn(lines[i], i) // i is the absolute line index (stable across windows)
 		if !ok {
 			continue // tool results, summaries, bridge/meta bookkeeping
-		}
-		if overCap && !hasBodilessPlan(t) {
-			continue
 		}
 		if t.ReqID != "" {
 			if seenReq[t.ReqID] {
@@ -658,10 +654,7 @@ func collectTurns(lines [][]byte, lo, hi int, all, capped, keepOpenPlans bool, r
 		t.Parts = transcript.SplicePendingImages(t.Parts, gen)
 		turns = append(turns, t)
 		if budget += len(t.Text); capped && budget > 1<<20 { // cap a single response at 1 MiB (newest kept)
-			if !keepOpenPlans {
-				break
-			}
-			overCap = true
+			break
 		}
 	}
 	for l, r := 0, len(turns)-1; l < r; l, r = l+1, r-1 {
@@ -1144,16 +1137,6 @@ func turnEndedAt(ln []byte) bool {
 		return false
 	}
 	return r.IsAPIError || r.Message.StopReason == "end_turn"
-}
-
-// hasBodilessPlan reports whether the turn has a plan block that still needs its body.
-func hasBodilessPlan(t transcript.Turn) bool {
-	for _, p := range t.Parts {
-		if p.Kind == "plan" && p.Plan == "" && p.QID != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // planBodyFromResult is the plan Markdown an approval result carries under its header (the text
