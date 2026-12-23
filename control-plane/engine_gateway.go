@@ -1483,7 +1483,8 @@ func (g engineGateway) dial(ctx context.Context, eng *engineRuntimeState, r *htt
 
 // engineUpstreamTarget is where one request goes upstream.
 //
-// The path after /engine/<key>/v1/ is passed through verbatim, so /v1/chat/completions,
+// The decoded path after /engine/<key>/v1/ is appended once enginePathSafe has passed it (an
+// encoded "/" therefore goes upstream as a plain one), so /v1/chat/completions,
 // /v1/models and llama.cpp's /v1/messages all work without this file knowing about them —
 // PROVIDED the upstream engine's own API actually lives under /v1, which llama-server and
 // sd-server's OpenAI-compatible faces do. ComfyUI's native API (ADR 0072 decision 4, phase
@@ -1528,8 +1529,8 @@ func engineUpstreamTarget(eng *engineRuntimeState, r *http.Request) (string, err
 // then serve its root endpoints with the engine's own key attached.
 //
 // The value is parsed as a URL a second time, so what is still an escape after one decoding is an
-// escape for the upstream: %252e%252e arrives as %2e%2e. No path an engine serves needs a literal
-// "%", so it is refused outright rather than decoded to some chosen depth.
+// escape for the upstream: %252e%252e arrives as %2e%2e. None of the routes this gateway is used
+// for needs a literal "%", so it is refused outright rather than decoded to some chosen depth.
 func enginePathSafe(p string) bool {
 	if strings.HasPrefix(p, "/") || strings.ContainsAny(p, `%\?#`) || unsafeRelayPath(p) {
 		return false

@@ -31,6 +31,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 
 	e := newTestExternalEngine(t, up.URL, st)
 	e.def.Provider, e.def.Health = "sdcpp", "/health"
+	e.demand = newEngineDemand(nil, "", 5*time.Minute)
 	reg := &engineRegistry{
 		byKey:   map[string]*engineRuntimeState{"image": e},
 		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
@@ -88,6 +89,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			hits.Store(0)
+			before := e.demand.units()
 			req, err := http.NewRequest("GET", front.URL+"/engine/image/v1/"+tc.path, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -100,12 +102,21 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 			}
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
+			// serve records demand before anything that can start an engine, so no new demand is
+			// what shows the refusal came before the wake.
+			demand := e.demand.units() - before
 			if tc.wantURI == "" {
+				if demand != 0 {
+					t.Errorf("a refused path recorded %d units of demand", demand)
+				}
 				if resp.StatusCode != http.StatusBadRequest || hits.Load() != 0 {
 					t.Errorf("status = %d, upstream hits = %d (%v), want 400 and none: %s",
 						resp.StatusCode, hits.Load(), gotURI.Load(), body)
 				}
 				return
+			}
+			if demand != 1 {
+				t.Errorf("a relayed path recorded %d units of demand, want 1", demand)
 			}
 			if resp.StatusCode != http.StatusOK || hits.Load() != 1 || gotURI.Load() != tc.wantURI {
 				t.Errorf("status = %d, hits = %d, upstream URI = %v, want 200, 1, %q: %s",
