@@ -151,6 +151,7 @@ export const DEFAULT_AGENT_LAUNCH: AgentLaunchDefaults = {
   // decision 6 clamp 8 — the host's own default is the variant whose conversations may be used
   // for product improvement). Pinning an id here instead would go stale at the next release.
   muse: { model: "", effort: "", startMode: "normal", skipPermissions: true },
+  pi: { model: "", effort: "", startMode: "normal", skipPermissions: true },
 };
 
 /** AF memory is on only for a boolean true, the Agent's own reading (uiprefs.AgentMemory). */

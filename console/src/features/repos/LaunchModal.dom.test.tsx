@@ -932,6 +932,43 @@ it("starts Pi Managed with the explicitly selected Gemini API route", async () =
   }
 });
 
+it("opens the Pi launch dialog after setting its first default route with no model history", async () => {
+  const { HarnessHead } = await import("../settings/agents/HarnessHead.tsx");
+  const { getSettings, setSettings, settingsDefaults } = await import("../../lib/settings.ts");
+  const defaults = getSettings().agentLaunchDefaults;
+  const live = { kind: "pi", routes: ["gemini-api"], usableRoutes: ["gemini-api"] };
+  await act(async () => {
+    setSettings({ agentLaunchDefaults: settingsDefaults().agentLaunchDefaults });
+    setKindCatalog(parseKindCatalog({ kinds: [{ ...live, managedOnly: true, managedDefault: true }] }));
+    root!.render(<HarnessHead kind="pi" live={live} profiles={[]} onToggled={() => {}} />);
+  });
+  try {
+    const select = must(host.querySelector("select"), "the Pi default route selector");
+    await act(async () => {
+      select.value = "gemini-api|";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(getSettings().agentLaunchDefaults.pi.route).toEqual({ route: "gemini-api" });
+
+    await render(["pi"], { repo: "repo-without-model-history", access: openAccess({ pi: live }) });
+    const picker = must(document.querySelector<HTMLInputElement>('input[role="combobox"]'), "the Pi model picker");
+    await act(async () => {
+      picker.focus();
+      picker.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    await click(must([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (option) => option.textContent?.includes("Gemini 4 Hydrogen"),
+    ), "the default route's model"));
+    await click(byText("Start in a worktree"));
+    expect(launchedWith()).toMatchObject({ kind: "pi", route: "gemini-api", model: "google/gemini-4-hydrogen" });
+  } finally {
+    await act(async () => {
+      setKindCatalog(null);
+      setSettings({ agentLaunchDefaults: defaults });
+    });
+  }
+});
+
 it("launches the Pi ChatGPT model with the registration that supplied it", async () => {
   const scope = "chatgpt-subscription";
   await act(async () => setKindCatalog(parseKindCatalog({
