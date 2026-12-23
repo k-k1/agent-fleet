@@ -211,26 +211,25 @@ Pi がトークンを書き換えている間や認証ストレージの応答�
 |---|---|---|---|
 | `chatgpt-subscription` | メンバー自身の pi による ChatGPT へのサインイン（既存の接続）。Workspace ごとに 1 つのログインファイルを AF の接続フロー（決定 12）が書き、ファイルブラウザから隠す | セッションの `auth.json` はログインファイルへのシンボリックリンク。解決後のパスへの pi のロックが更新を直列にする *(source)*。環境に `OPENAI_API_KEY` はない | P1 |
 | `openai-api` | メンバーの OpenAI API キー（メンバーキー、A1） | 子プロセスの環境だけに `OPENAI_API_KEY`。`auth.json` はないので、pi 自身の解決ではサブスクリプションのログインに届かない | P1 |
-| `gemini-api` | メンバーの Gemini API キーを使う A1 ルートの候補 | 子プロセスの環境に `GEMINI_API_KEY` を渡す。`google` プロバイダでマネージド起動を検証済み。[実環境の検証](../log/142-pi-p0.md#hosted-gemini-api-trial) | 候補 |
+| `gemini-api` | メンバーの Gemini API キーを使う A1 ルート | 子プロセスの環境に `GEMINI_API_KEY` を渡す。`google` プロバイダでマネージド起動を検証済み。[実環境の検証](../log/142-pi-p0.md#hosted-gemini-api-trial) | マネージド |
 | `bedrock`、`bedrock-tenant`、`bedrock-deployment` | ADR 0128 C2 のプロファイル / ADR 0129 の提供ルート（A2） | ゲートウェイのループバックのリスナー（`IssueLoopback`、`route_gateway.go:31`）。`AWS_BEARER_TOKEN_BEDROCK` にルートのトークン、`AWS_REGION` にリージョン、`models.json` の `baseUrl` にゲートウェイを設定する。HTTP のループバック用に `AWS_BEDROCK_FORCE_HTTP1=1` を設定する。この条件でベアラーと `bedrock-converse-stream` のパスが届くことを P0 で確認済み。 | P2 |
 | `anthropic-api` | メンバーの Anthropic API キー（メンバーキー、A1）。Anthropic の規約はサードパーティのハーネスにこれを認めている。ADR 0128 の pi の行にはなく、ここで候補として足す | `ANTHROPIC_API_KEY` のみ | P3 |
 | `af-engine-llm` | デプロイメントのエンジン | エンジンのトークンがセッションに束縛されるまではしない: 今は 30 日生き、Workspace の範囲である（ADR 0128 の背景）。ゲートウェイ経由か、セッションに束縛されたトークンか、ADR 0128 の後続の作業が与える方で | P3 |
 | `anthropic-subscription` | — | **決してしない**（背景） | — |
 | pi のその他のプロバイダ（GitHub Copilot、OpenCode Zen/Go、OpenRouter など） | — | 提供しない。どれもそれぞれの規約の確認と行が要る | — |
 
-マネージドの Gemini 候補は、Agent の起動時に `AF_PI_GEMINI_PREVIEW=1` を指定した検証用 Workspace で利用できる。
-一般公開の前に、実リクエストの応答と台帳への記録、キーがないときの拒否を #6763 で確認する。
-OpenAI API の候補は `AF_PI_OPENAI_API_PREVIEW=1` を指定した検証用 Workspace で、RPC 契約テストを通った GPT-6 Luna を選べる。
-実アカウントの利用資格・応答・台帳の帰属は #4141 で確認する。
-ChatGPT の接続とマネージド経路は別途 `AF_PI_CHATGPT_PREVIEW=1` で有効にする。マネージド起動では登録専用のログインファイルが必要。サブスクリプションの実環境検証は #4141 で確認する。
+マネージドの Pi は、テナントポリシーとメンバー設定で許可されていれば Gemini API、OpenAI API、ChatGPT サブスクリプションを利用できる。
+Gemini API は Gemini 4 Hydrogen、OpenAI API は GPT-6 Luna を選べる。
+ChatGPT サブスクリプションはサインイン済みアカウントのモデル一覧を使い、登録専用のログインファイルを必要とする。
+リリース前の実環境確認は Gemini API を #6763、OpenAI の両ルートを #4141 で追跡する。
 
-Pi の永続的な入力取り消しに対応していない Agent へ検証用 Workspace を戻す前に、Pi を停止し、
+Pi の永続的な入力取り消しに対応していない Agent へWorkspace を戻す前に、Pi を停止し、
 現行 Agent で削除待ちの入力を処理する。ゴミ箱にあるセッションは復元して削除を再試行する。
 ストレージ障害で処理を終えられない場合は、現行 Agent を使用する。
-旧版の Agent は `AF_PI_GEMINI_PREVIEW` を設定せずに起動する。
+旧版の Agent では Pi の認証経路のプレビューフラグをすべて外して起動する。
 
 **モデルはルートに属する。** `RouteModelOwner` は `<provider>/<id>` を検査する: 2 つの OpenAI のルートは `openai/…`、
-Gemini API の候補は `google/…`、Bedrock は `amazon-bedrock/…`、`anthropic-api` は `anthropic/…`。
+Gemini API は `google/…`、Bedrock は `amazon-bedrock/…`、`anthropic-api` は `anthropic/…`。
 プロバイダをまたぐ `set_model` は拒否する
 （ADR 0128 決定 6）。`chatgpt-subscription` では、そのルートの OAuth ログインで OpenAI の
 アカウント別 `GET /v1/models` を呼ぶ。表示対象のうち Pi のチャットモデルと ID が一致するものを

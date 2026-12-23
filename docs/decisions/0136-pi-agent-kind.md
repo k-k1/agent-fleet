@@ -215,27 +215,25 @@ for the same account too. [OpenAI's registration model](https://developers.opena
 |---|---|---|---|
 | `chatgpt-subscription` | The member's own pi sign-in to ChatGPT (existing connection). One login file per Workspace, written by AF's connection flow (decision 12), hidden from the file browser | The session's `auth.json` is a symlink to the login file; pi's lock on the resolved path serialises refreshes *(source)*. No `OPENAI_API_KEY` in the environment | P1 |
 | `openai-api` | The member's OpenAI API key (member key, A1) | `OPENAI_API_KEY` in the child's environment only. No `auth.json`, so the subscription login is not reachable through pi's own resolution | P1 |
-| `gemini-api` | Candidate A1 route for the member's Gemini API key | `GEMINI_API_KEY` in the child's environment. Managed launch verified with the `google` provider. [Hosted trial](../log/142-pi-p0.md#hosted-gemini-api-trial) | Candidate |
+| `gemini-api` | A1 route for the member's Gemini API key | `GEMINI_API_KEY` in the child's environment. Managed launch verified with the `google` provider. [Hosted trial](../log/142-pi-p0.md#hosted-gemini-api-trial) | Managed |
 | `bedrock`, `bedrock-tenant`, `bedrock-deployment` | ADR 0128 C2 profile / ADR 0129 provided routes (A2) | The gateway's loopback listener (`IssueLoopback`, `route_gateway.go:31`). Set `AWS_BEARER_TOKEN_BEDROCK` to the route token, `AWS_REGION` to the route region and `models.json` to the gateway's `baseUrl`. Set `AWS_BEDROCK_FORCE_HTTP1=1` for the HTTP loopback listener. P0 confirmed the bearer and `bedrock-converse-stream` path with that setting. | P2 |
 | `anthropic-api` | The member's Anthropic API key (member key, A1). Allowed by Anthropic's terms for third-party harnesses; not in ADR 0128's pi row, added here as a candidate | `ANTHROPIC_API_KEY` only | P3 |
 | `af-engine-llm` | The deployment's engine | Not until the engine token is session-bound: today it lives 30 days and is workspace-scoped (ADR 0128 Context). Through the gateway or a session-bound token, whichever ADR 0128's later work gives | P3 |
 | `anthropic-subscription` | — | **Never** (Context) | — |
 | pi's other providers (GitHub Copilot, OpenCode Zen/Go, OpenRouter, …) | — | Not offered; each would need its own terms check and row | — |
 
-The Managed Gemini candidate is available only in a test Workspace whose Agent starts with
-`AF_PI_GEMINI_PREVIEW=1`. The live turn, ledger and no-key check in #6763 gate public availability.
-The OpenAI API candidate is available in a test Workspace with
-`AF_PI_OPENAI_API_PREVIEW=1` and lists GPT-6 Luna from the pinned RPC contract. Its account
-entitlement, model response and ledger attribution require the live check in #4141. The separate
-`AF_PI_CHATGPT_PREVIEW=1` enables the ChatGPT connection and Managed route in a test Workspace. The Managed path requires a registration-specific login file. The live subscription check is tracked in #4141.
+Managed Pi offers Gemini API, OpenAI API and ChatGPT Subscription when the tenant policy and
+member settings allow them. Gemini API lists Gemini 4 Hydrogen and OpenAI API lists GPT-6 Luna.
+ChatGPT Subscription uses the signed-in account's catalog and requires a registration-specific
+login file. The release checks are tracked in #6763 for Gemini API and #4141 for both OpenAI routes.
 
-Before rolling a preview Workspace back to an Agent without durable Pi cancellation, quiesce
+Before rolling a Workspace back to an Agent without durable Pi cancellation, quiesce
 Pi and finish its pending removals on the current Agent, including any held by a restorable trash
 entry. Resolve those by restoring the session and retrying removal. Keep the current Agent if
-storage is still preventing cleanup. Start the older Agent with `AF_PI_GEMINI_PREVIEW` unset.
+storage is still preventing cleanup. Leave the older Agent's Pi credential preview flags unset.
 
 **The model belongs to the route.** `RouteModelOwner` checks `<provider>/<id>`: `openai/…` for the two OpenAI
-routes, `google/…` for the Gemini API candidate, `amazon-bedrock/…` for Bedrock and `anthropic/…` for
+routes, `google/…` for Gemini API, `amazon-bedrock/…` for Bedrock and `anthropic/…` for
 `anthropic-api`. `set_model` across providers is refused
 (ADR 0128 decision 6). For `chatgpt-subscription`, list models from OpenAI's
 account-specific `GET /v1/models` using the OAuth login for that route. Keep

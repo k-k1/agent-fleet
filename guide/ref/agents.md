@@ -81,7 +81,7 @@ Open the agent's card under **Settings** → **Connections** → **Model credent
 | agy | Sign in from its card under **Model credentials**. |
 | lcpp | See [lcpp connection settings](#lcpp-connection-settings). |
 | muse | See [Muse Code installation and authentication](#muse-code-installation-and-authentication). |
-| pi | In a test Workspace with the corresponding Pi preview enabled, open **Settings → Connections**. For **Gemini API** or **OpenAI API**, save the provider key and choose **Gemini 4 Hydrogen** or **GPT-6 Luna**, respectively. For **ChatGPT Subscription**, sign in on the **Pi · ChatGPT** card and choose a model from the signed-in account's list. |
+| pi | Open **Settings → Connections → Model credentials**. For **Gemini API** or **OpenAI API**, save the provider key and choose **Gemini 4 Hydrogen** or **GPT-6 Luna**, respectively. For **ChatGPT Subscription**, sign in on the **Pi · ChatGPT** card and choose a model from the signed-in account's list. |
 | shell | No sign-in is required. |
 | ssm | Uses the workspace's AWS SSM connection. |
 

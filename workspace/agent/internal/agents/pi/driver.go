@@ -709,9 +709,9 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 }
 
 func checkPiRuntimeKey(data *secrets.Data, route agents.RouteSelection, model string) error {
-	p, _ := apiPreviewFor(route.Route)
-	if !p.enabled() {
-		return errors.New("The selected Pi API preview is disabled on this workspace")
+	p, ok := apiModelRouteFor(route.Route)
+	if !ok {
+		return errors.New("The selected Pi API route is unavailable")
 	}
 	key, err := p.keyFromStore(data, route)
 	if err == nil {

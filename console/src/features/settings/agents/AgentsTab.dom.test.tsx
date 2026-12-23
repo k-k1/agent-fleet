@@ -83,7 +83,7 @@ describe("Agents page (harness only)", () => {
     expect(api.mock.calls.map(([p]) => p)).not.toContain("api/imagegen/status");
   });
 
-  it("offers the Pi member switch and allowed default route when a preview is available", async () => {
+  it("offers the Pi member switch and allowed default route when the catalogue offers Pi", async () => {
     api.mockImplementation((path: string) =>
       Promise.resolve(path === "api/agents/kinds"
         ? { kinds: [{ kind: "pi", routes: ["gemini-api"], usableRoutes: ["gemini-api"] }], access: { policyConfirmed: true } }

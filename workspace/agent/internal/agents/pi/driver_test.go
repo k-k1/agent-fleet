@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,11 +32,10 @@ func managedPiFixture(t *testing.T) (driver, session.Meta) {
 func memberAPIFixture(t *testing.T, route memberAPIRoute) (driver, session.Meta) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	p, ok := apiPreviewFor(string(route))
+	p, ok := apiModelRouteFor(string(route))
 	if !ok {
-		t.Fatal("route has no Pi preview")
+		t.Fatal("route has no Pi API model")
 	}
-	t.Setenv(p.flag, "1")
 	_, variable := route.provider()
 	if _, err := os.Stat("/usr/bin/python3"); err != nil {
 		t.Skip("Python 3 is required for the stdio fixture")
@@ -704,29 +705,32 @@ func TestPiRejectsRotatedKeyAndKeepsPendingInput(t *testing.T) {
 	}
 }
 
-func TestPiPreviewRequiresOptIn(t *testing.T) {
-	t.Setenv(previewEnv, "")
-	t.Setenv(openAIAPIPreviewEnv, "")
-	t.Setenv(chatGPTPreviewEnv, "")
+func TestPiRoutesRequireTheirCredentialsByDefault(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	a := agentImpl{}
-	if len(a.Routes()) != 3 || len(a.OfferedRoutes()) != 0 || len(a.ListModels(agents.ModelQuery{}).Models) != 0 {
-		t.Fatal("the declared route was offered outside the preview")
+	wantRoutes := []string{routes.RouteChatGPTSubscription, routes.RouteGeminiAPI, routes.RouteOpenAIAPI}
+	if offered := a.Routes(); !slices.Equal(offered, wantRoutes) {
+		t.Fatalf("Pi routes = %v, want %v", offered, wantRoutes)
 	}
-	sel := agents.RouteSelection{Route: routes.RouteGeminiAPI}
-	if ref := a.CheckRoute(t.Context(), sel, geminiModel); ref == nil || ref.Code != routes.CodeRouteUnavailable {
-		t.Fatalf("launch guard = %+v", ref)
+	models := a.ListModels(agents.ModelQuery{}).Models
+	if len(models) != 2 || models[0].ID != geminiModel || models[1].ID != modelfallback.PiOpenAIAPI {
+		t.Fatalf("signed-out Pi model list = %v", models)
 	}
-	if _, ref := a.BindRoute(sel); ref == nil {
-		t.Fatal("binding a disabled preview succeeded")
-	}
-	t.Setenv(previewEnv, "1")
-	if offered := a.OfferedRoutes(); len(offered) != 1 || offered[0] != routes.RouteGeminiAPI {
-		t.Fatalf("the Gemini preview offered %v", offered)
-	}
-	t.Setenv(previewEnv, "")
-	t.Setenv(openAIAPIPreviewEnv, "1")
-	if offered := a.OfferedRoutes(); len(offered) != 1 || offered[0] != routes.RouteOpenAIAPI {
-		t.Fatalf("the OpenAI API preview offered %v", offered)
+	for _, tc := range []struct{ route, model, setup string }{
+		{routes.RouteGeminiAPI, geminiModel, "Add the selected provider's API key"},
+		{routes.RouteOpenAIAPI, modelfallback.PiOpenAIAPI, "Add the selected provider's API key"},
+		{routes.RouteChatGPTSubscription, modelfallback.PiOpenAIAPI, "Sign in to Pi ChatGPT"},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			selection := agents.RouteSelection{Route: tc.route}
+			if ref := a.CheckRoute(t.Context(), selection, tc.model); ref == nil ||
+				ref.Code != routes.CodeRouteUnavailable || !strings.Contains(ref.Message, tc.setup) {
+				t.Fatalf("launch guard = %+v", ref)
+			}
+			if _, ref := a.BindRoute(selection); ref == nil || ref.Code != routes.CodeRouteUnavailable {
+				t.Fatalf("binding guard = %+v", ref)
+			}
+		})
 	}
 }
 
@@ -760,7 +764,6 @@ func TestPiResumesPendingQueueAfterChildExit(t *testing.T) {
 
 func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(chatGPTPreviewEnv, "1")
 	t.Setenv("OPENAI_API_KEY", "ambient-api-fixture")
 	if _, err := os.Stat("/usr/bin/python3"); err != nil {
 		t.Skip("Python 3 is required for the stdio fixture")
@@ -803,7 +806,7 @@ func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
 		t.Fatalf("first binding: %+v %v", first, ref)
 	}
 	meta := session.Meta{Name: "pi-chatgpt-runtime", Dir: t.TempDir(), Kind: session.KindPi,
-		Driver: session.DriverManaged, Model: modelfallback.PiOpenAIPreview, Route: &first}
+		Driver: session.DriverManaged, Model: modelfallback.PiOpenAIAPI, Route: &first}
 	t.Cleanup(func() { dropHandle(meta.Name) })
 	for _, prompt := range []string{"first request", "resumed request"} {
 		h, err := d.Resume(meta)

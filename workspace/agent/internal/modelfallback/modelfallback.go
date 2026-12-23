@@ -44,11 +44,11 @@ const (
 	ImagegenAgyDriver = "gemini-4-hydrogen-low"
 )
 
-// PiGeminiPreview is the sole model accepted for the measured Gemini preview.
-const PiGeminiPreview = "google/gemini-4-hydrogen"
+// PiGeminiAPI is the sole model accepted for Pi's Gemini API route.
+const PiGeminiAPI = "google/gemini-4-hydrogen"
 
-// PiOpenAIPreview is the model covered by the pinned Pi OpenAI API contract.
-const PiOpenAIPreview = "openai/gpt-6-luna"
+// PiOpenAIAPI is the model covered by the pinned Pi OpenAI API contract.
+const PiOpenAIAPI = "openai/gpt-6-luna"
 
 // Entry documents one pinned id.
 type Entry struct {
@@ -66,14 +66,14 @@ type Entry struct {
 // Entries lists every constant above. A test keeps it complete and filled in.
 var Entries = []Entry{
 	{
-		ID: PiGeminiPreview, Kind: "pi", Owner: "Managed Pi Gemini preview (pi.ListModels)",
+		ID: PiGeminiAPI, Kind: "pi", Owner: "Managed Pi Gemini API (pi.ListModels)",
 		Source:           "the hosted Gemini API acceptance probe on Pi 1.10.0 (docs/log/142 and #6763)",
-		WhyNotDiscovered: "the preview exposes only its measured candidate; catalog membership does not establish route acceptance",
+		WhyNotDiscovered: "the route exposes its measured model because catalog membership does not establish route acceptance",
 	},
 	{
-		ID: PiOpenAIPreview, Kind: "pi", Owner: "Managed Pi OpenAI API preview (pi.ListModels)",
+		ID: PiOpenAIAPI, Kind: "pi", Owner: "Managed Pi OpenAI API (pi.ListModels)",
 		Source:           "pinned Pi RPC model enumeration",
-		WhyNotDiscovered: "the preview limits launches to the candidate covered by the RPC contract",
+		WhyNotDiscovered: "launches use the model covered by the pinned RPC contract",
 	},
 	{
 		ID: ChatClaude, Kind: "claude", Owner: "assistant chat (chatx.chatModel)",
