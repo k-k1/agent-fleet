@@ -372,10 +372,7 @@ func (m *meterStore) logCall(row meterLogRow) {
 func (m *meterStore) openLogDir() (int, error) {
 	fd, err := unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
-		made := madeFrom(m.logDir, m.logMadeTop) // written only here, under logMu
-		m.logCommitMu.Lock()
-		m.logMadeTop = made
-		m.logCommitMu.Unlock()
+		m.noteLogDir()
 		if err = os.MkdirAll(filepath.Dir(m.logDir), 0o700); err == nil {
 			if err = unix.Mkdir(m.logDir, 0o700); err == nil || errors.Is(err, unix.EEXIST) {
 				fd, err = unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -383,6 +380,32 @@ func (m *meterStore) openLogDir() (int, error) {
 		}
 	}
 	return fd, err
+}
+
+// noteLogDir records, before the log's directory is made, what existed already.
+func (m *meterStore) noteLogDir() {
+	before, _ := m.logMade()
+	made := madeFrom(m.logDir, before) // outside the lock, which is held across no I/O
+	m.logCommitMu.Lock()
+	defer m.logCommitMu.Unlock()
+	m.logMadeTop = made
+	m.logMadeGen++
+}
+
+func (m *meterStore) logMade() (top string, gen uint64) {
+	m.logCommitMu.Lock()
+	defer m.logCommitMu.Unlock()
+	return m.logMadeTop, m.logMadeGen
+}
+
+// logLinked drops the mark of new entries once the parents are synced, unless the directory was
+// made again since gen was taken: that one's entry may not be what was synced.
+func (m *meterStore) logLinked(gen uint64) {
+	m.logCommitMu.Lock()
+	defer m.logCommitMu.Unlock()
+	if m.logMadeGen == gen {
+		m.logMadeTop = ""
+	}
 }
 
 // syncLogDay syncs date's detail log and the directory entries that lead to it. A log or a file that
@@ -398,6 +421,8 @@ func (m *meterStore) syncLogDay(date string) error {
 		}
 		return nil
 	}
+	// Taken before the directory is opened: one made after this is not taken as synced (logLinked).
+	made, gen := m.logMade()
 	dfd, err := unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return missing()
@@ -430,18 +455,10 @@ func (m *meterStore) syncLogDay(date string) error {
 	if err := meterDirSync(m.logDir); err != nil {
 		return err
 	}
-	m.logCommitMu.Lock()
-	made := m.logMadeTop
-	m.logCommitMu.Unlock()
 	if err := syncParents(m.logDir, made); err != nil {
 		return err
 	}
-	// Linked: its parents are not new any more, unless the directory was made again meanwhile.
-	m.logCommitMu.Lock()
-	if m.logMadeTop == made {
-		m.logMadeTop = ""
-	}
-	m.logCommitMu.Unlock()
+	m.logLinked(gen)
 	return nil
 }
 

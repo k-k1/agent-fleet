@@ -284,10 +284,12 @@ type meterStore struct {
 	logUnclaimed map[string]bool
 	// parentsSynced: the directories above dir are synced (syncParents); until then no write of the
 	// counter is durable. madeTop is what existed when this run made dir, while those new entries are
-	// not synced yet. logMadeTop is the same for logDir, under logCommitMu.
+	// not synced yet. logMadeTop is the same for logDir, and logMadeGen counts the times logDir was
+	// made, both under logCommitMu.
 	parentsSynced bool
 	madeTop       string
 	logMadeTop    string
+	logMadeGen    uint64
 	touched       map[string]bool // dates this run wrote its entry into
 	// resend are dates the CP's hand-back changed (applyCollected): the next report moves its cursor
 	// back to the oldest, which the CP may already be past. A report whose range covers one clears

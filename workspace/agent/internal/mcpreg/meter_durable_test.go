@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
@@ -485,6 +487,39 @@ func TestMeterLinkedLogDirectoryStaysClaimed(t *testing.T) {
 	if r := ownRun(t, date, m.run); !r.Ended || !r.Logged {
 		t.Fatalf("the claim was taken back: %+v", r)
 	}
+}
+
+// A log directory made again while the parents of the one before are being synced stays new: the
+// sync under way may not cover its entry.
+func TestMeterLogDirectoryMadeAgainDuringTheSyncStaysNew(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	countWithRow(t, m, date) // makes the log directory
+	old := meterDirSync
+	t.Cleanup(func() { meterDirSync = old })
+	remade := false
+	meterDirSync = func(dir string) error {
+		err := old(dir)
+		if dir == filepath.Dir(meterLogDir()) && !remade {
+			remade = true
+			if err := os.RemoveAll(meterLogDir()); err != nil {
+				t.Error(err)
+			}
+			fd, err := m.openLogDir() // as an append of another date would
+			if err != nil {
+				t.Error(err)
+			} else {
+				unix.Close(fd)
+			}
+		}
+		return err
+	}
+	m.stop()
+	meterDirSync = old
+	if top, _ := m.logMade(); !remade || top == "" {
+		t.Fatalf("the directory made again reads as linked (made again: %v)", remade)
+	}
+	m.close()
 }
 
 // A log directory just made whose parent cannot be opened is not claimed whole, though the meter's
