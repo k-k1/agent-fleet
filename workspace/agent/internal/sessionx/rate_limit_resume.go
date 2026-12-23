@@ -129,6 +129,9 @@ type rateLimitState struct {
 	// Held is the ScheduleID the CP last answered pending or paused for past its instant
 	// (rateLimitBookingVerdict). Only that answer lets the chip outlive the clock.
 	Held string `json:"held,omitempty"`
+	// HeldPaused says that answer was paused: a person holds the row, so nothing says when, or
+	// whether, the session resumes (currentRateLimitEpisode).
+	HeldPaused bool `json:"heldPaused,omitempty"`
 	// Unlanded is when the episode was retired because its booking ended (the CP's terminal answer)
 	// while nothing moved the session since it opened: the resume did not land, and the session is at
 	// the same stop. Its row is deleted and nothing is booked for that stop again; something moving
@@ -415,7 +418,7 @@ func (s *rateLimitSweep) rateLimitRecover(m session.Meta, st rateLimitState, now
 			return
 		case bookingHeld:
 			// The CP may still fire the row, or a person holds it: the episode stays as it is.
-			st = markHeld(st)
+			st = markHeld(st, o)
 			heldPaused = o == outcomePaused
 		case bookingNotLanded:
 			retireUnlandedEpisode(m, st, now)
@@ -583,13 +586,13 @@ func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, no
 		return
 	}
 	// A stopped session still waits on its resume unless it completed work after the stop.
-	switch v, _ := s.rateLimitBookingVerdict(m, st, now, !alive && !completedTurnSince(m, st)); v {
+	switch v, o := s.rateLimitBookingVerdict(m, st, now, !alive && !completedTurnSince(m, st)); v {
 	case bookingDeferred:
 		return
 	case bookingHeld:
 		// A stopped session's resume may still wake it: the row is not deleted.
-		if st.Held != st.ScheduleID {
-			_ = RateLimitStates.Write(m.Name, markHeld(st))
+		if next := markHeld(st, o); next != st {
+			_ = RateLimitStates.Write(m.Name, next)
 		}
 		return
 	case bookingReleased:
@@ -834,9 +837,10 @@ func currentRateLimitEpisode(m session.Meta, now time.Time, alive bool) (rateLim
 	}
 	probe := atUsageLimit
 	if tr, _ := usageLimitTraits(m); !alive && tr.StoppedAtLimit != nil {
-		if st.Unlanded != "" {
-			// The reset has passed and the resume did not land. The refusal stays the newest step for
-			// as long as the session is stopped, so reading it would hold a queue run for ever.
+		if st.Unlanded != "" || (st.HeldPaused && st.Held == st.ScheduleID) {
+			// The reset has passed and nothing is on its way: the resume did not land, or a person
+			// paused it. The refusal stays the newest step for as long as the session is stopped, so
+			// reading it would hold a queue run, and with it the member's other agy runs.
 			return rateLimitState{}, ""
 		}
 		probe = tr.StoppedAtLimit

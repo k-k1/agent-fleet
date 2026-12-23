@@ -188,8 +188,8 @@ func withinOutcomeHold(st rateLimitState, now time.Time) bool {
 // markHeld records that the CP answered pending or paused for the episode's current booking, which
 // is what lets the chip outlive the clock (currentRateLimitEpisode): the clock alone, against a CP
 // that cannot answer, must not keep it.
-func markHeld(st rateLimitState) rateLimitState {
-	st.Held = st.ScheduleID
+func markHeld(st rateLimitState, o bookingOutcome) rateLimitState {
+	st.Held, st.HeldPaused = st.ScheduleID, o == outcomePaused
 	return st
 }
 
@@ -276,7 +276,7 @@ func retireUnlandedEpisode(m session.Meta, st rateLimitState, now time.Time) {
 	}
 	log.Printf("rate-limit: the auto-resume of %s (schedule=%s) ended without moving it off its stop; not booking the same stop again",
 		m.Name, st.ScheduleID)
-	st.ScheduleID, st.FiredDuringMove, st.Held = "", "", ""
+	st.ScheduleID, st.FiredDuringMove, st.Held, st.HeldPaused = "", "", "", false
 	st.Unlanded = now.Format(time.RFC3339)
 	_ = RateLimitStates.Write(m.Name, st)
 }
