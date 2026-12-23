@@ -480,6 +480,31 @@ func TestRateLimitUnrecordedBookingIsSettledFirst(t *testing.T) {
 			t.Errorf("rows %v, episode kept %v; want nothing left once the CP answers", cp.ids(), has)
 		}
 	})
+	t.Run("the CP refuses the booking a sweep after the older one went", func(t *testing.T) {
+		f, cp := lose(t, "90h")
+		f.add([][2]int{{4, 14}, {5, 15}}, 5)
+		agyFakePane(t, agyIdleFrame)
+		cp.after = func() error { return errors.New("no answer") }
+		rateLimitTickSession(f.m, time.Now())
+		if st := stateOf(t, f.m.Name); st.ScheduleID != "" || st.Rebook == nil {
+			t.Fatalf("control: episode %+v", st)
+		}
+		cp.after = func() error {
+			delete(cp.rows, "sch_2")
+			return &mcpx.CPScheduleError{Status: 400, Body: "bad_spec"}
+		}
+		rateLimitTickSession(f.m, time.Now())
+		if _, has := RateLimitStates.Read(f.m.Name); has {
+			t.Fatal("an episode without a booking was left behind")
+		}
+		cp.after = nil
+		f.add([][2]int{{6, 14}, {7, 17}}, 7)
+		agyFakePane(t, agyRefusalFrame("5h"))
+		f.sweep(t, time.Now())
+		if st := stateOf(t, f.m.Name); !slices.Equal(cp.ids(), []string{st.ScheduleID}) {
+			t.Errorf("rows %v episode %+v, want the next limit booked", cp.ids(), st)
+		}
+	})
 	t.Run("the CP refuses the booking and the work was finished", func(t *testing.T) {
 		f, cp := lose(t, "90h")
 		delete(cp.rows, "sch_2") // the first request had not reached it

@@ -285,8 +285,7 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 	if has && st.Rebook != nil {
 		// The older booking of work finished by hand goes first: the request below can wait on the CP
 		// past that booking's instant. Rebook stays on file until it is finished.
-		movedOn := s.cancelMovedOnBooking(m, st, now, SessionAlive(m))
-		if movedOn {
+		if s.cancelMovedOnBooking(m, st, now, SessionAlive(m)) {
 			st.ScheduleID, st.ResumeAt = "", ""
 			_ = RateLimitStates.Write(m.Name, st)
 		}
@@ -294,8 +293,10 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 		if st, settled = finishRateLimitRebook(m, st, now); !settled {
 			return
 		}
-		if movedOn && st.ScheduleID == "" {
-			RateLimitStates.Remove(m.Name) // no row was made either: nothing is left to wait for
+		if st.ScheduleID == "" {
+			// The older booking went, in this sweep or an earlier one, and no row was made: nothing
+			// is left to wait for, and a later limit needs an episode with its own tries.
+			RateLimitStates.Remove(m.Name)
 			return
 		}
 	}
