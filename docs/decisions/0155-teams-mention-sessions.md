@@ -56,7 +56,7 @@ Facts from Microsoft's documentation (read 2026-12-23, not tried on a real tenan
 - The Control Plane receives the notification at a public address, checks its secret, raises a stored counter of the
   channel, answers, and hands the path of each message and the counter to the running workspaces that watch the channel.
   An Agent that finds it missed a number, from the next hand-over or when it renews its registration, has a gap. So a
-  crash after the answer loses nothing for good. No text is stored, and the subscription asks for none.
+  crash after the answer is noticed, and the threads are read as decision 3 says, within its limits. No text is stored, and the subscription asks for none.
 - The path is kept whole, with the parent of a reply: a reply cannot always be read by its own id. If Microsoft leaves the
   parent out, the Agent looks for the thread as it does for a link today, and treats a failure as a gap.
 - Each Agent reads the message with its own member's token and keeps it only if it mentions that member. Mentions wait

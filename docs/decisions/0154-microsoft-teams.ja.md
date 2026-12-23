@@ -114,8 +114,8 @@ Teams は Zabbix と同じ組み込みとする。`workspace-agent` 内の stdio
 | 設定 | 加わる権限 | 決定 |
 |---|---|---|
 | 投稿 | `ChannelMessage.Send` | 5 |
-| 確認なしの投稿 | なし | 8 |
-| 投稿へのファイルの添付 | `Files.ReadWrite.All` | 9 |
+| 確認なしの投稿（「投稿」が必要） | なし | 8 |
+| 投稿へのファイルの添付（「投稿」が必要） | `Files.ReadWrite.All` | 9 |
 | メンションの検索 | `Chat.Read` | 2 |
 | チャット | `Chat.Read`、`ChatMessage.Send` | 10 |
 

@@ -119,8 +119,8 @@ Each further reach is a setting of its own, all off by default, so that a tenant
 | Setting | Permission it adds | Decision |
 |---|---|---|
 | Post | `ChannelMessage.Send` | 5 |
-| Posts without a confirmation | none | 8 |
-| Files with a post | `Files.ReadWrite.All` | 9 |
+| Posts without a confirmation (needs Post) | none | 8 |
+| Files with a post (needs Post) | `Files.ReadWrite.All` | 9 |
 | Search for mentions | `Chat.Read` | 2 |
 | Chats | `Chat.Read`, `ChatMessage.Send` | 10 |
 
