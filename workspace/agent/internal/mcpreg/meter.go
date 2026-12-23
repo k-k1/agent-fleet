@@ -1075,11 +1075,16 @@ func (m *meterStore) ensureDirLocked() error {
 // directory: a run that could not sync them, or another writer of usage/, leaves them so.
 func (m *meterStore) makeDirLocked() error {
 	top := paths.AgentDataDir()
-	for p := m.dir; p != filepath.Dir(p); p = filepath.Dir(p) {
+	// The root of the path ("/", or "." for a relative one) is looked at too: it can be the first
+	// directory that exists.
+	for p := m.dir; ; p = filepath.Dir(p) {
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			if len(p) < len(top) {
 				top = p
 			}
+			break
+		}
+		if p == filepath.Dir(p) {
 			break
 		}
 	}

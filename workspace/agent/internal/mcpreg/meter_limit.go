@@ -368,9 +368,14 @@ func dirSyncUnsupported(err error) bool {
 // syncParents syncs the directories that hold the entries on the way to dir: its parent, then each
 // one above it up to top. Syncing a file and its directory does not keep a directory just made: on
 // some file systems a host reset loses it, contents included, until its parent is synced.
+//
+// It stops at a directory the Agent may not open: the Agent made none it cannot read, and refusing
+// calls over one that was there already would not make it any safer.
 func syncParents(dir, top string) error {
 	for p := filepath.Dir(dir); ; p = filepath.Dir(p) {
-		if err := meterDirSync(p); err != nil {
+		if err := meterDirSync(p); errors.Is(err, os.ErrPermission) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		if p == top || p == filepath.Dir(p) {

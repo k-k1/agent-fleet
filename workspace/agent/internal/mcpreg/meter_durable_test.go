@@ -386,6 +386,83 @@ func TestMeterDirectoryMadeAgainSyncsItsParents(t *testing.T) {
 	}
 }
 
+// A parent that cannot sync a directory counts as the directory that cannot: the run entry and
+// state.json are taken as written, a limited reservation is refused.
+func TestMeterParentSyncUnsupported(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.EINVAL, syscall.ENOTSUP} {
+		t.Run(errno.Error(), func(t *testing.T) {
+			clock := withMeterHome(t, at("2027-01-10", "08:00"))
+			setLimits(t, limitDef("g", 5))
+			old := meterDirSync
+			t.Cleanup(func() { meterDirSync = old })
+			meterDirSync = func(dir string) error {
+				if dir == filepath.Dir(meterDir()) {
+					return &os.PathError{Op: "sync", Path: dir, Err: errno}
+				}
+				return old(dir)
+			}
+			m := cleanStart(t, clock)
+			defer m.close()
+			if a := m.reserveWriting("d1", OriginUser); a.verdict != meterAdmitted {
+				t.Fatalf("an unlimited call: %v", a.verdict)
+			}
+			if m.stateDirty {
+				t.Fatal("state.json was not taken as written")
+			}
+			if a := admit(m, "g"); a.verdict == meterAdmitted {
+				t.Fatal("a limited reservation under an unsynced parent was admitted")
+			}
+		})
+	}
+}
+
+// A directory above that the Agent may not open was not made by it: calls are not refused for it.
+func TestMeterUnreadableParentRefusesNothing(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 5))
+	old := meterDirSync
+	t.Cleanup(func() { meterDirSync = old })
+	meterDirSync = func(dir string) error {
+		if dir == paths.AgentDataDir() {
+			return &os.PathError{Op: "open", Path: dir, Err: syscall.EACCES}
+		}
+		return old(dir)
+	}
+	m := cleanStart(t, clock)
+	defer m.close()
+	if a := m.reserveWriting("d1", OriginUser); a.verdict != meterAdmitted {
+		t.Fatalf("an unlimited call: %v", a.verdict)
+	}
+	if a := admit(m, "g"); a.verdict != meterAdmitted {
+		t.Fatalf("a limited call: %v", a.verdict)
+	}
+}
+
+// state.json links its directory by itself: a run entry that could not be written does not leave
+// the open date in a directory a host reset can drop.
+func TestMeterStateAloneSyncsTheParents(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	syncedNames(t, func(name string) bool { return strings.HasSuffix(name, "2027-01-10.json.af-tmp") })
+	take := syncedDirs(t, nil)
+	m := startMeter()
+	defer m.close()
+	if got := take(); !got[filepath.Dir(meterDir())] {
+		t.Fatalf("state.json was written without its directory's parent: %v", got)
+	}
+}
+
+// With nothing above a relative home, "." is the first directory that existed.
+func TestMeterFirstCreationUnderARelativeHome(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", "new-home")
+	take := syncedDirs(t, nil)
+	startMeter().close()
+	if got := take(); !got["new-home"] || !got["."] {
+		t.Fatalf("synced %v", got)
+	}
+}
+
 // A run end claims the detail log whole only once the entries leading to its directory are synced.
 func TestMeterStopClaimsTheLogOnlyOnceItsDirectoryIsLinked(t *testing.T) {
 	date := completeDate(t)
