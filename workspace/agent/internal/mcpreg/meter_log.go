@@ -33,8 +33,10 @@ package mcpreg
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"hash"
 	"io"
 	"log"
 	"net/http"
@@ -341,8 +343,11 @@ func (m *meterStore) leaveOutPendingLocked() {
 // meterLogDay is what the log knows about one date's file, as long as it is that file (dev, ino)
 // with that size; anything else is read again.
 type meterLogDay struct {
-	rows     int
-	size     int64
+	rows int
+	size int64
+	// sum is the running hash of those size bytes, as read and then as appended, never read back:
+	// a rewrite in place shows against it (logCommit.holds).
+	sum      hash.Hash
 	full     bool // past the byte cap when it was read: takes no more rows
 	dev, ino uint64
 	tools    map[string]map[string]bool
@@ -382,13 +387,19 @@ func (m *meterStore) openLogDir() (int, error) {
 	return fd, err
 }
 
+// logDirMadeFrom is madeFrom for the log's directory; a test runs a stop during the walk.
+var logDirMadeFrom = madeFrom
+
 // noteLogDir records, before the log's directory is made, what existed already.
 func (m *meterStore) noteLogDir() {
-	before, _ := m.logMade()
-	made := madeFrom(m.logDir, before) // outside the lock, which is held across no I/O
+	found := logDirMadeFrom(m.logDir, "") // outside the lock, which is held across no I/O
 	m.logCommitMu.Lock()
 	defer m.logCommitMu.Unlock()
-	m.logMadeTop = made
+	// Merged with the mark as it is now: a stop may have dropped it during the walk, and a value
+	// read before would bring it back.
+	if found != "" && (m.logMadeTop == "" || len(found) < len(m.logMadeTop)) {
+		m.logMadeTop = found
+	}
 	m.logMadeGen++
 }
 
@@ -410,8 +421,9 @@ func (m *meterStore) logLinked(gen uint64) {
 
 // syncLogDay syncs date's detail log and the directory entries that lead to it. A log or a file that
 // does not exist has nothing to sync, unless this run appended rows to it; a file that is not the
-// one this run left, or is shorter, fails too. It takes no lock of the log: a row being appended is
-// still owed (rowsOwed) until its append is over, and stop syncs only a date that owes none.
+// one this run left, is shorter or no longer begins with what it held fails too. It takes no lock of
+// the log: a row being appended is still owed (rowsOwed) until its append is over, and stop syncs
+// only a date that owes none.
 func (m *meterStore) syncLogDay(date string) error {
 	c, wrote := m.logCommitOf(date)
 	wrote = wrote && c.size > 0
@@ -440,8 +452,14 @@ func (m *meterStore) syncLogDay(date string) error {
 	}
 	f := os.NewFile(uintptr(fd), filepath.Join(m.logDir, date+".jsonl"))
 	var st unix.Stat_t
-	if err = unix.Fstat(fd, &st); err == nil && wrote && c.rowsGone(&st) {
-		err = errors.New("the log is not the file this run wrote")
+	if err = unix.Fstat(fd, &st); err == nil && wrote {
+		if c.rowsGone(&st) {
+			err = errors.New("the log is not the file this run wrote")
+		} else if held, herr := c.holds(f); herr != nil {
+			err = herr
+		} else if !held {
+			err = errors.New("the log no longer holds what this run wrote")
+		}
 	}
 	if err == nil {
 		err = meterFileSync(f)
@@ -545,6 +563,14 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		// meanwhile); cached only once read whole, so a file that cannot be read now is read
 		// again next time, and nothing is appended to it meanwhile.
 		delete(m.logDays, row.Date)
+		// The hash starts over from what the file holds now, so a rewrite shows here or never.
+		if c, ok := m.logCommitOf(row.Date); ok {
+			if held, herr := c.holds(f); herr != nil || !held {
+				m.mu.Lock()
+				m.logUnclaimed[row.Date] = true
+				m.mu.Unlock()
+			}
+		}
 		if ld, err = loadLogDay(f); err != nil {
 			m.logFailed(err)
 			return false
@@ -592,6 +618,7 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		return false
 	}
 	ld.size += int64(len(line))
+	ld.sum.Write(line)
 	ld.rows++
 	m.commitLog(row.Date, ld, false, false)
 	if newName {
@@ -666,6 +693,17 @@ type logCommit struct {
 	dev, ino   uint64
 	size       int64
 	cut        bool
+	digest     [sha256.Size]byte // of the size bytes
+}
+
+// holds reports whether the file still begins with the bytes c vouched for.
+func (c logCommit) holds(f io.ReaderAt) (bool, error) {
+	h := sha256.New()
+	n, err := io.Copy(h, io.NewSectionReader(f, 0, c.size))
+	if err != nil {
+		return false, err
+	}
+	return n == c.size && [sha256.Size]byte(h.Sum(nil)) == c.digest, nil
 }
 
 // rowsGone reports whether the file as opened, st, no longer holds what c vouched for: it is another
@@ -683,7 +721,7 @@ func (m *meterStore) commitLog(date string, ld *meterLogDay, cut, reloaded bool)
 	if reloaded {
 		epoch++
 	}
-	m.logCommitted[date] = logCommit{gen: m.logGen, epoch: epoch, dev: ld.dev, ino: ld.ino, size: ld.size, cut: cut}
+	m.logCommitted[date] = logCommit{gen: m.logGen, epoch: epoch, dev: ld.dev, ino: ld.ino, size: ld.size, cut: cut, digest: [sha256.Size]byte(ld.sum.Sum(nil))}
 	m.logCommitMu.Unlock()
 }
 
@@ -757,7 +795,7 @@ func (m *meterStore) truncateLog(name string, size int64, was *unix.Stat_t) (bac
 // off, so the next row cannot complete it. A file past the byte cap is not read further and takes
 // no more rows.
 func loadLogDay(f *os.File) (*meterLogDay, error) {
-	ld := &meterLogDay{tools: map[string]map[string]bool{}}
+	ld := &meterLogDay{tools: map[string]map[string]bool{}, sum: sha256.New()}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
@@ -769,6 +807,7 @@ func loadLogDay(f *os.File) (*meterLogDay, error) {
 		}
 		if len(line) > 0 && line[len(line)-1] == '\n' {
 			ld.size += int64(len(line))
+			ld.sum.Write(line)
 			ld.rows++
 			var r struct {
 				Def  string `json:"def"`

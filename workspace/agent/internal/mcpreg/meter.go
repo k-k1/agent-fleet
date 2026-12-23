@@ -280,17 +280,18 @@ type meterStore struct {
 	// stateDirty: state.json could not be written; it is written again with the next record.
 	stateDirty bool
 	// logUnclaimed are the dates whose detail log this run never claims whole: it failed to sync at a
-	// stop, or an append found rows this run had written gone (the file replaced or cut).
+	// stop, or an append found rows this run had written gone (the file replaced, cut or rewritten).
 	logUnclaimed map[string]bool
-	// parentsSynced: the directories above dir are synced (syncParents); until then no write of the
-	// counter is durable. madeTop is what existed when this run made dir, while those new entries are
-	// not synced yet. logMadeTop is the same for logDir, and logMadeGen counts the times logDir was
-	// made, both under logCommitMu.
-	parentsSynced bool
-	madeTop       string
-	logMadeTop    string
-	logMadeGen    uint64
-	touched       map[string]bool // dates this run wrote its entry into
+	// linked is the directory at dir whose parents are synced (syncParents), nil until they are; no
+	// write of the counter is durable without it. It is held open so that its inode cannot go to a
+	// directory put in its place (linkedLocked). madeTop is what existed when this run made dir, while
+	// those new entries are not synced yet. logMadeTop is the same for logDir, and logMadeGen counts
+	// the times logDir was made, both under logCommitMu.
+	linked     *os.File
+	madeTop    string
+	logMadeTop string
+	logMadeGen uint64
+	touched    map[string]bool // dates this run wrote its entry into
 	// resend are dates the CP's hand-back changed (applyCollected): the next report moves its cursor
 	// back to the oldest, which the CP may already be past. A report whose range covers one clears
 	// it: the CP's cursor is then at or before it until it stores the date again.
@@ -1077,7 +1078,7 @@ func (m *meterStore) ensureDirLocked() error {
 // makeDirLocked makes the counter's directory when it is missing, noting what existed already: the
 // entries above that are new.
 func (m *meterStore) makeDirLocked() error {
-	m.parentsSynced = false
+	m.unlinkLocked()
 	m.madeTop = madeFrom(m.dir, m.madeTop)
 	return os.MkdirAll(m.dir, 0o700)
 }
@@ -1086,14 +1087,45 @@ func (m *meterStore) makeDirLocked() error {
 // directory included. A parent that cannot be synced reads as the directory that cannot
 // (dirSyncError).
 func (m *meterStore) writeDurableLocked(path string, b []byte) error {
-	if err := writeFileDurable(path, b, 0o600); err != nil || m.parentsSynced {
+	if err := writeFileDurable(path, b, 0o600); err != nil || m.linkedLocked() {
 		return err
 	}
-	if err := syncParents(m.dir, m.madeTop); err != nil {
+	// Opened before the sync: a directory swapped in while it runs is then not the one remembered.
+	dir, err := os.Open(m.dir)
+	if err != nil {
 		return dirSyncError{err}
 	}
-	m.parentsSynced, m.madeTop = true, ""
+	if err := syncParents(m.dir, m.madeTop); err != nil {
+		_ = dir.Close()
+		return dirSyncError{err}
+	}
+	m.linked, m.madeTop = dir, ""
 	return nil
+}
+
+// linkedLocked reports whether the directory at m.dir is still the one whose parents were synced.
+// Another one there (a restore) has an entry nobody synced, and so may its parent's: it is as new
+// as one this run made under the data directory, and state.json is written into it again.
+func (m *meterStore) linkedLocked() bool {
+	if m.linked == nil {
+		return false
+	}
+	held, herr := m.linked.Stat()
+	now, nerr := os.Stat(m.dir)
+	if herr == nil && nerr == nil && os.SameFile(held, now) {
+		return true
+	}
+	m.unlinkLocked()
+	m.madeTop, m.stateDirty = paths.AgentDataDir(), true
+	return false
+}
+
+// unlinkLocked forgets the synced directory.
+func (m *meterStore) unlinkLocked() {
+	if m.linked != nil {
+		_ = m.linked.Close()
+		m.linked = nil
+	}
 }
 
 // writeLocked writes d whole; on a failure def (when named), else the whole date, is partial.
@@ -1427,6 +1459,7 @@ func (m *meterStore) stop() {
 func (m *meterStore) seal() {
 	m.mu.Lock()
 	m.sealed = true
+	m.unlinkLocked()
 	m.mu.Unlock()
 }
 

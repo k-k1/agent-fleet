@@ -395,6 +395,11 @@ func madeFrom(dir, before string) string {
 // The directories above hold entries that were there before. Their sync only covers what an earlier
 // run or another writer of usage/ may have left, so it is best-effort: a failure there refuses
 // nothing that was not refused before.
+//
+// Accepted limit (#6883): madeTop is held in memory only. A run that could not sync the parent of a
+// directory it made is followed by one that sees an existing directory, so a sync that keeps
+// failing there is then ignored. Remembering it would take a mark written before the directory is
+// made, somewhere that may not exist yet either, for a failure that has to outlast a restart.
 func syncParents(dir, madeTop string) error {
 	top := paths.AgentDataDir()
 	if madeTop != "" && len(madeTop) < len(top) {
