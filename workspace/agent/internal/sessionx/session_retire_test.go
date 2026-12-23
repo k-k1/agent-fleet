@@ -1034,9 +1034,9 @@ func TestStartDoesNotClaimSuccessWhenClearingTheMarkFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	// The start records the person's act before the launch and skips that write only when the meta
-	// already holds the current mark. Record it here so the clearing is the one write left to fail.
-	// The record is process-wide, so reset it: another test's "a" would stand in for this one.
+	// A person's start writes the act to the meta before the launch, unless the process-wide
+	// actMarks says this name already holds the current mark. Record it here, so the clearing is the
+	// one write left to fail; reset first, or another test's "a" would stand in for this one.
 	resetActMarks()
 	t.Cleanup(resetActMarks)
 	if err := recordPersonAct("a"); err != nil {
