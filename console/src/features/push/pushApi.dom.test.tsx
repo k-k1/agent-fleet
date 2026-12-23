@@ -32,7 +32,7 @@ describe("release token", () => {
     await releasePushEndpoint(sub);
     expect(bodyOf(spy, 0).releaseToken).toBeUndefined();
     spy.mockResolvedValueOnce(new Response(JSON.stringify({ id: "d", releaseToken: "tok1" }), { status: 201 }));
-    expect(await addPushDevice(sub)).toBe("d");
+    expect(await addPushDevice(sub)).toEqual({ id: "d", binding: { endpoint: sub.endpoint, token: "tok1" } });
     await releasePushEndpoint(sub);
     expect(bodyOf(spy, 2).releaseToken).toBe("tok1");
   });
@@ -44,9 +44,17 @@ describe("release token", () => {
       throw new Error("quota");
     });
     spy.mockResolvedValue(new Response(JSON.stringify({ id: "d", releaseToken: "tokB" }), { status: 201 }));
-    await addPushDevice({ ...sub, endpoint: "https://push.example/new" });
+    const added = await addPushDevice({ ...sub, endpoint: "https://push.example/new" });
+    expect(added.binding).toEqual({ endpoint: "https://push.example/new", token: "tokB" }); // the answer's, stored or not
     expect(snapshotReleaseBinding()).toBeNull();
     Storage.prototype.setItem = real;
+  });
+  it("bounds the add, so an answer cannot arrive long after the tabs stopped waiting for it", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const spy = reply(200, { id: "d" });
+    await addPushDevice(sub);
+    expect(timeout).toHaveBeenCalledWith(20_000);
+    expect((spy.mock.calls[0]![1] as RequestInit).signal).toBe(timeout.mock.results[0]!.value);
   });
   it("does not send a token issued for another subscription, and uses a binding taken earlier", async () => {
     const spy = reply(200, { id: "d", releaseToken: "tokA" });

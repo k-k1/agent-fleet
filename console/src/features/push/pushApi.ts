@@ -8,6 +8,9 @@ import { raw, rawJSON } from "../../core/api/client.ts";
 // prefix makes clearLocalState drop it at sign-out.
 // webPush.ts removes it by the same key when it forgets the device id.
 const RELEASE_TOKEN_KEY = "af-push-release-token";
+// webPush.ts holds a cross-tab lock over the add: an add that never answers must end well inside
+// the time the other tabs wait for that lock, or its late answer could overwrite a newer binding.
+const ADD_TIMEOUT_MS = 20_000;
 /** The token and the subscription (by endpoint) it was issued for. */
 export interface ReleaseBinding {
   endpoint: string;
@@ -75,8 +78,18 @@ export async function listPushDevices(): Promise<PushDevice[]> {
   return Array.isArray(j?.subscriptions) ? j.subscriptions : [];
 }
 
-export async function addPushDevice(sub: PushSubscriptionJSON): Promise<string> {
-  const r = await rawJSON("api/push/subscriptions", "POST", { endpoint: sub.endpoint, keys: sub.keys });
+/**
+ * Registers the subscription. `binding` is what this attempt's own answer bound (null when the CP
+ * sent no token), whether or not storage took it: a caller that takes the attempt back releases with
+ * it rather than with whatever is stored by then.
+ */
+export async function addPushDevice(sub: PushSubscriptionJSON): Promise<{ id: string; binding: ReleaseBinding | null }> {
+  const r = await raw("api/push/subscriptions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endpoint: sub.endpoint, keys: sub.keys }),
+    signal: AbortSignal.timeout(ADD_TIMEOUT_MS),
+  });
   if (!r.ok) {
     let msg = String(r.status);
     try {
@@ -87,8 +100,9 @@ export async function addPushDevice(sub: PushSubscriptionJSON): Promise<string> 
     throw new Error(msg);
   }
   const j = await r.json();
-  storeReleaseBinding(typeof j?.releaseToken === "string" && j.releaseToken ? { endpoint: String(sub.endpoint), token: j.releaseToken } : null);
-  return String(j?.id || "");
+  const binding = typeof j?.releaseToken === "string" && j.releaseToken ? { endpoint: String(sub.endpoint), token: j.releaseToken } : null;
+  storeReleaseBinding(binding);
+  return { id: String(j?.id || ""), binding };
 }
 
 export async function removePushDevice(id: string): Promise<void> {
