@@ -490,7 +490,8 @@ those variables in for one `exec`:
   which hands every byte on as it comes, bounded or not. It is deliberately not a `coproc`: bash 5.3
   can abort while it exits with a coprocess that is just ending (#6844). The startup probe cannot promise
   that the relay's own `tee` runs, so the relay's shell holds jira's pipe until `tee` hands it a first
-  byte; a `tee` that ends without one leaves `cat` to copy jira's stderr to the caller, with no hint
+  byte; a `tee` that ends without one leaves that shell to become `cat` and copy jira's stderr to the
+  caller, with no hint
   (#6875). A create on the description path reads the
   stderr it already holds. A run with a terminal, at its start or now, gets none. Only jira-cli
   1.7.0's `ExitIfError` form counts (an empty line, then Jira's error body or, without one, the
