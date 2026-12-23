@@ -189,6 +189,10 @@ func TestTeamsOAuthStartURL(t *testing.T) {
 	if _, q := f.teamsStart(t, f.alice); !strings.HasSuffix(q.Get("scope"), "/Files.ReadWrite.All") {
 		t.Errorf("scope with files = %q", q.Get("scope"))
 	}
+	putTeamsApp(t, f, teamsTestClient, scopeGroupTeamsMentions+","+scopeGroupTeamsChats)
+	if _, q := f.teamsStart(t, f.alice); strings.Count(q.Get("scope"), "/Chat.Read") != 1 || !strings.HasSuffix(q.Get("scope"), "/ChatMessage.Send") {
+		t.Errorf("scope with chats = %q", q.Get("scope"))
+	}
 }
 
 func TestTeamsOAuthCallback(t *testing.T) {

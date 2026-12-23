@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestRouteTableGolden -update-routes-golden .
 # ANY = registered without a method.
-# count: 538
+# count: 542
 GET /agents/kinds
 GET /agents/memory-consolidation
 GET /agents/memory-consolidation/proposal
@@ -248,6 +248,8 @@ PUT /connections/svn
 DELETE /connections/teams
 GET /connections/teams/account
 GET /connections/teams/channels
+GET /connections/teams/chat
+GET /connections/teams/chats
 POST /connections/teams/confirm
 GET /connections/teams/destination
 GET /connections/teams/mentions
@@ -257,6 +259,7 @@ POST /connections/teams/oauth/callback
 POST /connections/teams/oauth/start
 DELETE /connections/teams/pending
 POST /connections/teams/post
+POST /connections/teams/self
 GET /connections/teams/teams
 GET /connections/teams/thread
 GET /connections/teams/tools

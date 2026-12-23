@@ -145,6 +145,10 @@ const scopeGroupTeamsMentions = "teams_mentions"
 // without scopeGroupTeamsPost. Off by default.
 const scopeGroupTeamsFiles = "teams_files"
 
+// scopeGroupTeamsChats lets sessions read the member's chats and send to them (ADR 0154 decision 10).
+// Off by default.
+const scopeGroupTeamsChats = "teams_chats"
+
 // gitOAuthScopeGroupsFor is the closed set of optional scope groups per provider.
 //
 // A group is opt-in rather than always requested because Atlassian refuses an authorize
@@ -152,7 +156,7 @@ const scopeGroupTeamsFiles = "teams_files"
 // break connecting for every member of a tenant whose administrator has not added it yet.
 var gitOAuthScopeGroupsFor = map[string][]string{
 	gitOAuthJira:  {scopeGroupJiraSoftware, scopeGroupConfluence},
-	gitOAuthTeams: {scopeGroupTeamsPost, scopeGroupTeamsUnattended, scopeGroupTeamsFiles, scopeGroupTeamsMentions},
+	gitOAuthTeams: {scopeGroupTeamsPost, scopeGroupTeamsUnattended, scopeGroupTeamsFiles, scopeGroupTeamsMentions, scopeGroupTeamsChats},
 }
 
 // parseScopeGroups splits the stored column, dropping anything outside the provider's set.

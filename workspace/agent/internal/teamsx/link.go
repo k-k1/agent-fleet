@@ -18,7 +18,7 @@ type inputError string
 func (e inputError) Error() string { return string(e) }
 
 const (
-	errChatLink       = inputError("this is a link to a chat. Agent Fleet reads channel threads only, never direct messages or group chats")
+	errChatLink       = inputError("this is a link to a chat, not to a channel thread. Chats are read with read_chat, if that tool is offered")
 	errOtherDirectory = inputError("the link belongs to another Microsoft organization than the connected account")
 	errNotLink        = inputError("this is not a link to a channel message. In Teams, use \"Copy link\" on the message; it starts with https://teams.microsoft.com/l/message/")
 )

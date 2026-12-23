@@ -17,7 +17,7 @@ import (
 )
 
 // Reading channels and threads (ADR 0154 decision 2). The routes serve `mcp-run teams`; the
-// requests go only to channel paths, so no chat is ever asked for; search.go is the one exception.
+// requests go only to channel paths, so no chat is ever asked for; search.go and chat.go are the exceptions.
 
 const (
 	// readBudget bounds one tool call at Microsoft, below the 60 s some clients give a tool.
@@ -490,11 +490,13 @@ func handleRead(read func(context.Context, *graph, url.Values) (any, error)) htt
 	}
 }
 
-// The routes of the read tools: GET /connections/teams/{teams,channels,messages,thread,mentions}.
+// The routes of the read tools: GET /connections/teams/{teams,channels,messages,thread,mentions,chats,chat}.
 var (
 	HandleTeams    = handleRead(listTeams)
 	HandleChannels = handleRead(listChannels)
 	HandleMessages = handleRead(listMessages)
 	HandleThread   = handleRead(getThread)
 	HandleMentions = handleRead(searchMentions)
+	HandleChats    = handleRead(listChats)
+	HandleChat     = handleRead(readChat)
 )

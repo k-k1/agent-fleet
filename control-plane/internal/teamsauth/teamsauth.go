@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,13 +50,16 @@ const MentionsScope = "Chat.Read"
 // so it is asked for only where the tenant chose attachments, and only with posting.
 const FilesScope = "Files.ReadWrite.All"
 
+// ChatScopes read the member's chats and send to them.
+var ChatScopes = []string{MentionsScope, "ChatMessage.Send"}
+
 // ValidDirectoryID reports whether id is a directory's GUID in lower case.
 func ValidDirectoryID(id string) bool { return directoryIDRe.MatchString(id) }
 
 // App is a tenant's Entra app, secret unsealed.
 type App struct {
 	ClientID, Secret, DirectoryID string
-	Post, Mentions, Files         bool
+	Post, Mentions, Files, Chats  bool
 }
 
 func (a App) Endpoint(path string) string {
@@ -72,6 +76,13 @@ func (a App) Scopes() string {
 	}
 	if a.Post && a.Files {
 		names = append(names, FilesScope)
+	}
+	if a.Chats {
+		for _, n := range ChatScopes {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
 	}
 	out := "openid profile offline_access"
 	for _, n := range names {

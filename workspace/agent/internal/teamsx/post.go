@@ -301,6 +301,7 @@ type tenantApp struct {
 	Post        bool   `json:"post"`
 	Mentions    bool   `json:"mentions"`
 	Files       bool   `json:"files"`
+	Chats       bool   `json:"chats"`
 }
 
 func readApp(ctx context.Context) (app tenantApp, err error) {
@@ -410,20 +411,7 @@ type fileRef struct {
 // nobody knowing that a post may be there.
 func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, files []uploaded, id string, leaving func()) (postOut, sending, error) {
 	unsent := sending{state: postFailed}
-	var content struct {
-		Subject string `json:"subject,omitempty"`
-		Body    struct {
-			ContentType string `json:"contentType"`
-			Content     string `json:"content"`
-		} `json:"body"`
-		Attachments []fileRef `json:"attachments,omitempty"`
-	}
-	content.Subject, content.Body.ContentType, content.Body.Content = card.Subject, "html", postHTML(card.Text)
-	for _, f := range files {
-		content.Body.Content += `<attachment id="` + f.id + `"></attachment>`
-		content.Attachments = append(content.Attachments, fileRef{f.id, "reference", f.url, f.name})
-	}
-	body, err := json.Marshal(content)
+	body, err := messageBody(card, files)
 	if err != nil {
 		return postOut{}, unsent, err
 	}
@@ -505,6 +493,9 @@ type toolsOut struct {
 	Mentions bool `json:"mentions,omitempty"`
 	// Files: a post that waits for a card can carry files.
 	Files bool `json:"files,omitempty"`
+	// Chats: chats can be listed and read; Self: the member's own chat takes messages.
+	Chats bool `json:"chats,omitempty"`
+	Self  bool `json:"self,omitempty"`
 }
 
 // HandleTools — GET /connections/teams/tools: whether to offer the tools that post, and the search. A
@@ -518,6 +509,8 @@ func HandleTools(w http.ResponseWriter, r *http.Request) {
 		if app, err := readApp(ctx); err == nil && app.gave(*data.Teams) {
 			out.Post = app.Post && hasScope(data.Teams.Scope, postScope)
 			out.Files = out.Post && app.Files && hasScope(data.Teams.Scope, filesScope)
+			out.Chats = app.Chats && hasScope(data.Teams.Scope, chatReadScope)
+			out.Self = app.Chats && hasScope(data.Teams.Scope, chatSendScope)
 			out.Mentions = app.Mentions && hasScope(data.Teams.Scope, searchScope)
 		}
 	}

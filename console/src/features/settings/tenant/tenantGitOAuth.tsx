@@ -101,6 +101,10 @@ const SCOPE_GROUP_TEXT = {
     label: "tenant.git_oauth_scope_group_teams_mentions",
     hint: "tenant.git_oauth_scope_group_teams_mentions_hint",
   },
+  teams_chats: {
+    label: "tenant.git_oauth_scope_group_teams_chats",
+    hint: "tenant.git_oauth_scope_group_teams_chats_hint",
+  },
 } as const;
 type ScopeGroup = keyof typeof SCOPE_GROUP_TEXT;
 // Groups that are only a setting: the app needs no further scope for them.
