@@ -153,9 +153,13 @@ export function CredentialsTab() {
   // forbids or the member switched off, and the catalogue applies every member switch (llama.cpp's
   // own one too).
   const known = fresh && catalog.kinds !== null;
+  const piLoginAllowed = known && allowedRoutesOf(catalog.kinds?.get("pi")).has("chatgpt-subscription");
   const [piLogin, setPiLogin] = useState<{ identity: string; status: PiLoginStatus | null } | null>(null);
   useEffect(() => {
-    if (!known) return;
+    if (!piLoginAllowed) {
+      setPiLogin(null);
+      return;
+    }
     let active = true;
     void getPiLoginStatus().then((status) => {
       if (active) setPiLogin({ identity, status: status && !status.error ? status : null });
@@ -163,7 +167,7 @@ export function CredentialsTab() {
       if (active) setPiLogin({ identity, status: null });
     });
     return () => { active = false; };
-  }, [known, identity, answered]);
+  }, [piLoginAllowed, identity, answered]);
 
   // A deep link (the transcript's Re-authenticate button) names the card to land on; scrolling
   // waits until the cards are drawn.
@@ -203,8 +207,8 @@ export function CredentialsTab() {
   const bedrockShown = usableBy(CREDENTIAL_USE["amazon-bedrock"], kinds).length > 0;
   const profiles = useModelRouteProfiles(known && bedrockShown, identity);
 
-  const piStatus = piLogin?.identity === identity ? piLogin.status : null;
-  const previewCards: Record<string, ReactNode> = {
+  const piStatus = piLoginAllowed && piLogin?.identity === identity ? piLogin.status : null;
+  const loginCards: Record<string, ReactNode> = {
     pi: piStatus?.supported ? <PiChatGPTCard connected={piStatus.connected} reload={reloadAll} /> : null,
   };
 
@@ -229,8 +233,8 @@ export function CredentialsTab() {
           restartPending={!!(conns?.opencode as { restart_required?: boolean } | undefined)?.restart_required}
         />
       );
-    } else if (Object.hasOwn(previewCards, id)) {
-      node = previewCards[id];
+    } else if (Object.hasOwn(loginCards, id)) {
+      node = loginCards[id];
       if (!node) return null;
     } else if (id === "amazon-bedrock") {
       if (!bedrockShown || profiles === null) return null;

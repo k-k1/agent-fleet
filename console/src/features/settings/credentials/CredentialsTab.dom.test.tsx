@@ -99,12 +99,12 @@ describe("Model credentials page", () => {
     expect(host!.textContent).not.toContain(t("cred.group_meta"));
   });
 
-  it("completes an opted-in Pi sign-in with the browser redirect", async () => {
+  it("completes a Pi sign-in with the browser redirect", async () => {
     let connected = false;
     const signIn = "https://auth.openai.com/api/accounts/authorize?state=fixture-state";
     api.mockImplementation((path: string) => Promise.resolve({
       "api/connections": {},
-      "api/agents/kinds": catalogOf([]),
+      "api/agents/kinds": catalogOf([{ kind: "pi", routes: ["chatgpt-subscription"] }]),
       "api/connections/pi": { supported: true, connected },
       "api/connections/pi/start": { url: signIn, flow_id: "fixture-flow" },
     }[path] ?? {}));
@@ -134,6 +134,42 @@ describe("Model credentials page", () => {
     expect(apiJSON).toHaveBeenCalledWith("api/connections/pi/complete", "POST", { flow_id: "fixture-flow", code: redirect });
     expect(card.querySelector("input")).toBeNull();
     expect(card.textContent).toContain(t("conn.connected"));
+  });
+
+  it.each([
+    ["the tenant bans the sign-in route", catalogOf([{ kind: "pi", routes: ["gemini-api"] }], { restricted: true })],
+    ["the member turns Pi off", catalogOf([], { someOffByOwnSettings: true })],
+  ])("clears Pi sign-in status when %s", async (_reason, blocked) => {
+    vi.useFakeTimers();
+    try {
+      const allowed = catalogOf([{ kind: "pi", routes: ["chatgpt-subscription", "gemini-api"] }]);
+      kindsAnswer = allowed;
+      const status = vi.fn(() => ({ supported: true, connected: true }));
+      api.mockImplementation(async (path: string) => {
+        if (path === "api/agents/kinds") return kindsAnswer;
+        if (path === "api/connections/pi") return status();
+        return {};
+      });
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => root!.render(<CredentialsTab />));
+      expect(allCards()).toContain("pi");
+      expect(status).toHaveBeenCalledTimes(1);
+
+      kindsAnswer = blocked;
+      await act(async () => { await vi.advanceTimersByTimeAsync(CATALOG_REFRESH_MS); });
+      expect(allCards()).not.toContain("pi");
+      expect(status).toHaveBeenCalledTimes(1);
+
+      kindsAnswer = allowed;
+      status.mockReturnValue({ supported: false, connected: false });
+      await act(async () => { await vi.advanceTimersByTimeAsync(CATALOG_REFRESH_MS); });
+      expect(status).toHaveBeenCalledTimes(2);
+      expect(allCards()).not.toContain("pi");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never draws a card for the GitHub connection itself", async () => {

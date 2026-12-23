@@ -245,10 +245,10 @@ built for the route and connection. Cache by route and bound connection,
 and use that entry's last successful list during transient failures.
 [OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
-The ChatGPT preview requests the account catalog when the Console or MCP selects its route.
+The ChatGPT route requests the account catalog when the Console or MCP selects its route.
 It keeps the server's order after filtering to visible models supported by the pinned Pi.
 The answer carries the connection binding to use at launch. A request can also name an existing
-ChatGPT binding to check. The static API previews accept a route scope only. The Agent reuses the last catalog
+ChatGPT binding to check. The static API catalogs accept a route scope only. The Agent reuses the last catalog
 for that registration for up to five minutes during a transient read failure. AF checks the
 active registration and policy after Pi acquires the credential lock and before it starts the
 OAuth exchange. An admitted refresh may finish saving its credential after a catalog caller
