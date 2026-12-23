@@ -317,6 +317,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "rp.delivery_other_tab": "Another tab is handling this draft. Try again when it finishes.",
   "rp.delivery_storage_unavailable": "Could not check or update this draft in browser storage. Try again.",
   "rp.delivery_text_backup": "A copy of the original message was saved as a text memo.",
+  "rp.delivery_scope_mismatch": "The Console and the workspace it talks to disagree about the current tenant. The draft is kept; reload the page and try again.",
   "rp.delivery_storage_failed": "The latest draft could not be saved for reload. It is still available in this tab.",
   "rp.delivery_identity_pending": "Wait for the Console to load your account before starting a session with attachments.",
   "rp.delivery_discard": "Discard draft",

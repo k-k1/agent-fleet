@@ -6,7 +6,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { clearAttachDraftSnapshot, readAttachDraftSnapshots, resetAttachDraftDB, settleAttachDraft, writeAttachDraftSnapshot } from "../../lib/attachDraft.ts";
+import { clearAttachDraftSnapshot, readAttachDraftSnapshots, resetAttachDraftDB, setAttachDraftDelivery, settleAttachDraft, writeAttachDraftSnapshot } from "../../lib/attachDraft.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { launchDraftOwner, useHeldLaunchDrafts } from "./launchDeliveryDraft.ts";
 
@@ -22,6 +22,7 @@ const openSessionChat = vi.fn();
 vi.mock("../sessions/open.ts", () => ({ openSessionChat: (...args: unknown[]) => openSessionChat(...args), openSessionTerminal: vi.fn() }));
 
 const { useStartWork } = await import("./useStartWork.ts");
+const { setTenant } = await import("../../core/api/client.ts");
 const { LaunchDeliveryRecovery } = await import("./LaunchDeliveryRetry.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
@@ -95,6 +96,7 @@ beforeEach(async () => {
   localStorage.clear();
   globalThis.indexedDB = new IDBFactory();
   resetAttachDraftDB();
+  setTenant(owner.tenant);
   useTenantStore.setState(owner);
   useHeldLaunchDrafts.setState({ drafts: {}, operations: {} });
   takeLaunchSeed("s1");
@@ -115,13 +117,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const launch = async (images: File[]) => {
+const launch = async (images: File[], driver = "") => {
   let r!: Awaited<ReturnType<NonNullable<typeof start>>>;
   await act(async () => {
     r = await start!(
       { dir: "/repos/x", repo: "x" },
       {
-        kind: "claude", driver: "", model: "", effort: "", startMode: "normal",
+        kind: "claude", driver, model: "", effort: "", startMode: "normal",
         prompt: "look at these", title: "", images, subdir: "", base: "", newBranch: "", worktree: false,
       },
     );
@@ -608,7 +610,7 @@ describe("partial draft delivery", () => {
     pasteImage.mockResolvedValue({ status: 413 });
     await launch([file("b.png")]);
     expect(reviewButton()).not.toBeNull();
-    expect(stash).toHaveBeenCalledExactlyOnceWith("x", "look at these", []);
+    expect(stash).toHaveBeenCalledExactlyOnceWith("x", "look at these", [], "first");
     expect(toasts()).toContain(t("rp.delivery_storage_failed"));
   });
 
@@ -693,7 +695,7 @@ describe("partial draft delivery", () => {
     apiJSON.mockImplementation((p: string) => created(p, { error: { code: "busy" } }));
     pasteImage.mockResolvedValue({ status: 200, path: "/p/big.png" });
     const r = await launch([file("big.png")]);
-    expect(stash).toHaveBeenNthCalledWith(2, "x", "look at these", []);
+    expect(stash).toHaveBeenNthCalledWith(2, "x", "look at these", [], "first");
     expect(r.incomplete?.saved).toBe(true);
     expect(toasts()).toContain(t("rp.draft_saved_text"));
     expect(toasts()).not.toContain(t("rp.draft_saved"));
@@ -704,5 +706,203 @@ describe("partial draft delivery", () => {
     pasteImage.mockResolvedValue({ status: 200, path: "/p/a.png" });
     const r = await launch([file("a.png")]);
     expect(r.incomplete?.prompt).toBe(true);
+  });
+});
+
+// A tenant switch whose storage write fails moves only the API client, which stamps every request:
+// the store, and so the screen and the held draft's owner, stay where they were.
+describe("after a switch that moved only the request side", () => {
+  const prefix = () => launchDraftOwner(useTenantStore.getState()).prefix;
+  const storedFiles = async () => {
+    await settleAttachDraft(prefix() + "s1");
+    const [stored] = await readAttachDraftSnapshots(prefix());
+    return stored?.items.map(({ name, path }) => [name, path]);
+  };
+  const statusText = () => recoveryDialog()?.textContent ?? "";
+  const openRetry = async () => {
+    apiJSON.mockImplementation((p: string) => created(p));
+    pasteImage.mockResolvedValue({ status: 413 });
+    await launch([file("b.png"), file("c.png")]);
+    pasteImage.mockReset();
+    apiJSON.mockClear();
+    await act(async () => reviewButton()!.click());
+    return recoveryDialog()!;
+  };
+
+  it("sends nothing on a retry and keeps the draft", async () => {
+    const dialog = await openRetry();
+    setTenant("second");
+    await submitRetry(dialog);
+    expect(pasteImage).not.toHaveBeenCalled();
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(statusText()).toContain(t("rp.delivery_scope_mismatch"));
+    // Editing sends nothing, so it still works and is kept.
+    await editPrompt("edited meanwhile");
+    expect(recoveryDialog()!.querySelector("textarea")?.value).toBe("edited meanwhile");
+    expect(await storedFiles()).toEqual([["b.png", ""], ["c.png", ""]]);
+
+    setTenant("first");
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/x.png" });
+    await submitRetry(dialog);
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+    expect(recoveryDialog()).toBeNull();
+  });
+
+  it("sends no further upload or prompt once it moves during a retry", async () => {
+    const dialog = await openRetry();
+    pasteImage.mockImplementationOnce(async () => {
+      setTenant("second");
+      return { status: 200, path: "/p/b.png" };
+    });
+    await submitRetry(dialog);
+    expect(pasteImage).toHaveBeenCalledTimes(1);
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(statusText()).toContain(t("rp.delivery_scope_mismatch"));
+    expect(await storedFiles()).toEqual([["b.png", "/p/b.png"], ["c.png", ""]]);
+  });
+
+  it("sends no prompt when it moves during the last upload", async () => {
+    const dialog = await openRetry();
+    pasteImage.mockResolvedValueOnce({ status: 200, path: "/p/b.png" }).mockImplementationOnce(async () => {
+      setTenant("second");
+      return { status: 200, path: "/p/c.png" };
+    });
+    await submitRetry(dialog);
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(statusText()).toContain(t("rp.delivery_scope_mismatch"));
+    expect(await storedFiles()).toEqual([["b.png", "/p/b.png"], ["c.png", "/p/c.png"]]);
+  });
+
+  it("still says why the session refused a prompt that was already out", async () => {
+    const dialog = await openRetry();
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/x.png" });
+    apiJSON.mockImplementation(async () => {
+      setTenant("second");
+      return { error: { code: "busy", message: "no", status: 409 } };
+    });
+    await submitRetry(dialog);
+    expect(toasts().join()).toContain(t("rp.first_prompt_failed", { err: "no" }));
+    expect(statusText()).not.toContain(t("rp.delivery_scope_mismatch"));
+  });
+
+  it("adds nothing about the request side to a draft another tab is already sending", async () => {
+    const dialog = await openRetry();
+    const data = { session: "s1", kind: "claude", repo: "x", prompt: "look at these" };
+    await setAttachDraftDelivery(draftKey(), { data, files: useHeldLaunchDrafts.getState().drafts[draftKey()].files });
+    setTenant("second");
+    await submitRetry(dialog);
+    expect(statusText()).toContain(t("rp.delivery_unknown", { session: "s1" }));
+    expect(statusText()).not.toContain(t("rp.delivery_scope_mismatch"));
+  });
+
+  it("does not open the session of an unconfirmed send", async () => {
+    const dialog = await openRetry();
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/x.png" });
+    apiJSON.mockResolvedValue({ error: { code: "http_502" } });
+    await submitRetry(dialog);
+    openSessionChat.mockClear();
+    setTenant("second");
+    await act(async () => dialogButton(t("rp.delivery_open_session"))!.click());
+    expect(openSessionChat).not.toHaveBeenCalled();
+    expect(statusText()).toContain(t("rp.delivery_scope_mismatch"));
+  });
+
+  it("uploads nothing when it moves while the create is out, and holds the draft", async () => {
+    apiJSON.mockImplementation(async (p: string) => {
+      if (p === "api/sessions") setTenant("second");
+      return created(p);
+    });
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/a.png" });
+    const r = await launch([file("a.png")]);
+    expect(pasteImage).not.toHaveBeenCalled();
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+    expect(r.incomplete).toEqual({ files: ["a.png"], prompt: true, saved: false, held: true });
+    expect(openSessionChat).not.toHaveBeenCalled();
+    expect(stash).not.toHaveBeenCalled();
+  });
+
+  it("launches nothing with attachments when the two already disagree", async () => {
+    setTenant("second");
+    const r = await launch([file("a.png")]);
+    expect(r).toEqual({ ok: false });
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(toasts()).toContain(t("handoff.scope_mismatch"));
+  });
+
+  it("sends no second create when the request side moved during the managed driver's refusal", async () => {
+    apiJSON.mockImplementation(async () => {
+      setTenant("second");
+      return { error: { code: "driver_unsupported", message: "no managed" } };
+    });
+    const r = await launch([file("a.png")], "managed");
+    expect(r).toEqual({ ok: false });
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+    expect(pasteImage).not.toHaveBeenCalled();
+    expect(toasts()).toContain(t("handoff.scope_mismatch"));
+    expect(toasts()).not.toContain(t("rp.managed_unsupported"));
+  });
+
+  it("holds the draft when it moves while a refused prompt is out", async () => {
+    apiJSON.mockImplementation(async (p: string) => {
+      if (p === "api/sessions") return { name: "s1" };
+      setTenant("second");
+      return { error: { code: "busy" } };
+    });
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/a.png" });
+    const r = await launch([file("a.png")]);
+    expect(r.incomplete).toEqual({ files: [], prompt: true, saved: false, held: true });
+    expect(stash).not.toHaveBeenCalled();
+    expect(await storedFiles()).toEqual([["a.png", "/p/a.png"]]);
+  });
+
+  const refusePrompt = () => {
+    apiJSON.mockImplementation((p: string) => created(p, { error: { code: "busy" } }));
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/a.png" });
+  };
+
+  it.each([
+    ["the whole draft", [{ ok: false, reason: "failed" }, { ok: false, reason: "failed" }]],
+    ["its files", [{ ok: false, reason: "too_large" }, { ok: true }]],
+  ])("holds the draft, silently, when the memo queue could not take %s", async (_name, answers) => {
+    refusePrompt();
+    stash.mockReset();
+    stash.mockImplementationOnce(async () => {
+      setTenant("second");
+      return answers[0];
+    }).mockResolvedValueOnce(answers[1]);
+    const r = await launch([file("a.png")]);
+    // Both saves go to the tenant the session was created in, not the one selected now.
+    expect(stash.mock.calls.map((call) => call[3])).toEqual(["first", "first"]);
+    expect(r.incomplete).toEqual({ files: [], prompt: true, saved: false, held: true });
+    expect(await storedFiles()).toEqual([["a.png", "/p/a.png"]]);
+    for (const key of ["rp.draft_kept", "rp.draft_saved_text", "rp.draft_saved"] as const) {
+      expect(toasts()).not.toContain(t(key));
+    }
+  });
+
+  it("says nothing on the new screen about a draft the memo queue took whole", async () => {
+    refusePrompt();
+    stash.mockImplementation(async () => {
+      setTenant("second");
+      return { ok: true };
+    });
+    const r = await launch([file("a.png")]);
+    expect(r.incomplete).toEqual({ files: [], prompt: true, saved: true });
+    expect(toasts()).not.toContain(t("rp.draft_saved"));
+    expect(reviewButton()).toBeNull();
+  });
+
+  it("keeps the text backup in the launch's tenant when the held draft cannot be stored", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    resetAttachDraftDB();
+    apiJSON.mockImplementation((p: string) => created(p));
+    pasteImage.mockResolvedValue({ status: 413 });
+    stash.mockImplementation(async () => {
+      setTenant("second");
+      return { ok: true };
+    });
+    await launch([file("b.png")]);
+    expect(stash).toHaveBeenCalledExactlyOnceWith("x", "look at these", [], "first");
+    expect(toasts()).not.toContain(t("rp.delivery_text_backup"));
   });
 });
