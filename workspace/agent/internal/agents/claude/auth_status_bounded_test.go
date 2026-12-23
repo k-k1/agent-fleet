@@ -111,8 +111,11 @@ func TestStatusDoesNotLaunchASecondProbeWhileOneIsOut(t *testing.T) {
 
 func TestStatusLetsARealSignedOutAnswerReplaceAStaleOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var out atomic.Bool
-		install(t, func(*statusProbe) map[string]any {
+		var out, slow atomic.Bool
+		install(t, func(p *statusProbe) map[string]any {
+			if slow.Load() {
+				p.park()
+			}
 			if out.Load() {
 				return map[string]any{"connected": false}
 			}
@@ -126,7 +129,14 @@ func TestStatusLetsARealSignedOutAnswerReplaceAStaleOne(t *testing.T) {
 		// "connected" card once the probe has actually reported otherwise.
 		out.Store(true)
 		if c, _ := Status()["connected"].(bool); c {
-			t.Fatal("after sign-out: connected = true; a completed probe must replace the last answer")
+			t.Fatal("after sign-out: connected = true, want the completed probe's answer")
+		}
+
+		// The return above is the probe's own result whether or not it was stored. Only a poll
+		// that overruns reads the stored answer back.
+		slow.Store(true)
+		if c, ok := Status()["connected"].(bool); !ok || c {
+			t.Fatalf("overrun after sign-out: connected = %v (present %v); a completed probe must replace the stored answer", c, ok)
 		}
 	})
 }
