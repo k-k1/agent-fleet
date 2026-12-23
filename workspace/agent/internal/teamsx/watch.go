@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,21 +38,25 @@ const (
 	// gapPages and gapThreads bound the pages of threads and the long threads read after a gap.
 	gapPages   = 6
 	gapThreads = 5
-	// keptMentions bounds the mentions kept, told and untold.
+	// keptMentions bounds the mentions kept, told and untold, and keptIDs the ids of older ones.
 	keptMentions = 200
+	keptIDs      = 1000
 )
 
 const errChannelRef = inputError("ref must be the link of a channel or of a message in it, or <team id>/<channel id> from list_teams and list_channels")
 
-// mention is one message that names the member.
+// mention is one message that names the member, or with Missed the place in the list of messages that
+// could not be read.
 type mention struct {
-	N     int       `json:"n"`
-	ID    string    `json:"id"`
-	Root  string    `json:"root"`
-	From  string    `json:"from,omitempty"`
-	Sent  time.Time `json:"sent"`
-	Found time.Time `json:"found"`
-	Link  string    `json:"link,omitempty"`
+	N    int    `json:"n"`
+	ID   string `json:"id"`
+	Root string `json:"root"`
+	From string `json:"from,omitempty"`
+	// Sent is when it was written or, if that is later, edited: an edit can add the mention.
+	Sent   time.Time `json:"sent"`
+	Found  time.Time `json:"found"`
+	Link   string    `json:"link,omitempty"`
+	Missed bool      `json:"missed,omitempty"`
 }
 
 // mentionCursor is what the engine keeps for a channel.
@@ -66,8 +71,11 @@ type mentionCursor struct {
 	// Out is the last mention whose waiting time is over.
 	Out      int       `json:"out,omitempty"`
 	Mentions []mention `json:"mentions,omitempty"`
-	// Missed is the first mention found after messages that could not be read, 0 for none.
-	Missed int `json:"missed,omitempty"`
+	// Dropped is the last mention there was no room to keep, of the time DroppedAt. IDs are the
+	// messages of those, so that an edit does not make one news again.
+	Dropped   int       `json:"dropped,omitempty"`
+	DroppedAt time.Time `json:"dropped_at"`
+	IDs       []string  `json:"ids,omitempty"`
 }
 
 // watchedChannel is what this process knows of a channel's registration.
@@ -281,11 +289,11 @@ func (w *MentionWatch) read(ctx context.Context, ref messageRef, cur *mentionCur
 		return errors.New(describe(err).msg)
 	}
 	sort.SliceStable(found, func(i, j int) bool { return sentAt(found[i]).Before(sentAt(found[j])) })
-	if !whole && cur.Missed <= cur.Out {
-		cur.Missed = cur.N + 1
-	}
 	for _, m := range found {
 		cur.take(m, g.grant.ObjectID, now)
+	}
+	if !whole && !slices.ContainsFunc(cur.Mentions, func(m mention) bool { return m.Missed && m.N > cur.Out }) {
+		cur.add(mention{Missed: true, Sent: now, Found: now})
 	}
 	return nil
 }
@@ -293,27 +301,44 @@ func (w *MentionWatch) read(ctx context.Context, ref messageRef, cur *mentionCur
 // take adds m when it mentions the member me and was not taken before.
 func (cur *mentionCursor) take(m graphMessage, me string, now time.Time) {
 	sent := sentAt(m)
+	if edited, err := time.Parse(time.RFC3339, m.Edited); err == nil && edited.After(sent) {
+		sent = edited
+	}
 	if sent.After(cur.Last) && !sent.After(now) {
 		cur.Last = sent
 	}
-	// A message from before the watch that changes now had its mention, if any, before it too.
+	// A reaction changes a message too, but is no edit: it does not bring up what is older than the watch.
 	if sent.Before(cur.Start) || m.Deleted != "" || m.out().Event ||
 		m.From == nil || m.From.User == nil || strings.EqualFold(m.From.User.ID, me) || !m.mentions(me) {
 		return
 	}
-	for _, k := range cur.Mentions {
-		if k.ID == m.ID {
-			return
-		}
+	if slices.Contains(cur.IDs, m.ID) || slices.ContainsFunc(cur.Mentions, func(k mention) bool { return k.ID == m.ID }) {
+		return
 	}
 	root := m.ReplyToID
 	if root == "" {
 		root = m.ID
 	}
+	cur.add(mention{ID: m.ID, Root: root, From: clip(m.From.User.DisplayName, 100), Sent: sent, Found: now, Link: m.WebURL})
+}
+
+func (cur *mentionCursor) add(m mention) {
 	cur.N++
-	cur.Mentions = append(cur.Mentions, mention{N: cur.N, ID: m.ID, Root: root, From: clip(m.From.User.DisplayName, 100), Sent: sent, Found: now, Link: m.WebURL})
-	if n := len(cur.Mentions) - keptMentions; n > 0 {
-		cur.Mentions = cur.Mentions[n:]
+	m.N = cur.N
+	cur.Mentions = append(cur.Mentions, m)
+	for len(cur.Mentions) > keptMentions {
+		old := cur.Mentions[0]
+		cur.Mentions = cur.Mentions[1:]
+		cur.Dropped = old.N
+		if old.Sent.After(cur.DroppedAt) {
+			cur.DroppedAt = old.Sent
+		}
+		if old.ID != "" {
+			cur.IDs = append(cur.IDs, old.ID)
+		}
+	}
+	if n := len(cur.IDs) - keptIDs; n > 0 {
+		cur.IDs = cur.IDs[n:]
 	}
 }
 
@@ -428,8 +453,8 @@ func readGap(ctx context.Context, g *graph, ref messageRef, since time.Time) (ou
 	return out, false, nil
 }
 
-// Narrow tells sub the mentions sent since it was made that it has not heard of, by thread. What
-// one notice has no room for is left for the next: the version is the last mention told.
+// Narrow tells sub the mentions since it was made that it has not heard of, by thread. What one
+// notice has no room for is left for the next: the version is the last entry told.
 func (w *MentionWatch) Narrow(ev watch.Event, cursor json.RawMessage, sub watch.Subscription, told string) (watch.Event, bool) {
 	var cur mentionCursor
 	if json.Unmarshal(cursor, &cur) != nil {
@@ -448,7 +473,7 @@ func (w *MentionWatch) Narrow(ev watch.Event, cursor json.RawMessage, sub watch.
 	n, threads := len(news), 0
 	for ; ; n-- {
 		ev.Data, threads = byThread(news[:n])
-		if n == 1 || watch.Shown(ev.Data) == n {
+		if n == 1 || watch.Shown(ev.Data) == len(ev.Data) {
 			break
 		}
 	}
@@ -457,11 +482,19 @@ func (w *MentionWatch) Narrow(ev watch.Event, cursor json.RawMessage, sub watch.
 		upTo = news[n-1].N
 	}
 	ev.Version = strconv.Itoa(upTo)
-	ev.Summary = fmt.Sprintf("The member was mentioned %s in %s. Read each thread with get_thread. When you reply, answer all mentions of one thread in one reply.",
-		count(n, "time"), count(threads, "thread"))
-	if cur.Missed > last && cur.Missed <= upTo {
-		ev.Summary += " Some messages could not be read, so a mention may be missing."
+	var say []string
+	if len(ev.Data) > 0 {
+		say = append(say, fmt.Sprintf("The member was mentioned %s in %s. Read each thread with get_thread. When you reply, answer all mentions of one thread in one reply.",
+			count(len(ev.Data), "time"), count(threads, "thread")))
 	}
+	missed := cur.Dropped > last && !cur.DroppedAt.Before(sub.Created)
+	for _, m := range news[:n] {
+		missed = missed || m.Missed
+	}
+	if missed {
+		say = append(say, "Some messages could not be read, so a mention may be missing.")
+	}
+	ev.Summary = strings.Join(say, " ")
 	return ev, true
 }
 
@@ -470,6 +503,9 @@ func byThread(ms []mention) (out []watch.DataItem, threads int) {
 	var order []string
 	in := map[string][]mention{}
 	for _, m := range ms {
+		if m.Missed {
+			continue
+		}
 		if in[m.Root] == nil {
 			order = append(order, m.Root)
 		}

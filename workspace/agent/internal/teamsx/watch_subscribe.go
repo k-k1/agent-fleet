@@ -37,6 +37,8 @@ const (
 	renewBefore  = 30 * time.Minute
 	refusedWait  = 5 * time.Minute
 	maxNews      = 1000
+	// maxSubscriptions bounds the member's subscriptions looked through for ours.
+	maxSubscriptions = 500
 )
 
 type subscriptionState struct {
@@ -252,7 +254,12 @@ func (w *MentionWatch) Sync(ctx context.Context, subjects []watch.SubjectID) {
 		}
 	}
 	w.mu.Unlock()
+	// The one tried longest ago first, so that some that hang do not keep the others from their turn.
+	sort.SliceStable(mine, func(i, j int) bool { return mine[i].tryNext.Before(mine[j].tryNext) })
 	for _, c := range mine {
+		if ctx.Err() != nil {
+			return
+		}
 		w.keep(ctx, c)
 	}
 }
@@ -296,7 +303,8 @@ func (w *MentionWatch) register(ctx context.Context, refs []messageRef) error {
 		} else {
 			if c.secret != a.ClientState || c.subscription != a.Subscription {
 				// Another term as the maker, or a subscription this process does not know the end of.
-				c.expires = time.Time{}
+				// Taken to be due now, and to be looked for at Microsoft if renewing gets nowhere.
+				c.expires = w.Now().Add(renewBefore)
 			}
 			c.maker, c.address, c.secret, c.subscription = true, a.URL, a.ClientState, a.Subscription
 		}
@@ -331,6 +339,8 @@ type graphSubscription struct {
 }
 
 // keep makes or renews the subscription of a channel this Agent is the maker of, when it is time.
+// The lease is extended only right before Microsoft is asked for a longer time, and not over and over
+// for a subscription that is not there: a maker that gets nowhere loses the channel to another.
 func (w *MentionWatch) keep(ctx context.Context, c *watchedChannel) {
 	now := w.Now()
 	w.mu.Lock()
@@ -356,37 +366,68 @@ func (w *MentionWatch) keep(ctx context.Context, c *watchedChannel) {
 		return
 	}
 	until := now.Add(subscribeFor)
-	lease := "/internal/watch-teams/" + url.PathEscape(c.id) + "/subscription"
-	var held struct{}
-	if err := callWatch(ctx, http.MethodPut, lease, leaseIn{ExpiresAt: until.Add(leaseMargin).Unix()}, &held); err != nil {
-		done(registerRetry, watchErrText(err), func() { w.again = true })
-		return
-	}
 	expires := until.UTC().Format("2006-01-02T15:04:05.000Z")
-	if s.subscription != "" {
+	lease := "/internal/watch-teams/" + url.PathEscape(c.id) + "/subscription"
+	extend := func(subscription string) bool {
+		var held struct{}
+		err := callWatch(ctx, http.MethodPut, lease, leaseIn{subscription, until.Add(leaseMargin).Unix()}, &held)
+		if err != nil {
+			done(registerRetry, watchErrText(err), func() { w.again = true })
+		}
+		return err == nil
+	}
+	leave := func() {
+		var held struct{}
+		if err := callWatch(ctx, http.MethodDelete, lease, struct{}{}, &held); err != nil {
+			log.Printf("teams: could not leave a channel to another member: %v", err)
+		}
+	}
+	if s.subscription != "" && now.Before(s.expires) {
+		if !extend("") {
+			return
+		}
 		status, err := g.change(ctx, http.MethodPatch, "/subscriptions/"+url.PathEscape(s.subscription), subscriptionIn{Expires: expires}, nil)
-		if err == nil {
+		switch {
+		case err == nil:
 			done(0, nil, func() { c.expires, c.renew = until, false })
-			return
-		}
-		if status != http.StatusNotFound {
-			log.Printf("teams: could not renew a channel's subscription: %v", err)
-			done(registerRetry, subscribeErr(err), nil)
-			return
-		}
-	}
-	// One that was made and whose answer was lost would refuse the next, so ours are ended first.
-	var mine page[graphSubscription]
-	if err := g.get(ctx, "/subscriptions", &mine); err != nil {
-		log.Printf("teams: could not list the subscriptions: %v", err)
-	}
-	for _, old := range mine.Value {
-		if old.Notification == s.address {
-			if status, err := g.change(ctx, http.MethodDelete, "/subscriptions/"+url.PathEscape(old.ID), nil, nil); err != nil && status != http.StatusNotFound {
-				done(registerRetry, subscribeErr(err), nil)
+		case status == http.StatusNotFound:
+			done(0, subscribeErr(err), func() { c.subscription = "" }) // the next round makes a new one
+		case saysNo(status):
+			log.Printf("teams: Microsoft refused to renew a channel's subscription: %v", err)
+			if st, derr := g.change(ctx, http.MethodDelete, "/subscriptions/"+url.PathEscape(s.subscription), nil, nil); derr == nil || st == http.StatusNotFound {
+				leave()
+				done(refusedWait, subscribeErr(err), func() { c.subscription = "" })
 				return
 			}
+			// It may live on until it expires, so the lease just extended has to run out.
+			done(subscribeFor+leaseMargin, subscribeErr(err), nil)
+		default:
+			log.Printf("teams: could not renew a channel's subscription: %v", err)
+			done(registerRetry, subscribeErr(err), nil)
 		}
+		return
+	}
+	// One that was made and whose answer was lost would refuse the next, and no other member could
+	// end it. So ours are ended first, and nothing is made until it is sure that there are none.
+	mine, more, err := collect[graphSubscription](ctx, g, "/subscriptions", maxSubscriptions)
+	if err == nil && more {
+		err = errors.New("Microsoft Graph: too many subscriptions")
+	}
+	for _, old := range mine {
+		if err == nil && old.Notification == s.address {
+			var status int
+			if status, err = g.change(ctx, http.MethodDelete, "/subscriptions/"+url.PathEscape(old.ID), nil, nil); status == http.StatusNotFound {
+				err = nil
+			}
+		}
+	}
+	if err != nil {
+		log.Printf("teams: could not look for earlier subscriptions: %v", err)
+		done(registerRetry, subscribeErr(err), nil)
+		return
+	}
+	if !extend("") {
+		return
 	}
 	var made graphSubscription
 	status, err := g.change(ctx, http.MethodPost, "/subscriptions", subscriptionIn{ChangeType: "created,updated", Notification: s.address,
@@ -396,25 +437,29 @@ func (w *MentionWatch) keep(ctx context.Context, c *watchedChannel) {
 	}
 	if err != nil {
 		log.Printf("teams: could not subscribe to a channel: %v", err)
-		switch status {
-		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		wait := registerRetry
+		if saysNo(status) {
 			// Microsoft has none of ours, so another member may try at once.
-			if lerr := callWatch(ctx, http.MethodDelete, lease, struct{}{}, &held); lerr != nil {
-				log.Printf("teams: could not leave a channel to another member: %v", lerr)
-			}
-			done(refusedWait, subscribeErr(err), func() { c.subscription = "" })
-		default:
-			done(registerRetry, subscribeErr(err), func() { c.subscription = "" })
+			leave()
+			wait = refusedWait
 		}
+		done(wait, subscribeErr(err), func() { c.subscription = "" })
 		return
 	}
-	if err := callWatch(ctx, http.MethodPut, lease, leaseIn{made.ID, until.Add(leaseMargin).Unix()}, &held); err != nil {
+	if !extend(made.ID) {
 		// Unrecorded, it would look as if nobody reports on the channel. The next try ends it.
-		done(registerRetry, watchErrText(err), func() { c.subscription = "" })
+		w.mu.Lock()
+		c.subscription = ""
+		w.mu.Unlock()
 		return
 	}
 	// Registering again tells of the time before the subscription was there.
 	done(0, nil, func() { c.subscription, c.expires, c.renew, c.live, w.again = made.ID, until, false, true, true })
+}
+
+// saysNo is true for an answer that says no, and not only for now.
+func saysNo(status int) bool {
+	return status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout
 }
 
 func subscribeErr(err error) error {

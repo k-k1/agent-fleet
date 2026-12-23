@@ -364,7 +364,7 @@ func TestWatchEndsItsSubscription(t *testing.T) {
 }
 
 func TestWatchGivesUpTheLeaseOnlyWhenRefused(t *testing.T) {
-	for status, left := range map[int]bool{http.StatusForbidden: true, http.StatusConflict: false, http.StatusBadGateway: false} {
+	for status, left := range map[int]bool{http.StatusForbidden: true, http.StatusConflict: true, http.StatusBadGateway: false} {
 		f := newWatchFixture(t)
 		f.status = status
 		if _, err := f.w.Resolve(context.Background(), testTeam+"/"+testChannel, ""); err != nil {
@@ -416,5 +416,113 @@ func TestChannelNewsRefusesOtherIDs(t *testing.T) {
 	f := newWatchFixture(t)
 	if code := f.news(0, 1, "", "../x"); code != http.StatusBadRequest {
 		t.Errorf("answered %d", code)
+	}
+}
+
+func TestWatchDoesNotLeaveWhileASubscriptionMayBeThere(t *testing.T) {
+	f := newWatchFixture(t)
+	subs := f.routes["/v1.0/subscriptions"]
+	f.routes["/v1.0/subscriptions"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		subs(w, r)
+	}
+	f.sub.Subject = mentionSubject(messageRef{Team: testTeam, Channel: testChannel})
+	f.sync()
+	if len(f.made) != 0 || len(f.leases) != 0 || slices.Contains(f.calls, "DELETE /internal/watch-teams/c1/subscription") {
+		t.Errorf("made %v, leases %v, calls %v", f.made, f.leases, f.calls)
+	}
+}
+
+func TestWatchRenewalThatFails(t *testing.T) {
+	for _, c := range []struct {
+		patch, end   int
+		left, leases int
+	}{{http.StatusNotFound, 0, 0, 3}, {http.StatusForbidden, http.StatusNoContent, 1, 1}, {http.StatusForbidden, http.StatusForbidden, 0, 1}, {http.StatusBadGateway, 0, 0, 2}} {
+		f := newWatchFixture(t)
+		f.start()
+		f.routes["/v1.0/subscriptions/s1"] = func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(map[string]int{http.MethodPatch: c.patch, http.MethodDelete: c.end}[r.Method])
+		}
+		f.now = f.now.Add(40 * time.Minute)
+		f.leases, f.calls = nil, nil
+		f.sync()
+		f.now = f.now.Add(2 * time.Minute)
+		f.sync()
+		left := 0
+		for _, call := range f.calls {
+			if strings.HasPrefix(call, "DELETE") {
+				left++
+			}
+		}
+		if left != c.left || len(f.leases) != c.leases {
+			t.Errorf("%+v: left %d times, leases %+v", c, left, f.leases)
+		}
+	}
+}
+
+func TestWatchTakesAMentionAddedByAnEdit(t *testing.T) {
+	f := newWatchFixture(t)
+	f.start()
+	old := by(msg("50", -600, "", "a"), "bob", "o")
+	f.json(testMessages+"/50", old)
+	f.now = f.now.Add(2 * time.Minute)
+	f.news(1, 2, "", "50") // a reaction
+	f.poll()
+	f.now = f.now.Add(time.Minute)
+	if _, ok := f.poll(); ok {
+		t.Fatal("an old mention was told")
+	}
+	old["lastEditedDateTime"] = f.now.Format(time.RFC3339)
+	f.news(2, 3, "", "50")
+	f.poll()
+	f.now = f.now.Add(time.Minute)
+	if ev, ok := f.poll(); !ok || len(ev.Data) != 1 {
+		t.Fatalf("event %+v", ev)
+	}
+}
+
+func TestWatchTellsOfAGapWithoutAMention(t *testing.T) {
+	f := newWatchFixture(t)
+	f.start()
+	f.now = f.now.Add(2 * time.Minute)
+	f.news(1, 2, "", "999")
+	f.poll()
+	f.now = f.now.Add(time.Minute)
+	ev, ok := f.poll()
+	if !ok || len(ev.Data) != 0 || !strings.HasPrefix(ev.Summary, "Some messages could not be read") {
+		t.Fatalf("event %+v", ev)
+	}
+	f.told(ev)
+	if _, ok := f.poll(); ok {
+		t.Fatal("told twice")
+	}
+}
+
+func TestWatchSaysThatMentionsWereDropped(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cur := mentionCursor{Start: now}
+	take := func(i int) {
+		var m graphMessage
+		b, _ := json.Marshal(by(msg(fmt.Sprint(1000+i), 1, "", "a"), "bob", "o"))
+		_ = json.Unmarshal(b, &m)
+		cur.take(m, "o", now)
+	}
+	for i := range keptMentions + 1 {
+		take(i)
+	}
+	take(0)
+	if cur.N != keptMentions+1 {
+		t.Fatalf("a dropped mention was taken again: %d", cur.N)
+	}
+	cur.Out = cur.N
+	raw, _ := json.Marshal(cur)
+	for told, want := range map[string]bool{"": true, "1": false} {
+		ev, ok := NewMentionWatch().Narrow(watch.Event{}, raw, watch.Subscription{Created: now}, told)
+		if !ok || strings.Contains(ev.Summary, "may be missing") != want {
+			t.Errorf("told %q: %+v", told, ev.Summary)
+		}
 	}
 }

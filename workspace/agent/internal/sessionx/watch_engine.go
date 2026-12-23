@@ -174,7 +174,7 @@ func StartWatchEngine() {
 	go func() {
 		time.Sleep(40 * time.Second)
 		for {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			syncTeams(ctx)
 			cancel()
 			time.Sleep(watchInterval)
