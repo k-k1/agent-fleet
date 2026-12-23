@@ -108,6 +108,8 @@ Once assignment is required, people can no longer consent for themselves. Make s
 | Stop everyone at once | Under **Enterprise apps** → the app → **Properties**, set **Enabled for users to sign-in?** to **No** |
 
 - When the secret has expired, members can no longer connect, and existing sign-ins stop being renewed.
+- **Consent that members gave themselves is separate.** Revoking admin consent leaves it in place, and the permission with it. Look at the **User consent** tab as well. What is listed there can be revoked only with Microsoft Graph or PowerShell ([Microsoft's steps](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions)).
+- To keep members from consenting again, [require assignment](#limit-who-can-use-it), and have the tenant administrator turn the feature off in Agent Fleet.
 - After a permission is withdrawn or the app is stopped, an access token already issued can keep working for 60 to 90 minutes.
 
 ## Frequently asked questions
