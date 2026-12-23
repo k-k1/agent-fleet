@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,16 +246,17 @@ func WithLaunchGate(fn func()) {
 var launchRes = struct {
 	mu   sync.Mutex
 	next uint64
-	m    map[uint64][]launchPath
+	m    map[uint64]Launch
 	// released counts the releases so far (LaunchEpoch), and recent holds the folders of the
 	// latest ones, numbered by that count (LaunchedUnderSince).
 	released uint64
 	recent   []releasedLaunch
-}{m: map[uint64][]launchPath{}}
+	watches  map[*LaunchWatch]bool
+}{m: map[uint64]Launch{}, watches: map[*LaunchWatch]bool{}}
 
 type releasedLaunch struct {
-	n    uint64
-	held []launchPath
+	n uint64
+	Launch
 }
 
 // recentReleases bounds the releases LaunchedUnderSince can look back over; a delete that falls
@@ -285,13 +287,96 @@ func LaunchedUnderSince(dir string, epoch uint64) bool {
 		if r.n <= epoch {
 			continue
 		}
-		for _, lp := range r.held {
+		for _, lp := range r.paths {
 			if lp.under(raw, real) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// LaunchWatch collects the launches a reader of the running sessions may miss: every one that
+// holds a reservation when it is asked, and every one that released its reservation while the
+// watch was open. A spawn opens one before its working-copy guard reads anything. Unlike the
+// recent list a delete looks back over, it forgets nothing, so launches elsewhere cannot push out
+// the one that matters. A session that starts or takes input again and again in one place is kept
+// once, so a watch held open by a slow create grows with the sessions, not with their traffic.
+type LaunchWatch struct{ released map[string]Launch }
+
+// WatchLaunches opens a watch. Close it, or it collects for as long as the Agent runs.
+func WatchLaunches() *LaunchWatch {
+	w := &LaunchWatch{released: map[string]Launch{}}
+	launchRes.mu.Lock()
+	launchRes.watches[w] = true
+	launchRes.mu.Unlock()
+	return w
+}
+
+// Close ends the watch; what it has collected stays readable. Close it as soon as the decision is
+// made. Safe to call more than once.
+func (w *LaunchWatch) Close() {
+	launchRes.mu.Lock()
+	delete(launchRes.watches, w)
+	launchRes.mu.Unlock()
+}
+
+// Launches is what the watch has to tell now, launches that failed included. Call it inside the
+// launch gate, with the reservation it decides on, or a launch can slip in between.
+func (w *LaunchWatch) Launches() []Launch {
+	launchRes.mu.Lock()
+	defer launchRes.mu.Unlock()
+	out := make([]Launch, 0, len(w.released)+len(launchRes.m))
+	for _, l := range w.released {
+		out = append(out, l)
+	}
+	for _, l := range launchRes.m {
+		out = append(out, l)
+	}
+	return out
+}
+
+// Launch is one launch's reservation. The folders are kept as they resolved when it was made,
+// which is where its process went: a link re-pointed since names another folder.
+type Launch struct {
+	// Name is the session it starts, "" when that has no name yet (a recreate's successor).
+	Name  string
+	paths []launchPath
+	keys  []string // markKey of each path
+}
+
+// Dir is where the session's working copy (its Meta.Dir) was on disk, as LaunchDir resolves it;
+// "" without one.
+func (l Launch) Dir() string {
+	if len(l.paths) == 0 {
+		return ""
+	}
+	return l.paths[0].lands()
+}
+
+// LaunchDir is the directory a launch in dir enters: resolved as the kernel does, not cleaned
+// first, so `link/..` is the parent of link's target.
+func LaunchDir(dir string) string { return launchRealPath(dir) }
+
+// id is the same only for launches every question here answers alike, so it spells out every field:
+// one left out would let a later launch replace an earlier one that a spawn must be refused for.
+func (l Launch) id() string { return fmt.Sprintf("%#v", l) }
+
+// MayLaunchIn is MayRunIn for a launch, on the folders as they were when it reserved them. dir is
+// resolved here, once; the answer reads no files, so it can be asked inside the launch gate.
+func MayLaunchIn(dir string) func(Launch) bool {
+	if dir == "" {
+		return func(Launch) bool { return false }
+	}
+	d := newDirMatch(dir)
+	return func(l Launch) bool {
+		for i, p := range l.paths {
+			if p.under(d.raw, d.real) || underPath(l.keys[i], d.key) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // launchPath is one folder a launch holds, in the forms a delete's folder is compared with: raw
@@ -314,6 +399,9 @@ func newLaunchPath(p string) launchPath {
 	return lp
 }
 
+// lands is where the launch path led when it was reserved.
+func (lp launchPath) lands() string { return lp.via[len(lp.via)-1] }
+
 // under reports whether the launch path lies in dir, or passes through it, given as spelled and
 // resolved.
 func (lp launchPath) under(dirRaw, dirReal string) bool {
@@ -328,23 +416,25 @@ func (lp launchPath) under(dirRaw, dirReal string) bool {
 	return false
 }
 
-// ReserveLaunch reserves the folders a launch runs in (its Meta.Dir and its cwd). It refuses
+// ReserveLaunch reserves the folders the launch of the session name runs in (its Meta.Dir first, then its cwd). It refuses
 // (ok=false) when one of them lies in a copy being deleted, by its spelling or by where the kernel
 // takes it: the comparison a delete decides its sessions by (SessionLivesIn). Call it, and
 // release, inside the launch gate (WithLaunchGate), so a delete that marks sees every reservation
-// and every release (MarkAgainstLaunches). release is safe to call more than once.
-func ReserveLaunch(paths ...string) (release func(), ok bool) {
-	var held []launchPath
+// and every release (MarkAgainstLaunches). release is safe to call more than once. name
+// may be "" (Launch.Name).
+func ReserveLaunch(name string, paths ...string) (release func(), ok bool) {
+	l := Launch{Name: name}
 	for _, p := range paths {
 		if p == "" {
 			continue
 		}
-		held = append(held, newLaunchPath(p))
+		l.paths = append(l.paths, newLaunchPath(p))
+		l.keys = append(l.keys, markKey(p))
 	}
 	deleteMarks.mu.Lock()
 	refused := false
 	for key, raw := range deleteMarks.raw {
-		for _, lp := range held {
+		for _, lp := range l.paths {
 			if lp.under(raw, key) {
 				refused = true
 			}
@@ -357,7 +447,7 @@ func ReserveLaunch(paths ...string) (release func(), ok bool) {
 	launchRes.mu.Lock()
 	launchRes.next++
 	id := launchRes.next
-	launchRes.m[id] = held
+	launchRes.m[id] = l
 	launchRes.mu.Unlock()
 	var once sync.Once
 	return func() {
@@ -365,7 +455,13 @@ func ReserveLaunch(paths ...string) (release func(), ok bool) {
 			launchRes.mu.Lock()
 			delete(launchRes.m, id)
 			launchRes.released++
-			launchRes.recent = append(launchRes.recent, releasedLaunch{n: launchRes.released, held: held})
+			launchRes.recent = append(launchRes.recent, releasedLaunch{n: launchRes.released, Launch: l})
+			if len(launchRes.watches) > 0 {
+				id := l.id()
+				for w := range launchRes.watches {
+					w.released[id] = l
+				}
+			}
 			if len(launchRes.recent) > recentReleases {
 				launchRes.recent = launchRes.recent[len(launchRes.recent)-recentReleases:]
 			}
@@ -445,8 +541,8 @@ func LaunchingUnder(dir string) bool {
 	raw := filepath.Clean(dir)
 	launchRes.mu.Lock()
 	defer launchRes.mu.Unlock()
-	for _, held := range launchRes.m {
-		for _, lp := range held {
+	for _, h := range launchRes.m {
+		for _, lp := range h.paths {
 			if lp.under(raw, real) {
 				return true
 			}
