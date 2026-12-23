@@ -99,7 +99,10 @@ describe("Model credentials page", () => {
     expect(host!.textContent).not.toContain(t("cred.group_meta"));
   });
 
-  it.each(["manual", "clipboard", "wrong flow", "unrelated clipboard", "clipboard denied"])(
+  it.each([
+    "manual", "clipboard", "wrong flow", "unrelated clipboard", "clipboard denied",
+    "invalid escape", "raw semicolon", "over byte limit", "Agent rejects callback",
+  ])(
     "completes Pi sign-in from the browser redirect (%s)",
     async (inputMethod) => {
       let connected = false;
@@ -108,6 +111,9 @@ describe("Model credentials page", () => {
       const readText = vi.fn(async () => {
         if (inputMethod === "clipboard denied") throw new Error("clipboard unavailable");
         if (inputMethod === "unrelated clipboard") return "some other text";
+        if (inputMethod === "invalid escape") return redirect + "&extra=%XY";
+        if (inputMethod === "raw semicolon") return redirect + "&extra=a;b";
+        if (inputMethod === "over byte limit") return redirect + "&extra=" + "é".repeat(4200);
         return inputMethod === "wrong flow" ? redirect.replace("fixture-state", "another-state") : redirect;
       });
       const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
@@ -126,6 +132,9 @@ describe("Model credentials page", () => {
           connected = true;
           return { connected };
         });
+        if (inputMethod === "Agent rejects callback") {
+          apiJSON.mockResolvedValueOnce({ error: { code: "bad_callback" } });
+        }
         await mount();
 
         const card = host!.querySelector("[data-settings-target=pi]")!;
@@ -148,7 +157,7 @@ describe("Model credentials page", () => {
           expect(readText).toHaveBeenCalledTimes(1);
         }
         if (inputMethod !== "clipboard") {
-          expect(apiJSON).not.toHaveBeenCalled();
+          expect(apiJSON).toHaveBeenCalledTimes(inputMethod === "Agent rejects callback" ? 1 : 0);
           expect(field.value).toBe("");
           if (inputMethod !== "manual") expect(document.activeElement).toBe(field);
           await act(async () => {
@@ -157,7 +166,8 @@ describe("Model credentials page", () => {
           });
           await click("agents.complete");
         }
-        expect(apiJSON).toHaveBeenCalledExactlyOnceWith("api/connections/pi/complete", "POST", { flow_id: "fixture-flow", code: redirect });
+        expect(apiJSON).toHaveBeenCalledTimes(inputMethod === "Agent rejects callback" ? 2 : 1);
+        expect(apiJSON).toHaveBeenLastCalledWith("api/connections/pi/complete", "POST", { flow_id: "fixture-flow", code: redirect });
         expect(card.querySelector("input")).toBeNull();
         expect(card.textContent).toContain(t("conn.connected"));
       } finally {

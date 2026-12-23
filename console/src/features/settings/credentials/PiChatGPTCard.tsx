@@ -12,7 +12,10 @@ import {
 } from "./credentialsApi.ts";
 
 function isPiRedirect(text: string, signInURL: string): boolean {
-  if (!text.startsWith("http://127.0.0.1:1455/auth/callback?") || text.length > 8192 || /[\r\n\0#]/.test(text)) return false;
+  const prefix = "http://127.0.0.1:1455/auth/callback?";
+  if (!text.startsWith(prefix) || text.length > 8192 || /[\u0000-\u001f\u007f#]/.test(text)) return false;
+  // The Agent uses net/url, which rejects raw semicolons and malformed percent escapes.
+  if (/;|%(?![0-9a-f]{2})/i.test(text.slice(prefix.length)) || new TextEncoder().encode(text).length > 8192) return false;
   const redirect = new URL(text);
   const query = redirect.searchParams;
   const state = new URL(signInURL).searchParams.get("state");
@@ -65,6 +68,11 @@ export function PiChatGPTCard({ connected, reload }: { connected: boolean; reloa
         : action === "cancel"
           ? await cancelPiLogin(id)
           : await completePiLogin(id, url);
+      if (action === "clipboard" && result?.error?.code === "bad_callback") {
+        toast(tr("conn.pi_chatgpt_clipboard_invalid"));
+        callbackField.current?.focus();
+        return;
+      }
       if (!result || result.error) {
         toast(tr("conn.connect_failed", { msg: result?.error ? errDetail(result.error) : "" }));
         return;
