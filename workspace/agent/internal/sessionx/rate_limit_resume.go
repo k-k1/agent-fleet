@@ -285,6 +285,12 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 	if has && st.Rebook != nil {
 		var settled bool
 		if st, settled = finishRateLimitRebook(m, st, now); !settled {
+			// The older booking is known all the same: work finished by hand must not get its
+			// prompt for as long as the CP takes no new booking. Rebook stays to be finished.
+			if s.cancelMovedOnBooking(m, st, now, SessionAlive(m)) {
+				st.ScheduleID, st.ResumeAt = "", ""
+				_ = RateLimitStates.Write(m.Name, st)
+			}
 			return
 		}
 	}
@@ -754,7 +760,8 @@ func finishRateLimitRebook(m session.Meta, st rateLimitState, now time.Time) (_ 
 			return st, false
 		}
 	}
-	// The CP refused it, or its instant has passed and a row it left has fired: nothing to find.
+	// The CP refused it, or its instant has passed: a row it left is due or has fired, at the reset the
+	// session waits on, and the CP moves no due row.
 	st.Rebook = nil
 	_ = RateLimitStates.Write(m.Name, st)
 	return st, true
@@ -824,37 +831,46 @@ const rateLimitSourceResetEarly = "codex:reset-early"
 // woken to continue work it already finished. That one asks the CP first: a paused row is a
 // person's, so it is released, not deleted (bookingReleased), and only a row the CP says is still
 // pending or gone is cancelled. done reports whether it acted.
-func (s *rateLimitSweep) rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bool) (rateLimitState, bool) {
-	if st.Spend || st.ScheduleID == "" || futureInstant(st.ResumeAt, now) == "" {
+func (s *rateLimitSweep) rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bool) (_ rateLimitState, done bool) {
+	if !s.cancelMovedOnBooking(m, st, now, alive) {
 		return st, false
+	}
+	RateLimitStates.Remove(m.Name)
+	return rateLimitState{}, true
+}
+
+// cancelMovedOnBooking is rateLimitMovedOn's decision and its effect on the row. true: the session
+// moved on and the row is cancelled or left to the person who paused it, so the caller lets go of
+// the id.
+func (s *rateLimitSweep) cancelMovedOnBooking(m session.Meta, st rateLimitState, now time.Time, alive bool) bool {
+	if st.Spend || st.ScheduleID == "" || futureInstant(st.ResumeAt, now) == "" {
+		return false
 	}
 	tr, ok := usageLimitTraits(m)
 	if !ok || tr.RanTurnSince == nil {
-		return st, false
+		return false
 	}
 	episode, err := time.Parse(time.RFC3339, st.At)
 	if err != nil {
-		return st, false
+		return false
 	}
 	if !tr.RanTurnSince(m, episode) {
 		if alive || tr.CompletedAfterMark == nil || !completedTurnSince(m, st) {
-			return st, false
+			return false
 		}
 		switch s.readOutcome(m.Name, st.ScheduleID) {
 		case outcomePending, outcomeGone:
 		case outcomePaused:
-			RateLimitStates.Remove(m.Name)
-			return rateLimitState{}, true
+			return true
 		default:
-			return st, false // unread, or an older CP: the clock decides later, as before
+			return false // unread, or an older CP: the clock decides later, as before
 		}
 	}
 	if err := cancelRateLimitSchedule(m.Name, st.ScheduleID); err != nil {
-		return st, false // keep the episode so the next sweep tries again
+		return false // keep the episode so the next sweep tries again
 	}
 	log.Printf("rate-limit: %s ran a turn after its limit episode, so the booked auto-resume was cancelled", m.Name)
-	RateLimitStates.Remove(m.Name)
-	return rateLimitState{}, true
+	return true
 }
 
 // scheduleRateLimitResume registers the one-shot resume when it is wanted and not yet

@@ -85,12 +85,15 @@ const replacedCancelKeep = archiveCancelKeep
 // cancelReplacedRateLimitSchedule cancels a booking another one replaced (MovedFrom). Unlike
 // cancelRateLimitSchedule it leaves a row that a person paused in the meantime, and keeps refusing a
 // delivery that was already under way. When the ledger cannot be written the row is still cancelled if
-// the CP answers. An error means it was neither recorded nor cancelled: the caller keeps MovedFrom,
+// the CP answers, and its id refused from memory. An error means it was neither recorded nor cancelled: the caller keeps MovedFrom,
 // which refuses the id as well (refuseCancelledResume).
 func cancelReplacedRateLimitSchedule(name, id string) error {
 	if err := recordReplacedCancel(name, id); err != nil {
 		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
-		_, derr := dropUnlessPaused(id)
+		paused, derr := dropUnlessPaused(id)
+		if derr == nil && !paused {
+			refuseInMemory(id, replacedCancelKeep) // a delivery may be under way, as below
+		}
 		return derr
 	}
 	finishRateLimitCancel(id)
