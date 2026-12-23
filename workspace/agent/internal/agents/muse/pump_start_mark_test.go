@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -37,6 +38,8 @@ func TestQueuedTurnWithoutStartedNoticeHasItsOwnEnd(t *testing.T) {
 		t.Fatalf("the first end is attributed to %q", run.Instr)
 	}
 	p := nextStart(t, starts)
+	during := time.Now() // a hand-back the turn asks for now must not lie before its own start
+	time.Sleep(5 * time.Millisecond)
 	completed(t, h, host, p.CommandID, msp.TurnTerminalCompleted, agents.TurnCompleted)
 	start := status.LastTurnStart(h.slotSid)
 	second, _ := status.LatestTurnEnd(h.slotSid)
@@ -52,6 +55,9 @@ func TestQueuedTurnWithoutStartedNoticeHasItsOwnEnd(t *testing.T) {
 	}
 	if !at(first).Before(at(start)) || !at(start).Before(at(second)) {
 		t.Fatalf("first end %s, second start %s, second end %s: want them in this order", first, start, second)
+	}
+	if at(start).After(during) {
+		t.Fatalf("the start %s lies after what the turn did at %s", start, during)
 	}
 }
 
@@ -101,5 +107,36 @@ func TestAnotherTurnsEndDoesNotStartTheWaitingInput(t *testing.T) {
 	completed(t, h, host, "foreign", msp.TurnTerminalCompleted, agents.TurnCompleted)
 	if got := status.LastTurnStart(h.slotSid); start == "" || got != start {
 		t.Fatalf("turn start moved from %q to %q", start, got)
+	}
+}
+
+// An input held behind a turn the host started by itself went out before that turn ended, but ran
+// only after it: its late start lies no earlier than that end.
+func TestLateStartLiesAfterTheTurnItWaitedBehind(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := &threadHandle{}
+	host := newTestHandle(t, h)
+	starts := make(chan string, 1)
+	host.Handle(msp.MethodTurnStart, func(m msptest.Message) (any, *msp.Error) {
+		var p msp.TurnStartParams
+		if err := json.Unmarshal(m.Params, &p); err != nil {
+			t.Error(err)
+		}
+		starts <- p.CommandID
+		return msp.TurnStartResult{Disposition: msp.TurnStartDispositionQueued}, nil
+	})
+	if err := h.Send(memberInput("waits", "cm-waits")); err != nil {
+		t.Fatal(err)
+	}
+	id := <-starts
+	host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{TurnID: "foreign", CommandID: "foreign", SessionID: h.sid})
+	waitEvent(t, h, agents.TurnRunning)
+	completed(t, h, host, "foreign", msp.TurnTerminalCompleted, agents.TurnCompleted)
+	end, _ := status.LatestTurnEnd(h.slotSid)
+	completed(t, h, host, id, msp.TurnTerminalCompleted, agents.TurnCompleted)
+	ended, err1 := time.Parse(time.RFC3339Nano, end)
+	start, err2 := time.Parse(time.RFC3339Nano, status.LastTurnStart(h.slotSid))
+	if err1 != nil || err2 != nil || start.Before(ended) {
+		t.Fatalf("start %v (%v) lies before the end %v (%v) of the turn ahead of it", start, err2, ended, err1)
 	}
 }

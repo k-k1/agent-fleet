@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -92,6 +93,7 @@ type threadHandle struct {
 	starting string
 	// startingPumped distinguishes a queued send whose caller already got an acknowledgement.
 	startingPumped bool
+	startingAt     time.Time // when the latest start was committed, zero after a restart
 	// startAckTimeout overrides the normal acknowledgement deadline for this handle's tests.
 	startAckTimeout time.Duration
 	// startDone lets a replacement host wait for the old turn/start verdict before reading
@@ -956,6 +958,7 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		h.mu.Unlock()
 		return
 	}
+	sentAt := h.startingAt
 	var unseen *agents.TurnInput // the input of a turn that ended before it was ever reported started
 	ours := matched
 	if h.unconfirmed == nil && p.TurnID != "" && p.TurnID == h.starting {
@@ -980,7 +983,12 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		// Its start is recorded late rather than not at all: with none, an end in the second the
 		// turn before it ended in reads as a repeat of that end (status.sameSecondEnd), and is
 		// attributed to that turn's input. Not at the pump, where the host may never get the input.
-		agents.MarkTurnStartRun(h.slotSid, *unseen)
+		// Its time is when the input went out, or the end of the turn it waited behind.
+		end, _ := status.LatestTurnEnd(h.slotSid)
+		if at, err := time.Parse(time.RFC3339Nano, end); err == nil && at.After(sentAt) {
+			sentAt = at
+		}
+		agents.MarkTurnStartRunAt(h.slotSid, *unseen, sentAt)
 	}
 	agents.MarkTurnEndErr(h.slotSid, st, failure)
 	h.emit(agents.Event{Kind: "turn_state", TurnState: st})
@@ -1244,6 +1252,7 @@ func (h *threadHandle) commitLocked(t *agents.Taken, fromPump bool) (string, boo
 		h.starting = msp.NewCommandID()
 	}
 	h.retryInput, h.retryCommand = "", ""
+	h.startingAt = time.Now()
 	h.startingPumped = fromPump
 	h.startDone = make(chan struct{})
 	return h.starting, true

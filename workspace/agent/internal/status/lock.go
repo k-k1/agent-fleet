@@ -190,7 +190,7 @@ func PersistWorkingSince(sid string, before SendBaseline) (rev string) {
 			return ""
 		}
 	}
-	rev = persistLocked(sid, SessionStatus{State: "working"})
+	rev = persistLocked(sid, SessionStatus{State: "working", input: true})
 	RemoveCompletionKey(sid)
 	return rev
 }

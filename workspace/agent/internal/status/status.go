@@ -30,6 +30,8 @@ type SessionStatus struct {
 	turnStart        bool
 	startKey         string
 	startConfirmed   bool
+	startAt          time.Time // when the turn of a turnStart write began, zero for now
+	input            bool      // a working write for a prompt just sent, against an answer or a key press
 	managedCompleted bool
 	State            string `json:"state"` // "working" | "idle"
 	TS               string `json:"ts"`    // RFC3339
@@ -233,6 +235,13 @@ func PersistRev(sid, state string) string {
 	return persistDroppingKey(sid, SessionStatus{State: state})
 }
 
+// PersistInput is PersistRev(sid, "working") for a prompt that was just sent. Unlike a key press or
+// an answer inside a turn, it starts a turn once the one the record describes is known to be over
+// (noteTurnStart).
+func PersistInput(sid string) string {
+	return persistDroppingKey(sid, SessionStatus{State: "working", input: true})
+}
+
 // persistDroppingKey writes the record and, for a "working" one, drops the previous turn's
 // completion key (a new turn started; the next end mints a fresh one), both under the
 // per-session lock like PersistTurnEndFor's key and record: a removal after the unlock could
@@ -314,11 +323,10 @@ func SettlePolledTurnEnd(sid, rev string, exact bool) bool {
 		at = sameSecondEnd(sid, now)
 	}
 	WriteCompletionKey(sid, at)
-	written := persistLocked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: at, TurnEndExact: exact || observed.Exact})
 	// A write that failed (a full disk) leaves the record working: it is settled, and notified, by a
 	// later poll instead.
-	st, _ = Read(sid)
-	return st.Rev == written
+	_, err := persistChecked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: at, TurnEndExact: exact || observed.Exact})
+	return err == nil
 }
 
 // PersistManagedTurnCompleted records a driver's positive completion event. Other idle writes
@@ -571,13 +579,18 @@ func TurnMarkOf(sid string) (string, bool) {
 }
 
 func persistLocked(sid string, s SessionStatus) string {
+	rev, _ := persistChecked(sid, s)
+	return rev
+}
+
+// persistChecked is persistLocked for a caller that acts on whether the record was written.
+func persistChecked(sid string, s SessionStatus) (rev string, err error) {
 	s = keepTurnPrompt(sid, s)
 	s.TS = time.Now().Format(time.RFC3339)
 	s.Rev = newRev()
 	noteFirstTurnWrite(sid, s)
 	noteTurnStart(sid, s)
-	write(sid, s)
-	return s.Rev
+	return s.Rev, write(sid, s)
 }
 
 // keepTurnPrompt gives a write inside a running turn that names no prompt (a sender's optimistic
@@ -604,10 +617,12 @@ func inTurn(state string) bool { return state == "working" || ModalState(state) 
 // clock or a per-process counter.
 func newRev() string { return strconv.FormatUint(rand.Uint64(), 36) }
 
-func write(sid string, s SessionStatus) {
-	if err := statusFiles.Write(sid, s); err != nil {
+func write(sid string, s SessionStatus) error {
+	err := statusFiles.Write(sid, s)
+	if err != nil {
 		log.Printf("session-status: write %s: %v", statusFiles.Path(sid), err)
 	}
+	return err
 }
 
 func Read(sid string) (SessionStatus, bool) { return statusFiles.Read(sid) }

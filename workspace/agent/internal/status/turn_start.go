@@ -150,8 +150,9 @@ func noteTurnStart(sid string, s SessionStatus) {
 			return
 		}
 		// A poll that may only record an end leaves the record working (RecordTurnEndSeen). Once that
-		// turn is known to be over, the next input is a turn of its own.
-		over := had && prev.State == "working" && observedTurnEnd(sid, prev.Rev).Exact
+		// turn is known to be over, the next prompt is a turn of its own. Only a prompt: an Enter on an
+		// empty composer writes working too and starts nothing.
+		over := s.input && had && prev.State == "working" && observedTurnEnd(sid, prev.Rev).Exact
 		if had && !(prev.State == "idle" && !prev.InputNotDelivered) && !newPrompt && !over {
 			// The hook can arrive after the optimistic working write for this same turn.
 			if s.startConfirmed && hasCur && cur.StartKey == "" && prev.State == "working" {
@@ -164,7 +165,11 @@ func noteTurnStart(sid string, s SessionStatus) {
 	cur.ConfirmedStartAt, cur.ConfirmedAt = lastConfirmed(sid, cur)
 	cur.CompletedStartAt = lastCompleted(sid, cur)
 	cur.PrevAt = cur.At
-	cur.At, cur.PromptID, cur.StartKey = time.Now().Format(time.RFC3339Nano), s.PromptID, s.startKey
+	at := s.startAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	cur.At, cur.PromptID, cur.StartKey = at.Format(time.RFC3339Nano), s.PromptID, s.startKey
 	cur.OverRev, cur.OverAbsence, cur.OverTS = "", "", ""
 	switch {
 	case err != nil:

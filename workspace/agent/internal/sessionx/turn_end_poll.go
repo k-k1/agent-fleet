@@ -96,6 +96,15 @@ func captureTurnMark(name string) turnMarkBaseline {
 // being delivered (captureSenderTurnMark), until that delivery takes note of it.
 var sentDuringInitial sync.Map // session name -> struct{}
 
+// captureInitialTurnMark is the mark for a prompt of the initial delivery's route. raised is zero for
+// one that is not the initial prompt (a when_ready input): that is another sender.
+func captureInitialTurnMark(name string, raised initialRaise) turnMarkBaseline {
+	if raised == 0 {
+		return captureSenderTurnMark(name)
+	}
+	return captureTurnMark(name)
+}
+
 // captureSenderTurnMark is captureTurnMark for every input but the initial prompt. While the
 // initial prompt is being delivered neither of the two may keep a mark: each one's keys can be in
 // with no working write yet, so the other's mark could lie before both and take the wrong end.
@@ -108,8 +117,11 @@ func captureSenderTurnMark(name string) turnMarkBaseline {
 }
 
 // initialTurnMark is the mark the initial prompt keeps once its keys are in: pre, or none when
-// another sender typed meanwhile.
-func initialTurnMark(name string, pre turnMarkBaseline) turnMarkBaseline {
+// another sender typed meanwhile. A prompt that is not the initial one (raised zero) keeps its own.
+func initialTurnMark(name string, raised initialRaise, pre turnMarkBaseline) turnMarkBaseline {
+	if raised == 0 {
+		return pre
+	}
 	if _, sent := sentDuringInitial.LoadAndDelete(name); sent {
 		return turnMarkBaseline{}
 	}

@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -244,14 +245,15 @@ func TestSenderTakesNoMarkDuringTheInitialPrompt(t *testing.T) {
 	}
 	m.InitialPromptState = session.InitialPromptPending
 	session.WriteMeta(m)
-	if pre := initialTurnMark(m.Name, captureTurnMark(m.Name)); !pre.ok {
+	owner := raiseInitialPrompt(m.Name)
+	if pre := initialTurnMark(m.Name, owner, captureInitialTurnMark(m.Name, owner)); !pre.ok {
 		t.Fatal("control: the initial prompt has no mark with nobody else typing")
 	}
 	if pre := captureSenderTurnMark(m.Name); pre.ok {
 		t.Fatalf("mark %q", pre.mark)
 	}
 	// The sender's keys may have gone in first, so the initial prompt keeps none either.
-	if pre := initialTurnMark(m.Name, captureTurnMark(m.Name)); pre.ok {
+	if pre := initialTurnMark(m.Name, owner, captureInitialTurnMark(m.Name, owner)); pre.ok {
 		t.Fatalf("the initial prompt kept mark %q", pre.mark)
 	}
 }
@@ -272,6 +274,12 @@ func TestInputAfterAnEndOnlyTheListSawIsATurnStart(t *testing.T) {
 	if st, _ := status.Read(sid); st.State != "working" || !status.LatestTurnEndExact(sid).Exact {
 		t.Fatalf("control: %+v", st)
 	}
+	// An Enter on an empty composer writes working as well, and starts nothing.
+	markSessionWorking(m.Name)
+	if got := status.LastTurnStart(sid); got != start {
+		t.Fatalf("a key press moved the turn start from %s to %s", start, got)
+	}
+	status.RecordTurnEndSeen(sid, status.LatestTurnEndExact(sid).Rev, "", true)
 	startTurn(m)
 	if got := status.LastTurnStart(sid); got == start {
 		t.Fatalf("the next input is not a turn start: still %s", got)
@@ -318,5 +326,27 @@ func TestPolledEndNotWrittenIsNotNotified(t *testing.T) {
 	}
 	if st, _ := status.Read(sid); st.State != "idle" || !st.TurnEnd {
 		t.Fatalf("after the retry: %+v", st)
+	}
+}
+
+// A when_ready input runs the initial prompt's own code without being it. Delivered while the
+// initial prompt still is, it takes no mark, and costs the initial prompt its own.
+func TestWhenReadyDuringTheInitialPromptTakesNoMark(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%v", pending), func(t *testing.T) {
+			p, m := nudgedPane(t, fmt.Sprintf("copilot-whenready-%v", pending), func(m session.Meta) { copilotUserMessage(t, m, heldPrompt) })
+			sid := session.UUID(m.Dir, m.Name)
+			owner := raiseInitialPrompt(p.name) // the pane's session is pending already
+			if !pending {
+				settleInitialPrompt(p.name, owner, session.InitialPromptDelivered)
+			}
+			typeInitialPromptInPlace(p.name, heldPrompt, 0)
+			if _, marked := status.TurnMarkOf(sid); marked == pending {
+				t.Fatalf("marked=%v", marked)
+			}
+			if pending && initialTurnMark(p.name, owner, captureInitialTurnMark(p.name, owner)).ok {
+				t.Fatal("the initial prompt kept its mark")
+			}
+		})
 	}
 }
