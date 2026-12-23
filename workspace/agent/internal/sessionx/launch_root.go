@@ -7,7 +7,8 @@ import (
 
 // The root a session's process entered is recorded when it is launched, because a link can be
 // re-pointed under a running process and nothing afterwards can tell where that process is. The
-// busy guard and a running row's space read it back (sessionRootKey, spaceFolderOf).
+// busy guard, a running row's space, the spawn guard and the guards of a delete or a checkout read
+// it back (sessionRootKey, spaceFolderOf, gitx.LiveIn).
 //
 // It is resolved AFTER the process was started, never before: a start takes seconds (a daemon
 // Ensure, a thread RPC, a stop and a relaunch), and a root resolved at the start of that window

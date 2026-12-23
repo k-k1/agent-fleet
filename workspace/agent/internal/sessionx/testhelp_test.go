@@ -237,6 +237,16 @@ func httpStatus(t *testing.T, srv *httptest.Server, method, path string, body an
 // --- roundtrip: copy of workspace/agent/worktree_flow_test.go ---
 func roundtrip(t *testing.T, srv *httptest.Server, method, path string, body any) (int, []byte) {
 	t.Helper()
+	code, raw, err := request(srv, method, path, body)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return code, raw
+}
+
+// request is roundtrip without the test: what a goroutine other than the test's own must use,
+// because t.Fatalf there ends that goroutine and leaves the test waiting for its answer.
+func request(srv *httptest.Server, method, path string, body any) (int, []byte, error) {
 	var rdr *bytes.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -246,17 +256,19 @@ func roundtrip(t *testing.T, srv *httptest.Server, method, path string, body any
 	}
 	req, err := http.NewRequest(method, srv.URL+path, rdr)
 	if err != nil {
-		t.Fatalf("new request: %v", err)
+		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+		return 0, nil, err
 	}
 	defer res.Body.Close()
 	buf := new(bytes.Buffer)
-	_, _ = buf.ReadFrom(res.Body)
-	return res.StatusCode, buf.Bytes()
+	if _, err := buf.ReadFrom(res.Body); err != nil {
+		return 0, nil, err
+	}
+	return res.StatusCode, buf.Bytes(), nil
 }
 
 // --- gitInit: copy of workspace/agent/git_integration_helpers_test.go ---

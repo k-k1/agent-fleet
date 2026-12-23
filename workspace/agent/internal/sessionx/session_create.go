@@ -1002,8 +1002,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 	// it was made, so there are no running sessions to read; one that starts in it by its path
 	// before this create does is caught as this one reserves it (spawnNewWorktreeRefusal).
 	if c.spawnParent != "" && !c.req.Worktree {
-		c.launches = gitx.WatchLaunches() // before the check reads anything
-		ref, grant := spawnWorkingCopyCheck(c.req.Dir, c.spawnParent, c.req.AllowSharedWorkingCopy)
+		subdir, _ := session.CleanSubdir(c.req.Subdir) // one that is not acceptable is refused below
+		c.launches = gitx.WatchLaunches()              // before the check reads anything
+		ref, grant := spawnWorkingCopyCheck(c.req.Dir, subdir, c.spawnParent, c.req.AllowSharedWorkingCopy)
 		if ref != nil {
 			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return false

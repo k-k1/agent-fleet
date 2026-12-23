@@ -401,11 +401,96 @@ func TestClassifyNoticeErr(t *testing.T) {
 	}
 }
 
-// The real send: the notice goes through injectSessionPrompt to a Managed sibling as an Agent
+// haltableDriver is a fake Managed driver with a live handle only while running is set. Its Resume
+// always works, so a send that starts the session shows up as a delivery.
+type haltableDriver struct {
+	*spawnFakeDriver
+	running *bool
+}
+
+func (d haltableDriver) LiveHandle(m session.Meta) (agents.ThreadHandle, bool) {
+	if !*d.running {
+		return nil, false
+	}
+	h, err := d.Resume(m)
+	return h, err == nil
+}
+
+// useHaltableDriver installs it for codex, with the runtime running until the test clears running.
+func useHaltableDriver(t *testing.T) (deliveries chan spawnDelivery, running *bool) {
+	t.Helper()
+	deliveries, running = useFakeManagedDriver(t, session.KindCodex), new(bool)
+	*running = true
+	managedDrivers[session.KindCodex] = haltableDriver{&spawnFakeDriver{sends: deliveries}, running}
+	prev := managedAlive
+	managedAlive = func(session.Meta) bool { return *running }
+	t.Cleanup(func() { managedAlive = prev })
+	return deliveries, running
+}
+
+// Every Managed driver can answer for its live handle: a notice sent to a live runtime only would
+// never reach a kind that cannot.
+func TestEveryManagedDriverHasLiveHandles(t *testing.T) {
+	for kind, d := range managedDrivers {
+		if _, ok := d.(agents.LiveHandles); !ok {
+			t.Errorf("%s: %T does not implement agents.LiveHandles", kind, d)
+		}
+	}
+}
+
+// A sibling halted between the look that found it ready and the send stays halted: the notice
+// waits in its record and is told once the sibling runs again.
+func TestSharedCopyNoticeDoesNotResumeAHaltedSibling(t *testing.T) {
+	env, wt, _, _, _ := childCopyEnv(t)
+	deliveries, running := useHaltableDriver(t)
+	env.fixture(session.Meta{Name: "implm", Kind: session.KindCodex, Driver: session.DriverManaged, Dir: wt,
+		Origin: session.OriginSession, OriginSession: "parent1"})
+	childFixture(env, "rev", wt)
+	sharedCopyNoticeSend = sendSharedCopyNotice
+	sharedCopyNoticeReady = func(session.Meta) bool { return true } // what the look before the halt saw
+	*running = false
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"implm"})
+	if left := steps(2); left != 1 {
+		t.Fatalf("left = %d, want the notice still waiting", left)
+	}
+	if len(deliveries) != 0 {
+		t.Fatalf("the halted sibling was started and sent %q", (<-deliveries).prompt)
+	}
+	*running = true
+	if left := steps(2); left != 0 || len(deliveries) != 1 {
+		t.Fatalf("left = %d, deliveries = %d; want the notice told once the sibling runs", left, len(deliveries))
+	}
+}
+
+// The stalled-tree notice has the same window: a Managed root halted after the last look is not
+// started, and the notice is tried again later.
+func TestStalledTreeNoticeDoesNotResumeAHaltedRoot(t *testing.T) {
+	inject := stalledTreeInject // the real one: the fixture replaces it
+	f := newStalledFixture(t)
+	stalledTreeInject = inject
+	deliveries, running := useHaltableDriver(t)
+	f.tree()
+	m, _ := session.ReadMeta("parent")
+	m.Kind, m.Driver = session.KindCodex, session.DriverManaged
+	session.WriteMeta(m)
+	*running = false
+	f.tickAt(0)
+	f.tickAt(mins(stalledTreeDefaultMinutes))
+	if len(deliveries) != 0 {
+		t.Fatalf("the halted root was started and sent %q", (<-deliveries).prompt)
+	}
+	*running = true
+	f.tickAt(mins(stalledTreeDefaultMinutes) + stalledTreeRetry)
+	if len(deliveries) != 1 {
+		t.Fatalf("deliveries = %d, want the retry to reach the running root", len(deliveries))
+	}
+}
+
+// The real send: the notice goes through injectLiveSessionPrompt to a Managed sibling as an Agent
 // notice — not a peer message, so nothing lands in a peer spool or the held queue.
 func TestSharedCopyNoticeRealSendReachesTheRuntime(t *testing.T) {
 	env, wt, alive, _, _ := childCopyEnv(t)
-	deliveries := useFakeManagedDriver(t, session.KindCodex)
+	deliveries, _ := useHaltableDriver(t)
 	env.fixture(session.Meta{Name: "implm", Kind: session.KindCodex, Driver: session.DriverManaged, Dir: wt,
 		Origin: session.OriginSession, OriginSession: "parent1"})
 	childFixture(env, "rev", wt)
@@ -766,7 +851,7 @@ func TestSharedChildCopyBasisIsACheckoutRoot(t *testing.T) {
 		t.Fatalf("a folder inside a checkout qualified: %+v", sibs)
 	}
 
-	ref, grant := spawnWorkingCopyCheck(filepath.Join(env.home, "repos", "gone")+"/..", "parent1", true)
+	ref, grant := spawnWorkingCopyCheck(filepath.Join(env.home, "repos", "gone")+"/..", "", "parent1", true)
 	if ref == nil || ref.Code != "spawn_working_copy_busy" || grant != nil {
 		t.Fatalf("unresolvable dir = %+v %+v, want 409 and no grant", ref, grant)
 	}

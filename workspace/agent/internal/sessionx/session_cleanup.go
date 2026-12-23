@@ -266,7 +266,7 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 		lockedSess := len(LockedSessionsInDir(metas, dir))
 		action, safety, reasonKey := classifyWorktreeCleanup(worktreeFacts{
 			locked: RepoLocked(dir), lockedSessions: lockedSess, liveCount: liveCount,
-			sessions: len(sessionsInDir(metas, func(session.Meta) bool { return true }, dir)),
+			sessions: countSessionsInDir(metas, dir),
 			ahead:    st.Ahead, dirty: st.Dirty, pushed: pushed, relation: relation,
 		})
 		out = append(out, cleanupCandidate{

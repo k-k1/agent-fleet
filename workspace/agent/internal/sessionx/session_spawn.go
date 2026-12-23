@@ -296,6 +296,10 @@ func workingCopyKey(dir string) string {
 
 // spawnWorkingCopyRefusal keeps two agents out of one working copy.
 //
+// A running session is judged by the folder its process entered (sessionRootKey), never by where
+// the link it was started through leads now, and the spawn by the folder its launch will enter
+// (launchRootKey), so `link/..` is the parent of link's target on both sides.
+//
 // ⚠️ Call it with the RESOLVED dir — the one the session will actually run in — never the raw
 // request. The create turns an empty dir into home and joins a relative one onto home, so
 // checking the request as sent lets `dir: ""` walk past a session already running in home.
@@ -312,7 +316,7 @@ func workingCopyKey(dir string) string {
 // session another session owns has not agreed to a second writer. An unreadable parent meta also
 // refuses: when in doubt the answer is "busy".
 func spawnWorkingCopyRefusal(dir, parent string, allowShared bool) *SpawnRefusal {
-	ref, _ := spawnWorkingCopyCheck(dir, parent, allowShared)
+	ref, _ := spawnWorkingCopyCheck(dir, "", parent, allowShared)
 	return ref
 }
 
@@ -335,9 +339,10 @@ type sharedCopyGrant struct {
 // The caller launches in exactly that directory and builds the warning and the siblings' notice
 // from THAT answer — neither liveness nor an alias may be resolved a second time, or a session
 // that stops, or a symlink that is retargeted, between the check and the launch moves the child
-// somewhere never checked.
-func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefusal, grant *sharedCopyGrant) {
-	target := workingCopyKey(dir)
+// somewhere never checked. subdir is the one the spawn asks for: it takes no part in the
+// comparison, but it decides how a launch enters a `link/..` dir (resolveLaunchRoot).
+func spawnWorkingCopyCheck(dir, subdir, parent string, allowShared bool) (ref *SpawnRefusal, grant *sharedCopyGrant) {
+	target := launchRootKey(dir, subdir)
 	if allowShared {
 		if spawnOwnWorkingCopy(parent, target) {
 			return nil, &sharedCopyGrant{Dir: target}
@@ -369,7 +374,7 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 		if m.Archived || m.Dir == "" {
 			continue
 		}
-		if workingCopyKey(m.Dir) != target || !sessionAliveFn(m) {
+		if sessionRootKey(m) != target || !sessionAliveFn(m) {
 			continue
 		}
 		return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
@@ -380,7 +385,7 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 				"起動している場合、子の作業ディレクトリはその子が正規のパスで起動し、アーカイブされておらず、"+
 				"自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業ディレクトリは共有できません）。"+
 				"フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください",
-				m.Dir, m.Name)}, nil
+				target, m.Name)}, nil
 	}
 	return nil, nil
 }
@@ -445,22 +450,24 @@ func launchRefusal(watch *gitx.LaunchWatch, occupies func(gitx.Launch) bool, mes
 	}
 }
 
-// spawnOwnWorkingCopy reports whether target (a workingCopyKey) is the working copy the parent is
-// running in RIGHT NOW. Three conditions, each closing a way to share a copy the parent is not
+// spawnOwnWorkingCopy reports whether target (a launchRootKey) is the working copy the parent is
+// running in RIGHT NOW. Four conditions, each closing a way to share a copy the parent is not
 // using:
 //   - the parent is live and not archived: a stopped parent's stored Dir says where it WAS, and a
 //     stranger may be the one working there now;
 //   - the parent's stored Dir is already canonical: Meta.Dir keeps the spelling the launch used, and
 //     a symlink retargeted since then makes the stored string name a copy the parent never ran in.
 //     An alias-launched parent therefore cannot opt in (conservative: its real cwd is unprovable);
-//   - the canonical forms match.
+//   - the canonical forms match;
+//   - the parent's process entered that folder (sessionRootKey): a stored Dir that is canonical now
+//     was a link at launch when a real folder has taken the link's place since.
 func spawnOwnWorkingCopy(parent, target string) bool {
 	m, ok := session.ReadMeta(parent)
 	if !ok || m.Archived || m.Dir == "" || !sessionAliveFn(m) {
 		return false
 	}
 	key := workingCopyKey(m.Dir)
-	return key == filepath.Clean(m.Dir) && key == target
+	return key == filepath.Clean(m.Dir) && key == target && sessionRootKey(m) == target
 }
 
 // spawnedChildOf is countChildren's predicate: parent created m with create_session. A fork of a
@@ -531,12 +538,15 @@ var liveTmuxNamesFn = tmuxx.LiveSessionNamesChecked
 // archived, live OR stopped (a reviewer may come after the implementer has been stopped), sorted
 // by name; none means target is not a child's copy and the caller goes on as without the flag.
 // blocker, when not empty, says why the share cannot be granted:
-//   - another live session may run in the copy, at its root or below (gitx.MayRunIn, the delete
-//     guards' own predicate, so an alias or a subfolder of the same checkout counts). The waiver
+//   - another live session may run in the copy, at its root or below (gitx.LiveIn, the delete
+//     guards' own predicate, so an alias, one re-pointed since included, or a subfolder of the same
+//     checkout counts). The waiver
 //     covers the parent and the siblings named above, never a stranger, and not one of the
 //     parent's own children whose stored Dir does not prove where it runs: it would share the
 //     copy without being named in the warning or told. This matters most for a stopped child,
 //     whose old worktree a different session may be working in now;
+//   - one of the siblings runs, but its process entered another folder (sessionRootKey): its stored
+//     Dir was a link then, and the child would be told of a neighbour that is not there;
 //   - the session list, a meta in it, or the tmux session list could not be read, or git could not
 //     say whether target is a checkout's top level: when in doubt the answer is "busy".
 //
@@ -585,9 +595,13 @@ func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blo
 	named := map[string]bool{}
 	for _, m := range basis {
 		named[m.Name] = true
-		siblings = append(siblings, sharedSibling{Name: m.Name, Live: live(m)})
+		s := sharedSibling{Name: m.Name, Live: live(m)}
+		if s.Live && sessionRootKey(m) != target {
+			return nil, fmt.Sprintf("セッション %s が別の場所で起動しており、そこで動いていることを確かめられない", m.Name), false
+		}
+		siblings = append(siblings, s)
 	}
-	in := gitx.MayRunIn(target)
+	in := gitx.LiveIn(target)
 	for _, m := range metas {
 		// Archived sessions are looked at too: archiving does not prove the process ended (a
 		// failed kill is not undone), and what decides occupancy is whether it runs.

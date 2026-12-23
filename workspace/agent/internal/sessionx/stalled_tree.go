@@ -24,8 +24,8 @@ package sessionx
 // A child that leaves does not re-arm either, for the same reason: it is the parent tidying up.
 // A parent that does act on the notice moves a child, which re-arms.
 //
-// Managed (codex / opencode) parents are reached: injectSessionPrompt routes them through the
-// driver handle's Send, the same as the abort-resume nudge.
+// Managed (codex / opencode) parents are reached through their live handle only
+// (injectLiveSessionPrompt): the notice never starts a session again.
 
 import (
 	"fmt"
@@ -76,7 +76,7 @@ var (
 	stalledTreeWire   = wireSession
 	stalledTreeBusy   = managedBusy
 	stalledTreeReady  = func(m session.Meta) bool { ready, _ := peerDeliveryReady(m); return ready }
-	stalledTreeInject = injectSessionPrompt
+	stalledTreeInject = injectLiveSessionPrompt // a root stopped since the last look stays stopped
 )
 
 // stalledMember is one live session of a tree as observed this tick.

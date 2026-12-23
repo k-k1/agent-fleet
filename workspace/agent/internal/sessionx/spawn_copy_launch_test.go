@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,40 @@ func wantLaunchingRefusal(t *testing.T, code int, raw []byte, before int) {
 	}
 	if n := len(session.ListMetas()); n != before {
 		t.Fatalf("sessions = %d, want %d: the refused spawn left one behind", n, before)
+	}
+}
+
+// answer is one create's outcome; code 0 is a request that failed, with its error as raw.
+type answer struct {
+	code int
+	raw  []byte
+}
+
+// createAsync POSTs one create from a goroutine of its own and always sends an answer.
+func (e *spawnEnv) createAsync(body map[string]any) <-chan answer {
+	ch := make(chan answer, 1)
+	go func() {
+		code, raw, err := request(e.srv, "POST", "/sessions", body)
+		if err != nil {
+			raw = []byte(err.Error())
+		}
+		ch <- answer{code, raw}
+	}()
+	return ch
+}
+
+// A create whose connection fails still answers, so a test that waits for it fails instead of
+// hanging.
+func TestCreateAsyncAnswersAFailedConnection(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	select {
+	case a := <-(&spawnEnv{srv: srv, t: t}).createAsync(nil):
+		if a.code != 0 || len(a.raw) == 0 {
+			t.Fatalf("= %d %q, want code 0 and the error", a.code, a.raw)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no answer")
 	}
 }
 
@@ -161,16 +196,8 @@ func TestSpawnSeesALaunchInFlight(t *testing.T) {
 			}
 			return nil
 		}
-		type answer struct {
-			code int
-			raw  []byte
-		}
-		first := make(chan answer, 1)
 		before := len(session.ListMetas())
-		go func() {
-			code, raw := env.create(body(dir, "first"))
-			first <- answer{code, raw}
-		}()
+		first := env.createAsync(body(dir, "first"))
 		select {
 		case <-starting:
 		case a := <-first:
@@ -228,10 +255,6 @@ func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
 				}
 				return nil
 			}
-			type answer struct {
-				code int
-				raw  []byte
-			}
 			// Whatever fails below, both creates have ended before the environment is taken down.
 			var creates sync.WaitGroup
 			t.Cleanup(func() {
@@ -239,13 +262,12 @@ func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
 				end()
 				creates.Wait()
 			})
-			post := func(body map[string]any) chan answer {
+			post := func(body map[string]any) <-chan answer {
 				ch := make(chan answer, 1)
 				creates.Add(1)
 				go func() {
 					defer creates.Done()
-					code, raw := env.create(body)
-					ch <- answer{code, raw}
+					ch <- <-env.createAsync(body)
 				}()
 				return ch
 			}
@@ -263,7 +285,7 @@ func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
 					t.Fatal("git never ran the post-checkout hook")
 				}
 			}
-			var rival chan answer
+			var rival <-chan answer
 			if tc.rival {
 				rival = post(spawnBody(map[string]any{"dir": wt, "worktree": false, "title": "rival", "idempotency_key": "rival"}))
 				if tc.starting {
