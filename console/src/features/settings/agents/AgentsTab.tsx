@@ -29,6 +29,7 @@ import {
   LcppBehavior,
   MuseBehavior,
   OpencodeBehavior,
+  PiBehavior,
 } from "./AgentBehaviors.tsx";
 import { OwnSettingsLine } from "../credentials/MemberLines.tsx";
 import { useMemberCatalog } from "../credentials/memberCatalog.ts";
@@ -140,6 +141,10 @@ export function AgentsTab() {
     ["lcpp", <LcppBehavior key="lcpp" head={head("lcpp", true)} />],
     ["muse", <MuseBehavior key="muse" head={head("muse")} running={running} supported={conns?.muse?.supported} />],
   ];
+
+  if (catalog.kinds?.get("pi")?.routes?.length) {
+    behaviors.push(["pi", <PiBehavior key="pi" head={head("pi")} />]);
+  }
 
   // A deep link naming a harness lands on its card once the catalogue has drawn the cards.
   const rootRef = useRef<HTMLDivElement>(null);
