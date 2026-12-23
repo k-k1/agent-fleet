@@ -132,8 +132,8 @@ func TestStatusLetsARealSignedOutAnswerReplaceAStaleOne(t *testing.T) {
 			t.Fatal("after sign-out: connected = true, want the completed probe's answer")
 		}
 
-		// The return above is the probe's own result whether or not it was stored. Only a poll
-		// that overruns reads the stored answer back.
+		// The return above is the probe's own result whether or not it was stored. A poll whose
+		// probe overruns has only the stored answer to return.
 		slow.Store(true)
 		if c, ok := Status()["connected"].(bool); !ok || c {
 			t.Fatalf("overrun after sign-out: connected = %v (present %v); a completed probe must replace the stored answer", c, ok)
