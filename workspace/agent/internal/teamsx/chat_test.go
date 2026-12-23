@@ -210,6 +210,45 @@ func TestReadingOnLosesNoMessageOfTheSameTime(t *testing.T) {
 	refused(t, HandleChat, url.Values{"chat": {testChat}, "before": {"2026-01-01T00:00:00Z"}}, "teams_bad_request", "nextBefore")
 }
 
+func TestReadingOnPassesManyMessagesOfTheSameTime(t *testing.T) {
+	f := newChatter(t)
+	all := []any{}
+	for i := range 130 {
+		m := msg(fmt.Sprint(1000+i), 0, "", "x")
+		m["createdDateTime"] = "2026-01-01T00:00:00.123Z"
+		all = append(all, m)
+	}
+	path := "/v1.0/chats/" + testChat + "/messages"
+	f.routes[path] = func(w http.ResponseWriter, r *http.Request) {
+		at := 0
+		_, _ = fmt.Sscan(r.URL.Query().Get("$skiptoken"), &at)
+		end := min(at+chatPage, len(all))
+		out := map[string]any{"value": all[at:end]}
+		if end < len(all) {
+			out["@odata.nextLink"] = fmt.Sprintf("%s%s?$skiptoken=%d", f.url, path, end)
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}
+	for _, limit := range []int{7, 45} {
+		got, q := map[string]bool{}, url.Values{"chat": {testChat}, "limit": {fmt.Sprint(limit)}}
+		n := 0
+		for range 30 {
+			var out chatMessagesOut
+			ask(t, HandleChat, q, &out)
+			for _, m := range out.Messages {
+				got[m.ID] = true
+			}
+			if n += len(out.Messages); !out.More {
+				break
+			}
+			q.Set("before", out.NextBefore)
+		}
+		if n != 130 || len(got) != 130 {
+			t.Errorf("by %d: %d messages, %d different", limit, n, len(got))
+		}
+	}
+}
+
 func TestChatsComeLatestFirstWithoutMicrosoftsOrder(t *testing.T) {
 	f := newChatter(t)
 	f.routes["/v1.0/me/chats"] = func(w http.ResponseWriter, r *http.Request) {

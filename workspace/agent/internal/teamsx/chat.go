@@ -212,7 +212,7 @@ func readChat(ctx context.Context, g *graph, q url.Values) (any, error) {
 			return nil, inputError("before must be the nextBefore of the previous answer")
 		}
 		// The filter takes in the whole millisecond of the last message, so what shares its time is
-		// read again and sorted out below. The extra page leaves room for that.
+		// read again and sorted out below. The extra page leaves room for that, and is mostly enough.
 		seen, read = id, limit+chatPage
 		path += "&$filter=" + url.QueryEscape("createdDateTime lt "+last.UTC().Truncate(time.Millisecond).Add(time.Millisecond).Format("2006-01-02T15:04:05.000Z"))
 	}
@@ -222,7 +222,17 @@ func readChat(ctx context.Context, g *graph, q url.Values) (any, error) {
 	}
 	items = unique(items)
 	if seen != "" {
-		if i := slices.IndexFunc(items, func(m graphMessage) bool { return m.ID == seen }); i >= 0 {
+		find := func() int { return slices.IndexFunc(items, func(m graphMessage) bool { return m.ID == seen }) }
+		i := find()
+		for ; err == nil && more && len(items) > 0 && read < maxReplies; i = find() {
+			if i >= 0 && len(items)-i > limit || i < 0 && sentAt(items[len(items)-1]).Before(last.Truncate(time.Millisecond)) {
+				break
+			}
+			read = min(read*4, maxReplies)
+			items, more, err = collect[graphMessage](ctx, g, path, read)
+			items = unique(items)
+		}
+		if i >= 0 {
 			items = items[i+1:]
 		} else {
 			// Better a message twice than one lost.
