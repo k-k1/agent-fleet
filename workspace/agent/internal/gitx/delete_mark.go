@@ -299,19 +299,21 @@ func LaunchedUnderSince(dir string, epoch uint64) bool {
 // holds a reservation when it is asked, and every one that released its reservation while the
 // watch was open. A spawn opens one before its working-copy guard reads anything. Unlike the
 // recent list a delete looks back over, it forgets nothing, so launches elsewhere cannot push out
-// the one that matters.
-type LaunchWatch struct{ released []Launch }
+// the one that matters. A session that starts or takes input again and again in one place is kept
+// once, so a watch held open by a slow create grows with the sessions, not with their traffic.
+type LaunchWatch struct{ released map[string]Launch }
 
 // WatchLaunches opens a watch. Close it, or it collects for as long as the Agent runs.
 func WatchLaunches() *LaunchWatch {
-	w := &LaunchWatch{}
+	w := &LaunchWatch{released: map[string]Launch{}}
 	launchRes.mu.Lock()
 	launchRes.watches[w] = true
 	launchRes.mu.Unlock()
 	return w
 }
 
-// Close ends the watch. Safe to call more than once.
+// Close ends the watch; what it has collected stays readable. Close it as soon as the decision is
+// made. Safe to call more than once.
 func (w *LaunchWatch) Close() {
 	launchRes.mu.Lock()
 	delete(launchRes.watches, w)
@@ -323,7 +325,10 @@ func (w *LaunchWatch) Close() {
 func (w *LaunchWatch) Launches() []Launch {
 	launchRes.mu.Lock()
 	defer launchRes.mu.Unlock()
-	out := append([]Launch(nil), w.released...)
+	out := make([]Launch, 0, len(w.released)+len(launchRes.m))
+	for _, l := range w.released {
+		out = append(out, l)
+	}
 	for _, l := range launchRes.m {
 		out = append(out, l)
 	}
@@ -339,12 +344,27 @@ type Launch struct {
 	keys  []string // markKey of each path
 }
 
-// DirKey is the canonical path of the session's working copy (its Meta.Dir), "" without one.
-func (l Launch) DirKey() string {
-	if len(l.keys) == 0 {
+// Dir is where the session's working copy (its Meta.Dir) was on disk, as LaunchDir resolves it;
+// "" without one.
+func (l Launch) Dir() string {
+	if len(l.paths) == 0 {
 		return ""
 	}
-	return l.keys[0]
+	return l.paths[0].lands()
+}
+
+// LaunchDir is the directory a launch in dir enters: resolved as the kernel does, not cleaned
+// first, so `link/..` is the parent of link's target.
+func LaunchDir(dir string) string { return launchRealPath(dir) }
+
+// id is the same for two launches of one session through the same folders.
+func (l Launch) id() string {
+	parts := []string{l.Name}
+	for _, p := range l.paths {
+		parts = append(parts, p.raw)
+		parts = append(parts, p.via...)
+	}
+	return strings.Join(parts, "\x00")
 }
 
 // MayLaunchIn is MayRunIn for a launch, on the folders as they were when it reserved them. dir is
@@ -383,6 +403,9 @@ func newLaunchPath(p string) launchPath {
 	}
 	return lp
 }
+
+// lands is where the launch path led when it was reserved.
+func (lp launchPath) lands() string { return lp.via[len(lp.via)-1] }
 
 // under reports whether the launch path lies in dir, or passes through it, given as spelled and
 // resolved.
@@ -439,7 +462,7 @@ func ReserveLaunch(name string, paths ...string) (release func(), ok bool) {
 			launchRes.released++
 			launchRes.recent = append(launchRes.recent, releasedLaunch{n: launchRes.released, Launch: l})
 			for w := range launchRes.watches {
-				w.released = append(w.released, l)
+				w.released[l.id()] = l
 			}
 			if len(launchRes.recent) > recentReleases {
 				launchRes.recent = launchRes.recent[len(launchRes.recent)-recentReleases:]

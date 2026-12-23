@@ -90,7 +90,7 @@ type createRun struct {
 	sharedSiblings []sharedSibling
 	// copyLaunchRefusal is what the launch asks again as it reserves the folder
 	// (spawnCopyLaunchRefusal, spawnNewWorktreeRefusal); nil when this create is no spawn. launches
-	// is the watch it reads, open until the create ends.
+	// is the watch it reads, open until that question is answered or the create gives up.
 	copyLaunchRefusal func() *SpawnRefusal
 	launches          *gitx.LaunchWatch
 
@@ -973,8 +973,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 	// req.Dir, because that is the directory the session will actually run in: an empty dir
 	// becomes home and a relative one is joined onto home a few lines above, so comparing the
 	// raw request would let `dir: ""` walk straight past a session already running in home.
-	// A worktree launch has replaced req.Dir with the fresh worktree by now and cannot collide,
-	// which is why the check is scoped to the non-worktree case rather than the raw flag.
+	// A worktree launch has replaced req.Dir with the fresh worktree by now. Nobody was in it before
+	// it was made, so there are no running sessions to read; one that starts in it by its path
+	// before this create does is caught as this one reserves it (spawnNewWorktreeRefusal).
 	if c.spawnParent != "" && !c.req.Worktree {
 		c.launches = gitx.WatchLaunches() // before the check reads anything
 		ref, grant := spawnWorkingCopyCheck(c.req.Dir, c.spawnParent, c.req.AllowSharedWorkingCopy)
@@ -983,6 +984,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 			return false
 		}
 		c.copyLaunchRefusal = spawnCopyLaunchRefusal(c.launches, c.req.Dir, c.spawnParent, grant)
+		if c.copyLaunchRefusal == nil {
+			c.closeLaunchWatch()
+		}
 		if grant != nil {
 			// Launch through the canonical spelling so Meta.Dir matches what the delete and
 			// checkout guards compare, and tell the child it is not alone in the checkout. Taken
@@ -1260,6 +1264,7 @@ func (c *createRun) launch(meta session.Meta) {
 	// before then is refused. A spawn is refused here when another session has started in its
 	// working copy since the guard looked, or since its worktree was made.
 	releaseLaunch, ref := reserveLaunchIf(meta, nil, c.copyLaunchRefusal)
+	c.closeLaunchWatch() // answered; the first prompt below can take long
 	if ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)

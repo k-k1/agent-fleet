@@ -403,8 +403,8 @@ func spawnCopyLaunchRefusal(watch *gitx.LaunchWatch, dir, parent string, grant *
 	var occupies func(gitx.Launch) bool
 	switch {
 	case grant == nil:
-		target := workingCopyKey(dir)
-		occupies = func(l gitx.Launch) bool { return l.DirKey() == target }
+		target := gitx.LaunchDir(dir)
+		occupies = func(l gitx.Launch) bool { return l.Dir() == target }
 	case len(grant.Siblings) == 0:
 		return nil
 	default:
@@ -428,8 +428,8 @@ func spawnCopyLaunchRefusal(watch *gitx.LaunchWatch, dir, parent string, grant *
 // another session may enter it by its path from the moment it exists. The worktree stays, because
 // that session is in it.
 func spawnNewWorktreeRefusal(watch *gitx.LaunchWatch, dir string) func() *SpawnRefusal {
-	target := workingCopyKey(dir)
-	return launchRefusal(watch, func(l gitx.Launch) bool { return l.DirKey() == target },
+	target := gitx.LaunchDir(dir)
+	return launchRefusal(watch, func(l gitx.Launch) bool { return l.Dir() == target },
 		fmt.Sprintf("この起動のために作った %s に、別のセッションが先に入って起動中か起動済みなので、起動しませんでした。"+
 			"%s は残してあります。別のブランチ名で起動し直してください", dir, dir))
 }

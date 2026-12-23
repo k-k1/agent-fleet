@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -111,6 +112,22 @@ func TestSpawnSeesALaunchInFlight(t *testing.T) {
 			})
 		}
 	})
+	t.Run("starting behind a link and ..", func(t *testing.T) {
+		env, dir, _ := free(t)
+		repos, sub := filepath.Dir(dir), filepath.Join(dir, "sub")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		jump := filepath.Join(repos, "app", "jump")
+		if err := os.Symlink(sub, jump); err != nil {
+			t.Fatal(err)
+		}
+		before := len(session.ListMetas())
+		// Its process runs in free, the parent of jump's target; a lexical clean says app.
+		startsNow(t, session.Meta{Name: "console1", Kind: session.KindClaude, Dir: jump + "/.."})
+		code, raw := env.create(body(dir, "behind"))
+		wantLaunchingRefusal(t, code, raw, before)
+	})
 	t.Run("many starts elsewhere", func(t *testing.T) {
 		env, dir, whileChecking := free(t)
 		*whileChecking = func() {
@@ -169,10 +186,14 @@ func TestSpawnSeesALaunchInFlight(t *testing.T) {
 }
 
 // The worktree a spawn makes is reachable by its path before the spawn starts in it. A session that
-// got there first keeps it: the spawn is refused and the worktree stays.
+// got there first keeps it: the spawn is refused and the worktree stays. The first create is held
+// in git's post-checkout hook, when its worktree exists and it has reserved nothing.
 func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
-	for _, name := range []string{"still starting", "started meanwhile", "nobody"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		rival, starting bool // a rival enters the worktree; its start is still running when the first goes on
+	}{{"rival still starting", true, true}, {"rival started", true, false}, {"nobody", false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
 			env, repo, _, _ := sharedCopyEnv(t)
 			gitInit(t, repo)
 			for _, args := range [][]string{{"config", "user.email", "t@example.com"}, {"config", "user.name", "t"},
@@ -181,35 +202,84 @@ func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
 					t.Fatalf("git %v: %v %s", args, err, out)
 				}
 			}
+			made, goOn := filepath.Join(env.home, "made"), filepath.Join(env.home, "go-on")
+			// Bounded, so a failure here cannot leave the hook behind.
+			hook := "#!/bin/sh\n: > '" + made + "'\ni=0\nwhile [ ! -e '" + goOn + "' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\n"
+			if err := os.MkdirAll(filepath.Join(repo, ".git", "hooks"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, ".git", "hooks", "post-checkout"), []byte(hook), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			wt := filepath.Join(filepath.Dir(repo), "app@task")
-			prev := beforeWorktreeAdd
-			t.Cleanup(func() { beforeWorktreeAdd = prev })
-			beforeWorktreeAdd = func() {
-				if name == "nobody" {
-					return
+			prev := launchTmuxFn
+			t.Cleanup(func() { launchTmuxFn = prev })
+			inLaunch, finish := make(chan struct{}, 4), make(chan struct{})
+			end := sync.OnceFunc(func() { close(finish) })
+			t.Cleanup(end)
+			var launches atomic.Int32
+			launchTmuxFn = func(session.Meta, bool) error {
+				if launches.Add(1) == 1 && tc.starting {
+					inLaunch <- struct{}{}
+					<-finish
 				}
-				release, ok := gitx.ReserveLaunch("rival", wt)
-				if !ok {
-					t.Error("the rival could not reserve")
-					return
+				return nil
+			}
+			type answer struct {
+				code int
+				raw  []byte
+			}
+			post := func(body map[string]any) chan answer {
+				ch := make(chan answer, 1)
+				go func() {
+					code, raw := env.create(body)
+					ch <- answer{code, raw}
+				}()
+				return ch
+			}
+			first := post(spawnBody(map[string]any{"dir": repo, "worktree": true, "new_branch": "task", "idempotency_key": "first"}))
+			for i := 0; ; i++ {
+				if _, err := os.Stat(made); err == nil {
+					break
 				}
-				if name == "still starting" {
-					t.Cleanup(release)
-				} else {
-					release()
+				if i > 1000 {
+					t.Fatal("git never ran the post-checkout hook")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			var rival chan answer
+			if tc.rival {
+				rival = post(spawnBody(map[string]any{"dir": wt, "worktree": false, "idempotency_key": "rival"}))
+				if tc.starting {
+					select {
+					case <-inLaunch:
+					case a := <-rival:
+						t.Fatalf("rival = %d %s, want it held in its launch", a.code, a.raw)
+					}
+				} else if a := <-rival; a.code != http.StatusCreated {
+					t.Fatalf("rival = %d %s, want 201", a.code, a.raw)
 				}
 			}
 			before := len(session.ListMetas())
-			code, raw := env.create(spawnBody(map[string]any{"dir": repo, "worktree": true, "new_branch": "task", "idempotency_key": name}))
-			if name == "nobody" {
-				if code != http.StatusCreated {
-					t.Fatalf("= %d %s, want 201", code, raw)
+			if err := os.WriteFile(goOn, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a := <-first
+			if !tc.rival {
+				if a.code != http.StatusCreated {
+					t.Fatalf("= %d %s, want 201", a.code, a.raw)
 				}
 				return
 			}
-			wantLaunchingRefusal(t, code, raw, before)
+			wantLaunchingRefusal(t, a.code, a.raw, before)
 			if !session.DirExists(wt) {
 				t.Fatal("the refused spawn removed the worktree the other session is in")
+			}
+			end()
+			if tc.starting {
+				if a := <-rival; a.code != http.StatusCreated {
+					t.Fatalf("rival = %d %s, want 201", a.code, a.raw)
+				}
 			}
 		})
 	}
@@ -288,7 +358,7 @@ func TestRecreateReservesWithoutTheOldName(t *testing.T) {
 	if code, raw := roundtrip(t, env.srv, "POST", "/sessions/impl/recreate", nil); code >= 300 {
 		t.Fatalf("recreate = %d %s", code, raw)
 	}
-	if len(held) != 1 || held[0].DirKey() != wt || held[0].Name != "" {
+	if len(held) != 1 || held[0].Dir() != wt || held[0].Name != "" {
 		t.Fatalf("held during the recreate = %+v, want one nameless launch in %s", held, wt)
 	}
 }

@@ -459,6 +459,9 @@ func TestLaunchWatch(t *testing.T) {
 	if got := names(w); got != "during,held,many" {
 		t.Fatalf("open watch = %q, want during,held,many", got)
 	}
+	if n := len(w.Launches()); n != 3 {
+		t.Fatalf("the watch keeps %d launches, want 3: one session's repeated launches add up", n)
+	}
 	held()
 	w.Close()
 	reserve("after")()
@@ -495,8 +498,30 @@ func TestLaunchKeepsItsFolder(t *testing.T) {
 			l = x
 		}
 	}
-	if l.DirKey() != a || !MayLaunchIn(a)(l) || !MayLaunchIn(filepath.Join(a, "sub"))(l) || MayLaunchIn(b)(l) {
-		t.Fatalf("launch through a link re-pointed since: key %q, in a %v, in b %v; want a only",
-			l.DirKey(), MayLaunchIn(a)(l), MayLaunchIn(b)(l))
+	if l.Dir() != a || !MayLaunchIn(a)(l) || !MayLaunchIn(filepath.Join(a, "sub"))(l) || MayLaunchIn(b)(l) {
+		t.Fatalf("launch through a link re-pointed since: dir %q, in a %v, in b %v; want a only",
+			l.Dir(), MayLaunchIn(a)(l), MayLaunchIn(b)(l))
+	}
+}
+
+// `link/..` is the parent of link's target, where the process goes, not link's own parent.
+func TestLaunchDirBehindALink(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	app, wt := filepath.Join(root, "app"), filepath.Join(root, "app@task")
+	for _, d := range []string{app, filepath.Join(wt, "sub")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(wt, "sub"), filepath.Join(app, "jump")); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(app, "jump") + "/.."
+	w := WatchLaunches()
+	defer w.Close()
+	r, _ := ReserveLaunch("s", dir)
+	defer r()
+	if l := w.Launches()[0]; l.Dir() != wt || LaunchDir(dir) != wt {
+		t.Fatalf("Dir = %q, LaunchDir = %q, want %q", l.Dir(), LaunchDir(dir), wt)
 	}
 }
