@@ -92,10 +92,14 @@ func VerifyToken(signKey []byte, token string) (string, bool) {
 // secret is stored. It is deliberately not under a bridge epoch: an epoch advance would silently
 // break every hook already configured at the provider. Deleting the hook retires its secret.
 func HookSecret(root []byte, hookID string) []byte {
+	return derivedSecret(root, "af-watch-hook-secret/v1", hookID)
+}
+
+func derivedSecret(root []byte, purpose, id string) []byte {
 	k := hmac.New(sha256.New, root)
-	k.Write([]byte("af-watch-hook-secret/v1"))
+	k.Write([]byte(purpose))
 	mac := hmac.New(sha256.New, k.Sum(nil))
-	mac.Write([]byte(hookID))
+	mac.Write([]byte(id))
 	out := make([]byte, hex.EncodedLen(sha256.Size))
 	hex.Encode(out, mac.Sum(nil))
 	return out
@@ -137,6 +141,7 @@ func (b *tokenBucket) allowN(now time.Time, n int) bool {
 // Store is what the ingress reads and writes.
 type Store interface {
 	store.WatchIngressStore
+	store.TeamsChannelStore
 	GetWorkspaceByMembership(ctx context.Context, membershipID string) (store.Workspace, bool, error)
 	GetMembershipByID(ctx context.Context, membershipID string) (store.MembershipView, bool, error)
 }
@@ -149,6 +154,8 @@ type Deps interface {
 	// SigningRoot is the root the token and hook-secret keys derive from.
 	SigningRoot() []byte
 	PublicBaseURL() string
+	// TeamsClientID is the client id of the tenant's Entra app, "" when it has none.
+	TeamsClientID(ctx context.Context, tenantID string) (string, error)
 	// AgentEndpoint is the workspace Agent's base URL and bearer token.
 	AgentEndpoint(ws store.Workspace) (endpoint, token string)
 	// AgentClient sends the poke.
@@ -222,6 +229,8 @@ type Ingress struct {
 
 	// Poke is replaceable by tests.
 	Poke func(ctx context.Context, ws store.Workspace, source, subject string) error
+	// TellTeams is replaceable by tests.
+	TellTeams func(ctx context.Context, ws store.Workspace, n TeamsNews) error
 }
 
 // New builds the ingress. An empty appSecret leaves /webhooks/github off.
@@ -233,6 +242,9 @@ func New(d Deps, appSecret string) *Ingress {
 		slots: make(chan struct{}, pokeConcurrency),
 	}
 	wi.Poke = wi.pokeAgent
+	wi.TellTeams = func(ctx context.Context, ws store.Workspace, n TeamsNews) error {
+		return wi.sendAgent(ctx, ws, "/teams/channel-news", n)
+	}
 	return wi
 }
 
@@ -240,6 +252,10 @@ func New(d Deps, appSecret string) *Ingress {
 func (wi *Ingress) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /webhooks/github", wi.handleApp)
 	mux.HandleFunc("POST /webhooks/hooks/{id}", wi.handleHook)
+	mux.HandleFunc("POST /webhooks/teams/{id}", wi.handleTeams)
+	mux.HandleFunc("PUT /internal/watch-teams", wi.withToken(wi.putTeams))
+	mux.HandleFunc("PUT /internal/watch-teams/{id}/subscription", wi.withToken(wi.holdTeams))
+	mux.HandleFunc("DELETE /internal/watch-teams/{id}/subscription", wi.withToken(wi.leaveTeams))
 	mux.HandleFunc("PUT /internal/watch-subjects", wi.withToken(wi.putSubjects))
 	mux.HandleFunc("POST /internal/watch-reads", wi.withToken(wi.postReads))
 	mux.HandleFunc("GET /internal/watch-hooks", wi.withToken(wi.listHooks))
@@ -431,14 +447,19 @@ func (wi *Ingress) pokeDue(key string, now time.Time) bool {
 
 // pokeAgent sends (source, subject) to the Agent. Nothing else is in the body.
 func (wi *Ingress) pokeAgent(ctx context.Context, ws store.Workspace, source, subject string) error {
+	return wi.sendAgent(ctx, ws, "/watch/poke", pokeBody{Source: source, Subject: subject})
+}
+
+// sendAgent posts v to path of the workspace's Agent, once.
+func (wi *Ingress) sendAgent(ctx context.Context, ws store.Workspace, path string, v any) error {
 	endpoint, token := wi.d.AgentEndpoint(ws)
 	if endpoint == "" {
 		return errors.New("no endpoint")
 	}
-	body, _ := json.Marshal(pokeBody{Source: source, Subject: subject})
+	body, _ := json.Marshal(v)
 	ctx, cancel := context.WithTimeout(ctx, pokeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/watch/poke", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

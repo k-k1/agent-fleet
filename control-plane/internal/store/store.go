@@ -77,6 +77,7 @@ type Store interface {
 	ProvidedRouteStore
 	RoutePolicyStore
 	WatchIngressStore
+	TeamsChannelStore
 	MCPCatalogStatusStore
 	MCPFeaturedStore
 

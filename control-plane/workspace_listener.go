@@ -87,6 +87,10 @@ var workspaceRoutes = map[string]bool{
 	"GET /internal/watch-hooks":         true,
 	"POST /internal/watch-hooks":        true,
 	"DELETE /internal/watch-hooks/{id}": true,
+	// The shared Teams channel subscriptions (ADR 0155), under the same token.
+	"PUT /internal/watch-teams":                      true,
+	"PUT /internal/watch-teams/{id}/subscription":    true,
+	"DELETE /internal/watch-teams/{id}/subscription": true,
 	// Git OAuth refresh (AF_GIT_OAUTH_TOKEN).
 	"POST /internal/git-oauth/bitbucket/refresh": true,
 	"POST /internal/git-oauth/jira/refresh":      true,
