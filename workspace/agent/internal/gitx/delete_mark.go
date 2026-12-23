@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -357,15 +358,9 @@ func (l Launch) Dir() string {
 // first, so `link/..` is the parent of link's target.
 func LaunchDir(dir string) string { return launchRealPath(dir) }
 
-// id is the same for two launches of one session through the same folders.
-func (l Launch) id() string {
-	parts := []string{l.Name}
-	for _, p := range l.paths {
-		parts = append(parts, p.raw)
-		parts = append(parts, p.via...)
-	}
-	return strings.Join(parts, "\x00")
-}
+// id is the same only for launches every question here answers alike, so it spells out every field:
+// one left out would let a later launch replace an earlier one that a spawn must be refused for.
+func (l Launch) id() string { return fmt.Sprintf("%#v", l) }
 
 // MayLaunchIn is MayRunIn for a launch, on the folders as they were when it reserved them. dir is
 // resolved here, once; the answer reads no files, so it can be asked inside the launch gate.
@@ -461,8 +456,11 @@ func ReserveLaunch(name string, paths ...string) (release func(), ok bool) {
 			delete(launchRes.m, id)
 			launchRes.released++
 			launchRes.recent = append(launchRes.recent, releasedLaunch{n: launchRes.released, Launch: l})
-			for w := range launchRes.watches {
-				w.released[l.id()] = l
+			if len(launchRes.watches) > 0 {
+				id := l.id()
+				for w := range launchRes.watches {
+					w.released[id] = l
+				}
 			}
 			if len(launchRes.recent) > recentReleases {
 				launchRes.recent = launchRes.recent[len(launchRes.recent)-recentReleases:]

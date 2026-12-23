@@ -171,7 +171,11 @@ func TestSpawnSeesALaunchInFlight(t *testing.T) {
 			code, raw := env.create(body(dir, "first"))
 			first <- answer{code, raw}
 		}()
-		<-starting
+		select {
+		case <-starting:
+		case a := <-first:
+			t.Fatalf("first = %d %s, want it held in its launch", a.code, a.raw)
+		}
 		code, raw := env.create(body(dir, "second"))
 		wantLaunchingRefusal(t, code, raw, before)
 		// A person may enter an occupied copy, so also one whose session is still starting.
@@ -203,8 +207,8 @@ func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
 				}
 			}
 			made, goOn := filepath.Join(env.home, "made"), filepath.Join(env.home, "go-on")
-			// Bounded, so a failure here cannot leave the hook behind.
-			hook := "#!/bin/sh\n: > '" + made + "'\ni=0\nwhile [ ! -e '" + goOn + "' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\n"
+			// Bounded, and a failure then: the first create must not go on before the rival is in.
+			hook := "#!/bin/sh\n: > '" + made + "'\ni=0\nwhile [ ! -e '" + goOn + "' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\n[ -e '" + goOn + "' ]\n"
 			if err := os.MkdirAll(filepath.Join(repo, ".git", "hooks"), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -217,9 +221,8 @@ func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
 			inLaunch, finish := make(chan struct{}, 4), make(chan struct{})
 			end := sync.OnceFunc(func() { close(finish) })
 			t.Cleanup(end)
-			var launches atomic.Int32
-			launchTmuxFn = func(session.Meta, bool) error {
-				if launches.Add(1) == 1 && tc.starting {
+			launchTmuxFn = func(m session.Meta, _ bool) error {
+				if m.Title == "rival" && tc.starting {
 					inLaunch <- struct{}{}
 					<-finish
 				}
@@ -229,9 +232,18 @@ func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
 				code int
 				raw  []byte
 			}
+			// Whatever fails below, both creates have ended before the environment is taken down.
+			var creates sync.WaitGroup
+			t.Cleanup(func() {
+				_ = os.WriteFile(goOn, nil, 0o600)
+				end()
+				creates.Wait()
+			})
 			post := func(body map[string]any) chan answer {
 				ch := make(chan answer, 1)
+				creates.Add(1)
 				go func() {
+					defer creates.Done()
 					code, raw := env.create(body)
 					ch <- answer{code, raw}
 				}()
@@ -242,14 +254,18 @@ func TestSpawnIntoItsNewWorktreeSeesALaunchInFlight(t *testing.T) {
 				if _, err := os.Stat(made); err == nil {
 					break
 				}
-				if i > 1000 {
+				select {
+				case a := <-first:
+					t.Fatalf("first = %d %s, want it held in the post-checkout hook", a.code, a.raw)
+				case <-time.After(10 * time.Millisecond):
+				}
+				if i > 6000 {
 					t.Fatal("git never ran the post-checkout hook")
 				}
-				time.Sleep(10 * time.Millisecond)
 			}
 			var rival chan answer
 			if tc.rival {
-				rival = post(spawnBody(map[string]any{"dir": wt, "worktree": false, "idempotency_key": "rival"}))
+				rival = post(spawnBody(map[string]any{"dir": wt, "worktree": false, "title": "rival", "idempotency_key": "rival"}))
 				if tc.starting {
 					select {
 					case <-inLaunch:

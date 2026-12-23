@@ -525,3 +525,47 @@ func TestLaunchDirBehindALink(t *testing.T) {
 		t.Fatalf("Dir = %q, LaunchDir = %q, want %q", l.Dir(), LaunchDir(dir), wt)
 	}
 }
+
+// Two launches of one session that walk the same folders but differ in the conservative key are both
+// kept: the first alone may have been in the copy a spawn asks about.
+func TestLaunchWatchKeepsLaunchesThatAnswerDifferently(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	p, q := filepath.Join(root, "p"), filepath.Join(root, "q")
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	for _, d := range []string{p, a, b, filepath.Join(q, "sub"), filepath.Join(q, "leaf")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaf := filepath.Join(p, "leaf")
+	for link, target := range map[string]string{filepath.Join(p, "jump"): filepath.Join(q, "sub"), leaf: a} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(p, "jump") + "/../leaf" // lands in q/leaf; cleaned first, it is p/leaf
+	w := WatchLaunches()
+	defer w.Close()
+	launch := func() {
+		r, ok := ReserveLaunch("s", dir)
+		if !ok {
+			t.Fatal("refused")
+		}
+		r()
+	}
+	launch()
+	if err := os.Remove(leaf); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b, leaf); err != nil {
+		t.Fatal(err)
+	}
+	launch()
+	inA, in := false, MayLaunchIn(a)
+	for _, l := range w.Launches() {
+		inA = inA || in(l)
+	}
+	if !inA {
+		t.Fatal("the second launch replaced the one that may run in a")
+	}
+}
