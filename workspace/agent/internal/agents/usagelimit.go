@@ -46,6 +46,10 @@ type UsageLimitTraits struct {
 	// AtLimit reports whether the session's last turn is sitting at its usage limit now, and
 	// which shape of limit it is. Without it nothing opens an episode.
 	AtLimit func(m session.Meta) (LimitKind, bool)
+	// StoppedAtLimit is AtLimit for a session that is not running, for a kind whose AtLimit reads
+	// the pane a stop takes away; it must answer from what is on disk. Nil = AtLimit answers for
+	// a stopped session too. Without it the stopped row names neither the limit nor the reset.
+	StoppedAtLimit func(m session.Meta) (LimitKind, bool)
 	// ResetAt is the instant the limit lifts plus the evidence for it; ok=false means no
 	// instant can be named and nothing is booked. menu says the episode came with a pane
 	// menu. Without it nothing can be scheduled.

@@ -100,6 +100,12 @@ func DriveState(m session.Meta, alive, heal bool) string {
 			if live.PolledTurnEnd {
 				notifyPolledTurnEnd(m, st)
 			}
+			// After the notification, which needs the kind's own idle: a refused turn ended too.
+			if st == "idle" {
+				if limited, _, waiting := limitOverIdle(m, time.Now()); waiting {
+					return limited
+				}
+			}
 			return st
 		}
 		// No opinion: also what agy's stale "working" (withdrawn after an hour with no tool
@@ -206,7 +212,7 @@ func DriveState(m session.Meta, alive, heal bool) string {
 	// when the chip in the body disagrees with the list, the user cannot tell which one is true
 	// (docs/log/47 §4-9). Sending is not blocked (see the comment on agents.StateLimited).
 	if usageLimits && alive && state == "idle" {
-		if limited, _, waiting := rateLimitWaiting(m, time.Now()); waiting {
+		if limited, _, waiting := limitOverIdle(m, time.Now()); waiting {
 			return limited
 		}
 	}

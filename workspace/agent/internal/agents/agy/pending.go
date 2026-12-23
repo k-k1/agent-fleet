@@ -74,7 +74,11 @@ func lastStep(m session.Meta) (lastStepRow, bool) {
 	// prompt straight into a question would then stay invisible. Capture is
 	// idempotent and cheap, so run it here too.
 	captureConversation(m)
-	conv := sids.Read(session.UUID(m.Dir, m.Name))
+	return lastStepOf(sids.Read(session.UUID(m.Dir, m.Name)))
+}
+
+// lastStepOf is lastStep for a conversation already known, "" for none.
+func lastStepOf(conv string) (lastStepRow, bool) {
 	if conv == "" {
 		return lastStepRow{}, false
 	}

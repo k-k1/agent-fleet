@@ -571,7 +571,7 @@ func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, no
 		}
 		return
 	}
-	if _, done := rateLimitMovedOn(m, st, now); done {
+	if _, done := rateLimitMovedOn(m, st, now, alive); done {
 		return
 	}
 	if next := scheduleRateLimitResume(m, st, now); next != st {
@@ -687,8 +687,10 @@ const rateLimitSourceResetEarly = "codex:reset-early"
 // turn after the episode opened and the booked instant is still ahead: the "limit has reset,
 // continue" prompt would otherwise land on unrelated work (and wake the workspace for it). Being
 // stopped, or idle at the limit, is not evidence: only a completed turn is (the kind's
-// RanTurnSince). done reports whether it acted.
-func rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time) (rateLimitState, bool) {
+// RanTurnSince). A stopped session of a kind whose RanTurnSince reads the pane is judged by
+// CompletedAfterMark instead: stopped before the sweep saw its newer turn, it would otherwise be
+// woken to continue work it already finished. done reports whether it acted.
+func rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bool) (rateLimitState, bool) {
 	if st.Spend || st.ScheduleID == "" || futureInstant(st.ResumeAt, now) == "" {
 		return st, false
 	}
@@ -697,7 +699,10 @@ func rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time) (rateLim
 		return st, false
 	}
 	episode, err := time.Parse(time.RFC3339, st.At)
-	if err != nil || !tr.RanTurnSince(m, episode) {
+	if err != nil {
+		return st, false
+	}
+	if !tr.RanTurnSince(m, episode) && (alive || tr.CompletedAfterMark == nil || !completedTurnSince(m, st)) {
 		return st, false
 	}
 	if err := cancelRateLimitSchedule(m.Name, st.ScheduleID); err != nil {
@@ -766,7 +771,7 @@ func scheduleRateLimitResume(m session.Meta, st rateLimitState, now time.Time) r
 // StateBlocked. codex managed says the same thing through its own turn error, which is
 // likewise cleared by the next turn starting.
 func rateLimitWaiting(m session.Meta, now time.Time) (state, resumeAt string, ok bool) {
-	st, state := currentRateLimitEpisode(m, now)
+	st, state := currentRateLimitEpisode(m, now, true)
 	if state != agents.StateLimited {
 		return state, "", state != ""
 	}
@@ -774,7 +779,40 @@ func rateLimitWaiting(m session.Meta, now time.Time) (state, resumeAt string, ok
 	return state, futureInstant(st.ResumeAt, now), true
 }
 
-func currentRateLimitEpisode(m session.Meta, now time.Time) (rateLimitState, string) {
+// limitOverIdle is the usage-limit state that replaces a live session's idle, for the list
+// (wireSession) and the chat / mirror chip (DriveState) alike: both ask here, so they cannot
+// disagree about one session.
+func limitOverIdle(m session.Meta, now time.Time) (state, resumeAt string, ok bool) {
+	if !rateLimitWatched(m) {
+		return "", "", false
+	}
+	if state, resumeAt, ok = rateLimitWaiting(m, now); ok {
+		return state, resumeAt, true
+	}
+	// A queue run that stopped on a quota refusal must read limited before the sweep opened an
+	// episode: an idle read is taken for a finished run and closes it (control-plane
+	// memoSessionLimit). Same AtLimit the sweep asks, so the list and the sweep cannot disagree.
+	if m.QueueDelivery == "" {
+		return "", "", false
+	}
+	tr, _ := usageLimitTraits(m)
+	if !tr.ListProbe || tr.AtLimit == nil {
+		return "", "", false
+	}
+	kind, atLimit := tr.AtLimit(m)
+	if !atLimit {
+		return "", "", false
+	}
+	// The kind decides the state as rateLimitWaiting does: a spend limit is no wait.
+	if kind == agents.LimitSpend {
+		return agents.StateSpendLimit, "", true
+	}
+	return agents.StateLimited, "", true
+}
+
+// currentRateLimitEpisode is the session's open episode and the limit state it is in now, ""
+// for none. alive picks the evidence: a stopped session has no pane (StoppedAtLimit).
+func currentRateLimitEpisode(m session.Meta, now time.Time, alive bool) (rateLimitState, string) {
 	st, has := RateLimitStates.Read(m.Name)
 	if !has || (episodeStale(st, now) && !(st.ScheduleID != "" && st.Held == st.ScheduleID && withinOutcomeHold(st, now))) {
 		// A booking past its instant that the CP said it still holds (rateLimitBookingVerdict)
@@ -782,7 +820,11 @@ func currentRateLimitEpisode(m session.Meta, now time.Time) (rateLimitState, str
 		// what keeps this from outliving the limit itself.
 		return rateLimitState{}, ""
 	}
-	kind, atLimit := atUsageLimit(m)
+	probe := atUsageLimit
+	if tr, _ := usageLimitTraits(m); !alive && tr.StoppedAtLimit != nil {
+		probe = tr.StoppedAtLimit
+	}
+	kind, atLimit := probe(m)
 	if !atLimit {
 		return rateLimitState{}, ""
 	}

@@ -526,3 +526,30 @@ func TestQuotaBannerUnderANoticeNeedsTheRefusalStep(t *testing.T) {
 		t.Error("a session with no conversation read as refused")
 	}
 }
+
+// A stopped session is at its limit only while the conversation's newest step is the refusal; an
+// agy build that records no such step, another error and a missing conversation answer false.
+func TestStoppedAtQuotaLimitReadsTheRefusalStep(t *testing.T) {
+	user := [3]any{stepTypeUser, stepStatusDone, []byte("x")}
+	reply := [3]any{15, stepStatusDone, []byte("Individual quota reached. Resets in 1h.")}
+	refused := [3]any{stepTypeError, stepStatusDone, failurePayload("RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h39m46s.")}
+	other := [3]any{stepTypeError, stepStatusDone, failurePayload("invalid tool call")}
+	for _, tc := range []struct {
+		name string
+		rows [][3]any
+		want bool
+	}{
+		{"refusal newest", [][3]any{user, refused}, true},
+		{"input after the refusal", [][3]any{user, refused, user}, false},
+		{"reply quoting the phrase", [][3]any{user, reply}, false},
+		{"another error", [][3]any{user, other}, false},
+	} {
+		m, _ := staleFixture(t, "slot-stopped", tc.rows, nil, time.Minute)
+		if _, got := stoppedAtQuotaLimit(m); got != tc.want {
+			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+	if _, got := stoppedAtQuotaLimit(session.Meta{Dir: "/home/dev/repos/proj", Name: "slot-stopped-none"}); got {
+		t.Error("a session with no conversation read as refused")
+	}
+}

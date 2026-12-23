@@ -838,7 +838,7 @@ func TestArchiveClosesAnEpisodeThatCannotBeRemoved(t *testing.T) {
 		t.Fatalf("restore = %d %s", w.Code, w.Body)
 	}
 	cur, _ := session.ReadMeta(m.Name)
-	if _, state := currentRateLimitEpisode(cur, now.Add(2*time.Minute)); state != "" {
+	if _, state := currentRateLimitEpisode(cur, now.Add(2*time.Minute), true); state != "" {
 		t.Errorf("the restored session's row shows state %q from the closed episode", state)
 	}
 	if fleetLimitEpisode(m.Name, now.Add(2*time.Minute)) != "" {

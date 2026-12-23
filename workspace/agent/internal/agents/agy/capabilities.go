@@ -58,7 +58,7 @@ func (agentImpl) ProgressSignals() agents.ProgressTraits {
 // refused turn (quota_pane.go). A quota is a window that waiting clears.
 func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 	return agents.UsageLimitTraits{
-		AtLimit: atQuotaLimit, ResetAt: quotaResetAt, RanTurnSince: ranTurnSince,
+		AtLimit: atQuotaLimit, StoppedAtLimit: stoppedAtQuotaLimit, ResetAt: quotaResetAt, RanTurnSince: ranTurnSince,
 		CompletedAfterMark: completedAfterMark, ListProbe: true,
 	}
 }
