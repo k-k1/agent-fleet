@@ -12,7 +12,11 @@ type TeamsChannel struct {
 	ID, TenantID, ClientID, TeamID, ChannelID string
 	// Seq counts what Microsoft reported about the channel. It never goes back.
 	Seq int64
+	// Generation moves with every new maker. The secret of a subscription belongs to one.
+	Generation int64
 	// MakerID is the membership whose Agent makes and renews the subscription until LeaseUntil.
+	// The lease has to outlive the subscription: Microsoft refuses a second one for the channel, and
+	// the next maker cannot touch the first one's.
 	MakerID        string
 	SubscriptionID string
 	LeaseUntil     int64
@@ -32,8 +36,9 @@ type TeamsChannelStore interface {
 	// and changes nothing.
 	WatchTeamsChannels(ctx context.Context, membershipID, tenantID, clientID string, refs []TeamsChannelRef, now, expiresAt, leaseTo int64, max int) ([]TeamsChannel, error)
 	GetTeamsChannel(ctx context.Context, id string) (TeamsChannel, bool, error)
-	// HoldTeamsChannel records the subscription its maker made or renewed. false: the caller is not
-	// the maker any more.
+	// HoldTeamsChannel extends the maker's lease, never shortens it, and records the subscription
+	// unless that is "". A maker calls it before it asks Microsoft, so that a slow answer cannot
+	// leave a subscription nobody has a lease for. false: the caller is not the maker any more.
 	HoldTeamsChannel(ctx context.Context, id, membershipID, subscriptionID string, now, leaseUntil int64) (bool, error)
 	// LeaveTeamsChannel ends the maker's lease. The maker is not asked again before restUntil.
 	LeaveTeamsChannel(ctx context.Context, id, membershipID string, restUntil int64) (bool, error)
@@ -45,11 +50,11 @@ type TeamsChannelStore interface {
 	TeamsChannelTargets(ctx context.Context, id string, now int64, limit int) ([]WatchTarget, error)
 }
 
-const teamsChannelCols = `id, tenant_id, client_id, team_id, channel_id, seq, maker_id, subscription_id, lease_until, rest_until`
+const teamsChannelCols = `id, tenant_id, client_id, team_id, channel_id, seq, generation, maker_id, subscription_id, lease_until, rest_until`
 
 func scanTeamsChannel(row interface{ Scan(...any) error }) (TeamsChannel, error) {
 	var c TeamsChannel
-	err := row.Scan(&c.ID, &c.TenantID, &c.ClientID, &c.TeamID, &c.ChannelID, &c.Seq, &c.MakerID, &c.SubscriptionID, &c.LeaseUntil, &c.RestUntil)
+	err := row.Scan(&c.ID, &c.TenantID, &c.ClientID, &c.TeamID, &c.ChannelID, &c.Seq, &c.Generation, &c.MakerID, &c.SubscriptionID, &c.LeaseUntil, &c.RestUntil)
 	return c, err
 }
 
@@ -79,7 +84,7 @@ func (s *SQL) WatchTeamsChannels(ctx context.Context, membershipID, tenantID, cl
 		// One conditional write decides the maker, so two members who ask together cannot both be told
 		// to subscribe: Microsoft refuses the second subscription of an app for a channel.
 		if _, err = tx.ExecContext(ctx,
-			`UPDATE teams_channel SET maker_id=?, subscription_id='', lease_until=?, rest_until=0`+where+
+			`UPDATE teams_channel SET maker_id=?, generation=generation+1, subscription_id='', lease_until=?, rest_until=0`+where+
 				` AND lease_until<=? AND (maker_id<>? OR rest_until<=?)`,
 			append(append([]any{membershipID, leaseTo}, key...), now, membershipID, now)...); err != nil {
 			return nil, err
@@ -115,8 +120,9 @@ func (s *SQL) GetTeamsChannel(ctx context.Context, id string) (TeamsChannel, boo
 
 func (s *SQL) HoldTeamsChannel(ctx context.Context, id, membershipID, subscriptionID string, now, leaseUntil int64) (bool, error) {
 	return s.teamsChannelWrite(ctx,
-		`UPDATE teams_channel SET subscription_id=?, lease_until=? WHERE id=? AND maker_id=? AND lease_until>?`,
-		subscriptionID, leaseUntil, id, membershipID, now)
+		`UPDATE teams_channel SET subscription_id=CASE WHEN ?='' THEN subscription_id ELSE ? END,
+		 lease_until=CASE WHEN lease_until>? THEN lease_until ELSE ? END WHERE id=? AND maker_id=? AND lease_until>?`,
+		subscriptionID, subscriptionID, leaseUntil, leaseUntil, id, membershipID, now)
 }
 
 func (s *SQL) LeaveTeamsChannel(ctx context.Context, id, membershipID string, restUntil int64) (bool, error) {
@@ -151,6 +157,7 @@ func (s *SQL) TeamsChannelTargets(ctx context.Context, id string, now int64, lim
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT w.membership_id, w.id FROM teams_channel_watcher cw
 		 JOIN teams_channel c ON c.id=cw.channel_ref
+		 JOIN membership m ON m.id=cw.membership_id AND m.status='active'
 		 JOIN workspace w ON w.membership_id=cw.membership_id AND w.tenant_id=c.tenant_id
 		 WHERE cw.channel_ref=? AND cw.expires_at>? AND w.state='running' ORDER BY w.id LIMIT ?`, id, now, limit)
 	if err != nil {

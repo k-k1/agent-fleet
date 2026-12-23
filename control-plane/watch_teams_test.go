@@ -207,8 +207,18 @@ func TestTeamsIngressChangeOfHands(t *testing.T) {
 	if w := f.call(bob, http.MethodDelete, path, ""); w.Code != http.StatusOK {
 		t.Fatalf("leave: %d", w.Code)
 	}
-	if f.watch(bob).Maker || !f.watch(ann).Maker {
+	if f.watch(bob).Maker {
+		t.Fatal("a maker who gave up was asked again")
+	}
+	n := f.watch(ann)
+	if !n.Maker {
 		t.Fatal("the subscription did not go to the other member")
+	}
+	// What an earlier maker was given is worth nothing now.
+	for secret, want := range map[string]int{a.ClientState: http.StatusUnauthorized, n.ClientState: http.StatusAccepted} {
+		if w := f.deliver(a.ID, `{"value":[`+wtChange(secret, "messages('1')")+`]}`); w.Code != want {
+			t.Errorf("secret of the maker (now: %v) answered %d", secret == n.ClientState, w.Code)
+		}
 	}
 }
 

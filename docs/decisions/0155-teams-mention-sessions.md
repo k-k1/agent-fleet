@@ -50,7 +50,7 @@ Facts from Microsoft's documentation (read 2026-12-23, not tried on a real tenan
   Plane stores no token; it passes renewals through, as 0154 decision 4 says.
 - **Any number of members can watch one channel, through that one subscription** (fact 6). It has no mention filter: it
   reports every new or changed message, by id. The Control Plane keeps which channel it belongs to and who watches.
-- The member who made it renews it. It is made for an hour at a time, so when that member's workspace stops or loses
+- The member who made it renews it, after extending a lease at the Control Plane that always outlives it. It is made for an hour at a time, so when that member's workspace stops or loses
   access, it lapses, and the Control Plane asks another running workspace that watches the channel to make a new one.
   No member has to touch a subscription somebody else made. The change of hands is a gap in the sense of decision 3.
 - The Control Plane receives the notification at a public address, checks its secret, raises a stored counter of the
@@ -95,6 +95,8 @@ the session into letting itself post.
 - Anyone whose mentions count can ask the session for something, and with replies allowed the answer goes out unread.
   The session has the access it always has. The card says so in one line, and `from` narrows it.
 - In a busy channel each message costs one read per watching member. Reads of one channel are put together and spaced.
+- Two Agent Fleet tenants that use the same Entra app cannot both watch a channel, because Microsoft counts per app.
+  They are not joined: a client id is public, and naming it would let one tenant into the other's subscription.
 - Mentions during a long stop are answered late. One that an edit added to an older message in a gap can be missed.
 - One session answers all mentions of its watch, so its context grows. A session per mention could be built on the
   queues of 0137 if that hurts.

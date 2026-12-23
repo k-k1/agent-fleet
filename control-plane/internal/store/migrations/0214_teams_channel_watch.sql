@@ -2,7 +2,9 @@
 -- teams_channel: the one change subscription an Entra app may have per channel, shared by every
 -- member of the tenant who watches it. maker_id is the member whose Agent makes and renews it,
 -- until lease_until. seq counts what Microsoft reported, so an Agent can tell that it missed some.
--- No message text and no token is held. The secret in a notification is derived from the id.
+-- generation moves with every new
+-- maker, and the secret in a notification is derived from the id and it, so a former maker's secret
+-- ends. No message text and no token is held.
 -- teams_channel_watcher: who watches, renewed by the Agent and expired when it stops.
 -- Times are Unix seconds. Both tables start empty, so the migration is forward compatible.
 CREATE TABLE IF NOT EXISTS teams_channel (
@@ -12,6 +14,7 @@ CREATE TABLE IF NOT EXISTS teams_channel (
     team_id         TEXT NOT NULL,
     channel_id      TEXT NOT NULL,
     seq             BIGINT NOT NULL DEFAULT 0,
+    generation      BIGINT NOT NULL DEFAULT 0,
     maker_id        TEXT NOT NULL DEFAULT '',
     subscription_id TEXT NOT NULL DEFAULT '',
     lease_until     BIGINT NOT NULL DEFAULT 0,

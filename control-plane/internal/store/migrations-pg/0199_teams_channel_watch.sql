@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS teams_channel (
     team_id         TEXT NOT NULL,
     channel_id      TEXT NOT NULL,
     seq             BIGINT NOT NULL DEFAULT 0,
+    generation      BIGINT NOT NULL DEFAULT 0,
     maker_id        TEXT NOT NULL DEFAULT '',
     subscription_id TEXT NOT NULL DEFAULT '',
     lease_until     BIGINT NOT NULL DEFAULT 0,

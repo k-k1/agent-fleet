@@ -37,11 +37,23 @@ func teamsChannelStoreCase(t *testing.T, st *SQL) {
 	if ok, err := st.HoldTeamsChannel(ctx, c.ID, ann, "s1", 1010, 2000); !ok || err != nil {
 		t.Fatalf("the maker could not record: %v %v", ok, err)
 	}
+	// Before it renews, the maker takes the time it needs. Neither that nor a late answer shortens it.
+	for _, h := range []struct {
+		sub  string
+		till int64
+	}{{"", 2000}, {"s1", 1500}} {
+		if ok, err := st.HoldTeamsChannel(ctx, c.ID, ann, h.sub, 1020, h.till); !ok || err != nil {
+			t.Fatalf("hold %v: %v %v", h, ok, err)
+		}
+		if g, _, _ := st.GetTeamsChannel(ctx, c.ID); g.SubscriptionID != "s1" || g.LeaseUntil != 2000 {
+			t.Fatalf("hold %v left %+v", h, g)
+		}
+	}
 	if b := watch(bob, 1990); b.MakerID != ann || b.SubscriptionID != "s1" {
 		t.Fatalf("a live lease was taken over: %+v", b)
 	}
 	// The lease ran out: whoever asks next takes over, and what the last maker had is forgotten.
-	if b := watch(bob, 2000); b.MakerID != bob || b.SubscriptionID != "" || b.LeaseUntil != 2050 {
+	if b := watch(bob, 2000); b.MakerID != bob || b.SubscriptionID != "" || b.LeaseUntil != 2050 || b.Generation != c.Generation+1 {
 		t.Fatalf("nobody took over a lapsed lease: %+v", b)
 	}
 	if ok, _ := st.HoldTeamsChannel(ctx, c.ID, ann, "s1", 2001, 3000); ok {
@@ -92,6 +104,12 @@ func teamsChannelStoreCase(t *testing.T, st *SQL) {
 	}
 	if got, _ := st.TeamsChannelTargets(ctx, c.ID, 2111, 10); len(got) != 0 {
 		t.Fatalf("a registration that ran out is a target: %v", got)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE membership SET status='inactive' WHERE id=?`, ann); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.TeamsChannelTargets(ctx, c.ID, 2050, 10); err != nil || len(got) != 0 {
+		t.Fatalf("a deactivated member is a target: %v %v", got, err)
 	}
 	// Another app of the tenant has a subscription of its own.
 	if o, err := st.WatchTeamsChannels(ctx, bob, tn.ID, "app2", refs, 2060, 2160, 2110, 5); err != nil || o[0].ID == c.ID {

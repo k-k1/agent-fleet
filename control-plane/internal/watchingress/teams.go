@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,7 +38,8 @@ const (
 	// maker who is gone blocks the channel no longer than that.
 	teamsMaxLease = 70 * time.Minute
 	// teamsRest is how long a maker who gave up is passed over.
-	teamsRest = 10 * time.Minute
+	teamsRest    = 10 * time.Minute
+	teamsTargets = 1000
 	// maxTeamsNews bounds the messages one hand-over names. The rest show as a gap.
 	maxTeamsNews = 200
 	// maxValidationToken is generous: Microsoft calls the token opaque.
@@ -72,9 +74,10 @@ var (
 		`/messages(?:\('|/)([0-9]{1,20})(?:'\))?(?:/replies(?:\('|/)([0-9]{1,20})(?:'\))?)?$`)
 )
 
-// teamsSecret is the clientState of a channel's subscription. It is derived, not stored.
-func teamsSecret(root []byte, id string) string {
-	return string(derivedSecret(root, "af-teams-channel-secret/v1", id))
+// teamsSecret is the clientState of the current maker's subscription. It is derived, not stored, and a
+// former maker's is worth nothing.
+func teamsSecret(root []byte, c store.TeamsChannel) string {
+	return string(derivedSecret(root, "af-teams-channel-secret/v1", c.ID+"/"+strconv.FormatInt(c.Generation, 10)))
 }
 
 // publicHTTPS is the address Microsoft can be given, "" when the deployment has none.
@@ -137,7 +140,7 @@ func (wi *Ingress) handleTeams(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	secret := teamsSecret(wi.d.SigningRoot(), c.ID)
+	secret := teamsSecret(wi.d.SigningRoot(), c)
 	news := TeamsNews{Channel: c.ID, Messages: []TeamsMessage{}}
 	changes, verified, removed := 0, false, ""
 	seen := map[TeamsMessage]bool{}
@@ -222,7 +225,7 @@ func (wi *Ingress) tellTeams(n TeamsNews) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	go func() {
 		defer cancel()
-		targets, err := wi.d.Store().TeamsChannelTargets(ctx, n.Channel, wi.Now().Unix(), targetsPerSubject)
+		targets, err := wi.d.Store().TeamsChannelTargets(ctx, n.Channel, wi.Now().Unix(), teamsTargets)
 		if err != nil {
 			log.Printf("teams ingress: targets: %v", err)
 			return
@@ -240,6 +243,9 @@ func (wi *Ingress) tellTeams(n TeamsNews) {
 				ws, ok, err := wi.d.Store().GetWorkspaceByMembership(ctx, t.MembershipID)
 				if err != nil || !ok || ws.ID != t.WorkspaceID || ws.State != "running" {
 					return // stopped between the read and now: never started for this
+				}
+				if _, active, err := wi.d.Store().GetMembershipByID(ctx, t.MembershipID); err != nil || !active {
+					return
 				}
 				if err := wi.TellTeams(ctx, ws, n); err != nil {
 					log.Printf("teams ingress: ws %s: %v", ws.ID, err)
@@ -337,7 +343,7 @@ func (wi *Ingress) putTeams(w http.ResponseWriter, r *http.Request, mv store.Mem
 		t := teamsChannelWire{ID: c.ID, Team: c.TeamID, Channel: c.ChannelID, Seq: c.Seq}
 		if c.MakerID == mv.MembershipID && c.LeaseUntil > now.Unix() {
 			t.Maker, t.Subscription, t.LeaseUntil = true, c.SubscriptionID, c.LeaseUntil
-			t.URL, t.ClientState = base+"/webhooks/teams/"+c.ID, teamsSecret(wi.d.SigningRoot(), c.ID)
+			t.URL, t.ClientState = base+"/webhooks/teams/"+c.ID, teamsSecret(wi.d.SigningRoot(), c)
 		}
 		out.Channels = append(out.Channels, t)
 	}
@@ -348,7 +354,8 @@ type teamsLeaseResp struct {
 	LeaseUntil int64 `json:"lease_until"`
 }
 
-// holdTeams (PUT /internal/watch-teams/{id}/subscription) records what the maker made or renewed.
+// holdTeams (PUT /internal/watch-teams/{id}/subscription) extends the maker's lease. The maker calls it
+// without a subscription before it asks Microsoft for one that ends no later, and again with the id.
 func (wi *Ingress) holdTeams(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	var in struct {
 		Subscription string `json:"subscription"`
@@ -357,9 +364,9 @@ func (wi *Ingress) holdTeams(w http.ResponseWriter, r *http.Request, mv store.Me
 	now := wi.Now()
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || !teamsSubRE.MatchString(in.Subscription) ||
+	if err := dec.Decode(&in); err != nil || (in.Subscription != "" && !teamsSubRE.MatchString(in.Subscription)) ||
 		in.ExpiresAt <= now.Unix() || in.ExpiresAt > now.Add(teamsMaxLease).Unix() {
-		writeErr(w, &apiError{http.StatusBadRequest, "invalid", "a subscription id and an expiry within 70 minutes are needed"})
+		writeErr(w, &apiError{http.StatusBadRequest, "invalid", "an expiry within 70 minutes is needed, and a subscription id when there is one"})
 		return
 	}
 	ok, err := wi.d.Store().HoldTeamsChannel(r.Context(), r.PathValue("id"), mv.MembershipID, in.Subscription, now.Unix(), in.ExpiresAt)
