@@ -283,14 +283,19 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 		}
 	}
 	if has && st.Rebook != nil {
+		// The older booking of work finished by hand goes first: the request below can wait on the CP
+		// past that booking's instant. Rebook stays on file until it is finished.
+		movedOn := s.cancelMovedOnBooking(m, st, now, SessionAlive(m))
+		if movedOn {
+			st.ScheduleID, st.ResumeAt = "", ""
+			_ = RateLimitStates.Write(m.Name, st)
+		}
 		var settled bool
 		if st, settled = finishRateLimitRebook(m, st, now); !settled {
-			// The older booking is known all the same: work finished by hand must not get its
-			// prompt for as long as the CP takes no new booking. Rebook stays to be finished.
-			if s.cancelMovedOnBooking(m, st, now, SessionAlive(m)) {
-				st.ScheduleID, st.ResumeAt = "", ""
-				_ = RateLimitStates.Write(m.Name, st)
-			}
+			return
+		}
+		if movedOn && st.ScheduleID == "" {
+			RateLimitStates.Remove(m.Name) // no row was made either: nothing is left to wait for
 			return
 		}
 	}
