@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
@@ -226,5 +228,178 @@ func TestQueueArmMetaRefusesARepositoryReplacedByALinkToAnother(t *testing.T) {
 	}
 	if _, ok := run.armMeta(); ok || rec.Code != http.StatusBadRequest || spaceErrCode(t, rec.Body.Bytes()) != "queue_dir_not_repository" {
 		t.Fatalf("armMeta after the swap: ok=%v %d %s, want 400 queue_dir_not_repository", ok, rec.Code, rec.Body)
+	}
+}
+
+// swapForLink puts a link to target where the directory dir was.
+func swapForLink(t *testing.T, dir, target string) {
+	t.Helper()
+	if err := os.Rename(dir, dir+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sendingDriver starts a Managed session through onResume and counts what is sent to it.
+type sendingDriver struct {
+	agents.Driver
+	onResume func()
+	sent     *int
+}
+
+type sendingHandle struct {
+	agents.ThreadHandle
+	sent *int
+}
+
+func (d *sendingDriver) Resume(session.Meta) (agents.ThreadHandle, error) {
+	d.onResume()
+	return &sendingHandle{sent: d.sent}, nil
+}
+
+func (h *sendingHandle) Send(agents.TurnInput) error { *h.sent++; return nil }
+
+// The directory a queue's create checked is the one its session starts in (#5250): a repository
+// replaced while the process starts ends the create as refused under the key, with the process
+// stopped, no meta and the queue's prompt never sent. Both ways a session starts are covered.
+func TestQueueCreateStopsASessionWhoseRepositoryWasReplacedAtLaunch(t *testing.T) {
+	for _, driver := range []string{"", session.DriverManaged} {
+		for _, by := range []string{"nothing", "link to a space", "another directory"} {
+			t.Run(driver+"/"+by, func(t *testing.T) {
+				p := newCreateProbe(t)
+				t.Cleanup(WaitListBackground)
+				sp, err := spacex.Create("app2")
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo := filepath.Join(p.home, "repos", sp.Folder)
+				gitInit(t, repo)
+				started, stopped, sent := 0, "", 0
+				delivered := make(chan struct{}, 1) // the Terminal delivery is a goroutine of its own
+				start := func() {
+					started++
+					switch by {
+					case "link to a space":
+						swapForLink(t, repo, sp.Dir)
+					case "another directory":
+						if err := os.RemoveAll(repo); err != nil {
+							t.Fatal(err)
+						}
+						gitInit(t, repo)
+					}
+				}
+				launchTmuxFn = func(session.Meta, bool) error { start(); return nil }
+				deliverInitialPromptFn = func(string, string, initialRaise) { delivered <- struct{}{} }
+				prev, had := managedDrivers[session.KindCodex]
+				managedDrivers[session.KindCodex] = &sendingDriver{onResume: start, sent: &sent}
+				t.Cleanup(func() {
+					if had {
+						managedDrivers[session.KindCodex] = prev
+						return
+					}
+					delete(managedDrivers, session.KindCodex)
+				})
+				prevStop := stopUnpublishedLaunch
+				t.Cleanup(func() { stopUnpublishedLaunch = prevStop })
+				stopUnpublishedLaunch = func(m session.Meta) error { stopped = m.Dir; return nil }
+
+				reserveDurable(p, "q_d-swap")
+				body := queueBody(p, []map[string]any{{"id": "m-1", "kind": "text", "body": "x", "provenance": "member"}})
+				body["dir"], body["idempotency_key"] = "repos/"+sp.Folder, "q_d-swap"
+				body["kind"], body["driver"] = session.KindCodex, driver
+				before := len(session.ListMetas())
+				rec := p.post(body, "")
+				made := len(session.ListMetas()) - before
+				if started != 1 {
+					t.Fatalf("the process was started %d times: %d %s", started, rec.Code, rec.Body)
+				}
+				if by == "nothing" {
+					if rec.Code != http.StatusCreated || made != 1 || stopped != "" {
+						t.Fatalf("create = %d %s, %d metas, stopped %q; want it created", rec.Code, rec.Body, made, stopped)
+					}
+					if driver == session.DriverManaged {
+						if sent != 1 {
+							t.Errorf("the prompt was sent %d times, want 1", sent)
+						}
+						return
+					}
+					select {
+					case <-delivered:
+					case <-time.After(5 * time.Second):
+						t.Error("the prompt was never delivered")
+					}
+					return
+				}
+				if rec.Code != http.StatusBadRequest || spaceErrCode(t, rec.Body.Bytes()) != "queue_dir_not_repository" ||
+					rec.Result().Header.Get(createOutcomeHeader) != "refused" {
+					t.Fatalf("create = %d %v %s, want 400 queue_dir_not_repository, refused", rec.Code, rec.Result().Header, rec.Body)
+				}
+				if made != 0 || stopped != repo || sent+len(delivered) != 0 {
+					t.Errorf("after the refusal: %d metas, stopped %q, %d prompts; want 0, %s, 0", made, stopped, sent+len(delivered), repo)
+				}
+			})
+		}
+	}
+}
+
+// A repository replaced after the meta was made and before the process starts is refused without
+// starting anything.
+func TestQueueLaunchStartsNothingInAReplacedRepository(t *testing.T) {
+	p := newCreateProbe(t)
+	sp, err := spacex.Create("app2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(p.home, "repos", sp.Folder)
+	gitInit(t, repo)
+	launchTmuxFn = func(session.Meta, bool) error { t.Error("the process was started"); return nil }
+	rec := httptest.NewRecorder()
+	run := &createRun{w: rec, r: httptest.NewRequest(http.MethodPost, "/sessions", nil), name: "qlaunch1", kind: session.KindClaude,
+		slot: &spawnSlot{}, origin: session.OriginQueue,
+		req: &CreateReq{Dir: "repos/" + sp.Folder, QueueDelivery: &QueueDelivery{ID: "d1", Queue: "cat-1"}}}
+	defer run.releaseQueueDir()
+	if !run.resolveWorkingCopy() {
+		t.Fatalf("the real repository was refused: %d %s", rec.Code, rec.Body)
+	}
+	meta, ok := run.armMeta()
+	if !ok {
+		t.Fatalf("armMeta refused the real repository: %d %s", rec.Code, rec.Body)
+	}
+	swapForLink(t, repo, sp.Dir)
+	run.launch(meta)
+	if rec.Code != http.StatusBadRequest || spaceErrCode(t, rec.Body.Bytes()) != "queue_dir_not_repository" {
+		t.Fatalf("launch after the swap = %d %s, want 400 queue_dir_not_repository", rec.Code, rec.Body)
+	}
+	if _, ok := session.ReadMeta(run.name); ok {
+		t.Error("a refused launch wrote a meta")
+	}
+}
+
+// The parent repository is held while its worktree is made: one replaced by another repository
+// meanwhile would hand the queue a worktree of that repository, which looks like any other.
+func TestQueueCreateRefusesAWorktreeOfAReplacedRepository(t *testing.T) {
+	p := newCreateProbe(t)
+	repo := filepath.Join(p.home, "repos", "target")
+	gitInit(t, repo)
+	rec := httptest.NewRecorder()
+	run := &createRun{w: rec, r: httptest.NewRequest(http.MethodPost, "/sessions", nil), queueRepo: true,
+		req: &CreateReq{Dir: repo, Worktree: true, QueueDelivery: &QueueDelivery{ID: "d1", Queue: "cat-1"}}}
+	defer run.releaseQueueDir()
+	if !run.queueDirIsRepository() {
+		t.Fatalf("the real repository was refused: %d %s", rec.Code, rec.Body)
+	}
+	swapForLink(t, repo, p.repo)
+	made, err := run.ensureWorktree(repo, "", "temp/x1", "wip-x1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.req.Dir = made
+	if run.queueDirIsRepository() || rec.Code != http.StatusBadRequest || spaceErrCode(t, rec.Body.Bytes()) != "queue_dir_not_repository" {
+		t.Fatalf("a worktree of the replacement was accepted: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(made); !os.IsNotExist(err) {
+		t.Errorf("the worktree %s was left behind (err %v)", made, err)
 	}
 }

@@ -78,6 +78,9 @@ type createRun struct {
 	queueNamed bool
 	// queueRepo is a queue's create that names its repository by dir (queueDirIsRepository).
 	queueRepo bool
+	// queueDir is the directory queueDirIsRepository checked last, held until the launch is over
+	// (boundDir). createSession defers its release.
+	queueDir *boundDir
 	// defaultFixed is the member's default route when it is one the kind resolves by itself (a
 	// fixed route): the create stays empty and checkRoute requires the judged launch to be on it,
 	// and on its saved connection when it names one.
@@ -1022,6 +1025,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 // the common bucket sends no dir. It runs on the dir as named and again on the dir the session
 // will start in, so a link put in place while the working copy is resolved is caught too; a dir
 // that cannot be read is refused rather than let through to a later read that may follow a link.
+// The directory it accepts is held in c.queueDir, which the later stages compare the path with.
 func (c *createRun) queueDirIsRepository() bool {
 	if !c.queueRepo {
 		return true
@@ -1038,16 +1042,27 @@ func (c *createRun) queueDirIsRepository() bool {
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_dir", "dir does not exist: "+dir)
 		return false
 	}
-	switch PlaceOf(dir).Kind {
-	case session.PlaceRepo, session.PlaceWorktree:
-		return true
+	left := ""
+	if c.queueDir == nil || c.queueDir.at(c.queueDir.dir) {
+		bound := bindDir(dir)
+		place := PlaceOf(dir).Kind
+		if (place == session.PlaceRepo || place == session.PlaceWorktree) && bound.at(dir) {
+			c.releaseQueueDir()
+			c.queueDir = bound
+			return true
+		}
+		bound.close()
+	} else {
+		// The repository checked first was replaced while the working copy was made, so a new
+		// worktree may be one of whatever is there now.
+		left = c.undoWorktree()
 	}
 	if hasForgePage(c.req.WorkItem) {
-		refuseOrigin(c.w, errOriginChanged, "")
+		refuseOrigin(c.w, errOriginChanged, left)
 		return false
 	}
 	httpx.WriteErr(c.w, http.StatusBadRequest, "queue_dir_not_repository",
-		"a queue runs in a repository directly under ~/repos, and this is not one: "+c.req.Dir)
+		"a queue runs in a repository directly under ~/repos, and this is not one: "+c.req.Dir+left)
 	return false
 }
 
@@ -1131,15 +1146,11 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
 		MuseContributorMode: contributorModeOn(c.kind),
 	}
-	if c.queueRepo {
-		// Read again after queueDirIsRepository, on the dir itself (the stored place follows a
-		// subdir's launch rule): a working copy replaced by a link since is caught where it is
-		// seen, not launched into.
-		if k := PlaceOf(req.Dir).Kind; k != session.PlaceRepo && k != session.PlaceWorktree {
-			httpx.WriteErr(c.w, http.StatusBadRequest, "queue_dir_not_repository",
-				"a queue runs in a repository directly under ~/repos, and this is not one: "+req.Dir)
-			return session.Meta{}, false
-		}
+	// After the place and the branch above were read: they are the checked directory's only while
+	// the path still leads to it.
+	if ref := c.queueDirReplaced(); ref != nil {
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return session.Meta{}, false
 	}
 	if c.origin == session.OriginSchedule {
 		meta.ScheduleID = cleanScheduleID(req.ScheduleID)
@@ -1255,6 +1266,13 @@ func (c *createRun) launch(meta session.Meta) {
 		return
 	}
 	defer releaseLaunch()
+	// The last look before the process starts, so a CLI is not started (and its project hooks not
+	// run) in a directory nobody checked. A replacement after this is caught once it is up.
+	if ref := c.queueDirReplaced(); ref != nil {
+		unbindStudioAfterFailedLaunch(c.studio, name)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	// dropLedger forgets the ledger armed below when the start itself failed, so no session
 	// came of the create. Publication failures also discard it; no first prompt was sent.
 	dropLedger := func() {}
@@ -1287,6 +1305,13 @@ func (c *createRun) launch(meta session.Meta) {
 			dropLedger()
 			unbindStudioAfterFailedLaunch(c.studio, name)
 			writeRuntimeErr(c.w, err)
+			return
+		}
+		if ref := c.queueDirReplaced(); ref != nil {
+			abandonLaunch(meta)
+			dropLedger()
+			unbindStudioAfterFailedLaunch(c.studio, name)
+			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return
 		}
 		if ref := confirmLaunchRecord(&meta, c.launchCheck); ref != nil {
@@ -1336,6 +1361,13 @@ func (c *createRun) launch(meta session.Meta) {
 		dropLedger()
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		writeTmuxLaunchErr(c.w, err)
+		return
+	}
+	if ref := c.queueDirReplaced(); ref != nil {
+		abandonLaunch(meta)
+		dropLedger()
+		unbindStudioAfterFailedLaunch(c.studio, name)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return
 	}
 	stampLaunchRoot(&meta)
