@@ -13,6 +13,7 @@ import { UsedUpKindHints } from "../../repos/UsedUpKindHints.tsx";
 // for the harness, its default route, and "Runs on". All of them read the live catalogue, so they
 // name only what the policy allows (D10a).
 
+const SAVED_DEFAULT = "saved-default";
 
 export function HarnessHead({
   kind,
@@ -50,7 +51,7 @@ export function HarnessHead({
     : savedUsable ? "agents.default_route_note" : "agents.default_route_unusable";
   const options: [string, string][] = [["", tr("agents.default_route_none")]];
   if (saved && !savedMatches) {
-    options.push([savedKey, savedPiLogin
+    options.push([SAVED_DEFAULT, savedPiLogin
       ? tr("agents.default_route_saved_connection", { route: routeLabel(saved.route) })
       : tr("agents.default_route_saved")]);
   }
@@ -93,7 +94,7 @@ export function HarnessHead({
         <>
           <SettingRow label={tr("agents.default_route")}>
             <Select
-              value={savedKey}
+              value={saved && !savedMatches ? SAVED_DEFAULT : savedKey}
               options={options}
               onChange={(v: string) => setRoute(v)}
             />

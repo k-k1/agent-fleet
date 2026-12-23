@@ -104,18 +104,20 @@ describe("HarnessHead", () => {
   });
 
   it("does not name a saved default the policy now hides, and says it cannot be used", async () => {
+    const saved = { route: "anthropic-subscription", connection: "retired-connection" };
+    const defaults = settingsDefaults().agentLaunchDefaults;
     setSettings({
-      agentLaunchDefaults: {
-        ...settingsDefaults().agentLaunchDefaults,
-        claude: { ...settingsDefaults().agentLaunchDefaults.claude, route: { route: "anthropic-subscription" } },
-      },
+      agentLaunchDefaults: { ...defaults, claude: { ...defaults.claude, route: saved } },
     });
     await mount(
       <HarnessHead kind="claude" live={{ kind: "claude", routes: ["anthropic-api"] }} profiles={[]} onToggled={() => {}} />,
     );
     expect(select()!.selectedOptions[0].textContent).toBe(t("agents.default_route_saved"));
     expect(host!.textContent).toContain(t("agents.default_route_unusable"));
-    expect(host!.textContent).not.toContain(route("anthropic-subscription"));
+    expect(host!.textContent).not.toContain(route(saved.route));
+    expect(select()!.outerHTML).not.toContain(saved.route);
+    expect(select()!.outerHTML).not.toContain(saved.connection);
+    expect(getSettings().agentLaunchDefaults.claude.route).toEqual(saved);
     await choose(t("agents.default_route_none"));
     expect(getSettings().agentLaunchDefaults.claude.route).toBeUndefined();
   });
@@ -134,9 +136,9 @@ describe("HarnessHead", () => {
       t("agents.default_route_saved_connection", { route: label }),
       label,
     ]);
-    expect(select()!.value).toBe("chatgpt-subscription|pi-chatgpt@fixture");
+    expect(select()!.selectedOptions[0].textContent).toBe(t("agents.default_route_saved_connection", { route: label }));
     expect(host!.textContent).toContain(t("agents.default_route_check_connection"));
-    expect(host!.textContent).not.toContain(saved.connection);
+    expect(select()!.outerHTML).not.toContain(saved.connection);
     expect(getSettings().agentLaunchDefaults.pi.route).toEqual(saved);
     await choose(t("agents.default_route_none"));
     expect(getSettings().agentLaunchDefaults.pi.route).toBeUndefined();
