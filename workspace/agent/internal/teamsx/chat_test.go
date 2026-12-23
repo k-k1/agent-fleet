@@ -150,17 +150,82 @@ func TestAChatIsReadLatestFirst(t *testing.T) {
 	}
 	var out chatMessagesOut
 	ask(t, HandleChat, url.Values{"chat": {testChat}, "limit": {"2"}}, &out)
-	if ids(out.Messages) != ids([]messageOut{{ID: "3"}, {ID: "2"}}) || !out.More || out.NextBefore != out.Messages[1].SentAt {
+	if ids(out.Messages) != ids([]messageOut{{ID: "3"}, {ID: "2"}}) || !out.More || out.NextBefore != out.Messages[1].SentAt+"/2" {
 		t.Fatalf("%+v", out)
 	}
-	ask(t, HandleChat, url.Values{"chat": {testChat}, "before": {out.NextBefore}}, &out)
-	if query.Get("$filter") != "createdDateTime lt 2026-01-01T00:02:00.000Z" || query.Get("$orderby") != "createdDateTime desc" {
+	out = chatMessagesOut{}
+	ask(t, HandleChat, url.Values{"chat": {testChat}, "before": {"2026-01-01T00:02:00.000Z/2"}}, &out)
+	if ids(out.Messages) != ids([]messageOut{{ID: "1"}}) || out.More {
+		t.Errorf("read on: %+v", out)
+	}
+	if query.Get("$filter") != "createdDateTime lt 2026-01-01T00:02:00.001Z" || query.Get("$orderby") != "createdDateTime desc" {
 		t.Errorf("asked %v", query)
 	}
 	f.json(selfPath, map[string]any{"value": []any{msg("9", 1, "", "note")}})
 	var own chatMessagesOut
 	if ask(t, HandleChat, url.Values{"chat": {"self"}}, &own); own.Chat != "self" || len(own.Messages) != 1 || own.More {
 		t.Errorf("%+v", own)
+	}
+}
+
+func TestReadingOnLosesNoMessageOfTheSameTime(t *testing.T) {
+	f := newChatter(t)
+	at := func(id, sent string) map[string]any {
+		m := msg(id, 0, "", id)
+		m["createdDateTime"] = sent
+		return m
+	}
+	all := []map[string]any{at("6", "2026-01-01T00:00:01Z"), at("5", "2026-01-01T00:00:00.1239Z"), at("4", "2026-01-01T00:00:00.1235Z"),
+		at("3", "2026-01-01T00:00:00.1235Z"), at("2", "2026-01-01T00:00:00.1231Z"), at("1", "2026-01-01T00:00:00.000Z")}
+	gone := ""
+	f.routes["/v1.0/chats/"+testChat+"/messages"] = func(w http.ResponseWriter, r *http.Request) {
+		page := []any{}
+		for _, m := range all {
+			before := strings.TrimPrefix(r.URL.Query().Get("$filter"), "createdDateTime lt ")
+			if m["id"] != gone && (before == "" || m["createdDateTime"].(string) < before) {
+				page = append(page, m)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": page})
+	}
+	for _, limit := range []string{"1", "2", "3"} {
+		got, q := []messageOut{}, url.Values{"chat": {testChat}, "limit": {limit}}
+		for range 7 {
+			var out chatMessagesOut
+			ask(t, HandleChat, q, &out)
+			if got = append(got, out.Messages...); !out.More {
+				break
+			}
+			q.Set("before", out.NextBefore)
+		}
+		if ids(got) != ids([]messageOut{{ID: "6"}, {ID: "5"}, {ID: "4"}, {ID: "3"}, {ID: "2"}, {ID: "1"}}) {
+			t.Errorf("by %s: %s", limit, ids(got))
+		}
+	}
+	gone = "4"
+	var out chatMessagesOut
+	if ask(t, HandleChat, url.Values{"chat": {testChat}, "before": {"2026-01-01T00:00:00.1235Z/4"}}, &out); ids(out.Messages) != ids([]messageOut{{ID: "3"}, {ID: "2"}, {ID: "1"}}) {
+		t.Errorf("after a message that is gone: %s", ids(out.Messages))
+	}
+	refused(t, HandleChat, url.Values{"chat": {testChat}, "before": {"2026-01-01T00:00:00Z"}}, "teams_bad_request", "nextBefore")
+}
+
+func TestChatsComeLatestFirstWithoutMicrosoftsOrder(t *testing.T) {
+	f := newChatter(t)
+	f.routes["/v1.0/me/chats"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("$orderby") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		chat := func(id, sent string) map[string]any {
+			return map[string]any{"id": id, "lastMessagePreview": map[string]any{"createdDateTime": sent}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": []any{map[string]any{"id": "19:none@thread.v2"},
+			chat(testDirect, "2026-01-01T00:00:00Z"), chat(testChat, "2026-01-02T00:00:00Z")}})
+	}
+	var out chatsOut
+	if ask(t, HandleChats, url.Values{"limit": {"1"}}, &out); len(out.Chats) != 1 || out.Chats[0].ID != testChat || !out.More {
+		t.Errorf("%+v", out)
 	}
 }
 

@@ -122,9 +122,10 @@ func listChats(ctx context.Context, g *graph, q url.Values) (any, error) {
 	base := fmt.Sprintf("/me/chats?$top=%d&$expand=", chatPage)
 	items, more, err := collect[graphChat](ctx, g, base+"members,lastMessagePreview&$orderby="+url.QueryEscape("lastMessagePreview/createdDateTime desc"), scannedChats)
 	var ge *GraphError
-	if errors.As(err, &ge) && ge.Status == http.StatusBadRequest && len(items) == 0 {
-		// Without the order the list is still right.
-		items, more, err = collect[graphChat](ctx, g, base+"members", scannedChats)
+	unordered := errors.As(err, &ge) && ge.Status == http.StatusBadRequest && len(items) == 0
+	if unordered {
+		items, more, err = collect[graphChat](ctx, g, base+"members,lastMessagePreview", scannedChats)
+		slices.SortStableFunc(items, func(a, b graphChat) int { return b.lastAt().Compare(a.lastAt()) })
 	}
 	if err != nil && len(items) == 0 {
 		return nil, err
@@ -147,10 +148,19 @@ func listChats(ctx context.Context, g *graph, q url.Values) (any, error) {
 	switch {
 	case err != nil:
 		out.Cut = "Not every chat could be read: " + describe(err).msg
+	case more && unordered:
+		out.Cut = fmt.Sprintf("Only %d chats were looked through, and Microsoft did not give them in order: a chat with a recent message can be missing.", len(items))
 	case more:
 		out.Cut = fmt.Sprintf("Only %d chats were looked through; the member has more.", len(items))
 	}
 	return out, nil
+}
+
+func (c graphChat) lastAt() (t time.Time) {
+	if c.Last != nil {
+		t, _ = time.Parse(time.RFC3339, c.Last.Created)
+	}
+	return t
 }
 
 func (c graphChat) out(self string) (o chatOut, names []string) {
@@ -174,7 +184,8 @@ type chatMessagesOut struct {
 	// Messages are the latest first.
 	Messages []messageOut `json:"messages"`
 	More     bool         `json:"more,omitempty"`
-	// NextBefore reads on into older messages.
+	// NextBefore reads on into older messages. It is the time and the id of the last message here:
+	// others can carry the same time.
 	NextBefore string `json:"nextBefore,omitempty"`
 	Cut        string `json:"cut,omitempty"`
 }
@@ -194,18 +205,33 @@ func readChat(ctx context.Context, g *graph, q url.Values) (any, error) {
 		return nil, err
 	}
 	path := fmt.Sprintf("%s/messages?$top=%d&$orderby=%s", chatPath(id), min(limit, chatPage), url.QueryEscape("createdDateTime desc"))
+	read, last, seen := limit, time.Time{}, ""
 	if before := q.Get("before"); before != "" {
-		t, err := time.Parse(time.RFC3339, before)
-		if err != nil {
+		at, id, ok := strings.Cut(before, "/")
+		if last, err = time.Parse(time.RFC3339, at); err != nil || !ok || !messageRE.MatchString(id) {
 			return nil, inputError("before must be the nextBefore of the previous answer")
 		}
-		path += "&$filter=" + url.QueryEscape("createdDateTime lt "+t.UTC().Format("2006-01-02T15:04:05.000Z"))
+		// The filter takes in the whole millisecond of the last message, so what shares its time is
+		// read again and sorted out below. The extra page leaves room for that.
+		seen, read = id, limit+chatPage
+		path += "&$filter=" + url.QueryEscape("createdDateTime lt "+last.UTC().Truncate(time.Millisecond).Add(time.Millisecond).Format("2006-01-02T15:04:05.000Z"))
 	}
-	items, more, err := collect[graphMessage](ctx, g, path, limit)
+	items, more, err := collect[graphMessage](ctx, g, path, read)
 	if err != nil && len(items) == 0 {
 		return nil, err
 	}
 	items = unique(items)
+	if seen != "" {
+		if i := slices.IndexFunc(items, func(m graphMessage) bool { return m.ID == seen }); i >= 0 {
+			items = items[i+1:]
+		} else {
+			// Better a message twice than one lost.
+			items = slices.DeleteFunc(items, func(m graphMessage) bool { return sentAt(m).After(last) })
+		}
+		if len(items) > limit {
+			items, more = items[:limit], true
+		}
+	}
 	out := chatMessagesOut{Note: untrustedNote, Chat: id, Messages: outs(items), More: more}
 	if id == selfChat {
 		out.Chat = ownChat
@@ -217,7 +243,8 @@ func readChat(ctx context.Context, g *graph, q url.Values) (any, error) {
 		out.Cut = fmt.Sprintf("Only %d messages could be read: %s", n, describe(err).msg)
 	}
 	if out.More && len(out.Messages) > 0 {
-		out.NextBefore = out.Messages[len(out.Messages)-1].SentAt
+		m := out.Messages[len(out.Messages)-1]
+		out.NextBefore = m.SentAt + "/" + m.ID
 	}
 	return out, nil
 }
