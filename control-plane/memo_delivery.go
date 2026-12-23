@@ -2620,8 +2620,8 @@ func (r *memoQueueRunner) readAnswersOf(ctx context.Context, views map[string]*m
 		if ctx.Err() != nil || *read >= memoAnswersPerTick {
 			return false
 		}
-		behind := walk != nil && walk.last != nil
-		skipped := r.readAnswerRow(ctx, views, d, waited, read, except, now, started, behind)
+		afterSkip := walk != nil && walk.skipped
+		skipped := r.readAnswerRow(ctx, views, d, waited, read, except, now, started, afterSkip)
 		if walk != nil {
 			walk.skipped = walk.skipped || skipped
 		}
@@ -2633,8 +2633,8 @@ func (r *memoQueueRunner) readAnswersOf(ctx context.Context, views map[string]*m
 }
 
 // readAnswerRow is readAnswersOf's work on one row. It answers whether the row was left unstamped as
-// unreadable. behind says the walk got past a row before this one.
-func (r *memoQueueRunner) readAnswerRow(ctx context.Context, views map[string]*memoMemberView, d store.MemoDelivery, waited bool, read *int, except *memoExcept, now time.Time, started, behind bool) bool {
+// unreadable. afterSkip says the walk left such a row before this one.
+func (r *memoQueueRunner) readAnswerRow(ctx context.Context, views map[string]*memoMemberView, d store.MemoDelivery, waited bool, read *int, except *memoExcept, now time.Time, started, afterSkip bool) bool {
 	if except.in[d.MembershipID] {
 		return false
 	}
@@ -2656,8 +2656,11 @@ func (r *memoQueueRunner) readAnswerRow(ctx context.Context, views map[string]*m
 	if started && (v == nil || !v.liveOK) {
 		return true // not readable yet: left unstamped for the next tick
 	}
-	if behind && ctx.Err() != nil && (v == nil || !v.liveOK) {
-		return false // the budget cut its view off: not a try
+	// The budget cut its view off behind a row the walk left: not a try, and a rotation goes on to
+	// it. With no such row no rotation may start, so it is stamped, or a silent Agent behind a new
+	// row on every tick would never be.
+	if afterSkip && ctx.Err() != nil && (v == nil || !v.liveOK) {
+		return false
 	}
 	sctx, cancel := memoProgressCtx(ctx)
 	err := r.mgr.store.MarkAnswerTried(sctx, d.ID, store.DeliveryTS(now))

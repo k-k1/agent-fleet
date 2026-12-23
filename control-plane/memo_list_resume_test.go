@@ -218,6 +218,28 @@ func TestMemoRowCutByTheBudgetIsWalkedAgain(t *testing.T) {
 	}
 }
 
+// With no row left unstamped before it, a row whose view the budget cut off is stamped as before:
+// a silent Agent behind a new row on every tick must still move to the back of the list.
+func TestMemoAnswerCutRowBehindAReadOneIsStamped(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		now := time.Now()
+		_, q, da, _ := e.noPRChain(now.Add(-time.Minute))
+		c := e.queueAgentFor("c", "running")
+		c.setAnswer("q-c", namedReply("q-c", "Done: read first"))
+		first := e.otherMemberChains(q, "c", 1, now.Add(-time.Minute), store.PRStateNone)[0] // older than a's
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		e.wrapRuntimeOf("a", cancel)
+		e.runner().collectAnswers(ctx, map[string]*memoMemberView{}, now)
+		if got := e.delivery(first); got.AnswerClass != store.AnswerDone {
+			t.Fatalf("the row ahead was not read, so the test proves nothing: %+v", got)
+		}
+		if got := e.delivery(da.ID); got.AnswerTriedAt == "" {
+			t.Fatal("the row the budget cut off was left unstamped")
+		}
+	})
+}
+
 // failedWaitedList fails the waited-for list and counts the history list's reads.
 type failedWaitedList struct {
 	store.Store
