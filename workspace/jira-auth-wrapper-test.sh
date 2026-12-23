@@ -1973,6 +1973,8 @@ hint_case "write 404" 0 "$SITE" 1 "$(cli_err '404 Not Found' 'Issue does not exi
 hint_case "write, success" 0 "$SITE" 0 "" -- issue move AB-1 Done
 hint_case "write, exit 0" 0 "$SITE" 0 "$E503" -- issue move AB-1 Done
 hint_case "write, self-hosted" 0 "https://jira.example.com" 1 "$E503" -- issue move AB-1 Done
+# The relay reads the first byte itself to see that its tee runs; awk still gets that byte.
+hint_case "write, a character for the first newline" 0 "$SITE" 1 "x${E503#?}" -- issue move AB-1 Done
 hint_case "write, quoted" 0 "$SITE" 1 "$(cli_err '400 Bad Request' "$(cli_err '503 Service Unavailable')")" -- issue move AB-1 Done
 hint_case "write, own config" 0 "$SITE" 1 "$E503" -- -c "$T/home/own.yml" issue move AB-1 Done
 hint_case "site :443" 503 "https://Acme.atlassian.net:443/" 1 "$E503" -- issue view AB-1
@@ -2174,6 +2176,11 @@ t0=$SECONDS
 run AF_JIRA_TIMEOUT=3 -- issue move AB-1 Done
 [ "$rc" = 1 ] && cmp -s "$T/err" "$T/plan.1.err" && [ "$((SECONDS - t0))" -le 2 ] ||
   fail "long error: rc=$rc after $((SECONDS - t0)) s, $(wc -c <"$T/err") bytes"
+# Nor does a NUL before the first newline make an empty first line.
+reset; oauth
+{ printf '\0'; printf '%s\n' "$E503"; } >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"
+run -- issue move AB-1 Done
+[ "$rc" = 1 ] && [ "$(hints)" = 0 ] && cmp -s "$T/err" "$T/plan.1.err" || fail "NUL first: rc=$rc hints=$(hints)"
 # A NUL in Jira's message does not hide the status, on a read or a write.
 for cmd in "issue view AB-1" "issue move AB-1 Done"; do
   reset; oauth
@@ -2311,14 +2318,16 @@ read() {
 STUB
 answer() { cat "$T/answer.rc" 2>/dev/null || echo none; }
 # The answer comes only after stderr has gone through, also when awk gives up before the first line.
-# The relay's tee is held until the wrapper is about to wait and the draining cat runs: the answer
-# pipe must have nothing to read then, neither a line nor EOF (`read -t 0`). The probe of
-# relay_tools passes tee one argument, the relay two, so only the relay's is held.
+# The relay's tee passes a byte at a time until the draining cat runs, then is held until the
+# wrapper is about to wait: the answer pipe must have nothing to read then, neither a line nor EOF
+# (`read -t 0`). The probe of relay_tools passes tee one argument, the relay two, so only the relay's
+# is held.
 cat >"$T/order.sh" <<'STUB'
 read() {
   local r=0 i
   [ "${2-} ${3-} ${4-}" = "-t 1 -u" ] || { builtin read "$@"; return; }
   for ((i = 0; i < 200; i++)); do [ -f "$STUB_DIR/cat.started" ] && break; command sleep 0.05; done
+  [ -f "$STUB_DIR/cat.started" ] || : >"$STUB_DIR/answer.early"
   ! builtin read -t 0 -u "$5" || : >"$STUB_DIR/answer.early"
   : >"$STUB_DIR/tee.go"
   set -- "$1" -t 10 "${@:4}"
@@ -2328,13 +2337,24 @@ read() {
 }
 STUB
 printf '#!/bin/sh\ncase "$*" in *"unexpected response"*) : >"$STUB_DIR/awk.failed"; exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' >"$T/slowbin/awk"
-printf '#!/bin/sh\nif [ "$#" != 1 ]; then\n  : >"$STUB_DIR/tee.held"; i=0\n  while [ ! -f "$STUB_DIR/tee.go" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i + 1)); done\nfi\nexec /usr/bin/tee "$@"\n' >"$T/slowbin/tee"
+cat >"$T/slowbin/tee" <<'STUB'
+#!/bin/sh
+if [ "$#" != 1 ]; then
+  : >"$STUB_DIR/tee.held"; i=0
+  while [ ! -f "$STUB_DIR/cat.started" ] && [ "$i" -lt 40 ]; do
+    dd bs=1 count=1 2>/dev/null | /usr/bin/tee "$2"; sleep 0.05; i=$((i + 1))
+  done
+  while [ ! -f "$STUB_DIR/tee.go" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i + 1)); done
+fi
+exec /usr/bin/tee "$@"
+STUB
 printf '#!/bin/sh\n[ "$#" != 0 ] || [ "$(readlink /proc/$$/fd/1)" != /dev/null ] || : >"$STUB_DIR/cat.started"\nexec /usr/bin/cat "$@"\n' >"$T/slowbin/cat"
 chmod +x "$T/slowbin/"*
 reset; oauth; rm -f "$T/answer.rc" "$T/answer.early" "$T/awk.failed" "$T/tee.held" "$T/tee.go" "$T/cat.started"
-plan 1 7 "" "first"
+LONG="first and then enough more bytes for the draining cat to start"
+plan 1 7 "" "$LONG"
 run BASH_ENV="$T/order.sh" PATH="$T/slowbin:$T/bin:/usr/bin:/bin" -- issue move AB-1 Done
-[ "$rc" = 7 ] && [ "$(cat "$T/err")" = first ] && [ "$(answer)" = 1 ] && [ ! -f "$T/answer.early" ] ||
+[ "$rc" = 7 ] && [ "$(cat "$T/err")" = "$LONG" ] && [ "$(answer)" = 1 ] && [ ! -f "$T/answer.early" ] ||
   fail "held relay: rc=$rc answer=$(answer) early=$([ -f "$T/answer.early" ] && echo yes || echo no) stderr '$(cat "$T/err")'"
 [ -f "$T/tee.held" ] && [ -f "$T/awk.failed" ] && [ -f "$T/cat.started" ] ||
   fail "held relay: the held tee, the failing awk and the draining cat did not all run"
@@ -2371,7 +2391,8 @@ for e in warn "$E503"; do
   [ "$rc" = 1 ] && [ "$(answer)" = 0 ] || fail "relay answer [${e##*$'\n'}]: rc=$rc answer=$(answer)"
 done
 # With a child of jira still holding stderr, the only relay process left with a descriptor of the
-# caller's is the tee that passes it on: no shell keeps the caller's stdout or stderr open. The
+# caller's is the tee that passes it on: once a byte has come, no shell keeps the caller's stdout or
+# stderr open. The
 # relay's tee and awk must both be alive while this looks, or it proves nothing.
 mkdir -p "$T/slowbin"
 printf '#!/bin/sh\n[ "$#" = 1 ] || echo "$$" >"$STUB_DIR/tee.pid"\nexec /usr/bin/tee "$@"\n' >"$T/slowbin/tee"
@@ -2395,6 +2416,92 @@ for b in tee awk; do
 done
 kill "$(cat "$T/bg.pid")" 2>/dev/null
 rm -rf "$T/slowbin"; rm -f "$T/plan.1.bg"
+# A tee that answers the probe and then ends having passed nothing on leaves no relay, and no hint:
+# jira's stderr still reaches the caller byte for byte, with jira's status. relay_tools passes tee
+# one argument, the relay two, so only the relay's tee dies.
+mkdir -p "$T/deadbin"
+dead_tee() { # dead_tee <what the relay's tee does instead of copying>
+  printf '#!/bin/sh\n[ "$#" != 1 ] || exec /usr/bin/tee "$@"\n: >"$STUB_DIR/tee.died"\n%s\n' "$1" >"$T/deadbin/tee"
+  chmod +x "$T/deadbin/tee"
+}
+# The last one dies with jira's output already waiting in the pipe. answer.sh stretches the wrapper's
+# wait for the relay: a loaded host must not end the run before cat has copied.
+for die in 'exit 1' 'exit 0' 'kill -KILL $$' 'sleep 0.5; exit 1'; do
+  for tl in 10 0; do
+    dead_tee "$die"; reset; oauth; rm -f "$T/tee.died"
+    { printf 'first\0part\n'; printf '%s' "$E503"; } >"$T/plan.1.err"; echo 7 >"$T/plan.1.rc"
+    run BASH_ENV="$T/answer.sh" PATH="$T/deadbin:$T/bin:/usr/bin:/bin" AF_JIRA_TIMEOUT="$tl" -- issue move AB-1 Done
+    [ "$rc" = 7 ] && cmp -s "$T/err" "$T/plan.1.err" && [ -f "$T/tee.died" ] ||
+      fail "dead tee [$die, $tl]: rc=$rc stderr '$(od -c "$T/err")'"
+  done
+done
+# The wrapper waits for the cat that took over, as it waits for tee: a slow one is not cut off.
+printf '#!/bin/sh\n[ "$#" != 0 ] || [ "$(readlink /proc/$$/fd/1)" != "$STUB_DIR/err" ] || sleep 1\nexec /usr/bin/cat "$@"\n' >"$T/deadbin/cat"
+chmod +x "$T/deadbin/cat"
+dead_tee 'exit 1'; reset; oauth; rm -f "$T/jira.count"
+plan 1 7 "" "$E503"
+run BASH_ENV="$T/answer.sh" PATH="$T/deadbin:$T/bin:/usr/bin:/bin" -- issue move AB-1 Done
+[ "$rc" = 7 ] && cmp -s "$T/err" "$T/plan.1.err" || fail "dead tee, slow cat: rc=$rc stderr '$(cat "$T/err")'"
+rm -f "$T/deadbin/cat"
+# A tee that dies after the wrapper has stopped waiting for the relay loses nothing either: the
+# caller, reading stderr to its end, gets all of it.
+dead_tee 'sleep 3; exit 1'; reset; oauth; rm -f "$T/jira.count"
+plan 1 7 "" "$E503"
+env -i PATH="$T/deadbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" \
+  bash "$WRAPPER" issue move AB-1 Done 2>&1 >"$T/out" </dev/null | cat >"$T/err"
+cmp -s "$T/err" "$T/plan.1.err" || fail "tee dead after the wait: stderr '$(cat "$T/err")'"
+# It streams, as the relay does: a line arrives while jira is still running.
+dead_tee 'exit 1'; reset; oauth; rm -f "$T/jira.pid" "$T/jira.count"
+plan 1 1 "" "$E503"; echo 3 >"$T/plan.1.linger"
+env -i PATH="$T/deadbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" \
+  bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/err" </dev/null &
+wpid=$!
+seen=""
+for _ in $(seq 25); do grep -q '^Please check' "$T/err" 2>/dev/null && { seen=1; break; }; sleep 0.1; done
+[ -n "$seen" ] && kill -0 "$(cat "$T/jira.pid")" 2>/dev/null || fail "dead tee: stderr held until jira ended"
+wait "$wpid"; rc=$?
+[ "$rc" = 1 ] && [ "$(hints)" = 0 ] || fail "dead tee, linger: rc=$rc stderr '$(cat "$T/err")'"
+# A cancel then leaves nothing holding the caller's stderr, also while cat is stuck writing to it.
+reset; oauth; rm -f "$T/jira.count" "$T/jira.pid" "$T/errfifo"; mkfifo "$T/errfifo"
+{ head -c 262144 /dev/zero | tr '\0' x; echo; } >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"; echo 30 >"$T/plan.1.linger"
+exec 8<>"$T/errfifo"
+env -i PATH="$T/deadbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" AF_JIRA_TIMEOUT=0 \
+  bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+wpid=$!
+for _ in $(seq 50); do [ -f "$T/jira.pid" ] && break; sleep 0.1; done
+sleep 0.5
+kill -TERM "$wpid"
+wait "$wpid"
+sleep 0.5
+[ "$(holders "$T/errfifo")" = 0 ] || fail "dead tee, cancel: $(holders "$T/errfifo") process(es) left holding stderr"
+exec 8<&-
+# A caller that ignores SIGPIPE and stops reading fails jira's later writes here too.
+reset; oauth; rm -f "$T/jira.count" "$T/errfifo"; mkfifo "$T/errfifo"
+plan 1 7 "" "first"; echo later >"$T/plan.1.late"
+env -i PATH="$T/deadbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" \
+  bash -c 'trap "" PIPE; exec bash "$0" "$@"' "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+wpid=$!
+head -n 1 <"$T/errfifo" >/dev/null
+wait "$wpid"; rc=$?
+[ "$rc" = 71 ] || fail "dead tee, SIGPIPE ignored, reader gone: rc=$rc, want the stub's 71"
+rm -rf "$T/deadbin"; rm -f "$T/plan.1.late" "$T/plan.1.linger"
+# A cancel while a healthy tee still waits to write its first byte, stderr being full from the
+# start, is not taken for a dead tee: nothing is left holding that stderr.
+reset; oauth; rm -f "$T/jira.count" "$T/jira.pid" "$T/errfifo"; mkfifo "$T/errfifo"
+{ head -c 262144 /dev/zero | tr '\0' x; echo; } >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"; echo 30 >"$T/plan.1.linger"
+exec 8<>"$T/errfifo"
+dd if=/dev/zero of="$T/errfifo" oflag=nonblock bs=4096 count=1024 2>/dev/null
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" AF_JIRA_TIMEOUT=0 \
+  bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+wpid=$!
+for _ in $(seq 50); do [ -f "$T/jira.pid" ] && break; sleep 0.1; done
+sleep 0.5
+kill -TERM "$wpid"
+wait "$wpid"
+sleep 0.5
+[ "$(holders "$T/errfifo")" = 0 ] || fail "cancel, stderr full from the start: $(holders "$T/errfifo") process(es) left holding it"
+exec 8<&-
+rm -f "$T/plan.1.linger"
 # bash 5.3 can abort while it exits with a coprocess about (see relay_start). That takes a signal
 # landing inside the shell's own teardown, so no run here can show it.
 if grep -v '^[[:space:]]*#' "$WRAPPER" | grep -qw coproc; then fail "the wrapper uses coproc"; fi

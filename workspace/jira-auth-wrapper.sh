@@ -311,7 +311,7 @@ relay_ok() {
     command -v timeout >/dev/null 2>&1 && relay_tools
 }
 # relay_tools: true when awk, cat and a tee that takes --output-error are there (asked once per
-# run): a relay that cannot start would cut jira's stderr off instead of passing it on. The probe
+# run); without them there is no relay, and jira keeps its own stderr. The probe
 # sends TERM after one second and KILL one second later if tee is still running. A timeout means
 # the relay is unavailable.
 relay_tools() {
@@ -335,7 +335,7 @@ relay_tools() {
 # Exit statuses, and kills of a process that may be gone, are taken in a list: an inherited
 # errexit would end the wrapper there.
 run_write() {
-  local lim pid="" rc=0 start sig="" what rfd="" sfd="" rpid="" st="" late="" tcmd=()
+  local lim pid="" rc=0 start sig="" what rfd="" sfd="" rpid="" apid="" st="" late="" tcmd=()
   lim="$(attempt_limit "${bdef:-120}")"
   nontty && command -v timeout >/dev/null 2>&1 || lim=""
   # Duplicated, not reopened: /dev/stdin cannot be reopened when it is a socket.
@@ -345,7 +345,7 @@ run_write() {
   # QUIT too: bash ignores it, so without the trap it would reach neither jira, started in the
   # background, nor this shell, where an exec'd jira would have ended on it.
   trap 'sig=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :' INT TERM HUP QUIT
-  if relay_ok "$1"; then relay_start || rfd="" sfd="" rpid=""; fi
+  if relay_ok "$1"; then relay_start || rfd="" sfd="" rpid="" apid=""; fi
   # jira's time starts here: setting the relay up is not jira's.
   start=$SECONDS
   if [ -z "$lim" ] && [ -z "$rfd" ]; then
@@ -382,8 +382,9 @@ run_write() {
     # stops the relay.
     [ -n "$sig" ] || IFS= read -r -t 1 -u "$sfd" st || st=""
     exec {sfd}<&-
-    # Cancelled: the relay goes too, even when a full stderr holds it in a write.
-    [ -z "$sig" ] || kill -TERM "$rpid" 2>/dev/null || :
+    # Cancelled: the relay goes too, even when a full stderr holds it in a write. The answering shell
+    # first: with tee gone and it still there, it would take over jira's pipe.
+    [ -z "$sig" ] || kill -TERM ${apid:+"$apid"} "$rpid" 2>/dev/null || :
   fi
   pid=""
   trap - INT TERM HUP QUIT
@@ -405,8 +406,9 @@ run_write() {
   case "$rc:$st" in 0:*) ;; *:5[0-9][0-9]) status_line "$st" ;; esac
 }
 # relay_start: starts relay_5xx in a process substitution; rfd is the pipe jira's stderr goes to,
-# sfd the pipe the relay answers on, rpid its PID. The relay inherits fd 5, the caller's stderr, and
-# nothing else of run_write's. Fails when it cannot start.
+# sfd the pipe the relay answers on, rpid its PID and apid the answering shell's, which that shell
+# sends first. The relay inherits fd 5, the caller's stderr, and nothing else of run_write's. Fails
+# when it cannot start.
 # No `coproc` here: bash 5.3 frees its coprocesses at exit with SIGCHLD deliverable, so one that
 # ends just then has the handler write into freed memory and the shell aborts ("corrupted size vs.
 # prev_size", seen in CI; ASan reports it as a use-after-free in cpl_search).
@@ -422,6 +424,8 @@ relay_start() {
     { exec {wfd}>&- {sfd}<&-; return 1; }
   rpid=$!
   exec {wfd}>&-
+  IFS= read -r -t 5 -u "$sfd" apid || apid=""
+  apid="${apid#p}"
 }
 # After a timed-out `issue create`: name the issues this connection created in the last 15 minutes
 # with exactly the summary of the command, so the caller can tell "created" from "lost" before
@@ -514,19 +518,35 @@ jira_5xx() {
 # until stderr has ended, so that the wrapper does not end before the caller has all of it. An awk
 # that succeeded has read to the end already: it answers at once and nothing waits for cat. Neither
 # tee, awk nor cat gets the token.
+# relay_tools cannot promise that this tee runs: one that ends at once would leave jira's stderr with
+# no reader. So the answering shell holds that pipe (fd 6) and fd 5 until tee hands it a first byte,
+# and lets go of both then, so that a caller that is gone still fails jira's next write. A tee that
+# ends having passed nothing on leaves that shell to become cat and copy the pipe to the caller, with
+# no hint; cat keeps the answer pipe (fd 7) open until it ends. A caller that was gone before jira's
+# first write looks the same, and takes one write more to fail. The shell's PID goes first on the
+# answer pipe ("p", so that it never reads as a status), for a cancel to stop it too.
 relay_5xx() {
   unset JIRA_API_TOKEN
+  exec 6<&0
   exec tee --output-error=exit >(
-    exec 5>&-
-    if st="$(jira_5xx)"; then
-      printf '%s\n' "$st"
-      exec cat >/dev/null
+    command printf 'p%s\n' "$BASHPID" 2>/dev/null || :
+    # -d '': a newline is a byte like any other, and an empty c is a NUL, which a variable cannot hold.
+    if LC_ALL=C IFS= read -r -d '' -n 1 c; then
+      exec 5>&- 6<&-
+      # The byte read is put back in front of the rest.
+      if st="$({ if [ -n "$c" ]; then command printf '%s' "$c"; else command printf '\0'; fi; cat; } | jira_5xx)"; then
+        printf '%s\n' "$st"
+        exec cat >/dev/null
+      fi
+      cat >/dev/null
+      # Keeps cat from ever being this shell's last command, which bash may exec in place (5.2 does
+      # not inside an if): that would close the answer pipe while stderr is still coming.
+      :
+    else
+      exec 7>&1
+      exec cat <&6 >&5 5>&- 6<&-
     fi
-    cat >/dev/null
-    # Keeps cat from being this shell's last command, which bash execs in place: that would close the
-    # answer pipe while stderr is still coming.
-    :
-  ) >&5 5>&-
+  ) >&5 5>&- 6<&-
 }
 # status_line STATUS: the line naming the status watch (ADR 0133). A hint only: nothing creates
 # the watch. The wording is watch.StatusHint("jira"); a Go test compares the two. It is written by
