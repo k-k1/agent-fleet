@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -315,6 +316,21 @@ func TestReadOutboxEntriesSkipsThePayloadOfAnOversizedEntry(t *testing.T) {
 	got, more, ok = read(bigPayloadEntry("a", limit*6/10), bigPayloadEntry("b", limit*6/10))
 	if !ok || !more || len(got) != 1 || got[0].ID != "a" {
 		t.Fatalf("second entry over the rest of the bound: %d entries more=%v ok=%v", len(got), more, ok)
+	}
+
+	// The body arrives in small reads off a connection; what the decoder still holds starts at
+	// the entry all the same.
+	chunked := iotest.OneByteReader(strings.NewReader(`{"notifications": [ ` + bigPayloadEntry("big", 4<<10) + `]}`))
+	got, more, ok = readOutboxEntries(chunked, 1<<10)
+	if !ok || !more || len(got) != 1 || got[0].ID != "big" || string(got[0].Payload) != omittedPayload {
+		t.Fatalf("one byte at a time: %d entries more=%v ok=%v", len(got), more, ok)
+	}
+
+	// An entry that ends exactly on the bound is read whole, payload and all.
+	exact := `{"notifications":[` + bigPayloadEntry("exact", 100)
+	got, more, ok = readOutboxEntries(strings.NewReader(exact+`]}`), int64(len(exact)))
+	if !ok || !more || len(got) != 1 || string(got[0].Payload) == omittedPayload || string(got[0].OriginRoot) != `"autorun"` {
+		t.Fatalf("entry ending on the bound: %d entries more=%v ok=%v", len(got), more, ok)
 	}
 
 	long := strings.Repeat("n", 2*maxCutEntryHead)

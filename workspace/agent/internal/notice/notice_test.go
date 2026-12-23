@@ -369,3 +369,26 @@ func TestListKeepsNumberLiterals(t *testing.T) {
 		t.Fatalf("payload encodes again in %d bytes, want the %d written", len(b), len(want))
 	}
 }
+
+// A file an older Agent wrote with invalid UTF-8 is repaired before it is measured: each bad byte
+// becomes three, which would take a payload within maxPayloadBytes past it.
+func TestListBoundsARepairedPayload(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	d := filepath.Join(home, ".local", "state", "agent-fleet", "notification-outbox")
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"id":"old","kind":"question","createdAt":"` + time.Now().UTC().Format(time.RFC3339) +
+		`","payload":{"body":"` + strings.Repeat("\xff", maxPayloadBytes/2) + `"}}`
+	if err := os.WriteFile(filepath.Join(d, "old.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := List()
+	if len(got) != 1 {
+		t.Fatalf("listed %d events", len(got))
+	}
+	if b, _ := json.Marshal(got[0].Payload); len(b) > maxPayloadBytes || got[0].Payload[payloadTruncatedKey] != true {
+		t.Fatalf("payload encodes in %d bytes, bound %d", len(b), maxPayloadBytes)
+	}
+}

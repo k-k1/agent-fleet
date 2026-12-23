@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -221,6 +222,11 @@ func List() []Event {
 		if p := bytes.Trim(raw.Payload, " \t\r\n"); len(p) > 0 && string(p) != "null" {
 			if p[0] != '{' {
 				continue
+			}
+			// Repaired before it is measured, as Put does: an older file can hold invalid UTF-8,
+			// which the decode below would triple past the bound.
+			if !utf8.Valid(p) {
+				p = repairUTF8(p)
 			}
 			if len(p) > maxPayloadBytes {
 				p = shrinkPayload(p, maxPayloadBytes, maxPayloadValue)
