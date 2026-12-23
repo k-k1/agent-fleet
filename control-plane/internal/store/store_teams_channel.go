@@ -12,7 +12,7 @@ type TeamsChannel struct {
 	ID, TenantID, ClientID, TeamID, ChannelID string
 	// Seq counts what Microsoft reported about the channel. It never goes back.
 	Seq int64
-	// Generation moves with every new maker. The secret of a subscription belongs to one.
+	// Generation moves when a maker starts and when one ends. The secret of a subscription belongs to one.
 	Generation int64
 	// MakerID is the membership whose Agent makes and renews the subscription until LeaseUntil.
 	// The lease has to outlive the subscription: Microsoft refuses a second one for the channel, and
@@ -40,12 +40,15 @@ type TeamsChannelStore interface {
 	// unless that is "". A maker calls it before it asks Microsoft, so that a slow answer cannot
 	// leave a subscription nobody has a lease for. false: the caller is not the maker any more.
 	HoldTeamsChannel(ctx context.Context, id, membershipID, subscriptionID string, now, leaseUntil int64) (bool, error)
-	// LeaveTeamsChannel ends the maker's lease. The maker is not asked again before restUntil.
+	// LeaveTeamsChannel ends the maker's lease at once, so it is only for a maker who knows that
+	// Microsoft has no subscription of theirs. One who does not know lets the lease run out. The
+	// maker is not asked again before restUntil.
 	LeaveTeamsChannel(ctx context.Context, id, membershipID string, restUntil int64) (bool, error)
 	// LapseTeamsChannel ends the lease on subscriptionID, which Microsoft removed.
 	LapseTeamsChannel(ctx context.Context, id, subscriptionID string) error
-	// RaiseTeamsChannel adds n to the count and returns the new one.
-	RaiseTeamsChannel(ctx context.Context, id string, n int) (int64, error)
+	// RaiseTeamsChannel adds n to the count and returns the new one. ok is false when generation is
+	// over, so what an earlier maker's secret vouched for changes nothing.
+	RaiseTeamsChannel(ctx context.Context, id string, generation int64, n int) (seq int64, ok bool, err error)
 	// TeamsChannelTargets are the running workspaces that watch the channel.
 	TeamsChannelTargets(ctx context.Context, id string, now int64, limit int) ([]WatchTarget, error)
 }
@@ -127,13 +130,13 @@ func (s *SQL) HoldTeamsChannel(ctx context.Context, id, membershipID, subscripti
 
 func (s *SQL) LeaveTeamsChannel(ctx context.Context, id, membershipID string, restUntil int64) (bool, error) {
 	return s.teamsChannelWrite(ctx,
-		`UPDATE teams_channel SET subscription_id='', lease_until=0, rest_until=? WHERE id=? AND maker_id=?`,
+		`UPDATE teams_channel SET subscription_id='', generation=generation+1, lease_until=0, rest_until=? WHERE id=? AND maker_id=?`,
 		restUntil, id, membershipID)
 }
 
 func (s *SQL) LapseTeamsChannel(ctx context.Context, id, subscriptionID string) error {
 	_, err := s.teamsChannelWrite(ctx,
-		`UPDATE teams_channel SET subscription_id='', lease_until=0 WHERE id=? AND subscription_id=? AND subscription_id<>''`,
+		`UPDATE teams_channel SET subscription_id='', generation=generation+1, lease_until=0 WHERE id=? AND subscription_id=? AND subscription_id<>''`,
 		id, subscriptionID)
 	return err
 }
@@ -147,10 +150,12 @@ func (s *SQL) teamsChannelWrite(ctx context.Context, q string, args ...any) (boo
 	return n > 0, err
 }
 
-func (s *SQL) RaiseTeamsChannel(ctx context.Context, id string, n int) (int64, error) {
-	var seq int64
-	err := s.db.QueryRowContext(ctx, `UPDATE teams_channel SET seq=seq+? WHERE id=? RETURNING seq`, n, id).Scan(&seq)
-	return seq, err
+func (s *SQL) RaiseTeamsChannel(ctx context.Context, id string, generation int64, n int) (seq int64, ok bool, _ error) {
+	err := s.db.QueryRowContext(ctx, `UPDATE teams_channel SET seq=seq+? WHERE id=? AND generation=? RETURNING seq`, n, id, generation).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return seq, err == nil, err
 }
 
 func (s *SQL) TeamsChannelTargets(ctx context.Context, id string, now int64, limit int) ([]WatchTarget, error) {

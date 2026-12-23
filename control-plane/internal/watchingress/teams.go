@@ -38,7 +38,9 @@ const (
 	// maker who is gone blocks the channel no longer than that.
 	teamsMaxLease = 70 * time.Minute
 	// teamsRest is how long a maker who gave up is passed over.
-	teamsRest    = 10 * time.Minute
+	teamsRest = 10 * time.Minute
+	// teamsTargets bounds the workspaces told of one notification. One that is left out, here or because
+	// the others are slow, sees it by the count, as with any lost hand-over.
 	teamsTargets = 1000
 	// maxTeamsNews bounds the messages one hand-over names. The rest show as a gap.
 	maxTeamsNews = 200
@@ -180,24 +182,26 @@ func (wi *Ingress) handleTeams(w http.ResponseWriter, r *http.Request) {
 		tooMany(w) // Microsoft sends it again
 		return
 	}
+	// The count is stored before the answer. After the answer Microsoft forgets the notification, so
+	// this is what lets an Agent notice one that was lost on the way to it. The write also checks that
+	// the maker whose secret was used is still the maker.
+	to, ok, err := wi.d.Store().RaiseTeamsChannel(r.Context(), c.ID, c.Generation, changes)
+	if err != nil {
+		log.Printf("teams ingress: count: %v", err)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	news.From, news.To = to-int64(changes), to
 	if removed != "" {
 		if err := wi.d.Store().LapseTeamsChannel(r.Context(), c.ID, removed); err != nil {
 			log.Printf("teams ingress: lapse: %v", err)
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
-	}
-	// The count is stored before the answer. After the answer Microsoft forgets the notification, so
-	// this is what lets an Agent notice one that was lost on the way to it.
-	news.From, news.To = c.Seq, c.Seq
-	if changes > 0 {
-		to, err := wi.d.Store().RaiseTeamsChannel(r.Context(), c.ID, changes)
-		if err != nil {
-			log.Printf("teams ingress: count: %v", err)
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		news.From, news.To = to-int64(changes), to
 	}
 	wi.tellTeams(news)
 	w.WriteHeader(http.StatusAccepted)
@@ -381,8 +385,9 @@ func (wi *Ingress) holdTeams(w http.ResponseWriter, r *http.Request, mv store.Me
 	writeJSON(w, http.StatusOK, teamsLeaseResp{in.ExpiresAt})
 }
 
-// leaveTeams (DELETE /internal/watch-teams/{id}/subscription) is a maker who could not make the
-// subscription, or ended it, so that another member's workspace can take over.
+// leaveTeams (DELETE /internal/watch-teams/{id}/subscription) is a maker whom Microsoft refused the
+// subscription, or who saw it deleted, so that another member's workspace can take over at once. A maker
+// who does not know whether one is left lets the lease run out instead.
 func (wi *Ingress) leaveTeams(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	ok, err := wi.d.Store().LeaveTeamsChannel(r.Context(), r.PathValue("id"), mv.MembershipID, wi.Now().Add(teamsRest).Unix())
 	if err != nil {

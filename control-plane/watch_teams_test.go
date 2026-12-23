@@ -200,6 +200,9 @@ func TestTeamsIngressChangeOfHands(t *testing.T) {
 	if got := f.told(f.ws["bob@x"].ID, 2); len(got) != 2 || !got[1].Renew || !got[1].Incomplete || got[1].To != 1 {
 		t.Fatalf("removed: %+v", got)
 	}
+	if w := f.deliver(a.ID, `{"value":[`+wtChange(a.ClientState, "messages('1')")+`]}`); w.Code != http.StatusUnauthorized {
+		t.Fatalf("the secret of a removed subscription answered %d", w.Code)
+	}
 	if c := f.watch(bob); !c.Maker || c.Subscription != "" {
 		t.Fatalf("nobody took over a removed subscription: %+v", c)
 	}

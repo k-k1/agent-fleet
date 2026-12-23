@@ -53,7 +53,7 @@ func teamsChannelStoreCase(t *testing.T, st *SQL) {
 		t.Fatalf("a live lease was taken over: %+v", b)
 	}
 	// The lease ran out: whoever asks next takes over, and what the last maker had is forgotten.
-	if b := watch(bob, 2000); b.MakerID != bob || b.SubscriptionID != "" || b.LeaseUntil != 2050 || b.Generation != c.Generation+1 {
+	if b := watch(bob, 2000); b.MakerID != bob || b.SubscriptionID != "" || b.LeaseUntil != 2050 || b.Generation == c.Generation {
 		t.Fatalf("nobody took over a lapsed lease: %+v", b)
 	}
 	if ok, _ := st.HoldTeamsChannel(ctx, c.ID, ann, "s1", 2001, 3000); ok {
@@ -87,10 +87,14 @@ func teamsChannelStoreCase(t *testing.T, st *SQL) {
 	if g, _, _ := st.GetTeamsChannel(ctx, c.ID); g.LeaseUntil != 0 {
 		t.Fatal("a removed subscription kept its lease")
 	}
+	live, _, _ := st.GetTeamsChannel(ctx, c.ID)
 	for i, want := range []int64{3, 6} {
-		if got, err := st.RaiseTeamsChannel(ctx, c.ID, 3); err != nil || got != want {
-			t.Fatalf("raise %d = %d %v", i, got, err)
+		if got, ok, err := st.RaiseTeamsChannel(ctx, c.ID, live.Generation, 3); err != nil || !ok || got != want {
+			t.Fatalf("raise %d = %d %v %v", i, got, ok, err)
 		}
+	}
+	if _, ok, err := st.RaiseTeamsChannel(ctx, c.ID, live.Generation-1, 3); ok || err != nil {
+		t.Fatalf("an ended generation raised the count: %v %v", ok, err)
 	}
 	// Running workspaces of the tenant with a registration that has not run out.
 	for i, state := range []string{"running", "stopped"} {
