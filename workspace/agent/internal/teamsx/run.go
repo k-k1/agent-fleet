@@ -299,7 +299,7 @@ func postPermitted(r *http.Request, g *graph, ref messageRef, name string, run s
 		reportPost(ctx, id, reportIn{State: reportRefused, Reason: "too_late"}, reportTries)
 		return postOut{}, postError{http.StatusConflict, "teams_post_not_permitted", "the run ended before the post could be sent. Nothing was posted"}
 	}
-	out, sent, err := send(ctx, grant, card, id, leave)
+	out, sent, err := send(ctx, grant, card, nil, id, leave)
 	leave()
 	rep := reportIn{State: reportUnknown, Reason: sent.reason()}
 	switch sent.state {

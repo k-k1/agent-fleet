@@ -817,6 +817,8 @@ export const admin = {
   "tenant.git_oauth_scope_group_teams_post_hint": "デフォルトはオフです。オンにする前に、下のアクセス許可をアプリに追加してください。接続済みのメンバーはサインインし直す必要があります。",
   "tenant.git_oauth_scope_group_teams_unattended": "定時実行が確認なしで投稿することを、メンバーが許可できるようにする",
   "tenant.git_oauth_scope_group_teams_unattended_hint": "デフォルトはオフで、上の設定も必要です。メンバーはスケジュールごとに、チャネルまたはスレッド 1 つ、1 回の実行で投稿できる件数、終了日を決めて許可します。オフにすると、すでに出された許可は削除されます。",
+  "tenant.git_oauth_scope_group_teams_files": "投稿に、ワークスペースのファイルを添付することを許可する",
+  "tenant.git_oauth_scope_group_teams_files_hint": "デフォルトはオフで、投稿の許可も必要です。ファイルはチャネルの「ファイル」に置かれ、メンバーは承認カードで先に確認できます。Microsoft は、メンバー本人が開けるすべてのファイルを読み取り・変更・削除できる権限を必須にしています。Agent Fleet のツールが行うのは、ファイルの追加だけです。オンにする前に、下のアクセス許可をアプリに追加してください。接続済みのメンバーはサインインし直す必要があります。",
   "tenant.git_oauth_scope_group_teams_mentions": "自分宛てのメンションを、チャネルから検索することを許可する",
   "tenant.git_oauth_scope_group_teams_mentions_hint": "デフォルトはオフです。チャネルだけを探す場合も、Microsoft はメンバー本人のチャットを読む権限を必須にしています。Agent Fleet がセッションに渡すのはチャネルのメンションだけで、チャットの内容は渡しません。オンにする前に、下のアクセス許可をアプリに追加してください。接続済みのメンバーはサインインし直す必要があります。",
   "tenant.git_oauth_scope_group_jira_software": "このアプリに Jira Software のスコープ（ボード・スプリント・エピック）も許可済み",

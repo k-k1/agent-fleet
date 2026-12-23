@@ -1176,6 +1176,8 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "teamspost.subject": "Subject",
   "teamspost.shared": "This channel is shared: people outside the team may read it.",
   "teamspost.text": "Exactly this text is posted:",
+  "teamspost.files": "These files are uploaded to the channel's files and attached:",
+  "teamspost.open_file": "Open {name}",
   "teamspost.deadline": "Not posted unless you approve by {time}",
   "teamspost.send": "Post",
   "teamspost.decline": "Don't post",

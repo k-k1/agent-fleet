@@ -1,8 +1,10 @@
+import { humanSize } from "../../lib/filemeta.ts";
 import { Trans } from "../../lib/i18n/Trans.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { SessionLink } from "../awsconfirm/AwsConfirmCard.tsx";
 import { threadBody, visible } from "./format.ts";
+import { openFileMode } from "../viewer/openFile.ts";
 import { PostBody } from "./PostBody.tsx";
 import type { McpElicitation, McpHeldPost } from "./store.ts";
 
@@ -62,6 +64,27 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
         <div className="mcp-elicit-sub">{tr("teamspost.text")}</div>
         {post.html ? <PostBody html={post.html} /> : <pre className="mcp-elicit-args">{visible(post.text)}</pre>}
       </div>
+      {post.files?.length ? (
+        <div className="mcp-elicit-section">
+          <div className="mcp-elicit-sub">{tr("teamspost.files")}</div>
+          <ul className="teams-post-files">
+            {post.files.map((f) => (
+              <li key={f.path}>
+                <button
+                  type="button"
+                  className="ghost"
+                  title={visible(f.path)}
+                  aria-label={tr("teamspost.open_file", { name: visible(f.name) })}
+                  onClick={() => openFileMode(f.path, "view")}
+                >
+                  <Icon name="file" /> {visible(f.name)}
+                </button>{" "}
+                <span className="mcp-elicit-sub">{humanSize(f.size)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div className="mcp-elicit-sub">{tr("teamspost.deadline", { time: until })}</div>
       <div className="mcp-elicit-actions">
         <button type="button" className="primary" disabled={busy} onClick={() => go(true)}>

@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -302,6 +303,7 @@ func elicitationAnswered(body []byte) (target, detail string) {
 			Team    string `json:"team"`
 			Channel string `json:"channel"`
 			Root    string `json:"root"`
+			Files   int    `json:"files"`
 		} `json:"post"`
 	}
 	if json.Unmarshal(body, &out) != nil {
@@ -333,6 +335,9 @@ func elicitationAnswered(body []byte) (target, detail string) {
 			if teamsPlaceRe.MatchString(f[1]) {
 				detail += " " + f[0] + "=" + f[1]
 			}
+		}
+		if p.Files > 0 {
+			detail += " files=" + strconv.Itoa(p.Files)
 		}
 	}
 	return target, detail

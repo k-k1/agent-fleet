@@ -1507,6 +1507,7 @@ func (p PendingElicitation) clone() PendingElicitation {
 	c.ToolParams = append([]ToolParam(nil), p.ToolParams...)
 	if p.Post != nil {
 		post := *p.Post
+		post.Files = append([]HeldFile(nil), post.Files...)
 		c.Post = &post
 	}
 	c.Inputs = make([]ElicitInput, len(p.Inputs))

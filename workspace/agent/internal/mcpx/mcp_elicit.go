@@ -98,6 +98,7 @@ type elicitPostWire struct {
 	Team    string `json:"team"`
 	Channel string `json:"channel"`
 	Root    string `json:"root,omitempty"`
+	Files   int    `json:"files,omitempty"`
 }
 
 // HandleElicitationAnswer (POST /mcp-elicitations/answer) hands the member's answer to the
@@ -163,7 +164,7 @@ func HandleElicitationAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	out := elicitAnsweredWire{ID: p.ID, ServerID: p.ServerID, Tool: p.Tool, Session: audited, Action: in.Action}
 	if p.Post != nil {
-		out.Post = &elicitPostWire{Team: p.Post.TeamID, Channel: p.Post.ChannelID, Root: p.Post.RootID}
+		out.Post = &elicitPostWire{Team: p.Post.TeamID, Channel: p.Post.ChannelID, Root: p.Post.RootID, Files: p.Post.FileCount}
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

@@ -61,12 +61,16 @@ type postIn struct {
 	Message string `json:"message"`
 	Subject string `json:"subject"`
 	Text    string `json:"text"`
+	// Files are absolute paths in the workspace.
+	Files []string `json:"files"`
 }
 
 type postOut struct {
 	Posted bool   `json:"posted"`
 	ID     string `json:"id"`
 	Link   string `json:"link,omitempty"`
+	// Files are the names the attached files got in the channel.
+	Files []string `json:"files,omitempty"`
 }
 
 // The tools that post. The name decides what is allowed in the request, so a reply that lost its
@@ -145,7 +149,23 @@ func post(r *http.Request, in postIn) (postOut, error) {
 			if !verified {
 				return postOut{}, errNotVouched
 			}
+			if len(in.Files) > 0 {
+				return postOut{}, errFilesRun
+			}
 			return postPermitted(r, g, ref, name, run, subject, text)
+		}
+	}
+	var files []attachment
+	var to folder
+	if len(in.Files) > 0 {
+		if err := mayAttach(ctx, g.grant); err != nil {
+			return postOut{}, err
+		}
+		if files, err = readFiles(in.Files); err != nil {
+			return postOut{}, err
+		}
+		if to, err = filesFolder(ctx, g, ref); err != nil {
+			return postOut{}, err
 		}
 	}
 	card, err := describeTarget(ctx, g, ref)
@@ -153,20 +173,24 @@ func post(r *http.Request, in postIn) (postOut, error) {
 		return postOut{}, err
 	}
 	card.Account = accountLabel(&g.grant)
-	card.Subject, card.Text, card.HTML = subject, text, postHTML(text)
+	card.Subject, card.Text, card.HTML, card.Files = subject, text, postHTML(text), held(files)
 
 	key := strings.Join([]string{card.TeamID, card.ChannelID, card.RootID, subject, text}, "\x00")
+	for _, f := range files {
+		key += "\x00" + f.Path + string(f.sum[:])
+	}
 	if _, dup := waiting.LoadOrStore(key, true); dup {
 		return postOut{}, errTwice
 	}
 	defer waiting.Delete(key)
 	args, err := json.Marshal(struct {
-		Team    string `json:"team"`
-		Channel string `json:"channel"`
-		ReplyTo string `json:"replyTo,omitempty"`
-		Subject string `json:"subject,omitempty"`
-		Text    string `json:"text"`
-	}{card.Team, card.Channel, card.RootID, subject, text})
+		Team    string            `json:"team"`
+		Channel string            `json:"channel"`
+		ReplyTo string            `json:"replyTo,omitempty"`
+		Subject string            `json:"subject,omitempty"`
+		Text    string            `json:"text"`
+		Files   []mcpreg.HeldFile `json:"files,omitempty"`
+	}{card.Team, card.Channel, card.RootID, subject, text, card.Files})
 	if err != nil {
 		return postOut{}, err
 	}
@@ -188,7 +212,7 @@ func post(r *http.Request, in postIn) (postOut, error) {
 	}
 
 	// Approved: the caller leaving no longer stops it, or the member's yes would be lost unsaid.
-	ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), renewBudget+postTimeout+20*time.Second)
+	ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), sendBudget(len(files)))
 	defer cancel()
 	now, err := Token(ctx)
 	if err != nil {
@@ -200,8 +224,26 @@ func post(r *http.Request, in postIn) (postOut, error) {
 	if err := mayPost(ctx, now); err != nil {
 		return postOut{}, err
 	}
-	out, _, err := send(ctx, now, card, held.ID, nil)
-	return out, err
+	var refs []uploaded
+	if len(files) > 0 {
+		if err := mayAttach(ctx, now); err != nil {
+			return postOut{}, err
+		}
+		if refs, err = upload(ctx, now, to, files); err != nil {
+			return postOut{}, leftBehind(err, refs)
+		}
+	}
+	out, _, err := send(ctx, now, card, refs, held.ID, nil)
+	return out, leftBehind(err, refs)
+}
+
+// sendBudget is the time after an approval.
+func sendBudget(files int) time.Duration {
+	d := renewBudget + postTimeout + 20*time.Second
+	if files > 0 {
+		d += uploadBudget
+	}
+	return d
 }
 
 func checkText(in postIn) (subject, text string, _ error) {
@@ -258,6 +300,7 @@ type tenantApp struct {
 	DirectoryID string `json:"directoryId"`
 	Post        bool   `json:"post"`
 	Mentions    bool   `json:"mentions"`
+	Files       bool   `json:"files"`
 }
 
 func readApp(ctx context.Context) (app tenantApp, err error) {
@@ -353,10 +396,19 @@ func (s sending) reason() string {
 	return "unreachable"
 }
 
-// send starts the one request of an approval, or of a claim. For a claim, leaving is called when the
+// fileRef is Graph's attachment of a file that is already in SharePoint.
+type fileRef struct {
+	ID          string `json:"id"`
+	ContentType string `json:"contentType"`
+	ContentURL  string `json:"contentUrl"`
+	Name        string `json:"name"`
+}
+
+// send starts the one request of an approval, or of a claim, with the files that are in the channel's
+// folder by now. For a claim, leaving is called when the
 // request is about to leave. The record comes first: without it a crash during the request would leave
 // nobody knowing that a post may be there.
-func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id string, leaving func()) (postOut, sending, error) {
+func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, files []uploaded, id string, leaving func()) (postOut, sending, error) {
 	unsent := sending{state: postFailed}
 	var content struct {
 		Subject string `json:"subject,omitempty"`
@@ -364,8 +416,13 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id st
 			ContentType string `json:"contentType"`
 			Content     string `json:"content"`
 		} `json:"body"`
+		Attachments []fileRef `json:"attachments,omitempty"`
 	}
 	content.Subject, content.Body.ContentType, content.Body.Content = card.Subject, "html", postHTML(card.Text)
+	for _, f := range files {
+		content.Body.Content += `<attachment id="` + f.id + `"></attachment>`
+		content.Attachments = append(content.Attachments, fileRef{f.id, "reference", f.url, f.name})
+	}
 	body, err := json.Marshal(content)
 	if err != nil {
 		return postOut{}, unsent, err
@@ -384,6 +441,11 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, id st
 	}
 	out, sent, err := sendOnce(ctx, g.AccessToken, u, body)
 	rec.State, rec.MessageID = sent.state, out.ID
+	if out.Posted {
+		for _, f := range files {
+			out.Files = append(out.Files, f.name)
+		}
+	}
 	// The member is told first: a record still open is told again at the next start, a closed one never.
 	if sent.state == postUnknown && noticeUnknown(rec) != nil {
 		return out, sent, err
@@ -441,6 +503,8 @@ type toolsOut struct {
 	Run bool `json:"run,omitempty"`
 	// Mentions: the search for mentions works.
 	Mentions bool `json:"mentions,omitempty"`
+	// Files: a post that waits for a card can carry files.
+	Files bool `json:"files,omitempty"`
 }
 
 // HandleTools — GET /connections/teams/tools: whether to offer the tools that post, and the search. A
@@ -453,6 +517,7 @@ func HandleTools(w http.ResponseWriter, r *http.Request) {
 	if err == nil && data.Teams != nil && !data.Teams.SignInAgain {
 		if app, err := readApp(ctx); err == nil && app.gave(*data.Teams) {
 			out.Post = app.Post && hasScope(data.Teams.Scope, postScope)
+			out.Files = out.Post && app.Files && hasScope(data.Teams.Scope, filesScope)
 			out.Mentions = app.Mentions && hasScope(data.Teams.Scope, searchScope)
 		}
 	}
@@ -461,6 +526,7 @@ func HandleTools(w http.ResponseWriter, r *http.Request) {
 		name, verified := callerSession(r)
 		run, armed := runs.Read(name)
 		out.Run = name != "" && verified && armed && !run.Closed && !status.FirstTurnOver(run.SID)
+		out.Files = out.Files && !out.Run
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

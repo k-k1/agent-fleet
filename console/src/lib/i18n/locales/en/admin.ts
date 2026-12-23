@@ -821,6 +821,8 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.git_oauth_scope_group_teams_post_hint": "Off by default. Add the permission below to the app before turning this on. Members already connected have to sign in again.",
   "tenant.git_oauth_scope_group_teams_unattended": "Let members permit scheduled runs to post without a confirmation",
   "tenant.git_oauth_scope_group_teams_unattended_hint": "Off by default, and needs the setting above. Each member decides per schedule: one channel or thread, a number of posts per run, and an end date. Turning this off deletes the permissions already given.",
+  "tenant.git_oauth_scope_group_teams_files": "Let posts carry files from the workspace",
+  "tenant.git_oauth_scope_group_teams_files_hint": "Off by default, and needs posting to be allowed. The files are put into the channel's files, and the member sees them on the card first. Microsoft requires a permission to read, change and delete every file the member can open; Agent Fleet's own tools only add files. Add the permission below to the app before turning this on. Members already connected have to sign in again.",
   "tenant.git_oauth_scope_group_teams_mentions": "Let members search the channels for messages that mention them",
   "tenant.git_oauth_scope_group_teams_mentions_hint": "Off by default. Microsoft requires a permission to read the member's own chats for this search, also when only channels are wanted. Agent Fleet gives sessions the mentions in channels only, never what is written in a chat. Add the permission below to the app before turning this on. Members already connected have to sign in again.",
   "tenant.git_oauth_scope_group_jira_software": "The app also grants the Jira Software scopes (boards, sprints, epics)",

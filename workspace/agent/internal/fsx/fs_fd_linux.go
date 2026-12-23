@@ -311,6 +311,23 @@ func openFDFile(path fdReadPath) (*openedFDFile, *fsAPIError) {
 	return out, nil
 }
 
+// OpenRead opens the regular file at input, relative to the browse root or absolute, under the rules of
+// the file view: its roots, its denylist, no symlinks. shown is the path the Console opens it by.
+func OpenRead(input string) (_ *os.File, shown string, _ error) {
+	p, aerr := resolveFDReadPath(input)
+	if aerr != nil {
+		return nil, "", errors.New(aerr.message)
+	}
+	o, aerr := openFDFile(p)
+	if aerr != nil {
+		return nil, "", errors.New(aerr.message)
+	}
+	f := o.file
+	o.file = nil
+	o.close()
+	return f, p.display, nil
+}
+
 type fileStatSnapshot struct {
 	dev, ino, mode, nlink, rdev uint64
 	uid, gid                    uint32

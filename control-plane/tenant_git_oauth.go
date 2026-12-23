@@ -141,6 +141,10 @@ const scopeGroupTeamsUnattended = store.TeamsGroupUnattended
 // asks for a permission on the member's chats (ADR 0154 decision 2). Off by default.
 const scopeGroupTeamsMentions = "teams_mentions"
 
+// scopeGroupTeamsFiles lets a post carry files of the workspace (ADR 0154 decision 9). It does nothing
+// without scopeGroupTeamsPost. Off by default.
+const scopeGroupTeamsFiles = "teams_files"
+
 // gitOAuthScopeGroupsFor is the closed set of optional scope groups per provider.
 //
 // A group is opt-in rather than always requested because Atlassian refuses an authorize
@@ -148,7 +152,7 @@ const scopeGroupTeamsMentions = "teams_mentions"
 // break connecting for every member of a tenant whose administrator has not added it yet.
 var gitOAuthScopeGroupsFor = map[string][]string{
 	gitOAuthJira:  {scopeGroupJiraSoftware, scopeGroupConfluence},
-	gitOAuthTeams: {scopeGroupTeamsPost, scopeGroupTeamsUnattended, scopeGroupTeamsMentions},
+	gitOAuthTeams: {scopeGroupTeamsPost, scopeGroupTeamsUnattended, scopeGroupTeamsFiles, scopeGroupTeamsMentions},
 }
 
 // parseScopeGroups splits the stored column, dropping anything outside the provider's set.

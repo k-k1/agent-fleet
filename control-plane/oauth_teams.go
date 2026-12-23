@@ -50,7 +50,8 @@ func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App,
 	}
 	groups := parseScopeGroups(gitOAuthTeams, row.ScopeGroups)
 	return teamsauth.App{ClientID: row.ClientID, Secret: secret, DirectoryID: row.DirectoryID,
-		Post: slices.Contains(groups, scopeGroupTeamsPost), Mentions: slices.Contains(groups, scopeGroupTeamsMentions)}, true, nil
+		Post: slices.Contains(groups, scopeGroupTeamsPost), Mentions: slices.Contains(groups, scopeGroupTeamsMentions),
+		Files: slices.Contains(groups, scopeGroupTeamsFiles)}, true, nil
 }
 
 func (c config) auditTeamsOAuth(ctx context.Context, st store.MCPClientOAuthState, event, reason string) {
@@ -401,6 +402,8 @@ type teamsAppOut struct {
 	Post bool `json:"post"`
 	// Mentions says the same of the search for mentions.
 	Mentions bool `json:"mentions,omitempty"`
+	// Files says the same of files attached to a post.
+	Files bool `json:"files,omitempty"`
 }
 
 // teamsAppState (GET /internal/teams/app) is what the Agent checks before it posts or searches.
@@ -415,7 +418,8 @@ func (a gitOAuthBridgeAPI) teamsAppState(w http.ResponseWriter, r *http.Request,
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "not_configured", "this tenant no longer has a Microsoft Teams app"})
 		return
 	}
-	writeJSON(w, http.StatusOK, teamsAppOut{ClientID: app.ClientID, DirectoryID: app.DirectoryID, Post: app.Post, Mentions: app.Mentions})
+	writeJSON(w, http.StatusOK, teamsAppOut{ClientID: app.ClientID, DirectoryID: app.DirectoryID, Post: app.Post, Mentions: app.Mentions,
+		Files: app.Post && app.Files})
 }
 
 // teamsToken (POST /internal/teams/oauth/token) runs the code exchange or a renewal with the app
