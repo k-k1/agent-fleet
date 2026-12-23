@@ -311,7 +311,7 @@ relay_ok() {
     command -v timeout >/dev/null 2>&1 && relay_tools
 }
 # relay_tools: true when awk, cat and a tee that takes --output-error are there (asked once per
-# run): a relay that cannot start would cut jira's stderr off instead of passing it on. The probe
+# run); without them there is no relay, and jira keeps its own stderr. The probe
 # sends TERM after one second and KILL one second later if tee is still running. A timeout means
 # the relay is unavailable.
 relay_tools() {
@@ -382,7 +382,8 @@ run_write() {
     # stops the relay.
     [ -n "$sig" ] || IFS= read -r -t 1 -u "$sfd" st || st=""
     exec {sfd}<&-
-    # Cancelled: the relay goes too, even when a full stderr holds it in a write.
+    # Cancelled: the relay goes too, even when a full stderr holds it in a write. After the close
+    # above, not before: relay_5xx tells a cancel from a tee that died by that pipe.
     [ -z "$sig" ] || kill -TERM "$rpid" 2>/dev/null || :
   fi
   pid=""
@@ -514,19 +515,32 @@ jira_5xx() {
 # until stderr has ended, so that the wrapper does not end before the caller has all of it. An awk
 # that succeeded has read to the end already: it answers at once and nothing waits for cat. Neither
 # tee, awk nor cat gets the token.
+# relay_tools cannot promise that this tee runs: one that ends at once would leave jira's stderr with
+# no reader. So the answering shell holds that pipe (fd 6) and fd 5 until tee hands it a first byte,
+# and lets go of both then, so that a caller that is gone still fails jira's next write. A tee that
+# ends having passed nothing on leaves cat to copy the pipe to the caller, with no hint; the shell
+# keeps the answer pipe open meanwhile. The wrapper closes its end of that pipe before it stops the
+# relay of a cancelled run, so the `.` fails then and cat is not left in a write to a full stderr.
 relay_5xx() {
   unset JIRA_API_TOKEN
+  exec 6<&0
   exec tee --output-error=exit >(
-    exec 5>&-
-    if st="$(jira_5xx)"; then
-      printf '%s\n' "$st"
-      exec cat >/dev/null
+    if LC_ALL=C IFS= read -r -n 1 c; then
+      exec 5>&- 6<&-
+      # The byte read is put back in front of the rest; an empty c was the newline.
+      if st="$({ if [ -n "$c" ]; then command printf '%s' "$c"; else echo; fi; cat; } | jira_5xx)"; then
+        printf '%s\n' "$st"
+        exec cat >/dev/null
+      fi
+      cat >/dev/null
+    else
+      command printf . 2>/dev/null || exit 0
+      cat <&6 >&5 5>&- 6<&-
     fi
-    cat >/dev/null
     # Keeps cat from being this shell's last command, which bash execs in place: that would close the
     # answer pipe while stderr is still coming.
     :
-  ) >&5 5>&-
+  ) >&5 5>&- 6<&-
 }
 # status_line STATUS: the line naming the status watch (ADR 0133). A hint only: nothing creates
 # the watch. The wording is watch.StatusHint("jira"); a Go test compares the two. It is written by

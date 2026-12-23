@@ -1973,6 +1973,8 @@ hint_case "write 404" 0 "$SITE" 1 "$(cli_err '404 Not Found' 'Issue does not exi
 hint_case "write, success" 0 "$SITE" 0 "" -- issue move AB-1 Done
 hint_case "write, exit 0" 0 "$SITE" 0 "$E503" -- issue move AB-1 Done
 hint_case "write, self-hosted" 0 "https://jira.example.com" 1 "$E503" -- issue move AB-1 Done
+# The relay reads the first byte itself to see that its tee runs; awk still gets that byte.
+hint_case "write, a character for the first newline" 0 "$SITE" 1 "x${E503#?}" -- issue move AB-1 Done
 hint_case "write, quoted" 0 "$SITE" 1 "$(cli_err '400 Bad Request' "$(cli_err '503 Service Unavailable')")" -- issue move AB-1 Done
 hint_case "write, own config" 0 "$SITE" 1 "$E503" -- -c "$T/home/own.yml" issue move AB-1 Done
 hint_case "site :443" 503 "https://Acme.atlassian.net:443/" 1 "$E503" -- issue view AB-1
@@ -2257,6 +2259,76 @@ head -n 1 <"$T/errfifo" >/dev/null
 wait "$wpid"; rc=$?
 [ "$rc" = 71 ] || fail "SIGPIPE ignored, reader gone: rc=$rc, want the stub's 71"
 rm -f "$T/plan.1.late"
+# A tee that answers the probe and then ends having passed nothing on leaves no relay, and no hint:
+# jira's stderr still reaches the caller byte for byte, with jira's status. relay_tools passes tee
+# one argument, the relay two, so only the relay's tee dies.
+mkdir -p "$T/deadbin"
+dead_tee() { # dead_tee <what the relay's tee does instead of copying>
+  printf '#!/bin/sh\n[ "$#" != 1 ] || exec /usr/bin/tee "$@"\n: >"$STUB_DIR/tee.died"\n%s\n' "$1" >"$T/deadbin/tee"
+  chmod +x "$T/deadbin/tee"
+}
+# The last one dies with jira's output already waiting in the pipe.
+for die in 'exit 1' 'exit 0' 'kill -KILL $$' 'sleep 0.5; exit 1'; do
+  for tl in 10 0; do
+    dead_tee "$die"; reset; oauth; rm -f "$T/tee.died"
+    { printf 'first\0part\n'; printf '%s' "$E503"; } >"$T/plan.1.err"; echo 7 >"$T/plan.1.rc"
+    run PATH="$T/deadbin:$T/bin:/usr/bin:/bin" AF_JIRA_TIMEOUT="$tl" -- issue move AB-1 Done
+    [ "$rc" = 7 ] && cmp -s "$T/err" "$T/plan.1.err" && [ -f "$T/tee.died" ] ||
+      fail "dead tee [$die, $tl]: rc=$rc stderr '$(od -c "$T/err")'"
+  done
+done
+# It streams, as the relay does: a line arrives while jira is still running.
+dead_tee 'exit 1'; reset; oauth; rm -f "$T/jira.pid" "$T/jira.count"
+plan 1 1 "" "$E503"; echo 3 >"$T/plan.1.linger"
+env -i PATH="$T/deadbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" \
+  bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/err" </dev/null &
+wpid=$!
+seen=""
+for _ in $(seq 25); do grep -q '^Please check' "$T/err" 2>/dev/null && { seen=1; break; }; sleep 0.1; done
+[ -n "$seen" ] && kill -0 "$(cat "$T/jira.pid")" 2>/dev/null || fail "dead tee: stderr held until jira ended"
+wait "$wpid"; rc=$?
+[ "$rc" = 1 ] && [ "$(hints)" = 0 ] || fail "dead tee, linger: rc=$rc stderr '$(cat "$T/err")'"
+# A cancel then leaves nothing holding the caller's stderr.
+reset; oauth; rm -f "$T/jira.count" "$T/jira.pid" "$T/errfifo"; mkfifo "$T/errfifo"
+plan 1 1 "" "$E503"; echo 30 >"$T/plan.1.linger"
+exec 8<>"$T/errfifo"
+env -i PATH="$T/deadbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" AF_JIRA_TIMEOUT=0 \
+  bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+wpid=$!
+for _ in $(seq 50); do [ -f "$T/jira.pid" ] && break; sleep 0.1; done
+sleep 0.5
+kill -TERM "$wpid"
+wait "$wpid"
+sleep 0.5
+[ "$(holders "$T/errfifo")" = 0 ] || fail "dead tee, cancel: $(holders "$T/errfifo") process(es) left holding stderr"
+exec 8<&-
+# A caller that ignores SIGPIPE and stops reading fails jira's later writes here too.
+reset; oauth; rm -f "$T/jira.count" "$T/errfifo"; mkfifo "$T/errfifo"
+plan 1 7 "" "first"; echo later >"$T/plan.1.late"
+env -i PATH="$T/deadbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" \
+  bash -c 'trap "" PIPE; exec bash "$0" "$@"' "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+wpid=$!
+head -n 1 <"$T/errfifo" >/dev/null
+wait "$wpid"; rc=$?
+[ "$rc" = 71 ] || fail "dead tee, SIGPIPE ignored, reader gone: rc=$rc, want the stub's 71"
+rm -rf "$T/deadbin"; rm -f "$T/plan.1.late" "$T/plan.1.linger"
+# A cancel while a healthy tee still waits to write its first byte, stderr being full from the
+# start, is not taken for a dead tee: nothing is left holding that stderr.
+reset; oauth; rm -f "$T/jira.count" "$T/jira.pid" "$T/errfifo"; mkfifo "$T/errfifo"
+{ head -c 262144 /dev/zero | tr '\0' x; echo; } >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"; echo 30 >"$T/plan.1.linger"
+exec 8<>"$T/errfifo"
+dd if=/dev/zero of="$T/errfifo" oflag=nonblock bs=4096 count=1024 2>/dev/null
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" AF_JIRA_TIMEOUT=0 \
+  bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+wpid=$!
+for _ in $(seq 50); do [ -f "$T/jira.pid" ] && break; sleep 0.1; done
+sleep 0.5
+kill -TERM "$wpid"
+wait "$wpid"
+sleep 0.5
+[ "$(holders "$T/errfifo")" = 0 ] || fail "cancel, stderr full from the start: $(holders "$T/errfifo") process(es) left holding it"
+exec 8<&-
+rm -f "$T/plan.1.linger"
 # Without tee or awk there is no relay, and jira's stderr goes straight through.
 for gone in tee awk; do
   rm -rf "$T/pathbin"; mkdir "$T/pathbin"

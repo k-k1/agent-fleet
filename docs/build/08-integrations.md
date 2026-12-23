@@ -488,7 +488,10 @@ those variables in for one `exec`:
   run with no terminal (the writes, and commands `readonly_cmd` does not know) passes its stderr
   through a pipe to a relay run in a process substitution (`relay_5xx`: `tee` into the same rule),
   which hands every byte on as it comes, bounded or not. It is deliberately not a `coproc`: bash 5.3
-  can abort while it exits with a coprocess that is just ending (#6844). A create on the description path reads the
+  can abort while it exits with a coprocess that is just ending (#6844). The startup probe cannot promise
+  that the relay's own `tee` runs, so the relay's shell holds jira's pipe until `tee` hands it a first
+  byte; a `tee` that ends without one leaves `cat` to copy jira's stderr to the caller, with no hint
+  (#6875). A create on the description path reads the
   stderr it already holds. A run with a terminal, at its start or now, gets none. Only jira-cli
   1.7.0's `ExitIfError` form counts (an empty line, then Jira's error body or, without one, the
   status line, and at the end "Received unexpected response '<status>'" and its fixed line), not a status in Jira's message or
