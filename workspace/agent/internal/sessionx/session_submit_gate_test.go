@@ -231,7 +231,7 @@ func TestSubmitGateOnInitialPrompt(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newGatePane(t, c.name, c.before, c.after)
-			deliverInitialPrompt(p.name, "reply OK")
+			deliverInitialPrompt(p.name, "reply OK", raiseInitialPrompt(p.name))
 			m, ok := session.ReadMeta(p.name)
 			if !ok || m.InitialPromptState != session.InitialPromptFailed || m.InitialPromptReason != "copilot_sign_in" {
 				t.Errorf("initial prompt = %q / %q, want failed / copilot_sign_in", m.InitialPromptState, m.InitialPromptReason)

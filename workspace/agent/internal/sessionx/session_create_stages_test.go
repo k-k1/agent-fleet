@@ -59,7 +59,7 @@ func newCreateProbe(t *testing.T) *createProbe {
 	opencodeModelsFn = func() []string { return nil }
 	opencodeRetiredFn = func(string) bool { return false }
 	launchTmuxFn = func(session.Meta, bool) error { return errors.New("probe: launch refused") }
-	deliverInitialPromptFn = func(string, string) {}
+	deliverInitialPromptFn = func(string, string, initialRaise) {}
 	sessionAliveFn = func(session.Meta) bool { return false }
 	KindStartRefusal, LcppLiveModels = nil, nil
 	t.Cleanup(func() {

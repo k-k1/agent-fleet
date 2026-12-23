@@ -52,7 +52,7 @@ exit 0
 	}
 	c := &carriedEnv{actEnv: e, delivered: make(chan string, 4)}
 	prev := deliverInitialPromptFn
-	deliverInitialPromptFn = func(_, prompt string) { c.delivered <- prompt }
+	deliverInitialPromptFn = func(_, prompt string, _ initialRaise) { c.delivered <- prompt }
 	t.Cleanup(func() { deliverInitialPromptFn = prev })
 	return c
 }

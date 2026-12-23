@@ -1288,7 +1288,7 @@ func TestTerminalRedeliveryNeedsEvidence(t *testing.T) {
 	// quit lets a failed test release a stub still waiting for its outcome, so the cleanup's join
 	// cannot wait on it forever.
 	quit := make(chan struct{})
-	typeMoveDelivery = func(name, prompt string) string {
+	typeMoveDelivery = func(name, prompt string, _ initialRaise) string {
 		select {
 		case typed <- prompt:
 		case <-quit:

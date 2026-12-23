@@ -39,6 +39,8 @@ type createRun struct {
 
 	// spawnParent names the session that raised this create (ADR 0073), "" for every other route.
 	spawnParent string
+	// initialRaised is the raise of this create's pending initial prompt, 0 without one.
+	initialRaised initialRaise
 	// createdWorktree is the worktree this create ran `git worktree add` for ("" when it reused
 	// one or made none); identify records the session's name on it once the name exists.
 	createdWorktree string
@@ -1156,6 +1158,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	// delivery in launch may still be typing (ADR 0100 decision 2).
 	if strings.TrimSpace(req.InitialPrompt) != "" {
 		meta.InitialPromptState = session.InitialPromptPending
+		c.initialRaised = raiseInitialPrompt(c.name)
 	}
 	// Armed here, before either launch path delivers the initial prompt (docs/log/85): the
 	// arm's instant is also the lower bound its completion evidence is cut by, and the launch
@@ -1323,7 +1326,7 @@ func (c *createRun) launch(meta session.Meta) {
 				markSessionWorking(name)
 				meta.InitialPromptState = session.InitialPromptDelivered
 			}
-			settleInitialPrompt(name, meta.InitialPromptState)
+			settleInitialPrompt(name, c.initialRaised, meta.InitialPromptState)
 		}
 		c.writeCreated(meta)
 		return
@@ -1352,7 +1355,7 @@ func (c *createRun) launch(meta session.Meta) {
 	// Optional launch task: deliver it once the CLI has booted (async — the create
 	// response returns the session immediately so the caller can start polling).
 	if strings.TrimSpace(req.InitialPrompt) != "" {
-		go deliverInitialPromptFn(name, req.InitialPrompt)
+		go deliverInitialPromptFn(name, req.InitialPrompt, c.initialRaised)
 	}
 
 	c.writeCreated(meta)

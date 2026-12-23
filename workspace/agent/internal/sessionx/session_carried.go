@@ -297,7 +297,7 @@ func HandleSessionCarriedAnswer(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"delivering": true, "prompt": prompt, "kind": c.Kind})
 		return
 	}
-	go deliverInitialPromptFn(name, prompt)
+	go deliverInitialPromptFn(name, prompt, 0) // not the session's initial prompt: nothing to settle
 	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"delivering": true, "prompt": prompt, "kind": c.Kind})
 }
 

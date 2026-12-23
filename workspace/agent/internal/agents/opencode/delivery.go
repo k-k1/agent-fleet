@@ -96,6 +96,54 @@ func PromptSeen(m session.Meta, since time.Time, prompt string) (seen, known boo
 	return judgeInput(m, since.UnixMilli(), prompt)
 }
 
+// InitialPromptSeen is agents.LiveStateTraits.InitialPromptSeen: PromptSeen for a create's first
+// prompt, held to the slot's own conversation. A shared-serve launch records its id before the TUI
+// starts, so only that one counts: the same text sent in another conversation of the directory
+// must not call a swallowed launch prompt delivered. A --standalone pane records no id, so there a
+// conversation no other slot holds, opened no earlier than the slot, counts. It never reports a
+// known negative: a first prompt not found stays unknown.
+func InitialPromptSeen(m session.Meta, since time.Time, _, prompt string) (seen, known bool) {
+	want := comparableText(prompt)
+	if m.DriverKind() == session.DriverManaged || want == "" {
+		return false, false
+	}
+	db, err := openV2Store()
+	if err != nil {
+		return false, false
+	}
+	defer db.Close()
+	at := since.UnixMilli()
+	rows, err := db.Query(inputSinceQuery, at, at)
+	if err != nil {
+		return false, false
+	}
+	defer rows.Close()
+	recorded := sids.Read(session.UUID(m.Dir, m.Name))
+	var others map[string]bool
+	var opened int64
+	if recorded == "" {
+		others, opened = otherSlotSessions(m.Name), metaCreatedMs(m)
+	}
+	for rows.Next() {
+		var id, dir, typ, body string
+		var created int64
+		if err := rows.Scan(&id, &created, &dir, &typ, &body); err != nil {
+			return false, false
+		}
+		own := id == recorded
+		if recorded == "" {
+			own = dir == m.CWD() && !others[id] && created >= opened
+		}
+		if !own || typ != "user" {
+			continue
+		}
+		if matches, _ := carriesPrompt(body, want); matches {
+			return true, true
+		}
+	}
+	return false, false
+}
+
 // inputFound is what the store holds since a time, seen from one slot.
 type inputFound int
 

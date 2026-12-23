@@ -363,13 +363,13 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			writeStoppedInput(w, meta, metaOK)
 			return
 		}
-		// The delivery settles this state when it ends, so a give-up is on the meta and not
-		// only in the log (settleInitialPrompt acts on a pending state alone). A delivered
-		// state is the session's first instruction and stays: a follow-up when_ready (a
-		// route switch's carry-on) must not turn it back into a failure, and a give-up of
-		// that one is then only in the log. A state already pending is shared with the
-		// delivery in flight. A create still in flight has no meta yet, so it has no state
-		// either; its give-up is only in the log too.
+		// The delivery settles the state it raises when it ends, so a give-up is on the meta and
+		// not only in the log. A delivered state is the session's first instruction and stays: a
+		// follow-up when_ready (a route switch's carry-on) must not turn it back into a failure,
+		// and a give-up of that one is then only in the log. A state already pending belongs to the delivery in
+		// flight. A create still in flight has no meta yet, so it has no state either; its
+		// give-up is only in the log too.
+		var raised initialRaise
 		if strings.TrimSpace(body.Prompt) != "" {
 			UpdateSessionMeta(name, func(m *session.Meta) bool {
 				if m.InitialPromptState == session.InitialPromptDelivered || m.InitialPromptState == session.InitialPromptPending {
@@ -377,10 +377,11 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 				}
 				m.InitialPromptState = session.InitialPromptPending
 				m.InitialPromptReason, m.InitialPromptDetail = "", ""
+				raised = raiseInitialPromptLocked(name)
 				return true
 			})
 		}
-		deliverInitialPromptAsync(name, body.Prompt)
+		deliverInitialPromptAsync(name, body.Prompt, raised)
 		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"queued": name})
 		return
 	}
@@ -725,12 +726,12 @@ var initialDeliveries sync.WaitGroup
 // WaitInitialDeliveries blocks until every detached when_ready delivery has finished (test-only).
 func WaitInitialDeliveries() { initialDeliveries.Wait() }
 
-func deliverInitialPromptAsync(name, prompt string) {
+func deliverInitialPromptAsync(name, prompt string, raised initialRaise) {
 	run := initialInputOrder.enqueue(name,
-		func() { deliverInitialPrompt(name, prompt) },
+		func() { deliverInitialPrompt(name, prompt, raised) },
 		func() {
 			log.Printf("initial prompt NOT typed for %s: an earlier input to it never finished", name)
-			settleInitialPrompt(name, session.InitialPromptFailed)
+			settleInitialPrompt(name, raised, session.InitialPromptFailed)
 		})
 	initialDeliveries.Add(1)
 	go func() {
@@ -1384,34 +1385,33 @@ var initialPaneTries = 60
 // Best-effort: if the session never becomes typable within the window we give up (the
 // session still exists; the user can paste the task manually) — a failed hand-off must never
 // wedge the created session. The give-up is logged and settles InitialPromptState failed.
-func deliverInitialPrompt(name, prompt string) {
+func deliverInitialPrompt(name, prompt string, raised initialRaise) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return
 	}
-	state, observe := typeInitialPromptStage(name, prompt)
+	state, observe := typeInitialPromptStage(name, prompt, raised)
 	if observe == nil {
-		settleInitialPrompt(name, state)
+		settleInitialPrompt(name, raised, state)
 		return
+	}
+	if raised == 0 {
+		return // nothing to settle, so nothing to wait for
 	}
 	// The keys are in: the input order is free for the next delivery, and only the state waits for
-	// the kind's source. It stays pending until then, and this delivery alone settles it
-	// (initialObserving), however the later ones end. When an earlier one still owns the state,
-	// this one's result has nothing to settle.
-	if _, owned := initialObserving.LoadOrStore(name, struct{}{}); owned {
-		return
-	}
+	// the kind's source. It stays pending until then, and this delivery alone settles it, however
+	// the later ones end.
 	initialDeliveries.Add(1)
 	go func() {
 		defer initialDeliveries.Done()
-		defer initialObserving.Delete(name)
-		settleInitialPromptNow(name, observe())
+		settleInitialPrompt(name, raised, observe())
 	}()
 }
 
-// typeInitialPrompt is typeInitialPromptStage with the source read run in place.
-func typeInitialPrompt(name, prompt string) string {
-	state, observe := typeInitialPromptStage(name, prompt)
+// typeInitialPromptInPlace is typeInitialPromptStage with the source read run in place, for the
+// move's delivery.
+func typeInitialPromptInPlace(name, prompt string, raised initialRaise) string {
+	state, observe := typeInitialPromptStage(name, prompt, raised)
 	if observe != nil {
 		return observe()
 	}
@@ -1424,12 +1424,12 @@ func typeInitialPrompt(name, prompt string) string {
 // answer is still open because the kind's own source can show the prompt (initialPromptReader):
 // it blocks for up to initialSourceWindow and returns the final state, and runs after the
 // lifecycle lease is released so the caller can free its input order meanwhile.
-func typeInitialPromptStage(name, prompt string) (state string, observe func() string) {
-	state = typeInitialPromptKeys(name, prompt, &observe)
+func typeInitialPromptStage(name, prompt string, raised initialRaise) (state string, observe func() string) {
+	state = typeInitialPromptKeys(name, prompt, raised, &observe)
 	return state, observe
 }
 
-func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
+func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *func() string) string {
 	// A closed session fails at once rather than after the boot waits below; the lease taken
 	// before typing is what actually keeps the prompt out (ADR 0115 decision 11.1).
 	if lifegate.Closed(name) {
@@ -1451,7 +1451,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		} else {
 			log.Printf("initial prompt NOT typed for %s: the claude login has expired", name)
 		}
-		noteInitialPromptReason(name, session.InitialPromptReasonAuthExpired, "")
+		noteInitialPromptReason(name, raised, session.InitialPromptReasonAuthExpired, "")
 		return session.InitialPromptFailed
 	}
 	tn := session.TmuxName(name)
@@ -1471,7 +1471,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	}
 	if pane == "" {
 		log.Printf("initial prompt NOT typed for %s: no tmux pane appeared in 30s", name)
-		noteInitialPromptReason(name, session.InitialPromptReasonNoPane, "")
+		noteInitialPromptReason(name, raised, session.InitialPromptReasonNoPane, "")
 		return session.InitialPromptFailed
 	}
 	// Alive ≠ ready to type: text sent into the boot screen is simply eaten (verified
@@ -1533,6 +1533,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	}
 	var pre turnMarkBaseline
 	var typedAt time.Time
+	var sourceMark string // where the kind's source ended before the keys, "" for none
 	var before status.SendBaseline
 	// A kind with a submit gate is typed into under the terminal lock: its watch presses Enter
 	// again, and another send's text must not be in the composer when it does.
@@ -1583,6 +1584,10 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 		}
 		pre = captureTurnMark(name) // before delivery, see submitPromptTUI
 		typedAt = time.Now()        // before the keys, for a source read that has no mark
+		sourceMark = ""
+		if read := liveStateTraits(kind).InitialPromptMark; read != nil && metaOK {
+			sourceMark, _ = read(meta)
+		}
 		// A slash command starts no turn and writes nothing to judge it by (/new just empties the
 		// screen), so where the mark only serves the delivery check it is not taken: the check
 		// would call a command that ran "not delivered".
@@ -1725,7 +1730,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 			if errors.Is(err, errSubmitLeftModelFailed) {
 				detail = session.InitialPromptDetailModelLoadFailed
 			}
-			noteInitialPromptReason(name, refused.code, detail)
+			noteInitialPromptReason(name, raised, refused.code, detail)
 		}
 		return session.InitialPromptFailed
 	}
@@ -1736,7 +1741,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	if gated {
 		// Such a CLI's dialogs reach no status record, so the composer itself is read.
 		shaped := shapedPrompt(name, prompt)
-		nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, shaped))
+		nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, sourceMark, shaped))
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		if !connectorSignInOnPane(kind, pane) {
@@ -1764,7 +1769,7 @@ func typeInitialPromptKeys(name, prompt string, observe *func() string) string {
 	// read below, which can run for the whole window when the source never shows the prompt.
 	lease.Release()
 	if metaOK {
-		if read := initialPromptReader(meta, pre, typedAt, shapedPrompt(name, prompt)); read != nil {
+		if read := initialPromptReader(meta, pre, typedAt, sourceMark, shapedPrompt(name, prompt)); read != nil {
 			*observe = func() string {
 				if read() {
 					return session.InitialPromptDelivered

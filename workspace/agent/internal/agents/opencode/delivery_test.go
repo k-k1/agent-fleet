@@ -475,3 +475,56 @@ func TestCapturePaneOfAMissingSession(t *testing.T) {
 		t.Fatalf("read another session's pane: %q", got)
 	}
 }
+
+// A create's first prompt counts in the slot's recorded conversation only; with none recorded (a
+// --standalone pane), in one no other slot holds that was opened no earlier than the slot.
+func TestInitialPromptSeen(t *testing.T) {
+	const since, prompt = 5000, "reply OK"
+	cases := []struct {
+		name     string
+		recorded bool
+		add      func(t *testing.T, db *sql.DB)
+		want     bool
+	}{
+		{"the recorded conversation", true, func(t *testing.T, db *sql.DB) { storedPrompt(t, db, "ses_own", "m", 6000, prompt) }, true},
+		{"recorded, another conversation opened since", true, func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_new", "", 5500, 5500)
+			storedPrompt(t, db, "ses_new", "m", 6000, prompt)
+		}, false},
+		{"recorded, an older conversation of the directory", true, func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_old", "", 1600, 6000)
+			storedPrompt(t, db, "ses_old", "m", 6000, prompt)
+		}, false},
+		{"the prompt from before the keys", true, func(t *testing.T, db *sql.DB) { storedPrompt(t, db, "ses_own", "m", 4000, prompt) }, false},
+		{"another input", true, func(t *testing.T, db *sql.DB) { storedPrompt(t, db, "ses_own", "m", 6000, "what is the time") }, false},
+		{"queued behind a turn", true, func(t *testing.T, db *sql.DB) {
+			execStore(t, db, `INSERT INTO session_inbox VALUES ('i', 'ses_own', 'user', '{"text":"reply OK"}', 6000)`)
+		}, true},
+		{"none recorded, a conversation opened for this slot", false, func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_new", "", 1600, 6000)
+			storedPrompt(t, db, "ses_new", "m", 6000, prompt)
+		}, true},
+		{"none recorded, a conversation older than the slot", false, func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_before", "", 500, 6000)
+			storedPrompt(t, db, "ses_before", "m", 6000, prompt)
+		}, false},
+		{"none recorded, another slot's conversation", false, func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_b", "", 1600, 6000)
+			storedPrompt(t, db, "ses_b", "m", 6000, prompt)
+			otherSlot(t, "ses_b")
+		}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, db := deliveryFixture(t)
+			if !c.recorded {
+				sids.Remove(session.UUID(m.Dir, m.Name))
+			}
+			c.add(t, db)
+			seen, _ := InitialPromptSeen(m, time.UnixMilli(since), "", prompt)
+			if seen != c.want {
+				t.Fatalf("seen = %v, want %v", seen, c.want)
+			}
+		})
+	}
+}

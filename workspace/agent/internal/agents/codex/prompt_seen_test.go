@@ -55,6 +55,11 @@ func TestPromptSeenSince(t *testing.T) {
 			rollout: userLine(typed.Add(time.Second), "item", "# AGENTS.md instructions\\n\\nPlease explain <INSTRUCTIONS>sample</INSTRUCTIONS>.")},
 		{name: "the injected block then the prompt", remember: true, wantSeen: true, ok: true, prompt: "Please review this file.",
 			rollout: userLine(typed.Add(time.Second), "item", "# AGENTS.md instructions for /w\\n\\n<INSTRUCTIONS>policy</INSTRUCTIONS>\\n\\nPlease review this file.")},
+		{name: "a heading line that only starts like the injected one", remember: true, wantSeen: true, ok: true,
+			prompt:  "# AGENTS.md instructions example\n\n<INSTRUCTIONS>sample</INSTRUCTIONS>\n\nExplain it.",
+			rollout: userLine(typed.Add(time.Second), "item", "# AGENTS.md instructions example\\n\\n<INSTRUCTIONS>sample</INSTRUCTIONS>\\n\\nExplain it.")},
+		{name: "the bare heading with its block then the prompt", remember: true, wantSeen: true, ok: true, prompt: "Please review this file.",
+			rollout: userLine(typed.Add(time.Second), "item", "# AGENTS.md instructions\\n\\n<INSTRUCTIONS>policy</INSTRUCTIONS>\\n\\nPlease review this file.")},
 		{name: "an unclosed wrapper is the user's text", remember: true, wantSeen: true, ok: true, prompt: "<environment_context>look",
 			rollout: userLine(typed.Add(time.Second), "item", "<environment_context>look")},
 		{name: "somebody else's question", remember: true, ok: true,
@@ -87,10 +92,107 @@ func TestPromptSeenSince(t *testing.T) {
 			if tc.prompt != "" {
 				want = tc.prompt
 			}
-			seen, known := PromptSeenSince(m, typed, want)
+			seen, known := PromptSeenSince(m, typed, "", want)
 			if seen != tc.wantSeen || known != tc.ok {
 				t.Fatalf("seen=%v known=%v, want seen=%v known=%v", seen, known, tc.wantSeen, tc.ok)
 			}
 		})
+	}
+}
+
+// A mark reads what was appended after it, whatever the lines' clock says; a mark that is not this
+// rollout's falls back to the time bound.
+func TestPromptSeenSinceFromAMark(t *testing.T) {
+	typed := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	m := session.Meta{Name: "cx-mark", Dir: home, Kind: session.KindCodex}
+	const id = "0199aaaa-0000-7000-8000-00000000abcd"
+	if _, ok := PromptMark(m); ok {
+		t.Fatal("a mark without a session id")
+	}
+	RememberSid(session.UUID(m.Dir, m.Name), id)
+	if _, ok := PromptMark(m); ok {
+		t.Fatal("a mark without a rollout")
+	}
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-2026-12-20T10-00-00-"+id+".jsonl")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An older line that the clock places after the keys.
+	old := userLine(typed.Add(time.Hour), "event", "reply OK")
+	write(old)
+	mark, ok := PromptMark(m)
+	if !ok {
+		t.Fatal("no mark")
+	}
+	check := func(mark string, want bool) {
+		t.Helper()
+		seen, known := PromptSeenSince(m, typed, mark, "reply OK")
+		if seen != want || !known {
+			t.Fatalf("seen=%v known=%v, want seen=%v", seen, known, want)
+		}
+	}
+	check(mark, false)
+	check("", true) // control: without the mark the older line passes
+
+	// The prompt's own line, stamped before the keys by a clock that stepped back.
+	write(old + userLine(typed.Add(-time.Hour), "event", "reply OK"))
+	check(mark, true)
+	check("", true)
+	write(userLine(typed.Add(-2*time.Hour), "event", "x") + userLine(typed.Add(-time.Hour), "event", "reply OK"))
+	// Another file under the same name (its first bytes differ): the mark says nothing.
+	check(mark, false)
+	// The mark of another session id says nothing either.
+	_, fileMark, _ := strings.Cut(mark, "/")
+	write(old + userLine(typed.Add(-time.Hour), "event", "reply OK"))
+	check("0199bbbb-other/"+fileMark, true) // the older line passes by time, as without a mark
+	write(old)
+	check("0199bbbb-other/"+fileMark, true)
+}
+
+// A rollout cut shorter than the mark, under the same first bytes, is not read from the mark; and
+// a Managed session takes none.
+func TestPromptMarkThatNoLongerApplies(t *testing.T) {
+	typed := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	m := session.Meta{Name: "cx-cut", Dir: home, Kind: session.KindCodex}
+	const id = "0199aaaa-0000-7000-8000-00000000cccc"
+	RememberSid(session.UUID(m.Dir, m.Name), id)
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-2026-12-20T10-00-00-"+id+".jsonl")
+	old := userLine(typed.Add(time.Hour), "event", "reply OK")
+	// Longer than the fingerprinted prefix, so that cutting it keeps the prefix.
+	if err := os.WriteFile(path, []byte(old+strings.Repeat(otherLine(typed, "task_started"), 8)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mark, ok := PromptMark(m)
+	if !ok {
+		t.Fatal("no mark")
+	}
+	if seen, _ := PromptSeenSince(m, typed, mark, "reply OK"); seen {
+		t.Fatal("control: the older line passed with the mark")
+	}
+	if err := os.WriteFile(path, []byte(old+strings.Repeat(otherLine(typed, "task_started"), 4)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if seen, known := PromptSeenSince(m, typed, mark, "reply OK"); !seen || !known {
+		t.Fatalf("seen=%v known=%v, want the time bound to decide", seen, known)
+	}
+	managed := m
+	managed.Driver = session.DriverManaged
+	if _, ok := PromptMark(managed); ok {
+		t.Fatal("a mark for a Managed session")
 	}
 }

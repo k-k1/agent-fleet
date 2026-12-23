@@ -25,7 +25,7 @@ func TestCreateCarriesStudioAndInitialPromptState(t *testing.T) {
 		t.Fatal(err)
 	}
 	orig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(string, string) {} // never settles: the state stays pending
+	deliverInitialPromptFn = func(string, string, initialRaise) {} // never settles: the state stays pending
 	t.Cleanup(func() { deliverInitialPromptFn = orig })
 	binds := stubStudioBind(t, nil)
 
@@ -179,7 +179,7 @@ func TestInitialPromptStateSettlesOnlyFromPending(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: "b"})
 	session.WriteMeta(session.Meta{Name: "c", InitialPromptState: session.InitialPromptDelivered})
 	for _, n := range []string{"a", "b", "c"} {
-		settleInitialPrompt(n, session.InitialPromptFailed)
+		settleInitialPrompt(n, raiseInitialPrompt(n), session.InitialPromptFailed)
 	}
 	for n, want := range map[string]string{"a": session.InitialPromptFailed, "b": "", "c": session.InitialPromptDelivered} {
 		if m, _ := session.ReadMeta(n); m.InitialPromptState != want {

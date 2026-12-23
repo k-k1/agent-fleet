@@ -10,28 +10,65 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
-// rolloutPromptWindow bounds how much of a rollout's end PromptSeenSince reads. A create's
-// rollout is small; the bound only keeps a resumed session's huge one from being read per poll.
+// rolloutPromptWindow bounds how much of a rollout's end PromptSeenSince reads without a mark. A
+// create's rollout is small; the bound only keeps a resumed session's huge one from being read per
+// poll.
 const rolloutPromptWindow = 32 << 20
 
+// PromptMark is agents.LiveStateTraits.InitialPromptMark: the session id and where its rollout
+// ends now. ok=false while there is no rollout yet (a fresh session) and for Managed.
+func PromptMark(m session.Meta) (string, bool) {
+	if m.DriverKind() == session.DriverManaged {
+		return "", false
+	}
+	sid := sids.Read(session.UUID(m.Dir, m.Name))
+	path := rolloutPath(sid)
+	if path == "" {
+		return "", false
+	}
+	mark, ok := agents.FileSizeMark(path)
+	if !ok {
+		return "", false
+	}
+	return sid + "/" + mark, true
+}
+
+// markedOffset is where to start reading for a mark: ok only while path is still the rollout the
+// mark was taken on (same session id, same first bytes, not shorter).
+func markedOffset(mark, sid, path string, size int64) (int64, bool) {
+	markedSID, fileMark, found := strings.Cut(mark, "/")
+	if !found || markedSID != sid {
+		return 0, false
+	}
+	at, ok := agents.FileMarkOffset(path, fileMark)
+	if !ok || at <= 0 || at > size {
+		return 0, false
+	}
+	return at, true
+}
+
 // PromptSeenSince is agents.LiveStateTraits.InitialPromptSeen: whether the session's rollout holds
-// exactly the user message prompt, written at or after since (the clock taken before the keys went in).
-// The text is what ties it to this prompt, so a question somebody else types into the same
-// session is not taken for it. Without this a Terminal create's initial prompt could never be
+// exactly the user message prompt, written after the keys went in. On a rollout that existed then
+// (mark, from PromptMark) that is a line after the marked end, whatever its timestamp says, so a
+// clock stepped back cannot pass an older line off as this one. Without a usable mark it is a line
+// stamped at or after since. The text is what ties it to this prompt, so a question somebody else
+// types into the same session is not taken for it. Without this a Terminal create's initial prompt could never be
 // called delivered, because codex gives no per-input mark to diff.
 //
 // known=false while the hook has not yet told the Agent the codex session id, when the rollout is
 // not there yet or cannot be read, and for a Managed session, whose driver reports its own turns.
 // A "not seen" is a known negative only once the rollout was read to its end.
-func PromptSeenSince(m session.Meta, since time.Time, prompt string) (seen, known bool) {
+func PromptSeenSince(m session.Meta, since time.Time, mark, prompt string) (seen, known bool) {
 	want := comparable(prompt)
 	if m.DriverKind() == session.DriverManaged || want == "" {
 		return false, false
 	}
-	path := rolloutPath(sids.Read(session.UUID(m.Dir, m.Name)))
+	sid := sids.Read(session.UUID(m.Dir, m.Name))
+	path := rolloutPath(sid)
 	if path == "" {
 		return false, false
 	}
@@ -40,8 +77,12 @@ func PromptSeenSince(m session.Meta, since time.Time, prompt string) (seen, know
 		return false, false
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err == nil && fi.Size() > rolloutPromptWindow {
-		if _, err := f.Seek(fi.Size()-rolloutPromptWindow, io.SeekStart); err != nil {
+	if fi, err := f.Stat(); err == nil {
+		from := max(0, fi.Size()-rolloutPromptWindow)
+		if at, ok := markedOffset(mark, sid, path, fi.Size()); ok {
+			from, since = at, time.Time{} // the position says what is new
+		}
+		if _, err := f.Seek(from, io.SeekStart); err != nil {
 			return false, false
 		}
 	}
@@ -145,10 +186,12 @@ func cutLeadingContext(s string) (string, bool) {
 		return s, false
 	}
 	const heading, open, closing = "# AGENTS.md instructions", "<INSTRUCTIONS>", "</INSTRUCTIONS>"
-	// The injected block is the heading line and, right after it, the opening tag. A prompt that
-	// starts like the heading and only mentions the tag further down is the user's own text.
-	if strings.HasPrefix(s, heading) {
-		_, rest, _ := strings.Cut(s, "\n")
+	// The injected block is the heading line and, right after it, the opening tag. codex writes the
+	// heading bare or with " for <dir>" and nothing else, so a line that only starts like it, or a
+	// prompt that mentions the tag further down, is the user's own text.
+	line, rest, _ := strings.Cut(s, "\n")
+	line = strings.TrimRight(line, " \t\r")
+	if line == heading || strings.HasPrefix(line, heading+" for ") {
 		rest = strings.TrimLeft(rest, " \t\r\n")
 		if strings.HasPrefix(rest, open) {
 			if end := strings.Index(rest[len(open):], closing); end >= 0 {

@@ -53,7 +53,13 @@ func (agentImpl) ConnectionStatus(in agents.StatusInputs) map[string]any {
 // to end the turn (the CLI can go on after one), so it is reported as a turn failure only, never
 // as a reason to close the run. Opt in together with a live check of that.
 func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
-	return agents.LiveStateTraits{State: LiveState, PolledTurnEnd: true, TurnMark: TurnMark, EndedAfter: EndedAfter, InputSeen: InputSeen, InputSeenFirstPrompt: true, InitialPromptSeen: PromptSeenSince, InputWindow: 30 * time.Second, TurnFailure: TurnFailure}
+	return agents.LiveStateTraits{State: LiveState, PolledTurnEnd: true, TurnMark: TurnMark, EndedAfter: EndedAfter, InputSeen: InputSeen, InputSeenFirstPrompt: true, InitialPromptSeen: initialPromptSeen, InputWindow: 30 * time.Second, TurnFailure: TurnFailure}
+}
+
+// initialPromptSeen is PromptSeenSince as the trait takes it: events.jsonl is read by time, not
+// from a mark.
+func initialPromptSeen(m session.Meta, since time.Time, _, prompt string) (seen, known bool) {
+	return PromptSeenSince(m, since, prompt)
 }
 
 // UsageMeasured is agents.UsageMeasurer: usagex.MeasuredPartial: the transcript only carries output tokens.

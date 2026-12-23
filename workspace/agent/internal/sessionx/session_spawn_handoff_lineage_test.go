@@ -90,7 +90,7 @@ func TestCreateFromHandoffProposalRecordsLineage(t *testing.T) {
 	// the spawn envelope (which tells the agent a SESSION gave it this instruction).
 	got := make(chan string, 4)
 	orig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(_, prompt string) { got <- prompt }
+	deliverInitialPromptFn = func(_, prompt string, _ initialRaise) { got <- prompt }
 	t.Cleanup(func() { deliverInitialPromptFn = orig })
 
 	body := handoffLaunchBody(repo, "proposer", p.ID)
@@ -136,7 +136,7 @@ func TestCreateHandoffLineageRefusesForgery(t *testing.T) {
 		t.Fatal(err)
 	}
 	orig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(string, string) {}
+	deliverInitialPromptFn = func(string, string, initialRaise) {}
 	t.Cleanup(func() { deliverInitialPromptFn = orig })
 
 	for _, tc := range []struct {
@@ -174,7 +174,7 @@ func TestSpawnDepthAcrossHandoffLineage(t *testing.T) {
 		t.Fatal(err)
 	}
 	orig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(string, string) {}
+	deliverInitialPromptFn = func(string, string, initialRaise) {}
 	t.Cleanup(func() { deliverInitialPromptFn = orig })
 	// The working-copy guard has its own test and would otherwise refuse every spawn below for
 	// an unrelated reason (each one aims at the same fixture repo).

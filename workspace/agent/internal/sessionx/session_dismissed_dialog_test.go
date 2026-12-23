@@ -141,7 +141,7 @@ func TestCarriedAnswerWaitsForTheStoredStateToHeal(t *testing.T) {
 	// Should the refusal regress, the handler must not start the real delivery, which would
 	// outlive the test's HOME and PATH.
 	prev := deliverInitialPromptFn
-	deliverInitialPromptFn = func(string, string) {}
+	deliverInitialPromptFn = func(string, string, initialRaise) {}
 	t.Cleanup(func() { deliverInitialPromptFn = prev })
 	raisePlan(t, sid, "# Plan", "toolu_1")
 	show(composerFrame)

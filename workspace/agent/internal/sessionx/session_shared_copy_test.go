@@ -35,7 +35,7 @@ func sharedCopyEnv(t *testing.T) (env *spawnEnv, repo, other string, prompts cha
 	t.Cleanup(func() { sessionAliveFn = aliveOrig })
 	prompts = make(chan string, 8)
 	deliverOrig := deliverInitialPromptFn
-	deliverInitialPromptFn = func(_, p string) { prompts <- p }
+	deliverInitialPromptFn = func(_, p string, _ initialRaise) { prompts <- p }
 	t.Cleanup(func() { deliverInitialPromptFn = deliverOrig })
 	return env, repo, other, prompts
 }
@@ -387,7 +387,7 @@ func TestSpawnIntoSpaces(t *testing.T) {
 	sessionAliveFn = func(m session.Meta) bool { return m.Name == "parent1" || m.Name == "stranger" }
 	t.Cleanup(func() { sessionAliveFn = alive })
 	deliver := deliverInitialPromptFn
-	deliverInitialPromptFn = func(_, _ string) {}
+	deliverInitialPromptFn = func(_, _ string, _ initialRaise) {}
 	t.Cleanup(func() { deliverInitialPromptFn = deliver })
 
 	body := func(space map[string]any, extra map[string]any) map[string]any {
