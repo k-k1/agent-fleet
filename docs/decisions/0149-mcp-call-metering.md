@@ -348,3 +348,7 @@ Scaled invoice.
   removed JSON-RPC batching in 2025-06-18, so this is expected to be rare.
 - Unclassifiable POSTs on unlimited definitions may carry tool calls the counts miss; the member view
   shows how many there were.
+- A new meter or log directory whose parent could not be synced is remembered only by the run that
+  made it: after a restart it reads as an existing directory, and a sync that keeps failing there is
+  ignored. Accepted as a limit (#6883). Remembering it would take a mark written before the directory
+  is made, for a failure that has to outlast a restart.

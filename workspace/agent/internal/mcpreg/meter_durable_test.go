@@ -1,6 +1,7 @@
 package mcpreg
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"os"
@@ -263,6 +264,11 @@ func TestMeterLogReplacedOrCutIsNotClaimed(t *testing.T) {
 		},
 		"cut":     func(path string) error { return os.Truncate(path, 0) },
 		"removed": os.Remove,
+		// The same file, the same length or longer: only its content tells.
+		"rewritten": func(path string) error { return rewriteLog(path, "") },
+		"rewritten longer": func(path string) error {
+			return rewriteLog(path, `{"def":"d1"}`+"\n")
+		},
 	} {
 		for _, appended := range []bool{false, true} {
 			sub := name
@@ -581,5 +587,180 @@ func TestMeterStopClaimsTheLogOnlyOnceItsDirectoryIsLinked(t *testing.T) {
 	}
 	if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
 		t.Fatalf("a log whose directory could be lost was claimed whole: %+v", r)
+	}
+}
+
+// rewriteLog changes a byte of the file in place, keeping its inode, and appends tail.
+func rewriteLog(path, tail string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	i := bytes.Index(b, []byte(`"d1"`))
+	if i < 0 {
+		return errors.New("no row to rewrite")
+	}
+	b[i+2] = '9'
+	return os.WriteFile(path, append(b, tail...), 0o600)
+}
+
+// A log another writer only added to still holds what this run wrote, and is claimed whole.
+func TestMeterLogGrownByAnotherWriterStaysClaimed(t *testing.T) {
+	for _, appended := range []bool{false, true} {
+		date := completeDate(t)
+		m := startMeter()
+		countWithRow(t, m, date)
+		f, err := os.OpenFile(filepath.Join(meterLogDir(), date+".jsonl"), os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(`{"def":"d1"}` + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if appended {
+			// countWithRow waits for one row more than it finds.
+			countWithRow(t, m, date)
+		}
+		m.close()
+		if r := ownRun(t, date, m.run); !r.Ended || !r.Logged {
+			t.Fatalf("appended %v: %+v", appended, r)
+		}
+	}
+}
+
+// Another directory put at the meter's path mid-run (a restore) has entries nobody synced: no
+// limited reservation counts as written before its parents are synced again, up to the data
+// directory, and state.json is written into it.
+func TestMeterDirectorySwappedSyncsItsParentsAgain(t *testing.T) {
+	aside := func(dir string) error { return os.Rename(dir, dir+".old") }
+	for name, c := range map[string]struct {
+		swap func() error
+		// parent is the directory whose sync is broken: it holds an entry the swap made.
+		parent func() string
+	}{
+		"renamed aside": {
+			func() error {
+				if err := aside(meterDir()); err != nil {
+					return err
+				}
+				return os.Mkdir(meterDir(), 0o700)
+			},
+			func() string { return filepath.Dir(meterDir()) },
+		},
+		// The new directory may get the removed one's inode, unless that one is held open.
+		"removed and made again": {
+			func() error {
+				if err := os.RemoveAll(meterDir()); err != nil {
+					return err
+				}
+				return os.Mkdir(meterDir(), 0o700)
+			},
+			func() string { return filepath.Dir(meterDir()) },
+		},
+		"the directory above swapped": {
+			func() error {
+				if err := aside(filepath.Dir(meterDir())); err != nil {
+					return err
+				}
+				return os.MkdirAll(meterDir(), 0o700)
+			},
+			paths.AgentDataDir,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := withMeterHome(t, at("2027-01-10", "08:00"))
+			setLimits(t, limitDef("g", 5))
+			on := failParent(t, c.parent, syscall.EIO)
+			m := cleanStart(t, clock)
+			defer m.close()
+			if a := admit(m, "g"); a.verdict != meterAdmitted {
+				t.Fatalf("precondition: %v", a.verdict)
+			}
+			if err := c.swap(); err != nil {
+				t.Fatal(err)
+			}
+			on.Store(true)
+			if a := admit(m, "g"); a.verdict == meterAdmitted {
+				t.Fatal("a limited reservation in a directory not linked again was admitted")
+			}
+			on.Store(false)
+			if a := admit(m, "g"); a.verdict != meterAdmitted {
+				t.Fatalf("synced: %v", a.verdict)
+			}
+			if _, err := os.Stat(m.statePath()); err != nil {
+				t.Fatalf("state.json was not written into the new directory: %v", err)
+			}
+		})
+	}
+}
+
+// A directory swapped in while the parents are synced is not the one remembered: the sync may
+// not cover its entry.
+func TestMeterDirectorySwappedDuringTheSyncIsSyncedAgain(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 5))
+	m := cleanStart(t, clock)
+	defer m.close()
+	if err := os.RemoveAll(meterDir()); err != nil {
+		t.Fatal(err)
+	}
+	old := meterDirSync
+	t.Cleanup(func() { meterDirSync = old })
+	swaps, syncs := 0, 0
+	meterDirSync = func(dir string) error {
+		err := old(dir)
+		if dir == filepath.Dir(meterDir()) {
+			syncs++
+			if swaps == 0 {
+				swaps++
+				if err := os.Rename(meterDir(), meterDir()+".old"); err != nil {
+					t.Error(err)
+				}
+				if err := os.Mkdir(meterDir(), 0o700); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return err
+	}
+	admit(m, "g")
+	admit(m, "g")
+	if swaps != 1 || syncs < 2 {
+		t.Fatalf("swapped %d times, parent synced %d times", swaps, syncs)
+	}
+}
+
+// The mark of a log directory just made is merged under the lock: one a stop dropped during the
+// walk does not come back, and one still unsynced is kept.
+func TestMeterLogDirectoryMarkIsMergedAfterTheWalk(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		withMeterHome(t, at("2027-01-10", "08:00"))
+		m := startMeter()
+		found := madeFrom(m.logDir, "")
+		higher := filepath.Dir(found)
+		m.logMadeTop = higher
+		old := logDirMadeFrom
+		t.Cleanup(func() { logDirMadeFrom = old })
+		logDirMadeFrom = func(dir, before string) string {
+			top := old(dir, before)
+			if linked {
+				_, gen := m.logMade()
+				m.logLinked(gen)
+			}
+			return top
+		}
+		m.noteLogDir()
+		logDirMadeFrom = old
+		want := higher
+		if linked {
+			want = found
+		}
+		if top, _ := m.logMade(); found == "" || top != want {
+			t.Errorf("linked %v: %q, want %q", linked, top, want)
+		}
+		m.close()
 	}
 }
