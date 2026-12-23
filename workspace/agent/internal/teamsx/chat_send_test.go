@@ -105,6 +105,9 @@ func TestAChatMessageCanQuoteOne(t *testing.T) {
 		fmt.Sprint(body.IDs) != "[7]" || body.Reply.Body.Content != p.cards[0].HTML || body.Reply.Body.ContentType != "html" {
 		t.Errorf("sent %q (%v)", p.sent, err)
 	}
+	p.asked = func() { p.json("/v1.0/chats/"+testChat+"/messages/7", msg("7", 1, "", "Shall we delete it?")) }
+	p.wantChat(t, testChat, "7", "teams_chat_changed", 1, 0)
+	p.asked = nil
 	gone := msg("8", 1, "", "")
 	gone["deletedDateTime"] = "2026-01-02T00:00:00Z"
 	p.json("/v1.0/chats/"+testChat+"/messages/8", gone)
@@ -126,7 +129,7 @@ func TestTheCardNamesEverybodyInTheChat(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 	// A Console that does not know chats shows this line alone.
-	if line := p.cards[0].Channel; !strings.Contains(line, " and 2 more [may include people outside") {
+	if line := p.cards[0].Channel; !strings.Contains(line, " +2 [組織外の人がいる可能性があります / may include") {
 		t.Errorf("%s", line)
 	}
 	guest := person("Gil", "g", testDirectory)
@@ -136,10 +139,18 @@ func TestTheCardNamesEverybodyInTheChat(t *testing.T) {
 	if !p.cards[1].Chat.Outside {
 		t.Error("a guest counts as one of the organization")
 	}
+	// Without an address the id tells people of one name apart.
+	nameless := person("Alex", "x1", testDirectory)
+	nameless["email"] = nil
+	p.json("/v1.0/chats/"+testChat+"/members", map[string]any{"value": []any{nameless}})
+	p.toChat(testChat, "", "hi")
+	if c := p.cards[2].Chat; fmt.Sprint(c.People) != "[Alex (ID: x1)]" {
+		t.Errorf("%+v", c)
+	}
 	// The address stands in for a missing name.
 	p.json("/v1.0/chats/"+testChat+"/members", map[string]any{"value": members[:2]})
 	p.toChat(testChat, "", "hi")
-	if c := p.cards[2].Chat; fmt.Sprint(c.People) != "[z@contoso.example]" || c.Outside {
+	if c := p.cards[3].Chat; fmt.Sprint(c.People) != "[z@contoso.example]" || c.Outside {
 		t.Errorf("%+v", c)
 	}
 	p.json("/v1.0/chats/"+testChat+"/members", map[string]any{"value": members[:1]})

@@ -26,7 +26,7 @@ const (
 
 var (
 	errChatRun     = postError{http.StatusForbidden, "teams_post_not_permitted", "a scheduled run that posts without a confirmation cannot send to other people's chats. Nothing was sent"}
-	errChatChanged = postError{http.StatusConflict, "teams_chat_changed", "the people in this chat changed while the message waited for confirmation, so it was not sent. Tell the member; they can ask for it again to see who is in the chat now"}
+	errChatChanged = postError{http.StatusConflict, "teams_chat_changed", "the people in this chat, or the quoted message, changed while the message waited for confirmation, so it was not sent. Tell the member; they can ask for it again to see the chat as it is now"}
 	errChatUnknown = postError{http.StatusBadGateway, "teams_post_unknown", "the message may or may not have arrived: Microsoft's answer was lost. Do NOT send it again. Tell the member to look in the chat"}
 )
 
@@ -78,7 +78,7 @@ func sendToChat(r *http.Request, in chatIn) (postOut, error) {
 	if id == selfChat {
 		return postOut{}, inputError("this is the member's chat with themselves; use send_to_self")
 	}
-	card, people, err := describeChat(ctx, g, id, in.Quote)
+	card, shown, err := describeChat(ctx, g, id, in.Quote)
 	if err != nil {
 		return postOut{}, err
 	}
@@ -107,14 +107,14 @@ func sendToChat(r *http.Request, in chatIn) (postOut, error) {
 	if err := mayChat(ctx, now, chatSendScope); err != nil {
 		return postOut{}, err
 	}
-	// The yes was for the people on the card. Graph takes no condition with a message, so somebody who
-	// joins between this and the send still gets it.
+	// The yes was for the people and the quote on the card. Graph takes no condition with a message, so
+	// what changes between this and the send is not noticed.
 	g.grant = now
-	members, err := readMembers(ctx, g, id)
+	_, found, err := describeChat(ctx, g, id, in.Quote)
 	if err != nil {
 		return postOut{}, err
 	}
-	if members.ids() != people {
+	if found != shown {
 		return postOut{}, errChatChanged
 	}
 	out, sent, err := send(ctx, now, card, nil, held.ID, nil)
@@ -154,18 +154,22 @@ func (ms chatMembers) ids() string {
 	return strings.Join(ids, "\n")
 }
 
-// label names a person with their address: two people can share a name.
+// label names a person with their address, or their id where Graph gives none: two people can share a
+// name.
 func (m chatMember) label() string {
 	name, email := clip(strings.TrimSpace(m.Name), 300), clip(strings.TrimSpace(m.Email), 300)
-	if name != "" && email != "" && name != email {
-		return name + " (" + email + ")"
+	if email == "" {
+		email = "ID: " + clip(cmp.Or(m.UserID, m.ID, "?"), 300)
 	}
-	return cmp.Or(name, email, "?")
+	if name == "" || name == email {
+		return email
+	}
+	return name + " (" + email + ")"
 }
 
 // describeChat reads who is in the chat, and the quoted message, from Graph and never from the caller.
-// people is what the members are compared by before the send.
-func describeChat(ctx context.Context, g *graph, id, quote string) (card mcpreg.HeldPost, people string, _ error) {
+// state is what a second reading is compared by before the send: the people, and the quoted text.
+func describeChat(ctx context.Context, g *graph, id, quote string) (card mcpreg.HeldPost, state string, _ error) {
 	card = mcpreg.HeldPost{TeamID: chatTeam, ChannelID: id, RootID: quote, Team: "Chat"}
 	var chat struct {
 		Topic string `json:"topic"`
@@ -177,6 +181,7 @@ func describeChat(ctx context.Context, g *graph, id, quote string) (card mcpreg.
 	if err != nil {
 		return card, "", err
 	}
+	state = members.ids()
 	to := &mcpreg.HeldChat{Topic: clip(chat.Topic, 300), People: []string{}}
 	for _, m := range members {
 		if m.UserID != "" && strings.EqualFold(m.UserID, g.grant.ObjectID) {
@@ -192,27 +197,29 @@ func describeChat(ctx context.Context, g *graph, id, quote string) (card mcpreg.
 	if n := len(to.People) - maxChatPeople; n > 0 {
 		to.People, to.More = to.People[:maxChatPeople], n
 	}
+	// An older Console shows Channel alone, in whichever language it speaks.
 	card.Chat, card.Channel = to, strings.Join(to.People, ", ")
 	if to.More > 0 {
-		card.Channel += fmt.Sprintf(" and %d more", to.More)
+		card.Channel += fmt.Sprintf(" +%d", to.More)
 	}
 	if to.Topic != "" {
 		card.Channel = to.Topic + ": " + card.Channel
 	}
 	if to.Outside {
-		card.Channel += " [may include people outside your organization]"
+		card.Channel += " [組織外の人がいる可能性があります / may include people outside your organization]"
 	}
 	if quote == "" {
-		return card, members.ids(), nil
+		return card, state, nil
 	}
 	var m graphMessage
 	if err := g.get(ctx, chatPath(id)+"/messages/"+quote, &m); err != nil {
 		return card, "", err
 	}
+	state += "\x00" + m.Edited + "\x00" + m.Body.Content
 	o := m.out()
 	if m.Deleted != "" || o.Event {
 		return card, "", inputError("this message was deleted or is not one a person wrote, so it cannot be quoted")
 	}
 	card.RootFrom, card.RootText = clip(o.From, 300), cmp.Or(excerpt(o.Text), "—")
-	return card, members.ids(), nil
+	return card, state, nil
 }
