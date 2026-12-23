@@ -2,7 +2,8 @@
 
 [English](0154-microsoft-teams.md) | 日本語
 
-- 状態: **採択済み**（2026-12-21 に提案、2026-12-22 に採択）。実装はこれから
+- 状態: **採択済み**（2026-12-21 に提案、2026-12-22 に採択）。実装済み。決定 9 と 10 は 2026-12-23 に追加。
+  実際のテナントでの確認は #6766 で続けている
 - Follow-ups: #6766
 - 関連: [0061](0061-work-item-inbox.ja.md)（Control Plane はメンバーのトークンを持たない） /
   [0052](0052-tenant-git-oauth.ja.md)（テナント自身の OAuth アプリ） /
@@ -11,7 +12,8 @@
   [0119](0119-mcp-client-oauth.ja.md)（登録した MCP サーバーの OAuth。決定 4 が従う） /
   [0122](0122-egress-gateway.ja.md)（外向き通信の許可リスト） /
   [0146](0146-google-workspace-mcp.ja.md)（確認カード） /
-  [0021](0021-scheduled-execution.ja.md)（スケジュールと、セッションが書いたものの保留）
+  [0021](0021-scheduled-execution.ja.md)（スケジュールと、セッションが書いたものの保留） /
+  [0155](0155-teams-mention-sessions.ja.md)（チャネルでメンションを見張り、答える）
 
 ## 背景
 
@@ -105,7 +107,17 @@ Teams は Zabbix と同じ組み込みとする。`workspace-agent` 内の stdio
 
 投稿はテナントの設定で、既定はオフ。オフのときは `ChannelMessage.Send` を要求せず、投稿のツールを一覧に出さず、Agent が
 投稿を拒否する。Entra は以前に許可された権限を含むトークンを返しうるので、投稿を完全に止める管理者は、Entra 側でも
-その許可を取り消す。
+その許可を取り消す。メンバーが自分で与えた同意は Entra では別の扱いで、そちらも取り消す必要がある。
+
+それより先に及ぶものは、それぞれ別の設定とし、既定はすべてオフにする。テナントは、使うものにだけ同意すればよい。
+
+| 設定 | 加わる権限 | 決定 |
+|---|---|---|
+| 投稿 | `ChannelMessage.Send` | 5 |
+| 確認なしの投稿 | なし | 8 |
+| 投稿へのファイルの添付 | `Files.ReadWrite.All` | 9 |
+| メンションの検索 | `Chat.Read` | 2 |
+| チャット | `Chat.Read`、`ChatMessage.Send` | 10 |
 
 ### 4. 本人の認可は、登録した MCP サーバーと同じ形で持つ
 
@@ -351,13 +363,17 @@ SharePoint に置く必要がある。
   届く。
 - **第三者がホストする Teams の MCP。** 組織のメッセージが別の会社を経由する。
 - **本人の OneDrive に置き、共有リンクで添付する。** 本人のファイルだけに及ぶ `Files.ReadWrite` で足りる。しかし、チャネルの
-  ファイルには並ばず、開ける人はリンク次第になり、本人のアカウントが無くなるとファイルも消える。チャットのファイルは
-  そこに置かれるので、チャットへの対応（#6889）で使う可能性がある。
+  ファイルには並ばず、開ける人はリンク次第になり、本人のアカウントが無くなるとファイルも消える。チャットへの
+  ファイルの添付も、同じ理由で対象外とする（決定 10）。
+- **チャットに `Chat.ReadWrite` や `Chat.ReadWrite.All` を使う。** 前者はチャットの変更もできる。後者について Microsoft は、
+  サインインなしですべてのチャットに及び、管理者の同意が要り、送信はできないと説明している。`Chat.Read` と `ChatMessage.Send` で足りる。
+- **投稿に図（Mermaid）を描く。** Teams は描画せず、投稿に画像は入らない。2026-12-23 にオーナーが対象外とした。図はファイルとして
+  添付できる。
 - **別に運用する MCP サーバー。** 動かすサービスと、トークンを持つ場所が 1 つずつ増える。
 - **Agent Fleet が所有する Entra アプリ。** すべての顧客のメッセージに対して同意と発行元が 1 つになる。ADR 0146 が
   Google について却下したのと同じ理由による。
-- **アプリケーション権限またはボット。** ボットは自分の名義で投稿し、公開エンドポイントが要る。メンションに反応する
-  ための方法であり、別の機能である。
+- **アプリケーション権限またはボット。** ボットは自分の名義で投稿し、公開エンドポイントが要る。本人への
+  メンションには、見張りによって、本人として答える（0155）。
 - **どのセッションでも使える 1 日の許可。** 範囲を区切る実行が無く、上の用途には要らない。
 - **期限の無い「常に許可」。** 宛先・数・終わりが無ければ、一度の不用意な操作で、以後のすべてのセッションが本人の
   名義で書けるようになる。
@@ -398,3 +414,9 @@ Microsoft Learn、2026-12-21 に確認:
 - [ディープリンク](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams)
 - [認可コードフロー](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)、
   [更新トークン](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)
+
+2026-12-23 に確認（決定 9 と 10）:
+
+- [チャットの一覧](https://learn.microsoft.com/en-us/graph/api/chat-list)、[チャットのメッセージ](https://learn.microsoft.com/en-us/graph/api/chat-list-messages)、
+  [チャットへの送信](https://learn.microsoft.com/en-us/graph/api/chat-post-messages)、[引用して返信](https://learn.microsoft.com/en-us/graph/api/chatmessage-replywithquote)
+- [チャネルのファイルの置き場所](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder)、[ファイルのアップロード](https://learn.microsoft.com/en-us/graph/api/driveitem-put-content)

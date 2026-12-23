@@ -2,7 +2,8 @@
 
 English | [日本語](0154-microsoft-teams.ja.md)
 
-- Status: **accepted** (proposed 2026-12-21, accepted 2026-12-22). Not built yet
+- Status: **accepted** (proposed 2026-12-21, accepted 2026-12-22). Built, with decisions 9 and 10 added on
+  2026-12-23; the check on a real tenant is still open in #6766
 - Follow-ups: #6766
 - Related: [0061](0061-work-item-inbox.md) (the Control Plane holds no member token) /
   [0052](0052-tenant-git-oauth.md) (the tenant's own OAuth app) /
@@ -11,7 +12,8 @@ English | [日本語](0154-microsoft-teams.ja.md)
   [0119](0119-mcp-client-oauth.md) (OAuth for registered MCP servers, which decision 4 follows) /
   [0122](0122-egress-gateway.md) (the egress allowlist) /
   [0146](0146-google-workspace-mcp.md) (the confirmation card) /
-  [0021](0021-scheduled-execution.md) (schedules, and the hold on what a session writes)
+  [0021](0021-scheduled-execution.md) (schedules, and the hold on what a session writes) /
+  [0155](0155-teams-mention-sessions.md) (watching a channel for mentions and answering them)
 
 ## Context
 
@@ -109,7 +111,18 @@ Jira app, with the Entra directory id added. Its credential is a client secret i
 
 Posting is a setting of the tenant, off by default. Off means `ChannelMessage.Send` is not requested, the
 post tools are not listed, and the Agent refuses to post. Entra may return a token that still carries a
-permission granted earlier, so an administrator who turns posting off for good also withdraws it in Entra.
+permission granted earlier, so an administrator who turns posting off for good also withdraws it in Entra. Consent that
+members gave themselves is separate there and has to be withdrawn too.
+
+Each further reach is a setting of its own, all off by default, so that a tenant consents only to what it uses:
+
+| Setting | Permission it adds | Decision |
+|---|---|---|
+| Post | `ChannelMessage.Send` | 5 |
+| Posts without a confirmation | none | 8 |
+| Files with a post | `Files.ReadWrite.All` | 9 |
+| Search for mentions | `Chat.Read` | 2 |
+| Chats | `Chat.Read`, `ChatMessage.Send` | 10 |
 
 ### 4. The member's grant is kept the way a registered MCP server's is
 
@@ -370,12 +383,17 @@ The owner asked for it on 2026-12-23 (#6889).
   company.
 - **Files in the member's OneDrive, attached by a sharing link.** `Files.ReadWrite` would be enough, which covers the
   member's own files only. The file would not be among the channel's files, who can open it would depend on the
-  link, and it would go when the member's account goes. Chats keep their files there, so it may come with them (#6889).
+  link, and it would go when the member's account goes. Files in chats are left out for the same reasons (decision 10).
+- **`Chat.ReadWrite` or `Chat.ReadWrite.All` for the chats.** The first can also change chats. Microsoft
+  describes the second as reaching all chats without a signed-in user, needing admin consent, and not allowing to send.
+  `Chat.Read` with `ChatMessage.Send` is enough.
+- **Diagrams (Mermaid) drawn in a post.** Teams does not draw them, and a post holds no pictures. The owner left it out on
+  2026-12-23; a diagram can go along as a file.
 - **A separately operated MCP server.** It adds a service to run and a second place that holds tokens.
 - **An Entra app owned by Agent Fleet.** One consent and one publisher identity for every customer's
   messages, as rejected for Google in ADR 0146.
-- **Application permissions or a bot.** A bot would post as itself and needs a public endpoint. It is
-  the way to react to mentions, which is a different feature.
+- **Application permissions or a bot.** A bot would post as itself and needs a public endpoint. Mentions
+  of the member are answered as the member, by a watch (0155).
 - **A permission for any session, for a day.** It has no run to bound it, and the uses above do not need it.
 - **A standing "always allow".** Without a destination, a count and an end, one careless press would give every
   later session the member's voice.
@@ -420,3 +438,9 @@ Microsoft Learn, read on 2026-12-21:
 - [Deep links](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams)
 - [Authorization code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow),
   [refresh tokens](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)
+
+Read on 2026-12-23, for decisions 9 and 10:
+
+- [List chats](https://learn.microsoft.com/en-us/graph/api/chat-list), [messages of a chat](https://learn.microsoft.com/en-us/graph/api/chat-list-messages),
+  [send to a chat](https://learn.microsoft.com/en-us/graph/api/chat-post-messages), [reply with a quote](https://learn.microsoft.com/en-us/graph/api/chatmessage-replywithquote)
+- [The channel's files folder](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder), [upload a file](https://learn.microsoft.com/en-us/graph/api/driveitem-put-content)
