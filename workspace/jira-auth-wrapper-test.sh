@@ -128,20 +128,31 @@ STUB
 
 fails=0
 RUN_PRE=()
+# The outer guard of the cases whose stdin may never end (they set RUN_PRE from it): only a run that
+# is really blocked may reach it, so it is beyond the 30 s a slow jira-cred may take.
+GUARD_S=40
+GUARD=(timeout -k 1 "$GUARD_S")
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
 
 # run <env assignments…> -- <jira args…>: a clean slate, then the wrapper. stdout/stderr land in
 # $T/out and $T/err, the exit status in $rc, what the stub saw in $T/jira.seen.
 run() {
-  local envs=()
+  local envs=() t0
   while [ "$1" != -- ]; do envs+=("$1"); shift; done
   shift
   rm -f "$T/jira.seen" "$T/agent.calls" "$T/agent.leak" "$T/jira.count" "$T/jira.parent" "$T/stdin.seen" \
     "$T/desc.argv" "$T/desc.stdin" "$T/comment.argv" "$T/comment.stdin" "$T/comment.parent" \
     "$T/attach.argv" "$T/attach.stdin" "$T/attach.parent" "$T/jira.parent.cmd" "$T/jira.parent.cmds" "$T/cred.parent.cmd"
+  t0=$SECONDS
   "${RUN_PRE[@]}" env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" \
     TMPDIR="$T/tmp" AF_JIRA_RETRY_WAIT=0 BASH_ENV="$T/unhurried.sh" "${envs[@]}" bash "$WRAPPER" "$@" >"$T/out" 2>"$T/err" <"${RUN_IN:-/dev/null}"
   rc=$?
+  # A run the guard killed leaves its private files, which must not fail the later "left files
+  # behind" checks. The elapsed time tells it from the wrapper's own 124, whose files do count.
+  if [ "${#RUN_PRE[@]}" -gt 0 ] && { [ "$rc" = 124 ] || [ "$rc" = 137 ]; } && [ "$((SECONDS - t0))" -ge "$((GUARD_S - 1))" ]; then
+    rm -rf "$T/tmp"
+    mkdir "$T/tmp"
+  fi
 }
 seen() { sed -n "s/^$1=//p" "$T/jira.seen"; }
 expect() { # expect <label> <var> <want>
@@ -1249,12 +1260,12 @@ run -- issue create -s x
 #     from stdin (a pipe or socket with no -b, `-T -` alone) is untouched, even if it blocks.
 #     The stub reads stdin to EOF like jira-cli; the open pipe is a fifo whose write end this
 #     shell keeps open, so the only way out is the wrapper taking stdin away. Each run is
-#     watched for 3 s.
+#     under GUARD.
 mkfifo "$T/fifo"
 exec 9<>"$T/fifo"
 finishes() { # finishes <label> <env…> -- <jira args…>: stdin is the open pipe
   local label="$1"; shift
-  RUN_IN="$T/fifo"; RUN_PRE=(timeout -k 1 3)
+  RUN_IN="$T/fifo"; RUN_PRE=("${GUARD[@]}")
   run STUB_READ_STDIN=1 "$@"
   RUN_PRE=() RUN_IN=
   [ "$rc" != 124 ] && [ "$rc" != 137 ] && { [ -f "$T/jira.seen" ] || [ -f "$T/comment.argv" ] || [ -f "$T/desc.argv" ]; } ||
@@ -1311,7 +1322,7 @@ wait
 if command -v python3 >/dev/null 2>&1; then
   sockrun() { # sockrun <data> <close the far end: 1|0> <jira args…>
     local data="$1" close="$2"; shift 2
-    RUN_PRE=(timeout -k 1 3 python3 -c 'import socket,subprocess,sys
+    RUN_PRE=("${GUARD[@]}" python3 -c 'import socket,subprocess,sys
 a,b=socket.socketpair()
 if sys.argv[1]: b.send(sys.argv[1].encode())
 if sys.argv[2]=="1": b.close()
@@ -1333,7 +1344,7 @@ else
   echo "SKIP: no python3, socket stdin case not run" >&2
 fi
 reset; oauth
-RUN_IN=/dev/zero; RUN_PRE=(timeout -k 1 3)
+RUN_IN=/dev/zero; RUN_PRE=("${GUARD[@]}")
 run STUB_READ_STDIN=1 -- issue create -s sum --no-input
 RUN_PRE=() RUN_IN=
 [ "$rc" = 0 ] && [ ! -s "$T/stdin.seen" ] || fail "stdin: a character device was passed on (rc=$rc, $(wc -c <"$T/stdin.seen") bytes)"
@@ -1420,14 +1431,14 @@ kill -0 "$(cat "$T/jira.pid")" 2>/dev/null && { fail "signal: jira orphaned"; ki
 exec 9<>"$T/fifo"
 for envs in "JIRA_API_TOKEN=own" "JIRA_SERVER=https://own.example.net"; do
   reset; oauth
-  RUN_IN="$T/fifo"; RUN_PRE=(timeout -k 1 3)
+  RUN_IN="$T/fifo"; RUN_PRE=("${GUARD[@]}")
   run STUB_READ_STDIN=1 $envs -- issue create -s sum -b body --no-input
   RUN_PRE=() RUN_IN=
   [ "$rc" = 0 ] && [ -f "$T/jira.seen" ] && [ ! -s "$T/stdin.seen" ] || fail "own setup [$envs]: blocked on stdin (rc=$rc)"
 done
 reset; oauth
 config "$T/other.yml" "installation: Cloud"
-RUN_IN="$T/fifo"; RUN_PRE=(timeout -k 1 3)
+RUN_IN="$T/fifo"; RUN_PRE=("${GUARD[@]}")
 run STUB_READ_STDIN=1 -- -c "$T/other.yml" issue comment add K-1 hello
 RUN_PRE=() RUN_IN=
 [ "$rc" = 0 ] && [ -f "$T/jira.seen" ] && [ ! -s "$T/stdin.seen" ] || fail "own config: blocked on stdin (rc=$rc)"
@@ -1876,7 +1887,7 @@ RUN_IN="$T/tmp" run -- issue create -p AB -s sum
 exec 9<>"$T/fifo"
 for spec in "stdin|issue create -p AB -s sum" "fifo|issue create -p AB -s sum -T $T/fifo" "edit|issue edit AB-1 -s new"; do
   reset; desc_reset; oauth; created AB-1
-  RUN_IN="$T/fifo"; RUN_PRE=(timeout -k 1 40) # beyond the 30 s a slow jira-cred may take
+  RUN_IN="$T/fifo"; RUN_PRE=("${GUARD[@]}")
   # shellcheck disable=SC2086
   run AF_JIRA_TIMEOUT=0.5 -- ${spec#*|}
   RUN_PRE=() RUN_IN=
