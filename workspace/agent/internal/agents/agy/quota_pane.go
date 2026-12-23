@@ -259,10 +259,29 @@ func stoppedAtQuotaLimit(m session.Meta) (agents.LimitKind, bool) {
 	return agents.LimitWindow, refused
 }
 
-// refusalID is agents.UsageLimitTraits.RefusalID: the conversation and its newest user step, which
-// is the request the newest refusal answered. The banner's countdown cannot stand in for it: it is
-// relative, so the same quota refuses the next request with another text.
+// refusalID is agents.UsageLimitTraits.RefusalID: refusedRequest, unless the conversation records
+// another refusal than the pane shows. The pane can lag the conversation, and the reset is read off
+// the pane: the newer refusal must not be weighed with the older one's countdown.
 func refusalID(m session.Meta) (string, bool) {
+	id, ok := refusedRequest(m)
+	if !ok {
+		return "", false
+	}
+	if r, ok := lastStep(m); ok {
+		if _, recorded := refusalStep(r); recorded {
+			text, shown := quotaBannerInFrame(capturePaneFrame(session.TmuxName(m.Name)))
+			if !shown || !bannerRecorded(m, text) {
+				return "", false
+			}
+		}
+	}
+	return id, true
+}
+
+// refusedRequest is the conversation and its newest user step, which is the request the newest
+// refusal answered. The banner's countdown cannot stand in for it: it is relative, so the same
+// quota refuses the next request with another text.
+func refusedRequest(m session.Meta) (string, bool) {
 	conv := sids.Read(session.UUID(m.Dir, m.Name))
 	idx, ok := newestUserStep(conv)
 	if !ok {
@@ -286,7 +305,7 @@ var quotaSeen = struct {
 	m map[string]quotaSighting
 }{m: map[string]quotaSighting{}}
 
-// quotaSighting's request is the refusal's refusalID, "" while it could not be read: a later
+// quotaSighting's request is the refusal's refusedRequest, "" while it could not be read: a later
 // request refused with the very same countdown is a sighting of its own.
 type quotaSighting struct {
 	text, request string
@@ -295,7 +314,7 @@ type quotaSighting struct {
 
 func firstSeenQuota(m session.Meta, text string, now time.Time) time.Time {
 	name := m.Name
-	request, _ := refusalID(m)
+	request, _ := refusedRequest(m)
 	quotaSeen.Lock()
 	defer quotaSeen.Unlock()
 	// Keyed by the compact text: a resize that wraps the same banner differently is the same refusal.

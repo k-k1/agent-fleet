@@ -41,6 +41,9 @@ type rateLimitScheduleCleanup struct {
 	// longer names it, so a fire of that booking already in flight is still refused after a
 	// failed route switch rebooked the episode under a new id.
 	KeepUntil string `json:"keepUntil,omitempty"`
+	// Unpaused: delete the row only while no person holds it paused, which is asked again before
+	// every attempt: a person can pause it after the replacement was decided, or between two tries.
+	Unpaused bool `json:"unpaused,omitempty"`
 }
 
 // rateLimitCleanups holds every pending cancellation in one file, keyed by schedule id. One file
@@ -71,6 +74,39 @@ func cancelRateLimitSchedule(name, id string) error {
 	}
 	finishRateLimitCancel(id)
 	return nil
+}
+
+// replacedCancelKeep is how long a replaced booking stays refused after its delete is confirmed: the
+// CP may have taken the row for delivery before the delete reached it. As long as an archive's.
+const replacedCancelKeep = archiveCancelKeep
+
+// cancelReplacedRateLimitSchedule cancels a booking another one replaced (MovedFrom). Unlike
+// cancelRateLimitSchedule it leaves a row that a person paused in the meantime, and keeps refusing a
+// delivery that was already under way. An error means nothing was recorded or sent; the episode
+// still names the id in MovedFrom, which refuses it as well (refuseCancelledResume).
+func cancelReplacedRateLimitSchedule(name, id string) error {
+	if err := recordReplacedCancel(name, id); err != nil {
+		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
+		return err
+	}
+	finishRateLimitCancel(id)
+	return nil
+}
+
+func recordReplacedCancel(name, id string) error {
+	rateLimitCleanupMu.Lock()
+	defer rateLimitCleanupMu.Unlock()
+	all, err := readRateLimitCleanupsForWrite()
+	if err != nil {
+		return err
+	}
+	c, had := all[id]
+	if !had {
+		c = rateLimitScheduleCleanup{Session: name, Since: time.Now().Format(time.RFC3339), Unpaused: true}
+	}
+	c.KeepUntil = time.Now().Add(replacedCancelKeep).Format(time.RFC3339)
+	all[id] = c
+	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
 }
 
 // recordRateLimitCancel durably notes that id is to be cancelled.
@@ -161,6 +197,19 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 	if c.Done {
 		forgetIfEpisodeLetGo(all, id, c)
 		return
+	}
+	if c.Unpaused {
+		switch readRateLimitOutcome(id, rateLimitOutcomeBudget) {
+		case outcomePaused:
+			log.Printf("rate-limit: the replaced schedule %s of %s was paused by a person, so it is left alone", id, c.Session)
+			delete(all, id)
+			return
+		case outcomeUnread:
+			c.Tries++
+			c.LastErr = "the Control Plane did not say whether the schedule is paused"
+			all[id] = c
+			return
+		}
 	}
 	if err := dropRateLimitSchedule(id); err != nil {
 		c.Tries++

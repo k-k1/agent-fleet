@@ -200,3 +200,217 @@ func TestRateLimitNewerRefusalWaitsForAnUnsettledReplacement(t *testing.T) {
 		t.Fatalf("bookings=%d episode %+v, want MovedFrom kept and nothing booked", f.scheduled, st)
 	}
 }
+
+// limitCP stands in for the Control Plane's rows: a request within five minutes of a live row is a
+// resend and gets that row, as POST /internal/schedules/limit-resume answers.
+type limitCP struct {
+	rows   map[string]time.Time
+	paused map[string]bool
+	n      int
+	// after runs once a request has been accepted, before its answer is given.
+	after func() error
+	// onOutcome runs on every state read, before it is answered.
+	onOutcome func(id string)
+	dropErr   error
+}
+
+func useLimitCP(t *testing.T, f *newerRefusalFixture) *limitCP {
+	t.Helper()
+	cp := &limitCP{rows: map[string]time.Time{}, paused: map[string]bool{}, n: 1}
+	cp.rows["sch_1"], _ = time.Parse(time.RFC3339, f.first.ResumeAt)
+	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
+		id := ""
+		for k, v := range cp.rows {
+			if !cp.paused[k] && v.Sub(at).Abs() < 5*time.Minute {
+				id = k
+			}
+		}
+		if id == "" {
+			cp.n++
+			id = "sch_" + strconv.Itoa(cp.n)
+		}
+		cp.rows[id] = at
+		if cp.after != nil {
+			if err := cp.after(); err != nil {
+				return "", err
+			}
+		}
+		return id, nil
+	}
+	dropRateLimitSchedule = func(id string) error {
+		if cp.dropErr != nil {
+			return cp.dropErr
+		}
+		delete(cp.rows, id)
+		return nil
+	}
+	readRateLimitOutcome = func(id string, _ time.Duration) bookingOutcome {
+		if cp.onOutcome != nil {
+			cp.onOutcome(id)
+		}
+		switch _, ok := cp.rows[id]; {
+		case !ok:
+			return outcomeGone
+		case cp.paused[id]:
+			return outcomePaused
+		}
+		return outcomePending
+	}
+	return cp
+}
+
+func (cp *limitCP) ids() []string {
+	out := []string{}
+	for id := range cp.rows {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// The pane can lag the conversation: a newer refusal is not settled by the older one's countdown.
+func TestRateLimitNewerRefusalWaitsForThePane(t *testing.T) {
+	f := newNewerRefusalFixture(t)
+	f.add([][2]int{{2, 14}, {3, 17}}, 3)
+	setAgyQuotaErrorPayloadReset(t, f.m, 3, "90h39m41s")
+	f.sweep(t, time.Now()) // the pane still shows 1h39m46s
+	if st := stateOf(t, f.m.Name); st.Refusal != f.first.Refusal || f.scheduled != 1 {
+		t.Fatalf("bookings=%d episode %+v, want the newer refusal still open", f.scheduled, st)
+	}
+	agyFakePane(t, agyRefusalFrame("90h39m41s"))
+	f.sweep(t, time.Now())
+	if st := stateOf(t, f.m.Name); f.scheduled != 2 || st.ScheduleID != "sch_2" {
+		t.Fatalf("bookings=%d episode %+v, want it moved once the pane caught up", f.scheduled, st)
+	}
+}
+
+// A turn that completes while the CP is being asked is after the new episode: a stop right behind it
+// must still give up the booking.
+func TestRateLimitTurnCompletedDuringTheMoveCountsAsLater(t *testing.T) {
+	f := newNewerRefusalFixture(t)
+	cp := useLimitCP(t, f)
+	done := false
+	cp.onOutcome = func(string) {
+		if !done {
+			done = true
+			f.add([][2]int{{4, 14}, {5, 15}}, 5)
+		}
+	}
+	f.refuseAgain(t, "90h")
+	f.sweep(t, time.Now())
+	st := stateOf(t, f.m.Name)
+	if !done || st.ScheduleID != "sch_2" || st.OpenedMark != "3" {
+		t.Fatalf("episode %+v, want the mark from before the turn", st)
+	}
+	agyFakePane(t, "")
+	rateLimitFollowUp(f.m, st, time.Now(), false)
+	if len(cp.rows) != 0 {
+		t.Errorf("rows = %v, want the booking of the finished work gone", cp.ids())
+	}
+}
+
+// The CP accepted the new booking and the Agent never learned its id: it stopped right there, or the
+// answer was lost. The row is found again even though the countdown now counts from a later base, or
+// yet another refusal came first.
+func TestRateLimitNewerRefusalFindsItsUnrecordedBooking(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop bool
+		then func(t *testing.T, f *newerRefusalFixture)
+		// want is the reset the one remaining row ends at.
+		want time.Duration
+	}{
+		{"the Agent stopped", true, func(t *testing.T, f *newerRefusalFixture) { agyFakePane(t, agyRefusalFrame("90h10m")) }, 90 * time.Hour},
+		{"the answer was lost", false, func(t *testing.T, f *newerRefusalFixture) { agyFakePane(t, agyRefusalFrame("90h10m")) }, 90 * time.Hour},
+		{"another refusal came first", false, func(t *testing.T, f *newerRefusalFixture) {
+			f.add([][2]int{{4, 14}, {5, 17}}, 5)
+			agyFakePane(t, agyRefusalFrame("30h"))
+		}, 30 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newNewerRefusalFixture(t)
+			cp := useLimitCP(t, f)
+			cp.after = func() error {
+				if tc.stop {
+					panic("the Agent stopped")
+				}
+				return errors.New("no answer")
+			}
+			f.refuseAgain(t, "90h")
+			func() {
+				defer func() {
+					if r := recover(); (r != nil) != tc.stop {
+						t.Fatalf("control: recovered %v", r)
+					}
+				}()
+				f.sweep(t, time.Now())
+			}()
+			if st := stateOf(t, f.m.Name); st.ScheduleID != "sch_1" || !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) {
+				t.Fatalf("control: rows %v episode %+v", cp.ids(), st)
+			}
+			cp.after = nil
+			tc.then(t, f)
+			f.sweep(t, time.Now())
+			f.sweep(t, time.Now())
+			st := stateOf(t, f.m.Name)
+			if len(cp.rows) != 1 || !slices.Equal(cp.ids(), []string{st.ScheduleID}) || st.Rebook != nil {
+				t.Errorf("rows %v episode %+v, want one row, the episode's", cp.ids(), st)
+			}
+			wantResetIn(t, st, tc.want)
+		})
+	}
+}
+
+// A person pauses the older row after the move was decided, or while its cancellation is being
+// retried: it stays.
+func TestRateLimitReplacedRowPausedMeanwhileIsKept(t *testing.T) {
+	f := newNewerRefusalFixture(t)
+	cp := useLimitCP(t, f)
+	cp.after = func() error { cp.paused["sch_1"] = true; return nil }
+	f.refuseAgain(t, "90h")
+	f.sweep(t, time.Now())
+	if st := stateOf(t, f.m.Name); !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) || st.ScheduleID != "sch_2" || st.MovedFrom != "" {
+		t.Errorf("paused during the booking: rows %v episode %+v", cp.ids(), st)
+	}
+
+	f = newNewerRefusalFixture(t)
+	cp = useLimitCP(t, f)
+	cp.dropErr = errors.New("unreachable")
+	f.refuseAgain(t, "90h")
+	f.sweep(t, time.Now())
+	if _, ok := pendingRateLimitCleanups()["sch_1"]; !ok {
+		t.Fatal("control: the failed cancellation is not kept for a retry")
+	}
+	cp.dropErr, cp.paused["sch_1"] = nil, true
+	retryRateLimitScheduleCleanups()
+	if _, ok := pendingRateLimitCleanups()["sch_1"]; ok || !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) {
+		t.Errorf("paused before the retry: rows %v, still pending %v", cp.ids(), ok)
+	}
+}
+
+// The CP may have taken the older row for delivery before it was replaced: its prompt is refused
+// although the delete was confirmed, and before the cancellation was recorded. The new one is not.
+func TestRateLimitReplacedBookingInFlightIsRefused(t *testing.T) {
+	f := newNewerRefusalFixture(t)
+	cp := useLimitCP(t, f)
+	refused := func(id string) bool {
+		return refuseCancelledResume(f.m.Name, TurnSourceSchedule, rateLimitResumePromptFor("en"), id)
+	}
+	if refused("sch_1") {
+		t.Fatal("control: the current booking is refused")
+	}
+	f.refuseAgain(t, "90h")
+	f.sweep(t, time.Now())
+	retryRateLimitScheduleCleanups() // the next sweep must not forget it
+	if !slices.Equal(cp.ids(), []string{"sch_2"}) || !refused("sch_1") || refused("sch_2") {
+		t.Errorf("rows %v, refused old=%v new=%v", cp.ids(), refused("sch_1"), refused("sch_2"))
+	}
+	st := stateOf(t, f.m.Name)
+	st.MovedFrom = "sch_9"
+	if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+		t.Fatal(err)
+	}
+	if !refused("sch_9") {
+		t.Error("a replaced booking whose cancellation is not recorded yet was let through")
+	}
+}

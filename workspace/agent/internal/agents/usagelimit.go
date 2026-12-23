@@ -56,7 +56,8 @@ type UsageLimitTraits struct {
 	ResetAt func(m session.Meta, menu bool, now time.Time) (time.Time, string, bool)
 	// RefusalID names the refusal AtLimit reads now, by the request it refused: the same answer for
 	// as long as that refusal is the newest turn's outcome, across a restart too, and another one
-	// for the refusal of a later request. ok=false when it cannot tell. Without it a booking cannot
+	// for the refusal of a later request. ok=false when it cannot tell, or when what ResetAt reads may
+	// still be an older refusal. Without it a booking cannot
 	// follow a newer refusal (another model, another window) and keeps the older one's reset. Nil =
 	// the kind cannot tell two refusals apart.
 	RefusalID func(m session.Meta) (string, bool)
