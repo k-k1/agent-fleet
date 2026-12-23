@@ -100,13 +100,12 @@ const inSpaceAt = (name: string, folder: string, createdAt: string, extra: Parti
   ({ ...inSpace(name, folder), createdAt, ...extra });
 const heads = () => [...host.querySelectorAll(".space-group-name")].map((e) => e.textContent);
 const row = () => host.querySelector<HTMLElement>(".space-group-row")!;
-const actionButton = () => row().querySelector<HTMLButtonElement>(".space-group-actions")!;
 const item = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(".ui-menu [role=menuitem]")]
   .find((button) => button.textContent?.trim() === label)!;
 const openActions = async (label?: string) => {
   await act(async () => {
-    actionButton().focus();
-    actionButton().click();
+    row().focus();
+    row().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
   });
   if (label) await act(async () => item(label).click());
 };
@@ -377,6 +376,41 @@ describe("Spaces section", () => {
     expect(useFilesStore.getState().reveal).toMatchObject({ path: "spaces/q3-abcdef", focus: true });
   });
 
+  // iOS Safari fires no contextmenu on a long press, and the row has no overflow button.
+  it("opens the row menu by a touch long press, without also launching", async () => {
+    useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
+    await render();
+    const touch = (el: Element, type: string) => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "touches", { value: [{ clientX: 20, clientY: 30 }] });
+      el.dispatchEvent(e);
+      return e;
+    };
+    const launch = mainLaunch();
+    const tick = useSessionsStore.getState().startTick;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => {
+        const down = new Event("pointerdown", { bubbles: true });
+        Object.defineProperty(down, "pointerType", { value: "touch" });
+        launch.dispatchEvent(down);
+        touch(launch, "touchstart");
+        vi.advanceTimersByTime(520);
+      });
+      expect(item("Delete this space")).toBeDefined();
+      let lift!: Event;
+      await act(async () => {
+        lift = touch(launch, "touchend");
+        launch.click(); // some browsers send it anyway
+      });
+      expect(lift.defaultPrevented).toBe(true);
+      expect(useSessionsStore.getState().startTick).toBe(tick);
+      expect(item("Delete this space")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("closes the context menu when the workspace changes", async () => {
     useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
     await render();
@@ -622,7 +656,7 @@ describe("Spaces section", () => {
       expect(apiJSON).not.toHaveBeenCalled();
     });
 
-    it("words the Agent's refusals in the dialog and returns focus to the menu button on Escape", async () => {
+    it("words the Agent's refusals in the dialog and returns focus to the row on Escape", async () => {
       patchAnswer = () => ({ error: { code: "space_not_found", message: "no such space" } });
       await open();
       await type("x");
@@ -632,7 +666,7 @@ describe("Spaces section", () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       });
       expect(dialog()).toBeNull();
-      expect(document.activeElement).toBe(actionButton());
+      expect(document.activeElement).toBe(row());
     });
 
     it("does not bring the dialog back when the first workspace is on screen again", async () => {
