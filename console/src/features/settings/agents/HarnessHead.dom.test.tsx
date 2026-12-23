@@ -104,18 +104,44 @@ describe("HarnessHead", () => {
   });
 
   it("does not name a saved default the policy now hides, and says it cannot be used", async () => {
+    const saved = { route: "anthropic-subscription", connection: "retired-connection" };
+    const defaults = settingsDefaults().agentLaunchDefaults;
     setSettings({
-      agentLaunchDefaults: {
-        ...settingsDefaults().agentLaunchDefaults,
-        claude: { ...settingsDefaults().agentLaunchDefaults.claude, route: { route: "anthropic-subscription" } },
-      },
+      agentLaunchDefaults: { ...defaults, claude: { ...defaults.claude, route: saved } },
     });
     await mount(
       <HarnessHead kind="claude" live={{ kind: "claude", routes: ["anthropic-api"] }} profiles={[]} onToggled={() => {}} />,
     );
-    expect(select()!.value).toBe("");
+    expect(select()!.selectedOptions[0].textContent).toBe(t("agents.default_route_saved"));
     expect(host!.textContent).toContain(t("agents.default_route_unusable"));
-    expect(host!.textContent).not.toContain(route("anthropic-subscription"));
+    expect(host!.textContent).not.toContain(route(saved.route));
+    expect(select()!.outerHTML).not.toContain(saved.route);
+    expect(select()!.outerHTML).not.toContain(saved.connection);
+    expect(getSettings().agentLaunchDefaults.claude.route).toEqual(saved);
+    await choose(t("agents.default_route_none"));
+    expect(getSettings().agentLaunchDefaults.claude.route).toBeUndefined();
+  });
+
+  it("shows a saved Pi registration separately and lets the member clear it", async () => {
+    const saved = { route: "chatgpt-subscription", connection: "pi-chatgpt@fixture" };
+    const defaults = settingsDefaults().agentLaunchDefaults;
+    setSettings({ agentLaunchDefaults: { ...defaults, pi: { ...defaults.pi, route: saved } } });
+    await mount(
+      <HarnessHead kind="pi" live={{ kind: "pi", routes: [saved.route], usableRoutes: [saved.route] }}
+        profiles={[]} onToggled={() => {}} />,
+    );
+    const label = route(saved.route);
+    expect(options()).toEqual([
+      t("agents.default_route_none"),
+      t("agents.default_route_saved_connection", { route: label }),
+      label,
+    ]);
+    expect(select()!.selectedOptions[0].textContent).toBe(t("agents.default_route_saved_connection", { route: label }));
+    expect(host!.textContent).toContain(t("agents.default_route_check_connection"));
+    expect(select()!.outerHTML).not.toContain(saved.connection);
+    expect(getSettings().agentLaunchDefaults.pi.route).toEqual(saved);
+    await choose(t("agents.default_route_none"));
+    expect(getSettings().agentLaunchDefaults.pi.route).toBeUndefined();
   });
 
   it("does not call a saved Bedrock default unusable while the profiles are still loading", async () => {

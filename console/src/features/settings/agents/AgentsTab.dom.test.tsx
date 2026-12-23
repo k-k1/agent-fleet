@@ -20,7 +20,7 @@ vi.mock("../../../core/store/workspace.ts", () => ({
 }));
 
 const { AgentsTab } = await import("./AgentsTab.tsx");
-const { setSettings, settingsDefaults, IMAGE_PROVIDERS } = await import(
+const { getSettings, setSettings, settingsDefaults, IMAGE_PROVIDERS } = await import(
   "../../../lib/settings.ts"
 );
 const { t } = await import("../../../lib/i18n/index.ts");
@@ -81,5 +81,37 @@ describe("Agents page (harness only)", () => {
     expect(host!.querySelector(".ds-orderlist")).toBeNull();
     // Nothing here reads the image providers any more.
     expect(api.mock.calls.map(([p]) => p)).not.toContain("api/imagegen/status");
+  });
+
+  it("offers the Pi member switch and allowed default route when a preview is available", async () => {
+    api.mockImplementation((path: string) =>
+      Promise.resolve(path === "api/agents/kinds"
+        ? { kinds: [{ kind: "pi", routes: ["gemini-api"], usableRoutes: ["gemini-api"] }], access: { policyConfirmed: true } }
+        : {}),
+    );
+    await mount();
+    const card = host!.querySelector('[data-settings-target="pi"]')!;
+    expect(card.textContent).toContain("Pi");
+    const select = card.querySelector<HTMLSelectElement>("select.ds-select")!;
+    expect(Array.from(select.options, (option) => option.value)).toEqual(["", "gemini-api|"]);
+    await act(async () => {
+      select.value = "gemini-api|";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(getSettings().agentLaunchDefaults.pi?.route).toEqual({ route: "gemini-api" });
+
+    const off = Array.from(card.querySelectorAll<HTMLButtonElement>(".seg-btn")).find((button) => button.textContent === t("common.off"))!;
+    await act(async () => off.click());
+    expect(getSettings().agentEnabled.pi).toBe(false);
+  });
+
+  it("hides the Pi settings card when the catalogue offers no Pi route", async () => {
+    api.mockImplementation((path: string) =>
+      Promise.resolve(path === "api/agents/kinds"
+        ? { kinds: [{ kind: "pi" }], access: { policyConfirmed: true } }
+        : {}),
+    );
+    await mount();
+    expect(host!.querySelector('[data-settings-target="pi"]')).toBeNull();
   });
 });
