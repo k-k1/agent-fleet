@@ -3,6 +3,7 @@ package sessionx
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -506,6 +507,7 @@ func TestQueueCreateRefusesAWorktreeOfAReplacedRepository(t *testing.T) {
 	run := &createRun{w: rec, r: httptest.NewRequest(http.MethodPost, "/sessions", nil), queueRepo: true,
 		req: &CreateReq{Dir: repo, Worktree: true, QueueDelivery: &QueueDelivery{ID: "d1", Queue: "cat-1"}}}
 	defer run.releaseQueueDir()
+	defer run.releaseCreated()
 	if !run.queueDirIsRepository() {
 		t.Fatalf("the real repository was refused: %d %s", rec.Code, rec.Body)
 	}
@@ -529,5 +531,49 @@ func TestQueueCreateRefusesAWorktreeOfAReplacedRepository(t *testing.T) {
 	beforeWorktreeAdd = func() { t.Error("a worktree of the replacement was about to be made") }
 	if _, err := run.ensureWorktree(repo, "", "temp/x2", "wip-x2"); !errors.Is(err, errQueueDirReplaced) {
 		t.Errorf("ensureWorktree in a replaced repository = %v, want errQueueDirReplaced", err)
+	}
+}
+
+// The parent moved away right after its worktree was made leaves the worktree with a link to
+// nothing. It is taken back through the repository that owns it, wherever that is now, and one
+// somebody wrote in stays, with the refusal naming it.
+func TestQueueCreateTakesBackAWorktreeWhoseParentWasMoved(t *testing.T) {
+	for _, written := range []bool{false, true} {
+		t.Run(fmt.Sprintf("written=%v", written), func(t *testing.T) {
+			p := newCreateProbe(t)
+			repo := filepath.Join(p.home, "repos", "target")
+			gitInit(t, repo)
+			run := &createRun{w: httptest.NewRecorder(), r: httptest.NewRequest(http.MethodPost, "/sessions", nil), queueRepo: true,
+				req: &CreateReq{Dir: repo, Worktree: true, QueueDelivery: &QueueDelivery{ID: "d1", Queue: "cat-1"}}}
+			defer run.releaseQueueDir()
+			defer run.releaseCreated()
+			if !run.queueDirIsRepository() {
+				t.Fatal("the real repository was refused")
+			}
+			made, err := run.ensureWorktree(repo, "", "temp/x1", "wip-x1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			swapForLink(t, repo, p.repo)
+			if written {
+				if err := os.WriteFile(filepath.Join(made, "notes"), []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			left, err := run.checkNewWorktree(made)
+			if !errors.Is(err, errQueueDirReplaced) {
+				t.Fatalf("checkNewWorktree = %v, want errQueueDirReplaced", err)
+			}
+			if _, err := os.Stat(made); (err == nil) != written {
+				t.Errorf("the worktree is there: %v, want %v", err == nil, written)
+			}
+			want := ` (the branch "temp/x1" made for this launch is still there)`
+			if written {
+				want = ` (the working copy "target@wip-x1" made for this launch is still there: it holds files)`
+			}
+			if left != want {
+				t.Errorf("the refusal adds %q, want %q", left, want)
+			}
+		})
 	}
 }

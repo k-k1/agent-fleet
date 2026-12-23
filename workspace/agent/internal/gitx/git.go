@@ -2018,8 +2018,17 @@ func EnsureWorktree(parentDir, base, newBranch, folderSeg string) (string, error
 // EnsureWorktreeNew is EnsureWorktree that also reports whether this call ran
 // `git worktree add`; false means an existing worktree was reused, which the caller did not create.
 func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bool, error) {
+	w, created, err := EnsureWorktreeHeld(parentDir, base, newBranch, folderSeg)
+	w.Close()
+	return w.Dir, created, err
+}
+
+// EnsureWorktreeHeld is EnsureWorktreeNew for a caller that may have to take the worktree back
+// (NewWorktree.Undo): the repository a new one was added to stays held until Close. MadeAt is the
+// caller's to fill in. A reused worktree has only its Dir.
+func EnsureWorktreeHeld(parentDir, base, newBranch, folderSeg string) (NewWorktree, bool, error) {
 	if !IsGitRepo(parentDir) {
-		return "", false, fmt.Errorf("not a git working copy: %s", parentDir)
+		return NewWorktree{}, false, fmt.Errorf("not a git working copy: %s", parentDir)
 	}
 	base = strings.TrimSpace(base)
 	newBranch = strings.TrimSpace(newBranch)
@@ -2030,7 +2039,7 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 		target = base
 	}
 	if target == "" || strings.HasPrefix(base, "-") || strings.HasPrefix(newBranch, "-") {
-		return "", false, fmt.Errorf("a base or new branch is required and must not start with '-'")
+		return NewWorktree{}, false, fmt.Errorf("a base or new branch is required and must not start with '-'")
 	}
 	// folderSeg lets the folder name diverge from the branch (e.g. an auto branch
 	// temp/<slug> living in a wip-<slug> folder); default to the branch-derived name.
@@ -2040,7 +2049,7 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 	}
 	name, dir, ok := WorktreeTarget(parentDir, seg)
 	if !ok {
-		return "", false, fmt.Errorf("worktree name is invalid: %q", name)
+		return NewWorktree{}, false, fmt.Errorf("worktree name is invalid: %q", name)
 	}
 	// Reuse an existing worktree at that path (idempotent re-launch); a non-git path of
 	// the same name is a conflict the caller must resolve with a different branch.
@@ -2050,10 +2059,10 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 			// name. Only the worktree already on this branch is the idempotent re-launch;
 			// anything else belongs to another session and must not be handed over.
 			if !sameRepoWorktree(parentDir, dir) {
-				return "", false, fmt.Errorf("%s already exists and is not a worktree of %s: pick a different folder name", name, filepath.Base(parentDir))
+				return NewWorktree{}, false, fmt.Errorf("%s already exists and is not a worktree of %s: pick a different folder name", name, filepath.Base(parentDir))
 			}
 			if cur := GitCurrentBranch(dir); cur != target {
-				return "", false, fmt.Errorf("worktree %s already exists on branch %q, not %q: pick a different folder name", name, cur, target)
+				return NewWorktree{}, false, fmt.Errorf("worktree %s already exists on branch %q, not %q: pick a different folder name", name, cur, target)
 			}
 			// A previous launch may have left submodules unfetched or wedged (the sync is
 			// time-boxed, and a killed clone does not resume by itself — git_submodule.go).
@@ -2063,9 +2072,9 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 				seedSubmodulesFromParent(dir, parentDir)
 				gitSubmodulesEnsure(dir)
 			}
-			return dir, false, nil
+			return NewWorktree{Dir: dir}, false, nil
 		}
-		return "", false, fmt.Errorf("path already exists and is not a worktree: %s", name)
+		return NewWorktree{}, false, fmt.Errorf("path already exists and is not a worktree: %s", name)
 	}
 	spec := worktreeSpec{checkout: base}
 	if newBranch != "" {
@@ -2076,8 +2085,10 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 	}
 	lfsOutput, err := addWorktree(parentDir, dir, spec)
 	if err != nil {
-		return "", false, err
+		return NewWorktree{}, false, err
 	}
+	// Before anything else, so that the parent has the least time to be moved unseen.
+	w := NewWorktree{Parent: parentDir, Dir: dir, Branch: target, owner: holdWorktreeOwner(dir)}
 	// Before the submodule and scratch work below, which a killed Agent can interrupt: a copy
 	// that exists is known to have no owning session until a launch names one.
 	if err := RecordWorktreeCreated(dir); err != nil {
@@ -2087,7 +2098,7 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 	if lfsOutput != "" {
 		reportLFSPointers(dir, lfsFallback{output: lfsOutput})
 	}
-	return dir, true, nil
+	return w, true, nil
 }
 
 // WorktreeTarget is the folder a worktree created from parentDir lands in, seg being the branch

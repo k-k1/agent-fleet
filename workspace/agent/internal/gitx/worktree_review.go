@@ -205,6 +205,23 @@ type NewWorktree struct {
 	// linksAreWork keeps a copy holding an ignored link: set while no scratch link of the
 	// Agent's can be there.
 	linksAreWork bool
+	// owner is the repository's entry for the worktree, nil when it is not held.
+	owner *worktreeOwner
+}
+
+// Close lets go of what is held for Undo, which afterwards has only Parent to go by.
+func (w *NewWorktree) Close() {
+	w.owner.close()
+	w.owner = nil
+}
+
+// Head is the commit the worktree is at, read past a repository moved since it was added.
+func (w NewWorktree) Head() (string, error) {
+	o, err := w.owned()
+	if err != nil {
+		return "", err
+	}
+	return Run(w.Dir, o.args("rev-parse", "HEAD")...)
 }
 
 // Undo removes the worktree when its create cannot use it, so the branch it has checked out is free
@@ -213,16 +230,23 @@ type NewWorktree struct {
 // remove` would delete without asking. The branch stays too, even when the create made it: another
 // create can check it out as soon as the copy is gone, and nothing keeps a delete from taking it
 // away under that one. The error says why the copy stays.
+//
+// The parent can have been moved since, and another repository can be at its path: the copy is then
+// removed through the repository that was seen to own it when it was added, wherever that is now.
 func (w NewWorktree) Undo() error {
-	if !onBranch(w.Dir, w.Branch) {
+	o, err := w.owned()
+	if err != nil {
+		return err
+	}
+	if ref, err := Run(w.Dir, o.args("symbolic-ref", "HEAD")...); err != nil || ref != "refs/heads/"+w.Branch {
 		return fmt.Errorf("the working copy is no longer on %q", w.Branch)
 	}
 	if w.MadeAt != "" {
-		if at, err := Run(w.Dir, "rev-parse", "HEAD"); err != nil || at != w.MadeAt {
+		if at, err := Run(w.Dir, o.args("rev-parse", "HEAD")...); err != nil || at != w.MadeAt {
 			return fmt.Errorf("the branch %q has moved", w.Branch)
 		}
 	}
-	left, err := Cmd(w.Dir, "status", "--porcelain", "-z", "--ignored", "--untracked-files=normal").Output()
+	left, err := Cmd(w.Dir, o.args("status", "--porcelain", "-z", "--ignored", "--untracked-files=normal")...).Output()
 	if err != nil {
 		return fmt.Errorf("cannot read its status: %w", err)
 	}
@@ -239,9 +263,14 @@ func (w NewWorktree) Undo() error {
 		}
 		return errors.New("it holds files")
 	}
-	l := parentLock(w.Parent)
+	parent := w.Parent
+	remove := func() (string, error) { return Combined(w.Parent, "worktree", "remove", w.Dir) }
+	if o != nil {
+		parent, remove = o.repo(), o.remove
+	}
+	l := parentLock(parent)
 	l.RLock()
-	out, err := Combined(w.Parent, "worktree", "remove", w.Dir)
+	out, err := remove()
 	l.RUnlock()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, out)

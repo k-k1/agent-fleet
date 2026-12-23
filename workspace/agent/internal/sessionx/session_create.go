@@ -519,7 +519,7 @@ var errWorktreeTaken = errors.New("another request made this worktree first")
 // another request can use. Tests plant that rival here; nothing else sets it.
 var beforeWorktreeAdd = func() {}
 
-// ensureWorktree is gitx.EnsureWorktreeNew that remembers a worktree this create made, and
+// ensureWorktree is gitx.EnsureWorktreeHeld that remembers a worktree this create made, and
 // refuses with errWorktreeTaken one it did not make. The parent itself, launched from its own
 // branch, is the one copy a create may reuse.
 func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (string, error) {
@@ -535,7 +535,8 @@ func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (s
 		madeAt, _ = gitx.Run(parent, "rev-parse", "--verify", at+"^{commit}")
 	}
 	beforeWorktreeAdd()
-	dir, created, err := gitx.EnsureWorktreeNew(parent, base, newBranch, folderSeg)
+	made, created, err := gitx.EnsureWorktreeHeld(parent, base, newBranch, folderSeg)
+	dir := made.Dir
 	c.createdWorktree = ""
 	switch {
 	case err != nil:
@@ -544,14 +545,13 @@ func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (s
 		if newBranch != "" && c.queueRepo {
 			// Read from the worktree itself: the parent can have been replaced since it was looked at,
 			// and undoWorktree would take the replacement's commit for a branch that has moved.
-			if at, err := gitx.Run(dir, "rev-parse", "HEAD"); err == nil {
+			if at, err := made.Head(); err == nil {
 				madeAt = at
 			}
 		}
-		c.created = gitx.NewWorktree{Parent: parent, Dir: dir, Branch: newBranch, MadeAt: madeAt}
-		if newBranch == "" {
-			c.created.Branch = base
-		}
+		made.MadeAt = madeAt
+		c.releaseCreated()
+		c.created = made
 	case !sameDir(dir, parent):
 		err = errWorktreeTaken
 	}
@@ -587,6 +587,7 @@ func (c *createRun) undoWorktree() string {
 		return ""
 	}
 	c.createdWorktree = ""
+	defer c.releaseCreated()
 	name := filepath.Base(c.created.Dir)
 	err := c.created.Undo()
 	if err == nil {
@@ -597,6 +598,12 @@ func (c *createRun) undoWorktree() string {
 	}
 	log.Printf("worktree %s: not taken back after a refused create: %v", name, err)
 	return fmt.Sprintf(" (the working copy %q made for this launch is still there: %v)", name, err)
+}
+
+// releaseCreated lets go of the repository held for undoWorktree, if any.
+func (c *createRun) releaseCreated() {
+	c.created.Close()
+	c.created = gitx.NewWorktree{}
 }
 
 func reviewHeadGone(ref string) string {
