@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,37 @@ func TestAFMissingIsRetriedWhileTheFolderIsBeingDeleted(t *testing.T) {
 	tellAFServerMissing("child04", "af_0123abcd", "x")
 	if st.targets() != "parent04,child04" || st.sent[0].poll != 2 || st.sent[1].poll != 3 {
 		t.Fatalf("sent %+v, want the parent on look 2 and the child on look 3", st.sent)
+	}
+}
+
+// A parent's notice held back by a delete outlives the child: it is told once the delete gives up,
+// although the child has stopped, or is gone, by then.
+func TestAFMissingParentIsToldAfterTheChildStopped(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		st := stageAFMissing(t, nil)
+		send := afMissingInject
+		upAt := int(afMissingDownFor/afMissingPoll) + 5 // later than the child is given up on
+		afMissingInject = func(name, prompt string, origin agents.Origin) error {
+			if st.polls < upAt {
+				return &StartRefusalError{&SpawnRefusal{Code: gitx.ErrCodeDeleteInProgress()}}
+			}
+			return send(name, prompt, origin)
+		}
+		st.alive["parent05"], st.alive["child05"] = true, true
+		writeAFMissingMeta("parent05", "")
+		writeAFMissingMeta("child05", "parent05")
+		st.step = func(poll int) {
+			if poll == 1 {
+				st.alive["child05"] = false
+				if gone {
+					_ = os.Remove(session.MetaPath("child05"))
+				}
+			}
+		}
+		tellAFServerMissing("child05", "af_0123abcd", "x")
+		if st.targets() != "parent05" || st.sent[0].poll != upAt {
+			t.Fatalf("gone %v: sent %+v, want the parent alone on look %d", gone, st.sent, upAt)
+		}
 	}
 }
 

@@ -246,6 +246,43 @@ func TestRestartRecordsItsRootAfterAFailedWrite(t *testing.T) {
 	}
 }
 
+// A start that is still retrying its write does not overwrite the root of a later start.
+func TestARetriedRootDoesNotReplaceALaterStarts(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	newCreateProbe(t)
+	f := newRepointFixture(t)
+	was, now := realOf(t, f.a.Dir), realOf(t, f.b.Dir)
+	for name, before := range map[string]string{"later1": "/older", "later2": now} { // later2's second start has nothing to write
+		_ = os.Remove(f.link)
+		if err := os.Symlink(was, f.link); err != nil {
+			t.Fatal(err)
+		}
+		m := session.Meta{Name: name, Kind: session.KindClaude, Dir: f.link, LaunchRoot: before}
+		session.WriteMeta(m)
+		if err := os.Chmod(session.MetaDir(), 0o500); err != nil {
+			t.Fatal(err)
+		}
+		prev := launchRootRetryWait
+		restore := func() { launchRootRetryWait = prev; _ = os.Chmod(session.MetaDir(), 0o700) }
+		t.Cleanup(restore)
+		waits := 0
+		launchRootRetryWait = func() {
+			if waits++; waits == 1 {
+				_ = os.Chmod(session.MetaDir(), 0o700)
+				f.repoint(t)
+				recordProcessStarted(m) // stopped and started again meanwhile
+			}
+		}
+		recordProcessStarted(m)
+		restore()
+		if got, _ := session.ReadMeta(name); waits != 1 || got.LaunchRoot != now {
+			t.Fatalf("%s: root = %q after %d waits, want the later start's %q", name, got.LaunchRoot, waits, now)
+		}
+	}
+}
+
 // The root is the one the process entered when it came up, not the one Dir led to when the start
 // began: a start takes seconds, and a link re-pointed meanwhile is what the thread entered. Each
 // Managed start path of a session on disk resolves it after Resume returned (#5303).

@@ -3,6 +3,7 @@ package sessionx
 import (
 	"errors"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -58,14 +59,16 @@ func recordProcessStarted(m session.Meta) {
 	if !recordsLaunchRoot(m) {
 		return
 	}
+	start := noteLaunchStart(m.Name)
 	root := resolveLaunchRoot(m)
 	// A new session has no meta yet, and its caller stamps the value it publishes. The write
 	// happens only while the meta still has the Dir and Subdir the root was resolved from. It is
 	// tried again when it fails: the root left on disk is the previous process's, and the guards
-	// would hold that folder for as long as this one runs.
+	// would hold that folder for as long as this one runs. A later start of the session ends the
+	// tries of an earlier one, whose root is not where the session is any more.
 	for try := 1; ; try++ {
 		_, _, err := updateSessionMetaChecked(m.Name, func(cur *session.Meta) bool {
-			if cur.LaunchRoot == root || cur.Dir != m.Dir || cur.Subdir != m.Subdir {
+			if !start.latest() || cur.LaunchRoot == root || cur.Dir != m.Dir || cur.Subdir != m.Subdir {
 				return false
 			}
 			cur.LaunchRoot = root
@@ -83,6 +86,30 @@ func recordProcessStarted(m session.Meta) {
 }
 
 const launchRootTries = 3
+
+// launchStart is one start of a session among those this Agent has recorded.
+type launchStart struct {
+	name string
+	n    uint64
+}
+
+var launchStarts = struct {
+	sync.Mutex
+	n map[string]uint64
+}{n: map[string]uint64{}}
+
+func noteLaunchStart(name string) launchStart {
+	launchStarts.Lock()
+	defer launchStarts.Unlock()
+	launchStarts.n[name]++
+	return launchStart{name, launchStarts.n[name]}
+}
+
+func (s launchStart) latest() bool {
+	launchStarts.Lock()
+	defer launchStarts.Unlock()
+	return launchStarts.n[s.name] == s.n
+}
 
 // launchRootRetryWait spaces the tries; a variable so a test can repair the disk between two.
 var launchRootRetryWait = func() { time.Sleep(50 * time.Millisecond) }
