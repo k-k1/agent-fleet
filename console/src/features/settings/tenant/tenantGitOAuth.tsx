@@ -93,6 +93,10 @@ const SCOPE_GROUP_TEXT = {
     label: "tenant.git_oauth_scope_group_teams_unattended",
     hint: "tenant.git_oauth_scope_group_teams_unattended_hint",
   },
+  teams_files: {
+    label: "tenant.git_oauth_scope_group_teams_files",
+    hint: "tenant.git_oauth_scope_group_teams_files_hint",
+  },
   teams_mentions: {
     label: "tenant.git_oauth_scope_group_teams_mentions",
     hint: "tenant.git_oauth_scope_group_teams_mentions_hint",

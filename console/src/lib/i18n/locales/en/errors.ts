@@ -289,6 +289,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_elicitation_oauth_only": "Agent Fleet can answer a server's confirmations only for a server signed in to with OAuth.",
   "err.mcp_group_label_invalid": "A sign-in group name belongs to an OAuth server and can be 64 characters at most, with no control characters.",
   "err.mcp_elicitation_gone": "This confirmation is no longer waiting: it was answered, its time ran out, or the agent stopped the call.",
+  "err.mcp_elicitation_files": "This page did not show the files attached to the post. Reload the Console and answer again.",
   "err.mcp_elicitation_answer": "The answer does not match the choices the server offered.",
   "err.mcp_header_secret_reenter": "Enter the header values again: the server URL points at a different host, so the stored values are not carried over.",
   "err.mcp_oauth_secret_reenter": "Enter the client secret again: the issuer or client ID changed, or no secret is stored.",

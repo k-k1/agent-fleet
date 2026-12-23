@@ -177,6 +177,11 @@
   border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
   text-align: left;
 }
+.teams-post-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .teams-post-link {
   text-decoration: underline;
 }

@@ -146,7 +146,7 @@ func TestElicitationAnswerHandsTheChoiceToTheRelay(t *testing.T) {
 	got := fakeAnswer(t, held, nil)
 	s := memberorigintest.Install(t)
 
-	w := postAnswer(t, s, `{"id":"e1","action":"accept","choices":{"k":{"f":"ALLOW_ONCE"}}}`)
+	w := postAnswer(t, s, `{"id":"e1","action":"accept","choices":{"k":{"f":"ALLOW_ONCE"}},"files":2}`)
 	if w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
@@ -163,7 +163,7 @@ func TestElicitationAnswerHandsTheChoiceToTheRelay(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	want := []mcpreg.ElicitAnswer{
-		{Choices: map[string]map[string]string{"k": {"f": "ALLOW_ONCE"}}},
+		{Choices: map[string]map[string]string{"k": {"f": "ALLOW_ONCE"}}, Files: 2},
 		{Choices: map[string]map[string]string{"k": {"f": ""}, "j": nil}},
 		{Decline: true},
 	}
@@ -175,10 +175,10 @@ func TestElicitationAnswerHandsTheChoiceToTheRelay(t *testing.T) {
 // The audit learns where a Teams post goes, never what it says.
 func TestElicitationAnswerNamesTheDestinationOfAPost(t *testing.T) {
 	fakeAnswer(t, mcpreg.PendingElicitation{ID: "e1", ServerID: "teams", Tool: "reply_to_thread",
-		Post: &mcpreg.HeldPost{TeamID: "t", ChannelID: "c", RootID: "1", Team: "Ops", Text: "secret"}}, nil)
+		Post: &mcpreg.HeldPost{TeamID: "t", ChannelID: "c", RootID: "1", Team: "Ops", Text: "secret", FileCount: 2}}, nil)
 	s := memberorigintest.Install(t)
 	w := postAnswer(t, s, `{"id":"e1","action":"accept"}`)
-	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"id":"e1","serverId":"teams","tool":"reply_to_thread","action":"accept","post":{"team":"t","channel":"c","root":"1"}}` {
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"id":"e1","serverId":"teams","tool":"reply_to_thread","action":"accept","post":{"team":"t","channel":"c","root":"1","files":2}}` {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }
@@ -212,6 +212,7 @@ func TestElicitationAnswerRefusals(t *testing.T) {
 		{"null choice", `{"id":"e1","action":"accept","choices":{"k":{"f":null}}}`, nil, 400, "bad_request", false},
 		{"gone", `{"id":"e1","action":"decline"}`, mcpreg.ErrElicitationNotFound, 404, errCodeElicitGone, true},
 		{"not a choice", `{"id":"e1","action":"accept","choices":{"k":{"f":"NOPE"}}}`, mcpreg.ErrElicitationAnswer, 400, errCodeElicitAnswer, true},
+		{"files not shown", `{"id":"e1","action":"accept"}`, mcpreg.ErrElicitationFiles, 409, errCodeElicitFiles, true},
 		{"other", `{"id":"e1","action":"decline"}`, errors.New("boom"), 500, "internal", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

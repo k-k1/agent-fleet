@@ -5,9 +5,16 @@ package main
 // Never give the wiring defaults: `fsx.Configure` panics on anything left unwired, because an
 // empty code would reach the Console as a blank error code.
 
-import "github.com/k-k1/agent-fleet/workspace/agent/internal/fsx"
+import (
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fsx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
+)
 
-func init() { fsx.Configure(fsDeps()) }
+func init() {
+	fsx.Configure(fsDeps())
+	// teamsx cannot import fsx, which imports it.
+	teamsx.OpenFile = fsx.OpenRead
+}
 
 func fsDeps() fsx.Deps {
 	return fsx.Deps{

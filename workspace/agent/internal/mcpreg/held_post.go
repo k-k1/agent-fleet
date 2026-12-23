@@ -30,13 +30,29 @@ type HeldPost struct {
 	// Text is the Markdown the caller wrote, and HTML what it becomes: exactly what is sent.
 	Text string `json:"text"`
 	HTML string `json:"html,omitempty"`
+	// Files go with the post, in this order.
+	Files []HeldFile `json:"files,omitempty"`
+	// FileCount is all of Files that the audit may see.
+	FileCount int `json:"-"`
+}
+
+// HeldFile is a file of the workspace that goes with a post.
+type HeldFile struct {
+	Name string `json:"name"`
+	// Path opens the file in the Console's file view.
+	Path string `json:"path"`
+	Size int64  `json:"size"`
 }
 
 func (p *HeldPost) size() int {
 	if p == nil {
 		return 0
 	}
-	return elicitItemCost + len(p.TeamID) + len(p.ChannelID) + len(p.RootID) + len(p.Team) + len(p.Channel) +
+	files := 0
+	for _, f := range p.Files {
+		files += elicitItemCost + len(f.Name) + len(f.Path)
+	}
+	return files + elicitItemCost + len(p.TeamID) + len(p.ChannelID) + len(p.RootID) + len(p.Team) + len(p.Channel) +
 		len(p.RootFrom) + len(p.RootSubject) + len(p.RootText) + len(p.Account) + len(p.Subject) + len(p.Text) + len(p.HTML)
 }
 
@@ -45,7 +61,7 @@ func (p *HeldPost) place() *HeldPost {
 	if p == nil {
 		return nil
 	}
-	return &HeldPost{TeamID: p.TeamID, ChannelID: p.ChannelID, RootID: p.RootID}
+	return &HeldPost{TeamID: p.TeamID, ChannelID: p.ChannelID, RootID: p.RootID, FileCount: len(p.Files)}
 }
 
 // HoldEnd is how a held post's card ended.

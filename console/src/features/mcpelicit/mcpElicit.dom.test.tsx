@@ -1,5 +1,7 @@
 // The confirmation card of a held MCP tool call (ADR 0146 decision 6): it shows what the Agent
 // lists, answers only with the member's own choice, and goes away once answered.
+import { allPanes } from "../../layout/ops.ts";
+import { useLayoutStore } from "../../layout/store.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -107,6 +109,19 @@ describe("the Teams post card", () => {
     expect(text.split("Release <i>9</i>").length).toBe(2);
     expect(host.querySelector("pre")!.textContent).toBe("Done.\n<at>all</at> ⟨U+202E⟩txt");
     expect(host.querySelector("pre")!.children.length).toBe(0);
+  });
+
+  it("lists the files that go with it, and opens one without answering", async () => {
+    listed = [{ ...held, serverId: "teams", tool: "post_message", inputs: [], post: { ...post, files: [{ name: "report.pdf", path: "repos/a/report.pdf", size: 2048 }] } }];
+    await useMcpElicitStore.getState().refresh();
+    await render("s1");
+    expect(host.textContent).toContain(t("teamspost.files"));
+    expect(host.textContent).toContain("2.0 KB");
+    await click(host.querySelector<HTMLElement>(`[aria-label="${t("teamspost.open_file", { name: "report.pdf" })}"]`)!);
+    expect(posts).toEqual([]);
+    expect(allPanes(useLayoutStore.getState().layout).some((p) => p.content.kind === "file" && p.content.filePath === "repos/a/report.pdf")).toBe(true);
+    await click(button(t("teamspost.send")));
+    expect(posts).toEqual([{ id: "e1", action: "accept", choices: {}, files: 1 }]);
   });
 
   it("posts only on the member's own press", async () => {

@@ -1186,6 +1186,8 @@ export const sessions = {
   "teamspost.subject": "件名",
   "teamspost.shared": "共有チャネルです。チーム外の人も読める場合があります。",
   "teamspost.text": "この文章がそのまま投稿されます:",
+  "teamspost.files": "次のファイルをチャネルの「ファイル」にアップロードして添付します:",
+  "teamspost.open_file": "{name} を開く",
   "teamspost.deadline": "{time} までに承認しなければ投稿しません",
   "teamspost.send": "投稿する",
   "teamspost.decline": "投稿しない",

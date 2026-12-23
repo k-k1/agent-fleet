@@ -1507,6 +1507,7 @@ func (p PendingElicitation) clone() PendingElicitation {
 	c.ToolParams = append([]ToolParam(nil), p.ToolParams...)
 	if p.Post != nil {
 		post := *p.Post
+		post.Files = append([]HeldFile(nil), post.Files...)
 		c.Post = &post
 	}
 	c.Inputs = make([]ElicitInput, len(p.Inputs))
@@ -1526,7 +1527,10 @@ func (p PendingElicitation) clone() PendingElicitation {
 type ElicitAnswer struct {
 	Decline bool
 	// closed marks a call ended by CloseHeld, which no person answered.
-	closed  bool
+	closed bool
+	// Files is how many files of a post the member was shown. A page from before files could be
+	// attached shows and names none, and its approval must not send them.
+	Files   int
 	Choices map[string]map[string]string
 }
 
@@ -1536,6 +1540,8 @@ var (
 	ErrElicitationNotFound = errors.New("no pending confirmation with that id")
 	// ErrElicitationAnswer: the answer does not fit the server's form.
 	ErrElicitationAnswer = errors.New("the answer does not match the server's choices")
+	// ErrElicitationFiles: the page approved a post without having listed its files.
+	ErrElicitationFiles = errors.New("this page did not show the files attached to the post. Reload the Console, then answer again")
 )
 
 type pendingElicit struct {
@@ -1697,6 +1703,9 @@ func AnswerElicitation(id string, a ElicitAnswer) (PendingElicitation, error) {
 		return PendingElicitation{}, ErrElicitationNotFound
 	}
 	if !a.Decline {
+		if p.Post != nil && len(p.Post.Files) != a.Files {
+			return PendingElicitation{}, ErrElicitationFiles
+		}
 		clean, err := checkChoices(p.Inputs, a.Choices)
 		if err != nil {
 			return PendingElicitation{}, err

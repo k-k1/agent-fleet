@@ -304,9 +304,9 @@ func CodexToolTimeoutSec(d ServerDef) float64 {
 	if d.Origin == OriginBuiltin && d.ID == BuiltinAF {
 		return 600
 	}
-	// A post waits up to elicitWait for the member.
+	// A post waits up to elicitWait for the member, and then uploads its files.
 	if d.Origin == OriginBuiltin && d.ID == BuiltinTeams {
-		return 720
+		return 840
 	}
 	return 0
 }

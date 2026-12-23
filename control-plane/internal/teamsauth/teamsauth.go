@@ -45,13 +45,17 @@ const PostScope = "ChannelMessage.Send"
 // without it, also when only channels are wanted, so it is asked for only where the tenant chose that.
 const MentionsScope = "Chat.Read"
 
+// FilesScope reaches every file the member can open. Microsoft refuses a channel's folder with less,
+// so it is asked for only where the tenant chose attachments, and only with posting.
+const FilesScope = "Files.ReadWrite.All"
+
 // ValidDirectoryID reports whether id is a directory's GUID in lower case.
 func ValidDirectoryID(id string) bool { return directoryIDRe.MatchString(id) }
 
 // App is a tenant's Entra app, secret unsealed.
 type App struct {
 	ClientID, Secret, DirectoryID string
-	Post, Mentions                bool
+	Post, Mentions, Files         bool
 }
 
 func (a App) Endpoint(path string) string {
@@ -65,6 +69,9 @@ func (a App) Scopes() string {
 	}
 	if a.Mentions {
 		names = append(names, MentionsScope)
+	}
+	if a.Post && a.Files {
+		names = append(names, FilesScope)
 	}
 	out := "openid profile offline_access"
 	for _, n := range names {

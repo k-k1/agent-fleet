@@ -153,6 +153,7 @@ You need an administrator of your Microsoft 365 organization, because reading ch
 | `Channel.ReadBasic.All` | List a team's channels |
 | `ChannelMessage.Read.All` | Read channel messages and replies |
 | `ChannelMessage.Send` | Post and reply. Add it only if you allow posting |
+| `Files.ReadWrite.All` | Attach files to posts. Add it only if you allow attachments |
 | `Chat.Read` | Search for mentions. Add it only if you allow that search |
 
 - All are delegated: an agent sees and does no more than the member's own Teams account can. A permission for chats is requested only if you allow the search for mentions.
@@ -175,6 +176,15 @@ Both settings for posting are off by default.
 
 > [!WARNING]
 > The settings guard Agent Fleet's own tools. A program in a member's workspace that sets out to can take the sign-in and use it directly for anything the app was granted. If you do not accept that for posting, leave posting off and also withdraw `ChannelMessage.Send` in Entra, both from the app's permissions and from the consent already granted (**Enterprise applications** → the app → **Permissions**). An access token already issued can keep working for 60 to 90 minutes.
+
+### Allow files on posts
+
+"**Let posts carry files from the workspace**" is off by default, and needs posting to be allowed.
+
+- A file is put into the channel's files and attached to the post. The member sees the files on the card and can open them before approving. A scheduled run that posts without a confirmation cannot attach files.
+- Microsoft requires `Files.ReadWrite.All` to put a file into a channel. It covers every file the member can open in SharePoint and OneDrive, including changing and deleting them. Agent Fleet's own tools only add files.
+- Add `Files.ReadWrite.All` to the app and grant consent before you turn the setting on. Members already connected sign in again.
+- The warning above applies here too: a program in a member's workspace that sets out to can use the sign-in to read, change or delete those files. If you do not accept that, leave the setting off. If you turn it off later, also withdraw `Files.ReadWrite.All` in Entra.
 
 ### Allow the search for mentions
 

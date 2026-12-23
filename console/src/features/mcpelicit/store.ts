@@ -33,6 +33,13 @@ export interface McpElicitInput {
   fields: McpElicitField[];
 }
 
+/** A file that goes with a post; `path` opens it in the file view. */
+export interface McpHeldFile {
+  name: string;
+  path: string;
+  size: number;
+}
+
 /** A Microsoft Teams post the Agent holds: the names are Microsoft's. */
 export interface McpHeldPost {
   teamId: string;
@@ -52,6 +59,8 @@ export interface McpHeldPost {
   text: string;
   /** What is sent: the text's Markdown as HTML. An older Agent sends the text itself. */
   html?: string;
+  /** Files of the workspace that go with the post. */
+  files?: McpHeldFile[];
 }
 
 /** One held call. `session` is a label for where to show it, "" when the relay could not tell. */
@@ -176,7 +185,9 @@ export const useMcpElicitStore = create<McpElicitState>((set, get) => ({
     if (sending.has(e.id)) return { code: "busy" };
     sending.add(e.id);
     set((s) => ({ answering: { ...s.answering, [e.id]: true } }));
-    const body = choices ? { id: e.id, action: "accept", choices } : { id: e.id, action: "decline" };
+    // The count tells the Agent that this page listed the files: it refuses an approval without it.
+    const files = e.post?.files?.length;
+    const body = choices ? { id: e.id, action: "accept", choices, ...(files ? { files } : {}) } : { id: e.id, action: "decline" };
     let err: ApiError | null = null;
     try {
       const d = await apiJSON("api/mcp-elicitations/answer", "POST", body);

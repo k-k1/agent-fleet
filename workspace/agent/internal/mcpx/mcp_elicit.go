@@ -24,6 +24,7 @@ import (
 const (
 	errCodeElicitGone   = "mcp_elicitation_gone"
 	errCodeElicitAnswer = "mcp_elicitation_answer"
+	errCodeElicitFiles  = "mcp_elicitation_files"
 )
 
 // ElicitAnswerMaxRequest bounds POST /mcp-elicitations/answer's body: one choice per field
@@ -80,6 +81,8 @@ type elicitAnswerReq struct {
 	// A pointer, so a null is told apart from "": a server may offer "" as a choice, and a null
 	// must not stand for it.
 	Choices map[string]map[string]*string `json:"choices,omitempty"`
+	// Files is how many files the card listed (mcpreg.ElicitAnswer).
+	Files int `json:"files,omitempty"`
 }
 
 // elicitAnsweredWire says which call was answered and how; the Control Plane's audit reads it
@@ -98,6 +101,7 @@ type elicitPostWire struct {
 	Team    string `json:"team"`
 	Channel string `json:"channel"`
 	Root    string `json:"root,omitempty"`
+	Files   int    `json:"files,omitempty"`
 }
 
 // HandleElicitationAnswer (POST /mcp-elicitations/answer) hands the member's answer to the
@@ -118,6 +122,7 @@ func HandleElicitationAnswer(w http.ResponseWriter, r *http.Request) {
 	var a mcpreg.ElicitAnswer
 	switch in.Action {
 	case "accept":
+		a.Files = in.Files
 		a.Choices = map[string]map[string]string{}
 		for key, fields := range in.Choices {
 			if fields == nil {
@@ -148,6 +153,9 @@ func HandleElicitationAnswer(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, mcpreg.ErrElicitationNotFound):
 		httpx.WriteErr(w, http.StatusNotFound, errCodeElicitGone, err.Error())
 		return
+	case errors.Is(err, mcpreg.ErrElicitationFiles):
+		httpx.WriteErr(w, http.StatusConflict, errCodeElicitFiles, err.Error())
+		return
 	case errors.Is(err, mcpreg.ErrElicitationAnswer):
 		httpx.WriteErr(w, http.StatusBadRequest, errCodeElicitAnswer, err.Error())
 		return
@@ -163,7 +171,7 @@ func HandleElicitationAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	out := elicitAnsweredWire{ID: p.ID, ServerID: p.ServerID, Tool: p.Tool, Session: audited, Action: in.Action}
 	if p.Post != nil {
-		out.Post = &elicitPostWire{Team: p.Post.TeamID, Channel: p.Post.ChannelID, Root: p.Post.RootID}
+		out.Post = &elicitPostWire{Team: p.Post.TeamID, Channel: p.Post.ChannelID, Root: p.Post.RootID, Files: p.Post.FileCount}
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

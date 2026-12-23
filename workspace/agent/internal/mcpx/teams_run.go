@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,7 +26,7 @@ const (
 	teamsToolTimeout = 100 * time.Second
 	// teamsPostTimeout is above the member's time to answer and the send after it; the Agent ends
 	// both by itself.
-	teamsPostTimeout = 14 * time.Minute
+	teamsPostTimeout = 15 * time.Minute
 	teamsMaxAnswer   = 4 << 20
 
 	teamsInstructions = "Reads channels and threads of Microsoft Teams as the member who connected it. " +
@@ -56,14 +57,14 @@ func teamsServer() mcpserve.Server {
 	return mcpserve.Server{
 		Name:         "agent-fleet-teams",
 		Instructions: teamsInstructions,
-		Tools:        append(append(teamsTools(), teamsPostTools(false)...), teamsMentionsTool(), teamsNothingTool()),
+		Tools:        append(append(teamsTools(), teamsPostTools(teamsOffer{Files: true})...), teamsMentionsTool(), teamsNothingTool()),
 		Offered: func(ctx context.Context) []map[string]any {
 			tools, may := teamsTools(), teamsMay(ctx)
 			if may.Mentions {
 				tools = append(tools, teamsMentionsTool())
 			}
 			if may.Post {
-				tools = append(tools, teamsPostTools(may.Run)...)
+				tools = append(tools, teamsPostTools(may)...)
 			}
 			if may.Post && may.Run {
 				tools = append(tools, teamsNothingTool())
@@ -140,17 +141,17 @@ func teamsNothingTool() map[string]any {
 	return teamsTool(teamsx.ToolNothing, "State that this scheduled run has nothing to post. Call it once the task is done, if you decided not to post. A run that ends with neither a post nor this statement is reported to the member as failed.", false, map[string]any{})
 }
 
-// teamsPostTools are offered only while the tenant allows posting and the sign-in covers it. run:
+// teamsPostTools are offered only while the tenant allows posting and the sign-in covers it. may.Run:
 // for a scheduled run, whose posts nobody confirms.
-func teamsPostTools(run bool) []map[string]any {
+func teamsPostTools(may teamsOffer) []map[string]any {
 	post := "The member is shown the destination and the exact text and has 10 minutes to approve; the call waits for that."
 	reply := "The member is shown the thread and the exact text and has 10 minutes to approve; the call waits for that."
-	if run {
+	if may.Run {
 		post = "This scheduled run posts without a confirmation, only where and as often as the member permitted: the text is out as soon as you call this."
 		reply = post
 	}
-	text := teamsStr("The message, in Markdown: headings, bold, italic, strikethrough, lists, links, quotes, code and tables. Line breaks are kept, and web addresses become links. HTML is shown as text. No mentions, pictures or attachments.")
-	return []map[string]any{
+	text := teamsStr("The message, in Markdown: headings, bold, italic, strikethrough, lists, links, quotes, code and tables. Line breaks are kept, and web addresses become links. HTML is shown as text. No mentions or pictures.")
+	tools := []map[string]any{
 		teamsTool(teamsx.ToolPost, "Start a new thread in a channel, as the member. "+post, false,
 			map[string]any{
 				"team":    teamsStr("The team's id, from list_teams."),
@@ -167,6 +168,16 @@ func teamsPostTools(run bool) []map[string]any {
 				"text":    text,
 			}, "text"),
 	}
+	if may.Files {
+		for _, tool := range tools {
+			tool["inputSchema"].(map[string]any)["properties"].(map[string]any)["files"] = map[string]any{
+				"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 5,
+				"description": "Files of the workspace to attach, such as a PDF or Markdown report: paths, absolute or from the session's folder. 20 MB together. " +
+					"They are uploaded to the channel's files, where everyone in the channel can open them. Attach a file only if the member asked for it, and leave it unchanged until the call returns.",
+			}
+		}
+	}
+	return tools
 }
 
 // teamsOffer is what the Agent allows besides reading, now.
@@ -174,6 +185,7 @@ type teamsOffer struct {
 	Post     bool `json:"post"`
 	Run      bool `json:"run"`
 	Mentions bool `json:"mentions"`
+	Files    bool `json:"files"`
 }
 
 func teamsMay(ctx context.Context) teamsOffer {
@@ -197,15 +209,16 @@ var teamsPaths = map[string]string{
 
 func callTeams(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	var a struct {
-		Link    string `json:"link"`
-		Team    string `json:"team"`
-		Channel string `json:"channel"`
-		Message string `json:"message"`
-		After   string `json:"after"`
-		Since   string `json:"since"`
-		Limit   int    `json:"limit"`
-		Subject string `json:"subject"`
-		Text    string `json:"text"`
+		Link    string   `json:"link"`
+		Team    string   `json:"team"`
+		Channel string   `json:"channel"`
+		Message string   `json:"message"`
+		After   string   `json:"after"`
+		Since   string   `json:"since"`
+		Limit   int      `json:"limit"`
+		Subject string   `json:"subject"`
+		Text    string   `json:"text"`
+		Files   []string `json:"files"`
 	}
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &a); err != nil {
@@ -213,7 +226,11 @@ func callTeams(ctx context.Context, name string, args json.RawMessage) (string, 
 		}
 	}
 	if name == teamsx.ToolPost || name == teamsx.ToolReply {
-		body, err := json.Marshal(teamsPostArgs{Tool: name, Link: a.Link, Team: a.Team, Channel: a.Channel, Message: a.Message, Subject: a.Subject, Text: a.Text})
+		files, err := absolute(a.Files)
+		if err != nil {
+			return "", err
+		}
+		body, err := json.Marshal(teamsPostArgs{Tool: name, Link: a.Link, Team: a.Team, Channel: a.Channel, Message: a.Message, Subject: a.Subject, Text: a.Text, Files: files})
 		if err != nil {
 			return "", err
 		}
@@ -237,13 +254,30 @@ func callTeams(ctx context.Context, name string, args json.RawMessage) (string, 
 }
 
 type teamsPostArgs struct {
-	Tool    string `json:"tool"`
-	Link    string `json:"link,omitempty"`
-	Team    string `json:"team,omitempty"`
-	Channel string `json:"channel,omitempty"`
-	Message string `json:"message,omitempty"`
-	Subject string `json:"subject,omitempty"`
-	Text    string `json:"text"`
+	Tool    string   `json:"tool"`
+	Link    string   `json:"link,omitempty"`
+	Team    string   `json:"team,omitempty"`
+	Channel string   `json:"channel,omitempty"`
+	Message string   `json:"message,omitempty"`
+	Subject string   `json:"subject,omitempty"`
+	Text    string   `json:"text"`
+	Files   []string `json:"files,omitempty"`
+}
+
+// absolute resolves paths against this process's folder, which is the session's: the Agent has another.
+func absolute(paths []string) ([]string, error) {
+	var out []string
+	for _, p := range paths {
+		if strings.TrimSpace(p) == "" {
+			return nil, errors.New("files must hold paths of files")
+		}
+		full, err := filepath.Abs(p)
+		if err != nil {
+			return nil, fmt.Errorf("the session's folder is not known; give absolute paths: %w", err)
+		}
+		out = append(out, full)
+	}
+	return out, nil
 }
 
 func askTeams(ctx context.Context, method, path string, body []byte) (string, error) {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -129,7 +130,7 @@ func TestAnApprovedPostIsSentAsShown(t *testing.T) {
 	want := mcpreg.HeldPost{TeamID: testTeam, ChannelID: testChannel, Team: "Ops", Channel: "General", Shared: true,
 		Account: "Megan (megan@contoso.example)", Subject: "Nightly", Text: "All good <at>x</at>",
 		HTML: "<p>All good &lt;at&gt;x&lt;/at&gt;</p>"}
-	if p.cards[0] != want {
+	if !reflect.DeepEqual(p.cards[0], want) {
 		t.Errorf("card %+v", p.cards[0])
 	}
 	if w := p.post(aReply); w.Code != 200 {

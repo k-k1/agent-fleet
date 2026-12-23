@@ -48,7 +48,9 @@ When the tenant allows posting, ask for it in the same way.
 
 A card appears in the Console with the destination, the account and the exact message. "**Post**" sends that text once. "**Don't post**", closing the card, or 10 minutes without an answer sends nothing.
 
-- The message is posted under your name, with its formatting: headings, bold, lists, links, quotes, code and tables. The card shows it the way it will look. Mentions, pictures and attachments cannot be posted.
+- The message is posted under your name, with its formatting: headings, bold, lists, links, quotes, code and tables. The card shows it the way it will look. Mentions and pictures cannot be posted.
+- If a tenant administrator allowed it, a post can carry files from your workspace, such as a PDF or Markdown report ("Post the summary and attach report.pdf"). The card lists them; press a name to look at the file first. After "**Post**" they are put into the channel's files, where everyone in the channel can open them. Up to 5 files and 20 MB per post. Hidden files, and files changed after the card appeared, are refused.
+- When files were uploaded and the post then failed, the session tells you their names. Delete them in the channel's files if you do not want them there.
 - When the card says the channel is shared, people outside the team may read the message.
 - If the connection breaks while a message is sent, a notification says that it may or may not have arrived. Nothing is sent again by itself. Look in the channel first.
 

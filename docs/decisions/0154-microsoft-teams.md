@@ -179,7 +179,7 @@ commonly after 60 to 90 minutes, or until Graph refuses it.
 - **What is shown is what is sent.** The caller writes Markdown. The Agent makes HTML of it, with a fixed small set
   of tags: headings, emphasis, lists, links, quotes, code and tables. That HTML is what the card draws and what is
   sent; Teams joins the lines of a message sent as `text` (seen 2026-12-23). HTML in the text is escaped, so there
-  are no mentions, pictures or attachments. The card marks hidden and direction-changing characters, shows where a
+  are no mentions or pictures. Files go beside the text (decision 9). The card marks hidden and direction-changing characters, shows where a
   link leads, and shows the source of any tag it does not know. A link whose words are another web address is sent
   with its real address beside it, because a scheduled post has no card.
 
@@ -268,6 +268,31 @@ posted with the reason, or "nothing to post", which the agent states with a tool
 beside a successful one. A run that ends without a post and without that statement is a failure. Every post,
 failure and unknown outcome files a notification. A request that does not fit gets the reason and no card.
 
+### 9. A post can carry files, put into the channel's own folder
+
+Asked for by the owner on 2026-12-23, for reports a session writes (#6888). Teams attaches a file by reference, so
+the file has to be in SharePoint first.
+
+- **A setting of the tenant, off by default,** which works only with posting. It asks for `Files.ReadWrite.All`:
+  every file the member can open, with change and delete. With `Files.ReadWrite` alone Graph refused the channel's
+  folder and an upload into it (403, tried on a real tenant 2026-12-23).
+- **The tools only add.** The Agent finds the channel's folder, uploads and reads back what the attachment needs.
+  No tool reads, lists, replaces or deletes a file. A name that is taken gets a number.
+- **Which files.** What the Console's file view opens, by its own check, so not the Agent's state or the CLIs'
+  credentials, and no symlinks. Hidden files and folders are refused too, except `~/.af-work`, where sessions keep
+  drafts. At most 5 files and 20 MB per post.
+- **The card first.** It lists name and size and opens each file. The Agent keeps a digest from before the card, and
+  reads the files again after the approval: when one differs, nothing is uploaded and nothing is posted. A session
+  that changes a file while the member looks at it and changes it back is not noticed.
+- **The approval says how many files the card listed,** and the Agent refuses one with another number. A Console tab
+  left open since before this change would otherwise approve files it never showed.
+- **One try each.** An upload is not repeated, because a second one could leave a second file, and the agent is told
+  not to repeat the call. When the files are
+  there and the post is not, the answer names them; Agent Fleet does not delete them.
+- **Never without a card.** A scheduled run that posts by itself (decision 8) is refused files: nobody would have
+  looked at them.
+- The audit row of the answer has the number of files, not their names.
+
 ## Limits this accepts
 
 - **The card and the permission guard the tool, not the token.** Sessions run as the Agent's user and can read
@@ -277,6 +302,8 @@ failure and unknown outcome files a notification. A request that does not fit ge
   workspace (0119) and the confirmations of 0146 share this weakness. The normal path does not expose the token, so this takes a deliberate act,
   which includes an agent following planted instructions. A tenant that cannot accept it leaves posting off and
   makes sure in Entra that the app has no consent to send, also from earlier; reading then remains.
+- **With files allowed, the token reaches every file the member can open.** The limit above then covers reading,
+  changing and deleting them, and not only messages. The setting and the guide say so.
 - **A permission lets text out that nobody read first.** What an agent writes can be wrong, and what it read can
   steer it. An attacker writes part of an audit log, and anyone who can commit writes part of a review's input.
   They can try to have a finding left out, or a false one posted. A posted assessment is an addition to the
@@ -300,6 +327,9 @@ failure and unknown outcome files a notification. A request that does not fit ge
   administrator setup, and reaches far more than Teams.
 - **A hosted Teams MCP from a third party.** The organisation's messages would pass through another
   company.
+- **Files in the member's OneDrive, attached by a sharing link.** `Files.ReadWrite` would be enough, which covers the
+  member's own files only. The file would not be among the channel's files, who can open it would depend on the
+  link, and it would go when the member's account goes. Chats keep their files there, so it may come with them (#6889).
 - **A separately operated MCP server.** It adds a service to run and a second place that holds tokens.
 - **An Entra app owned by Agent Fleet.** One consent and one publisher identity for every customer's
   messages, as rejected for Google in ADR 0146.

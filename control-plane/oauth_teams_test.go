@@ -180,6 +180,15 @@ func TestTeamsOAuthStartURL(t *testing.T) {
 	if app, _, err := f.cfg.mgr.teamsApp(context.Background(), f.alice.mem.TenantID); err != nil || !app.Mentions || app.Post {
 		t.Errorf("app = %+v, %v", app, err)
 	}
+	// Files go with a post only, so without posting the permission is not asked for.
+	putTeamsApp(t, f, teamsTestClient, scopeGroupTeamsFiles)
+	if _, q := f.teamsStart(t, f.alice); strings.Contains(q.Get("scope"), "Files.") {
+		t.Errorf("scope with files but no posting = %q", q.Get("scope"))
+	}
+	putTeamsApp(t, f, teamsTestClient, scopeGroupTeamsPost+","+scopeGroupTeamsFiles)
+	if _, q := f.teamsStart(t, f.alice); !strings.HasSuffix(q.Get("scope"), "/Files.ReadWrite.All") {
+		t.Errorf("scope with files = %q", q.Get("scope"))
+	}
 }
 
 func TestTeamsOAuthCallback(t *testing.T) {

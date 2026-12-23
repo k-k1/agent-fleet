@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 )
@@ -84,6 +85,24 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	}
 	if got := names(); got != "post_message reply_to_thread" {
 		t.Errorf("offered %q", got)
+	}
+	schema := func() string {
+		b, _ := json.Marshal(teamsServer().Offered(context.Background())[len(teamsTools()):])
+		return string(b)
+	}
+	if strings.Contains(schema(), `"files"`) {
+		t.Error("files are offered where they are not allowed")
+	}
+	answer = `{"post":true,"files":true}`
+	if n := strings.Count(schema(), `"files"`); n != 2 {
+		t.Errorf("files are offered by %d tools", n)
+	}
+	t.Chdir(t.TempDir())
+	dir, _ := os.Getwd()
+	asked = nil
+	call("post_message", `{"team":"t","channel":"c","text":"x","files":["out/r.pdf","/a/b.md"]}`)
+	if got := strings.Join(asked, "|"); !strings.Contains(got, `"files":["`+dir+`/out/r.pdf","/a/b.md"]`) {
+		t.Errorf("asked %s", got)
 	}
 	answer = `{"post":true,"run":true}`
 	if got := names(); got != "post_message reply_to_thread nothing_to_post" {
