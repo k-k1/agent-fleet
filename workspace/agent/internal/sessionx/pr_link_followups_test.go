@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -230,7 +231,7 @@ func TestPRSecondCloseBetweenTwoReadsIsTold(t *testing.T) {
 	}
 }
 
-// Only GitHub's close time is the close, and a link that recorded none says nothing of an earlier
+// Bitbucket's close time is not the close, and a link that recorded none says nothing of an earlier
 // one: without both, a link that reads closed stays history.
 func TestPRClosedAnew(t *testing.T) {
 	link := func(state, closedAt string) session.WorkItemLink {
@@ -251,6 +252,8 @@ func TestPRClosedAnew(t *testing.T) {
 		{"no close recorded", "github", "closed", t2, link("closed", ""), false},
 		{"no facts", "github", "closed", t2, session.WorkItemLink{State: "closed"}, false},
 		{"bitbucket", "bitbucket", "closed", t2, link("closed", t1), false},
+		{"gitlab", "gitlab", "closed", t2, link("closed", t1), true},
+		{"gitea", "gitea", "merged", t2, link("closed", t1), true},
 	} {
 		if got := prClosedAnew(c.provider, &branchpr.PR{State: c.state, ClosedAt: c.closedAt}, c.link); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
@@ -258,15 +261,18 @@ func TestPRClosedAnew(t *testing.T) {
 	}
 }
 
-func TestPRLinkFactsRecordGitHubsCloseTimeAlone(t *testing.T) {
+func TestPRLinkFactsRecordOnlyARealCloseTime(t *testing.T) {
 	at := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
 	for _, c := range []struct{ state, url, want string }{
 		{"closed", "https://github.com/o/r/pull/1", "t1"},
 		{"merged", "https://github.com/o/r/pull/1", "t1"},
 		{"open", "https://github.com/o/r/pull/1", ""},
 		{"closed", "https://bitbucket.org/w/r/pull-requests/1", ""},
+		{"closed", "https://gl.example/w/r/-/merge_requests/1", "t1"},
+		{"merged", "https://gt.example/w/r/pulls/1", "t1"},
 	} {
-		f := prLinkFacts(&branchpr.PR{Number: 1, State: c.state, URL: c.url, ClosedAt: "t1", ObservedAt: at})
+		provider := map[string]string{"gl.example": "gitlab", "gt.example": "gitea"}[strings.Split(c.url, "/")[2]]
+		f := prLinkFacts(&branchpr.PR{Number: 1, State: c.state, URL: c.url, Provider: provider, Repo: "w/r", ClosedAt: "t1", ObservedAt: at})
 		if f == nil || f.ClosedAt != c.want {
 			t.Errorf("%s %s: facts %+v, want closedAt %q", c.state, c.url, f, c.want)
 		}

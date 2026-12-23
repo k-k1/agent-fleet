@@ -27,10 +27,11 @@ func fakeForgePR(provider string, merged *atomic.Bool) http.HandlerFunc {
 		switch provider {
 		case gitx.ForgeGitLab:
 			state := "opened"
+			at := "null"
 			if done {
-				state = "merged"
+				state, at = "merged", `"2026-12-01T09:00:00.500+09:00"`
 			}
-			mr := `{"id":70,"iid":7,"project_id":1,"source_project_id":1,"title":"T","state":"` + state + `","source_branch":"f",` +
+			mr := `{"merged_at":` + at + `,"id":70,"iid":7,"project_id":1,"source_project_id":1,"title":"T","state":"` + state + `","source_branch":"f",` +
 				`"sha":"c0ffee","detailed_merge_status":"mergeable","head_pipeline":{"id":11,"status":"success"}}`
 			switch r.URL.Path {
 			case "/sub/api/v4/projects/own/demo":
@@ -44,10 +45,11 @@ func fakeForgePR(provider string, merged *atomic.Bool) http.HandlerFunc {
 			}
 		case gitx.ForgeGitea:
 			state := "open"
+			at := "null"
 			if done {
-				state = "closed"
+				state, at = "closed", `"2026-12-01T09:00:00+09:00"`
 			}
-			pr := `{"id":70,"number":7,"title":"T","state":"` + state + `","merged":` + map[bool]string{true: "true", false: "false"}[done] +
+			pr := `{"merged_at":` + at + `,"id":70,"number":7,"title":"T","state":"` + state + `","merged":` + map[bool]string{true: "true", false: "false"}[done] +
 				`,"mergeable":true,"head":{"ref":"f","sha":"c0ffee","repo":{"full_name":"own/demo"}},"base":{"sha":"beef"}}`
 			switch r.URL.Path {
 			case "/sub/api/v1/repos/own/demo/pulls":
@@ -81,11 +83,12 @@ func connectForge(t *testing.T, host, kind, base, ca string) {
 }
 
 // An open, green, approved forge PR is recorded ready on its link from the branch lookup, and its
-// merge is read by number after the session has left the branch. Nobody is told about either.
+// merge is read by number after the session has left the branch. The member is told about each once,
+// the session about neither.
 func TestForgePRFactsReachTheLinkAndOutliveTheBranch(t *testing.T) {
-	for _, tc := range []struct{ provider, mark, page string }{
-		{gitx.ForgeGitLab, "!", "/sub/own/demo/-/merge_requests/7"},
-		{gitx.ForgeGitea, "#", "/sub/own/demo/pulls/7"},
+	for _, tc := range []struct{ provider, mark, page, mergedAt string }{
+		{gitx.ForgeGitLab, "!", "/sub/own/demo/-/merge_requests/7", "2026-12-01T00:00:00.5Z"},
+		{gitx.ForgeGitea, "#", "/sub/own/demo/pulls/7", "2026-12-01T00:00:00Z"},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			f := newFeedbackFixture(t)
@@ -121,7 +124,7 @@ func TestForgePRFactsReachTheLinkAndOutliveTheBranch(t *testing.T) {
 			})
 
 			// The second poll sees the link held, which is when a PR's notices start.
-			for range 2 {
+			for range 3 {
 				recordBranchPRs(rows, time.Now())
 				got, _ := session.ReadMeta("s1")
 				rows[0].Links = session.LinksOf(got)
@@ -146,16 +149,33 @@ func TestForgePRFactsReachTheLinkAndOutliveTheBranch(t *testing.T) {
 				got, _ := session.ReadMeta("s1")
 				return len(got.Links) == 1 && got.Links[0].State == "merged"
 			})
-			f.e.Tick(context.Background())
+			// Back on the branch, the list reads the merge its link already records.
+			waitForForge(t, "the merge on the row", func() bool {
+				annotateLinks(rows, dirBranch, time.Now())
+				return rows[0].PR != nil && rows[0].PR.State == "merged"
+			})
 			got, _ := session.ReadMeta("s1")
+			rows[0].Links = session.LinksOf(got)
+			recordBranchPRs(rows, time.Now())
+			f.e.Tick(context.Background())
 			if facts := got.Links[0].Facts; facts == nil || facts.Ready {
 				t.Fatalf("facts after the merge = %+v, want no longer ready", facts)
 			}
 			if !session.PRsAllMerged(got) {
 				t.Errorf("PRsAllMerged = false for a merged forge PR")
 			}
-			if len(*notices) != 0 || len(f.sent) != 0 || len(f.member) != 0 {
-				t.Fatalf("a forge PR was told: notices=%v sent=%v member=%v", *notices, f.sent, f.member)
+			subject := tc.provider + ":" + host + "/own/demo#7:" + watch.ForgeBaseID(srv.URL+"/sub")
+			if len(*notices) != 2 || (*notices)[0].once != "pr-ready|"+subject+"|c0ffee" ||
+				(*notices)[1].once != "pr-merged|"+subject+"|"+tc.mergedAt {
+				t.Fatalf("notices = %+v, want ready for the head and merged at %s, once each", *notices, tc.mergedAt)
+			}
+			for _, n := range *notices {
+				if p := n.ev.Payload; p["provider"] != tc.provider || p["key"] != key || p["number"] != 7 || p["url"] != srv.URL+tc.page {
+					t.Errorf("payload = %v, want %s number 7 at %s", p, key, tc.page)
+				}
+			}
+			if len(f.sent) != 0 || len(f.member) != 0 {
+				t.Fatalf("a forge PR's feedback was told: sent=%v member=%v", f.sent, f.member)
 			}
 		})
 	}

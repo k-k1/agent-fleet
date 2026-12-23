@@ -24,8 +24,8 @@ type PRCursor struct {
 	// Closed is the state of the close in progress ("merged", "closed", "" while open) and
 	// ClosedAt the close time first seen for it: the version of pr.merged / pr.closed. Bitbucket
 	// has no close time and reports its last update instead, which a comment on a merged PR
-	// moves; pinned here, one close is one event. GitHub's close time is a real one, so a later
-	// one on the same state is a re-close the cursor never saw open (closedAgain).
+	// moves; pinned here, one close is one event. The other providers' close time is a real one, so a
+	// later one on the same state is a re-close the cursor never saw open (ClosedAgain).
 	// ChecksPending is whether the last observation of the open PR saw checks still running: a
 	// CI notice is on its way then, which is what keeps an idle owner waiting (Engine.holdsOwner).
 	// Head is the head commit that observation was about and ChecksAt when it last saw the
@@ -42,13 +42,17 @@ type PRCursor struct {
 	ClosedAt string `json:"closed_at,omitempty"`
 }
 
-// closedAgain reports whether closedAt is a later close than the one a cursor pinned while the PR
-// stayed in the same closed state: a PR reopened and closed again between two observations. Only
-// GitHub's close time is the close; Bitbucket's stands for its last update, which a comment on a
-// closed PR moves, and that must stay one event. A read with no close time, or one older than what
+// RealCloseTime reports whether the close time source gives a closed PR is the close itself.
+// Bitbucket's stands for the PR's last update, which a comment on a closed PR moves. GitHub's,
+// GitLab's and Gitea's do not move with a comment (Gitea measured on 28.4).
+func RealCloseTime(source string) bool { return source != "bitbucket" }
+
+// ClosedAgain reports whether closedAt is a later close than pinned, the one known for a PR that
+// still reads closed: a PR reopened and closed again between two observations. A source without a
+// real close time never says so (RealCloseTime). A read with no close time, or one older than what
 // is pinned, changes nothing.
-func closedAgain(source, pinned, closedAt string) bool {
-	if source != "github" {
+func ClosedAgain(source, pinned, closedAt string) bool {
+	if !RealCloseTime(source) {
 		return false
 	}
 	was, err := time.Parse(time.RFC3339, pinned)
@@ -111,7 +115,7 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 	cur.Threads = threads
 	switch pr.State {
 	case "merged", "closed":
-		if cur.Closed != pr.State || closedAgain(sourceOf(subject), cur.ClosedAt, pr.ClosedAt) {
+		if cur.Closed != pr.State || ClosedAgain(sourceOf(subject), cur.ClosedAt, pr.ClosedAt) {
 			cur.Closed, cur.ClosedAt = pr.State, pr.ClosedAt
 		}
 	default:

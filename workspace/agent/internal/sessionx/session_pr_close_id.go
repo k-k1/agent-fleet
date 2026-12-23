@@ -19,11 +19,13 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
-// The identity of a Bitbucket merge or close, shared by everything that tells one: the watch
-// engine, the list poll while the engine's state cannot be read (tellClosesNow) and the PR
-// feedback tick. Bitbucket names no close time; the PR's last update stands in for it, and a
-// comment moves that. Each teller pins the first one it sees on a cursor or a link of its own, so
-// without a shared record two of them would put one close under two once keys.
+// The identity of a merge or close on a provider whose reads of one close can name different times,
+// shared by everything that tells one: the watch engine, the list poll while the engine's state
+// cannot be read (tellClosesNow) and the PR feedback tick. Bitbucket names no close time; the PR's
+// last update stands in for it, and a comment moves that. GitLab writes the state before the time,
+// so a read in between has the close without its time (or with the previous close's). Each teller
+// pins the first one it sees on a cursor or a link of its own, so without a shared record two of
+// them would put one close under two once keys. GitHub needs none. Gitea is recorded with GitLab.
 //
 // A record follows its PR from the first read that shows it open. A closed PR with no record was
 // closed before that, and may have been told under a version nobody can know now (by an Agent from
@@ -34,10 +36,11 @@ import (
 // and from the watch state, because it must hold when the last link is gone and while the watch
 // state cannot be read.
 
-// prCloseID is the record of one Bitbucket PR.
+// prCloseID is the record of one PR.
 type prCloseID struct {
 	State string `json:"state"` // branchpr.PR.State: "open", "merged" or "closed"
-	// Version is the once key's version of a close: the PR's last update as first read.
+	// Version is the once key's version of a close: the close time (Bitbucket: the PR's last
+	// update) as first read, "" when that read had none.
 	Version string `json:"version,omitempty"`
 }
 
@@ -75,9 +78,18 @@ func prCloseIDKey(subject watch.SubjectID) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// prSubjectSource is the provider a PR's subject names.
+func prSubjectSource(subject watch.SubjectID) string {
+	source, _, _ := strings.Cut(string(subject), ":")
+	return source
+}
+
+// recordsPRClose reports whether the closes of subject's provider are recorded.
+func recordsPRClose(subject watch.SubjectID) bool { return prSubjectSource(subject) != "github" }
+
 // hasPRCloseID reports whether pr is a closed PR whose close needs a record to be named by.
 func hasPRCloseID(subject watch.SubjectID, pr *branchpr.PR) bool {
-	return pr != nil && strings.HasPrefix(string(subject), "bitbucket:") && (pr.State == "merged" || pr.State == "closed")
+	return pr != nil && recordsPRClose(subject) && (pr.State == "merged" || pr.State == "closed")
 }
 
 // prReadAt is when pr was read; a PR built outside the cache carries no time and counts as read now.
@@ -139,7 +151,7 @@ func latePRRead(known prCloseKnown, pr *branchpr.PR) bool {
 // it. A closed read only moves a record in settlePRClose.
 func notePRRead(subject watch.SubjectID, pr *branchpr.PR) (late bool) {
 	closed := hasPRCloseID(subject, pr)
-	if !closed && (!strings.HasPrefix(string(subject), "bitbucket:") || pr == nil || pr.State != "open") {
+	if !closed && (!recordsPRClose(subject) || pr == nil || pr.State != "open") {
 		return false
 	}
 	prCloses.mu.Lock()
@@ -167,10 +179,11 @@ func notePRRead(subject watch.SubjectID, pr *branchpr.PR) (late bool) {
 }
 
 // settlePRClose is the version the close of pr goes under: the one on its record, else the one pr
-// carries, which goes on the record if the PR has one. That is written before anything is told
-// under it, so a crash between the two leaves the next teller the same once key. errPRReadLate
-// means there is nothing to tell; on any other error the version could not be read or kept, and
-// telling now could tell the close twice.
+// carries, which goes on the record if the PR has one. A later close time than the record's, where
+// it is a real one, is a second close nobody saw open in between (watch.ClosedAgain). That is
+// written before anything is told under it, so a crash between the two leaves the next teller the
+// same once key. errPRReadLate means there is nothing to tell; on any other error the version could
+// not be read or kept, and telling now could tell the close twice.
 func settlePRClose(subject watch.SubjectID, pr *branchpr.PR) (string, error) {
 	if !hasPRCloseID(subject, pr) {
 		return pr.ClosedAt, nil
@@ -186,7 +199,7 @@ func settlePRClose(subject watch.SubjectID, pr *branchpr.PR) (string, error) {
 		return "", errPRReadLate
 	case !ok || known.unshared:
 		return pr.ClosedAt, nil
-	case known.State == pr.State:
+	case known.State == pr.State && !watch.ClosedAgain(prSubjectSource(subject), known.Version, pr.ClosedAt):
 		return known.Version, nil
 	}
 	id := prCloseID{State: pr.State, Version: pr.ClosedAt}
@@ -199,7 +212,7 @@ func settlePRClose(subject watch.SubjectID, pr *branchpr.PR) (string, error) {
 
 // prReadIsLate is notePRRead's answer for a read already taken in, after other reads were too.
 func prReadIsLate(subject watch.SubjectID, pr *branchpr.PR) bool {
-	if !strings.HasPrefix(string(subject), "bitbucket:") || pr == nil {
+	if !recordsPRClose(subject) || pr == nil {
 		return false
 	}
 	prCloses.mu.Lock()
@@ -209,7 +222,7 @@ func prReadIsLate(subject watch.SubjectID, pr *branchpr.PR) bool {
 }
 
 // canTellPRCloseNow reports whether the list poll can tell the close of pr while the watch state
-// cannot be read. A Bitbucket close takes a record: without one it may have been told already,
+// cannot be read. Except on GitHub it takes a record: without one it may have been told already,
 // under a version only the watch state knows. A late read tells nothing, and must not stand in the
 // way of another row's newer one.
 func canTellPRCloseNow(subject watch.SubjectID, pr *branchpr.PR) bool {
@@ -254,6 +267,7 @@ func prunePRCloseIDsLocked(now time.Time) {
 // tellPRClose is sendPRNotice for a teller other than the engine, whose events already carry the
 // version of the close (observePRRead).
 func tellPRClose(s *session.Session, kind, provider, key string, pr *branchpr.PR) bool {
-	version, err := settlePRClose(prSubject(provider, key), pr)
-	return err == nil && sendPRNotice(s, kind, provider, key, version, pr)
+	subject := prSubject(provider, key, pr)
+	version, err := settlePRClose(subject, pr)
+	return err == nil && sendPRNotice(s, kind, subject, provider, key, version, pr)
 }

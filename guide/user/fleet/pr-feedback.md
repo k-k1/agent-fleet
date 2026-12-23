@@ -17,11 +17,12 @@ In **⚙ Settings → Sessions**, turn on **Tell sessions about their PR's feedb
 
 While the workspace is running, Agent Fleet uses the member's GitHub or Bitbucket connection to check up to five linked pull requests per session per minute, in rotation. It records each link as open, merged, or closed. With automatic feedback off, these updates do not send input to the session.
 
-Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers are recorded the same way, so the [work-item board](overview.md#see-work-items-by-lane) can place them. The notifications below and PR feedback are for GitHub and Bitbucket only.
+Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers are recorded the same way, so the [work-item board](overview.md#see-work-items-by-lane) can place them. The notifications below cover them too. PR feedback is for GitHub and Bitbucket only.
 
 - When a pull request recorded as open or draft is merged or closed, the notification appears under **Pull requests** in the notification center. This also applies to the pull request for a session's branch.
-- On GitHub, a pull request that merges or closes after its link was created and before its first check also generates a notification if the change occurred less than 24 hours before the check. For a session that was recreated, forked or moved from one launched from the pull request, the link counts as created when that original launch was.
-- On GitHub, a pull request reopened and then closed or merged again between two checks generates another notification. Bitbucket reports no close time, so there a pull request is told again only when a check sees it open in between.
+- Except on Bitbucket, a pull request that merges or closes after its link was created and before its first check also generates a notification if the change occurred less than 24 hours before the check. For a session that was recreated, forked or moved from one launched from the pull request, the link counts as created when that original launch was.
+- Except on Bitbucket, a pull request reopened and then closed or merged again between two checks generates another notification. Bitbucket reports no close time, so there a pull request is told again only when a check sees it open in between.
+- A pull request on a session's branch that becomes ready to merge is also told, once per head commit: its checks passed, it has no conflict, and it has the approval it needs. On Bitbucket and Gitea / Forgejo that takes at least one approval.
 - A merge or close is one notification. It names a session that holds the pull request, chosen by the order under [Session routing](#session-routing), so one that is not archived where there is one.
 
 ## Notification events

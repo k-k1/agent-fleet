@@ -296,8 +296,8 @@ func TestABuiltinsSubjectIsTheOneASessionsWatchGets(t *testing.T) {
 		} else {
 			repo, n, ok = watch.ParseBitbucketRef(c.ref, "")
 		}
-		if want := watch.SubjectID(fmt.Sprintf("%s:%s#%d", c.provider, repo, n)); !ok || prSubject(c.provider, c.key) != want {
-			t.Errorf("prSubject(%s, %s) = %s, a watch gets %s", c.provider, c.key, prSubject(c.provider, c.key), want)
+		if want := watch.SubjectID(fmt.Sprintf("%s:%s#%d", c.provider, repo, n)); !ok || prSubject(c.provider, c.key, nil) != want {
+			t.Errorf("prSubject(%s, %s) = %s, a watch gets %s", c.provider, c.key, prSubject(c.provider, c.key, nil), want)
 		}
 	}
 }

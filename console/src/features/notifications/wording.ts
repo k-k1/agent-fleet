@@ -66,8 +66,15 @@ export const NOTIFICATION_KIND_LABELS: Record<string, MsgKey> = {
   "memo-delivery-unconfirmed": "noti.kind_memo_delivery_unconfirmed",
 };
 
-/** Translated row heading; only an unknown kind (new CP with an old Console) falls back to the raw identifier. */
-export function notificationKindLabel(kind: string): string {
+/**
+ * Translated row heading; only an unknown kind (new CP with an old Console) falls back to the raw identifier.
+ * payload words a GitLab request as a merge request, as notificationWording does.
+ */
+export function notificationKindLabel(kind: string, payload: Record<string, unknown> = {}): string {
+  if (isMergeRequest(payload)) {
+    if (kind === "pr-merged") return t("noti.kind_mr_merged");
+    if (kind === "pr-closed") return t("noti.kind_mr_closed");
+  }
   const key = NOTIFICATION_KIND_LABELS[kind];
   return key ? t(key) : kind;
 }
@@ -129,6 +136,9 @@ function prWordingOf(kind: string, payload: Record<string, unknown>): "ready" | 
   }
   return "closed";
 }
+
+// isMergeRequest is whether a PR payload is GitLab's: its page and its number (!7) say merge request.
+const isMergeRequest = (payload: Record<string, unknown>) => payload.provider === "gitlab";
 
 // prKeyOf is the PR as the Agent keys it ("owner/repo#7"), "" when the payload has none.
 function prKeyOf(payload: Record<string, unknown>): string {
@@ -441,6 +451,13 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
     // conflict (#3129). The spoken form names the session, not the PR key, which reads badly aloud.
     const which = prWordingOf(n.kind, n.payload);
     const pr = prKeyOf(n.payload);
+    if (isMergeRequest(n.payload) && (which === "ready" || which === "merged" || which === "closed")) {
+      return {
+        title: t(`notif.mr_${which}.title`),
+        body: pr ? `${name} — ${pr}` : name,
+        speech: t(`notif.mr_${which}.speech`, { name }),
+      };
+    }
     return {
       title: t(`notif.pr_${which}.title`),
       body: pr ? `${name} — ${pr}` : name,

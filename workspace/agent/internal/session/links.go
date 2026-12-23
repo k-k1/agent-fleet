@@ -96,7 +96,7 @@ type PRFacts struct {
 	// Ready is the Agent's own branchpr.PR.Ready() verdict. A reader must not rebuild it from the
 	// other facts: that would be a second definition of "ready to merge".
 	Ready bool `json:"ready,omitempty"`
-	// ClosedAt is when a merged or closed GitHub PR was closed, "" otherwise. A later one on a link
+	// ClosedAt is when a merged or closed PR was closed, "" otherwise. A later one on a link
 	// still recorded closed is a second close: the PR was reopened and closed or merged between two
 	// reads. Bitbucket has no close time, so it is never set there.
 	ClosedAt string `json:"closedAt,omitempty"`
