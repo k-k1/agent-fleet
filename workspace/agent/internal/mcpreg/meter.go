@@ -279,9 +279,14 @@ type meterStore struct {
 	needRecover bool
 	// stateDirty: state.json could not be written; it is written again with the next record.
 	stateDirty bool
-	// logUnsynced: dates whose detail log failed to sync at a stop; this run never claims them whole.
-	logUnsynced map[string]bool
-	touched     map[string]bool // dates this run wrote its entry into
+	// logUnclaimed are the dates whose detail log this run never claims whole: it failed to sync at a
+	// stop, or an append found rows this run had written gone (the file replaced or cut).
+	logUnclaimed map[string]bool
+	// parentsSynced: the entries on the way to dir are synced, from its parent up to parentsTop
+	// (makeDirLocked). Until then no write of the counter is durable.
+	parentsSynced bool
+	parentsTop    string
+	touched       map[string]bool // dates this run wrote its entry into
 	// resend are dates the CP's hand-back changed (applyCollected): the next report moves its cursor
 	// back to the oldest, which the CP may already be past. A report whose range covers one clears
 	// it: the CP's cursor is then at or before it until it stores the date again.
@@ -391,13 +396,13 @@ func startMeter() *meterStore {
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
 		touched: map[string]bool{}, entered: map[string]bool{}, resend: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
 		logDir: meterLogDir(), logDays: map[string]*meterLogDay{}, logTakeBack: map[string]logTakeBack{}, pending: map[pendingKey]*pendingRows{},
-		leftOut: map[pendingKey]*pendingRows{}, logCommitted: map[string]logCommit{}, logUnsynced: map[string]bool{},
-	}
-	if err := os.MkdirAll(m.dir, 0o700); err != nil {
-		log.Printf("mcp meter: %v", err)
+		leftOut: map[pendingKey]*pendingRows{}, logCommitted: map[string]logCommit{}, logUnclaimed: map[string]bool{},
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.makeDirLocked(); err != nil {
+		log.Printf("mcp meter: %v", err)
+	}
 	// Unread (nil), no limit is adopted yet; each admission tries again (limitLocked).
 	if m.adopted = currentLimits(); m.adopted != nil {
 		m.limits = m.adopted.limits
@@ -696,7 +701,7 @@ func (m *meterStore) writeStateLocked() {
 	if err == nil {
 		// Synced: an open date taken back by a host reset could reopen a closed date, and a date
 		// missing from the list loses the mark that its record was lost.
-		if err = writeFileDurable(m.statePath(), b, 0o600); dirSyncUnsupported(err) {
+		if err = m.writeDurableLocked(m.statePath(), b); dirSyncUnsupported(err) {
 			err = nil
 		}
 	}
@@ -1021,11 +1026,11 @@ func (m *meterStore) saveLocked(d *meterDay, mode saveMode) bool {
 			case saveAtomic:
 				err = writeFileAtomic(m.path(d.Date), b, 0o600)
 			case saveEntry:
-				if err = writeFileDurable(m.path(d.Date), b, 0o600); dirSyncUnsupported(err) {
+				if err = m.writeDurableLocked(m.path(d.Date), b); dirSyncUnsupported(err) {
 					err = nil
 				}
 			default:
-				err = writeFileDurable(m.path(d.Date), b, 0o600)
+				err = m.writeDurableLocked(m.path(d.Date), b)
 			}
 		}
 	}
@@ -1058,10 +1063,44 @@ func (m *meterStore) ensureDirLocked() error {
 	if _, err := os.Stat(m.dir); !errors.Is(err, os.ErrNotExist) {
 		return nil // a directory that exists, or cannot be looked at: the write reports it
 	}
-	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+	if err := m.makeDirLocked(); err != nil {
 		return err
 	}
 	m.stateDirty = true
+	return nil
+}
+
+// makeDirLocked makes the counter's directory when it is missing. Its entries count as unsynced
+// again, up to the first directory that already existed and never less far than the Agent's data
+// directory: a run that could not sync them, or another writer of usage/, leaves them so.
+func (m *meterStore) makeDirLocked() error {
+	top := paths.AgentDataDir()
+	for p := m.dir; p != filepath.Dir(p); p = filepath.Dir(p) {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			if len(p) < len(top) {
+				top = p
+			}
+			break
+		}
+	}
+	m.parentsSynced = false
+	if m.parentsTop == "" || len(top) < len(m.parentsTop) {
+		m.parentsTop = top
+	}
+	return os.MkdirAll(m.dir, 0o700)
+}
+
+// writeDurableLocked is writeFileDurable of a file of the counter, the entries leading to its
+// directory included. A parent that cannot be synced reads as the directory that cannot
+// (dirSyncError).
+func (m *meterStore) writeDurableLocked(path string, b []byte) error {
+	if err := writeFileDurable(path, b, 0o600); err != nil || m.parentsSynced {
+		return err
+	}
+	if err := syncParents(m.dir, m.parentsTop); err != nil {
+		return dirSyncError{err}
+	}
+	m.parentsSynced = true
 	return nil
 }
 
@@ -1373,11 +1412,11 @@ func (m *meterStore) stop() {
 			// separate files, and a host reset may keep one without the other. A sync that failed
 			// once is not taken back by a later one: the kernel reports a lost write-back once, and
 			// a later sync of the same file can succeed without the rows.
-			if m.logUnsynced[date] {
+			if m.logUnclaimed[date] {
 				logged = false
 			} else if err := m.syncLogDay(date); err != nil {
 				log.Printf("mcp meter: the detail log for %s could not be synced (%v); it is not claimed whole", date, err)
-				m.logUnsynced[date] = true
+				m.logUnclaimed[date] = true
 				logged = false
 			}
 		}

@@ -381,7 +381,7 @@ func (m *meterStore) openLogDir() (int, error) {
 	return fd, err
 }
 
-// syncLogDay syncs date's detail log and the directory entry that names it. A log or a file that
+// syncLogDay syncs date's detail log and the directory entries that lead to it. A log or a file that
 // does not exist has nothing to sync, unless this run appended rows to it; a file that is not the
 // one this run left, or is shorter, fails too. It takes no lock of the log: a row being appended is
 // still owed (rowsOwed) until its append is over, and stop syncs only a date that owes none.
@@ -411,7 +411,7 @@ func (m *meterStore) syncLogDay(date string) error {
 	}
 	f := os.NewFile(uintptr(fd), filepath.Join(m.logDir, date+".jsonl"))
 	var st unix.Stat_t
-	if err = unix.Fstat(fd, &st); err == nil && wrote && (uint64(st.Dev) != c.dev || st.Ino != c.ino || st.Size < c.size) {
+	if err = unix.Fstat(fd, &st); err == nil && wrote && c.rowsGone(&st) {
 		err = errors.New("the log is not the file this run wrote")
 	}
 	if err == nil {
@@ -423,7 +423,10 @@ func (m *meterStore) syncLogDay(date string) error {
 	if err != nil {
 		return err
 	}
-	return meterDirSync(m.logDir)
+	if err := meterDirSync(m.logDir); err != nil {
+		return err
+	}
+	return syncParents(m.logDir, paths.AgentDataDir())
 }
 
 // pruneLogLocked deletes the detail log of dates past the retention window, once each time the
@@ -491,6 +494,13 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 			_ = f.Close()
 		}
 	}()
+	if c, ok := m.logCommitOf(row.Date); ok && c.rowsGone(st) {
+		// Reading the file again moves the committed state past the loss, so the stop could no
+		// longer tell: remember it now, before this row is marked done.
+		m.mu.Lock()
+		m.logUnclaimed[row.Date] = true
+		m.mu.Unlock()
+	}
 	if !m.retakeLogLocked(row.Date, f, st) {
 		return false
 	}
@@ -623,6 +633,12 @@ type logCommit struct {
 	dev, ino   uint64
 	size       int64
 	cut        bool
+}
+
+// rowsGone reports whether the file as opened, st, no longer holds what c vouched for: it is another
+// file, or a shorter one.
+func (c logCommit) rowsGone(st *unix.Stat_t) bool {
+	return c.size > 0 && (uint64(st.Dev) != c.dev || st.Ino != c.ino || st.Size < c.size)
 }
 
 // commitLog publishes the state of date's file, ld, as an append moves on; reloaded says the

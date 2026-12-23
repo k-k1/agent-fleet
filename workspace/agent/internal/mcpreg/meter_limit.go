@@ -365,6 +365,20 @@ func dirSyncUnsupported(err error) bool {
 	return errors.As(err, &d) && (errors.Is(d.err, syscall.EINVAL) || errors.Is(d.err, syscall.ENOTSUP))
 }
 
+// syncParents syncs the directories that hold the entries on the way to dir: its parent, then each
+// one above it up to top. Syncing a file and its directory does not keep a directory just made: on
+// some file systems a host reset loses it, contents included, until its parent is synced.
+func syncParents(dir, top string) error {
+	for p := filepath.Dir(dir); ; p = filepath.Dir(p) {
+		if err := meterDirSync(p); err != nil {
+			return err
+		}
+		if p == top || p == filepath.Dir(p) {
+			return nil
+		}
+	}
+}
+
 // writeFileDurable is writeFileAtomic with the content synced before the rename and the directory
 // after it, so a host reset cannot take back a write it reported.
 func writeFileDurable(path string, b []byte, mode os.FileMode) error {

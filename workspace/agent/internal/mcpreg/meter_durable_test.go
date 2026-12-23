@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
 // syncedNames records the files meterFileSync is asked to sync, and lets fail refuse some.
@@ -242,7 +244,8 @@ func TestMeterLogMissingFileIsNotClaimed(t *testing.T) {
 	}
 }
 
-// A log replaced or cut since this run wrote its rows is not claimed whole.
+// A log replaced or cut since this run wrote its rows is not claimed whole, also when a later row
+// was appended to what was left: that append moves the committed state past the loss.
 func TestMeterLogReplacedOrCutIsNotClaimed(t *testing.T) {
 	for name, spoil := range map[string]func(path string) error{
 		// Another file of the same length: only its identity tells it apart.
@@ -256,19 +259,144 @@ func TestMeterLogReplacedOrCutIsNotClaimed(t *testing.T) {
 			}
 			return os.Rename(path+".new", path)
 		},
-		"cut": func(path string) error { return os.Truncate(path, 0) },
+		"cut":     func(path string) error { return os.Truncate(path, 0) },
+		"removed": os.Remove,
 	} {
-		t.Run(name, func(t *testing.T) {
-			date := completeDate(t)
-			m := startMeter()
-			countWithRow(t, m, date)
-			if err := spoil(filepath.Join(meterLogDir(), date+".jsonl")); err != nil {
-				t.Fatal(err)
+		for _, appended := range []bool{false, true} {
+			sub := name
+			if appended {
+				sub += ", then appended"
 			}
-			m.close()
-			if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
-				t.Fatalf("claimed whole: %+v", r)
-			}
-		})
+			t.Run(sub, func(t *testing.T) {
+				date := completeDate(t)
+				m := startMeter()
+				countWithRow(t, m, date)
+				if err := spoil(filepath.Join(meterLogDir(), date+".jsonl")); err != nil {
+					t.Fatal(err)
+				}
+				if appended {
+					countWithRow(t, m, date)
+				}
+				m.close()
+				if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
+					t.Fatalf("claimed whole: %+v", r)
+				}
+			})
+		}
+	}
+}
+
+// syncedDirs records the directories meterDirSync is asked to sync since the last take, and lets
+// fail refuse some.
+func syncedDirs(t *testing.T, fail func(dir string) bool) (take func() map[string]bool) {
+	t.Helper()
+	old := meterDirSync
+	t.Cleanup(func() { meterDirSync = old })
+	var mu sync.Mutex
+	dirs := map[string]bool{}
+	meterDirSync = func(dir string) error {
+		mu.Lock()
+		dirs[dir] = true
+		mu.Unlock()
+		if fail != nil && fail(dir) {
+			return errors.New("I/O error")
+		}
+		return old(dir)
+	}
+	return func() map[string]bool {
+		mu.Lock()
+		defer mu.Unlock()
+		got := dirs
+		dirs = map[string]bool{}
+		return got
+	}
+}
+
+// The first creation syncs every directory up to the one that already existed, so a host reset
+// cannot drop the new ones; a later run syncs up to the data directory.
+func TestMeterFirstCreationSyncsTheParents(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	home := paths.HomeDir()
+	take := syncedDirs(t, nil)
+	startMeter().close()
+	got := take()
+	for p := meterDir(); ; p = filepath.Dir(p) {
+		if !got[p] {
+			t.Errorf("%s was not synced: %v", p, got)
+		}
+		if p == home {
+			break
+		}
+	}
+	if got[filepath.Dir(home)] {
+		t.Errorf("synced past the directory that existed: %v", got)
+	}
+
+	startMeter().close()
+	got = take()
+	data := paths.AgentDataDir()
+	if !got[filepath.Dir(meterDir())] || !got[data] || got[filepath.Dir(data)] {
+		t.Errorf("a later run: %v", got)
+	}
+}
+
+// Until the parents are synced no call goes through, for an unlimited definition either: the run
+// entry it waits for could be lost with its directory.
+func TestMeterCallsWaitForTheParentSync(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	var broken atomic.Bool
+	broken.Store(true)
+	syncedDirs(t, func(dir string) bool { return broken.Load() && dir == filepath.Dir(meterDir()) })
+	m := startMeter()
+	defer m.close()
+	if a := m.reserveWriting("d1", OriginUser); a.verdict != meterNoEntry {
+		t.Fatalf("an entry in a directory that could be lost let a call through: %v", a.verdict)
+	}
+	broken.Store(false)
+	if a := m.reserveWriting("d1", OriginUser); a.verdict != meterAdmitted {
+		t.Fatalf("synced: %v", a.verdict)
+	}
+}
+
+// A directory made again mid-run is linked again before a limited reservation counts as written.
+func TestMeterDirectoryMadeAgainSyncsItsParents(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 5))
+	var broken atomic.Bool
+	take := syncedDirs(t, func(dir string) bool { return broken.Load() && dir == filepath.Dir(meterDir()) })
+	m := cleanStart(t, clock)
+	defer m.close()
+	if a := admit(m, "g"); a.verdict != meterAdmitted {
+		t.Fatalf("precondition: %v", a.verdict)
+	}
+	if err := os.RemoveAll(meterDir()); err != nil {
+		t.Fatal(err)
+	}
+	take()
+	broken.Store(true)
+	if a := admit(m, "g"); a.verdict == meterAdmitted {
+		t.Fatal("a limited reservation in a directory not linked again was admitted")
+	}
+	if !take()[filepath.Dir(meterDir())] {
+		t.Fatal("the parent of the directory made again was not synced")
+	}
+	broken.Store(false)
+	if a := admit(m, "g"); a.verdict != meterAdmitted {
+		t.Fatalf("synced: %v", a.verdict)
+	}
+}
+
+// A run end claims the detail log whole only once the entries leading to its directory are synced.
+func TestMeterStopClaimsTheLogOnlyOnceItsDirectoryIsLinked(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	countWithRow(t, m, date)
+	take := syncedDirs(t, func(dir string) bool { return dir == filepath.Dir(meterLogDir()) })
+	m.close()
+	if got := take(); !got[filepath.Dir(meterLogDir())] {
+		t.Fatalf("the log directory's parent was not synced: %v", got)
+	}
+	if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
+		t.Fatalf("a log whose directory could be lost was claimed whole: %+v", r)
 	}
 }
