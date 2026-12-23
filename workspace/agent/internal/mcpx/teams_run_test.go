@@ -51,7 +51,7 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 		return resp.Result.Content[0].Text
 	}
 
-	for _, tool := range append(teamsTools(), teamsMentionsTool()) {
+	for _, tool := range append(append(teamsTools(), teamsMentionsTool()), teamsChatTools()...) {
 		if teamsPaths[tool["name"].(string)] == "" {
 			t.Errorf("%v has no route", tool["name"])
 		}
@@ -112,6 +112,17 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	if got := names(); got != "search_mentions" {
 		t.Errorf("with the search alone %q", got)
 	}
+	answer = `{"chats":true,"self":true}`
+	if got := names(); got != "list_chats read_chat send_to_self" {
+		t.Errorf("with chats %q", got)
+	}
+	asked = nil
+	call("list_chats", `{"name":"Al"}`)
+	call("read_chat", `{"chat":"self","before":"b"}`)
+	call("send_to_self", `{"text":"hi","link":"x"}`)
+	if got := strings.Join(asked, "|"); got != `GET /connections/teams/chats?name=Al|GET /connections/teams/chat?before=b&chat=self|POST /connections/teams/self {"text":"hi"}` {
+		t.Errorf("asked %s", got)
+	}
 	asked = nil
 	call("nothing_to_post", `{}`)
 	if got := strings.Join(asked, "|"); got != "POST /connections/teams/nothing {}" {
@@ -127,5 +138,8 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	srv.Close()
 	if _, err := askTeams(context.Background(), http.MethodPost, "/connections/teams/post", []byte("{}")); err == nil || !strings.Contains(err.Error(), "Do NOT send it again") {
 		t.Errorf("a lost answer to a post = %v", err)
+	}
+	if _, err := askTeams(context.Background(), http.MethodPost, teamsSelfPath, []byte("{}")); err == nil || !strings.Contains(err.Error(), "Do NOT send it again") {
+		t.Errorf("a lost answer to a message to oneself = %v", err)
 	}
 }

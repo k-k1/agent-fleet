@@ -857,6 +857,9 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /connections/teams/messages", teamsx.HandleMessages)
 	mux.HandleFunc("GET /connections/teams/thread", teamsx.HandleThread)
 	mux.HandleFunc("GET /connections/teams/mentions", teamsx.HandleMentions)
+	mux.HandleFunc("GET /connections/teams/chats", teamsx.HandleChats)
+	mux.HandleFunc("GET /connections/teams/chat", teamsx.HandleChat)
+	mux.HandleFunc("POST /connections/teams/self", teamsx.HandleSelf)
 	// Its post waits for the member's answer on POST /mcp-elicitations/answer.
 	mux.HandleFunc("POST /connections/teams/post", teamsx.HandlePost)
 	// For the Control Plane, which ties a permission to post to the account.

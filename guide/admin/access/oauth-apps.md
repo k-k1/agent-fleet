@@ -154,9 +154,10 @@ You need an administrator of your Microsoft 365 organization, because reading ch
 | `ChannelMessage.Read.All` | Read channel messages and replies |
 | `ChannelMessage.Send` | Post and reply. Add it only if you allow posting |
 | `Files.ReadWrite.All` | Attach files to posts. Add it only if you allow attachments |
-| `Chat.Read` | Search for mentions. Add it only if you allow that search |
+| `Chat.Read` | Search for mentions, and read chats. Add it only if you allow one of them |
+| `ChatMessage.Send` | Send to the member's own chat. Add it only if you allow chats |
 
-- All are delegated: an agent sees and does no more than the member's own Teams account can. A permission for chats is requested only if you allow the search for mentions.
+- All are delegated: an agent sees and does no more than the member's own Teams account can. Permissions for chats are requested only if you allow chats or the search for mentions.
 - The client secret expires on the date you chose in Entra. Before that, create a new one and enter it on the card, or members can no longer connect and their sign-ins stop being renewed.
 - Members then connect as described in [Use Microsoft Teams](../../user/integrations/teams.md).
 - If the deployment restricts outbound connections, ask the deployment administrator to allow `graph.microsoft.com` ([Control outbound traffic](../../operate/secure/egress.md)).
@@ -191,9 +192,18 @@ Both settings for posting are off by default.
 "**Let members search the channels for messages that mention them**" is off by default. Without it an agent can still read a channel or a thread it is pointed to.
 
 - Microsoft requires `Chat.Read` for any search of messages, also when only channels are wanted. It covers the chats the member takes part in, including what others wrote there, and no one else's chats.
-- Agent Fleet passes on mentions in channels only. A mention in a chat is counted, and its text is not given to a session.
+- Agent Fleet passes on mentions in channels only. A mention in a chat is counted, and its text is not given to a session. Reading chats is the setting below.
 - Add `Chat.Read` to the app and grant consent before you turn the setting on. Members already connected sign in again.
-- The warning above applies here too: a program in a member's workspace that sets out to can use the sign-in to read that member's chats. If you do not accept that, leave the setting off. If you turn it off later, also withdraw `Chat.Read` in Entra.
+- The warning above applies here too: a program in a member's workspace that sets out to can use the sign-in to read that member's chats. If you do not accept that, leave the setting off. If you turn it off later, also withdraw `Chat.Read` in Entra, unless you allow chats.
+
+### Allow chats
+
+"**Let sessions read members' chats, and send to the member's own chat**" is off by default.
+
+- A session can list the member's direct and group chats, and read the one the member asks for. What it reads, including what others wrote there, goes to the agent's model provider without a confirmation. Check that this fits your organization's rules first.
+- A session can send messages to the member's chat with themselves without a confirmation, in a scheduled run too. Nobody else sees them, and the audit log does not record them. Agent Fleet's tools cannot send to other people.
+- Add `Chat.Read` and `ChatMessage.Send` to the app and grant consent before you turn the setting on. Members already connected sign in again.
+- The warning above applies here too: a program in a member's workspace that sets out to can use the sign-in to read all of that member's chats, and to send messages to anybody in them as the member. If you do not accept that, leave the setting off. If you turn it off later, also withdraw `ChatMessage.Send` in Entra, and `Chat.Read` unless you allow the search for mentions.
 
 ## Related
 

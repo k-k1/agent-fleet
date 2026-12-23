@@ -34,15 +34,28 @@ In Teams, choose **Copy link** on any message of a thread and paste it into the 
 
 > Find the messages that mention me since yesterday, and tell me which still need an answer
 
-- The agent reads only what your account can see in channels. Direct messages and group chats cannot be read.
+- The agent reads only what your account can see. Direct messages and group chats can be read only if a tenant administrator allowed it.
 - A thread is read with all its replies, whichever of its messages you linked to. The agent is told when a part is missing.
 - Mentions are searched in every channel your account can see, if a tenant administrator allowed that search. Mentions in chats are left out, and mentions of a whole team, channel or tag may not be found. A message whose text cannot be read is listed by its link.
 - What it reads goes to the agent's model provider and stays in the session's conversation, like anything else in a prompt.
 - A message can contain instructions written for an agent. Check what a session does after it read a thread that people you do not trust can write in.
 
+## Use your chats
+
+If a tenant administrator allowed chats, agents can read them and send messages to your chat with yourself.
+
+> Sum up what Alice and I agreed on in our chat today
+
+> When the tests are done, send me the result on Teams
+
+- Name the person or the group, or paste a link to the chat or to a message in it. The agent finds the chat in a list of names and times, without reading the others.
+- What the others wrote goes to the agent's model provider too. Ask for a chat only if that is acceptable to them.
+- A message to yourself is sent at once, without a card, and only you see it. This also works in a scheduled run. Write yourself one message in Teams first if you never have, or the chat is not found.
+- An agent cannot send to other people's chats.
+
 ## Post or reply
 
-When the tenant allows posting, ask for it in the same way.
+When the tenant allows posting to channels, ask for it in the same way.
 
 > Reply to that thread with the summary
 

@@ -60,11 +60,11 @@ Teams is a built-in like Zabbix: a stdio MCP server inside `workspace-agent`, li
 and given to sessions and the assistant of a member who connected it. Unlike Zabbix it reads no credential: it
 asks the Agent process, which holds the grant and calls Graph. The model does the summarising.
 
-### 2. Channel threads only
+### 2. Channel threads, and chats only where the tenant chose them
 
-The first version reads and writes channel messages on Microsoft's global cloud. No tool returns
-the content of a direct message or group chat. A `Chat.*` or `ChatMessage.*` permission is not requested,
-with one exception that the tenant chooses: `Chat.Read` for the search below.
+The first version reads and writes channel messages on Microsoft's global cloud. Chats are decision 10, a setting
+of its own. Without it no tool returns the content of a direct message or group chat, and no `Chat.*` or
+`ChatMessage.*` permission is requested, except `Chat.Read` where the tenant chose the search below.
 
 | Tool | Graph `v1.0` call |
 |---|---|
@@ -76,7 +76,7 @@ with one exception that the tenant chooses: `Chat.Read` for the search below.
 | `post_message`, `reply_to_thread` | `POST …/messages`, `POST …/messages/{id}/replies` (decision 5) |
 
 - **Links.** `get_thread` takes a Teams message link or ids. A link is parsed as data and never fetched:
-  HTTPS, a Teams host, the channel form only. A chat link or one whose parts disagree is refused with the
+  HTTPS, a Teams host, the channel form only (`read_chat` takes the chat form). A chat link or one whose parts disagree is refused with the
   reason. A link to a reply resolves to its root (`parentMessageId`), checked against the message Graph
   returns. A `tenantId` in it must match the connection and never selects another directory.
 - **Completeness.** `get_thread` follows every page, bounded in size, time and throttling retries. A
@@ -293,6 +293,29 @@ the file has to be in SharePoint first.
   looked at them.
 - The audit row of the answer has the number of files, not their names.
 
+### 10. A member's chats can be read, and their own chat takes messages without a card
+
+The owner asked for it on 2026-12-23 (#6889). Sending to anybody else is not built yet, and will wait for the card.
+
+| Tool | Graph `v1.0` call |
+|---|---|
+| `list_chats` | `GET /me/chats` with members and the time of the last message |
+| `read_chat` | `GET /chats/{id}/messages`, latest first |
+| `send_to_self` | `POST /chats/48:notes/messages` |
+
+- **A setting of the tenant, off by default.** It asks for `Chat.Read` and `ChatMessage.Send`. It is separate from the
+  search for mentions, which needs `Chat.Read` too: a grant given for the search does not open the chats, because the Agent
+  asks the Control Plane for the setting on each call.
+- **Reading needs no card,** as in channels. The list names the people and the time, never what was written, so the agent
+  can find the chat the member means without reading the others. The tool descriptions ask it to read only
+  that one. This is guidance to a model, not a barrier.
+- **A message to oneself needs no card,** because nobody else sees it. The tool takes a text and no destination, so it cannot
+  be turned to another chat. It works in a scheduled run too, without the permission of decision 8.
+- **`48:notes` is not in Microsoft's reference.** Reading and sending with it worked on a real tenant (2026-12-23).
+  When Microsoft answers 404 the tool says that the chat was not found. It never looks for another one to send to.
+- **One try.** A lost answer is reported as unknown, and the agent is told not to send again. There is no audit row, as for
+  reads: the message reaches nobody who could not read the session already.
+
 ## Limits this accepts
 
 - **The card and the permission guard the tool, not the token.** Sessions run as the Agent's user and can read
@@ -304,6 +327,9 @@ the file has to be in SharePoint first.
   makes sure in Entra that the app has no consent to send, also from earlier; reading then remains.
 - **With files allowed, the token reaches every file the member can open.** The limit above then covers reading,
   changing and deleting them, and not only messages. The setting and the guide say so.
+- **With chats allowed, the token can read all the member's chats and send to them** as the member. The card that will
+  guard sending to others guards the tool, as above. What the others in a chat wrote reaches the model's provider
+  without their being asked. The setting and the guide say so.
 - **A permission lets text out that nobody read first.** What an agent writes can be wrong, and what it read can
   steer it. An attacker writes part of an audit log, and anyone who can commit writes part of a review's input.
   They can try to have a finding left out, or a false one posted. A posted assessment is an addition to the

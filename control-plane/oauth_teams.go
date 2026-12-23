@@ -51,7 +51,7 @@ func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App,
 	groups := parseScopeGroups(gitOAuthTeams, row.ScopeGroups)
 	return teamsauth.App{ClientID: row.ClientID, Secret: secret, DirectoryID: row.DirectoryID,
 		Post: slices.Contains(groups, scopeGroupTeamsPost), Mentions: slices.Contains(groups, scopeGroupTeamsMentions),
-		Files: slices.Contains(groups, scopeGroupTeamsFiles)}, true, nil
+		Files: slices.Contains(groups, scopeGroupTeamsFiles), Chats: slices.Contains(groups, scopeGroupTeamsChats)}, true, nil
 }
 
 func (c config) auditTeamsOAuth(ctx context.Context, st store.MCPClientOAuthState, event, reason string) {
@@ -404,6 +404,8 @@ type teamsAppOut struct {
 	Mentions bool `json:"mentions,omitempty"`
 	// Files says the same of files attached to a post.
 	Files bool `json:"files,omitempty"`
+	// Chats says the same of the member's chats.
+	Chats bool `json:"chats,omitempty"`
 }
 
 // teamsAppState (GET /internal/teams/app) is what the Agent checks before it posts or searches.
@@ -419,7 +421,7 @@ func (a gitOAuthBridgeAPI) teamsAppState(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusOK, teamsAppOut{ClientID: app.ClientID, DirectoryID: app.DirectoryID, Post: app.Post, Mentions: app.Mentions,
-		Files: app.Post && app.Files})
+		Files: app.Post && app.Files, Chats: app.Chats})
 }
 
 // teamsToken (POST /internal/teams/oauth/token) runs the code exchange or a renewal with the app

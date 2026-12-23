@@ -30,7 +30,7 @@ const (
 	teamsMaxAnswer   = 4 << 20
 
 	teamsInstructions = "Reads channels and threads of Microsoft Teams as the member who connected it. " +
-		"Direct messages and group chats are out of reach. " +
+		"Direct messages and group chats are out of reach unless read_chat is offered; then read only the chats the member asked for. " +
 		"To sum up a thread, call get_thread with its link and check complete in the answer: when it is false, " +
 		"follow what missing says. Parts read on with after make up the whole thread once one of them has end true; otherwise " +
 		"name in the summary what is still missing. Cite messages by their link. " +
@@ -57,11 +57,17 @@ func teamsServer() mcpserve.Server {
 	return mcpserve.Server{
 		Name:         "agent-fleet-teams",
 		Instructions: teamsInstructions,
-		Tools:        append(append(teamsTools(), teamsPostTools(teamsOffer{Files: true})...), teamsMentionsTool(), teamsNothingTool()),
+		Tools:        append(append(append(teamsTools(), teamsPostTools(teamsOffer{Files: true})...), teamsMentionsTool(), teamsSelfTool(), teamsNothingTool()), teamsChatTools()...),
 		Offered: func(ctx context.Context) []map[string]any {
 			tools, may := teamsTools(), teamsMay(ctx)
 			if may.Mentions {
 				tools = append(tools, teamsMentionsTool())
+			}
+			if may.Chats {
+				tools = append(tools, teamsChatTools()...)
+			}
+			if may.Self {
+				tools = append(tools, teamsSelfTool())
 			}
 			if may.Post {
 				tools = append(tools, teamsPostTools(may)...)
@@ -135,10 +141,39 @@ func teamsMentionsTool() map[string]any {
 		})
 }
 
+// teamsChatTools are offered only while the tenant allows chats and the sign-in covers them.
+func teamsChatTools() []map[string]any {
+	return []map[string]any{
+		teamsTool("list_chats", "List the member's direct and group chats, latest message first: who is in them, never what was written. Use it to find the chat the member asked for.", true,
+			map[string]any{
+				"name":  teamsStr("Only chats with this in the name of a person or of the group."),
+				"limit": teamsInt("At most this many chats. Default 30.", 100),
+			}),
+		teamsTool("read_chat", "Read one direct or group chat of the member, latest message first. Chats are private: read only a chat the member asked for, and when several fit, ask which one is meant.", true,
+			map[string]any{
+				"chat":   teamsStr("The chat's id from list_chats, a link to the chat or to a message in it, or \"self\" for the member's chat with themselves."),
+				"limit":  teamsInt("At most this many messages. Default 50.", 500),
+				"before": teamsStr("To read older messages: nextBefore of the previous answer."),
+			}, "chat"),
+	}
+}
+
+const teamsSelfName = "send_to_self"
+
+// teamsSelfTool sends without a card, because nobody but the member sees that chat.
+func teamsSelfTool() map[string]any {
+	return teamsTool(teamsSelfName, "Send a message to the member's own chat with themselves in Teams, such as the result of a task they asked to get there. It is sent at once, without a confirmation, and only the member sees it. Use it only when the member, or the task they wrote, asks for it.", false,
+		map[string]any{"text": teamsPostText()}, "text")
+}
+
 // teamsNothingTool lets a scheduled run say that it left out the post on purpose; a run that ends
 // with neither counts as failed.
 func teamsNothingTool() map[string]any {
 	return teamsTool(teamsx.ToolNothing, "State that this scheduled run has nothing to post. Call it once the task is done, if you decided not to post. A run that ends with neither a post nor this statement is reported to the member as failed.", false, map[string]any{})
+}
+
+func teamsPostText() map[string]any {
+	return teamsStr("The message, in Markdown: headings, bold, italic, strikethrough, lists, links, quotes, code and tables. Line breaks are kept, and web addresses become links. HTML is shown as text. No mentions or pictures.")
 }
 
 // teamsPostTools are offered only while the tenant allows posting and the sign-in covers it. may.Run:
@@ -150,7 +185,7 @@ func teamsPostTools(may teamsOffer) []map[string]any {
 		post = "This scheduled run posts without a confirmation, only where and as often as the member permitted: the text is out as soon as you call this."
 		reply = post
 	}
-	text := teamsStr("The message, in Markdown: headings, bold, italic, strikethrough, lists, links, quotes, code and tables. Line breaks are kept, and web addresses become links. HTML is shown as text. No mentions or pictures.")
+	text := teamsPostText()
 	tools := []map[string]any{
 		teamsTool(teamsx.ToolPost, "Start a new thread in a channel, as the member. "+post, false,
 			map[string]any{
@@ -186,6 +221,8 @@ type teamsOffer struct {
 	Run      bool `json:"run"`
 	Mentions bool `json:"mentions"`
 	Files    bool `json:"files"`
+	Chats    bool `json:"chats"`
+	Self     bool `json:"self"`
 }
 
 func teamsMay(ctx context.Context) teamsOffer {
@@ -199,12 +236,16 @@ func teamsMay(ctx context.Context) teamsOffer {
 	return out
 }
 
+const teamsSelfPath = "/connections/teams/self"
+
 var teamsPaths = map[string]string{
 	"list_teams":      "/connections/teams/teams",
 	"list_channels":   "/connections/teams/channels",
 	"list_messages":   "/connections/teams/messages",
 	"get_thread":      "/connections/teams/thread",
 	"search_mentions": "/connections/teams/mentions",
+	"list_chats":      "/connections/teams/chats",
+	"read_chat":       "/connections/teams/chat",
 }
 
 func callTeams(ctx context.Context, name string, args json.RawMessage) (string, error) {
@@ -215,6 +256,9 @@ func callTeams(ctx context.Context, name string, args json.RawMessage) (string, 
 		Message string   `json:"message"`
 		After   string   `json:"after"`
 		Since   string   `json:"since"`
+		Chat    string   `json:"chat"`
+		Name    string   `json:"name"`
+		Before  string   `json:"before"`
 		Limit   int      `json:"limit"`
 		Subject string   `json:"subject"`
 		Text    string   `json:"text"`
@@ -238,11 +282,19 @@ func callTeams(ctx context.Context, name string, args json.RawMessage) (string, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, teamsToolTimeout)
 	defer cancel()
+	if name == teamsSelfName {
+		body, err := json.Marshal(map[string]string{"text": a.Text})
+		if err != nil {
+			return "", err
+		}
+		return askTeams(ctx, http.MethodPost, teamsSelfPath, body)
+	}
 	if name == teamsx.ToolNothing {
 		return askTeams(ctx, http.MethodPost, "/connections/teams/nothing", []byte("{}"))
 	}
 	q := url.Values{}
-	for k, v := range map[string]string{"link": a.Link, "team": a.Team, "channel": a.Channel, "message": a.Message, "after": a.After, "since": a.Since} {
+	for k, v := range map[string]string{"link": a.Link, "team": a.Team, "channel": a.Channel, "message": a.Message, "after": a.After, "since": a.Since,
+		"chat": a.Chat, "name": a.Name, "before": a.Before} {
 		if v != "" {
 			q.Set(k, v)
 		}
@@ -283,8 +335,11 @@ func absolute(paths []string) ([]string, error) {
 func askTeams(ctx context.Context, method, path string, body []byte) (string, error) {
 	// A post may be out by the time its answer is lost.
 	lost := func(msg string) error {
-		if strings.HasSuffix(path, "/post") {
+		switch {
+		case strings.HasSuffix(path, "/post"):
 			msg += ", so the post may or may not have been sent. Do NOT send it again. Tell the member to look in the channel"
+		case path == teamsSelfPath:
+			msg += ", so the message may or may not have been sent. Do NOT send it again. Tell the member to look in their chat with themselves"
 		}
 		return errors.New(msg)
 	}
