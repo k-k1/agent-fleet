@@ -372,6 +372,7 @@ func (m *meterStore) logCall(row meterLogRow) {
 func (m *meterStore) openLogDir() (int, error) {
 	fd, err := unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
+		m.noteLogDir()
 		if err = os.MkdirAll(filepath.Dir(m.logDir), 0o700); err == nil {
 			if err = unix.Mkdir(m.logDir, 0o700); err == nil || errors.Is(err, unix.EEXIST) {
 				fd, err = unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -381,7 +382,33 @@ func (m *meterStore) openLogDir() (int, error) {
 	return fd, err
 }
 
-// syncLogDay syncs date's detail log and the directory entry that names it. A log or a file that
+// noteLogDir records, before the log's directory is made, what existed already.
+func (m *meterStore) noteLogDir() {
+	before, _ := m.logMade()
+	made := madeFrom(m.logDir, before) // outside the lock, which is held across no I/O
+	m.logCommitMu.Lock()
+	defer m.logCommitMu.Unlock()
+	m.logMadeTop = made
+	m.logMadeGen++
+}
+
+func (m *meterStore) logMade() (top string, gen uint64) {
+	m.logCommitMu.Lock()
+	defer m.logCommitMu.Unlock()
+	return m.logMadeTop, m.logMadeGen
+}
+
+// logLinked drops the mark of new entries once the parents are synced, unless the directory was
+// made again since gen was taken: that one's entry may not be what was synced.
+func (m *meterStore) logLinked(gen uint64) {
+	m.logCommitMu.Lock()
+	defer m.logCommitMu.Unlock()
+	if m.logMadeGen == gen {
+		m.logMadeTop = ""
+	}
+}
+
+// syncLogDay syncs date's detail log and the directory entries that lead to it. A log or a file that
 // does not exist has nothing to sync, unless this run appended rows to it; a file that is not the
 // one this run left, or is shorter, fails too. It takes no lock of the log: a row being appended is
 // still owed (rowsOwed) until its append is over, and stop syncs only a date that owes none.
@@ -394,6 +421,8 @@ func (m *meterStore) syncLogDay(date string) error {
 		}
 		return nil
 	}
+	// Taken before the directory is opened: one made after this is not taken as synced (logLinked).
+	made, gen := m.logMade()
 	dfd, err := unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return missing()
@@ -411,7 +440,7 @@ func (m *meterStore) syncLogDay(date string) error {
 	}
 	f := os.NewFile(uintptr(fd), filepath.Join(m.logDir, date+".jsonl"))
 	var st unix.Stat_t
-	if err = unix.Fstat(fd, &st); err == nil && wrote && (uint64(st.Dev) != c.dev || st.Ino != c.ino || st.Size < c.size) {
+	if err = unix.Fstat(fd, &st); err == nil && wrote && c.rowsGone(&st) {
 		err = errors.New("the log is not the file this run wrote")
 	}
 	if err == nil {
@@ -423,7 +452,14 @@ func (m *meterStore) syncLogDay(date string) error {
 	if err != nil {
 		return err
 	}
-	return meterDirSync(m.logDir)
+	if err := meterDirSync(m.logDir); err != nil {
+		return err
+	}
+	if err := syncParents(m.logDir, made); err != nil {
+		return err
+	}
+	m.logLinked(gen)
+	return nil
 }
 
 // pruneLogLocked deletes the detail log of dates past the retention window, once each time the
@@ -491,6 +527,13 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 			_ = f.Close()
 		}
 	}()
+	if c, ok := m.logCommitOf(row.Date); ok && c.rowsGone(st) {
+		// Reading the file again moves the committed state past the loss, so the stop could no
+		// longer tell: remember it now, before this row is marked done.
+		m.mu.Lock()
+		m.logUnclaimed[row.Date] = true
+		m.mu.Unlock()
+	}
 	if !m.retakeLogLocked(row.Date, f, st) {
 		return false
 	}
@@ -623,6 +666,12 @@ type logCommit struct {
 	dev, ino   uint64
 	size       int64
 	cut        bool
+}
+
+// rowsGone reports whether the file as opened, st, no longer holds what c vouched for: it is another
+// file, or a shorter one.
+func (c logCommit) rowsGone(st *unix.Stat_t) bool {
+	return c.size > 0 && (uint64(st.Dev) != c.dev || st.Ino != c.ino || st.Size < c.size)
 }
 
 // commitLog publishes the state of date's file, ld, as an append moves on; reloaded says the

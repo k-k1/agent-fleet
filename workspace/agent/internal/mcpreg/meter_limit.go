@@ -40,6 +40,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
 // limitSet is one adopted set of daily limits by definition id; a definition absent has none.
@@ -363,6 +365,56 @@ func (e dirSyncError) Unwrap() error { return e.err }
 func dirSyncUnsupported(err error) bool {
 	var d dirSyncError
 	return errors.As(err, &d) && (errors.Is(d.err, syscall.EINVAL) || errors.Is(d.err, syscall.ENOTSUP))
+}
+
+// madeFrom is called before dir is made: the first directory on the way to it that exists, or
+// before when that one is higher or dir is not missing.
+func madeFrom(dir, before string) string {
+	p := dir
+	// The root of the path ("/", or "." for a relative one) is looked at too.
+	for ; p != filepath.Dir(p); p = filepath.Dir(p) {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+	}
+	if p == dir || (before != "" && len(before) <= len(p)) {
+		return before
+	}
+	return p
+}
+
+// syncParents syncs the directories above dir, up to the Agent's data directory or to madeTop when
+// that is higher. Syncing a file and its directory does not keep a directory just made: on some
+// file systems a host reset loses it, contents included, until its parent is synced.
+//
+// madeTop is what existed when dir was made ("" when nothing was, or once synced): each directory
+// from dir's parent up to it holds a new entry, and a failure there is returned. One the Agent may
+// not open reads as a file system that cannot sync a directory (dirSyncUnsupported), so only a
+// limited reservation is refused for it, as for one that cannot.
+//
+// The directories above hold entries that were there before. Their sync only covers what an earlier
+// run or another writer of usage/ may have left, so it is best-effort: a failure there refuses
+// nothing that was not refused before.
+func syncParents(dir, madeTop string) error {
+	top := paths.AgentDataDir()
+	if madeTop != "" && len(madeTop) < len(top) {
+		top = madeTop
+	}
+	made := madeTop != ""
+	for p := filepath.Dir(dir); ; p = filepath.Dir(p) {
+		if err := meterDirSync(p); err != nil && made {
+			if errors.Is(err, os.ErrPermission) {
+				return fmt.Errorf("%w: %v", syscall.ENOTSUP, err)
+			}
+			return err
+		}
+		if p == madeTop {
+			made = false
+		}
+		if p == top || p == filepath.Dir(p) {
+			return nil
+		}
+	}
 }
 
 // writeFileDurable is writeFileAtomic with the content synced before the rename and the directory
