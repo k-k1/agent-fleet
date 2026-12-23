@@ -139,25 +139,14 @@ The Jira CLI requires the Jira Software scopes for boards, sprints, and epics. G
 
 ## Register an app for Microsoft Teams
 
-You need an administrator of your Microsoft 365 organization, because reading channel messages requires admin consent.
+The administrator of your organization's Microsoft Entra, such as the IT department, registers the app. If that is someone else, give them the link to [Register the Microsoft Teams app in Entra](teams-entra.md).
 
-1. In the [Microsoft Entra admin center](https://entra.microsoft.com), open **App registrations** and create an app for **accounts in this organizational directory only** (single tenant).
-2. Add a redirect URI of the type **Web** with the callback URL shown on the Microsoft Teams card. Use the exact URL.
-3. Under **API permissions**, add these **delegated** Microsoft Graph permissions, then press **Grant admin consent**.
-4. Under **Certificates & secrets**, create a client secret and copy its **value** (not its ID). It is shown only once.
-5. On the card, enter the "**Application (client) ID**" and the "**Directory (tenant) ID**" from the app's overview, and the secret's value as "**Client secret (value)**". Press "**Save**".
+1. Tell the Entra administrator the **callback URL** shown on the Microsoft Teams card and the features you want. The permissions each feature needs are in [the list](teams-entra.md#decide-before-you-register).
+2. Once the app is registered, you receive the application (client) ID, the directory (tenant) ID and the value of the client secret.
+3. Enter them on the card as "**Application (client) ID**", "**Directory (tenant) ID**" and "**Client secret (value)**".
+4. Tick only the features that were consented to, and press "**Save**".
 
-| Permission | Used for |
-|---|---|
-| `Team.ReadBasic.All` | List the member's teams |
-| `Channel.ReadBasic.All` | List a team's channels |
-| `ChannelMessage.Read.All` | Read channel messages and replies |
-| `ChannelMessage.Send` | Post and reply. Add it only if you allow posting |
-| `Files.ReadWrite.All` | Attach files to posts. Add it only if you allow attachments |
-| `Chat.Read` | Search for mentions, and read chats. Add it only if you allow one of them |
-| `ChatMessage.Send` | Send to the member's own chat. Add it only if you allow chats |
-
-- All are delegated: an agent sees and does no more than the member's own Teams account can. Permissions for chats are requested only if you allow chats or the search for mentions.
+- All permissions are delegated: an agent sees and does no more than the member's own Teams account can. Permissions for chats are requested only if you allow chats or the search for mentions.
 - The client secret expires on the date you chose in Entra. Before that, create a new one and enter it on the card, or members can no longer connect and their sign-ins stop being renewed.
 - Members then connect as described in [Use Microsoft Teams](../../user/integrations/teams.md).
 - If the deployment restricts outbound connections, ask the deployment administrator to allow `graph.microsoft.com` ([Control outbound traffic](../../operate/secure/egress.md)).

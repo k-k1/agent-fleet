@@ -33,6 +33,7 @@ For member workflows, see [Find what you want to do](../user/README.md).
 | [Restrict tenant access by network](access/networks.md) | Allowed source address ranges |
 | [Allow Workspace SSH for a tenant](access/workspace-ssh.md) | The tenant switch, what turning it off does, network rules, audit entries and the idle-stop hold |
 | [Choose the OAuth apps for integrations](access/oauth-apps.md) | OAuth app selection for GitHub, Bitbucket, Jira, and Microsoft Teams |
+| [Register the Microsoft Teams app in Entra](access/teams-entra.md) | A page to hand to the Entra administrator: app registration, permissions and consent, limiting who can use it, secret renewal |
 | [Choose which models members may use](access/model-access.md) | Model availability and policy owners, credential and prompt destination restrictions, self-hosted server approval, and provided-model budgets |
 
 ## Resources
