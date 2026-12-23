@@ -41,6 +41,7 @@ POST /agents/memory/import relay
 POST /agents/memory/import/apply relay
 POST /agents/memory/snapshots relay
 POST /connections/teams/confirm relay
+POST /connections/teams/confirm direct config.useTeamsSignIn
 POST /connections/unusable/remove relay
 POST /mcp-elicitations/answer relay
 POST /mcp-servers/catalog direct cpMCPCatalog.agentCatalogCall

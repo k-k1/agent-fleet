@@ -71,7 +71,7 @@ export type TeamsConn = ProviderConn & {
   account?: TeamsAccount;
   canPost?: boolean;
   connectedAt?: number;
-  /** A finished sign-in whose account the member has not confirmed; it is not in use. */
+  /** A finished sign-in that waits for the member, as when it would replace another account; it is not in use. */
   pending?: { signInId: string; account?: TeamsAccount };
 };
 

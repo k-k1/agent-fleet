@@ -22,8 +22,8 @@ import (
 // nothing the browser sent.
 
 type mcpClientAgentCall struct {
-	method, path, query, raw string
-	body                     map[string]string
+	method, path, query, raw, mark string
+	body                           map[string]string
 }
 
 // mcpClientAgent answers the Agent's OAuth routes and records every call.
@@ -38,6 +38,8 @@ type mcpClientAgent struct {
 	statusBody                  string
 	disconnectBody              string
 	disconnectStatus            int
+	// confirmStatus answers the Teams confirmation; 0 is 200.
+	confirmStatus int
 }
 
 func newMCPClientAgent(t *testing.T) *mcpClientAgent {
@@ -49,7 +51,7 @@ func newMCPClientAgent(t *testing.T) *mcpClientAgent {
 	}
 	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		c := mcpClientAgentCall{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, raw: string(b)}
+		c := mcpClientAgentCall{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, raw: string(b), mark: r.Header.Get(memberOriginHeader)}
 		_ = json.Unmarshal(b, &c.body)
 		a.mu.Lock()
 		a.calls = append(a.calls, c)
@@ -62,6 +64,9 @@ func newMCPClientAgent(t *testing.T) *mcpClientAgent {
 		case strings.HasSuffix(r.URL.Path, "/oauth/callback"):
 			w.WriteHeader(a.callbackStatus)
 			_, _ = w.Write([]byte(a.callbackBody))
+		case r.URL.Path == "/connections/teams/confirm":
+			w.WriteHeader(max(a.confirmStatus, http.StatusOK))
+			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/oauth"):
 			_, _ = w.Write([]byte(a.statusBody))
 		case r.Method == http.MethodDelete:

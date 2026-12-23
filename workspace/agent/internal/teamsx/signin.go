@@ -127,8 +127,8 @@ type callbackIn struct {
 }
 
 // HandleOAuthCallback — POST /connections/teams/oauth/callback, called by the Control Plane after
-// it checked the browser. The grant it stores waits for the member's confirmation: this route
-// accepts the Agent's token, which every session holds, so it must not put an account to use.
+// it checked the browser. The grant it stores waits for a signed confirmation: this route accepts
+// the Agent's token, which every session holds, so it must not put an account to use.
 func HandleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	var in callbackIn
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
@@ -169,11 +169,13 @@ func HandleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		ObjectID: tok.Account.ObjectID, Name: tok.Account.Name, Username: tok.Account.Username, Scope: tok.Scope,
 		AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, ExpiresAt: now + tok.ExpiresIn, ConnectedAt: now,
 	}
+	var st Status
 	err = secrets.Update(func(s *secrets.Data) error {
 		if disconnectedSince(seen) {
 			return errNoPending
 		}
 		s.TeamsPending = g
+		st = StatusOf(s)
 		return nil
 	})
 	if errors.Is(err, errNoPending) {
@@ -184,16 +186,16 @@ func HandleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, StatusOf(&secrets.Data{TeamsPending: g}))
+	httpx.WriteJSON(w, http.StatusOK, st)
 }
 
 type confirmIn struct {
 	SignInID string `json:"signInId"`
 }
 
-// HandleConfirm — POST /connections/teams/confirm {signInId}: the member says the account is
-// theirs, and the grant replaces the one in use. The route takes only the member's own request
-// (memberorigin.Require).
+// HandleConfirm — POST /connections/teams/confirm {signInId}: the grant replaces the one in use. The
+// route takes only a request the Control Plane signed for the member (memberorigin.Require): the
+// member's own, or the Control Plane's after a sign-in whose Pending is ready.
 func HandleConfirm(w http.ResponseWriter, r *http.Request) {
 	if !memberorigin.RefuseUnverified(w, r) {
 		return
@@ -270,6 +272,8 @@ type Account struct {
 type Pending struct {
 	SignInID string  `json:"signInId"`
 	Account  Account `json:"account"`
+	// Ready says that no other account is in use, so that there is nothing to ask the member.
+	Ready bool `json:"ready,omitempty"`
 }
 
 // Status is the connection as GET /connections shows it: no token and no expiry.
@@ -290,7 +294,9 @@ func StatusOf(s *secrets.Data) Status {
 			CanPost: hasScope(g.Scope, postScope), ConnectedAt: g.ConnectedAt}
 	}
 	if p := livePending(s); p != nil {
-		st.Pending = &Pending{p.SignInID, *accountOf(p)}
+		g := s.Teams
+		st.Pending = &Pending{p.SignInID, *accountOf(p),
+			g == nil || g.ObjectID == p.ObjectID && g.DirectoryID == p.DirectoryID}
 	}
 	return st
 }

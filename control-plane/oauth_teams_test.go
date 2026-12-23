@@ -192,8 +192,8 @@ func TestTeamsOAuthCallback(t *testing.T) {
 		if s := loc.String(); strings.Contains(s, "synthetic-code") || !strings.HasPrefix(s, "/?teams_oauth=") && !strings.HasPrefix(s, "/?reason=") {
 			t.Errorf("location = %s", s)
 		}
-		if loc.Query().Get("teams_oauth") == "ok" {
-			return "ok"
+		if o := loc.Query().Get("teams_oauth"); o != "failed" {
+			return o
 		}
 		return loc.Query().Get("reason")
 	}
@@ -266,6 +266,7 @@ func TestTeamsOAuthCallback(t *testing.T) {
 	if got := reason(f.teamsCallback(f.alice.session, "code=synthetic-code&state="+st)); got != "state_unknown" || !relayed {
 		t.Errorf("after a disconnect: %q, relayed %v", got, relayed)
 	}
+	f.alice.agent.callbackBody = `{"connected":false,"pending":{"signInId":"in-1","ready":true}}`
 	if got := reason(f.teamsCallback(f.alice.session, "code=synthetic-code&state="+begin())); got != "ok" {
 		t.Errorf("own browser: %q", got)
 	}
@@ -278,6 +279,47 @@ func TestTeamsOAuthCallback(t *testing.T) {
 	_ = f.st.DB().QueryRow(`SELECT count(*) FROM audit_log WHERE action='teams.oauth' AND detail LIKE 'event=completed%'`).Scan(&done)
 	if n != 0 || done != 1 {
 		t.Errorf("audit: %d rows with a secret, %d completed", n, done)
+	}
+}
+
+// The Control Plane puts a sign-in to use by itself, except one that would replace another account.
+func TestTeamsSignInConnects(t *testing.T) {
+	newFakeEntra(t)
+	f := newMCPClientFixture(t)
+	putTeamsApp(t, f, teamsTestClient, "")
+	agent := f.alice.agent
+	for _, c := range []struct {
+		name, answer, want string
+		status, asked      int
+	}{
+		{"nothing else in use", `{"pending":{"signInId":"in-1","ready":true}}`, "ok", 0, 1},
+		{"another account in use", `{"connected":true,"pending":{"signInId":"in-1"}}`, teamsAskAccount, 0, 0},
+		{"an Agent that names no sign-in", `{"pending":{"ready":true}}`, teamsAskAccount, 0, 0},
+		{"refused by the Agent", `{"pending":{"signInId":"in-1","ready":true}}`, teamsAskAccount, http.StatusForbidden, 1},
+	} {
+		_, q := f.teamsStart(t, f.alice)
+		agent.callbackBody, agent.confirmStatus = c.answer, c.status
+		before := len(agent.callsTo("/connections/teams/confirm"))
+		w := f.teamsCallback(f.alice.session, "code=synthetic-code&state="+q.Get("state"))
+		if got := mcpClientLocation(t, w).Query(); got.Get("teams_oauth") != c.want || got.Has("reason") {
+			t.Errorf("%s: %v", c.name, got)
+		}
+		calls := agent.callsTo("/connections/teams/confirm")[before:]
+		if len(calls) != c.asked {
+			t.Errorf("%s: %d confirmations", c.name, len(calls))
+		}
+		for _, call := range calls {
+			if call.raw != `{"signInId":"in-1"}` || call.mark == "" {
+				t.Errorf("%s: confirmation %s, signed %v", c.name, call.raw, call.mark != "")
+			}
+		}
+	}
+	// A browser that is not the member's connects nothing.
+	_, q := f.teamsStart(t, f.alice)
+	before := len(agent.callsTo("/connections/teams/confirm"))
+	f.teamsCallback(f.bob.session, "code=synthetic-code&state="+q.Get("state"))
+	if len(agent.callsTo("/connections/teams/confirm")) != before {
+		t.Error("a foreign browser's callback connected the account")
 	}
 }
 

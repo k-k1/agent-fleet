@@ -185,6 +185,34 @@ func TestSignInWaitsForTheMember(t *testing.T) {
 	}
 }
 
+// Ready is what lets the Control Plane connect a sign-in without asking the member.
+func TestReadyUnlessAnotherAccountIsInUse(t *testing.T) {
+	setup(t)
+	ready := func(state, code string) (string, bool) {
+		var st Status
+		w := signIn(t, state, code)
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || st.Pending == nil {
+			t.Fatalf("callback: %d %s", w.Code, w.Body.String())
+		}
+		return st.Pending.SignInID, st.Pending.Ready
+	}
+	id, ok := ready("s1", "one")
+	if !ok {
+		t.Error("the first account is not ready")
+	}
+	confirm(t, `{"signInId":"`+id+`"}`)
+	if _, ok := ready("s2", "one"); !ok {
+		t.Error("the same account again is not ready")
+	}
+	if _, ok := ready("s3", "two"); ok {
+		t.Error("another account is ready")
+	}
+	update(t, func(s *secrets.Data) { s.Teams.DirectoryID = "elsewhere" })
+	if _, ok := ready("s4", "one"); ok {
+		t.Error("the same id in another directory is ready")
+	}
+}
+
 func discard(id string) {
 	HandleDiscard(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/?signInId="+id, nil))
 }

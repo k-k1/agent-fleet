@@ -224,9 +224,14 @@ var teamsOAuthReasons = map[string]bool{
 	"token_exchange_failed": true, "id_token_invalid": true, "failed": true,
 }
 
+// teamsAskAccount is the outcome of a sign-in whose account the member still has to confirm.
+const teamsAskAccount = "confirm"
+
 func teamsConsoleRedirect(w http.ResponseWriter, r *http.Request, reason string) {
 	q := url.Values{"teams_oauth": {"ok"}}
-	if reason != "" {
+	if reason == teamsAskAccount {
+		q = url.Values{"teams_oauth": {teamsAskAccount}}
+	} else if reason != "" {
 		if !teamsOAuthReasons[reason] {
 			reason = "failed"
 		}
@@ -238,8 +243,8 @@ func teamsConsoleRedirect(w http.ResponseWriter, r *http.Request, reason string)
 }
 
 // handleTeamsOAuthCallback (GET /oauth2/teams/callback) finishes a sign-in. /oauth2/ is
-// auth-exempt, so it checks the browser itself. "ok" means the Agent holds the grant and waits for
-// the member to confirm the account.
+// auth-exempt, so it checks the browser itself. "ok" means the account is connected, "confirm" that
+// the Agent holds the grant and waits for the member to confirm the account.
 func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	state, code := q.Get("state"), q.Get("code")
@@ -320,7 +325,49 @@ func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	c.auditTeamsOAuth(r.Context(), st, "completed", "")
+	if !c.useTeamsSignIn(r.Context(), rs, raw) {
+		teamsConsoleRedirect(w, r, teamsAskAccount)
+		return
+	}
+	c.auditTeamsOAuth(r.Context(), st, "connected", "")
 	teamsConsoleRedirect(w, r, "")
+}
+
+// useTeamsSignIn puts the sign-in the Agent just stored to use, and reports whether it did. The
+// caller has checked that the browser is the member's. A sign-in that would replace another account
+// is left for the member to confirm: posts then go out under another name, and the permissions given
+// for the old account end. So is one whose Agent does not say, or refuses: the Console's card asks.
+func (c config) useTeamsSignIn(ctx context.Context, rs *resolved, answer []byte) bool {
+	var out struct {
+		Pending struct {
+			SignInID string `json:"signInId"`
+			Ready    bool   `json:"ready"`
+		} `json:"pending"`
+	}
+	if json.Unmarshal(answer, &out) != nil || !out.Pending.Ready || out.Pending.SignInID == "" {
+		return false
+	}
+	defer c.mgr.lockTeams(rs.mv.MembershipID)()
+	const path = "/connections/teams/confirm"
+	body, _ := json.Marshal(teamsAgentConfirm{SignInID: out.Pending.SignInID})
+	mark, aerr := c.mgr.memberOriginSign(rs, http.MethodPost, path, "", body, time.Now())
+	if aerr != nil {
+		log.Printf("teams oauth: sign the confirmation: %s", aerr.message)
+		return false
+	}
+	status, _, err := c.callAgentMarked(ctx, rs, http.MethodPost, path, body, mark)
+	if err != nil || status != http.StatusOK {
+		log.Printf("teams oauth: the sign-in waits for the member's confirmation (%d %v)", status, err)
+		return false
+	}
+	if _, err := c.keepTeamsAccount(ctx, rs); err != nil {
+		log.Printf("teams: end the permissions of another account: %v", err)
+	}
+	return true
+}
+
+type teamsAgentConfirm struct {
+	SignInID string `json:"signInId"`
 }
 
 // teamsTokenIn is the Agent's request. The directory, the endpoints and the scopes are the

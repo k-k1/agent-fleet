@@ -15,8 +15,8 @@ const accountText = (a: TeamsAccount | undefined) => [a?.name, a?.username].filt
 // mark changes when a sign-in came back, also when it was already confirmed in another tab.
 const mark = (c: TeamsConn | undefined) => `${c?.pending?.signInId ?? ""}/${c?.connectedAt ?? ""}`;
 
-// TeamsCard is the member's Microsoft Teams sign-in (ADR 0154). Coming back from Microsoft does not
-// connect it: the account is shown first, and only the member's confirmation puts it to use.
+// TeamsCard is the member's Microsoft Teams sign-in (ADR 0154). Coming back from Microsoft
+// connects it, unless another account is in use: then the card asks before that one is replaced.
 export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined; reload: () => void; available: boolean }) {
   const tr = useT();
   const toast = useToast();
@@ -35,7 +35,7 @@ export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined
   useEffect(
     () =>
       onTeams((o) => {
-        if (attempt.current) settle(o === "ok" ? "" : tr(`teams.return_${o}`));
+        if (attempt.current) settle(o === "ok" || o === "confirm" ? "" : tr(`teams.return_${o}`));
         reload();
       }),
     [reload, tr],
