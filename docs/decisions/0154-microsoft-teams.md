@@ -72,7 +72,7 @@ with one exception that the tenant chooses: `Chat.Read` for the search below.
 | `list_channels` | `GET /teams/{id}/channels` |
 | `list_messages` | `GET /teams/{id}/channels/{id}/messages`, latest activity in the thread first |
 | `get_thread` | `GET …/messages/{id}` and `…/messages/{id}/replies` |
-| `search_mentions` | `POST /search/query` for `IsMentioned:true`, then `GET …/messages/{id}` for each hit in a channel |
+| `search_mentions` | `POST /search/query` for `mentions:<the member's id>`, then `GET …/messages/{id}` for each hit in a channel; for a reply, the channel's latest threads with their replies |
 | `post_message`, `reply_to_thread` | `POST …/messages`, `POST …/messages/{id}/replies` (decision 5) |
 
 - **Links.** `get_thread` takes a Teams message link or ids. A link is parsed as data and never fetched:
@@ -89,8 +89,11 @@ with one exception that the tenant chooses: `Chat.Read` for the search below.
   untrusted content.
 - **Search finds mentions only, and only in channels.** Microsoft's message search also covers the
   person's chats, so the Agent passes on a hit only when it names a channel, reads the message from that
-  channel, and takes no text from the hit itself. Hits in chats are counted, not shown. A reply whose
-  parent the hit does not name cannot be read by its id; it is listed with its place, time and link.
+  channel, and takes no text from the hit itself. Hits in chats are counted, not shown. A hit
+  names a reply by its id alone, and Graph has a reply only under its thread, so the Agent looks for it in the
+  channel's threads active since then, up to a limit; one not found is listed with its place, time and link.
+  `IsMentioned:true` is documented for the same search and found nothing, where `mentions:` with the member's id
+  found the message (seen on a real tenant, 2026-12-23). A mention of a whole team, channel or tag may be missing.
 - **The search is a setting of the tenant, off by default**, because it needs `Chat.Read`. That permission is
   delegated: it covers the chats the member takes part in and no others. Off means that it is not requested, the
   tool is not listed and the Agent refuses the search, also for a grant that still carries the permission. On,

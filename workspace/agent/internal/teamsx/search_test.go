@@ -2,6 +2,7 @@ package teamsx
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,8 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
+const testMember = "0a0b0c0d-1111-2222-3333-4444444444AA"
+
 const searchOn = `{"clientId":"c","directoryId":"` + testDirectory + `","post":false,"mentions":true}`
 
 // newSearcher is a tenant that allows the search, and a member whose sign-in covers it.
@@ -21,6 +24,7 @@ func newSearcher(t *testing.T) *fakeGraph {
 	f := newFakeGraph(t)
 	f.bridge.app = searchOn
 	update(t, func(s *secrets.Data) {
+		s.Teams.ObjectID = testMember
 		s.Teams.Scope = "https://graph.microsoft.com/ChannelMessage.Read.All https://graph.microsoft.com/Chat.Read"
 	})
 	return f
@@ -62,7 +66,7 @@ func TestMentionsComeFromChannelsOnly(t *testing.T) {
 			hit("203", map[string]any{"channelIdentity": map[string]any{"channelId": testChannel}}),
 		})
 	root := msg("200", 0, "", "<at>Megan</at> ok?")
-	root["mentions"] = []any{map[string]any{"mentioned": map[string]any{"user": map[string]any{"id": "O"}}}}
+	root["mentions"] = []any{map[string]any{"mentioned": map[string]any{"user": map[string]any{"id": strings.ToLower(testMember)}}}}
 	f.json(testMessages+"/200", root)
 	f.json(testMessages+"/200/replies/201", msg("201", 1, "200", "<at>General</at> look"))
 	f.json(strings.TrimSuffix(testMessages, "/messages"), map[string]any{"displayName": "General"})
@@ -87,8 +91,106 @@ func TestMentionsComeFromChannelsOnly(t *testing.T) {
 	if b, _ := json.Marshal(out); strings.Contains(string(b), "secret") {
 		t.Errorf("the answer carries text of a hit: %s", b)
 	}
-	if len(bodies) != 2 || !strings.Contains(bodies[0], `"queryString":"IsMentioned:true sent\u003e2025-12-30"`) || !strings.Contains(bodies[1], `"from":3,`) {
+	if len(bodies) != 2 || !strings.Contains(bodies[0], `"queryString":"mentions:0a0b0c0d1111222233334444444444aa sent\u003e2025-12-30"`) || !strings.Contains(bodies[1], `"from":3,`) {
 		t.Errorf("asked %q", bodies)
+	}
+}
+
+// A search names a reply by its id alone, in a link without team and thread, and Graph has no message
+// under that id. The shape of the hit is Microsoft's, seen 2026-12-23.
+func TestAMentionInAReplyIsReadFromItsThread(t *testing.T) {
+	f := newSearcher(t)
+	bare := func(id string) string {
+		return "https://teams.microsoft.com/l/message/" + strings.ReplaceAll(url.PathEscape(testChannel), ":", "%3a") + "/" + id
+	}
+	reply := func(id string, n int) map[string]any {
+		return hit(id, map[string]any{"webLink": bare(id), "createdDateTime": time.Date(2026, 1, 1, 0, n, 3, 0, time.UTC).Format(time.RFC3339),
+			"channelIdentity": map[string]any{"teamId": testTeam, "channelId": testChannel}})
+	}
+	thread := func(id string, n int, more string, replies ...any) map[string]any {
+		m := msg(id, n, "", "root")
+		m["replies"] = replies
+		if more != "" {
+			m["replies@odata.nextLink"] = more
+		}
+		return m
+	}
+	// 901 and 902 are on the second page, 903 past the replies included, 904 nowhere.
+	pages := []map[string]any{
+		{"value": []any{thread("800", 1, "", msg("801", 60, "800", "x")), thread("700", 2, "more", msg("701", 50, "700", "x"))}},
+		{"value": []any{thread("900", 3, "", msg("901", 40, "900", "<at>Megan</at> beef bowl"), msg("902", 41, "900", "again"))}},
+		{"value": []any{thread("600", 4, "")}},
+		{"value": []any{thread("500", 1, "")}},
+	}
+	read := 0
+	f.routes[testMessages] = func(w http.ResponseWriter, r *http.Request) {
+		if read == 0 && r.URL.Query().Get("$expand") != "replies" {
+			t.Errorf("asked %s", r.URL)
+		}
+		p := pages[read]
+		if read++; read < len(pages) {
+			p["@odata.nextLink"] = fmt.Sprintf("%s%s?$skiptoken=%d", f.url, strings.Replace(testMessages, ":", "%3a", 1), read)
+		}
+		_ = json.NewEncoder(w).Encode(p)
+	}
+	f.json(testMessages+"/700/replies/903", msg("903", 45, "700", "far down"))
+	var bodies []string
+	searchFor(t, f, &bodies, []any{reply("901", 40), reply("902", 41), reply("903", 45), reply("904", 44)})
+	v, err := searchMentions(t.Context(), mustGraph(t), url.Values{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := v.(mentionsOut)
+	if len(out.Messages) != 4 || out.Unplaced != 0 {
+		t.Fatalf("%+v", out)
+	}
+	for i, text := range []string{"@Megan beef bowl", "again", "far down"} {
+		if m := out.Messages[i]; m.Text != text || m.Unread != "" || m.Link == "" || m.Link == bare(m.ID) {
+			t.Errorf("reply %d: %+v", i, m)
+		}
+	}
+	if m := out.Messages[3]; m.ID != "904" || m.Unread != string(errNoThread) || m.Link != bare("904") {
+		t.Errorf("a reply in no thread read: %+v", m)
+	}
+	// The third page is quiet since before 903 and 904 were sent, so nothing older can hold them.
+	if read != 3 {
+		t.Errorf("%d pages read", read)
+	}
+}
+
+// A page whose threads look old, but for an edit or for replies that are not included, says nothing
+// about what follows it.
+func TestAThreadThatOnlyLooksQuietDoesNotEndTheSearch(t *testing.T) {
+	edited := msg("801", 2, "800", "x")
+	edited["lastModifiedDateTime"] = "2026-01-01T09:00:00Z"
+	for name, first := range map[string]map[string]any{
+		"an edited reply":      {"replies": []any{edited}},
+		"replies not included": {"replies": []any{msg("801", 2, "800", "x")}, "replies@odata.nextLink": "more"},
+	} {
+		f := newSearcher(t)
+		root := msg("800", 1, "", "root")
+		for k, v := range first {
+			root[k] = v
+		}
+		second := msg("900", 1, "", "root")
+		second["replies"] = []any{msg("901", 400, "900", "found")}
+		f.routes[testMessages] = func(w http.ResponseWriter, r *http.Request) {
+			p := map[string]any{"value": []any{second}}
+			if !r.URL.Query().Has("$skiptoken") {
+				p = map[string]any{"value": []any{root}, "@odata.nextLink": f.url + strings.Replace(testMessages, ":", "%3a", 1) + "?$skiptoken=1"}
+			}
+			_ = json.NewEncoder(w).Encode(p)
+		}
+		var bodies []string
+		searchFor(t, f, &bodies, []any{hit("901", map[string]any{"createdDateTime": "2026-01-01T06:40:03Z",
+			"channelIdentity": map[string]any{"teamId": testTeam, "channelId": testChannel}})})
+		v, err := searchMentions(t.Context(), mustGraph(t), url.Values{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := v.(mentionsOut); len(out.Messages) != 1 || out.Messages[0].Text != "found" {
+			t.Errorf("%s: %+v", name, out)
+		}
 	}
 }
 

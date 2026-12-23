@@ -72,7 +72,7 @@ Teams は Zabbix と同じ組み込みとする。`workspace-agent` 内の stdio
 | `list_channels` | `GET /teams/{id}/channels` |
 | `list_messages` | `GET /teams/{id}/channels/{id}/messages`。スレッド内の最新の動きが新しい順 |
 | `get_thread` | `GET …/messages/{id}` と `…/messages/{id}/replies` |
-| `search_mentions` | `POST /search/query` で `IsMentioned:true` を検索し、チャネルにある結果ごとに `GET …/messages/{id}` |
+| `search_mentions` | `POST /search/query` で `mentions:<本人の ID>` を検索し、チャネルにある結果ごとに `GET …/messages/{id}`。返信は、チャネルの最近のスレッドを返信ごと読んで探す |
 | `post_message`、`reply_to_thread` | `POST …/messages`、`POST …/messages/{id}/replies`（決定 5） |
 
 - **リンク。** `get_thread` は Teams のメッセージのリンクか ID を受け取る。リンクはデータとして解析し、取得はしない。
@@ -87,8 +87,11 @@ Teams は Zabbix と同じ組み込みとする。`workspace-agent` 内の stdio
 - **根拠。** 各メッセージに自身のリンクを付ける。メッセージの本文は、信頼できない内容と示したフィールドで返す。
 - **検索はメンションだけを、チャネルの中だけで探す。** Microsoft のメッセージ検索は本人のチャットも対象にする。
   そのため Agent は、チャネルを示す結果だけを渡し、メッセージはそのチャネルから読み直し、検索結果に含まれる文章は
-  使わない。チャットの結果は件数だけを伝える。親メッセージが結果に示されない返信は ID だけでは読めないので、場所・
-  時刻・リンクだけを載せる。
+  使わない。チャットの結果は件数だけを伝える。検索結果は返信を ID だけで示すが、Graph では
+  返信をそのスレッドの下でしか読めない。そのため、その時刻以降に動きのあったチャネルのスレッドから、上限を決めて探す。
+  見つからなければ、場所・時刻・リンクだけを載せる。同じ検索のために資料にある `IsMentioned:true` では 1 件も見つからず、
+  本人の ID を付けた `mentions:` では見つかった（2026-12-23 に実際のテナントで確認）。チーム・チャネル・タグ全体への
+  メンションは、含まれないことがある。
 - **検索はテナントの設定で、既定はオフ。** `Chat.Read` が要るためである。この権限は委任されたもので、本人が参加している
   チャットだけに及ぶ。オフのときは権限を要求せず、ツールを一覧に出さず、以前の権限が残る認可でも Agent が検索を断る。
   オンのとき、Agent のツールはチャネルだけを扱うが、トークン自体は本人のチャットを読める。ワークスペースでそれを

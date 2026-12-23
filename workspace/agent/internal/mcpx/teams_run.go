@@ -125,8 +125,8 @@ func teamsTools() []map[string]any {
 
 // teamsMentionsTool is offered only while the tenant allows the search and the sign-in covers it.
 func teamsMentionsTool() map[string]any {
-	return teamsTool("search_mentions", "Find channel messages that mention the member, in every channel the member can see. Chats are left out. "+
-		"direct is true when the member was named, not a team, channel or tag. To see whether a message was answered, read its thread with get_thread and its link.", true,
+	return teamsTool("search_mentions", "Find channel messages that mention the member, in every channel the member can see. Chats are left out, and mentions of a whole team, channel or tag may be missing. "+
+		"direct is true when the message names the member. To see whether a message was answered, read its thread with get_thread and its link.", true,
 		map[string]any{
 			"since": teamsStr("Only messages sent on this day or later, as YYYY-MM-DD, in the workspace's time zone."),
 			"limit": teamsInt("At most this many messages. Default 10.", 25),

@@ -31,6 +31,8 @@ var (
 	linkHosts = map[string]bool{"teams.microsoft.com": true, "teams.cloud.microsoft": true}
 )
 
+const errNoTeam = inputError("the link does not name its team (groupId). Copy it again from the message in Teams, or give team, channel and message")
+
 func checkTeam(id string) error {
 	if !guidRE.MatchString(id) {
 		return inputError("team must be the id from list_teams")
@@ -124,7 +126,7 @@ func parseLink(raw, directory string) (messageRef, error) {
 	}
 	m.Team, m.Parent = q.Get("groupId"), q.Get("parentMessageId")
 	if m.Team == "" {
-		return m, inputError("the link does not name its team (groupId). Copy it again from the message in Teams, or give team, channel and message")
+		return m, errNoTeam
 	}
 	if m.check() != nil {
 		return m, errNotLink
