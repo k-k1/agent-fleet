@@ -509,3 +509,21 @@ func firstUserStepAfter(conv string, idx int) (first int, found, ok bool) {
 	}
 	return int(n.Int64), n.Valid, true
 }
+
+// newestUserStep is the idx of the conversation's newest user step, ok=false when there is none or
+// the steps cannot be read.
+func newestUserStep(conv string) (int, bool) {
+	if conv == "" {
+		return 0, false
+	}
+	db, err := sql.Open("sqlite", "file:"+conversationDBPath(conv)+"?mode=ro&_pragma=busy_timeout(3000)")
+	if err != nil {
+		return 0, false
+	}
+	defer db.Close()
+	var n sql.NullInt64
+	if err := db.QueryRow(`SELECT MAX(idx) FROM steps WHERE step_type = ?`, stepTypeUser).Scan(&n); err != nil {
+		return 0, false
+	}
+	return int(n.Int64), n.Valid
+}

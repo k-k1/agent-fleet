@@ -333,13 +333,18 @@ func TestWireSessionAgyQuotaErrorStepWithBannerReadsLimited(t *testing.T) {
 
 func setAgyQuotaErrorPayload(t *testing.T, m session.Meta, idx int) {
 	t.Helper()
+	setAgyQuotaErrorPayloadReset(t, m, idx, "1h39m46s")
+}
+
+func setAgyQuotaErrorPayloadReset(t *testing.T, m session.Meta, idx int, countdown string) {
+	t.Helper()
 	dbPath := filepath.Join(paths.GeminiHome(), "antigravity-cli", "conversations", "conv-"+m.Name+".db")
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	message := "RESOURCE_EXHAUSTED: Individual quota reached. Resets in 1h39m46s."
+	message := "RESOURCE_EXHAUSTED: Individual quota reached. Resets in " + countdown + "."
 	details := append(binary.AppendUvarint([]byte{0x12}, uint64(len(message))), message...)
 	payload := append(binary.AppendUvarint([]byte{0x1a}, uint64(len(details))), details...)
 	if _, err := db.Exec(`UPDATE steps SET step_payload=? WHERE idx=?`, payload, idx); err != nil {

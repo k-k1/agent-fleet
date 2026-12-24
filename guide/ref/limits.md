@@ -127,6 +127,7 @@ Session limit states are: **hit a limit** (with scheduled auto-resume time when 
 Automatic resume scheduling behavior:
 
 - A booked resume missed while the Control Plane was down stays pending (and the session continues showing the limit) for up to 2 hours past the reset time, after which it is re-booked. Resumes paused by a user in the schedule list are left untouched.
+- If an `agy` session is refused again by a quota whose reset time differs by 5 minutes or more (for example, after you switched models), the resume moves to the newer reset. A resume you paused stays in the schedule list as it is, and a new one is booked.
 - If a resume fires without reaching the session (session was stopped, moving, or refused input), it is not immediately re-booked for that stop and the session waits for user input. Sending input or hitting a new limit resumes normal booking; an untouched stop becomes eligible for re-booking after 12 hours.
 
 | Item | Specification |

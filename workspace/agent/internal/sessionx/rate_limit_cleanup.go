@@ -41,6 +41,11 @@ type rateLimitScheduleCleanup struct {
 	// longer names it, so a fire of that booking already in flight is still refused after a
 	// failed route switch rebooked the episode under a new id.
 	KeepUntil string `json:"keepUntil,omitempty"`
+	// Unpaused: delete the row only while no person holds it paused, which is asked again before
+	// every attempt: a person can pause it after the replacement was decided, or between two tries.
+	// The id is refused for replacedCancelKeep after the confirmed delete as well: the CP may have
+	// taken the row for delivery before.
+	Unpaused bool `json:"unpaused,omitempty"`
 }
 
 // rateLimitCleanups holds every pending cancellation in one file, keyed by schedule id. One file
@@ -71,6 +76,56 @@ func cancelRateLimitSchedule(name, id string) error {
 	}
 	finishRateLimitCancel(id)
 	return nil
+}
+
+// replacedCancelKeep is how long a replaced booking stays refused after its delete is confirmed, as
+// long as an archived session's.
+const replacedCancelKeep = archiveCancelKeep
+
+// cancelReplacedRateLimitSchedule cancels a booking another one replaced (MovedFrom). Unlike
+// cancelRateLimitSchedule it leaves a row that a person paused in the meantime, and keeps refusing a
+// delivery that was already under way. When the ledger cannot be written the row is still cancelled if
+// the CP answers, and its id refused from memory. An error means it was neither recorded nor cancelled: the caller keeps MovedFrom,
+// which refuses the id as well (refuseCancelledResume).
+func cancelReplacedRateLimitSchedule(name, id string) error {
+	if err := recordReplacedCancel(name, id); err != nil {
+		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
+		paused, derr := dropUnlessPaused(id)
+		if derr == nil && !paused {
+			refuseInMemory(id, replacedCancelKeep) // a delivery may be under way, as below
+		}
+		return derr
+	}
+	finishRateLimitCancel(id)
+	return nil
+}
+
+// dropUnlessPaused deletes the row id only on an answer that says it is not paused. Any other answer
+// (an error page, an older CP) is an error: the row may be a person's by now.
+func dropUnlessPaused(id string) (paused bool, err error) {
+	switch o := readRateLimitOutcome(id, rateLimitOutcomeBudget); o {
+	case outcomePaused:
+		log.Printf("rate-limit: the replaced schedule %s was paused by a person, so it is left alone", id)
+		return true, nil
+	case outcomePending, outcomeFired, outcomeSkipped, outcomeFailed, outcomeGone:
+		return false, dropRateLimitSchedule(id)
+	default:
+		return false, fmt.Errorf("the Control Plane did not say whether the schedule is paused (%q)", o)
+	}
+}
+
+func recordReplacedCancel(name, id string) error {
+	rateLimitCleanupMu.Lock()
+	defer rateLimitCleanupMu.Unlock()
+	all, err := readRateLimitCleanupsForWrite()
+	if err != nil {
+		return err
+	}
+	if _, had := all[id]; had {
+		return nil
+	}
+	all[id] = rateLimitScheduleCleanup{Session: name, Since: time.Now().Format(time.RFC3339), Unpaused: true}
+	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
 }
 
 // recordRateLimitCancel durably notes that id is to be cancelled.
@@ -162,7 +217,17 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 		forgetIfEpisodeLetGo(all, id, c)
 		return
 	}
-	if err := dropRateLimitSchedule(id); err != nil {
+	drop := dropRateLimitSchedule
+	if c.Unpaused {
+		drop = func(id string) error {
+			paused, err := dropUnlessPaused(id)
+			if err == nil && !paused {
+				c.KeepUntil = time.Now().Add(replacedCancelKeep).Format(time.RFC3339)
+			}
+			return err
+		}
+	}
+	if err := drop(id); err != nil {
 		c.Tries++
 		c.LastErr = err.Error()
 		all[id] = c

@@ -462,6 +462,8 @@ const (
 	typeChecksFailed    = "pr.checks.failed"
 	typeChecksCompleted = "pr.checks.completed"
 	typeReady           = "pr.ready"
+
+	typeChangesRequested = "pr.review.changes_requested"
 )
 
 // coverTypes are the types a watch may select to tell what a built-in's type tells: a failure

@@ -364,6 +364,10 @@ describe("pull request notifications", () => {
     expect(notificationWording(n)).toEqual({ title: "A merge request was merged", body: "a — gl.example/g/p!7", speech: "a's merge request was merged." });
     expect(notificationWording({ ...n, kind: "pr-ready" }).title).toBe("A merge request is ready to merge");
     expect(notificationWording({ ...n, kind: "pr-closed" }).title).toBe("A merge request was closed");
+    expect(notificationWording({ ...n, kind: "pr-conflict" })).toEqual({ title: "A merge request has a merge conflict", body: "a — gl.example/g/p!7", speech: "a's merge request has a merge conflict." });
+    expect(notificationWording({ ...n, kind: "pr-feedback", payload: { ...n.payload, what: "ci" } }).title).toBe("A merge request's CI failed");
+    expect(notificationWording({ ...n, kind: "pr-feedback", payload: { ...n.payload, what: "review" } }).title).toBe("A merge request got review feedback");
+    expect(notificationKindLabel("pr-feedback", n.payload)).toBe("Merge request feedback");
     expect(notificationKindLabel("pr-merged", n.payload)).toBe("Merge request merged");
     expect(notificationKindLabel("pr-closed", n.payload)).toBe("Merge request closed");
     expect(notificationKindLabel("pr-ready", n.payload)).toBe("Ready to merge");

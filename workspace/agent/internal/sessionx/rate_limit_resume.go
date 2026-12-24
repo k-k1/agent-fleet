@@ -77,6 +77,10 @@ const (
 	// also goes through this floor: the scheduler ticks once a minute, so anything shorter
 	// means nothing.
 	rateLimitResumeLead = 2 * time.Minute
+	// rateLimitSameReset is how far apart two refusals' resets may be read and still be the same
+	// one: a reset counted from the banner's first sighting is late by up to a sweep. It is also the
+	// window in which the CP takes a request for a resend of the booking it has.
+	rateLimitSameReset = 5 * time.Minute
 	// rateLimitCleanupGrace is how long after the scheduled instant the episode is kept
 	// before the spent once-schedule is deleted and the state file dropped.
 	rateLimitCleanupGrace = 30 * time.Minute
@@ -115,7 +119,7 @@ type rateLimitState struct {
 	// input closed and was refused (ADR 0115 decision 11.2). The once-schedule is then spent,
 	// and a move that rolls back books the resume again (repairRateLimitBookingAfterMove).
 	FiredDuringMove string `json:"firedDuringMove,omitempty"`
-	// MovedFrom is the booking an early move replaced and has still to cancel. It is written in
+	// MovedFrom is the booking a replacement left behind and has still to cancel. It is written in
 	// the SAME file write as the new ScheduleID, so a crash or a failed cancel can never forget
 	// the old booking; settleMovedFrom retires it.
 	MovedFrom string `json:"movedFrom,omitempty"`
@@ -126,6 +130,14 @@ type rateLimitState struct {
 	// (LiveStateTraits.TurnMark; agy's newest step), so a turn whose start hook was lost still
 	// shows as one that completed after the stop (completedTurnSince).
 	OpenedMark string `json:"openedMark,omitempty"`
+	// Refusal is the newest refusal the booking was weighed against (UsageLimitTraits.RefusalID).
+	// It is written even when that refusal kept the booking: its countdown is only right near its
+	// first sighting, so it must not be weighed again after an Agent restart (rateLimitRebookNewer).
+	Refusal string `json:"refusal,omitempty"`
+	// Rebook is the episode of a newer refusal whose booking the CP was asked for, without its id: it
+	// is written before the request and replaces this episode with the write that records the id, so
+	// an Agent that stopped in between, or lost the answer, finds the row (finishRateLimitRebook).
+	Rebook *rateLimitState `json:"rebook,omitempty"`
 	// Held is the ScheduleID the CP last answered pending or paused for past its instant
 	// (rateLimitBookingVerdict). Only that answer lets the chip outlive the clock.
 	Held string `json:"held,omitempty"`
@@ -266,7 +278,27 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 	}
 	st, has := RateLimitStates.Read(m.Name)
 	if has && st.MovedFrom != "" {
-		st = settleMovedFrom(m, st)
+		if st = settleMovedFrom(m, st); st.MovedFrom != "" && st.Source != rateLimitSourceResetEarly {
+			return // neither recorded nor cancelled: an episode that moves on now would forget the row
+		}
+	}
+	if has && st.Rebook != nil {
+		// The older booking of work finished by hand goes first: the request below can wait on the CP
+		// past that booking's instant. Rebook stays on file until it is finished.
+		if s.cancelMovedOnBooking(m, st, now, SessionAlive(m)) {
+			st.ScheduleID, st.ResumeAt = "", ""
+			_ = RateLimitStates.Write(m.Name, st)
+		}
+		var settled bool
+		if st, settled = finishRateLimitRebook(m, st, now); !settled {
+			return
+		}
+		if st.ScheduleID == "" {
+			// The older booking went, in this sweep or an earlier one, and no row was made: nothing
+			// is left to wait for, and a later limit needs an episode with its own tries.
+			RateLimitStates.Remove(m.Name)
+			return
+		}
 	}
 	if has && st.ScheduleID != "" && st.FiredDuringMove == st.ScheduleID {
 		// A booking a move refused, recorded on a session that is open again (the lease says so)
@@ -436,12 +468,7 @@ func (s *rateLimitSweep) rateLimitRecover(m session.Meta, st rateLimitState, now
 		}
 	}
 	if st.At == "" {
-		// OpenedAt is this session's own instant, not the sweep's: the sweep reaches it after the
-		// sessions before it, and a turn that started (and stopped) in between is the stop itself.
-		st.At, st.OpenedAt = now.Format(time.RFC3339), time.Now().Format(time.RFC3339Nano)
-		if t := liveStateTraits(m.Kind); t.TurnMark != nil {
-			st.OpenedMark, _ = t.TurnMark(m)
-		}
+		st = openRateLimitEpisode(m, st, now)
 		switch {
 		case onMenu:
 			log.Printf("rate-limit: %s is stopped on the usage-limit menu", m.Name)
@@ -474,6 +501,7 @@ func (s *rateLimitSweep) rateLimitRecover(m session.Meta, st rateLimitState, now
 			st.ScheduleTries = 0
 		}
 	}
+	st = s.rateLimitRebookNewer(m, st, now)
 	st = scheduleRateLimitResume(m, st, now)
 	st = rateLimitMoveEarly(m, st, now)
 	notifyRateLimitReached(m, st)
@@ -493,6 +521,17 @@ func (s *rateLimitSweep) rateLimitRecover(m session.Meta, st rateLimitState, now
 		}
 	}
 	_ = RateLimitStates.Write(m.Name, st)
+}
+
+// openRateLimitEpisode stamps st as an episode opened now. OpenedAt is this session's own instant,
+// not the sweep's: the sweep reaches it after the sessions before it, and a turn that started (and
+// stopped) in between is the stop itself.
+func openRateLimitEpisode(m session.Meta, st rateLimitState, now time.Time) rateLimitState {
+	st.At, st.OpenedAt = now.Format(time.RFC3339), time.Now().Format(time.RFC3339Nano)
+	if t := liveStateTraits(m.Kind); t.TurnMark != nil {
+		st.OpenedMark, _ = t.TurnMark(m)
+	}
+	return st
 }
 
 // notifyRateLimitReached records the attention event once per episode. PutOnce's marker
@@ -640,42 +679,145 @@ func rateLimitMoveEarly(m session.Meta, st rateLimitState, now time.Time) rateLi
 		return st
 	}
 	at := now.Add(rateLimitResumeLead)
-	id, err := bookRateLimitSchedule(m, at)
+	next := st
+	next.Source = rateLimitSourceResetEarly
+	next, err = replaceRateLimitBooking(m, st, next, at)
 	if err != nil {
 		log.Printf("rate-limit: could not move the auto-resume of %s earlier: %v", m.Name, err)
 		return st
 	}
-	next := st
+	log.Printf("rate-limit: the limit of %s lifted before %s, so the auto-resume moved to %s (schedule=%s)",
+		m.Name, booked.Local().Format("01/02 15:04"), at.Local().Format("01/02 15:04"), next.ScheduleID)
+	return next
+}
+
+// rateLimitRebookNewer moves the booking to the reset of a refusal newer than the one it was made
+// for: the user went on by hand (often on another model) and was refused again by a quota that
+// resets at another time, so the older booking would wake the session early into the same refusal,
+// or hours after the limit it waits on has lifted. A newer refusal with the same reset keeps the
+// booking. The caller has just seen the session at its limit.
+//
+// What the newer refusal is (its id, the opening mark, the reset) is read between two reads of its
+// id: a turn that starts in between is left to the next sweep, so its end still counts as after this
+// episode. When the CP does not say what state the old row is in (out of reach, or too old to tell)
+// nothing is replaced, since a paused row is a person's and must not be deleted.
+func (s *rateLimitSweep) rateLimitRebookNewer(m session.Meta, st rateLimitState, now time.Time) rateLimitState {
+	tr, _ := usageLimitTraits(m)
+	if tr.RefusalID == nil {
+		return st
+	}
+	refusal, ok := tr.RefusalID(m)
+	if !ok || refusal == st.Refusal {
+		return st
+	}
+	if st.ScheduleID == "" || st.Refusal == "" {
+		// Nothing booked yet, or a booking from before Refusal was recorded, which cannot be told
+		// from this refusal's own.
+		st.Refusal = refusal
+		return st
+	}
+	if st.MovedFrom != "" || !rateLimitBookingEnabled(m) {
+		return st // the next replacement would forget MovedFrom
+	}
+	next := openRateLimitEpisode(m, rateLimitState{Refusal: refusal, ScheduleTries: 1}, now)
+	at, source, ok := usageLimitResetAt(m, st, now)
+	if again, same := tr.RefusalID(m); !ok || !same || again != refusal {
+		return st
+	}
+	if floor := now.Add(rateLimitResumeLead); at.Before(floor) {
+		at = floor
+	}
+	booked, err := time.Parse(time.RFC3339, st.ResumeAt)
+	if err == nil && at.Sub(booked).Abs() < rateLimitSameReset {
+		st.Refusal = refusal
+		return st
+	}
+	outcome := s.readOutcome(m.Name, st.ScheduleID)
+	if outcome == outcomeUnread || outcome == outcomeUnknown {
+		return st
+	}
+	next.ResumeAt, next.Source = at.Format(time.RFC3339), source
+	st.Rebook = &next
+	if err := RateLimitStates.Write(m.Name, st); err != nil {
+		log.Printf("rate-limit: could not record the move of the auto-resume of %s: %v", m.Name, err)
+		st.Rebook = nil
+		return st
+	}
+	log.Printf("rate-limit: %s was refused again with another reset: moving the auto-resume from %s (schedule=%s, %s) to %s",
+		m.Name, booked.Local().Format("01/02 15:04"), st.ScheduleID, outcome, at.Local().Format("01/02 15:04"))
+	st, _ = finishRateLimitRebook(m, st, time.Now())
+	return st
+}
+
+// finishRateLimitRebook carries out the move st.Rebook describes. settled=false means the CP may
+// hold a row for it whose id is not known: the episode must be kept as it is and the move finished
+// first by the next sweep, whatever the session did in between. Asking again for the very same
+// instant gets the row the CP already made (it takes the request for a resend), where a reset read
+// again after an Agent restart counts from a later base and would make a second one.
+func finishRateLimitRebook(m session.Meta, st rateLimitState, now time.Time) (_ rateLimitState, settled bool) {
+	if at, err := time.Parse(time.RFC3339, st.Rebook.ResumeAt); err == nil && at.After(now) {
+		next, err := replaceRateLimitBooking(m, st, *st.Rebook, at)
+		if err == nil {
+			log.Printf("rate-limit: moved the auto-resume of %s (schedule=%s) to its newer refusal (schedule=%s)", m.Name, st.ScheduleID, next.ScheduleID)
+			return next, true
+		}
+		log.Printf("rate-limit: could not move the auto-resume of %s to its newer refusal: %v", m.Name, err)
+		if !refusedByCP(err) {
+			return st, false
+		}
+	}
+	// The CP refused it, or its instant has passed: a row it left is due or has fired, at the reset the
+	// session waits on, and the CP moves no due row.
+	st.Rebook = nil
+	_ = RateLimitStates.Write(m.Name, st)
+	return st, true
+}
+
+// refusedByCP: the CP answered that it did not book, as opposed to no answer or a failure after
+// which a row may exist.
+func refusedByCP(err error) bool {
+	var cpErr *mcpx.CPScheduleError
+	return errors.As(err, &cpErr) && cpErr.Status >= 400 && cpErr.Status < 500 &&
+		cpErr.Status != http.StatusRequestTimeout && cpErr.Status != http.StatusTooManyRequests
+}
+
+// replaceRateLimitBooking books a resume at at, records next with it as the session's episode, and
+// then cancels st's booking. The new row comes first: a failure in between must leave a booking,
+// never none. On an error st is still the episode.
+func replaceRateLimitBooking(m session.Meta, st, next rateLimitState, at time.Time) (rateLimitState, error) {
+	id, err := bookRateLimitSchedule(m, at)
+	if err != nil {
+		return st, err
+	}
 	// The CP moves a booking that is only minutes away in place and answers with the same id: there
 	// is no old row to cancel, and cancelling it would remove the only booking.
 	inPlace := id == st.ScheduleID
 	if !inPlace {
 		next.MovedFrom = st.ScheduleID
 	}
-	next.ScheduleID = id
-	next.ResumeAt, next.Source = at.Format(time.RFC3339), rateLimitSourceResetEarly
+	next.ScheduleID, next.ResumeAt = id, at.Format(time.RFC3339)
 	if err := RateLimitStates.Write(m.Name, next); err != nil {
 		// The new id is not recorded anywhere, so it would be an orphan: drop it and keep the old one.
-		log.Printf("rate-limit: could not record the moved auto-resume of %s: %v", m.Name, err)
 		if !inPlace {
 			cancelRateLimitSchedule(m.Name, id)
 		}
-		return st
+		return st, fmt.Errorf("could not record the new booking: %w", err)
 	}
-	st = settleMovedFrom(m, next)
-	log.Printf("rate-limit: the limit of %s lifted before %s, so the auto-resume moved to %s (schedule=%s)",
-		m.Name, booked.Local().Format("01/02 15:04"), at.Local().Format("01/02 15:04"), id)
-	return st
+	return settleMovedFrom(m, next), nil
 }
 
-// settleMovedFrom cancels the booking an early move replaced and clears the marker once the
-// cancellation is durably recorded (cancelRateLimitSchedule retries the CP call itself). A
-// failure leaves MovedFrom set and the next sweep tries again.
+// settleMovedFrom cancels the booking a replacement (replaceRateLimitBooking) left behind and
+// clears the marker once the cancellation is durably recorded (the cleanup sweep retries the CP
+// call itself). A failure leaves MovedFrom set and the next sweep tries again.
 func settleMovedFrom(m session.Meta, st rateLimitState) rateLimitState {
 	if st.MovedFrom == "" {
 		return st
 	}
-	if err := cancelRateLimitSchedule(m.Name, st.MovedFrom); err != nil {
+	cancel := cancelReplacedRateLimitSchedule
+	if st.Source == rateLimitSourceResetEarly {
+		cancel = cancelRateLimitSchedule // an early lift does not ask the CP first (#6936)
+	}
+	if err := cancel(m.Name, st.MovedFrom); err != nil {
 		return st
 	}
 	st.MovedFrom = ""
@@ -695,37 +837,46 @@ const rateLimitSourceResetEarly = "codex:reset-early"
 // woken to continue work it already finished. That one asks the CP first: a paused row is a
 // person's, so it is released, not deleted (bookingReleased), and only a row the CP says is still
 // pending or gone is cancelled. done reports whether it acted.
-func (s *rateLimitSweep) rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bool) (rateLimitState, bool) {
-	if st.Spend || st.ScheduleID == "" || futureInstant(st.ResumeAt, now) == "" {
+func (s *rateLimitSweep) rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bool) (_ rateLimitState, done bool) {
+	if !s.cancelMovedOnBooking(m, st, now, alive) {
 		return st, false
+	}
+	RateLimitStates.Remove(m.Name)
+	return rateLimitState{}, true
+}
+
+// cancelMovedOnBooking is rateLimitMovedOn's decision and its effect on the row. true: the session
+// moved on and the row is cancelled or left to the person who paused it, so the caller lets go of
+// the id.
+func (s *rateLimitSweep) cancelMovedOnBooking(m session.Meta, st rateLimitState, now time.Time, alive bool) bool {
+	if st.Spend || st.ScheduleID == "" || futureInstant(st.ResumeAt, now) == "" {
+		return false
 	}
 	tr, ok := usageLimitTraits(m)
 	if !ok || tr.RanTurnSince == nil {
-		return st, false
+		return false
 	}
 	episode, err := time.Parse(time.RFC3339, st.At)
 	if err != nil {
-		return st, false
+		return false
 	}
 	if !tr.RanTurnSince(m, episode) {
 		if alive || tr.CompletedAfterMark == nil || !completedTurnSince(m, st) {
-			return st, false
+			return false
 		}
 		switch s.readOutcome(m.Name, st.ScheduleID) {
 		case outcomePending, outcomeGone:
 		case outcomePaused:
-			RateLimitStates.Remove(m.Name)
-			return rateLimitState{}, true
+			return true
 		default:
-			return st, false // unread, or an older CP: the clock decides later, as before
+			return false // unread, or an older CP: the clock decides later, as before
 		}
 	}
 	if err := cancelRateLimitSchedule(m.Name, st.ScheduleID); err != nil {
-		return st, false // keep the episode so the next sweep tries again
+		return false // keep the episode so the next sweep tries again
 	}
 	log.Printf("rate-limit: %s ran a turn after its limit episode, so the booked auto-resume was cancelled", m.Name)
-	RateLimitStates.Remove(m.Name)
-	return rateLimitState{}, true
+	return true
 }
 
 // scheduleRateLimitResume registers the one-shot resume when it is wanted and not yet

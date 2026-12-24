@@ -78,6 +78,7 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 		return s.Kind, nil
 	}
 	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{}, mains: map[string]mainEntry{},
+		mergeRefs: map[string]mergeRef{}, checks: map[string]checksRead{},
 		keepFront: func() bool { return c.keepFront() }}
 	c.fetch = f.fetch
 	return c
@@ -97,6 +98,16 @@ type forge struct {
 	keepFront     func() bool // Cache.keepFront
 	// mains is each GitLab project's default branch, for forgeMainTTL. See gitlabMain.
 	mains map[string]mainEntry
+	// mergeRefs is the last merged-results commit seen of each GitLab MR, "repo#N", with its
+	// parents. See gitlabPipelineOfHead.
+	mergeRefs map[string]mergeRef
+	// checks is what is remembered of each PR's checks, "repo#N". See checksUnread.
+	checks map[string]checksRead
+}
+
+type mergeRef struct {
+	sha     string
+	parents []string
 }
 
 type unmergeableSeen struct {
@@ -299,15 +310,24 @@ type glMR struct {
 	DetailedMergeStatus string `json:"detailed_merge_status"`
 	MergedAt            string `json:"merged_at"`
 	ClosedAt            string `json:"closed_at"`
-	// HeadPipeline is the MR's own pipeline for its head (only on a single MR's answer). nil: no
-	// pipeline ran for it.
-	HeadPipeline *struct {
-		ID     int64  `json:"id"`
-		Status string `json:"status"`
-	} `json:"head_pipeline"`
+	// HeadPipeline is the MR's latest pipeline (only on a single MR's answer), which may be an
+	// older head's: see gitlabPipelineOfHead. nil: none ran, or the account may not see them.
+	HeadPipeline *glPipeline `json:"head_pipeline"`
 	// detailCut: the MR is the list's, its own read cut short by a hold, so its head pipeline is
 	// not known.
 	detailCut bool
+}
+
+type glPipeline struct {
+	ID int64 `json:"id"`
+	// ProjectID is where it ran: an MR from a fork has the fork's pipeline unless a member of the
+	// target project ran one there.
+	ProjectID int64  `json:"project_id"`
+	Status    string `json:"status"`
+	SHA       string `json:"sha"`
+	Ref       string `json:"ref"`
+	// FinishedAt moves when a finished pipeline is retried and finishes again under its ID.
+	FinishedAt string `json:"finished_at"`
 }
 
 func gitlabProject(repo string) string { return "/projects/" + url.PathEscape(repo) }
@@ -549,15 +569,143 @@ func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 	case "not_approved":
 		pr.ReviewDecision = "REVIEW_REQUIRED"
 	}
+	pr.ReviewUnread = !gitlabTellsReview(m.DetailedMergeStatus)
 	if m.detailCut {
 		pr.ChecksCount.ReadFailed = true
 	}
 	if p := m.HeadPipeline; p != nil && p.ID > 0 {
-		c := r.gitlabChecks(repo, p.ID, p.Status)
+		ofHead, err := r.gitlabPipelineOfHead(repo, m)
+		if err != nil {
+			pr.ChecksCount.ReadFailed = true
+		}
+		if !ofHead {
+			return pr
+		}
+		project := gitlabProject(repo)
+		if p.ProjectID > 0 && p.ProjectID != m.ProjectID {
+			project = "/projects/" + strconv.FormatInt(p.ProjectID, 10)
+		}
+		c := r.gitlabChecks(project, repo+"#"+strconv.Itoa(m.IID), p)
+		pr.ChecksBlocked = p.Status == "manual"
 		pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
 		pr.ChecksCount, pr.ChecksCount.ReadFailed = c.count, c.readFailed
 	}
 	return pr
+}
+
+// gitlabTellsReview reports whether status says if a reviewer's change request stands.
+// detailed_merge_status names only the first check that fails, and a draft, a merge check still
+// running (after every push), an external status check, a merge blocked by another MR and the like
+// come before the requested changes: they hide a request, they do not withdraw it. The statuses here
+// are the request itself and those GitLab reaches only past it (read from its source); one it adds
+// later counts as hiding. The order is the current one: an older server that checks the request first
+// (17.11) can answer a hiding status with the request withdrawn, and a request made again before any
+// other status is seen then passes for the same one.
+func gitlabTellsReview(status string) bool {
+	switch status {
+	case "requested_changes", "mergeable", "ci_must_pass", "ci_still_running", "not_approved", "approvals_syncing",
+		"discussions_not_resolved", "commits_status", "locked_paths", "locked_lfs_files", "title_regex",
+		"security_policy_violations", "security_policy_pipeline_check", "need_rebase", "conflict":
+		return true
+	}
+	return false
+}
+
+// gitlabPipelineOfHead reports whether m's head pipeline ran for its head commit. GitLab keeps the
+// last pipeline on the MR until the new head has one, which a push that starts none never gets: read
+// as the new head's, its failure would be told for a commit it never ran on, and that commit's own
+// failure not at all. A merged-results pipeline runs on a commit GitLab made of the target branch and
+// the head, so that commit's parents tell; they never change, so each is read once. A merge train's
+// pipeline is taken as the head's: a push takes the MR off its train.
+func (r *forgeRun) gitlabPipelineOfHead(repo string, m *glMR) (bool, error) {
+	p := m.HeadPipeline
+	mr := "refs/merge-requests/" + strconv.Itoa(m.IID)
+	if p.SHA == "" || m.SHA == "" || strings.EqualFold(p.SHA, m.SHA) || p.Ref == mr+"/train" {
+		return true, nil
+	}
+	if p.Ref != mr+"/merge" || !isHex(p.SHA) {
+		return false, nil
+	}
+	key := repo + "#" + strconv.Itoa(m.IID)
+	r.f.mu.Lock()
+	known := r.f.mergeRefs[key]
+	r.f.mu.Unlock()
+	if known.sha != p.SHA {
+		body, _, err := r.get(gitlabProject(repo) + "/repository/commits/" + p.SHA)
+		if err != nil {
+			return false, err
+		}
+		var c struct {
+			Parents []string `json:"parent_ids"`
+		}
+		if err := json.Unmarshal(body, &c); err != nil {
+			return false, fmt.Errorf("gitlab answer: %w", err)
+		}
+		if len(c.Parents) == 0 {
+			return false, errors.New("gitlab answer names no parents of a merge commit")
+		}
+		known = mergeRef{sha: p.SHA, parents: c.Parents}
+		r.f.mu.Lock()
+		r.f.mergeRefs[key] = known
+		r.f.mu.Unlock()
+	}
+	return slices.Contains(known.parents, m.SHA), nil
+}
+
+// unreadChecksWait is how long checks that a read had to leave out keep the ones it saw, none of them
+// running, from being the result. Replaced in tests.
+var unreadChecksWait = 15 * time.Minute
+
+// checksRead is what is remembered of the checks of one PR, for its run: the pipeline on GitLab, the
+// head commit on Gitea.
+type checksRead struct {
+	run string
+	// known is the last answer that was taken as the result, parts the checks it was made of.
+	known *rollup
+	parts []string
+	since time.Time // the first read that left checks out, none of the later ones having read them all
+}
+
+// checksKnown keeps c as run's result: read whole, or without the checks that are no longer waited
+// for.
+func (f *forge) checksKnown(pr, run string, c folded, whole bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := checksRead{run: run, known: &c.rollup, parts: c.parts}
+	if old := f.checks[pr]; !whole && old.run == run {
+		k.since = old.since
+	}
+	f.checks[pr] = k
+}
+
+// checksMoving drops what is kept of pr: its checks run.
+func (f *forge) checksMoving(pr string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.checks, pr)
+}
+
+// checksUnread answers for a read of run that saw no check running, only seen, and left others out:
+// the known result when a call failed (broke) and seen is part of it, since what is known is not
+// waited for again; otherwise whether what was left out is still waited for.
+func (f *forge) checksUnread(pr, run string, seen []string, broke bool) (known *rollup, awaited bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := f.checks[pr]
+	if k.run != run {
+		k = checksRead{run: run}
+	}
+	if broke && k.known != nil {
+		if !slices.ContainsFunc(seen, func(p string) bool { return !slices.Contains(k.parts, p) }) {
+			return k.known, false
+		}
+		k = checksRead{run: run} // the checks changed: a new result is on its way
+	}
+	if k.since.IsZero() {
+		k.since = time.Now()
+	}
+	f.checks[pr] = k
+	return nil, time.Since(k.since) < unreadChecksWait
 }
 
 // gitlabPipelineState is the row's word for a pipeline's status. A pipeline waiting on a manual
@@ -577,16 +725,19 @@ func gitlabPipelineState(status string) string {
 // gitlabChecks is the MR's head pipeline: its status is the verdict, as GitLab computed it over
 // that pipeline alone (allowed failures, blocking manual jobs and all). Its jobs, retried ones
 // left out, name the failures and give the count; older pipelines of the same commit never count.
-// Jobs that cannot be read leave the verdict and mark the count as unread.
-func (r *forgeRun) gitlabChecks(repo string, pipeline int64, status string) rollup {
+// Jobs that cannot be read leave the verdict and mark the count as unread. project is the API path
+// of the project the pipeline ran in, mr the "repo#N" it is read for.
+func (r *forgeRun) gitlabChecks(project, mr string, p *glPipeline) rollup {
+	pipeline, status := p.ID, p.Status
 	state := gitlabPipelineState(status)
 	var all []check
-	path := gitlabProject(repo) + "/pipelines/" + strconv.FormatInt(pipeline, 10) + "/jobs?per_page=100"
-	more, broke := false, false
+	path := project + "/pipelines/" + strconv.FormatInt(pipeline, 10) + "/jobs?per_page=100"
+	more, broke, denied := false, false, false
 	for page := 1; ; page++ {
 		body, h, err := r.get(path + "&page=" + strconv.Itoa(page))
 		if err != nil {
 			more, broke = true, true
+			denied = errors.Is(err, errNotVisible) || errors.Is(err, errForgeForbidden)
 			break
 		}
 		var jobs []struct {
@@ -633,8 +784,26 @@ func (r *forgeRun) gitlabChecks(repo string, pipeline int64, status string) roll
 		}
 	}
 	c := foldChecks(all, more, broke)
-	c.digest = digestOf(append(c.parts, "pipeline|"+strconv.FormatInt(pipeline, 10)+"|"+status))
-	c.state, c.pending = state, state == "pending" || (state == "failure" && c.pending)
+	c.digest = digestOf(append(slices.Clone(c.parts), "pipeline|"+strconv.FormatInt(pipeline, 10)+"|"+status))
+	// A failed pipeline is over: jobs past the pages read leave the count open, not the verdict. Jobs
+	// that could not be read do for unreadChecksWait, or the failure would be told without its names; jobs
+	// this account may not see (a private fork's) never come, so the failure stands without them.
+	c.state, c.pending = state, state == "pending" || (state == "failure" && c.count.Pending > 0)
+	run := strconv.FormatInt(pipeline, 10) + "|" + p.FinishedAt
+	switch {
+	case state != "failure" || c.pending:
+		r.f.checksMoving(mr)
+	case broke:
+		known, awaited := r.f.checksUnread(mr, run, c.parts, true)
+		if known != nil {
+			return *known
+		}
+		if c.pending = awaited && !denied; !c.pending {
+			r.f.checksKnown(mr, run, c, false)
+		}
+	default:
+		r.f.checksKnown(mr, run, c, true)
+	}
 	switch {
 	case state == "pending" && len(c.failing) > 0:
 		// A job that blocks the pipeline already failed while others run: the pipeline fails
@@ -983,7 +1152,8 @@ func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	}
 	statuses := func() {
 		if isHex(p.Head.SHA) {
-			c := r.giteaChecks(repo, p.Head.SHA)
+			c := r.giteaChecks(repo, repo+"#"+strconv.Itoa(p.Number), p.Head.SHA)
+			pr.ChecksBlocked = c.blocked
 			pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
 			pr.ChecksCount, pr.ChecksCount.ReadFailed = c.count, c.readFailed
 		}
@@ -1138,8 +1308,9 @@ func (r *forgeRun) giteaPageLen() int {
 // latest status of each context, every page of them. The combined endpoint's state and
 // total_count describe the page alone (measured on Gitea 28.4: 56 statuses with the failure on
 // the second page read state "success", total_count 50, then "failure", 6), so the verdict is
-// folded from the statuses themselves, and statuses left unread keep it from being a success.
-func (r *forgeRun) giteaChecks(repo, sha string) rollup {
+// folded from the statuses themselves, and statuses left unread keep it from being a success, and for
+// unreadChecksWait a failure from being the result. pr is the "repo#N" it is read for.
+func (r *forgeRun) giteaChecks(repo, pr, sha string) rollup {
 	var all []check
 	more, broke := false, false
 	for page := 1; ; page++ {
@@ -1188,7 +1359,24 @@ func (r *forgeRun) giteaChecks(repo, sha string) rollup {
 			break
 		}
 	}
-	return foldChecks(all, more, broke).rollup
+	c := foldChecks(all, more, broke)
+	switch {
+	case c.count.Pending > 0:
+		r.f.checksMoving(pr)
+	case more:
+		known, awaited := r.f.checksUnread(pr, sha, c.parts, broke)
+		if known != nil {
+			return *known
+		}
+		if !awaited {
+			// Not green, but nothing is known to run either.
+			c.pending, c.blocked = c.state == "pending", c.state == "pending"
+			r.f.checksKnown(pr, sha, c, false)
+		}
+	default:
+		r.f.checksKnown(pr, sha, c, true)
+	}
+	return c.rollup
 }
 
 // --- shared rollup -----------------------------------------------------------------------------

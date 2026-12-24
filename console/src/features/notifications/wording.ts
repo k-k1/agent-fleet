@@ -74,6 +74,7 @@ export function notificationKindLabel(kind: string, payload: Record<string, unkn
   if (isMergeRequest(payload)) {
     if (kind === "pr-merged") return t("noti.kind_mr_merged");
     if (kind === "pr-closed") return t("noti.kind_mr_closed");
+    if (kind === "pr-feedback") return t("noti.kind_mr_feedback");
   }
   const key = NOTIFICATION_KIND_LABELS[kind];
   return key ? t(key) : kind;
@@ -451,7 +452,7 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
     // conflict (#3129). The spoken form names the session, not the PR key, which reads badly aloud.
     const which = prWordingOf(n.kind, n.payload);
     const pr = prKeyOf(n.payload);
-    if (isMergeRequest(n.payload) && (which === "ready" || which === "merged" || which === "closed")) {
+    if (isMergeRequest(n.payload)) {
       return {
         title: t(`notif.mr_${which}.title`),
         body: pr ? `${name} — ${pr}` : name,
