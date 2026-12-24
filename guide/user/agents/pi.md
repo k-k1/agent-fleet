@@ -44,6 +44,7 @@ Pi waits on a card in the conversation before each tool call, including reading 
 
 - "**Allow**" runs that one call. The next call asks again.
 - "**Deny**" stops that call only, and the session keeps going.
+- "**Stop**", below the card, ends the whole turn without running the waiting call.
 - There is no setting to skip the approvals.
 - An allowed command runs with the same access as you have in the workspace. Read it before you allow it.
 

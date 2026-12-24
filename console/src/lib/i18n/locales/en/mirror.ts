@@ -143,11 +143,11 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.approval_asking": "The agent is asking to run a tool",
   "mirror.approval_protected": "protected write",
   "mirror.approval_escalated": "escalated for your decision",
-  "mirror.approval_hint": "Denying stops this tool; the session keeps going.",
+  "mirror.approval_hint": "Denying stops only this tool; the session keeps going. To end the whole turn, press “Stop” below.",
   "mirror.questioning": "Question pending",
   "mirror.writing": "Writing…",
   "mirror.typing": "{name} is typing",
-  "mirror.stop_run": "Stop the run (Esc)",
+  "mirror.stop_run": "Stop the run",
   "mirror.resume_session": "Resume this session",
   "mirror.ws_stopped": "Workspace stopped",
   "mirror.resume_continue": "Resume and continue",
@@ -263,7 +263,7 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.queued": "Queued",
   // Two-stage stop (ADR 0105): the stop control's menu, the discard notice and the queued
   // bubbles' actions.
-  "mirror.stop_run_managed": "Stop the run (Esc). Press again to also stop what the queue starts next.",
+  "mirror.stop_run_managed": "Stop the run. Press again to also stop what the queue starts next.",
   "mirror.stop_more": "More ways to stop",
   "mirror.stop_discard": "Stop and discard the queue",
   "mirror.stop_discard_title":
@@ -543,7 +543,7 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.carried_plan_discard_failed": "The review session started, but this plan card could not be discarded ({err}). Discard it here before approving anything.",
   "mirror.carried_plan_feedback_ph": "Notes or changes (optional)",
   "mirror.carried_no_keys": "A carried interaction cannot be answered with key presses.",
-  "mirror.question_cancel_title": "Dismiss this question without answering and return to normal conversation (Esc)",
+  "mirror.question_cancel_title": "Dismiss this question without answering and return to normal conversation",
   "mirror.question_terminal": "Answer this kind of question in the terminal",
   "mirror.answered": "Answered",
   "mirror.freeform_label": "Free text: ",

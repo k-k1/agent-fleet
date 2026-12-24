@@ -149,12 +149,12 @@ export const mirror = {
   "mirror.approval_asking": "ツールの実行を求めています",
   "mirror.approval_protected": "保護対象への書き込み",
   "mirror.approval_escalated": "判断が委ねられました",
-  "mirror.approval_hint": "拒否するとこのツールだけが止まり、セッションは続きます。",
+  "mirror.approval_hint": "拒否するとこのツールだけが止まり、セッションは続きます。ターン全体を終えるには、下の「停止」を押してください。",
   "mirror.questioning": "質問中",
   "mirror.writing": "書いている途中",
   "mirror.typing": "{name} が入力中",
   // 実行制御
-  "mirror.stop_run": "実行を停止（Esc）",
+  "mirror.stop_run": "実行を停止",
   "mirror.resume_session": "このセッションを再開",
   "mirror.ws_stopped": "ワークスペース停止中",
   "mirror.resume_continue": "再開して続ける",
@@ -286,7 +286,7 @@ export const mirror = {
   "mirror.queued": "キュー済み",
   // Two-stage stop (ADR 0105): the stop control's menu, the discard notice and the queued
   // bubbles' actions.
-  "mirror.stop_run_managed": "実行を停止（Esc）。もう一度押すと、キューから続けて始まった分も止まります",
+  "mirror.stop_run_managed": "実行を停止。もう一度押すと、キューから続けて始まった分も止まります",
   "mirror.stop_more": "停止のほかの操作",
   "mirror.stop_discard": "停止してキューも捨てる",
   "mirror.stop_discard_title":
@@ -570,7 +570,7 @@ export const mirror = {
   "mirror.carried_plan_discard_failed": "レビューセッションは起動しましたが、このプランカードを破棄できませんでした（{err}）。承認する前にここで破棄してください。",
   "mirror.carried_plan_feedback_ph": "補足や修正指示（任意）",
   "mirror.carried_no_keys": "持ち越した対話にキー操作は送れません。",
-  "mirror.question_cancel_title": "この質問に答えず、通常の会話に戻る（Esc）",
+  "mirror.question_cancel_title": "この質問に答えず、通常の会話に戻る",
   "mirror.question_terminal": "この形式の質問はターミナルで回答してください",
   "mirror.answered": "回答済み",
   "mirror.freeform_label": "自由入力: ",

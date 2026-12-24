@@ -785,10 +785,14 @@ func (h *threadHandle) queueItemsLocked() []agents.QueueItem {
 		indices[item.ID] = i
 	}
 	for _, item := range agents.DurableQueueItems(h.meta.Name) {
-		if i, ok := indices[item.ID]; !ok {
+		if i, ok := indices[item.ID]; ok {
+			if item.State == agents.EntryCancelPending {
+				items[i] = item
+			}
+		} else if item.State != agents.EntryUnconfirmed || !h.q.Acknowledged(item.ID) {
+			// The receipt of the running turn stays on disk until the history proves
+			// it; it is shown only once the turn settles without that proof.
 			items = append(items, item)
-		} else if item.State == agents.EntryCancelPending {
-			items[i] = item
 		}
 	}
 	return items

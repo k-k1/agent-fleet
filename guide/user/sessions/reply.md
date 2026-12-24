@@ -44,7 +44,7 @@ When the agent pauses waiting for input, an action card appears in the chat. Ava
 Submitting from the bottom input box sends instructions just as if typed into the terminal. Pasting images is also supported.
 
 - Use the **mode toggle** to switch between Plan and Build modes.
-- While a turn runs, press **"Stop"** (`Esc`) to interrupt it.
+- While a turn runs, press **"Stop"** to interrupt it.
 - Sent prompts appear immediately as sent and enter the conversation stream once the agent begins processing them.
 - To queue follow-ups while a turn is running, see [Hold what you send, stop a turn](queue.md).
 

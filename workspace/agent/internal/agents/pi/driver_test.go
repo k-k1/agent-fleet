@@ -1036,6 +1036,54 @@ func TestManagedPiShowsAndAnswersToolApproval(t *testing.T) {
 	}
 }
 
+func TestPiShowsAnAcknowledgedRunningPromptOnce(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prompt = "fixture approval while running"
+	if err := h.Send(agents.TurnInput{Prompt: prompt, ClientMessageID: "running-1"}); err != nil {
+		t.Fatal(err)
+	}
+	inter := waitForPiApproval(t, h)
+	if receipts := agents.DurableQueueItems(m.Name); len(receipts) != 1 || receipts[0].State != agents.EntryUnconfirmed {
+		t.Fatalf("the running turn has no receipt to hide: %+v", receipts)
+	}
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) == 0 || history.Turns[0].Text != prompt || len(history.QueuedItems) != 0 || len(history.Queued) != 0 {
+		t.Fatalf("the running prompt is not shown exactly once: %+v", history)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "next in line", ClientMessageID: "queued-1"}); err != nil {
+		t.Fatal(err)
+	}
+	history, _ = (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].ID != "queued-1" || history.QueuedItems[0].State != agents.EntryQueued {
+		t.Fatalf("the input behind the running turn is not queued once: %+v", history.QueuedItems)
+	}
+	if err := h.Respond(agents.InteractionReply{ID: inter.ID, Decision: agents.DecisionAllow}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	waitForPiTurn(t, h, agents.TurnCompleted)
+}
+
+func TestPiShowsAnAcknowledgedPromptWithoutProofAsUnconfirmed(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "acknowledge then exit", ClientMessageID: "unproven-1"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnUnknown)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].ID != "unproven-1" || history.QueuedItems[0].State != agents.EntryUnconfirmed {
+		t.Fatalf("the unproven input lost its delivery warning: %+v", history.QueuedItems)
+	}
+}
+
 func waitForPiApproval(t *testing.T, h agents.ThreadHandle) *agents.Interaction {
 	t.Helper()
 	timeout := time.NewTimer(6 * time.Second)
@@ -1164,6 +1212,10 @@ for line in sys.stdin:
         emit(reply)
     elif typ == "prompt":
         if req["message"] == "lose reply":
+            sys.exit(0)
+        if req["message"] == "acknowledge then exit":
+            reply["data"] = {"disposition": "started"}
+            emit(reply)
             sys.exit(0)
         if req["message"] == "refuse before writing":
             reply["success"] = False
