@@ -28,7 +28,8 @@ import (
 // The capability table says Pi takes images on all three routes. Each route has its own request
 // adapter, so each is driven through the real CLI: the model asks to read the attached file, and
 // the next request must carry the image's bytes once the call is approved and not before or
-// instead.
+// instead. The file holds the picture only from the moment of the answer, so a read that did not
+// wait for it sends something else.
 func TestPiReadToolImageReachesEveryRoute(t *testing.T) {
 	bin := os.Getenv("AGENT_PI_BIN")
 	if bin == "" {
@@ -72,6 +73,13 @@ func TestPiReadToolImageReachesEveryRoute(t *testing.T) {
 		for _, allow := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/allow=%v", route.name, allow), func(t *testing.T) {
 				attachment, data := contractPNG(t)
+				picture, err := base64.StdEncoding.DecodeString(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(attachment, []byte("not approved yet"), 0600); err != nil {
+					t.Fatal(err)
+				}
 				var requests []string
 				received := make(chan string, 4)
 				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,6 +123,9 @@ func TestPiReadToolImageReachesEveryRoute(t *testing.T) {
 						if len(received) != 1 {
 							t.Fatalf("Pi went on before the approval was answered (%d model requests)", len(received))
 						}
+						if err := os.WriteFile(attachment, picture, 0600); err != nil {
+							t.Fatal(err)
+						}
 						answerContractApproval(t, ctx, child, req.ID, allow)
 					case <-settled:
 						done = true
@@ -153,14 +164,18 @@ func TestPiTurnWithSeveralLargeImagesSettles(t *testing.T) {
 	for i := range 5 {
 		files = append(files, contractNoisePNG(t, i))
 	}
-	calls := 0
+	received := make(chan string, 4)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if r.Method != http.MethodPost || err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		calls++
+		select {
+		case received <- string(body):
+		default:
+			t.Error("unexpected extra model request")
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		var reads []string
 		if !strings.Contains(string(body), "fixture-call") {
@@ -183,8 +198,14 @@ func TestPiTurnWithSeveralLargeImagesSettles(t *testing.T) {
 		case req := <-child.ui:
 			answerContractApproval(t, ctx, child, req.ID, true)
 		case <-settled:
-			if calls != 2 {
-				t.Fatalf("model requests = %d", calls)
+			if len(received) != 2 {
+				t.Fatalf("model requests = %d", len(received))
+			}
+			<-received
+			// Without all five pictures the turn's events may never pass the frame limit.
+			results := <-received
+			if images := strings.Count(results, `"inlineData"`); images != len(files) || len(results) <= maxRPCLine {
+				t.Fatalf("images = %d in %d bytes, too few to cross the frame limit", images, len(results))
 			}
 			return
 		case <-child.rpc.done:

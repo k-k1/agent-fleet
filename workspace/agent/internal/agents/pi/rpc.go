@@ -229,7 +229,8 @@ func readRPCLine(r *bufio.Reader) ([]byte, error) {
 		chunk, err := r.ReadSlice('\n')
 		if !skipping {
 			line = append(line, chunk...)
-			if len(bytes.TrimRight(line, "\r\n")) > maxRPCLine {
+			// Only the delimiter is free: one LF and the CR before it, which may arrive first.
+			if len(bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))) > maxRPCLine {
 				if !slices.ContainsFunc(unreadBulkEvents, func(prefix string) bool {
 					return bytes.HasPrefix(line, []byte(prefix))
 				}) {

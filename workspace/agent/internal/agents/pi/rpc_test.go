@@ -2,6 +2,7 @@ package pi
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -165,6 +166,7 @@ func TestRPCSkipsOversizedUnreadEvents(t *testing.T) {
 		{"agent_end", `{"type":"agent_end","messages":["` + bulk + `"]}`, true},
 		{"turn_end", `{"type":"turn_end","toolResults":["` + bulk + `"]}`, true},
 		{"message_end", `{"type":"message_end","message":"` + bulk + `"}`, false},
+		{"carriage returns", `{"type":"x"}` + strings.Repeat("\r", maxRPCLine), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var kinds []string
@@ -181,5 +183,13 @@ func TestRPCSkipsOversizedUnreadEvents(t *testing.T) {
 				t.Fatalf("events = %v, error = %v", kinds, client.err)
 			}
 		})
+	}
+}
+
+func TestRPCAcceptsAFrameAtTheLimit(t *testing.T) {
+	frame := `{"type":"x","v":"` + strings.Repeat("A", maxRPCLine-len(`{"type":"x","v":""}`)) + `"}`
+	line, err := readRPCLine(bufio.NewReaderSize(strings.NewReader(frame+"\r\n"), 64*1024))
+	if err != nil || len(bytes.TrimSpace(line)) != maxRPCLine {
+		t.Fatalf("length = %d, error = %v", len(line), err)
 	}
 }
