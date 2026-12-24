@@ -511,7 +511,10 @@ func SettleObservedFailure(sid, rev string) (at, failure string) {
 		return "", ""
 	}
 	WriteCompletionKey(sid, rec.At)
-	persistLocked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: rec.At, TurnEndReason: rec.Reason, TurnEndExact: rec.Exact})
+	// Not written, the failure is told by a later poll, as in SettlePolledTurnEnd.
+	if _, err := persistChecked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: rec.At, TurnEndReason: rec.Reason, TurnEndExact: rec.Exact}); err != nil {
+		return "", ""
+	}
 	return rec.At, rec.Failure
 }
 

@@ -176,8 +176,9 @@ func ReadSendBaseline(sid string) SendBaseline {
 //
 // Anything else (the SessionStart reset) reports on no turn and is replaced. It returns the Rev
 // of the working record the turn now stands under, this write's or a hook's, "" when the record
-// says something else.
-func PersistWorkingSince(sid string, before SendBaseline) (rev string) {
+// says something else. input says a prompt was sent, as PersistInput, and not a command of the
+// CLI's own, which starts no turn.
+func PersistWorkingSince(sid string, before SendBaseline, input bool) (rev string) {
 	unlock, _ := lockSid(sid) // a lock timeout still decides and writes: giving way would leave a hook-less kind with no "working" at all
 	defer unlock()
 	if st, ok := Read(sid); ok && st.Rev != before.Rev {
@@ -190,7 +191,7 @@ func PersistWorkingSince(sid string, before SendBaseline) (rev string) {
 			return ""
 		}
 	}
-	rev = persistLocked(sid, SessionStatus{State: "working", input: true})
+	rev = persistLocked(sid, SessionStatus{State: "working", input: input})
 	RemoveCompletionKey(sid)
 	return rev
 }

@@ -350,3 +350,50 @@ func TestWhenReadyDuringTheInitialPromptTakesNoMark(t *testing.T) {
 		})
 	}
 }
+
+// A command of the CLI's own sent with when_ready starts no turn, unlike a prompt on that route.
+func TestWhenReadyCommandIsNoTurnStart(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt string
+		starts       bool
+	}{{"command", "/model", false}, {"prompt", heldPrompt, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, m := nudgedPane(t, "copilot-whenready-"+tc.name, func(m session.Meta) { copilotUserMessage(t, m, tc.prompt) })
+			sid := session.UUID(m.Dir, m.Name)
+			status.RecordTurnEndSeen(sid, status.PersistInput(sid), "", true) // over, as only the list saw
+			before, start := status.LatestTurnEndExact(sid).Rev, status.LastTurnStart(sid)
+			typeInitialPromptInPlace(p.name, tc.prompt, 0)
+			if st, _ := status.Read(sid); st.State != "working" || st.Rev == before {
+				t.Fatalf("control: the delivery wrote no working: %+v", st)
+			}
+			if got := status.LastTurnStart(sid); start == "" || (got != start) != tc.starts {
+				t.Fatalf("turn start %q -> %q, want a new one: %v", start, got, tc.starts)
+			}
+		})
+	}
+}
+
+// A failure that could not be written is not told either; the next poll settles it.
+func TestObservedFailureNotWrittenIsNotTold(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only directory")
+	}
+	t.Setenv("HOME", t.TempDir())
+	const sid = "failure-diskfull"
+	rev := status.PersistRev(sid, "working")
+	status.RecordTurnEndFailure(sid, rev, "executor failure")
+	dir := filepath.Join(paths.AgentStateDir(), "session-status")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if at, failure := status.SettleObservedFailure(sid, rev); at != "" || failure != "" {
+		t.Fatalf("told %q at %q with the record unwritten", failure, at)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if at, failure := status.SettleObservedFailure(sid, rev); at == "" || failure != "executor failure" {
+		t.Fatalf("the retry told %q at %q", failure, at)
+	}
+}
