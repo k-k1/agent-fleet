@@ -51,22 +51,20 @@ func notifyPolledTurnEnd(m session.Meta, state string) {
 		agents.MarkObservedTurnFailed(sid, st.Rev)
 		return
 	}
-	if !idleEndsThisTurn(m, sid) {
+	ended, exact := idleEndsThisTurn(m, sid)
+	if !ended {
 		return
 	}
 	if t := liveStateTraits(m.Kind); t.TurnFailure != nil {
 		if mark, ok := status.TurnMarkOf(sid); ok {
 			if failure := t.TurnFailure(m, mark); failure != "" {
-				status.RecordTurnEndFailure(sid, st.Rev, failure)
+				status.RecordTurnEndSeen(sid, st.Rev, failure, exact)
 				agents.MarkObservedTurnFailed(sid, st.Rev)
 				return
 			}
 		}
 	}
-	if current, _ := status.Read(sid); current.Rev != st.Rev {
-		return
-	}
-	agents.MarkPolledTurnCompleted(sid)
+	agents.MarkPolledTurnCompleted(sid, st.Rev, exact) // gives way to an input that came in since
 }
 
 // turnMarkBaseline is where a kind's source stood at some instant; ok=false when it has no
@@ -94,13 +92,50 @@ func captureTurnMark(name string) turnMarkBaseline {
 	return turnMarkBaseline{mark: mark, ok: ok}
 }
 
+// sentDuringInitial holds the sessions another sender typed into while their initial prompt was
+// being delivered (captureSenderTurnMark), until that delivery takes note of it.
+var sentDuringInitial sync.Map // session name -> struct{}
+
+// captureInitialTurnMark is the mark for a prompt of the initial delivery's route. raised is zero for
+// one that is not the initial prompt (a when_ready input): that is another sender.
+func captureInitialTurnMark(name string, raised initialRaise) turnMarkBaseline {
+	if raised == 0 {
+		return captureSenderTurnMark(name)
+	}
+	return captureTurnMark(name)
+}
+
+// captureSenderTurnMark is captureTurnMark for every input but the initial prompt. While the
+// initial prompt is being delivered neither of the two may keep a mark: each one's keys can be in
+// with no working write yet, so the other's mark could lie before both and take the wrong end.
+func captureSenderTurnMark(name string) turnMarkBaseline {
+	if m, ok := session.ReadMeta(name); ok && m.InitialPromptState == session.InitialPromptPending && liveStateTraits(m.Kind).PolledTurnEnd {
+		sentDuringInitial.Store(name, struct{}{}) // before this sender's keys go in
+		return turnMarkBaseline{}
+	}
+	return captureTurnMark(name)
+}
+
+// initialTurnMark is the mark the initial prompt keeps once its keys are in: pre, or none when
+// another sender typed meanwhile. A prompt that is not the initial one (raised zero) keeps its own.
+func initialTurnMark(name string, raised initialRaise, pre turnMarkBaseline) turnMarkBaseline {
+	if raised == 0 {
+		return pre
+	}
+	if _, sent := sentDuringInitial.LoadAndDelete(name); sent {
+		return turnMarkBaseline{}
+	}
+	return pre
+}
+
 // idleEndsThisTurn reports whether an idle just read from m's source is the end of the turn the
 // status record started, for both routes that record one. With a turn identity (the mark taken
 // at the working write and a source that can say where its newest end lies) the answer is exact
 // and immediate: an end after the mark counts at once, however quickly the turn ran, and one
 // before it never does. Without one (kiro, no mark because the Agent never saw the start, an
-// unreadable or rotated source) it is the settle window below.
-func idleEndsThisTurn(m session.Meta, sid string) bool {
+// unreadable or rotated source) it is the settle window below. exact says which of the two it was
+// (status.SessionStatus.TurnEndExact).
+func idleEndsThisTurn(m session.Meta, sid string) (ended, exact bool) {
 	t := liveStateTraits(m.Kind)
 	if t.EndedAfter != nil {
 		if mark, ok := status.TurnMarkOf(sid); ok {
@@ -108,11 +143,11 @@ func idleEndsThisTurn(m session.Meta, sid string) bool {
 				// A readable source that denies this turn's end is believed: no elapsed time turns
 				// it into a completion (a long tool run can look idle through a tail read, and
 				// a synthesized end would be told, then reused by the real one).
-				return after
+				return after, after
 			}
 		}
 	}
-	return !turnJustStarted(sid)
+	return !turnJustStarted(sid), false
 }
 
 // polledEndSettleDefault is the production value of polledEndSettle. It is a heuristic, not a
@@ -153,11 +188,17 @@ func turnJustStarted(sid string) bool {
 //
 // state is what the kind's WireLive already read, reused so the list does not pay for the same
 // source twice. The cheap status-store gate still comes first: with no turn in flight, or with
-// this one's end already stamped, there is nothing to learn.
+// this one's end already stamped, there is nothing to learn. An end stamped on elapsed time alone
+// is looked at again where the kind has a turn identity: its source may only have been unreadable
+// for a moment, and for a session nobody opens this list is the only route that can tell.
 func recordPolledTurnEnd(m session.Meta, state string) {
 	sid := session.UUID(m.Dir, m.Name)
 	st, _ := status.Read(sid)
-	if st.State != "working" || !status.TurnEndUnrecorded(sid) {
+	if st.State != "working" {
+		return
+	}
+	seen := status.LatestTurnEndExact(sid)
+	if seen.At != "" && seen.Exact {
 		return
 	}
 	// Only a PolledTurnEnd kind: WireLive already read the same source DriveState reads. Every
@@ -168,7 +209,16 @@ func recordPolledTurnEnd(m session.Meta, state string) {
 	if !traits.PolledTurnEnd {
 		return
 	}
-	if state != "idle" || !idleEndsThisTurn(m, sid) || turnEndHeld(m) {
+	if state != "idle" {
+		return
+	}
+	if seen.At != "" {
+		if _, marked := status.TurnMarkOf(sid); !marked || traits.EndedAfter == nil {
+			return
+		}
+	}
+	ended, exact := idleEndsThisTurn(m, sid)
+	if !ended || (seen.At != "" && !exact) || turnEndHeld(m) {
 		return
 	}
 	failure := ""
@@ -177,7 +227,59 @@ func recordPolledTurnEnd(m session.Meta, state string) {
 			failure = traits.TurnFailure(m, mark)
 		}
 	}
-	status.RecordTurnEndFailure(sid, st.Rev, failure)
+	status.RecordTurnEndSeen(sid, st.Rev, failure, exact)
+}
+
+// polledRead is the instant before a PolledTurnEnd kind's source is read for the list, the turn end
+// known before it and where the source stood then.
+type polledRead struct {
+	at   time.Time
+	end  status.TurnEndRead
+	mark func() (string, bool) // the source's position now; nil when the driver tells the ends
+	from string
+}
+
+// beginPolledRead must run before the kind's WireLive reads its source.
+func beginPolledRead(m session.Meta) polledRead {
+	t := liveStateTraits(m.Kind)
+	if !t.PolledTurnEnd {
+		return polledRead{}
+	}
+	r := polledRead{end: status.LatestTurnEndExact(session.UUID(m.Dir, m.Name))}
+	if !r.end.Exact || r.end.At == "" {
+		return polledRead{} // nothing to tell: do not pay for the source's position
+	}
+	if m.DriverKind() != session.DriverManaged && t.TurnMark != nil {
+		from, ok := t.TurnMark(m)
+		if !ok {
+			return polledRead{}
+		}
+		r.from, r.mark = from, func() (string, bool) { return t.TurnMark(m) }
+	}
+	r.at = time.Now() // after both: what they show was written before it
+	return r
+}
+
+// turnEndReadAt is session.Session.TurnEndReadAt for a row whose source read idle: the instant the
+// read began, when the turn's end was known to be exact by then. An end this very read is the first
+// to see is told by the next one: the turn's own input may have landed after the read began, and a
+// boundary before it would cut the run's answer. The stored end would not do as that boundary: a poll
+// stamps it when it first sees an idle, and a turn can go on after it with no new input (agy's
+// follow-up to a background command, an idle caught between two model calls), so the run's last
+// answer could lie past it. For the same reason the source must not have moved while it was read:
+// what it holds was then written before the instant. An end other than the one known when the read
+// began, or none, is a record written since, which may be a new input the source did not show yet:
+// the read says nothing then. The same end under another revision is only its settling.
+func (r polledRead) turnEndReadAt(state string, end status.TurnEndRead) string {
+	if state != "idle" || r.at.IsZero() || !end.Exact || end.At != r.end.At {
+		return ""
+	}
+	if r.mark != nil {
+		if now, ok := r.mark(); !ok || now != r.from {
+			return ""
+		}
+	}
+	return r.at.Format(time.RFC3339Nano)
 }
 
 // seenInputRev remembers, per sid, the status Rev whose input was already seen in the source, so

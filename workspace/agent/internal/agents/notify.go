@@ -134,9 +134,12 @@ func MarkTurnStart(sid string) {
 
 // MarkTurnStartRun is MarkTurnStart for a turn whose input the driver has in hand: the turn's
 // end is then attributed to that input's run by identity rather than by timing.
-func MarkTurnStartRun(sid string, in TurnInput) {
+func MarkTurnStartRun(sid string, in TurnInput) { MarkTurnStartRunAt(sid, in, time.Time{}) }
+
+// MarkTurnStartRunAt is MarkTurnStartRun for a start learnt of late (status.PersistTurnStartAt).
+func MarkTurnStartRunAt(sid string, in TurnInput, at time.Time) {
 	turnRuns.Store(sid, TurnRun{Known: true, Instr: in.Instr})
-	status.PersistTurnStart(sid, in.ClientMessageID)
+	status.PersistTurnStartAt(sid, in.ClientMessageID, at)
 }
 
 // MarkTurnStartingRun attributes the eventual outcome before the runtime has acknowledged the input.
@@ -270,15 +273,18 @@ const StateSpendLimit = "spend_limit"
 // excerpt so the operator report can say the turn errored and the chat bridge can post
 // the reason. Drivers that don't yet distinguish failures keep calling MarkTurnEnd.
 func MarkTurnEndErr(sid string, st TurnState, failure string) {
-	markTurnEnd(sid, st, failure, st == TurnCompleted)
+	markTurnEnd(sid, st, failure, nil)
 }
 
-// MarkPolledTurnCompleted reports an inferred turn end without recording a driver's completion.
-func MarkPolledTurnCompleted(sid string) {
-	markTurnEnd(sid, TurnCompleted, "", false)
+// MarkPolledTurnCompleted reports an inferred turn end without recording a driver's completion. rev
+// is the working revision the end was read for: when the record moved on since, nothing is written
+// and nothing is notified (status.SettlePolledTurnEnd).
+func MarkPolledTurnCompleted(sid, rev string, exact bool) {
+	markTurnEnd(sid, TurnCompleted, "", func() bool { return status.SettlePolledTurnEnd(sid, rev, exact) })
 }
 
-func markTurnEnd(sid string, st TurnState, failure string, managedCompleted bool) {
+// markTurnEnd is MarkTurnEndErr; settle, when set, writes the end instead and says whether it did.
+func markTurnEnd(sid string, st TurnState, failure string, settle func() bool) {
 	previous, _ := status.Read(sid)
 	if st == TurnUnknown {
 		// We only lost sight of the runtime. idle is written (so nothing sticks on "in
@@ -307,9 +313,14 @@ func markTurnEnd(sid string, st TurnState, failure string, managedCompleted bool
 		// though the status record keeps no reason (a resume or a report would act on one).
 		status.NoteFirstTurnCancelled(sid)
 	}
-	if managedCompleted {
+	switch {
+	case settle != nil:
+		if !settle() {
+			return
+		}
+	case st == TurnCompleted:
 		status.PersistManagedTurnCompleted(sid)
-	} else {
+	default:
 		status.PersistTurnEndReason(sid, "idle", reason)
 	}
 	recordTurnEnd(sid, time.Now(), reason, runOf(sid))

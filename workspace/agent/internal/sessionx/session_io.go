@@ -960,7 +960,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// is not swallowed while their input widget is still consuming the paste.
 	// The turn identity's baseline is taken BEFORE the input reaches the CLI: a turn that ends
 	// before markSessionWorking runs would otherwise end before the mark and read as stale.
-	pre := captureTurnMark(name)
+	pre := captureSenderTurnMark(name)
 	at := time.Now()
 	var guard func() error
 	if gated {
@@ -1582,8 +1582,8 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			}
 			defer unlock()
 		}
-		pre = captureTurnMark(name) // before delivery, see submitPromptTUI
-		typedAt = time.Now()        // before the keys, for a source read that has no mark
+		pre = captureInitialTurnMark(name, raised) // before delivery, see submitPromptTUI
+		typedAt = time.Now()                       // before the keys, for a source read that has no mark
 		sourceMark = ""
 		if read := liveStateTraits(kind).InitialPromptMark; read != nil && metaOK {
 			sourceMark, _ = read(meta)
@@ -1750,7 +1750,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
 	// unless a hook has already said more than that.
-	markSessionWorkingSince(name, before, pre)
+	markSessionWorkingSince(name, before, initialTurnMark(name, raised, pre), !slashCmdRe.MatchString(strings.TrimSpace(prompt)))
 	// Delivery confirmation (docs/log/38): after typing and the nudge, check for evidence
 	// that a turn actually started and run one self-heal pass if there is none. This path
 	// is a goroutine detached from the create response, so failure cannot be returned over
@@ -2104,18 +2104,22 @@ func writeBlockedErr(w http.ResponseWriter, state, kind string) {
 // input is delivered, use markSessionWorkingFrom (submitPromptTUI and injectSessionPrompt).
 // Any other caller's turn keeps the settle window.
 func markSessionWorking(name string) (rev string) {
-	return markSessionWorkingFrom(name, turnMarkBaseline{})
+	meta, ok := session.ReadMeta(name)
+	if !ok {
+		return ""
+	}
+	return status.PersistRev(session.UUID(meta.Dir, name), "working")
 }
 
-// markSessionWorkingFrom is markSessionWorking that ties pre, the source position taken before
-// the input was delivered, to the working write it makes.
+// markSessionWorkingFrom is markSessionWorking for a prompt that was sent (status.PersistInput). It
+// ties pre, the source position taken before the input was delivered, to the working write it makes.
 func markSessionWorkingFrom(name string, pre turnMarkBaseline) (rev string) {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
 		return ""
 	}
 	sid := session.UUID(meta.Dir, name)
-	rev = status.PersistRev(sid, "working")
+	rev = status.PersistInput(sid)
 	if pre.ok {
 		status.RecordTurnMark(sid, rev, pre.mark)
 	}
@@ -2125,13 +2129,13 @@ func markSessionWorkingFrom(name string, pre turnMarkBaseline) (rev string) {
 // markSessionWorkingSince is markSessionWorkingFrom for typeInitialPrompt, which writes only
 // after its Enter nudge: before was read before the keys went in, so a turn end or a dialog the
 // CLI's hooks recorded meanwhile is kept (status.PersistWorkingSince).
-func markSessionWorkingSince(name string, before status.SendBaseline, pre turnMarkBaseline) {
+func markSessionWorkingSince(name string, before status.SendBaseline, pre turnMarkBaseline, input bool) {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
 		return
 	}
 	sid := session.UUID(meta.Dir, name)
-	rev := status.PersistWorkingSince(sid, before)
+	rev := status.PersistWorkingSince(sid, before, input)
 	if pre.ok {
 		status.RecordTurnMark(sid, rev, pre.mark)
 	}

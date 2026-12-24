@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math"
+	"os"
 	"path/filepath"
 	"strconv"
 
@@ -28,6 +29,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -396,14 +398,50 @@ func parseAskQuestions(payload []byte) []transcript.Question {
 }
 
 // TurnMark is the turn identity's start half (agents.LiveStateTraits.TurnMark): the idx of the
-// conversation's newest step, which only grows. ok=false while the conversation has no step
-// yet (a first prompt) or is not adopted.
+// conversation's newest step, which only grows. Before a slot's first prompt it is firstPromptMark,
+// where that is certain (noConversationYet). ok=false otherwise while the conversation has no step
+// yet or is not adopted.
 func TurnMark(m session.Meta) (string, bool) {
 	r, ok := lastStep(m)
 	if !ok {
+		if m.DriverKind() != session.DriverManaged && noConversationYet(m) {
+			return firstPromptMark, true
+		}
 		return "", false
 	}
 	return strconv.Itoa(r.idx), true
+}
+
+// firstPromptMark is the mark of a slot that has had no prompt: every step its conversation will
+// ever hold lies after it (idx starts at 0).
+const firstPromptMark = "-1"
+
+// noConversationYet reports that the slot cannot have had a prompt since its launch: it has adopted
+// no conversation, no turn start is recorded for it, and agy has created none anywhere since the
+// launch snapshot. An input already sent whose conversation is not on disk yet leaves only the turn
+// start: a second input given the same mark would take the first one's end, or failure, for its own.
+// A conversation
+// created since may be this slot's, its end not this turn's, so it answers false then, as it does
+// for a slot with no snapshot (a resume). Ask after captureConversation has run.
+func noConversationYet(m session.Meta) bool {
+	sid := session.UUID(m.Dir, m.Name)
+	if conv, ok := conversationOf(sid); !ok || conv != "" || status.LastTurnStart(sid) != "" {
+		return false
+	}
+	snap, ok := brainSnapshot(sid)
+	if !ok {
+		return false
+	}
+	dirs, err := os.ReadDir(brainDir())
+	if err != nil && !os.IsNotExist(err) {
+		return false
+	}
+	for _, d := range dirs {
+		if d.IsDir() && !snap[d.Name()] {
+			return false
+		}
+	}
+	return true
 }
 
 // EndedAfter reports whether the newest executor run ended at or after the first user step

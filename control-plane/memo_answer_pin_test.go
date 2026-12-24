@@ -108,3 +108,116 @@ func TestMemoAnswerPinCodexRefusalTime(t *testing.T) {
 		})
 	}
 }
+
+// A kind whose turn end the Agent polls is pinned to the read that saw the turn over
+// (turnEndReadAt), never to its lastTurnEndAt, which may be the previous turn's idle; and a kind
+// that tells its own end keeps using that.
+func TestMemoAnswerPinPolledKinds(t *testing.T) {
+	stamp := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339Nano) }
+	end, seen := stamp(-2*time.Minute), stamp(-time.Minute)
+	for _, tc := range []struct{ kind, seen, want string }{
+		{"agy", seen, seen}, {"copilot", seen, seen}, {"cursor", seen, seen}, {"kiro", seen, seen},
+		{"copilot", "", ""}, {"claude", "", end}, {"claude", seen, end},
+	} {
+		if got := memoRootTurnEnd(&sessionWire{Kind: tc.kind, LastTurnEndAt: end, TurnEndReadAt: tc.seen}); got != tc.want {
+			t.Errorf("%s, read at %q: %q, want %q", tc.kind, tc.seen, got, tc.want)
+		}
+	}
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		agent, d := e.openReported(nil)
+		agent.setRow(d.Session, map[string]any{"kind": "copilot", "state": "idle", "lastTurnEndAt": end, "turnEndReadAt": seen})
+		e.settleNow(time.Now())
+		e.settleNow(time.Now())
+		got := e.delivery(d.ID)
+		pin, ok := memoAnswerPin(got)
+		if at, _ := time.Parse(time.RFC3339Nano, seen); got.State != store.DeliveryClosed || !ok || !pin.End.Equal(at) {
+			t.Fatalf("state %s, pin %+v (%v) of %q, want %s", got.State, pin, ok, got.CloseTurnEndAt, seen)
+		}
+	})
+}
+
+// agy and cursor record no times. The list's turn start still tells a person's resume from the run,
+// and a run longer than the pages read keeps its answer though no input is seen in them.
+func TestMemoAnswerPinUntimedTurns(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start time.Duration // the listed turn start, from the pin
+		ts    string        // of the turns
+		class string
+	}{
+		{"a long run", -time.Hour, "", store.AnswerDone},
+		{"a person's later turn", 200 * time.Millisecond, "", store.AnswerUnknown},
+		{"a timed turn past the pin is not taken", -time.Hour, "2126-01-01T00:00:00Z", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				end := now.Add(-10 * time.Minute).Truncate(time.Second).Add(300 * time.Millisecond)
+				at := func(d time.Duration) string { return end.Add(d).UTC().Format(time.RFC3339Nano) }
+				agent, _, da, _ := e.noPRChain(end.Add(time.Minute))
+				agent.setSlim(true)
+				e.setCloseTurnEnd(da.ID, at(0), 7)
+				agent.addSession("q-a", map[string]any{"alive": true, "state": "idle", "kind": "agy", "lastTurnStartAt": at(tc.start)})
+				first := 100000
+				agent.setAnswer("q-a", func() (int, any) {
+					msgs := []map[string]any{{"role": "assistant", "ts": tc.ts, "parts": []map[string]any{{"kind": "tool"}}}}
+					if first == 100000 {
+						msgs = append(msgs, map[string]any{"role": "assistant", "ts": tc.ts, "parts": []map[string]any{{"kind": "text", "text": "Done: the run"}}})
+					}
+					first -= 1000
+					return http.StatusOK, map[string]any{"name": "q-a", "status": "idle", "firstLine": first, "hasMore": true, "stepIndexed": true, "messages": msgs}
+				})
+				e.settleNow(now)
+				if got := e.delivery(da.ID); got.AnswerClass != tc.class {
+					t.Fatalf("kept %q %q, want %q", got.AnswerHead, got.AnswerClass, tc.class)
+				}
+			})
+		})
+	}
+}
+
+// A person's turn that began and ended between the list read and the transcript read leaves no
+// time in an agy or cursor transcript: the turn start, asked again before the answer is kept, is
+// what tells it. A read that gets no answer to that keeps nothing.
+func TestMemoAnswerPinUntimedAsksTheTurnStartAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start time.Duration // the turn start GET /status sends, from the pin; 0: none there or on the list
+		down  bool
+		head  string
+		class string
+	}{
+		{"no later turn", -time.Hour, false, "Done: the last answer", store.AnswerDone},
+		{"a person's turn since the list", time.Second, false, "", store.AnswerUnknown},
+		{"the status read fails", -time.Hour, true, "", ""},
+		{"no turn start anywhere", 0, false, "Done: the last answer", store.AnswerDone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				end := now.Add(-10 * time.Minute).Truncate(time.Second).Add(300 * time.Millisecond)
+				at := func(d time.Duration) string { return end.Add(d).UTC().Format(time.RFC3339Nano) }
+				agent, _, da, _ := e.noPRChain(end.Add(time.Minute))
+				agent.setSlim(true)
+				e.setCloseTurnEnd(da.ID, at(0), 7)
+				row, start := map[string]any{"alive": true, "state": "idle", "kind": "agy"}, ""
+				if tc.start != 0 {
+					row["lastTurnStartAt"], start = at(-time.Hour), at(tc.start)
+				}
+				agent.addSession("q-a", row)
+				agent.setTurnStart(start, tc.down)
+				agent.setAnswer("q-a", func() (int, any) {
+					text := func(role, text string) map[string]any {
+						return map[string]any{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}
+					}
+					return http.StatusOK, map[string]any{"name": "q-a", "status": "idle", "firstLine": 0, "hasMore": false, "stepIndexed": true,
+						"messages": []map[string]any{text("user", "P"), text("assistant", "Done: the last answer")}}
+				})
+				e.settleNow(now)
+				if got := e.delivery(da.ID); got.AnswerHead != tc.head || got.AnswerClass != tc.class {
+					t.Fatalf("kept %q %q, want %q %q", got.AnswerHead, got.AnswerClass, tc.head, tc.class)
+				}
+			})
+		})
+	}
+}

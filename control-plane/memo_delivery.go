@@ -1521,14 +1521,11 @@ func (r *memoQueueRunner) closeIfDoneReported(ctx context.Context, v *memoMember
 	}
 	o := store.DeliveryObservation{Gen: gen, At: v.readAt, HeldBy: why, HeldSession: who, HeldDetail: treeHeldDetail(tree, why, now), Progress: progress,
 		ProgressAt: store.DeliveryTS(now), LimitKinds: treeLimitKinds(tree), ActMark: v.actMark, ActIncarnation: v.actIncarnation, RunMoveKey: moveKey}
-	// The turn the close is based on: the answer read is pinned to its end (readAnswer), for a
-	// kind whose end is told by the kind itself.
+	// The turn the close is based on: the answer read is pinned to its end (readAnswer).
 	if tree[0].Name != d.Session {
 		o.RunSession = tree[0].Name
 	}
-	if memoAnswerPinKinds[tree[0].Kind] {
-		o.RootTurnEndAt = tree[0].LastTurnEndAt
-	}
+	o.RootTurnEndAt = memoRootTurnEnd(tree[0])
 	if t := deliveryFirstTurn(v.live, tree[0], d.Session); t != nil && t.EndedAt != "" {
 		o.TurnOutcome, o.TurnMs, o.TurnEndedAt = t.Outcome, t.Ms, t.EndedAt
 	}
@@ -2734,8 +2731,12 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	var indexed *bool
 	restarted := false
 	var tailEnd *memoafter.Turn // the last turn of the read's first tail
+	//
+	// A pinned read whose turns carry no time (agy, cursor) is checked the same way: a person's turn
+	// that began and ended between the list and the transcript is cut by no stamp. There a session
+	// with no turn start anywhere passes, as it does at the top.
 	keep := func(head, class string) {
-		if restarted {
+		if untimed := pinned && memoafter.Untimed(read); restarted || untimed {
 			start, ok := r.askTurnStart(ctx, v.res, d.CurrentSession())
 			if ok && start == "" {
 				// An Agent from before /status carried the start (a rollback in between): the
@@ -2752,7 +2753,7 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 			}
 			// No start is no proof here, unlike the list's empty one at the top: the run's own
 			// turn wrote one.
-			if !ok || start == "" {
+			if !ok || (start == "" && restarted) {
 				return
 			}
 			if turnAfter(start) {
@@ -2840,15 +2841,31 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 		}
 		before = strconv.Itoa(*reply.FirstLine)
 	}
+	if pinned {
+		// Every page is read and none holds an input. On a kind that records no times that would
+		// leave a very long run without an answer, though no input could have told more.
+		if text, found := memoafter.UntimedAnswer(read); found {
+			keep(memoafter.ClassifyAnswer(text))
+		}
+	}
 }
 
 // memoAnswerPinKinds are the kinds whose lastTurnEndAt is the end the kind itself told (a hook, or
-// the managed driver's turn completion: lcpp is managed only). The Agent reads the others' ends off a poll of their
-// state, and an idle left over from the turn before can be stamped as the end of a turn that has
-// not yet taken its input (workspace/agent/internal/sessionx/turn_end_poll.go, "a stale idle that
-// outlives the window is still stamped"): pinned to it, the read would drop the run's own input
-// and answer. Their answer is read without the pin. A kind not listed is not pinned.
+// the managed driver's turn completion: lcpp is managed only).
 var memoAnswerPinKinds = map[string]bool{"claude": true, "codex": true, "opencode": true, "muse": true, "lcpp": true}
+
+// memoRootTurnEnd is where the root session's last turn had ended by this read, "" when nothing
+// says so for certain: the answer is then read without the pin. The Agent reads the end of the
+// kinds not in memoAnswerPinKinds off a poll of their state, and an idle left over from the turn
+// before can be stamped as the end of a turn that has not yet taken its input: pinned to it, the
+// read would drop the run's own input and answer. So their lastTurnEndAt is never used; the Agent
+// sends turnEndReadAt when it knows the end is that turn's.
+func memoRootTurnEnd(root *sessionWire) string {
+	if memoAnswerPinKinds[root.Kind] {
+		return root.LastTurnEndAt
+	}
+	return root.TurnEndReadAt
+}
 
 // memoAnswerPin is where a delivery's answer read takes the run to end (memoafter.NewPin): the end
 // of the root session's turn the close's read saw. false when that read saw

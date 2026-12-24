@@ -30,6 +30,8 @@ type SessionStatus struct {
 	turnStart        bool
 	startKey         string
 	startConfirmed   bool
+	startAt          time.Time // when the turn of a turnStart write began, zero for now
+	input            bool      // a working write for a prompt just sent, against an answer or a key press
 	managedCompleted bool
 	State            string `json:"state"` // "working" | "idle"
 	TS               string `json:"ts"`    // RFC3339
@@ -64,6 +66,11 @@ type SessionStatus struct {
 	// the turn has not ended yet. Empty means a clean end, and also an old record written
 	// before this field existed — both must read as "no reason", not a crash or a false alarm.
 	TurnEndReason string `json:"turnEndReason,omitempty"`
+	// TurnEndExact says the end is known to be this turn's own: the driver or hook that ran the
+	// turn told it, or a poll read it off a source that places it after the turn's input
+	// (sessionx.idleEndsThisTurn). False for an end a poll took on elapsed time alone, which can be
+	// the previous turn's idle. Read it through LatestTurnEndExact.
+	TurnEndExact bool `json:"turnEndExact,omitempty"`
 	// Rev names THIS write of the record. Every write gets a fresh random one (persistLocked), so
 	// it is the identity a poll's observation can be pinned to: an observation of the end of
 	// the turn this record describes stops counting the moment anything writes a new record
@@ -155,6 +162,7 @@ type observedEnd struct {
 	At      string `json:"at"` // RFC3339
 	Reason  string `json:"reason,omitempty"`
 	Failure string `json:"failure,omitempty"`
+	Exact   bool   `json:"exact,omitempty"` // SessionStatus.TurnEndExact
 }
 
 // turnMark is a source position tagged with the SessionStatus.Rev of the working write it was
@@ -227,6 +235,13 @@ func PersistRev(sid, state string) string {
 	return persistDroppingKey(sid, SessionStatus{State: state})
 }
 
+// PersistInput is PersistRev(sid, "working") for a prompt that was just sent. Unlike a key press or
+// an answer inside a turn, it starts a turn once the one the record describes is known to be over
+// (noteTurnStart).
+func PersistInput(sid string) string {
+	return persistDroppingKey(sid, SessionStatus{State: "working", input: true})
+}
+
 // persistDroppingKey writes the record and, for a "working" one, drops the previous turn's
 // completion key (a new turn started; the next end mints a fresh one), both under the
 // per-session lock like PersistTurnEndFor's key and record: a removal after the unlock could
@@ -285,14 +300,46 @@ func PersistTurnEndFor(sid, state, reason, promptID string) {
 	persistTurnEnd(sid, state, reason, promptID, false)
 }
 
+// SettlePolledTurnEnd is PersistTurnEnd for an end a poll inferred for the working revision rev.
+// exact is what that poll could tell (SessionStatus.TurnEndExact); an earlier observation of the
+// same revision counts too. The revision is checked under the lock the end is written with: an
+// input that came in after the poll read its source must not be settled with the end of the turn
+// before it. It reports whether it wrote; only then may the caller notify. After a lock timeout
+// the next poll settles it.
+func SettlePolledTurnEnd(sid, rev string, exact bool) bool {
+	now := time.Now()
+	unlock, locked := lockSid(sid)
+	defer unlock()
+	if !locked {
+		return false
+	}
+	st, ok := Read(sid)
+	if !ok || rev == "" || st.State != "working" || st.Rev != rev {
+		return false
+	}
+	observed := observedTurnEnd(sid, rev)
+	at := observed.At
+	if at == "" {
+		at = sameSecondEnd(sid, now)
+	}
+	WriteCompletionKey(sid, at)
+	// A write that failed (a full disk) leaves the record working: it is settled, and notified, by a
+	// later poll instead.
+	_, err := persistChecked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: at, TurnEndExact: exact || observed.Exact})
+	return err == nil
+}
+
 // PersistManagedTurnCompleted records a driver's positive completion event. Other idle writes
 // include inferred poll results and cancellations whose wire reason is also empty.
 func PersistManagedTurnCompleted(sid string) {
 	persistTurnEnd(sid, "idle", "", "", true)
 }
 
+// persistTurnEnd writes an end its caller was told of (a hook, or the driver that ran the turn), so
+// it is always exact; an end a poll inferred goes through SettlePolledTurnEnd.
 func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) {
-	observed := ObservedTurnEnd(sid)
+	cur, _ := Read(sid)
+	observed := observedTurnEnd(sid, cur.Rev)
 	// Taken here, before any wait for the lock: a duplicate Stop that reached this point in the
 	// same second as the end it repeats must compare against that second even if the lock only
 	// comes free in the next one.
@@ -305,13 +352,13 @@ func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) 
 	// and the closed turn would be left without one.
 	unlock, _ := lockSid(sid) // a lock timeout still writes: the hook's record is authoritative, only the heal (PersistIf) gives way
 	defer unlock()
-	at := observed
+	at := observed.At
 	if at == "" {
 		at = sameSecondEnd(sid, now)
 	}
 	WriteCompletionKey(sid, at) // idempotent — first write wins; survives status.Remove
 	persistLocked(sid, SessionStatus{
-		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, PromptID: promptID,
+		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, TurnEndExact: true, PromptID: promptID,
 		managedCompleted: managedCompleted,
 	})
 }
@@ -379,7 +426,12 @@ func RecordTurnEnd(sid string) {
 
 // RecordTurnEndFailure pins the end and its outcome to the revision the caller
 // examined before reading the CLI. A newer input must not inherit the outcome.
-func RecordTurnEndFailure(sid, rev, failure string) {
+func RecordTurnEndFailure(sid, rev, failure string) { RecordTurnEndSeen(sid, rev, failure, false) }
+
+// RecordTurnEndSeen is RecordTurnEndFailure that also says whether the end is known to be this
+// turn's (SessionStatus.TurnEndExact). An end already recorded keeps its time, and becomes exact
+// when a later read can tell.
+func RecordTurnEndSeen(sid, rev, failure string, exact bool) {
 	unlock, locked := lockSid(sid)
 	defer unlock()
 	if !locked {
@@ -390,16 +442,17 @@ func RecordTurnEndFailure(sid, rev, failure string) {
 		return
 	}
 	rec := observedTurnEnd(sid, rev)
-	if rec.At != "" && (failure == "" || rec.Reason != "") {
+	if rec.At != "" && (failure == "" || rec.Reason != "") && (!exact || rec.Exact) {
 		return
 	}
 	now := time.Now()
 	if rec.At == "" {
 		rec.Rev, rec.At = rev, now.Format(time.RFC3339Nano)
 	}
-	if failure != "" {
+	if failure != "" && rec.Reason == "" {
 		rec.Reason, rec.Failure = TurnEndReasonFailed, failure
 	}
+	rec.Exact = rec.Exact || exact
 	if err := observedEnds.Write(sid, rec); err != nil {
 		return
 	}
@@ -458,24 +511,40 @@ func SettleObservedFailure(sid, rev string) (at, failure string) {
 		return "", ""
 	}
 	WriteCompletionKey(sid, rec.At)
-	persistLocked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: rec.At, TurnEndReason: rec.Reason})
+	// Not written, the failure is told by a later poll, as in SettlePolledTurnEnd.
+	if _, err := persistChecked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: rec.At, TurnEndReason: rec.Reason, TurnEndExact: rec.Exact}); err != nil {
+		return "", ""
+	}
 	return rec.At, rec.Failure
 }
 
 // LatestTurnEnd reads the timestamp and outcome of the same turn revision.
 func LatestTurnEnd(sid string) (at, reason string) {
+	end := LatestTurnEndExact(sid)
+	return end.At, end.Reason
+}
+
+// TurnEndRead is the end of the turn the status record describes, all fields of one revision.
+type TurnEndRead struct {
+	Rev        string // the record's, whether or not an end is known
+	At, Reason string // "" when no end is known
+	Exact      bool   // SessionStatus.TurnEndExact
+}
+
+// LatestTurnEndExact is LatestTurnEnd with the revision it was read at and whether the end is
+// known to be that turn's.
+func LatestTurnEndExact(sid string) TurnEndRead {
 	st, ok := Read(sid)
-	if !ok {
-		return "", ""
-	}
-	if st.TurnEnd {
-		return st.TurnEndAt, st.TurnEndReason
-	}
-	if st.State != "working" {
-		return "", ""
+	switch {
+	case !ok:
+		return TurnEndRead{}
+	case st.TurnEnd:
+		return TurnEndRead{Rev: st.Rev, At: st.TurnEndAt, Reason: st.TurnEndReason, Exact: st.TurnEndExact}
+	case st.State != "working":
+		return TurnEndRead{Rev: st.Rev}
 	}
 	rec := observedTurnEnd(sid, st.Rev)
-	return rec.At, rec.Reason
+	return TurnEndRead{Rev: st.Rev, At: rec.At, Reason: rec.Reason, Exact: rec.Exact}
 }
 
 // RecordTurnMark stores the source position mark for the turn that the working write rev opened.
@@ -513,13 +582,18 @@ func TurnMarkOf(sid string) (string, bool) {
 }
 
 func persistLocked(sid string, s SessionStatus) string {
+	rev, _ := persistChecked(sid, s)
+	return rev
+}
+
+// persistChecked is persistLocked for a caller that acts on whether the record was written.
+func persistChecked(sid string, s SessionStatus) (rev string, err error) {
 	s = keepTurnPrompt(sid, s)
 	s.TS = time.Now().Format(time.RFC3339)
 	s.Rev = newRev()
 	noteFirstTurnWrite(sid, s)
 	noteTurnStart(sid, s)
-	write(sid, s)
-	return s.Rev
+	return s.Rev, write(sid, s)
 }
 
 // keepTurnPrompt gives a write inside a running turn that names no prompt (a sender's optimistic
@@ -546,10 +620,12 @@ func inTurn(state string) bool { return state == "working" || ModalState(state) 
 // clock or a per-process counter.
 func newRev() string { return strconv.FormatUint(rand.Uint64(), 36) }
 
-func write(sid string, s SessionStatus) {
-	if err := statusFiles.Write(sid, s); err != nil {
+func write(sid string, s SessionStatus) error {
+	err := statusFiles.Write(sid, s)
+	if err != nil {
 		log.Printf("session-status: write %s: %v", statusFiles.Path(sid), err)
 	}
+	return err
 }
 
 func Read(sid string) (SessionStatus, bool) { return statusFiles.Read(sid) }

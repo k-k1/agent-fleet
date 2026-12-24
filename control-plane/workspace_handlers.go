@@ -1225,6 +1225,11 @@ type sessionWire struct {
 	// mid-turn or when no end was seen. No DB-mirror column.
 	LastTurnEndAt     string `json:"lastTurnEndAt,omitempty"`
 	LastTurnEndReason string `json:"lastTurnEndReason,omitempty"`
+	// TurnEndReadAt is, for a kind whose turn end the Agent polls (agy, copilot, cursor, kiro), the
+	// instant (RFC 3339, the Agent's clock) it began to read this row: the session was idle then,
+	// after the end of its own latest turn. "" when the Agent only inferred that end, for the other
+	// kinds, and from an older Agent. No DB-mirror column.
+	TurnEndReadAt string `json:"turnEndReadAt,omitempty"`
 }
 
 // sessionWakers is the Agent's count of the subscriptions a session owns that can start it: the

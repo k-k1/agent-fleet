@@ -161,7 +161,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	// The baseline is taken before the input lands, as submitPromptTUI does: without it a poll
 	// within the settle window could read the previous turn's end off a hook-less kind's source
 	// and stamp it as this turn's.
-	pre := captureTurnMark(name)
+	pre := captureSenderTurnMark(name)
 	// The last step before the text goes out, after every wait on the way (the terminal lock, the
 	// turn mark's source, the paste buffer): the box first, since its capture can itself wait, and
 	// then the state, so that a dialog a held send started or an arm set during any of those waits

@@ -524,6 +524,13 @@ type Session struct {
 	// LastTurnEndReason qualifies LastTurnEndAt for Terminal kinds that expose
 	// their failure evidence to auto-run.
 	LastTurnEndReason string `json:"lastTurnEndReason,omitempty"`
+	// TurnEndReadAt is, for a kind whose turn end is only polled (agy, copilot, cursor, kiro), the
+	// instant (RFC 3339, this host's clock) this row began to read the session's state, on a row
+	// that is idle with the end of its latest turn known to be that turn's own: every input the
+	// session took was written before it. Empty when the end was only inferred, and for the other
+	// kinds, whose LastTurnEndAt is told by the kind itself. The Control Plane takes a queue run
+	// to end there when it reads the run's last answer.
+	TurnEndReadAt string `json:"turnEndReadAt,omitempty"`
 	// LastTurnStartAt is when this session's newest turn STARTED (RFC 3339, this host's clock),
 	// "" when none was seen (status.TurnStart). It survives a stop. The Control Plane drops a
 	// queue run's hand-back (defer_queue_item) when a turn of the run's tree started after the

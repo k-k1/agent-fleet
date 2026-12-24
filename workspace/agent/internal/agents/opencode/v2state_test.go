@@ -216,6 +216,15 @@ func TestV2TranscriptComesFromTheAPI(t *testing.T) {
 	if a.EndTS == "" || a.TS == "" {
 		t.Errorf("timestamps missing: %+v", a)
 	}
+	// TS stays on the second (the usage ledger's keys are built from it); ExactTS is the same
+	// instant with the milliseconds the daemon recorded.
+	for _, tn := range td.Turns {
+		ts, err1 := time.Parse(time.RFC3339, tn.TS)
+		exact, err2 := time.Parse(time.RFC3339Nano, tn.ExactTS)
+		if err1 != nil || err2 != nil || ts.Nanosecond() != 0 || !exact.Truncate(time.Second).Equal(ts) || exact.Nanosecond() == 0 {
+			t.Errorf("%s: ts %q, exact %q", tn.Role, tn.TS, tn.ExactTS)
+		}
+	}
 	if td.Mode != "normal" {
 		t.Errorf("mode = %q", td.Mode)
 	}
