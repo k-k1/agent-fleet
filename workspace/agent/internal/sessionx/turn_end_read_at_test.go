@@ -354,13 +354,22 @@ func TestWhenReadyDuringTheInitialPromptTakesNoMark(t *testing.T) {
 // A command of the CLI's own sent with when_ready starts no turn, unlike a prompt on that route.
 func TestWhenReadyCommandIsNoTurnStart(t *testing.T) {
 	for _, tc := range []struct {
-		name, prompt string
-		starts       bool
-	}{{"command", "/model", false}, {"prompt", heldPrompt, true}} {
+		name, prompt    string
+		settled, starts bool // settled: the end is in the record, not only seen by the list
+	}{
+		{"command", "/model", false, false}, {"prompt", heldPrompt, false, true},
+		{"command-settled", "/model", true, false}, {"prompt-settled", heldPrompt, true, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, m := nudgedPane(t, "copilot-whenready-"+tc.name, func(m session.Meta) { copilotUserMessage(t, m, tc.prompt) })
 			sid := session.UUID(m.Dir, m.Name)
 			status.RecordTurnEndSeen(sid, status.PersistInput(sid), "", true) // over, as only the list saw
+			if tc.settled {
+				agents.MarkPolledTurnCompleted(sid, status.LatestTurnEndExact(sid).Rev, true)
+				if st, _ := status.Read(sid); st.State != "idle" || !st.TurnEndExact {
+					t.Fatalf("control: %+v", st)
+				}
+			}
 			before, start := status.LatestTurnEndExact(sid).Rev, status.LastTurnStart(sid)
 			typeInitialPromptInPlace(p.name, tc.prompt, 0)
 			if st, _ := status.Read(sid); st.State != "working" || st.Rev == before {
@@ -395,5 +404,30 @@ func TestObservedFailureNotWrittenIsNotTold(t *testing.T) {
 	}
 	if at, failure := status.SettleObservedFailure(sid, rev); at == "" || failure != "executor failure" {
 		t.Fatalf("the retry told %q at %q", failure, at)
+	}
+}
+
+// A command can be a skill that runs a turn. The start of such a turn stays recorded where nothing
+// else would record it: on the session's first input, and on a kind whose hook writes over this one.
+func TestWhenReadyCommandKeepsTheStartsItMust(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		earlier    bool
+	}{{"first input", session.KindCopilot, false}, {"hook kind", session.KindClaude, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			m := session.Meta{Name: "whenready_start", Dir: t.TempDir(), Kind: tc.kind}
+			session.WriteMeta(m)
+			sid := session.UUID(m.Dir, m.Name)
+			if tc.earlier {
+				status.PersistInput(sid)
+				status.PersistTurnEnd(sid, "idle")
+			}
+			start := status.LastTurnStart(sid)
+			markSessionWorkingSince(m.Name, status.ReadSendBaseline(sid), turnMarkBaseline{}, true)
+			if got := status.LastTurnStart(sid); got == start {
+				t.Fatalf("no turn start recorded: still %q", got)
+			}
+		})
 	}
 }
