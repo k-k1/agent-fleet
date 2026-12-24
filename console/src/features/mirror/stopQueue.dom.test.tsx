@@ -17,6 +17,7 @@ import {
   closeStep,
   discardView,
   emptyDiscardNotices,
+  followUpCount,
   inQueueOrder,
   queueEntries,
   restorable,
@@ -130,6 +131,15 @@ describe("queueEntries", () => {
       "cm_b",
     ]);
     expect(queueEntries(null, m.queuedPrompts).every((e) => !e.item)).toBe(true);
+  });
+});
+
+describe("followUpCount", () => {
+  it("leaves out the prompt the agent already acknowledged", () => {
+    const running = { id: "a", text: "run", state: "committed" as const, reason: "acknowledged" };
+    const next = { id: "b", text: "next", state: "queued" as const };
+    expect(followUpCount(queueEntries([running], []))).toBe(0);
+    expect(followUpCount(queueEntries([running, next], []))).toBe(1);
   });
 });
 

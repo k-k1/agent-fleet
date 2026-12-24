@@ -19,6 +19,15 @@ export function queueEntries(items: QueueItem[] | null, prompts: string[]): Queu
   return prompts.map((text) => ({ text }));
 }
 
+/** followUpCount is how many entries wait behind the running turn: what the stop control's
+ *  badge and the "the queued input starts next" toast are about. A steer, a parked entry and
+ *  the prompt the agent has already acknowledged do not start next. */
+export function followUpCount(queue: QueueEntry[]): number {
+  return queue.filter(({ item }) =>
+    item?.state !== "steering" && item?.state !== "unconfirmed" && item?.state !== "declined" &&
+    item?.reason !== "acknowledged").length;
+}
+
 /** inQueueOrder lists the chat's extra user bubbles in the order the agent will take them:
  *  each by its entry's position in `queue`, and a pending echo with no entry yet last. Without
  *  it every leftover queued entry sat above every echo, so a peer message queued AFTER the

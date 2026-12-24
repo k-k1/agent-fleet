@@ -1112,7 +1112,7 @@ func TestPiShowsAnAcknowledgedPromptBeforePiRecordsIt(t *testing.T) {
 	h, _, m := sendUnrecorded(t)
 	history, _ := (agentImpl{}).Transcript(m)
 	if len(history.Turns) != 0 || len(history.QueuedItems) != 1 || history.QueuedItems[0].Text != "acknowledge before recording" ||
-		history.QueuedItems[0].State != agents.EntryCommitted || history.QueuedItems[0].Reason != "" {
+		history.QueuedItems[0].State != agents.EntryCommitted || history.QueuedItems[0].Reason != "acknowledged" {
 		t.Fatalf("the unwritten prompt is not shown once without a warning: %+v", history)
 	}
 	if err := os.WriteFile(filepath.Join(m.CWD(), "fixture-record"), nil, 0o600); err != nil {
@@ -1131,6 +1131,20 @@ func TestPiShowsAnAcknowledgedPromptBeforePiRecordsIt(t *testing.T) {
 	history, _ = (agentImpl{}).Transcript(m)
 	if len(history.Turns) != 1 || len(history.QueuedItems) != 0 {
 		t.Fatalf("the recorded prompt is not shown once: %+v", history)
+	}
+	// A blank first line stops the history reader but not the receipt proof, which is what
+	// an oversized record or a failed read does too: the text must then stay listed.
+	path := history.Path
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append([]byte("\n"), raw...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	history, _ = (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 0 || len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryCommitted {
+		t.Fatalf("a prompt the shown history lacks disappeared: %+v", history)
 	}
 	if err := os.WriteFile(filepath.Join(m.CWD(), "fixture-settle"), nil, 0o600); err != nil {
 		t.Fatal(err)

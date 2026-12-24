@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 var (
@@ -790,13 +792,18 @@ func (driver) RemoveDurableInput(m session.Meta, id string) (agents.QueueItem, e
 	return agents.RemoveDurableInput(m.Name, id, ledger)
 }
 
-// recordedInput returns the running input's ID once the native history holds its prompt.
-// Ask before reading the history: the file only grows, so a later read holds the row too.
-func (h *threadHandle) recordedInput(store sessionStore) string {
+// recordedInput returns the running input's ID when turns, the history about to be shown,
+// holds its prompt. The proof reads the file on its own, so it alone does not show that the
+// member can see the row.
+func (h *threadHandle) recordedInput(store sessionStore, turns []transcript.Turn) string {
 	h.mu.Lock()
 	in := h.running
 	h.mu.Unlock()
-	if in == nil || !store.received(in.prompt, in.start) {
+	if in == nil {
+		return ""
+	}
+	row, ok := store.receivedRow(in.prompt, in.start)
+	if !ok || !slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.AnchorID == row }) {
 		return ""
 	}
 	return in.id
@@ -825,7 +832,8 @@ func (h *threadHandle) queueItemsLocked(recorded string) []agents.QueueItem {
 			// Pi acknowledges before it writes the row: keep the text visible, without a
 			// warning only while the child can still write it.
 			if h.availableLocked() {
-				item.State, item.Reason = agents.EntryCommitted, ""
+				// The reason keeps the Console from counting it as input behind the turn.
+				item.State, item.Reason = agents.EntryCommitted, "acknowledged"
 			}
 		}
 		items = append(items, item)

@@ -97,13 +97,10 @@ func (agentImpl) PurgeSlot(m session.Meta, trashed []session.Meta) {
 }
 
 func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
-	recorded := ""
-	if h, ok := lifecycle.Get(m.Name); ok {
-		recorded = h.recordedInput(openStore(m))
-	}
 	t, err := readSessionHistory(m, false)
 	t.DurableQueue = true
 	if h, ok := lifecycle.Get(m.Name); ok {
+		recorded := h.recordedInput(openStore(m), t.Turns)
 		h.mu.Lock()
 		if inter := h.activeApprovalLocked(); inter != nil {
 			t.PendingApproval, t.PendingApprovalID = inter.Approval, inter.ID
