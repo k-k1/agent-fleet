@@ -158,8 +158,7 @@ func dropLeavingPaused(id string, orElseDelete bool) (paused bool, err error) {
 		}
 	}
 	if paused {
-		log.Printf("rate-limit: the schedule %s is paused by a person, so it is left alone", id)
-		leftPaused.Store(id, time.Now().Add(replacedCancelKeep))
+		leaveToPerson(id)
 	}
 	return paused, err
 }
@@ -329,6 +328,11 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 // delivery refused.
 var leftPaused sync.Map
 
+func leaveToPerson(id string) {
+	log.Printf("rate-limit: the schedule %s is paused by a person, so it is left alone", id)
+	leftPaused.Store(id, time.Now().Add(replacedCancelKeep))
+}
+
 func isLeftPaused(id string) bool {
 	v, ok := leftPaused.Load(id)
 	return ok && time.Now().Before(v.(time.Time))
@@ -361,13 +365,16 @@ func forgetIfEpisodeLetGo(all map[string]rateLimitScheduleCleanup, id string, c 
 }
 
 func writeRateLimitCleanups(all map[string]rateLimitScheduleCleanup) {
-	if len(all) == 0 {
-		rateLimitCleanups.Remove(rateLimitCleanupKey)
-		return
-	}
-	if err := rateLimitCleanups.Write(rateLimitCleanupKey, all); err != nil {
+	if err := saveRateLimitCleanups(all); err != nil {
 		log.Printf("rate-limit: could not update the pending cancellations: %v", err)
 	}
+}
+
+func saveRateLimitCleanups(all map[string]rateLimitScheduleCleanup) error {
+	if len(all) == 0 {
+		return rateLimitCleanups.Delete(rateLimitCleanupKey)
+	}
+	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
 }
 
 // retryRateLimitScheduleCleanups retries every pending cancellation once.
@@ -407,6 +414,37 @@ func rateLimitCancelRecorded(id string) bool {
 	rateLimitCleanupMu.Lock()
 	defer rateLimitCleanupMu.Unlock()
 	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
+	return cancelStands(all, id)
+}
+
+// cancelStands reports whether all holds a cancellation of id that was not settled by leaving the row
+// to a person (one a failed write left behind).
+func cancelStands(all map[string]rateLimitScheduleCleanup, id string) bool {
 	c, ok := all[id]
 	return ok && (c.Done || !c.leavesPaused() || !isLeftPaused(id))
+}
+
+// takeUpBooking reports whether an episode may hold id, a row the CP answered a booking with: not one
+// whose cancellation stands. A row that was left to a person can be cancelled again from here on, so
+// what a failed write left of its settled cancellation goes first: it would otherwise cancel the new
+// booking. While that cannot be written, the row stays out of the sweep's reach.
+func takeUpBooking(id string) bool {
+	if refusedInMemory(id) {
+		return false
+	}
+	rateLimitCleanupMu.Lock()
+	defer rateLimitCleanupMu.Unlock()
+	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
+	if cancelStands(all, id) {
+		return false
+	}
+	if _, stale := all[id]; stale {
+		delete(all, id)
+		if err := saveRateLimitCleanups(all); err != nil {
+			log.Printf("rate-limit: could not forget the settled cancellation of %s: %v", id, err)
+			return true
+		}
+	}
+	leftPaused.Delete(id)
+	return true
 }

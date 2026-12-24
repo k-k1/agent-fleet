@@ -258,11 +258,9 @@ func cancelBookingsLater(name string, st rateLimitState, ids []string) {
 	switch {
 	case has && sameBookings(cur, st):
 		send = dropArchivedEpisode(name)
-	default: // a newer episode, or none: only the shelved bookings go
-		if !has {
-			// The sweep settled the episode's while the session was on the shelf.
-			ids = cancelsLeavingPaused(name)
-		}
+	default:
+		// A newer episode, or none: only the shelved bookings go. They go also when the sweep settled
+		// them meanwhile: after a restore it leaves a row a person paused.
 		for _, id := range ids {
 			if err := recordRateLimitCancelKeep(name, id, archiveCancelKeep); err != nil {
 				if derr := dropRateLimitSchedule(id); derr != nil {
@@ -395,10 +393,9 @@ var errBookingBeingCancelled = errors.New("the Control Plane answered with a boo
 // on a later sweep, which retries the pending delete first (rateLimitTick).
 func bookRateLimitSchedule(m session.Meta, at time.Time) (string, error) {
 	id, err := putRateLimitSchedule(m, at)
-	if err == nil && rateLimitCancelRecorded(id) {
+	if err == nil && !takeUpBooking(id) {
 		return "", fmt.Errorf("%w (%s)", errBookingBeingCancelled, id)
 	}
-	leftPaused.Delete(id) // the episode takes the row up again, so it can be cancelled again
 	return id, err
 }
 

@@ -326,7 +326,15 @@ func (mv *sourceMove) commit() error {
 	if hasEpisode {
 		RateLimitStates.Remove(mv.source) // nothing shows the source as waiting for a reset
 	}
+	pending := cancelsLeavingPaused(mv.source)
+	for _, id := range pending {
+		// Recorded only now: a commit that failed above keeps the source, and with it a paused row.
+		if err := recordRateLimitCancel(mv.source, id); err != nil {
+			log.Printf("rate-limit: could not record that %s of %s goes paused or not: %v", id, mv.source, err)
+		}
+	}
 	episodeMu.Unlock()
+	finishRateLimitCancels(pending)
 	if hasEpisode && st.ScheduleID != "" {
 		// Outside the lock: the CP may take its timeout. A failure stays recorded for the sweep,
 		// and a booking that fires before then is refused by the gate.

@@ -871,7 +871,11 @@ func (s *rateLimitSweep) cancelMovedOnBooking(m session.Meta, st rateLimitState,
 	if !ran {
 		// The weaker evidence asks the CP first: a row it does not account for is left to the clock.
 		switch s.readOutcome(m.Name, st.ScheduleID) {
-		case outcomePending, outcomeGone, outcomePaused:
+		case outcomePending, outcomeGone:
+		case outcomePaused:
+			// Settled by this answer: a delete now would take the row if the person resumes it meanwhile.
+			leaveToPerson(st.ScheduleID)
+			return true, true
 		default:
 			return true, false
 		}

@@ -86,6 +86,41 @@ func TestRateLimitMovedOnLeavesOnlyAPausedRow(t *testing.T) {
 	}
 }
 
+// A stopped session judged by its own record of a completed turn asks for the state first. An answer of
+// paused settles it: no delete is sent, which would take the row if the person resumed it meanwhile.
+func TestRateLimitStoppedAfterFinishingSendsNoDeleteForAPausedRow(t *testing.T) {
+	for _, tc := range []struct {
+		outcome bookingOutcome
+		deleted []string
+		kept    bool
+	}{
+		{outcomePaused, nil, false},
+		{outcomePending, []string{"sch_old"}, false},
+		{outcomeGone, []string{"sch_old"}, false},
+		{outcomeUnread, nil, true},
+		{outcomeUnknown, nil, true},
+	} {
+		f := newEarlyFixture(t)
+		editUsageLimitTraits(t, session.KindCodex, func(tr *agents.UsageLimitTraits) {
+			tr.CompletedAfterMark = func(session.Meta, string) bool { return true }
+		})
+		f.m.Driver = "" // only a Terminal session is judged by its mark
+		st := stateOf(t, f.m.Name)
+		st.OpenedMark = "mark"
+		if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+			t.Fatal(err)
+		}
+		readRateLimitOutcome = func(string, time.Duration) bookingOutcome {
+			f.outcome = outcomePending // resumed right after the answer
+			return tc.outcome
+		}
+		rateLimitFollowUp(f.m, st, f.now, false)
+		if _, has := RateLimitStates.Read(f.m.Name); has != tc.kept || !slices.Equal(f.deleted, tc.deleted) {
+			t.Errorf("%q: episode kept %v, deleted %v; want %v, %v", tc.outcome, has, f.deleted, tc.kept, tc.deleted)
+		}
+	}
+}
+
 // When the decision can be neither recorded nor sent, the episode stays for the next sweep, and an
 // early lift seen in the same sweep books nothing for the finished work.
 func TestRateLimitMovedOnThatCannotBeSettledBooksNothing(t *testing.T) {
@@ -308,6 +343,71 @@ func TestRateLimitRowLeftPausedIsThePersonsAfterOneFailedWrite(t *testing.T) {
 	}
 }
 
+// The same after an early lift, when the write that takes the old row off the episode fails: resumed,
+// the row is delivered. Archiving the session still ends it.
+func TestRateLimitReplacedRowLeftPausedIsDelivered(t *testing.T) {
+	f := newEarlyFixture(t)
+	f.lifted, f.pausedAtDelete = true, true
+	refuse := dropUnpausedRateLimitSchedule
+	var replaced rateLimitState
+	dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+		replaced = stateOf(t, f.m.Name)
+		return refuse(id)
+	}
+	rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, false)
+	if replaced.MovedFrom != "sch_old" {
+		t.Fatalf("control: episode at the delete %+v", replaced)
+	}
+	if err := RateLimitStates.Write(f.m.Name, replaced); err != nil {
+		t.Fatal(err)
+	}
+	refused := func() bool {
+		return refuseCancelledResume(f.m.Name, TurnSourceSchedule, rateLimitResumePromptFor("en"), "sch_old")
+	}
+	if refused() {
+		t.Error("the resumed row's delivery is refused")
+	}
+	if err := ArchiveSession(f.m); err != nil {
+		t.Fatal(err)
+	}
+	if !refused() || !slices.Contains(f.deleted, "sch_old") {
+		t.Errorf("archived: refused %v, deleted %v", refused(), f.deleted)
+	}
+}
+
+// A settled cancellation that a failed write left on the ledger does not cancel the row once an episode
+// holds it again.
+func TestRateLimitStaleCancelDoesNotReachANewBooking(t *testing.T) {
+	f := newEarlyFixture(t)
+	if err := recordCancelUnlessPaused(f.m.Name, "sch_x"); err != nil {
+		t.Fatal(err)
+	}
+	stale, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
+	f.pausedAtDelete = true
+	finishRateLimitCancel("sch_x")
+	if err := rateLimitCleanups.Write(rateLimitCleanupKey, stale); err != nil {
+		t.Fatal(err)
+	}
+	f.pausedAtDelete = false
+	putRateLimitSchedule = func(session.Meta, time.Time) (string, error) { return "sch_x", nil }
+	id, err := bookRateLimitSchedule(f.m, f.now)
+	if id != "sch_x" || err != nil {
+		t.Fatalf("booked %q, %v", id, err)
+	}
+	st := stateOf(t, f.m.Name)
+	st.ScheduleID = id
+	if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+		t.Fatal(err)
+	}
+	if refuseCancelledResume(f.m.Name, TurnSourceSchedule, rateLimitResumePromptFor("en"), id) {
+		t.Error("the new booking's delivery is refused")
+	}
+	retryRateLimitScheduleCleanups()
+	if len(f.deleted) != 0 {
+		t.Errorf("deleted %v, want the new booking kept", f.deleted)
+	}
+}
+
 // An episode that takes such a row up again (the CP answers a new booking with it) can cancel it.
 func TestRateLimitRowLeftPausedCanBeBookedAgain(t *testing.T) {
 	f := newEarlyFixture(t)
@@ -341,6 +441,17 @@ func TestRateLimitPendingCancelLosesItsConditionWhenTheSessionGoes(t *testing.T)
 			}
 		}},
 		{"bulk archive", func(t *testing.T, m session.Meta) { cancelShelvedBookings(t.Context(), m.Name) }},
+		{"moved away and reopened", func(t *testing.T, m session.Meta) {
+			if _, ok := UpdateSessionMeta(m.Name, func(cur *session.Meta) bool { cur.Moving = "other"; return true }); !ok {
+				t.Fatal("the meta was not written")
+			}
+			if err := (&sourceMove{source: m.Name, target: "other"}).commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := reopenMovedSession(m.Name); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"bulk archive while the sweep holds the ledger", func(t *testing.T, m session.Meta) {
 			prev := inBackground
 			t.Cleanup(func() { inBackground = prev })
@@ -381,6 +492,30 @@ func TestRateLimitPendingCancelLosesItsConditionWhenTheSessionGoes(t *testing.T)
 				t.Errorf("deleted %v, still pending %v; want the paused row gone", f.deleted, left)
 			}
 		})
+	}
+}
+
+// A bulk archive whose record had to wait still ends the bookings it found, although the session was
+// restored and a sweep left the paused row alone before its turn came.
+func TestRateLimitBulkArchiveOutlivesARestoreAndASweep(t *testing.T) {
+	f := newEarlyFixture(t)
+	prev := inBackground
+	t.Cleanup(func() { inBackground = prev })
+	var later []func()
+	inBackground = func(f func()) { later = append(later, f) }
+	f.ran, f.dropErr = true, errors.New("unreachable")
+	rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
+	rateLimitCleanupMu.Lock()
+	cancelShelvedBookings(t.Context(), f.m.Name)
+	rateLimitCleanupMu.Unlock()
+	f.dropErr, f.deleted, f.pausedAtDelete = nil, nil, true
+	retryRateLimitScheduleCleanups() // the session is off the shelf here
+	if left := pendingRateLimitCleanups(); len(left) != 0 || len(f.deleted) != 0 || len(later) != 1 {
+		t.Fatalf("control: pending %v, deleted %v, in the background %d", left, f.deleted, len(later))
+	}
+	later[0]()
+	if !slices.Equal(f.deleted, []string{"sch_old"}) {
+		t.Errorf("deleted %v, want the shelved booking gone", f.deleted)
 	}
 }
 
