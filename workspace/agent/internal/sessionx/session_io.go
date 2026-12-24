@@ -1750,7 +1750,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
 	// unless a hook has already said more than that.
-	markSessionWorkingSince(name, before, initialTurnMark(name, raised, pre), slashCmdRe.MatchString(strings.TrimSpace(prompt)))
+	markSessionWorkingSince(name, before, initialTurnMark(name, raised, pre), !slashCmdRe.MatchString(strings.TrimSpace(prompt)))
 	// Delivery confirmation (docs/log/38): after typing and the nudge, check for evidence
 	// that a turn actually started and run one self-heal pass if there is none. This path
 	// is a goroutine detached from the create response, so failure cannot be returned over
@@ -2128,15 +2128,14 @@ func markSessionWorkingFrom(name string, pre turnMarkBaseline) (rev string) {
 
 // markSessionWorkingSince is markSessionWorkingFrom for typeInitialPrompt, which writes only
 // after its Enter nudge: before was read before the keys went in, so a turn end or a dialog the
-// CLI's hooks recorded meanwhile is kept (status.PersistWorkingSince). slash says the text is a slash
-// command.
-func markSessionWorkingSince(name string, before status.SendBaseline, pre turnMarkBaseline, slash bool) {
+// CLI's hooks recorded meanwhile is kept (status.PersistWorkingSince).
+func markSessionWorkingSince(name string, before status.SendBaseline, pre turnMarkBaseline, input bool) {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
 		return
 	}
 	sid := session.UUID(meta.Dir, name)
-	rev := status.PersistWorkingSince(sid, before, !(slash && liveStateTraits(meta.Kind).PolledTurnEnd))
+	rev := status.PersistWorkingSince(sid, before, input)
 	if pre.ok {
 		status.RecordTurnMark(sid, rev, pre.mark)
 	}

@@ -32,7 +32,6 @@ type SessionStatus struct {
 	startConfirmed   bool
 	startAt          time.Time // when the turn of a turnStart write began, zero for now
 	input            bool      // a working write for a prompt just sent, against an answer or a key press
-	command          bool      // a working write for a command of the CLI's own, which starts no turn
 	managedCompleted bool
 	State            string `json:"state"` // "working" | "idle"
 	TS               string `json:"ts"`    // RFC3339

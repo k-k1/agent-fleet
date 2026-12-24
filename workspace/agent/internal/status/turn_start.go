@@ -121,7 +121,7 @@ func noteTurnStart(sid string, s SessionStatus) {
 		}
 		return
 	}
-	if s.State != "working" || s.command {
+	if s.State != "working" {
 		return
 	}
 	cur, hasCur := turnStarts.Read(sid)
