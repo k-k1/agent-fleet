@@ -530,12 +530,35 @@ func testHangingRecordAndAnotherSession(t *testing.T, ext string) {
 	forget() // a record already in memory would be neither read nor written
 	t.Cleanup(forget)
 	tmuxScreen{screen: livePlanDialog(t)}.install(t)
-	out := make(chan string, 1)
-	go func() { out <- clickPlanAsync(planButton(button, "approve", tok)) }()
+
+	var writer *os.File
+	release := sync.OnceFunc(func() {
+		if writer == nil { // the read may have arrived since the last try
+			writer, _ = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		}
+		if err := os.Remove(path); err != nil { // or a later read waits for a writer that never comes
+			t.Error(err)
+		}
+		_ = writer.Close()
+	})
+	var outcome string
+	clicked := make(chan struct{})
+	go func() {
+		defer close(clicked)
+		outcome = clickPlanAsync(planButton(button, "approve", tok))
+	}()
+	// The click has no deadline of its own, so every way out of this test has to let its read go.
+	defer func() {
+		release()
+		select {
+		case <-clicked:
+		case <-time.After(30 * time.Second):
+			t.Error("the click did not end once the record was released")
+		}
+	}()
 
 	// The open for writing succeeds once the click's read has the other end, and the read then
 	// waits for as long as the writer stays open.
-	var writer *os.File
 	for deadline := time.Now().Add(30 * time.Second); writer == nil; time.Sleep(5 * time.Millisecond) {
 		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
 		if err == nil {
@@ -544,11 +567,6 @@ func testHangingRecordAndAnotherSession(t *testing.T, ext string) {
 			t.Fatalf("the click never read the record: %v", err)
 		}
 	}
-	release := sync.OnceFunc(func() {
-		_ = os.Remove(path) // a later read finds no record instead of waiting for a writer
-		_ = writer.Close()
-	})
-	defer release()
 
 	noted := make(chan struct{})
 	go func() {
@@ -557,21 +575,19 @@ func testHangingRecordAndAnotherSession(t *testing.T, ext string) {
 	}()
 	select {
 	case <-noted:
-		if k, err := status.LoadPlanKeys(other); err != nil || k.Console != "call:x" {
-			t.Errorf("the key of another session is not on disk: %+v, %v", k, err)
-		}
 	case <-time.After(30 * time.Second):
 		t.Error("another session is held up by the hanging record")
 	}
 	select {
-	case o := <-out:
-		t.Errorf("the click did not wait for the record: %q", o)
-		return
+	case <-clicked:
+		t.Errorf("the click did not wait for the record: %q", outcome)
 	default:
 	}
 	release()
-	<-noted
-	<-out
+	<-noted // whatever held it is given back now
+	if k, err := status.LoadPlanKeys(other); err != nil || k.Console != "call:x" {
+		t.Errorf("the key of another session is not on disk: %+v, %v", k, err)
+	}
 }
 
 func testPlanButtonWithAHangingRecord(t *testing.T, ext string) {
