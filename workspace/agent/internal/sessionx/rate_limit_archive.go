@@ -337,6 +337,7 @@ func dropArchivedEpisode(name string) []string {
 				log.Printf("rate-limit: %s is archived, but its booking %s could be neither recorded for cancellation (%v) nor cancelled (%v); the sweep retries", name, id, err, derr)
 				return nil
 			}
+			leftPaused.Delete(id)
 			continue
 		}
 		ids = append(ids, id)
@@ -423,12 +424,16 @@ func refusedInMemory(id string) bool {
 // pruneRefusedInMemory forgets the expired ones; a deleted booking is never asked about again, so
 // waiting for a lookup would keep each one until the Agent restarts.
 func pruneRefusedInMemory(now time.Time) {
-	for _, m := range []*sync.Map{&unrecordedCancels, &leftPaused} {
-		m.Range(func(k, v any) bool {
-			if !now.Before(v.(time.Time)) {
-				m.CompareAndDelete(k, v)
-			}
-			return true
-		})
-	}
+	unrecordedCancels.Range(func(k, v any) bool {
+		if !now.Before(v.(time.Time)) {
+			unrecordedCancels.CompareAndDelete(k, v)
+		}
+		return true
+	})
+	leftPaused.Range(func(k, v any) bool {
+		if !now.Before(v.(leftRow).until) {
+			leftPaused.CompareAndDelete(k, v)
+		}
+		return true
+	})
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -408,6 +409,59 @@ func TestRateLimitStaleCancelDoesNotReachANewBooking(t *testing.T) {
 	}
 }
 
+// While the ledger cannot be read or written, such a row is not taken up: its old cancellation could
+// come back and cancel it, or the mark that holds that off would swallow the next real one. Once the
+// ledger works again it is taken up, kept, and can be cancelled.
+func TestRateLimitRowLeftPausedIsNotTakenUpDuringALedgerFault(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode // of the ledger's directory
+	}{{"unreadable", 0o000}, {"read-only", 0o500}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if os.Getuid() == 0 {
+				t.Skip("root ignores the mode")
+			}
+			f := newEarlyFixture(t)
+			if err := recordCancelUnlessPaused(f.m.Name, "sch_x"); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(rateLimitCleanups.Path(rateLimitCleanupKey))
+			refuse := dropUnpausedRateLimitSchedule
+			dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+				if err := os.Chmod(dir, tc.mode); err != nil { // the fault begins during the call
+					t.Fatal(err)
+				}
+				return refuse(id)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+			f.pausedAtDelete = true
+			finishRateLimitCancel("sch_x")
+			dropUnpausedRateLimitSchedule = refuse
+			f.pausedAtDelete = false // resumed
+			putRateLimitSchedule = func(session.Meta, time.Time) (string, error) { return "sch_x", nil }
+			if id, err := bookRateLimitSchedule(f.m, f.now); !errors.Is(err, errBookingBeingCancelled) {
+				t.Fatalf("booked %q, %v during the fault; want it put off", id, err)
+			}
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := pendingRateLimitCleanups()["sch_x"]; !ok {
+				t.Fatal("control: the fault left no stale cancellation")
+			}
+			if id, err := bookRateLimitSchedule(f.m, f.now); id != "sch_x" || err != nil {
+				t.Fatalf("booked %q, %v after the fault", id, err)
+			}
+			retryRateLimitScheduleCleanups()
+			if len(f.deleted) != 0 {
+				t.Fatalf("deleted %v, want the new booking kept", f.deleted)
+			}
+			if err := cancelUnlessPaused(f.m.Name, "sch_x"); err != nil || !slices.Equal(f.deleted, []string{"sch_x"}) {
+				t.Errorf("err %v, deleted %v; want the new booking cancelled", err, f.deleted)
+			}
+		})
+	}
+}
+
 // An episode that takes such a row up again (the CP answers a new booking with it) can cancel it.
 func TestRateLimitRowLeftPausedCanBeBookedAgain(t *testing.T) {
 	f := newEarlyFixture(t)
@@ -425,8 +479,9 @@ func TestRateLimitRowLeftPausedCanBeBookedAgain(t *testing.T) {
 	}
 }
 
-// Ending a session's bookings covers a cancellation only the ledger still names, also when the
-// session is back before the next sweep: the decision was made when it was archived or switched.
+// Ending a session's bookings covers a cancellation that only the ledger still names, or that the sweep
+// settled by leaving a paused row, also when the session is back before the next sweep: the decision
+// was made when it was archived, moved or switched.
 func TestRateLimitPendingCancelLosesItsConditionWhenTheSessionGoes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -465,8 +520,8 @@ func TestRateLimitPendingCancelLosesItsConditionWhenTheSessionGoes(t *testing.T)
 			}
 		}},
 		{"retired", func(t *testing.T, m session.Meta) {
-			if cancelled, left := cancelBookedResume(m.Name); cancelled || len(left) != 1 {
-				t.Errorf("reported cancelled %v, left %v; want the unconfirmed cancel named", cancelled, left)
+			if cancelled, left := cancelBookedResume(m.Name); cancelled == (len(left) == 1) {
+				t.Errorf("reported cancelled %v, left %v; want the booking named once", cancelled, left)
 			}
 		}},
 		{"route switch", func(t *testing.T, m session.Meta) {
@@ -475,36 +530,66 @@ func TestRateLimitPendingCancelLosesItsConditionWhenTheSessionGoes(t *testing.T)
 			}
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newEarlyFixture(t)
-			prev := inBackground
-			t.Cleanup(func() { inBackground = prev })
-			inBackground = func(f func()) { f() }
-			f.ran, f.dropErr = true, errors.New("unreachable")
-			rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
-			if c, ok := pendingRateLimitCleanups()["sch_old"]; !ok || !c.leavesPaused() {
-				t.Fatalf("control: pending %v %+v", ok, c)
-			}
-			tc.end(t, f.m)
-			f.dropErr, f.deleted, f.pausedAtDelete = nil, nil, true
-			retryRateLimitScheduleCleanups()
-			if left := pendingRateLimitCleanups(); len(left) != 0 || !slices.Equal(f.deleted, []string{"sch_old"}) {
-				t.Errorf("deleted %v, still pending %v; want the paused row gone", f.deleted, left)
-			}
-		})
+		for _, settled := range []bool{false, true} {
+			t.Run(tc.name+", settled="+strconv.FormatBool(settled), func(t *testing.T) {
+				f := newEarlyFixture(t)
+				prev := inBackground
+				t.Cleanup(func() { inBackground = prev })
+				inBackground = func(f func()) { f() }
+				f.ran, f.dropErr = true, errors.New("unreachable")
+				rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
+				if c, ok := pendingRateLimitCleanups()["sch_old"]; !ok || !c.leavesPaused() {
+					t.Fatalf("control: pending %v %+v", ok, c)
+				}
+				if settled {
+					f.dropErr, f.pausedAtDelete = nil, true
+					retryRateLimitScheduleCleanups()
+					if left := pendingRateLimitCleanups(); len(left) != 0 || !isLeftPaused("sch_old") {
+						t.Fatalf("control: still pending %v", left)
+					}
+				}
+				f.deleted = nil
+				tc.end(t, f.m)
+				if !settled {
+					f.dropErr, f.deleted, f.pausedAtDelete = nil, nil, true
+				}
+				retryRateLimitScheduleCleanups()
+				if left := pendingRateLimitCleanups(); len(left) != 0 || !slices.Equal(f.deleted, []string{"sch_old"}) {
+					t.Errorf("deleted %v, still pending %v; want the paused row gone", f.deleted, left)
+				}
+				// It is over: another end of the session has nothing left to cancel.
+				if again := cancelsLeavingPaused(f.m.Name); len(again) != 0 {
+					t.Errorf("still listed: %v", again)
+				}
+			})
+		}
 	}
 }
 
 // A bulk archive whose record had to wait still ends the bookings it found, although the session was
-// restored and a sweep left the paused row alone before its turn came.
+// restored and a sweep left the paused row alone before its turn came. So it does when the episode
+// still holds a newer booking.
 func TestRateLimitBulkArchiveOutlivesARestoreAndASweep(t *testing.T) {
+	for _, newer := range []bool{false, true} {
+		t.Run("newer booking="+strconv.FormatBool(newer), func(t *testing.T) { bulkArchiveAfterASweep(t, newer) })
+	}
+}
+
+func bulkArchiveAfterASweep(t *testing.T, newer bool) {
 	f := newEarlyFixture(t)
 	prev := inBackground
 	t.Cleanup(func() { inBackground = prev })
 	var later []func()
 	inBackground = func(f func()) { later = append(later, f) }
-	f.ran, f.dropErr = true, errors.New("unreachable")
+	f.ran, f.lifted, f.dropErr = !newer, newer, errors.New("unreachable")
+	want := []string{"sch_old"}
+	if newer {
+		want = []string{"sch_new1", "sch_old"}
+	}
 	rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
+	if st, _ := RateLimitStates.Read(f.m.Name); (st.ScheduleID == "sch_new1") != newer {
+		t.Fatalf("control: episode %+v", st)
+	}
 	rateLimitCleanupMu.Lock()
 	cancelShelvedBookings(t.Context(), f.m.Name)
 	rateLimitCleanupMu.Unlock()
@@ -514,8 +599,9 @@ func TestRateLimitBulkArchiveOutlivesARestoreAndASweep(t *testing.T) {
 		t.Fatalf("control: pending %v, deleted %v, in the background %d", left, f.deleted, len(later))
 	}
 	later[0]()
-	if !slices.Equal(f.deleted, []string{"sch_old"}) {
-		t.Errorf("deleted %v, want the shelved booking gone", f.deleted)
+	slices.Sort(f.deleted)
+	if !slices.Equal(f.deleted, want) {
+		t.Errorf("deleted %v, want the shelved bookings %v gone", f.deleted, want)
 	}
 }
 
