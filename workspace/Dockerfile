@@ -469,7 +469,7 @@ ARG RUST_VERSION=1.100.1
 # The AWS CLI archive carries THIRD_PARTY_LICENSES but no licence file of its own, so the project's
 # LICENSE.txt and the Apache-2.0 text it refers to (licenses/aws-cli/, with their source) go beside it,
 # unless a later archive carries a file of the same name at its top (the archive's own wins).
-ARG AWSCLI_VERSION=2.44.7
+ARG AWSCLI_VERSION=2.44.8
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -580,7 +580,7 @@ RUN /usr/local/libexec/jira version
 # ships an npm-shrinkwrap.json that pins its dependency tree. /usr/local/libexec/confluence links
 # to its bin and /usr/local/bin/confluence is the transparent-auth wrapper
 # (confluence-auth-wrapper.sh). Bump CONFLUENCE_CLI_VERSION to upgrade (docs/build/08 §8.4.3).
-ARG CONFLUENCE_CLI_VERSION=2.31.6
+ARG CONFLUENCE_CLI_VERSION=2.31.7
 RUN set -eux; \
     npm install -g --prefix /usr/local/lib/confluence-cli "confluence-cli@${CONFLUENCE_CLI_VERSION}"; \
     install -d /usr/local/libexec; \
@@ -667,7 +667,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # rebuild, then Stop→Start each Workspace. Check latest with `npm view <pkg> version`.
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
-ARG CLAUDE_CODE_VERSION=2.1.356
+ARG CLAUDE_CODE_VERSION=2.1.357
 ARG OPENCODE_VERSION=2.6.7
 ARG CODEX_VERSION=0.180.0
 ARG COPILOT_VERSION=1.0.129
@@ -699,10 +699,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.6.2
-ARG AGY_RELEASE_BUILD=5702762789470208
-ARG AGY_SHA256_X64=5d27b2b25f8a142815bf412d9a0bbde5e0cba4839f04616e6032f142b190736a
-ARG AGY_SHA256_ARM64=857296f25ea145a2f435690a67bb9b5ffabcf1d6d9841be3d03a3a0cd0b25a69
+ARG AGY_VERSION=1.6.3
+ARG AGY_RELEASE_BUILD=6436761342181376
+ARG AGY_SHA256_X64=1896de6a1430d1d3d2441dacba76750fa1c525186acb7bdba4fd1a17d727417d
+ARG AGY_SHA256_ARM64=5706f8bdf8214035790e93fd4c334a330c139fe1b1812ec56eb41c0d322e6fac
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -832,9 +832,9 @@ ARG KIRO_SHA256_ARM64=cdb6f2963c436e84bac844c43d84d350d918620f1caf14a31cc3abf5a2
 # The version string is `Muse Code 1.3.0 (1.3.0-R3401.1)`: the build id in parentheses is what
 # is matched against the pin. agy's `tr -dc '0-9.'` approach would drop `-R3401.1` and never
 # match (agents/muse/install.go).
-ARG MUSE_VERSION=1.5.4-R11531.1
-ARG MUSE_SHA256_X64=1c0648c6ebae998b31b94e5ff9f5d6779332ec4cd6b61b0e68b273905bb7f8c8
-ARG MUSE_SHA256_ARM64=517597153eda8db27efa99b318e663b6e8efb7ea88f0c4131626a77ceda6c018
+ARG MUSE_VERSION=1.5.5-R11585.1
+ARG MUSE_SHA256_X64=cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af
+ARG MUSE_SHA256_ARM64=ca1f71034563d1542d8a0d3a78cf1f2ecc1aa9342fa2976de66de3f04e102a13
 # Postgres supply pin (ADR 0086 P0 supply lane): hash of the Zonky embedded-postgres 17.11.0 jar,
 # checked with `curl -sfL <jar-url> | sha256sum`.
 # For the other majors (16/17/18) install-postgres fetches Maven Central's .sha256 sidecar at run time.
@@ -931,9 +931,9 @@ RUN mkdir -p /scratch && chown 1000:1000 /scratch
 # the current release, so a bump downloads both archives
 # (dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-<ver>-linux-{x86_64,arm}.tar.gz)
 # and records `sha256sum` of each here.
-ARG GCLOUD_VERSION=596.0.1
-ARG GCLOUD_SHA256_X64=75a98e5fd27078170a9ad33ff87a630d1248595cacf91b464a9c341b2213de61
-ARG GCLOUD_SHA256_ARM64=e0fff126166fb79a68c069db7603c8614a934160ca2077330f822359b8323b00
+ARG GCLOUD_VERSION=596.0.2
+ARG GCLOUD_SHA256_X64=afa23b16c3c9fafd20eaab4b538d945584d8d5696adcd4a4183f0cc878ca974b
+ARG GCLOUD_SHA256_ARM64=30a6304684631dde78e612c28a341bb96428b88a119f988f026e5ed8c4212868
 RUN set -eux; mkdir -p /usr/local/share/agent-fleet; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
