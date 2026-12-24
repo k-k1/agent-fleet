@@ -2,7 +2,8 @@
 
 English | [日本語](0155-teams-mention-sessions.ja.md)
 
-- Status: **proposed** (2026-12-23). Decisions 1 to 3 are built, without `from`. Not tried on a real tenant yet
+- Status: **accepted** (2026-12-23). Decisions 1 to 3 are built, without `from`, and decision 4 with the card. Tried on a real
+  tenant on 2026-12-24 ([what was seen](#seen-on-a-real-tenant)). Replies without a card are not built
 - Follow-ups: #6900
 - Related: [0133](0133-external-watch-engine.md) (the `watch` tool and its engine) /
   [0154](0154-microsoft-teams.md) (the Teams connection, the card, posts without one)
@@ -13,7 +14,7 @@ The owner asked on 2026-12-23: watch a chosen channel for mentions of the member
 session in their own words, the session confirms the channel with them and sets the watch itself. The rules should
 stay light.
 
-Facts from Microsoft's documentation (read 2026-12-23, not tried on a real tenant yet):
+Facts from Microsoft's documentation (read 2026-12-23):
 
 1. An app may poll for changes once per day. Beyond that it has to subscribe, or it breaks the API's terms.
 2. A subscription to one channel's messages takes a filter for mentions of one user, covers replies, and works with
@@ -118,8 +119,16 @@ the session into letting itself post.
 - **Starting a stopped workspace for a mention.** The notification would have to say who is mentioned, or another
   member's running workspace would have to tell. Add it if late answers hurt.
 
-## Before building
+## Seen on a real tenant
 
-Try on a real tenant: a subscription without a filter and a delegated token, for posts and for replies, and
-whether the path of a reply names its parent and can be read by each member; a second member taking over after it lapsed; what happens when the authorization runs out; whether renewing delivers what was held back.
-The endpoint that answers Microsoft comes first, since every one of these needs it.
+2026-12-24, one member watching one channel:
+
+- A subscription without a filter, made with a delegated token, reports new posts and replies. The path of a reply names
+  its parent.
+- A mention arrives as a notice about a minute after it was written. Two in quick succession came as one notice.
+- The watch outlives its first subscription, which lasts an hour: it had reported a mention by 11:19, and one written at
+  12:21 arrived the same way.
+
+Not seen yet: that a post without a mention gives no notice; a watch of more than two hours; two members watching one
+channel at the same time, and one taking over after the subscription lapsed; what happens when Microsoft asks to
+reauthorize, and whether that delivers what was held back; mentions while the workspace was stopped.
