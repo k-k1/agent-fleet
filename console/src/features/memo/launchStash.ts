@@ -13,12 +13,14 @@ import { getTenant, raw } from "../../core/api/client.ts";
 import { useMemoStore } from "./store.ts";
 import { useLaunchSeed, useLaunchTarget, useReposStore } from "../repos/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
+import { tenantNamed, useTenantStore } from "../../core/store/tenant.ts";
 import type { Memo, MemoAttachment } from "../../types/memo.ts";
 import { memoAttachmentLabel } from "./attachName.ts";
 import { clearLaunchPrompt, launchAttachKey, readLaunchPrompt } from "../repos/launchDraft.ts";
 import { attachDraftSeq, clearAttachDraft, readAttachDraft, settleAttachDraft } from "../../lib/attachDraft.ts";
 import type { AttachDraftRec } from "../../lib/attachDraft.ts";
 import { toast } from "../../ui/toast.ts";
+import type { ToastOptions } from "../../ui/ToastProvider.tsx";
 import { t } from "../../lib/i18n/index.ts";
 
 export type StashResult = { ok: true } | { ok: false; reason: "too_large" | "failed" };
@@ -130,21 +132,36 @@ function releaseStashHolds(names: string[], owner: string): Promise<void> {
  *  byte equal to the memo's stored one (a same-named newer log is not a copy, and a memo
  *  whose files are gone from the server holds no copy of them). And the draft is cleared
  *  only if it still is what was read at the start — the person may have opened the dialog
- *  and written something else while the save was on the wire. */
+ *  and written something else while the save was on the wire.
+ *
+ *  Every request goes to one tenant, the one selected when this was called (a tab still resolving
+ *  its own waits for the name first). If the selection has left it, or was already apart from the
+ *  screen's at the start, the answer is "moved" and the caller opens nothing: the dialog would
+ *  launch in another tenant. */
 export async function stashStoredDraft(
   repo: string,
   restoring?: { body: string; attachments: MemoAttachment[] },
 ): Promise<DraftStashResult> {
+  // With no name yet there is nothing to pin to: a request without the header goes wherever the
+  // Control Plane picks, and the name arriving later would read as a switch.
+  if (!getTenant()) await tenantNamed();
+  // Read before the next wait: a switch during the draft and memo-list reads must not send the
+  // memo to the newly selected tenant.
+  const owner = getTenant();
+  const screen = useTenantStore.getState();
+  const moved: DraftStashResult = { ok: false, reason: "moved", screen: screen.tenant };
   const before = await readStoredDraft(repo);
   if (!before) return { ok: false, reason: "changed" };
-  if (!before.text && !before.recs.length) return { ok: true };
+  // A switch whose storage write failed: nothing is sent to a queue the screen does not show.
+  if (screen.resolved && screen.tenant && screen.tenant !== owner) return moved;
+  if (!before.text && !before.recs.length) return getTenant() === owner ? { ok: true } : moved;
   const candidates = [
     ...(restoring ? [restoring] : []),
-    ...(await listedMemos()).filter((m) => m.kind === "text").map((m) => ({ body: m.body, attachments: m.attachments || [] })),
+    ...(await listedMemos(owner)).filter((m) => m.kind === "text").map((m) => ({ body: m.body, attachments: m.attachments || [] })),
   ].filter((m) => sameShape(before, m));
   let copy = false;
   for (const m of candidates) {
-    if (await sameBytes(before.recs, m.attachments)) {
+    if (await sameBytes(before.recs, m.attachments, owner)) {
       copy = true;
       break;
     }
@@ -152,7 +169,7 @@ export async function stashStoredDraft(
   let saved = false;
   if (!copy) {
     const files = before.recs.flatMap((r) => (r.bytes ? [new File([r.bytes], r.name, { type: r.type })] : []));
-    const r = await stashLaunchDraft(repo, before.text, files);
+    const r = await stashLaunchDraft(repo, before.text, files, owner);
     if (!r.ok) return r;
     saved = true;
   }
@@ -165,14 +182,42 @@ export async function stashStoredDraft(
   if (!now || !sameStored(before, now) || attachDraftSeq(key) !== now.seq || readLaunchPrompt(repo).trim() !== now.text) {
     return { ok: false, reason: "changed" };
   }
+  const left: DraftStashResult = { ...moved, ...(saved ? { saved: true } : {}) };
+  // Kept, not cleared: the draft box is shared by the same-named repository of every tenant, and
+  // after a switch nobody on this screen would know it went to the old one's queue.
+  if (getTenant() !== owner) return left;
   clearLaunchPrompt(repo);
   await clearAttachDraft(key);
+  // Moved during the clear: the draft is already gone from its dialog, which the answer says.
+  if (getTenant() !== owner) return { ...left, cleared: true };
   return { ok: true, ...(saved ? { saved: true } : {}) };
 }
 
 /** stashStoredDraft's outcome. "changed": the draft was rewritten while it was being saved,
- *  so it was left in place (and any memo made of the earlier version stays). */
-export type DraftStashResult = { ok: true; saved?: boolean } | { ok: false; reason: "too_large" | "failed" | "changed" };
+ *  so it was left in place (and any memo made of the earlier version stays). "moved": the
+ *  tenant selection left the one the stash was for; `screen` is the tenant the screen showed
+ *  when it began, `saved` says this stash put a memo of the draft in that stash's queue all the
+ *  same, and `cleared` that the dialog's draft was emptied: that queue's memo, this stash's or the
+ *  one the draft was a copy of, is what is left of it. */
+export type DraftStashResult =
+  | { ok: true; saved?: boolean }
+  | { ok: false; reason: "too_large" | "failed" | "changed" }
+  | { ok: false; reason: "moved"; screen: string; saved?: boolean; cleared?: boolean };
+
+/** toastDraftStash says how a draft set-aside ended. After a real tenant switch the screen belongs
+ *  to another tenant, so a "moved" stash is mentioned only when it emptied the dialog's draft. */
+export function toastDraftStash(r: DraftStashResult, say: (message: string, opts?: ToastOptions) => void): void {
+  if (!r.ok && r.reason !== "moved") {
+    say(t(r.reason === "changed" ? "memo.start_draft_changed" : "memo.start_draft_failed"));
+    return;
+  }
+  if (!r.ok && useTenantStore.getState().tenant !== r.screen) {
+    if (r.cleared) say(t("memo.start_draft_left", { tenant: r.screen }), { kind: "warn" });
+    return;
+  }
+  if (r.saved) say(t("memo.start_draft_saved"), { kind: "success" });
+  if (!r.ok) say(t("handoff.scope_mismatch"), { kind: "warn" });
+}
 
 interface StoredDraft {
   text: string;
@@ -200,9 +245,9 @@ async function readStoredDraft(repo: string): Promise<StoredDraft | null> {
 }
 
 // The queue as the server has it now; [] when it cannot be read (the draft is then saved).
-async function listedMemos(): Promise<Memo[]> {
+async function listedMemos(owner: string): Promise<Memo[]> {
   try {
-    const list = await memoList();
+    const list = await memoList(owner);
     return Array.isArray(list) ? list : [];
   } catch {
     return [];
@@ -219,12 +264,12 @@ function sameShape(d: StoredDraft, m: { body: string; attachments: MemoAttachmen
 
 // Every draft file equals, byte for byte, the memo's stored file of the same label. A file
 // that cannot be fetched proves nothing, so it counts as different.
-async function sameBytes(recs: AttachDraftRec[], atts: MemoAttachment[]): Promise<boolean> {
+async function sameBytes(recs: AttachDraftRec[], atts: MemoAttachment[], owner: string): Promise<boolean> {
   if (!recs.length) return true;
   const stored = await Promise.all(
     atts.map(async (a) => {
       try {
-        const r = await raw(memoImageURL(a.name));
+        const r = await raw(memoImageURL(a.name), owner ? { headers: { "X-AF-Tenant": owner } } : undefined);
         return r.ok ? { label: memoAttachmentLabel(a.name), bytes: await (await r.blob()).arrayBuffer() } : null;
       } catch {
         return null;

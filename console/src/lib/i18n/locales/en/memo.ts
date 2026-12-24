@@ -64,6 +64,7 @@ export const memo: Record<keyof typeof jaMemo, string> = {
   "memo.start_delete_failed": "The session started, but the memo it came from could not be deleted. Delete it from the memo queue",
   "memo.start_draft_saved": "The draft already in this repository's dialog was saved to a memo first",
   "memo.start_draft_failed": "Could not save the draft already in this repository's dialog to a memo, so nothing was opened",
+  "memo.start_draft_left": "The tenant changed while the draft in this repository's dialog was being saved. It is in the memo queue of {tenant}",
   "memo.copy": "Copy",
   "memo.copied": "Copied the memo",
   "memo.save": "Save",

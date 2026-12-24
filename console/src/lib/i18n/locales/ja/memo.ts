@@ -62,6 +62,7 @@ export const memo = {
   "memo.start_delete_failed": "セッションは起動しましたが、元のメモを削除できませんでした。メモキューから削除してください",
   "memo.start_draft_saved": "このリポジトリの書きかけの下書きを、先にメモへ一時保存しました",
   "memo.start_draft_failed": "このリポジトリの書きかけの下書きをメモに保存できなかったため、開くのをやめました",
+  "memo.start_draft_left": "ダイアログの下書きを保存している間にテナントが切り替わりました。下書きは {tenant} のメモキューにあります",
   "memo.copy": "コピー",
   "memo.copied": "メモをコピーしました",
   "memo.save": "保存",

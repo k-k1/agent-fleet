@@ -87,9 +87,11 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // The tenant the create is stamped with, and so where the session lives: the API client's
     // selection, which a switch whose storage write fails moves without the store.
     const sentTo = getTenant();
-    // A held draft is filed under the store's tenant, so with the two already apart it would be
-    // offered for a session that lives elsewhere. Nothing is launched.
-    if (withImages && sentTo !== tenant.tenant) {
+    // With the two already apart the session would live in a tenant the screen does not show, and
+    // a held draft, filed under the store's tenant, would be offered for it. Nothing is launched.
+    // Without attachments only a resolved, named store tenant counts: until then the store holds
+    // whatever storage said at load, while a pinned pop-out tab's requests already follow its pin.
+    if (sentTo !== tenant.tenant && (withImages || (tenant.resolved && !!tenant.tenant))) {
       toast(t("handoff.scope_mismatch"), { kind: "warn" });
       return { ok: false };
     }

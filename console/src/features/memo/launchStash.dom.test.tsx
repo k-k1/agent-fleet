@@ -26,6 +26,11 @@ let createdIn: string[] = [];
 let holdFails = false;
 // The tenant picker's selection.
 let tenant = "";
+// The tenant each memo-list read and stored-file read was pinned to, and what happens during it.
+let listedIn: string[] = [];
+let fetchedIn: string[] = [];
+let onList = () => {};
+let onFetch = () => {};
 vi.mock("../../core/api/client.ts", () => ({
   apiJSON: async () => ({}),
   getTenant: () => tenant,
@@ -41,10 +46,16 @@ vi.mock("../../core/api/client.ts", () => ({
     const res = holdMock(names, t, release, opts);
     return holdFails ? Promise.reject(new Error("offline")) : res;
   },
-  memoList: async () => listed,
+  memoList: async (t?: string) => {
+    listedIn.push(t ?? "");
+    onList();
+    return listed;
+  },
   memoImageURL: (name: string) => `api/memos/images/${name}`,
   // A plain object, not a Response: undici's Response cannot read jsdom's Blob.
-  raw: async (url: string) => {
+  raw: async (url: string, opts?: { headers?: Record<string, string> }) => {
+    fetchedIn.push(opts?.headers?.["X-AF-Tenant"] ?? "");
+    onFetch();
     const b = served[url.split("/").pop() || ""];
     return b === undefined ? { ok: false } : { ok: true, blob: async () => new Blob([b]) };
   },
@@ -54,7 +65,8 @@ let served: Record<string, string> = {};
 // GET api/memos: what the queue holds on the server.
 let listed: unknown[] = [];
 
-const { startFromMemo, canStartFromMemo } = await import("./launchStash.ts");
+const { startFromMemo, canStartFromMemo, toastDraftStash } = await import("./launchStash.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { isMemoImageName, memoAttachmentLabel } = await import("./attachName.ts");
 const { useLaunchSeed, useLaunchTarget, useReposStore } = await import("../repos/store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
@@ -63,6 +75,7 @@ const { readLaunchPrompt, launchAttachKey } = await import("../repos/launchDraft
 const { readAttachDraft, writeAttachDraft, resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
 const { pendingMemoUploads, stashLaunchDraft, STASH_RELEASE_RETRY_MS, STASH_RELEASE_TIMEOUT_MS } = await import("./launchStash.ts");
 const { registerToastSink } = await import("../../ui/toast.ts");
+const { t: tr } = await import("../../lib/i18n/index.ts");
 import type { Memo } from "../../types/memo.ts";
 
 const memo = (over: Partial<Memo> = {}): Memo => ({
@@ -103,6 +116,11 @@ beforeEach(() => {
   holdFails = false;
   createdIn = [];
   tenant = "";
+  listedIn = [];
+  fetchedIn = [];
+  onList = () => {};
+  onFetch = () => {};
+  useTenantStore.setState({ tenant: "", resolved: true }); // no tenants at all (dev)
   listed = [];
   served = {};
   useLaunchSeed.getState().clear();
@@ -551,5 +569,150 @@ describe("attachment names", () => {
     expect(isMemoImageName("paste-12-run.log")).toBe(false);
     expect(memoAttachmentLabel("paste-12-run.log")).toBe("run.log");
     expect(memoAttachmentLabel("paste-12.jpg")).toBe("paste-12.jpg");
+  });
+});
+
+// The stash's reads and writes all go to the tenant selected when it began, and a dialog is not
+// opened over a selection that has left it (#6929).
+describe("a tenant switch around a draft set-aside", () => {
+  const image = () => new File(["I"], "paste-1.png", { type: "image/png" });
+  const draft = async (text: string) => {
+    localStorage.setItem("af.launch-prompt.app", text);
+    await writeAttachDraft(launchAttachKey("app"), [{ name: "paste-1.png", type: "image/png", image: true, path: "", file: image() }]);
+  };
+  beforeEach(() => {
+    tenant = "first";
+    useTenantStore.setState({ tenant: "first", resolved: true });
+  });
+
+  it.each([
+    ["the draft read", () => onGet(1, () => (tenant = "second"))],
+    [
+      "the memo-list read",
+      () => {
+        onList = () => (tenant = "second");
+        return () => {};
+      },
+    ],
+    [
+      "the stored-file read",
+      () => {
+        onFetch = () => (tenant = "second");
+        return () => {};
+      },
+    ],
+  ])("saves to the tenant selected at the start when it switches during %s", async (_name, arm) => {
+    await draft("本文");
+    served = { "paste-1.png": "OTHER" }; // same shape, other bytes: compared, then saved
+    const undo = arm();
+    try {
+      expect(await startFromMemo(memo())).toEqual({ ok: false, reason: "moved", screen: "first", saved: true });
+    } finally {
+      undo();
+    }
+    expect(listedIn).toEqual(["first"]);
+    expect(fetchedIn).toEqual(["first"]);
+    expect(pasteMock.mock.calls.map(([, o]) => o?.tenant)).toEqual(["first"]);
+    expect(createdIn).toEqual(["first"]);
+    expect(holdMock.mock.calls.map((c) => c[1])).toEqual(["first"]);
+    expect(readLaunchPrompt("app")).toBe("本文");
+    expect(await readAttachDraft(launchAttachKey("app"))).toHaveLength(1);
+    expect(useLaunchTarget.getState().target).toBeNull();
+    expect(useLaunchSeed.getState().prompt).toBe("");
+  });
+
+  // The draft box is shared by the same-named repository of every tenant, and the new screen is
+  // told nothing: a cleared box there would be a draft gone without a word.
+  it("keeps the draft in the dialog after a switch of both sides during the save", async () => {
+    await draft("書きかけ");
+    createMock.mockImplementationOnce(async () => {
+      tenant = "second";
+      useTenantStore.setState({ tenant: "second" });
+      return { id: "stashed" };
+    });
+    const r = await startFromMemo(memo());
+    expect(r).toEqual({ ok: false, reason: "moved", screen: "first", saved: true });
+    const said: string[] = [];
+    toastDraftStash(r, (m) => said.push(m));
+    expect(said).toEqual([]);
+    expect(readLaunchPrompt("app")).toBe("書きかけ");
+    expect(await readAttachDraft(launchAttachKey("app"))).toHaveLength(1);
+  });
+
+  // The one case that empties the box before the switch is seen: the new screen is told where the
+  // draft is, since nothing else there would.
+  it.each([
+    ["a saved draft", "書きかけ", true],
+    ["an untouched copy of the memo", "本文", false],
+  ])("says where %s went when it switches while the draft is being cleared", async (_name, text, saved) => {
+    await draft(text);
+    served = { "paste-1.png": "I" };
+    const orig = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (this: IDBObjectStore, q: IDBValidKey | IDBKeyRange) {
+      tenant = "second";
+      useTenantStore.setState({ tenant: "second" });
+      return orig.call(this, q);
+    };
+    const said: string[] = [];
+    try {
+      const r = await startFromMemo(memo());
+      expect(r).toEqual({ ok: false, reason: "moved", screen: "first", ...(saved ? { saved } : {}), cleared: true });
+      toastDraftStash(r, (m) => said.push(m));
+    } finally {
+      IDBObjectStore.prototype.delete = orig;
+    }
+    expect(said).toEqual([tr("memo.start_draft_left", { tenant: "first" })]);
+    expect(said[0]).toContain("first");
+    expect(createdIn).toEqual(saved ? ["first"] : []);
+    expect(useLaunchTarget.getState().target).toBeNull();
+  });
+
+  // A first visit whose tenants are still loading (the CP booting): nothing to pin to yet, and
+  // the name arriving is not a switch.
+  it("waits for the tenant to be named before sending anything", async () => {
+    tenant = "";
+    useTenantStore.setState({ tenant: "", resolved: false });
+    await draft("書きかけ");
+    const p = startFromMemo(memo());
+    await new Promise((r) => setTimeout(r, 20));
+    expect([...listedIn, ...createdIn]).toEqual([]);
+    expect(pasteMock).not.toHaveBeenCalled();
+    tenant = "first";
+    useTenantStore.setState({ tenant: "first" });
+    expect(await p).toEqual({ ok: true, saved: true });
+    expect(listedIn).toEqual(["first"]);
+    expect(createdIn).toEqual(["first"]);
+  });
+
+  it("opens nothing over an empty draft when it switches during the read", async () => {
+    const undo = onGet(1, () => (tenant = "second"));
+    try {
+      expect(await startFromMemo(memo())).toEqual({ ok: false, reason: "moved", screen: "first" });
+    } finally {
+      undo();
+    }
+    expect(useLaunchTarget.getState().target).toBeNull();
+  });
+
+  it("sends nothing when the request side and the screen are already apart", async () => {
+    await draft("書きかけ");
+    tenant = "second";
+    expect(await startFromMemo(memo())).toEqual({ ok: false, reason: "moved", screen: "first" });
+    expect([...listedIn, ...createdIn]).toEqual([]);
+    expect(pasteMock).not.toHaveBeenCalled();
+    expect(readLaunchPrompt("app")).toBe("書きかけ");
+    expect(await readAttachDraft(launchAttachKey("app"))).toHaveLength(1);
+    expect(useLaunchTarget.getState().target).toBeNull();
+  });
+
+  it("says where the draft went only while the screen still shows the stash's tenant", () => {
+    const said: string[] = [];
+    const result = { ok: false, reason: "moved", screen: "first", saved: true } as const;
+    toastDraftStash(result, (m) => said.push(m));
+    expect(said).toEqual([tr("memo.start_draft_saved"), tr("handoff.scope_mismatch")]);
+    said.length = 0;
+    useTenantStore.setState({ tenant: "second" });
+    toastDraftStash(result, (m) => said.push(m));
+    expect(said).toEqual([]);
   });
 });

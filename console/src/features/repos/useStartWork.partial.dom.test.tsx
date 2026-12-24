@@ -821,6 +821,26 @@ describe("after a switch that moved only the request side", () => {
     expect(stash).not.toHaveBeenCalled();
   });
 
+  it("launches nothing without attachments when the two already disagree", async () => {
+    apiJSON.mockImplementation((path: string) => created(path));
+    setTenant("second");
+    const r = await launch([]);
+    expect(r).toEqual({ ok: false });
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(toasts()).toContain(t("handoff.scope_mismatch"));
+  });
+
+  // Until the store has resolved a named tenant it says nothing about what the screen shows.
+  it.each([
+    ["is not resolved yet", { resolved: false }],
+    ["names no tenant", { tenant: "" }],
+  ])("still launches without attachments while the store %s", async (_name, state) => {
+    apiJSON.mockImplementation((path: string) => created(path));
+    useTenantStore.setState(state);
+    setTenant("second");
+    expect(await launch([])).toEqual({ ok: true, name: "s1" });
+  });
+
   it("launches nothing with attachments when the two already disagree", async () => {
     setTenant("second");
     const r = await launch([file("a.png")]);

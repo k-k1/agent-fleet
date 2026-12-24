@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { DraftStashResult } from "../memo/launchStash.ts";
 
 vi.mock("../sessions/open.ts", () => ({ openSessionChat: vi.fn(), openSessionTerminal: vi.fn() }));
 vi.mock("./useRepoRail.ts", () => ({ useRepoRailContext: () => ({ access: { kinds: { get: (k: string) => ({ kind: k }), has: () => true }, noRoute: false, allOff: false, refresh: () => {} }, launchKinds: ["claude"], connsSettling: false }) }));
@@ -22,14 +23,16 @@ vi.mock("./StartModal.tsx", () => ({
   ),
 }));
 vi.mock("./LaunchModal.tsx", () => ({ LaunchModal: () => <div data-testid="launch-modal" /> }));
-let release!: (v: { ok: true; saved?: boolean }) => void;
-const prepare = vi.fn(() => new Promise((r) => (release = r)));
-vi.mock("../memo/launchStash.ts", () => ({ stashStoredDraft: () => prepare() }));
+let release!: (v: DraftStashResult) => void;
+const prepare = vi.fn(() => new Promise<DraftStashResult>((r) => (release = r)));
+vi.mock("../memo/launchStash.ts", async (orig) => ({ ...((await orig()) as object), stashStoredDraft: () => prepare() }));
 
 const { StartHost } = await import("./StartHost.tsx");
 const { useLaunchSeed, useLaunchTarget } = await import("./store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
+const { t } = await import("../../lib/i18n/index.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -75,6 +78,27 @@ describe("hub pick while restoring a memo", () => {
     await act(async () => release({ ok: true }));
     await settle();
     expect(launchOpen()).toBe(true);
+  });
+
+  it("opens nothing, and says why, when the stash finds the tenant selection moved", async () => {
+    await press("pick");
+    await act(async () => release({ ok: false, reason: "moved", screen: useTenantStore.getState().tenant }));
+    await settle();
+    expect(launchOpen()).toBe(false);
+    expect(document.body.textContent).toContain(t("handoff.scope_mismatch"));
+  });
+
+  // A real switch clears the seed before the stash answers, which must not swallow the notice.
+  it("still says where an emptied draft went after the seed was cleared", async () => {
+    await press("pick");
+    const screen = useTenantStore.getState().tenant;
+    await act(async () => useTenantStore.setState({ tenant: "second" }));
+    useLaunchSeed.getState().clear();
+    await act(async () => release({ ok: false, reason: "moved", screen, cleared: true }));
+    await settle();
+    expect(launchOpen()).toBe(false);
+    expect(document.body.textContent).toContain(t("memo.start_draft_left", { tenant: screen }));
+    useTenantStore.setState({ tenant: screen });
   });
 
   it("does not reopen anything when the hub was closed while saving", async () => {
