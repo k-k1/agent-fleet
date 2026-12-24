@@ -507,14 +507,16 @@ func TestPlanButtonWithAHangingRecord(t *testing.T) {
 	}
 }
 
-// testHangingRecordAndAnotherSession gives the click a deadline that does not run out, so what it
-// holds while it waits for the record is not given back before the record answers. A key of another
-// session that needs any of it then cannot be noted however long the test waits, and the bound below
-// is no measure of speed: it only has to outlast a file write on a busy host.
+// testHangingRecordAndAnotherSession gives the click a deadline that outlasts every wait below, so
+// what it holds while it waits for the record is not given back before the test releases the record.
+// A key of another session that needs any of it then cannot be noted in the meantime, and the bound
+// on that is no measure of speed: it only has to outlast a file write on a busy host.
 func testHangingRecordAndAnotherSession(t *testing.T, ext string) {
 	old := planKeyTimeout
 	t.Cleanup(func() { planKeyTimeout = old })
-	planKeyTimeout = time.Hour
+	// Not endless: should the release below ever miss the read, the click still gives its locks back
+	// to the tests after this one.
+	planKeyTimeout = 2 * time.Minute
 	sid, button, tok := overwrittenPlan(t, "permission")
 	path := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+ext)
 	_ = os.Remove(path)
@@ -547,7 +549,7 @@ func testHangingRecordAndAnotherSession(t *testing.T, ext string) {
 		defer close(clicked)
 		outcome = clickPlanAsync(planButton(button, "approve", tok))
 	}()
-	// The click has no deadline of its own, so every way out of this test has to let its read go.
+	// Every way out of this test lets the click's read go.
 	defer func() {
 		release()
 		select {
@@ -569,12 +571,18 @@ func testHangingRecordAndAnotherSession(t *testing.T, ext string) {
 	}
 
 	noted := make(chan struct{})
+	var kept status.PlanKeys
+	var keptErr error
 	go func() {
 		defer close(noted)
 		notePlanKey(context.Background(), other, "call:x", false)
+		kept, keptErr = status.LoadPlanKeys(other)
 	}()
 	select {
 	case <-noted:
+		if keptErr != nil || kept.Console != "call:x" {
+			t.Errorf("the key of another session is not on disk: %+v, %v", kept, keptErr)
+		}
 	case <-time.After(30 * time.Second):
 		t.Error("another session is held up by the hanging record")
 	}
@@ -585,9 +593,6 @@ func testHangingRecordAndAnotherSession(t *testing.T, ext string) {
 	}
 	release()
 	<-noted // whatever held it is given back now
-	if k, err := status.LoadPlanKeys(other); err != nil || k.Console != "call:x" {
-		t.Errorf("the key of another session is not on disk: %+v, %v", k, err)
-	}
 }
 
 func testPlanButtonWithAHangingRecord(t *testing.T, ext string) {
