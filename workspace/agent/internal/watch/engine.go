@@ -1200,9 +1200,12 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 					e.noteFailureToldLocked(d.sub.ID, append(slices.Clone(d.evs), d.extra...))
 				}
 				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, now)
-			} else if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
-				// Its last delivery: a part that waited for a watch is no longer owed.
-				e.state.Subs[i].Pending = nil
+			} else {
+				e.confirmLocked(c.sub.ID, c.evs)
+				if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
+					// Its last delivery: a part that waited for a watch is no longer owed.
+					e.state.Subs[i].Pending = nil
+				}
 			}
 			for _, d := range append([]claimed{c}, c.twins...) {
 				if d.wasEnd {
@@ -1307,6 +1310,12 @@ func cloneSub(s Subscription) Subscription {
 		c.Told = make(map[string]string, len(s.Told))
 		for k, v := range s.Told {
 			c.Told[k] = v
+		}
+	}
+	if s.ToldHeads != nil {
+		c.ToldHeads = make(map[string][]string, len(s.ToldHeads))
+		for k, v := range s.ToldHeads {
+			c.ToldHeads[k] = slices.Clone(v)
 		}
 	}
 	if s.SavedCover != nil {
