@@ -241,6 +241,10 @@ type fakeQueueAgent struct {
 	sending     bool
 	statusDown  bool
 	statusCalls int
+	// statusHang makes that route answer nothing until the caller gives up; onStatus runs, under
+	// mu, on each of its reads.
+	statusHang bool
+	onStatus   func()
 	// sessionsCalls counts the reads of GET /sessions.
 	sessionsCalls int
 }
@@ -688,6 +692,15 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, a.bodies[key])
 	case r.Method == "GET" && strings.HasPrefix(path, "/sessions/") && strings.HasSuffix(path, "/status"):
 		a.statusCalls++
+		if a.onStatus != nil {
+			a.onStatus()
+		}
+		if a.statusHang {
+			a.mu.Unlock()
+			<-r.Context().Done()
+			a.mu.Lock()
+			return
+		}
 		if a.statusDown {
 			agentErr(w, http.StatusServiceUnavailable, "down")
 			return

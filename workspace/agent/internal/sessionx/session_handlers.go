@@ -1490,6 +1490,7 @@ func ForgetRuntime(m session.Meta) {
 func forgetSessionCaches(name string) {
 	forgetSessionFiles(name)
 	forgetSpend(name)
+	forgetSends(name)
 }
 
 // RemoveManagedLedger is removeManagedLedger for package main. The trash keeps the ledger (a

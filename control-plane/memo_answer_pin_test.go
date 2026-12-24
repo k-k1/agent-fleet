@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -238,6 +239,54 @@ func TestMemoAnswerPinUntimedAsksTheTurnStartAgain(t *testing.T) {
 				e.settleNow(now.Add(memoAnswerEvery + time.Second))
 				if got := e.delivery(da.ID); got.AnswerClass != store.AnswerUnknown {
 					t.Fatalf("after the send: kept %q %q, want unknown", got.AnswerHead, got.AnswerClass)
+				}
+			})
+		})
+	}
+}
+
+// The check added to an unpinned read of turns without times must not cost the answer the read
+// already holds: a status read that hangs ends inside the window, and a failed read of the list, made
+// for an Agent whose status carries no start, keeps the answer too.
+func TestMemoAnswerPinUntimedCheckDoesNotLoseTheAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		left  time.Duration // of the window when the answer is read, 0: most of it
+		setup func(a *fakeQueueAgent)
+	}{
+		{"the status read hangs at the window's end", 5 * time.Second, func(a *fakeQueueAgent) { a.statusHang = true }},
+		{"the list read fails after a status with no start", 0, func(a *fakeQueueAgent) {
+			a.onStatus = func() { a.sessionsDown = true }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDeliveryDialectRealTime(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+				agent.setSlim(true)
+				agent.addSession("q-a", map[string]any{"alive": true, "state": "idle", "kind": "agy"})
+				agent.mu.Lock()
+				tc.setup(agent)
+				agent.mu.Unlock()
+				agent.setAnswer("q-a", func() (int, any) {
+					text := func(role, text string) map[string]any {
+						return map[string]any{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}
+					}
+					return http.StatusOK, map[string]any{"name": "q-a", "status": "idle", "firstLine": 0, "hasMore": false, "stepIndexed": true,
+						"messages": []map[string]any{text("user", "P"), text("assistant", "Done: the last answer")}}
+				})
+				if tc.left != 0 {
+					if _, err := e.st.DB().ExecContext(context.Background(), `UPDATE memo_delivery SET closed_at=? WHERE id=?`,
+						store.DeliveryTS(time.Now().Add(tc.left-memoAnswerWindow)), da.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				e.settleNow(time.Now())
+				agent.mu.Lock()
+				asked := agent.statusCalls
+				agent.mu.Unlock()
+				if got := e.delivery(da.ID); asked == 0 || got.AnswerClass != store.AnswerDone {
+					t.Fatalf("status reads %d, kept %q %q, want done", asked, got.AnswerHead, got.AnswerClass)
 				}
 			})
 		})

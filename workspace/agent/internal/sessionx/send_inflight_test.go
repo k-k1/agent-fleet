@@ -63,7 +63,7 @@ func TestStatusSaysATypedSendIsUnderWay(t *testing.T) {
 			p := newHeldPane(t, slug, func(keys string) string {
 				// The first look at the pane, a boot wait or the input box, comes before any key.
 				if looks++; looks == 1 {
-					early = sendInFlight(slug)
+					early = submitInFlight(slug)
 				}
 				if strings.Contains(keys, keyEnter) {
 					return running
@@ -80,10 +80,23 @@ func TestStatusSaysATypedSendIsUnderWay(t *testing.T) {
 				}
 				prevPause(d)
 			}
+			// The dialog check of the last look comes before the keys: a send refused there, or
+			// stuck there, is not under way yet.
+			checked, sendingAtCheck := 0, false
+			prevBlocker := sendBlocker
+			t.Cleanup(func() { sendBlocker = prevBlocker })
+			sendBlocker = func(n string) string {
+				checked++
+				sendingAtCheck = sendingAtCheck || submitInFlight(slug)
+				return prevBlocker(n)
+			}
 			if statusSending(t, p.name) {
 				t.Fatal("control: sending before the send")
 			}
 			send(t, p.name)
+			if checked > 0 && sendingAtCheck {
+				t.Fatalf("sending at a dialog check ahead of the keys (%d checks)", checked)
+			}
 			if looks == 0 || early {
 				t.Fatalf("looks=%d sending at the first one=%v: a send counts only from its keys", looks, early)
 			}
@@ -100,38 +113,87 @@ func TestStatusSaysATypedSendIsUnderWay(t *testing.T) {
 // Another send between the look at the box and the Enter can have put its text there, which the
 // Enter then submits: the mark is written.
 func TestEnterCountsWhenAnotherSendComesBetween(t *testing.T) {
-	for i, tc := range []struct {
-		name   string
-		before bool // the other send ended just before this one, or runs during its look
-	}{
-		{"during the look", false},
-		{"just before", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	empty := startupFrame(t, "erased-after-refusal")
+	const slug = "copilot-between"
+	other := true
+	p := newHeldPane(t, slug, func(string) string {
+		if other {
+			other = false
+			beginSend(slug)()
+		}
+		return empty
+	})
+	m, _ := session.ReadMeta(p.name)
+	sid := session.UUID(m.Dir, m.Name)
+	status.Persist(sid, "idle")
+	before := status.ReadSendBaseline(sid)
+	if rec := postInput(t, p.name, `{"keys":["Enter"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if st, _ := status.Read(sid); st.Rev == before.Rev {
+		t.Fatalf("no working written: %+v", st)
+	}
+}
+
+// A CLI slow to take its input shows an empty box over text it already has, so after keys that no
+// Enter ended the box is not believed, however long ago they went in.
+func TestEnterAfterUnsentKeysCounts(t *testing.T) {
+	for i, body := range []string{`{"seq":[{"t":"draft"}]}`, `{"keys":["Up"]}`} {
+		t.Run(body, func(t *testing.T) {
 			empty := startupFrame(t, "erased-after-refusal")
-			slug := fmt.Sprintf("copilot-between-%d", i)
-			other := !tc.before
-			p := newHeldPane(t, slug, func(string) string {
-				if other {
-					other = false
-					beginSend(slug)()
-				}
-				return empty
-			})
+			p := newHeldPane(t, fmt.Sprintf("copilot-unsent-%d", i), func(string) string { return empty })
 			m, _ := session.ReadMeta(p.name)
 			sid := session.UUID(m.Dir, m.Name)
 			status.Persist(sid, "idle")
-			before := status.ReadSendBaseline(sid)
-			if tc.before {
-				beginSend(slug)()
+			if rec := postInput(t, p.name, body); rec.Code != http.StatusOK {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
 			}
+			before := status.ReadSendBaseline(sid)
 			if rec := postInput(t, p.name, `{"keys":["Enter"]}`); rec.Code != http.StatusOK {
 				t.Fatalf("%d %s", rec.Code, rec.Body)
 			}
 			if st, _ := status.Read(sid); st.Rev == before.Rev {
 				t.Fatalf("no working written: %+v", st)
 			}
+			// That Enter took what was in the box: the next one on an empty box counts for nothing.
+			status.Persist(sid, "idle")
+			before = status.ReadSendBaseline(sid)
+			if rec := postInput(t, p.name, `{"keys":["Enter"]}`); rec.Code != http.StatusOK {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			if st, _ := status.Read(sid); st.Rev != before.Rev {
+				t.Fatalf("working written again: %+v", st)
+			}
 		})
+	}
+}
+
+// Keys that start no turn leave the answer read alone.
+func TestOnlySubmittingKeysCountAsSending(t *testing.T) {
+	empty := startupFrame(t, "erased-after-refusal")
+	p := newHeldPane(t, "copilot-tab", func(string) string { return empty })
+	done := make(chan struct{})
+	seen := make(chan bool, 1)
+	go func() {
+		sending := false
+		for {
+			select {
+			case <-done:
+				seen <- sending
+				return
+			default:
+				sending = sending || submitInFlight(p.name)
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	rec := postInput(t, p.name, `{"keys":["Tab","Tab","Tab"]}`)
+	close(done)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if <-seen {
+		t.Fatal("a batch with no Enter read as a send under way")
 	}
 }
 

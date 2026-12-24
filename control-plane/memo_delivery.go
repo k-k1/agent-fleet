@@ -2063,6 +2063,9 @@ const (
 	memoAnswerWindow = memoafter.ClosedTurnWindow
 	// memoAnswerEvery is the least time between two reads of one delivery's answer.
 	memoAnswerEvery = 5 * time.Minute
+	// memoAnswerStoreSlack is left of the window to store an answer whose last check never
+	// answered.
+	memoAnswerStoreSlack = 2 * time.Second
 	// memoAnswerListPages is the pages of one list a tick goes through; memoAnswersPerTick bounds
 	// the reads a tick makes, memoAnswersListed is a page of either of its two lists.
 	memoAnswerListPages = 10
@@ -2739,22 +2742,23 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	untimed := false
 	keep := func(head, class string) {
 		if restarted || untimed {
-			start, sending, ok := r.askTurnStart(ctx, v.res, d.CurrentSession())
-			if ok && sending {
-				return
+			// A read that needs no read again is kept without this check's answer when none
+			// comes (below), so the check must not outlast the window.
+			cctx := ctx
+			if closed, err := time.Parse(time.RFC3339Nano, d.ClosedAt); err == nil && !restarted && !pinned {
+				var cancel context.CancelFunc
+				cctx, cancel = context.WithDeadline(ctx, closed.Add(memoAnswerWindow-memoAnswerStoreSlack))
+				defer cancel()
 			}
-			if !ok && !restarted && !pinned {
-				// A send cannot be ruled out, but one failed status read must not lose the
-				// answer of a read close to the window's end: keep it, as this read would
-				// without the check.
-				r.keepAnswer(ctx, d, head, class)
+			start, sending, ok := r.askTurnStart(cctx, v.res, d.CurrentSession())
+			if ok && sending {
 				return
 			}
 			if ok && start == "" {
 				// An Agent from before /status carried the start (a rollback in between): the
 				// session list has carried it longer, so it is read again from there.
 				var listed bool
-				start, listed, ok = r.listedTurnStart(ctx, v.res, d.CurrentSession())
+				start, listed, ok = r.listedTurnStart(cctx, v.res, d.CurrentSession())
 				if ok && !listed && row == nil {
 					// Not listed now nor at the top (an archived session): the read began with no
 					// turn start to check, and keeps the answer as it would have without the
@@ -2762,6 +2766,12 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 					r.keepAnswer(ctx, d, head, class)
 					return
 				}
+			}
+			if !ok && !restarted && !pinned {
+				// A send cannot be ruled out, but one failed read must not lose the answer of
+				// a read close to the window's end: keep it, as without the check.
+				r.keepAnswer(ctx, d, head, class)
+				return
 			}
 			// No start is no proof here, unlike the list's empty one at the top: the run's own
 			// turn wrote one.
