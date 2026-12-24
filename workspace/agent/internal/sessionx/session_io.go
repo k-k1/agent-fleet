@@ -427,7 +427,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		}
 		defer release()
 		defer beginSend(name)() // an Enter can submit a draft
-		submits := !enterSubmitsNothing(name, pane, keys)
+		submitsNothing := emptyEnter(name, pane, keys)
 		if err := sendNamedKeys(pane, keys); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return
@@ -438,7 +438,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		// session working, or codex sticks on "in progress" after a plan-mode toggle (no
 		// Stop hook fires to clear it).
 		for _, k := range keys {
-			if k == "Enter" && submits {
+			if k == "Enter" && !submitsNothing() {
 				markSessionWorking(name)
 				break
 			}
@@ -474,7 +474,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		}
 		defer release()
 		defer beginSend(name)()
-		submits := !enterSubmitsNothing(name, pane, seqKeys)
+		submitsNothing := emptyEnter(name, pane, seqKeys)
 		working := false
 		for i, s := range body.Seq {
 			var cmd *exec.Cmd
@@ -496,7 +496,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(90 * time.Millisecond) // let the TUI re-render between steps
 			}
 		}
-		if working && submits {
+		if working && !submitsNothing() {
 			markSessionWorking(name)
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name})
@@ -885,7 +885,6 @@ type typedSend struct {
 
 // submitPromptTUI shares the Terminal guards between /input and /turn.
 func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit bool) (sent typedSend, ok bool) {
-	defer beginSend(name)() // until the working mark is written
 	if err := lease.Check(name); err != nil {
 		writeGateErr(w, err)
 		return typedSend{}, false
@@ -950,6 +949,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeBlockedErr(w, st, blockedKind)
 		return typedSend{}, false
 	}
+	defer beginSend(name)() // until the working mark is written
 	if confirmSubmit {
 		meta, ok := session.ReadMeta(name)
 		if !ok {
@@ -1435,7 +1435,6 @@ func typeInitialPromptStage(name, prompt string, raised initialRaise) (state str
 }
 
 func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *func() string) string {
-	defer beginSend(name)() // until the working mark below is written
 	// A closed session fails at once rather than after the boot waits below; the lease taken
 	// before typing is what actually keeps the prompt out (ADR 0115 decision 11.1).
 	if lifegate.Closed(name) {
@@ -1580,6 +1579,17 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		return nil
 	}
 	var plan string // the plan pending when the keys last went in, for the delivery retry's look
+	// The send counts from the keys until the working mark is written (beginSend). Not from the
+	// boot waits above, and not after a try that typed nothing: a queue run's answer is not
+	// decided while a send is under way.
+	var sent func()
+	release := func() {
+		if sent != nil {
+			sent()
+			sent = nil
+		}
+	}
+	defer release()
 	submit := func(again bool, until time.Time) error {
 		if gated {
 			unlock, err := lockSend(name)
@@ -1623,7 +1633,13 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		// in the store that was just rejected. The connector check reads the live pane.
 		// The plan pending as the keys start is kept for the retype's look (confirmPromptDelivery).
 		plan = pendingPlanOf(name)
+		if sent == nil {
+			sent = beginSend(name)
+		}
 		err := typeLineAndSubmitGuarded(name, pane, prompt, last, nil)
+		if errors.Is(err, errPromptNotTyped) {
+			release()
+		}
 		if gated && errors.Is(err, errPromptNotTyped) {
 			status.UnmarkFirstTurnDelivering(ledger) // before the lock goes
 		}
@@ -1757,6 +1773,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
 	// unless a hook has already said more than that.
 	markSessionWorkingSince(name, before, initialTurnMark(name, raised, pre), !slashCmdRe.MatchString(strings.TrimSpace(prompt)))
+	release()
 	// Delivery confirmation (docs/log/38): after typing and the nudge, check for evidence
 	// that a turn actually started and run one self-heal pass if there is none. This path
 	// is a goroutine detached from the create response, so failure cannot be returned over

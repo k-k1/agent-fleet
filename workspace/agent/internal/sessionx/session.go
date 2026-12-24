@@ -159,6 +159,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	if !queueTurnFailureCounts(m) {
 		turnEndReason = ""
 	}
+	turnStartAt, turnRanFromAt := status.LastTurnStartTimes(session.UUID(m.Dir, m.Name))
 	s := session.Session{
 		Route: m.Route.Clone(), LaunchRoute: m.LaunchRoute.Clone(),
 		Name: m.Name, Tmux: session.TmuxName(m.Name), Dir: m.Dir, Subdir: m.Subdir, Kind: m.Kind, Driver: m.Driver,
@@ -178,7 +179,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		TurnEndReadAt: polled.turnEndReadAt(li.State, turnEnd),
 		// A queue run's hand-back is dropped when a turn of its tree started after the call
 		// (ADR 0137, addendum 2026-11-19, part B).
-		LastTurnStartAt: status.LastTurnStart(session.UUID(m.Dir, m.Name)),
+		LastTurnStartAt: turnStartAt, LastTurnRanFromAt: turnRanFromAt,
 		// The list's own reason for an idle that is not a turn end (status.InputNotDelivered).
 		InputNotDelivered: alive && status.InputNotDelivered(session.UUID(m.Dir, m.Name)),
 		// Origin / OriginSession ride the wire so a caller outside this process can answer

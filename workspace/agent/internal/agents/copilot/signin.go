@@ -138,8 +138,8 @@ func (agentImpl) ComposerDraft(pane string) (string, bool) {
 }
 
 // ComposerEmpty is agents.EmptyComposerReader.
-func (agentImpl) ComposerEmpty(pane string) bool {
-	_, draft, ok := composerBox(pane)
+func (agentImpl) ComposerEmpty(frame string) bool {
+	_, draft, ok := composerBox(agents.AnsiRe.ReplaceAllString(frame, ""))
 	return ok && draft == ""
 }
 

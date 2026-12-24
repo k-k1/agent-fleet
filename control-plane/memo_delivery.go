@@ -2743,6 +2743,13 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 			if ok && sending {
 				return
 			}
+			if !ok && !restarted && !pinned {
+				// A send cannot be ruled out, but one failed status read must not lose the
+				// answer of a read close to the window's end: keep it, as this read would
+				// without the check.
+				r.keepAnswer(ctx, d, head, class)
+				return
+			}
 			if ok && start == "" {
 				// An Agent from before /status carried the start (a rollback in between): the
 				// session list has carried it longer, so it is read again from there.

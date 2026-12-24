@@ -45,7 +45,9 @@ var (
 	// read, as variables so a test can act inside them.
 	sendBlocker     = promptBlocker
 	captureBootPane = tmuxx.CapturePaneIDContext
-	paneLaunchOf    = tmuxx.PaneLaunchOf
+	// captureStyledPane keeps the escape sequences (agents.EmptyComposerReader).
+	captureStyledPane = tmuxx.CapturePaneStyledContext
+	paneLaunchOf      = tmuxx.PaneLaunchOf
 )
 
 // sendRefused is why a send that waited for a boot was not typed.

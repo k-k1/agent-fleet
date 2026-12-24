@@ -198,6 +198,8 @@ func TestMemoAnswerPinUntimedAsksTheTurnStartAgain(t *testing.T) {
 		{name: "unpinned, no later turn", start: -time.Hour, unpinned: true, head: "Done: the last answer", class: store.AnswerDone},
 		{name: "unpinned, a person's turn since the list", start: 2 * time.Minute, unpinned: true, class: store.AnswerUnknown},
 		{name: "unpinned, a send under way", start: -time.Hour, unpinned: true, sending: true},
+		// One failed read near the window's end must not lose the answer.
+		{name: "unpinned, the status read fails", start: -time.Hour, unpinned: true, down: true, head: "Done: the last answer", class: store.AnswerDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {

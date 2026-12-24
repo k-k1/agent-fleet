@@ -105,6 +105,7 @@ func hasIdleFooter(frame string) bool {
 // ComposerEmpty is agents.EmptyComposerReader: under the idle footer, a single empty input row
 // between the composer's two rules. A second row, typed text or a dialog breaks the shape.
 func (agentImpl) ComposerEmpty(frame string) bool {
+	frame = agents.AnsiRe.ReplaceAllString(frame, "")
 	if !hasIdleFooter(frame) {
 		return false
 	}
@@ -113,8 +114,10 @@ func (agentImpl) ComposerEmpty(frame string) bool {
 		if !strings.Contains(lines[i], "? for shortcuts") {
 			continue
 		}
-		rule := func(s string) bool { t := strings.TrimSpace(s); return t != "" && isRule(t) }
-		return rule(lines[i-1]) && strings.TrimSpace(lines[i-2]) == ">" && rule(lines[i-3])
+		// From column 0: the composer indents a draft's continuation rows, so a typed "---" over
+		// a typed ">" is not taken for the frame.
+		rule := func(s string) bool { t := strings.TrimRight(s, " "); return t != "" && strings.Trim(t, "─") == "" }
+		return rule(lines[i-1]) && strings.TrimRight(lines[i-2], " ") == ">" && rule(lines[i-3])
 	}
 	return false
 }

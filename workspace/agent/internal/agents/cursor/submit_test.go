@@ -167,20 +167,23 @@ func TestPaneWorking(t *testing.T) {
 	}
 }
 
-// An Enter is withheld from the status record only over a composer that is surely empty.
+// The styled screens are captures of 2026.12.23 (capture-pane -e): only the placeholder is faint.
 func TestComposerEmpty(t *testing.T) {
-	for file, want := range map[string]bool{
-		"pane-submit-answered.txt": true,
-		"pane-submit-working.txt":  true,
-		"pane-submit-typed.txt":    false,
-		"pane-approval.txt":        false,
-		"pane-plan.txt":            false,
+	empty := readPane(t, "pane-composer-styled-empty.txt")
+	for name, c := range map[string]struct {
+		frame string
+		want  bool
+	}{
+		"placeholder":                    {empty, true},
+		"the placeholder after a turn":   {strings.Replace(empty, "lan, search, build anything", "dd a follow-up", 1), true},
+		"the placeholder's words, typed": {readPane(t, "pane-composer-styled-typed-placeholder.txt"), false},
+		"a draft that starts blank":      {readPane(t, "pane-composer-styled-blank-rows.txt"), false},
+		"a capture with no styles":       {readPane(t, "pane-submit-answered.txt"), false},
+		"an approval menu":               {readPane(t, "pane-approval.txt"), false},
+		"no composer":                    {"no composer here\n", false},
 	} {
-		if got := (agentImpl{}).ComposerEmpty(readPane(t, file)); got != want {
-			t.Errorf("%s: ComposerEmpty = %v, want %v", file, got, want)
+		if got := (agentImpl{}).ComposerEmpty(c.frame); got != c.want {
+			t.Errorf("%s: ComposerEmpty = %v, want %v", name, got, c.want)
 		}
-	}
-	if (agentImpl{}).ComposerEmpty("no composer here\n") {
-		t.Error("a screen with no composer read as empty")
 	}
 }

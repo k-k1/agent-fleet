@@ -56,9 +56,10 @@ type PaneInstaller interface {
 
 // EmptyComposerReader is an optional Agent capability for a Terminal kind whose composer can be read
 // off the captured pane. ComposerEmpty reports an idle composer holding nothing and no dialog: an
-// Enter there submits nothing and starts no turn. When in doubt, false.
+// Enter there submits nothing and starts no turn. frame is captured with its escape sequences
+// (capture-pane -e), for a kind that tells its placeholder by the style. When in doubt, false.
 type EmptyComposerReader interface {
-	ComposerEmpty(pane string) bool
+	ComposerEmpty(frame string) bool
 }
 
 // SubmitGate is an optional Agent capability for a kind whose Terminal TUI draws its composer

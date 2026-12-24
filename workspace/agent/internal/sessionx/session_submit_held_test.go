@@ -61,6 +61,9 @@ func newHeldPane(t *testing.T, name string, screen func(keys string) string) *he
 	}
 	p.pane = tmuxx.SessionPaneID(tn)
 	captureBootPane = paneScreen(p, screen)
+	prevStyled := captureStyledPane
+	t.Cleanup(func() { captureStyledPane = prevStyled })
+	captureStyledPane = captureBootPane
 	submitCheckWindow, submitCheckEvery = 2*time.Second, 20*time.Millisecond
 	submitSettle, heldEnterEvery = 300*time.Millisecond, 100*time.Millisecond
 	enterObserve = 50 * time.Millisecond

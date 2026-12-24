@@ -45,10 +45,26 @@ func TestStatusSaysATypedSendIsUnderWay(t *testing.T) {
 			}
 		},
 		"initial": func(t *testing.T, name string) { typeInitialPromptInPlace(name, "a follow-up", 0) },
+		"armed notice": func(t *testing.T, name string) {
+			if err := injectArmedNotice(name, "a follow-up", func() {}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"live notice": func(t *testing.T, name string) {
+			if err := injectLiveSessionPrompt(name, "a follow-up", agents.Origin{Kind: agents.OriginNotice}); err != nil {
+				t.Fatal(err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			empty, running := startupFrame(t, "erased-after-refusal"), startupFrame(t, "taken-after-refusal")
-			p := newHeldPane(t, "copilot-sending-"+name, func(keys string) string {
+			looks, early := 0, false
+			slug := "copilot-sending-" + strings.ReplaceAll(name, " ", "-")
+			p := newHeldPane(t, slug, func(keys string) string {
+				// The first look at the pane, a boot wait or the input box, comes before any key.
+				if looks++; looks == 1 {
+					early = sendInFlight(slug)
+				}
 				if strings.Contains(keys, keyEnter) {
 					return running
 				}
@@ -68,11 +84,52 @@ func TestStatusSaysATypedSendIsUnderWay(t *testing.T) {
 				t.Fatal("control: sending before the send")
 			}
 			send(t, p.name)
+			if looks == 0 || early {
+				t.Fatalf("looks=%d sending at the first one=%v: a send counts only from its keys", looks, early)
+			}
 			if during == 0 {
 				t.Fatal("no send told between the text and the Enter")
 			}
 			if statusSending(t, p.name) {
 				t.Fatal("still sending after the send returned")
+			}
+		})
+	}
+}
+
+// Another send between the look at the box and the Enter can have put its text there, which the
+// Enter then submits: the mark is written.
+func TestEnterCountsWhenAnotherSendComesBetween(t *testing.T) {
+	for i, tc := range []struct {
+		name   string
+		before bool // the other send ended just before this one, or runs during its look
+	}{
+		{"during the look", false},
+		{"just before", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			empty := startupFrame(t, "erased-after-refusal")
+			slug := fmt.Sprintf("copilot-between-%d", i)
+			other := !tc.before
+			p := newHeldPane(t, slug, func(string) string {
+				if other {
+					other = false
+					beginSend(slug)()
+				}
+				return empty
+			})
+			m, _ := session.ReadMeta(p.name)
+			sid := session.UUID(m.Dir, m.Name)
+			status.Persist(sid, "idle")
+			before := status.ReadSendBaseline(sid)
+			if tc.before {
+				beginSend(slug)()
+			}
+			if rec := postInput(t, p.name, `{"keys":["Enter"]}`); rec.Code != http.StatusOK {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			if st, _ := status.Read(sid); st.Rev == before.Rev {
+				t.Fatalf("no working written: %+v", st)
 			}
 		})
 	}
@@ -91,6 +148,7 @@ func TestEnterOnAnEmptyComposerStartsNoTurn(t *testing.T) {
 		{"a key before it can fill the box", "erased-after-refusal", `{"keys":["Up","Enter"]}`, "idle", true},
 		{"text before it", "erased-after-refusal", `{"seq":[{"t":"x"},{"k":"Enter"}]}`, "idle", true},
 		{"a dialog on record", "erased-after-refusal", `{"keys":["Enter"]}`, "question", true},
+		{"two of them", "erased-after-refusal", `{"keys":["Enter","Enter"]}`, "idle", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			frame := startupFrame(t, tc.frame)

@@ -73,7 +73,6 @@ func agentNotice(origin agents.Origin) bool {
 // each caller retries an error and would type it twice. The Terminal guards never erase text from
 // the input box here: nobody at the Console would see what they took (lateRestoredBlocks).
 func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
-	defer beginSend(name)() // until the working mark is written
 	return injectPrompt(name, prompt, origin, false, nil)
 }
 
@@ -178,6 +177,12 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 	// this look still stops the next send. The lock is held until then, so no stop runs between.
 	lift := noLift
 	plan := ""
+	var sent func() // set once the text is about to go out, until the working mark is written
+	defer func() {
+		if sent != nil {
+			sent()
+		}
+	}()
 	guard := func() error {
 		// The plan pending as the looks start, and again after them when there was none: a
 		// /messages poll can sweep the plan they pass before a read after them (dialogBeforeEnter).
@@ -219,6 +224,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 		if arm != nil {
 			arm()
 		}
+		sent = beginSend(name)
 		return nil
 	}
 	teamsx.CloseRun(name)

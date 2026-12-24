@@ -1221,6 +1221,10 @@ type sessionWire struct {
 	// when none was seen. A hand-back (defer_queue_item) is dropped when a turn of the delivery's
 	// tree started after the call. No DB-mirror column: only a running Agent's report applies one.
 	LastTurnStartAt string `json:"lastTurnStartAt,omitempty"`
+	// LastTurnRanFromAt is when the Agent's host first recorded that turn, on a start recorded
+	// late, "" otherwise. The hand-back check reads it in place of LastTurnStartAt. No DB-mirror
+	// column, like it.
+	LastTurnRanFromAt string `json:"lastTurnRanFromAt,omitempty"`
 	// LastTurnEndAt is when the session's newest turn ended (RFC 3339, the Agent's clock), "" while
 	// mid-turn or when no end was seen. No DB-mirror column.
 	LastTurnEndAt     string `json:"lastTurnEndAt,omitempty"`

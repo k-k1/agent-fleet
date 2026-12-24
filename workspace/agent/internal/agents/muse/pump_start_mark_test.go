@@ -142,9 +142,9 @@ func TestLateStartLiesAfterTheTurnItWaitedBehind(t *testing.T) {
 }
 
 // The end of the turn ahead is stamped when the Agent reads it. A reader that is behind stamps it
-// after the waiting turn already ran, so the late start is bounded by that turn's own first
-// record: a hand-back the turn asked for must not read as made before it started.
-func TestLateStartLiesBeforeWhatTheTurnAlreadyDid(t *testing.T) {
+// after the waiting turn already ran. The late start stays at that end, which a pinned answer read
+// compares it with, and the turn's own first record goes with it for the hand-back check.
+func TestLateStartKeepsWhatTheTurnAlreadyDid(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	h := &threadHandle{}
 	host := newTestHandle(t, h)
@@ -187,14 +187,23 @@ func TestLateStartLiesBeforeWhatTheTurnAlreadyDid(t *testing.T) {
 		host.Notify(msp.NotificationItemCompleted, msp.ItemCompletedParams{SessionID: h.sid, Item: it})
 	}
 	completed(t, h, host, id, msp.TurnTerminalCompleted, agents.TurnCompleted)
-	start, err := time.Parse(time.RFC3339Nano, status.LastTurnStart(h.slotSid))
+	at, ranFrom := status.LastTurnStartTimes(h.slotSid)
+	start, err := time.Parse(time.RFC3339Nano, at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if start.After(handBack) {
-		t.Fatalf("start %v lies after the hand-back %v the turn asked for", start, handBack)
+	end, _ := status.LatestTurnEnd(h.slotSid)
+	if !start.After(handBack) {
+		t.Fatalf("start %v lies before the hand-back %v: a read pinned to the end ahead (%s) would take this answer for that run's", start, handBack, end)
 	}
-	if want, _ := time.Parse(time.RFC3339Nano, *ran); !start.Equal(want) {
-		t.Fatalf("start %v, want the turn's own first record %v", start, want)
+	if ranFrom == "" {
+		t.Fatal("no record time for the hand-back check")
+	}
+	got, err := time.Parse(time.RFC3339Nano, ranFrom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := time.Parse(time.RFC3339Nano, *ran); !got.Equal(want) {
+		t.Fatalf("ranFrom = %v, want the first record of the turn %v (a user message and another turn's aside)", got, want)
 	}
 }

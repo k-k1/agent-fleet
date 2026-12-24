@@ -196,9 +196,11 @@ func TestComposerEmpty(t *testing.T) {
 		"a draft":               {rule + "> fix it\n" + rule + "? for shortcuts      Gemini · high\n", false},
 		"a second draft row":    {rule + "> fix\n  >\n" + rule + "? for shortcuts      Gemini · high\n", false},
 		"a draft under it":      {rule + ">\n  more\n" + rule + "? for shortcuts      Gemini · high\n", false},
-		"generating":            {rule + ">\n" + rule + "  esc to cancel      Gemini · high\n", false},
-		"a dialog":              {"Allow this tool call? (y/n)\n", false},
-		"no rules":              {">\n? for shortcuts      Gemini · high\n", false},
+		// Continuation rows are indented, so these two are draft text and not the frame.
+		"a draft drawn like the frame": {rule + "> > draft\n    " + rule + "  >\n" + rule + "? for shortcuts      Gemini · high\n", false},
+		"generating":                   {rule + ">\n" + rule + "  esc to cancel      Gemini · high\n", false},
+		"a dialog":                     {"Allow this tool call? (y/n)\n", false},
+		"no rules":                     {">\n? for shortcuts      Gemini · high\n", false},
 	} {
 		if got := (agentImpl{}).ComposerEmpty(tc.frame); got != tc.want {
 			t.Errorf("%s: got %v want %v", name, got, tc.want)

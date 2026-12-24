@@ -1006,18 +1006,19 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		// turn before it ended in reads as a repeat of that end (status.sameSecondEnd), and is
 		// attributed to that turn's input. Not at the pump, where the host may never get the input.
 		// Its time is when the input went out, or the end of the turn it waited behind. That end
-		// is stamped when it was read, which a slow reader does after this turn already ran: the
-		// turn's own first record then bounds it, or a hand-back the turn asked for would read
-		// as made before it started.
+		// is stamped when it was read, which a slow reader does after this turn already ran, so
+		// the turn's own first record goes with it: a hand-back the turn asked for is judged
+		// against that, and must not read as made before it started.
 		at := sentAt
 		end, _ := status.LatestTurnEnd(h.slotSid)
 		if ahead, err := time.Parse(time.RFC3339Nano, end); err == nil && ahead.After(at) {
 			at = ahead
 		}
-		if !firstRecorded.IsZero() && firstRecorded.Before(at) && !firstRecorded.Before(sentAt) {
-			at = firstRecorded
+		var ranFrom time.Time
+		if !firstRecorded.Before(sentAt) {
+			ranFrom = firstRecorded // zero, or a record older than the input, is not used
 		}
-		agents.MarkTurnStartRunAt(h.slotSid, *unseen, at)
+		agents.MarkTurnStartRunAt(h.slotSid, *unseen, at, ranFrom)
 	}
 	agents.MarkTurnEndErr(h.slotSid, st, failure)
 	h.emit(agents.Event{Kind: "turn_state", TurnState: st})
