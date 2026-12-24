@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,6 +39,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // codexBin resolves the real CLI. Absent codex is a skip locally but a hard failure
@@ -192,7 +195,7 @@ func TestDriftCodexConfigOverridesValidated(t *testing.T) {
 		// It needs no credentials (verified), so this stays free and fast.
 		args = append(args, "--listen", "stdio://")
 		cmd := exec.CommandContext(ctx, bin, args...)
-		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+		cmd.Env = throwawayHomeEnv(t)
 		cmd.Stdin = strings.NewReader("")
 		out, err := combinedOutputAndReap(t, cmd)
 		if err != nil {
@@ -375,26 +378,46 @@ func reapProcessGroup(cmd *exec.Cmd) {
 // killing what it left behind in its process group. codex runs its plugin sync (git, writing
 // into $CODEX_HOME/.tmp) in the background and does not stop it on exit (measured 0.180.0,
 // `exec` and `app-server` alike), so an orphan keeps writing while t.TempDir's cleanup runs
-// and fails a passing test with "directory not empty". cmd must come from CommandContext.
+// and fails a passing test with "directory not empty". cmd must come from CommandContext and
+// write only under throwaway directories: whatever it left running is killed mid-write.
 func combinedOutputAndReap(t *testing.T, cmd *exec.Cmd) ([]byte, error) {
 	t.Helper()
 	reapProcessGroup(cmd)
-	out, err := cmd.CombinedOutput()
-	if cmd.Process != nil {
-		endProcessGroup(t, cmd.Process.Pid)
+	// A file, not a pipe: Wait then ends with the command, whoever else still holds the output.
+	out, err := os.CreateTemp(t.TempDir(), "output-")
+	if err != nil {
+		t.Fatalf("output file: %v", err)
 	}
-	return out, err
+	defer out.Close()
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	// The group id is sure to be ours only while the leader is unreaped, so signal between
+	// its exit and Wait.
+	pgid := cmd.Process.Pid
+	var info unix.Siginfo
+	for err = unix.EINTR; err == unix.EINTR; {
+		err = unix.Waitid(unix.P_PID, pgid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+	}
+	if err == nil {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	} else {
+		t.Logf("waitid: %v; leaving process group %d alone", err, pgid)
+	}
+	runErr := cmd.Wait()
+	awaitGroupEmpty(t, pgid)
+	output, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	return output, runErr
 }
 
-// endProcessGroup SIGKILLs pgid and waits, bounded, until nothing is left in it. The caller
-// must already have waited on the leader: an unreaped one still answers signal 0. The number
-// stays reserved while any member lives, so the signal cannot reach an unrelated group.
-func endProcessGroup(t *testing.T, pgid int) {
+// awaitGroupEmpty waits, bounded, until nothing is left in pgid: a SIGKILLed process can
+// still be finishing a write. It only probes.
+func awaitGroupEmpty(t *testing.T, pgid int) {
 	t.Helper()
-	if pgid <= 1 {
-		return
-	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
 			return
@@ -404,9 +427,22 @@ func endProcessGroup(t *testing.T, pgid int) {
 	t.Logf("process group %d still present 10s after SIGKILL; TempDir cleanup may race it", pgid)
 }
 
+// throwawayHomeEnv is the environment for a codex run confined to its own HOME and
+// CODEX_HOME. Both, because a contract test binary keeps the caller's CODEX_HOME.
+func throwawayHomeEnv(t *testing.T) []string {
+	t.Helper()
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.Mkdir(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return append(os.Environ(), "HOME="+home, "CODEX_HOME="+codexHome)
+}
+
 // TestDriftCodexHarnessReapsBackgroundChildren pins combinedOutputAndReap without codex: a
-// child the command leaves running, holding none of its pipes (as codex's git does), must be
-// gone when the call returns. Named TestDriftCodex… so the drift job's -run filter picks it up.
+// child the command leaves running, holding none of its pipes (as codex's git does), must no
+// longer run when the call returns. Named TestDriftCodex… so the drift job's -run filter
+// picks it up.
 func TestDriftCodexHarnessReapsBackgroundChildren(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -419,9 +455,17 @@ func TestDriftCodexHarnessReapsBackgroundChildren(t *testing.T) {
 	if err != nil {
 		t.Fatalf("background pid: %v (%q)", err, out)
 	}
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+	// A zombie counts as gone: when an orphan is collected is up to the host's init.
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("stat of background child %d: %v", pid, err)
+	}
+	if !strings.Contains(string(stat), ") Z ") {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
-		t.Fatalf("background child %d still present after the command returned (signal 0: %v)", pid, err)
+		t.Fatalf("background child still running after the command returned: %s", stat)
 	}
 }
 
@@ -617,7 +661,7 @@ func TestDriftCodexMemoriesTuningKeysValid(t *testing.T) {
 		}
 		args = append(args, "--listen", "stdio://")
 		cmd := exec.CommandContext(ctx, bin, args...)
-		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+		cmd.Env = throwawayHomeEnv(t)
 		cmd.Stdin = strings.NewReader("")
 		out, err := combinedOutputAndReap(t, cmd)
 		if err != nil {
