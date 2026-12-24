@@ -7,7 +7,7 @@ source_of_truth: "Console の設定 >「モデルの認証情報」と設定 >�
 
 [English](choose.md) | 日本語
 
-Agent Fleet は、Claude、Codex、OpenCode など 10 種類のコーディングエージェントに対応しています。契約や用途に合ったエージェントを 1 つ以上接続すると、新規セッションの起動時に選択できます。
+Agent Fleet は、Claude、Codex、OpenCode など 11 種類のコーディングエージェントに対応しています。契約や用途に合ったエージェントを 1 つ以上接続すると、新規セッションの起動時に選択できます。
 
 ## 前提条件
 
@@ -28,6 +28,7 @@ Agent Fleet は、Claude、Codex、OpenCode など 10 種類のコーディン�
 | AWS Builder ID、Kiro のプラン | kiro | [Kiro を接続する](kiro.ja.md) |
 | Google アカウント | agy | [Antigravity を接続する](agy.ja.md) |
 | Meta のアカウント、Meta の API キー | muse | [Muse Code を接続する](muse.ja.md) |
+| Gemini の API キー、OpenAI の API キー、ChatGPT のサブスクリプション | pi | [Pi を接続する](pi.ja.md) |
 | なし（デプロイメントの llama.cpp エンジンを使う） | lcpp | [lcpp を使う](lcpp.ja.md) |
 
 比較項目には、コンテキスト使用量ゲージ、画像の貼り付け、マネージド実行への対応があります。
@@ -113,6 +114,7 @@ Bedrock では指定した AWS プロファイルを、llama.cpp では独自の
 
 - バックアップを取り、権限を絞った認証情報を使ってください。
 - 操作ごとに確認する場合は「**権限確認**」をオンにします。編集やコマンドの実行前に承認を待つようになります。Claude のターミナル（CLI）ではターミナルで内容を確認して回答します。無人の定時実行では承認待ちになる場合があります。
+- Pi のセッションは、ツールを使うたびに承認を求めます。この動作を変える設定はありません。
 - muse のセッションは、ツールの承認を一度も求めません。shell と同じように何でも実行できるものとして扱ってください。
 - shell と ssm のセッションは、送った文字列をそのまま実行します。
 

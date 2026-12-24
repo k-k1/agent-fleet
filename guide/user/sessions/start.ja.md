@@ -119,6 +119,7 @@ source_of_truth: "Console のワークスペース操作バーの「はじめる
 | opencode | OpenCode |
 | lcpp | ワークスペース内の llama.cpp エンジン（ログイン不要。⚙設定 →「エージェント」の「**llama.cpp を使う**」がオンのときのみ表示） |
 | muse | Muse Code（導入してログインすると表示） |
+| pi | [Pi](../agents/pi.ja.md)（API キーを保存するか、ChatGPT でサインインすると表示） |
 | shell | 通常のシェル（bash） |
 
 種類ごとの機能対応表は[エージェントリファレンス](../../ref/agents.ja.md)を参照してください。
@@ -134,7 +135,7 @@ source_of_truth: "Console のワークスペース操作バーの「はじめる
 
 - 新しいセッションはデフォルトでマネージドで起動します。
 - GitHub Copilot、Cursor、Grok Build、Kiro は、どちらの実行方式でもセッションごとに CLI プロセスを起動します。
-- lcpp と muse は常にマネージドで動作します。
+- lcpp、muse、pi は常にマネージドで動作します。
 - ターミナル（CLI）セッションはブラウザを閉じたあともバックグラウンドで動作し続けます。
 
 ### あとから切り替える

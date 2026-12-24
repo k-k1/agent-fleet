@@ -12,6 +12,37 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.61.0](0.61.0.ja.md) — 2026-12-24
+
+**CLI ピン** — Claude Code 2.1.357 / OpenCode 2.6.7 / Codex 0.180.0 / Antigravity 1.6.3 / Muse Code 1.5.5-R11585.1 / Pi 1.11.0
+
+**New / Improved**
+
+- **[pi]** 新しいエージェント Pi。マネージドで、Gemini API キー、OpenAI API キー、ChatGPT サブスクリプションに対応 ([#4141](https://github.com/k-k1/agent-fleet/issues/4141), [#6763](https://github.com/k-k1/agent-fleet/issues/6763))
+- **[Teams]** Microsoft Teams が正式対応に。メンションの検索、添付、チャット、書式付きの投稿 ([#6766](https://github.com/k-k1/agent-fleet/issues/6766))
+- **[Teams]** 許可した 1 つの宛先に、スケジュールが確認なしで投稿 ([#6766](https://github.com/k-k1/agent-fleet/issues/6766))
+- **[Teams]** チャネルをウォッチし、メンションされたら返信を用意 ([#6900](https://github.com/k-k1/agent-fleet/issues/6900))
+- **[プルリクエスト]** GitLab と Gitea / Forgejo で、セッションへのフィードバック、通知、ボード、メモの待ち合わせに対応 ([#6820](https://github.com/k-k1/agent-fleet/issues/6820), [#6495](https://github.com/k-k1/agent-fleet/issues/6495))
+- **[ターミナル]** シェルのプロンプトとログイン時の案内にテナントとデプロイメントを表示 ([#6860](https://github.com/k-k1/agent-fleet/issues/6860))
+- **[SSH]** SSH が起動したままにする時間の確認・延長・終了と、変わったホスト鍵の承認 ([#6579](https://github.com/k-k1/agent-fleet/issues/6579))
+- **[SSH]** `af-ssh-helper` 0.2.1 は URL とコマンドを 1 行ずつ表示 ([#6852](https://github.com/k-k1/agent-fleet/issues/6852))
+- **[grok]** Grok Build を設定画面から更新 ([#6712](https://github.com/k-k1/agent-fleet/issues/6712))
+
+**Fixed**
+
+- **[エンジン]** セルフホストのエンジンの `/v1/` の API から外れる細工したパスを拒否 ([#6914](https://github.com/k-k1/agent-fleet/issues/6914))
+- **[agy]** 上限での停止をチャット表示と停止中の行に表示し、新しいほうの上限に合わせて再開 ([#5383](https://github.com/k-k1/agent-fleet/issues/5383))
+- **[ミラー]** 大きな編集やツールの出力を含むページを欠けずに読み込み ([#6638](https://github.com/k-k1/agent-fleet/issues/6638))
+- **[計画]** 出し直された計画のカードが残り、決定済みの計画は決定済みと表示 ([#6638](https://github.com/k-k1/agent-fleet/issues/6638), [#6871](https://github.com/k-k1/agent-fleet/issues/6871))
+- **[ターミナル]** Antigravity と Cursor の最初のプロンプトを配信済みと表示 ([#6639](https://github.com/k-k1/agent-fleet/issues/6639))
+- **[キュー]** 待機中の項目が停止中のワークスペースで止まらず、正しい回答を使用 ([#5088](https://github.com/k-k1/agent-fleet/issues/5088), [#5036](https://github.com/k-k1/agent-fleet/issues/5036))
+- **[セッション]** 作業コピーの共有の確認で、起動中のものとリンク経由のものも検出 ([#5484](https://github.com/k-k1/agent-fleet/issues/5484))
+- **[SSH]** 応答しない接続が期限後もワークスペースを保持せず、停止の処理中は接続を拒否 ([#6558](https://github.com/k-k1/agent-fleet/issues/6558), [#6555](https://github.com/k-k1/agent-fleet/issues/6555))
+- **[codex]** サブエージェントの使用量に親の履歴の一部を数えない ([#6746](https://github.com/k-k1/agent-fleet/issues/6746))
+- **[起動]** テナントの切り替えに失敗しても下書きを元のテナントに保持 ([#6382](https://github.com/k-k1/agent-fleet/issues/6382))
+- **[通知]** 複数のタブでプッシュ通知の登録がずれない ([#5101](https://github.com/k-k1/agent-fleet/issues/5101))
+- **[jira]** 中継に失敗してもエラー出力を保持 ([#6844](https://github.com/k-k1/agent-fleet/issues/6844), [#6875](https://github.com/k-k1/agent-fleet/issues/6875))
+
 ## [0.60.0](0.60.0.ja.md) — 2026-12-22
 
 **CLI ピン** — Claude Code 2.1.354 / OpenCode 2.6.6 / Grok Build 2.0.25

@@ -119,6 +119,7 @@ Start lists connected agents plus `shell` (see [Choose an agent](../agents/choos
 | `opencode` | OpenCode |
 | `lcpp` | Workspace llama.cpp engine (no login required; shown only when **Use llama.cpp** is on in **⚙ Settings → Agents**) |
 | `muse` | Muse Code (shown once installed and signed in) |
+| `pi` | [Pi](../agents/pi.md) (shown once an API key is saved or ChatGPT is signed in) |
 | `shell` | Plain bash shell |
 
 See [Agents — what each kind can do](../../ref/agents.md) for per-kind capabilities.
@@ -134,7 +135,7 @@ For kinds supporting both Managed and Terminal (CLI), pick **"Execution method"*
 
 - New sessions default to Managed.
 - GitHub Copilot, Cursor, Grok Build, and Kiro run a CLI process for each session in both execution methods.
-- `lcpp` and `muse` always run Managed.
+- `lcpp`, `muse` and `pi` always run Managed.
 - Terminal (CLI) sessions keep running in the background after closing the browser.
 
 ### Switch later

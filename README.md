@@ -8,7 +8,7 @@ directories. They can run agents in parallel in Git worktrees or start sessions 
 spaces without a repository. Sessions can keep running on the server while the browser is closed.
 
 Agent Fleet supports Claude Code, Codex CLI, GitHub Copilot CLI, Antigravity CLI,
-Cursor CLI, Grok Build, Kiro, OpenCode, Muse Code, and a built-in agent for llama.cpp.
+Cursor CLI, Grok Build, Kiro, OpenCode, Muse Code, Pi, and a built-in agent for llama.cpp.
 Members use their own agent accounts where required. Execution methods and features
 vary by agent. See the [agent capability matrix](guide/ref/agents.md).
 

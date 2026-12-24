@@ -3,6 +3,10 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.61.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.61.0) — 2026-12-24
+
+Pi joins as a new agent in Managed sessions, on a Gemini API key, an OpenAI API key or a ChatGPT subscription. Microsoft Teams leaves preview: agents can find mentions of you, attach files, use your chats, watch a channel, and post from a schedule you permitted.
+
 ## [0.60.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.60.0) — 2026-12-22
 
 Grok Build joins as a new agent, in Managed and Terminal (CLI), signed in with a Cursor account. Sessions can read Microsoft Teams channels and post to them after you approve each post (preview), and one computer can now keep Workspace SSH devices for several tenants and several Agent Fleet addresses.

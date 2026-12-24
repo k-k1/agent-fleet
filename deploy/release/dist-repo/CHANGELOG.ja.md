@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.61.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.61.0) — 2026-12-24
+
+新しいエージェントとして Pi が加わり、Gemini API キー、OpenAI API キー、ChatGPT サブスクリプションのどれかを使ってマネージドのセッションで動きます。Microsoft Teams は正式対応になり、自分宛てのメンションの検索、ファイルの添付、チャットの利用、チャネルのウォッチ、許可したスケジュールからの投稿ができるようになりました。
+
 ## [0.60.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.60.0) — 2026-12-22
 
 新しいエージェントとして Grok Build が加わり、Cursor アカウントでサインインして、マネージドとターミナル（CLI）の両方で使えます。セッションは Microsoft Teams のチャネルを読み、投稿ごとに承認を得てから投稿できるようになりました（プレビュー）。また、1 台のパソコンで、複数のテナントや複数の Agent Fleet のアドレスに Workspace SSH でサインインできます。

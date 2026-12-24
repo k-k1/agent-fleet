@@ -13,6 +13,37 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.61.0](0.61.0.md) — 2026-12-24
+
+**CLI pins** — Claude Code 2.1.357 / OpenCode 2.6.7 / Codex 0.180.0 / Antigravity 1.6.3 / Muse Code 1.5.5-R11585.1 / Pi 1.11.0
+
+**New / Improved**
+
+- **[pi]** Pi as a new agent, Managed, on a Gemini API key, an OpenAI API key or a ChatGPT subscription ([#4141](https://github.com/k-k1/agent-fleet/issues/4141), [#6763](https://github.com/k-k1/agent-fleet/issues/6763))
+- **[teams]** Microsoft Teams out of preview: mention search, attachments, chats and formatted posts ([#6766](https://github.com/k-k1/agent-fleet/issues/6766))
+- **[teams]** A schedule can post to one permitted destination without a confirmation ([#6766](https://github.com/k-k1/agent-fleet/issues/6766))
+- **[teams]** Watch a channel and have a reply prepared when somebody mentions you ([#6900](https://github.com/k-k1/agent-fleet/issues/6900))
+- **[pull requests]** GitLab and Gitea / Forgejo requests: feedback to sessions, notifications, the board and waiting memos ([#6820](https://github.com/k-k1/agent-fleet/issues/6820), [#6495](https://github.com/k-k1/agent-fleet/issues/6495))
+- **[terminal]** The shell prompt and login banner name the tenant and deployment ([#6860](https://github.com/k-k1/agent-fleet/issues/6860))
+- **[ssh]** See, renew or end the time SSH keeps a Workspace awake, and approve a changed host key ([#6579](https://github.com/k-k1/agent-fleet/issues/6579))
+- **[ssh]** `af-ssh-helper` 0.2.1 puts URLs and commands alone on their lines ([#6852](https://github.com/k-k1/agent-fleet/issues/6852))
+- **[grok]** Update Grok Build from Settings ([#6712](https://github.com/k-k1/agent-fleet/issues/6712))
+
+**Fixed**
+
+- **[engines]** Refuse crafted paths that leave the `/v1/` API of a self-hosted engine ([#6914](https://github.com/k-k1/agent-fleet/issues/6914))
+- **[agy]** Show a quota stop in the chat view and on stopped rows, and resume after the newer refusal ([#5383](https://github.com/k-k1/agent-fleet/issues/5383))
+- **[mirror]** Pages with large edits or tool output load whole ([#6638](https://github.com/k-k1/agent-fleet/issues/6638))
+- **[plans]** A plan presented again keeps its card, and a decided one looks decided ([#6638](https://github.com/k-k1/agent-fleet/issues/6638), [#6871](https://github.com/k-k1/agent-fleet/issues/6871))
+- **[terminal]** First prompts to Antigravity and Cursor are reported as delivered ([#6639](https://github.com/k-k1/agent-fleet/issues/6639))
+- **[queue]** Waiting items get past stopped workspaces and take the right answer ([#5088](https://github.com/k-k1/agent-fleet/issues/5088), [#5036](https://github.com/k-k1/agent-fleet/issues/5036))
+- **[sessions]** The shared working copy check sees sessions still starting or opened through a link ([#5484](https://github.com/k-k1/agent-fleet/issues/5484))
+- **[ssh]** A stuck connection does not hold a Workspace past its time, and none is accepted during a stop ([#6558](https://github.com/k-k1/agent-fleet/issues/6558), [#6555](https://github.com/k-k1/agent-fleet/issues/6555))
+- **[codex]** Subagent usage no longer counts part of the parent history ([#6746](https://github.com/k-k1/agent-fleet/issues/6746))
+- **[launch]** A draft stays in its tenant after a failed tenant switch ([#6382](https://github.com/k-k1/agent-fleet/issues/6382))
+- **[notifications]** Push registration stays in step across tabs ([#5101](https://github.com/k-k1/agent-fleet/issues/5101))
+- **[jira]** Error output is kept when its relay fails ([#6844](https://github.com/k-k1/agent-fleet/issues/6844), [#6875](https://github.com/k-k1/agent-fleet/issues/6875))
+
 ## [0.60.0](0.60.0.md) — 2026-12-22
 
 **CLI pins** — Claude Code 2.1.354 / OpenCode 2.6.6 / Grok Build 2.0.25
