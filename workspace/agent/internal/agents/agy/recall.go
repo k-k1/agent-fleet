@@ -111,8 +111,8 @@ func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings
 				p.plan = strings.HasPrefix(mm[1], "/plan ")
 			}
 			prompts[idx] = p
-		// An empty planner replaces nothing; one whose text may have been too long to keep does.
-		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE" && strings.TrimSpace(s.Content) == "" && !sc.Skipped():
+		// An empty planner replaces nothing; one whose text was too long to keep is not empty.
+		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE" && strings.TrimSpace(s.Content) == "" && !sc.Lost("content"):
 		case s.Source == "MODEL" && s.Type != "ERROR_MESSAGE":
 			if _, ok := prompts[idx]; ok {
 				prompts[idx] = nil

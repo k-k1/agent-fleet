@@ -149,7 +149,7 @@ type mirrorStep struct {
 	from, to string
 	part     transcript.Part
 	real     bool // the index came from the row's step_index, not from the running counter
-	gone     bool // the row's text may have been too long to keep: it shows nothing, nor do earlier copies
+	gone     bool // the row's text was too long to keep: it shows nothing, nor do earlier copies
 	seq      int  // line number of this copy, to tell whether a later row overwrote it
 }
 
@@ -203,7 +203,7 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 			step.part = transcript.Part{Kind: "text", Text: strings.TrimSpace(text)}
 		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE":
 			text := strings.TrimSpace(s.Content)
-			step.gone = text == "" && sc.Skipped()
+			step.gone = sc.Lost("content")
 			if text == "" && !step.gone {
 				continue
 			}

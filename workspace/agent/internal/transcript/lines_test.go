@@ -50,28 +50,38 @@ func TestLineScanner(t *testing.T) {
 }
 
 func TestLineScannerEnvelope(t *testing.T) {
-	pad := strings.Repeat("x", 4<<10)
-	for _, tc := range []struct{ name, in, want string }{
+	pad := strings.Repeat("x", 8<<10)
+	for _, tc := range []struct {
+		name, in, want string
+		lost           bool // "content" was too long
+	}{
 		{"envelope first", `{"step_index": 7, "type":"USER_INPUT", "content":"` + pad + `"}`,
-			`{"step_index":7,"type":"USER_INPUT"}`},
-		{"envelope after the payload", `{"message":{"role":"nested","content":["` + pad + `"]},"role":"user","ok":true}`,
-			`{"role":"user","ok":true}`},
-		{"same name inside the payload", `{"tool_calls":[{"args":{"step_index":99}}],"content":"` + pad + `","type":"P"}`,
-			`{"type":"P"}`},
+			`{"step_index":7,"type":"USER_INPUT"}`, true},
+		{"envelope after the payload", `{"message":{"role":"nested","content":["` + pad + `"]},"role":"user"}`,
+			`{"role":"user"}`, false},
+		{"same name inside the payload", `{"tool_calls":[{"args":{"step_index":99,"content":"` + pad + `"}}],"type":"P","content":""}`,
+			`{"type":"P","content":""}`, false},
 		{"structure inside strings", `{"content":"\\\"},{\\","type":"a \"b\": {","more":"` + pad + `"}`,
-			`{"content":"\\\"},{\\","type":"a \"b\": {"}`},
-		{"torn", `{"type":"a","content":"` + pad, ""},
-		{"not an object", pad, ""},
+			`{"content":"\\\"},{\\","type":"a \"b\": {"}`, false},
+		{"many other fields first", `{` + strings.Repeat(`"other":"`+strings.Repeat("o", 100)+`",`, 500) + `"role":"user"}`,
+			`{"role":"user"}`, false},
+		{"torn", `{"type":"a","content":"` + pad, "", true},
+		{"bytes after the object", `{"type":"a","x":"` + pad + `"}}`, "", false},
+		{"bytes before the object", `x{"type":"a","x":"` + pad + `"}`, "", false},
+		{"not an object", `["` + pad + `"]`, "", false},
 	} {
 		s := &LineScanner{br: bufio.NewReaderSize(strings.NewReader("a\n"+tc.in+"\nb\n"), 16), max: 1 << 10}
 		var got []string
-		var skipped []bool
+		var lost []bool
 		for s.Scan() {
 			got = append(got, string(s.Bytes()))
-			skipped = append(skipped, s.Skipped())
+			lost = append(lost, s.Lost("content"))
 		}
-		if want := []string{"a", tc.want, "b"}; !slices.Equal(got, want) || !slices.Equal(skipped, []bool{false, true, false}) {
-			t.Errorf("%s: got %q %v, want %q", tc.name, got, skipped, want)
+		if want := []string{"a", tc.want, "b"}; !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, want)
+		}
+		if tc.name != "torn" && !slices.Equal(lost, []bool{false, tc.lost, false}) {
+			t.Errorf("%s: lost %v, want %v", tc.name, lost, tc.lost)
 		}
 	}
 }
@@ -82,7 +92,7 @@ func TestLineScannerDoesNotHoldLongLines(t *testing.T) {
 	s := &LineScanner{br: bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", 4<<20)+"\nok\n"), 256), max: max}
 	for s.Scan() {
 	}
-	if got := cap(s.buf) + cap(s.env.out) + cap(s.env.key) + cap(s.env.tok); got > 8*max+4*maxEnvelope {
+	if got := cap(s.buf) + cap(s.env.out) + cap(s.env.key) + cap(s.env.tok); got > 8*max+4*maxEnvelopeToken {
 		t.Errorf("buffer grew to %d bytes for a limit of %d", got, max)
 	}
 }

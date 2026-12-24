@@ -99,3 +99,20 @@ func TestOversizedToolCallKeepsPlannerText(t *testing.T) {
 		t.Fatalf("the planner's text is missing: %d turns", len(turns))
 	}
 }
+
+// An empty planner whose tool call is what made it too long is still an empty planner: it takes
+// nothing away from the copy before it.
+func TestOversizedEmptyPlannerKeepsOlderCopy(t *testing.T) {
+	huge := func(index int) string {
+		return `{"step_index": ` + strconv.Itoa(index) + `, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "", "tool_calls": [{"name": "write", "args": {"c": "` +
+			longContent + `"}}]}` + "\n"
+	}
+	older := `{"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "A"}` + "\n"
+	turns := parseTranscript(strings.NewReader(older+huge(1)), nil, nil, nil)
+	if len(turns) != 1 || turns[0].Text != "A" {
+		t.Fatalf("the older copy is gone: %d turns", len(turns))
+	}
+	if got := recallFrom(strings.NewReader(userInput(switchTo("None", "B"), "old")+"\n"+huge(0)), nil); got.Model != "B" {
+		t.Fatalf("the prompt's setting is gone: %+v", got)
+	}
+}
