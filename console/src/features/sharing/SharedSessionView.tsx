@@ -158,6 +158,9 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
   const pendingMark = useRef<ScrollMark | null>(null);
   const markTimer = useRef(0);
   const loadingOlderRef = useRef(false);
+  // Bumped when the pane leaves this session (swap in place, unmount). A page read that started
+  // under an older value is dropped whole: the refs and state it would write are the new session's.
+  const olderGen = useRef(0);
   // The newest whole-transcript interaction map a poll applied, for the pages loaded after it.
   const heldAnswers = useRef<Record<string, InteractionAnswerWire> | null>(null);
   // Set while prepending older history, to keep the reader's position put (below).
@@ -339,6 +342,16 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     }
   }, [sharedSessionId, turns, hasMore, loaded]);
 
+  // A layout effect, so no late page can slip in between the swap's commit and a passive effect.
+  // The in-flight read of the session being left can no longer release the lock, so free it here.
+  useLayoutEffect(() => {
+    loadingOlderRef.current = false;
+    setLoadingOlder(false);
+    return () => {
+      olderGen.current++;
+    };
+  }, [sharedSessionId]);
+
   // Older history, one page at a time. The server already supports `before=` (it proxies
   // the query through to the Agent) and the DTO already passes firstLine/hasMore — this
   // just uses them, which is what lets the first fetch stay small.
@@ -347,10 +360,12 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     // "In flight" is tracked in a ref: the loadingOlder state disables the button one render late,
     // so a fast double click fetches the same `before=` twice and stacks the same page twice.
     if (!el || loadingOlderRef.current || firstLine.current <= 0) return;
+    const g = olderGen.current;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     const keep = el.scrollHeight - el.scrollTop; // distance from the bottom, held across the prepend
     const d = await api(`${path}/messages?before=${firstLine.current}&limit=${WINDOW}`).catch(() => null);
+    if (g !== olderGen.current) return;
     if (d && !d.error) {
       const incoming = patchAnswers<SharedTurn>(Array.isArray(d.messages) ? d.messages : [], pageAnswers(d.answers, heldAnswers.current));
       if (typeof d.firstLine === "number") firstLine.current = d.firstLine;

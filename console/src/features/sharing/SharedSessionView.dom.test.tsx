@@ -159,6 +159,94 @@ it("puts a verdict an earlier poll applied on the card of a page loaded after it
   }
 });
 
+// A "load older" read still in flight when the pane swaps sessions belongs to the session left.
+describe("SharedSessionView older page across a session swap (#6935)", () => {
+  const view = (id: string) => (
+    <ConfirmProvider>
+      <SharedSessionView sharedSessionId={id} />
+    </ConfirmProvider>
+  );
+  const page = (firstLine: number, idx: number, text: string) => ({
+    cursor: 900,
+    firstLine,
+    hasMore: true,
+    messages: [{ role: "assistant", idx, text }],
+  });
+
+  // Each session's older-page reads stay pending until the test answers them.
+  function pendingOlderReads() {
+    const reads: { path: string; resolve: (v: unknown) => void }[] = [];
+    api.mockImplementation(async (path: string) => {
+      if (path.includes("/handoff-proposals")) return { proposals: [] };
+      if (path.includes("/messages?before=")) return new Promise((resolve) => reads.push({ path, resolve }));
+      if (path.includes("-a/messages")) return page(500, 800, "Turn of A");
+      if (path.includes("-b/messages")) return page(300, 400, "Turn of B");
+      return { sessions: [] };
+    });
+    return reads;
+  }
+
+  async function show(id: string) {
+    await act(async () => root!.render(view(id)));
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  const button = () => host!.querySelector<HTMLButtonElement>(".mirror-loadmore-btn");
+  const click = () => act(async () => button()!.click());
+  const olderPage = { firstLine: 0, hasMore: false, messages: [{ role: "assistant", idx: 100, text: "Older turn of A" }] };
+
+  function mount() {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  }
+
+  it("drops the late page and keeps the new session's paging state", async () => {
+    const reads = pendingOlderReads();
+    mount();
+    await show("late-a");
+    await click();
+    await show("late-b");
+    // The read of the session left must not keep the new session's button locked.
+    expect(button()!.disabled).toBe(false);
+    await act(async () => reads[0].resolve(olderPage));
+    expect(host!.textContent).not.toContain("Older turn of A");
+    expect(host!.textContent).toContain("Turn of B");
+    expect(button()).toBeTruthy(); // hasMore was not overwritten
+    await click();
+    expect(reads[1].path).toContain("late-b/messages?before=300&"); // nor firstLine
+  });
+
+  it("does not let the late page release the new session's in-flight read", async () => {
+    const reads = pendingOlderReads();
+    mount();
+    await show("lock-a");
+    await click();
+    await show("lock-b");
+    await click();
+    expect(reads).toHaveLength(2);
+    await act(async () => reads[0].resolve(olderPage));
+    expect(button()!.disabled).toBe(true);
+    await click();
+    expect(reads).toHaveLength(2);
+  });
+
+  it("drops the late page after the pane swaps away and back", async () => {
+    const reads = pendingOlderReads();
+    mount();
+    await show("back-a");
+    await click();
+    await show("back-b");
+    await show("back-a");
+    await act(async () => reads[0].resolve(olderPage));
+    expect(host!.textContent).not.toContain("Older turn of A");
+    await click();
+    expect(reads[1].path).toContain("back-a/messages?before=500&");
+  });
+});
+
 describe("SharedSessionView handoff poll guards (#4786)", () => {
   it("drops a proposal read for the previous session after a pane swaps sessions in place", async () => {
     let resolveOld!: (v: unknown) => void;
