@@ -132,7 +132,7 @@ func (s *SQL) RecoverLimitResumes(ctx context.Context, membershipID, target, upd
 		}
 	}
 	for _, row := range decision.Delete {
-		ok, err := deleteHeldSchedule(ctx, tx, row.ID, row.MembershipID, row.Generation)
+		ok, err := deleteHeldSchedule(ctx, tx, row.ID, row.MembershipID, row.Generation, "system", "")
 		if err != nil {
 			return 0, 0, err
 		}

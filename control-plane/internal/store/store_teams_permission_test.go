@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -435,36 +436,107 @@ func TestTeamsRunWithoutAPost(t *testing.T) {
 	})
 }
 
+// ends is the audit rows that say p ended, each as "<actor kind>[/<actor id>] <reason>".
+func (e *teamsEnv) ends(p TeamsPermission) []string {
+	e.t.Helper()
+	rows, err := e.st.SearchAuditByTenant(e.ctx, e.tenant, "teams.permission_end", 1000)
+	e.must(err)
+	prefix := fmt.Sprintf("permission=%s/%d reason=", p.ID, p.Generation)
+	var out []string
+	for _, r := range rows {
+		reason, ok := strings.CutPrefix(r.Detail, prefix)
+		if !ok || r.Target != p.ScheduleID {
+			continue
+		}
+		actor := r.ActorKind
+		if r.ActorID != "" {
+			actor += "/" + r.ActorID
+		}
+		out = append(out, actor+" "+reason)
+	}
+	return out
+}
+
+// A held schedule can still carry the permission it had before the edit that held it.
+func TestTeamsPermissionEndsWithAHeldSchedule(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		p := e.give(1)
+		_, err := e.st.DB().ExecContext(e.ctx, `UPDATE schedule SET approval_pending=1 WHERE id='sch_1'`)
+		e.must(err)
+		gen := e.schedule().Generation
+		ok, err := e.st.DeleteHeldSchedule(e.ctx, e.sid, e.mid, gen+1)
+		e.must(err)
+		if _, kept := e.permission(); ok || !kept || len(e.ends(p)) != 0 {
+			t.Fatalf("a stale delete: deleted=%v kept=%v ends=%q", ok, kept, e.ends(p))
+		}
+		ok, err = e.st.DeleteHeldSchedule(e.ctx, e.sid, e.mid, gen)
+		e.must(err)
+		want := []string{"membership/" + e.mid + " schedule_deleted"}
+		if got := e.ends(p); !ok || !reflect.DeepEqual(got, want) {
+			t.Fatalf("deleted=%v ends=%q", ok, got)
+		}
+	})
+}
+
+// Another writer can end a permission while the delete of its schedule waits for that row: the
+// permission ends once, so it gets one row. SQLite has one writer, so only Postgres can get there.
+func TestTeamsPermissionEndedDuringAScheduleDelete(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		if e.st.dialect != "postgres" {
+			return
+		}
+		p := e.give(1)
+		tx, err := e.st.db.BeginTx(e.ctx, nil)
+		e.must(err)
+		defer tx.Rollback()
+		_, err = tx.ExecContext(e.ctx, `DELETE FROM teams_permission WHERE schedule_id=?`, e.sid)
+		e.must(err)
+		done := make(chan error, 1)
+		go func() { done <- e.st.DeleteSchedule(e.ctx, e.sid, e.mid) }()
+		waitBlockedBy(e.t, e.st, backendPID(e.t, tx))
+		e.must(tx.Commit())
+		e.must(<-done)
+		if got := e.ends(p); len(got) != 0 {
+			t.Fatalf("ends = %q", got)
+		}
+	})
+}
+
 func TestTeamsPermissionEnds(t *testing.T) {
 	stops := []struct {
 		name string
 		stop func(e *teamsEnv)
+		end  string // the audit row's actor and reason
 	}{
-		{"member stops", func(e *teamsEnv) { _, err := e.st.StopTeamsPermission(e.ctx, e.sid, e.mid, "x"); e.must(err) }},
-		{"disconnect", func(e *teamsEnv) { e.must(e.st.DropTeamsPermissions(e.ctx, e.mid, "", TeamsRunDisconnected)) }},
-		{"another account", func(e *teamsEnv) { e.must(e.st.DropTeamsPermissions(e.ctx, e.mid, "acct2", TeamsRunDisconnected)) }},
-		{"unattended off", func(e *teamsEnv) { e.app("app", "teams_post") }},
-		{"posting off", func(e *teamsEnv) { e.app("app", "teams_unattended") }},
-		{"app replaced", func(e *teamsEnv) { e.app("app2", "teams_post,teams_unattended") }},
-		{"app removed", func(e *teamsEnv) { e.must(e.st.DeleteTenantGitOAuth(e.ctx, e.tenant, "teams")) }},
-		{"member removed", func(e *teamsEnv) { e.must(e.st.SetMembershipStatus(e.ctx, e.mid, "inactive")) }},
+		{"member stops", func(e *teamsEnv) { _, err := e.st.StopTeamsPermission(e.ctx, e.sid, e.mid, "x"); e.must(err) }, "user/x stopped"},
+		{"disconnect", func(e *teamsEnv) { e.must(e.st.DropTeamsPermissions(e.ctx, e.mid, "", TeamsRunDisconnected)) }, "membership disconnected"},
+		{"another account", func(e *teamsEnv) { e.must(e.st.DropTeamsPermissions(e.ctx, e.mid, "acct2", TeamsRunDisconnected)) }, "membership disconnected"},
+		{"unattended off", func(e *teamsEnv) { e.app("app", "teams_post") }, "user switched_off"},
+		{"posting off", func(e *teamsEnv) { e.app("app", "teams_unattended") }, "user switched_off"},
+		{"app replaced", func(e *teamsEnv) { e.app("app2", "teams_post,teams_unattended") }, "user switched_off"},
+		{"app removed", func(e *teamsEnv) { e.must(e.st.DeleteTenantGitOAuth(e.ctx, e.tenant, "teams")) }, "system switched_off"},
+		{"member removed", func(e *teamsEnv) { e.must(e.st.SetMembershipStatus(e.ctx, e.mid, "inactive")) }, "system member_removed"},
 		{"claim as another", func(e *teamsEnv) {
 			c := e.claimOf("post-9", e.schedule().NextRun, "")
 			c.AccountID = "acct2"
 			e.want(e.claim(c), "denied:account")
-		}},
+		}, "system disconnected"},
 	}
 	eachTeamsDialect(t, func(e *teamsEnv) {
 		day := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
 		for i, c := range stops {
 			slot := TeamsSlot(day.AddDate(0, 0, i))
-			e.give(1)
+			p := e.give(1)
 			if !e.open(slot) {
 				t.Fatalf("%s: the run did not open", c.name)
 			}
 			c.stop(e)
 			if _, ok := e.permission(); ok {
 				t.Fatalf("%s: the permission is still there", c.name)
+			}
+			want := []string{strings.Replace(c.end, "membership ", "membership/"+e.mid+" ", 1)}
+			if got := e.ends(p); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s: ends = %q, want %q", c.name, got, want)
 			}
 			// Putting the setting or the member back revives nothing.
 			e.app("app", "teams_post,teams_unattended")
@@ -477,11 +549,23 @@ func TestTeamsPermissionEnds(t *testing.T) {
 			}
 			e.fired(TeamsSlot(day.AddDate(0, 0, i+1)))
 		}
-		// The rows go with the schedule, whichever way it is deleted.
-		e.give(1)
+		// The rows go with the schedule, and the log says the permission ended.
+		p := e.give(1)
 		e.open(e.schedule().NextRun)
 		e.want(e.claim(e.claimOf("post-last", e.schedule().NextRun, "")), "go")
+		e.must(e.st.DeleteSchedule(e.ctx, e.sid, "another-member"))
+		if _, ok := e.permission(); !ok || len(e.ends(p)) != 0 {
+			t.Fatal("somebody else's delete ended the permission")
+		}
 		e.must(e.st.DeleteSchedule(e.ctx, e.sid, e.mid))
+		want := []string{"membership/" + e.mid + " schedule_deleted"}
+		if got := e.ends(p); !reflect.DeepEqual(got, want) {
+			t.Fatalf("ends = %q, want %q", got, want)
+		}
+		e.must(e.st.DeleteSchedule(e.ctx, e.sid, e.mid)) // a repeat writes nothing
+		if got := e.ends(p); !reflect.DeepEqual(got, want) {
+			t.Fatalf("ends after a repeat = %q", got)
+		}
 		for _, table := range []string{"teams_permission", "teams_permission_run", "teams_permission_claim"} {
 			if n := countRows(t, e.st, table); n != 0 {
 				t.Fatalf("%d rows left in %s", n, table)
