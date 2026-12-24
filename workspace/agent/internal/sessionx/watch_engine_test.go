@@ -17,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
@@ -637,5 +638,40 @@ func TestWatchCreateWhileTheStateCannotBeReadIsUnavailable(t *testing.T) {
 	HandleWatchCreate(rec, req)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "state_unreadable") {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Only a notice whose replies the member allowed is armed, and it goes through the send that arms it.
+func TestWatchSinkArmsANoticeWithAllowedReplies(t *testing.T) {
+	f := newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	armed := 0
+	old := watchArmed
+	watchArmed = func(_, _ string, arm func()) error { armed++; return nil }
+	t.Cleanup(func() { watchArmed = old })
+	sub := watch.Subscription{ID: "w1", Owner: "a", Source: teamsx.WatchKind, Until: watch.UntilDeadline}
+	evs := []watch.Event{{Source: teamsx.WatchKind, Type: teamsx.EventMention, Version: "1", Data: []watch.DataItem{{Text: "x", Key: "1/2"}}}}
+	s := newWatchSink()
+	if err := s.Inject(sub, evs); err != nil || armed != 0 || len(f.sent) != 1 {
+		t.Fatalf("without a permission: %v, armed %d, sent %d", err, armed, len(f.sent))
+	}
+	sub.RepliesUntil = time.Now().Add(time.Hour)
+	if err := s.Inject(sub, evs); err != nil || armed != 1 || len(f.sent) != 1 {
+		t.Fatalf("with one: %v, armed %d, sent %d", err, armed, len(f.sent))
+	}
+}
+
+func TestTellsTurns(t *testing.T) {
+	for _, c := range []struct {
+		m    session.Meta
+		want bool
+	}{
+		{session.Meta{Kind: session.KindClaude}, true},
+		{session.Meta{Kind: session.KindClaude, Driver: session.DriverManaged}, false},
+		{session.Meta{Kind: session.KindCodex}, false},
+	} {
+		if got := tellsTurns(c.m); got != c.want {
+			t.Errorf("%s %s: %v", c.m.Kind, c.m.Driver, got)
+		}
 	}
 }

@@ -95,11 +95,11 @@ Review the following requirements and behavior before restoring.
 
 ## After restoring a database another way
 
-Members can permit a schedule to post to Microsoft Teams without a confirmation. A restored database also brings back permissions that a member stopped after the backup. `restore.sh` therefore has every such permission suspended at the next start, until the member gives it again.
+Members can permit a schedule to post to Microsoft Teams, or a session to answer mentions there, without a confirmation. A restored database also brings back permissions that a member stopped after the backup. `restore.sh` therefore has every such permission stopped at the next start, until the member gives it again.
 
 After any other restore (a managed database, a volume or disk snapshot), suspend them yourself with `af-cp suspend-teams-permissions`, **while the Control Plane is stopped and before it starts on the restored database**.
 
-Do the same **when you upgrade again after having run v0.60.0 or earlier on a database that a later version had used**, also when nothing was restored. The older version does not know the permissions, so it leaves them in place when a member edits the schedule or disconnects Teams. Run the command with the newer image, before its Control Plane starts for the first time.
+Do the same **when you upgrade again after having run v0.61.0 or earlier on a database that a later version had used**, also when nothing was restored. v0.60.0 and earlier do not know the permissions, and v0.61.0 does not know those for replies, so they stay in place when a member edits the schedule or disconnects Teams. Run the command with the newer image, before its Control Plane starts for the first time.
 
 > [!WARNING]
 > Run it with the image you are about to start, never a newer one: the command migrates the database to its own version.

@@ -110,12 +110,12 @@ func UnmarkFirstTurnDelivering(sid string) {
 // voidOpenFirstTurn is called with the per-sid lock held when the status record is deleted (a
 // stop, a heal): a turn still open is one whose end may now go unseen. A settled ledger stays.
 func voidOpenFirstTurn(sid string) {
-	t, ok := firstTurns.Read(sid)
-	if !ok || t.Done || t.Void || t.Starts == 0 {
-		return
+	for _, ledger := range turnLedgers {
+		if t, ok := ledger.Read(sid); ok && !t.Done && !t.Void && t.Starts > 0 {
+			t.Void = true
+			_ = ledger.Write(sid, t)
+		}
 	}
-	t.Void = true
-	_ = firstTurns.Write(sid, t)
 }
 
 // NoteFirstTurnCancelled is called by a driver that is about to record a cancelled turn end (a
@@ -142,15 +142,17 @@ func NoteFirstTurnCancelled(sid string) {
 func SettleFirstTurnInterrupted(sid string, at time.Time) {
 	unlock, _ := lockSid(sid)
 	defer unlock()
-	t, ok := firstTurns.Read(sid)
-	if !ok || t.Done || t.Void || t.Starts != 1 || at.IsZero() {
-		return
+	for _, ledger := range turnLedgers {
+		t, ok := ledger.Read(sid)
+		if !ok || t.Done || t.Void || t.Starts != 1 || at.IsZero() {
+			continue
+		}
+		if start, err := time.Parse(time.RFC3339Nano, t.StartAt); err != nil || at.Before(start) {
+			continue
+		}
+		settleFirstTurn(&t, at.Format(time.RFC3339Nano), TurnEndReasonAborted)
+		_ = ledger.Write(sid, t)
 	}
-	if start, err := time.Parse(time.RFC3339Nano, t.StartAt); err != nil || at.Before(start) {
-		return
-	}
-	settleFirstTurn(&t, at.Format(time.RFC3339Nano), TurnEndReasonAborted)
-	_ = firstTurns.Write(sid, t)
 }
 
 // ReadFirstTurn returns the settled first turn of sid; ok is false until it has ended, and for
@@ -176,8 +178,13 @@ func FirstTurnOver(sid string) bool {
 	return !ok || t.Done || t.Void
 }
 
-// RemoveFirstTurn forgets sid's ledger; only deleting the session does.
-func RemoveFirstTurn(sid string) { firstTurns.Remove(sid) }
+// RemoveFirstTurn forgets sid's ledgers, the one of its latest notice included; only deleting the
+// session does.
+func RemoveFirstTurn(sid string) {
+	for _, ledger := range turnLedgers {
+		ledger.Remove(sid)
+	}
+}
 
 // SweepOrphanFirstTurns removes the ledgers of creates that left no session: a ledger whose sid
 // is not in live (the sids of every session meta on disk) and that was armed more than minAge
@@ -189,7 +196,15 @@ func RemoveFirstTurn(sid string) { firstTurns.Remove(sid) }
 // a wrongly removed ledger costs the Control Plane's circuit breaker a delivery it can never
 // count again, a kept one costs a few hundred bytes.
 func SweepOrphanFirstTurns(live map[string]bool, minAge time.Duration, now time.Time) int {
-	entries, err := os.ReadDir(firstTurns.Dir())
+	n := 0
+	for _, ledger := range turnLedgers {
+		n += sweepOrphanTurns(ledger, live, minAge, now)
+	}
+	return n
+}
+
+func sweepOrphanTurns(ledger fstore.Store[FirstTurn], live map[string]bool, minAge time.Duration, now time.Time) int {
+	entries, err := os.ReadDir(ledger.Dir())
 	if err != nil {
 		return 0
 	}
@@ -209,9 +224,9 @@ func SweepOrphanFirstTurns(live map[string]bool, minAge time.Duration, now time.
 		}
 		// Read again under the lock: a create that re-armed this sid since the listing has a
 		// fresh ArmedAt.
-		if t, ok := firstTurns.Read(sid); ok {
+		if t, ok := ledger.Read(sid); ok {
 			if at, err := time.Parse(time.RFC3339Nano, t.ArmedAt); err == nil && now.Sub(at) > minAge {
-				firstTurns.Remove(sid)
+				ledger.Remove(sid)
 				n++
 			}
 		}
@@ -224,7 +239,13 @@ func SweepOrphanFirstTurns(live map[string]bool, minAge time.Duration, now time.
 // record replaces the old one, so it can tell a start (a working write after an idle or no
 // record) from a heartbeat or the return from a question.
 func noteFirstTurnWrite(sid string, s SessionStatus) {
-	t, ok := firstTurns.Read(sid)
+	for _, ledger := range turnLedgers {
+		noteTurnWrite(ledger, sid, s)
+	}
+}
+
+func noteTurnWrite(ledger fstore.Store[FirstTurn], sid string, s SessionStatus) {
+	t, ok := ledger.Read(sid)
 	if !ok || t.Done || t.Void {
 		return
 	}
@@ -288,7 +309,7 @@ func noteFirstTurnWrite(sid string, s SessionStatus) {
 	default:
 		return
 	}
-	_ = firstTurns.Write(sid, t)
+	_ = ledger.Write(sid, t)
 }
 
 // settleFirstTurn closes t with an end at endedAt, or voids it when that end is not provably the

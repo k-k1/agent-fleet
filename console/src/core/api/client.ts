@@ -651,6 +651,8 @@ export interface SessionWatch {
   due?: string;
   /** RFC 3339: when the watch ends on its own. */
   expires?: string;
+  /** RFC 3339: until when the session answers a Teams watch's mentions without a confirmation each. */
+  repliesUntil?: string;
   /** The child session that asked for it with notify parent. */
   by?: string;
   /** The provider's last read error: it is not answering. */

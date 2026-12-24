@@ -146,6 +146,13 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 				return err
 			}
 		}
+		where, args := "tenant_id=?", []any{g.TenantID}
+		if allowed && TeamsUnattendedAllowed(g) {
+			where, args = where+" AND (client_id<>? OR directory_id<>?)", append(args, g.ClientID, g.DirectoryID)
+		}
+		if err := deleteTeamsReplies(ctx, tx, where, args, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -168,6 +175,9 @@ func (s *SQL) DeleteTenantGitOAuth(ctx context.Context, tenantID, provider strin
 	}
 	if provider == teamsProvider {
 		if err := deleteTeamsPermissions(ctx, tx, "tenant_id=?", tenantID, TeamsRunSwitchedOff, "system", ""); err != nil {
+			return err
+		}
+		if err := deleteTeamsReplies(ctx, tx, "tenant_id=?", []any{tenantID}, TeamsRunSwitchedOff, "system", ""); err != nil {
 			return err
 		}
 	}

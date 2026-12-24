@@ -73,17 +73,24 @@ func agentNotice(origin agents.Origin) bool {
 // each caller retries an error and would type it twice. The Terminal guards never erase text from
 // the input box here: nobody at the Console would see what they took (lateRestoredBlocks).
 func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
-	return injectPrompt(name, prompt, origin, false)
+	return injectPrompt(name, prompt, origin, false, nil)
+}
+
+// injectArmedNotice is injectSessionPrompt for a notice whose turn is allowed something: arm runs as
+// the last step before the text goes out, so that no other input can have started the turn. A Managed
+// session is never armed.
+func injectArmedNotice(name, prompt string, arm func()) error {
+	return injectPrompt(name, prompt, agents.Origin{Kind: agents.OriginNotice}, false, arm)
 }
 
 // injectLiveSessionPrompt is injectSessionPrompt for a session that must already be running: a
 // Managed one is reached through its live handle only and is never resumed for this, so a stop
 // that lands after the caller looked is not undone by the delivery (errInjectNotRunning).
 func injectLiveSessionPrompt(name, prompt string, origin agents.Origin) error {
-	return injectPrompt(name, prompt, origin, true)
+	return injectPrompt(name, prompt, origin, true, nil)
 }
 
-func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) error {
+func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm func()) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return ErrInjectEmpty
@@ -208,6 +215,9 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 			p = pendingPlanOf(name)
 		}
 		plan = p
+		if arm != nil {
+			arm()
+		}
 		return nil
 	}
 	teamsx.CloseRun(name)
@@ -216,6 +226,9 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 		lift()
 	}
 	if err != nil {
+		if arm != nil {
+			teamsx.CloseRun(name) // whatever turn comes next is not known to be this notice's
+		}
 		if errors.Is(err, errPromptNotTyped) {
 			return unwrapRefusal(err)
 		}

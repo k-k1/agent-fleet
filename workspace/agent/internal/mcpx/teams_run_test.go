@@ -108,6 +108,15 @@ func TestTeamsServerAsksTheAgent(t *testing.T) {
 	if got := names(); got != "post_message reply_to_thread nothing_to_post" {
 		t.Errorf("a scheduled run is offered %q", got)
 	}
+	answer = `{"post":true,"replies":true}`
+	if got := names(); got != "post_message reply_to_thread allow_replies" {
+		t.Errorf("with allowed replies %q", got)
+	}
+	asked = nil
+	call("allow_replies", `{"watch":"w1"}`)
+	if got := strings.Join(asked, "|"); got != `POST /connections/teams/replies {"watch":"w1"}` {
+		t.Errorf("asked %s", got)
+	}
 	answer = `{"post":false,"mentions":true}`
 	if got := names(); got != "search_mentions" {
 		t.Errorf("with the search alone %q", got)

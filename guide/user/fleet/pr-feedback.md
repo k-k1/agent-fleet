@@ -291,7 +291,7 @@ The chat view displays active watches above the message box, next to the backgro
 - Each entry shows the source (a pull request, timer, CI run, or an extension's source) and the events it is waiting for, such as **CI finished** or **merged**. Timers also show the time remaining.
 - A warning indicator with an error means the source did not respond. The watch stays active and retries.
 - External links open only for github.com or bitbucket.org addresses and for Teams channels. Other addresses appear as plain text.
-- A Teams channel appears as "team > channel" with the time the watch ends. Click it to open the channel in Teams.
+- A Teams channel appears as "team > channel" with the time the watch ends. Click it to open the channel in Teams. "replies without asking" beside it means that you [allowed replies without a card](../integrations/teams.md#reply-without-a-card).
 - A session watch (`fleet`) shows a link with the session name, followed by the display name and Git branch when available. Click to open the session, or Ctrl-click (⌘-click) or middle-click to open it in another pane. For an unavailable session, only its name appears as plain text.
 
 #### Pull request status chips

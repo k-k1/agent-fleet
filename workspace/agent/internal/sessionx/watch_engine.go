@@ -81,6 +81,7 @@ var (
 	watchReady  = func(m session.Meta) bool { ready, _ := peerDeliveryReady(m); return ready }
 	watchBusy   = managedBusy
 	watchInject = injectSessionPrompt
+	watchArmed  = injectArmedNotice
 	watchStart  = startSessionInProcess
 )
 
@@ -114,6 +115,23 @@ func watchEngine() *watch.Engine {
 // watchTeams is the source for mentions in a Microsoft Teams channel (ADR 0155).
 var watchTeams = teamsx.NewMentionWatch()
 
+// replyWatches gives teamsx the watches whose replies a member can allow.
+type replyWatches struct{}
+
+func (replyWatches) Find(owner, id string) (watch.Subscription, bool) {
+	return watchEngine().Find(owner, id)
+}
+func (replyWatches) SetReplies(owner, id string, until time.Time) bool {
+	return watchEngine().SetReplies(owner, id, until)
+}
+func (replyWatches) Replying() []watch.Subscription { return watchEngine().Replying() }
+func (replyWatches) TellsTurns(name string) bool {
+	m, ok := session.ReadMeta(name)
+	return ok && tellsTurns(m)
+}
+
+func init() { teamsx.Watches = replyWatches{} }
+
 // HandleTeamsNews (POST /teams/channel-news) takes what Microsoft reported on a watched channel.
 func HandleTeamsNews(w http.ResponseWriter, r *http.Request) {
 	watchEngine() // so that the source can poke it
@@ -129,6 +147,7 @@ func syncTeams(ctx context.Context) {
 		}
 	}
 	watchTeams.Sync(ctx, subjects)
+	teamsx.SyncReplies(ctx)
 }
 
 var (
@@ -392,7 +411,13 @@ func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
 		text = strings.Join(parts, "\n\n")
 	}
 	recordInjection(name, text, TurnSourceNotice)
-	if err := watchInject(name, text, agents.Origin{Kind: agents.OriginNotice}); err != nil {
+	inject := func() error { return watchInject(name, text, agents.Origin{Kind: agents.OriginNotice}) }
+	if m, ok := session.ReadMeta(name); ok && sub.Builtin == "" {
+		if arm := teamsx.NoticeOf(name, session.UUID(m.Dir, name), sub, evs); arm != nil {
+			inject = func() error { return watchArmed(name, text, arm) }
+		}
+	}
+	if err := inject(); err != nil {
 		return err
 	}
 	recordFleetGraphInstruct(name, TurnSourceNotice, "", "", text)

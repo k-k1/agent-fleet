@@ -117,7 +117,7 @@ func sendToChat(r *http.Request, in chatIn) (postOut, error) {
 	if found != shown {
 		return postOut{}, errChatChanged
 	}
-	out, sent, err := send(ctx, now, card, nil, held.ID, nil)
+	out, sent, err := send(ctx, now, card, nil, held.ID, false, nil)
 	if sent.state == postUnknown {
 		err = errChatUnknown
 	}

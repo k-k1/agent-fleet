@@ -65,3 +65,26 @@ func (s *listSink) Inject(_ Subscription, evs []Event) error {
 	s.lists = append(s.lists, l)
 	return nil
 }
+
+func TestRepliesAreKeptWithTheirWatch(t *testing.T) {
+	e, store, _ := newTestEngine(&listSource{}, &fakeSink{answer: Wait})
+	s, err := e.Subscribe(context.Background(), Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.merged"}, Until: UntilDeadline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.SetReplies("b", s.ID, s.Expires) || len(e.Replying()) != 0 {
+		t.Error("another session's watch was changed")
+	}
+	if !e.SetReplies("a", s.ID, s.Expires) {
+		t.Fatal("not recorded")
+	}
+	if got, ok := New(store, &fakeSink{}, &listSource{}).Find("a", s.ID); !ok || !got.RepliesUntil.Equal(s.Expires) {
+		t.Errorf("after a restart: %v %v", got.RepliesUntil, ok)
+	}
+	if got := e.Replying(); len(got) != 1 {
+		t.Errorf("replying: %v", got)
+	}
+	if _, err := e.Unsubscribe("a", s.ID); err != nil || len(e.Replying()) != 0 {
+		t.Errorf("a watch that ended still counts: %v", err)
+	}
+}

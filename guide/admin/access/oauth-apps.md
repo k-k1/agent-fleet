@@ -158,11 +158,11 @@ Both settings for posting are off by default.
 | Setting | Effect |
 |---|---|
 | "**Allow posting to channels as the member**" | Sessions can ask to post. The member approves each post in the Console. Add `ChannelMessage.Send` to the app and grant consent before you turn it on. Members already connected sign in again |
-| "**Let members permit scheduled runs to post without a confirmation**" | A member can permit a schedule to post to one channel or thread by itself, with a number of posts per run and an end date of at most 90 days. Needs the setting above |
+| "**Let members permit posts without a confirmation**" | A member can permit a schedule to post to one channel or thread by itself, with a number of posts per run and an end date of at most 90 days. A member can also permit a session to answer the mentions of them in one channel it watches, for at most 30 days. Needs the setting above |
 
 - Turning the second setting off, or removing or replacing the app, deletes the permissions members have given. Turning it on again does not bring them back.
 - The audit log records each answer to a card and each post without one: who, which tool and where, never the text.
-- What an agent reads can steer what it posts, and nobody reads the text of an automatic post first. Consider who can write into the sources your members' schedules read.
+- What an agent reads can steer what it posts, and nobody reads the text of an automatic post first. Consider who can write into the sources your members' schedules read, and into the channels their sessions watch: there, anybody who mentions the member causes a reply.
 
 > [!WARNING]
 > The settings guard Agent Fleet's own tools. A program in a member's workspace that sets out to can take the sign-in and use it directly for anything the app was granted. If you do not accept that for posting, leave posting off and also withdraw `ChannelMessage.Send` in Entra, both from the app's permissions and from the consent already granted (**Enterprise applications** → the app → **Permissions**). An access token already issued can keep working for 60 to 90 minutes.

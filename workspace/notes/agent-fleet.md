@@ -239,8 +239,9 @@ work you could simply do.
     `teams.mention`, `ref` a link of the channel or `<team id>/<channel id>`. Find both with `list_teams` and
     `list_channels`, tell your user the names and call `watch` once they agree; `until: deadline` keeps it going.
     Mentions in quick succession are one notice, which names authors and links and no text: read each
-    thread with `get_thread` and answer all mentions of one thread in one reply. A stopped Workspace is not
-    started for it.
+    thread with `get_thread` and answer all mentions of one thread in one reply. Each reply gets a card; when your
+    user wants replies without one, call `allow_replies` of the teams server with the watch's id (one card for the
+    whole watch, offered only where it works). A stopped Workspace is not started for it.
   - **Timers: `source: time`** instead of `sleep` or a wait loop. `ref` is an RFC 3339 time with
     an offset or a wait (`in 20m`, `2h30m`, `3d`), at most 30 days ahead; no `types`; the notice
     is `time.fired`. A timer fires while the Workspace runs. One that fell due while the Workspace

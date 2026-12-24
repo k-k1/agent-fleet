@@ -5,6 +5,7 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { fmtDateTime } from "../../lib/intl.ts";
 
 const posts: unknown[] = [];
 let listed: unknown[] = [];
@@ -132,6 +133,18 @@ describe("the Teams post card", () => {
     const text = host.textContent!;
     for (const part of ["Launch <b>", "Alice", "Bob ⟨U+202E⟩x", t("teamspost.more_people", { n: 3 }), t("teamspost.outside"), t("teamspost.quote"), "Shall we?"]) expect(text).toContain(part);
     for (const part of ["fallback", t("teamspost.channel")]) expect(text).not.toContain(part);
+  });
+
+  it("asks for the replies of a watch without showing a text to post", async () => {
+    listed = [{ ...held, serverId: "teams", tool: "allow_replies", inputs: [], post: { ...post, rootId: undefined, text: "fallback", repliesUntil: "2026-11-19T10:00:00Z" } }];
+    await useMcpElicitStore.getState().refresh();
+    await render("s1");
+    const text = host.textContent!;
+    for (const part of ["Ops", "General", "Megan (megan@contoso.example)", t("teamsreplies.title"), t("teamsreplies.anyone"), t("teamsreplies.unread"), fmtDateTime("2026-11-19T10:00:00Z")]) expect(text).toContain(part);
+    for (const part of ["fallback", t("teamspost.text")]) expect(text).not.toContain(part);
+    expect(button(t("teamspost.send"))).toBeUndefined();
+    await click(button(t("teamsreplies.allow")));
+    expect(posts).toEqual([{ id: "e1", action: "accept", choices: {} }]);
   });
 
   it("posts only on the member's own press", async () => {
