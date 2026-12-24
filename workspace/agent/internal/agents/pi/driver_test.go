@@ -1036,6 +1036,142 @@ func TestManagedPiShowsAndAnswersToolApproval(t *testing.T) {
 	}
 }
 
+func TestPiShowsAnAcknowledgedRunningPromptOnce(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prompt = "fixture approval while running"
+	if err := h.Send(agents.TurnInput{Prompt: prompt, ClientMessageID: "running-1"}); err != nil {
+		t.Fatal(err)
+	}
+	inter := waitForPiApproval(t, h)
+	if receipts := agents.DurableQueueItems(m.Name); len(receipts) != 1 || receipts[0].State != agents.EntryUnconfirmed {
+		t.Fatalf("the running turn has no receipt to hide: %+v", receipts)
+	}
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) == 0 || history.Turns[0].Text != prompt || len(history.QueuedItems) != 0 || len(history.Queued) != 0 {
+		t.Fatalf("the running prompt is not shown exactly once: %+v", history)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "next in line", ClientMessageID: "queued-1"}); err != nil {
+		t.Fatal(err)
+	}
+	history, _ = (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].ID != "queued-1" || history.QueuedItems[0].State != agents.EntryQueued {
+		t.Fatalf("the input behind the running turn is not queued once: %+v", history.QueuedItems)
+	}
+	if err := h.Respond(agents.InteractionReply{ID: inter.ID, Decision: agents.DecisionAllow}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	waitForPiTurn(t, h, agents.TurnCompleted)
+}
+
+func TestPiShowsAnAcknowledgedPromptWithoutProofAsUnconfirmed(t *testing.T) {
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "acknowledge then exit", ClientMessageID: "unproven-1"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnUnknown)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].ID != "unproven-1" || history.QueuedItems[0].State != agents.EntryUnconfirmed {
+		t.Fatalf("the unproven input lost its delivery warning: %+v", history.QueuedItems)
+	}
+}
+
+// sendUnrecorded leaves Pi between its acknowledgement and the history write.
+func sendUnrecorded(t *testing.T) (*threadHandle, driver, session.Meta) {
+	t.Helper()
+	d, m := managedPiFixture(t)
+	h, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "acknowledge before recording", ClientMessageID: "early-1"}); err != nil {
+		t.Fatal(err)
+	}
+	timeout := time.After(6 * time.Second)
+	for {
+		select {
+		case event := <-h.Events():
+			if event.TurnState == agents.TurnRunning {
+				return h.(*threadHandle), d, m
+			}
+		case <-timeout:
+			t.Fatal("Pi did not acknowledge the prompt")
+		}
+	}
+}
+
+func TestPiShowsAnAcknowledgedPromptBeforePiRecordsIt(t *testing.T) {
+	h, _, m := sendUnrecorded(t)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 0 || len(history.QueuedItems) != 1 || history.QueuedItems[0].Text != "acknowledge before recording" ||
+		history.QueuedItems[0].State != agents.EntryCommitted || history.QueuedItems[0].Reason != "acknowledged" {
+		t.Fatalf("the unwritten prompt is not shown once without a warning: %+v", history)
+	}
+	if err := os.WriteFile(filepath.Join(m.CWD(), "fixture-record"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(m.CWD(), "fixture-recorded")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the fixture did not record the prompt")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	history, _ = (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 1 || len(history.QueuedItems) != 0 {
+		t.Fatalf("the recorded prompt is not shown once: %+v", history)
+	}
+	// A blank first line stops the history reader but not the receipt proof, which is what
+	// an oversized record or a failed read does too: the text must then stay listed.
+	path := history.Path
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append([]byte("\n"), raw...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	history, _ = (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 0 || len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryCommitted {
+		t.Fatalf("a prompt the shown history lacks disappeared: %+v", history)
+	}
+	if err := os.WriteFile(filepath.Join(m.CWD(), "fixture-settle"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+}
+
+func TestPiWarnsWhenTheChildExitsBeforeTheTurnSettles(t *testing.T) {
+	h, d, m := sendUnrecorded(t)
+	// Holding the lock keeps run() from settling the turn of the exited child.
+	h.mu.Lock()
+	err := h.child.stop()
+	items := h.queueItemsLocked("")
+	h.mu.Unlock()
+	if err != nil || len(items) != 1 || items[0].State != agents.EntryUnconfirmed {
+		t.Fatalf("an exited child hid the delivery warning: %+v, %v", items, err)
+	}
+	waitForPiTurn(t, h, agents.TurnUnknown)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].State != agents.EntryUnconfirmed {
+		t.Fatalf("the settled input lost its warning: %+v", history.QueuedItems)
+	}
+	if _, err := d.RemoveDurableInput(m, "early-1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func waitForPiApproval(t *testing.T, h agents.ThreadHandle) *agents.Interaction {
 	t.Helper()
 	timeout := time.NewTimer(6 * time.Second)
@@ -1086,6 +1222,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 args = sys.argv
@@ -1165,6 +1302,23 @@ for line in sys.stdin:
     elif typ == "prompt":
         if req["message"] == "lose reply":
             sys.exit(0)
+        if req["message"] == "acknowledge then exit":
+            reply["data"] = {"disposition": "started"}
+            emit(reply)
+            sys.exit(0)
+        if req["message"] == "acknowledge before recording":
+            reply["data"] = {"disposition": "started"}
+            emit(reply)
+            while not Path("fixture-record").exists():
+                time.sleep(0.01)
+            with session_path.open("a") as out:
+                print(json.dumps({"type": "session", "id": session_id}), file=out)
+                print(json.dumps({"type": "message", "id": "user-0", "message": {"role": "user", "content": req["message"]}}), file=out)
+            Path("fixture-recorded").touch()
+            while not Path("fixture-settle").exists():
+                time.sleep(0.01)
+            emit({"type": "agent_settled", "aborted": False})
+            continue
         if req["message"] == "refuse before writing":
             reply["success"] = False
             reply["error"] = "fixture preflight refused"

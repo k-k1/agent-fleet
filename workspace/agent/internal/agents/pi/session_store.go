@@ -138,36 +138,42 @@ func (s sessionStore) historyOffset(identity conversation) (int64, error) {
 	return info.Size(), nil
 }
 
-// received uses the first user row appended after dispatch. Pi does not
-// persist the RPC ID, so a changed identity or unreadable suffix is no proof.
 func (s sessionStore) received(prompt string, start agents.UnconfirmedStart) bool {
+	_, ok := s.receivedRow(prompt, start)
+	return ok
+}
+
+// receivedRow uses the first user row appended after dispatch and returns its entry ID. Pi
+// does not persist the RPC ID, so a changed identity or unreadable suffix is no proof.
+func (s sessionStore) receivedRow(prompt string, start agents.UnconfirmedStart) (string, bool) {
 	record, err := s.load()
 	if err != nil || record.Identity.ID != start.SessionID || start.HistoryOffset < 0 {
-		return false
+		return "", false
 	}
 	f, err := s.openNative(record.Identity)
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer f.Close()
 	var header sessionUsageLine
 	if err := json.NewDecoder(f).Decode(&header); err != nil || header.Type != "session" || header.ID != start.SessionID {
-		return false
+		return "", false
 	}
 	if start.HistoryOffset > 0 {
 		var boundary [1]byte
 		if _, err := f.ReadAt(boundary[:], start.HistoryOffset-1); err != nil || boundary[0] != '\n' {
-			return false
+			return "", false
 		}
 	}
 	if _, err := f.Seek(start.HistoryOffset, io.SeekStart); err != nil {
-		return false
+		return "", false
 	}
 	match := errors.New("pi recorded the input")
 	mismatch := errors.New("the next pi user input differs")
 	corrupt := false
 	expansionDigest := ""
 	matchedReceipt := false
+	row := ""
 	err = scanSession(f, func(_ int, entry sessionUsageLine) error {
 		if entry.Type == "custom" && entry.CustomType == "af-skill-input" {
 			var receipt struct{ Original, Expanded string }
@@ -183,13 +189,14 @@ func (s sessionStore) received(prompt string, start agents.UnconfirmedStart) boo
 				matches = expansionDigest == fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 			}
 			if matches {
+				row = entry.ID
 				return match
 			}
 			return mismatch
 		}
 		return nil
 	}, func(int) { corrupt = true })
-	return err == match && !corrupt
+	return row, err == match && !corrupt
 }
 
 func (s sessionStore) readTurns(accounting bool) (agents.TranscriptData, error) {

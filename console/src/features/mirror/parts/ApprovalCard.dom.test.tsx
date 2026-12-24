@@ -7,6 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { ApprovalCard } from "./pendingCards.tsx";
+import { t } from "../../../lib/i18n/index.ts";
 import { isPendingApproval, type PendingApproval } from "../transcript/types.ts";
 
 const APPROVAL: PendingApproval = {
@@ -57,6 +58,12 @@ function buttons(): HTMLButtonElement[] {
 }
 
 describe("ApprovalCard", () => {
+  // A touch device has no Esc and no tooltips: the card itself has to say how to end the turn.
+  it("names the visible Stop button as the way to end the turn", () => {
+    mount(APPROVAL);
+    expect(host!.querySelector(".mt-perm-hint")!.textContent).toContain(`\u201c${t("chat.stop")}\u201d`);
+  });
+
   it("shows the command, not just the summary", () => {
     mount(APPROVAL);
     expect(host!.textContent).toContain("rm -rf build | tee /etc/passwd");

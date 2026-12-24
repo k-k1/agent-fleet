@@ -17,7 +17,7 @@ import { useAttachDraft } from "../../../lib/attachDraft.ts";
 import { useBackClose } from "../../../lib/backClose.ts";
 import { useHandoffProposals, type Proposal as HandoffProposalT } from "../HandoffProposal.tsx";
 import type { ForkAtTarget } from "../ForkAtModal.tsx";
-import { emptyDiscardNotices, queueEntries, visibleDiscards, type DiscardNoticeState } from "../stopQueue.ts";
+import { emptyDiscardNotices, followUpCount, queueEntries, visibleDiscards, type DiscardNoticeState } from "../stopQueue.ts";
 import type { SessionFile } from "../sessionFiles.ts";
 import type { PendingApproval, Question, TaskItem, Turn, TurnChange } from "../transcript/types.ts";
 import { sendEchoKey, updateSendEchoes, useSendEchoes, type SendEcho } from "./sendEcho.ts";
@@ -121,8 +121,7 @@ export function useMirrorState({
   // Queue entries with a remove request in flight, so a double click sends one request.
   const queueOpsRef = useRef<Set<string>>(new Set());
   const queueShown = useMemo(() => queueEntries(queuedItems, queuedPrompts), [queuedItems, queuedPrompts]);
-  const queuedCount = queueShown.filter(({ item }) =>
-    item?.state !== "steering" && item?.state !== "unconfirmed" && item?.state !== "declined").length;
+  const queuedCount = followUpCount(queueShown);
   const discardView = useMemo(() => visibleDiscards(discards, discardNotices), [discards, discardNotices]);
   const [alive, setAlive] = useState(!!sessionMeta?.alive); // live session ⇒ composer usable
   // The working dir was removed (repo/worktree deleted): the transcript survives

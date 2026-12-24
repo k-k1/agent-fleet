@@ -100,11 +100,12 @@ func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
 	t, err := readSessionHistory(m, false)
 	t.DurableQueue = true
 	if h, ok := lifecycle.Get(m.Name); ok {
+		recorded := h.recordedInput(openStore(m), t.Turns)
 		h.mu.Lock()
 		if inter := h.activeApprovalLocked(); inter != nil {
 			t.PendingApproval, t.PendingApprovalID = inter.Approval, inter.ID
 		}
-		t.QueuedItems, t.Discards = h.queueItemsLocked(), h.q.Discards()
+		t.QueuedItems, t.Discards = h.queueItemsLocked(recorded), h.q.Discards()
 		h.mu.Unlock()
 	} else {
 		t.QueuedItems = agents.DurableQueueItems(m.Name)
