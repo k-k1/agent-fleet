@@ -251,15 +251,16 @@ func TestRateLimitRowLeftPausedIsThePersonsAfterOneFailedWrite(t *testing.T) {
 		name string
 		// giveUp runs the sweep that meets the paused row, with one write failing.
 		giveUp func(t *testing.T, f *earlyFixture)
+		kept   bool // the episode is still there after that sweep
 	}{
 		{"every write succeeds", func(t *testing.T, f *earlyFixture) {
 			rateLimitTickSession(f.m, f.now)
-		}},
+		}, false},
 		{"the first ledger write", func(t *testing.T, f *earlyFixture) {
 			repair := brokenLedger(t)
 			rateLimitTickSession(f.m, f.now)
 			repair()
-		}},
+		}, false},
 		{"the ledger write after the answer", func(t *testing.T, f *earlyFixture) {
 			refuse := dropUnpausedRateLimitSchedule
 			var recorded map[string]rateLimitScheduleCleanup
@@ -275,19 +276,22 @@ func TestRateLimitRowLeftPausedIsThePersonsAfterOneFailedWrite(t *testing.T) {
 			if err := rateLimitCleanups.Write(rateLimitCleanupKey, recorded); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, false},
 		{"the removal of the episode", func(t *testing.T, f *earlyFixture) {
 			st := stateOf(t, f.m.Name)
 			rateLimitTickSession(f.m, f.now)
 			if err := RateLimitStates.Write(f.m.Name, st); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newEarlyFixture(t)
 			f.ran, f.pausedAtDelete = true, true
 			tc.giveUp(t, f)
+			if _, has := RateLimitStates.Read(f.m.Name); has != tc.kept {
+				t.Errorf("episode kept %v after the refusal, want %v", has, tc.kept)
+			}
 			f.pausedAtDelete = false // resumed
 			if refuseCancelledResume(f.m.Name, TurnSourceSchedule, rateLimitResumePromptFor("en"), "sch_old") {
 				t.Error("the resumed row's delivery is refused")
