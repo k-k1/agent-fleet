@@ -25,17 +25,18 @@ Once a route is set up, Pi appears in the launch menu.
 
 This sign-in is separate from the one codex uses, so sign in here even if codex is connected.
 
-1. Press "**Connect**" on the "**Pi · ChatGPT**" card and sign in to ChatGPT in the tab that opens.
-2. If the browser shows a success page, select "**Done**" on the card.
-3. If the last page cannot be opened, which is usual when the workspace runs on another computer, copy the full URL from the browser's address bar and select "**Complete with copied URL**".
+1. Press "**Connect**" on the "**Pi · ChatGPT**" card. When you are connected already, the button is "**Re-authenticate**".
+2. Open the sign-in link that appears on the card, and sign in to ChatGPT.
+3. If the browser shows a success page, select "**Done**" on the card.
+4. If the last page cannot be opened, which is usual when the workspace runs on another computer, copy the full URL from the browser's address bar and select "**Complete with copied URL**".
 
 If the browser does not allow reading the clipboard, paste the URL into "**Final redirect URL**" and select "**Done**".
 
 ## Start a session
 
-Select Pi in the launch dialog, then the route and the model. Pi has no default route: a launch without one is refused.
+Select Pi in the launch dialog, then the route and the model. To have a route selected for you, set "**Default route**" for Pi in **⚙Settings → Agents**. Without it, choose the route at each launch.
 
-The session keeps the route and the key or account it was started with. It never moves to another route by itself.
+The session keeps the route and the API key or ChatGPT sign-in it was started with. It never moves to another route by itself.
 
 ## Approve tool calls
 
@@ -53,7 +54,7 @@ Pi waits on a card in the conversation before each tool call, including reading 
 - Images and other attachments, plan mode, scheduled runs, the chat bridge and handoff to another session are not supported. [The capability table](../../ref/agents.md#capabilities) compares the agents.
 - Type `/skill:` to choose a skill ([Call a skill or a command](../sessions/skills.md)).
 - Your [agent instructions](instructions.md) apply from the next start of the session.
-- When a ChatGPT usage limit stops a turn, the session does not resume by itself.
+- When a ChatGPT usage limit stops a turn, the turn does not resume by itself.
 
 ## Troubleshooting
 
@@ -65,7 +66,10 @@ Pi waits on a card in the conversation before each tool call, including reading 
 
 ### A stopped session does not start again
 
-A session starts again only with the key or account it was started with. After you replaced or removed the key, or signed in again or with another account on the "**Pi · ChatGPT**" card, start a new session. For an API key, you can also save the original key again.
+A session is tied to the API key or the ChatGPT sign-in it was started with.
+
+- **API key**: after you replaced or removed the key, save the original one again, or start a new session.
+- **ChatGPT**: every new sign-in on the "**Pi · ChatGPT**" card is a new connection, even with the same account. Start a new session.
 
 ## Related
 
