@@ -57,8 +57,8 @@ func notifyPolledTurnEnd(m session.Meta, state string) {
 	}
 	if t := liveStateTraits(m.Kind); t.TurnFailure != nil {
 		if mark, ok := status.TurnMarkOf(sid); ok {
-			if failure := t.TurnFailure(m, mark); failure != "" {
-				status.RecordTurnEndSeen(sid, st.Rev, failure, exact)
+			if failure, limit := t.TurnFailure(m, mark); failure != "" {
+				status.RecordTurnEndSeen(sid, st.Rev, status.TurnEndSeen{Failure: failure, Limit: limit, Exact: exact})
 				agents.MarkObservedTurnFailed(sid, st.Rev)
 				return
 			}
@@ -221,13 +221,13 @@ func recordPolledTurnEnd(m session.Meta, state string) {
 	if !ended || (seen.At != "" && !exact) || turnEndHeld(m) {
 		return
 	}
-	failure := ""
+	end := status.TurnEndSeen{Exact: exact}
 	if traits.TurnFailure != nil {
 		if mark, ok := status.TurnMarkOf(sid); ok {
-			failure = traits.TurnFailure(m, mark)
+			end.Failure, end.Limit = traits.TurnFailure(m, mark)
 		}
 	}
-	status.RecordTurnEndSeen(sid, st.Rev, failure, exact)
+	status.RecordTurnEndSeen(sid, st.Rev, end)
 }
 
 // polledRead is the instant before a PolledTurnEnd kind's source is read for the list, the turn end

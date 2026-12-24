@@ -953,6 +953,7 @@ func limitOverIdle(m session.Meta, now time.Time) (state, resumeAt string, ok bo
 		return "", "", false
 	}
 	if state, resumeAt, ok = rateLimitWaiting(m, now); ok {
+		forgetRefusedRun(m.Name)
 		return state, resumeAt, true
 	}
 	// A queue run that stopped on a quota refusal must read limited before the sweep opened an
@@ -967,13 +968,87 @@ func limitOverIdle(m session.Meta, now time.Time) (state, resumeAt string, ok bo
 	}
 	kind, atLimit := tr.AtLimit(m)
 	if !atLimit {
-		return "", "", false
+		return refusedRunWaits(m, status.LatestTurnEndExact(session.UUID(m.Dir, m.Name)), now)
 	}
+	forgetRefusedRun(m.Name)
 	// The kind decides the state as rateLimitWaiting does: a spend limit is no wait.
 	if kind == agents.LimitSpend {
 		return agents.StateSpendLimit, "", true
 	}
 	return agents.StateLimited, "", true
+}
+
+// refusedRunGrace is how long a refused queue run must read as having nothing to wait for, without
+// one read that says otherwise, before it is told as over. The queue closes a run on a single such
+// row, so one failed read (the pane, the conversation, the episode) must never be enough, and the
+// sweep needs a few rounds to open an episode and to book its resume. A variable for tests.
+var refusedRunGrace = 5 * rateLimitWatchInterval
+
+// refusedRuns holds, per session name, since when the refused run reads so. In memory: an Agent
+// restart starts the count again, which only delays the close.
+var refusedRuns = struct {
+	sync.Mutex
+	m map[string]refusedRun
+}{m: map[string]refusedRun{}}
+
+type refusedRun struct {
+	end   string // the refused turn's end (TurnEndRead.At): another refusal is a count of its own
+	since time.Time
+}
+
+func forgetRefusedRun(name string) {
+	refusedRuns.Lock()
+	delete(refusedRuns.m, name)
+	refusedRuns.Unlock()
+}
+
+// refusedRunOver reports that nothing will wake the queue run whose turn, ended at end, a usage limit
+// refused: refusedRunWaits has said so for refusedRunGrace. The queue then closes the run as failed
+// (Session.LastTurnEndReason).
+func refusedRunOver(m session.Meta, end string, now time.Time) bool {
+	refusedRuns.Lock()
+	r, ok := refusedRuns.m[m.Name]
+	refusedRuns.Unlock()
+	return ok && r.end == end && now.Sub(r.since) >= refusedRunGrace && refusalIsNewest(m)
+}
+
+// refusedRunWaits is the limit state of a queue run whose newest turn, ended with end, is recorded as
+// refused by a usage limit while nothing else names the limit: the pane of a live session does not
+// show it (a failed capture, a repaint, a dialog), or a stopped one has no episode that still waits.
+// Read idle, the run would be closed. It waits while its resume is booked, and for refusedRunGrace
+// without one; held on longer, it would keep its slot, and every other run of the kind, until it is
+// overdue. The conversation decides, as for a stopped session, and not an episode whose resume did
+// not land or was paused by a person past its reset (currentRateLimitEpisode).
+func refusedRunWaits(m session.Meta, end status.TurnEndRead, now time.Time) (state, resumeAt string, ok bool) {
+	if !queueTurnFailureCounts(m) || end.Reason != status.TurnEndReasonFailed || !end.Limit || !refusalIsNewest(m) {
+		return "", "", false
+	}
+	if st, state := currentRateLimitEpisode(m, now, false); state != "" && st.ScheduleID != "" {
+		forgetRefusedRun(m.Name)
+		return state, futureInstant(st.ResumeAt, now), true
+	}
+	refusedRuns.Lock()
+	defer refusedRuns.Unlock()
+	r, counting := refusedRuns.m[m.Name]
+	if !counting || r.end != end.At {
+		r = refusedRun{end: end.At, since: now}
+		refusedRuns.m[m.Name] = r
+	}
+	if now.Sub(r.since) >= refusedRunGrace {
+		return "", "", false
+	}
+	return agents.StateLimited, "", true
+}
+
+// refusalIsNewest reports that the session's own record still ends in the refusal: nothing ran
+// after it.
+func refusalIsNewest(m session.Meta) bool {
+	tr, _ := usageLimitTraits(m)
+	if tr.StoppedAtLimit == nil {
+		return false
+	}
+	_, refused := tr.StoppedAtLimit(m)
+	return refused
 }
 
 // currentRateLimitEpisode is the session's open episode and the limit state it is in now, ""

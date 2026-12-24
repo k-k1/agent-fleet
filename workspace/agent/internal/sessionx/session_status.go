@@ -431,7 +431,9 @@ func RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, endedA
 			verdict = chatx.TurnVerdictFor(m.Name, reason != "", key)
 		}
 		ev := notice.New(kind, m.Name, m.Kind, session.Display(m))
-		if reason == chatx.ReportReasonTurnFailed && endedAt != "" && queueTurnFailureCounts(m) {
+		// A turn a usage limit refused does not end its run: the queue waits for the limit, and tells
+		// a turn-failed of its own if it closes the run after all (refusedRunWaits).
+		if reason == chatx.ReportReasonTurnFailed && endedAt != "" && queueTurnFailureCounts(m) && !status.TurnEndAtLimit(sid, endedAt) {
 			// The same turn can reach the Control Plane through the queue close
 			// and the outbox. The id agrees with memoCloseFailed in both orders.
 			ev.Kind = "turn-failed"

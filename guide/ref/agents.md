@@ -130,6 +130,7 @@ kiro reports pending tool approvals as **Question**. lcpp displays tool approval
 
 - When a usage limit stops a turn, claude, Managed codex, Terminal (CLI) agy, and muse display **Waiting for limit reset** with the time and resume automatically when the limit resets.
 - agy schedules a resume only if automatic resume is enabled and the banner provides a reset time. A subsequent successful turn cancels that resume.
+- An agy turn refused by its quota is reported as failed, with the refusal and its reset countdown as the reason, when the installed agy version records the refusal in its conversation. An auto-run waits for the reset. It closes as failed if, for five minutes, no resume is booked and the terminal does not show the limit.
 - claude and codex move the resume earlier if the limit resets before the scheduled time. Completing a turn manually cancels the reservation. Stopping the session leaves the reservation in place.
 - A Claude Code turn that ends normally at a usage limit also shows **Waiting for limit reset**. Agent Fleet schedules a resume if automatic resume is enabled and the account reset time is known.
 - When work from a completed turn continues in the background, claude, Managed codex, agy, and muse show **Ready · running in background**.

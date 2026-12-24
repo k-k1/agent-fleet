@@ -220,11 +220,22 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	if !alive && rateLimitWatched(m) {
 		now := time.Now()
 		episode, limit := currentRateLimitEpisode(m, now, false)
+		if limit == "" {
+			limit, _, _ = refusedRunWaits(m, turnEnd, now)
+		} else {
+			forgetRefusedRun(m.Name)
+		}
 		s.StoppedLimit = limit
 		// A candidate resume time without a scheduler booking is no promise to restart.
 		if limit == agents.StateLimited && episode.ScheduleID != "" {
 			s.RateLimitResumeAt = futureInstant(episode.ResumeAt, now)
 		}
+	}
+	if turnEnd.Limit && !refusedRunOver(m, turnEnd.At, time.Now()) {
+		// The queue closes a run on one row with this reason (control-plane memoCloseFailed), a
+		// stopped one even while it names its limit. A run refused by a usage limit is over only once
+		// nothing will wake it. Asked after the limit states above: each of them restarts the count.
+		s.LastTurnEndReason = ""
 	}
 	fillWakers(&s, m)
 	s.PendingPeers = pendingPeers
