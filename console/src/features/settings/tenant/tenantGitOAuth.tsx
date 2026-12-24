@@ -61,6 +61,9 @@ export interface GitOAuthApp {
 
 type GitHubSource = "builtin_oauth" | "builtin_app" | "custom" | "none";
 
+// How long one read for a notice may take before it is given up and tried again.
+const READ_LIMIT_MS = 15_000;
+
 const RENEW_ANCHOR = { en: "renew-the-client-secret", ja: "クライアントシークレットを更新する" }; // i18n-exempt (a heading id)
 
 const PROVIDER_LABEL: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira", teams: "Microsoft Teams" };
@@ -179,17 +182,18 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
   // screen was read or saved is dropped.
   const seq = useRef({ last: 0, shown: 0 });
 
-  /** Reads the list; false when it could not be read or its answer was too old to show. */
-  const load = useCallback(async (): Promise<boolean> => {
+  /** Reads and shows the list; null when it could not be read or its answer was too old to show. */
+  const load = useCallback(async (opts?: RequestInit): Promise<GitOAuthApp[] | null> => {
     const n = ++seq.current.last;
     try {
-      const d = await getTenantGitOAuth(slug);
-      if (!isOk(d) || n < seq.current.shown || slugRef.current !== slug) return false;
+      const d = await getTenantGitOAuth(slug, opts);
+      if (!isOk(d) || n < seq.current.shown || slugRef.current !== slug) return null;
       seq.current.shown = n;
-      setLoaded({ slug, apps: d.providers || [] });
-      return true;
+      const read = d.providers || [];
+      setLoaded({ slug, apps: read });
+      return read;
     } catch {
-      return false; // transient; keep the previous values
+      return null; // transient; keep the previous values
     }
   }, [slug]);
   useEffect(() => {
@@ -198,7 +202,8 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
 
   // A notice about one app opens this section on its card. The list is read again first: cards
   // already on screen may be older than what the notice is about. Until it can be read the request
-  // stands, and the read is tried again.
+  // stands, and the read is tried again. A list from a control plane that does not know about the
+  // expiry (the deployment is being updated) has nothing of what the notice is about either.
   const target = useSettingsUI((s) => s.tenantAppTarget);
   const clearTarget = useSettingsUI((s) => s.clearTenantAppTarget);
   const [readFor, setReadFor] = useState<typeof target>(null);
@@ -206,16 +211,21 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
     if (target?.slug !== slug) return;
     let over = false;
     let timer: number | undefined;
+    let ctl: AbortController | undefined;
     const attempt = async (wait: number) => {
-      const ok = await load();
+      ctl = new AbortController();
+      const limit = window.setTimeout(() => ctl?.abort(), READ_LIMIT_MS);
+      const read = await load({ signal: ctl.signal });
+      window.clearTimeout(limit);
       if (over) return;
-      if (ok) setReadFor(target);
+      if (read?.some((a) => a.provider === target.provider && a.secret_can_expire)) setReadFor(target);
       else timer = window.setTimeout(() => attempt(Math.min(wait * 2, 60_000)), wait);
     };
     attempt(2_000);
     return () => {
       over = true;
       window.clearTimeout(timer);
+      ctl?.abort();
     };
   }, [target, slug, load]);
   const ready = apps !== null;
@@ -275,6 +285,7 @@ function GitOAuthCard({
   // the secret it was begun for, because a reload can put another one's under an unfinished edit.
   const [storedExpires, setStoredExpires] = useState<{ day: string; rev?: string } | null>(null);
   const [newExpires, setNewExpires] = useState("");
+  const expiresRef = useRef<HTMLInputElement>(null);
   const resetSecret = () => {
     setSecret("");
     setStoredExpires(null);
@@ -312,6 +323,11 @@ function GitOAuthCard({
   const names = FIELD_NAMES[app.provider as keyof typeof FIELD_NAMES] ?? FIELD_NAMES.jira;
 
   const save = async () => {
+    // A date with a part missing reads as empty, which would clear the stored one.
+    if (expiresRef.current?.validity.badInput) {
+      toast(tr("err.bad_secret_expires_on"), { kind: "warn" });
+      return;
+    }
     setBusy(true);
     try {
       // The day this save sets, null for none.
@@ -335,7 +351,7 @@ function GitOAuthCard({
       // While the deployment is being updated, a save can reach a control plane that does not know the
       // field: it stores the rest and answers without it.
       const set = day !== null && (day !== "" || !newSecret);
-      if (set && isOk(res) && (!res.secret_can_expire || (res.secret_expires_on || "") !== day)) {
+      if (set && (!isOk(res) || !res.secret_can_expire || (res.secret_expires_on || "") !== day)) {
         toast(tr("tenant.git_oauth_secret_expires_not_saved"), { kind: "warn" });
         onChanged();
         return;
@@ -396,6 +412,7 @@ function GitOAuthCard({
           <div className="admin-fld wide">
             <FieldLabel htmlFor={`oauth-secret-expires-${app.provider}`} plain className="af-cap" info={tr("tenant.git_oauth_secret_expires_unit")}>{tr("tenant.git_oauth_secret_expires")}</FieldLabel>
             <input
+              ref={expiresRef}
               id={`oauth-secret-expires-${app.provider}`}
               type="date"
               lang={locale}

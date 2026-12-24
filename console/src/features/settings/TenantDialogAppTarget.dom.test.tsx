@@ -42,7 +42,7 @@ function PersonalSettings() {
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 let state: string | undefined;
-let failing = false;
+let failing: "" | "cannot be read" | "comes from an older control plane" | "does not answer" = "";
 const scrolled: string[] = [];
 
 const flush = async () => {
@@ -63,17 +63,21 @@ const mount = async () => {
 beforeEach(() => {
   localStorage.clear();
   state = undefined;
-  failing = false;
+  failing = "";
   scrolled.length = 0;
   Element.prototype.scrollIntoView = function (this: Element) {
     const id = this.querySelector<HTMLInputElement>('input[type="text"]')?.value ?? "";
     scrolled.push(id + (this.querySelector(".admin-hint--warn a") ? " marked" : ""));
   };
   api.mockReset();
-  api.mockImplementation((path: string) => {
+  api.mockImplementation((path: string, opts?: RequestInit) => {
     if (path === "api/admin/tenants") return Promise.resolve({ tenants: [tenant("acme"), tenant("beta")], super_admin: false });
     const m = /^api\/admin\/tenants\/([^/]+)\/git-oauth$/.exec(path);
-    if (m && failing) return Promise.resolve({ error: { code: "unavailable", status: 503 } });
+    if (m && failing === "cannot be read") return Promise.resolve({ error: { code: "unavailable", status: 503 } });
+    if (m && failing === "comes from an older control plane")
+      return Promise.resolve({ providers: [{ ...card(m[1]), secret_can_expire: undefined, secret_expires_on: undefined }] });
+    if (m && failing === "does not answer")
+      return new Promise((_, no) => opts?.signal?.addEventListener("abort", () => no(new Error("aborted"))));
     if (m) return Promise.resolve({ providers: [card(m[1], state)] });
     return Promise.resolve({});
   });
@@ -112,19 +116,23 @@ describe("TenantDialog opened from a client secret notice", () => {
     expect(scrolled).toEqual(["app-of-acme marked"]);
   });
 
-  it("waits for a list that can be read, and tries again", async () => {
+  it.each([
+    ["cannot be read", 2_000],
+    ["comes from an older control plane", 2_000],
+    ["does not answer", 17_000],
+  ] as const)("tries again when the list %s", async (how, wait) => {
     await mount();
     await open("acme");
     state = "refused";
     scrolled.length = 0;
     vi.useFakeTimers();
     try {
-      failing = true;
+      failing = how;
       await open("acme");
       expect(scrolled).toEqual([]);
       expect(useSettingsUI.getState().tenantAppTarget).not.toBeNull();
-      failing = false;
-      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      failing = "";
+      await act(async () => { await vi.advanceTimersByTimeAsync(wait); });
       await flush();
       expect(scrolled).toEqual(["app-of-acme marked"]);
     } finally {

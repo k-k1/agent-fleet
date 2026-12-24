@@ -3,9 +3,9 @@
 --
 -- secret_rev names the stored secret. secret_expires_on is the day an administrator entered for it
 -- (YYYY-MM-DD), empty when not known. secret_refused_at is when the provider first refused that
--- secret as expired, whatever the day entered says. secret_sum is a digest of the secret_enc the
+-- secret as expired, whatever the day entered says. secret_sum names the secret_enc and the app the
 -- three belong to. A Control Plane from before this migration replaces secret_enc and leaves them
--- alone, so they count only while the digest matches.
+-- alone, so they count only while it matches.
 --
 -- tenant_oauth_secret_notice is who was told what about which secret. The notice itself lives in
 -- notification, which a retention sweep empties, so this row is what keeps an administrator from

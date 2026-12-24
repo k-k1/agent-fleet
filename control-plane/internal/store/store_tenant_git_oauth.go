@@ -83,12 +83,17 @@ var (
 	ErrOAuthSecretChanged = errors.New("the expiry date is not for the stored client secret")
 )
 
-// secretSum names a sealed secret. Every save seals anew, so another secret has another sum. It
-// stays in the store: without a master key the secret is stored as it is, and this is its digest.
-func secretSum(enc string) string {
-	if enc == "" {
+// secretSum names the row's secret and the app it is for. Every save seals anew, so another secret
+// has another sum. The app counts too, because without a master key the secret is stored as it is and
+// the same value can be given to another app. It stays in the store, being a digest of the secret then.
+func (g *TenantGitOAuth) secretSum() string {
+	if g.SecretEnc == "" {
 		return ""
 	}
+	return encSum(g.SecretEnc) + ":" + g.ClientID + ":" + g.DirectoryID
+}
+
+func encSum(enc string) string {
 	h := sha256.Sum256([]byte(enc))
 	return hex.EncodeToString(h[:16])
 }
@@ -124,7 +129,7 @@ func scanTenantGitOAuth(sc scanner) (TenantGitOAuth, error) {
 // bindSecret drops what is stored about another secret than the row's: sum is the secret_sum it
 // belongs to, and an older Control Plane replaces the secret alone.
 func (g *TenantGitOAuth) bindSecret(sum string) {
-	if g.SecretEnc == "" || secretSum(g.SecretEnc) != sum {
+	if g.SecretEnc == "" || g.secretSum() != sum {
 		g.SecretRev, g.SecretExpiresOn, g.SecretRefusedAt = unboundRev(g.ID, g.SecretEnc), "", ""
 	}
 }
@@ -210,7 +215,7 @@ func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *Ke
 	switch {
 	case g.SecretEnc == "":
 		g.SecretRev, g.SecretRefusedAt = "", ""
-	case existed && old.SecretEnc == g.SecretEnc:
+	case existed && old.secretSum() == g.secretSum():
 		g.SecretRev, g.SecretRefusedAt = old.SecretRev, old.SecretRefusedAt
 	default:
 		g.SecretRev, g.SecretRefusedAt = NewID(), ""
@@ -233,7 +238,7 @@ func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *Ke
 		   updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
 		g.ID, g.TenantID, g.Provider, g.ClientID, g.SecretEnc, g.KeyRef,
 		g.Source, g.AppType, g.AppTypeBy, g.InstallURL, g.ScopeGroups, g.DirectoryID,
-		g.SecretRev, secretSum(g.SecretEnc), g.SecretExpiresOn, g.SecretRefusedAt, g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
+		g.SecretRev, g.secretSum(), g.SecretExpiresOn, g.SecretRefusedAt, g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
 	if err != nil {
 		return g, err
 	}

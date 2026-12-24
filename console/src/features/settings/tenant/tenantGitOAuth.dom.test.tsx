@@ -586,6 +586,24 @@ describe("client secret expiry", () => {
     expect(card.textContent).toContain(saved);
   });
 
+  it("does not take a half-typed date for a cleared one", async () => {
+    api.mockResolvedValue(teams({ secret_expires_on: "2027-01-10" }));
+    apiJSON.mockResolvedValue(teams({}).providers[0]);
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    const date = dateIn(card)!;
+    // What a browser reports while a part of the date is missing.
+    let bad = true;
+    Object.defineProperty(date, "validity", { get: () => ({ badInput: bad }) });
+    await typeInto(date, "");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(t("err.bad_secret_expires_on"), { kind: "warn" });
+    bad = false;
+    await act(async () => buttonIn(card, "保存").click());
+    expect(sent()).toMatchObject({ secret_expires_on: "" });
+  });
+
   it("drops a list read before the save that arrives after it", async () => {
     const before = teams({ secret_expires_on: "2027-01-10" });
     const after = teams({ secret_expires_on: "2029-01-01", secret_rev: "rev-2" });

@@ -138,17 +138,19 @@ func (s *SQL) GetSealedValue(ctx context.Context, table, id string) (SealedValue
 }
 
 // resealedSum keeps what is known of a tenant app's secret with it when only its sealing changes:
-// secret_sum names the sealed text (secretSum), which is new although the secret is not. A row whose
-// secret has no rev yet is given the one it was read with, so that a refusal under way still finds it.
+// secret_sum names the sealed text (TenantGitOAuth.secretSum), which is new although the secret is
+// not. A row whose secret has no rev yet is given the one it was read with, so that a refusal under
+// way still finds it.
 func resealedSum(c SealedColumn, id, old, sealed string) (set string, args []any) {
 	if c.Table != "tenant_git_oauth" {
 		return "", nil
 	}
-	sum := secretSum(old)
-	return `, secret_rev=CASE WHEN secret_sum=? THEN secret_rev ELSE ? END,
-		secret_expires_on=CASE WHEN secret_sum=? THEN secret_expires_on ELSE '' END,
-		secret_refused_at=CASE WHEN secret_sum=? THEN secret_refused_at ELSE '' END, secret_sum=?`,
-		[]any{sum, unboundRev(id, old), sum, sum, secretSum(sealed)}
+	const app = ` || ':' || client_id || ':' || directory_id`
+	sum := encSum(old)
+	return `, secret_rev=CASE WHEN secret_sum=?` + app + ` THEN secret_rev ELSE ? END,
+		secret_expires_on=CASE WHEN secret_sum=?` + app + ` THEN secret_expires_on ELSE '' END,
+		secret_refused_at=CASE WHEN secret_sum=?` + app + ` THEN secret_refused_at ELSE '' END, secret_sum=?` + app,
+		[]any{sum, unboundRev(id, old), sum, sum, encSum(sealed)}
 }
 
 // SwapSealedValue replaces one row's sealed value with sealed, only while the row still holds

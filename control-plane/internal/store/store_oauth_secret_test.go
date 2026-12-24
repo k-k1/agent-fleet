@@ -387,15 +387,51 @@ func TestOAuthSecretRevSaysNothingAboutTheSecret(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newOAuthSecretFix(t, st, 1)
 			f.saveOld("plain")
-			digest := secretSum("plain")
+			digest := encSum("plain")
 			if rev := f.secret().Rev; rev == "" || rev == digest || rev == unboundRev("another-row", "plain") {
 				t.Fatalf("rev of an older row = %q", rev)
 			}
 			first := f.save(f.app("plain-2", ""), nil).SecretRev
 			f.save(f.app("plain-3", ""), nil)
-			if again := f.save(f.app("plain-2", ""), nil).SecretRev; first == secretSum("plain-2") || first == again {
+			if again := f.save(f.app("plain-2", ""), nil).SecretRev; first == encSum("plain-2") || first == again {
 				t.Fatalf("revs of the same secret: %q %q", first, again)
 			}
+		})
+	}
+}
+
+// Without a master key the same value stored for another app is the same secret_enc. What was known
+// under the first app does not count for it, whichever Control Plane wrote it.
+func TestOAuthSecretStateStaysWithItsApp(t *testing.T) {
+	for name, st := range inboxStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newOAuthSecretFix(t, st, 1)
+			ctx := context.Background()
+			refuse := func(rev string) {
+				t.Helper()
+				if err := st.MarkTenantOAuthSecretRefused(ctx, f.tenant, "teams", rev, NowTS()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clean := func(what, oldRev string) {
+				t.Helper()
+				refuse(oldRev) // an answer to the old app that comes late
+				if s := f.secret(); s.Rev == oldRev || s.RefusedAt != "" {
+					t.Fatalf("%s has the old one's state: %+v", what, s)
+				}
+			}
+			first := f.save(f.app("plain", "2027-06-01"), nil)
+			refuse(first.SecretRev)
+			client := f.app("plain", "")
+			client.ClientID = "another"
+			second := f.save(client, nil)
+			clean("another client id", first.SecretRev)
+			directory := client
+			directory.DirectoryID = "another"
+			third := f.save(directory, nil)
+			clean("another directory", second.SecretRev)
+			f.saveOld("plain") // client c again
+			clean("an app written by an older Control Plane", third.SecretRev)
 		})
 	}
 }
