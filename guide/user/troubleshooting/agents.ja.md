@@ -83,7 +83,9 @@ Claude で特定のリリース（`claude-opus-4-8` のような完全な ID）�
 
 ターミナル（CLI）の Copilot セッションがサインインできていない、またはモデル一覧を読み込めていません。端末には `Please use /login to sign in to use Copilot`、`Authentication token found but could not be validated.`、`Failed to load models` のいずれかが表示されます。この状態の Copilot にプロンプトを打ってもターンは始まらないため、Agent Fleet は送信を拒否します。
 
-GitHub 接続（[GitHub Copilot を接続する](../agents/copilot.ja.md)）と、アカウントの Copilot プランを確認してから、セッションを停止して再開してください。接続を直しても、起動中のセッションは回復しません。端末で `/login` を実行する方法もあります。`Failed to load models` の場合は、直前のプロンプトが端末の入力欄に残ることがあります。
+`Failed to load models` の場合は、直前のプロンプトが端末の入力欄に残ることがあります。セッションを停止すると失われることがあるので、先にコピーして控えてください。
+
+GitHub 接続（[GitHub Copilot を接続する](../agents/copilot.ja.md)）と、アカウントの Copilot プランを確認してから、セッションを停止して再開してください。接続を直しても、起動中のセッションは回復しません。端末の画面が `/login` を勧めても、実行しないでください（[理由](../agents/copilot.ja.md#login-は使わない)）。
 
 ## 送信すると「CLI がまだ起動中」や「文面が端末の入力欄に残っている可能性」と出る
 

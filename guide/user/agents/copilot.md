@@ -22,6 +22,12 @@ The GitHub account needs a **Copilot subscription** (the Free plan included). Wi
 
 After connecting, GitHub Copilot is available when you start a session. Disconnecting GitHub also disconnects Copilot.
 
+## Do not use `/login`
+
+Do not run `/login` or `copilot login` in a Workspace. A Workspace has no system keychain, so the CLI asks to save the token in a plain-text file under `~/.copilot/`. If it asks, decline.
+
+The CLI's own screen may still suggest it, for example `Please use /login to sign in to use Copilot` or `Use /login to re-authenticate.`. Instead, check the GitHub connection and the account's Copilot plan, then stop and resume the session.
+
 ## Behavior
 
 The items under "**Behavior**" on the **GitHub Copilot** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior). These settings apply to new sessions.

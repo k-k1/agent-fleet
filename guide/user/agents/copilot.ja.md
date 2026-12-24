@@ -23,6 +23,12 @@ GitHub アカウントには、Free プランを含む **Copilot のサブスク
 
 接続すると、新規セッションの種類に GitHub Copilot が表示されます。GitHub を切断すると、Copilot も切断されます。
 
+## `/login` は使わない
+
+ワークスペースでは `/login` や `copilot login` を実行しないでください。ワークスペースにはシステムのキーチェーンがないため、CLI はトークンを `~/.copilot/` 配下の平文ファイルに保存してよいか尋ねます。尋ねられても、保存しないでください。
+
+CLI の画面には、`Please use /login to sign in to use Copilot` や `Use /login to re-authenticate.` のように `/login` を勧める表示が出ることがあります。その場合は、GitHub 接続とアカウントの Copilot プランを確認してから、セッションを停止して再開してください。
+
 ## 動作設定
 
 **⚙設定** →「**エージェント**」の **GitHub Copilot** カードの「**動作設定**」の項目は、[ほかのエージェントと共通](choose.ja.md#動作設定を選ぶ)です。設定は、変更後に起動したセッションから適用されます。

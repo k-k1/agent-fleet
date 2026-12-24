@@ -105,3 +105,25 @@ func TestSignInIgnoresLookalikes(t *testing.T) {
 		}
 	}
 }
+
+// copilot's screen suggests /login; the refusal must not, since /login offers to save the token in
+// plain text. Both halves of the message have to carry the remedy instead.
+func TestSubmitRefusalDoesNotAdviseLogin(t *testing.T) {
+	_, msg := agentImpl{}.SubmitRefusal()
+	if strings.Contains(msg, "/login") {
+		t.Errorf("refusal advises /login: %q", msg)
+	}
+	for _, want := range []string{
+		"GitHub 接続", "Copilot のプラン", "停止して再開",
+		"GitHub connection", "Copilot plan", "stop and resume",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal lacks %q: %q", want, msg)
+		}
+	}
+	for _, p := range [][2]string{{"コピー", "停止して再開"}, {"copy", "stop and resume"}} {
+		if c := strings.Index(msg, p[0]); c < 0 || c > strings.Index(msg, p[1]) {
+			t.Errorf("refusal does not say to %q before %q: %q", p[0], p[1], msg)
+		}
+	}
+}

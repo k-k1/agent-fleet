@@ -34,16 +34,16 @@ describe("errText for Go-built error codes", () => {
 });
 
 describe("errText for a prompt left in the box", () => {
-  it("adds the model-load reason when the Agent's message carries it", () => {
+  it("uses the model-load line when the Agent's message carries that reason", () => {
     const plain = client.errText({ code: "prompt_left_in_box", message: "the CLI did not take the prompt" });
     const failed = client.errText({
       code: "prompt_left_in_box",
       message: "the CLI did not take the prompt / Copilot also cannot load its models, so check its sign-in",
     });
     expect(plain).toBe(client.errText({ code: "prompt_left_in_box" }));
-    expect(failed.startsWith(plain)).toBe(true);
+    // Alone: after the plain line, "clear it there" would be read before "copy".
+    expect(failed).toBe(client.errText({ code: "prompt_left_in_box_model_failed" }));
     expect(failed).not.toBe(plain);
-    expect(failed).toContain(client.errText({ code: "prompt_left_in_box_model_failed" }));
   });
 
   it("does not add it under another code", () => {
