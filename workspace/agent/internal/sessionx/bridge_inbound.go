@@ -177,8 +177,8 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 	// this look still stops the next send. The lock is held until then, so no stop runs between.
 	lift := noLift
 	plan := ""
-	take, release := promptMarks(name) // from the text going out until the working mark is written
-	defer release()
+	marks := &promptMarks{name: name, prompt: prompt} // from the text going out until the working mark is written
+	defer marks.release()
 	guard := func() error {
 		// The plan pending as the looks start, and again after them when there was none: a
 		// /messages poll can sweep the plan they pass before a read after them (dialogBeforeEnter).
@@ -220,7 +220,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 		if arm != nil {
 			arm()
 		}
-		take()
+		marks.take()
 		return nil
 	}
 	teamsx.CloseRun(name)
@@ -255,7 +255,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 			cancelStopArmOnNewPrompt(name)
 		}
 	}
-	noteSubmitted(name)
+	marks.submitted()
 	return nil
 }
 

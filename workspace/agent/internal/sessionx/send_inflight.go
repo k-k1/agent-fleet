@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -34,18 +35,58 @@ func sendStateOf(name string) *sendState {
 	return c
 }
 
-// beginSend counts a send whose keys are about to go in, for emptyEnter, until done is called.
-func beginSend(name string) (done func()) {
+// keySend is one send whose keys are about to go in.
+type keySend struct {
+	name  string
+	state *sendState
+	begun uint64 // state.begun at this send's start
+	// beside says another send was under way at the start.
+	beside bool
+	done   func()
+}
+
+// beginSend counts a send until its done is called.
+func beginSend(name string) *keySend {
 	sendsMu.Lock()
 	defer sendsMu.Unlock()
 	c := sendStateOf(name)
+	s := &keySend{name: name, state: c, beside: c.inFlight > 0}
 	c.inFlight++
 	c.begun++
-	return sync.OnceFunc(func() {
+	s.begun = c.begun
+	s.done = sync.OnceFunc(func() {
 		sendsMu.Lock()
 		defer sendsMu.Unlock()
 		c.inFlight--
 	})
+	return s
+}
+
+// aloneLocked reports that no other send ran beside s or began since: the box holds nothing of
+// another's. The caller holds sendsMu.
+func (s *keySend) aloneLocked() bool { return !s.beside && s.state.begun == s.begun }
+
+func (s *keySend) alone() bool {
+	sendsMu.Lock()
+	defer sendsMu.Unlock()
+	return s.aloneLocked()
+}
+
+// boxTrusted is alone, with nothing left in the box by an earlier send.
+func (s *keySend) boxTrusted() bool {
+	sendsMu.Lock()
+	defer sendsMu.Unlock()
+	return s.aloneLocked() && !s.state.unsent
+}
+
+// submitted records that this send's Enter and turn start took what was in the box. Called before
+// done. Beside another send it clears nothing: that one's text may have gone in after the Enter.
+func (s *keySend) submitted() {
+	sendsMu.Lock()
+	defer sendsMu.Unlock()
+	if s.aloneLocked() {
+		s.state.unsent = false
+	}
 }
 
 // beginSubmit marks a send that can start a turn until done is called. A queue run's answer is
@@ -64,24 +105,44 @@ func beginSubmit(name string) (done func()) {
 	})
 }
 
-// promptMarks are the marks of a send that types a prompt and presses Enter. take is for the last
-// look before the text goes in; release lifts them, and may run when nothing was taken.
-func promptMarks(name string) (take, release func()) {
-	var send, submit func()
-	take = func() {
-		if send == nil {
-			send, submit = beginSend(name), beginSubmit(name)
-			noteUnsent(name)
-		}
+// promptMarks are the marks of a send that types a prompt and presses Enter.
+type promptMarks struct {
+	name, prompt string
+	send         *keySend
+	submit       func()
+}
+
+// take marks the send, for the last look before the text goes in. A slash command starts no turn,
+// by the rule its working mark follows, so it is not told as one under way.
+func (m *promptMarks) take() {
+	if m.send != nil {
+		return
 	}
-	release = func() {
-		if send != nil {
-			submit()
-			send()
-			send, submit = nil, nil
-		}
+	m.send = beginSend(m.name)
+	noteUnsent(m.name)
+	if !slashCmdRe.MatchString(strings.TrimSpace(m.prompt)) {
+		m.submit = beginSubmit(m.name)
 	}
-	return take, release
+}
+
+// release lifts the marks, once the working mark is written or the send failed. It may run when
+// nothing was taken.
+func (m *promptMarks) release() {
+	if m.send == nil {
+		return
+	}
+	if m.submit != nil {
+		m.submit()
+	}
+	m.send.done()
+	m.send, m.submit = nil, nil
+}
+
+// submitted is keySend.submitted, for a send whose Enter went.
+func (m *promptMarks) submitted() {
+	if m.send != nil {
+		m.send.submitted()
+	}
 }
 
 // lastLookThen is guard followed, when it passes, by take.
@@ -104,15 +165,11 @@ func submitInFlight(name string) bool {
 	return c != nil && c.submitting > 0
 }
 
-// noteUnsent records keys that may still sit in the box, drawn or not; noteSubmitted that a
-// recorded turn start has taken them.
-func noteUnsent(name string)    { setUnsent(name, true) }
-func noteSubmitted(name string) { setUnsent(name, false) }
-
-func setUnsent(name string, v bool) {
+// noteUnsent records keys that may still sit in the box, drawn or not (keySend.submitted).
+func noteUnsent(name string) {
 	sendsMu.Lock()
 	defer sendsMu.Unlock()
-	sendStateOf(name).unsent = v
+	sendStateOf(name).unsent = true
 }
 
 // forgetSends drops a deleted session's state.
@@ -122,28 +179,19 @@ func forgetSends(name string) {
 	delete(sends, name)
 }
 
-// soleSend is for a send under way: how many key sends name has begun, and whether this is the
-// only one under way with nothing left in the box by an earlier one.
-func soleSend(name string) (begun uint64, sole bool) {
-	sendsMu.Lock()
-	defer sendsMu.Unlock()
-	c := sendStateOf(name)
-	return c.begun, c.inFlight == 1 && !c.unsent
-}
-
 // emptyEnter judges, before the keys go in, a send of one Enter alone into an empty composer over
 // an idle record. It submits nothing, so no working is written: over idle that write is a turn
 // start (status.noteTurnStart), and would cost a queue run the answer not read yet. The box is
 // only believed after a send that recorded its submit: a CLI that is slow to draw shows an empty
 // box over text or a recalled input it already has. The returned check is read where the mark
 // would be written, and answers false when another send came in between. When in doubt, false.
-func emptyEnter(name, pane string, keys []string) (submitsNothing func() bool) {
+func emptyEnter(send *keySend, pane string, keys []string) (submitsNothing func() bool) {
+	name := send.name
 	counts := func() bool { return false }
 	if len(keys) != 1 || keys[0] != "Enter" {
 		return counts
 	}
-	begun, sole := soleSend(name)
-	if !sole {
+	if !send.boxTrusted() {
 		return counts
 	}
 	m, ok := session.ReadMeta(name)
@@ -168,8 +216,5 @@ func emptyEnter(name, pane string, keys []string) (submitsNothing func() bool) {
 	if err != nil || !composer.ComposerEmpty(frame) {
 		return counts
 	}
-	return func() bool {
-		now, _ := soleSend(name)
-		return now == begun
-	}
+	return send.alone
 }

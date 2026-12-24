@@ -119,7 +119,7 @@ func TestEnterCountsWhenAnotherSendComesBetween(t *testing.T) {
 	p := newHeldPane(t, slug, func(string) string {
 		if other {
 			other = false
-			beginSend(slug)()
+			beginSend(slug).done()
 		}
 		return empty
 	})
@@ -168,12 +168,10 @@ func TestEnterAfterUnsentKeysCounts(t *testing.T) {
 	}
 }
 
-// Keys that start no turn leave the answer read alone.
-func TestOnlySubmittingKeysCountAsSending(t *testing.T) {
-	empty := startupFrame(t, "erased-after-refusal")
-	p := newHeldPane(t, "copilot-tab", func(string) string { return empty })
-	done := make(chan struct{})
-	seen := make(chan bool, 1)
+// sendingDuring posts body and reports whether a send was told as under way at any point of it.
+func sendingDuring(t *testing.T, name, body string) bool {
+	t.Helper()
+	done, seen := make(chan struct{}), make(chan bool, 1)
 	go func() {
 		sending := false
 		for {
@@ -182,18 +180,102 @@ func TestOnlySubmittingKeysCountAsSending(t *testing.T) {
 				seen <- sending
 				return
 			default:
-				sending = sending || submitInFlight(p.name)
+				sending = sending || submitInFlight(name)
 				time.Sleep(time.Millisecond)
 			}
 		}
 	}()
-	rec := postInput(t, p.name, `{"keys":["Tab","Tab","Tab"]}`)
+	rec := postInput(t, name, body)
 	close(done)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if <-seen {
+	return <-seen
+}
+
+// Only keys that can start a turn put the answer read off.
+func TestOnlySubmittingKeysCountAsSending(t *testing.T) {
+	empty := startupFrame(t, "erased-after-refusal")
+	p := newHeldPane(t, "copilot-tab", func(string) string { return empty })
+	if sendingDuring(t, p.name, `{"keys":["Tab","Tab","Tab"]}`) {
 		t.Fatal("a batch with no Enter read as a send under way")
+	}
+	// A TUI may take a line break in literal text for the Enter.
+	if !sendingDuring(t, p.name, `{"seq":[{"t":"a follow-up\n"},{"k":"Tab"},{"k":"Tab"}]}`) {
+		t.Fatal("text with a line break was not told as under way")
+	}
+}
+
+// A slash command starts no turn and writes no working, so it puts no answer off either.
+func TestASlashCommandIsNotToldAsSending(t *testing.T) {
+	empty, running := startupFrame(t, "erased-after-refusal"), startupFrame(t, "taken-after-refusal")
+	p := newHeldPane(t, "copilot-slash", func(keys string) string {
+		if strings.Contains(keys, keyEnter) {
+			return running
+		}
+		return empty
+	})
+	prevPause := submitPause
+	t.Cleanup(func() { submitPause = prevPause })
+	paused, told := 0, false
+	submitPause = func(d time.Duration) {
+		paused++
+		told = told || submitInFlight(p.name)
+		prevPause(d)
+	}
+	if rec := postInput(t, p.name, `{"prompt":"/model"}`); rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if paused == 0 || told {
+		t.Fatalf("pauses=%d sending=%v", paused, told)
+	}
+}
+
+// A send that typed its text and could not press Enter leaves it in the box, drawn or not.
+func TestEnterAfterAFailedSendCounts(t *testing.T) {
+	empty := startupFrame(t, "erased-after-refusal")
+	p := newHeldPane(t, "copilot-failed-send", func(string) string { return empty })
+	m, _ := session.ReadMeta(p.name)
+	sid := session.UUID(m.Dir, m.Name)
+	prevBlocker := enterBlocker
+	t.Cleanup(func() { enterBlocker = prevBlocker })
+	enterBlocker = func(string, string) string { return "question" } // a dialog opens before the Enter
+	if rec := postInput(t, p.name, `{"prompt":"a follow-up"}`); rec.Code == http.StatusOK {
+		t.Fatalf("control: the send went through: %s", rec.Body)
+	}
+	enterBlocker = prevBlocker
+	status.Persist(sid, "idle")
+	before := status.ReadSendBaseline(sid)
+	if rec := postInput(t, p.name, `{"keys":["Enter"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if st, _ := status.Read(sid); st.Rev == before.Rev {
+		t.Fatalf("no working written: %+v", st)
+	}
+}
+
+// A send's Enter takes what was in the box before it, not what another send typed meanwhile.
+func TestASendDoesNotClearWhatALaterOneLeft(t *testing.T) {
+	const name = "two-sends"
+	t.Cleanup(func() { forgetSends(name) })
+	a := beginSend(name)
+	noteUnsent(name)
+	b := beginSend(name)
+	noteUnsent(name)
+	a.submitted()
+	a.done()
+	b.submitted() // overlapped a send that may have typed after it
+	b.done()
+	c := beginSend(name)
+	if c.boxTrusted() {
+		t.Fatal("the box was believed after two sends that overlapped")
+	}
+	c.submitted()
+	c.done()
+	d := beginSend(name)
+	defer d.done()
+	if !d.boxTrusted() {
+		t.Fatal("a send on its own did not clear the box")
 	}
 }
 
@@ -211,13 +293,17 @@ func TestEnterOnAnEmptyComposerStartsNoTurn(t *testing.T) {
 		{"text before it", "erased-after-refusal", `{"seq":[{"t":"x"},{"k":"Enter"}]}`, "idle", true},
 		{"a dialog on record", "erased-after-refusal", `{"keys":["Enter"]}`, "question", true},
 		{"two of them", "erased-after-refusal", `{"keys":["Enter","Enter"]}`, "idle", true},
+		// What a stop leaves: its prompt can come back into a box that still shows empty.
+		{"no record", "erased-after-refusal", `{"keys":["Enter"]}`, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			frame := startupFrame(t, tc.frame)
 			p := newHeldPane(t, fmt.Sprintf("copilot-enter-%d", i), func(string) string { return frame })
 			m, _ := session.ReadMeta(p.name)
 			sid := session.UUID(m.Dir, m.Name)
-			status.Persist(sid, tc.state)
+			if status.Persist(sid, tc.state); tc.state == "" {
+				status.Remove(sid)
+			}
 			before, start := status.ReadSendBaseline(sid), status.LastTurnStart(sid)
 			if rec := postInput(t, p.name, tc.body); rec.Code != http.StatusOK {
 				t.Fatalf("%d %s", rec.Code, rec.Body)

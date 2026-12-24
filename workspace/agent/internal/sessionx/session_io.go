@@ -426,8 +426,9 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
-		defer beginSend(name)()
-		submitsNothing := emptyEnter(name, pane, keys)
+		send := beginSend(name)
+		defer send.done()
+		submitsNothing := emptyEnter(send, pane, keys)
 		if slices.Contains(keys, "Enter") && !submitsNothing() {
 			defer beginSubmit(name)() // an Enter can submit a draft
 		}
@@ -450,7 +451,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			if k == "Enter" && !submitsNothing() {
 				markSessionWorking(name)
 				if keys[len(keys)-1] == "Enter" {
-					noteSubmitted(name)
+					send.submitted()
 				}
 				break
 			}
@@ -485,9 +486,17 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
-		defer beginSend(name)()
-		submitsNothing := emptyEnter(name, pane, seqKeys)
-		if slices.Contains(seqKeys, "Enter") && !submitsNothing() {
+		send := beginSend(name)
+		defer send.done()
+		submitsNothing := emptyEnter(send, pane, seqKeys)
+		// A TUI may read a line break in literal text as Enter, so it can submit as well.
+		breaks := slices.ContainsFunc(body.Seq, func(s struct {
+			K string `json:"k"`
+			T string `json:"t"`
+		}) bool {
+			return s.K == "" && strings.ContainsAny(s.T, "\r\n")
+		})
+		if breaks || (slices.Contains(seqKeys, "Enter") && !submitsNothing()) {
 			defer beginSubmit(name)()
 		}
 		if len(seqKeys) != 1 || seqKeys[0] != "Enter" {
@@ -518,7 +527,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		if working && !submitsNothing() {
 			markSessionWorking(name)
 			if seqKeys[len(seqKeys)-1] == "Enter" {
-				noteSubmitted(name)
+				send.submitted()
 			}
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name})
@@ -971,8 +980,8 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeBlockedErr(w, st, blockedKind)
 		return typedSend{}, false
 	}
-	take, release := promptMarks(name)
-	defer release() // after the working mark is written
+	marks := &promptMarks{name: name, prompt: prompt}
+	defer marks.release() // after the working mark is written
 	if confirmSubmit {
 		meta, ok := session.ReadMeta(name)
 		if !ok {
@@ -980,7 +989,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			return typedSend{}, false
 		}
 		if observe := normalizedTerminalTraits(meta.Kind).ObserveSubmit; observe != nil {
-			take()
+			marks.take()
 			return typedSend{}, submitObservedClaudePrompt(ctx, w, meta, pane, prompt, plan, observe)
 		}
 	}
@@ -1009,7 +1018,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		}
 	}
 	teamsx.CloseRun(name)
-	if err := typeLineAndSubmitGuarded(name, pane, prompt, lastLookThen(guard, take), func() error { return dialogBeforeEnter(name, pane, plan) }); err != nil {
+	if err := typeLineAndSubmitGuarded(name, pane, prompt, lastLookThen(guard, marks.take), func() error { return dialogBeforeEnter(name, pane, plan) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
@@ -1027,7 +1036,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		// what releases the arm is new WORK arriving, and a slash command starts none.
 		cancelStopArmOnNewPrompt(name)
 	}
-	noteSubmitted(name)
+	marks.submitted()
 	return sent, true
 }
 
@@ -1606,8 +1615,8 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	var plan string // the plan pending when the keys last went in, for the delivery retry's look
 	// The marks go on with the keys and off with the working mark (beginSubmit). Not from the boot
 	// waits above, and not after a try that typed nothing.
-	take, release := promptMarks(name)
-	defer release()
+	marks := &promptMarks{name: name, prompt: prompt}
+	defer marks.release()
 	submit := func(again bool, until time.Time) error {
 		if gated {
 			unlock, err := lockSend(name)
@@ -1651,9 +1660,9 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		// in the store that was just rejected. The connector check reads the live pane.
 		// The plan pending as the keys start is kept for the retype's look (confirmPromptDelivery).
 		plan = pendingPlanOf(name)
-		err := typeLineAndSubmitGuarded(name, pane, prompt, lastLookThen(last, take), nil)
+		err := typeLineAndSubmitGuarded(name, pane, prompt, lastLookThen(last, marks.take), nil)
 		if errors.Is(err, errPromptNotTyped) {
-			release()
+			marks.release()
 		}
 		if gated && errors.Is(err, errPromptNotTyped) {
 			status.UnmarkFirstTurnDelivering(ledger) // before the lock goes
@@ -1788,8 +1797,8 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
 	// unless a hook has already said more than that.
 	markSessionWorkingSince(name, before, initialTurnMark(name, raised, pre), !slashCmdRe.MatchString(strings.TrimSpace(prompt)))
-	release()
-	noteSubmitted(name)
+	marks.submitted()
+	marks.release()
 	// Delivery confirmation (docs/log/38): after typing and the nudge, check for evidence
 	// that a turn actually started and run one self-heal pass if there is none. This path
 	// is a goroutine detached from the create response, so failure cannot be returned over
