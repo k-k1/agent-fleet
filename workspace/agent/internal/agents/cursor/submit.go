@@ -15,9 +15,9 @@ package cursor
 //	  hideIcon: true
 //	  hideKeybindings: true
 //
-// Nothing else says so: the JSONL is written when a turn ends, not when it starts, so only the
-// pane can tell a rejection from a turn under way. A turn that started leaves the composer on
-// its placeholder.
+// The pane is what tells a rejection from a turn under way at send time: the JSONL gets the
+// user row only once the server takes the turn (3-5 s after the Enter, 2026.12.15), and a
+// refused prompt gets none. A turn that started leaves the composer on its placeholder.
 
 import (
 	"regexp"
@@ -42,8 +42,8 @@ var spinnerRow = regexp.MustCompile(`(?m)^\s*[\x{2800}-\x{28FF}]+\s+[A-Z][a-z]+(
 // optionRow is a "key: value" line of the toast's options (hideIcon: true), not part of its text.
 var optionRow = regexp.MustCompile(`^\w+: (true|false)$`)
 
-// PaneWorking reports whether the pane shows a turn under way. The JSONL cannot say so: it is
-// written when a turn ends (see above), so a long turn reads as no state at all until it is over.
+// PaneWorking reports whether the pane shows a turn under way, without waiting for the JSONL,
+// which says so only once the server has taken the turn (see above).
 // The signal is the spinner row among the two non-blank lines directly above the composer (the
 // spinner, and the tip 2026.10.16 printed under it), or the "ctrl+c to stop" hint on the
 // composer's first row; both are present in 2026.10.22 captures. Anywhere else a spinner-shaped

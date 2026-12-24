@@ -127,8 +127,8 @@ func TestComposerDraftKeepsTextThatStartsLikeThePlaceholder(t *testing.T) {
 	}
 }
 
-// PaneWorking is what tells a long turn from an idle composer: the JSONL stays empty until the
-// turn ends. pane-working-turn.txt / pane-interrupted.txt are 2026.10.22 captures of one prompt
+// PaneWorking is what tells a turn under way from an idle composer without the JSONL.
+// pane-working-turn.txt / pane-interrupted.txt are 2026.10.22 captures of one prompt
 // before and after Ctrl+C (the prompt comes back into the composer as a draft).
 func TestPaneWorking(t *testing.T) {
 	for file, want := range map[string]bool{
