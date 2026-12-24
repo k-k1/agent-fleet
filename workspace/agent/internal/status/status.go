@@ -162,6 +162,7 @@ type observedEnd struct {
 	At      string `json:"at"` // RFC3339
 	Reason  string `json:"reason,omitempty"`
 	Failure string `json:"failure,omitempty"`
+	Limit   bool   `json:"limit,omitempty"` // TurnEndSeen.Limit
 	Exact   bool   `json:"exact,omitempty"` // SessionStatus.TurnEndExact
 }
 
@@ -322,9 +323,12 @@ func SettlePolledTurnEnd(sid, rev string, exact bool) bool {
 	if at == "" {
 		at = sameSecondEnd(sid, now)
 	}
-	WriteCompletionKey(sid, at)
 	// A write that failed (a full disk) leaves the record working: it is settled, and notified, by a
-	// later poll instead.
+	// later poll instead. The key counts too: an end settled without one is raised under an id nothing
+	// else for the same end agrees on.
+	if WriteCompletionKey(sid, at) != nil {
+		return false
+	}
 	_, err := persistChecked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: at, TurnEndExact: exact || observed.Exact})
 	return err == nil
 }
@@ -356,7 +360,9 @@ func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) 
 	if at == "" {
 		at = sameSecondEnd(sid, now)
 	}
-	WriteCompletionKey(sid, at) // idempotent — first write wins; survives status.Remove
+	// Idempotent — first write wins; survives status.Remove. A failed write (logged) does not hold
+	// this end back: nobody reports it a second time.
+	_ = WriteCompletionKey(sid, at)
 	persistLocked(sid, SessionStatus{
 		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, TurnEndExact: true, PromptID: promptID,
 		managedCompleted: managedCompleted,
@@ -386,11 +392,17 @@ func sameSecondEnd(sid string, now time.Time) string {
 // WriteCompletionKey sets the answer-ready dedup key for the current turn-end.
 // Idempotent: if a key is already present the existing one is kept, so the first value
 // always wins even when status.Remove is called between two PersistTurnEndReason calls.
-func WriteCompletionKey(sid, key string) {
+// An error means the turn end has no key; a caller that can settle the end later must not settle
+// it now.
+func WriteCompletionKey(sid, key string) error {
 	if _, ok := completionKeys.Read(sid); ok {
-		return
+		return nil
 	}
-	_ = completionKeys.Write(sid, key)
+	err := completionKeys.Write(sid, key)
+	if err != nil {
+		log.Printf("session-status: write %s: %v", completionKeys.Path(sid), err)
+	}
+	return err
 }
 
 // ReadCompletionKey reads the answer-ready dedup key set by WriteCompletionKey.
@@ -426,12 +438,23 @@ func RecordTurnEnd(sid string) {
 
 // RecordTurnEndFailure pins the end and its outcome to the revision the caller
 // examined before reading the CLI. A newer input must not inherit the outcome.
-func RecordTurnEndFailure(sid, rev, failure string) { RecordTurnEndSeen(sid, rev, failure, false) }
+func RecordTurnEndFailure(sid, rev, failure string) {
+	RecordTurnEndSeen(sid, rev, TurnEndSeen{Failure: failure})
+}
 
-// RecordTurnEndSeen is RecordTurnEndFailure that also says whether the end is known to be this
-// turn's (SessionStatus.TurnEndExact). An end already recorded keeps its time, and becomes exact
-// when a later read can tell.
-func RecordTurnEndSeen(sid, rev, failure string, exact bool) {
+// TurnEndSeen is what a poll could tell about a turn end.
+type TurnEndSeen struct {
+	Failure string // why the turn failed, "" when it did not or nothing says so
+	// Limit: the failure is a usage limit refusing the turn, which waiting clears. The end is a
+	// failed turn like any other, but a queue run is not over with it (TurnEndAtLimit), so the
+	// ledger of its first turn takes no failure from it.
+	Limit bool
+	Exact bool // the end is known to be this turn's (SessionStatus.TurnEndExact)
+}
+
+// RecordTurnEndSeen is RecordTurnEndFailure with everything the poll could tell. An end already
+// recorded keeps its time, and becomes exact when a later read can tell.
+func RecordTurnEndSeen(sid, rev string, seen TurnEndSeen) {
 	unlock, locked := lockSid(sid)
 	defer unlock()
 	if !locked {
@@ -442,21 +465,33 @@ func RecordTurnEndSeen(sid, rev, failure string, exact bool) {
 		return
 	}
 	rec := observedTurnEnd(sid, rev)
-	if rec.At != "" && (failure == "" || rec.Reason != "") && (!exact || rec.Exact) {
+	if rec.At != "" && (seen.Failure == "" || rec.Reason != "") && (!seen.Exact || rec.Exact) {
 		return
 	}
 	now := time.Now()
 	if rec.At == "" {
 		rec.Rev, rec.At = rev, now.Format(time.RFC3339Nano)
 	}
-	if failure != "" && rec.Reason == "" {
-		rec.Reason, rec.Failure = TurnEndReasonFailed, failure
+	if seen.Failure != "" && rec.Reason == "" {
+		rec.Reason, rec.Failure, rec.Limit = TurnEndReasonFailed, seen.Failure, seen.Limit
 	}
-	rec.Exact = rec.Exact || exact
+	rec.Exact = rec.Exact || seen.Exact
 	if err := observedEnds.Write(sid, rec); err != nil {
 		return
 	}
-	noteObservedFirstTurnEnd(sid, rev, rec.At, rec.Reason)
+	reason := rec.Reason
+	if rec.Limit {
+		reason = ""
+	}
+	noteObservedFirstTurnEnd(sid, rev, rec.At, reason)
+}
+
+// TurnEndAtLimit reports whether the turn that ended at (TurnEndRead.At) was refused by a usage
+// limit (TurnEndSeen.Limit), before and after that end was settled. The time names the end: every
+// one is stamped to the nanosecond, and settling keeps the stamp.
+func TurnEndAtLimit(sid, at string) bool {
+	rec, ok := observedEnds.Read(sid)
+	return ok && at != "" && rec.At == at && rec.Limit
 }
 
 // ObservedTurnEnd returns the end a poll observed for the turn the status record is CURRENTLY
@@ -510,8 +545,10 @@ func SettleObservedFailure(sid, rev string) (at, failure string) {
 	if rec.Reason != TurnEndReasonFailed || rec.At == "" {
 		return "", ""
 	}
-	WriteCompletionKey(sid, rec.At)
-	// Not written, the failure is told by a later poll, as in SettlePolledTurnEnd.
+	// Either one not written, the failure is told by a later poll, as in SettlePolledTurnEnd.
+	if WriteCompletionKey(sid, rec.At) != nil {
+		return "", ""
+	}
 	if _, err := persistChecked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: rec.At, TurnEndReason: rec.Reason, TurnEndExact: rec.Exact}); err != nil {
 		return "", ""
 	}

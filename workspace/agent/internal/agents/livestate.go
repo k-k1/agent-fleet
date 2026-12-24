@@ -97,8 +97,10 @@ type LiveStateTraits struct {
 	// failure text, from the source lines after mark. Without it a hook-less kind whose failed
 	// turn the source records (copilot's session.error) ends as a clean idle, indistinguishable
 	// from a finished one in the report and the turn-failed status reason. Called only after
-	// idleEndsThisTurn agreed the turn ended.
-	TurnFailure func(m session.Meta, mark string) string
+	// idleEndsThisTurn agreed the turn ended. limit says the failure is a usage limit refusing the
+	// turn: a queue run then waits for it instead of closing as failed, so a kind that answers it
+	// also sets UsageLimitTraits.StoppedAtLimit.
+	TurnFailure func(m session.Meta, mark string) (failure string, limit bool)
 	// QueueTurnFailure opts Terminal sessions into closing an auto-run on the
 	// failure evidence. The delivery and the notifier share the turn identity.
 	QueueTurnFailure bool

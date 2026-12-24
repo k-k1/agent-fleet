@@ -170,8 +170,8 @@ func isTurnError(msg string) bool {
 	return msg != "" && !isModelFallbackNotice(msg)
 }
 
-// TurnFailure is agents.LiveStateTraits.TurnFailure: the Terminal route's counterpart of
-// turnWatch, reading the failure from the lines events.jsonl gained after the turn's mark.
+// TurnFailure is what agents.LiveStateTraits.TurnFailure answers (polledTurnFailure): the Terminal
+// route's counterpart of turnWatch, reading the failure from the lines events.jsonl gained after the turn's mark.
 func TurnFailure(m session.Meta, mark string) string {
 	sid := SessionID(m)
 	if sid == "" {
@@ -188,4 +188,10 @@ func TurnFailure(m session.Meta, mark string) string {
 	}
 	defer f.Close()
 	return failureFrom(f, off, true)
+}
+
+// polledTurnFailure is agents.LiveStateTraits.TurnFailure. No copilot failure is told apart as a
+// usage limit.
+func polledTurnFailure(m session.Meta, mark string) (failure string, limit bool) {
+	return TurnFailure(m, mark), false
 }

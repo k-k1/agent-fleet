@@ -967,13 +967,53 @@ func limitOverIdle(m session.Meta, now time.Time) (state, resumeAt string, ok bo
 	}
 	kind, atLimit := tr.AtLimit(m)
 	if !atLimit {
-		return "", "", false
+		return refusedRunWaits(m, now)
 	}
 	// The kind decides the state as rateLimitWaiting does: a spend limit is no wait.
 	if kind == agents.LimitSpend {
 		return agents.StateSpendLimit, "", true
 	}
 	return agents.StateLimited, "", true
+}
+
+// refusedRunGrace is how long a queue run whose turn was refused is held before anything opened an
+// episode for it: several sweeps, so that one slow or failed pane read does not decide. A variable
+// for tests.
+var refusedRunGrace = 5 * rateLimitWatchInterval
+
+// refusedRunWaits is limitOverIdle for a live queue run whose newest turn is recorded as refused by
+// a usage limit while the pane does not show it (a failed capture, a repaint, a dialog). Read idle,
+// the run would be closed on that one read. It waits for as long as its resume can still come: an
+// episode is open, or the sweep has not had its chance to open one. After that nothing will wake
+// the session, and the queue closes the run as failed (Session.LastTurnEndReason) instead of
+// holding its slot, and every other run of the kind, until the run is overdue.
+func refusedRunWaits(m session.Meta, now time.Time) (state, resumeAt string, ok bool) {
+	sid := session.UUID(m.Dir, m.Name)
+	end := status.LatestTurnEndExact(sid)
+	if end.Reason != status.TurnEndReasonFailed || !status.TurnEndAtLimit(sid, end.At) {
+		return "", "", false
+	}
+	// Judged like a stopped session: by the conversation, and not by an episode whose resume did not
+	// land or was paused by a person past its reset.
+	if st, state := currentRateLimitEpisode(m, now, false); state != "" {
+		return state, futureInstant(st.ResumeAt, now), true
+	}
+	at, err := time.Parse(time.RFC3339, end.At)
+	if err != nil || now.Sub(at) >= refusedRunGrace || !refusalIsNewest(m) {
+		return "", "", false
+	}
+	return agents.StateLimited, "", true
+}
+
+// refusalIsNewest reports that the session's own record still ends in the refusal: nothing ran
+// after it.
+func refusalIsNewest(m session.Meta) bool {
+	tr, _ := usageLimitTraits(m)
+	if tr.StoppedAtLimit == nil {
+		return false
+	}
+	_, refused := tr.StoppedAtLimit(m)
+	return refused
 }
 
 // currentRateLimitEpisode is the session's open episode and the limit state it is in now, ""

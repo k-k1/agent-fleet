@@ -95,27 +95,33 @@ func hookExecutorFailure(m session.Meta, conv string) (executorErrorStep, bool) 
 // turnFailure uses the input baseline to exclude a previous turn's late Stop
 // or error record. A canceled tool and a user interrupt have neither an
 // executor failure Stop nor an invariant error as their final step.
-func turnFailure(m session.Meta, mark string) string {
+// limit is the quota refusal (refusalStep), read from the conversation alone: a
+// build that records none ends the turn as an ordinary idle, and only the pane's
+// banner tells (quota_pane.go).
+func turnFailure(m session.Meta, mark string) (failure string, limit bool) {
 	baseline, err := strconv.Atoi(mark)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	row, ok := lastStep(m)
 	if !ok || row.idx <= baseline {
-		return ""
+		return "", false
 	}
 	first, found, ok := firstUserStepAfter(row.conv, baseline)
 	if !ok || !found {
-		return ""
+		return "", false
 	}
 	if row.turnLog == turnLogRead && row.turnEnd == row.idx && row.turnEnd >= first &&
 		row.stepType == stepTypeError && row.status == stepStatusDone {
 		if message := executorErrorPayload(row.payload); message != "" {
-			return message
+			return message, false
 		}
 	}
 	if failure, ok := hookExecutorFailure(m, row.conv); ok && failure.index == row.idx && failure.index >= first {
-		return failure.text
+		return failure.text, false
 	}
-	return ""
+	if _, refused := refusalStep(row); refused {
+		return refusalText(row.payload), true
+	}
+	return "", false
 }

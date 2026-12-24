@@ -184,7 +184,7 @@ func TestInferredEndBecomesExactOnTheList(t *testing.T) {
 	m, sid, turnEnded := polledTurnEndFixture(t, "copilot_readat_upgrade")
 	turnEnded()
 	rev := startTurn(m)
-	status.RecordTurnEndSeen(sid, rev, "", false)
+	status.RecordTurnEndSeen(sid, rev, status.TurnEndSeen{})
 	seen := status.LatestTurnEndExact(sid)
 	if seen.At == "" || seen.Exact {
 		t.Fatalf("control: %+v", seen)
@@ -210,7 +210,7 @@ func TestPolledEndGivesWayToANewInput(t *testing.T) {
 	agents.SetStateNotifier(func(_, _, state, _ string) { fired <- state })
 	t.Cleanup(func() { agents.SetStateNotifier(nil) })
 	old := startTurn(m)
-	status.RecordTurnEndSeen(sid, old, "", true)
+	status.RecordTurnEndSeen(sid, old, status.TurnEndSeen{Exact: true})
 	next := startTurn(m)
 	agents.MarkPolledTurnCompleted(sid, old, true)
 	if st, _ := status.Read(sid); st.State != "working" || st.Rev != next {
@@ -279,7 +279,7 @@ func TestInputAfterAnEndOnlyTheListSawIsATurnStart(t *testing.T) {
 	if got := status.LastTurnStart(sid); got != start {
 		t.Fatalf("a key press moved the turn start from %s to %s", start, got)
 	}
-	status.RecordTurnEndSeen(sid, status.LatestTurnEndExact(sid).Rev, "", true)
+	status.RecordTurnEndSeen(sid, status.LatestTurnEndExact(sid).Rev, status.TurnEndSeen{Exact: true})
 	startTurn(m)
 	if got := status.LastTurnStart(sid); got == start {
 		t.Fatalf("the next input is not a turn start: still %s", got)
@@ -365,7 +365,7 @@ func TestWhenReadyCommandAsATurnStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, m := nudgedPane(t, "copilot-whenready-"+tc.name, func(m session.Meta) { copilotUserMessage(t, m, tc.prompt) })
 			sid := session.UUID(m.Dir, m.Name)
-			status.RecordTurnEndSeen(sid, status.PersistInput(sid), "", true) // over, as only the list saw
+			status.RecordTurnEndSeen(sid, status.PersistInput(sid), status.TurnEndSeen{Exact: true}) // over, as only the list saw
 			if tc.settled {
 				agents.MarkPolledTurnCompleted(sid, status.LatestTurnEndExact(sid).Rev, true)
 				if st, _ := status.Read(sid); st.State != "idle" || !st.TurnEndExact {

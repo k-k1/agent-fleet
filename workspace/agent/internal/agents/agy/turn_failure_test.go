@@ -42,8 +42,8 @@ func TestExecutorFailureRequiresCurrentTerminalEvidence(t *testing.T) {
 				{21, stepStatusDone, []byte("tool succeeded")},
 				{tc.stepType, stepStatusDone, failurePayload(tc.message)},
 			}, [][]byte{executorRow(4, 1), executorRow(4, tc.end)})
-			if got := turnFailure(m, strconv.Itoa(tc.mark)); got != tc.want {
-				t.Fatalf("failure = %q, want %q", got, tc.want)
+			if got, limit := turnFailure(m, strconv.Itoa(tc.mark)); got != tc.want || limit {
+				t.Fatalf("failure = %q, limit = %v, want %q", got, limit, tc.want)
 			}
 		})
 	}
@@ -64,7 +64,7 @@ func TestExecutorFailureStopWithoutDatabaseErrorStep(t *testing.T) {
 	for _, reason := range []string{"model_stop", "canceled", "error"} {
 		input.TerminationReason = reason
 		recordGen(m.Name, "Stop", input, time.Now())
-		got := turnFailure(m, "1")
+		got, _ := turnFailure(m, "1")
 		after, known := EndedAfter(m, "1")
 		wantFailure := reason == "error"
 		if (got == canceledStepFailure) != wantFailure || !known || after != wantFailure {
@@ -72,7 +72,7 @@ func TestExecutorFailureStopWithoutDatabaseErrorStep(t *testing.T) {
 		}
 	}
 	status.Persist(sid, "working")
-	if got := turnFailure(m, "1"); got != "" {
+	if got, _ := turnFailure(m, "1"); got != "" {
 		t.Fatalf("new revision reused old Stop: %q", got)
 	}
 }
@@ -190,5 +190,40 @@ func TestTranscriptShowsSeparateDatabaseFailuresWithoutJSONL(t *testing.T) {
 		if turn.Role != "assistant" || len(turn.Parts) != 1 || turn.Parts[0].Text != canceledStepFailure {
 			t.Fatalf("database-only turn = %+v", turn)
 		}
+	}
+}
+
+// A quota refusal is this turn's failure, and a limit, only as the newest step after the turn's own
+// input. The text is the phrase and the countdown, nothing else of what the step carries.
+func TestTurnFailureReadsTheQuotaRefusalStep(t *testing.T) {
+	const refusal = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Contact support for project-x. Resets in 73h54m50s."
+	const told = "Individual quota reached. Resets in 73h54m50s."
+	step := func(kind int, text string) [3]any { return [3]any{kind, stepStatusDone, failurePayload(text)} }
+	for _, tc := range []struct {
+		name string
+		rows [][3]any // after the previous turn's steps 0 and 1
+		mark int
+		want string
+	}{
+		{"refused", [][3]any{step(stepTypeUser, "go"), step(stepTypeError, refusal)}, 1, told},
+		{"refused after some work", [][3]any{step(stepTypeUser, "go"), step(21, "ran"), step(stepTypeError, refusal)}, 1, told},
+		{"no countdown", [][3]any{step(stepTypeUser, "go"), step(stepTypeError, "Individual quota reached.")}, 1, "Individual quota reached."},
+		{"first prompt", [][3]any{step(stepTypeError, refusal)}, -1, told},
+		{"another error", [][3]any{step(stepTypeUser, "go"), step(stepTypeError, "invalid tool call")}, 1, ""},
+		{"a reply that quotes it", [][3]any{step(stepTypeUser, "go"), step(15, refusal)}, 1, ""},
+		{"a reply after it", [][3]any{step(stepTypeUser, "go"), step(stepTypeError, refusal), step(15, "done")}, 1, ""},
+		{"the previous turn's, new input not landed", [][3]any{step(stepTypeUser, "go"), step(stepTypeError, refusal)}, 3, ""},
+		{"the previous turn's, new input landed", [][3]any{step(stepTypeError, refusal), step(stepTypeUser, "go")}, 2, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, sid := hookFixture(t, "refused")
+			sids.Write(sid, "conv-refused")
+			rows := append([][3]any{step(stepTypeUser, "first"), step(15, "answer")}, tc.rows...)
+			mkConvDBWithTurns(t, "conv-refused", rows, [][]byte{executorRow(4, 1), executorRow(4, len(rows)-1)})
+			got, limit := turnFailure(m, strconv.Itoa(tc.mark))
+			if got != tc.want || limit != (tc.want != "") {
+				t.Fatalf("failure = %q, limit = %v, want %q", got, limit, tc.want)
+			}
+		})
 	}
 }

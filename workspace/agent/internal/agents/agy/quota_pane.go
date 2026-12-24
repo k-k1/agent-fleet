@@ -2,14 +2,17 @@ package agy
 
 // A quota-refused turn in an agy Terminal session.
 //
-// agy has no hook for a failed turn, and not every build records the refusal in its conversation DB
-// (1.5.20 writes an error step, which is what a stopped session is judged by: stoppedAtQuotaLimit),
-// so a live session's evidence is the line the TUI draws as the last thing of the turn. The sweep's usage-limit capability reads it from the pane, and the
-// banner counts only when it is the LAST thing in the transcript above the composer: a newer
-// successful turn draws its reply below an older refusal that is still on screen, and booking a
-// resume against that refusal would send a prompt onto unrelated work. The refused turn is NOT
-// reported as a failed turn: it ends as an ordinary idle and the session reads limited through
-// the sweep's episode, which is also what keeps a queue run waiting instead of closing it.
+// agy has no hook for a failed turn, and not every build records the refusal in its conversation DB,
+// so a live session's evidence is the line the TUI draws as the last thing of the turn. The sweep's
+// usage-limit capability reads it from the pane, and the banner counts only when it is the LAST
+// thing in the transcript above the composer: a newer successful turn draws its reply below an
+// older refusal that is still on screen, and booking a resume against that refusal would send a
+// prompt onto unrelated work.
+//
+// Where the build records the refusal (1.5.20 writes an error step), that step is what a stopped
+// session is judged by (stoppedAtQuotaLimit) and what reports the turn as failed (turnFailure). The
+// pane never does: it can lag the conversation or not be readable, and one wrong read would tell a
+// finished turn as a failed one.
 
 import (
 	"database/sql"
@@ -245,6 +248,19 @@ func refusalStep(r lastStepRow) (text string, ok bool) {
 	}
 	text = strings.ToLower(compact(string(r.payload)))
 	return text, strings.Contains(text, "individualquotareached")
+}
+
+// stepResetRe is the countdown in a refusal step's message, where nothing wraps it.
+var stepResetRe = regexp.MustCompile(`(?i)resets\s+in\s+((?:\d+[dhms])+)`)
+
+// refusalText is the refusal told to the user. It is put together from the phrase and the countdown
+// rather than cut out of the payload, which can carry anything else the server sent.
+func refusalText(payload []byte) string {
+	text := "Individual quota reached."
+	if m := stepResetRe.FindSubmatch(payload); m != nil {
+		text += " Resets in " + string(m[1]) + "."
+	}
+	return text
 }
 
 // stoppedAtQuotaLimit is agents.UsageLimitTraits.StoppedAtLimit: with no pane left to read, the
