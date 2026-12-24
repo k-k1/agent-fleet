@@ -431,13 +431,6 @@ func (q *TurnQueue) Head() *Taken { return q.head }
 // StopPending reports whether a stop awaits delivery to the committed head.
 func (q *TurnQueue) StopPending() bool { return q.stopPending }
 
-// Acknowledged reports whether id is the head the runtime has confirmed holding: its turn is
-// its own, so a spool copy kept as proof of delivery is not an uncertain input yet.
-func (q *TurnQueue) Acknowledged(id string) bool {
-	h := q.head
-	return h != nil && h.phase == phaseReceived && h.ID() == id
-}
-
 // Episode reports whether a stop episode is open (the next stop is a second stop).
 func (q *TurnQueue) Episode() bool { return q.episode }
 

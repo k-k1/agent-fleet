@@ -64,6 +64,14 @@ type threadHandle struct {
 	events      chan agents.Event
 	approvals   []*agents.Interaction
 	approvalCtx context.Context
+	running     *runningInput // the input run() is working on, nil between turns
+}
+
+// runningInput locates the dispatched prompt in the native history. It is not changed
+// after run() publishes it, so it can be read outside the handle lock.
+type runningInput struct {
+	id, prompt string
+	start      agents.UnconfirmedStart
 }
 
 func (d driver) Resume(m session.Meta) (agents.ThreadHandle, error) {
@@ -545,6 +553,9 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 		state = agents.TurnFailed
 	} else if ctx.Err() == nil {
 		attempt.start.HistoryOffset = offset
+		h.mu.Lock()
+		h.running = &runningInput{id: t.ID(), prompt: t.In.Prompt, start: attempt.start}
+		h.mu.Unlock()
 		state = h.prompt(ctx, child, settled, lease, t, sid, &attempt)
 		if err := store.markPersisted(); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("pi: record persisted conversation: %v", err)
@@ -572,6 +583,7 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 		state = agents.TurnUnknown
 	}
 	h.q.Settle(t)
+	h.running = nil
 	h.cancel = nil
 	h.approvals, h.approvalCtx = nil, nil
 	agents.MarkTurnEndErr(sid, state, failure)
@@ -778,7 +790,21 @@ func (driver) RemoveDurableInput(m session.Meta, id string) (agents.QueueItem, e
 	return agents.RemoveDurableInput(m.Name, id, ledger)
 }
 
-func (h *threadHandle) queueItemsLocked() []agents.QueueItem {
+// recordedInput returns the running input's ID once the native history holds its prompt.
+// Ask before reading the history: the file only grows, so a later read holds the row too.
+func (h *threadHandle) recordedInput(store sessionStore) string {
+	h.mu.Lock()
+	in := h.running
+	h.mu.Unlock()
+	if in == nil || !store.received(in.prompt, in.start) {
+		return ""
+	}
+	return in.id
+}
+
+// queueItemsLocked lists the live queue plus the saved inputs it no longer holds.
+// recorded is recordedInput's answer for the history shown beside this list.
+func (h *threadHandle) queueItemsLocked(recorded string) []agents.QueueItem {
 	items := h.q.Items()
 	indices := make(map[string]int, len(items))
 	for i, item := range items {
@@ -789,11 +815,20 @@ func (h *threadHandle) queueItemsLocked() []agents.QueueItem {
 			if item.State == agents.EntryCancelPending {
 				items[i] = item
 			}
-		} else if item.State != agents.EntryUnconfirmed || !h.q.Acknowledged(item.ID) {
-			// The receipt of the running turn stays on disk until the history proves
-			// it; it is shown only once the turn settles without that proof.
-			items = append(items, item)
+			continue
 		}
+		// The running turn's receipt stays on disk after Pi acknowledged the prompt.
+		if item.State == agents.EntryUnconfirmed && h.running != nil && item.ID == h.running.id {
+			if item.ID == recorded {
+				continue
+			}
+			// Pi acknowledges before it writes the row: keep the text visible, without a
+			// warning only while the child can still write it.
+			if h.availableLocked() {
+				item.State, item.Reason = agents.EntryCommitted, ""
+			}
+		}
+		items = append(items, item)
 	}
 	return items
 }
