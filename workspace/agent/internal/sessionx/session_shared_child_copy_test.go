@@ -86,6 +86,7 @@ func resetNoticeMemory() {
 	sharedCopyNoticeMu.Lock()
 	noticeTold, noticeReadyOnce, noticeBadReads = map[string]bool{}, map[string]bool{}, map[string]int{}
 	noticeUnwritten = map[string]sharedCopyNoticeRec{}
+	noticeQueuedHere, noticeReceiptMiss = map[string]bool{}, map[string]int{}
 	sharedCopyNoticeMu.Unlock()
 }
 
@@ -160,7 +161,7 @@ func TestSharedChildCopyLiveSibling(t *testing.T) {
 	}
 	if len(*sends) != 1 || (*sends)[0].sibling != "impl" ||
 		!strings.Contains((*sends)[0].text, "parent1 started "+m.Name) || !strings.Contains((*sends)[0].text, wt) ||
-		!strings.HasPrefix((*sends)[0].text, "[agent-fleet:shared-working-copy]") {
+		!strings.HasPrefix((*sends)[0].text, "[agent-fleet:shared-working-copy id=") {
 		t.Fatalf("sends = %+v, want one notice to impl naming parent1 and %s", *sends, m.Name)
 	}
 	if steps(3); len(*sends) != 1 {
@@ -502,7 +503,7 @@ func TestSharedCopyNoticeRealSendReachesTheRuntime(t *testing.T) {
 	}
 	select {
 	case d := <-deliveries:
-		if !strings.HasPrefix(d.prompt, "[agent-fleet:shared-working-copy] Your parent session parent1 started rev") {
+		if !strings.HasPrefix(d.prompt, "[agent-fleet:shared-working-copy id=rev] Your parent session parent1 started rev") {
 			t.Fatalf("runtime got %q", d.prompt)
 		}
 		if d.origin.Kind != agents.OriginNotice {

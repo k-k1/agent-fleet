@@ -19,6 +19,11 @@ package sessionx
 // sibling is told, or with its child or its siblings (deleted or archived), or after
 // sharedCopyNoticeTTL. A read that fails is not taken for "gone": the record, a meta or the
 // directory listing that cannot be read now is looked at again on the next pass.
+//
+// An Agent that dies after a sibling took the notice and before the record said so leaves a record
+// that still names that sibling. The notice therefore carries an id that survives the restart
+// (sharedCopyNoticeTag), and for a record an earlier Agent queued the receiving side is asked
+// before the send: a sibling whose own conversation holds the id has been told (noticeReceipt).
 
 import (
 	"encoding/json"
@@ -35,6 +40,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // sharedCopyNoticeRec is one child's notice: who let it in, where, and who has not heard yet.
@@ -55,6 +61,18 @@ const (
 	// sharedCopyNoticeBadReads is how many passes a record that exists but does not read survives:
 	// a passing I/O error clears well within it, a file that never decodes does not.
 	sharedCopyNoticeBadReads = 30
+	// sharedCopyNoticeReceiptReads is how many times a sibling's conversation may fail to read
+	// before the notice is sent without that evidence: told twice is better than never told.
+	sharedCopyNoticeReceiptReads = 10
+)
+
+// receipt is what a sibling's own conversation says about a notice.
+type receipt int
+
+const (
+	receiptAbsent     receipt = iota
+	receiptFound              // the sibling has it
+	receiptUnreadable         // the conversation could not be read now
 )
 
 // noticeOutcome is what one send came to.
@@ -82,7 +100,8 @@ var (
 		ready, _ := peerDeliveryReady(m)
 		return ready
 	}
-	sharedCopyNoticeSend = sendSharedCopyNotice
+	sharedCopyNoticeSend    = sendSharedCopyNotice
+	sharedCopyNoticeReceipt = noticeReceipt
 
 	// The loop's memory, guarded by sharedCopyNoticeMu. noticeTold holds every child|sibling
 	// already told, so a record whose write-back or removal failed does not tell anyone twice
@@ -94,11 +113,22 @@ var (
 	// noticeUnwritten holds a record the create could not write: the loop keeps trying, so a
 	// store that is briefly unwritable delays the notice instead of losing it.
 	noticeUnwritten = map[string]sharedCopyNoticeRec{}
+	// noticeQueuedHere holds the children whose record this Agent queued. noticeTold answers for
+	// those; any other record comes from an earlier Agent, which may have told a sibling and died.
+	noticeQueuedHere = map[string]bool{}
+	// noticeReceiptMiss counts, per child|sibling, the conversation reads that failed.
+	noticeReceiptMiss = map[string]int{}
 )
+
+// sharedCopyNoticeTag opens the notice and is its identity. The id is the child's name: it is the
+// record's key, so it outlives the Agent, and a sibling gets one notice per child.
+func sharedCopyNoticeTag(child string) string {
+	return "[agent-fleet:shared-working-copy id=" + child + "]"
+}
 
 // sharedCopyNoticeText is the notice. One line: it is typed into a TUI, where a newline is an Enter.
 func sharedCopyNoticeText(parent, child, dir string) string {
-	return "[agent-fleet:shared-working-copy] Your parent session " + parent + " started " + child +
+	return sharedCopyNoticeTag(child) + " Your parent session " + parent + " started " + child +
 		" in your working copy (" + dir + "): from now on it shares your checkout, index and branch. " +
 		"Do not checkout, switch, stash, reset or change branches, and do not rewrite commits it may be " +
 		"reading (no rebase, no amend). Stage and commit explicitly by path (git add <path>; " +
@@ -115,6 +145,7 @@ func queueSharedCopyNotice(parent, child, dir string, siblings []string) {
 	rec := sharedCopyNoticeRec{Parent: parent, Dir: dir, Siblings: append([]string(nil), siblings...),
 		QueuedAt: sharedCopyNoticeNow()}
 	sharedCopyNoticeMu.Lock()
+	noticeQueuedHere[child] = true
 	if err := sharedCopyNotices.Write(child, rec); err != nil {
 		log.Printf("shared-copy notice: %s: not recorded yet for %v (retrying): %v", child, siblings, err)
 		noticeUnwritten[child] = rec
@@ -142,6 +173,7 @@ func writeUnwrittenNotices() int {
 		if sharedCopyNoticeNow().Sub(rec.QueuedAt) > sharedCopyNoticeTTL || noticeSessionGone(m, st) {
 			log.Printf("shared-copy notice: %s: dropped the unwritten record for %v", child, rec.Siblings)
 			delete(noticeUnwritten, child)
+			delete(noticeQueuedHere, child)
 			continue
 		}
 		var pending []string
@@ -153,6 +185,7 @@ func writeUnwrittenNotices() int {
 		if len(pending) == 0 {
 			log.Printf("shared-copy notice: %s: dropped the unwritten record (every sibling in %v is gone or archived)", child, rec.Siblings)
 			delete(noticeUnwritten, child)
+			delete(noticeQueuedHere, child)
 			continue
 		}
 		rec.Siblings = pending
@@ -318,6 +351,17 @@ func sharedCopyNoticeStepOne(child string) bool {
 			pending = append(pending, sib)
 			continue
 		}
+		switch alreadyReceived(key, child, m) {
+		case receiptFound:
+			log.Printf("shared-copy notice: %s: already told about %s before a restart", sib, child)
+			sharedCopyNoticeMu.Lock()
+			noticeTold[key] = true
+			sharedCopyNoticeMu.Unlock()
+			continue
+		case receiptUnreadable:
+			pending = append(pending, sib)
+			continue
+		}
 		switch sharedCopyNoticeSend(sib, sharedCopyNoticeText(rec.Parent, child, rec.Dir)) {
 		case noticeSent:
 			sharedCopyNoticeMu.Lock()
@@ -357,6 +401,64 @@ func sharedCopyNoticeTakes(key string, m session.Meta) bool {
 	return false
 }
 
+// alreadyReceived asks the sibling's conversation whether an earlier Agent already delivered
+// child's notice. A record this Agent queued is not asked about. A conversation that keeps failing
+// to read counts as absent after sharedCopyNoticeReceiptReads looks.
+func alreadyReceived(key, child string, m session.Meta) receipt {
+	sharedCopyNoticeMu.Lock()
+	here := noticeQueuedHere[child]
+	sharedCopyNoticeMu.Unlock()
+	if here {
+		return receiptAbsent
+	}
+	got := sharedCopyNoticeReceipt(m, sharedCopyNoticeTag(child))
+	if got != receiptUnreadable {
+		return got
+	}
+	sharedCopyNoticeMu.Lock()
+	defer sharedCopyNoticeMu.Unlock()
+	noticeReceiptMiss[key]++
+	if noticeReceiptMiss[key] < sharedCopyNoticeReceiptReads {
+		return receiptUnreadable
+	}
+	log.Printf("shared-copy notice: %s: the conversation did not read %d times; telling it without a receipt", m.Name, noticeReceiptMiss[key])
+	return receiptAbsent
+}
+
+// noticeReceipt looks for tag in what m was sent: the user turns of its whole conversation, and
+// the input still queued for it. The transcript is the evidence rather than a mark of the Agent's
+// own, because a mark written before the send loses the notice to a crash in between, and one
+// written after it is the window this closes. For the same reason a Managed runtime's
+// ClientMessageID ledger is not used: codex, opencode and muse record an id at accept, before the
+// runtime has the text.
+func noticeReceipt(m session.Meta, tag string) receipt {
+	var turns []transcript.Turn
+	var queued []string
+	if r, ok := registeredCap[agents.FullTranscriptReader](m.Kind); ok {
+		turns, queued, _ = r.FullMoveSource(m) // the mirror's reader keeps only a tail
+	} else {
+		td, ok := AgentOf(m.Kind).Transcript(m)
+		if !ok {
+			return receiptUnreadable
+		}
+		turns, queued = td.Turns, td.Queued
+		for _, it := range td.QueuedItems {
+			queued = append(queued, it.Text)
+		}
+	}
+	for _, t := range turns {
+		if t.Role == "user" && strings.Contains(t.Text, tag) {
+			return receiptFound
+		}
+	}
+	for _, q := range queued {
+		if strings.Contains(q, tag) {
+			return receiptFound
+		}
+	}
+	return receiptAbsent
+}
+
 // removeSharedCopyNotice removes child's record and forgets what the loop kept about it, and
 // reports whether the record is gone. A removal that fails keeps the memory, so the record left
 // behind does not tell its siblings a second time on the next pass.
@@ -368,6 +470,12 @@ func removeSharedCopyNotice(child string) bool {
 	sharedCopyNoticeMu.Lock()
 	defer sharedCopyNoticeMu.Unlock()
 	delete(noticeBadReads, child)
+	delete(noticeQueuedHere, child)
+	for k := range noticeReceiptMiss {
+		if strings.HasPrefix(k, child+"|") {
+			delete(noticeReceiptMiss, k)
+		}
+	}
 	for k := range noticeTold {
 		if strings.HasPrefix(k, child+"|") {
 			delete(noticeTold, k)

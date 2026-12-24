@@ -555,6 +555,28 @@ spelt `link/..` was looked for only in the link's own parent.
   folder is being deleted takes no new turn; the notice is retried. The `af-mcp-missing` notice uses
   the same path and is retried in that case too.
 
+**Amendment (2026-12-24, #5484): a restart does not repeat the shared-copy notice.** The Agent sends
+the notice and then takes the sibling off the record. One that died in between told the sibling
+again after its restart.
+
+- The notice carries an id, `[agent-fleet:shared-working-copy id=<reviewer>]`. The reviewer's name is
+  the record's key, so the id survives the restart, and a sibling gets one notice per reviewer.
+- The receiving side answers whether it arrived. For a record an earlier Agent queued, the sibling's
+  own conversation (its user turns, and input still queued for it) is searched for the id before the
+  send, and a sibling that has it is taken off the record. Nothing is read for a record the running
+  Agent queued itself.
+- Rejected: a mark of the Agent's own. Written before the send, it loses the notice to a crash in
+  between; written after it, it is the window being closed. A Managed runtime's `ClientMessageID`
+  ledger has the first problem, since codex, opencode and muse record an id when they accept it.
+- A conversation that cannot be read holds the notice back for ten looks, and then it is sent: told
+  twice is better than never told. A kind that reports an unreadable log as an empty one is told at
+  once.
+- **Known limit:** input to a running Managed session reserves its folder as a start does, so a spawn
+  into that copy that is deciding at that moment, with the session stopped before the spawn
+  reserves, is refused once although the copy is free. The refusal already says that the same call
+  may be made once more. Telling input from a start needs every driver to report whether its resume
+  started anything, which is more than one repeated call is worth.
+
 ### 8. `kind=shell` and `ssm` are refused
 
 The reasoning of ADR 0041 decision 5. Launching a shell is arbitrary command execution, and a
