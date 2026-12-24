@@ -422,10 +422,12 @@ func refusedInMemory(id string) bool {
 // pruneRefusedInMemory forgets the expired ones; a deleted booking is never asked about again, so
 // waiting for a lookup would keep each one until the Agent restarts.
 func pruneRefusedInMemory(now time.Time) {
-	unrecordedCancels.Range(func(k, v any) bool {
-		if !now.Before(v.(time.Time)) {
-			unrecordedCancels.CompareAndDelete(k, v)
-		}
-		return true
-	})
+	for _, m := range []*sync.Map{&unrecordedCancels, &leftPaused} {
+		m.Range(func(k, v any) bool {
+			if !now.Before(v.(time.Time)) {
+				m.CompareAndDelete(k, v)
+			}
+			return true
+		})
+	}
 }

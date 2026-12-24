@@ -287,7 +287,7 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 	if has && st.Rebook != nil {
 		// The older booking of work finished by hand goes first: the request below can wait on the CP
 		// past that booking's instant. Rebook stays on file until it is finished.
-		if s.cancelMovedOnBooking(m, st, now, SessionAlive(m)) {
+		if _, settled := s.cancelMovedOnBooking(m, st, now, SessionAlive(m)); settled {
 			st.ScheduleID, st.ResumeAt = "", ""
 			_ = RateLimitStates.Write(m.Name, st)
 		}
@@ -615,8 +615,11 @@ func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, no
 		}
 		return
 	}
-	if _, done := s.rateLimitMovedOn(m, st, now, alive); done {
+	if movedOn, settled := s.cancelMovedOnBooking(m, st, now, alive); settled {
+		RateLimitStates.Remove(m.Name)
 		return
+	} else if movedOn {
+		return // the work is finished: its booking must not be moved earlier before it is cancelled
 	}
 	if next := scheduleRateLimitResume(m, st, now); next != st {
 		st = next
@@ -685,8 +688,7 @@ func (s *rateLimitSweep) rateLimitMoveEarly(m session.Meta, st rateLimitState, n
 	if err != nil || !tr.LiftedEarly(st.Source, booked, episode) {
 		return st
 	}
-	switch s.readOutcome(m.Name, st.ScheduleID) {
-	case outcomePaused, outcomeUnread, outcomeUnknown:
+	if o := s.readOutcome(m.Name, st.ScheduleID); !o.answered() || o == outcomePaused {
 		return st
 	}
 	at := now.Add(rateLimitResumeLead)
@@ -744,7 +746,7 @@ func (s *rateLimitSweep) rateLimitRebookNewer(m session.Meta, st rateLimitState,
 		return st
 	}
 	outcome := s.readOutcome(m.Name, st.ScheduleID)
-	if outcome == outcomeUnread || outcome == outcomeUnknown {
+	if !outcome.answered() {
 		return st
 	}
 	next.ResumeAt, next.Source = at.Format(time.RFC3339), source
@@ -810,7 +812,7 @@ func replaceRateLimitBooking(m session.Meta, st, next rateLimitState, at time.Ti
 	if err := RateLimitStates.Write(m.Name, next); err != nil {
 		// The new id is not recorded anywhere, so it would be an orphan: drop it and keep the old one.
 		if !inPlace {
-			cancelRateLimitSchedule(m.Name, id)
+			cancelUnlessPaused(m.Name, id)
 		}
 		return st, fmt.Errorf("could not record the new booking: %w", err)
 	}
@@ -835,59 +837,53 @@ func settleMovedFrom(m session.Meta, st rateLimitState) rateLimitState {
 // rateLimitSourceResetEarly is the Source of a booking moved forward by rateLimitMoveEarly.
 const rateLimitSourceResetEarly = "codex:reset-early"
 
-// rateLimitMovedOn cancels the booking and drops the episode when the session ran a successful
-// turn after the episode opened and the booked instant is still ahead: the "limit has reset,
-// continue" prompt would otherwise land on unrelated work (and wake the workspace for it). Being
-// stopped, or idle at the limit, is not evidence: only a completed turn is (the kind's
-// RanTurnSince). A stopped session of a kind whose RanTurnSince reads the pane is judged by
-// CompletedAfterMark instead: stopped before the sweep saw its newer turn, it would otherwise be
-// woken to continue work it already finished. The CP is asked first: a paused row is a person's, so
-// it is released, not deleted (bookingReleased). done reports whether it acted.
-func (s *rateLimitSweep) rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bool) (_ rateLimitState, done bool) {
-	if !s.cancelMovedOnBooking(m, st, now, alive) {
-		return st, false
-	}
-	RateLimitStates.Remove(m.Name)
-	return rateLimitState{}, true
-}
-
-// cancelMovedOnBooking is rateLimitMovedOn's decision and its effect on the row. true: the session
-// moved on and the row is cancelled or left to the person who paused it, so the caller lets go of
-// the id.
-func (s *rateLimitSweep) cancelMovedOnBooking(m session.Meta, st rateLimitState, now time.Time, alive bool) bool {
+// cancelMovedOnBooking cancels the booking when the session ran a successful turn after the episode
+// opened and the booked instant is still ahead: the "limit has reset, continue" prompt would
+// otherwise land on unrelated work (and wake the workspace for it). Being stopped, or idle at the
+// limit, is not evidence: only a completed turn is (the kind's RanTurnSince). A stopped session of a
+// kind whose RanTurnSince reads the pane is judged by CompletedAfterMark instead: stopped before the
+// sweep saw its newer turn, it would otherwise be woken to continue work it already finished.
+//
+// The CP is asked first: a paused row is a person's, so it is left alone. movedOn is the decision
+// about the session; settled says the row is cancelled, on record to be, or left to the person, so
+// the caller lets go of the id.
+func (s *rateLimitSweep) cancelMovedOnBooking(m session.Meta, st rateLimitState, now time.Time, alive bool) (movedOn, settled bool) {
 	if st.Spend || st.ScheduleID == "" || futureInstant(st.ResumeAt, now) == "" {
-		return false
+		return false, false
 	}
 	tr, ok := usageLimitTraits(m)
 	if !ok || tr.RanTurnSince == nil {
-		return false
+		return false, false
 	}
 	episode, err := time.Parse(time.RFC3339, st.At)
 	if err != nil {
-		return false
+		return false, false
 	}
 	ran := tr.RanTurnSince(m, episode)
 	if !ran && (alive || tr.CompletedAfterMark == nil || !completedTurnSince(m, st)) {
-		return false
+		return false, false
 	}
+	cancel := cancelUnlessPaused
 	switch o := s.readOutcome(m.Name, st.ScheduleID); {
 	case o == outcomePaused:
 		log.Printf("rate-limit: %s ran a turn after its limit episode; its auto-resume (schedule=%s) is paused by a person, so it is left alone",
 			m.Name, st.ScheduleID)
-		return true
-	case o == outcomeUnread:
-		return false // the next sweep asks again; the booked instant is still ahead
+		return true, true
+	case ran && (o == outcomeUnread || o == outcomeUnknown):
+		// The row can come due before the next sweep, so the decision is not put off: the ledger asks
+		// again until the CP answers, and refuses the resume meanwhile.
+		cancel = cancelReplacedRateLimitSchedule
 	case ran || o == outcomePending || o == outcomeGone:
-		// With RanTurnSince's evidence an older CP, which cannot say, is no reason to keep the row: it
+		// With RanTurnSince's evidence a CP that has no outcome route is no reason to keep the row: it
 		// would type "continue" into unrelated work.
 	default:
-		return false // the clock decides later
+		return true, false // the clock decides later
 	}
-	if err := cancelUnlessPaused(m.Name, st.ScheduleID); err != nil {
-		return false // keep the episode so the next sweep tries again
+	if err := cancel(m.Name, st.ScheduleID); err != nil {
+		return true, false // keep the episode so the next sweep tries again
 	}
 	log.Printf("rate-limit: %s ran a turn after its limit episode, so the booked auto-resume was cancelled", m.Name)
-	return true
+	return true, true
 }
 
 // scheduleRateLimitResume registers the one-shot resume when it is wanted and not yet

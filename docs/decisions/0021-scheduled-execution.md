@@ -289,4 +289,6 @@ Console page of a CP without the route, is to be read as "unknown".
 **Note (2026-12-24, #6936):** `DELETE /internal/schedules/{id}` takes `?unless_paused=1`. A row the outcome read would
 call `paused` is then kept, and the answer is 409 `schedule_paused`. The Agent gives up its usage-limit bookings this
 way, so one a person paused after the Agent read its outcome stays. The check and the delete are one statement. A CP
-from before this ignores the parameter and deletes the row, so the Agent still reads the outcome first.
+from before this ignores the parameter and deletes the row. So where the Agent gives up a booking before its time
+because the session moved on or the booking was replaced, it still reads the outcome first. A retry of a cancellation
+already decided, and the switch to Claude's own continuation, rely on the condition alone.

@@ -79,6 +79,7 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	}
 	// The CP's own check of a conditional delete; it goes through dropRateLimitSchedule, so a test
 	// that replaces that sees every delete.
+	leftPaused.Clear()
 	origUnpaused := dropUnpausedRateLimitSchedule
 	t.Cleanup(func() { dropUnpausedRateLimitSchedule = origUnpaused })
 	dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
