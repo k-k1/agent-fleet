@@ -211,10 +211,10 @@ func (w *MentionWatch) Poll(ctx context.Context, subject watch.SubjectID, raw js
 	ended := w.ended
 	w.mu.Unlock()
 	if ended != nil {
-		return nil, nil, watch.Hint{}, ended // what was reported stays, for after the next sign-in
+		return nil, nil, watch.Hint{}, &notNow{ended, now.Add(time.Minute)} // what was reported stays, for after the next sign-in
 	}
 	if c.err != nil && !c.live {
-		return nil, nil, watch.Hint{}, c.err
+		return nil, nil, watch.Hint{}, &notNow{c.err, now.Add(time.Minute)}
 	}
 	if c.id != "" {
 		gap := c.gap || cur.Channel != c.id || cur.Seq != c.base || len(c.news) > newsPerRead
@@ -261,6 +261,18 @@ func (cur *mentionCursor) settle(now time.Time) time.Duration {
 	}
 	cur.Out = cur.N
 	return 0
+}
+
+// notNow is an error this Agent knows of without asking anybody. The engine looks again at until
+// instead of backing off, which would hold up what waits here for up to 15 minutes after the cause
+// is gone: a poke does not shorten a backoff.
+type notNow struct {
+	error
+	until time.Time
+}
+
+func (e *notNow) Unwrap() []error {
+	return []error{e.error, &watch.ErrRateLimited{Until: e.until}}
 }
 
 // taken drops from the channel what c, an earlier copy of it, held.

@@ -3,6 +3,8 @@ package teamsx
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -310,6 +312,10 @@ func (w *MentionWatch) tellEnded(ctx context.Context) {
 	id := data.Teams.SignInID
 	ev := notice.New(NoticeKindSignInEnded, "", "", "")
 	ev.TargetType = "workspace"
+	// The same id each time: an Agent that stopped before the notification was marked as filed files
+	// it again, and the Control Plane keeps one of each id.
+	sum := sha256.Sum256([]byte(NoticeKindSignInEnded + ":" + id))
+	ev.ID = hex.EncodeToString(sum[:16])
 	if err := putNotice(NoticeKindSignInEnded+":"+id, ev); err != nil {
 		log.Printf("teams: the notification could not be stored: %v", err)
 		return

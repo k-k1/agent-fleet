@@ -559,9 +559,11 @@ func TestWatchSaysThatTheSignInEnded(t *testing.T) {
 	f := newWatchFixture(t)
 	f.start()
 	var told []string
+	ids := map[string]bool{}
 	old := putNotice
 	putNotice = func(key string, ev notice.Event) error {
 		told = append(told, key+" "+ev.Kind+" "+ev.TargetType)
+		ids[ev.ID] = true
 		return nil
 	}
 	t.Cleanup(func() { putNotice = old })
@@ -583,10 +585,22 @@ func TestWatchSaysThatTheSignInEnded(t *testing.T) {
 	if want := []string{"teams-signin-ended:s teams-signin-ended workspace"}; !slices.Equal(told, want) || f.poked != 1 {
 		t.Fatalf("told %v, poked %d", told, f.poked)
 	}
+	// An Agent that stopped before the notification was marked files the same one.
+	f.w.told = ""
+	f.now = f.now.Add(signInEvery)
+	f.sync()
+	if len(told) != 2 || len(ids) != 1 {
+		t.Fatalf("filed %d times with %d ids", len(told), len(ids))
+	}
 	f.json(testMessages+"/100", by(msg("100", 1, "", "a"), "bob", "o"))
 	f.news(1, 2, "", "100")
-	if _, _, _, err := f.w.Poll(context.Background(), f.sub.Subject, f.cursor, nil); err == nil || !strings.Contains(err.Error(), "sign-in has ended") {
+	_, _, _, err := f.w.Poll(context.Background(), f.sub.Subject, f.cursor, nil)
+	var again *watch.ErrRateLimited
+	if err == nil || !strings.HasPrefix(err.Error(), "the Microsoft Teams sign-in has ended") {
 		t.Fatalf("the watch shows %v", err)
+	}
+	if !errors.As(err, &again) || !again.Until.Equal(f.now.Add(time.Minute)) {
+		t.Fatalf("the engine would back off: %v", err)
 	}
 	f.bridge.status = 0
 	update(t, func(s *secrets.Data) {
@@ -598,7 +612,7 @@ func TestWatchSaysThatTheSignInEnded(t *testing.T) {
 	f.sync()
 	f.poll()
 	f.now = f.now.Add(2 * time.Minute)
-	if ev, ok := f.poll(); !ok || len(ev.Data) != 1 || f.poked == 0 || len(told) != 1 {
+	if ev, ok := f.poll(); !ok || len(ev.Data) != 1 || f.poked == 0 || len(told) != 2 {
 		t.Fatalf("after signing in: %+v, poked %d, told %v", ev, f.poked, told)
 	}
 }
