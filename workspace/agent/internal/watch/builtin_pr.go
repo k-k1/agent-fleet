@@ -40,6 +40,10 @@ type PRCursor struct {
 	// lasts checksUnreportedGrace from it, so a repository without CI is let go.
 	HeadAt   time.Time `json:"head_at,omitempty"`
 	ChecksAt time.Time `json:"checks_at,omitempty"`
+	// Failed is whether the last read of Head's checks saw them all finished with a failure, and
+	// FailedData the checks it named: a read that fails afterwards (unreadChecks) takes nothing back.
+	Failed     bool       `json:"failed,omitempty"`
+	FailedData []DataItem `json:"failed_data,omitempty"`
 
 	Closed   string `json:"closed,omitempty"`
 	ClosedAt string `json:"closed_at,omitempty"`
@@ -137,6 +141,10 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 		cur.HeadAt = now.UTC()
 	}
 	cur.Head = pr.Head
+	unread := open && unreadChecks(pr) && !pushed
+	if !unread {
+		cur.Failed, cur.FailedData = false, nil
+	}
 	cur.ChecksPending, cur.ChecksAt = cursorChecksRunning(cur, pr, open, pushed, now)
 	source := sourceOf(subject)
 	ev := func(typ, version, summary string, data []DataItem) {
@@ -154,10 +162,14 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 				data = append(data, DataItem{Text: c.Name, URL: c.URL})
 			}
 			if !pr.ChecksPending {
+				cur.Failed, cur.FailedData = true, data
 				ev(typeChecksFailed, pr.Head, "CI failed on head commit "+shortHead(pr.Head)+".", data)
 			} else if len(data) > 0 {
 				ev(typeChecksFailing, pr.Head, "CI is failing on head commit "+shortHead(pr.Head)+", other checks still run.", data)
 			}
+		}
+		if unread && cur.Failed {
+			ev(typeChecksFailed, pr.Head, "CI failed on head commit "+shortHead(pr.Head)+".", cur.FailedData)
 		}
 		if cr {
 			ev(typeChangesRequested, strconv.Itoa(cur.CREpisode), "A reviewer requested changes.", nil)
@@ -204,6 +216,9 @@ const (
 	crUnreadTTL = 30 * time.Minute
 )
 
+// unreadChecks reports a read that got no answer about pr's checks.
+func unreadChecks(pr *branchpr.PR) bool { return pr.Checks == "" && pr.ChecksCount.ReadFailed }
+
 // cursorChecksRunning decides whether a result is still on its way for the open PR. Running
 // checks say so, ones that wait for a person (ChecksBlocked) do not: an owner held for those would be
 // held for good. A head first seen less than checksUnreportedGrace ago with no check reported
@@ -211,14 +226,14 @@ const (
 // let go before the result and nobody is left to tell. Known limits, kept on purpose: a stale
 // cache still showing the old head as finished cannot be told from a settled PR, and a
 // provider-confirmed running head whose read goes empty is released after the grace. A read that
-// failed (ReadFailed) is no answer: checks of the same head last seen running count as running, under
-// the time they were seen, so checksPendingTTL ends that. pushed says the head is new to cur.
+// failed is no answer: the checks of the same head are as last seen, running ones under the time they
+// were seen, so checksPendingTTL ends that. pushed says the head is new to cur.
 func cursorChecksRunning(cur PRCursor, pr *branchpr.PR, open, pushed bool, now time.Time) (bool, time.Time) {
 	if !open {
 		return false, time.Time{}
 	}
-	if cur.ChecksPending && !pushed && pr.Checks == "" && pr.ChecksCount.ReadFailed {
-		return true, cur.ChecksAt
+	if unreadChecks(pr) && !pushed {
+		return cur.ChecksPending, cur.ChecksAt
 	}
 	silent := !pr.ObservedAt.IsZero() && now.Sub(pr.ObservedAt) >= checksSilentMax
 	running := (pr.ChecksPending && !pr.ChecksBlocked && !silent) ||

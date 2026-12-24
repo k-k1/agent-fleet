@@ -929,6 +929,53 @@ func TestChecksHoldEndsWithoutANewRead(t *testing.T) {
 	}
 }
 
+// A finished failure stands through reads that get no answer about the checks: it is still owed to an
+// owner not told yet, holds one that was told no longer, and is gone with a push or another result.
+func TestAFinishedFailureOutlivesUnreadChecks(t *testing.T) {
+	failure := branchpr.PR{Head: "h1", Checks: "failure", FailingChecks: []branchpr.Check{{Name: "unit", URL: "https://ci/1"}}}
+	unread := func(head string) branchpr.PR {
+		return branchpr.PR{Head: head, ChecksCount: branchpr.ChecksCount{ReadFailed: true}}
+	}
+	passed := branchpr.PR{Head: "h1", Checks: "success"}
+	for _, c := range []struct {
+		name  string
+		first Readiness
+		reads []branchpr.PR
+		held  bool
+		told  string
+	}{
+		{"owed", Wait, []branchpr.PR{failure, unread("h1"), unread("h1")}, true, "a:pr.checks.failed:h1"},
+		{"told", Ready, []branchpr.PR{failure, unread("h1")}, false, "a:pr.checks.failed:h1"},
+		{"passed since", Wait, []branchpr.PR{failure, passed, unread("h1")}, false, ""},
+		{"pushed since", Wait, []branchpr.PR{failure, unread("h2")}, true, ""}, // the new head's grace
+	} {
+		sink := &fakeSink{answer: c.first}
+		e, _, clk := newTestEngine(&fakeSource{}, sink)
+		e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+		var last []Event
+		for _, pr := range c.reads {
+			pr.State = "open"
+			e.ObserveBuiltin(bSubject, func(cur json.RawMessage) (evs []Event, next json.RawMessage, ok bool) {
+				last, next, ok = PRConditions(bSubject, &pr, cur, clk.t)
+				return last, next, ok
+			})
+			e.Tick(context.Background())
+			clk.add(time.Minute)
+		}
+		if w, _, _ := e.Wakers("a"); (w == 1) != c.held {
+			t.Errorf("%s: watches = %d, want held %v", c.name, w, c.held)
+		}
+		if c.told != "" && (len(last) != 1 || len(last[0].Data) != 1 || last[0].Data[0].Text != "unit") {
+			t.Errorf("%s: events = %+v, want the failure with its check", c.name, last)
+		}
+		sink.answer = Ready
+		e.Tick(context.Background())
+		if got := strings.Join(sink.told, ","); got != c.told {
+			t.Errorf("%s: told %q, want %q", c.name, got, c.told)
+		}
+	}
+}
+
 // A change request the owner was not told holds it while the reads say nothing of the reviews, until
 // one tells or crUnreadTTL passes; one it was told holds nothing.
 func TestUnreadReviewsHoldTheOwnerOfAnOwedRequest(t *testing.T) {

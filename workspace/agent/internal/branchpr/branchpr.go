@@ -90,8 +90,9 @@ type PR struct {
 	// rollup says "failure" as soon as one check fails, and a notice sent then would name the
 	// first failure of several. Never on the wire.
 	ChecksPending bool `json:"-"`
-	// ChecksBlocked says the pending checks stand still until a person acts (a GitLab pipeline at a
-	// blocking manual job): no result is on its way. Never on the wire.
+	// ChecksBlocked says no result of the pending checks is on its way: they stand still until a person
+	// acts (a GitLab pipeline at a blocking manual job), or every one that can be read passed and the
+	// others have stayed unread (Gitea). Never on the wire.
 	ChecksBlocked bool `json:"-"`
 	// ChecksDigest fingerprints every check of the head with its state and update time
 	// (Bitbucket; "" on GitHub, whose watch source reads REST itself), so a re-run on the same
