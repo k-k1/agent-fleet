@@ -803,6 +803,7 @@ export const admin = {
   "tenant.git_oauth_teams_secret": "クライアント シークレット（値）",
   "tenant.git_oauth_teams_secret_unit": "Entra のアプリの「証明書とシークレット」でクライアント シークレットを作り、その「値」を貼り付けます（「シークレット ID」ではありません）。値は Entra で 1 回しか表示されません。暗号化して保存し、この画面には二度と表示しません。登録済みのアプリでは、変更するときだけ入力してください。",
   "tenant.git_oauth_secret_expires": "クライアント シークレットの有効期限",
+  "tenant.git_oauth_secret_expires_not_saved": "ほかの設定は保存しましたが、クライアント シークレットの有効期限は保存できませんでした。サーバーの更新中です。数分後に、日付をもう一度入力してください。",
   "tenant.git_oauth_secret_expires_unit": "Entra の「証明書とシークレット」に表示される日付です。Agent Fleet は Entra からこの日付を読み取れません。入力しておくと、30 日前と 7 日前、過ぎたときに、テナント管理者に通知します。あとから入力したときは、その時点で最新の 1 通だけが届きます。",
   "tenant.git_oauth_secret_expires_new": "新しいシークレットの有効期限も入力してください。入力しないと、期限が切れる前の通知は届きません。",
   "tenant.git_oauth_secret_expires_unknown": "有効期限が分からないため、期限が切れる前の通知は届きません。Entra に表示される日付を入力してください。",

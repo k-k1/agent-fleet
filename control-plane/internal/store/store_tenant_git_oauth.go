@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -69,7 +70,7 @@ type TenantGitOAuthStore interface {
 type KeptSecret struct {
 	// ExpiresOn is the day entered for it, nil to keep the stored one.
 	ExpiresOn *string
-	// Rev is the SecretRev ExpiresOn was entered for, "" when the caller does not say.
+	// Rev is the SecretRev ExpiresOn was entered for. It has to be the stored one's.
 	Rev string
 }
 
@@ -78,17 +79,30 @@ var (
 	ErrOAuthSecretRequired = errors.New("no client secret is stored")
 	// ErrOAuthSecretOtherApp: a save keeps the secret of another Teams app.
 	ErrOAuthSecretOtherApp = errors.New("the stored client secret belongs to another app")
-	// ErrOAuthSecretChanged: the day was entered for a secret that was replaced meanwhile.
-	ErrOAuthSecretChanged = errors.New("the client secret was replaced meanwhile")
+	// ErrOAuthSecretChanged: the day was not entered for the secret stored now.
+	ErrOAuthSecretChanged = errors.New("the expiry date is not for the stored client secret")
 )
 
-// secretSum names a sealed secret. Every save seals anew, so another secret has another sum.
+// secretSum names a sealed secret. Every save seals anew, so another secret has another sum. It
+// stays in the store: without a master key the secret is stored as it is, and this is its digest.
 func secretSum(enc string) string {
 	if enc == "" {
 		return ""
 	}
 	h := sha256.Sum256([]byte(enc))
 	return hex.EncodeToString(h[:16])
+}
+
+// unboundRev is the rev of a secret stored without one, by a Control Plane from before migration
+// 0216. It is keyed with the row's id, which no API returns, because a rev is shown to
+// administrators who must not be able to check a guess of the secret against it.
+func unboundRev(rowID, enc string) string {
+	if enc == "" {
+		return ""
+	}
+	h := hmac.New(sha256.New, []byte(rowID))
+	h.Write([]byte(enc))
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // --- tenant-owned git provider OAuth apps (docs/log/71 + ADR0052) ------------------
@@ -110,8 +124,8 @@ func scanTenantGitOAuth(sc scanner) (TenantGitOAuth, error) {
 // bindSecret drops what is stored about another secret than the row's: sum is the secret_sum it
 // belongs to, and an older Control Plane replaces the secret alone.
 func (g *TenantGitOAuth) bindSecret(sum string) {
-	if now := secretSum(g.SecretEnc); now != sum || now == "" {
-		g.SecretRev, g.SecretExpiresOn, g.SecretRefusedAt = now, "", ""
+	if g.SecretEnc == "" || secretSum(g.SecretEnc) != sum {
+		g.SecretRev, g.SecretExpiresOn, g.SecretRefusedAt = unboundRev(g.ID, g.SecretEnc), "", ""
 	}
 }
 
@@ -185,7 +199,7 @@ func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *Ke
 		// done and every member's sign-in would fail.
 		case g.Provider == teamsProvider && (old.ClientID != g.ClientID || old.DirectoryID != g.DirectoryID):
 			return g, ErrOAuthSecretOtherApp
-		case keep.ExpiresOn != nil && keep.Rev != "" && keep.Rev != old.SecretRev:
+		case keep.ExpiresOn != nil && keep.Rev != old.SecretRev:
 			return g, ErrOAuthSecretChanged
 		}
 		g.SecretEnc, g.KeyRef, g.SecretExpiresOn = old.SecretEnc, old.KeyRef, old.SecretExpiresOn
@@ -193,10 +207,13 @@ func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *Ke
 			g.SecretExpiresOn = *keep.ExpiresOn
 		}
 	}
-	sum := secretSum(g.SecretEnc)
-	g.SecretRev, g.SecretRefusedAt = sum, ""
-	if existed && old.SecretEnc == g.SecretEnc {
+	switch {
+	case g.SecretEnc == "":
+		g.SecretRev, g.SecretRefusedAt = "", ""
+	case existed && old.SecretEnc == g.SecretEnc:
 		g.SecretRev, g.SecretRefusedAt = old.SecretRev, old.SecretRefusedAt
+	default:
+		g.SecretRev, g.SecretRefusedAt = NewID(), ""
 	}
 	// A row that does not allow them now, or no row, means that they ended when it was written, also if
 	// an older Control Plane wrote it and left them behind.
@@ -216,7 +233,7 @@ func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *Ke
 		   updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
 		g.ID, g.TenantID, g.Provider, g.ClientID, g.SecretEnc, g.KeyRef,
 		g.Source, g.AppType, g.AppTypeBy, g.InstallURL, g.ScopeGroups, g.DirectoryID,
-		g.SecretRev, sum, g.SecretExpiresOn, g.SecretRefusedAt, g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
+		g.SecretRev, secretSum(g.SecretEnc), g.SecretExpiresOn, g.SecretRefusedAt, g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
 	if err != nil {
 		return g, err
 	}

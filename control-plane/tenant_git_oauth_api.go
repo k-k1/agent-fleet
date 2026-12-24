@@ -76,8 +76,8 @@ type gitOAuthBody struct {
 	// expires, "" for not known. A save without the field keeps the day of a kept secret and forgets
 	// it with a new one, whose day is another.
 	SecretExpiresOn *string `json:"secret_expires_on,omitempty"`
-	// SecretRev names the stored secret where SecretCanExpire. A save that gives a kept secret a day
-	// sends back the one it was entered for, and is refused when another secret was saved meanwhile.
+	// SecretRev names the stored secret where SecretCanExpire. A save that sets or clears the day of a
+	// kept secret has to send back the one the day is for, and is refused when it is not the stored one.
 	SecretRev string `json:"secret_rev,omitempty"`
 	// Read-only. SecretState is "soon", "expired" (by the day entered) or "refused" (the provider
 	// said that it has expired), "" otherwise.
@@ -289,7 +289,7 @@ func (a tenantGitOAuthAPI) save(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "secret_required", "client_secret is required for " + provider})
 		return
 	case errors.Is(err, store.ErrOAuthSecretChanged):
-		writeAPIErr(w, &apiError{http.StatusConflict, "secret_changed", "the client secret was replaced meanwhile; check its expiry date"})
+		writeAPIErr(w, &apiError{http.StatusConflict, "secret_changed", "secret_rev does not name the stored client secret: read it again and check its expiry date"})
 		return
 	case err != nil:
 		writeAPIErr(w, internalErr(err))

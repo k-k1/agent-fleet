@@ -98,17 +98,17 @@ func TestSweepOAuthSecrets(t *testing.T) {
 	}
 }
 
-// refusalStore fails the first writes of a refusal, as a database that is briefly away does.
+// refusalStore fails the writes of a refusal until a time, as a database that is away does.
 type refusalStore struct {
 	fakeSecrets
-	fail    int
+	until   time.Time
 	marks   int
 	refused string
 	done    chan struct{}
 }
 
 func (f *refusalStore) MarkTenantOAuthSecretRefused(_ context.Context, _, _, _, at string) error {
-	if f.marks++; f.marks <= f.fail {
+	if f.marks++; time.Now().Before(f.until) {
 		return errors.New("database away")
 	}
 	f.refused = at
@@ -128,18 +128,19 @@ func (f *refusalStore) TellOAuthSecret(context.Context, store.OAuthSecret, int, 
 // first sign-in failed has no connection that would.
 func TestOAuthSecretRefusedIsRetried(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := &refusalStore{fail: 2, done: make(chan struct{})}
+		const outage = 48 * time.Hour
+		f := &refusalStore{until: time.Now().Add(outage), done: make(chan struct{})}
 		ctx, cancel := context.WithCancel(context.Background())
 		OAuthSecretRefused(ctx, f, "a", "teams", "r")
 		cancel() // the request is over
 		select {
 		case <-f.done:
-		case <-time.After(time.Hour):
+		case <-time.After(outage + time.Hour):
 			t.Fatal("nobody was told")
 		}
 		synctest.Wait()
-		if f.marks != 3 {
-			t.Errorf("recorded %d times", f.marks)
+		if f.marks > 400 {
+			t.Errorf("tried %d times", f.marks)
 		}
 	})
 }

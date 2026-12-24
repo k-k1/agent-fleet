@@ -538,13 +538,13 @@ func TestTeamsSecretExpiryDate(t *testing.T) {
 	if out, _ = save("teams", `{`+app+`}`); out.SecretExpiresOn == nil || *out.SecretExpiresOn != far || row().SecretRev != rev {
 		t.Fatalf("a save without the field: %+v", out)
 	}
-	if out, _ = save("teams", `{`+app+`,"secret_expires_on":"`+near+`"}`); out.SecretState != "soon" || row().SecretRev != rev {
+	if out, _ = save("teams", `{`+app+`,"secret_rev":"`+rev+`","secret_expires_on":"`+near+`"}`); out.SecretState != "soon" || row().SecretRev != rev {
 		t.Fatalf("a corrected date: %+v", out)
 	}
 	if err := st.MarkTenantOAuthSecretRefused(context.Background(), tn.ID, gitOAuthTeams, rev, store.NowTS()); err != nil {
 		t.Fatal(err)
 	}
-	if out, _ = save("teams", `{`+app+`,"secret_expires_on":"`+past+`"}`); out.SecretState != "refused" {
+	if out, _ = save("teams", `{`+app+`,"secret_rev":"`+rev+`","secret_expires_on":"`+past+`"}`); out.SecretState != "refused" {
 		t.Fatalf("a refused secret that was kept: %+v", out)
 	}
 	for _, bad := range []string{past, "2027-13-01", "soon"} {
@@ -552,8 +552,10 @@ func TestTeamsSecretExpiryDate(t *testing.T) {
 			t.Errorf("a new secret expiring %q: %d", bad, code)
 		}
 	}
-	if _, code := save("teams", `{`+app+`,"secret_rev":"another","secret_expires_on":"`+far+`"}`); code != http.StatusConflict {
-		t.Errorf("a date entered for another secret: %d", code)
+	for _, r := range []string{`"secret_rev":"another",`, ``} {
+		if _, code := save("teams", `{`+app+`,`+r+`"secret_expires_on":"`+far+`"}`); code != http.StatusConflict {
+			t.Errorf("a date for %q: %d", r, code)
+		}
 	}
 	if out, _ = save("teams", `{`+app+`,"secret_rev":"`+rev+`","secret_expires_on":""}`); out.SecretExpiresOn != nil || out.SecretRev != rev {
 		t.Errorf("a cleared date: %+v", out)

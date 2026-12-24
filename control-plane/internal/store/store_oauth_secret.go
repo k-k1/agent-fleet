@@ -34,7 +34,7 @@ type OAuthSecretStore interface {
 }
 
 func (s *SQL) oauthSecrets(ctx context.Context, where string, args ...any) ([]OAuthSecret, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT g.tenant_id, t.slug, g.provider, g.secret_enc, g.secret_sum, g.secret_rev,
+	rows, err := s.db.QueryContext(ctx, `SELECT g.id, g.tenant_id, t.slug, g.provider, g.secret_enc, g.secret_sum, g.secret_rev,
 		g.secret_expires_on, g.secret_refused_at FROM tenant_git_oauth g JOIN tenant t ON t.id=g.tenant_id
 		WHERE t.status='active' AND `+where+` ORDER BY t.slug, g.provider`, args...)
 	if err != nil {
@@ -45,7 +45,7 @@ func (s *SQL) oauthSecrets(ctx context.Context, where string, args ...any) ([]OA
 	for rows.Next() {
 		var slug, sum string
 		var g TenantGitOAuth
-		if err := rows.Scan(&g.TenantID, &slug, &g.Provider, &g.SecretEnc, &sum, &g.SecretRev, &g.SecretExpiresOn, &g.SecretRefusedAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.TenantID, &slug, &g.Provider, &g.SecretEnc, &sum, &g.SecretRev, &g.SecretExpiresOn, &g.SecretRefusedAt); err != nil {
 			return nil, err
 		}
 		g.bindSecret(sum)

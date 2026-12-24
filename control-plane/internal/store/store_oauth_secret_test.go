@@ -208,6 +208,16 @@ func (f oauthSecretFix) app(enc, day string) TenantGitOAuth {
 		SecretEnc: enc, SecretExpiresOn: day, CreatedAt: NowTS(), UpdatedAt: NowTS()}
 }
 
+// saveOld writes the app as a Control Plane from before migration 0216 does.
+func (f oauthSecretFix) saveOld(enc string) {
+	f.t.Helper()
+	if _, err := f.st.db.ExecContext(context.Background(), `INSERT INTO tenant_git_oauth(id, tenant_id, provider, client_id, secret_enc, key_ref, updated_by, created_at, updated_at)
+		VALUES('old-row',?,'teams','c',?,'','','t','t')
+		ON CONFLICT(tenant_id, provider) DO UPDATE SET client_id=excluded.client_id, secret_enc=excluded.secret_enc, key_ref=excluded.key_ref`, f.tenant, enc); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func (f oauthSecretFix) save(g TenantGitOAuth, keep *KeptSecret) TenantGitOAuth {
 	f.t.Helper()
 	out, err := f.st.SaveTenantGitOAuth(context.Background(), g, keep)
@@ -303,15 +313,7 @@ func TestOAuthSecretWrittenByAnOlderControlPlane(t *testing.T) {
 				t.Fatalf("sealing again lost what is known of the secret: %+v", s)
 			}
 
-			replace := func(enc string) {
-				t.Helper()
-				if _, err := st.db.ExecContext(ctx, `INSERT INTO tenant_git_oauth(id, tenant_id, provider, client_id, secret_enc, key_ref, updated_by, created_at, updated_at)
-					VALUES('x',?,'teams','c',?,'','','t','t')
-					ON CONFLICT(tenant_id, provider) DO UPDATE SET client_id=excluded.client_id, secret_enc=excluded.secret_enc, key_ref=excluded.key_ref`, f.tenant, enc); err != nil {
-					t.Fatal(err)
-				}
-			}
-			replace("sealed-2")
+			f.saveOld("sealed-2")
 			second := f.secret()
 			if second.Rev == old.SecretRev || second.Rev == "" || second.ExpiresOn != "" || second.RefusedAt != "" {
 				t.Fatalf("the new secret has the old one's: %+v", second)
@@ -325,7 +327,7 @@ func TestOAuthSecretWrittenByAnOlderControlPlane(t *testing.T) {
 			if s := f.secret(); s.RefusedAt != "" {
 				t.Fatalf("a late refusal of the old secret: %+v", s)
 			}
-			replace("sealed-3")
+			f.saveOld("sealed-3")
 			if err := st.MarkTenantOAuthSecretRefused(ctx, f.tenant, "teams", second.Rev, NowTS()); err != nil {
 				t.Fatal(err)
 			}
@@ -338,6 +340,61 @@ func TestOAuthSecretWrittenByAnOlderControlPlane(t *testing.T) {
 			}
 			if s := f.secret(); s.RefusedAt == "" || s.ExpiresOn != "" {
 				t.Fatalf("its own refusal: %+v", s)
+			}
+		})
+	}
+}
+
+// Sealing a secret again does not lose a refusal under way, also when the secret has no rev of its
+// own yet or the row still carries another secret's.
+func TestResealKeepsTheOAuthSecretsRev(t *testing.T) {
+	for name, st := range inboxStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newOAuthSecretFix(t, st, 1)
+			ctx := context.Background()
+			reseal := func(id, from, to string) {
+				t.Helper()
+				if ok, err := st.SwapSealedValue(ctx, "tenant_git_oauth", id, SealedValue{Value: from}, to); err != nil || !ok {
+					t.Fatalf("reseal: %v %v", ok, err)
+				}
+			}
+			f.saveOld("sealed-1")
+			before := f.secret()
+			reseal("old-row", "sealed-1", "resealed-1")
+			if s := f.secret(); s != before {
+				t.Fatalf("a secret without a rev of its own: %+v, was %+v", s, before)
+			}
+			if err := st.MarkTenantOAuthSecretRefused(ctx, f.tenant, "teams", before.Rev, NowTS()); err != nil {
+				t.Fatal(err)
+			}
+			if s := f.secret(); s.RefusedAt == "" {
+				t.Fatal("the refusal under way was lost")
+			}
+			f.saveOld("sealed-2")
+			before = f.secret()
+			reseal("old-row", "sealed-2", "resealed-2")
+			if s := f.secret(); s != before || s.RefusedAt != "" {
+				t.Fatalf("a row with another secret's state: %+v, was %+v", s, before)
+			}
+		})
+	}
+}
+
+// Without a master key secret_enc is the secret itself, and a rev is returned by the API: it must
+// not be something a guess of the secret can be checked against.
+func TestOAuthSecretRevSaysNothingAboutTheSecret(t *testing.T) {
+	for name, st := range inboxStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newOAuthSecretFix(t, st, 1)
+			f.saveOld("plain")
+			digest := secretSum("plain")
+			if rev := f.secret().Rev; rev == "" || rev == digest || rev == unboundRev("another-row", "plain") {
+				t.Fatalf("rev of an older row = %q", rev)
+			}
+			first := f.save(f.app("plain-2", ""), nil).SecretRev
+			f.save(f.app("plain-3", ""), nil)
+			if again := f.save(f.app("plain-2", ""), nil).SecretRev; first == secretSum("plain-2") || first == again {
+				t.Fatalf("revs of the same secret: %q %q", first, again)
 			}
 		})
 	}

@@ -23,6 +23,7 @@ vi.mock("../../../core/api/client.ts", () => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 import { setLocale, t } from "../../../lib/i18n/index.ts";
+import { useSettingsUI } from "../store.ts";
 import { TenantGitOAuthView } from "./tenantGitOAuth.tsx";
 
 let root: Root | null = null;
@@ -535,6 +536,73 @@ describe("client secret expiry", () => {
     expect(dateIn(card)!.value).toBe("");
     await act(async () => buttonIn(card, "保存").click());
     expect(apiJSON.mock.calls[1][2]).toMatchObject({ client_secret: "new-secret", secret_expires_on: "" });
+  });
+
+  it("does not carry a withdrawn secret's date over to the next one", async () => {
+    api.mockResolvedValue(teams({ secret_expires_on: "2027-01-10" }));
+    apiJSON.mockResolvedValue(teams({}).providers[0]);
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    const secret = card.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await typeInto(secret, "second");
+    await typeInto(dateIn(card)!, "2029-01-01");
+    await typeInto(secret, "");
+    await typeInto(secret, "third");
+    expect(dateIn(card)!.value).toBe("");
+    expect(card.textContent).toContain(t("tenant.git_oauth_secret_expires_new"));
+  });
+
+  it("sends an unfinished edit with the secret it was begun for", async () => {
+    const jira = { provider: "jira", client_id: "j", has_secret: true, needs_secret: true };
+    const list = (over: Record<string, unknown>) => ({ providers: [jira, ...teams(over).providers] });
+    api.mockResolvedValueOnce(list({ secret_expires_on: "2027-01-10" }));
+    // Somebody replaced the secret; saving the other card reads the list again.
+    api.mockResolvedValue(list({ secret_expires_on: "2029-01-01", secret_rev: "rev-2" }));
+    apiJSON.mockResolvedValue(jira);
+    await mount();
+    await typeInto(dateIn(groupFor("Microsoft Teams"))!, "2027-02-10");
+    await act(async () => buttonIn(groupFor("Jira"), "保存").click());
+    await typeInto(dateIn(groupFor("Microsoft Teams"))!, "2027-02-11");
+    await act(async () => buttonIn(groupFor("Microsoft Teams"), "保存").click());
+    expect(apiJSON.mock.calls[1][2]).toMatchObject({ secret_expires_on: "2027-02-11", secret_rev: "rev-1" });
+  });
+
+  it("says so when an older control plane took the save and dropped the date", async () => {
+    api.mockResolvedValue(teams({ secret_expires_on: "2027-01-10" }));
+    apiJSON.mockResolvedValue({ provider: "teams", client_id: "cid", directory_id: "dir", has_secret: true, needs_secret: true });
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    const saved = t("admin.saved");
+    for (const day of ["2027-02-10", ""]) {
+      toast.mockClear();
+      await typeInto(dateIn(card)!, day);
+      await act(async () => buttonIn(card, "保存").click());
+      expect(toast).toHaveBeenCalledWith(t("tenant.git_oauth_secret_expires_not_saved"), { kind: "warn" });
+      expect(card.textContent).not.toContain(saved);
+    }
+    toast.mockClear();
+    await act(async () => buttonIn(card, "保存").click());
+    expect(toast).not.toHaveBeenCalled();
+    expect(card.textContent).toContain(saved);
+  });
+
+  it("drops a list read before the save that arrives after it", async () => {
+    const before = teams({ secret_expires_on: "2027-01-10" });
+    const after = teams({ secret_expires_on: "2029-01-01", secret_rev: "rev-2" });
+    api.mockResolvedValueOnce(before);
+    await mount();
+    let late!: (v: unknown) => void;
+    api.mockReturnValueOnce(new Promise((r) => (late = r)));
+    await act(async () => useSettingsUI.getState().openTenantSettings("git-oauth", { slug: "acme", app: "teams" }));
+    api.mockResolvedValue(after);
+    apiJSON.mockResolvedValue(after.providers[0]);
+    const card = groupFor("Microsoft Teams");
+    await typeInto(card.querySelector<HTMLInputElement>('input[type="password"]')!, "new-secret");
+    await typeInto(dateIn(card)!, "2029-01-01");
+    await act(async () => buttonIn(card, "保存").click());
+    await act(async () => late(before));
+    expect(dateIn(card)!.value).toBe("2029-01-01");
+    useSettingsUI.getState().closeTenantSettings();
   });
 
   it("shows what the save stored although the list cannot be read afterwards", async () => {

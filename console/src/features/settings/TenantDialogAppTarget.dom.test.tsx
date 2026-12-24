@@ -42,6 +42,7 @@ function PersonalSettings() {
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 let state: string | undefined;
+let failing = false;
 const scrolled: string[] = [];
 
 const flush = async () => {
@@ -62,6 +63,7 @@ const mount = async () => {
 beforeEach(() => {
   localStorage.clear();
   state = undefined;
+  failing = false;
   scrolled.length = 0;
   Element.prototype.scrollIntoView = function (this: Element) {
     const id = this.querySelector<HTMLInputElement>('input[type="text"]')?.value ?? "";
@@ -71,6 +73,7 @@ beforeEach(() => {
   api.mockImplementation((path: string) => {
     if (path === "api/admin/tenants") return Promise.resolve({ tenants: [tenant("acme"), tenant("beta")], super_admin: false });
     const m = /^api\/admin\/tenants\/([^/]+)\/git-oauth$/.exec(path);
+    if (m && failing) return Promise.resolve({ error: { code: "unavailable", status: 503 } });
     if (m) return Promise.resolve({ providers: [card(m[1], state)] });
     return Promise.resolve({});
   });
@@ -107,5 +110,25 @@ describe("TenantDialog opened from a client secret notice", () => {
     scrolled.length = 0;
     await open("acme");
     expect(scrolled).toEqual(["app-of-acme marked"]);
+  });
+
+  it("waits for a list that can be read, and tries again", async () => {
+    await mount();
+    await open("acme");
+    state = "refused";
+    scrolled.length = 0;
+    vi.useFakeTimers();
+    try {
+      failing = true;
+      await open("acme");
+      expect(scrolled).toEqual([]);
+      expect(useSettingsUI.getState().tenantAppTarget).not.toBeNull();
+      failing = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await flush();
+      expect(scrolled).toEqual(["app-of-acme marked"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

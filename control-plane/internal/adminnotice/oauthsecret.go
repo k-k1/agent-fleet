@@ -117,9 +117,13 @@ func tellOAuthSecret(ctx context.Context, st store.OAuthSecretStore, sec store.O
 	return err
 }
 
-// refusalRetries are the waits after a refusal could not be recorded. The sweep cannot make that up,
-// and the tenant may have no connection whose renewal meets the refusal again.
-var refusalRetries = []time.Duration{time.Second, 10 * time.Second, time.Minute, 10 * time.Minute, time.Hour, 6 * time.Hour}
+// The waits after a refusal could not be recorded: doubled from the first up to the longest, for as
+// long as it takes. The sweep cannot make the refusal up, and the tenant may have no connection whose
+// renewal meets it again.
+const (
+	refusalRetryFirst   = time.Second
+	refusalRetryLongest = 10 * time.Minute
+)
 
 // refusalsPending holds the secrets being retried, so that a refusal met by every member of a tenant
 // is retried once.
@@ -144,13 +148,11 @@ func OAuthSecretRefused(ctx context.Context, st store.OAuthSecretStore, tenantID
 	}
 	go func() {
 		defer refusalsPending.Delete(key)
-		for _, wait := range refusalRetries {
+		for wait := refusalRetryFirst; err != nil; wait = min(2*wait, refusalRetryLongest) {
 			time.Sleep(wait)
-			if err = recordOAuthSecretRefusal(ctx, st, key, at); err == nil {
-				return
-			}
+			// Without an error too when the secret was replaced or the app is gone.
+			err = recordOAuthSecretRefusal(ctx, st, key, at)
 		}
-		log.Printf("admin notice: gave up on a refused client secret (%s/%s): %v", tenantID, provider, err)
 	}()
 }
 

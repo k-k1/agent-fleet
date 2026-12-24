@@ -138,12 +138,17 @@ func (s *SQL) GetSealedValue(ctx context.Context, table, id string) (SealedValue
 }
 
 // resealedSum keeps what is known of a tenant app's secret with it when only its sealing changes:
-// secret_sum names the sealed text (secretSum), which is new although the secret is not.
-func resealedSum(c SealedColumn, old, sealed string) (set string, args []any) {
+// secret_sum names the sealed text (secretSum), which is new although the secret is not. A row whose
+// secret has no rev yet is given the one it was read with, so that a refusal under way still finds it.
+func resealedSum(c SealedColumn, id, old, sealed string) (set string, args []any) {
 	if c.Table != "tenant_git_oauth" {
 		return "", nil
 	}
-	return `, secret_sum=CASE WHEN secret_sum=? THEN ? ELSE secret_sum END`, []any{secretSum(old), secretSum(sealed)}
+	sum := secretSum(old)
+	return `, secret_rev=CASE WHEN secret_sum=? THEN secret_rev ELSE ? END,
+		secret_expires_on=CASE WHEN secret_sum=? THEN secret_expires_on ELSE '' END,
+		secret_refused_at=CASE WHEN secret_sum=? THEN secret_refused_at ELSE '' END, secret_sum=?`,
+		[]any{sum, unboundRev(id, old), sum, sum, secretSum(sealed)}
 }
 
 // SwapSealedValue replaces one row's sealed value with sealed, only while the row still holds
@@ -155,7 +160,7 @@ func (s *SQL) SwapSealedValue(ctx context.Context, table, id string, old SealedV
 	if err != nil {
 		return false, err
 	}
-	extra, args := resealedSum(c, old.Value, sealed)
+	extra, args := resealedSum(c, id, old.Value, sealed)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE `+c.Table+` SET `+c.Value+`=?`+extra+` WHERE `+c.ID+`=? AND `+c.Value+`=? AND `+c.KeyRef+`=?`,
 		append(append([]any{sealed}, args...), id, old.Value, old.KeyRef)...)
@@ -234,7 +239,7 @@ func (s *SQL) SealPlaintextValue(ctx context.Context, table, id, oldValue, seale
 	if err != nil {
 		return false, err
 	}
-	extra, args := resealedSum(c, oldValue, sealed)
+	extra, args := resealedSum(c, id, oldValue, sealed)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE `+c.Table+` SET `+c.Value+`=?, `+c.KeyRef+`=?`+extra+` WHERE `+c.ID+`=? AND `+c.Value+`=? AND `+c.KeyRef+`=''`,
 		append(append([]any{sealed, keyRef}, args...), id, oldValue)...)
