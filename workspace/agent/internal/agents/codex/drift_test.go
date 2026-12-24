@@ -403,7 +403,7 @@ func combinedOutputAndReap(t *testing.T, cmd *exec.Cmd) ([]byte, error) {
 	if err == nil {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	} else {
-		t.Logf("waitid: %v; leaving process group %d alone", err, pgid)
+		t.Errorf("harness cleanup: waitid: %v; process group %d left running", err, pgid)
 	}
 	runErr := cmd.Wait()
 	awaitGroupEmpty(t, pgid)
@@ -424,7 +424,8 @@ func awaitGroupEmpty(t *testing.T, pgid int) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Logf("process group %d still present 10s after SIGKILL; TempDir cleanup may race it", pgid)
+	t.Logf("process group %d still has members (zombies count) 10s after SIGKILL; "+
+		"TempDir cleanup may race it", pgid)
 }
 
 // throwawayHomeEnv is the environment for a codex run confined to its own HOME and
@@ -446,7 +447,7 @@ func throwawayHomeEnv(t *testing.T) []string {
 func TestDriftCodexHarnessReapsBackgroundChildren(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!")
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!")
 	out, err := combinedOutputAndReap(t, cmd)
 	if err != nil {
 		t.Fatalf("sh: %v\n%s", err, out)
@@ -455,7 +456,6 @@ func TestDriftCodexHarnessReapsBackgroundChildren(t *testing.T) {
 	if err != nil {
 		t.Fatalf("background pid: %v (%q)", err, out)
 	}
-	// A zombie counts as gone: when an orphan is collected is up to the host's init.
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if errors.Is(err, os.ErrNotExist) {
 		return
@@ -463,8 +463,14 @@ func TestDriftCodexHarnessReapsBackgroundChildren(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat of background child %d: %v", pid, err)
 	}
-	if !strings.Contains(string(stat), ") Z ") {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+	// After the last ")" come state, ppid, pgrp. Another group means the number was reused,
+	// and a zombie counts as gone: when an orphan is collected is up to the host's init.
+	// Nothing is signalled here; a survivor ends with its own sleep.
+	f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(f) < 3 {
+		t.Fatalf("unreadable stat of background child %d: %s", pid, stat)
+	}
+	if f[0] != "Z" && f[2] == strconv.Itoa(cmd.Process.Pid) {
 		t.Fatalf("background child still running after the command returned: %s", stat)
 	}
 }
