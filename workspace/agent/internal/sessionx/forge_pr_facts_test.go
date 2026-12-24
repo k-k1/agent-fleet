@@ -141,7 +141,6 @@ func TestForgePRFactsReachTheLinkAndOutliveTheBranch(t *testing.T) {
 			}
 
 			// The session leaves the branch and the PR merges: only the read by number can see it.
-			annotateLinks([]session.Session{{Name: "s1", Dir: m.Dir, Branch: "other", Alive: true}}, map[string]string{m.Dir: "other"}, time.Now())
 			merged.Store(true)
 			now := time.Now()
 			waitForForge(t, "the merge on the link", func() bool {
@@ -420,6 +419,28 @@ func TestForgePRUnreadReviewsHoldBackAnOwedRequest(t *testing.T) {
 	f.sweep(3)
 	if len(f.sent) != 1 {
 		t.Fatalf("sent = %v, want the request once it is seen", f.sent)
+	}
+}
+
+// A link made before the host's connection was replaced is another server's PR: it gives a session on
+// the new server's branch no hold on the PR of the same number there.
+func TestForgePRFeedbackIgnoresAnotherServersLink(t *testing.T) {
+	for _, c := range []struct {
+		base string
+		want int
+	}{{"/before", 0}, {"/sub", 1}} {
+		t.Run(c.base, func(t *testing.T) {
+			f, prs := forgeFeedback(t, map[string]string{"gt.example": "https://gt.example/sub"})
+			prs["branch"] = &branchpr.PR{Number: 3, State: "open", Provider: "gitea", Repo: "o/r", URL: "https://gt.example/sub/o/r/pulls/3",
+				Head: "c0ffee", Checks: "failure"}
+			f.session("s1", session.WorkItemLink{Provider: "gitea", Key: "gt.example/o/r#3", Role: session.LinkStarted, Kind: session.ItemKindPR,
+				State: "open", URL: "https://gt.example" + c.base + "/o/r/pulls/3"})
+			rememberBranchAsk("s1", "gitea", originRepo{provider: "gitea", host: "gt.example", fp: "fp"}.bucket(), branchpr.Key{Repo: "o/r", Branch: "f"})
+			f.sweep(3)
+			if len(f.sent) != c.want {
+				t.Fatalf("sent = %v, want %d", f.sent, c.want)
+			}
+		})
 	}
 }
 

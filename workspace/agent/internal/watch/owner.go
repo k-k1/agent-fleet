@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -54,7 +55,7 @@ func (e *Engine) wakesOwner(s Subscription, now time.Time) bool {
 
 // holdsOwner is wakesOwner narrowed to what a session that has gone idle can still be waiting
 // for. A built-in is the PR feedback feature's standing offer to tell a session about its PR;
-// with nothing pending and no check of the PR still running it can only fire after somebody
+// with nothing pending, no check of the PR still running and no request awaiting a read it can only fire after somebody
 // pushes, reviews or merges, and the session does not wait for that. Counting it kept a finished
 // memo-queue run open for good, with no watch to be seen in the member's list. EndOwner keeps
 // the wider rule: a retire still ends every built-in.
@@ -65,7 +66,19 @@ func (e *Engine) holdsOwner(s Subscription, now time.Time) bool {
 	if s.Builtin == "" || s.Done || e.inflight[s.ID] > 0 || len(s.Pending) > 0 {
 		return true
 	}
-	return e.pendingChecksOf(s)
+	return e.pendingChecksOf(s) || e.unreadRequestOf(s)
+}
+
+// unreadRequestOf reports whether s owes its owner a change request that the last reads said nothing
+// of. It is not pending then, since it may have been withdrawn, but the read that settles it is on
+// its way.
+func (e *Engine) unreadRequestOf(s Subscription) bool {
+	if !selects(s.Types, typeChangesRequested) {
+		return false
+	}
+	var cur PRCursor
+	return json.Unmarshal(e.state.Cursors[s.Subject], &cur) == nil && cur.CRWas && !cur.CRUnreadAt.IsZero() &&
+		s.Told[typeChangesRequested] != strconv.Itoa(cur.CREpisode) && e.now().Sub(cur.CRUnreadAt) < crUnreadTTL
 }
 
 // pendingChecksOf reports whether s tells about a CI result of a PR whose checks the last

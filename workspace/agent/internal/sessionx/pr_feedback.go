@@ -159,7 +159,8 @@ type prHolder struct {
 	at       string // RFC 3339; "" sorts oldest
 	archived bool
 	// viaBranch: the session is on the PR's branch, so recordBranchPRs records its state (and
-	// tells the merge or close on the change); the watch must not record it first.
+	// tells the merge or close on the change); the watch must not record it first. Never set for a
+	// forge PR: the read by number records its close even while no list is polled.
 	viaBranch bool
 }
 
@@ -675,8 +676,8 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		}
 		role, at := session.LinkWorking, ""
 		if l, held := heldLink(session.LinksOf(m), p, k); held {
-			if prReadBeforeLaunch(pr, l, now) {
-				continue
+			if linkOfAnotherServer(l, p, pr) || prReadBeforeLaunch(pr, l, now) {
+				continue // the link is another item's, as recordBranchPRs has it
 			}
 			role, at = l.Role, l.At
 		} else if parent, ok := metaOf[m.OriginSession]; ok && m.OriginSession != m.Name && parent.Dir == m.Dir {
@@ -685,7 +686,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		if !prFeedbackOwns(role) {
 			continue
 		}
-		place(b.ask.provider, pr, prHolder{name: b.name, role: role, at: at, viaBranch: true})
+		place(b.ask.provider, pr, prHolder{name: b.name, role: role, at: at, viaBranch: !session.IsForgeLinkProvider(p)})
 	}
 	for _, n := range numbers {
 		pr := settled[prItemID(n.provider, n.link.Key)]

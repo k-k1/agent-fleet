@@ -78,7 +78,7 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 		return s.Kind, nil
 	}
 	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{}, mains: map[string]mainEntry{},
-		mergeRefs: map[string]mergeRef{},
+		mergeRefs: map[string]mergeRef{}, jobsLost: map[string]lostJobs{},
 		keepFront: func() bool { return c.keepFront() }}
 	c.fetch = f.fetch
 	return c
@@ -101,6 +101,14 @@ type forge struct {
 	// mergeRefs is the last merged-results commit seen of each GitLab MR, "repo#N", with its
 	// parents. See gitlabPipelineOfHead.
 	mergeRefs map[string]mergeRef
+	// jobsLost is each GitLab MR, "repo#N", whose failed pipeline has jobs that could not be read, and
+	// since when. See gitlabJobsWait.
+	jobsLost map[string]lostJobs
+}
+
+type lostJobs struct {
+	pipeline int64
+	at       time.Time
 }
 
 type mergeRef struct {
@@ -581,7 +589,7 @@ func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 		if p.ProjectID > 0 && p.ProjectID != m.ProjectID {
 			project = "/projects/" + strconv.FormatInt(p.ProjectID, 10)
 		}
-		c := r.gitlabChecks(project, p.ID, p.Status)
+		c := r.gitlabChecks(project, repo+"#"+strconv.Itoa(m.IID), p.ID, p.Status)
 		pr.ChecksBlocked = p.Status == "manual"
 		pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
 		pr.ChecksCount, pr.ChecksCount.ReadFailed = c.count, c.readFailed
@@ -648,6 +656,25 @@ func (r *forgeRun) gitlabPipelineOfHead(repo string, m *glMR) (bool, error) {
 	return slices.Contains(known.parents, m.SHA), nil
 }
 
+// gitlabJobsWait is how long a failed pipeline whose jobs cannot be read is kept from being final.
+// Replaced in tests.
+var gitlabJobsWait = 15 * time.Minute
+
+// jobsAwaited reports whether the names of pipeline's failed jobs are still waited for: lost says
+// this read could not get them. The wait counts from the pipeline's first such read.
+func (f *forge) jobsAwaited(mr string, pipeline int64, lost bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !lost {
+		delete(f.jobsLost, mr)
+		return false
+	}
+	if f.jobsLost[mr].pipeline != pipeline {
+		f.jobsLost[mr] = lostJobs{pipeline: pipeline, at: time.Now()}
+	}
+	return time.Since(f.jobsLost[mr].at) < gitlabJobsWait
+}
+
 // gitlabPipelineState is the row's word for a pipeline's status. A pipeline waiting on a manual
 // job that blocks it has not passed; a skipped one ran nothing.
 func gitlabPipelineState(status string) string {
@@ -666,8 +693,8 @@ func gitlabPipelineState(status string) string {
 // that pipeline alone (allowed failures, blocking manual jobs and all). Its jobs, retried ones
 // left out, name the failures and give the count; older pipelines of the same commit never count.
 // Jobs that cannot be read leave the verdict and mark the count as unread. project is the API path
-// of the project the pipeline ran in.
-func (r *forgeRun) gitlabChecks(project string, pipeline int64, status string) rollup {
+// of the project the pipeline ran in, mr the "repo#N" it is read for.
+func (r *forgeRun) gitlabChecks(project, mr string, pipeline int64, status string) rollup {
 	state := gitlabPipelineState(status)
 	var all []check
 	path := project + "/pipelines/" + strconv.FormatInt(pipeline, 10) + "/jobs?per_page=100"
@@ -725,9 +752,10 @@ func (r *forgeRun) gitlabChecks(project string, pipeline int64, status string) r
 	c := foldChecks(all, more, broke)
 	c.digest = digestOf(append(c.parts, "pipeline|"+strconv.FormatInt(pipeline, 10)+"|"+status))
 	// A failed pipeline is over: jobs past the pages read leave the count open, not the verdict. Jobs
-	// that could not be read this time do, or the failure would be told without its names; jobs this
-	// account may not see (a private fork's) never come, so the failure stands without them.
-	c.state, c.pending = state, state == "pending" || (state == "failure" && (c.count.Pending > 0 || broke && !denied))
+	// that could not be read do for gitlabJobsWait, or the failure would be told without its names; jobs
+	// this account may not see (a private fork's) never come, so the failure stands without them.
+	waits := r.f.jobsAwaited(mr, pipeline, state == "failure" && broke && !denied)
+	c.state, c.pending = state, state == "pending" || (state == "failure" && (c.count.Pending > 0 || waits))
 	switch {
 	case state == "pending" && len(c.failing) > 0:
 		// A job that blocks the pipeline already failed while others run: the pipeline fails

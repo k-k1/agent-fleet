@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -875,6 +876,93 @@ func TestPRConditionsFailedChecksReadKeepsThemRunning(t *testing.T) {
 	}
 	if cur := read(43*time.Minute, failed); cur.ChecksPending {
 		t.Fatal("a failed read made settled checks run")
+	}
+}
+
+// Neither a read that fails inside a new head's grace nor a cache that keeps giving its last answer
+// moves the time the checks were seen running, so the owner is let go; an hour's rate limit is
+// still waited out, and a new head has its own grace.
+func TestChecksHoldEndsWithoutANewRead(t *testing.T) {
+	start := time.Now()
+	run := func(steps ...func(time.Time) branchpr.PR) *Engine {
+		e, _, c := newTestEngine(&fakeSource{}, &fakeSink{answer: Wait})
+		c.t = start
+		e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+		for _, step := range steps {
+			pr := step(c.t)
+			pr.State = "open"
+			e.ObserveBuiltin(bSubject, func(cur json.RawMessage) ([]Event, json.RawMessage, bool) {
+				return PRConditions(bSubject, &pr, cur, c.t)
+			})
+			c.add(time.Minute)
+		}
+		return e
+	}
+	repeat := func(n int, step func(time.Time) branchpr.PR) []func(time.Time) branchpr.PR {
+		return slices.Repeat([]func(time.Time) branchpr.PR{step}, n)
+	}
+	held := func(e *Engine) bool { w, _, _ := e.Wakers("a"); return w == 1 }
+	running := func(at time.Time) branchpr.PR {
+		return branchpr.PR{Head: "h1", Checks: "pending", ChecksPending: true, ObservedAt: at}
+	}
+	failed := func(head string) func(time.Time) branchpr.PR {
+		return func(at time.Time) branchpr.PR {
+			return branchpr.PR{Head: head, ObservedAt: at, ChecksCount: branchpr.ChecksCount{ReadFailed: true}}
+		}
+	}
+	ttl := int(checksPendingTTL / time.Minute)
+	if e := run(append(repeat(1, running), repeat(ttl-2, failed("h1"))...)...); !held(e) {
+		t.Error("failed reads ended the wait early")
+	}
+	if e := run(append(repeat(1, running), repeat(ttl, failed("h1"))...)...); held(e) {
+		t.Error("failed reads inside the grace put off the end of the wait")
+	}
+	if e := run(slices.Concat(repeat(1, running), repeat(ttl-5, failed("h1")), repeat(10, failed("h2")))...); !held(e) {
+		t.Error("a new head whose checks could not be read has no grace of its own")
+	}
+	cached := func(time.Time) branchpr.PR { return running(start) }
+	if e := run(repeat(75, cached)...); !held(e) {
+		t.Error("a cached answer let go within an hour's rate limit")
+	}
+	if e := run(repeat(int(checksSilentMax/time.Minute)+2, cached)...); held(e) {
+		t.Error("one cached answer holds the owner for good")
+	}
+}
+
+// A change request the owner was not told holds it while the reads say nothing of the reviews, until
+// one tells or crUnreadTTL passes; one it was told holds nothing.
+func TestUnreadReviewsHoldTheOwnerOfAnOwedRequest(t *testing.T) {
+	requested, unread, settled := branchpr.PR{State: "open", ChangesRequested: true}, branchpr.PR{State: "open", ReviewUnread: true}, branchpr.PR{State: "open"}
+	for _, c := range []struct {
+		name   string
+		answer Readiness
+		reads  []branchpr.PR
+		wait   time.Duration
+		held   bool
+	}{
+		{"owed", Wait, []branchpr.PR{requested, unread, unread}, 0, true},
+		{"past the time", Wait, []branchpr.PR{requested, unread}, crUnreadTTL, false},
+		{"withdrawn", Wait, []branchpr.PR{requested, unread, settled}, 0, false},
+		{"withdrawn, unread again", Wait, []branchpr.PR{requested, unread, settled, unread}, 0, false},
+		{"seen again", Wait, []branchpr.PR{requested, unread, requested}, 0, true},
+		{"merged", Wait, []branchpr.PR{requested, unread, {State: "merged", ReviewUnread: true}}, 0, false},
+		{"told", Ready, []branchpr.PR{requested, unread}, 0, false},
+	} {
+		e, _, clk := newTestEngine(&fakeSource{}, &fakeSink{answer: c.answer})
+		spec := ciSpec("a")
+		spec.Types = []string{typeChangesRequested}
+		e.SyncBuiltins("review", []BuiltinSpec{spec})
+		for _, pr := range c.reads {
+			e.ObserveBuiltin(bSubject, func(cur json.RawMessage) ([]Event, json.RawMessage, bool) {
+				return PRConditions(bSubject, &pr, cur, clk.t)
+			})
+			e.Tick(context.Background())
+			clk.add(time.Minute)
+		}
+		clk.add(c.wait)
+		if w, _, _ := e.Wakers("a"); (w == 1) != c.held {
+			t.Errorf("%s: watches = %d, want held %v", c.name, w, c.held)
+		}
 	}
 }
 

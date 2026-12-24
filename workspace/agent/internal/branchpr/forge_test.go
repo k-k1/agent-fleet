@@ -1200,3 +1200,62 @@ func TestForgeGitLabMergeCommitWithoutParentsIsReadAgain(t *testing.T) {
 		}
 	}
 }
+
+// A failed pipeline whose jobs stay unreadable while the MR itself answers is final without their
+// names after gitlabJobsWait.
+func TestForgeGitLabFailureOutlivesUnreadableJobs(t *testing.T) {
+	old := gitlabJobsWait
+	t.Cleanup(func() { gitlabJobsWait = old })
+	mr := func(pipeline string) string {
+		return `{"id":904,"iid":4,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":` + pipeline + `,"status":"failed","sha":"abc1"}}`
+	}
+	jobs := func(pipeline string) string { return glBase + "/pipelines/" + pipeline + "/jobs?per_page=100&page=1" }
+	stub := &forgeStub{routes: map[string]string{}, codes: map[string]int{}}
+	c := newForgeCache(t, "gitlab", stub)
+	k := Key{Repo: "grp/sub/proj", Number: 4}
+	for i, step := range []struct {
+		pipeline string
+		wait     time.Duration
+		code     int
+		pending  bool
+		names    int
+	}{
+		{"61", time.Hour, 503, true, 0},
+		{"61", 0, 503, false, 0},         // the wait is over
+		{"61", time.Hour, 200, false, 1}, // read after all
+	} {
+		gitlabJobsWait = step.wait
+		stub.routes[glBase+"/merge_requests/4"] = mr(step.pipeline)
+		stub.routes[jobs(step.pipeline)] = `[{"name":"unit","status":"failed"}]`
+		delete(stub.codes, jobs(step.pipeline))
+		if step.code != 200 {
+			stub.codes[jobs(step.pipeline)] = step.code
+		}
+		got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+		if err != nil || got[k] == nil {
+			t.Fatalf("step %d: %v %v", i, got[k], err)
+		}
+		if p := got[k]; p.Checks != "failure" || p.ChecksPending != step.pending || len(p.FailingChecks) != step.names {
+			t.Fatalf("step %d: checks %q pending %v names %v, want failure %v %d", i, p.Checks, p.ChecksPending, p.FailingChecks, step.pending, step.names)
+		}
+	}
+}
+
+// The wait for a failed pipeline's jobs is that pipeline's own, and starts over once they were read.
+func TestForgeGitLabJobsWaitStartsOver(t *testing.T) {
+	for _, again := range []struct {
+		name     string
+		pipeline int64
+		read     bool
+		want     bool
+	}{{"still lost", 61, false, false}, {"another pipeline", 62, false, true}, {"read between", 61, true, true}} {
+		f := &forge{jobsLost: map[string]lostJobs{"r#4": {pipeline: 61, at: time.Now().Add(-2 * gitlabJobsWait)}}}
+		if again.read && f.jobsAwaited("r#4", again.pipeline, false) {
+			t.Errorf("%s: jobs that were read are awaited", again.name)
+		}
+		if got := f.jobsAwaited("r#4", again.pipeline, true); got != again.want {
+			t.Errorf("%s: awaited = %v, want %v", again.name, got, again.want)
+		}
+	}
+}
