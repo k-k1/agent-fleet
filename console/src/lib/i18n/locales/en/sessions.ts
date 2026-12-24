@@ -1186,6 +1186,17 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "teamspost.deadline": "Not posted unless you approve by {time}",
   "teamspost.send": "Post",
   "teamspost.decline": "Don't post",
+  "teamsreplies.title": "This session wants to answer mentions of you in Microsoft Teams without asking each time",
+  "teamsreplies.title_session": "The session <0>{session}</0> wants to answer mentions of you in Microsoft Teams without asking each time",
+  "teamsreplies.who": "Answers mentions by",
+  "teamsreplies.anyone": "anyone who can write in the channel",
+  "teamsreplies.until": "Until",
+  "teamsreplies.once": "At most one reply is posted to each thread the session is told of. Any other post still asks you.",
+  "teamsreplies.unread": "You do not see the replies before they are posted. What people write in the channel can influence them.",
+  "teamsreplies.end": "Ending the watch ends this too.",
+  "teamsreplies.deadline": "Not allowed unless you answer by {time}",
+  "teamsreplies.allow": "Allow for this watch",
+  "teamsreplies.decline": "Keep asking me",
 
   // === Launch dialog under the credential policy (ADR 0138 D10a, D11b) ===
   "launch.no_route_line": "No model route is available to you. Ask your administrator.",

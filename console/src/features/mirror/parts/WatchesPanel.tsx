@@ -30,6 +30,7 @@ export function parseWatches(v: unknown): SessionWatch[] {
       ...(str(o.name) ? { name: str(o.name) } : {}),
       ...(str(o.due) ? { due: str(o.due) } : {}),
       ...(str(o.expires) ? { expires: str(o.expires) } : {}),
+      ...(validTime(o.repliesUntil) ? { repliesUntil: o.repliesUntil as string } : {}),
       ...(str(o.by) ? { by: str(o.by) } : {}),
       ...(str(o.error) ? { error: str(o.error) } : {}),
       ...(str(o.title) ? { title: str(o.title) } : {}),
@@ -408,6 +409,7 @@ export function WatchesPanel({
                 {w.source === "teams" && w.expires && (
                   <span className="mw-left">{tr("mirror.watch_until", { time: fmtDateTime(w.expires) })}</span>
                 )}
+                {w.repliesUntil && <span className="mw-left">{tr("mirror.watch_replies")}</span>}
                 {w.by && <span className="mw-by">{tr("mirror.watch_by", { name: w.by })}</span>}
                 {w.error && (
                   <span className="mw-warn" title={tr("mirror.watch_error_title", { error: w.error })}>

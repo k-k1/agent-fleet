@@ -1196,6 +1196,17 @@ export const sessions = {
   "teamspost.deadline": "{time} までに承認しなければ投稿しません",
   "teamspost.send": "投稿する",
   "teamspost.decline": "投稿しない",
+  "teamsreplies.title": "このセッションが、Microsoft Teams でのあなたへのメンションに、毎回の確認なしで返信しようとしています",
+  "teamsreplies.title_session": "セッション <0>{session}</0> が、Microsoft Teams でのあなたへのメンションに、毎回の確認なしで返信しようとしています",
+  "teamsreplies.who": "返信する相手",
+  "teamsreplies.anyone": "チャネルに書き込める人すべて",
+  "teamsreplies.until": "期限",
+  "teamsreplies.once": "通知されたスレッドごとに、返信は 1 回までです。それ以外の投稿は、これまでどおり確認します。",
+  "teamsreplies.unread": "返信の内容は、投稿の前に確認できません。チャネルに書かれた内容が、返信に影響することがあります。",
+  "teamsreplies.end": "ウォッチを終了すると、この許可も終わります。",
+  "teamsreplies.deadline": "{time} までに答えなければ、許可しません",
+  "teamsreplies.allow": "このウォッチの間は許可する",
+  "teamsreplies.decline": "毎回確認する",
 
   // === Launch dialog under the credential policy (ADR 0138 D10a, D11b) ===
   "launch.no_route_line": "使えるモデルの経路がありません。管理者に問い合わせてください。",

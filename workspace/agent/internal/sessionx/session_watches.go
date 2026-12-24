@@ -25,6 +25,9 @@ type watchRowWire struct {
 	// Due is when a time watch fires; Expires is when any watch ends on its own (both RFC 3339).
 	Due     string `json:"due,omitempty"`
 	Expires string `json:"expires,omitempty"`
+	// RepliesUntil is until when the member lets the session answer a Teams watch's mentions without a
+	// confirmation each (RFC 3339).
+	RepliesUntil string `json:"repliesUntil,omitempty"`
 	// By is the child session that asked for the watch with notify parent; empty otherwise.
 	By string `json:"by,omitempty"`
 	// Error is the subject's last read error: the provider is not answering.
@@ -93,6 +96,9 @@ func watchRowOf(l watch.Listed) watchRowWire {
 	}
 	if !l.Expires.IsZero() {
 		row.Expires = l.Expires.UTC().Format(time.RFC3339)
+	}
+	if time.Now().Before(l.RepliesUntil) {
+		row.RepliesUntil = l.RepliesUntil.UTC().Format(time.RFC3339)
 	}
 	if v := l.View; v != nil {
 		row.Title = watchWireText(strings.Join(strings.Fields(v.Title), " "), watchTitleRunes)

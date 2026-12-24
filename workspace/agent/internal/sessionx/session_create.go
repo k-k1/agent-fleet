@@ -1462,6 +1462,11 @@ func (req *CreateReq) teamsRun(meta session.Meta) bool {
 	if !req.TeamsRun || req.Source != "schedule" || req.ScheduleID == "" || req.ScheduleSlot == "" {
 		return false
 	}
+	return tellsTurns(meta)
+}
+
+// tellsTurns says whether the Agent can tell which session made a call and when a turn of it ended.
+func tellsTurns(meta session.Meta) bool {
 	a, _ := RegisteredAgent(meta.Kind)
 	t, ok := a.(agents.FirstTurnAttributer)
 	return ok && t.AttributesFirstTurn(meta.DriverKind())

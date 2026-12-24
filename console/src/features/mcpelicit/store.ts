@@ -72,6 +72,9 @@ export interface McpHeldPost {
   html?: string;
   /** Files of the workspace that go with the post. */
   files?: McpHeldFile[];
+  /** RFC 3339. Set, this asks whether the session may answer mentions of the member in the channel
+   *  without asking again until then; nothing is posted by a yes. */
+  repliesUntil?: string;
 }
 
 /** One held call. `session` is a label for where to show it, "" when the relay could not tell. */

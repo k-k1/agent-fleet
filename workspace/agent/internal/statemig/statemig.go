@@ -61,12 +61,18 @@ var Entries = []string{
 	"session-turn-mark",
 	// A queue delivery's first turn (status.FirstTurn). Introduced directly under AgentStateDir.
 	"session-first-turn",
+	// The turn of a session's latest watch notice (status.ArmNoticeTurn). Introduced directly
+	// under AgentStateDir.
+	"session-notice-turn",
 	// Every session's latest turn start (status.TurnStart). Introduced directly under
 	// AgentStateDir.
 	"session-turn-start",
 	// Sessions that are a schedule's run with leave to post to Teams (teamsx.ArmRun). Introduced
 	// directly under AgentStateDir.
 	"teams-runs",
+	// The notice a session is answering, with the mentions in it (teamsx.ArmNotice). Introduced
+	// directly under AgentStateDir.
+	"teams-notices",
 	// The confirmation and completion of those starts (status.turnConfirms, turnCompletions).
 	// Introduced directly under AgentStateDir.
 	"session-turn-outcome",

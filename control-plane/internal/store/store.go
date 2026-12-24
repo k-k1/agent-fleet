@@ -57,6 +57,7 @@ type Store interface {
 	PushSubscribedMembershipStore
 	ScheduleStore
 	TeamsPermissionStore
+	TeamsReplyStore
 	MCPServerStore
 	SessionShareStore
 	TenantIdPStore

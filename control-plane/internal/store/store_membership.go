@@ -419,6 +419,9 @@ func (s *SQL) SetMembershipStatus(ctx context.Context, membershipID, status stri
 		if err := deleteTeamsPermissions(ctx, tx, "membership_id=?", membershipID, TeamsRunMemberRemoved, "system", ""); err != nil {
 			return err
 		}
+		if err := deleteTeamsReplies(ctx, tx, "membership_id=?", []any{membershipID}, TeamsRunMemberRemoved, "system", ""); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -497,6 +500,8 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM teams_permission WHERE membership_id=?`, id},
 		{`DELETE FROM teams_permission_run WHERE membership_id=?`, id},
 		{`DELETE FROM teams_permission_claim WHERE membership_id=?`, id},
+		// Its claims go with it (ON DELETE CASCADE).
+		{`DELETE FROM teams_reply_permission WHERE membership_id=?`, id},
 		{`DELETE FROM watch_subject WHERE membership_id=?`, id},
 		{`DELETE FROM watch_hook WHERE membership_id=?`, id},
 		{`DELETE FROM teams_channel_watcher WHERE membership_id=?`, id},

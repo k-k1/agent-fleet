@@ -361,6 +361,7 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.watch_src_status": "Service status",
   "mirror.watch_src_fleet": "Session",
   "mirror.watch_until": "until {time}",
+  "mirror.watch_replies": "replies without asking",
   "mirror.watch_in": "in {time}",
   "mirror.watch_due": "due now",
   "mirror.watch_by": "asked by {name}",

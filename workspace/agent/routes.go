@@ -868,6 +868,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /connections/teams/account", teamsx.HandleAccount)
 	mux.HandleFunc("GET /connections/teams/destination", teamsx.HandleDestination)
 	mux.HandleFunc("POST /connections/teams/nothing", teamsx.HandleNothing)
+	mux.HandleFunc("POST /connections/teams/replies", teamsx.HandleAllowReplies)
 	mux.HandleFunc("GET /connections/teams/tools", teamsx.HandleTools)
 	// llama.cpp member connection (docs/log/107): a member's own LAN llama-server, stored in
 	// the encrypted secrets store like every other connection here — never in ui-prefs.json

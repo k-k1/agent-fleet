@@ -80,6 +80,8 @@ const (
 	ToolReply = "reply_to_thread"
 	// ToolNothing is offered to a scheduled run that may post without a card.
 	ToolNothing = "nothing_to_post"
+	// ToolReplies asks the member to allow the replies to a watch's mentions beforehand.
+	ToolReplies = "allow_replies"
 )
 
 // postError is a refusal of Agent Fleet itself, already worded: mostly an ending without a post, or
@@ -112,6 +114,10 @@ var waiting sync.Map
 func HandlePost(w http.ResponseWriter, r *http.Request) { answerSend(w, r, post) }
 
 func answerSend[T any](w http.ResponseWriter, r *http.Request, do func(*http.Request, T) (postOut, error)) {
+	answerCall(w, r, do)
+}
+
+func answerCall[T, O any](w http.ResponseWriter, r *http.Request, do func(*http.Request, T) (O, error)) {
 	r.Body = http.MaxBytesReader(w, r.Body, postMaxRequest)
 	var in T
 	if !httpx.DecodeJSON(w, r, &in) {
@@ -155,6 +161,12 @@ func post(r *http.Request, in postIn) (postOut, error) {
 				return postOut{}, errFilesRun
 			}
 			return postPermitted(r, g, ref, name, run, subject, text)
+		}
+		if n, open := openNotice(name); open && verified && in.Tool == ToolReply && len(in.Files) == 0 {
+			// Anything the member did not allow for this turn is put to them below, like every post.
+			if out, tried, err := replyPermitted(r, g, ref, name, n, text); tried {
+				return out, err
+			}
 		}
 	}
 	var files []attachment
@@ -217,7 +229,7 @@ func post(r *http.Request, in postIn) (postOut, error) {
 			return postOut{}, leftBehind(err, refs)
 		}
 	}
-	out, _, err := send(ctx, now, card, refs, held.ID, nil)
+	out, _, err := send(ctx, now, card, refs, held.ID, false, nil)
 	return out, leftBehind(err, refs)
 }
 
@@ -330,6 +342,7 @@ type tenantApp struct {
 	Mentions    bool   `json:"mentions"`
 	Files       bool   `json:"files"`
 	Chats       bool   `json:"chats"`
+	Unattended  bool   `json:"unattended"`
 }
 
 func readApp(ctx context.Context) (app tenantApp, err error) {
@@ -435,9 +448,10 @@ type fileRef struct {
 
 // send starts the one request of an approval, or of a claim, with the files that are in the channel's
 // folder by now. For a claim, leaving is called when the
-// request is about to leave. The record comes first: without it a crash during the request would leave
+// request is about to leave, and settled says that the Control Plane tells the member of an unknown
+// outcome. The record comes first: without it a crash during the request would leave
 // nobody knowing that a post may be there.
-func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, files []uploaded, id string, leaving func()) (postOut, sending, error) {
+func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, files []uploaded, id string, settled bool, leaving func()) (postOut, sending, error) {
 	unsent := sending{state: postFailed}
 	body, err := messageBody(card, files)
 	if err != nil {
@@ -459,7 +473,7 @@ func send(ctx context.Context, g secrets.TeamsGrant, card mcpreg.HeldPost, files
 			u += "/" + card.RootID + "/replies"
 		}
 	}
-	rec := postRecord{ID: id, Account: g.ObjectID, Directory: g.DirectoryID, Team: card.TeamID, Channel: card.ChannelID, Root: card.RootID, At: time.Now().Unix(), State: postOpen, Permitted: leaving != nil}
+	rec := postRecord{ID: id, Account: g.ObjectID, Directory: g.DirectoryID, Team: card.TeamID, Channel: card.ChannelID, Root: card.RootID, At: time.Now().Unix(), State: postOpen, Permitted: settled}
 	if err := putRecord(rec); err != nil {
 		log.Printf("teams post: the record could not be stored: %v", err)
 		return postOut{}, unsent, postError{http.StatusInternalServerError, "teams_post_not_recorded", "the workspace could not store its record of the post. Nothing was posted"}
@@ -538,6 +552,8 @@ type toolsOut struct {
 	Self  bool `json:"self,omitempty"`
 	// ChatSend: other chats take messages that wait for a card.
 	ChatSend bool `json:"chatSend,omitempty"`
+	// Replies: the member can allow replies to the mentions of a watch beforehand.
+	Replies bool `json:"replies,omitempty"`
 }
 
 // HandleTools — GET /connections/teams/tools: whether to offer the tools that post, and the search. A
@@ -554,6 +570,7 @@ func HandleTools(w http.ResponseWriter, r *http.Request) {
 			out.Chats = app.Chats && hasScope(data.Teams.Scope, chatReadScope)
 			out.Self = app.Chats && hasScope(data.Teams.Scope, chatSendScope)
 			out.Mentions = app.Mentions && hasScope(data.Teams.Scope, searchScope)
+			out.Replies = out.Post && app.Unattended
 		}
 	}
 	if out.Post || out.Self {
@@ -563,6 +580,7 @@ func HandleTools(w http.ResponseWriter, r *http.Request) {
 		out.Run = name != "" && verified && armed && !run.Closed && !status.FirstTurnOver(run.SID)
 		out.Files = out.Files && !out.Run
 		out.ChatSend = out.Chats && out.Self && !out.Run
+		out.Replies = out.Replies && !out.Run && verified && Watches != nil && Watches.TellsTurns(name)
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

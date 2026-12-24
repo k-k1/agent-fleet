@@ -48,7 +48,7 @@ A session can wait until somebody mentions you in a channel, and prepare the ans
 
 1. The session tells you which team and channel it found. Confirm them.
 2. When you are mentioned, the session gets a notice with who wrote and the links, and reads the threads.
-3. Each reply is shown to you on a card before it is posted, as [any other post](#post-or-reply).
+3. Each reply is shown to you on a card before it is posted, as [any other post](#post-or-reply). You can also [allow the replies of a watch once](#reply-without-a-card).
 
 - Mentions in quick succession arrive together: a minute after the last one, and at most five minutes after the first. The session is told to answer each thread once.
 - Only mentions of you count, not those of a whole team, channel or tag, and not your own messages. Anybody who can write in the channel can cause a notice.
@@ -56,6 +56,21 @@ A session can wait until somebody mentions you in a channel, and prepare the ans
 - A stopped session is started for a notice. **A stopped workspace is not.** Mentions that came meanwhile are told after its next start. After a long stop some may be missing, and the notice says so.
 - Several people can watch the same channel.
 - Microsoft has to reach your Agent Fleet from the internet. Where it cannot, the watch is refused.
+
+### Reply without a card
+
+If a tenant administrator allowed posts without a confirmation, a Claude Code session in **Terminal (CLI)** can answer the mentions of a watch by itself.
+
+> Watch the "Questions" channel of the Support team for a week and answer mentions of me without asking me each time
+
+The session asks once, on a card with the channel, your account and the end date. Press "**Allow for this watch**" to agree. With "**Keep asking me**" the watch goes on, and each reply gets a card. For a watch that already runs, ask the session to answer without asking.
+
+- **One reply to each thread of a notice is posted at once.** It has to come from the work the notice started. Every other post gets a card, also one you ask for in the same session.
+- **Nobody reads the reply first.** Anybody who can write in the channel can cause one, and what they write can steer it. Allow it only for a channel whose members you trust, and give the session no more access than the answers need.
+- The replies appear under your name in the channel. An administrator finds each one in the audit log, without its text. If one may not have arrived, a notification tells you.
+- The list of the session's watches shows "replies without asking" while this is allowed.
+
+It ends with the watch, or at the date on the card if you extend the watch. It also ends when you disconnect or change the Teams account, when an administrator turns the setting off or changes the app, and when the server was restored from a backup. The watch itself goes on where it still can, and replies get a card again.
 
 ## Use your chats
 

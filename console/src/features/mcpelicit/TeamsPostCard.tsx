@@ -1,6 +1,7 @@
 import { humanSize } from "../../lib/filemeta.ts";
 import { Trans } from "../../lib/i18n/Trans.tsx";
 import { useT } from "../../lib/i18n/index.ts";
+import { fmtDateTime } from "../../lib/intl.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { SessionLink } from "../awsconfirm/AwsConfirmCard.tsx";
 import { threadBody, visible } from "./format.ts";
@@ -9,7 +10,8 @@ import { PostBody } from "./PostBody.tsx";
 import type { McpElicitation, McpHeldPost } from "./store.ts";
 
 /** TeamsPostCard asks the member whether a session may post to Teams as them (ADR 0154 decision 5):
- *  where, as whom, and the message as it will look, inert and with hidden characters marked. */
+ *  where, as whom, and the message as it will look, inert and with hidden characters marked. With
+ *  `repliesUntil` it asks for the replies of a whole watch instead (ADR 0155 decision 4). */
 export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
   e: McpElicitation;
   post: McpHeldPost;
@@ -20,6 +22,7 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
 }) {
   const tr = useT();
   const chat = post.chat;
+  const replies = post.repliesUntil;
   const row = (label: string, value: string) => (
     <tr>
       <th scope="row">{label}</th>
@@ -34,9 +37,9 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
         <Icon name="shield" />
         <span>
           {showSession && e.session ? (
-            <Trans k="teamspost.title_session" vars={{ session: e.session }} components={[<SessionLink name={e.session} />]} />
+            <Trans k={replies ? "teamsreplies.title_session" : "teamspost.title_session"} vars={{ session: e.session }} components={[<SessionLink name={e.session} />]} />
           ) : (
-            tr(showSession ? "teamspost.title_unattributed" : "teamspost.title")
+            tr(replies ? "teamsreplies.title" : showSession ? "teamspost.title_unattributed" : "teamspost.title")
           )}
         </span>
       </div>
@@ -72,15 +75,25 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
             ) : null}
             {row(tr("teamspost.account"), post.account)}
             {post.subject ? row(tr("teamspost.subject"), post.subject) : null}
+            {replies ? row(tr("teamsreplies.who"), tr("teamsreplies.anyone")) : null}
+            {replies ? row(tr("teamsreplies.until"), fmtDateTime(replies)) : null}
           </tbody>
         </table>
       </div>
       {chat?.outside ? <div className="mcp-elicit-sub">{tr("teamspost.outside")}</div> : null}
       {post.shared ? <div className="mcp-elicit-sub">{tr("teamspost.shared")}</div> : null}
-      <div className="mcp-elicit-section">
-        <div className="mcp-elicit-sub">{tr("teamspost.text")}</div>
-        {post.html ? <PostBody html={post.html} /> : <pre className="mcp-elicit-args">{visible(post.text)}</pre>}
-      </div>
+      {replies ? (
+        <ul className="teams-replies-notes">
+          <li>{tr("teamsreplies.once")}</li>
+          <li>{tr("teamsreplies.unread")}</li>
+          <li>{tr("teamsreplies.end")}</li>
+        </ul>
+      ) : (
+        <div className="mcp-elicit-section">
+          <div className="mcp-elicit-sub">{tr("teamspost.text")}</div>
+          {post.html ? <PostBody html={post.html} /> : <pre className="mcp-elicit-args">{visible(post.text)}</pre>}
+        </div>
+      )}
       {post.files?.length ? (
         <div className="mcp-elicit-section">
           <div className="mcp-elicit-sub">{tr("teamspost.files")}</div>
@@ -102,13 +115,13 @@ export function TeamsPostCard({ e, post, showSession, busy, until, go }: {
           </ul>
         </div>
       ) : null}
-      <div className="mcp-elicit-sub">{tr("teamspost.deadline", { time: until })}</div>
+      <div className="mcp-elicit-sub">{tr(replies ? "teamsreplies.deadline" : "teamspost.deadline", { time: until })}</div>
       <div className="mcp-elicit-actions">
         <button type="button" className="primary" disabled={busy} onClick={() => go(true)}>
-          {tr("teamspost.send")}
+          {tr(replies ? "teamsreplies.allow" : "teamspost.send")}
         </button>
         <button type="button" className="ghost" disabled={busy} onClick={() => go(false)}>
-          {tr("teamspost.decline")}
+          {tr(replies ? "teamsreplies.decline" : "teamspost.decline")}
         </button>
       </div>
     </div>

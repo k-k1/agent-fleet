@@ -48,6 +48,8 @@ type Event struct {
 type DataItem struct {
 	Text string `json:"text"`
 	URL  string `json:"url,omitempty"`
+	// Key is the source's own name for the item. No notice shows it.
+	Key string `json:"key,omitempty"`
 }
 
 // Hint is the source's advice on when the subject is worth asking about again.
@@ -338,6 +340,10 @@ type Subscription struct {
 	Due    time.Time `json:"due,omitempty"`
 	Wake   bool      `json:"wake,omitempty"`
 	WakeID string    `json:"wake_id,omitempty"`
+	// RepliesUntil: the member allowed the owner to answer this watch's notices without a
+	// confirmation until then (SetReplies). The Control Plane decides on each reply; this says
+	// whether to ask it, and shows the member.
+	RepliesUntil time.Time `json:"replies_until,omitzero"`
 	// Told is the version last delivered per event type. Sources report only what holds now,
 	// so the last version per type is all de-duplication needs, and it cannot grow.
 	Told map[string]string `json:"told,omitempty"`
