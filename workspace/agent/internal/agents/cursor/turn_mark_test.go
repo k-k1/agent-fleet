@@ -3,7 +3,9 @@ package cursor
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -88,6 +90,11 @@ func TestTurnMarkUnknown(t *testing.T) {
 	mark := turnMark(t, m)
 	write(promptRow("two"), answerRow, endedRow)
 	checkTurn(t, "fewer user rows than marked", m, mark, false, false, false)
+	if err := os.Remove(transcriptPath(m.Dir, chat)); err != nil {
+		t.Fatal(err)
+	}
+	checkTurn(t, "the file gone", m, mark, false, false, false)
+	write(promptRow("two"), answerRow, endedRow)
 	checkTurn(t, "another chat's mark", m, "11111111-1111-4111-8111-111111111199/0/0", false, false, false)
 	// The mark an Agent before this one stored: a byte offset and a prefix fingerprint.
 	checkTurn(t, "a byte-offset mark", m, "931:256:0123456789abcdef", false, false, false)
@@ -121,4 +128,101 @@ func TestTurnMarkMovesWithEveryWrite(t *testing.T) {
 	if after := turnMark(t, m); after == before {
 		t.Errorf("an assistant row left the mark at %q", after)
 	}
+}
+
+// rewrite replaces the transcript's bytes and puts its modification time back to at.
+func rewrite(t *testing.T, path, body string, at time.Time) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A count is kept while the file is the same one with the same size and modification time, and
+// only then. other has one's length and no user row.
+func TestTurnReadsKeepTheCount(t *testing.T) {
+	const chat = "11111111-1111-4111-8111-111111111116"
+	m, write := markedChat(t, "cu-cache", chat)
+	p := transcriptPath(m.Dir, chat)
+	one := promptRow("one")
+	other := strings.Repeat(" ", len(one)-1) + "\n"
+	at := time.Unix(1_800_000_000, 0)
+	rows := func(label string, want int) string {
+		t.Helper()
+		mark := turnMark(t, m)
+		if got, ok := markedRows(mark, chat); !ok || got != want {
+			t.Errorf("%s: mark %q counts %d user rows, want %d", label, mark, got, want)
+		}
+		return mark
+	}
+
+	write(one)
+	rewrite(t, p, one, at)
+	before := rows("first read", 1)
+	rewrite(t, p, other, at)
+	if got := rows("nothing to tell the files apart", 1); got != before {
+		t.Errorf("the token changed: %q then %q", before, got)
+	}
+	rewrite(t, p, other, at.Add(time.Second))
+	if got := rows("another modification time", 0); got == before {
+		t.Errorf("a same-size write left the token at %q", got)
+	}
+
+	rewrite(t, p, one, at)
+	rows("back at the first time", 1)
+	rewrite(t, p, one+one, at)
+	rows("another size at the first time", 2)
+
+	// The same size and time, but another file.
+	rewrite(t, p, one, at)
+	rows("rewritten", 1)
+	next := p + ".next"
+	rewrite(t, next, other, at)
+	if err := os.Rename(next, p); err != nil {
+		t.Fatal(err)
+	}
+	rows("replaced", 0)
+}
+
+// cursor rewrites the file in place, so a count can see half of it: one the file changed under
+// is taken again.
+func TestTurnReadsRecountAChangingFile(t *testing.T) {
+	const chat = "11111111-1111-4111-8111-111111111117"
+	m, write := markedChat(t, "cu-moving", chat)
+	p := transcriptPath(m.Dir, chat)
+	prev := scanDone
+	t.Cleanup(func() { scanDone = prev })
+
+	write(promptRow("one"))
+	counts := 0
+	scanDone = func() {
+		if counts++; counts == 1 {
+			write(promptRow("one"), answerRow, promptRow("two"))
+		}
+	}
+	if s, _, ok := summarize(p); !ok || s.users != 2 || counts != 2 {
+		t.Errorf("users=%d ok=%v after %d counts, want 2 after 2", s.users, ok, counts)
+	}
+
+	// A file that never holds still is answered, and counted again next time.
+	body := promptRow("one")
+	counts = 0
+	scanDone = func() {
+		counts++
+		body += answerRow
+		write(body)
+	}
+	write(body)
+	if s, _, ok := summarize(p); !ok || s.users != 1 || counts != 2 {
+		t.Errorf("users=%d ok=%v after %d counts, want 1 after 2", s.users, ok, counts)
+	}
+	scanDone = func() { counts++ }
+	summarize(p)
+	if counts != 3 {
+		t.Errorf("a count of a changing file was kept (%d counts)", counts)
+	}
+	checkTurn(t, "settled", m, chat+"/0/0", true, false, true)
 }

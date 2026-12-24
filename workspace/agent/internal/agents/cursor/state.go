@@ -92,57 +92,46 @@ func classify(r io.Reader) string {
 }
 
 // TurnMark is the turn identity's start half (agents.LiveStateTraits.TurnMark): "chat
-// id/user rows/size". The new input is located by rows, not bytes: cursor drops the previous
-// turn's turn_ended line when the next turn begins (measured on 2026.12.15), so the new user
-// row starts before where the file ended. EndedAfter and InputSeen do not read the size. It
-// makes the token change on every write, which tells sessionx whether the transcript moved
-// while the sessions list was reading it. Terminal route only; the managed driver reports its
-// own end.
+// id/user rows/size-mtime". The new input is located by rows, not bytes: cursor drops the
+// previous turn's turn_ended line when the next turn begins (measured on 2026.12.15), so the new
+// user row starts before where the file ended. EndedAfter and InputSeen read the first two parts
+// only. The last one makes the token change on every write, which tells sessionx whether the
+// transcript moved while the sessions list was reading it. Terminal route only; the managed
+// driver reports its own end.
 func TurnMark(m session.Meta) (string, bool) {
-	rows, size, ok := rowMark(m)
+	rows, fi, ok := rowMark(m)
 	if !ok {
 		return "", false
 	}
-	return rows + "/" + strconv.FormatInt(size, 10), true
+	if fi == nil {
+		return rows + "/0-0", true
+	}
+	return rows + "/" + strconv.FormatInt(fi.Size(), 10) + "-" + strconv.FormatInt(fi.ModTime().UnixNano(), 10), true
 }
 
 // EndedAfter reports whether a user row (the new input) reached the transcript after mark and a
 // turn_ended row followed it.
 func EndedAfter(m session.Meta, mark string) (after, known bool) {
-	_, after, known = turnSince(m, mark)
-	return after, known
+	s, before, ok := turnSince(m, mark)
+	return ok && s.ended > before, ok
 }
 
 // InputSeen reports whether a user row reached the transcript after mark
 // (agents.LiveStateTraits.InputSeen).
 func InputSeen(m session.Meta, mark string) (seen, known bool) {
-	seen, _, known = turnSince(m, mark)
-	return seen, known
+	s, before, ok := turnSince(m, mark)
+	return ok && s.users > before, ok
 }
 
-// turnSince reads what the transcript holds past a TurnMark: seen is a user row after the
-// marked ones, ended a turn_ended row after that one. known=false when the transcript cannot
-// answer: the mark is another chat's, the file is unreadable, or it holds fewer user rows than
-// the mark counted (rewritten, so positions from before mean nothing).
-func turnSince(m session.Meta, mark string) (seen, ended, known bool) {
+// turnSince reads the transcript and the user rows mark counted. ok=false when the transcript
+// cannot answer: the mark is another chat's, the file is unreadable, or it holds fewer user rows
+// than the mark counted (rewritten, so positions from before mean nothing).
+func turnSince(m session.Meta, mark string) (s rowSummary, before int, ok bool) {
 	chatID := ChatID(m)
-	before, ok := markedRows(mark, chatID)
+	before, ok = markedRows(mark, chatID)
 	if !ok {
-		return false, false, false
+		return rowSummary{}, 0, false
 	}
-	users := 0
-	read := eachRow(transcriptPath(m.Dir, chatID), func(row line) bool {
-		switch {
-		case row.Role == "user":
-			seen = seen || users >= before
-			users++
-		case row.Type == "turn_ended":
-			ended = ended || seen
-		}
-		return ended
-	})
-	if !read || users < before {
-		return false, false, false
-	}
-	return seen, ended, true
+	s, _, ok = summarize(transcriptPath(m.Dir, chatID))
+	return s, before, ok && s.users >= before
 }
