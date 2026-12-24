@@ -17,6 +17,9 @@ Include: the affected version or commit, the deployment target (`docker`, `nativ
 `ecs`, `ecs-ec2` or `kubernetes`) and the agent kind when it matters, a reproduction or
 PoC, and the impact you observed. We aim to acknowledge within a few business days.
 
+When the fix ships, we are glad to credit you in the release notes. Tell us the name or
+GitHub account to use, or that you would rather not be named.
+
 ## Deployment model (why cross-company blast radius is bounded)
 
 The intended deployment is **one company = one self-hosted deployment**: each company
