@@ -135,7 +135,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.session_starting": "The CLI is still starting, or has no model provider, so nothing was sent. Send again in a moment.",
   "err.copilot_sign_in": "Copilot is not signed in or cannot load its models, so the prompt was not submitted. Check the GitHub connection and your Copilot plan, then stop and resume the session.",
   "err.prompt_left_in_box": "The CLI did not take the prompt, and it may still be in the terminal's input box. Check the terminal and submit or clear it there; sending it again from here can run it twice.",
-  "err.prompt_left_in_box_model_failed": "Copilot also cannot load its models, so check the GitHub connection and the Copilot plan, then stop and resume the session.",
+  "err.prompt_left_in_box_model_failed": "Copilot also cannot load its models. Copy any text left in the input box, then check the GitHub connection and the Copilot plan, and stop and resume the session.",
   "err.send_stopped": "The session was stopped while the message was waiting, so it was not sent.",
   "err.terminal_busy": "A message is still being typed into this session. Stop again in a moment.",
   "err.member_origin_required": "Only the Console can do this. It was not sent from your signed-in session.",

@@ -134,7 +134,7 @@ export const errors = {
   "err.session_starting": "CLI がまだ起動中か、モデルのプロバイダーが未設定のため、送信していません。少し待ってから送り直してください。",
   "err.copilot_sign_in": "Copilot がサインインできていないか、モデル一覧を取得できないため、送信していません。GitHub 接続と Copilot のプランを確認してから、セッションを停止して再開してください。",
   "err.prompt_left_in_box": "CLI が送信を受け付けず、文面が端末の入力欄に残っている可能性があります。端末で確認して、送信するか消してください。ここから送り直すと二重に実行されることがあります。",
-  "err.prompt_left_in_box_model_failed": "Copilot がモデル一覧を取得できていません。GitHub 接続と Copilot のプランを確認してから、セッションを停止して再開してください。",
+  "err.prompt_left_in_box_model_failed": "Copilot がモデル一覧を取得できていません。入力欄に残っている文面をコピーして控えてから、GitHub 接続と Copilot のプランを確認し、セッションを停止して再開してください。",
   "err.send_stopped": "送信を待っている間に停止されたため、送信していません。",
   "err.terminal_busy": "このセッションへの送信がまだ終わっていません。少し待ってから停止し直してください。",
   "err.member_origin_required": "この操作は Console からのみ行えます。ログイン中のセッションから送られた要求ではありません。",

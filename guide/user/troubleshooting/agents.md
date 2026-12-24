@@ -83,7 +83,9 @@ Provider errors such as `Model … is not available` appear as error text in the
 
 A Terminal (CLI) Copilot session has no working sign-in, or could not load its models. The terminal shows `Please use /login to sign in to use Copilot`, `Authentication token found but could not be validated.` or `Failed to load models`. No turn starts from a prompt typed into Copilot in this state, so Agent Fleet refuses the send.
 
-Check the GitHub connection ([Connect GitHub Copilot](../agents/copilot.md)) and the account's Copilot plan, then stop and resume the session: a running session does not recover when the connection does. Do not run `/login`, even where the terminal suggests it ([why](../agents/copilot.md#do-not-use-login)). After `Failed to load models`, the last prompt may be left in the terminal's input box.
+After `Failed to load models`, the last prompt may be left in the terminal's input box. Stopping the session can lose it, so copy it first.
+
+Check the GitHub connection ([Connect GitHub Copilot](../agents/copilot.md)) and the account's Copilot plan, then stop and resume the session: a running session does not recover when the connection does. Do not run `/login`, even where the terminal suggests it ([why](../agents/copilot.md#do-not-use-login)).
 
 ## A send says the CLI is still starting, or the prompt may still be in the input box
 
