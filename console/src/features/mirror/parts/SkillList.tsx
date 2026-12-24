@@ -3,6 +3,7 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { t as tr, tMaybe } from "../../../lib/i18n/index.ts";
 import type { SessionSkill } from "../../../core/api/client.ts";
 import { SkillOriginBadge } from "./SkillOriginBadge.tsx";
+import { triggerMark } from "../skillPicker.ts";
 
 /**
  * Skill picker (docs/log/50): the completion list floating over the composer. With a mouse,
@@ -35,7 +36,8 @@ export function SkillList({
   skills: SessionSkill[] | null;
   items: SessionSkill[];
   more: number;
-  /** The kind's trigger glyph ("" = none); the "show more" row names the "//" shortcut with it. */
+  /** The kind's trigger ("" = none). A one-character one is doubled into the "show more" row's
+   *  shortcut hint; a longer one gets no hint, since nobody types "/skill:/skill:". */
   trigger: string;
   sel: number;
   query: string;
@@ -99,7 +101,9 @@ export function SkillList({
             onClick={onMore}
           >
             <span>{tr("mirror.skills_more_cli", { n: more })}</span>
-            {trigger ? <kbd className="mirror-skill-more-key">{trigger + trigger}</kbd> : null}
+            {trigger && trigger === triggerMark(trigger) ? (
+              <kbd className="mirror-skill-more-key">{trigger + trigger}</kbd>
+            ) : null}
           </button>
         ) : null}
         </>
@@ -128,7 +132,8 @@ export function SkillButton({
   btnRef: Ref<HTMLButtonElement>;
   open: boolean;
   disabled: boolean;
-  /** "" means a kind with no trigger glyph (opened by button only); a generic glyph is shown. */
+  /** The label is its one-character mark and the tooltip names it in full. "" means a kind with
+   *  no trigger (opened by button only); a generic glyph is shown. */
   trigger: string;
   onToggle: () => void;
 }) {
@@ -137,12 +142,12 @@ export function SkillButton({
       type="button"
       ref={btnRef}
       className={"ghost mirror-skill-btn" + (open ? " mirror-skill-btn--on" : "")}
-      title={tr("mirror.skills_btn")}
+      title={trigger ? tr("mirror.skills_btn_trigger", { trigger }) : tr("mirror.skills_btn")}
       disabled={disabled}
       onClick={onToggle}
     >
       <span className="mirror-skill-glyph" aria-hidden="true">
-        {trigger || "✦"}
+        {triggerMark(trigger) || "✦"}
       </span>
     </button>
   );

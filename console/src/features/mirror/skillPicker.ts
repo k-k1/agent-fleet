@@ -26,6 +26,13 @@ const TRIGGER_ALIASES: Record<string, string[]> = {
   "/skill:": ["/skill:", "／skill:"],
 };
 
+// triggerMark: the one-character form of a trigger, for places too narrow for a long one (the
+// skill button is 28px wide, and pi's "/skill:" spilled over the composer). Display only - what
+// opens the picker and goes into the prompt is still the whole trigger.
+export function triggerMark(trigger: string): string {
+  return trigger.slice(0, 1);
+}
+
 // triggerHead: if text starts with the trigger (or a full-width alias), return the matched string.
 function triggerHead(text: string, trigger: string): string | null {
   if (!trigger) return null;
