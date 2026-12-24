@@ -54,11 +54,11 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
-| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic のコーディングエージェント | `2.1.357` | [提供元の規約](https://www.anthropic.com/legal/commercial-terms) |
+| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic のコーディングエージェント | `2.1.358` | [提供元の規約](https://www.anthropic.com/legal/commercial-terms) |
 | [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI のコーディングエージェント | `0.180.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.180.0/LICENSE) |
 | [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.6.7` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.7/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.129` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.129/LICENSE.md) |
-| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.6.3` | [提供元の規約](https://antigravity.google/terms) |
+| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.6.4` | [提供元の規約](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor のコーディングエージェント | `2026.12.15-99da7c2` | [提供元の規約](https://cursor.com/terms-of-service) |
 | [Grok Build (`grok`)](https://grok.com/) | Grok Build のコーディングエージェント | `2.0.25` | [提供元の規約](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.13.0` | [提供元の規約](https://kiro.dev/license/) |

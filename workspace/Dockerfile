@@ -667,7 +667,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # rebuild, then Stop→Start each Workspace. Check latest with `npm view <pkg> version`.
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
-ARG CLAUDE_CODE_VERSION=2.1.357
+ARG CLAUDE_CODE_VERSION=2.1.358
 ARG OPENCODE_VERSION=2.6.7
 ARG CODEX_VERSION=0.180.0
 ARG COPILOT_VERSION=1.0.129
@@ -699,10 +699,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.6.3
-ARG AGY_RELEASE_BUILD=6436761342181376
-ARG AGY_SHA256_X64=1896de6a1430d1d3d2441dacba76750fa1c525186acb7bdba4fd1a17d727417d
-ARG AGY_SHA256_ARM64=5706f8bdf8214035790e93fd4c334a330c139fe1b1812ec56eb41c0d322e6fac
+ARG AGY_VERSION=1.6.4
+ARG AGY_RELEASE_BUILD=4620199824064512
+ARG AGY_SHA256_X64=67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0
+ARG AGY_SHA256_ARM64=eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \

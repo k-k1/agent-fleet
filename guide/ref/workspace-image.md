@@ -54,11 +54,11 @@ The tables list the tools provided by the workspace image, their versions, and t
 
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
-| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic's coding agent | `2.1.357` | [Vendor terms](https://www.anthropic.com/legal/commercial-terms) |
+| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic's coding agent | `2.1.358` | [Vendor terms](https://www.anthropic.com/legal/commercial-terms) |
 | [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI's coding agent | `0.180.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.180.0/LICENSE) |
 | [opencode](https://github.com/anomalyco/opencode) | An open-source coding agent that works with many model providers | `2.6.7` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.7/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub's coding agent | `1.0.129` | [Vendor terms](https://github.com/github/copilot-cli/blob/v1.0.129/LICENSE.md) |
-| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.6.3` | [Vendor terms](https://antigravity.google/terms) |
+| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.6.4` | [Vendor terms](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor's coding agent | `2026.12.15-99da7c2` | [Vendor terms](https://cursor.com/terms-of-service) |
 | [Grok Build (`grok`)](https://grok.com/) | Grok Build's coding agent | `2.0.25` | [Vendor terms](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.13.0` | [Vendor terms](https://kiro.dev/license/) |
