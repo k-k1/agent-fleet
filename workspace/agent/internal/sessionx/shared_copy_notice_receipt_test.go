@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -167,32 +166,6 @@ func TestSharedCopyNoticeSiblingBusyDuringTheRead(t *testing.T) {
 	}
 }
 
-// A kind's parser stops at a line past its buffer; the notice after it is still found.
-func TestNoticeReceiptPastAnOversizedLine(t *testing.T) {
-	isolateAgentConfigDirs(t)
-	m := session.Meta{Name: "cop", Kind: session.KindCopilot, Dir: t.TempDir()}
-	const sid = "01990000-0000-7000-8000-000000000002"
-	agents.NewSidStore("copilot-sid").Write(session.UUID(m.Dir, m.Name), sid)
-	row := func(typ, text string) string {
-		b, _ := json.Marshal(map[string]any{"type": typ, "id": "e", "timestamp": "2026-12-24T10:00:00Z",
-			"data": map[string]any{"content": text}})
-		return string(b)
-	}
-	opening, big := sharedCopyNoticeOpening("parent1", "rev"), row("tool.execution_complete", strings.Repeat("x", 9<<20))
-	path := copilot.EventsPath(sid)
-	writeFile(t, path, row("user.message", "go")+"\n"+big+"\n")
-	if got := noticeReceipt(m, opening); got != receiptAbsent {
-		t.Fatalf("without the notice = %v, want absent", got)
-	}
-	writeFile(t, path, row("user.message", "go")+"\n"+big+"\n"+row("user.message", sharedCopyNoticeText("parent1", "rev", m.Dir))+"\n")
-	if td, _ := AgentOf(m.Kind).Transcript(m); len(td.Turns) != 1 {
-		t.Fatalf("turns = %d: the parser reads past the line now, so this no longer tests the fallback", len(td.Turns))
-	}
-	if got := noticeReceipt(m, opening); got != receiptFound {
-		t.Fatalf("after an oversized line = %v, want found", got)
-	}
-}
-
 // The kinds read through Transcript: the user turns of a codex rollout, and the input a pi session
 // still has queued on disk.
 func TestNoticeReceiptGenericKinds(t *testing.T) {
@@ -209,7 +182,8 @@ func TestNoticeReceiptGenericKinds(t *testing.T) {
 				"content": []map[string]any{{"type": "input_text", "text": text}}}})
 		return string(b)
 	}
-	writeCodexRollout(t, id, row("user", "go"))
+	// The agent's own quote is no receipt.
+	writeCodexRollout(t, id, row("user", "go"), row("assistant", sharedCopyNoticeText("parent1", "rev", dir)))
 	if got := noticeReceipt(cx, opening); got != receiptAbsent {
 		t.Fatalf("codex without the notice = %v, want absent", got)
 	}

@@ -26,11 +26,8 @@ package sessionx
 // before the send: a sibling whose own conversation holds the id has been told (noticeReceipt).
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -129,9 +126,9 @@ var (
 
 // sharedCopyNoticeOpening is how the notice starts and what a receipt is recognised by. The id is
 // the child's name: it is the record's key, so it outlives the Agent, and a sibling gets one notice
-// per child. The sentence after it belongs to the match because the bare tag can be quoted by
-// someone telling the sibling about it. Keep it free of anything JSON escapes: logHolds looks for it
-// in raw logs. Rewording it makes a notice sent just before an update look undelivered after it.
+// per child. The words after it belong to the match because the bare tag can be quoted by someone
+// telling the sibling about it. Rewording them makes a notice sent just before an update look
+// undelivered after it.
 func sharedCopyNoticeOpening(parent, child string) string {
 	return "[agent-fleet:shared-working-copy id=" + child + "] Your parent session " + parent +
 		" started " + child + " in your working copy ("
@@ -445,10 +442,13 @@ func toldByEarlierAgent(key, child string, rec sharedCopyNoticeRec, m session.Me
 // written after it is the window this closes. For the same reason a Managed runtime's
 // ClientMessageID ledger is not used: codex, opencode and muse record an id at accept, before the
 // runtime has the text.
+//
+// It sees what the kind's parser returns. Some stop at a log line past their buffer (#6949), so a
+// notice after such a line reads as absent and is sent again. Searching the raw log instead is no
+// way out: without the parser an agent's quote of the notice looks like its receipt.
 func noticeReceipt(m session.Meta, opening string) receipt {
 	var turns []transcript.Turn
 	var queued []string
-	path := ""
 	if r, ok := registeredCap[agents.FullTranscriptReader](m.Kind); ok {
 		turns, queued, _ = r.FullMoveSource(m) // the mirror's reader keeps only a tail
 	} else {
@@ -456,7 +456,7 @@ func noticeReceipt(m session.Meta, opening string) receipt {
 		if !ok {
 			return receiptUnreadable
 		}
-		turns, queued, path = td.Turns, td.Queued, td.Path
+		turns, queued = td.Turns, td.Queued
 	}
 	for _, t := range turns {
 		if t.Role == "user" && strings.Contains(t.Text, opening) {
@@ -468,36 +468,7 @@ func noticeReceipt(m session.Meta, opening string) receipt {
 			return receiptFound
 		}
 	}
-	if strings.HasSuffix(path, ".jsonl") {
-		return logHolds(path, opening)
-	}
 	return receiptAbsent
-}
-
-// logHolds looks for opening in the raw JSON lines of a log. Several kinds' parsers stop without an
-// error at a line past their buffer (8 MiB), so what came after it is missing from their turns.
-func logHolds(path, opening string) receipt {
-	f, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return receiptAbsent
-	}
-	if err != nil {
-		return receiptUnreadable
-	}
-	defer f.Close()
-	br := bufio.NewReaderSize(f, 256<<10)
-	for {
-		line, err := br.ReadBytes('\n')
-		if bytes.Contains(line, []byte(opening)) {
-			return receiptFound
-		}
-		if errors.Is(err, io.EOF) {
-			return receiptAbsent
-		}
-		if err != nil {
-			return receiptUnreadable
-		}
-	}
 }
 
 // removeSharedCopyNotice removes child's record and forgets what the loop kept about it, and
