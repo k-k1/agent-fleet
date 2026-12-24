@@ -94,8 +94,9 @@ release. The maintainers, bots and duplicate reports are not credited.
   maintainer did not open, then keep the ones in the release's range:
   `gh api --paginate 'search/issues?q=repo:k-k1/agent-fleet+-author:k-k1+-author:app/github-actions&per_page=100' --jq '.items[] | [.number, .user.login, .title] | @tsv'`
 - **Reports sent by email are not in that list**, because the maintainer opens their issue.
-  Write `Reported privately by <name>` in the body of such an issue, and search for it too:
-  `gh api --paginate 'search/issues?q=repo:k-k1/agent-fleet+is:issue+in:body+%22Reported+privately+by%22&per_page=100' --jq '.items[] | [.number, .title] | @tsv'`
+  Put the words `Reported privately` in the body of such an issue, and search for them too.
+  The issue is public, so add the reporter's name only once they have agreed to it:
+  `gh api --paginate 'search/issues?q=repo:k-k1/agent-fleet+is:issue+in:body+%22Reported+privately%22&per_page=100' --jq '.items[] | [.number, .title] | @tsv'`
 - **A bullet's credit is its last sentence**, not counted in the one or two sentences a
   bullet may have, and comes before the issue links: `Reported by
   [@name](https://github.com/name).` or `Contributed by [@name](https://github.com/name).`
