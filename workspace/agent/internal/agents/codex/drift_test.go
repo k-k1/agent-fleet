@@ -27,7 +27,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -447,30 +446,37 @@ func throwawayHomeEnv(t *testing.T) []string {
 func TestDriftCodexHarnessReapsBackgroundChildren(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!")
+	// The shell reports the child's stat while it is alive, so that a child outside the
+	// command's own group cannot pass for a reaped one below.
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 30 >/dev/null 2>&1 & cat /proc/$!/stat")
 	out, err := combinedOutputAndReap(t, cmd)
 	if err != nil {
 		t.Fatalf("sh: %v\n%s", err, out)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil {
-		t.Fatalf("background pid: %v (%q)", err, out)
+	group := strconv.Itoa(cmd.Process.Pid)
+	// After the last ")" of a stat line come state, ppid, pgrp.
+	after := func(stat []byte) []string {
+		f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		if len(f) < 3 {
+			t.Fatalf("unreadable stat: %q", stat)
+		}
+		return f
 	}
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if f := after(out); f[2] != group {
+		t.Fatalf("background child started outside the command's group %s: %s", group, out)
+	}
+	pid, _, _ := strings.Cut(string(out), " ")
+	stat, err := os.ReadFile("/proc/" + pid + "/stat")
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	if err != nil {
-		t.Fatalf("stat of background child %d: %v", pid, err)
+		t.Fatalf("stat of background child %s: %v", pid, err)
 	}
-	// After the last ")" come state, ppid, pgrp. Another group means the number was reused,
-	// and a zombie counts as gone: when an orphan is collected is up to the host's init.
-	// Nothing is signalled here; a survivor ends with its own sleep.
-	f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
-	if len(f) < 3 {
-		t.Fatalf("unreadable stat of background child %d: %s", pid, stat)
-	}
-	if f[0] != "Z" && f[2] == strconv.Itoa(cmd.Process.Pid) {
+	// Another group means the number was reused, and a zombie counts as gone: when an orphan
+	// is collected is up to the host's init. Nothing is signalled here; a survivor ends with
+	// its own sleep.
+	if f := after(stat); f[0] != "Z" && f[2] == group {
 		t.Fatalf("background child still running after the command returned: %s", stat)
 	}
 }
