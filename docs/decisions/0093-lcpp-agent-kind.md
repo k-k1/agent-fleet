@@ -358,6 +358,9 @@ string-contract tests.
   A borrowed engine substitutes the far gateway's `base_url`, not the llama-server root
   (`control-plane/engine_gateway.go:1094-1117`). Therefore `/props` and `/slots` have no escape
   hatch; Decision 7 and Stage 0 still stand.
+  Correction (2026-12-24, #6914): there was one. An encoded dot-dot segment reached the captured
+  path, so an upstream that normalizes paths served `/slots`. The gateway now refuses such paths
+  (`enginePathSafe`), which is what makes the conclusion above hold.
 - Unknown kinds still normalize to Claude (`workspace/agent/internal/sessionx/agent.go:25-53`), and
   the exact usage set is still only Claude, Codex and OpenCode
   (`workspace/agent/usage_fold.go:201-212`). `ProcessModel` still documents exactly

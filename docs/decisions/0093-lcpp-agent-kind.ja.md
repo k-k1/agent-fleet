@@ -290,6 +290,9 @@ llama.cpp 版で動く: live テストと同じ opt-in の実エンジン契約�
   向け target は engine URL＋`/v1/`＋捕捉 path になる（`control-plane/engine_gateway.go:211,467-583,1102-1117,1169-1177`）。
   borrowed engine も llama-server root ではなく far gateway の `base_url` に差し替える
   （`control-plane/engine_gateway.go:1094-1117`）。したがって `/props`・`/slots` の抜け道は無く、決定 7 と段 0 は残る。
+  訂正（2026-12-24、#6914）：抜け道はあった。エンコードした `..` のセグメントが受け取ったパスに入り、
+  パスを正規化する上流では `/slots` に届いた。いまはゲートウェイがそのようなパスを拒否し
+  （`enginePathSafe`）、それによって上の結論が成り立つ。
 - 未登録 kind は引き続き Claude に正規化される（`workspace/agent/internal/sessionx/agent.go:25-53`）。exact 集合は Claude・Codex・
   OpenCode だけ（`workspace/agent/usage_fold.go:201-212`）。`ProcessModel` の記載値も `shared-daemon`・`per-session-child`・`tui`
   の 3 つだけ（`workspace/agent/internal/agents/driver.go:142-157`）。
