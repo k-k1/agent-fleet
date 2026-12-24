@@ -46,6 +46,9 @@ type rateLimitScheduleCleanup struct {
 	// The id is refused for replacedCancelKeep after the confirmed delete as well: the CP may have
 	// taken the row for delivery before.
 	Unpaused bool `json:"unpaused,omitempty"`
+	// KeepPaused: the sweep gave the booking up (cancelUnlessPaused), so a row a person holds paused
+	// stays. The CP refuses that delete itself; nothing is asked before it, unlike Unpaused.
+	KeepPaused bool `json:"keepPaused,omitempty"`
 }
 
 // rateLimitCleanups holds every pending cancellation in one file, keyed by schedule id. One file
@@ -63,13 +66,30 @@ var rateLimitCleanupMu sync.Mutex
 // between leaves it where the sweep retries it. An error means the record could not be written:
 // the delete is still attempted, but a failure of that one is then lost, and a caller that is
 // about to forget the id must not.
+//
+// It deletes a row a person paused as well, for a session that is going away. The sweep, which gives
+// up a booking of a session that stays, uses cancelUnlessPaused.
 func cancelRateLimitSchedule(name, id string) error {
+	return cancelBooking(name, id, false)
+}
+
+// cancelUnlessPaused is cancelRateLimitSchedule that leaves a row a person holds paused. nil then
+// means the caller lets go of the id all the same: the row is theirs.
+func cancelUnlessPaused(name, id string) error {
+	return cancelBooking(name, id, true)
+}
+
+func cancelBooking(name, id string, keepPaused bool) error {
 	if id == "" {
 		return nil
 	}
-	if err := recordRateLimitCancel(name, id); err != nil {
+	record, drop := recordRateLimitCancel, dropRateLimitSchedule
+	if keepPaused {
+		record, drop = recordCancelUnlessPaused, dropLeavingPaused
+	}
+	if err := record(name, id); err != nil {
 		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
-		if derr := dropRateLimitSchedule(id); derr != nil {
+		if derr := drop(id); derr != nil {
 			log.Printf("rate-limit: could not cancel the schedule %s of %s either: %v", id, name, derr)
 		}
 		return err
@@ -100,21 +120,41 @@ func cancelReplacedRateLimitSchedule(name, id string) error {
 	return nil
 }
 
+// dropLeavingPaused deletes the row id unless the CP says a person holds it paused, which settles
+// the cancellation as well.
+func dropLeavingPaused(id string) error {
+	paused, err := dropUnpausedRateLimitSchedule(id)
+	if paused {
+		log.Printf("rate-limit: the schedule %s was paused by a person, so it is left alone", id)
+	}
+	return err
+}
+
 // dropUnlessPaused deletes the row id only on an answer that says it is not paused. Any other answer
-// (an error page, an older CP) is an error: the row may be a person's by now.
+// (an error page, an older CP) is an error: the row may be a person's by now. The question comes
+// first because a CP from before the conditional delete ignores the condition.
 func dropUnlessPaused(id string) (paused bool, err error) {
 	switch o := readRateLimitOutcome(id, rateLimitOutcomeBudget); o {
 	case outcomePaused:
 		log.Printf("rate-limit: the replaced schedule %s was paused by a person, so it is left alone", id)
 		return true, nil
 	case outcomePending, outcomeFired, outcomeSkipped, outcomeFailed, outcomeGone:
-		return false, dropRateLimitSchedule(id)
+		return dropUnpausedRateLimitSchedule(id)
 	default:
 		return false, fmt.Errorf("the Control Plane did not say whether the schedule is paused (%q)", o)
 	}
 }
 
 func recordReplacedCancel(name, id string) error {
+	return recordSweepCancel(id, rateLimitScheduleCleanup{Session: name, Unpaused: true})
+}
+
+func recordCancelUnlessPaused(name, id string) error {
+	return recordSweepCancel(id, rateLimitScheduleCleanup{Session: name, KeepPaused: true})
+}
+
+// recordSweepCancel notes id as c, unless its cancellation is on record already.
+func recordSweepCancel(id string, c rateLimitScheduleCleanup) error {
 	rateLimitCleanupMu.Lock()
 	defer rateLimitCleanupMu.Unlock()
 	all, err := readRateLimitCleanupsForWrite()
@@ -124,7 +164,8 @@ func recordReplacedCancel(name, id string) error {
 	if _, had := all[id]; had {
 		return nil
 	}
-	all[id] = rateLimitScheduleCleanup{Session: name, Since: time.Now().Format(time.RFC3339), Unpaused: true}
+	c.Since = time.Now().Format(time.RFC3339)
+	all[id] = c
 	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
 }
 
@@ -170,7 +211,7 @@ func recordRateLimitCancelsLocked(name string, ids []string, keep time.Duration)
 		if !had {
 			c = rateLimitScheduleCleanup{Session: name, Since: now.Format(time.RFC3339)}
 		}
-		c.KeepUntil = now.Add(keep).Format(time.RFC3339)
+		c.KeepUntil, c.KeepPaused = now.Add(keep).Format(time.RFC3339), false
 		all[id] = c
 	}
 	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
@@ -186,10 +227,9 @@ func recordRateLimitCancelKeepLocked(name, id string, keep time.Duration) error 
 	if !ok {
 		c = rateLimitScheduleCleanup{Session: name, Since: time.Now().Format(time.RFC3339)}
 	}
+	c.KeepPaused = false // the session goes away, and its row with it, paused or not
 	if keep > 0 {
 		c.KeepUntil = time.Now().Add(keep).Format(time.RFC3339)
-	} else if ok {
-		return nil
 	}
 	all[id] = c
 	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
@@ -218,7 +258,10 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 		return
 	}
 	drop := dropRateLimitSchedule
-	if c.Unpaused {
+	switch {
+	case c.KeepPaused:
+		drop = dropLeavingPaused
+	case c.Unpaused:
 		drop = func(id string) error {
 			paused, err := dropUnlessPaused(id)
 			if err == nil && !paused {

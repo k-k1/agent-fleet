@@ -159,6 +159,8 @@ var (
 	dismissRateLimitModal = tmuxx.DismissRateLimitModal
 	putRateLimitSchedule  = createRateLimitSchedule
 	dropRateLimitSchedule = deleteRateLimitSchedule
+	// dropUnpausedRateLimitSchedule leaves a paused row, and says so.
+	dropUnpausedRateLimitSchedule = deleteRateLimitScheduleUnlessPaused
 )
 
 // StartRateLimitWatch runs the sweep for the life of the agent.
@@ -278,7 +280,7 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 	}
 	st, has := RateLimitStates.Read(m.Name)
 	if has && st.MovedFrom != "" {
-		if st = settleMovedFrom(m, st); st.MovedFrom != "" && st.Source != rateLimitSourceResetEarly {
+		if st = settleMovedFrom(m, st); st.MovedFrom != "" {
 			return // neither recorded nor cancelled: an episode that moves on now would forget the row
 		}
 	}
@@ -462,7 +464,7 @@ func (s *rateLimitSweep) rateLimitRecover(m session.Meta, st rateLimitState, now
 			// already fired (or is past saving); leaving the row behind would pile dead entries
 			// up in the Console's scheduled-execution list, and the id is about to be forgotten.
 			if st.ScheduleID != "" {
-				cancelRateLimitSchedule(m.Name, st.ScheduleID)
+				cancelUnlessPaused(m.Name, st.ScheduleID)
 			}
 			st = rateLimitState{}
 		}
@@ -496,14 +498,14 @@ func (s *rateLimitSweep) rateLimitRecover(m session.Meta, st rateLimitState, now
 		return
 	}
 	if hasNativeLimitResume(m) && !heldPaused && (!rateLimitBookingEnabled(m) || claudeOwnsLimitWait(m)) && st.ScheduleID != "" {
-		if cancelRateLimitSchedule(m.Name, st.ScheduleID) == nil {
+		if cancelUnlessPaused(m.Name, st.ScheduleID) == nil {
 			st.ScheduleID, st.ResumeAt, st.FiredDuringMove = "", "", ""
 			st.ScheduleTries = 0
 		}
 	}
 	st = s.rateLimitRebookNewer(m, st, now)
 	st = scheduleRateLimitResume(m, st, now)
-	st = rateLimitMoveEarly(m, st, now)
+	st = s.rateLimitMoveEarly(m, st, now)
 	notifyRateLimitReached(m, st)
 
 	if onMenu && claudeLaunchLimitMode(m) != "native" && !st.Dismissed && st.DismissTries < maxRateLimitDismissTries && !triedRecently(st, now) {
@@ -620,7 +622,7 @@ func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, no
 		st = next
 		_ = RateLimitStates.Write(m.Name, st)
 	}
-	st = rateLimitMoveEarly(m, st, now)
+	st = s.rateLimitMoveEarly(m, st, now)
 	if !episodeStale(st, now) {
 		return
 	}
@@ -646,7 +648,7 @@ func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, no
 	}
 	// Do not leave the spent once-schedule behind: dead rows pile up in the Console's list.
 	if st.ScheduleID != "" {
-		cancelRateLimitSchedule(m.Name, st.ScheduleID)
+		cancelUnlessPaused(m.Name, st.ScheduleID)
 	}
 	RateLimitStates.Remove(m.Name)
 }
@@ -662,7 +664,12 @@ func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, no
 // never none. If the early resume is refused, the session is still at its limit when the lead
 // has passed and episodeSpent re-books it (docs/log/47 §4-13), so a wrong reading costs one
 // refused turn.
-func rateLimitMoveEarly(m session.Meta, st rateLimitState, now time.Time) rateLimitState {
+//
+// A booking a person paused is left as it is and nothing is booked beside it: they stopped the resume
+// of this very stop, and the limit lifting early does not change that. Once they resume the row, the
+// next sweep moves it. When the CP does not say what state the row is in, nothing moves either: at
+// worst the session resumes at the time first booked.
+func (s *rateLimitSweep) rateLimitMoveEarly(m session.Meta, st rateLimitState, now time.Time) rateLimitState {
 	if st.Spend || st.ScheduleID == "" || st.FiredDuringMove != "" || !rateLimitBookingEnabled(m) {
 		return st
 	}
@@ -676,6 +683,10 @@ func rateLimitMoveEarly(m session.Meta, st rateLimitState, now time.Time) rateLi
 	}
 	episode, err := time.Parse(time.RFC3339, st.At)
 	if err != nil || !tr.LiftedEarly(st.Source, booked, episode) {
+		return st
+	}
+	switch s.readOutcome(m.Name, st.ScheduleID) {
+	case outcomePaused, outcomeUnread, outcomeUnknown:
 		return st
 	}
 	at := now.Add(rateLimitResumeLead)
@@ -813,11 +824,7 @@ func settleMovedFrom(m session.Meta, st rateLimitState) rateLimitState {
 	if st.MovedFrom == "" {
 		return st
 	}
-	cancel := cancelReplacedRateLimitSchedule
-	if st.Source == rateLimitSourceResetEarly {
-		cancel = cancelRateLimitSchedule // an early lift does not ask the CP first (#6936)
-	}
-	if err := cancel(m.Name, st.MovedFrom); err != nil {
+	if err := cancelReplacedRateLimitSchedule(m.Name, st.MovedFrom); err != nil {
 		return st
 	}
 	st.MovedFrom = ""
@@ -834,9 +841,8 @@ const rateLimitSourceResetEarly = "codex:reset-early"
 // stopped, or idle at the limit, is not evidence: only a completed turn is (the kind's
 // RanTurnSince). A stopped session of a kind whose RanTurnSince reads the pane is judged by
 // CompletedAfterMark instead: stopped before the sweep saw its newer turn, it would otherwise be
-// woken to continue work it already finished. That one asks the CP first: a paused row is a
-// person's, so it is released, not deleted (bookingReleased), and only a row the CP says is still
-// pending or gone is cancelled. done reports whether it acted.
+// woken to continue work it already finished. The CP is asked first: a paused row is a person's, so
+// it is released, not deleted (bookingReleased). done reports whether it acted.
 func (s *rateLimitSweep) rateLimitMovedOn(m session.Meta, st rateLimitState, now time.Time, alive bool) (_ rateLimitState, done bool) {
 	if !s.cancelMovedOnBooking(m, st, now, alive) {
 		return st, false
@@ -860,19 +866,24 @@ func (s *rateLimitSweep) cancelMovedOnBooking(m session.Meta, st rateLimitState,
 	if err != nil {
 		return false
 	}
-	if !tr.RanTurnSince(m, episode) {
-		if alive || tr.CompletedAfterMark == nil || !completedTurnSince(m, st) {
-			return false
-		}
-		switch s.readOutcome(m.Name, st.ScheduleID) {
-		case outcomePending, outcomeGone:
-		case outcomePaused:
-			return true
-		default:
-			return false // unread, or an older CP: the clock decides later, as before
-		}
+	ran := tr.RanTurnSince(m, episode)
+	if !ran && (alive || tr.CompletedAfterMark == nil || !completedTurnSince(m, st)) {
+		return false
 	}
-	if err := cancelRateLimitSchedule(m.Name, st.ScheduleID); err != nil {
+	switch o := s.readOutcome(m.Name, st.ScheduleID); {
+	case o == outcomePaused:
+		log.Printf("rate-limit: %s ran a turn after its limit episode; its auto-resume (schedule=%s) is paused by a person, so it is left alone",
+			m.Name, st.ScheduleID)
+		return true
+	case o == outcomeUnread:
+		return false // the next sweep asks again; the booked instant is still ahead
+	case ran || o == outcomePending || o == outcomeGone:
+		// With RanTurnSince's evidence an older CP, which cannot say, is no reason to keep the row: it
+		// would type "continue" into unrelated work.
+	default:
+		return false // the clock decides later
+	}
+	if err := cancelUnlessPaused(m.Name, st.ScheduleID); err != nil {
 		return false // keep the episode so the next sweep tries again
 	}
 	log.Printf("rate-limit: %s ran a turn after its limit episode, so the booked auto-resume was cancelled", m.Name)
@@ -1253,6 +1264,31 @@ func deleteRateLimitSchedule(id string) error {
 		return nil
 	}
 	return err
+}
+
+// deleteRateLimitScheduleUnlessPaused is deleteRateLimitSchedule that a CP refuses for a row a person
+// holds paused. The CP decides in the delete itself, so a pause right before it is not lost. A CP
+// from before the condition ignores it and deletes the row.
+func deleteRateLimitScheduleUnlessPaused(id string) (paused bool, err error) {
+	_, err = scheduleDo(http.MethodDelete, "/internal/schedules/"+url.PathEscape(id)+"?unless_paused=1", nil)
+	var cpErr *mcpx.CPScheduleError
+	if !errors.As(err, &cpErr) {
+		return false, err
+	}
+	switch cpErr.Status {
+	case http.StatusNotFound:
+		return false, nil
+	case http.StatusConflict:
+		var e struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(cpErr.Body), &e) == nil && e.Error.Code == "schedule_paused" {
+			return true, nil
+		}
+	}
+	return false, err
 }
 
 // rateLimitResumeNotice marks the nudge as an automatic input in the session transcript.

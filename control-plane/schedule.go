@@ -646,13 +646,31 @@ func (a scheduleAPI) approve(w http.ResponseWriter, r *http.Request, mv store.Me
 	a.writeOne(w, r, id, mv)
 }
 
+// delete removes a schedule. With ?unless_paused=1 a paused row is kept and the answer is 409
+// schedule_paused: the Agent cancels its usage-limit bookings that way, because a person can pause
+// one between the Agent's read of its outcome and this call.
 func (a scheduleAPI) delete(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
 	if _, aerr := a.getOwned(r, id, mv); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if err := a.store.DeleteSchedule(r.Context(), id, mv.MembershipID); err != nil {
+	if r.URL.Query().Get("unless_paused") == "1" {
+		deleted, err := a.store.DeleteScheduleUnlessPaused(r.Context(), id, mv.MembershipID)
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+		if !deleted {
+			// Still there means it was paused; gone means another delete came first (404).
+			if _, aerr := a.getOwned(r, id, mv); aerr != nil {
+				writeAPIErr(w, aerr)
+				return
+			}
+			writeAPIErr(w, &apiError{http.StatusConflict, "schedule_paused", "the schedule is paused, so it was not deleted"})
+			return
+		}
+	} else if err := a.store.DeleteSchedule(r.Context(), id, mv.MembershipID); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}

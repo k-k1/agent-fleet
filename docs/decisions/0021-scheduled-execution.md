@@ -285,3 +285,8 @@ the history holds, a not-executed report, comes from the Agent itself. So `fired
 Agent accepted the prompt, which for a Managed session may mean it queued it behind a running turn. Someone else's
 row, a missing one and a wake-only row answer 404 `not_found` in JSON. Any other answer, such as the bare 404 or the
 Console page of a CP without the route, is to be read as "unknown".
+
+**Note (2026-12-24, #6936):** `DELETE /internal/schedules/{id}` takes `?unless_paused=1`. A row the outcome read would
+call `paused` is then kept, and the answer is 409 `schedule_paused`. The Agent gives up its usage-limit bookings this
+way, so one a person paused after the Agent read its outcome stays. The check and the delete are one statement. A CP
+from before this ignores the parameter and deletes the row, so the Agent still reads the outcome first.
