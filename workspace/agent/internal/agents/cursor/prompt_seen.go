@@ -1,10 +1,7 @@
 package cursor
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -19,20 +16,32 @@ import (
 // turn's turn_ended line when the next turn begins (measured on 2026.12.15), so the new user row
 // starts before where the file ended. A row's <timestamp> is a sentence to the minute, so the
 // position is what tells this prompt from an older one of the same text. ok=false before there is
-// a chat id, for an unreadable transcript, and for Managed, which writes none.
+// a chat id, for a transcript that cannot be read or is caught mid-write, and for Managed, which
+// writes none.
 func PromptMark(m session.Meta) (string, bool) {
+	chatID, s, _, ok := rowMark(m)
+	if !ok {
+		return "", false
+	}
+	return chatID + "/" + strconv.Itoa(len(s.users)), true
+}
+
+// rowMark is the transcript a mark is taken on; fi is nil before it is written. A count taken
+// mid-write would leave an older row past the mark, so an empty file (truncated for a rewrite;
+// one not written yet does not exist) and an unfinished last line give none.
+func rowMark(m session.Meta) (chatID string, s rowSummary, fi os.FileInfo, ok bool) {
 	if m.DriverKind() == session.DriverManaged {
-		return "", false
+		return "", rowSummary{}, nil, false
 	}
-	chatID := ChatID(m)
+	chatID = ChatID(m)
 	if chatID == "" {
-		return "", false
+		return "", rowSummary{}, nil, false
 	}
-	rows := 0
-	if !eachUserRow(transcriptPath(m.Dir, chatID), func(int, line) bool { rows++; return false }) {
-		return "", false
+	s, fi, ok = summarize(transcriptPath(m.Dir, chatID))
+	if !ok || s.torn || (fi != nil && fi.Size() == 0) {
+		return "", rowSummary{}, nil, false
 	}
-	return chatID + "/" + strconv.Itoa(rows), true
+	return chatID, s, fi, true
 }
 
 // PromptSeenSince is agents.LiveStateTraits.InitialPromptSeen: whether the transcript holds, past
@@ -51,9 +60,8 @@ func PromptSeenSince(m session.Meta, _ time.Time, mark, prompt string) (seen, kn
 		return false, false
 	}
 	chatID := ChatID(m)
-	markedChat, count, _ := strings.Cut(mark, "/")
-	before, err := strconv.Atoi(count)
-	if chatID == "" || markedChat != chatID || err != nil || before < 0 {
+	before, ok := markedRows(mark, chatID)
+	if !ok {
 		return false, false
 	}
 	read := eachUserRow(transcriptPath(m.Dir, chatID), func(i int, row line) bool {
@@ -72,21 +80,19 @@ func eachUserRow(path string, fn func(i int, row line) bool) bool {
 		return os.IsNotExist(err)
 	}
 	defer f.Close()
-	br := bufio.NewReader(f)
-	for i := 0; ; {
-		data, err := br.ReadBytes('\n')
+	i := 0
+	_, ok := readRows(f, func(data []byte, user, _ bool) bool {
+		if !user {
+			return false
+		}
 		var row line
-		// The cheap filter spares the decode of the assistant rows.
-		if bytes.Contains(data, []byte(`"user"`)) && json.Unmarshal(data, &row) == nil && row.Role == "user" {
-			if fn(i, row) {
-				return true
-			}
-			i++
+		if json.Unmarshal(data, &row) != nil {
+			row = line{} // a content decoded in part must not pass for the prompt
 		}
-		if err != nil {
-			return err == io.EOF
-		}
-	}
+		i++
+		return fn(i-1, row)
+	})
+	return ok
 }
 
 // userQuery is the text typed for a user row. The wrapper is cut from the first opening tag to the

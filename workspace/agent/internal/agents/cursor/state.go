@@ -2,7 +2,7 @@ package cursor
 
 // Classifying live state (working / idle) from the tail of the JSONL transcript. cursor's
 // TUI/-p route writes a row for the user prompt, streams the response and tool rows, and
-// finally records turn_ended (measured), so "is a turn still open" decides it (the same shape
+// finally records turn_ended (measured; the next turn drops that line again, 2026.12.15), so "is a turn still open" decides it (the same shape
 // as the copilot events.jsonl classification, and independent of TUI strings, which matches
 // the false-idle lesson). The managed (ACP) route writes no transcript, so its state comes
 // from the driver's runTurn boundaries (Track A2).
@@ -17,8 +17,9 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -91,47 +92,50 @@ func classify(r io.Reader) string {
 	return "idle"
 }
 
-// TurnMark is the turn identity's start half (agents.LiveStateTraits.TurnMark): the transcript's
-// size, which only grows. Terminal route only; the managed driver reports its own end.
+// TurnMark is the turn identity's start half (agents.LiveStateTraits.TurnMark): "chat
+// id/user rows/those rows' fingerprint/size-mtime". The new input is located by rows, not
+// bytes: cursor drops the previous turn's turn_ended line when the next turn begins (measured on
+// 2026.12.15), so the new user row starts before where the file ended. EndedAfter and InputSeen
+// do not read the last part. It makes the token change on every write, which tells sessionx
+// whether the transcript moved while the sessions list was reading it. Terminal route only; the
+// managed driver reports its own end.
 func TurnMark(m session.Meta) (string, bool) {
-	if m.DriverKind() == session.DriverManaged {
+	chatID, s, fi, ok := rowMark(m)
+	if !ok {
 		return "", false
 	}
-	chatID := ChatID(m)
-	if chatID == "" {
-		return "", false
+	version := "0-0"
+	if fi != nil {
+		version = strconv.FormatInt(fi.Size(), 10) + "-" + strconv.FormatInt(fi.ModTime().UnixNano(), 10)
 	}
-	return agents.FileSizeMark(transcriptPath(m.Dir, chatID))
+	rows := len(s.users)
+	return chatID + "/" + strconv.Itoa(rows) + "/" + s.anchor(rows) + "/" + version, true
 }
 
 // EndedAfter reports whether a user row (the new input) reached the transcript after mark and a
 // turn_ended row followed it.
 func EndedAfter(m session.Meta, mark string) (after, known bool) {
-	chatID := ChatID(m)
-	if chatID == "" {
-		return false, false
-	}
-	return agents.EndedAfterOffset(transcriptPath(m.Dir, chatID), mark, tailWindow, isUserRow, func(line []byte) bool {
-		var ev struct {
-			Type string `json:"type"`
-		}
-		return json.Unmarshal(line, &ev) == nil && ev.Type == "turn_ended"
-	})
+	s, before, ok := turnSince(m, mark)
+	return ok && s.ended > before, ok
 }
 
-// InputSeen reports whether a user row reached the transcript at or after mark
+// InputSeen reports whether a user row reached the transcript after mark
 // (agents.LiveStateTraits.InputSeen).
 func InputSeen(m session.Meta, mark string) (seen, known bool) {
-	chatID := ChatID(m)
-	if chatID == "" {
-		return false, false
-	}
-	return agents.InputSeenOffset(transcriptPath(m.Dir, chatID), mark, isUserRow)
+	s, before, ok := turnSince(m, mark)
+	return ok && len(s.users) > before, ok
 }
 
-func isUserRow(line []byte) bool {
-	var ev struct {
-		Role string `json:"role"`
+// turnSince reads the transcript and the user rows mark counted. ok=false when the transcript
+// cannot answer: the mark is another chat's, the file is unreadable, or the rows the mark
+// counted are not there any more (rewritten, so positions from before mean nothing).
+func turnSince(m session.Meta, mark string) (s rowSummary, before int, ok bool) {
+	chatID := ChatID(m)
+	before, ok = markedRows(mark, chatID)
+	parts := strings.Split(mark, "/")
+	if !ok || len(parts) != 4 {
+		return rowSummary{}, 0, false
 	}
-	return json.Unmarshal(line, &ev) == nil && ev.Role == "user"
+	s, _, ok = summarize(transcriptPath(m.Dir, chatID))
+	return s, before, ok && len(s.users) >= before && s.anchor(before) == parts[2]
 }

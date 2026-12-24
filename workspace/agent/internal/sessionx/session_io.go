@@ -577,8 +577,8 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	rememberCodexTUIMode(name, body.Prompt, nil)
 	held, heldReason := false, ""
 	if cursorTUI {
-		// cursor has no turn log to confirm against (the JSONL is written when a turn ends), so
-		// the only thing to catch is a prompt the TUI hands back at submit.
+		// cursor's JSONL gets the user row only once the server takes the turn, seconds after the
+		// Enter, so what is caught here is a prompt the TUI hands back at submit.
 		held, heldReason = confirmCursorSubmit(confirmMeta, body.Prompt)
 	} else if body.Confirm && confirmMeta.Name != "" {
 		var err error
