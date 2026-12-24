@@ -1256,10 +1256,10 @@ func TestBuiltinDoesNotRememberAHeadItOnlyTookForASavedRun(t *testing.T) {
 	}
 }
 
-// A remembered head seen while another rests on unread runs does not decide that cover. The
-// covered head, back again, is told once no watch is left to read its run, and stays quiet when
-// the run was read as failed meanwhile.
-func TestBuiltinSavedCoverAfterAMomentOnAToldHead(t *testing.T) {
+// A remembered head seen while another rests on unread runs leaves that cover alone: the covered
+// head stays quiet when it returns, after its watch ended unread, and after its run was read as
+// failed.
+func TestBuiltinSavedCoverSurvivesAMomentOnAToldHead(t *testing.T) {
 	for _, read := range []bool{false, true} {
 		r := newCoverRig(t)
 		r.sink.answer = Ready
@@ -1272,11 +1272,6 @@ func TestBuiltinSavedCoverAfterAMomentOnAToldHead(t *testing.T) {
 		r.tick()
 		r.sink.answer = Wait
 		observe(r.e, ev(typeChecksFailed, "h1"))
-		// Saved at once: a restart must not forget that the head went away.
-		if st, _ := r.e.store.Load(); !slices.ContainsFunc(st.Subs, func(s Subscription) bool { return s.SavedCover != nil && s.SavedCover.Left }) {
-			t.Fatalf("the mark was not saved")
-		}
-		observe(r.e, ev(typeChecksFailed, "h2")) // the watch may still read the run
 		r.sink.answer = Ready
 		r.tick()
 		if read {
@@ -1287,11 +1282,7 @@ func TestBuiltinSavedCoverAfterAMomentOnAToldHead(t *testing.T) {
 		r.e.Unsubscribe("a", w.ID)
 		observe(r.e, ev(typeChecksFailed, "h2"))
 		r.tick()
-		want := "a:pr.checks.failed:h1,a:pr.checks.failed:h2"
-		if read {
-			want = "a:pr.checks.failed:h1"
-		}
-		if got := r.told(); got != want {
+		if got := r.told(); got != "a:pr.checks.failed:h1" {
 			t.Fatalf("read %v: told = %s", read, got)
 		}
 	}

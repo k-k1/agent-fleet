@@ -356,12 +356,9 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 			s.confirm(ev)
 			continue
 		}
-		if ev.Type == typeChecksFailed {
-			e.weighSavedCoverLocked(s, ev, now)
-		}
 		if s.wasTold(ev) {
-			// Told stays as it is: it can be a claim in flight, or a head a watch covered, and
-			// either would go out again if a remembered head replaced it.
+			// Told and SavedCover stay as they are: Told can be a claim in flight or a head a watch
+			// covered, and replacing it here tells that head again.
 			continue
 		}
 		if s.Max > 0 && s.Sent-e.inflight[s.ID] >= s.Max {
@@ -439,47 +436,10 @@ func (s *Subscription) setTold(ev Event) {
 	}
 }
 
-// weighSavedCoverLocked looks after a cover on unread runs when ev, a failed head, is observed.
-// A remembered head tells nothing new, so it does not replace the cover, but marks it: nobody
-// may have told the covered head. When that head comes back and no watch is left to read its
-// run, the cover is given back and the failure is owed again. Not sooner: a run read as failed
-// meanwhile makes the record the built-in's own.
-func (e *Engine) weighSavedCoverLocked(s *Subscription, ev Event, now time.Time) {
-	c := s.SavedCover
-	switch {
-	case c == nil:
-	case ev.Version != c.Head:
-		if s.wasTold(ev) {
-			c.Left = true
-		}
-	case c.Left && !slices.ContainsFunc(e.state.Subs, func(w Subscription) bool {
-		_, holds := c.Runs[w.ID]
-		return holds && !w.Done && now.Before(w.Expires)
-	}):
-		s.giveBackSavedCover()
-	}
-}
-
-// giveBackSavedCover puts back the record the built-in had before it took a head for unread runs.
-func (s *Subscription) giveBackSavedCover() {
-	c := s.SavedCover
-	if s.Told[typeChecksFailed] == c.Head {
-		if c.Prev == "" {
-			delete(s.Told, typeChecksFailed)
-		} else {
-			s.Told[typeChecksFailed] = c.Prev
-		}
-	}
-	s.SavedCover = nil
-}
-
 // sameSub compares what matchBuiltinLocked may change, ignoring each event's At, which moves on
 // every observation.
 func sameSub(a, b Subscription) bool {
 	if a.Observed != b.Observed || len(a.Pending) != len(b.Pending) || len(a.Told) != len(b.Told) {
-		return false
-	}
-	if a.SavedCover != nil && b.SavedCover != nil && a.SavedCover.Left != b.SavedCover.Left {
 		return false
 	}
 	for i := range a.Pending {
@@ -721,8 +681,6 @@ type SavedCover struct {
 	Prev string `json:"prev,omitempty"` // the built-in's own record before it
 	// Runs is the run version each watch told, by watch ID, for those no read has shown.
 	Runs map[string]string `json:"runs"`
-	// Left marks a head that went away to a remembered one since (weighSavedCoverLocked).
-	Left bool `json:"left,omitempty"`
 }
 
 // setSavedCover takes ev as told on the strength of runs alone.
@@ -747,10 +705,16 @@ func (e *Engine) settleSavedCoverLocked(id, run string, failed bool) {
 		}
 		if !failed {
 			delete(c.Runs, id)
-			if len(c.Runs) == 0 {
-				s.giveBackSavedCover()
+			if len(c.Runs) > 0 {
+				return
 			}
-			return
+			if s.Told[typeChecksFailed] == c.Head {
+				if c.Prev == "" {
+					delete(s.Told, typeChecksFailed)
+				} else {
+					s.Told[typeChecksFailed] = c.Prev
+				}
+			}
 		}
 		s.SavedCover = nil
 	}
