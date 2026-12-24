@@ -33,7 +33,7 @@ const SETS: BrandSet[] = [
   {
     dir: "agents",
     cls: "bi-agent-",
-    keys: ["antigravity", "claude", "codex", "copilot", "cursor", "grok", "kiro", "opencode"],
+    keys: ["antigravity", "claude", "codex", "copilot", "cursor", "grok", "kiro", "opencode", "pi"],
   },
   {
     // Named by the settings card's provider id (features/settings/parts/providerCard), so a

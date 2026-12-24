@@ -51,6 +51,9 @@
 .bi-agent-opencode {
   mask-image: url("../assets/brandicons/agents/opencode.svg");
 }
+.bi-agent-pi {
+  mask-image: url("../assets/brandicons/agents/pi.svg");
+}
 
 /* Connected services (the settings connection cards). Keyed by the card's provider id. */
 .bi-service-aws {
