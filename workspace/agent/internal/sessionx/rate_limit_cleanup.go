@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -97,7 +98,7 @@ func cancelBooking(name, id string, keepPaused bool) error {
 		var paused bool
 		var derr error
 		if keepPaused {
-			paused, derr = dropLeavingPaused(name, id, true)
+			paused, derr = dropLeavingPaused(id, true)
 		} else {
 			derr = dropRateLimitSchedule(id)
 		}
@@ -125,7 +126,7 @@ const replacedCancelKeep = archiveCancelKeep
 func cancelReplacedRateLimitSchedule(name, id string) error {
 	if err := recordReplacedCancel(name, id); err != nil {
 		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
-		paused, derr := dropLeavingPaused(name, id, false)
+		paused, derr := dropLeavingPaused(id, false)
 		if derr == nil && !paused {
 			refuseInMemory(id, replacedCancelKeep) // a delivery may be under way, as below
 		}
@@ -135,14 +136,13 @@ func cancelReplacedRateLimitSchedule(name, id string) error {
 	return nil
 }
 
-// dropLeavingPaused deletes the row id of session name unless a person holds it paused, which settles
-// the cancellation too: paused is then remembered (leftPaused). The CP decides that in the delete
-// itself.
+// dropLeavingPaused deletes the row id unless a person holds it paused, which settles the cancellation
+// too: paused is then remembered (leftPaused). The CP decides that in the delete itself.
 //
 // A CP from before that route is asked for the row's state first. When it cannot say (it has no
 // outcome route either, or answers with an error), orElseDelete decides: true deletes the row, for one
 // that would otherwise type "continue" into work that is over; false keeps it, as an error to retry.
-func dropLeavingPaused(name, id string, orElseDelete bool) (paused bool, err error) {
+func dropLeavingPaused(id string, orElseDelete bool) (paused bool, err error) {
 	if isLeftPaused(id) {
 		return true, nil
 	}
@@ -159,7 +159,7 @@ func dropLeavingPaused(name, id string, orElseDelete bool) (paused bool, err err
 		}
 	}
 	if paused {
-		leaveToPerson(name, id)
+		leaveToPerson(id)
 	}
 	return paused, err
 }
@@ -200,6 +200,14 @@ func recordRateLimitCancelKeep(name, id string, keep time.Duration) error {
 	return recordRateLimitCancelKeepLocked(name, id, keep)
 }
 
+// recordRateLimitCancelsKeep is recordRateLimitCancelKeep for several ids in one write: all of them are
+// on record, or none.
+func recordRateLimitCancelsKeep(name string, ids []string, keep time.Duration) error {
+	rateLimitCleanupMu.Lock()
+	defer rateLimitCleanupMu.Unlock()
+	return recordRateLimitCancelsLocked(name, ids, keep)
+}
+
 // readRateLimitCleanupsForWrite reads the ledger a record is about to rewrite. Only a ledger the
 // file system says does not exist, or one that holds JSON null, is empty: one that exists but
 // cannot be read is an error, since rewriting it would drop every cancellation already on it.
@@ -234,39 +242,27 @@ func recordRateLimitCancelsLocked(name string, ids []string, keep time.Duration)
 		c.KeepUntil = now.Add(keep).Format(time.RFC3339)
 		all[id] = c
 	}
-	if err := rateLimitCleanups.Write(rateLimitCleanupKey, all); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		leftPaused.Delete(id)
-	}
-	return nil
+	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
 }
 
-// cancelsLeavingPaused lists the ids of name whose cancellation leaves a paused row: still pending, or
-// settled that way (leftPaused). The episode let go of them, so whoever ends the session's bookings
-// whatever their state (archive, retire, move, route switch) finds them here. The settled ones count
-// because the sweep may settle one while the session is going away.
+// cancelsLeavingPaused lists the ids of name whose cancellation is still pending and would leave a
+// paused row. The episode let go of them when they were recorded, so whoever ends the session's
+// bookings whatever their state (archive, retire, move, route switch) finds them here. A row already
+// left to a person is not among them: it may be a schedule of another use by now (an edit keeps the id).
 //
 // It takes no lock: the sweep can hold rateLimitCleanupMu across a delete, and a caller with a budget
-// must not wait for it. The ledger is read first, since an id is in leftPaused before it leaves the
-// ledger. An id that is deleted meanwhile is cancelled once more, which does no harm.
+// must not wait for it. An id the sweep settles meanwhile is cancelled once more: the caller's decision
+// stands. One it settles just before the read is covered by settleAndSaveCancel.
 func cancelsLeavingPaused(name string) []string {
 	var ids []string
 	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
 	for id, c := range all {
-		if c.Session == name && c.leavesPaused() && !c.Done {
+		if c.Session == name && c.leavesPaused() && !c.Done && !isLeftPaused(id) {
 			ids = append(ids, id)
 		}
 	}
-	leftPaused.Range(func(k, v any) bool {
-		if v.(leftRow).session == name {
-			ids = append(ids, k.(string))
-		}
-		return true
-	})
 	slices.Sort(ids)
-	return slices.Compact(ids)
+	return ids
 }
 
 // recordRateLimitCancelKeepLocked is recordRateLimitCancelKeep with rateLimitCleanupMu held.
@@ -285,11 +281,7 @@ func recordRateLimitCancelKeepLocked(name, id string, keep time.Duration) error 
 		c.KeepUntil = time.Now().Add(keep).Format(time.RFC3339)
 	}
 	all[id] = c
-	if err := rateLimitCleanups.Write(rateLimitCleanupKey, all); err != nil {
-		return err
-	}
-	leftPaused.Delete(id)
-	return nil
+	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
 }
 
 // finishRateLimitCancel deletes a recorded id at the CP and forgets it once confirmed.
@@ -304,22 +296,43 @@ func finishRateLimitCancel(id string) {
 	if !ok {
 		return
 	}
-	settleRateLimitCancel(all, id, c)
+	settleAndSaveCancel(all, id, c)
 	writeRateLimitCleanups(all)
 }
 
-// settleRateLimitCancel tries one delete and updates all in place.
-func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c rateLimitScheduleCleanup) {
+// settleAndSaveCancel is settleRateLimitCancel for a session that may be going away at the same time. A
+// row left to a person is written down at once, and the session looked at once more after that: one
+// that is gone by then takes the row with it. Whoever ended the session before the write either still
+// read the id on the ledger (cancelsLeavingPaused) or is seen here. The caller writes all, with
+// rateLimitCleanupMu held throughout.
+func settleAndSaveCancel(all map[string]rateLimitScheduleCleanup, id string, c rateLimitScheduleCleanup) {
+	if !settleRateLimitCancel(all, id, c) {
+		return
+	}
+	writeRateLimitCleanups(all)
+	if sessionGone(c.Session) {
+		c.KeepPaused, c.Unpaused = false, false
+		settleRateLimitCancel(all, id, c)
+	}
+}
+
+// settleRateLimitCancel tries one delete and updates all in place. left: the CP has just said that a
+// person holds the row paused, so it was left to them and the cancellation is off all.
+func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c rateLimitScheduleCleanup) (left bool) {
 	if c.Done {
 		forgetIfEpisodeLetGo(all, id, c)
-		return
+		return false
+	}
+	if c.leavesPaused() && isLeftPaused(id) {
+		delete(all, id) // settled before, and the write that said so failed: whatever the row is now, it stays
+		return false
 	}
 	var err error
 	if c.leavesPaused() && !sessionGone(c.Session) {
 		var paused bool
-		if paused, err = dropLeavingPaused(c.Session, id, c.KeepPaused); paused {
+		if paused, err = dropLeavingPaused(id, c.KeepPaused); paused {
 			delete(all, id) // the row is the person's: they may resume it, and its delivery is not refused
-			return
+			return true
 		}
 	} else {
 		err = dropRateLimitSchedule(id)
@@ -329,7 +342,7 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 		c.LastErr = err.Error()
 		all[id] = c
 		log.Printf("rate-limit: could not cancel the schedule %s of %s, keeping it to retry: %v", id, c.Session, err)
-		return
+		return false
 	}
 	if c.Tries > 0 {
 		log.Printf("rate-limit: cancelled the schedule %s of %s after %d failed attempt(s)", id, c.Session, c.Tries)
@@ -340,30 +353,23 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 	c.Done, c.LastErr = true, ""
 	all[id] = c
 	forgetIfEpisodeLetGo(all, id, c)
+	return false
 }
 
-// leftPaused holds, by id, the session of a cancellation settled by leaving a paused row, and until
-// when it stays settled whatever the ledger or the episode on disk says. The person may resume the row
-// at any time, and a write that failed right after the CP's answer would otherwise have the next sweep
-// delete it, or its delivery refused.
-//
-// It ends early when an episode takes the row up again (takeUpBooking), or when the row is cancelled
-// whatever its state.
+// leftPaused holds, by id, until when a cancellation settled by leaving a paused row stays settled
+// whatever the ledger or the episode on disk says. The person may resume the row at any time, and a
+// write that failed right after the CP's answer would otherwise have the next sweep delete it, or its
+// delivery refused.
 var leftPaused sync.Map
 
-type leftRow struct {
-	session string
-	until   time.Time
-}
-
-func leaveToPerson(name, id string) {
-	log.Printf("rate-limit: the schedule %s of %s is paused by a person, so it is left alone", id, name)
-	leftPaused.Store(id, leftRow{name, time.Now().Add(replacedCancelKeep)})
+func leaveToPerson(id string) {
+	log.Printf("rate-limit: the schedule %s is paused by a person, so it is left alone", id)
+	leftPaused.Store(id, time.Now().Add(replacedCancelKeep))
 }
 
 func isLeftPaused(id string) bool {
 	v, ok := leftPaused.Load(id)
-	return ok && time.Now().Before(v.(leftRow).until)
+	return ok && time.Now().Before(v.(time.Time))
 }
 
 // sessionGone reports that a cancellation's session takes no resume any more (deleted, archived,
@@ -413,8 +419,8 @@ func retryRateLimitScheduleCleanups() {
 	if !ok || len(all) == 0 {
 		return
 	}
-	for id, c := range all {
-		settleRateLimitCancel(all, id, c)
+	for _, id := range slices.Collect(maps.Keys(all)) {
+		settleAndSaveCancel(all, id, all[id])
 	}
 	writeRateLimitCleanups(all)
 }

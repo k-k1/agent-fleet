@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -712,5 +714,48 @@ func TestRouteSwitchIncompleteRollbackKeepsInputClosed(t *testing.T) {
 	l.Release()
 	if m := e.meta(); routeNameOf(m.Route) != "anthropic-subscription" || len(m.RouteSwitches) != 0 {
 		t.Errorf("after recovery route=%+v switches=%d", m.Route, len(m.RouteSwitches))
+	}
+}
+
+// A switch also ends the cancellations only the ledger names, and records them with the booking in one
+// write: a ledger fault either stops it before any delete, or comes too late to stop it.
+func TestRouteSwitchRecordsEveryCancelBeforeTheFirstDelete(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores the mode")
+	}
+	for _, late := range []bool{false, true} {
+		t.Run("fault after the first delete="+strconv.FormatBool(late), func(t *testing.T) {
+			e := newSwitchEnv(t, subscriptionRoute)
+			leftPaused.Clear()
+			if err := recordCancelUnlessPaused(e.name, "sch_left"); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(rateLimitCleanups.Path(rateLimitCleanupKey))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+			fault := func() {
+				if err := os.Chmod(dir, 0o500); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drop := dropRateLimitSchedule
+			dropRateLimitSchedule = func(id string) error { fault(); return drop(id) }
+			if !late {
+				fault()
+			}
+			_, err := e.run()
+			dropped := func(id string) bool { return slices.Contains(e.events, "drop:"+id) }
+			if late {
+				if err != nil || !dropped("sch_old") || !dropped("sch_left") {
+					t.Errorf("err %v, events %v; want the switch done and both rows deleted", err, e.events)
+				}
+				return
+			}
+			if e.code(err) != routes.CodeSwitchBooking || len(e.events) != 0 {
+				t.Errorf("err %v, events %v; want nothing changed", err, e.events)
+			}
+			if st, _ := RateLimitStates.Read(e.name); st.ScheduleID != "sch_old" {
+				t.Errorf("episode %+v, want its booking kept", st)
+			}
+		})
 	}
 }

@@ -874,7 +874,7 @@ func (s *rateLimitSweep) cancelMovedOnBooking(m session.Meta, st rateLimitState,
 		case outcomePending, outcomeGone:
 		case outcomePaused:
 			// Settled by this answer: a delete now would take the row if the person resumes it meanwhile.
-			leaveToPerson(m.Name, st.ScheduleID)
+			leaveToPerson(st.ScheduleID)
 			return true, true
 		default:
 			return true, false

@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -257,7 +258,7 @@ func cancelBookingsLater(name string, st rateLimitState, ids []string) {
 	cur, has := RateLimitStates.Read(name)
 	switch {
 	case has && sameBookings(cur, st):
-		send = dropArchivedEpisode(name)
+		send = dropArchivedEpisode(name, ids...)
 	default:
 		// A newer episode, or none: only the shelved bookings go. They go also when the sweep settled
 		// them meanwhile: after a restore it leaves a row a person paused.
@@ -321,11 +322,14 @@ func settleArchivedEpisode(name string) {
 // its pending cancellations that would leave a paused row, returning the ids whose delete is still to
 // be sent. Called with the episode lock held. Each id is recorded for cancellation first; one that
 // cannot be recorded is deleted at once instead, and when that fails too the episode is kept, so the
-// sweep tries again instead of forgetting a live booking.
-func dropArchivedEpisode(name string) []string {
+// sweep tries again instead of forgetting a live booking. more are ids found when the session was
+// archived, which end as well even if the sweep has settled them since.
+func dropArchivedEpisode(name string, more ...string) []string {
 	st, has := RateLimitStates.Read(name)
 	var ids []string
-	for _, id := range append([]string{st.ScheduleID, st.MovedFrom}, cancelsLeavingPaused(name)...) {
+	all := slices.Concat([]string{st.ScheduleID, st.MovedFrom}, more, cancelsLeavingPaused(name))
+	slices.Sort(all)
+	for _, id := range slices.Compact(all) {
 		if id == "" {
 			continue
 		}
@@ -337,7 +341,6 @@ func dropArchivedEpisode(name string) []string {
 				log.Printf("rate-limit: %s is archived, but its booking %s could be neither recorded for cancellation (%v) nor cancelled (%v); the sweep retries", name, id, err, derr)
 				return nil
 			}
-			leftPaused.Delete(id)
 			continue
 		}
 		ids = append(ids, id)
@@ -424,16 +427,12 @@ func refusedInMemory(id string) bool {
 // pruneRefusedInMemory forgets the expired ones; a deleted booking is never asked about again, so
 // waiting for a lookup would keep each one until the Agent restarts.
 func pruneRefusedInMemory(now time.Time) {
-	unrecordedCancels.Range(func(k, v any) bool {
-		if !now.Before(v.(time.Time)) {
-			unrecordedCancels.CompareAndDelete(k, v)
-		}
-		return true
-	})
-	leftPaused.Range(func(k, v any) bool {
-		if !now.Before(v.(leftRow).until) {
-			leftPaused.CompareAndDelete(k, v)
-		}
-		return true
-	})
+	for _, m := range []*sync.Map{&unrecordedCancels, &leftPaused} {
+		m.Range(func(k, v any) bool {
+			if !now.Before(v.(time.Time)) {
+				m.CompareAndDelete(k, v)
+			}
+			return true
+		})
+	}
 }
