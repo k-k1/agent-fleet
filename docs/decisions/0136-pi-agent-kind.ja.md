@@ -305,15 +305,13 @@ Pi が認証ファイルのロックを取得した後、AF は OAuth 交換の�
 AF は小さな拡張（TypeScript、ビルド不要。Stage 0 G4 は 8 行だった）を同梱し、毎回の起動で `-e` で読ませる。
 拡張はツール呼び出しのたびに `ctx.ui.confirm` を出し、それが `extension_ui_request{method:"confirm"}` として
 ドライバに届く。ドライバは種類 `approval` の `Interaction` を出し、`extension_ui_response` で答える（実測: 拒否すると
-呼び出しが止まりモデルがそれを見る。承認すると実行される）。セッションが権限確認を省くときは、拡張は尋ねずに
-許可する。
+呼び出しが止まりモデルがそれを見る。承認すると実行される）。
 
-これを作った時点で `Driver.Capabilities().Permissions` を true にする。`Caps().PermissionChoice` は、往復の全体を
-本物の CLI で Console から駆動してから立てる（§20.4）。他の `extension_ui_request` のメソッドは AF 自身の拡張からしか
-来ない（決定 7 が他を締め出す）。未知のブロッキングな要求には cancel で答えて記録し、保留のまま放置しない。
+Managed Pi の `Driver.Capabilities().Permissions` は true で、ツール呼び出しのたびに承認を求める。
+他の `extension_ui_request` のメソッドは AF 自身の拡張からしか来ない（決定 7 が他を締め出す）。未知のブロッキングな要求には cancel で答えて記録し、保留のまま放置しない。
 `Questions` は false のまま: pi には組み込みの質問ツールがない。
 
-検証用ワークスペースでは `AF_PI_APPROVALS_PREVIEW=1` で有効にできる。このプレビューでは、すべてのツール呼び出しを既存の Console の承認カードで確認する。AF は Pi が拡張を読み込んだことを確かめてからプロンプトの受付を始める。実環境の Console での確認は #4141 で追跡する。
+AF は Pi が承認拡張を読み込んだことを確かめてからプロンプトの受付を始める。実環境の Console での確認は #4141 で追跡する。
 
 ### 10. stdio の af MCP、ファイルにトークンを書かない
 
@@ -327,7 +325,7 @@ AF は小さな拡張（TypeScript、ビルド不要。Stage 0 G4 は 8 行だ�
 にする: pi の既定の `codemode` はスクリプトを 1 つあたり最大 256 MB のワーカーで動かす *(docs)*。少数のツールの
 ために共有ホストが払う必要のない費用である。`Caps().MCPClient = "yes"` は P1 のゲートの後。
 
-検証用ワークスペースで `AF_PI_APPROVALS_PREVIEW=1` と `AF_PI_MCP_PREVIEW=1` を有効にすると、組み込みの Agent Fleet サーバーを専用の実行ディレクトリに設定する。ツール呼び出しは承認カードを通る。固定版の契約テストでは、Pi と `workspace-agent mcp-stdio` をループバックのフィクスチャにつなぎ、同じ作業コピーの2つのセッションがそれぞれの名前で報告することを確認する。
+Fleet MCP は既定では無効。検証用ワークスペースで `AF_PI_MCP_PREVIEW=1` を有効にすると、組み込みの Agent Fleet サーバーを専用の実行ディレクトリに設定する。ツール呼び出しは承認カードを通る。固定版の契約テストでは、Pi と `workspace-agent mcp-stdio` をループバックのフィクスチャにつなぎ、同じ作業コピーの2つのセッションがそれぞれの名前で報告することを確認する。
 
 ### 11. 指示とスキル
 
