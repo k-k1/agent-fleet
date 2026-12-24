@@ -558,9 +558,11 @@ func finishDurableCancellation(name, path string, hp *heldPeer, reason string, l
 
 // ResolveDurableStarts removes only uncertain inputs the runtime's transcript
 // proves it received. A refused or unproven input stays visible for removal.
-func ResolveDurableStarts(name string, received func(string, UnconfirmedStart) bool) {
+// received gets the attachments too: a runtime that names them in the text it sends compares
+// that text, not the prompt alone.
+func ResolveDurableStarts(name string, received func(prompt string, attachments []string, start UnconfirmedStart) bool) {
 	for _, hp := range loadHeld(name) {
-		if start := hp.Unconfirmed; start != nil && start.Refusal == "" && received(hp.Prompt, *start) {
+		if start := hp.Unconfirmed; start != nil && start.Refusal == "" && received(hp.Prompt, hp.Attachments, *start) {
 			claimHeld(name, hp.ID)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,10 @@ import (
 )
 
 const maxRPCLine = 16 << 20
+
+// Pi repeats a whole turn's messages, tool results included, in these two events, so a turn that
+// read a few images puts them past maxRPCLine. Nothing here reads either one.
+var unreadBulkEvents = []string{`{"type":"agent_end",`, `{"type":"turn_end",`}
 
 type rpcCommand struct {
 	Type    string  `json:"type"`
@@ -180,10 +185,18 @@ func (r rpcResponse) decode(command string, dst any) error {
 }
 
 func (c *rpcClient) readLoop(onEvent func(string, json.RawMessage)) {
-	scanner := bufio.NewScanner(c.stdout)
-	scanner.Buffer(make([]byte, 64*1024), maxRPCLine)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+	reader := bufio.NewReaderSize(c.stdout, 64*1024)
+	for {
+		raw, err := readRPCLine(reader)
+		if err == io.EOF {
+			c.closeWithError(io.EOF)
+			return
+		}
+		if err != nil {
+			c.closeWithError(fmt.Errorf("read pi RPC: %w", err))
+			return
+		}
+		line := bytes.TrimSpace(raw)
 		if len(line) == 0 {
 			continue
 		}
@@ -205,11 +218,37 @@ func (c *rpcClient) readLoop(onEvent func(string, json.RawMessage)) {
 		}
 		c.mu.Unlock()
 	}
-	if err := scanner.Err(); err != nil {
-		c.closeWithError(fmt.Errorf("read pi RPC: %w", err))
-		return
+}
+
+// readRPCLine returns the next frame, or bufio.ErrTooLong for one over maxRPCLine. An oversized
+// frame of unreadBulkEvents is consumed without being kept, and the frame after it is returned.
+func readRPCLine(r *bufio.Reader) ([]byte, error) {
+	var line []byte
+	skipping := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if !skipping {
+			line = append(line, chunk...)
+			// Only the delimiter is free: one LF and the CR before it, which may arrive first.
+			if len(bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))) > maxRPCLine {
+				if !slices.ContainsFunc(unreadBulkEvents, func(prefix string) bool {
+					return bytes.HasPrefix(line, []byte(prefix))
+				}) {
+					return nil, bufio.ErrTooLong
+				}
+				line, skipping = nil, true
+			}
+		}
+		switch {
+		case err == bufio.ErrBufferFull:
+		case err == nil && skipping:
+			skipping = false
+		case err == nil, err == io.EOF && len(line) > 0:
+			return line, nil
+		default:
+			return nil, err
+		}
 	}
-	c.closeWithError(io.EOF)
 }
 
 // A stopped reader or a cancelled call can leave the writer waiting on the

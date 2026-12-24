@@ -99,7 +99,9 @@ func (d driver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 	h.mu.Lock()
 	if h.q.Head() == nil {
 		store := openStore(m)
-		agents.ResolveDurableStarts(m.Name, store.received)
+		agents.ResolveDurableStarts(m.Name, func(prompt string, attachments []string, start agents.UnconfirmedStart) bool {
+			return store.received(promptMessage(prompt, attachments), start)
+		})
 	}
 	h.mu.Unlock()
 	h.launchMu.Unlock()
@@ -417,8 +419,8 @@ func (h *threadHandle) Send(in agents.TurnInput) error {
 }
 
 func (h *threadHandle) SendQueued(in agents.TurnInput) (bool, error) {
-	if strings.TrimSpace(in.Prompt) == "" || len(in.Attachments) != 0 {
-		return false, errors.New("Pi requires a text prompt without attachments")
+	if strings.TrimSpace(promptMessage(in.Prompt, in.Attachments)) == "" {
+		return false, errors.New("Pi requires a prompt or an attachment")
 	}
 	if in.Origin.Kind == "" {
 		in.Origin.Kind = agents.OriginMember
@@ -549,6 +551,7 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	ctx, policy := routepolicy.Track(ctx, child.route.Route)
 	defer policy.Done()
 	state := agents.TurnCancelled
+	message := promptMessage(t.In.Prompt, t.In.Attachments)
 	store := openStore(h.meta)
 	attempt := promptAttempt{start: agents.UnconfirmedStart{SessionID: child.conversation.ID, CommandID: t.ID()}}
 	if offset, err := store.historyOffset(child.conversation); err != nil {
@@ -556,9 +559,9 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	} else if ctx.Err() == nil {
 		attempt.start.HistoryOffset = offset
 		h.mu.Lock()
-		h.running = &runningInput{id: t.ID(), prompt: t.In.Prompt, start: attempt.start}
+		h.running = &runningInput{id: t.ID(), prompt: message, start: attempt.start}
 		h.mu.Unlock()
-		state = h.prompt(ctx, child, settled, lease, t, sid, &attempt)
+		state = h.prompt(ctx, child, settled, lease, t, sid, message, &attempt)
 		if err := store.markPersisted(); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("pi: record persisted conversation: %v", err)
 		}
@@ -578,7 +581,7 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 		attempt.start.Refusal = "prompt_declined"
 		h.q.RefuseDurableStart(t, &attempt.start)
 		advance = true
-	case state == agents.TurnCompleted || store.received(t.In.Prompt, attempt.start):
+	case state == agents.TurnCompleted || store.received(message, attempt.start):
 		h.q.ResolveUnconfirmedStart(t)
 		advance = true
 	default:
@@ -597,7 +600,7 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	return advance
 }
 
-func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken, sid string, attempt *promptAttempt) agents.TurnState {
+func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken, sid, message string, attempt *promptAttempt) agents.TurnState {
 	defer func() {
 		// The reader processes agent_settled after this turn's UI frames.
 		// A cancelled turn may have left a frame the pump didn't consume.
@@ -613,7 +616,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 	writeCtx, stopWriting := context.WithDeadline(ctx, deadline)
 	defer stopWriting()
 	var reply struct{ Disposition string }
-	err := child.rpc.callGuarded(sendCtx, writeCtx, rpcCommand{Type: "prompt", Message: &t.In.Prompt}, &reply,
+	err := child.rpc.callGuarded(sendCtx, writeCtx, rpcCommand{Type: "prompt", Message: &message}, &reply,
 		func(write func() (bool, error)) error {
 			return h.dispatch(ctx, child, t, attempt, write)
 		})
