@@ -91,6 +91,7 @@ Each page covers one task or workflow.
 | [Connect Kiro](agents/kiro.md) | Install Kiro and run it on a Builder ID or similar |
 | [Connect Antigravity](agents/agy.md) | Run the Antigravity CLI on a Google account |
 | [Connect Muse Code](agents/muse.md) | Install Muse Code and run it on a Meta account or an API key |
+| [Connect Pi](agents/pi.md) | Run Pi on an API key or a ChatGPT subscription, and approve each tool call |
 | [Use lcpp](agents/lcpp.md) | Run sessions on the deployment's llama.cpp engine or your own llama-server |
 | [Check prices and usage](agents/usage.md) | See model list prices, what is left of your allowance and what your tokens went on; save with RTK |
 | [Write down how you work, once](agents/instructions.md) | Write your standing requests once so that every agent gets them |

@@ -91,6 +91,7 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | [Kiro を接続する](agents/kiro.ja.md) | Kiro を導入し、Builder ID などで動かす |
 | [Antigravity を接続する](agents/agy.ja.md) | Google アカウントで Antigravity CLI を動かす |
 | [Muse Code を接続する](agents/muse.ja.md) | Muse Code を導入し、Meta のアカウントか API キーで動かす |
+| [Pi を接続する](agents/pi.ja.md) | API キーか ChatGPT のサブスクで Pi を動かし、ツールの実行を毎回承認する |
 | [lcpp を使う](agents/lcpp.ja.md) | デプロイメントの llama.cpp エンジンや自分の llama-server でセッションを動かす |
 | [料金と使用量を確かめる](agents/usage.ja.md) | モデルの定価、利用枠の残り、トークンを何に使ったかを見る。RTK で節約する |
 | [作業方法を一度だけ書いておく](agents/instructions.ja.md) | 毎回の頼みごとを、すべてのエージェントに伝わるように書いておく |

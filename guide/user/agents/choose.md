@@ -7,7 +7,7 @@ source_of_truth: "the Console's Settings > Model credentials and Settings > Agen
 
 English | [日本語](choose.ja.md)
 
-Agent Fleet supports ten coding agents, including Claude, Codex and OpenCode. Connect one or more agents for your accounts and requirements, then select one when starting a session.
+Agent Fleet supports eleven coding agents, including Claude, Codex and OpenCode. Connect one or more agents for your accounts and requirements, then select one when starting a session.
 
 ## Prerequisites
 
@@ -28,6 +28,7 @@ Select an agent that supports your existing subscription or account.
 | An AWS Builder ID, a Kiro plan | kiro | [Connect Kiro](kiro.md) |
 | A Google account | agy | [Connect Antigravity](agy.md) |
 | A Meta account, a Meta API key | muse | [Connect Muse Code](muse.md) |
+| A Gemini API key, an OpenAI API key, a ChatGPT subscription | pi | [Connect Pi](pi.md) |
 | None (uses the deployment's llama.cpp engine) | lcpp | [Use lcpp](lcpp.md) |
 
 Compare support for context gauges, pasted images and Managed execution.
@@ -110,6 +111,7 @@ Scheduled runs do it unattended, and with "Tool permissions" off they do it with
 
 - Keep backups and use credentials with narrow permissions.
 - For work you want to check step by step, turn "**Tool permissions**" on. The agent then waits for approval before edits or commands. In Claude Terminal (CLI), review and answer in the terminal. Unattended scheduled runs can be left waiting for approval.
+- A Pi session always asks before each tool call, and has no setting to change that.
 - A muse session never asks to approve a tool. Treat it like a shell session with the ability to execute any workspace operation.
 - shell and ssm sessions run what you send exactly as sent.
 
