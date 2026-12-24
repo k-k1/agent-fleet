@@ -105,6 +105,28 @@ func beginSubmit(name string) (done func()) {
 	})
 }
 
+// submitMark is the submit mark of a batch of keys. It goes on ahead of the first key that can
+// submit, not of the batch: a send that fails before it starts no turn.
+type submitMark struct {
+	name           string
+	submitsNothing func() bool
+	done           func()
+}
+
+func (m *submitMark) before(key string) {
+	if m.done == nil && key == "Enter" && !m.submitsNothing() {
+		m.done = beginSubmit(m.name)
+	}
+}
+
+// release lifts the mark, once the working mark is written or the send failed.
+func (m *submitMark) release() {
+	if m.done != nil {
+		m.done()
+		m.done = nil
+	}
+}
+
 // promptMarks are the marks of a send that types a prompt and presses Enter.
 type promptMarks struct {
 	name, prompt string

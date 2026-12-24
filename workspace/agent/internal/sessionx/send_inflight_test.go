@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +203,33 @@ func TestOnlySubmittingKeysCountAsSending(t *testing.T) {
 	}
 	if !sendingDuring(t, p.name, `{"seq":[{"t":"a follow-up"},{"k":"Tab"},{"k":"Enter"}]}`) {
 		t.Fatal("control: a batch with an Enter was not told as under way")
+	}
+}
+
+// The keys ahead of the Enter start nothing: a send that fails at one of them must not have put
+// the answer read off.
+func TestSendingStartsAtTheEnterOfABatch(t *testing.T) {
+	for i, body := range []string{`{"keys":["Tab","Enter","Tab"]}`, `{"seq":[{"k":"Tab"},{"k":"Enter"},{"k":"Tab"}]}`} {
+		t.Run(body, func(t *testing.T) {
+			empty := startupFrame(t, "erased-after-refusal")
+			p := newHeldPane(t, fmt.Sprintf("copilot-batch-%d", i), func(string) string { return empty })
+			prev := keyGapPause
+			t.Cleanup(func() { keyGapPause = prev })
+			var told []bool // at the pause before the Enter, and after it
+			keyGapPause = func(d time.Duration) {
+				told = append(told, submitInFlight(p.name))
+				prev(d)
+			}
+			if rec := postInput(t, p.name, body); rec.Code != http.StatusOK {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			if !slices.Equal(told, []bool{false, true}) {
+				t.Fatalf("sending at the pauses = %v, want it from the Enter on", told)
+			}
+			if submitInFlight(p.name) {
+				t.Fatal("still sending after the send returned")
+			}
+		})
 	}
 }
 

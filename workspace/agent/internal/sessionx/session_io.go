@@ -429,15 +429,14 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		send := beginSend(name)
 		defer send.done()
 		submitsNothing := emptyEnter(send, pane, keys)
-		if slices.Contains(keys, "Enter") && !submitsNothing() {
-			defer beginSubmit(name)() // an Enter can submit a draft
-		}
+		submit := &submitMark{name: name, submitsNothing: submitsNothing}
+		defer submit.release()
 		// Only an Enter alone leaves nothing behind it: any other key can fill the box.
 		soleEnter := len(keys) == 1 && keys[0] == "Enter"
 		if !soleEnter {
 			noteUnsent(name)
 		}
-		if err := sendNamedKeys(pane, keys); err != nil {
+		if err := sendNamedKeysBefore(pane, keys, namedKeyGap, submit.before); err != nil {
 			noteUnsent(name)
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return
@@ -489,15 +488,15 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		send := beginSend(name)
 		defer send.done()
 		submitsNothing := emptyEnter(send, pane, seqKeys)
-		if slices.Contains(seqKeys, "Enter") && !submitsNothing() {
-			defer beginSubmit(name)()
-		}
+		submit := &submitMark{name: name, submitsNothing: submitsNothing}
+		defer submit.release()
 		if len(seqKeys) != 1 || seqKeys[0] != "Enter" {
 			noteUnsent(name)
 		}
 		working := false
 		for i, s := range body.Seq {
 			var cmd *exec.Cmd
+			submit.before(s.K)
 			if s.K != "" {
 				cmd = tmuxx.Cmd("send-keys", "-t", pane, s.K)
 				if s.K == "Enter" {
@@ -514,7 +513,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if i < len(body.Seq)-1 {
-				time.Sleep(90 * time.Millisecond) // let the TUI re-render between steps
+				keyGapPause(namedKeyGap) // let the TUI re-render between steps
 			}
 		}
 		if working && !submitsNothing() {
@@ -1885,17 +1884,30 @@ func inputSubmitDelay(name string) time.Duration {
 // the TUI can re-render between keys (e.g. after Enter advances to the next
 // question page). Shared by the /input {keys} path and /turn's tui interrupt.
 func sendNamedKeys(pane string, keys []string) error {
-	return sendNamedKeysGap(pane, keys, 90*time.Millisecond)
+	return sendNamedKeysGap(pane, keys, namedKeyGap)
 }
+
+// namedKeyGap is the pause between two keys of a batch, keyGapPause how it is waited.
+const namedKeyGap = 90 * time.Millisecond
+
+var keyGapPause = time.Sleep
 
 // sendNamedKeysGap is sendNamedKeys with an explicit pause between keys.
 func sendNamedKeysGap(pane string, keys []string, gap time.Duration) error {
+	return sendNamedKeysBefore(pane, keys, gap, nil)
+}
+
+// sendNamedKeysBefore is sendNamedKeysGap telling before each key, when before is set.
+func sendNamedKeysBefore(pane string, keys []string, gap time.Duration, before func(key string)) error {
 	for i, k := range keys {
+		if before != nil {
+			before(k)
+		}
 		if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, k); err != nil {
 			return fmt.Errorf("%w: %s", err, out)
 		}
 		if i < len(keys)-1 {
-			time.Sleep(gap)
+			keyGapPause(gap)
 		}
 	}
 	return nil
