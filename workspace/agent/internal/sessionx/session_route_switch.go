@@ -455,14 +455,19 @@ func (r *routeSwitchRun) cancelBooking() error {
 	if err := r.persist(rsBooking); err != nil {
 		return err
 	}
-	if r.rec.Booking == "" {
+	ids := cancelsLeavingPaused(r.name)
+	if r.rec.Booking != "" {
+		ids = append(ids, r.rec.Booking)
+	}
+	if len(ids) == 0 {
 		return nil
 	}
-	if err := recordRateLimitCancelKeep(r.name, r.rec.Booking, routeSwitchCancelKeep); err != nil {
+	// One write for all, before the first delete: a failure here leaves every booking as it was.
+	if err := recordRateLimitCancelsKeep(r.name, ids, routeSwitchCancelKeep); err != nil {
 		return &routeSwitchError{Status: http.StatusInternalServerError, Code: routes.CodeSwitchBooking,
 			Message: "the usage-limit resume could not be recorded as cancelled, so nothing was changed: " + err.Error()}
 	}
-	finishRateLimitCancel(r.rec.Booking)
+	finishRateLimitCancels(ids)
 	return nil
 }
 
@@ -758,7 +763,7 @@ func refuseCancelledResume(name, source, prompt, scheduleID string) bool {
 	if scheduleID == "" {
 		return false
 	}
-	if rateLimitCancelRecorded(scheduleID) || (has && st.MovedFrom == scheduleID) {
+	if rateLimitCancelRecorded(scheduleID) || (has && st.MovedFrom == scheduleID && !isLeftPaused(scheduleID)) {
 		return true
 	}
 	if !ok || len(m.RouteSwitches) == 0 {

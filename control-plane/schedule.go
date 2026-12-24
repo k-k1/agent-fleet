@@ -647,12 +647,39 @@ func (a scheduleAPI) approve(w http.ResponseWriter, r *http.Request, mv store.Me
 }
 
 func (a scheduleAPI) delete(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	a.deleteRow(w, r, mv, false)
+}
+
+// deleteUnlessPaused is DELETE /internal/schedules/{id}/unless-paused: a paused row is kept and the
+// answer is 409 schedule_paused. The Agent cancels its usage-limit bookings that way, since a person
+// can pause one at any moment. It is a route of its own, not a parameter of the plain delete, so that
+// a Control Plane from before it answers "no such route" instead of deleting the row.
+func (a scheduleAPI) deleteUnlessPaused(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	a.deleteRow(w, r, mv, true)
+}
+
+func (a scheduleAPI) deleteRow(w http.ResponseWriter, r *http.Request, mv store.MembershipView, unlessPaused bool) {
 	id := r.PathValue("id")
 	if _, aerr := a.getOwned(r, id, mv); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if err := a.store.DeleteSchedule(r.Context(), id, mv.MembershipID); err != nil {
+	if unlessPaused {
+		deleted, err := a.store.DeleteScheduleUnlessPaused(r.Context(), id, mv.MembershipID)
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+		if !deleted {
+			// Still there means it was paused; gone means another delete came first (404).
+			if _, aerr := a.getOwned(r, id, mv); aerr != nil {
+				writeAPIErr(w, aerr)
+				return
+			}
+			writeAPIErr(w, &apiError{http.StatusConflict, "schedule_paused", "the schedule is paused, so it was not deleted"})
+			return
+		}
+	} else if err := a.store.DeleteSchedule(r.Context(), id, mv.MembershipID); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}

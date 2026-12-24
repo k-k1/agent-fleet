@@ -29,6 +29,7 @@ func newEarlyFixture(t *testing.T) *earlyFixture {
 	t.Helper()
 	f := &earlyFixture{rateLimitFixture: newRateLimitFixture(t), now: time.Now()}
 	setRateLimitPref(t, true)
+	f.outcome = outcomePending
 	// Distinct ids so a test can tell the moved booking from the old one.
 	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
 		f.scheduled++
@@ -123,6 +124,7 @@ func TestRateLimitRefusedEarlyResumeIsRebooked(t *testing.T) {
 	rateLimitRecover(f.m, stateOf(t, f.m.Name), f.now, false, agents.LimitWindow)
 	f.codexReset, f.codexResetOK = f.now.Add(3*time.Hour), true
 	f.lifted = false
+	f.outcome = outcomeUnknown // the clock decides, as against an older CP
 	later := f.now.Add(rateLimitResumeLead + rateLimitRebookSettle + time.Minute)
 	rateLimitRecover(f.m, stateOf(t, f.m.Name), later, false, agents.LimitWindow)
 	st := stateOf(t, f.m.Name)

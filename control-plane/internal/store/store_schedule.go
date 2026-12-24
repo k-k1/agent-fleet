@@ -192,6 +192,10 @@ type ScheduleStore interface {
 	// it can answer ErrTeamsPermitted, as ResumeScheduleUnpermitted does.
 	MarkManualFirePending(ctx context.Context, id, membershipID, origin, nextRun, updatedAt string) error
 	DeleteSchedule(ctx context.Context, id, membershipID string) error
+	// DeleteScheduleUnlessPaused is DeleteSchedule for a caller that must leave a row a person paused:
+	// the check and the delete are one statement. false means no row was deleted: it is paused, or
+	// there is none.
+	DeleteScheduleUnlessPaused(ctx context.Context, id, membershipID string) (bool, error)
 	// RecordScheduleFire stamps the ledger after a fire attempt: last_run/last_status, and,
 	// while the row still holds the booking `from` the fire was taken from, the recomputed
 	// next_run, disabling the row (enabled=0) when next_run is "" (a spent "once"). A row armed
@@ -633,6 +637,21 @@ func deleteScheduleTx(ctx context.Context, tx *sqlTx, actorKind, actorID, id, co
 		return false, err
 	}
 	return affected(tx.ExecContext(ctx, `DELETE FROM schedule WHERE `+where, args...))
+}
+
+// DeleteScheduleUnlessPaused spares exactly the rows scheduleOutcomeOf (package main) calls paused:
+// not armed, and never run or armed again since the last run. The two must agree, or the Agent is
+// told "pending" about a row its delete is then refused for.
+func (s *SQL) DeleteScheduleUnlessPaused(ctx context.Context, id, membershipID string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM schedule WHERE id=? AND membership_id=?
+		   AND ((enabled=1 AND next_run<>'' AND approval_pending=0) OR (last_run<>'' AND rearmed_after_run=0))`,
+		id, membershipID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (s *SQL) CancelDueWakeSchedules(ctx context.Context, membershipID, nowRFC string) error {

@@ -95,6 +95,15 @@ func fetchRateLimitOutcome(id string, timeout time.Duration) bookingOutcome {
 	return outcomeUnknown
 }
 
+// answered reports whether o says what state the row is in.
+func (o bookingOutcome) answered() bool {
+	switch o {
+	case outcomeUnknown, outcomeUnread:
+		return false
+	}
+	return true
+}
+
 func (s *rateLimitSweep) readOutcome(name, id string) bookingOutcome {
 	if s.outcomeTimeLeft <= 0 {
 		if s.firstSkippedSession == "" {
@@ -271,7 +280,7 @@ func unlandedExpired(st rateLimitState, now time.Time) bool {
 // longer at its limit, or rateLimitUnlandedTTL passes. A failed cancellation leaves the episode as
 // it was, and the next sweep tries again.
 func retireUnlandedEpisode(m session.Meta, st rateLimitState, now time.Time) {
-	if err := cancelRateLimitSchedule(m.Name, st.ScheduleID); err != nil {
+	if err := cancelUnlessPaused(m.Name, st.ScheduleID); err != nil {
 		return
 	}
 	log.Printf("rate-limit: the auto-resume of %s (schedule=%s) ended without moving it off its stop; not booking the same stop again",

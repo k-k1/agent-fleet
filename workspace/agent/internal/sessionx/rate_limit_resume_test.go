@@ -52,6 +52,10 @@ type rateLimitFixture struct {
 	// is an older CP that cannot say, which keeps the clock-based behaviour.
 	outcome      bookingOutcome
 	outcomeCalls int
+	// pausedAtDelete: a person paused the row after its outcome was read.
+	pausedAtDelete bool
+	// oldCP: the Control Plane is from before the conditional delete.
+	oldCP bool
 }
 
 func newRateLimitFixture(t *testing.T) *rateLimitFixture {
@@ -74,6 +78,21 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	dropRateLimitSchedule = func(id string) error {
 		f.deleted = append(f.deleted, id)
 		return f.dropErr
+	}
+	// The CP's own check of a conditional delete; it goes through dropRateLimitSchedule, so a test
+	// that replaces that sees every delete.
+	leftPaused.Clear() // both are memory another test with the same ids may have left
+	unrecordedCancels.Clear()
+	origUnpaused := dropUnpausedRateLimitSchedule
+	t.Cleanup(func() { dropUnpausedRateLimitSchedule = origUnpaused })
+	dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+		if f.oldCP {
+			return false, errNoConditionalDelete
+		}
+		if f.pausedAtDelete || f.outcome == outcomePaused {
+			return true, nil
+		}
+		return false, dropRateLimitSchedule(id)
 	}
 	editUsageLimitTraits(t, session.KindClaude, func(tr *agents.UsageLimitTraits) {
 		tr.ResetAt = func(session.Meta, bool, time.Time) (time.Time, string, bool) {
