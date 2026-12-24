@@ -711,6 +711,8 @@ func TestAPRCloseFirstReadWithoutItsTimeCanCloseAgain(t *testing.T) {
 		{"as read", "", []branchpr.PR{{}, {ClosedAt: first}, {ClosedAt: second}}, []string{"", "", second}},
 		{"named by the caller", "", []branchpr.PR{{}, {ClosedSeen: first}, {ClosedAt: second, ClosedSeen: second}},
 			[]string{"", "", second}},
+		{"an earlier close the caller knows of", `{"closed":"closed"}`,
+			[]branchpr.PR{{ClosedAt: second, ClosedSeen: second, ClosedAfter: first}}, []string{second}},
 		{"cursor without a seen time", `{"closed":"closed","closed_at":"` + first + `"}`,
 			[]branchpr.PR{{ClosedAt: second}}, []string{second}},
 	} {

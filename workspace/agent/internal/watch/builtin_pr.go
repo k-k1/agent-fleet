@@ -133,11 +133,13 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 	cur.Threads = threads
 	switch pr.State {
 	case "merged", "closed":
-		seen, pinned := cmp.Or(pr.ClosedSeen, pr.ClosedAt), cmp.Or(cur.ClosedSeen, cur.ClosedAt)
+		seen, own := cmp.Or(pr.ClosedSeen, pr.ClosedAt), cmp.Or(cur.ClosedSeen, cur.ClosedAt)
+		// A cursor that never saw a time compares with the earlier close the caller knows of:
+		// other readers can have seen this close's time, or the reopen, without the cursor.
 		switch {
-		case cur.Closed != pr.State || ClosedAgain(sourceOf(subject), pinned, seen):
+		case cur.Closed != pr.State || ClosedAgain(sourceOf(subject), cmp.Or(own, pr.ClosedAfter), seen):
 			cur.Closed, cur.ClosedAt, cur.ClosedSeen = pr.State, pr.ClosedAt, seen
-		case pinned == "":
+		case own == "":
 			cur.ClosedSeen = seen
 		}
 	default:

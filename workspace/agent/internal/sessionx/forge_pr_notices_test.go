@@ -302,3 +302,44 @@ func TestTheTimeOfAForgeCloseIsAddedToItsRecord(t *testing.T) {
 		})
 	}
 }
+
+// The list poll and the PR feedback tick feed different memories: the tick's reads reach the shared
+// record and not the notices' cursor. A time, or a reopen, only the tick read must still let the
+// poll tell the second close.
+func TestAForgeSecondCloseIsToldWhenOnlyTheTickReadWhatCameBetween(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for _, reopen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reopen read %v", reopen), func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				f.hold("a", "open")
+				f.row("a", f.pr("open", ""))
+				f.row("a", f.pr("closed", ""))
+				f.watched("a", f.pr("closed", first))
+				if reopen {
+					f.watched("a", f.pr("open", ""))
+				}
+				f.want("first close", "pr-closed:a")
+				f.restart()
+				f.row("a", f.pr("closed", second))
+				f.row("a", f.pr("closed", second))
+				f.want("second close", "pr-closed:a", "pr-closed:a")
+			})
+		})
+	}
+}
+
+// A close read without its time and then with the previous close's is one close: that time is not
+// taken for this one's, or its own time would read as a third.
+func TestAForgeCloseIsNotTimedByThePreviousClose(t *testing.T) {
+	const previous, own = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", previous))
+		f.row("a", f.pr("open", ""))
+		for _, closedAt := range []string{"", previous, own, own} {
+			f.row("a", f.pr("closed", closedAt))
+		}
+		f.want("both closes", "pr-closed:a", "pr-closed:a")
+	})
+}
