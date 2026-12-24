@@ -65,6 +65,8 @@ const (
 	TeamsRunSwitchedOff   = "switched_off"   // a tenant setting was turned off, or the app replaced
 	TeamsRunSuspended     = "suspended"      // the permission was suspended
 	TeamsRunReplaced      = "replaced"       // the member gave the permission again
+	// The schedule was deleted. Only the audit log keeps it: the runs go with the schedule.
+	TeamsRunScheduleDeleted = "schedule_deleted"
 )
 
 // Why a permission is suspended until the member gives it again.
@@ -422,8 +424,12 @@ func deleteTeamsPermissionsWhere(ctx context.Context, tx *sqlTx, where string, a
 		return err
 	}
 	for _, p := range perms {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM teams_permission WHERE schedule_id=? AND generation=?`, p.ScheduleID, p.Generation); err != nil {
+		gone, err := affected(tx.ExecContext(ctx, `DELETE FROM teams_permission WHERE schedule_id=? AND generation=?`, p.ScheduleID, p.Generation))
+		if err != nil {
 			return err
+		}
+		if !gone {
+			continue // another transaction ended it and wrote its row
 		}
 		if err := closeTeamsRuns(ctx, tx, "schedule_id=?", p.ScheduleID, reason); err != nil {
 			return err

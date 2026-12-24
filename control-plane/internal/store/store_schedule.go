@@ -600,23 +600,39 @@ func approveSchedule(ctx context.Context, q sqlExecQuery, id, membershipID strin
 }
 
 func (s *SQL) DeleteHeldSchedule(ctx context.Context, id, membershipID string, generation int) (bool, error) {
-	return deleteHeldSchedule(ctx, s.db, id, membershipID, generation)
+	deleted := false
+	err := s.teamsTx(ctx, func(tx *sqlTx, _ func(Notification) error) (err error) {
+		deleted, err = deleteHeldSchedule(ctx, tx, id, membershipID, generation, "membership", membershipID)
+		return err
+	})
+	return deleted && err == nil, err
 }
 
-func deleteHeldSchedule(ctx context.Context, q sqlExecQuery, id, membershipID string, generation int) (bool, error) {
-	res, err := q.ExecContext(ctx,
-		`DELETE FROM schedule WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
-		id, membershipID, generation)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+func deleteHeldSchedule(ctx context.Context, tx *sqlTx, id, membershipID string, generation int, actorKind, actorID string) (bool, error) {
+	return deleteScheduleTx(ctx, tx, actorKind, actorID, id,
+		`membership_id=? AND approval_pending=1 AND generation=?`, membershipID, generation)
 }
 
 func (s *SQL) DeleteSchedule(ctx context.Context, id, membershipID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM schedule WHERE id=? AND membership_id=?`, id, membershipID)
-	return err
+	return s.teamsTx(ctx, func(tx *sqlTx, _ func(Notification) error) error {
+		_, err := deleteScheduleTx(ctx, tx, "membership", membershipID, id, `membership_id=?`, membershipID)
+		return err
+	})
+}
+
+// deleteScheduleTx deletes schedule id if cond still holds, ending its permission to post first: the
+// foreign key would take the permission with it and the audit log would never say it ended. The
+// schedule is locked before the permission, as every other writer does.
+func deleteScheduleTx(ctx context.Context, tx *sqlTx, actorKind, actorID, id, cond string, args ...any) (bool, error) {
+	where, args := `id=? AND `+cond, append([]any{id}, args...)
+	found, err := affected(tx.ExecContext(ctx, `UPDATE schedule SET id=id WHERE `+where, args...))
+	if err != nil || !found {
+		return false, err
+	}
+	if err := deleteTeamsPermissions(ctx, tx, "schedule_id=?", id, TeamsRunScheduleDeleted, actorKind, actorID); err != nil {
+		return false, err
+	}
+	return affected(tx.ExecContext(ctx, `DELETE FROM schedule WHERE `+where, args...))
 }
 
 func (s *SQL) CancelDueWakeSchedules(ctx context.Context, membershipID, nowRFC string) error {
