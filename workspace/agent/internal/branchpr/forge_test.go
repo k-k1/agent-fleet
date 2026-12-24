@@ -1257,10 +1257,13 @@ func TestForgeChecksUnread(t *testing.T) {
 		{"still left out", nil, "1", nil, true, false, false},
 		{"another run", nil, "2", nil, true, false, true},
 		{"ran between", func(f *forge) { f.checksMoving("p") }, "1", nil, true, false, true},
-		{"known", func(f *forge) { f.checksWhole("p", "1", whole) }, "1", []string{"b"}, true, true, false},
-		{"known of another run", func(f *forge) { f.checksWhole("p", "1", whole) }, "2", nil, true, false, true},
-		{"changed since", func(f *forge) { f.checksWhole("p", "1", whole) }, "1", []string{"c"}, true, false, true},
-		{"over the page bound", func(f *forge) { f.checksWhole("p", "1", whole) }, "1", []string{"a"}, false, false, true},
+		{"known", func(f *forge) { f.checksKnown("p", "1", whole, true) }, "1", []string{"b"}, true, true, false},
+		{"known of another run", func(f *forge) { f.checksKnown("p", "1", whole, true) }, "2", nil, true, false, true},
+		{"known in part", func(f *forge) { f.checksKnown("p", "1", whole, false) }, "1", []string{"b"}, true, true, false},
+		{"known in part, over the page bound", func(f *forge) { f.checksKnown("p", "1", whole, false) }, "1", []string{"a"}, false, false, false},
+		{"changed since", func(f *forge) { f.checksKnown("p", "1", whole, true) }, "1", []string{"c"}, true, false, true},
+		{"changed since it was known in part", func(f *forge) { f.checksKnown("p", "1", whole, false) }, "1", []string{"c"}, true, false, true},
+		{"over the page bound", func(f *forge) { f.checksKnown("p", "1", whole, true) }, "1", []string{"a"}, false, false, true},
 	} {
 		f := &forge{checks: map[string]checksRead{"p": {run: "1", since: time.Now().Add(-2 * unreadChecksWait)}}}
 		if c.before != nil {
@@ -1296,6 +1299,11 @@ func TestForgeKnownFailureOutlivesAFailedRead(t *testing.T) {
 	read(false, 1)
 	stub.routes[glBase+"/merge_requests/4"] = mr("t2")
 	read(true, 0)
+	stub.routes[glBase+"/merge_requests/4"] = mr("t3")
+	stub.codes[jobs] = http.StatusForbidden // the failure is final without its names, and stays so
+	read(false, 0)
+	stub.codes[jobs] = 503
+	read(false, 0)
 }
 
 // Statuses past the pages read, or on a page that stays unreadable, put a Gitea PR's result off for
@@ -1346,6 +1354,14 @@ func TestForgeGiteaStatusesLeftUnread(t *testing.T) {
 	want("passed over the bound, waited", read(0), "pending", true, true, 0)
 	stub, read := setup("pending", forgeStatusPages+1)
 	want("running over the bound", read(0), "pending", true, false, 0)
+
+	stub, read = setup("success", forgeStatusPages+1)
+	stub.routes[page(2)] = statuses("p2", "failure")
+	want("failure on the second page", read(0), "failure", false, false, 1)
+	stub.codes[page(2)] = 503
+	want("failure on the second page, unread now", read(time.Hour), "failure", false, false, 1)
+	delete(stub.codes, page(2))
+	want("failure on the second page, read again", read(0), "failure", false, false, 1)
 
 	stub, read = setup("failure", 2)
 	stub.codes[page(2)] = 503

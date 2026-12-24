@@ -660,17 +660,22 @@ var unreadChecksWait = 15 * time.Minute
 // head commit on Gitea.
 type checksRead struct {
 	run string
-	// whole is the last read that left nothing out and saw nothing running, parts its checks.
-	whole *rollup
+	// known is the last answer that was taken as the result, parts the checks it was made of.
+	known *rollup
 	parts []string
-	since time.Time // the first read since then that left checks out
+	since time.Time // the first read that left checks out, none of the later ones having read them all
 }
 
-// checksWhole keeps c, a whole read of run's checks with none running.
-func (f *forge) checksWhole(pr, run string, c folded) {
+// checksKnown keeps c as run's result: read whole, or without the checks that are no longer waited
+// for.
+func (f *forge) checksKnown(pr, run string, c folded, whole bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.checks[pr] = checksRead{run: run, whole: &c.rollup, parts: c.parts}
+	k := checksRead{run: run, known: &c.rollup, parts: c.parts}
+	if old := f.checks[pr]; !whole && old.run == run {
+		k.since = old.since
+	}
+	f.checks[pr] = k
 }
 
 // checksMoving drops what is kept of pr: its checks run.
@@ -681,17 +686,20 @@ func (f *forge) checksMoving(pr string) {
 }
 
 // checksUnread answers for a read of run that saw no check running, only seen, and left others out:
-// the last whole read when a call failed (broke) and seen is part of it, since a result that is known
-// is not waited for again; otherwise whether what was left out is still waited for.
-func (f *forge) checksUnread(pr, run string, seen []string, broke bool) (last *rollup, awaited bool) {
+// the known result when a call failed (broke) and seen is part of it, since what is known is not
+// waited for again; otherwise whether what was left out is still waited for.
+func (f *forge) checksUnread(pr, run string, seen []string, broke bool) (known *rollup, awaited bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k := f.checks[pr]
 	if k.run != run {
 		k = checksRead{run: run}
 	}
-	if broke && k.whole != nil && !slices.ContainsFunc(seen, func(p string) bool { return !slices.Contains(k.parts, p) }) {
-		return k.whole, false
+	if broke && k.known != nil {
+		if !slices.ContainsFunc(seen, func(p string) bool { return !slices.Contains(k.parts, p) }) {
+			return k.known, false
+		}
+		k = checksRead{run: run} // the checks changed: a new result is on its way
 	}
 	if k.since.IsZero() {
 		k.since = time.Now()
@@ -786,13 +794,15 @@ func (r *forgeRun) gitlabChecks(project, mr string, p *glPipeline) rollup {
 	case state != "failure" || c.pending:
 		r.f.checksMoving(mr)
 	case broke:
-		last, awaited := r.f.checksUnread(mr, run, c.parts, true)
-		if last != nil {
-			return *last
+		known, awaited := r.f.checksUnread(mr, run, c.parts, true)
+		if known != nil {
+			return *known
 		}
-		c.pending = awaited && !denied
+		if c.pending = awaited && !denied; !c.pending {
+			r.f.checksKnown(mr, run, c, false)
+		}
 	default:
-		r.f.checksWhole(mr, run, c)
+		r.f.checksKnown(mr, run, c, true)
 	}
 	switch {
 	case state == "pending" && len(c.failing) > 0:
@@ -1354,16 +1364,17 @@ func (r *forgeRun) giteaChecks(repo, pr, sha string) rollup {
 	case c.count.Pending > 0:
 		r.f.checksMoving(pr)
 	case more:
-		last, awaited := r.f.checksUnread(pr, sha, c.parts, broke)
-		if last != nil {
-			return *last
+		known, awaited := r.f.checksUnread(pr, sha, c.parts, broke)
+		if known != nil {
+			return *known
 		}
 		if !awaited {
 			// Not green, but nothing is known to run either.
 			c.pending, c.blocked = c.state == "pending", c.state == "pending"
+			r.f.checksKnown(pr, sha, c, false)
 		}
 	default:
-		r.f.checksWhole(pr, sha, c)
+		r.f.checksKnown(pr, sha, c, true)
 	}
 	return c.rollup
 }
