@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"os"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -16,13 +15,10 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
-const approvalPreviewEnv = "AF_PI_APPROVALS_PREVIEW"
 const approvalReadyCommand = "af-approval-ready"
 
 //go:embed approval.ts
 var approvalExtension []byte
-
-func approvalPreviewEnabled() bool { return os.Getenv(approvalPreviewEnv) == "1" }
 
 func (d driver) LiveInteractionHandle(m session.Meta) (agents.ThreadHandle, bool) {
 	return d.LiveHandle(m)

@@ -44,7 +44,7 @@ type driver struct {
 
 func NewDriver() agents.Driver { return driver{bin: executable} }
 func (driver) Capabilities() agents.Capabilities {
-	return agents.Capabilities{ProcessModel: "per-session-child", Permissions: approvalPreviewEnabled()}
+	return agents.Capabilities{ProcessModel: "per-session-child", Permissions: true}
 }
 
 type threadHandle struct {
@@ -104,10 +104,9 @@ func (h *threadHandle) ensureStarted(m session.Meta, bin string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	store := openStore(m)
-	previewTools := approvalPreviewEnabled()
 	config := runtimeConfig{
 		Name: m.Name, Dir: m.CWD(), Bin: bin, SessionDir: store.dir, AgentDir: store.dir,
-		Model: m.Model, NoTools: !previewTools, ApproveTools: previewTools, FleetMCP: mcpPreviewEnabled(), Env: os.Environ(),
+		Model: m.Model, ApproveTools: true, FleetMCP: mcpPreviewEnabled(), Env: os.Environ(),
 		ManagedInstructions: true,
 	}
 	var ref *agents.RouteRefusal
