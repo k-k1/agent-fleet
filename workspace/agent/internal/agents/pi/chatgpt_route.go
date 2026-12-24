@@ -169,19 +169,17 @@ func startChatGPTRead() (<-chan struct{}, time.Duration) {
 }
 
 func checkChatGPTRoute(ctx context.Context, sel agents.RouteSelection, model string) (chatGPTRegistration, *agents.RouteRefusal) {
-	if chatGPTPreviewEnabled() {
-		if changed, _ := startChatGPTRead(); changed != nil {
-			wait, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
-			select {
-			case <-changed:
-			case <-wait.Done():
-			}
+	if changed, _ := startChatGPTRead(); changed != nil {
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		select {
+		case <-changed:
+		case <-wait.Done():
 		}
 	}
 	chatGPTCurrent.RLock()
 	defer chatGPTCurrent.RUnlock()
-	if ctx.Err() != nil || (chatGPTPreviewEnabled() && (chatGPTCurrent.root != loginRoot() || chatGPTUnconfirmedLocked())) {
+	if ctx.Err() != nil || chatGPTCurrent.root != loginRoot() || chatGPTUnconfirmedLocked() {
 		return chatGPTRegistration{}, &agents.RouteRefusal{Status: http.StatusServiceUnavailable, Code: routes.CodeRouteUnavailable, Message: errChatGPTChanging.Error()}
 	}
 	return checkChatGPTRouteLocked(sel, model)
@@ -192,9 +190,6 @@ func checkChatGPTRouteLocked(sel agents.RouteSelection, model string) (chatGPTRe
 		return chatGPTRegistration{}, &agents.RouteRefusal{
 			Status: http.StatusConflict, Code: routes.CodeRouteUnavailable, Message: message,
 		}
-	}
-	if !chatGPTPreviewEnabled() {
-		return refuse("The Pi ChatGPT preview is disabled on this workspace")
 	}
 	if model != "" && !piOpenAIModelID.MatchString(model) {
 		return chatGPTRegistration{}, &agents.RouteRefusal{

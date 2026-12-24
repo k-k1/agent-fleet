@@ -234,7 +234,7 @@ func loadChatGPTModelChoices(ctx context.Context, login chatGPTRegistration, bin
 	// The launch sentinel establishes the pinned CLI's local registry. A
 	// listed account slug is offered only if Pi has a matching chat model.
 	child, err := startRuntime(ctx, runtimeConfig{
-		Bin: bin, Dir: dir, AgentDir: dir, SessionDir: dir, Model: modelfallback.PiOpenAIPreview,
+		Bin: bin, Dir: dir, AgentDir: dir, SessionDir: dir, Model: modelfallback.PiOpenAIAPI,
 		Env: os.Environ(), ChatGPT: &login, NoTools: true,
 	}, nil)
 	if err != nil {

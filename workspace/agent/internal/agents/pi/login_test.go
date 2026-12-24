@@ -17,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
 
 func loginFixture(t *testing.T, registration string) string {
@@ -41,7 +42,6 @@ printf '%s\n' '{"openai":{"type":"oauth","clientId":"REGISTRATION","access":"fix
 
 func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(chatGPTPreviewEnv, "1")
 	start := func(bin string) string {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -221,38 +221,44 @@ func TestPiChatGPTLoginStagesAndReplacesRegistration(t *testing.T) {
 	}
 }
 
-func TestPiChatGPTLoginRequiresOptInAndPolicy(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for _, enabled := range []bool{false, true} {
-		if enabled {
-			t.Setenv(chatGPTPreviewEnv, "1")
-			store := routepolicy.Open(filepath.Join(t.TempDir(), "policy.json"), "")
-			if _, err := store.Accept(routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}}); err != nil {
-				t.Fatal(err)
-			}
-			routepolicy.WaitListeners()
-			old := routepolicy.Active
-			routepolicy.Active = func() *routepolicy.Store { return store }
-			t.Cleanup(func() { routepolicy.Active = old })
-		}
+func TestPiChatGPTLoginHonorsMemberAndRoutePolicy(t *testing.T) {
+	assertRefused := func(t *testing.T, want int) {
+		t.Helper()
 		w := httptest.NewRecorder()
 		handleLoginStart(w, httptest.NewRequest(http.MethodPost, "/connections/pi/start", nil), "/should-not-start")
-		want := http.StatusConflict
-		if enabled {
-			want = http.StatusForbidden
-		}
 		if w.Code != want {
-			t.Fatalf("enabled=%v: got %d %s, want %d", enabled, w.Code, w.Body.String(), want)
+			t.Fatalf("got %d %s, want %d", w.Code, w.Body.String(), want)
 		}
 		if _, err := os.Stat(loginRoot()); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("refused sign-in created a login directory")
 		}
 	}
+	t.Run("member switched off Pi", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		if err := os.MkdirAll(filepath.Dir(uiprefs.Path()), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := uiprefs.WriteAtomic([]byte(`{"agentEnabled":{"pi":false}}`)); err != nil {
+			t.Fatal(err)
+		}
+		assertRefused(t, http.StatusConflict)
+	})
+	t.Run("tenant forbids ChatGPT subscription", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		store := routepolicy.Open(filepath.Join(t.TempDir(), "policy.json"), "")
+		if _, err := store.Accept(routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}}); err != nil {
+			t.Fatal(err)
+		}
+		routepolicy.WaitListeners()
+		old := routepolicy.Active
+		routepolicy.Active = func() *routepolicy.Store { return store }
+		t.Cleanup(func() { routepolicy.Active = old })
+		assertRefused(t, http.StatusForbidden)
+	})
 }
 
 func TestPiChatGPTLoginRejectsOversizedJSON(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(chatGPTPreviewEnv, "1")
 	for _, endpoint := range []struct {
 		path    string
 		handler http.HandlerFunc
@@ -350,7 +356,6 @@ func TestPiChatGPTBindingRecoversAfterStorageReadFailure(t *testing.T) {
 func testChatGPTStorageRecovery(t *testing.T, missingTarget bool) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(chatGPTPreviewEnv, "1")
 	root := loginRoot()
 	dir := filepath.Join(root, "registration-7df32b2f-4e1c-4a13-8c18-6c82d6c978a0")
 	if err := os.MkdirAll(dir, 0700); err != nil {

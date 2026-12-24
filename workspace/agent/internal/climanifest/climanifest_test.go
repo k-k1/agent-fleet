@@ -25,7 +25,7 @@ func TestEntriesParse(t *testing.T) {
 	}
 	if pi, ok := Lookup("pi"); !ok || pi.Arg != "PI_VERSION" || pi.Locator != "@earendil-works/pi-coding-agent" ||
 		pi.Contract != "" || pi.Dispatch != "" {
-		t.Fatalf("pi preview should watch the npm pin without dispatching a release check: %+v", pi)
+		t.Fatalf("pi should watch the npm pin without dispatching a release check: %+v", pi)
 	}
 	if rtk, _ := Lookup("rtk"); rtk.Contract != "" || rtk.Dispatch != "" {
 		t.Fatalf("rtk has no contract: %+v", rtk)

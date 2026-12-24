@@ -158,7 +158,6 @@ func TestPiCatalogDoesNotAdmitARefreshAfterRegistrationChanges(t *testing.T) {
 
 func TestPiCatalogStopsOfferingModelsWhileAnOldSaveIsUnconfirmed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(chatGPTPreviewEnv, "1")
 	root := loginRoot()
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)

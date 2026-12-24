@@ -26,7 +26,6 @@ func TestPiChatGPTCatalogUsesTheRegisteredOAuthCredential(t *testing.T) {
 		t.Skip("set AGENT_PI_BIN to exercise the installed Pi catalog contract")
 	}
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(chatGPTPreviewEnv, "1")
 	t.Setenv("OPENAI_API_KEY", "ambient-ignored")
 	const access = "fixture-plan-access"
 	root := loginRoot()
@@ -54,12 +53,12 @@ func TestPiChatGPTCatalogUsesTheRegisteredOAuthCredential(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"models": []chatGPTModelEntry{
 			{Slug: "fixture-unsupported", Visibility: "list"},
-			{Slug: strings.TrimPrefix(modelfallback.PiOpenAIPreview, "openai/"), DisplayName: "Account model", Visibility: "list"},
+			{Slug: strings.TrimPrefix(modelfallback.PiOpenAIAPI, "openai/"), DisplayName: "Account model", Visibility: "list"},
 		}})
 	}))
 	t.Cleanup(service.Close)
 	models, err := loadChatGPTModelChoices(ctx, login, bin, service.URL+"/v1/models", service.Client())
-	if err != nil || len(models) != 1 || models[0].ID != modelfallback.PiOpenAIPreview || models[0].Label != "Account model" {
+	if err != nil || len(models) != 1 || models[0].ID != modelfallback.PiOpenAIAPI || models[0].Label != "Account model" {
 		t.Fatalf("catalog = %+v, %v", models, err)
 	}
 }
@@ -81,7 +80,6 @@ func testPiCatalogNativeRefresh(t *testing.T, response string, wantErr error) {
 		t.Skip("set AGENT_PI_BIN to exercise the installed Pi catalog contract")
 	}
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(chatGPTPreviewEnv, "1")
 	if err := os.MkdirAll(loginRoot(), 0700); err != nil {
 		t.Fatal(err)
 	}

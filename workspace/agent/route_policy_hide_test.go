@@ -188,7 +188,6 @@ func TestModelMenusHideWhatThePolicyForbids(t *testing.T) {
 }
 
 func TestAgentModelsRejectsUnsupportedRouteScope(t *testing.T) {
-	t.Setenv("AF_PI_OPENAI_API_PREVIEW", "1")
 	for _, tc := range []struct{ name, kind, query string }{
 		{"unscoped kind", session.KindCodex, "route=" + routes.RouteOpenAIAPI},
 		{"connection on a static Pi catalog", session.KindPi, "route=" + routes.RouteOpenAIAPI + "&connection=fixture"},
@@ -207,17 +206,15 @@ func TestAgentModelsRejectsUnsupportedRouteScope(t *testing.T) {
 }
 
 func TestPiModelMenuHidesForbiddenExplicitRoutes(t *testing.T) {
-	t.Setenv("AF_PI_GEMINI_PREVIEW", "1")
-	t.Setenv("AF_PI_OPENAI_API_PREVIEW", "1")
 	writeUIPrefs(t, `{"hiddenModels":{}}`)
 	if ids, _ := agentModels(t, session.KindPi); !slices.Equal(ids, []string{
-		modelfallback.PiGeminiPreview, modelfallback.PiOpenAIPreview,
+		modelfallback.PiGeminiAPI, modelfallback.PiOpenAIAPI,
 	}) {
-		t.Fatalf("Pi with both previews offered %v", ids)
+		t.Fatalf("Pi offered %v, want both API models", ids)
 	}
 	for _, tc := range []struct{ route, model string }{
-		{routes.RouteGeminiAPI, modelfallback.PiGeminiPreview},
-		{routes.RouteOpenAIAPI, modelfallback.PiOpenAIPreview},
+		{routes.RouteGeminiAPI, modelfallback.PiGeminiAPI},
+		{routes.RouteOpenAIAPI, modelfallback.PiOpenAIAPI},
 	} {
 		t.Run(tc.route, func(t *testing.T) {
 			useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{tc.route}})
@@ -232,7 +229,7 @@ func TestPiModelMenuHidesForbiddenExplicitRoutes(t *testing.T) {
 		rec := httptest.NewRecorder()
 		handleAgentModels(rec, req)
 		var response struct{ Models []agents.ModelChoice }
-		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Models) != 1 || response.Models[0].ID != modelfallback.PiOpenAIPreview {
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Models) != 1 || response.Models[0].ID != modelfallback.PiOpenAIAPI {
 			t.Fatalf("scoped Pi catalog: %d %s", rec.Code, rec.Body.String())
 		}
 		useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteGeminiAPI}})
@@ -242,7 +239,6 @@ func TestPiModelMenuHidesForbiddenExplicitRoutes(t *testing.T) {
 			t.Fatalf("forbidden Pi catalog: %d %s", rec.Code, rec.Body.String())
 		}
 	})
-	t.Setenv("AF_PI_CHATGPT_PREVIEW", "1")
 	t.Run("the API model does not imply subscription entitlement", func(t *testing.T) {
 		useHidingPolicy(t, routepolicy.Policy{Revision: 1, Restricted: true, Allowed: []string{routes.RouteChatGPTSubscription}})
 		if ids, _ := agentModels(t, session.KindPi); len(ids) != 0 {

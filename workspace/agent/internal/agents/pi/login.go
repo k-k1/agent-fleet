@@ -30,7 +30,6 @@ import (
 )
 
 const (
-	chatGPTPreviewEnv  = "AF_PI_CHATGPT_PREVIEW"
 	chatGPTLoginSlot   = "pi-chatgpt"
 	loginTTL           = 10 * time.Minute
 	registrationPrefix = "registration-"
@@ -50,8 +49,6 @@ var (
 	loginFlows = agents.NewFlowStore(loginTTL).GuardLogins(routes.RouteChatGPTSubscription)
 	loginURL   = regexp.MustCompile(`https://auth\.openai\.com/api/accounts/authorize\?[^\s]+`)
 )
-
-func chatGPTPreviewEnabled() bool { return os.Getenv(chatGPTPreviewEnv) == "1" }
 
 func loginRoot() string { return filepath.Join(paths.AgentConfigDir(), "pi-login") }
 
@@ -207,8 +204,8 @@ func prepareLogin() (stage string, err error) {
 }
 
 func piLoginRefusal() *agents.RouteRefusal {
-	if !chatGPTPreviewEnabled() || !uiprefs.AgentEnabled(session.KindPi) {
-		return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable, Message: "Pi ChatGPT sign-in preview is disabled"}
+	if !uiprefs.AgentEnabled(session.KindPi) {
+		return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable, Message: "Pi is turned off in Settings → Connections → Agents"}
 	}
 	return agents.CredentialEntryRefusal(routes.RouteChatGPTSubscription)
 }
@@ -224,7 +221,7 @@ func loginAllowed(w http.ResponseWriter) bool {
 // HandleLoginStatus reports the Pi login independently of the Gemini route.
 func HandleLoginStatus(w http.ResponseWriter, r *http.Request) {
 	_, binErr := os.Stat(executable)
-	supported := chatGPTPreviewEnabled() && uiprefs.AgentEnabled(session.KindPi) && binErr == nil &&
+	supported := uiprefs.AgentEnabled(session.KindPi) && binErr == nil &&
 		agents.CredentialEntryRefusal(routes.RouteChatGPTSubscription) == nil
 	connected := supported && checkChatGPTLogin(r.Context(), executable)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"supported": supported, "connected": connected})

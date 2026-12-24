@@ -6,19 +6,33 @@ import (
 	"encoding/json"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestPiPreviewRejectsLaunchWithoutCredentials(t *testing.T) {
+func TestPiRoutesRejectLaunchWithoutCredentialsByDefault(t *testing.T) {
 	const user = "e2e-pi-credentials"
 	const metaDir = "/home/dev/pi-e2e-sessions"
 	const workspace = "af-ws-" + user
-	base := startFleet(t, user,
-		"WS_ENV=AF_PI_GEMINI_PREVIEW=1,AF_PI_OPENAI_API_PREVIEW=1,AF_PI_CHATGPT_PREVIEW=1,AF_SESSIONS_DIR="+metaDir)
+	base := startFleet(t, user, "WS_ENV=AF_SESSIONS_DIR="+metaDir)
 	if output, err := exec.CommandContext(t.Context(), "docker", "exec", workspace, "mkdir", "-p", metaDir).CombinedOutput(); err != nil {
 		t.Fatalf("prepare the session metadata directory: %v: %s", err, output)
+	}
+	code, body := tryGet(base + "/api/agents/kinds")
+	type kindEntry struct {
+		Kind   string
+		Routes []string
+	}
+	var catalog struct{ Kinds []kindEntry }
+	if err := json.Unmarshal([]byte(body), &catalog); code != http.StatusOK || err != nil {
+		t.Fatalf("read the live agent catalog: status %d, decode error %v", code, err)
+	}
+	index := slices.IndexFunc(catalog.Kinds, func(entry kindEntry) bool { return entry.Kind == "pi" })
+	want := []string{"chatgpt-subscription", "gemini-api", "openai-api"}
+	if index < 0 || !slices.Equal(catalog.Kinds[index].Routes, want) {
+		t.Fatalf("expected all Pi routes in the live catalog: %v", catalog.Kinds)
 	}
 	for _, tc := range []struct {
 		route, model, setupMessage string

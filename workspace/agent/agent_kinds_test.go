@@ -13,6 +13,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
@@ -163,7 +164,7 @@ func TestCPManagedDefaultSnapshotMatchesRegistry(t *testing.T) {
 }
 
 // The live catalog (and only it) names the routes a harness accepts, so the Console offers a
-// route picker for Claude while neither a route gateway nor the Pi preview is enabled.
+// route picker for Claude and Pi without a route gateway.
 // The checked-in snapshot stays free of workspace-specific offerings.
 func TestKindCatalogLiveCarriesRoutes(t *testing.T) {
 	settleKindProbes(t)
@@ -173,6 +174,13 @@ func TestKindCatalogLiveCarriesRoutes(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	for _, e := range buildKindCatalog(true).Kinds {
+		if e.Kind == session.KindPi {
+			want := []string{routes.RouteChatGPTSubscription, routes.RouteGeminiAPI, routes.RouteOpenAIAPI}
+			if !slices.Equal(e.Routes, want) {
+				t.Errorf("Pi routes %v, want %v", e.Routes, want)
+			}
+			continue
+		}
 		want := e.Kind == session.KindClaude
 		if got := len(e.Routes) > 0; got != want {
 			t.Errorf("%s: routes %v, want some = %v", e.Kind, e.Routes, want)

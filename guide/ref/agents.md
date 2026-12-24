@@ -61,7 +61,7 @@ The muse picker receives a list from the running session over its protocol. It i
 
 ⁸ Cursor stores User Rules in the Cursor account. With no local per-user instruction file, cursor is the only agent in the table that cannot receive agent instructions. Settings displays the reason.
 
-⁹ lcpp (the Agent Fleet llama.cpp harness) and muse (Meta's Muse Code) are Managed only. lcpp runs in the Agent process and has no vendor CLI for a pane. Muse Code has a CLI, and Agent Fleet uses its session protocol to access more information than a terminal pane provides. Pi runs in Managed execution with the preview routes enabled in the Workspace. If the execution method is omitted, these kinds default to Managed.
+⁹ lcpp (the Agent Fleet llama.cpp harness) and muse (Meta's Muse Code) are Managed only. lcpp runs in the Agent process and has no vendor CLI for a pane. Muse Code has a CLI, and Agent Fleet uses its session protocol to access more information than a terminal pane provides. Pi uses Managed execution. Its Gemini API, OpenAI API, and ChatGPT Subscription routes are available when the tenant policy and member settings allow them. If the execution method is omitted, these kinds default to Managed.
 
 ¹⁰ The lcpp harness applies the fleet, user, and project instruction layers to the system prompt for each turn. The lcpp entry under **Settings** → **Agent instructions** controls the user layer. It applies at the next turn, including in running sessions.
 
@@ -81,7 +81,7 @@ Open the agent's card under **Settings** → **Connections** → **Model credent
 | agy | Sign in from its card under **Model credentials**. |
 | lcpp | See [lcpp connection settings](#lcpp-connection-settings). |
 | muse | See [Muse Code installation and authentication](#muse-code-installation-and-authentication). |
-| pi | In a test Workspace with the corresponding Pi preview enabled, open **Settings → Connections**. For **Gemini API** or **OpenAI API**, save the provider key and choose **Gemini 4 Hydrogen** or **GPT-6 Luna**, respectively. For **ChatGPT Subscription**, sign in on the **Pi · ChatGPT** card and choose a model from the signed-in account's list. |
+| pi | Open **Settings → Connections → Model credentials**. For **Gemini API** or **OpenAI API**, save the provider key and choose **Gemini 4 Hydrogen** or **GPT-6 Luna**, respectively. For **ChatGPT Subscription**, sign in on the **Pi · ChatGPT** card and choose a model from the signed-in account's list. |
 | shell | No sign-in is required. |
 | ssm | Uses the workspace's AWS SSM connection. |
 
