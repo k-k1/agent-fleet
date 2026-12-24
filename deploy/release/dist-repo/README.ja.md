@@ -246,6 +246,9 @@ Agent Fleet は、Claude Code、Codex、GitHub Copilot などのコーディン�
 
 <sub>スクリーンショットはデモ用データです。英語表示の同じ画面は [README.md](README.md) にあります。</sub>
 
+テナント管理者が Microsoft Entra のアプリを登録すると、エージェントは、サインインしたメンバーとして
+Microsoft Teams のチャネルとスレッドを読み、メンバーが 1 件ずつ承認した投稿を送れます。[Microsoft Teams ガイド](https://github.com/k-k1/agent-fleet/blob/main/guide/user/integrations/teams.ja.md)
+
 MCP カタログが有効なら、メンバーは **設定 → MCP サーバー（セッションで使う）**でサーバーを探し、
 mcporigin の判定バッジを確認して追加できます。テナント管理者は、メンバーが追加できる範囲を決め、
 おすすめリストを適用し、サーバーを配布できます。[MCP カタログから追加する](https://github.com/k-k1/agent-fleet/blob/main/guide/user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)
