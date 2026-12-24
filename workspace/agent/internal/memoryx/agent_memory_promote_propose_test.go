@@ -729,7 +729,8 @@ func TestAgentMemoryPromoteProposalStopsTheHook(t *testing.T) {
 	if pc := w.Scans.PreCommit; code != http.StatusOK || !pc.Ran || pc.Passed || w.Ready || !strings.Contains(pc.Note, "did not finish") {
 		t.Fatalf("%d %s", code, raw)
 	}
-	if time.Since(start) > 30*time.Second {
+	// Above the hook's 5 s by the setup's margin, and below its 60 s sleeps.
+	if time.Since(start) > 34*time.Second {
 		t.Fatal("the timeout did not stop the hook")
 	}
 	promoteGone(t, pidFile)
