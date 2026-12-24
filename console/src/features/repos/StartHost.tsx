@@ -228,9 +228,13 @@ export function StartHost() {
               picking.current = false;
               setPickPending(false);
             });
+            // An emptied draft is said even when the hub has moved on: a tenant switch clears the
+            // seed, which the guard below reads as the hub being done with this pick.
+            const emptied = !s.ok && s.reason === "moved" && !!s.cleared;
+            if (emptied) toastDraftStash(s, toast);
             // The hub was closed (or another memo seeded) while saving: do not reopen anything.
             if (gen !== hubGen.current || useLaunchSeed.getState().memoId !== memoId) return;
-            toastDraftStash(s, toast);
+            if (!emptied) toastDraftStash(s, toast);
             if (s.ok) openLaunch(r);
           }}
         />

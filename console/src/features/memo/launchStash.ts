@@ -189,15 +189,16 @@ export async function stashStoredDraft(
   clearLaunchPrompt(repo);
   await clearAttachDraft(key);
   // Moved during the clear: the draft is already gone from its dialog, which the answer says.
-  if (getTenant() !== owner) return saved ? { ...left, cleared: true } : left;
+  if (getTenant() !== owner) return { ...left, cleared: true };
   return { ok: true, ...(saved ? { saved: true } : {}) };
 }
 
 /** stashStoredDraft's outcome. "changed": the draft was rewritten while it was being saved,
  *  so it was left in place (and any memo made of the earlier version stays). "moved": the
  *  tenant selection left the one the stash was for; `screen` is the tenant the screen showed
- *  when it began, `saved` says a memo of the draft is in that stash's queue all the same, and
- *  `cleared` that the memo is now the only copy of it. */
+ *  when it began, `saved` says this stash put a memo of the draft in that stash's queue all the
+ *  same, and `cleared` that the dialog's draft was emptied: that queue's memo, this stash's or the
+ *  one the draft was a copy of, is what is left of it. */
 export type DraftStashResult =
   | { ok: true; saved?: boolean }
   | { ok: false; reason: "too_large" | "failed" | "changed" }

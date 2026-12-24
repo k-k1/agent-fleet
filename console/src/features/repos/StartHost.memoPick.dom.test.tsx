@@ -88,6 +88,19 @@ describe("hub pick while restoring a memo", () => {
     expect(document.body.textContent).toContain(t("handoff.scope_mismatch"));
   });
 
+  // A real switch clears the seed before the stash answers, which must not swallow the notice.
+  it("still says where an emptied draft went after the seed was cleared", async () => {
+    await press("pick");
+    const screen = useTenantStore.getState().tenant;
+    await act(async () => useTenantStore.setState({ tenant: "second" }));
+    useLaunchSeed.getState().clear();
+    await act(async () => release({ ok: false, reason: "moved", screen, cleared: true }));
+    await settle();
+    expect(launchOpen()).toBe(false);
+    expect(document.body.textContent).toContain(t("memo.start_draft_left", { tenant: screen }));
+    useTenantStore.setState({ tenant: screen });
+  });
+
   it("does not reopen anything when the hub was closed while saving", async () => {
     await press("pick");
     await press("close");

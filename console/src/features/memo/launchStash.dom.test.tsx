@@ -641,8 +641,12 @@ describe("a tenant switch around a draft set-aside", () => {
 
   // The one case that empties the box before the switch is seen: the new screen is told where the
   // draft is, since nothing else there would.
-  it("says where the draft went when it switches while the saved draft is being cleared", async () => {
-    await draft("書きかけ");
+  it.each([
+    ["a saved draft", "書きかけ", true],
+    ["an untouched copy of the memo", "本文", false],
+  ])("says where %s went when it switches while the draft is being cleared", async (_name, text, saved) => {
+    await draft(text);
+    served = { "paste-1.png": "I" };
     const orig = IDBObjectStore.prototype.delete;
     IDBObjectStore.prototype.delete = function (this: IDBObjectStore, q: IDBValidKey | IDBKeyRange) {
       tenant = "second";
@@ -652,14 +656,14 @@ describe("a tenant switch around a draft set-aside", () => {
     const said: string[] = [];
     try {
       const r = await startFromMemo(memo());
-      expect(r).toEqual({ ok: false, reason: "moved", screen: "first", saved: true, cleared: true });
+      expect(r).toEqual({ ok: false, reason: "moved", screen: "first", ...(saved ? { saved } : {}), cleared: true });
       toastDraftStash(r, (m) => said.push(m));
     } finally {
       IDBObjectStore.prototype.delete = orig;
     }
     expect(said).toEqual([tr("memo.start_draft_left", { tenant: "first" })]);
     expect(said[0]).toContain("first");
-    expect(createdIn).toEqual(["first"]);
+    expect(createdIn).toEqual(saved ? ["first"] : []);
     expect(useLaunchTarget.getState().target).toBeNull();
   });
 
