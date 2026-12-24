@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -502,7 +503,93 @@ func TestPlanButtonWithAHangingTranscript(t *testing.T) {
 func TestPlanButtonWithAHangingRecord(t *testing.T) {
 	for _, ext := range []string{".keys", ".md"} {
 		t.Run(ext, func(t *testing.T) { testPlanButtonWithAHangingRecord(t, ext) })
+		t.Run(ext+" another session", func(t *testing.T) { testHangingRecordAndAnotherSession(t, ext) })
 	}
+}
+
+// testHangingRecordAndAnotherSession gives the click a deadline that outlasts every wait below, so
+// what it holds while it waits for the record is not given back before the test releases the record.
+// A key of another session that needs any of it then cannot be noted in the meantime, and the bound
+// on that is no measure of speed: it only has to outlast a file write on a busy host.
+func testHangingRecordAndAnotherSession(t *testing.T, ext string) {
+	old := planKeyTimeout
+	t.Cleanup(func() { planKeyTimeout = old })
+	// Not endless: should the release below ever miss the read, the click still gives its locks back
+	// to the tests after this one.
+	planKeyTimeout = 2 * time.Minute
+	sid, button, tok := overwrittenPlan(t, "permission")
+	path := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+ext)
+	_ = os.Remove(path)
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := "another session" + ext
+	forget := func() {
+		planKeysMu.Lock()
+		defer planKeysMu.Unlock()
+		delete(planKeys, other)
+	}
+	forget() // a record already in memory would be neither read nor written
+	t.Cleanup(forget)
+	tmuxScreen{screen: livePlanDialog(t)}.install(t)
+
+	var writer *os.File
+	release := sync.OnceFunc(func() {
+		if writer == nil { // the read may have arrived since the last try
+			writer, _ = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		}
+		if err := os.Remove(path); err != nil { // or a later read waits for a writer that never comes
+			t.Error(err)
+		}
+		_ = writer.Close()
+	})
+	var outcome string
+	clicked := make(chan struct{})
+	go func() {
+		defer close(clicked)
+		outcome = clickPlanAsync(planButton(button, "approve", tok))
+	}()
+	// Every way out of this test tries to let the read go and then waits for the click, which its
+	// deadline ends at the latest: the next test must not meet its locks.
+	defer func() {
+		release()
+		<-clicked
+	}()
+
+	// The open for writing succeeds once the click's read has the other end, and the read then
+	// waits for as long as the writer stays open.
+	for deadline := time.Now().Add(30 * time.Second); writer == nil; time.Sleep(5 * time.Millisecond) {
+		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			writer = f
+		} else if !errors.Is(err, syscall.ENXIO) || time.Now().After(deadline) {
+			t.Fatalf("the click never read the record: %v", err)
+		}
+	}
+
+	noted := make(chan struct{})
+	var kept status.PlanKeys
+	var keptErr error
+	go func() {
+		defer close(noted)
+		notePlanKey(context.Background(), other, "call:x", false)
+		kept, keptErr = status.LoadPlanKeys(other)
+	}()
+	select {
+	case <-noted:
+		if keptErr != nil || kept.Console != "call:x" {
+			t.Errorf("the key of another session is not on disk: %+v, %v", kept, keptErr)
+		}
+	case <-time.After(30 * time.Second):
+		t.Error("another session is held up by the hanging record")
+	}
+	select {
+	case <-clicked:
+		t.Errorf("the click did not wait for the record: %q", outcome)
+	default:
+	}
+	release()
+	<-noted // whatever held it is given back now
 }
 
 func testPlanButtonWithAHangingRecord(t *testing.T, ext string) {
@@ -530,10 +617,6 @@ func testPlanButtonWithAHangingRecord(t *testing.T, ext string) {
 	go func() { out <- clickPlanAsync(planButton(button, "approve", tok)) }()
 	time.Sleep(300 * time.Millisecond) // the click has the terminal
 	start := time.Now()
-	notePlanKey(t.Context(), "another session", "call:x", false)
-	if took := time.Since(start); took > 200*time.Millisecond {
-		t.Errorf("another session waited %v", took)
-	}
 	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 || sent()[0] != "%3 Escape" || time.Since(start) > 5*time.Second {
 		t.Errorf("a stop: %d %s after %v, keys %q", rec.Code, rec.Body, time.Since(start), sent())
 	}
