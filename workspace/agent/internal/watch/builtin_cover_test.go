@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1277,47 +1278,92 @@ func TestBuiltinReturnToAToldHeadDropsTheSavedCover(t *testing.T) {
 	}
 }
 
-// A head a watch told is remembered however the built-in learns it: at its own claim, from the
-// watch's notice, or once a saved run turns out to have failed.
+// A head a watch's injected notice told is remembered, whether the built-in held it then or saw
+// it afterwards.
 func TestBuiltinRemembersWhatAWatchTold(t *testing.T) {
-	for _, via := range []string{"claim", "notice", "saved run", "later notice"} {
-		var r *coverRig
-		switch via {
-		case "claim":
-			r = newCoverRig(t)
-			r.watch(UntilDeadline, typeChecksFailed)
-			r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
-			r.sink.answer = Ready
-			r.tick()
-			r.c.add(tombWindow) // past the tomb: only the live watch's record covers it
-			observe(r.e, ev(typeChecksFailed, "h1"))
-			r.tick()
-		case "notice":
-			r = newCoverRig(t)
-			w := r.watch(UntilDeadline, typeChecksFailed)
+	for _, via := range []string{"unseen", "pending"} {
+		r := newCoverRig(t)
+		w := r.watch(UntilDeadline, typeChecksFailed)
+		if via == "pending" {
 			r.after("ci", ciSpec("a"))
 			observe(r.e, ev(typeChecksFailed, "h1"))
-			r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
-			r.sink.answer = Ready
-			r.tick()
-			r.e.Unsubscribe("a", w.ID)
-		case "saved run":
-			var w Subscription
-			r, w = takenForASavedRun(t, "h1:fp")
-			run := ev(typeChecksCompleted, "h1:fp")
-			run.Failed = true
-			r.reads(run)
-			r.e.Unsubscribe("a", w.ID)
-		case "later notice":
-			var w Subscription
-			r, w = takenForASavedRun(t, "h1:ok")
-			r.e.mu.Lock()
-			r.e.noteUserDeliveryLocked("a", []Event{ev(typeChecksFailed, "h1:fp")}, r.e.now())
-			r.e.mu.Unlock()
-			r.e.Unsubscribe("a", w.ID)
 		}
-		if got := r.builtin("ci").ToldHeads[typeChecksFailed]; !slices.Contains(got, "h1") {
+		r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+		r.sink.answer = Ready
+		r.tick()
+		if via == "unseen" {
+			observe(r.e, ev(typeChecksFailed, "h1"))
+		}
+		r.e.Unsubscribe("a", w.ID)
+		if got := r.builtin("ci").ToldHeads[typeChecksFailed]; !slices.Equal(got, []string{"h1"}) {
 			t.Fatalf("via %s: told heads = %v", via, got)
 		}
+	}
+}
+
+// A watch telling a remembered head again keeps it among the recent ones.
+func TestBuiltinHeadAWatchToldAgainStaysRemembered(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	for i := range toldHeads {
+		observe(r.e, ev(typeChecksFailed, "h"+strconv.Itoa(i)))
+		r.tick()
+	}
+	w := r.watch(UntilDeadline, typeChecksFailed)
+	r.src.events = []Event{ev(typeChecksFailed, "h0:fp")}
+	r.tick()
+	r.e.Unsubscribe("a", w.ID)
+	r.src.events = nil
+	observe(r.e, ev(typeChecksFailed, "new"))
+	r.tick()
+	r.c.add(tombWindow)
+	n := len(r.sink.told)
+	observe(r.e, ev(typeChecksFailed, "h0"))
+	r.tick()
+	if len(r.sink.told) != n {
+		t.Fatalf("told again: %v", r.sink.told[n:])
+	}
+}
+
+// An until-deadline watch keeps its Told though a crash lost the notice: the built-in takes that
+// head as covered while the watch lives, but does not remember it, and tells it when it returns.
+func TestBuiltinDoesNotRememberAWatchClaimLostToACrash(t *testing.T) {
+	r := newCoverRig(t)
+	w := r.watch(UntilDeadline, typeChecksFailed)
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+	r.sink.answer = Ready
+	var disk []byte
+	r.sink.onInject = func() {
+		s, _ := r.e.store.Load()
+		disk, _ = json.Marshal(s)
+	}
+	r.tick()
+	var snap State
+	if err := json.Unmarshal(disk, &snap); err != nil {
+		t.Fatal(err)
+	}
+	sink := &fakeSink{answer: Ready}
+	e, st, c := newTestEngine(&fakeSource{types: r.src.types}, sink)
+	c.t = r.c.now()
+	st.st, st.saved = snap, 1
+	feed := feeder(c, typeChecksFailed)
+	feed(e, "h1")
+	e.Unsubscribe("a", w.ID)
+	feed(e, "h2")
+	feed(e, "h1")
+	if got := strings.Join(sink.told, ","); got != "a:pr.checks.failed:h2,a:pr.checks.failed:h1" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A saved run read as failed keeps the built-in's record of the head, but is no evidence that the
+// earlier agent's claim was injected.
+func TestBuiltinDoesNotRememberASavedRunReadAsFailed(t *testing.T) {
+	r, _ := takenForASavedRun(t, "h1:fp")
+	run := ev(typeChecksCompleted, "h1:fp")
+	run.Failed = true
+	r.reads(run)
+	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h1" || len(b.ToldHeads[typeChecksFailed]) != 0 {
+		t.Fatalf("built-in = %+v", b)
 	}
 }

@@ -1165,3 +1165,24 @@ func TestBuiltinRemembersHistoryAndTombedHeads(t *testing.T) {
 		t.Fatalf("told = %s", got)
 	}
 }
+
+// A head observed again while its delivery runs, after a remembered head took the record over,
+// goes out once.
+func TestBuiltinHeadSeenAgainDuringItsDeliveryIsToldOnce(t *testing.T) {
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(&fakeSource{}, sink)
+	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+	feed := feeder(c, typeChecksFailed)
+	feed(e, "h1")
+	sink.onInject = func() {
+		sink.onInject = nil
+		observe(e, ev(typeChecksFailed, "h1"))
+		observe(e, ev(typeChecksFailed, "h2"))
+	}
+	feed(e, "h2")
+	c.add(time.Minute)
+	e.Tick(context.Background())
+	if got := strings.Join(sink.told, ","); got != "a:pr.checks.failed:h1,a:pr.checks.failed:h2" {
+		t.Fatalf("told = %s", got)
+	}
+}

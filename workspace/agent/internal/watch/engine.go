@@ -1120,7 +1120,6 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 				switch c {
 				case coverTold, coverType:
 					s.setTold(ev)
-					s.confirm(ev)
 					s.dropPending(ev.Type)
 					changed = true
 				case coverSaved:
