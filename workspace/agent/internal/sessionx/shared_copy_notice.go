@@ -22,12 +22,15 @@ package sessionx
 //
 // An Agent that dies after a sibling took the notice and before the record said so leaves a record
 // that still names that sibling. The notice therefore carries an id that survives the restart
-// (sharedCopyNoticeTag), and for a record an earlier Agent queued the receiving side is asked
+// (sharedCopyNoticeOpening), and for a record an earlier Agent queued the receiving side is asked
 // before the send: a sibling whose own conversation holds the id has been told (noticeReceipt).
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -64,6 +67,10 @@ const (
 	// sharedCopyNoticeReceiptReads is how many times a sibling's conversation may fail to read
 	// before the notice is sent without that evidence: told twice is better than never told.
 	sharedCopyNoticeReceiptReads = 10
+	// sharedCopyNoticeLastCall is the end of the TTL in which a conversation that does not read no
+	// longer holds the notice back: it is longer than those looks take, so waiting for a read never
+	// lets the record expire under a sibling that could have been told.
+	sharedCopyNoticeLastCall = time.Hour
 )
 
 // receipt is what a sibling's own conversation says about a notice.
@@ -120,16 +127,19 @@ var (
 	noticeReceiptMiss = map[string]int{}
 )
 
-// sharedCopyNoticeTag opens the notice and is its identity. The id is the child's name: it is the
-// record's key, so it outlives the Agent, and a sibling gets one notice per child.
-func sharedCopyNoticeTag(child string) string {
-	return "[agent-fleet:shared-working-copy id=" + child + "]"
+// sharedCopyNoticeOpening is how the notice starts and what a receipt is recognised by. The id is
+// the child's name: it is the record's key, so it outlives the Agent, and a sibling gets one notice
+// per child. The sentence after it belongs to the match because the bare tag can be quoted by
+// someone telling the sibling about it. Keep it free of anything JSON escapes: logHolds looks for it
+// in raw logs. Rewording it makes a notice sent just before an update look undelivered after it.
+func sharedCopyNoticeOpening(parent, child string) string {
+	return "[agent-fleet:shared-working-copy id=" + child + "] Your parent session " + parent +
+		" started " + child + " in your working copy ("
 }
 
 // sharedCopyNoticeText is the notice. One line: it is typed into a TUI, where a newline is an Enter.
 func sharedCopyNoticeText(parent, child, dir string) string {
-	return sharedCopyNoticeTag(child) + " Your parent session " + parent + " started " + child +
-		" in your working copy (" + dir + "): from now on it shares your checkout, index and branch. " +
+	return sharedCopyNoticeOpening(parent, child) + dir + "): from now on it shares your checkout, index and branch. " +
 		"Do not checkout, switch, stash, reset or change branches, and do not rewrite commits it may be " +
 		"reading (no rebase, no amend). Stage and commit explicitly by path (git add <path>; " +
 		"git commit <path> -m ...), never git add -A / commit -a. This is a notice from Agent Fleet; no reply is needed."
@@ -335,9 +345,9 @@ func sharedCopyNoticeStepOne(child string) bool {
 			continue
 		}
 		sharedCopyNoticeMu.Lock()
-		told := noticeTold[key]
+		done := noticeTold[key]
 		sharedCopyNoticeMu.Unlock()
-		if told {
+		if done {
 			continue
 		}
 		if st == session.MetaUnreadable {
@@ -351,14 +361,15 @@ func sharedCopyNoticeStepOne(child string) bool {
 			pending = append(pending, sib)
 			continue
 		}
-		switch alreadyReceived(key, child, m) {
-		case receiptFound:
+		told, hold := toldByEarlierAgent(key, child, rec, m)
+		if told {
 			log.Printf("shared-copy notice: %s: already told about %s before a restart", sib, child)
 			sharedCopyNoticeMu.Lock()
 			noticeTold[key] = true
 			sharedCopyNoticeMu.Unlock()
 			continue
-		case receiptUnreadable:
+		}
+		if hold {
 			pending = append(pending, sib)
 			continue
 		}
@@ -401,39 +412,43 @@ func sharedCopyNoticeTakes(key string, m session.Meta) bool {
 	return false
 }
 
-// alreadyReceived asks the sibling's conversation whether an earlier Agent already delivered
-// child's notice. A record this Agent queued is not asked about. A conversation that keeps failing
-// to read counts as absent after sharedCopyNoticeReceiptReads looks.
-func alreadyReceived(key, child string, m session.Meta) receipt {
+// toldByEarlierAgent asks the sibling's conversation whether an earlier Agent already delivered
+// child's notice. A record this Agent queued is not asked about. hold keeps the notice for a later
+// look: the conversation did not read (for a bounded number of looks), or the sibling stopped being
+// ready while it was read, which can take long enough for a turn to start.
+func toldByEarlierAgent(key, child string, rec sharedCopyNoticeRec, m session.Meta) (told, hold bool) {
 	sharedCopyNoticeMu.Lock()
 	here := noticeQueuedHere[child]
 	sharedCopyNoticeMu.Unlock()
 	if here {
-		return receiptAbsent
+		return false, false
 	}
-	got := sharedCopyNoticeReceipt(m, sharedCopyNoticeTag(child))
-	if got != receiptUnreadable {
-		return got
+	switch sharedCopyNoticeReceipt(m, sharedCopyNoticeOpening(rec.Parent, child)) {
+	case receiptFound:
+		return true, false
+	case receiptUnreadable:
+		sharedCopyNoticeMu.Lock()
+		noticeReceiptMiss[key]++
+		n := noticeReceiptMiss[key]
+		sharedCopyNoticeMu.Unlock()
+		if n < sharedCopyNoticeReceiptReads && sharedCopyNoticeNow().Sub(rec.QueuedAt) < sharedCopyNoticeTTL-sharedCopyNoticeLastCall {
+			return false, true
+		}
+		log.Printf("shared-copy notice: %s: the conversation did not read (%d looks); telling it without a receipt", m.Name, n)
 	}
-	sharedCopyNoticeMu.Lock()
-	defer sharedCopyNoticeMu.Unlock()
-	noticeReceiptMiss[key]++
-	if noticeReceiptMiss[key] < sharedCopyNoticeReceiptReads {
-		return receiptUnreadable
-	}
-	log.Printf("shared-copy notice: %s: the conversation did not read %d times; telling it without a receipt", m.Name, noticeReceiptMiss[key])
-	return receiptAbsent
+	return false, !sharedCopyNoticeReady(m)
 }
 
-// noticeReceipt looks for tag in what m was sent: the user turns of its whole conversation, and
+// noticeReceipt looks for opening in what m was sent: the user turns of its whole conversation, and
 // the input still queued for it. The transcript is the evidence rather than a mark of the Agent's
 // own, because a mark written before the send loses the notice to a crash in between, and one
 // written after it is the window this closes. For the same reason a Managed runtime's
 // ClientMessageID ledger is not used: codex, opencode and muse record an id at accept, before the
 // runtime has the text.
-func noticeReceipt(m session.Meta, tag string) receipt {
+func noticeReceipt(m session.Meta, opening string) receipt {
 	var turns []transcript.Turn
 	var queued []string
+	path := ""
 	if r, ok := registeredCap[agents.FullTranscriptReader](m.Kind); ok {
 		turns, queued, _ = r.FullMoveSource(m) // the mirror's reader keeps only a tail
 	} else {
@@ -441,22 +456,48 @@ func noticeReceipt(m session.Meta, tag string) receipt {
 		if !ok {
 			return receiptUnreadable
 		}
-		turns, queued = td.Turns, td.Queued
-		for _, it := range td.QueuedItems {
-			queued = append(queued, it.Text)
-		}
+		turns, queued, path = td.Turns, td.Queued, td.Path
 	}
 	for _, t := range turns {
-		if t.Role == "user" && strings.Contains(t.Text, tag) {
+		if t.Role == "user" && strings.Contains(t.Text, opening) {
 			return receiptFound
 		}
 	}
 	for _, q := range queued {
-		if strings.Contains(q, tag) {
+		if strings.Contains(q, opening) {
 			return receiptFound
 		}
 	}
+	if strings.HasSuffix(path, ".jsonl") {
+		return logHolds(path, opening)
+	}
 	return receiptAbsent
+}
+
+// logHolds looks for opening in the raw JSON lines of a log. Several kinds' parsers stop without an
+// error at a line past their buffer (8 MiB), so what came after it is missing from their turns.
+func logHolds(path, opening string) receipt {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return receiptAbsent
+	}
+	if err != nil {
+		return receiptUnreadable
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 256<<10)
+	for {
+		line, err := br.ReadBytes('\n')
+		if bytes.Contains(line, []byte(opening)) {
+			return receiptFound
+		}
+		if errors.Is(err, io.EOF) {
+			return receiptAbsent
+		}
+		if err != nil {
+			return receiptUnreadable
+		}
+	}
 }
 
 // removeSharedCopyNotice removes child's record and forgets what the loop kept about it, and

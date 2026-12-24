@@ -560,17 +560,23 @@ the notice and then takes the sibling off the record. One that died in between t
 again after its restart.
 
 - The notice carries an id, `[agent-fleet:shared-working-copy id=<reviewer>]`. The reviewer's name is
-  the record's key, so the id survives the restart, and a sibling gets one notice per reviewer.
+  the record's key, so the id survives the restart, and a sibling gets one notice per reviewer. What
+  is recognised is the id with the sentence after it, since the bare tag can be quoted by someone
+  telling the sibling about it.
 - The receiving side answers whether it arrived. For a record an earlier Agent queued, the sibling's
   own conversation (its user turns, and input still queued for it) is searched for the id before the
-  send, and a sibling that has it is taken off the record. Nothing is read for a record the running
+  send, and a sibling that has it is taken off the record. Where the kind keeps a JSONL log, the raw
+  log is searched too, because several parsers stop at a line of more than 8 MiB. A sibling that
+  became busy during the read is left for a later look. Nothing is read for a record the running
   Agent queued itself.
 - Rejected: a mark of the Agent's own. Written before the send, it loses the notice to a crash in
   between; written after it, it is the window being closed. A Managed runtime's `ClientMessageID`
   ledger has the first problem, since codex, opencode and muse record an id when they accept it.
-- A conversation that cannot be read holds the notice back for ten looks, and then it is sent: told
-  twice is better than never told. A kind that reports an unreadable log as an empty one is told at
-  once.
+- A conversation that cannot be read holds the notice back for ten looks, or until the last hour of
+  its 14 days, and then it is sent: told twice is better than never told. A kind that reports an
+  unreadable log as an empty one is told at once.
+- Still told twice: a notice an Agent from before this change sent without an id, or one whose
+  opening sentence an update reworded, when that Agent died before it updated the record.
 - **Known limit:** input to a running Managed session reserves its folder as a start does, so a spawn
   into that copy that is deciding at that moment, with the session stopped before the spawn
   reserves, is refused once although the copy is free. The refusal already says that the same call
