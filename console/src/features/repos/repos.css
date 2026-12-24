@@ -655,6 +655,8 @@
   /* The buttons take their font from here (font: inherit); a bold heading would otherwise make the
      Active view's copy wider than a Repositories row's. */
   font-weight: 400;
+  /* A space row hides this at zero width, where a CJK label would wrap and change the row's height. */
+  white-space: nowrap;
 }
 /* Old .chip.launch look: accent text on the chip base, teal-ish border. */
 .launch-main,

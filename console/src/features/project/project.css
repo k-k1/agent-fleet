@@ -407,6 +407,12 @@
    chip keeps the width reserved: a long name puts the chip where the button would appear, and
    the chip must not move under the pointer. Touch always shows it. */
 @media (hover: hover) {
+  /* One height whether or not the button shows, so the list does not move under the pointer:
+     two lines of the button's label plus its and the row's padding and border. */
+  .space-group-row:has(.space-group-launch) {
+    box-sizing: border-box;
+    min-height: calc(var(--fs-11) * 2.8 + 10px);
+  }
   .space-group-launch {
     width: 0;
     overflow: hidden;
