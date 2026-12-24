@@ -105,3 +105,14 @@ func TestSignInIgnoresLookalikes(t *testing.T) {
 		}
 	}
 }
+
+// copilot's screen suggests /login; the refusal must not, since it would leave a plain-text token.
+func TestSubmitRefusalDoesNotAdviseLogin(t *testing.T) {
+	_, msg := agentImpl{}.SubmitRefusal()
+	if strings.Contains(msg, "/login") {
+		t.Errorf("refusal advises /login: %q", msg)
+	}
+	if !strings.Contains(msg, "check the GitHub connection") {
+		t.Errorf("refusal does not point to the GitHub connection: %q", msg)
+	}
+}

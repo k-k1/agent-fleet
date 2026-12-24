@@ -135,9 +135,11 @@ func (agentImpl) ComposerDraft(pane string) (string, bool) {
 }
 
 // SubmitRefusal is agents.SubmitGate. The code has its own entry in the Console's catalogues.
+// The remedy never names /login, although copilot's own screen does: a Workspace has no keychain,
+// so /login ends in offering to keep the token in a plain-text file (#6621).
 func (agentImpl) SubmitRefusal() (string, string) {
 	return "copilot_sign_in", "Copilot がサインインできていないか、モデル一覧を取得できないため、送信していません。" +
-		"GitHub 接続と Copilot のプランを確認してから、セッションを停止して再開してください（端末で /login も可） / " +
+		"GitHub 接続と Copilot のプランを確認してから、セッションを停止して再開してください / " +
 		"Copilot is not signed in or cannot load its models, so the prompt was not submitted; " +
-		"check the GitHub connection and Copilot plan, then stop and resume the session (or run /login in the terminal)"
+		"check the GitHub connection and Copilot plan, then stop and resume the session"
 }
