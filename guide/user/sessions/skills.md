@@ -15,7 +15,8 @@ Click the button to the left of the input box to open the picker. The button ico
 
 | Agent | Button | Prefix typed at the start of input |
 |---|---|---|
-| Kinds with a trigger character | **`/`** or **`$`** | Same character (full-width `／` and `＄` from Japanese IMEs are also accepted). |
+| Kinds with a one-character trigger | **`/`** or **`$`** | Same character (full-width `／` and `＄` from Japanese IMEs are also accepted). |
+| Pi | **`/`** | `/skill:` (`／skill:` is also accepted). |
 | Kinds without a trigger character | **✦** | None (open via the button). |
 
 ![The list opened from the "/" button to the left of the input box. /handoff and /proofread are listed with their descriptions, followed by "Show 8 more bundled with the CLI"](../../assets/conv-skills-en-light.webp)
@@ -24,7 +25,7 @@ Click the button to the left of the input box to open the picker. The button ico
 - Items bundled with the CLI are collapsed initially; press **"Show N more bundled with the CLI"** to expand them.
 - Check the "Skill / command picker" row of the [Agents reference](../../ref/agents.md) to see which agent kinds provide this picker.
 
-For Pi, type `/skill:` to open the picker. The launch form and stopped sessions list the workspace guide’s skills. Once Pi is running, its picker also shows the personal skills that Pi loaded from `~/.agents/skills`.
+For Pi, the launch form and stopped sessions list the workspace guide’s skills. Once Pi is running, its picker also shows the personal skills that Pi loaded from `~/.agents/skills`.
 
 ## Pick and send
 
