@@ -104,6 +104,9 @@ func TestWatchRowOfFormatsTimesAndNeverNullsTypes(t *testing.T) {
 	if row.Due != "2026-11-11T18:04:05Z" || row.Expires != "2026-11-11T19:04:05Z" || row.Error != "boom" || row.Types == nil {
 		t.Fatalf("row = %+v", row)
 	}
+	if r := watchRowOf(watch.Listed{Subscription: watch.Subscription{Name: "Support >\n Questions"}}); r.Name != "Support > Questions" {
+		t.Errorf("name = %q", r.Name)
+	}
 	if r := watchRowOf(watch.Listed{}); r.Due != "" || r.Expires != "" {
 		t.Fatalf("zero times formatted: %+v", r)
 	}

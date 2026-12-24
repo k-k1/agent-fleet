@@ -477,6 +477,10 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   max-width: 70%;
   margin-right: 0;
 }
+/* Alone, the reference has the group to itself. */
+.mirror-watches .mw-id .mw-ref:only-child {
+  max-width: 100%;
+}
 .mirror-watches .mw-title {
   flex: 1 1 0;
   min-width: 0;

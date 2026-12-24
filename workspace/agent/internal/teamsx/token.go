@@ -34,6 +34,8 @@ type BridgeError struct {
 	Status int
 	Code   string
 	Msg    string
+	// AADSTS is Entra's number for a refused token request, 0 for none.
+	AADSTS int
 }
 
 func (e *BridgeError) Error() string {
@@ -109,10 +111,11 @@ func callBridge(ctx context.Context, method, path string, body []byte, out any) 
 			Error struct {
 				Code    string `json:"code"`
 				Message string `json:"message"`
+				AADSTS  int    `json:"aadsts"`
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		return &BridgeError{Status: resp.StatusCode, Code: e.Error.Code, Msg: e.Error.Message}
+		return &BridgeError{Status: resp.StatusCode, Code: e.Error.Code, Msg: e.Error.Message, AADSTS: e.Error.AADSTS}
 	}
 	if json.Unmarshal(raw, out) != nil {
 		return errors.New("token bridge: the answer is not valid JSON")
@@ -161,6 +164,7 @@ func Token(ctx context.Context) (secrets.TeamsGrant, error) {
 			}
 			if ended {
 				s.Teams.SignInAgain, s.Teams.AccessToken, s.Teams.RefreshToken, s.Teams.ExpiresAt = true, "", "", 0
+				s.Teams.EndedAt, s.Teams.EndedBy = time.Now().Unix(), endedBy(be)
 				return nil
 			}
 			s.Teams.AccessToken, s.Teams.ExpiresAt = tok.AccessToken, time.Now().Unix()+tok.ExpiresIn
@@ -181,6 +185,17 @@ func Token(ctx context.Context) (secrets.TeamsGrant, error) {
 		return secrets.TeamsGrant{}, ErrSignInAgain
 	}
 	return out, nil
+}
+
+// endedBy names why a renewal was refused for good, "" when the Control Plane did not say.
+func endedBy(e *BridgeError) string {
+	switch {
+	case e.Code == "app_changed":
+		return e.Code
+	case e.AADSTS > 0:
+		return fmt.Sprintf("AADSTS%d", e.AADSTS)
+	}
+	return ""
 }
 
 // usable reports done when no renewal is needed or possible.

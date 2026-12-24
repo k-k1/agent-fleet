@@ -136,6 +136,10 @@ The error is `AADSTS50011`. Under the app's **Authentication**, make the Web red
 
 One of the permissions Agent Fleet asked for has no admin consent. Compare the features the tenant administrator turned on with [the list of permissions](#decide-before-you-register), then add what is missing and grant consent.
 
+### Members have to sign in again after a policy change
+
+When you start to require multi-factor authentication, with security defaults or a Conditional Access policy, Microsoft stops renewing sign-ins made without it (`AADSTS50076`). Each member signs in again once and completes it. A policy that asks for a new sign-in at intervals ends the connection each time.
+
 ## Related
 
 - [Choose the OAuth apps for integrations](oauth-apps.md): the settings in Agent Fleet, and what to consider for each feature

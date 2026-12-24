@@ -23,6 +23,9 @@ type TeamsGrant struct {
 	ConnectedAt  int64  `json:"connectedAt"`
 	// SignInAgain is set when a renewal was refused for good; the tokens are dropped.
 	SignInAgain bool `json:"signInAgain,omitempty"`
+	// EndedAt is when that was, and EndedBy why: Entra's error ("AADSTS50076") or "app_changed".
+	EndedAt int64  `json:"endedAt,omitempty"`
+	EndedBy string `json:"endedBy,omitempty"`
 }
 
 func teamsJSON(s *Data) []byte {

@@ -278,9 +278,12 @@ type Pending struct {
 
 // Status is the connection as GET /connections shows it: no token and no expiry.
 type Status struct {
-	Connected   bool     `json:"connected"`
-	SignInAgain bool     `json:"signInAgain,omitempty"`
-	Account     *Account `json:"account,omitempty"`
+	Connected   bool `json:"connected"`
+	SignInAgain bool `json:"signInAgain,omitempty"`
+	// EndedAt and EndedBy say when and why the sign-in ended (secrets.TeamsGrant).
+	EndedAt int64    `json:"endedAt,omitempty"`
+	EndedBy string   `json:"endedBy,omitempty"`
+	Account *Account `json:"account,omitempty"`
 	// CanPost says the grant includes the posting scope, not that the tenant allows posting.
 	CanPost     bool     `json:"canPost,omitempty"`
 	ConnectedAt int64    `json:"connectedAt,omitempty"`
@@ -290,7 +293,7 @@ type Status struct {
 func StatusOf(s *secrets.Data) Status {
 	var st Status
 	if g := s.Teams; g != nil {
-		st = Status{Connected: true, SignInAgain: g.SignInAgain, Account: accountOf(g),
+		st = Status{Connected: true, SignInAgain: g.SignInAgain, EndedAt: g.EndedAt, EndedBy: g.EndedBy, Account: accountOf(g),
 			CanPost: hasScope(g.Scope, postScope), ConnectedAt: g.ConnectedAt}
 	}
 	if p := livePending(s); p != nil {

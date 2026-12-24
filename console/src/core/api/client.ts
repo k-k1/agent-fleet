@@ -645,6 +645,8 @@ export interface SessionWatch {
   ref: string;
   types: string[];
   url?: string;
+  /** What the provider calls the subject when ref is made of ids (a Teams channel). Render as text only. */
+  name?: string;
   /** RFC 3339: when a time watch fires. */
   due?: string;
   /** RFC 3339: when the watch ends on its own. */

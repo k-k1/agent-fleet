@@ -117,7 +117,9 @@ const (
 type Error struct {
 	Code    string
 	Refused bool
-	Err     error
+	// AADSTS is Entra's number for a refusal, 0 for none.
+	AADSTS int
+	Err    error
 }
 
 func (e *Error) Error() string { return e.Err.Error() }
@@ -175,7 +177,11 @@ func RequestToken(ctx context.Context, app App, form url.Values) (Token, *Error)
 		}
 	}
 	log.Printf("teams oauth: token endpoint refused: status=%d class=%s codes=%v", resp.StatusCode, code, out.ErrorCodes)
-	return Token{}, &Error{Code: code, Refused: true, Err: fmt.Errorf("Microsoft refused the request (codes %v)", out.ErrorCodes)}
+	number := 0
+	if len(out.ErrorCodes) > 0 {
+		number = out.ErrorCodes[0]
+	}
+	return Token{}, &Error{Code: code, Refused: true, AADSTS: number, Err: fmt.Errorf("Microsoft refused the request (codes %v)", out.ErrorCodes)}
 }
 
 type idClaims struct {

@@ -206,6 +206,11 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
     window.open(url, "_blank", "noopener,noreferrer");
     return { opened: true };
   }
+  // The Teams sign-in ended while a channel was watched: the card in Settings signs in again.
+  if (n.kind === "teams-signin-ended") {
+    useSettingsUI.getState().openSettings("chat");
+    return { opened: true };
+  }
   // A handoff received from another member (docs/log/77). Its destination is the shared view,
   // where the pending offer's banner accepts it, not one of our own sessions, so it must not
   // fall through to the session resolution below. An offer that is no longer pending has no

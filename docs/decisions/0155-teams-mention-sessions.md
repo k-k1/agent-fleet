@@ -100,6 +100,10 @@ the session into letting itself post.
 - Mentions during a long stop are answered late. One that an edit added to an older message in a gap can be missed.
 - One session answers all mentions of its watch, so its context grows. A session per mention could be built on the
   queues of 0137 if that hurts.
+- When the member's sign-in ends, nothing can be read until they sign in again. The Agent looks once a minute while a
+  channel is watched, tells the member once, and reads what was reported after the next sign-in.
+- After about 1200 mentions in one watch, one whose first notification comes later than all of them counts as known.
+- A mention that was told, removed by an edit and added again is not told a second time.
 
 ## Rejected
 

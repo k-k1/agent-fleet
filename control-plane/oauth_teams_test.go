@@ -421,6 +421,9 @@ func TestTeamsTokenBridgeRenewal(t *testing.T) {
 		if teamsErrCode(w) != c.want || strings.Contains(w.Body.String(), "synthetic-detail") {
 			t.Errorf("%s: %s", c.want, w.Body.String())
 		}
+		if strings.Contains(c.body, "700082") && !strings.Contains(w.Body.String(), `"aadsts":700082`) {
+			t.Errorf("the refusal does not carry Entra's number: %s", w.Body.String())
+		}
 	}
 	if err := f.st.DeleteTenantGitOAuth(context.Background(), f.alice.mem.TenantID, gitOAuthTeams); err != nil {
 		t.Fatal(err)

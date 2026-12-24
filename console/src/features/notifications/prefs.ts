@@ -64,6 +64,7 @@ const KIND_ROW: Record<string, NotifyRow> = {
   "permission-request": "needs-input",
   "mcp-elicitation": "needs-input",
   "teams-post-unknown": "needs-input",
+  "teams-signin-ended": "needs-input",
   "carried-interaction": "needs-input",
   "usage-reset": "usage-reset",
   "session-report": "session-report",

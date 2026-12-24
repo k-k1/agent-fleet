@@ -17,6 +17,8 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
@@ -36,6 +38,7 @@ const (
 	leaseMargin  = 5 * time.Minute
 	renewBefore  = 30 * time.Minute
 	refusedWait  = 5 * time.Minute
+	signInEvery  = time.Minute
 	maxNews      = 1000
 	// maxSubscriptions bounds the member's subscriptions looked through for ours.
 	maxSubscriptions = 500
@@ -223,6 +226,10 @@ func (w *MentionWatch) Sync(ctx context.Context, subjects []watch.SubjectID) {
 		return
 	}
 	now := w.Now()
+	if len(refs) > 0 && now.Sub(w.checked) >= signInEvery {
+		w.checked = now
+		w.checkSignIn(ctx, refs)
+	}
 	if (key != w.asked || again || now.Sub(w.at) >= registerEvery) && !now.Before(w.retry) {
 		for _, c := range left {
 			w.end(ctx, c)
@@ -262,6 +269,52 @@ func (w *MentionWatch) Sync(ctx context.Context, subjects []watch.SubjectID) {
 		}
 		w.keep(ctx, c)
 	}
+}
+
+// checkSignIn keeps the sign-in renewed while a channel is watched, and tells the member once when it
+// has ended. Without it the end would show only when a mention could no longer be read, or never on
+// an Agent that is not the maker of the subscription.
+func (w *MentionWatch) checkSignIn(ctx context.Context, refs map[watch.SubjectID]messageRef) {
+	_, err := Token(ctx)
+	if err != nil && !errors.Is(err, ErrSignInAgain) && !errors.Is(err, ErrNotConnected) {
+		return // nothing is known; the next look tries again
+	}
+	var ended error
+	if err != nil {
+		ended = errors.New(describe(err).msg)
+	}
+	w.mu.Lock()
+	changed := (w.ended == nil) != (ended == nil)
+	w.ended = ended
+	w.mu.Unlock()
+	if changed {
+		for s := range refs {
+			w.poke(s)
+		}
+	}
+	// A member who disconnected knows it.
+	if errors.Is(err, ErrSignInAgain) {
+		w.tellEnded(ctx)
+	}
+}
+
+// NoticeKindSignInEnded is the notification that a watch gets no mentions until the member signs in
+// again. Adding or renaming it means updating the Console's notification tables at the same time.
+const NoticeKindSignInEnded = "teams-signin-ended"
+
+func (w *MentionWatch) tellEnded(ctx context.Context) {
+	data, err := secrets.LoadContext(ctx)
+	if err != nil || data.Teams == nil || !data.Teams.SignInAgain || data.Teams.SignInID == w.told {
+		return
+	}
+	id := data.Teams.SignInID
+	ev := notice.New(NoticeKindSignInEnded, "", "", "")
+	ev.TargetType = "workspace"
+	if err := putNotice(NoticeKindSignInEnded+":"+id, ev); err != nil {
+		log.Printf("teams: the notification could not be stored: %v", err)
+		return
+	}
+	w.told = id
 }
 
 // register replaces the set of watched channels at the Control Plane and takes its answer.

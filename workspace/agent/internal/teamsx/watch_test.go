@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
@@ -390,7 +392,7 @@ func TestWatchResolve(t *testing.T) {
 	f := newWatchFixture(t)
 	link := "https://teams.microsoft.com/l/channel/19%3A4a95f7d8db4c4e7fae857bcebe0623e6%40thread.tacv2/Questions?groupId=" + testTeam + "&tenantId=" + testDirectory
 	res, err := f.w.Resolve(context.Background(), link, "")
-	if err != nil || res.Name != "Support / Questions" || !watch.TokenOK(string(res.Subject)) {
+	if err != nil || res.Name != "Support > Questions" || !watch.TokenOK(string(res.Subject)) {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if ref, ok := parseSubject(res.Subject); !ok || ref.Team != testTeam || ref.Channel != testChannel {
@@ -548,5 +550,55 @@ func TestWatchTellsNoMentionAgainHoweverMany(t *testing.T) {
 	}
 	if cur.N != n {
 		t.Errorf("%d mentions of %d messages", cur.N, n)
+	}
+}
+
+// The sign-in can end while a channel is watched. The member is told once, the watch shows why, and
+// what was reported meanwhile is read after the next sign-in.
+func TestWatchSaysThatTheSignInEnded(t *testing.T) {
+	f := newWatchFixture(t)
+	f.start()
+	var told []string
+	old := putNotice
+	putNotice = func(key string, ev notice.Event) error {
+		told = append(told, key+" "+ev.Kind+" "+ev.TargetType)
+		return nil
+	}
+	t.Cleanup(func() { putNotice = old })
+	expire := func() {
+		update(t, func(s *secrets.Data) { s.Teams.ExpiresAt = 1 })
+		f.now = f.now.Add(signInEvery)
+		f.poked = 0
+		f.sync()
+	}
+	f.bridge.status, f.bridge.code = http.StatusBadGateway, "microsoft_error"
+	expire()
+	if f.poll(); len(told) != 0 {
+		t.Fatalf("told of a failure that passes: %v", told)
+	}
+	f.bridge.status, f.bridge.code = http.StatusBadRequest, "invalid_grant"
+	expire()
+	f.now = f.now.Add(signInEvery)
+	f.sync()
+	if want := []string{"teams-signin-ended:s teams-signin-ended workspace"}; !slices.Equal(told, want) || f.poked != 1 {
+		t.Fatalf("told %v, poked %d", told, f.poked)
+	}
+	f.json(testMessages+"/100", by(msg("100", 1, "", "a"), "bob", "o"))
+	f.news(1, 2, "", "100")
+	if _, _, _, err := f.w.Poll(context.Background(), f.sub.Subject, f.cursor, nil); err == nil || !strings.Contains(err.Error(), "sign-in has ended") {
+		t.Fatalf("the watch shows %v", err)
+	}
+	f.bridge.status = 0
+	update(t, func(s *secrets.Data) {
+		s.Teams = &secrets.TeamsGrant{SignInID: "s2", ClientID: "c", DirectoryID: testDirectory, ObjectID: "o",
+			AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	})
+	f.now = f.now.Add(signInEvery)
+	f.poked = 0
+	f.sync()
+	f.poll()
+	f.now = f.now.Add(2 * time.Minute)
+	if ev, ok := f.poll(); !ok || len(ev.Data) != 1 || f.poked == 0 || len(told) != 1 {
+		t.Fatalf("after signing in: %+v, poked %d, told %v", ev, f.poked, told)
 	}
 }

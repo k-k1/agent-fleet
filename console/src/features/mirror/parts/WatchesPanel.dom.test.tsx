@@ -17,7 +17,7 @@ import { ConfirmProvider } from "../../../ui/ConfirmProvider.tsx";
 import { answerConfirm, confirmDialog } from "../../../test/confirmDialog.ts";
 import { WatchesPanel } from "./WatchesPanel.tsx";
 import { t } from "../../../lib/i18n/index.ts";
-import { relTime, setFormatPrefs } from "../../../lib/intl.ts";
+import { fmtDateTime, relTime, setFormatPrefs } from "../../../lib/intl.ts";
 import { useWorkItemStore } from "../../workitems/store.ts";
 import type { WorkItem } from "../../workitems/read.ts";
 import { useWorkItemModal } from "../../workitems/modal.ts";
@@ -99,6 +99,20 @@ describe("WatchesPanel", () => {
     expect(rows()[1].querySelector("a")).toBeNull();
     expect(rows()[1].querySelector("img")).toBeNull();
     expect(rows()[1].querySelector(".mw-ref")?.textContent).toBe("<img src=x onerror=alert(1)>");
+  });
+
+  it("names a Teams channel and says what is awaited, without ids", () => {
+    const teams: SessionWatch = {
+      id: "w9", source: "teams", ref: "00000000-0000-0000-0000-000000000001/19:x@thread.tacv2", name: "Support > Questions",
+      types: ["teams.mention"], url: "https://teams.microsoft.com/l/channel/x", expires: "2026-11-19T10:00:00Z",
+    };
+    mount([teams, { ...teams, id: "w10", url: "https://teams.example/l/channel/x" }, { ...teams, id: "w11", source: "github" }]);
+    const [row, other, github] = rows();
+    expect(row!.querySelector<HTMLAnchorElement>("a.mw-ref")!.textContent).toBe("Support > Questions");
+    expect(row!.textContent).toContain(t("mirror.watch_type_teams_mention"));
+    expect(row!.textContent).toContain(t("mirror.watch_until", { time: fmtDateTime(teams.expires!) }));
+    expect(row!.innerHTML).not.toContain("thread.tacv2");
+    expect([other, github].map((r) => r!.querySelector("a"))).toEqual([null, null]);
   });
 
   it("hides the end button for a read-only viewer but keeps the rows", () => {
@@ -257,7 +271,7 @@ describe("WatchesPanel", () => {
       const a = row.querySelector<HTMLAnchorElement>("a.md-session-link")!;
       expect(a.textContent).toBe("s4uyskj");
       expect(row.querySelectorAll("a, [role=link]")).toHaveLength(1);
-      expect(row.textContent).toMatch(/s4uyskj\s*Review checkout\s*main\s*fleet\.session\.idle/);
+      expect(row.textContent).toMatch(/s4uyskj\s*Review checkout\s*main\s*session waiting for input/);
       expect(a.classList.contains("mw-ref")).toBe(true);
       expect(a.tabIndex).toBe(0);
       act(() => a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
@@ -286,7 +300,7 @@ describe("WatchesPanel", () => {
         sessions: [{ ...session, title: "", label: "[AF:s4uyskj] Review queue", currentBranch: "fix/queue" }],
       }));
       expect(rows()[0].querySelector("a")).toBe(link);
-      expect(rows()[0].textContent).toMatch(/s4uyskj\s*Review queue\s*fix\/queue\s*fleet\.session\.idle/);
+      expect(rows()[0].textContent).toMatch(/s4uyskj\s*Review queue\s*fix\/queue\s*session waiting for input/);
       expect(rows()[0].textContent).not.toContain("main");
       expect(rows()[0].textContent).not.toContain("Review checkout");
       act(() => link.dispatchEvent(new MouseEvent("mouseenter")));
@@ -301,7 +315,7 @@ describe("WatchesPanel", () => {
       const row = rows()[0];
       expect(row.matches(".mw-fleet.failing")).toBe(true);
       expect(row.querySelector(".mw-warn")?.textContent).toBe("HTTP 502");
-      expect(row.querySelector(".mw-types")?.textContent).toBe("fleet.session.idle");
+      expect(row.querySelector(".mw-types")?.textContent).toBe("session waiting for input");
       await act(async () => row.querySelector<HTMLButtonElement>(".mw-end")!.click());
       await answerConfirm(true);
       expect(onEnd).toHaveBeenCalledExactlyOnceWith(failing);
@@ -310,7 +324,7 @@ describe("WatchesPanel", () => {
     it("shows no branch when neither branch field is set", () => {
       useSessionsStore.setState({ sessions: [{ ...session, branch: "" }] });
       mount([fleet]);
-      expect(rows()[0].textContent).toMatch(/^s4uyskj\s*Review checkout\s*fleet\.session\.idle$/);
+      expect(rows()[0].textContent).toMatch(/^s4uyskj\s*Review checkout\s*session waiting for input$/);
     });
 
     it("leaves a missing target as plain text even when other sessions are present", () => {
@@ -318,7 +332,7 @@ describe("WatchesPanel", () => {
       mount([fleet], vi.fn());
       expect(rows()[0].querySelector("a")).toBeNull();
       expect(rows()[0].querySelector(".mw-ref")?.textContent).toBe("s4uyskj");
-      expect(rows()[0].textContent).toMatch(/^s4uyskj\s*fleet\.session\.idle/);
+      expect(rows()[0].textContent).toMatch(/^s4uyskj\s*session waiting for input/);
     });
 
     it("follows the session appearing and disappearing while the row stays", () => {
@@ -329,7 +343,7 @@ describe("WatchesPanel", () => {
       act(() => useSessionsStore.setState({ sessions: [] }));
       expect(rows()[0].querySelector("a")).toBeNull();
       expect(rows()[0].querySelector(".mw-ref")?.textContent).toBe("s4uyskj");
-      expect(rows()[0].textContent).toMatch(/^s4uyskj\s*fleet\.session\.idle/);
+      expect(rows()[0].textContent).toMatch(/^s4uyskj\s*session waiting for input/);
       act(() => useSessionsStore.setState({ sessions: [session] }));
       const links = rows()[0].querySelectorAll("a.md-session-link");
       expect(links).toHaveLength(1);

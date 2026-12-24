@@ -105,10 +105,15 @@ type MentionWatch struct {
 	asked  string     // the set last registered
 	at     time.Time
 	retry  time.Time
+	// checked is when the sign-in was last looked at, and told the ended one the member heard of.
+	checked time.Time
+	told    string
 
 	mu       sync.Mutex
 	channels map[watch.SubjectID]*watchedChannel
 	again    bool // register soon
+	// ended is why nothing can be read at Microsoft: the member is not signed in.
+	ended error
 }
 
 // NewMentionWatch makes the source. The caller sets Poke once it has the engine.
@@ -176,7 +181,7 @@ func (w *MentionWatch) Resolve(ctx context.Context, raw, _ string) (watch.Resolv
 	}
 	now := w.Now().UTC()
 	seed, _ := json.Marshal(mentionCursor{Start: now, Last: now})
-	return watch.Resolved{Subject: mentionSubject(ref), URL: channel.URL, Name: team.Name + " / " + channel.Name, Seed: seed}, nil
+	return watch.Resolved{Subject: mentionSubject(ref), URL: channel.URL, Name: team.Name + " > " + channel.Name, Seed: seed}, nil
 }
 
 // SeedCursor starts a channel nobody watched yet. For any other the watches hear what was sent after
@@ -203,7 +208,11 @@ func (w *MentionWatch) Poll(ctx context.Context, subject watch.SubjectID, raw js
 	if p := w.channels[subject]; p != nil {
 		c = *p
 	}
+	ended := w.ended
 	w.mu.Unlock()
+	if ended != nil {
+		return nil, nil, watch.Hint{}, ended // what was reported stays, for after the next sign-in
+	}
 	if c.err != nil && !c.live {
 		return nil, nil, watch.Hint{}, c.err
 	}
