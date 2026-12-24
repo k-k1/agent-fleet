@@ -26,12 +26,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -192,7 +194,7 @@ func TestDriftCodexConfigOverridesValidated(t *testing.T) {
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
 		cmd.Stdin = strings.NewReader("")
-		out, err := cmd.CombinedOutput()
+		out, err := combinedOutputAndReap(t, cmd)
 		if err != nil {
 			t.Logf("codex said: %s", strings.TrimSpace(string(out)))
 		}
@@ -369,6 +371,60 @@ func reapProcessGroup(cmd *exec.Cmd) {
 	cmd.WaitDelay = 5 * time.Second
 }
 
+// combinedOutputAndReap is CombinedOutput for a one-shot codex command, followed by
+// killing what it left behind in its process group. codex runs its plugin sync (git, writing
+// into $CODEX_HOME/.tmp) in the background and does not stop it on exit (measured 0.180.0,
+// `exec` and `app-server` alike), so an orphan keeps writing while t.TempDir's cleanup runs
+// and fails a passing test with "directory not empty". cmd must come from CommandContext.
+func combinedOutputAndReap(t *testing.T, cmd *exec.Cmd) ([]byte, error) {
+	t.Helper()
+	reapProcessGroup(cmd)
+	out, err := cmd.CombinedOutput()
+	if cmd.Process != nil {
+		endProcessGroup(t, cmd.Process.Pid)
+	}
+	return out, err
+}
+
+// endProcessGroup SIGKILLs pgid and waits, bounded, until nothing is left in it. The caller
+// must already have waited on the leader: an unreaped one still answers signal 0. The number
+// stays reserved while any member lives, so the signal cannot reach an unrelated group.
+func endProcessGroup(t *testing.T, pgid int) {
+	t.Helper()
+	if pgid <= 1 {
+		return
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Logf("process group %d still present 10s after SIGKILL; TempDir cleanup may race it", pgid)
+}
+
+// TestDriftCodexHarnessReapsBackgroundChildren pins combinedOutputAndReap without codex: a
+// child the command leaves running, holding none of its pipes (as codex's git does), must be
+// gone when the call returns. Named TestDriftCodex… so the drift job's -run filter picks it up.
+func TestDriftCodexHarnessReapsBackgroundChildren(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!")
+	out, err := combinedOutputAndReap(t, cmd)
+	if err != nil {
+		t.Fatalf("sh: %v\n%s", err, out)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatalf("background pid: %v (%q)", err, out)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("background child %d still present after the command returned (signal 0: %v)", pid, err)
+	}
+}
+
 // startDriftMCPThread creates an ephemeral thread with exactly one unique MCP
 // server. The command intentionally fails its MCP handshake; app-server still
 // records it in mcpServerStatus/list, which is enough to prove configuration
@@ -495,8 +551,7 @@ func TestDriftCodexUserPromptSubmitHookFires(t *testing.T) {
 	cmd.Env = append(os.Environ(), "HOME="+home, "CODEX_HOME="+codexHome,
 		"OPENAI_API_KEY=", "CODEX_API_KEY=")
 	cmd.Dir = t.TempDir()
-	reapProcessGroup(cmd)
-	output, runErr := cmd.CombinedOutput()
+	output, runErr := combinedOutputAndReap(t, cmd)
 	if _, err := os.Stat(probe); err != nil {
 		t.Fatalf("UserPromptSubmit hook did not write its marker (%v).\ncodex: %v\n%s", err, runErr, output)
 	}
@@ -564,7 +619,7 @@ func TestDriftCodexMemoriesTuningKeysValid(t *testing.T) {
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
 		cmd.Stdin = strings.NewReader("")
-		out, err := cmd.CombinedOutput()
+		out, err := combinedOutputAndReap(t, cmd)
 		if err != nil {
 			t.Logf("codex said: %s", strings.TrimSpace(string(out)))
 		}
