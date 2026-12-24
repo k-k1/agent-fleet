@@ -93,7 +93,7 @@ func classify(r io.Reader) string {
 }
 
 // TurnMark is the turn identity's start half (agents.LiveStateTraits.TurnMark): "chat
-// id/user rows/last user row's fingerprint/size-mtime". The new input is located by rows, not
+// id/user rows/those rows' fingerprint/size-mtime". The new input is located by rows, not
 // bytes: cursor drops the previous turn's turn_ended line when the next turn begins (measured on
 // 2026.12.15), so the new user row starts before where the file ended. EndedAfter and InputSeen
 // do not read the last part. It makes the token change on every write, which tells sessionx

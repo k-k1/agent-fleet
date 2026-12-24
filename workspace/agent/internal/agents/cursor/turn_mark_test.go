@@ -289,6 +289,12 @@ func TestTurnMarkAnotherHistory(t *testing.T) {
 	checkTurn(t, "as many other rows", m, mark, false, false, false)
 	write(promptRow("other"), answerRow, promptRow("more"), answerRow, endedRow)
 	checkTurn(t, "more other rows", m, mark, false, false, false)
+
+	// The last marked row is still in its place, and one ahead of it is not.
+	write(promptRow("one"), answerRow, promptRow("two"), answerRow, endedRow)
+	mark = turnMark(t, m)
+	write(promptRow("other"), promptRow("two"), promptRow("more"), answerRow, endedRow)
+	checkTurn(t, "another row ahead", m, mark, false, false, false)
 }
 
 // A count taken mid-write would leave an older row past the mark.

@@ -86,7 +86,9 @@ func eachUserRow(path string, fn func(i int, row line) bool) bool {
 			return false
 		}
 		var row line
-		_ = json.Unmarshal(data, &row) // a content of another shape leaves the text empty
+		if json.Unmarshal(data, &row) != nil {
+			row = line{} // a content decoded in part must not pass for the prompt
+		}
 		i++
 		return fn(i-1, row)
 	})

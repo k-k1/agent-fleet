@@ -19,14 +19,14 @@ import (
 
 // rowSummary is what the turn reads need from a transcript.
 type rowSummary struct {
-	users [][8]byte // a fingerprint of each user row, in order
+	users [][8]byte // for each user row, a fingerprint of it and the user rows ahead of it
 	ended int       // user rows ahead of the last turn_ended row, 0 without one
 	torn  bool      // the last line is not finished, so a row may be missing from users
 }
 
-// anchor is the fingerprint of the nth user row, "" for n = 0. A mark keeps it because the same
-// count is no proof of the same history: a transcript rewritten from other messages would put
-// an older row past the mark.
+// anchor is the fingerprint of the first n user rows, "" for n = 0. A mark keeps it because the
+// same count is no proof of the same history: a transcript rewritten from other messages would
+// put an older row past the mark.
 func (s rowSummary) anchor(n int) string {
 	if n == 0 {
 		return ""
@@ -94,7 +94,11 @@ func scanFile(path string) (s rowSummary, before, after os.FileInfo, ok bool) {
 			s.ended = len(s.users)
 		}
 		if user {
-			sum := sha256.Sum256(bytes.TrimRight(data, "\n"))
+			var prev [8]byte
+			if n := len(s.users); n > 0 {
+				prev = s.users[n-1]
+			}
+			sum := sha256.Sum256(append(prev[:], bytes.TrimRight(data, "\n")...))
 			s.users = append(s.users, [8]byte(sum[:8]))
 		}
 		return false

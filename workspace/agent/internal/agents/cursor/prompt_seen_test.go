@@ -70,6 +70,13 @@ func TestPromptSeenSince(t *testing.T) {
 	write(refusedRow)
 	check("a refused turn", fresh, "reply OK", false, true)
 
+	// A row whose content does not decode whole matches nothing, and keeps its place.
+	partly := `{"role":"user","message":{"content":[{"type":"text","text":"reply OK"},{"type":"text","text":42}]}}` + "\n"
+	write(partly)
+	check("a content decoded in part", fresh, "reply OK", false, true)
+	write(partly + promptRow("next"))
+	check("the row after it", chat+"/1", "next", true, true)
+
 	// A chat that already holds the same text. The next turn drops the turn_ended line, so its
 	// user row starts before where the file ended at the mark.
 	before := promptRow("reply OK") + answerRow
