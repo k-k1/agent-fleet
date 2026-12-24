@@ -24,7 +24,7 @@ Agent Fleet is a service for handing work such as software development to AI age
 
 ## Decide before you register
 
-Agree with the tenant administrator of Agent Fleet on the features to use. Each needs its own permissions. You can start with the ones that are always needed and add others later.
+Agree with the tenant administrator of Agent Fleet on the features to use. Each needs its own permissions. You can start with the ones that are always needed and add others later. To spare a second round, consent now to every one you can accept: a feature stays off until the tenant administrator turns it on.
 
 | Permission | Needed for | What it allows |
 |---|---|---|
@@ -35,12 +35,14 @@ Agree with the tenant administrator of Agent Fleet on the features to use. Each 
 | `Files.ReadWrite.All` | Files on posts | Add files to a channel's files |
 | `Chat.Read` | Searching for mentions of oneself, or reading chats | Read the chats the person takes part in |
 | `ChatMessage.Send` | Chats | Send to chats under the person's name |
+| `ChannelMember.Read.All` | Mentioning people in posts (**planned**, not used yet) | List the members of channels the person can see |
 
 ### What to consider
 
 - **`Files.ReadWrite.All` is wider than its use here.** It covers every file the person can open in SharePoint and OneDrive, including changing and deleting them. Agent Fleet's tools only add files.
 - **`Chat.Read` includes what the other people in a chat wrote.** Chats the person does not take part in cannot be read.
 - **`ChatMessage.Send` allows sending to any chat the person takes part in.** Agent Fleet's tools ask the person to approve each message to others. A message to their own chat with themselves needs no approval.
+- **`ChannelMember.Read.All` is for a feature that is not there yet.** Posts will be able to mention people picked from a channel's members. Agent Fleet does not ask for it today, and everything else works without it. It needs admin consent, so you can add it now with the others. It shows names, email addresses and who is an owner, and changes nothing.
 - **The settings in Agent Fleet limit Agent Fleet's tools.** A program in a person's workspace that sets out to can take the token and use Microsoft Graph directly, within the permissions you consented to. Do not add a permission for which you cannot accept that.
 - **Watching a channel for mentions needs a way in from the internet.** It uses the permission to read channel messages and no other. Microsoft reports new messages to `/webhooks/teams/` at the public https address of Agent Fleet, by id and without text. Where Microsoft cannot reach that address, everything else works.
 
@@ -63,7 +65,7 @@ Agree with the tenant administrator of Agent Fleet on the features to use. Each 
 
 1. Open **API permissions** → **Add a permission** → **Microsoft Graph** → **Delegated permissions**. "Application permissions" are not used.
 2. Search for the permissions you decided on, tick them and add them.
-3. Press **Grant admin consent for (your organization)**. `ChannelMessage.Read.All` always needs admin consent.
+3. Press **Grant admin consent for (your organization)**. `ChannelMessage.Read.All` and `ChannelMember.Read.All` always need admin consent.
 4. Check that the status of every row says "Granted".
 
 `User.Read`, which is there from the start, can stay.
