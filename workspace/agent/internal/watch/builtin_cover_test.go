@@ -1367,3 +1367,39 @@ func TestBuiltinDoesNotRememberASavedRunReadAsFailed(t *testing.T) {
 		t.Fatalf("built-in = %+v", b)
 	}
 }
+
+// A head a watch covered at the built-in's claim is not remembered, but a remembered head seen for
+// a moment does not replace it: it is not told again while the owner was busy both times.
+func TestBuiltinCoveredHeadSurvivesAMomentOnARememberedOne(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	observe(r.e, ev(typeChecksFailed, "h0"))
+	r.tick()
+	w := r.watch(UntilDeadline, typeChecksFailed)
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+	r.tick()
+	r.c.add(tombWindow)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.tick()
+	r.e.Unsubscribe("a", w.ID)
+	r.sink.answer = Wait
+	observe(r.e, ev(typeChecksFailed, "h0"))
+	r.tick()
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.sink.answer = Ready
+	r.tick()
+	if got := r.told(); got != "a:pr.checks.failed:h0,a:pr.checks.failed:h1:fp" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A watch's notice that settles a cover on unread runs makes the head a remembered one.
+func TestBuiltinRemembersASavedCoverAWatchThenTold(t *testing.T) {
+	r, _ := takenForASavedRun(t, "h1:ok")
+	r.e.mu.Lock()
+	r.e.noteUserDeliveryLocked("a", []Event{ev(typeChecksFailed, "h1:fp")}, r.e.now())
+	r.e.mu.Unlock()
+	if got := r.builtin("ci").ToldHeads[typeChecksFailed]; !slices.Equal(got, []string{"h1"}) {
+		t.Fatalf("told heads = %v", got)
+	}
+}
