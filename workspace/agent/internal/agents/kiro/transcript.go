@@ -200,13 +200,6 @@ func parseTranscript(path string) []transcript.Turn {
 	for sc.Scan() {
 		idx++
 		var r record
-		if head := sc.Skipped(); head != nil {
-			// A skipped prompt still ends the answer before it.
-			if transcript.HeadField(head, "kind") == "Prompt" {
-				flush()
-			}
-			continue
-		}
 		if json.Unmarshal(sc.Bytes(), &r) != nil {
 			continue
 		}

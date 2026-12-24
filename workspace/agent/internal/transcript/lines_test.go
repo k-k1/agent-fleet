@@ -49,23 +49,30 @@ func TestLineScanner(t *testing.T) {
 	}
 }
 
-func TestLineScannerSkippedHead(t *testing.T) {
-	long := `{"step_index": 7, "type":"USER_INPUT","content":"` + strings.Repeat("x", 4<<10) + `"}`
-	s := &LineScanner{br: bufio.NewReaderSize(strings.NewReader("a\n"+long+"\nb\n"), 16), max: 1 << 10}
-	var heads []string
-	for s.Scan() {
-		head := s.Skipped()
-		if head == nil {
-			heads = append(heads, "-")
-			continue
+func TestLineScannerEnvelope(t *testing.T) {
+	pad := strings.Repeat("x", 4<<10)
+	for _, tc := range []struct{ name, in, want string }{
+		{"envelope first", `{"step_index": 7, "type":"USER_INPUT", "content":"` + pad + `"}`,
+			`{"step_index":7,"type":"USER_INPUT"}`},
+		{"envelope after the payload", `{"message":{"role":"nested","content":["` + pad + `"]},"role":"user","ok":true}`,
+			`{"role":"user","ok":true}`},
+		{"same name inside the payload", `{"tool_calls":[{"args":{"step_index":99}}],"content":"` + pad + `","type":"P"}`,
+			`{"type":"P"}`},
+		{"structure inside strings", `{"content":"\\\"},{\\","type":"a \"b\": {","more":"` + pad + `"}`,
+			`{"content":"\\\"},{\\","type":"a \"b\": {"}`},
+		{"torn", `{"type":"a","content":"` + pad, ""},
+		{"not an object", pad, ""},
+	} {
+		s := &LineScanner{br: bufio.NewReaderSize(strings.NewReader("a\n"+tc.in+"\nb\n"), 16), max: 1 << 10}
+		var got []string
+		var skipped []bool
+		for s.Scan() {
+			got = append(got, string(s.Bytes()))
+			skipped = append(skipped, s.Skipped())
 		}
-		if len(head) != skippedHead {
-			t.Errorf("head of %d bytes", len(head))
+		if want := []string{"a", tc.want, "b"}; !slices.Equal(got, want) || !slices.Equal(skipped, []bool{false, true, false}) {
+			t.Errorf("%s: got %q %v, want %q", tc.name, got, skipped, want)
 		}
-		heads = append(heads, HeadField(head, "step_index")+" "+HeadField(head, "type")+" "+HeadField(head, "role"))
-	}
-	if want := []string{"-", "7 USER_INPUT ", "-"}; !slices.Equal(heads, want) {
-		t.Errorf("got %q, want %q", heads, want)
 	}
 }
 
@@ -75,7 +82,7 @@ func TestLineScannerDoesNotHoldLongLines(t *testing.T) {
 	s := &LineScanner{br: bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", 4<<20)+"\nok\n"), 256), max: max}
 	for s.Scan() {
 	}
-	if got := cap(s.buf); got > 8*max {
+	if got := cap(s.buf) + cap(s.env.out) + cap(s.env.key) + cap(s.env.tok); got > 8*max+4*maxEnvelope {
 		t.Errorf("buffer grew to %d bytes for a limit of %d", got, max)
 	}
 }

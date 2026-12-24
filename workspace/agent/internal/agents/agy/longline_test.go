@@ -69,3 +69,33 @@ func TestOversizedRewriteDropsOlderToolCalls(t *testing.T) {
 		t.Fatal("a replaced planner's call named the result")
 	}
 }
+
+// A rewrite too long to keep still replaces the copy before it, in the mirror and in recall.
+func TestOversizedRewriteReplacesOlderCopy(t *testing.T) {
+	planner := func(index int, text string) string {
+		return `{"step_index": ` + strconv.Itoa(index) + `, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "` + text + `"}` + "\n"
+	}
+	turns := parseTranscript(strings.NewReader(planner(1, "stale")+longRow(1, "MODEL", "PLANNER_RESPONSE")+planner(2, "B")), nil, nil, nil)
+	if len(turns) != 1 || turns[0].Text != "B" {
+		t.Fatalf("a replaced planner's text is still shown: %d turns", len(turns))
+	}
+	// The envelope is found behind the payload too.
+	late := `{"content": "` + longContent + `", "step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE"}` + "\n"
+	old := userInput(switchTo("None", "B"), "old") + "\n"
+	if got := recallFrom(strings.NewReader(old), nil); got.Model != "B" {
+		t.Fatalf("control: recall = %+v", got)
+	}
+	if got := recallFrom(strings.NewReader(old+late), nil); got.Model != "" {
+		t.Fatalf("a replaced prompt still names the model: %+v", got)
+	}
+}
+
+// A planner whose tool call is what made it too long still shows its own words.
+func TestOversizedToolCallKeepsPlannerText(t *testing.T) {
+	log := `{"step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "writing it", "tool_calls": [{"name": "write", "args": {"c": "` +
+		longContent + `"}}]}` + "\n"
+	turns := parseTranscript(strings.NewReader(log), nil, nil, nil)
+	if len(turns) != 1 || turns[0].Text != "writing it" {
+		t.Fatalf("the planner's text is missing: %d turns", len(turns))
+	}
+}

@@ -4,6 +4,7 @@ package agy
 // not revert them (#987).
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"regexp"
@@ -91,7 +92,7 @@ func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings
 	next := 0
 	for sc.Scan() {
 		var s stepLine
-		if !decodeStep(sc, &s) {
+		if json.Unmarshal(sc.Bytes(), &s) != nil {
 			continue
 		}
 		idx := next
@@ -110,7 +111,8 @@ func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings
 				p.plan = strings.HasPrefix(mm[1], "/plan ")
 			}
 			prompts[idx] = p
-		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE" && strings.TrimSpace(s.Content) == "":
+		// An empty planner replaces nothing; one whose text may have been too long to keep does.
+		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE" && strings.TrimSpace(s.Content) == "" && !sc.Skipped():
 		case s.Source == "MODEL" && s.Type != "ERROR_MESSAGE":
 			if _, ok := prompts[idx]; ok {
 				prompts[idx] = nil

@@ -23,7 +23,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -122,22 +121,6 @@ type stepLine struct {
 	ToolCalls json.RawMessage `json:"tool_calls"`
 }
 
-// decodeStep is the row sc has just read. An over-long row gives its envelope alone, so it still
-// takes its index, replaces an earlier copy of it (with that copy's tool calls) and, when it is a
-// prompt, ends the turn before it.
-func decodeStep(sc *transcript.LineScanner, s *stepLine) bool {
-	head := sc.Skipped()
-	if head == nil {
-		return json.Unmarshal(sc.Bytes(), s) == nil
-	}
-	s.Source = transcript.HeadField(head, "source")
-	s.Type = transcript.HeadField(head, "type")
-	if n, err := strconv.Atoi(transcript.HeadField(head, "step_index")); err == nil {
-		s.Index = &n
-	}
-	return true
-}
-
 // userRequestRe extracts the actual prompt from agy's USER_INPUT wrapper — the
 // content also carries <ADDITIONAL_METADATA> (local time) and
 // <USER_SETTINGS_CHANGE> blocks meant for the model, not the user.
@@ -166,6 +149,7 @@ type mirrorStep struct {
 	from, to string
 	part     transcript.Part
 	real     bool // the index came from the row's step_index, not from the running counter
+	gone     bool // the row's text may have been too long to keep: it shows nothing, nor do earlier copies
 	seq      int  // line number of this copy, to tell whether a later row overwrote it
 }
 
@@ -188,7 +172,7 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 	}
 	for sc.Scan() {
 		var s stepLine
-		if !decodeStep(sc, &s) {
+		if json.Unmarshal(sc.Bytes(), &s) != nil {
 			continue
 		}
 		step := mirrorStep{index: nextIndex, real: s.Index != nil}
@@ -219,7 +203,8 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 			step.part = transcript.Part{Kind: "text", Text: strings.TrimSpace(text)}
 		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE":
 			text := strings.TrimSpace(s.Content)
-			if text == "" {
+			step.gone = text == "" && sc.Skipped()
+			if text == "" && !step.gone {
 				continue
 			}
 			step.part = transcript.Part{Kind: "text", Text: text}
@@ -374,7 +359,7 @@ func parseTranscript(log io.Reader, users []int, failures []executorErrorStep, c
 					Parts: []transcript.Part{step.part},
 				})
 			}
-		} else {
+		} else if !step.gone {
 			addPart(step.index, step.part)
 		}
 	}

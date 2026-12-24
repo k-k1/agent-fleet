@@ -4,26 +4,22 @@ import (
 	"bufio"
 	"bytes"
 	"io"
-	"regexp"
 )
 
-// maxLogLine is the longest CLI log line a LineScanner returns, its line ending not counted.
+// maxLogLine is the longest CLI log line a LineScanner returns whole, its line ending not counted.
 const maxLogLine = 8 << 20
 
-// skippedHead is how much of a longer line is kept: enough for the envelope the CLIs write first.
-const skippedHead = 512
-
 // LineScanner reads a CLI's JSONL log a line at a time. A bufio.Scanner ends the whole scan at the
-// first line past its buffer, so every later turn silently disappears; this one returns such a line
-// as empty, without holding it in memory, and carries on. The empty line still counts, which keeps
-// the callers' line numbers (the turns' Idx) where they are. A record that bounds a turn or takes a
-// place in an ordering must not vanish with its text: Skipped has its start.
+// first line past its buffer, so every later turn silently disappears; this one reduces such a line
+// to its envelope, without holding it in memory, and carries on. Dropping the line altogether is not
+// enough: a record that bounds a turn, takes a place in an ordering or replaces an earlier copy of
+// itself must still be there, and the callers' line numbers (the turns' Idx) must not move.
 type LineScanner struct {
 	br   *bufio.Reader
 	max  int
 	buf  []byte
 	line []byte
-	head []byte
+	env  envelope
 	long bool
 	err  error
 }
@@ -39,16 +35,18 @@ func (s *LineScanner) Scan() bool {
 	if s.err != nil {
 		return false
 	}
-	s.buf, s.line = s.buf[:0], nil
-	read, long := false, false
-	s.long = false
+	s.buf, s.line, s.long = s.buf[:0], nil, false
+	read := false
 	for {
 		part, err := s.br.ReadSlice('\n')
 		read = read || len(part) > 0
-		if !long {
+		if s.long {
+			s.env.write(part)
+		} else {
 			s.buf = append(s.buf, part...)
-			if long = len(trimEOL(s.buf)) > s.max; long {
-				s.head = append(s.head[:0], s.buf[:min(len(s.buf), skippedHead)]...)
+			if s.long = len(trimEOL(s.buf)) > s.max; s.long {
+				s.env.reset()
+				s.env.write(s.buf)
 			}
 		}
 		if err == bufio.ErrBufferFull {
@@ -60,37 +58,23 @@ func (s *LineScanner) Scan() bool {
 				return false
 			}
 		}
-		if s.long = long; !long {
+		if s.long {
+			s.line = s.env.object()
+		} else {
 			s.line = trimEOL(s.buf)
 		}
 		return true
 	}
 }
 
-// Bytes is the line Scan read, without its line ending; empty for a line past the limit. It is
-// valid until the next Scan.
+// Bytes is the line Scan read, without its line ending. For a line past the limit it is a JSON
+// object of that line's short top-level strings, numbers and literals only, and empty when the line
+// is not a whole object. It is valid until the next Scan.
 func (s *LineScanner) Bytes() []byte { return s.line }
 
-// Skipped is the start of the line Scan has just returned empty for being past the limit, nil after
-// any other line. It is valid until the next Scan.
-func (s *LineScanner) Skipped() []byte {
-	if !s.long {
-		return nil
-	}
-	return s.head
-}
-
-// HeadField is the first value of key in the start of a JSON record, a string without its quotes or
-// a number; "" when it is not there. A nested key of the same name matches too, so it is for records
-// whose envelope comes first.
-func HeadField(head []byte, key string) string {
-	re := regexp.MustCompile(`"` + regexp.QuoteMeta(key) + `"\s*:\s*(?:"([^"\\]*)"|([0-9]+))`)
-	m := re.FindSubmatch(head)
-	if m == nil {
-		return ""
-	}
-	return string(m[1]) + string(m[2])
-}
+// Skipped reports that the line was past the limit, so Bytes is its envelope: a field that is not
+// there may have been lost rather than never written.
+func (s *LineScanner) Skipped() bool { return s.long }
 
 // Err is the read error that ended the scan, nil at the end of the input.
 func (s *LineScanner) Err() error {
@@ -102,4 +86,98 @@ func (s *LineScanner) Err() error {
 
 func trimEOL(b []byte) []byte {
 	return bytes.TrimSuffix(bytes.TrimSuffix(b, []byte("\n")), []byte("\r"))
+}
+
+// Bounds of what an envelope keeps: a longer key or value is left out, as are the fields after the
+// object is full.
+const (
+	maxEnvelopeToken = 256
+	maxEnvelope      = 4 << 10
+)
+
+// envelope reduces a JSON object, fed to it a piece at a time, to its short top-level scalar fields. It
+// follows the nesting and the strings, so a key of the same name inside a payload is not taken and
+// the fields' order does not matter.
+type envelope struct {
+	out    []byte // the object being rebuilt
+	key    []byte // the top-level key whose value is being read
+	tok    []byte // the key or scalar being read at the top level
+	depth  int
+	inStr  bool
+	esc    bool
+	value  bool // past the top level's ':'
+	closed bool // the top-level object ended
+}
+
+func (e *envelope) reset() {
+	*e = envelope{out: append(e.out[:0], '{'), key: e.key[:0], tok: e.tok[:0]}
+}
+
+func (e *envelope) write(p []byte) {
+	for _, c := range p {
+		if e.inStr {
+			e.keep(c)
+			switch {
+			case e.esc:
+				e.esc = false
+			case c == '\\':
+				e.esc = true
+			case c == '"':
+				e.inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			e.inStr = true
+			e.keep(c)
+		case '{', '[':
+			e.depth++
+		case '}', ']':
+			if e.depth == 1 {
+				e.field()
+				e.closed = true
+			}
+			e.depth--
+		case ':':
+			if e.depth == 1 {
+				e.key = append(e.key[:0], e.tok...)
+				e.tok, e.value = e.tok[:0], true
+			}
+		case ',':
+			if e.depth == 1 {
+				e.field()
+			}
+		case ' ', '\t', '\r', '\n':
+		default:
+			e.keep(c)
+		}
+	}
+}
+
+// keep adds c to the top level's token, one byte past the bound so that field sees it overran.
+func (e *envelope) keep(c byte) {
+	if e.depth == 1 && len(e.tok) <= maxEnvelopeToken {
+		e.tok = append(e.tok, c)
+	}
+}
+
+// field ends a top-level field. A value that is an object or an array left no token.
+func (e *envelope) field() {
+	if e.value && len(e.tok) > 0 && len(e.tok) <= maxEnvelopeToken && len(e.key) <= maxEnvelopeToken &&
+		len(e.out)+len(e.key)+len(e.tok) < maxEnvelope {
+		if len(e.out) > 1 {
+			e.out = append(e.out, ',')
+		}
+		e.out = append(append(append(e.out, e.key...), ':'), e.tok...)
+	}
+	e.tok, e.value = e.tok[:0], false
+}
+
+// object is the rebuilt object, nil when the input's never ended: a torn row is no record.
+func (e *envelope) object() []byte {
+	if !e.closed {
+		return nil
+	}
+	return append(e.out, '}')
 }
