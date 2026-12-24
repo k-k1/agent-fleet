@@ -13,14 +13,14 @@ const locales = [
     errors: enErr,
     sessions: enSessions,
     remedy: ["GitHub connection", "Copilot plan", "stop and resume"],
-    copy: "Copy",
+    copy: /copy/i,
   },
   {
     locale: "ja",
     errors: jaErr,
     sessions: jaSessions,
     remedy: ["GitHub 接続", "Copilot のプラン", "停止して再開"],
-    copy: "コピー",
+    copy: /コピー/,
   },
 ] as const;
 
@@ -37,11 +37,12 @@ describe("Copilot sign-in failure strings", () => {
       }
     });
 
-    // Stopping the session discards what is still in the terminal's input box.
+    // Stopping the session can lose what is still in the terminal's input box.
     it(`say to copy a held prompt before stopping the session (${locale})`, () => {
-      const text = errors["err.prompt_left_in_box_model_failed"];
-      expect(text).toContain(copy);
-      expect(text.indexOf(copy)).toBeLessThan(text.indexOf(remedy[2]));
+      for (const text of [errors["err.copilot_sign_in"], errors["err.prompt_left_in_box_model_failed"]]) {
+        expect(text).toMatch(copy);
+        expect(text.search(copy)).toBeLessThan(text.indexOf(remedy[2]));
+      }
     });
   }
 });

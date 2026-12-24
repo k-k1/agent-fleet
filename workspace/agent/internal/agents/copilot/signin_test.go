@@ -121,4 +121,9 @@ func TestSubmitRefusalDoesNotAdviseLogin(t *testing.T) {
 			t.Errorf("refusal lacks %q: %q", want, msg)
 		}
 	}
+	for _, p := range [][2]string{{"コピー", "停止して再開"}, {"copy", "stop and resume"}} {
+		if c := strings.Index(msg, p[0]); c < 0 || c > strings.Index(msg, p[1]) {
+			t.Errorf("refusal does not say to %q before %q: %q", p[0], p[1], msg)
+		}
+	}
 }
