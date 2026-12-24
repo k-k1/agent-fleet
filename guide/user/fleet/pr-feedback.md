@@ -17,7 +17,7 @@ In **⚙ Settings → Sessions**, turn on **Tell sessions about their PR's feedb
 
 While the workspace is running, Agent Fleet uses the member's GitHub or Bitbucket connection to check up to five linked pull requests per session per minute, in rotation. It records each link as open, merged, or closed. With automatic feedback off, these updates do not send input to the session.
 
-Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers are recorded the same way, so the [work-item board](overview.md#see-work-items-by-lane) can place them. The notifications below cover them too. PR feedback is for GitHub and Bitbucket only.
+Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers are recorded the same way, so the [work-item board](overview.md#see-work-items-by-lane) can place them. The notifications below and PR feedback cover them too.
 
 - When a pull request recorded as open or draft is merged or closed, the notification appears under **Pull requests** in the notification center. This also applies to the pull request for a session's branch.
 - Except on Bitbucket, a pull request that merges or closes after its link was created and before its first check also generates a notification if the change occurred less than 24 hours before the check. For a session that was recreated, forked or moved from one launched from the pull request, the link counts as created when that original launch was.
@@ -29,7 +29,7 @@ Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers
 
 | Event | Delivery |
 |---|---|
-| CI failed on the latest commit | Once all of that commit's checks have finished, with the name of every failed check. At most once per pushed commit |
+| CI failed on the latest commit | Once all of that commit's checks have finished, with the names of up to 10 failed checks. At most once per pushed commit |
 | A review asked for changes, or unresolved review threads increased | At most 3 times per PR |
 | A merge conflict | Not told to the session; it goes to **Pull requests** in the notification center. A conflict usually needs a decision about the base before any edit |
 | Feedback for an archived session | It goes to the notification center |
@@ -37,9 +37,15 @@ Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers
 - In the session it arrives as a line starting with `[agent-fleet:notice kind=pr-feedback reply=none]`. The conversation marks it as a notice from Agent Fleet, not an instruction from you.
 - What was told is remembered across Agent restarts, so nothing is told twice.
 
+GitLab merge requests and Gitea / Forgejo pull requests differ in these points:
+
+- Unresolved review threads are not counted, so review feedback is a request for changes only.
+- On GitLab, a request for changes is told only where it blocks the merge, which is a GitLab Premium and Ultimate feature. While something else that GitLab checks first blocks the merge, such as draft status, the request is not visible and is told once that is resolved.
+- On Gitea / Forgejo, a conflict is told after two reads at least 30 seconds apart agree.
+
 ## Session routing
 
-- Agent Fleet tracks the pull request for each session's branch and links marked as "started from", "created", or "working on". PR feedback covers GitHub and Bitbucket, not GitLab or Gitea / Forgejo.
+- Agent Fleet tracks the pull request for each session's branch and links marked as "started from", "created", or "working on". This covers GitHub, Bitbucket, and connected GitLab and Gitea / Forgejo servers.
 - A session you start from a pull request in the **Issue tracker** view is tracked from the start, even if it never switches to the pull request's branch. This includes a session started to review it, so with automatic feedback on, that session is told about the pull request too.
 - Each minute it checks up to five links per session, rotating through any remaining links. For sessions that are not archived, it checks closed PRs again about every 30 minutes so reopened PRs can be tracked again. It does not recheck merged PRs.
 - Sessions that hold a PR only for review or observation do not receive feedback for it.

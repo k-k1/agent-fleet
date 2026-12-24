@@ -663,6 +663,7 @@ type rollup struct {
 	count ChecksCount
 	// readFailed: the statuses could not be read, so the empty state is no observation.
 	readFailed bool
+	blocked    bool // PR.ChecksBlocked
 }
 
 func rollupPages(pages [][]byte, head string, more bool) rollup {

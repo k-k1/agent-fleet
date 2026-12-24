@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func TestAnnotateLinksAsksEachForgeHostItsOwnRows(t *testing.T) {
 		}
 		return out
 	}
-	prFeedbackBranch.Store("a", prBranchAsk{provider: "github", key: branchpr.Key{Repo: "o/r", Branch: "f"}})
+	t.Cleanup(func() { prFeedbackBranch.Range(func(k, _ any) bool { prFeedbackBranch.Delete(k); return true }) })
 	sessions := []session.Session{
 		{Name: "a", Dir: "/a", Branch: "f"},
 		{Name: "b", Dir: "/b", Branch: "f"},
@@ -54,9 +55,10 @@ func TestAnnotateLinksAsksEachForgeHostItsOwnRows(t *testing.T) {
 	if len(asked) != 2 || len(asked["gl.example"]) != 2 || len(asked["gt.example:3000"]) != 1 {
 		t.Fatalf("asked = %v, want one lookup per host", asked)
 	}
-	// PR feedback is told for GitHub and Bitbucket only: a forge row leaves it no branch ask.
-	if _, ok := prFeedbackBranch.Load("a"); ok {
-		t.Fatal("a forge row left a PR feedback ask")
+	// The PR feedback watch reads the entry this lookup keeps warm, in that connection's cache.
+	want := prBranchAsk{provider: origins["/a"].provider, bucket: origins["/a"].bucket(), key: branchpr.Key{Repo: origins["/a"].repo, Branch: "f"}}
+	if got, _ := prFeedbackBranch.Load("a"); got != want || !strings.HasPrefix(want.bucket, "forge:") {
+		t.Fatalf("PR feedback ask = %+v, want %+v", got, want)
 	}
 }
 

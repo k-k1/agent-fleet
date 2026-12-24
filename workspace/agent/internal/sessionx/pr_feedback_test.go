@@ -457,7 +457,7 @@ func TestPRFeedbackReadsTheBranchPRFromTheListsKey(t *testing.T) {
 	pr := &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9", NodeID: "PR_9"}
 	failing(pr, "unit")
 	f.prs[bk] = pr
-	rememberBranchAsk("a", "github", bk)
+	rememberBranchAsk("a", "github", "github", bk)
 	f.ticks(2)
 	if len(f.sent) != 1 || !strings.Contains(f.sent[0], "PR o/r#9") {
 		t.Fatalf("sent %v, want the branch PR told", f.sent)
@@ -545,7 +545,7 @@ func TestPRFeedbackTellsNobodyWhoOnlyReviewsOrWatches(t *testing.T) {
 	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
 	pr := &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9", Checks: "failure"}
 	f.prs[bk] = pr
-	rememberBranchAsk("child", "github", bk) // on its parent's shared copy, linked as watching
+	rememberBranchAsk("child", "github", "github", bk) // on its parent's shared copy, linked as watching
 	f.ticks(3)
 	if len(f.sent) != 0 || len(f.member) != 0 {
 		t.Fatalf("sent %v member %v: a reviewer or a watching child owns no feedback", f.sent, f.member)
@@ -557,7 +557,7 @@ func TestPRFeedbackLeavesTheBranchPRsStateToTheList(t *testing.T) {
 	f.session("a", prLink(9, session.LinkWorking, ""))
 	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
 	f.prs[bk] = &branchpr.PR{Number: 9, State: "merged", URL: "https://github.com/o/r/pull/9", NodeID: "PR_9"}
-	rememberBranchAsk("a", "github", bk)
+	rememberBranchAsk("a", "github", "github", bk)
 	f.tick()
 	m, _ := session.ReadMeta("a")
 	if l, _ := heldLink(session.LinksOf(m), "github", "o/r#9"); l.State != "open" {
@@ -578,8 +578,8 @@ func TestPRFeedbackSkipsAnUnlinkedBranchPRAndAChildOnItsParentsCopy(t *testing.T
 	pr := &branchpr.PR{Number: 8, State: "open", URL: "https://github.com/o/r/pull/8", Head: "h8", NodeID: "PR_8"}
 	failing(pr, "unit")
 	f.prs[branchpr.Key{Repo: "o/r", Branch: "x"}] = pr
-	rememberBranchAsk("c", "github", branchpr.Key{Repo: "o/r", Branch: "x"})
-	rememberBranchAsk("u", "github", branchpr.Key{Repo: "o/r", Branch: "x"})
+	rememberBranchAsk("c", "github", "github", branchpr.Key{Repo: "o/r", Branch: "x"})
+	rememberBranchAsk("u", "github", "github", branchpr.Key{Repo: "o/r", Branch: "x"})
 	f.ticks(3)
 	if len(f.sent) != 0 || len(f.started) != 0 {
 		t.Fatalf("sent %v started %v: neither the unlinked PR nor the watching child is told", f.sent, f.started)
@@ -664,7 +664,7 @@ func testMergeToldBeforeTheList(t *testing.T, role string) {
 	}
 	// Back on the PR's branch: the list asked, its branch answer has not arrived yet, and the
 	// number answer says merged.
-	rememberBranchAsk("a", "github", branchpr.Key{Repo: "o/r", Branch: "feature/x"})
+	rememberBranchAsk("a", "github", "github", branchpr.Key{Repo: "o/r", Branch: "feature/x"})
 	pr := f.pr(9, "h9")
 	pr.State, pr.ClosedAt = "merged", "2026-11-04T08:00:00Z"
 	f.tick()
@@ -1001,7 +1001,7 @@ func TestPRFeedbackDropsTheBuiltinsOfAMergedBranchPR(t *testing.T) {
 	pr := &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9", NodeID: "PR_9"}
 	failing(pr, "unit")
 	f.prs[bk] = pr
-	rememberBranchAsk("a", "github", bk)
+	rememberBranchAsk("a", "github", "github", bk)
 	f.ticks(3)
 	if len(f.sent) != 1 {
 		t.Fatalf("sent %v, want the CI failure of h9 told once", f.sent)
@@ -1030,7 +1030,7 @@ func TestPRFeedbackSettledOpenPRDoesNotHoldTheSession(t *testing.T) {
 	pr := &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9", NodeID: "PR_9"}
 	failing(pr, "unit")
 	f.prs[bk] = pr
-	rememberBranchAsk("a", "github", bk)
+	rememberBranchAsk("a", "github", "github", bk)
 	f.ticks(3)
 	if len(f.sent) != 1 {
 		t.Fatalf("sent %v, want the CI failure told once", f.sent)
@@ -1049,7 +1049,7 @@ func TestPRFeedbackRunningChecksHoldTheSession(t *testing.T) {
 	f.now = time.Now() // the engine judges how fresh the observation is by its own, real, clock
 	pr := &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9", NodeID: "PR_9", Checks: "pending", ChecksPending: true}
 	f.prs[bk] = pr
-	rememberBranchAsk("a", "github", bk)
+	rememberBranchAsk("a", "github", "github", bk)
 	f.ticks(3)
 	if w, _, ok := f.e.Wakers("a"); !ok || w == 0 {
 		t.Fatalf("wakers = %d (ok %v): running checks must hold the session", w, ok)

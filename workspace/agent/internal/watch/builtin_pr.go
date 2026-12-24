@@ -13,10 +13,13 @@ import (
 // a change request, a conflict or a rise in unresolved threads, so each is counted here and the
 // count is the event's version (ADR 0133 §5).
 type PRCursor struct {
-	CREpisode       int  `json:"cr_episode,omitempty"`
-	CRWas           bool `json:"cr_was,omitempty"`
-	ConflictEpisode int  `json:"conflict_episode,omitempty"`
-	ConflictWas     bool `json:"conflict_was,omitempty"`
+	CREpisode int  `json:"cr_episode,omitempty"`
+	CRWas     bool `json:"cr_was,omitempty"`
+	// CRUnreadAt is when the reads began to say nothing of the reviews while a request stood (zero:
+	// the last read told). A request not told yet holds its idle owner for crUnreadTTL from it.
+	CRUnreadAt      time.Time `json:"cr_unread_at,omitempty"`
+	ConflictEpisode int       `json:"conflict_episode,omitempty"`
+	ConflictWas     bool      `json:"conflict_was,omitempty"`
 	// ThreadRise counts the times the unresolved threads rose; Threads is the last count seen. A
 	// fall is no news, a rise after one is: two threads, one resolved, a new one is news again.
 	ThreadRise int `json:"thread_rise,omitempty"`
@@ -37,6 +40,10 @@ type PRCursor struct {
 	// lasts checksUnreportedGrace from it, so a repository without CI is let go.
 	HeadAt   time.Time `json:"head_at,omitempty"`
 	ChecksAt time.Time `json:"checks_at,omitempty"`
+	// Failed is whether the last read of Head's checks saw them all finished with a failure, and
+	// FailedData the checks it named: a read that fails afterwards (unreadChecks) takes nothing back.
+	Failed     bool       `json:"failed,omitempty"`
+	FailedData []DataItem `json:"failed_data,omitempty"`
 
 	Closed   string `json:"closed,omitempty"`
 	ClosedAt string `json:"closed_at,omitempty"`
@@ -92,7 +99,14 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 	if cr && !cur.CRWas {
 		cur.CREpisode++
 	}
-	cur.CRWas = cr
+	if !open || !pr.ReviewUnread {
+		// A read that says nothing of the reviews leaves the episode standing, so the next one that
+		// sees the request is no new one. The request is no condition of this read either: one still
+		// owed waits for a read that sees it, since it may have been withdrawn.
+		cur.CRWas, cur.CRUnreadAt = cr, time.Time{}
+	} else if cur.CRWas && cur.CRUnreadAt.IsZero() {
+		cur.CRUnreadAt = now.UTC()
+	}
 	conflict := open && pr.Conflict
 	if open && pr.Mergeable == "UNKNOWN" {
 		// UNKNOWN is no observation of the conflict (GitHub answers it for a while after the base
@@ -122,11 +136,16 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 		cur.Closed, cur.ClosedAt = "", ""
 	}
 
-	if pr.Head != "" && pr.Head != cur.Head {
+	pushed := pr.Head != "" && pr.Head != cur.Head
+	if pushed {
 		cur.HeadAt = now.UTC()
 	}
 	cur.Head = pr.Head
-	cur.ChecksPending, cur.ChecksAt = cursorChecksRunning(cur, pr, open, now)
+	unread := open && unreadChecks(pr) && !pushed
+	if !unread {
+		cur.Failed, cur.FailedData = false, nil
+	}
+	cur.ChecksPending, cur.ChecksAt = cursorChecksRunning(cur, pr, open, pushed, now)
 	source := sourceOf(subject)
 	ev := func(typ, version, summary string, data []DataItem) {
 		events = append(events, Event{Source: source, Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: now.UTC()})
@@ -143,13 +162,17 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 				data = append(data, DataItem{Text: c.Name, URL: c.URL})
 			}
 			if !pr.ChecksPending {
+				cur.Failed, cur.FailedData = true, data
 				ev(typeChecksFailed, pr.Head, "CI failed on head commit "+shortHead(pr.Head)+".", data)
 			} else if len(data) > 0 {
 				ev(typeChecksFailing, pr.Head, "CI is failing on head commit "+shortHead(pr.Head)+", other checks still run.", data)
 			}
 		}
+		if unread && cur.Failed {
+			ev(typeChecksFailed, pr.Head, "CI failed on head commit "+shortHead(pr.Head)+".", cur.FailedData)
+		}
 		if cr {
-			ev("pr.review.changes_requested", strconv.Itoa(cur.CREpisode), "A reviewer requested changes.", nil)
+			ev(typeChangesRequested, strconv.Itoa(cur.CREpisode), "A reviewer requested changes.", nil)
 		}
 		if threads > 0 {
 			ev("pr.review.threads_unresolved", strconv.Itoa(cur.ThreadRise), fmt.Sprintf("%d review thread(s) are unresolved.", threads), nil)
@@ -185,19 +208,35 @@ const (
 	// the slowest cache (5 minutes) plus the Control Plane's two closing reads. GitHub reports no
 	// checks at all for a commit of a repository without CI, which must not hold for ever.
 	checksUnreportedGrace = 15 * time.Minute
+	// checksSilentMax is how old an answer may be and still say that checks run. A cache that cannot
+	// read keeps giving its last one: it must outlast an hour's rate limit, and not hold for good.
+	checksSilentMax = 90 * time.Minute
+	// crUnreadTTL bounds how long a change request that is not told yet, and that the reads no longer
+	// speak of, holds an idle owner.
+	crUnreadTTL = 30 * time.Minute
 )
 
+// unreadChecks reports a read that got no answer about pr's checks.
+func unreadChecks(pr *branchpr.PR) bool { return pr.Checks == "" && pr.ChecksCount.ReadFailed }
+
 // cursorChecksRunning decides whether a result is still on its way for the open PR. Running
-// checks say so. A head first seen less than checksUnreportedGrace ago with no check reported
+// checks say so, ones that wait for a person (ChecksBlocked) do not: an owner held for those would be
+// held for good. A head first seen less than checksUnreportedGrace ago with no check reported
 // counts too: a push whose checks are not created yet must not read as settled, or the owner is
 // let go before the result and nobody is left to tell. Known limits, kept on purpose: a stale
 // cache still showing the old head as finished cannot be told from a settled PR, and a
-// provider-confirmed running head whose read goes empty is released after the grace.
-func cursorChecksRunning(cur PRCursor, pr *branchpr.PR, open bool, now time.Time) (bool, time.Time) {
+// provider-confirmed running head whose read goes empty is released after the grace. A read that
+// failed is no answer: the checks of the same head are as last seen, running ones under the time they
+// were seen, so checksPendingTTL ends that. pushed says the head is new to cur.
+func cursorChecksRunning(cur PRCursor, pr *branchpr.PR, open, pushed bool, now time.Time) (bool, time.Time) {
 	if !open {
 		return false, time.Time{}
 	}
-	running := pr.ChecksPending ||
+	if unreadChecks(pr) && !pushed {
+		return cur.ChecksPending, cur.ChecksAt
+	}
+	silent := !pr.ObservedAt.IsZero() && now.Sub(pr.ObservedAt) >= checksSilentMax
+	running := (pr.ChecksPending && !pr.ChecksBlocked && !silent) ||
 		(pr.Head != "" && pr.Checks == "" && now.Sub(cur.HeadAt) < checksUnreportedGrace)
 	if !running {
 		return false, time.Time{}

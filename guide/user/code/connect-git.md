@@ -99,6 +99,7 @@ A session working on a repository of a connected server shows the merge request 
 - A merge request or pull request can also be [merged](../sessions/from-issues.md#merge) from that detail. On GitLab this needs a token with `api`; on Gitea / Forgejo the connection's `write:repository` is enough.
 - The **Issue tracker** view lists a connected server's issues and merge or pull requests once you save a query for it ([Connect an issue tracker](../integrations/issue-tracker.md#choose-what-the-list-shows)).
 - For a session that started from a merge request or pull request, created it or works on it, the request's state is kept on the link, so it counts toward the [work-item board](../fleet/overview.md#see-work-items-by-lane)'s lanes and the "all merged" offer. A Gitea / Forgejo pull request linked by hand gets a state only once a session has been on its branch. The notification center tells you when the request of a session's branch becomes ready to merge, and when a request is merged or closed ([Pull request status](../fleet/pr-feedback.md#pull-request-status-without-automatic-feedback)).
+- With [PR feedback](../fleet/pr-feedback.md#enable-automatic-pr-feedback) on, the session is told about failed CI and requested changes.
 
 ### A server with its own certificate
 

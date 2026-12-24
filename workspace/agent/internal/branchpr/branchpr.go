@@ -73,7 +73,8 @@ type PR struct {
 	// merges cleanly. Both are read off the cache on each list, never stored.
 	ChangesRequested bool `json:"changesRequested,omitempty"`
 	Conflict         bool `json:"conflict,omitempty"`
-	// ReviewUnread says the reviews could not be read this time (Gitea / Forgejo), so
+	// ReviewUnread says this read does not tell whether a change request stands (Gitea / Forgejo: the
+	// reviews could not be read; GitLab: another merge status hides it, gitlabTellsReview), so
 	// ChangesRequested is no answer: a watch keeps what it last saw instead of taking the request
 	// as withdrawn and telling it again once it reads. Never on the wire.
 	ReviewUnread bool `json:"-"`
@@ -89,6 +90,10 @@ type PR struct {
 	// rollup says "failure" as soon as one check fails, and a notice sent then would name the
 	// first failure of several. Never on the wire.
 	ChecksPending bool `json:"-"`
+	// ChecksBlocked says no result of the pending checks is on its way: they stand still until a person
+	// acts (a GitLab pipeline at a blocking manual job), or every one that can be read passed and the
+	// others have stayed unread (Gitea). Never on the wire.
+	ChecksBlocked bool `json:"-"`
 	// ChecksDigest fingerprints every check of the head with its state and update time
 	// (Bitbucket; "" on GitHub, whose watch source reads REST itself), so a re-run on the same
 	// commit is a new result for a watch. Never on the wire.

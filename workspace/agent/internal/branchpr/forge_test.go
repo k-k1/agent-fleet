@@ -1051,3 +1051,327 @@ func TestAForgesCloseTimeIsReadInOneSpelling(t *testing.T) {
 		}
 	}
 }
+
+// A head pipeline that ran for an older commit says nothing about the new head; a merged-results
+// pipeline is the head's when the commit it ran on has the head for a parent, which is read once.
+func TestForgeGitLabPipelineOfAnotherHead(t *testing.T) {
+	mr := func(n int, pipeline string) string {
+		id := strconv.Itoa(n)
+		return `{"id":90` + id + `,"iid":` + id + `,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"mergeable","head_pipeline":{"id":61,"status":"failed",` + pipeline + `}}`
+	}
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/pipelines/61/jobs?per_page=100&page=1": `[{"name":"unit","status":"failed"}]`,
+		glBase + "/merge_requests/1":                      mr(1, `"sha":"abc1","ref":"feat"`),
+		glBase + "/merge_requests/2":                      mr(2, `"sha":"abc0","ref":"feat"`),
+		glBase + "/merge_requests/3":                      mr(3, `"sha":"abc0","ref":"refs/merge-requests/3/head"`),
+		glBase + "/merge_requests/4":                      mr(4, `"sha":"fee4","ref":"refs/merge-requests/4/merge"`),
+		glBase + "/merge_requests/5":                      mr(5, `"sha":"fee5","ref":"refs/merge-requests/5/merge"`),
+		glBase + "/merge_requests/6":                      mr(6, `"sha":"fee6","ref":"refs/merge-requests/6/merge"`),
+		glBase + "/merge_requests/7":                      mr(7, `"sha":"fee7","ref":"refs/merge-requests/7/train"`),
+		glBase + "/repository/commits/fee4":               `{"parent_ids":["d00d","abc1"]}`,
+		glBase + "/repository/commits/fee5":               `{"parent_ids":["d00d","abc0"]}`,
+		glBase + "/repository/commits/fee6":               `not json`,
+	}}
+	c := newForgeCache(t, "gitlab", stub)
+	for range 2 {
+		for n, want := range map[int]struct {
+			checks string
+			unread bool
+		}{1: {"failure", false}, 2: {"", false}, 3: {"", false}, 4: {"failure", false}, 5: {"", false}, 6: {"", true}, 7: {"failure", false}} {
+			k := Key{Repo: "grp/sub/proj", Number: n}
+			got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+			if err != nil || got[k] == nil {
+				t.Fatalf("%d: %v %v", n, got[k], err)
+			}
+			if p := got[k]; p.Checks != want.checks || p.ChecksCount.ReadFailed != want.unread || (p.Checks == "") != (len(p.FailingChecks) == 0) {
+				t.Errorf("%d: checks %q unread %v failing %v, want %+v", n, p.Checks, p.ChecksCount.ReadFailed, p.FailingChecks, want)
+			}
+		}
+	}
+	if n := stub.count("/repository/commits/fee4"); n != 1 {
+		t.Errorf("read the merged-results commit %d times, want once", n)
+	}
+}
+
+// GitLab names one reason a merge is blocked: those it checks before the requested changes hide a
+// request, and only the ones past it say there is none.
+func TestForgeGitLabMergeStatusThatHidesAChangeRequest(t *testing.T) {
+	for status, unread := range map[string]bool{
+		"requested_changes": false, "mergeable": false, "not_approved": false, "ci_still_running": false, "conflict": false,
+		"checking": true, "unchecked": true, "preparing": true, "draft_status": true, "status_checks_must_pass": true,
+		"merge_request_blocked": true, "": true, "added_later": true,
+	} {
+		stub := &forgeStub{routes: map[string]string{glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,
+			"state":"opened","sha":"abc1","detailed_merge_status":"` + status + `"}`}}
+		k := Key{Repo: "grp/sub/proj", Number: 5}
+		got, err := newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{k})
+		if err != nil || got[k] == nil {
+			t.Fatalf("%q: %v %v", status, got[k], err)
+		}
+		if p := got[k]; p.ReviewUnread != unread || p.ChangesRequested != (status == "requested_changes") {
+			t.Errorf("%q: unread %v requested %v, want unread %v", status, p.ReviewUnread, p.ChangesRequested, unread)
+		}
+	}
+}
+
+// A failed pipeline is over though it has more jobs than are read; one stopped at a blocking manual
+// job is not, and waits for a person.
+func TestForgeGitLabPipelinesThatStandStill(t *testing.T) {
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":61,"status":"failed"}}`,
+		glBase + "/merge_requests/6": `{"id":906,"iid":6,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc2",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":62,"status":"manual"}}`,
+		glBase + "/pipelines/62/jobs?per_page=100&page=1": `[{"name":"deploy","status":"manual","allow_failure":false}]`,
+	}, header: map[string]http.Header{}}
+	for page := 1; page <= forgeStatusPages; page++ {
+		path := glBase + "/pipelines/61/jobs?per_page=100&page=" + strconv.Itoa(page)
+		stub.routes[path] = `[{"name":"unit` + strconv.Itoa(page) + `","status":"failed"}]`
+		stub.header[path] = http.Header{"X-Next-Page": {strconv.Itoa(page + 1)}}
+	}
+	five, six := Key{Repo: "grp/sub/proj", Number: 5}, Key{Repo: "grp/sub/proj", Number: 6}
+	got, err := newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{five, six})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[five]; p == nil || p.Checks != "failure" || p.ChecksPending || p.ChecksCount.Complete || len(p.FailingChecks) != forgeStatusPages {
+		t.Errorf("failed = %+v, want it finished with an open count", p)
+	}
+	if p := got[six]; p == nil || !p.ChecksPending || !p.ChecksBlocked {
+		t.Errorf("manual = %+v, want it pending and blocked", p)
+	}
+}
+
+// An MR from a fork has its pipeline in the fork's project, unless one was run in the target's. Jobs
+// the account may not see leave a failure told without its names; jobs not read this time hold it.
+func TestForgeGitLabPipelineOfAFork(t *testing.T) {
+	mr := func(n int, status string, project int) string {
+		id := strconv.Itoa(n)
+		return `{"id":90` + id + `,"iid":` + id + `,"project_id":1,"source_project_id":2,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":6` + id + `,"project_id":` + strconv.Itoa(project) + `,"status":"` + status + `","sha":"abc1"}}`
+	}
+	jobs := func(project string, n int) string {
+		return "/sub/api/v4/projects/" + project + "/pipelines/6" + strconv.Itoa(n) + "/jobs?per_page=100&page=1"
+	}
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/1": mr(1, "failed", 2), jobs("2", 1): `[{"name":"fork","status":"failed"}]`,
+		glBase + "/merge_requests/2": mr(2, "failed", 1), jobs("grp%2Fsub%2Fproj", 2): `[{"name":"target","status":"failed"}]`,
+		glBase + "/merge_requests/3": mr(3, "failed", 2), // 404: a private fork
+		glBase + "/merge_requests/4": mr(4, "failed", 2),
+		glBase + "/merge_requests/5": mr(5, "failed", 2), jobs("2", 5): `not json`,
+		glBase + "/merge_requests/6": mr(6, "running", 2),
+	}, codes: map[string]int{jobs("2", 4): http.StatusForbidden}}
+	c := newForgeCache(t, "gitlab", stub)
+	for n, want := range map[int]struct {
+		name    string
+		pending bool
+	}{1: {"fork", false}, 2: {"target", false}, 3: {"", false}, 4: {"", false}, 5: {"", true}, 6: {"", true}} {
+		k := Key{Repo: "grp/sub/proj", Number: n}
+		got, err := c.Fetch(t.Context(), []Key{k})
+		if err != nil || got[k] == nil {
+			t.Fatalf("%d: %v %v", n, got[k], err)
+		}
+		name := ""
+		if fc := got[k].FailingChecks; len(fc) > 0 {
+			name = fc[0].Name
+		}
+		if p := got[k]; name != want.name || p.ChecksPending != want.pending || (p.Checks == "failure") != (n != 6) {
+			t.Errorf("%d: checks %q pending %v failing %q, want %+v", n, p.Checks, p.ChecksPending, name, want)
+		}
+	}
+}
+
+// A merged-results commit answered without its parents is read again, not remembered.
+func TestForgeGitLabMergeCommitWithoutParentsIsReadAgain(t *testing.T) {
+	commit := glBase + "/repository/commits/fee4"
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/4": `{"id":904,"iid":4,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":61,"status":"failed","sha":"fee4","ref":"refs/merge-requests/4/merge"}}`,
+		glBase + "/pipelines/61/jobs?per_page=100&page=1": `[{"name":"unit","status":"failed"}]`,
+	}}
+	c := newForgeCache(t, "gitlab", stub)
+	k := Key{Repo: "grp/sub/proj", Number: 4}
+	for _, step := range []struct{ body, checks string }{{`{}`, ""}, {`null`, ""}, {`{"parent_ids":["d00d","abc1"]}`, "failure"}} {
+		stub.routes[commit] = step.body
+		got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+		if err != nil || got[k] == nil || got[k].Checks != step.checks || got[k].ChecksCount.ReadFailed != (step.checks == "") {
+			t.Fatalf("%s: %+v %v, want checks %q", step.body, got[k], err, step.checks)
+		}
+	}
+}
+
+// A failed pipeline whose jobs stay unreadable while the MR itself answers is final without their
+// names after unreadChecksWait.
+func TestForgeGitLabFailureOutlivesUnreadableJobs(t *testing.T) {
+	old := unreadChecksWait
+	t.Cleanup(func() { unreadChecksWait = old })
+	mr := func(pipeline string) string {
+		return `{"id":904,"iid":4,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":` + pipeline + `,"status":"failed","sha":"abc1"}}`
+	}
+	jobs := func(pipeline string) string { return glBase + "/pipelines/" + pipeline + "/jobs?per_page=100&page=1" }
+	stub := &forgeStub{routes: map[string]string{}, codes: map[string]int{}}
+	c := newForgeCache(t, "gitlab", stub)
+	k := Key{Repo: "grp/sub/proj", Number: 4}
+	for i, step := range []struct {
+		pipeline string
+		wait     time.Duration
+		code     int
+		pending  bool
+		names    int
+	}{
+		{"61", time.Hour, 503, true, 0},
+		{"61", 0, 503, false, 0},         // the wait is over
+		{"61", time.Hour, 200, false, 1}, // read after all
+	} {
+		unreadChecksWait = step.wait
+		stub.routes[glBase+"/merge_requests/4"] = mr(step.pipeline)
+		stub.routes[jobs(step.pipeline)] = `[{"name":"unit","status":"failed"}]`
+		delete(stub.codes, jobs(step.pipeline))
+		if step.code != 200 {
+			stub.codes[jobs(step.pipeline)] = step.code
+		}
+		got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+		if err != nil || got[k] == nil {
+			t.Fatalf("step %d: %v %v", i, got[k], err)
+		}
+		if p := got[k]; p.Checks != "failure" || p.ChecksPending != step.pending || len(p.FailingChecks) != step.names {
+			t.Fatalf("step %d: checks %q pending %v names %v, want failure %v %d", i, p.Checks, p.ChecksPending, p.FailingChecks, step.pending, step.names)
+		}
+	}
+}
+
+// A wait for unread checks is its run's own and starts over once the checks were read or ran. A result
+// that was read whole stands through failed reads that contradict nothing of it.
+func TestForgeChecksUnread(t *testing.T) {
+	whole := folded{rollup: rollup{state: "failure"}, parts: []string{"a", "b"}}
+	for _, c := range []struct {
+		name          string
+		before        func(*forge)
+		run           string
+		seen          []string
+		broke         bool
+		last, awaited bool
+	}{
+		{"still left out", nil, "1", nil, true, false, false},
+		{"another run", nil, "2", nil, true, false, true},
+		{"ran between", func(f *forge) { f.checksMoving("p") }, "1", nil, true, false, true},
+		{"known", func(f *forge) { f.checksKnown("p", "1", whole, true) }, "1", []string{"b"}, true, true, false},
+		{"known of another run", func(f *forge) { f.checksKnown("p", "1", whole, true) }, "2", nil, true, false, true},
+		{"known in part", func(f *forge) { f.checksKnown("p", "1", whole, false) }, "1", []string{"b"}, true, true, false},
+		{"known in part, over the page bound", func(f *forge) { f.checksKnown("p", "1", whole, false) }, "1", []string{"a"}, false, false, false},
+		{"changed since", func(f *forge) { f.checksKnown("p", "1", whole, true) }, "1", []string{"c"}, true, false, true},
+		{"changed since it was known in part", func(f *forge) { f.checksKnown("p", "1", whole, false) }, "1", []string{"c"}, true, false, true},
+		{"over the page bound", func(f *forge) { f.checksKnown("p", "1", whole, true) }, "1", []string{"a"}, false, false, true},
+	} {
+		f := &forge{checks: map[string]checksRead{"p": {run: "1", since: time.Now().Add(-2 * unreadChecksWait)}}}
+		if c.before != nil {
+			c.before(f)
+		}
+		last, awaited := f.checksUnread("p", c.run, c.seen, c.broke)
+		if (last != nil) != c.last || awaited != c.awaited {
+			t.Errorf("%s: last %v awaited %v, want %v %v", c.name, last, awaited, c.last, c.awaited)
+		}
+	}
+}
+
+// A result read whole outlives a jobs or statuses call that fails after it; a GitLab pipeline retried
+// under its ID is read anew.
+func TestForgeKnownFailureOutlivesAFailedRead(t *testing.T) {
+	mr := func(finished string) string {
+		return `{"id":904,"iid":4,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":61,"status":"failed","sha":"abc1","finished_at":"` + finished + `"}}`
+	}
+	jobs := glBase + "/pipelines/61/jobs?per_page=100&page=1"
+	stub := &forgeStub{routes: map[string]string{glBase + "/merge_requests/4": mr("t1"), jobs: `[{"name":"unit","status":"failed"}]`}, codes: map[string]int{}}
+	c := newForgeCache(t, "gitlab", stub)
+	k := Key{Repo: "grp/sub/proj", Number: 4}
+	read := func(pending bool, names int) {
+		t.Helper()
+		got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+		if err != nil || got[k] == nil || got[k].Checks != "failure" || got[k].ChecksPending != pending || len(got[k].FailingChecks) != names {
+			t.Fatalf("%+v %v, want a failure, pending %v with %d names", got[k], err, pending, names)
+		}
+	}
+	read(false, 1)
+	stub.codes[jobs] = 503
+	read(false, 1)
+	stub.routes[glBase+"/merge_requests/4"] = mr("t2")
+	read(true, 0)
+	stub.routes[glBase+"/merge_requests/4"] = mr("t3")
+	stub.codes[jobs] = http.StatusForbidden // the failure is final without its names, and stays so
+	read(false, 0)
+	stub.codes[jobs] = 503
+	read(false, 0)
+}
+
+// Statuses past the pages read, or on a page that stays unreadable, put a Gitea PR's result off for
+// unreadChecksWait only: then the failure seen is told, and passed ones are pending but held by nothing.
+// A result read whole before stands as long as what is read agrees with it.
+func TestForgeGiteaStatusesLeftUnread(t *testing.T) {
+	old := unreadChecksWait
+	t.Cleanup(func() { unreadChecksWait = old })
+	k := Key{Repo: "own/demo", Number: 4}
+	page := func(n int) string {
+		return "/sub/api/v1/repos/own/demo/commits/cccc/status?limit=50&page=" + strconv.Itoa(n)
+	}
+	statuses := func(name, status string) string {
+		return `{"statuses":[{"status":"` + status + `","context":"` + name + `"}]}`
+	}
+	setup := func(first string, pages int) (*forgeStub, func(time.Duration) *PR) {
+		stub := &forgeStub{routes: map[string]string{
+			"/sub/api/v1/repos/own/demo/pulls/4": `{"id":44,"number":4,"state":"open","mergeable":true,"head":{"ref":"f","sha":"cccc"},"base":{"ref":"main","sha":"bbbb"}}`,
+			"/sub/api/v1/settings/api":           `{"max_response_items":50}`,
+		}, header: map[string]http.Header{}, codes: map[string]int{}}
+		for n := 1; n <= pages; n++ {
+			stub.routes[page(n)] = statuses("p"+strconv.Itoa(n), first)
+			first = "success"
+			stub.header[page(n)] = http.Header{"X-Total-Count": {strconv.Itoa(pages)}}
+		}
+		c := newForgeCache(t, "gitea", stub)
+		return stub, func(wait time.Duration) *PR {
+			t.Helper()
+			unreadChecksWait = wait
+			got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+			if err != nil || got[k] == nil {
+				t.Fatalf("%v %v", got[k], err)
+			}
+			return got[k]
+		}
+	}
+	want := func(what string, p *PR, checks string, pending, blocked bool, names int) {
+		t.Helper()
+		if p.Checks != checks || p.ChecksPending != pending || p.ChecksBlocked != blocked || len(p.FailingChecks) != names {
+			t.Errorf("%s: %q pending %v blocked %v names %v, want %q %v %v %d", what, p.Checks, p.ChecksPending, p.ChecksBlocked, p.FailingChecks, checks, pending, blocked, names)
+		}
+	}
+	_, read := setup("failure", forgeStatusPages+1)
+	want("failure over the bound", read(time.Hour), "failure", true, false, 1)
+	want("failure over the bound, waited", read(0), "failure", false, false, 1)
+	_, read = setup("success", forgeStatusPages+1)
+	want("passed over the bound", read(time.Hour), "pending", true, false, 0)
+	want("passed over the bound, waited", read(0), "pending", true, true, 0)
+	stub, read := setup("pending", forgeStatusPages+1)
+	want("running over the bound", read(0), "pending", true, false, 0)
+
+	stub, read = setup("success", forgeStatusPages+1)
+	stub.routes[page(2)] = statuses("p2", "failure")
+	want("failure on the second page", read(0), "failure", false, false, 1)
+	stub.codes[page(2)] = 503
+	want("failure on the second page, unread now", read(time.Hour), "failure", false, false, 1)
+	delete(stub.codes, page(2))
+	want("failure on the second page, read again", read(0), "failure", false, false, 1)
+
+	stub, read = setup("failure", 2)
+	stub.codes[page(2)] = 503
+	want("second page unread", read(time.Hour), "failure", true, false, 1)
+	want("second page unread, waited", read(0), "failure", false, false, 1)
+	delete(stub.codes, page(2))
+	stub.routes[page(2)] = statuses("p2", "failure")
+	want("whole", read(time.Hour), "failure", false, false, 2)
+	stub.codes[page(2)] = 503
+	want("known", read(time.Hour), "failure", false, false, 2)
+	stub.routes[page(1)] = statuses("p1", "success")
+	want("changed since", read(time.Hour), "pending", true, false, 0)
+}

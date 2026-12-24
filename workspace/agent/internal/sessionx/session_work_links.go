@@ -721,7 +721,7 @@ func linkOfAnotherServer(l session.WorkItemLink, provider string, pr *branchpr.P
 	return placed && otherServerLink([]session.WorkItemLink{l}, provider, l.Key, base) == 0
 }
 
-// carryUnreadReview keeps the held answer on a requested change when this read could not read the
+// carryUnreadReview keeps the held answer on a requested change when this read says nothing of the
 // reviews (branchpr.PR.ReviewUnread): "not read" is not "withdrawn". Ready is already false then.
 func carryUnreadReview(f, held *session.PRFacts, pr *branchpr.PR) {
 	if f != nil && held != nil && pr.ReviewUnread {

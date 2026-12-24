@@ -359,8 +359,8 @@ All six were the owner's and are answered (#5051, 2026-11-30), each as recommend
 - **A Gitea / Forgejo pull request linked by hand gets no verdict until a session is on its
   branch.** Gitea numbers issues and pull requests in one series, and the page a hand-made link is
   given is the issue's, so nothing says it is a pull request before that. A GitLab merge request
-  says so in its key (`!N`). The Agent records state and facts on both forges' links (#6495) but
-  sends no notification or PR feedback for them (#6820).
+  says so in its key (`!N`). The Agent records state and facts on both forges' links (#6495) and
+  sends their notifications and PR feedback (#6820).
 - **Two clocks.** The update time is the tracker's and the verdict time the workspace's. A tracker
   running ahead keeps `ready` retired that much longer; one running behind can hide a change made
   just after a read.
