@@ -130,3 +130,18 @@ func TestOversizedPromptRewriteKeepsReadCopy(t *testing.T) {
 		t.Fatalf("recall = %+v, want model B", got)
 	}
 }
+
+// A prompt that another row has since replaced is no reason to drop a later copy of it: the copy
+// takes the index back, and what follows answers it.
+func TestOversizedPromptReplacesRowThatSupersededIt(t *testing.T) {
+	row := func(index int, source, kind, text string) string {
+		return `{"step_index": ` + strconv.Itoa(index) + `, "source": "` + source + `", "type": "` + kind + `", "content": "` + text + `"}` + "\n"
+	}
+	log := row(0, "USER_EXPLICIT", "USER_INPUT", "first") + row(2, "USER_EXPLICIT", "USER_INPUT", "second") +
+		row(2, "MODEL", "PLANNER_RESPONSE", "A") + longRow(2, "USER_EXPLICIT", "USER_INPUT") +
+		row(3, "MODEL", "PLANNER_RESPONSE", "B")
+	turns := parseTranscript(strings.NewReader(log), nil, nil, nil)
+	if len(turns) != 2 || turns[0].Text != "first" || turns[1].Text != "B" || turns[1].Idx != 5 {
+		t.Fatalf("the replaced row is still shown: %d turns", len(turns))
+	}
+}

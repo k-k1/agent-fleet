@@ -166,7 +166,7 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 	// an overwrite in either direction ends the older copy's say in the naming.
 	final := map[int]observed{}
 	seq := 0
-	prompted := map[int]bool{} // step indexes a prompt's text has been read at
+	prompted := map[int]bool{} // step indexes whose surviving row is a prompt with its text read
 	boundaries := make(map[int]bool, len(users))
 	for _, u := range users {
 		boundaries[u] = true
@@ -199,7 +199,6 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 			if sc.Lost("content") && prompted[step.index] {
 				continue
 			}
-			prompted[step.index] = !sc.Lost("content")
 			step.user = true
 			step.from, step.to, _ = modelSwitch(s.Content)
 			text := s.Content
@@ -221,6 +220,7 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 		default:
 			continue // System bookkeeping is model-facing context management.
 		}
+		prompted[step.index] = step.user && !sc.Lost("content")
 		steps = append(steps, step)
 	}
 	// A late line can be written after later turns. Keep only normalized parts in
