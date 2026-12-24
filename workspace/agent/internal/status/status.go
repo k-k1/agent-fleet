@@ -71,6 +71,9 @@ type SessionStatus struct {
 	// (sessionx.idleEndsThisTurn). False for an end a poll took on elapsed time alone, which can be
 	// the previous turn's idle. Read it through LatestTurnEndExact.
 	TurnEndExact bool `json:"turnEndExact,omitempty"`
+	// TurnEndLimit qualifies TurnEndReasonFailed: a usage limit refused the turn (TurnEndSeen.Limit).
+	// It is in the record, beside the reason, so that no reader can get the one without the other.
+	TurnEndLimit bool `json:"turnEndLimit,omitempty"`
 	// Rev names THIS write of the record. Every write gets a fresh random one (persistLocked), so
 	// it is the identity a poll's observation can be pinned to: an observation of the end of
 	// the turn this record describes stops counting the moment anything writes a new record
@@ -446,8 +449,8 @@ func RecordTurnEndFailure(sid, rev, failure string) {
 type TurnEndSeen struct {
 	Failure string // why the turn failed, "" when it did not or nothing says so
 	// Limit: the failure is a usage limit refusing the turn, which waiting clears. The end is a
-	// failed turn like any other, but a queue run is not over with it (TurnEndAtLimit), so the
-	// ledger of its first turn takes no failure from it.
+	// failed turn like any other, but a queue run is not over with it, so the ledger of its first
+	// turn takes no failure from it.
 	Limit bool
 	Exact bool // the end is known to be this turn's (SessionStatus.TurnEndExact)
 }
@@ -486,12 +489,18 @@ func RecordTurnEndSeen(sid, rev string, seen TurnEndSeen) {
 	noteObservedFirstTurnEnd(sid, rev, rec.At, reason)
 }
 
-// TurnEndAtLimit reports whether the turn that ended at (TurnEndRead.At) was refused by a usage
-// limit (TurnEndSeen.Limit), before and after that end was settled. The time names the end: every
-// one is stamped to the nanosecond, and settling keeps the stamp.
+// TurnEndAtLimit is TurnEndRead.Limit for a caller that runs after the end was settled and holds
+// only its time (a notifier): the record may describe a newer turn by then. The time names the
+// end: every one is stamped to the nanosecond, and settling keeps the stamp.
 func TurnEndAtLimit(sid, at string) bool {
+	if at == "" {
+		return false
+	}
+	if end := LatestTurnEndExact(sid); end.At == at {
+		return end.Limit
+	}
 	rec, ok := observedEnds.Read(sid)
-	return ok && at != "" && rec.At == at && rec.Limit
+	return ok && rec.At == at && rec.Limit
 }
 
 // ObservedTurnEnd returns the end a poll observed for the turn the status record is CURRENTLY
@@ -549,7 +558,7 @@ func SettleObservedFailure(sid, rev string) (at, failure string) {
 	if WriteCompletionKey(sid, rec.At) != nil {
 		return "", ""
 	}
-	if _, err := persistChecked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: rec.At, TurnEndReason: rec.Reason, TurnEndExact: rec.Exact}); err != nil {
+	if _, err := persistChecked(sid, SessionStatus{State: "idle", TurnEnd: true, TurnEndAt: rec.At, TurnEndReason: rec.Reason, TurnEndLimit: rec.Limit, TurnEndExact: rec.Exact}); err != nil {
 		return "", ""
 	}
 	return rec.At, rec.Failure
@@ -566,6 +575,7 @@ type TurnEndRead struct {
 	Rev        string // the record's, whether or not an end is known
 	At, Reason string // "" when no end is known
 	Exact      bool   // SessionStatus.TurnEndExact
+	Limit      bool   // SessionStatus.TurnEndLimit
 }
 
 // LatestTurnEndExact is LatestTurnEnd with the revision it was read at and whether the end is
@@ -576,12 +586,12 @@ func LatestTurnEndExact(sid string) TurnEndRead {
 	case !ok:
 		return TurnEndRead{}
 	case st.TurnEnd:
-		return TurnEndRead{Rev: st.Rev, At: st.TurnEndAt, Reason: st.TurnEndReason, Exact: st.TurnEndExact}
+		return TurnEndRead{Rev: st.Rev, At: st.TurnEndAt, Reason: st.TurnEndReason, Exact: st.TurnEndExact, Limit: st.TurnEndLimit}
 	case st.State != "working":
 		return TurnEndRead{Rev: st.Rev}
 	}
 	rec := observedTurnEnd(sid, st.Rev)
-	return TurnEndRead{Rev: st.Rev, At: rec.At, Reason: rec.Reason, Exact: rec.Exact}
+	return TurnEndRead{Rev: st.Rev, At: rec.At, Reason: rec.Reason, Exact: rec.Exact, Limit: rec.Limit}
 }
 
 // RecordTurnMark stores the source position mark for the turn that the working write rev opened.

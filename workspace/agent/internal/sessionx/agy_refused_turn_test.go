@@ -96,76 +96,163 @@ func TestAgyRefusedTurnIsReportedAsFailed(t *testing.T) {
 	}
 }
 
-// A refused queue run whose pane does not show the banner is held for as long as a resume can still
-// come, and is closed as failed (idle with the reason) after that. The chip reads what the list does.
+// refusedRunRead is one poll of a refused queue run: what the list row tells the queue.
+type refusedRunRead struct{ state, resumeAt, reason string }
+
+func readRefusedRun(m session.Meta) refusedRunRead {
+	s := wireSession(m, true)
+	return refusedRunRead{s.State, s.RateLimitResumeAt, s.LastTurnEndReason}
+}
+
+// endRefusedRunGrace lets the count of a refused run that has begun run out.
+func endRefusedRunGrace(t *testing.T) {
+	t.Helper()
+	old := refusedRunGrace
+	refusedRunGrace = 0
+	t.Cleanup(func() { refusedRunGrace = old })
+}
+
+// A refused queue run whose pane does not show the banner is held while its resume is booked. With
+// nothing booked it is held for refusedRunGrace and then told as failed (idle with the reason),
+// which is what the queue closes it on. The chip reads what the list does.
 func TestAgyRefusedQueueRunWaitsWithoutTheBanner(t *testing.T) {
 	now := time.Now()
 	at := now.Format(time.RFC3339)
+	due := now.Add(-time.Minute).Format(time.RFC3339)
 	booked := now.Add(time.Hour).Format(time.RFC3339)
+	held := refusedRunRead{state: agents.StateLimited}
+	failed := refusedRunRead{state: "idle", reason: status.TurnEndReasonFailed}
 	for _, tc := range []struct {
-		name     string
-		episode  *rateLimitState
-		late     bool // past refusedRunGrace
-		newer    bool // the session went on after the refusal
-		want     string
-		resumeAt string
-		failed   bool
+		name        string
+		episode     *rateLimitState
+		first, last refusedRunRead // before and after the grace
 	}{
-		{name: "just refused, no episode yet", want: agents.StateLimited},
-		{name: "resume booked", episode: &rateLimitState{At: at, ResumeAt: booked, ScheduleID: "sch_x"}, late: true, want: agents.StateLimited, resumeAt: booked},
-		{name: "no episode was opened", late: true, want: "idle", failed: true},
-		{name: "resume did not land", episode: &rateLimitState{At: at, ResumeAt: at, Unlanded: at}, late: true, want: "idle", failed: true},
-		{name: "went on after the refusal", newer: true, want: "idle"},
+		{"no episode", nil, held, failed},
+		{"resume booked", &rateLimitState{At: at, ResumeAt: booked, ScheduleID: "sch_x"},
+			refusedRunRead{state: agents.StateLimited, resumeAt: booked}, refusedRunRead{state: agents.StateLimited, resumeAt: booked}},
+		{"auto-resume off", &rateLimitState{At: at}, held, failed},
+		{"booking refused by the CP", &rateLimitState{At: at, ResumeAt: booked, ScheduleTries: maxRateLimitScheduleTries}, held, failed},
+		{"resume did not land", &rateLimitState{At: at, ResumeAt: due, Unlanded: at}, held, failed},
+		{"resume paused past its reset", &rateLimitState{At: at, ResumeAt: due, ScheduleID: "sch_x", Held: "sch_x", HeldPaused: true}, held, failed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m, _, add := refusedAgyRun(t, "agy_refused_nobanner", "d1")
+			m, sid, _ := refusedAgyRun(t, "agy_refused_nobanner", "d1")
 			agyFakePane(t, "")
-			DriveState(m, true, true) // settles the refused turn
 			if tc.episode != nil {
 				if err := RateLimitStates.Write(m.Name, *tc.episode); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if tc.late {
-				old := refusedRunGrace
-				refusedRunGrace = 0
-				defer func() { refusedRunGrace = old }()
+			// The list alone, with the turn's end recorded but not settled.
+			if got := readRefusedRun(m); got != tc.first {
+				t.Errorf("first read %+v, want %+v", got, tc.first)
 			}
-			if tc.newer {
-				add([][2]int{{4, 15}}, 4)
+			if st, _ := status.Read(sid); st.State != "working" {
+				t.Fatalf("the list settled the turn: %+v", st)
 			}
-			s := wireSession(m, true)
-			reason := ""
-			if tc.failed {
-				reason = status.TurnEndReasonFailed
+			if got := DriveState(m, true, true); got != tc.first.state {
+				t.Errorf("DriveState = %q, want %q", got, tc.first.state)
 			}
-			if s.State != tc.want || s.RateLimitResumeAt != tc.resumeAt || s.LastTurnEndReason != reason || s.LastTurnEndAt == "" {
-				t.Errorf("row: state %q, resume %q, end %q, reason %q", s.State, s.RateLimitResumeAt, s.LastTurnEndAt, s.LastTurnEndReason)
+			endRefusedRunGrace(t)
+			if got := readRefusedRun(m); got != tc.last {
+				t.Errorf("after the grace %+v, want %+v", got, tc.last)
 			}
-			if got := DriveState(m, true, true); got != tc.want {
-				t.Errorf("DriveState = %q, want %q", got, tc.want)
+			if got := DriveState(m, true, true); got != tc.last.state {
+				t.Errorf("DriveState after the grace = %q, want %q", got, tc.last.state)
 			}
 		})
 	}
 }
 
-// A refused run whose session is not running is held while the row names its limit, and closed as
-// failed when it names none: the queue takes the reason of a stopped row at its word.
+// One failed read never closes a waiting run, however old its refusal is: every read that shows the
+// limit starts the count again. The control is the same fault lasting past the grace.
+func TestAgyRefusedQueueRunSurvivesOneFailedRead(t *testing.T) {
+	m, _, _ := refusedAgyRun(t, "agy_refused_glitch", "d1")
+	held := refusedRunRead{state: agents.StateLimited}
+	old := refusedRunGrace
+	refusedRunGrace = 40 * time.Millisecond
+	t.Cleanup(func() { refusedRunGrace = old })
+	for i := range 3 {
+		agyFakePane(t, "")
+		if got := readRefusedRun(m); got != held {
+			t.Fatalf("round %d, pane not read: %+v", i, got)
+		}
+		time.Sleep(60 * time.Millisecond)
+		agyFakePane(t, agyQuotaFrame)
+		if got := readRefusedRun(m); got != held {
+			t.Fatalf("round %d, banner shown: %+v", i, got)
+		}
+	}
+	agyFakePane(t, "")
+	readRefusedRun(m)
+	time.Sleep(60 * time.Millisecond)
+	if got := readRefusedRun(m); got.state != "idle" || got.reason != status.TurnEndReasonFailed {
+		t.Fatalf("control: %+v", got)
+	}
+}
+
+// A session that went on after the refusal is no failed run, and waits for no limit: with no new
+// input the refusal is only no longer the newest step, and a resumed turn that finishes is an
+// ordinary end.
+func TestAgyRefusedQueueRunThatWentOn(t *testing.T) {
+	m, sid, add := refusedAgyRun(t, "agy_refused_on", "d1")
+	agyFakePane(t, "")
+	if got := readRefusedRun(m); got.state != agents.StateLimited {
+		t.Fatalf("control: %+v", got)
+	}
+	add([][2]int{{4, 15}}, 4)
+	if got := readRefusedRun(m); got != (refusedRunRead{state: "idle"}) {
+		t.Errorf("a step after the refusal, within the grace: %+v", got)
+	}
+	endRefusedRunGrace(t)
+	if got := readRefusedRun(m); got != (refusedRunRead{state: "idle"}) {
+		t.Errorf("a step after the refusal, past the grace: %+v", got)
+	}
+	markSessionWorkingFrom(m.Name, captureTurnMark(m.Name))
+	add([][2]int{{5, 14}, {6, 15}}, 6)
+	if got := readRefusedRun(m); got != (refusedRunRead{state: "idle"}) {
+		t.Errorf("the resumed turn: %+v", got)
+	}
+	if end := status.LatestTurnEndExact(sid); end.At == "" || end.Reason != "" || end.Limit {
+		t.Errorf("the resumed turn's end: %+v", end)
+	}
+	if ft, ok := status.ReadFirstTurn(sid); !ok || ft.Outcome != "" {
+		t.Errorf("first turn %+v (%v), want no outcome", ft, ok)
+	}
+}
+
+// A refused run whose session is not running is held while the row names its limit, and told as
+// failed only once it has named none for refusedRunGrace: the queue takes the reason of a stopped
+// row at its word, on one read.
 func TestAgyRefusedQueueRunStopped(t *testing.T) {
 	m, _, _ := refusedAgyRun(t, "agy_refused_dead", "d1")
 	agyFakePane(t, agyQuotaFrame)
 	DriveState(m, true, true)
 	now := time.Now()
-	if err := RateLimitStates.Write(m.Name, rateLimitState{
-		At: now.Format(time.RFC3339), ResumeAt: now.Add(time.Hour).Format(time.RFC3339), ScheduleID: "sch_x",
-	}); err != nil {
-		t.Fatal(err)
+	at := now.Format(time.RFC3339)
+	booked := rateLimitState{At: at, ResumeAt: now.Add(time.Hour).Format(time.RFC3339), ScheduleID: "sch_x"}
+	paused := rateLimitState{At: at, ResumeAt: now.Add(-time.Minute).Format(time.RFC3339), ScheduleID: "sch_x", Held: "sch_x", HeldPaused: true}
+	read := func(what, limit, reason string) {
+		t.Helper()
+		if s := wireSession(m, false); s.StoppedLimit != limit || s.LastTurnEndReason != reason || s.LastTurnEndAt == "" {
+			t.Errorf("%s: limit %q, end %q, reason %q", what, s.StoppedLimit, s.LastTurnEndAt, s.LastTurnEndReason)
+		}
 	}
-	if s := wireSession(m, false); s.StoppedLimit != agents.StateLimited || s.LastTurnEndReason != "" || s.LastTurnEndAt == "" {
-		t.Errorf("waiting: limit %q, end %q, reason %q", s.StoppedLimit, s.LastTurnEndAt, s.LastTurnEndReason)
+	write := func(st rateLimitState) {
+		t.Helper()
+		if err := RateLimitStates.Write(m.Name, st); err != nil {
+			t.Fatal(err)
+		}
 	}
+	write(booked)
+	read("booked", agents.StateLimited, "")
 	RateLimitStates.Remove(m.Name)
-	if s := wireSession(m, false); s.StoppedLimit != "" || s.LastTurnEndReason != status.TurnEndReasonFailed {
-		t.Errorf("nothing to wait for: limit %q, reason %q", s.StoppedLimit, s.LastTurnEndReason)
-	}
+	read("no episode read once", agents.StateLimited, "")
+	write(booked)
+	endRefusedRunGrace(t)
+	read("booked, past the grace", agents.StateLimited, "")
+	write(paused)
+	read("paused past its reset", "", status.TurnEndReasonFailed)
+	RateLimitStates.Remove(m.Name)
+	read("no episode", "", status.TurnEndReasonFailed)
 }

@@ -120,7 +120,9 @@ func turnFailure(m session.Meta, mark string) (failure string, limit bool) {
 	if failure, ok := hookExecutorFailure(m, row.conv); ok && failure.index == row.idx && failure.index >= first {
 		return failure.text, false
 	}
-	if _, refused := refusalStep(row); refused {
+	// The row and the input are two reads: an input that landed in between has the row before it, and
+	// that is the previous turn's refusal.
+	if _, refused := refusalStep(row); refused && row.idx > first {
 		return refusalText(row.payload), true
 	}
 	return "", false

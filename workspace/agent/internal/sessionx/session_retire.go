@@ -615,6 +615,7 @@ func cancelBookedResume(name string) (cancelled bool, unended []string) {
 	}
 	if len(unended) == 0 {
 		RateLimitStates.Remove(name)
+		forgetRefusedRun(name)
 	}
 	return cancelled, unended
 }

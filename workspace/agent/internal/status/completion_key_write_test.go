@@ -61,12 +61,15 @@ func TestTurnEndAtLimit(t *testing.T) {
 		rev := PersistInput(sid)
 		RecordTurnEndSeen(sid, rev, TurnEndSeen{Failure: "refused", Limit: limit, Exact: true})
 		end := LatestTurnEndExact(sid)
-		if end.Reason != TurnEndReasonFailed || TurnEndAtLimit(sid, end.At) != limit {
+		if end.Reason != TurnEndReasonFailed || end.Limit != limit || TurnEndAtLimit(sid, end.At) != limit {
 			t.Fatalf("limit %v: end %+v, at limit %v", limit, end, TurnEndAtLimit(sid, end.At))
 		}
 		at, _ := SettleObservedFailure(sid, rev)
 		if at != end.At || TurnEndAtLimit(sid, at) != limit {
 			t.Fatalf("limit %v: settled at %q (seen %q), at limit %v", limit, at, end.At, TurnEndAtLimit(sid, at))
+		}
+		if got := LatestTurnEndExact(sid); got.Limit != limit || got.Reason != TurnEndReasonFailed {
+			t.Fatalf("limit %v: settled end %+v", limit, got)
 		}
 		want := TurnEndReasonFailed
 		if limit {
@@ -76,6 +79,9 @@ func TestTurnEndAtLimit(t *testing.T) {
 			t.Fatalf("limit %v: first turn %+v (%v), want outcome %q", limit, ft, ok, want)
 		}
 		rev = PersistInput(sid)
+		if TurnEndAtLimit(sid, at) != limit {
+			t.Fatalf("limit %v: lost by the next input", limit)
+		}
 		RecordTurnEndSeen(sid, rev, TurnEndSeen{Exact: true})
 		if TurnEndAtLimit(sid, at) || TurnEndAtLimit(sid, LatestTurnEndExact(sid).At) || TurnEndAtLimit(sid, "") {
 			t.Fatal("the next turn's end still reads as the refusal")

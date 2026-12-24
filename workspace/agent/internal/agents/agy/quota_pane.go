@@ -251,7 +251,7 @@ func refusalStep(r lastStepRow) (text string, ok bool) {
 }
 
 // stepResetRe is the countdown in a refusal step's message, where nothing wraps it.
-var stepResetRe = regexp.MustCompile(`(?i)resets\s+in\s+((?:\d+[dhms])+)`)
+var stepResetRe = regexp.MustCompile(`(?i)resets\s+in\s+(\d+[dhms](?:\s*\d+[dhms])*)`)
 
 // refusalText is the refusal told to the user. It is put together from the phrase and the countdown
 // rather than cut out of the payload, which can carry anything else the server sent.

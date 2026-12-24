@@ -208,6 +208,7 @@ func TestTurnFailureReadsTheQuotaRefusalStep(t *testing.T) {
 		{"refused", [][3]any{step(stepTypeUser, "go"), step(stepTypeError, refusal)}, 1, told},
 		{"refused after some work", [][3]any{step(stepTypeUser, "go"), step(21, "ran"), step(stepTypeError, refusal)}, 1, told},
 		{"no countdown", [][3]any{step(stepTypeUser, "go"), step(stepTypeError, "Individual quota reached.")}, 1, "Individual quota reached."},
+		{"spaces in the countdown", [][3]any{step(stepTypeUser, "go"), step(stepTypeError, "Individual quota reached. Resets in 1h 30m.")}, 1, "Individual quota reached. Resets in 1h 30m."},
 		{"first prompt", [][3]any{step(stepTypeError, refusal)}, -1, told},
 		{"another error", [][3]any{step(stepTypeUser, "go"), step(stepTypeError, "invalid tool call")}, 1, ""},
 		{"a reply that quotes it", [][3]any{step(stepTypeUser, "go"), step(15, refusal)}, 1, ""},
