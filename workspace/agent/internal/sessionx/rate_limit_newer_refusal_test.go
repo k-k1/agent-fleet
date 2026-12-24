@@ -210,6 +210,8 @@ type limitCP struct {
 	// answer, when set and ok, is given instead of the row's state.
 	answer  func(id string) (o bookingOutcome, ok bool)
 	dropErr error
+	// old: from before the conditional delete, so the Agent asks for the state first.
+	old bool
 }
 
 func useLimitCP(t *testing.T, f *newerRefusalFixture) *limitCP {
@@ -241,6 +243,15 @@ func useLimitCP(t *testing.T, f *newerRefusalFixture) *limitCP {
 		}
 		delete(cp.rows, id)
 		return nil
+	}
+	dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+		if cp.old {
+			return false, errNoConditionalDelete
+		}
+		if cp.paused[id] && cp.dropErr == nil {
+			return true, nil
+		}
+		return false, dropRateLimitSchedule(id)
 	}
 	readRateLimitOutcome = func(id string, _ time.Duration) bookingOutcome {
 		if cp.onOutcome != nil {
@@ -367,27 +378,33 @@ func TestRateLimitNewerRefusalFindsItsUnrecordedBooking(t *testing.T) {
 // A person pauses the older row after the move was decided, or while its cancellation is being
 // retried: it stays.
 func TestRateLimitReplacedRowPausedMeanwhileIsKept(t *testing.T) {
-	f := newNewerRefusalFixture(t)
-	cp := useLimitCP(t, f)
-	cp.after = func() error { cp.paused["sch_1"] = true; return nil }
-	f.refuseAgain(t, "90h")
-	f.sweep(t, time.Now())
-	if st := stateOf(t, f.m.Name); !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) || st.ScheduleID != "sch_2" || st.MovedFrom != "" {
-		t.Errorf("paused during the booking: rows %v episode %+v", cp.ids(), st)
-	}
+	for _, old := range []bool{false, true} {
+		t.Run("older CP="+strconv.FormatBool(old), func(t *testing.T) {
+			f := newNewerRefusalFixture(t)
+			cp := useLimitCP(t, f)
+			cp.old = old
+			cp.after = func() error { cp.paused["sch_1"] = true; return nil }
+			f.refuseAgain(t, "90h")
+			f.sweep(t, time.Now())
+			if st := stateOf(t, f.m.Name); !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) || st.ScheduleID != "sch_2" || st.MovedFrom != "" {
+				t.Errorf("paused during the booking: rows %v episode %+v", cp.ids(), st)
+			}
 
-	f = newNewerRefusalFixture(t)
-	cp = useLimitCP(t, f)
-	cp.dropErr = errors.New("unreachable")
-	f.refuseAgain(t, "90h")
-	f.sweep(t, time.Now())
-	if _, ok := pendingRateLimitCleanups()["sch_1"]; !ok {
-		t.Fatal("control: the failed cancellation is not kept for a retry")
-	}
-	cp.dropErr, cp.paused["sch_1"] = nil, true
-	retryRateLimitScheduleCleanups()
-	if _, ok := pendingRateLimitCleanups()["sch_1"]; ok || !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) {
-		t.Errorf("paused before the retry: rows %v, still pending %v", cp.ids(), ok)
+			f = newNewerRefusalFixture(t)
+			cp = useLimitCP(t, f)
+			cp.old = old
+			cp.dropErr = errors.New("unreachable")
+			f.refuseAgain(t, "90h")
+			f.sweep(t, time.Now())
+			if _, ok := pendingRateLimitCleanups()["sch_1"]; !ok {
+				t.Fatal("control: the failed cancellation is not kept for a retry")
+			}
+			cp.dropErr, cp.paused["sch_1"] = nil, true
+			retryRateLimitScheduleCleanups()
+			if _, ok := pendingRateLimitCleanups()["sch_1"]; ok || !slices.Equal(cp.ids(), []string{"sch_1", "sch_2"}) {
+				t.Errorf("paused before the retry: rows %v, still pending %v", cp.ids(), ok)
+			}
+		})
 	}
 }
 
@@ -573,11 +590,13 @@ func TestRateLimitNewerRefusalOvertakenByATurn(t *testing.T) {
 	}
 }
 
-// Only an answer that says the row is not paused deletes it: an error page in between keeps it.
+// Against a CP from before the conditional delete, only an answer that says the replaced row is not
+// paused deletes it: an error page in between keeps it.
 func TestRateLimitReplacedRowIsNotDeletedOnAnUnclearAnswer(t *testing.T) {
 	for _, unclear := range []bookingOutcome{outcomeUnknown, outcomeUnread} {
 		f := newNewerRefusalFixture(t)
 		cp := useLimitCP(t, f)
+		cp.old = true
 		cp.after = func() error {
 			cp.paused["sch_1"] = true
 			cp.answer = func(string) (bookingOutcome, bool) { return unclear, true }

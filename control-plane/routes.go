@@ -763,6 +763,7 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /internal/schedules/limit-resume", s.withScheduleToken(s.createLimitResume))
 	mux.HandleFunc("PATCH /internal/schedules/{id}", s.withScheduleToken(s.update))
 	mux.HandleFunc("DELETE /internal/schedules/{id}", s.withScheduleToken(s.delete))
+	mux.HandleFunc("DELETE /internal/schedules/{id}/unless-paused", s.withScheduleToken(s.deleteUnlessPaused))
 	mux.HandleFunc("POST /internal/schedules/{id}/pause", s.withScheduleToken(s.pause))
 	mux.HandleFunc("POST /internal/schedules/{id}/resume", s.withScheduleToken(s.resume))
 	mux.HandleFunc("POST /internal/schedules/{id}/run-now", s.withScheduleToken(s.runNow))

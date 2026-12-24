@@ -286,9 +286,9 @@ Agent accepted the prompt, which for a Managed session may mean it queued it beh
 row, a missing one and a wake-only row answer 404 `not_found` in JSON. Any other answer, such as the bare 404 or the
 Console page of a CP without the route, is to be read as "unknown".
 
-**Note (2026-12-24, #6936):** `DELETE /internal/schedules/{id}` takes `?unless_paused=1`. A row the outcome read would
-call `paused` is then kept, and the answer is 409 `schedule_paused`. The Agent gives up its usage-limit bookings this
-way, so one a person paused after the Agent read its outcome stays. The check and the delete are one statement. A CP
-from before this ignores the parameter and deletes the row. So where the Agent gives up a booking before its time
-because the session moved on or the booking was replaced, it still reads the outcome first. A retry of a cancellation
-already decided, and the switch to Claude's own continuation, rely on the condition alone.
+**Note (2026-12-24, #6936):** the token face has one more delete, `DELETE /internal/schedules/{id}/unless-paused`. A row
+the outcome read would call `paused` is kept, and the answer is 409 `schedule_paused`; the check and the delete are one
+statement. The Agent gives up its usage-limit bookings this way, so one a person paused stays. It is a route of its own
+because a CP from before it would ignore a parameter and delete the row: such a CP answers a bare 404 or 405 or its Console
+page, and nothing is deleted. The Agent then reads the outcome first and sends the plain delete. When that CP cannot say
+either, a booking the Agent gave up is deleted, and one a newer limit replaced is kept and asked about again.

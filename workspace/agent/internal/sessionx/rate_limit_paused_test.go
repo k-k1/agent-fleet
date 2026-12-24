@@ -25,8 +25,7 @@ func TestRateLimitEarlyLiftLeavesAPausedBooking(t *testing.T) {
 	}{
 		{"paused by a person", outcomePaused},
 		{"the CP cannot be read", outcomeUnread},
-		{"the CP answers with an error page", outcomeUnknown},
-		{"an older CP cannot say", outcomeUnsupported},
+		{"an older CP, or an error page", outcomeUnknown},
 	} {
 		for _, atLimit := range []bool{false, true} {
 			f := newEarlyFixture(t)
@@ -57,24 +56,28 @@ func TestRateLimitEarlyLiftLeavesAPausedBooking(t *testing.T) {
 	}
 }
 
-func TestRateLimitMovedOnAsksBeforeItDeletes(t *testing.T) {
+// The session finished other work. The delete itself says whether a person holds the row, so an outcome
+// read that fails, or that the sweep has no time left for, does not keep a row that is about to fire.
+func TestRateLimitMovedOnLeavesOnlyAPausedRow(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		oldCP   bool
 		outcome bookingOutcome
 		deleted []string
 	}{
-		{"pending", outcomePending, []string{"sch_old"}},
-		{"paused by a person", outcomePaused, nil},
-		{"gone", outcomeGone, []string{"sch_old"}},
-		{"fired by hand", outcomeFired, []string{"sch_old"}},
-		{"an older CP", outcomeUnsupported, []string{"sch_old"}},
-		{"the CP cannot be read", outcomeUnread, nil},
-		{"the CP answers with an error page", outcomeUnknown, nil},
+		{"pending", false, outcomePending, []string{"sch_old"}},
+		{"paused by a person", false, outcomePaused, nil},
+		{"the outcome cannot be read", false, outcomeUnread, []string{"sch_old"}},
+		{"the outcome answers with an error page", false, outcomeUnknown, []string{"sch_old"}},
+		{"older CP: pending", true, outcomePending, []string{"sch_old"}},
+		{"older CP: paused by a person", true, outcomePaused, nil},
+		{"older CP: no outcome route", true, outcomeUnknown, []string{"sch_old"}},
+		{"older CP: the outcome cannot be read", true, outcomeUnread, []string{"sch_old"}},
 	} {
 		for _, alive := range []bool{true, false} {
 			f := newEarlyFixture(t)
-			f.ran, f.outcome = true, tc.outcome
-			rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, alive)
+			f.ran, f.lifted, f.oldCP, f.outcome = true, true, tc.oldCP, tc.outcome
+			(&rateLimitSweep{}).rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, alive)
 			if _, has := RateLimitStates.Read(f.m.Name); has || !slices.Equal(f.deleted, tc.deleted) || f.scheduled != 0 {
 				t.Errorf("%s (alive %v): episode kept %v, deleted %v, booked %d; want it dropped, deleted %v",
 					tc.name, alive, has, f.deleted, f.scheduled, tc.deleted)
@@ -83,69 +86,15 @@ func TestRateLimitMovedOnAsksBeforeItDeletes(t *testing.T) {
 	}
 }
 
-// The work is finished, and the CP does not say what state the row is in, or the sweep's reads are
-// used up: the row may come due before the next sweep, so its resume is refused at once and the
-// question is asked again. An early lift seen in the same sweep must not book anything.
-func TestRateLimitMovedOnWithAnUnreadableRow(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		first   bookingOutcome
-		budget  time.Duration
-		then    bookingOutcome
-		deleted []string
-	}{
-		{"unread, then pending", outcomeUnread, rateLimitOutcomeBudget, outcomePending, []string{"sch_old"}},
-		{"unread, then paused", outcomeUnread, rateLimitOutcomeBudget, outcomePaused, nil},
-		{"an error page, then pending", outcomeUnknown, rateLimitOutcomeBudget, outcomePending, []string{"sch_old"}},
-		{"the budget is used up", outcomeUnread, 0, outcomePending, []string{"sch_old"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newEarlyFixture(t)
-			f.ran, f.lifted = true, true
-			reads := 0
-			readRateLimitOutcome = func(string, time.Duration) bookingOutcome {
-				reads++
-				if tc.budget > 0 && reads <= 2 {
-					return tc.first
-				}
-				return tc.then
-			}
-			(&rateLimitSweep{outcomeTimeLeft: tc.budget}).rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
-			if f.scheduled != 0 {
-				t.Errorf("a resume was booked for finished work")
-			}
-			if tc.budget > 0 {
-				if len(f.deleted) != 0 {
-					t.Errorf("deleted %v on no answer", f.deleted)
-				}
-				if !refuseCancelledResume(f.m.Name, TurnSourceSchedule, rateLimitResumePromptFor("en"), "sch_old") {
-					t.Error("the resume is let through while the cancellation is pending")
-				}
-			}
-			retryRateLimitScheduleCleanups()
-			if left := pendingRateLimitCleanups(); len(left) != 0 || !slices.Equal(f.deleted, tc.deleted) {
-				t.Errorf("deleted %v (want %v), still pending %v", f.deleted, tc.deleted, left)
-			}
-		})
-	}
-}
-
 // When the decision can be neither recorded nor sent, the episode stays for the next sweep, and an
-// early lift still books nothing.
+// early lift seen in the same sweep books nothing for the finished work.
 func TestRateLimitMovedOnThatCannotBeSettledBooksNothing(t *testing.T) {
 	f := newEarlyFixture(t)
-	f.ran, f.lifted = true, true
-	reads := 0
-	readRateLimitOutcome = func(string, time.Duration) bookingOutcome {
-		if reads++; reads <= 2 {
-			return outcomeUnread
-		}
-		return outcomePending
-	}
+	f.ran, f.lifted, f.dropErr = true, true, errors.New("unreachable")
 	brokenLedger(t)
 	rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
-	if st := stateOf(t, f.m.Name); st.ScheduleID != "sch_old" || f.scheduled != 0 || len(f.deleted) != 0 {
-		t.Errorf("episode %+v booked=%d deleted=%v, want it untouched", st, f.scheduled, f.deleted)
+	if st := stateOf(t, f.m.Name); st.ScheduleID != "sch_old" || f.scheduled != 0 {
+		t.Errorf("episode %+v booked=%d, want it untouched", st, f.scheduled)
 	}
 }
 
@@ -295,42 +244,139 @@ func TestRateLimitArchiveDeletesARowLeftPaused(t *testing.T) {
 	}
 }
 
-// The same, with the session still there: the person resumes the row, and the sweep's next decision
-// about it is a new cancellation.
-func TestRateLimitRowLeftPausedCanBeCancelledLater(t *testing.T) {
-	f := newEarlyFixture(t)
-	f.pausedAtDelete = true
-	if err := cancelUnlessPaused(f.m.Name, "sch_old"); err != nil || len(f.deleted) != 0 {
-		t.Fatalf("control: err %v, deleted %v", err, f.deleted)
-	}
-	f.pausedAtDelete, f.ran = false, true
-	rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
-	if !slices.Equal(f.deleted, []string{"sch_old"}) {
-		t.Errorf("deleted %v, want the resumed row of the finished work cancelled", f.deleted)
+// The CP kept the paused row, and one write around that failed. The person resumes the row before the
+// next sweep: it is delivered, and the sweep does not delete it.
+func TestRateLimitRowLeftPausedIsThePersonsAfterOneFailedWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// giveUp runs the sweep that meets the paused row, with one write failing.
+		giveUp func(t *testing.T, f *earlyFixture)
+	}{
+		{"every write succeeds", func(t *testing.T, f *earlyFixture) {
+			rateLimitTickSession(f.m, f.now)
+		}},
+		{"the first ledger write", func(t *testing.T, f *earlyFixture) {
+			repair := brokenLedger(t)
+			rateLimitTickSession(f.m, f.now)
+			repair()
+		}},
+		{"the ledger write after the answer", func(t *testing.T, f *earlyFixture) {
+			refuse := dropUnpausedRateLimitSchedule
+			var recorded map[string]rateLimitScheduleCleanup
+			dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+				recorded, _ = rateLimitCleanups.Read(rateLimitCleanupKey)
+				return refuse(id)
+			}
+			rateLimitTickSession(f.m, f.now)
+			dropUnpausedRateLimitSchedule = refuse
+			if _, ok := recorded["sch_old"]; !ok {
+				t.Fatal("control: the cancellation was not on record when the CP was asked")
+			}
+			if err := rateLimitCleanups.Write(rateLimitCleanupKey, recorded); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the removal of the episode", func(t *testing.T, f *earlyFixture) {
+			st := stateOf(t, f.m.Name)
+			rateLimitTickSession(f.m, f.now)
+			if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEarlyFixture(t)
+			f.ran, f.pausedAtDelete = true, true
+			tc.giveUp(t, f)
+			f.pausedAtDelete = false // resumed
+			if refuseCancelledResume(f.m.Name, TurnSourceSchedule, rateLimitResumePromptFor("en"), "sch_old") {
+				t.Error("the resumed row's delivery is refused")
+			}
+			for range 2 {
+				retryRateLimitScheduleCleanups()
+				rateLimitTickSession(f.m, f.now.Add(time.Minute))
+			}
+			_, has := RateLimitStates.Read(f.m.Name)
+			if left := pendingRateLimitCleanups(); has || len(f.deleted) != 0 || len(left) != 0 {
+				t.Errorf("episode kept %v, deleted %v, still pending %v; want the row left alone", has, f.deleted, left)
+			}
+		})
 	}
 }
 
-// The ledger could not be written after the CP kept the row, and the person resumed it before the
-// next sweep: the cancellation still on disk must not delete it. A new decision about it may.
-func TestRateLimitRowLeftPausedStaysWhenTheLedgerWriteFails(t *testing.T) {
+// An episode that takes such a row up again (the CP answers a new booking with it) can cancel it.
+func TestRateLimitRowLeftPausedCanBeBookedAgain(t *testing.T) {
 	f := newEarlyFixture(t)
-	if err := recordCancelUnlessPaused(f.m.Name, "sch_x"); err != nil {
-		t.Fatal(err)
-	}
-	onDisk, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
 	f.pausedAtDelete = true
-	finishRateLimitCancel("sch_x")
-	// What a failed write leaves: the cancellation as it was before the CP answered.
-	if err := rateLimitCleanups.Write(rateLimitCleanupKey, onDisk); err != nil {
-		t.Fatal(err)
+	if err := cancelUnlessPaused(f.m.Name, "sch_x"); err != nil || len(f.deleted) != 0 {
+		t.Fatalf("control: err %v, deleted %v", err, f.deleted)
 	}
-	f.pausedAtDelete = false // resumed
-	retryRateLimitScheduleCleanups()
-	if left := pendingRateLimitCleanups(); len(f.deleted) != 0 || len(left) != 0 {
-		t.Fatalf("deleted %v, still pending %v; want the resumed row left alone", f.deleted, left)
+	f.pausedAtDelete = false
+	putRateLimitSchedule = func(session.Meta, time.Time) (string, error) { return "sch_x", nil }
+	if id, err := bookRateLimitSchedule(f.m, f.now); id != "sch_x" || err != nil {
+		t.Fatalf("booked %q, %v", id, err)
 	}
 	if err := cancelUnlessPaused(f.m.Name, "sch_x"); err != nil || !slices.Equal(f.deleted, []string{"sch_x"}) {
-		t.Errorf("a later cancellation: err %v, deleted %v", err, f.deleted)
+		t.Errorf("err %v, deleted %v; want it cancelled", err, f.deleted)
+	}
+}
+
+// Ending a session's bookings covers a cancellation only the ledger still names, also when the
+// session is back before the next sweep: the decision was made when it was archived or switched.
+func TestRateLimitPendingCancelLosesItsConditionWhenTheSessionGoes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(t *testing.T, m session.Meta)
+	}{
+		{"archived and restored", func(t *testing.T, m session.Meta) {
+			if err := ArchiveSession(m); err != nil {
+				t.Fatal(err)
+			}
+			if cur, ok := RestoreSession(m.Name); !ok || cur.Archived {
+				t.Fatal("control: not restored")
+			}
+		}},
+		{"bulk archive", func(t *testing.T, m session.Meta) { cancelShelvedBookings(t.Context(), m.Name) }},
+		{"bulk archive while the sweep holds the ledger", func(t *testing.T, m session.Meta) {
+			prev := inBackground
+			t.Cleanup(func() { inBackground = prev })
+			var later []func()
+			inBackground = func(f func()) { later = append(later, f) }
+			rateLimitCleanupMu.Lock()
+			cancelShelvedBookings(t.Context(), m.Name)
+			rateLimitCleanupMu.Unlock()
+			for _, f := range later {
+				f()
+			}
+		}},
+		{"retired", func(t *testing.T, m session.Meta) {
+			if cancelled, left := cancelBookedResume(m.Name); cancelled || len(left) != 1 {
+				t.Errorf("reported cancelled %v, left %v; want the unconfirmed cancel named", cancelled, left)
+			}
+		}},
+		{"route switch", func(t *testing.T, m session.Meta) {
+			if err := (&routeSwitchRun{name: m.Name}).cancelBooking(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEarlyFixture(t)
+			prev := inBackground
+			t.Cleanup(func() { inBackground = prev })
+			inBackground = func(f func()) { f() }
+			f.ran, f.dropErr = true, errors.New("unreachable")
+			rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
+			if c, ok := pendingRateLimitCleanups()["sch_old"]; !ok || !c.leavesPaused() {
+				t.Fatalf("control: pending %v %+v", ok, c)
+			}
+			tc.end(t, f.m)
+			f.dropErr, f.deleted, f.pausedAtDelete = nil, nil, true
+			retryRateLimitScheduleCleanups()
+			if left := pendingRateLimitCleanups(); len(left) != 0 || !slices.Equal(f.deleted, []string{"sch_old"}) {
+				t.Errorf("deleted %v, still pending %v; want the paused row gone", f.deleted, left)
+			}
+		})
 	}
 }
 
@@ -363,31 +409,41 @@ func TestRateLimitMoveRollbackKeepsANewRowPausedSince(t *testing.T) {
 	}
 }
 
-// An early lift an older Agent recorded and did not finish, against a CP with no outcome route: it
-// can never say whether the row is paused, and the row must not stay to wake the session.
-func TestRateLimitInterruptedMoveAgainstACPWithoutTheOutcomeRoute(t *testing.T) {
+// A replacement that did not finish cancelling the old row, against a CP from before the conditional
+// delete that cannot say whether the row is paused. After an early lift the row goes, as it would wake
+// the session a second time. After a newer refusal it is kept and asked about again.
+func TestRateLimitInterruptedMoveAgainstAnOlderCP(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		code    int
-		deleted []string
+		name, source string
+		code         int
+		body         string
+		deleted      []string
+		pending      bool
 	}{
-		{"no route", 404, []string{"sch_old"}},
-		{"an error page", 502, nil},
+		{"early lift, no outcome route", rateLimitSourceResetEarly, 404, "404 page not found\n", []string{"sch_old"}, false},
+		{"early lift, an error page", rateLimitSourceResetEarly, 502, "page", []string{"sch_old"}, false},
+		{"early lift, paused", rateLimitSourceResetEarly, 200, `{"schedule_id":"sch_old","outcome":"paused"}`, nil, false},
+		{"newer refusal, no outcome route", "banner", 404, "404 page not found\n", nil, true},
+		{"newer refusal, an error page", "banner", 502, "page", nil, true},
+		{"newer refusal, pending", "banner", 200, `{"schedule_id":"sch_old","outcome":"pending"}`, []string{"sch_old"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newEarlyFixture(t)
 			prev := outcomeGet
 			t.Cleanup(func() { outcomeGet = prev })
 			readRateLimitOutcome = fetchRateLimitOutcome
-			outcomeGet = func(string, time.Duration) (int, string, error) { return tc.code, "page", nil }
+			outcomeGet = func(string, time.Duration) (int, string, error) { return tc.code, tc.body, nil }
+			f.oldCP = true
 			st := stateOf(t, f.m.Name)
-			st.MovedFrom, st.ScheduleID, st.Source = "sch_old", "sch_new9", rateLimitSourceResetEarly
+			st.MovedFrom, st.ScheduleID, st.Source = "sch_old", "sch_new9", tc.source
 			if err := RateLimitStates.Write(f.m.Name, st); err != nil {
 				t.Fatal(err)
 			}
 			rateLimitTickSession(f.m, f.now)
-			if got := stateOf(t, f.m.Name); got.MovedFrom != "" || got.ScheduleID != "sch_new9" || !slices.Equal(f.deleted, tc.deleted) {
-				t.Errorf("episode %+v deleted %v, want deleted %v", got, f.deleted, tc.deleted)
+			retryRateLimitScheduleCleanups()
+			_, pending := pendingRateLimitCleanups()["sch_old"]
+			if got := stateOf(t, f.m.Name); got.MovedFrom != "" || got.ScheduleID != "sch_new9" || !slices.Equal(f.deleted, tc.deleted) || pending != tc.pending {
+				t.Errorf("episode %+v deleted %v pending %v, want deleted %v pending %v", got, f.deleted, pending, tc.deleted, tc.pending)
 			}
 		})
 	}
@@ -397,17 +453,23 @@ func TestDeleteRateLimitScheduleUnlessPaused(t *testing.T) {
 	cpErr := func(status int, body string) error { return &mcpx.CPScheduleError{Status: status, Body: body} }
 	for _, tc := range []struct {
 		name   string
+		body   string
 		err    error
 		paused bool
 		failed bool
+		noDel  bool
 	}{
-		{"deleted", nil, false, false},
-		{"paused", cpErr(409, `{"error":{"code":"schedule_paused","message":"x"}}`), true, false},
-		{"already gone", cpErr(404, `{"error":{"code":"not_found"}}`), false, false},
-		{"another conflict", cpErr(409, `{"error":{"code":"schedule_changed"}}`), false, true},
-		{"a conflict that is not JSON", cpErr(409, "conflict"), false, true},
-		{"server error", cpErr(500, `{"error":{"code":"schedule_paused"}}`), false, true},
-		{"no answer", errors.New("connection refused"), false, true},
+		{"deleted", `{"deleted":true,"id":"sch_1"}`, nil, false, false, false},
+		{"the Console page of an older CP", "<!DOCTYPE html>", nil, false, true, true},
+		{"another JSON answer", `{}`, nil, false, true, false},
+		{"no route", "", cpErr(404, "404 page not found\n"), false, true, true},
+		{"no method", "", cpErr(405, "Method Not Allowed\n"), false, true, true},
+		{"paused", "", cpErr(409, `{"error":{"code":"schedule_paused","message":"x"}}`), true, false, false},
+		{"already gone", "", cpErr(404, `{"error":{"code":"not_found"}}`), false, false, false},
+		{"another conflict", "", cpErr(409, `{"error":{"code":"schedule_changed"}}`), false, true, false},
+		{"a conflict that is not JSON", "", cpErr(409, "conflict"), false, true, false},
+		{"server error", "", cpErr(500, `{"error":{"code":"schedule_paused"}}`), false, true, false},
+		{"no answer", "", errors.New("connection refused"), false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prev := scheduleDo
@@ -415,13 +477,13 @@ func TestDeleteRateLimitScheduleUnlessPaused(t *testing.T) {
 			var call string
 			scheduleDo = func(method, path string, body []byte) (string, error) {
 				call = method + " " + path
-				return "", tc.err
+				return tc.body, tc.err
 			}
 			paused, err := deleteRateLimitScheduleUnlessPaused("sch_1")
-			if paused != tc.paused || (err != nil) != tc.failed {
-				t.Errorf("paused=%v err=%v, want paused=%v failed=%v", paused, err, tc.paused, tc.failed)
+			if paused != tc.paused || (err != nil) != tc.failed || errors.Is(err, errNoConditionalDelete) != tc.noDel {
+				t.Errorf("paused=%v err=%v, want paused=%v failed=%v no route=%v", paused, err, tc.paused, tc.failed, tc.noDel)
 			}
-			if want := http.MethodDelete + " /internal/schedules/sch_1?unless_paused=1"; call != want {
+			if want := http.MethodDelete + " /internal/schedules/sch_1/unless-paused"; call != want {
 				t.Errorf("called %q, want %q", call, want)
 			}
 		})

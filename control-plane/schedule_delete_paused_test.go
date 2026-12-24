@@ -11,18 +11,22 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// DELETE ?unless_paused=1 refuses exactly the rows the outcome read calls paused, whatever put them
+// DELETE …/unless-paused refuses exactly the rows the outcome read calls paused, whatever put them
 // there, and a plain DELETE still removes them (#6936). On both dialects, since the refusal is SQL.
 func TestScheduleDeleteUnlessPausedAgreesWithTheOutcome(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {
 		ctx := context.Background()
 		mv := store.MembershipView{MembershipID: e.members["a"], TenantID: e.t1.ID}
 		api := newScheduleAPI(&manager{store: e.st})
-		del := func(id, query string, mv store.MembershipView) (int, string) {
-			r := httptest.NewRequest("DELETE", "/internal/schedules/"+id+query, nil)
+		del := func(id, suffix string, mv store.MembershipView) (int, string) {
+			r := httptest.NewRequest("DELETE", "/internal/schedules/"+id+suffix, nil)
 			r.SetPathValue("id", id)
 			w := httptest.NewRecorder()
-			api.delete(w, r, mv)
+			if suffix == "" {
+				api.delete(w, r, mv)
+			} else {
+				api.deleteUnlessPaused(w, r, mv)
+			}
 			var body struct {
 				Error struct {
 					Code string `json:"code"`
@@ -62,7 +66,7 @@ func TestScheduleDeleteUnlessPausedAgreesWithTheOutcome(t *testing.T) {
 			}
 			outcome := readOutcome(t, api, mv, id).Outcome
 			seen[outcome]++
-			code, errCode := del(id, "?unless_paused=1", mv)
+			code, errCode := del(id, "/unless-paused", mv)
 			name := fmt.Sprintf("enabled=%v armed=%v held=%v ran=%v rearmed=%v (%s)", enabled, armed, held, ran, rearmed, outcome)
 			if outcome != scheduleOutcomePaused {
 				if code != http.StatusOK || exists(id) {
@@ -81,7 +85,7 @@ func TestScheduleDeleteUnlessPausedAgreesWithTheOutcome(t *testing.T) {
 			t.Fatalf("control: outcomes covered = %v", seen)
 		}
 
-		if code, errCode := del("sch_missing", "?unless_paused=1", mv); code != http.StatusNotFound || errCode != "not_found" {
+		if code, errCode := del("sch_missing", "/unless-paused", mv); code != http.StatusNotFound || errCode != "not_found" {
 			t.Errorf("a missing row = %d %s, want 404 not_found", code, errCode)
 		}
 		// Another member's live row is a missing one, and stays.
@@ -89,7 +93,7 @@ func TestScheduleDeleteUnlessPausedAgreesWithTheOutcome(t *testing.T) {
 			Spec: "2026-12-30T09:00:00Z", NextRun: "2026-12-30T09:00:00Z", Enabled: true, Prompt: "p"}); err != nil {
 			t.Fatal(err)
 		}
-		if code, _ := del("sch_b", "?unless_paused=1", mv); code != http.StatusNotFound || !exists("sch_b") {
+		if code, _ := del("sch_b", "/unless-paused", mv); code != http.StatusNotFound || !exists("sch_b") {
 			t.Errorf("another member's row = %d, still there %v", code, exists("sch_b"))
 		}
 		if ok, err := e.st.DeleteScheduleUnlessPaused(ctx, "sch_b", mv.MembershipID); ok || err != nil || !exists("sch_b") {

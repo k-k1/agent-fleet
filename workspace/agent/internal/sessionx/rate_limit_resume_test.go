@@ -54,6 +54,8 @@ type rateLimitFixture struct {
 	outcomeCalls int
 	// pausedAtDelete: a person paused the row after its outcome was read.
 	pausedAtDelete bool
+	// oldCP: the Control Plane is from before the conditional delete.
+	oldCP bool
 }
 
 func newRateLimitFixture(t *testing.T) *rateLimitFixture {
@@ -83,7 +85,10 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	origUnpaused := dropUnpausedRateLimitSchedule
 	t.Cleanup(func() { dropUnpausedRateLimitSchedule = origUnpaused })
 	dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
-		if f.pausedAtDelete {
+		if f.oldCP {
+			return false, errNoConditionalDelete
+		}
+		if f.pausedAtDelete || f.outcome == outcomePaused {
 			return true, nil
 		}
 		return false, dropRateLimitSchedule(id)

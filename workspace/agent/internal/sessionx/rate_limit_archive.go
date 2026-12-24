@@ -193,11 +193,9 @@ func awaitsBookedResume(m session.Meta, now time.Time) bool {
 // only within ctx; past it the whole cancellation goes to the background, which cancels exactly
 // those bookings even if the session was restored meanwhile.
 func cancelShelvedBookings(ctx context.Context, name string) {
-	st, has := RateLimitStates.Read(name)
-	if !has {
-		return
-	}
-	var ids []string
+	st, _ := RateLimitStates.Read(name)
+	// These are refused already; they lose the condition that a paused row stays.
+	ids := cancelsLeavingPaused(name)
 	for _, id := range []string{st.ScheduleID, st.MovedFrom} {
 		if id != "" {
 			refuseInMemory(id, archiveCancelKeep)
@@ -228,7 +226,7 @@ func recordShelvedBookings(ctx context.Context, name string, st rateLimitState, 
 	}
 	defer mu.Unlock()
 	cur, has := RateLimitStates.Read(name)
-	if !has || !sameBookings(cur, st) || !tryLockWithin(ctx, &rateLimitCleanupMu) {
+	if !sameBookings(cur, st) || !tryLockWithin(ctx, &rateLimitCleanupMu) {
 		return false
 	}
 	err := func() error {
@@ -239,7 +237,9 @@ func recordShelvedBookings(ctx context.Context, name string, st rateLimitState, 
 		log.Printf("rate-limit: could not record the cancellation of the shelved bookings of %s, leaving it to the background step: %v", name, err)
 		return false
 	}
-	forgetEpisodeBookings(name, cur)
+	if has {
+		forgetEpisodeBookings(name, cur)
+	}
 	return true
 }
 
@@ -258,7 +258,11 @@ func cancelBookingsLater(name string, st rateLimitState, ids []string) {
 	switch {
 	case has && sameBookings(cur, st):
 		send = dropArchivedEpisode(name)
-	case has: // a newer episode: only the shelved bookings go
+	default: // a newer episode, or none: only the shelved bookings go
+		if !has {
+			// The sweep settled the episode's while the session was on the shelf.
+			ids = cancelsLeavingPaused(name)
+		}
 		for _, id := range ids {
 			if err := recordRateLimitCancelKeep(name, id, archiveCancelKeep); err != nil {
 				if derr := dropRateLimitSchedule(id); derr != nil {
@@ -269,7 +273,6 @@ func cancelBookingsLater(name string, st rateLimitState, ids []string) {
 			send = append(send, id)
 		}
 	}
-	// No episode left: the sweep settled it while the session was on the shelf.
 	mu.Unlock()
 	finishRateLimitCancels(send)
 }
@@ -316,17 +319,15 @@ func settleArchivedEpisode(name string) {
 	finishRateLimitCancels(dropArchivedEpisode(name))
 }
 
-// dropArchivedEpisode takes every booking off an archived session's episode, returning the ids
-// whose delete is still to be sent. Called with the episode lock held. Each id is recorded for
-// cancellation first; one that cannot be recorded is deleted at once instead, and when that fails
-// too the episode is kept, so the sweep tries again instead of forgetting a live booking.
+// dropArchivedEpisode takes every booking off an archived session's episode, and the condition off
+// its pending cancellations that would leave a paused row, returning the ids whose delete is still to
+// be sent. Called with the episode lock held. Each id is recorded for cancellation first; one that
+// cannot be recorded is deleted at once instead, and when that fails too the episode is kept, so the
+// sweep tries again instead of forgetting a live booking.
 func dropArchivedEpisode(name string) []string {
 	st, has := RateLimitStates.Read(name)
-	if !has {
-		return nil
-	}
 	var ids []string
-	for _, id := range []string{st.ScheduleID, st.MovedFrom} {
+	for _, id := range append([]string{st.ScheduleID, st.MovedFrom}, cancelsLeavingPaused(name)...) {
 		if id == "" {
 			continue
 		}
@@ -342,7 +343,9 @@ func dropArchivedEpisode(name string) []string {
 		}
 		ids = append(ids, id)
 	}
-	forgetEpisodeBookings(name, st)
+	if has {
+		forgetEpisodeBookings(name, st)
+	}
 	return ids
 }
 
@@ -395,6 +398,7 @@ func bookRateLimitSchedule(m session.Meta, at time.Time) (string, error) {
 	if err == nil && rateLimitCancelRecorded(id) {
 		return "", fmt.Errorf("%w (%s)", errBookingBeingCancelled, id)
 	}
+	leftPaused.Delete(id) // the episode takes the row up again, so it can be cancelled again
 	return id, err
 }
 

@@ -826,7 +826,13 @@ func settleMovedFrom(m session.Meta, st rateLimitState) rateLimitState {
 	if st.MovedFrom == "" {
 		return st
 	}
-	if err := cancelReplacedRateLimitSchedule(m.Name, st.MovedFrom); err != nil {
+	cancel := cancelReplacedRateLimitSchedule
+	if st.Source == rateLimitSourceResetEarly {
+		// The row's own limit is over. Against a CP that cannot say whether it is paused it goes: kept,
+		// it would wake the session a second time.
+		cancel = cancelUnlessPaused
+	}
+	if err := cancel(m.Name, st.MovedFrom); err != nil {
 		return st
 	}
 	st.MovedFrom = ""
@@ -844,9 +850,8 @@ const rateLimitSourceResetEarly = "codex:reset-early"
 // kind whose RanTurnSince reads the pane is judged by CompletedAfterMark instead: stopped before the
 // sweep saw its newer turn, it would otherwise be woken to continue work it already finished.
 //
-// The CP is asked first: a paused row is a person's, so it is left alone. movedOn is the decision
-// about the session; settled says the row is cancelled, on record to be, or left to the person, so
-// the caller lets go of the id.
+// A paused row is a person's, so it is left alone. movedOn is the decision about the session; settled
+// says the row is cancelled, on record to be, or left to the person, so the caller lets go of the id.
 func (s *rateLimitSweep) cancelMovedOnBooking(m session.Meta, st rateLimitState, now time.Time, alive bool) (movedOn, settled bool) {
 	if st.Spend || st.ScheduleID == "" || futureInstant(st.ResumeAt, now) == "" {
 		return false, false
@@ -863,26 +868,18 @@ func (s *rateLimitSweep) cancelMovedOnBooking(m session.Meta, st rateLimitState,
 	if !ran && (alive || tr.CompletedAfterMark == nil || !completedTurnSince(m, st)) {
 		return false, false
 	}
-	cancel := cancelUnlessPaused
-	switch o := s.readOutcome(m.Name, st.ScheduleID); {
-	case o == outcomePaused:
-		log.Printf("rate-limit: %s ran a turn after its limit episode; its auto-resume (schedule=%s) is paused by a person, so it is left alone",
-			m.Name, st.ScheduleID)
-		return true, true
-	case ran && (o == outcomeUnread || o == outcomeUnknown):
-		// The row can come due before the next sweep, so the decision is not put off: the ledger asks
-		// again until the CP answers, and refuses the resume meanwhile.
-		cancel = cancelReplacedRateLimitSchedule
-	case ran || o == outcomePending || o == outcomeGone:
-		// With RanTurnSince's evidence a CP that has no outcome route is no reason to keep the row: it
-		// would type "continue" into unrelated work.
-	default:
-		return true, false // the clock decides later
+	if !ran {
+		// The weaker evidence asks the CP first: a row it does not account for is left to the clock.
+		switch s.readOutcome(m.Name, st.ScheduleID) {
+		case outcomePending, outcomeGone, outcomePaused:
+		default:
+			return true, false
+		}
 	}
-	if err := cancel(m.Name, st.ScheduleID); err != nil {
+	if err := cancelUnlessPaused(m.Name, st.ScheduleID); err != nil {
 		return true, false // keep the episode so the next sweep tries again
 	}
-	log.Printf("rate-limit: %s ran a turn after its limit episode, so the booked auto-resume was cancelled", m.Name)
+	log.Printf("rate-limit: %s ran a turn after its limit episode, so its auto-resume (schedule=%s) was given up", m.Name, st.ScheduleID)
 	return true, true
 }
 
@@ -1262,27 +1259,43 @@ func deleteRateLimitSchedule(id string) error {
 	return err
 }
 
+// errNoConditionalDelete: the CP is from before the unless-paused route, so nothing was deleted.
+var errNoConditionalDelete = errors.New("the Control Plane has no conditional delete")
+
 // deleteRateLimitScheduleUnlessPaused is deleteRateLimitSchedule that a CP refuses for a row a person
-// holds paused. The CP decides in the delete itself, so a pause right before it is not lost. A CP
-// from before the condition ignores it and deletes the row.
+// holds paused. The CP decides in the delete itself, so a pause right before it is not lost. Only a
+// JSON answer counts: a CP without the route answers a bare 404 or 405, or its Console page.
 func deleteRateLimitScheduleUnlessPaused(id string) (paused bool, err error) {
-	_, err = scheduleDo(http.MethodDelete, "/internal/schedules/"+url.PathEscape(id)+"?unless_paused=1", nil)
+	body, err := scheduleDo(http.MethodDelete, "/internal/schedules/"+url.PathEscape(id)+"/unless-paused", nil)
 	var cpErr *mcpx.CPScheduleError
-	if !errors.As(err, &cpErr) {
+	if err != nil && !errors.As(err, &cpErr) {
 		return false, err
 	}
-	switch cpErr.Status {
-	case http.StatusNotFound:
+	if cpErr == nil {
+		var ok struct {
+			Deleted bool `json:"deleted"`
+		}
+		switch {
+		case !json.Valid([]byte(body)):
+			return false, errNoConditionalDelete
+		case json.Unmarshal([]byte(body), &ok) != nil || !ok.Deleted:
+			return false, errors.New("the Control Plane did not confirm the delete")
+		}
 		return false, nil
-	case http.StatusConflict:
-		var e struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
-		if json.Unmarshal([]byte(cpErr.Body), &e) == nil && e.Error.Code == "schedule_paused" {
-			return true, nil
-		}
+	}
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal([]byte(cpErr.Body), &e)
+	switch {
+	case cpErr.Status == http.StatusNotFound && e.Error.Code == "not_found":
+		return false, nil
+	case cpErr.Status == http.StatusConflict && e.Error.Code == "schedule_paused":
+		return true, nil
+	case cpErr.Status == http.StatusNotFound || cpErr.Status == http.StatusMethodNotAllowed:
+		return false, errNoConditionalDelete
 	}
 	return false, err
 }

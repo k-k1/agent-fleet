@@ -29,15 +29,12 @@ type bookingOutcome string
 const (
 	outcomeUnknown bookingOutcome = ""
 	outcomeUnread  bookingOutcome = "unread"
-	// outcomeUnsupported: the CP has no outcome route (one from before it), so asking again is no use.
-	// Any other answer that cannot be read, such as a 5xx, stays outcomeUnknown.
-	outcomeUnsupported bookingOutcome = "unsupported"
-	outcomeGone        bookingOutcome = "gone" // a JSON 404 not_found: the row is not there (deleted, or never the caller's)
-	outcomePending     bookingOutcome = "pending"
-	outcomePaused      bookingOutcome = "paused"
-	outcomeFired       bookingOutcome = "fired"
-	outcomeSkipped     bookingOutcome = "skipped"
-	outcomeFailed      bookingOutcome = "failed"
+	outcomeGone    bookingOutcome = "gone" // a JSON 404 not_found: the row is not there (deleted, or never the caller's)
+	outcomePending bookingOutcome = "pending"
+	outcomePaused  bookingOutcome = "paused"
+	outcomeFired   bookingOutcome = "fired"
+	outcomeSkipped bookingOutcome = "skipped"
+	outcomeFailed  bookingOutcome = "failed"
 )
 
 // rateLimitOutcomeHold bounds how long past its instant a booking the CP still calls pending (or a
@@ -78,9 +75,6 @@ func fetchRateLimitOutcome(id string, timeout time.Duration) bookingOutcome {
 			ScheduleID string `json:"schedule_id"`
 			Outcome    string `json:"outcome"`
 		}
-		if !json.Valid([]byte(body)) {
-			return outcomeUnsupported // the Console page, which such a CP serves for a path it does not know
-		}
 		if json.Unmarshal([]byte(body), &wire) != nil || wire.ScheduleID != id {
 			return outcomeUnknown
 		}
@@ -97,9 +91,6 @@ func fetchRateLimitOutcome(id string, timeout time.Duration) bookingOutcome {
 		if json.Unmarshal([]byte(body), &e) == nil && e.Error.Code == "not_found" {
 			return outcomeGone
 		}
-		return outcomeUnsupported
-	case http.StatusMethodNotAllowed:
-		return outcomeUnsupported
 	}
 	return outcomeUnknown
 }
@@ -107,7 +98,7 @@ func fetchRateLimitOutcome(id string, timeout time.Duration) bookingOutcome {
 // answered reports whether o says what state the row is in.
 func (o bookingOutcome) answered() bool {
 	switch o {
-	case outcomeUnknown, outcomeUnread, outcomeUnsupported:
+	case outcomeUnknown, outcomeUnread:
 		return false
 	}
 	return true
