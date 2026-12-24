@@ -698,8 +698,8 @@ func checkClosedAgain(t *testing.T, subject SubjectID) {
 }
 
 // GitLab writes a close before its time, so the version of a close can be "" for good. A later
-// close is compared with the time that arrived afterwards: the read's own, or the one the caller
-// gives beside the version it names the close by.
+// close is compared with what a shared record knows: the time that arrived afterwards, or an earlier
+// close's. A bare read's time is not taken for the close's own.
 func TestAPRCloseFirstReadWithoutItsTimeCanCloseAgain(t *testing.T) {
 	const first, second = "2026-12-03T10:00:00Z", "2026-12-03T11:00:00Z"
 	for _, c := range []struct {
@@ -708,11 +708,11 @@ func TestAPRCloseFirstReadWithoutItsTimeCanCloseAgain(t *testing.T) {
 		reads  []branchpr.PR
 		want   []string
 	}{
-		{"as read", "", []branchpr.PR{{}, {ClosedAt: first}, {ClosedAt: second}}, []string{"", "", second}},
-		{"named by the caller", "", []branchpr.PR{{}, {ClosedSeen: first}, {ClosedAt: second, ClosedSeen: second}},
+		{"bare reads", "", []branchpr.PR{{}, {ClosedAt: first}, {ClosedAt: second}}, []string{"", "", ""}},
+		{"named by a record", "", []branchpr.PR{{}, {ClosedSeen: first}, {ClosedAt: second}},
 			[]string{"", "", second}},
-		{"an earlier close the caller knows of", `{"closed":"closed"}`,
-			[]branchpr.PR{{ClosedAt: second, ClosedSeen: second, ClosedAfter: first}}, []string{second}},
+		{"an earlier close the record knows of", `{"closed":"closed"}`,
+			[]branchpr.PR{{ClosedAt: second, ClosedAfter: first}}, []string{second}},
 		{"cursor without a seen time", `{"closed":"closed","closed_at":"` + first + `"}`,
 			[]branchpr.PR{{ClosedAt: second}}, []string{second}},
 	} {

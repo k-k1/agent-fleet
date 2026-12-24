@@ -140,7 +140,8 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 		case cur.Closed != pr.State || ClosedAgain(sourceOf(subject), cmp.Or(own, pr.ClosedAfter), seen):
 			cur.Closed, cur.ClosedAt, cur.ClosedSeen = pr.State, pr.ClosedAt, seen
 		case own == "":
-			cur.ClosedSeen = seen
+			// Only a shared record's time: a bare read's could be the previous close's.
+			cur.ClosedSeen = pr.ClosedSeen
 		}
 	default:
 		cur.Closed, cur.ClosedAt, cur.ClosedSeen = "", "", ""

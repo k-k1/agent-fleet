@@ -343,3 +343,80 @@ func TestAForgeCloseIsNotTimedByThePreviousClose(t *testing.T) {
 		f.want("both closes", "pr-closed:a", "pr-closed:a")
 	})
 }
+
+// unwritableRecords fails every write of a close record while read runs.
+func unwritableRecords(t *testing.T, read func()) {
+	t.Helper()
+	if err := os.Chmod(prCloseIDs.Dir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(prCloseIDs.Dir(), 0o700) })
+	read()
+	if err := os.Chmod(prCloseIDs.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A second close whose record cannot be written is still told once: the notices' cursor gets what
+// the record would have held, not the bare read.
+func TestAForgeSecondCloseIsToldWhenItsRecordCannotBeWritten(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", ""))
+		f.watched("a", f.pr("closed", first))
+		unwritableRecords(t, func() {
+			f.row("a", f.pr("closed", second))
+			f.want("while unwritable", "pr-closed:a", "pr-closed:a")
+		})
+		f.row("a", f.pr("closed", second))
+		f.row("a", f.pr("closed", second))
+		f.want("both closes", "pr-closed:a", "pr-closed:a")
+		resetPRCloses()
+		var on []string
+		entries, err := os.ReadDir(prCloseIDs.Dir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			id, _, err := prCloseIDs.Load(strings.TrimSuffix(e.Name(), ".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			on = append(on, id.State+" "+id.Version)
+		}
+		if strings.Join(on, ",") != "closed "+second {
+			t.Fatalf("records on disk %q, want the second close written once the directory is writable", on)
+		}
+	})
+}
+
+// A close pinned without a time stays that close when its record could not be written: the
+// previous close's time, answered next, is not taken for its version.
+func TestAForgeCloseWhoseRecordCouldNotBeWrittenIsToldOnce(t *testing.T) {
+	const previous, own = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", previous))
+		f.row("a", f.pr("open", ""))
+		unwritableRecords(t, func() { f.row("a", f.pr("closed", "")) })
+		for _, closedAt := range []string{previous, own, own} {
+			f.row("a", f.pr("closed", closedAt))
+		}
+		f.want("both closes", "pr-closed:a", "pr-closed:a")
+	})
+}
+
+// A PR no record follows (closed before anything read it open) keeps the version first pinned:
+// its reads' times cannot be told apart from an earlier close's.
+func TestAForgeCloseWithNoRecordKeepsItsFirstVersion(t *testing.T) {
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "closed")
+		for _, closedAt := range []string{"", "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"} {
+			f.row("a", f.pr("closed", closedAt))
+		}
+		f.want("history")
+	})
+}

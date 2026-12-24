@@ -71,8 +71,7 @@ type prCloseKnown struct {
 	// an open PR. A read older than it that shows another state is late. It is not on disk: every
 	// read of this process is newer than one of an earlier process, whatever the wall clock did.
 	at time.Time
-	// saved is false when an open PR's record, or the close time added to a closed one, could not be
-	// written; memory is right, not the file.
+	// saved is false when the record could not be written; memory is right, not the file.
 	saved bool
 	// unshared is a closed PR with no record, kept for the order of its reads alone.
 	unshared bool
@@ -222,7 +221,9 @@ func seePRCloseTimeLocked(subject watch.SubjectID, known prCloseKnown, pr *branc
 // it is a real one, is a second close nobody saw open in between (watch.ClosedAgain). That is
 // written before anything is told under it, so a crash between the two leaves the next teller the
 // same once key. errPRReadLate means there is nothing to tell; on any other error the version could
-// not be read or kept, and telling now could tell the close twice.
+// not be read or kept, and telling now could tell the close twice. A record that could not be
+// written is still kept in memory and returned beside the error: a later read must not decide the
+// close again from the older record.
 func settlePRClose(subject watch.SubjectID, pr *branchpr.PR) (string, error) {
 	id, err := settlePRCloseID(subject, pr)
 	return id.Version, err
@@ -247,15 +248,18 @@ func settlePRCloseID(subject watch.SubjectID, pr *branchpr.PR) (prCloseID, error
 	case !ok || known.unshared:
 		return asRead, nil
 	case known.State == pr.State && !watch.ClosedAgain(prSubjectSource(subject), known.closedSeen(), pr.ClosedAt):
-		return known.prCloseID, nil
+		if known.saved {
+			return known.prCloseID, nil
+		}
+	default:
+		id := asRead
+		id.After = cmp.Or(known.closedSeen(), known.After)
+		known = prCloseKnown{prCloseID: id, at: prReadAt(pr)}
 	}
-	id := asRead
-	id.After = cmp.Or(known.closedSeen(), known.After)
-	if err := savePRCloseLocked(k, id); err != nil {
-		return prCloseID{}, err
-	}
-	keepPRCloseLocked(k, prCloseKnown{prCloseID: id, at: prReadAt(pr), saved: true})
-	return id, nil
+	err = savePRCloseLocked(k, known.prCloseID)
+	known.saved = err == nil
+	keepPRCloseLocked(k, known)
+	return known.prCloseID, err
 }
 
 // prReadIsLate is notePRRead's answer for a read already taken in, after other reads were too.
