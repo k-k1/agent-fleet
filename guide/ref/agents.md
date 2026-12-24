@@ -23,7 +23,7 @@ Agent Fleet provides 13 session kinds. Eleven run agents. lcpp, muse and Pi use 
 | Reasoning effort | ✓ | ✓ | ✓ | ✓ | —² | — | —⁵ | —² | — | ✓ | — | — | — |
 | Plan mode | ✓ | ✓ | ✓ | ✓²¹ | ✓ | ✓ | — | — | ✓ | — | — | — | — |
 | Context usage gauge | ✓ | ✓ | ✓ | — | — | — | ✓ | — | ✓ | ✓ | ✓ | — | — |
-| Image paste | ✓ | ✓ | ✓⁶ | — | — | — | — | ✓ | — | ✓ | — | — | — |
+| Image paste | ✓ | ✓ | ✓⁶ | — | — | — | — | ✓ | — | ✓ | ✓²⁸ | — | — |
 | Copy the conversation into a new session | ✓ | ✓ | ✓ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
 | Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | — | ✓ | ✓ | — | — | — |
 | Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ | ✓ | —¹³ | — | — | — |
@@ -449,3 +449,5 @@ claude can fetch the required feature flags because Agent Fleet launches it with
 opencode can load these skills with `experimental.mcp_skills: true`, which Agent Fleet leaves disabled. Testing found that codex, cursor, kiro, and muse do not load them. The dash for copilot, agy, and grok means unverified. lcpp has no CLI.
 
 ²⁷ The mirror shows Grok Build history while a Terminal (CLI) session is stopped. Resume a Managed session to load its history into the mirror.
+
+²⁸ Pi opens each attached file with its read tool, so it asks for your approval before it reads one. An image reaches the model on all three Pi routes ([Attach files and images](../user/agents/pi.md#attach-files-and-images)).

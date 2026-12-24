@@ -1300,7 +1300,7 @@ for line in sys.stdin:
         emit({"type": "agent_settled", "aborted": True})
         emit(reply)
     elif typ == "prompt":
-        if req["message"] == "lose reply":
+        if req["message"].startswith("lose reply"):
             sys.exit(0)
         if req["message"] == "acknowledge then exit":
             reply["data"] = {"disposition": "started"}

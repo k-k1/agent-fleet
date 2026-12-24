@@ -666,6 +666,10 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
       model: true,
       transcript: true,
       contextBar: true,
+      // Upload + attachment paths: the driver names them in the prompt and Pi's read tool opens
+      // each one after the member allows it. An image read that way reaches the model on all
+      // three routes (pi/attachments_contract_test.go).
+      imagePaste: true,
       slashSkills: true,
       slashSkillsManaged: true,
       canRemoveStoppedQueue: true,
