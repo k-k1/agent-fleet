@@ -1256,25 +1256,44 @@ func TestBuiltinDoesNotRememberAHeadItOnlyTookForASavedRun(t *testing.T) {
 	}
 }
 
-// Going back to a remembered head drops a cover on unread runs of the head it replaces, which
-// would otherwise keep that one quiet though nobody told its failure.
-func TestBuiltinReturnToAToldHeadDropsTheSavedCover(t *testing.T) {
-	r := newCoverRig(t)
-	r.sink.answer = Ready
-	observe(r.e, ev(typeChecksFailed, "h1"))
-	r.tick()
-	w := r.watch(UntilDeadline, typeChecksCompleted)
-	r.savedTold(w.ID, "h2:ok")
-	r.src.err = errors.New("provider down")
-	observe(r.e, ev(typeChecksFailed, "h2"))
-	r.tick()
-	r.e.Unsubscribe("a", w.ID)
-	observe(r.e, ev(typeChecksFailed, "h1"))
-	r.tick()
-	observe(r.e, ev(typeChecksFailed, "h2"))
-	r.tick()
-	if got := r.told(); got != "a:pr.checks.failed:h1,a:pr.checks.failed:h2" {
-		t.Fatalf("told = %s", got)
+// A remembered head seen while another rests on unread runs does not decide that cover. The
+// covered head, back again, is told once no watch is left to read its run, and stays quiet when
+// the run was read as failed meanwhile.
+func TestBuiltinSavedCoverAfterAMomentOnAToldHead(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		r := newCoverRig(t)
+		r.sink.answer = Ready
+		observe(r.e, ev(typeChecksFailed, "h1"))
+		r.tick()
+		w := r.watch(UntilDeadline, typeChecksCompleted)
+		r.savedTold(w.ID, "h2:fp")
+		r.src.err = errors.New("provider down")
+		observe(r.e, ev(typeChecksFailed, "h2"))
+		r.tick()
+		r.sink.answer = Wait
+		observe(r.e, ev(typeChecksFailed, "h1"))
+		// Saved at once: a restart must not forget that the head went away.
+		if st, _ := r.e.store.Load(); !slices.ContainsFunc(st.Subs, func(s Subscription) bool { return s.SavedCover != nil && s.SavedCover.Left }) {
+			t.Fatalf("the mark was not saved")
+		}
+		observe(r.e, ev(typeChecksFailed, "h2")) // the watch may still read the run
+		r.sink.answer = Ready
+		r.tick()
+		if read {
+			run := ev(typeChecksCompleted, "h2:fp")
+			run.Failed = true
+			r.reads(run)
+		}
+		r.e.Unsubscribe("a", w.ID)
+		observe(r.e, ev(typeChecksFailed, "h2"))
+		r.tick()
+		want := "a:pr.checks.failed:h1,a:pr.checks.failed:h2"
+		if read {
+			want = "a:pr.checks.failed:h1"
+		}
+		if got := r.told(); got != want {
+			t.Fatalf("read %v: told = %s", read, got)
+		}
 	}
 }
 
