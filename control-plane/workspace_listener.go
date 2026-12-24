@@ -100,6 +100,9 @@ var workspaceRoutes = map[string]bool{
 	"POST /internal/teams/posts/{id}/report":     true,
 	"POST /internal/teams/runs/nothing":          true,
 	"POST /internal/teams/runs/end":              true,
+	"POST /internal/teams/replies":               true,
+	"PUT /internal/teams/replies":                true,
+	"POST /internal/teams/replies/claim":         true,
 	// Self-hosted engines (AF_ENGINE_ISSUE_TOKEN, then the session token). Registered only
 	// when the deployment runs an engine; absent, they 404 here as they do on the main port.
 	"POST /internal/engine/token":  true,

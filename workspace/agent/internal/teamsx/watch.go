@@ -514,6 +514,9 @@ func (w *MentionWatch) Narrow(ev watch.Event, cursor json.RawMessage, sub watch.
 	if len(ev.Data) > 0 {
 		say = append(say, fmt.Sprintf("The member was mentioned %s in %s. Read each thread with get_thread. When you reply, answer all mentions of one thread in one reply.",
 			count(len(ev.Data), "time"), count(threads, "thread")))
+		if w.Now().Before(sub.RepliesUntil) {
+			say = append(say, "The first reply to each thread is sent without a confirmation.")
+		}
 	}
 	missed := cur.Dropped > last && !cur.DroppedAt.Before(sub.Created)
 	for _, m := range news[:n] {
@@ -545,7 +548,7 @@ func byThread(ms []mention) (out []watch.DataItem, threads int) {
 			if who == "" {
 				who = "someone"
 			}
-			out = append(out, watch.DataItem{Text: fmt.Sprintf("thread %d: %s at %s", i+1, who, m.Sent.Format("2006-01-02 15:04 MST")), URL: m.Link})
+			out = append(out, watch.DataItem{Text: fmt.Sprintf("thread %d: %s at %s", i+1, who, m.Sent.Format("2006-01-02 15:04 MST")), URL: m.Link, Key: m.Root + "/" + m.ID})
 		}
 	}
 	return out, len(order)

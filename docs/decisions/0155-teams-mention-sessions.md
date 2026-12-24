@@ -2,9 +2,9 @@
 
 English | [日本語](0155-teams-mention-sessions.ja.md)
 
-- Status: **accepted** (2026-12-23). Decisions 1 to 3 are built, without `from`, and decision 4 with the card. Tried on a real
-  tenant on 2026-12-24 ([what was seen](#seen-on-a-real-tenant)). Replies without a card are not built
-- Follow-ups: #6900
+- Status: **accepted** (2026-12-23). Built, except `from` of decision 1. Tried on a real tenant on 2026-12-24
+  ([what was seen](#seen-on-a-real-tenant)), with a card for each reply
+- Follow-ups: #6900, #6955 (looking people up, which `from` needs)
 - Related: [0133](0133-external-watch-engine.md) (the `watch` tool and its engine) /
   [0154](0154-microsoft-teams.md) (the Teams connection, the card, posts without one)
 
@@ -35,7 +35,8 @@ Facts from Microsoft's documentation (read 2026-12-23):
   `list_teams` and `list_channels`, names the team and the channel back to the member, and calls `watch` once they
   agree. The answer of `watch` holds the names as Graph gives them.
 - The reference is a channel, by link or ids, and the event is `teams.mention`. `until: deadline` keeps the watch
-  going, up to the engine's 30 days. An optional `from` names the people whose mentions count.
+  going, up to the engine's 30 days. An optional `from` names the people whose mentions count (not built: finding people by
+  name needs a permission that the app does not have yet, #6955).
 - The notice arrives in the session that set the watch. A stopped session is started for it, as for every watch. It
   carries the link of the message and its author, not the text; the session reads the thread with `get_thread`.
 - Listing, ending and showing the watch in the Console are what the engine already does.
@@ -79,7 +80,7 @@ that after a gap; it is not polling. If it cannot read them all, the notice says
 - **With the card of 0154,** as every post today. Nothing new is needed.
 - **Without it, once the member allowed it for this watch.** The session asks for it when it sets the watch, and the
   member sees one card: the account, the team, the channel, whose mentions count and until when. One press, for the
-  whole watch. Then the session may send one reply per notice to each thread in it, which answers all the mentions there
+  whole watch. The tool is `allow_replies`; it takes a watch that already runs, too. Then the session may send one reply per notice to each thread in it, which answers all the mentions there
   together. Everything else still gets a card.
 - The permission ends with the watch, when the member disconnects or connects another account, when the tenant's app is
   removed or replaced, or when the tenant turns off posts without a confirmation, the setting that schedules already use.
@@ -87,6 +88,13 @@ that after a gap; it is not polling. If it cannot read them all, the notice says
   messages it answers. A message that was answered once is not claimed again, so a restart or a repeated notification
   sends no second reply. A claim is good only for a thread of that notice, and only in the turn the notice started: what
   the member asks for later in the same session gets a card. The audit records each such reply as 0154 decision 8 does.
+
+- **Only a Claude Code session in the Terminal (CLI) can ask,** as for the posts of a schedule: the Agent has to know which
+  session calls and in which turn, and only there it does. Other sessions reply with a card.
+- **Any doubt ends in a card, not in a refusal.** When the turn is not the notice's, the thread was not in it, a message there was
+  answered before, or the Control Plane does not answer, the member is asked as for every post. Once a claim was given, a failure is reported and
+  not tried again; an unknown outcome also notifies the member.
+- The permission lasts until the time the card showed. Extending the watch does not extend it.
 
 The one press is needed because a session reads text by other people: without it, a message in a channel could talk
 the session into letting itself post.

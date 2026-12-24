@@ -435,6 +435,18 @@ func (a gitOAuthBridgeAPI) teamsReport(w http.ResponseWriter, r *http.Request, m
 		return
 	}
 	if !found {
+		// The Agent reports a reply to a mention the same way.
+		refused := in.State == store.TeamsClaimRefused
+		if found, err = a.mgr.store.ReportTeamsReply(r.Context(), mv.MembershipID, r.PathValue("id"), refused); err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+		if found {
+			writeJSON(w, http.StatusOK, teamsClaimOut{State: in.State, Reason: in.Reason, MessageID: in.MessageID})
+			return
+		}
+	}
+	if !found {
 		writeAPIErr(w, &apiError{http.StatusNotFound, "claim_not_found", "no such claim"})
 		return
 	}

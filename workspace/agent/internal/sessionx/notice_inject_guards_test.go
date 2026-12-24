@@ -854,3 +854,30 @@ func TestInjectLiftsTheComposerMarkOnlyOnceTheTextWentOut(t *testing.T) {
 		})
 	}
 }
+
+// The turn of a notice is armed after the guards and before the first key, and a send that failed
+// leaves nothing armed.
+func TestInjectArmedNoticeArmsRightBeforeTheKeys(t *testing.T) {
+	name := "inject_armed"
+	logPath := noticePane(t, name)
+	pane := paneRestored
+	stubNoticePane(t, func() string { return pane })
+	armed := 0
+	arm := func() {
+		armed++
+		if got := typed(t, logPath); got != "" {
+			t.Errorf("armed after %v was typed", got)
+		}
+	}
+	strandedPrompts.Store(name, struct{}{})
+	if err := injectArmedNotice(name, "a mention", arm); !errors.Is(err, errInjectPromptInBox) || armed != 0 {
+		t.Fatalf("refused inject = %v, armed %d", err, armed)
+	}
+	pane = paneEmpty
+	if err := injectArmedNotice(name, "a mention", arm); err != nil || armed != 1 {
+		t.Fatalf("inject = %v, armed %d", err, armed)
+	}
+	if got := typed(t, logPath); !strings.Contains(got, "a mention") {
+		t.Fatalf("keys = %v", got)
+	}
+}

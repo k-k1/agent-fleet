@@ -85,6 +85,30 @@ that came from one ends with it. Older releases are not backfilled.
 - `SUMMARY*.md` lines carry the same links at the end, so "which release fixed #N?" is
   one search.
 
+## Credits
+
+Thank the people outside the project whose report or pull request led to a change in the
+release. The maintainers, bots and duplicate reports are not credited.
+
+- **Find them before publishing.** List the issues and pull requests that bots and the
+  maintainer did not open, then keep the ones in the release's range:
+  `gh api --paginate 'search/issues?q=repo:k-k1/agent-fleet+-author:k-k1+-author:app/github-actions&per_page=100' --jq '.items[] | [.number, .user.login, .title] | @tsv'`
+- **Reports sent by email are not in that list**, because the maintainer opens their issue.
+  Put the words `Reported privately` in the body of such an issue, and search for them too.
+  The issue is public, so add the reporter's name only once they have agreed to it:
+  `gh api --paginate 'search/issues?q=repo:k-k1/agent-fleet+is:issue+in:body+%22Reported+privately%22&per_page=100' --jq '.items[] | [.number, .title] | @tsv'`
+- **A bullet's credit is its last sentence**, not counted in the one or two sentences a
+  bullet may have, and comes before the issue links: `Reported by
+  [@name](https://github.com/name).` or `Contributed by [@name](https://github.com/name).`
+- **A contribution with no bullet of its own** (small, or internal) goes in one closing
+  line: `**Thanks** to [@name](https://github.com/name) for … ([#N](…)).` This is the one
+  place where internal work may be named.
+- **Write the full profile URL**, for the same reason as issue links: a bare `@name` is
+  plain text in the guide's copy.
+- **Ask a security reporter who wrote privately** whether to name them, and how. Anyone who
+  asks not to be named is left out.
+- `SUMMARY*.md` lines carry no credits.
+
 Do **not** put the download links, asset names or the rootfs file names in these files:
 `notes-body.sh` appends that footer, because the rootfs content hash is only known at
 build time.

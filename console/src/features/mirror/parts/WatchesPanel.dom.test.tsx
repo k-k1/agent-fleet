@@ -106,8 +106,9 @@ describe("WatchesPanel", () => {
       id: "w9", source: "teams", ref: "00000000-0000-0000-0000-000000000001/19:x@thread.tacv2", name: "Support > Questions",
       types: ["teams.mention"], url: "https://teams.microsoft.com/l/channel/x", expires: "2026-11-19T10:00:00Z",
     };
-    mount([teams, { ...teams, id: "w10", url: "https://teams.example/l/channel/x" }, { ...teams, id: "w11", source: "github" }]);
-    const [row, other, github] = rows();
+    mount([teams, { ...teams, id: "w10", url: "https://teams.example/l/channel/x" }, { ...teams, id: "w11", source: "github" }, { ...teams, id: "w12", repliesUntil: teams.expires }]);
+    const [row, other, github, replying] = rows();
+    expect([row, replying].map((r) => r!.textContent!.includes(t("mirror.watch_replies")))).toEqual([false, true]);
     expect(row!.querySelector<HTMLAnchorElement>("a.mw-ref")!.textContent).toBe("Support > Questions");
     expect(row!.textContent).toContain(t("mirror.watch_type_teams_mention"));
     expect(row!.textContent).toContain(t("mirror.watch_until", { time: fmtDateTime(teams.expires!) }));

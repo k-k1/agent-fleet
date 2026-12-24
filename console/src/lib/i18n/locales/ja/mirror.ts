@@ -384,6 +384,7 @@ export const mirror = {
   "mirror.watch_src_status": "稼働状況",
   "mirror.watch_src_fleet": "セッション",
   "mirror.watch_until": "{time} まで",
+  "mirror.watch_replies": "確認なしで返信",
   "mirror.watch_in": "あと {time}",
   "mirror.watch_due": "まもなく",
   "mirror.watch_by": "{name} の依頼",

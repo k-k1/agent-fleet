@@ -54,10 +54,12 @@ func ArmRun(name, sid, schedule, slot string, self bool) error {
 }
 
 // CloseRun ends name's run before other input reaches the session, or because no session came of the
-// create. The report to the Control Plane follows from WatchRuns.
+// create, and what the member allowed for the turn of a notice (NoticeOf). The report to the Control
+// Plane follows from WatchRuns.
 func CloseRun(name string) {
 	sendGate.Lock()
 	defer sendGate.Unlock()
+	notices.Remove(name)
 	run, ok := runs.Read(name)
 	if !ok || run.Closed {
 		return
@@ -79,13 +81,12 @@ var sendGate sync.Mutex
 // CloseRuns ends every run at the Agent's start, before it serves anything: the turn may have ended
 // while nobody was there to see it.
 func CloseRuns() {
-	ents, err := os.ReadDir(runs.Dir())
-	if err != nil {
-		return // none was ever armed
-	}
-	for _, e := range ents {
-		if name, ok := strings.CutSuffix(e.Name(), ".json"); ok && !e.IsDir() {
-			CloseRun(name)
+	for _, dir := range []string{runs.Dir(), notices.Dir()} {
+		ents, _ := os.ReadDir(dir) // missing when none was ever armed
+		for _, e := range ents {
+			if name, ok := strings.CutSuffix(e.Name(), ".json"); ok && !e.IsDir() {
+				CloseRun(name)
+			}
 		}
 	}
 }
@@ -292,16 +293,25 @@ func postPermitted(r *http.Request, g *graph, ref messageRef, name string, run s
 		reportPost(ctx, id, *unread, reportTries)
 		return postOut{}, postError{http.StatusBadGateway, "teams_post_refused", "the thread is gone or this account can no longer read it. Nothing was posted"}
 	}
-	// Other input ends the run at any moment, so this is asked again; the clock ran since before the claim.
+	return sendClaimed(ctx, grant, card, id, true, func() bool {
+		_, open := openRun(name)
+		return open && time.Since(start) < time.Duration(ans.StartWithinMs)*time.Millisecond
+	})
+}
+
+// sendClaimed sends the post the Control Plane allowed under id and reports what became of it. open
+// says whether the turn it was allowed in still runs: other input ends that at any moment. settled is
+// send's.
+func sendClaimed(ctx context.Context, grant secrets.TeamsGrant, card mcpreg.HeldPost, id string, settled bool, open func() bool) (postOut, error) {
 	sendGate.Lock()
 	leave := sync.OnceFunc(sendGate.Unlock)
 	defer leave()
-	if _, open := openRun(name); !open || time.Since(start) >= time.Duration(ans.StartWithinMs)*time.Millisecond {
+	if !open() {
 		leave()
 		reportPost(ctx, id, reportIn{State: reportRefused, Reason: "too_late"}, reportTries)
-		return postOut{}, postError{http.StatusConflict, "teams_post_not_permitted", "the run ended before the post could be sent. Nothing was posted"}
+		return postOut{}, postError{http.StatusConflict, "teams_post_not_permitted", "the turn in which this could be posted ended first. Nothing was posted"}
 	}
-	out, sent, err := send(ctx, grant, card, nil, id, leave)
+	out, sent, err := send(ctx, grant, card, nil, id, settled, leave)
 	leave()
 	rep := reportIn{State: reportUnknown, Reason: sent.reason()}
 	switch sent.state {
@@ -311,7 +321,7 @@ func postPermitted(r *http.Request, g *graph, ref messageRef, name string, run s
 		rep.State, rep.Suspend = reportRefused, suspends(sent.status)
 	}
 	// Nobody reads the run's answers as they come, so a lost report would leave the history wrong.
-	ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	reportPost(ctx, id, rep, reportTries)
 	return out, err

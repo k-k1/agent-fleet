@@ -955,6 +955,10 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /internal/teams/posts/{id}/report", gob.withGitOAuthToken(gob.teamsReport))
 	mux.HandleFunc("POST /internal/teams/runs/nothing", gob.withGitOAuthToken(gob.teamsNothing))
 	mux.HandleFunc("POST /internal/teams/runs/end", gob.withGitOAuthToken(gob.teamsRunEnd))
+	// Replies to mentions the member allowed for a watch (teams_reply.go).
+	mux.HandleFunc("POST /internal/teams/replies", gob.withGitOAuthToken(gob.teamsRepliesAllow))
+	mux.HandleFunc("PUT /internal/teams/replies", gob.withGitOAuthToken(gob.teamsRepliesKeep))
+	mux.HandleFunc("POST /internal/teams/replies/claim", gob.withGitOAuthToken(gob.teamsReplyClaim))
 	mux.HandleFunc("POST /api/connections/claude/start", restLogin)
 	mux.HandleFunc("POST /api/connections/claude/complete", restLogin)
 	// agy (Antigravity CLI, docs/log/32) — claude-style flow: start returns the

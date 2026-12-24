@@ -60,6 +60,8 @@ func ValidDirectoryID(id string) bool { return directoryIDRe.MatchString(id) }
 type App struct {
 	ClientID, Secret, DirectoryID string
 	Post, Mentions, Files, Chats  bool
+	// Unattended lets members permit posts without a confirmation each. It asks for no scope.
+	Unattended bool
 }
 
 func (a App) Endpoint(path string) string {

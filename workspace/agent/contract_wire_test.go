@@ -231,7 +231,7 @@ func agentContractFamilies() []contractFamily {
 			binding: heldPostBinding,
 			tsPath:  "../../console/src/features/mcpelicit/store.ts",
 			tsName:  "McpHeldPost",
-			tsKeys:  keySet("teamId", "channelId", "rootId", "team", "channel", "shared", "rootFrom", "rootSubject", "rootText", "account", "subject", "text", "html", "files", "chat"),
+			tsKeys:  keySet("teamId", "channelId", "rootId", "team", "channel", "shared", "rootFrom", "rootSubject", "rootText", "account", "subject", "text", "html", "files", "chat", "repliesUntil"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -524,7 +524,7 @@ var pendingElicitationBinding = map[string]string{
 
 var heldPostBinding = map[string]string{
 	"TeamID": "teamId", "ChannelID": "channelId", "RootID": "rootId", "Team": "team", "Channel": "channel", "Shared": "shared",
-	"RootFrom": "rootFrom", "RootSubject": "rootSubject", "RootText": "rootText", "Account": "account", "Subject": "subject", "Text": "text", "HTML": "html",
+	"RootFrom": "rootFrom", "RootSubject": "rootSubject", "RootText": "rootText", "Account": "account", "Subject": "subject", "Text": "text", "HTML": "html", "RepliesUntil": "repliesUntil",
 	"Files": "files", "Chat": "chat",
 }
 

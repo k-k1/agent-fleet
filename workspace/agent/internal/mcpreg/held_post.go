@@ -35,6 +35,10 @@ type HeldPost struct {
 	HTML string `json:"html,omitempty"`
 	// Files go with the post, in this order.
 	Files []HeldFile `json:"files,omitempty"`
+	// RepliesUntil (RFC 3339) makes this the question whether the session may answer the mentions of the
+	// member in the channel without asking again until then. Nothing is posted by a yes, and Text says the
+	// same for a Console that does not know the field.
+	RepliesUntil string `json:"repliesUntil,omitempty"`
 	// FileCount is all of Files that the audit may see.
 	FileCount int `json:"-"`
 }
@@ -81,7 +85,7 @@ func (p *HeldPost) place() *HeldPost {
 	if p == nil {
 		return nil
 	}
-	return &HeldPost{TeamID: p.TeamID, ChannelID: p.ChannelID, RootID: p.RootID, FileCount: len(p.Files)}
+	return &HeldPost{TeamID: p.TeamID, ChannelID: p.ChannelID, RootID: p.RootID, RepliesUntil: p.RepliesUntil, FileCount: len(p.Files)}
 }
 
 // HoldEnd is how a held post's card ended.

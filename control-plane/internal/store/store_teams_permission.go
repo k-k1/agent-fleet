@@ -42,6 +42,8 @@ const (
 	TeamsMaxPostsPerRun = 5
 	TeamsMaxRunSeconds  = 6 * 3600
 	TeamsMaxDays        = 90
+	// TeamsMaxReplyDays is the longest a watch lasts.
+	TeamsMaxReplyDays = 30
 )
 
 // TeamsSettleAfter is when a claim nobody reported on is settled as unknown. It has to be longer than
@@ -189,11 +191,11 @@ type TeamsPermissionStore interface {
 	GiveTeamsPermission(ctx context.Context, p TeamsPermission, generation int, now time.Time) (TeamsPermission, error)
 	// StopTeamsPermission is the member's stop. stopped is false when there was none.
 	StopTeamsPermission(ctx context.Context, scheduleID, membershipID, actorID string) (stopped bool, err error)
-	// DropTeamsPermissions deletes the member's permissions, except those of keepAccount when it is
-	// not empty.
+	// DropTeamsPermissions deletes the member's permissions, those to reply included, except those of
+	// keepAccount when it is not empty.
 	DropTeamsPermissions(ctx context.Context, membershipID, keepAccount, reason string) error
-	// SuspendAllTeamsPermissions is the step after a restore: every permission is suspended and
-	// every open run and claim closed.
+	// SuspendAllTeamsPermissions is the step after a restore: every permission of a schedule is
+	// suspended, every open run and claim closed, and every permission to reply ended.
 	SuspendAllTeamsPermissions(ctx context.Context, reason string, now time.Time) (int, error)
 	// OpenTeamsRun opens the timed run of sch at slot, if the schedule has a permission and still
 	// holds that booking. A run opened before answers as it is now, with no new posts and no more time.
@@ -285,16 +287,15 @@ func (s *SQL) teamsTx(ctx context.Context, f func(tx *sqlTx, notify func(Notific
 	return nil
 }
 
-// lockTeams takes the locks of a member's schedule and reads what they protect. found is false when
-// the member is not active or the schedule is not theirs.
-func lockTeams(ctx context.Context, tx *sqlTx, membershipID, scheduleID string) (sch Schedule, app TenantGitOAuth, found bool, err error) {
+// lockTeamsApp locks an active member and their tenant's Teams app, and reads the app. found is false
+// when the member is not active; without an app, app is the zero value.
+func lockTeamsApp(ctx context.Context, tx *sqlTx, membershipID string) (tenantID string, app TenantGitOAuth, found bool, err error) {
 	if err = lockMemberships(ctx, tx, []string{membershipID}); err != nil {
 		return
 	}
-	var tenantID string
 	err = tx.QueryRowContext(ctx, `SELECT tenant_id FROM membership WHERE id=? AND status='active'`, membershipID).Scan(&tenantID)
 	if err == sql.ErrNoRows {
-		return sch, app, false, nil
+		return "", app, false, nil
 	}
 	if err != nil {
 		return
@@ -302,11 +303,20 @@ func lockTeams(ctx context.Context, tx *sqlTx, membershipID, scheduleID string) 
 	if _, err = tx.ExecContext(ctx, `UPDATE tenant_git_oauth SET provider=provider WHERE tenant_id=? AND provider=?`, tenantID, teamsProvider); err != nil {
 		return
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE schedule SET id=id WHERE id=? AND membership_id=?`, scheduleID, membershipID); err != nil {
+	app, err = scanTenantGitOAuth(tx.QueryRowContext(ctx, tenantGitOAuthCols+` WHERE tenant_id=? AND provider=?`, tenantID, teamsProvider))
+	if err == sql.ErrNoRows {
+		return tenantID, TenantGitOAuth{}, true, nil
+	}
+	return tenantID, app, err == nil, err
+}
+
+// lockTeams takes the locks of a member's schedule and reads what they protect. found is false when
+// the member is not active or the schedule is not theirs.
+func lockTeams(ctx context.Context, tx *sqlTx, membershipID, scheduleID string) (sch Schedule, app TenantGitOAuth, found bool, err error) {
+	if _, app, found, err = lockTeamsApp(ctx, tx, membershipID); err != nil || !found {
 		return
 	}
-	app, err = scanTenantGitOAuth(tx.QueryRowContext(ctx, tenantGitOAuthCols+` WHERE tenant_id=? AND provider=?`, tenantID, teamsProvider))
-	if err != nil && err != sql.ErrNoRows {
+	if _, err = tx.ExecContext(ctx, `UPDATE schedule SET id=id WHERE id=? AND membership_id=?`, scheduleID, membershipID); err != nil {
 		return
 	}
 	sch, err = scanSchedule(tx.QueryRowContext(ctx, scheduleCols+` WHERE id=? AND membership_id=?`, scheduleID, membershipID))
@@ -463,7 +473,11 @@ func (s *SQL) DropTeamsPermissions(ctx context.Context, membershipID, keepAccoun
 		if err := lockMemberships(ctx, tx, []string{membershipID}); err != nil {
 			return err
 		}
-		return deleteTeamsPermissionsWhere(ctx, tx, "membership_id=? AND account_id<>?", []any{membershipID, keepAccount}, reason, "membership", membershipID)
+		where, args := "membership_id=? AND account_id<>?", []any{membershipID, keepAccount}
+		if err := deleteTeamsReplies(ctx, tx, where, args, reason, "membership", membershipID); err != nil {
+			return err
+		}
+		return deleteTeamsPermissionsWhere(ctx, tx, where, args, reason, "membership", membershipID)
 	})
 }
 
@@ -501,6 +515,11 @@ func (s *SQL) SuspendAllTeamsPermissions(ctx context.Context, reason string, now
 			}
 		}
 		n = len(perms)
+		// A reply permission is not suspended but ended: its watch asks again, and which messages were
+		// answered since the backup is not known.
+		if err := deleteTeamsReplies(ctx, tx, "id<>?", []any{""}, reason, "system", ""); err != nil {
+			return err
+		}
 		if err := closeTeamsRuns(ctx, tx, "schedule_id<>?", "", TeamsRunSuspended); err != nil {
 			return err
 		}

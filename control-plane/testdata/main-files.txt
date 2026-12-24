@@ -211,6 +211,7 @@ start_deadline.go
 store_seam.go
 system_tenant.go
 teams_permission.go
+teams_reply.go
 tenant_branch_rules.go
 tenant_git_oauth.go
 tenant_git_oauth_api.go
