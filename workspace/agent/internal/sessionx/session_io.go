@@ -489,14 +489,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		send := beginSend(name)
 		defer send.done()
 		submitsNothing := emptyEnter(send, pane, seqKeys)
-		// A TUI may read a line break in literal text as Enter, so it can submit as well.
-		breaks := slices.ContainsFunc(body.Seq, func(s struct {
-			K string `json:"k"`
-			T string `json:"t"`
-		}) bool {
-			return s.K == "" && strings.ContainsAny(s.T, "\r\n")
-		})
-		if breaks || (slices.Contains(seqKeys, "Enter") && !submitsNothing()) {
+		if slices.Contains(seqKeys, "Enter") && !submitsNothing() {
 			defer beginSubmit(name)()
 		}
 		if len(seqKeys) != 1 || seqKeys[0] != "Enter" {

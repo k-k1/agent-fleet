@@ -200,9 +200,8 @@ func TestOnlySubmittingKeysCountAsSending(t *testing.T) {
 	if sendingDuring(t, p.name, `{"keys":["Tab","Tab","Tab"]}`) {
 		t.Fatal("a batch with no Enter read as a send under way")
 	}
-	// A TUI may take a line break in literal text for the Enter.
-	if !sendingDuring(t, p.name, `{"seq":[{"t":"a follow-up\n"},{"k":"Tab"},{"k":"Tab"}]}`) {
-		t.Fatal("text with a line break was not told as under way")
+	if !sendingDuring(t, p.name, `{"seq":[{"t":"a follow-up"},{"k":"Tab"},{"k":"Enter"}]}`) {
+		t.Fatal("control: a batch with an Enter was not told as under way")
 	}
 }
 
