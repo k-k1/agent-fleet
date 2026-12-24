@@ -1198,7 +1198,7 @@ for line in sys.stdin:
         if req["message"] == "compact without response":
             context_tokens = None
             emit({"type": "compaction_start"})
-        if approval:
+        if req["message"].startswith("fixture approval "):
             pending = f"approval-{count}"
             message = json.dumps({"tool": "write", "input": {"path": pending + ".txt"}})
             emit({"type": "extension_ui_request", "method": "confirm", "id": pending, "title": "AF tool approval", "message": message})
