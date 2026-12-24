@@ -549,14 +549,11 @@ func testHangingRecordAndAnotherSession(t *testing.T, ext string) {
 		defer close(clicked)
 		outcome = clickPlanAsync(planButton(button, "approve", tok))
 	}()
-	// Every way out of this test lets the click's read go.
+	// Every way out of this test tries to let the read go and then waits for the click, which its
+	// deadline ends at the latest: the next test must not meet its locks.
 	defer func() {
 		release()
-		select {
-		case <-clicked:
-		case <-time.After(30 * time.Second):
-			t.Error("the click did not end once the record was released")
-		}
+		<-clicked
 	}()
 
 	// The open for writing succeeds once the click's read has the other end, and the read then
