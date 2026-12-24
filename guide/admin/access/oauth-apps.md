@@ -160,7 +160,7 @@ When the client secret has expired, members can no longer connect, and existing 
 3. Press "**Save**". Members do not have to sign in again.
 4. Have the Entra administrator delete the old secret.
 
-- Tenant administrators get a notification 30 days and 7 days before the date, and once it has passed. Clicking it opens the card. The card marks the date from 30 days before.
+- Tenant administrators get a notification 30 days and 7 days before the date, and once it has passed. If the date is entered later than that, or the server was stopped, only the latest of these is sent. Clicking it opens the card. The card marks the date from 30 days before.
 - Agent Fleet cannot read the date from Entra. If it is not on the card, nobody is told beforehand. For an app registered earlier, enter the date and leave the secret empty.
 - When Microsoft refuses the secret as expired, tenant administrators are told whatever date is on the card.
 

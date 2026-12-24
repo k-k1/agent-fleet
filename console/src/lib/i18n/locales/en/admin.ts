@@ -807,7 +807,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.git_oauth_teams_secret": "Client secret (value)",
   "tenant.git_oauth_teams_secret_unit": "In Entra, open the app's Certificates & secrets, create a client secret, and paste its Value, not its Secret ID. Entra shows the value only once. It is stored encrypted and never shown here again. For an app already registered, fill this in only to change it.",
   "tenant.git_oauth_secret_expires": "Expiry date of the client secret",
-  "tenant.git_oauth_secret_expires_unit": "The date shown in Entra under Certificates & secrets. Agent Fleet cannot read it from Entra. With the date, tenant administrators are notified 30 and 7 days before it, and once it has passed.",
+  "tenant.git_oauth_secret_expires_unit": "The date shown in Entra under Certificates & secrets. Agent Fleet cannot read it from Entra. With the date, tenant administrators are notified 30 and 7 days before it, and once it has passed. A date entered later gets only the latest of these.",
   "tenant.git_oauth_secret_expires_new": "Enter the date on which the new secret expires as well. Without it, nobody is told before it expires.",
   "tenant.git_oauth_secret_expires_unknown": "The expiry date is not known, so nobody is told before the secret expires. Enter the date shown in Entra.",
   "tenant.git_oauth_secret_soon": "The client secret expires on {date}. Create a new one in Entra and enter it here before then.",

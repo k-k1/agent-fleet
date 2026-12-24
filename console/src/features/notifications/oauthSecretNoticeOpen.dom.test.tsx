@@ -18,9 +18,9 @@ describe("clicking a client secret notice", () => {
     expect(st.tenantOpen).toBe(true);
     expect(st.tenantSection).toBe("git-oauth");
     expect(st.tenantSlugTarget).toEqual({ slug: "sales" });
-    expect(st.settingsTarget).toBe("teams");
+    expect(st.tenantAppTarget).toEqual({ slug: "sales", provider: "teams" });
     st.closeTenantSettings();
-    expect(useSettingsUI.getState().settingsTarget).toBeNull();
+    expect(useSettingsUI.getState().tenantAppTarget).toBeNull();
   });
 
   it("without a tenant has nowhere to go", async () => {

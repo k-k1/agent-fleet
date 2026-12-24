@@ -552,6 +552,12 @@ func TestTeamsSecretExpiryDate(t *testing.T) {
 			t.Errorf("a new secret expiring %q: %d", bad, code)
 		}
 	}
+	if _, code := save("teams", `{`+app+`,"secret_rev":"another","secret_expires_on":"`+far+`"}`); code != http.StatusConflict {
+		t.Errorf("a date entered for another secret: %d", code)
+	}
+	if out, _ = save("teams", `{`+app+`,"secret_rev":"`+rev+`","secret_expires_on":""}`); out.SecretExpiresOn != nil || out.SecretRev != rev {
+		t.Errorf("a cleared date: %+v", out)
+	}
 	if out, _ = save("teams", `{`+app+`,"client_secret":"s2"}`); out.SecretExpiresOn != nil || out.SecretState != "" || row().SecretRev == rev {
 		t.Fatalf("a new secret without a date: %+v", out)
 	}

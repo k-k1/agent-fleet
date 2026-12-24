@@ -485,7 +485,7 @@ func TestTeamsSecretRefusedTellsAdministrators(t *testing.T) {
 	now := store.NowTS()
 	if err := f.st.PutTenantGitOAuth(ctx, store.TenantGitOAuth{
 		ID: store.NewID(), TenantID: f.alice.mem.TenantID, Provider: gitOAuthTeams, ClientID: teamsTestClient, SecretEnc: "synthetic-app-secret",
-		DirectoryID: teamsTestDir, SecretRev: "rev-1", SecretExpiresOn: "2099-01-01", CreatedAt: now, UpdatedAt: now,
+		DirectoryID: teamsTestDir, SecretExpiresOn: "2099-01-01", CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}

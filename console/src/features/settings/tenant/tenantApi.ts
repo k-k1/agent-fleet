@@ -113,7 +113,7 @@ export const putTenantMemberDefaults = (slug: string, body: unknown): Promise<Re
 
 export const getTenantGitOAuth = (slug: string): Promise<Reply<{ providers?: GitOAuthApp[] }> | null> =>
   rawApi(`api/admin/tenants/${T(slug)}/git-oauth`);
-export const putGitOAuthApp = (slug: string, provider: string, body: unknown): Promise<Reply<Ack> | null> =>
+export const putGitOAuthApp = (slug: string, provider: string, body: unknown): Promise<Reply<GitOAuthApp> | null> =>
   rawApiJSON(`api/admin/tenants/${T(slug)}/git-oauth/${encodeURIComponent(provider)}`, "PUT", body);
 
 // --- Limits, login rules, deletion -------------------------------------------------------------

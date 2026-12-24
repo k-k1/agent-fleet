@@ -120,6 +120,11 @@ interface SettingsUIStore {
   // A notification that links to a tenant's section without a member (the MCP catalog's deleted
   // version notice): the tenant to show. A new object per open, so the same slug opens again.
   tenantSlugTarget: { slug: string } | null;
+  /** The card of one integration OAuth app a notification links to. It names the tenant, because the
+   *  view may still show another one's cards when it is set, and it is not settingsTarget, which the
+   *  personal settings may be open to take. A new object per open. */
+  tenantAppTarget: { slug: string; provider: string } | null;
+  clearTenantAppTarget(): void;
   clearTenantMemberTarget(): void;
   /** Getting-started guide modal (re-openable first-run checklist — GuideModal). */
   guideOpen: boolean;
@@ -127,8 +132,7 @@ interface SettingsUIStore {
    *  until the Preview tab's Add strip is confirmed; closing the dialog drops it. */
   previewAddPort: number | null;
   /** An element inside the opened section that should be scrolled into view and flashed, named by
-   *  the `data-settings-target` it carries (an agent kind for Settings > Agents, a provider for the
-   *  tenant's integration OAuth apps). The section
+   *  the `data-settings-target` it carries (an agent kind for Settings > Agents). The section
    *  that owns it consumes it once its content exists (useSettingsTarget); null = nothing asked. */
   settingsTarget: string | null;
   /** The view inside the opened section that a "section:view" request named (memorysnapshots:transfer).
@@ -141,7 +145,7 @@ interface SettingsUIStore {
   closeSettings(): void;
   openAdmin(): void;
   closeAdmin(): void;
-  openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; target?: string }): void;
+  openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; app?: string }): void;
   closeTenantSettings(): void;
   openGuide(): void;
   closeGuide(): void;
@@ -159,6 +163,7 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
   tenantSection: lastTenantSection() || "signin",
   tenantMemberTarget: null,
   tenantSlugTarget: null,
+  tenantAppTarget: null,
   clearTenantMemberTarget: () => set({ tenantMemberTarget: null }),
   guideOpen: false,
   previewAddPort: null,
@@ -179,6 +184,9 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
       settingsTarget: opts?.target ?? null,
       settingsView: view || null,
     });
+  },
+  clearTenantAppTarget() {
+    set({ tenantAppTarget: null });
   },
   clearSettingsTarget() {
     set({ settingsTarget: null });
@@ -207,17 +215,17 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
   // Tenant settings ride on the same ui/Modal as the personal settings, so close-on-back is
   // handled by useBackClose. Like personal settings, no explicit section → restore the
   // last-opened one (localStorage), else sign-in (#1100).
-  openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; target?: string }) {
+  openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; app?: string }) {
     set({
       tenantSection: section || lastTenantSection() || "signin",
       tenantOpen: true,
       tenantMemberTarget: opts?.slug && opts.userKey ? { slug: opts.slug, userKey: opts.userKey } : null,
       tenantSlugTarget: opts?.slug && !opts.userKey ? { slug: opts.slug } : null,
-      settingsTarget: opts?.target ?? null,
+      tenantAppTarget: opts?.slug && opts.app ? { slug: opts.slug, provider: opts.app } : null,
     });
   },
   closeTenantSettings() {
-    set({ tenantOpen: false, tenantMemberTarget: null, tenantSlugTarget: null, settingsTarget: null });
+    set({ tenantOpen: false, tenantMemberTarget: null, tenantSlugTarget: null, tenantAppTarget: null });
   },
 
   // Close-on-back comes from ui/Modal (useBackClose), like the settings dialog.

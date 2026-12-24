@@ -24,7 +24,8 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useLocale, useT } from "../../../lib/i18n/index.ts";
 import { guideLinkProps } from "../../../lib/guideDocs.ts";
-import { useSettingsTarget } from "../parts/useSettingsTarget.ts";
+import { flashSettingsTarget } from "../parts/useSettingsTarget.ts";
+import { useSettingsUI } from "../store.ts";
 
 export interface GitOAuthApp {
   provider: string;
@@ -39,6 +40,8 @@ export interface GitOAuthApp {
   // known, and what the control plane makes of it. "refused" is the provider's own word.
   secret_can_expire?: boolean;
   secret_expires_on?: string;
+  // Names the stored secret, so that a date is not saved for one that replaced it meanwhile.
+  secret_rev?: string;
   secret_state?: "soon" | "expired" | "refused";
   // Optional scope groups the admin confirms the app grants, and the ones this provider offers.
   scope_groups?: string[];
@@ -166,15 +169,15 @@ function ScopeList({ app, group }: { app: GitOAuthApp; group: string }) {
 
 export function TenantGitOAuthView({ slug }: { slug: string }) {
   const tr = useT();
-  const [apps, setApps] = useState<GitOAuthApp[] | null>(null);
+  // With the tenant they belong to: the dialog can switch tenants under this view.
+  const [loaded, setLoaded] = useState<{ slug: string; apps: GitOAuthApp[] } | null>(null);
+  const apps = loaded?.slug === slug ? loaded.apps : null;
   const rootRef = useRef<HTMLDivElement>(null);
-  // A notice about one app opens this section on its card.
-  useSettingsTarget(rootRef, apps !== null);
 
   const load = useCallback(async () => {
     try {
       const d = await getTenantGitOAuth(slug);
-      if (isOk(d)) setApps(d.providers || []);
+      if (isOk(d)) setLoaded({ slug, apps: d.providers || [] });
     } catch {
       /* transient; keep the previous values */
     }
@@ -182,6 +185,29 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  // A notice about one app opens this section on its card. The list is read again first: cards
+  // already on screen may be older than what the notice is about.
+  const target = useSettingsUI((s) => s.tenantAppTarget);
+  const clearTarget = useSettingsUI((s) => s.clearTenantAppTarget);
+  const [readFor, setReadFor] = useState<typeof target>(null);
+  useEffect(() => {
+    if (target?.slug === slug) load().then(() => setReadFor(target));
+  }, [target, slug, load]);
+  const ready = apps !== null;
+  useEffect(() => {
+    if (!ready || !target || target !== readFor || target.slug !== slug) return;
+    clearTarget();
+    flashSettingsTarget(rootRef.current, target.provider);
+  }, [ready, target, readFor, slug, clearTarget]);
+
+  // The answer to a save is the card as stored. It is shown at once, so that a list which cannot be
+  // read afterwards does not leave the old values to be saved again.
+  const onSaved = (app: GitOAuthApp) => {
+    if (app.provider && app.client_id !== undefined)
+      setLoaded((cur) => (cur?.slug === slug ? { slug, apps: cur.apps.map((a) => (a.provider === app.provider ? app : a)) } : cur));
+    load();
+  };
 
   if (!apps) return <p className="muted pad">{tr("common.loading")}</p>;
   return (
@@ -194,22 +220,39 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
         app.provider === "github" ? (
           <GitHubOAuthCard key={app.provider} slug={slug} app={app} onChanged={load} />
         ) : (
-          <GitOAuthCard key={app.provider} slug={slug} app={app} onChanged={load} />
+          <GitOAuthCard key={app.provider} slug={slug} app={app} onChanged={load} onSaved={onSaved} />
         ),
       )}
     </div>
   );
 }
 
-function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp; onChanged: () => void }) {
+function GitOAuthCard({
+  slug,
+  app,
+  onChanged,
+  onSaved,
+}: {
+  slug: string;
+  app: GitOAuthApp;
+  onChanged: () => void;
+  onSaved: (app: GitOAuthApp) => void;
+}) {
   const tr = useT();
   const locale = useLocale();
   const toast = useToast();
   const [clientID, setClientID] = useState(app.client_id || "");
   const [secret, setSecret] = useState("");
-  // null = not touched. The stored day belongs to the stored secret, so while a new one is being
-  // entered the field starts empty: the new secret's day has to be given for it.
-  const [expiresEdit, setExpiresEdit] = useState<string | null>(null);
+  // A day belongs to one secret, so the stored secret's and the new one's are entered apart, and the
+  // field shows the one that would be saved. storedExpires is null while it is not touched, and is
+  // sent only then: another administrator may have changed the day since this card was read.
+  const [storedExpires, setStoredExpires] = useState<string | null>(null);
+  const [newExpires, setNewExpires] = useState("");
+  const resetSecret = () => {
+    setSecret("");
+    setStoredExpires(null);
+    setNewExpires("");
+  };
   const [directoryID, setDirectoryID] = useState(app.directory_id || "");
   const [groups, setGroups] = useState<string[]>(app.scope_groups || []);
   const [busy, setBusy] = useState(false);
@@ -218,8 +261,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
   useEffect(() => {
     setClientID(app.client_id || "");
     setDirectoryID(app.directory_id || "");
-    setSecret("");
-    setExpiresEdit(null);
+    resetSecret();
   }, [app.client_id, app.directory_id, app.provider]);
   useEffect(() => {
     setGroups(storedGroups ? storedGroups.split(",") : []);
@@ -229,7 +271,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
   const registered = !!app.client_id;
   const isTeams = app.provider === "teams";
   const newSecret = !!secret.trim();
-  const expires = expiresEdit ?? (newSecret ? "" : app.secret_expires_on || "");
+  const expires = newSecret ? newExpires : (storedExpires ?? (app.secret_expires_on || ""));
   // What to say under the field: about the new secret while one is being entered, else the stored one.
   const expiryNote = !app.secret_can_expire
     ? null
@@ -250,17 +292,27 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
         client_secret: secret.trim(),
         scope_groups: groups,
         ...(isTeams ? { directory_id: directoryID.trim() } : {}),
-        ...(app.secret_can_expire ? { secret_expires_on: expires } : {}),
+        ...(!app.secret_can_expire
+          ? {}
+          : newSecret
+            ? { secret_expires_on: newExpires }
+            : storedExpires !== null
+              ? { secret_expires_on: storedExpires, secret_rev: app.secret_rev }
+              : {}),
       });
       if (res && !isOk(res)) {
         toast(errText(res.error), { kind: "warn" });
+        if (typeof res.error === "object" && res.error.code === "secret_changed") {
+          setStoredExpires(null);
+          onChanged();
+        }
         return;
       }
-      setSecret("");
-      setExpiresEdit(null);
+      resetSecret();
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
-      onChanged();
+      if (isOk(res)) onSaved(res);
+      else onChanged();
     } finally {
       setBusy(false);
     }
@@ -308,7 +360,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
         {app.secret_can_expire && (
           <div className="admin-fld wide">
             <FieldLabel htmlFor={`oauth-secret-expires-${app.provider}`} plain className="af-cap" info={tr("tenant.git_oauth_secret_expires_unit")}>{tr("tenant.git_oauth_secret_expires")}</FieldLabel>
-            <input id={`oauth-secret-expires-${app.provider}`} type="date" lang={locale} value={expires} onChange={(e) => setExpiresEdit(e.target.value)} />
+            <input id={`oauth-secret-expires-${app.provider}`} type="date" lang={locale} value={expires} onChange={(e) => (newSecret ? setNewExpires : setStoredExpires)(e.target.value)} />
           </div>
         )}
       </div>

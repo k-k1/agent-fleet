@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -75,6 +76,9 @@ type gitOAuthBody struct {
 	// expires, "" for not known. A save without the field keeps the day of a kept secret and forgets
 	// it with a new one, whose day is another.
 	SecretExpiresOn *string `json:"secret_expires_on,omitempty"`
+	// SecretRev names the stored secret where SecretCanExpire. A save that gives a kept secret a day
+	// sends back the one it was entered for, and is refused when another secret was saved meanwhile.
+	SecretRev string `json:"secret_rev,omitempty"`
 	// Read-only. SecretState is "soon", "expired" (by the day entered) or "refused" (the provider
 	// said that it has expired), "" otherwise.
 	SecretCanExpire bool   `json:"secret_can_expire,omitempty"`
@@ -116,7 +120,7 @@ func (b *gitOAuthBody) setSecretExpiry(row store.TenantGitOAuth) {
 	if !gitOAuthSecretExpires(b.Provider) {
 		return
 	}
-	b.SecretCanExpire = true
+	b.SecretCanExpire, b.SecretRev = true, row.SecretRev
 	if row.SecretExpiresOn != "" {
 		b.SecretExpiresOn = &row.SecretExpiresOn
 	}
@@ -235,65 +239,59 @@ func (a tenantGitOAuthAPI) save(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	groups := strings.Join(parseScopeGroups(provider, strings.Join(b.ScopeGroups, ",")), ",")
-	prev, existed, err := a.mgr.store.GetTenantGitOAuth(r.Context(), t.ID, provider)
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
+	if b.SecretExpiresOn != nil && gitOAuthSecretExpires(provider) {
+		*b.SecretExpiresOn = strings.TrimSpace(*b.SecretExpiresOn)
+		if on := *b.SecretExpiresOn; on != "" && !adminnotice.ValidSecretDay(on) {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_secret_expires_on", "secret_expires_on must be a day, YYYY-MM-DD"})
+			return
+		}
+	} else {
+		b.SecretExpiresOn = nil
+	}
+	now := store.NowTS()
+	row := store.TenantGitOAuth{
+		ID: store.NewID(), TenantID: t.ID, Provider: provider, ClientID: b.ClientID, UpdatedBy: ident.ID,
+		Source: gh.source, AppType: gh.appType, AppTypeBy: gh.appTypeBy, InstallURL: gh.installURL,
+		ScopeGroups: groups, DirectoryID: b.DirectoryID, CreatedAt: now, UpdatedAt: now,
 	}
 	// The secret is write-only, so an empty field means "keep what is stored" — the
 	// editor never sees it and therefore cannot retype it. The one place that has to be
 	// refused is a FIRST save of a provider that needs one: silently storing an empty
 	// secret produces a row that looks configured and fails at the token exchange.
-	secretEnc, keyRef := prev.SecretEnc, prev.KeyRef
-	secretRev, expiresOn := prev.SecretRev, prev.SecretExpiresOn
-	if b.ClientSecret != "" {
-		secretRev, expiresOn = store.NewID(), ""
-		if secretEnc, keyRef, err = a.mgr.sealTenantSecret(r.Context(), t.ID, b.ClientSecret); err != nil {
+	var keep *store.KeptSecret
+	var err error
+	switch {
+	// GitHub's device flow has no secret. Storing one anyway would put a credential in
+	// the database that nothing ever reads and that nobody would think to rotate.
+	case !gitOAuthNeedsSecret(provider):
+	case b.ClientSecret == "":
+		keep = &store.KeptSecret{ExpiresOn: b.SecretExpiresOn, Rev: b.SecretRev}
+	default:
+		if b.SecretExpiresOn != nil {
+			row.SecretExpiresOn = *b.SecretExpiresOn
+		}
+		// Only for a new secret: the day of one already stored may well have passed.
+		if adminnotice.OAuthSecretState(row.SecretExpiresOn, "", time.Now()) == adminnotice.OAuthSecretExpired {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "secret_expiry_passed", "the expiry date of the new client secret has already passed"})
+			return
+		}
+		if row.SecretEnc, row.KeyRef, err = a.mgr.sealTenantSecret(r.Context(), t.ID, b.ClientSecret); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}
 	}
-	if b.SecretExpiresOn != nil && gitOAuthSecretExpires(provider) {
-		expiresOn = strings.TrimSpace(*b.SecretExpiresOn)
-		if expiresOn != "" && !adminnotice.ValidSecretDay(expiresOn) {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_secret_expires_on", "secret_expires_on must be a day, YYYY-MM-DD"})
-			return
-		}
-		// Only for a new secret: the day of one already stored may well have passed.
-		if b.ClientSecret != "" && adminnotice.OAuthSecretState(expiresOn, "", time.Now()) == adminnotice.OAuthSecretExpired {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "secret_expiry_passed", "the expiry date of the new client secret has already passed"})
-			return
-		}
-	}
-	// A Teams secret belongs to one app of one directory: kept for another, the save would look
-	// done and every member's sign-in would fail.
-	if provider == gitOAuthTeams && existed && b.ClientSecret == "" &&
-		(prev.ClientID != b.ClientID || prev.DirectoryID != b.DirectoryID) {
+	row, err = a.mgr.store.SaveTenantGitOAuth(r.Context(), row, keep)
+	switch {
+	case errors.Is(err, store.ErrOAuthSecretOtherApp):
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "secret_required", "enter the client secret of the new app"})
 		return
-	}
-	if gitOAuthNeedsSecret(provider) && secretEnc == "" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "secret_required",
-			"client_secret is required for " + provider})
+	case errors.Is(err, store.ErrOAuthSecretRequired):
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "secret_required", "client_secret is required for " + provider})
 		return
-	}
-	// GitHub's device flow has no secret. Storing one anyway would put a credential in
-	// the database that nothing ever reads and that nobody would think to rotate.
-	if !gitOAuthNeedsSecret(provider) {
-		secretEnc, keyRef, secretRev = "", "", ""
-	}
-	now := store.NowTS()
-	row := store.TenantGitOAuth{
-		ID: prev.ID, TenantID: t.ID, Provider: provider, ClientID: b.ClientID,
-		SecretEnc: secretEnc, KeyRef: keyRef, UpdatedBy: ident.ID,
-		Source: gh.source, AppType: gh.appType, AppTypeBy: gh.appTypeBy, InstallURL: gh.installURL,
-		ScopeGroups: groups, DirectoryID: b.DirectoryID,
-		SecretRev: secretRev, SecretExpiresOn: expiresOn, CreatedAt: prev.CreatedAt, UpdatedAt: now,
-	}
-	if !existed {
-		row.ID, row.CreatedAt = store.NewID(), now
-	}
-	if err := a.mgr.store.PutTenantGitOAuth(r.Context(), row); err != nil {
+	case errors.Is(err, store.ErrOAuthSecretChanged):
+		writeAPIErr(w, &apiError{http.StatusConflict, "secret_changed", "the client secret was replaced meanwhile; check its expiry date"})
+		return
+	case err != nil:
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -302,17 +300,13 @@ func (a tenantGitOAuthAPI) save(w http.ResponseWriter, r *http.Request) {
 	_ = a.mgr.store.InsertAudit(r.Context(), store.AuditLog{
 		ID: store.NewID(), TenantID: t.ID, ActorKind: "user", ActorID: ident.ID,
 		Action: "tenant.git_oauth_save", Target: provider,
-		Detail: "client_id=" + b.ClientID + " secret=" + boolWord(secretEnc != "") + scopeGroupsAudit(groups) + directoryAudit(b.DirectoryID) + expiryAudit(expiresOn) + gh.auditDetail(), At: now,
+		Detail: "client_id=" + b.ClientID + " secret=" + boolWord(row.SecretEnc != "") + scopeGroupsAudit(groups) + directoryAudit(b.DirectoryID) + expiryAudit(row.SecretExpiresOn) + gh.auditDetail(), At: now,
 	})
 	out := gitOAuthBody{
-		Provider: provider, ClientID: row.ClientID, DirectoryID: row.DirectoryID, HasSecret: secretEnc != "",
+		Provider: provider, ClientID: row.ClientID, DirectoryID: row.DirectoryID, HasSecret: row.SecretEnc != "",
 		NeedsSecret: gitOAuthNeedsSecret(provider), UpdatedBy: ident.ID, UpdatedAt: now,
 		RedirectURI: a.mgr.gitOAuthRedirectURI(provider),
 		ScopeGroups: parseScopeGroups(provider, groups), ScopeGroupsAvailable: gitOAuthScopeGroupsFor[provider], ScopeGroupScopes: gitOAuthScopeLists(provider),
-	}
-	// Read back for a refusal recorded against a kept secret, which the save does not carry.
-	if saved, ok, err := a.mgr.store.GetTenantGitOAuth(r.Context(), t.ID, provider); err == nil && ok {
-		row = saved
 	}
 	out.setSecretExpiry(row)
 	if provider == gitOAuthGitHub {

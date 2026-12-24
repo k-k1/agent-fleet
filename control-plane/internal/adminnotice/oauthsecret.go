@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -41,27 +42,38 @@ func ValidSecretDay(s string) bool {
 	return err == nil && d.Year() >= 2000
 }
 
-// oauthSecretNotice is the notice due for a secret now ("" for none) and its state. Only the latest
+// The stages of a secret's notices, in the order they fall due. A refusal is a notice of its own, not
+// a stage after the others.
+const (
+	stageNone = iota
+	stageFirst
+	stageLast
+	stageExpired
+
+	stageRefused = 1
+)
+
+// oauthSecretNotice is the stage due for a secret now (stageNone for none) and its state. Only the latest
 // one is due: a Control Plane that was off, or a day entered late, does not send the earlier ones.
-func oauthSecretNotice(expiresOn, refusedAt string, now time.Time) (notice, state string) {
+func oauthSecretNotice(expiresOn, refusedAt string, now time.Time) (stage int, state string) {
 	if refusedAt != "" {
-		return "refused", OAuthSecretWasRefused
+		return stageRefused, OAuthSecretWasRefused
 	}
 	d, err := time.Parse(dayLayout, expiresOn)
 	if err != nil {
-		return "", ""
+		return stageNone, ""
 	}
 	switch {
 	// Entra shows the day in the reader's time zone, so it has passed only when it is over in all
 	// of them: 12 hours after it ends in UTC.
 	case !now.Before(d.Add(day + 12*time.Hour)):
-		return "expired", OAuthSecretExpired
+		return stageExpired, OAuthSecretExpired
 	case !now.Before(d.Add(-oauthSecretLast)):
-		return "7d", OAuthSecretSoon
+		return stageLast, OAuthSecretSoon
 	case !now.Before(d.Add(-oauthSecretFirst)):
-		return "30d", OAuthSecretSoon
+		return stageFirst, OAuthSecretSoon
 	}
-	return "", ""
+	return stageNone, ""
 }
 
 // OAuthSecretState is what the card marks: "" for a secret whose day is not known or far off.
@@ -82,8 +94,8 @@ type oauthSecretPayload struct {
 }
 
 func tellOAuthSecret(ctx context.Context, st store.OAuthSecretStore, sec store.OAuthSecret, now time.Time) error {
-	notice, state := oauthSecretNotice(sec.ExpiresOn, sec.RefusedAt, now)
-	if notice == "" {
+	stage, state := oauthSecretNotice(sec.ExpiresOn, sec.RefusedAt, now)
+	if stage == stageNone {
 		return nil
 	}
 	name := oauthSecretNames[sec.Provider]
@@ -97,7 +109,7 @@ func tellOAuthSecret(ctx context.Context, st store.OAuthSecretStore, sec store.O
 	ctx, cancel := context.WithTimeout(ctx, oauthSecretBudget)
 	defer cancel()
 	// The store's own record decides who is told; the event id only has to differ between notices.
-	_, err = st.TellOAuthSecret(ctx, sec, notice, now.UnixMilli(), store.Notification{
+	_, err = st.TellOAuthSecret(ctx, sec, stage, now.UnixMilli(), store.Notification{
 		EventID: fmt.Sprintf("%s:%s:%s:%d", oauthSecretKind, sec.TenantID, sec.Provider, now.UnixNano()),
 		Kind:    oauthSecretKind, TargetType: "oauth-app", TargetID: sec.Provider,
 		DisplayName: name, Payload: string(payload), CreatedAt: now.UTC().Format(time.RFC3339),
@@ -105,24 +117,54 @@ func tellOAuthSecret(ctx context.Context, st store.OAuthSecretStore, sec store.O
 	return err
 }
 
+// refusalRetries are the waits after a refusal could not be recorded. The sweep cannot make that up,
+// and the tenant may have no connection whose renewal meets the refusal again.
+var refusalRetries = []time.Duration{time.Second, 10 * time.Second, time.Minute, 10 * time.Minute, time.Hour, 6 * time.Hour}
+
+// refusalsPending holds the secrets being retried, so that a refusal met by every member of a tenant
+// is retried once.
+var refusalsPending sync.Map
+
+type refusedSecret struct{ tenantID, provider, rev string }
+
 // OAuthSecretRefused records that the provider refused the tenant's secret rev as expired, and
-// tells the administrators. What fails here is made up by the next sweep, or the next refusal.
+// tells the administrators. What fails is tried again in the background.
 func OAuthSecretRefused(ctx context.Context, st store.OAuthSecretStore, tenantID, provider, rev string) {
 	// The request that met the refusal may be gone by now; the refusal is not.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), oauthSecretBudget)
-	defer cancel()
-	now := time.Now()
-	err := st.MarkTenantOAuthSecretRefused(ctx, tenantID, provider, rev, now.UTC().Format(time.RFC3339))
+	ctx = context.WithoutCancel(ctx)
+	at := time.Now()
+	key := refusedSecret{tenantID, provider, rev}
+	err := recordOAuthSecretRefusal(ctx, st, key, at)
 	if err == nil {
-		var sec store.OAuthSecret
-		var ok bool
-		if sec, ok, err = st.GetOAuthSecret(ctx, tenantID, provider); err == nil && ok && sec.Rev == rev && sec.RefusedAt != "" {
-			err = tellOAuthSecret(ctx, st, sec, now)
+		return
+	}
+	log.Printf("admin notice: refused client secret (%s/%s): %v", tenantID, provider, err)
+	if _, busy := refusalsPending.LoadOrStore(key, true); busy {
+		return
+	}
+	go func() {
+		defer refusalsPending.Delete(key)
+		for _, wait := range refusalRetries {
+			time.Sleep(wait)
+			if err = recordOAuthSecretRefusal(ctx, st, key, at); err == nil {
+				return
+			}
 		}
+		log.Printf("admin notice: gave up on a refused client secret (%s/%s): %v", tenantID, provider, err)
+	}()
+}
+
+func recordOAuthSecretRefusal(ctx context.Context, st store.OAuthSecretStore, r refusedSecret, at time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, oauthSecretBudget)
+	defer cancel()
+	if err := st.MarkTenantOAuthSecretRefused(ctx, r.tenantID, r.provider, r.rev, at.UTC().Format(time.RFC3339)); err != nil {
+		return err
 	}
-	if err != nil {
-		log.Printf("admin notice: refused client secret (%s/%s): %v", tenantID, provider, err)
+	sec, ok, err := st.GetOAuthSecret(ctx, r.tenantID, r.provider)
+	if err != nil || !ok || sec.Rev != r.rev || sec.RefusedAt == "" {
+		return err
 	}
+	return tellOAuthSecret(ctx, st, sec, time.Now())
 }
 
 // sweepOAuthSecrets tells what is due now.
