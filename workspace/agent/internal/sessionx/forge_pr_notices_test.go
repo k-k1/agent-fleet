@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -421,28 +422,72 @@ func TestAForgeCloseWithNoRecordKeepsItsFirstVersion(t *testing.T) {
 	})
 }
 
-// A second close answered with the first one's time says nothing yet: it is neither told nor
-// recorded, and its own time tells it once. The first one may have been told under no version or
-// under that very time.
-func TestAForgeCloseAnsweredWithThePreviousTimeIsToldUnderItsOwn(t *testing.T) {
-	const previous, own = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+// A second close answered with the first one's time is told then, under a version of its own, and
+// not again when its time arrives, if it still reads closed by then. The first one may have been
+// told under no version or under that very time. A third close is still told after it.
+func TestAForgeCloseAnsweredWithThePreviousTimeIsToldOnce(t *testing.T) {
+	const previous, own, third = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z", "2026-12-01T02:00:00Z"
 	for _, firstRead := range []string{"", previous} {
-		t.Run("first close read at "+firstRead, func(t *testing.T) {
+		for _, then := range []string{"timed", "reopened"} {
+			t.Run("first close read at "+firstRead+", then "+then, func(t *testing.T) {
+				bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+					f.hold("a", "open")
+					f.row("a", f.pr("open", ""))
+					f.row("a", f.pr("closed", firstRead))
+					f.watched("a", f.pr("closed", previous))
+					f.watched("a", f.pr("open", ""))
+					f.watched("a", f.pr("closed", previous))
+					f.want("the previous close's time", "pr-closed:a", "pr-closed:a")
+					if then == "reopened" {
+						f.watched("a", f.pr("open", ""))
+						f.row("a", f.pr("open", ""))
+					} else {
+						f.row("a", f.pr("closed", previous))
+						f.row("a", f.pr("closed", own))
+						f.watched("a", f.pr("closed", own))
+					}
+					f.want(then, "pr-closed:a", "pr-closed:a")
+					if then == "timed" {
+						f.row("a", f.pr("closed", third))
+						f.want("closed a third time", "pr-closed:a", "pr-closed:a", "pr-closed:a")
+					}
+				})
+			})
+		}
+	}
+}
+
+// A merge after a close and a reopen is told whatever its time: it is not the close's field.
+func TestAForgeMergeNoLaterThanTheCloseBeforeItIsTold(t *testing.T) {
+	const closed = "2026-12-01T00:00:00Z"
+	for _, by := range []string{"list", "tick"} {
+		t.Run(by, func(t *testing.T) {
 			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
-				f.hold("a", "open")
-				f.row("a", f.pr("open", ""))
-				f.row("a", f.pr("closed", firstRead))
-				f.watched("a", f.pr("closed", previous))
-				f.watched("a", f.pr("open", ""))
-				f.watched("a", f.pr("closed", previous))
-				f.row("a", f.pr("closed", previous))
-				f.want("the previous close's time", "pr-closed:a")
-				if m, _ := session.ReadMeta("a"); m.Links[0].State != "open" {
-					t.Fatalf("link state %q, want the read not recorded", m.Links[0].State)
+				read := func(state, closedAt string) {
+					if by == "tick" {
+						f.watched("a", f.pr(state, closedAt))
+					} else {
+						f.row("a", f.pr(state, closedAt))
+					}
 				}
-				f.row("a", f.pr("closed", own))
-				f.watched("a", f.pr("closed", own))
-				f.want("its own time", "pr-closed:a", "pr-closed:a")
+				f.hold("a", "open")
+				read("open", "")
+				read("closed", closed)
+				read("open", "")
+				read("merged", closed)
+				read("merged", closed)
+				// The outbox lists in no order that a test can rely on.
+				var got []string
+				for _, ev := range notice.List() {
+					got = append(got, ev.Kind)
+				}
+				slices.Sort(got)
+				if strings.Join(got, " ") != "pr-closed pr-merged" {
+					t.Fatalf("outbox %v, want the close and the merge", got)
+				}
+				if m, _ := session.ReadMeta("a"); m.Links[0].State != "merged" {
+					t.Fatalf("link state %q, want merged", m.Links[0].State)
+				}
 			})
 		})
 	}

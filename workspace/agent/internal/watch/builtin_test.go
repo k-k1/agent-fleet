@@ -701,7 +701,7 @@ func checkClosedAgain(t *testing.T, subject SubjectID) {
 // close is compared with what a shared record knows: the time that arrived afterwards, or an earlier
 // close's. A bare read's time is not taken for the close's own.
 func TestAPRCloseFirstReadWithoutItsTimeCanCloseAgain(t *testing.T) {
-	const first, second = "2026-12-03T10:00:00Z", "2026-12-03T11:00:00Z"
+	const first, second, third = "2026-12-03T10:00:00Z", "2026-12-03T11:00:00Z", "2026-12-03T12:00:00Z"
 	for _, c := range []struct {
 		name   string
 		cursor string
@@ -713,6 +713,9 @@ func TestAPRCloseFirstReadWithoutItsTimeCanCloseAgain(t *testing.T) {
 			[]string{"", "", second}},
 		{"an earlier close the record knows of", `{"closed":"closed"}`,
 			[]branchpr.PR{{ClosedAt: second, ClosedAfter: first}}, []string{second}},
+		{"a version that is no time", "",
+			[]branchpr.PR{{ClosedAt: "after:" + first}, {ClosedAt: "after:" + first, ClosedSeen: second}, {ClosedAt: third}},
+			[]string{"after:" + first, "after:" + first, third}},
 		{"cursor without a seen time", `{"closed":"closed","closed_at":"` + first + `"}`,
 			[]branchpr.PR{{ClosedAt: second}}, []string{second}},
 	} {

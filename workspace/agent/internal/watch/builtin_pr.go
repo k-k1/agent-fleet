@@ -74,6 +74,14 @@ func ClosedAgain(source, pinned, closedAt string) bool {
 	return err == nil && now.After(was)
 }
 
+// closeTime is s where it is a close time, "" for any other version a caller names a close by.
+func closeTime(s string) string {
+	if _, err := time.Parse(time.RFC3339, s); err != nil {
+		return ""
+	}
+	return s
+}
+
 // PRConditions are the conditions that hold now for one PR the session list's caches answered,
 // in the event vocabulary, with versions that keep the notices of the features they replace:
 //   - pr.checks.failing once per head commit, from the first failed check while others still run;
@@ -133,7 +141,7 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 	cur.Threads = threads
 	switch pr.State {
 	case "merged", "closed":
-		seen, own := cmp.Or(pr.ClosedSeen, pr.ClosedAt), cmp.Or(cur.ClosedSeen, cur.ClosedAt)
+		seen, own := cmp.Or(pr.ClosedSeen, closeTime(pr.ClosedAt)), cmp.Or(cur.ClosedSeen, closeTime(cur.ClosedAt))
 		// A cursor that never saw a time compares with the earlier close the caller knows of:
 		// other readers can have seen this close's time, or the reopen, without the cursor.
 		switch {
