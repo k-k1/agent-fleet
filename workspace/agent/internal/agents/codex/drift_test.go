@@ -26,16 +26,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // codexBin resolves the real CLI. Absent codex is a skip locally but a hard failure
@@ -190,9 +194,9 @@ func TestDriftCodexConfigOverridesValidated(t *testing.T) {
 		// It needs no credentials (verified), so this stays free and fast.
 		args = append(args, "--listen", "stdio://")
 		cmd := exec.CommandContext(ctx, bin, args...)
-		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+		cmd.Env = throwawayHomeEnv(t)
 		cmd.Stdin = strings.NewReader("")
-		out, err := cmd.CombinedOutput()
+		out, err := combinedOutputAndReap(t, cmd)
 		if err != nil {
 			t.Logf("codex said: %s", strings.TrimSpace(string(out)))
 		}
@@ -369,6 +373,114 @@ func reapProcessGroup(cmd *exec.Cmd) {
 	cmd.WaitDelay = 5 * time.Second
 }
 
+// combinedOutputAndReap is CombinedOutput for a one-shot codex command, followed by
+// killing what it left behind in its process group. codex runs its plugin sync (git, writing
+// into $CODEX_HOME/.tmp) in the background and does not stop it on exit (measured 0.180.0,
+// `exec` and `app-server` alike), so an orphan keeps writing while t.TempDir's cleanup runs
+// and fails a passing test with "directory not empty". cmd must come from CommandContext and
+// write only under throwaway directories: whatever it left running is killed mid-write.
+func combinedOutputAndReap(t *testing.T, cmd *exec.Cmd) ([]byte, error) {
+	t.Helper()
+	reapProcessGroup(cmd)
+	// A file, not a pipe: Wait then ends with the command, whoever else still holds the output.
+	out, err := os.CreateTemp(t.TempDir(), "output-")
+	if err != nil {
+		t.Fatalf("output file: %v", err)
+	}
+	defer out.Close()
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	// The group id is sure to be ours only while the leader is unreaped, so signal between
+	// its exit and Wait.
+	pgid := cmd.Process.Pid
+	var info unix.Siginfo
+	for err = unix.EINTR; err == unix.EINTR; {
+		err = unix.Waitid(unix.P_PID, pgid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+	}
+	if err == nil {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	} else {
+		t.Errorf("harness cleanup: waitid: %v; process group %d left running", err, pgid)
+	}
+	runErr := cmd.Wait()
+	awaitGroupEmpty(t, pgid)
+	output, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	return output, runErr
+}
+
+// awaitGroupEmpty waits, bounded, until nothing is left in pgid: a SIGKILLed process can
+// still be finishing a write. It only probes.
+func awaitGroupEmpty(t *testing.T, pgid int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Logf("process group %d still has members (zombies count) 10s after SIGKILL; "+
+		"TempDir cleanup may race it", pgid)
+}
+
+// throwawayHomeEnv is the environment for a codex run confined to its own HOME and
+// CODEX_HOME. Both, because a contract test binary keeps the caller's CODEX_HOME.
+func throwawayHomeEnv(t *testing.T) []string {
+	t.Helper()
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.Mkdir(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return append(os.Environ(), "HOME="+home, "CODEX_HOME="+codexHome)
+}
+
+// TestDriftCodexHarnessReapsBackgroundChildren pins combinedOutputAndReap without codex: a
+// child the command leaves running, holding none of its pipes (as codex's git does), must no
+// longer run when the call returns. Named TestDriftCodex… so the drift job's -run filter
+// picks it up.
+func TestDriftCodexHarnessReapsBackgroundChildren(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// The shell reports the child's stat while it is alive, so that a child outside the
+	// command's own group cannot pass for a reaped one below.
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 30 >/dev/null 2>&1 & cat /proc/$!/stat")
+	out, err := combinedOutputAndReap(t, cmd)
+	if err != nil {
+		t.Fatalf("sh: %v\n%s", err, out)
+	}
+	group := strconv.Itoa(cmd.Process.Pid)
+	// After the last ")" of a stat line come state, ppid, pgrp.
+	after := func(stat []byte) []string {
+		f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		if len(f) < 3 {
+			t.Fatalf("unreadable stat: %q", stat)
+		}
+		return f
+	}
+	if f := after(out); f[2] != group {
+		t.Fatalf("background child started outside the command's group %s: %s", group, out)
+	}
+	pid, _, _ := strings.Cut(string(out), " ")
+	stat, err := os.ReadFile("/proc/" + pid + "/stat")
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("stat of background child %s: %v", pid, err)
+	}
+	// Another group means the number was reused, and a zombie counts as gone: when an orphan
+	// is collected is up to the host's init. Nothing is signalled here; a survivor ends with
+	// its own sleep.
+	if f := after(stat); f[0] != "Z" && f[2] == group {
+		t.Fatalf("background child still running after the command returned: %s", stat)
+	}
+}
+
 // startDriftMCPThread creates an ephemeral thread with exactly one unique MCP
 // server. The command intentionally fails its MCP handshake; app-server still
 // records it in mcpServerStatus/list, which is enough to prove configuration
@@ -495,8 +607,7 @@ func TestDriftCodexUserPromptSubmitHookFires(t *testing.T) {
 	cmd.Env = append(os.Environ(), "HOME="+home, "CODEX_HOME="+codexHome,
 		"OPENAI_API_KEY=", "CODEX_API_KEY=")
 	cmd.Dir = t.TempDir()
-	reapProcessGroup(cmd)
-	output, runErr := cmd.CombinedOutput()
+	output, runErr := combinedOutputAndReap(t, cmd)
 	if _, err := os.Stat(probe); err != nil {
 		t.Fatalf("UserPromptSubmit hook did not write its marker (%v).\ncodex: %v\n%s", err, runErr, output)
 	}
@@ -562,9 +673,9 @@ func TestDriftCodexMemoriesTuningKeysValid(t *testing.T) {
 		}
 		args = append(args, "--listen", "stdio://")
 		cmd := exec.CommandContext(ctx, bin, args...)
-		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+		cmd.Env = throwawayHomeEnv(t)
 		cmd.Stdin = strings.NewReader("")
-		out, err := cmd.CombinedOutput()
+		out, err := combinedOutputAndReap(t, cmd)
 		if err != nil {
 			t.Logf("codex said: %s", strings.TrimSpace(string(out)))
 		}
