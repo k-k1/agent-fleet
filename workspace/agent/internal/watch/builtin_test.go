@@ -697,6 +697,42 @@ func checkClosedAgain(t *testing.T, subject SubjectID) {
 	}
 }
 
+// GitLab writes a close before its time, so the version of a close can be "" for good. A later
+// close is compared with the time that arrived afterwards: the read's own, or the one the caller
+// gives beside the version it names the close by.
+func TestAPRCloseFirstReadWithoutItsTimeCanCloseAgain(t *testing.T) {
+	const first, second = "2026-12-03T10:00:00Z", "2026-12-03T11:00:00Z"
+	for _, c := range []struct {
+		name   string
+		cursor string
+		reads  []branchpr.PR
+		want   []string
+	}{
+		{"as read", "", []branchpr.PR{{}, {ClosedAt: first}, {ClosedAt: second}}, []string{"", "", second}},
+		{"named by the caller", "", []branchpr.PR{{}, {ClosedSeen: first}, {ClosedAt: second, ClosedSeen: second}},
+			[]string{"", "", second}},
+		{"cursor without a seen time", `{"closed":"closed","closed_at":"` + first + `"}`,
+			[]branchpr.PR{{ClosedAt: second}}, []string{second}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cur := json.RawMessage(c.cursor)
+			var got []string
+			for _, pr := range c.reads {
+				pr.State = "closed"
+				evs, next, _ := PRConditions("gitlab:gl.example/g/p#1:0011aabb", &pr, cur, time.Now())
+				cur = next
+				if len(evs) != 1 || evs[0].Type != "pr.closed" {
+					t.Fatalf("events = %v", evs)
+				}
+				got = append(got, evs[0].Version)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("versions = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // Bitbucket reports its last update as the close time, and a comment on a closed PR moves it to a
 // later real timestamp: one close is one event whatever the later times are.
 func TestABitbucketClosedPRsLaterRealUpdateTimesAreNotANewClose(t *testing.T) {

@@ -229,7 +229,7 @@ func namedPRClose(subject watch.SubjectID, pr *branchpr.PR) (*branchpr.PR, error
 	if !hasPRCloseID(subject, pr) {
 		return pr, nil
 	}
-	version, err := settlePRClose(subject, pr)
+	id, err := settlePRCloseID(subject, pr)
 	if errors.Is(err, errPRReadLate) {
 		return nil, err
 	}
@@ -237,7 +237,7 @@ func namedPRClose(subject watch.SubjectID, pr *branchpr.PR) (*branchpr.PR, error
 		return pr, nil
 	}
 	named := *pr
-	named.ClosedAt = version
+	named.ClosedAt, named.ClosedSeen = id.Version, id.closedSeen()
 	return &named, nil
 }
 

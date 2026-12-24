@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -28,7 +29,9 @@ type PRCursor struct {
 	// ClosedAt the close time first seen for it: the version of pr.merged / pr.closed. Bitbucket
 	// has no close time and reports its last update instead, which a comment on a merged PR
 	// moves; pinned here, one close is one event. The other providers' close time is a real one, so a
-	// later one on the same state is a re-close the cursor never saw open (ClosedAgain).
+	// later one on the same state is a re-close the cursor never saw open (ClosedAgain). ClosedSeen
+	// is the time that is compared with: GitLab writes a close before its time, so ClosedAt can stay
+	// "" for a close whose time arrives later.
 	// ChecksPending is whether the last observation of the open PR saw checks still running: a
 	// CI notice is on its way then, which is what keeps an idle owner waiting (Engine.holdsOwner).
 	// Head is the head commit that observation was about and ChecksAt when it last saw the
@@ -45,8 +48,9 @@ type PRCursor struct {
 	Failed     bool       `json:"failed,omitempty"`
 	FailedData []DataItem `json:"failed_data,omitempty"`
 
-	Closed   string `json:"closed,omitempty"`
-	ClosedAt string `json:"closed_at,omitempty"`
+	Closed     string `json:"closed,omitempty"`
+	ClosedAt   string `json:"closed_at,omitempty"`
+	ClosedSeen string `json:"closed_seen,omitempty"`
 }
 
 // RealCloseTime reports whether the close time source gives a closed PR is the close itself.
@@ -129,11 +133,15 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 	cur.Threads = threads
 	switch pr.State {
 	case "merged", "closed":
-		if cur.Closed != pr.State || ClosedAgain(sourceOf(subject), cur.ClosedAt, pr.ClosedAt) {
-			cur.Closed, cur.ClosedAt = pr.State, pr.ClosedAt
+		seen, pinned := cmp.Or(pr.ClosedSeen, pr.ClosedAt), cmp.Or(cur.ClosedSeen, cur.ClosedAt)
+		switch {
+		case cur.Closed != pr.State || ClosedAgain(sourceOf(subject), pinned, seen):
+			cur.Closed, cur.ClosedAt, cur.ClosedSeen = pr.State, pr.ClosedAt, seen
+		case pinned == "":
+			cur.ClosedSeen = seen
 		}
 	default:
-		cur.Closed, cur.ClosedAt = "", ""
+		cur.Closed, cur.ClosedAt, cur.ClosedSeen = "", "", ""
 	}
 
 	pushed := pr.Head != "" && pr.Head != cur.Head

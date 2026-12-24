@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -223,5 +224,81 @@ func TestAForgePRNoWatchCanNameIsStillTold(t *testing.T) {
 	f.want("ready", "pr-ready:a")
 	if got := notice.List()[0].Payload["number"]; fmt.Sprint(got) != "7" {
 		t.Fatalf("number = %v, want 7", got)
+	}
+}
+
+// A close first read without its time is told under no version. The time a later read gives is
+// what a second close, its reopen between two reads, is compared with.
+func TestAForgeCloseToldBeforeItsTimeIsStillToldWhenClosedAgain(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for _, by := range []string{"list", "tick", "watch state unreadable"} {
+		t.Run(by, func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				read := func(closedAt string) {
+					if by == "tick" {
+						f.watched("a", f.pr("closed", closedAt))
+					} else {
+						f.row("a", f.pr("closed", closedAt))
+					}
+				}
+				f.hold("a", "open")
+				f.row("a", f.pr("open", ""))
+				if by == "watch state unreadable" {
+					f.store.broken = true
+					f.restart()
+				}
+				read("")
+				f.want("no time yet", "pr-closed:a")
+				read(first)
+				f.want("with its time", "pr-closed:a")
+				f.restart()
+				read(second)
+				f.want("closed again", "pr-closed:a", "pr-closed:a")
+				read(second)
+				f.want("read once more", "pr-closed:a", "pr-closed:a")
+			})
+		})
+	}
+}
+
+// The time of a close pinned without one comes from a read sent after the one that pinned it, and
+// is written again when the record could not be.
+func TestTheTimeOfAForgeCloseIsAddedToItsRecord(t *testing.T) {
+	const subject, first = "gitlab:f.example/own/demo!7", "2026-12-01T00:00:00Z"
+	at := time.Now().Add(-time.Hour)
+	read := func(state, closedAt string, after time.Duration) *branchpr.PR {
+		return &branchpr.PR{State: state, ClosedAt: closedAt, ObservedAt: at.Add(after)}
+	}
+	for _, c := range []string{"read sent before the pin", "record not writable"} {
+		t.Run(c, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			resetPRCloses()
+			notePRRead(subject, read("open", "", 0))
+			if v, err := settlePRClose(subject, read("closed", "", 2*time.Minute)); v != "" || err != nil {
+				t.Fatalf("settled %q, %v", v, err)
+			}
+			want := first
+			if c == "read sent before the pin" {
+				notePRRead(subject, read("closed", first, time.Minute))
+				want = ""
+			} else {
+				if err := os.Chmod(prCloseIDs.Dir(), 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(prCloseIDs.Dir(), 0o700) })
+				notePRRead(subject, read("closed", first, 3*time.Minute))
+				if id, _, err := prCloseIDs.Load(prCloseIDKey(subject)); id.Seen != "" || err != nil {
+					t.Fatalf("setup: the record was written: %+v, %v", id, err)
+				}
+				if err := os.Chmod(prCloseIDs.Dir(), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				notePRRead(subject, read("closed", "", 4*time.Minute))
+			}
+			id, _, err := prCloseIDs.Load(prCloseIDKey(subject))
+			if err != nil || id.State != "closed" || id.Version != "" || id.Seen != want {
+				t.Fatalf("record %+v, %v, want the time %q beside the empty version", id, err, want)
+			}
+		})
 	}
 }

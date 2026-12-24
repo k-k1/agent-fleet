@@ -68,6 +68,10 @@ type PR struct {
 	// ClosedAt is when a merged or closed PR was closed (Bitbucket: its last update), so a PR
 	// reopened and closed again tells apart from its first close. Never on the wire.
 	ClosedAt string `json:"-"`
+	// ClosedSeen is the newest close time known for the close where ClosedAt holds the version it
+	// is told under, which can be older or "" (sessionx.namedPRClose). "" means ClosedAt is the time.
+	// Never on the wire.
+	ClosedSeen string `json:"-"`
 	// ChangesRequested and Conflict are what the row's chip adds to the CI mark: a reviewer asked
 	// for changes (GitHub's review decision, any Bitbucket participant), and the PR no longer
 	// merges cleanly. Both are read off the cache on each list, never stored.
