@@ -69,7 +69,7 @@ type PR struct {
 	// reopened and closed again tells apart from its first close. Never on the wire.
 	ClosedAt string `json:"-"`
 	// ClosedSeen is the close time a shared record has for a close whose version, held in ClosedAt
-	// by then, is "" (sessionx.namedPRClose). "" otherwise. Never on the wire.
+	// by then, is no time (sessionx.namedPRClose). "" otherwise. Never on the wire.
 	ClosedSeen string `json:"-"`
 	// ClosedAfter is the time of an earlier close of the PR that this one is later than, where a
 	// shared record knows it. Never on the wire.

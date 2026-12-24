@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,8 @@ type prCloseID struct {
 	// Version is the once key's version of a close: the close time (Bitbucket: the PR's last
 	// update) as first read, "" when that read had none.
 	Version string `json:"version,omitempty"`
-	// Seen is the close time a later read gave for a close whose Version is "".
+	// Seen is the close time a later read gave for a close whose Version is no time: "" or one that
+	// begins afterVersion.
 	Seen string `json:"seen,omitempty"`
 	// After is the newest close time of an earlier close, kept while the PR is open too: this
 	// close's time is later, and a reader that has seen no time of its own compares with it.
@@ -53,9 +55,10 @@ type prCloseID struct {
 }
 
 // afterVersion begins the version of a close first answered with an earlier close's time, which
-// GitLab does until it has written the new one: "after:<that time>". Neither the time nor "" would
-// do, since either may be the earlier close's once key, and waiting for the real time would lose a
-// close reopened before it was read.
+// GitLab does until it has written the new one: "after:<that time>#<number>". Neither the time nor ""
+// would do, since either may be the earlier close's once key, and waiting for the real time would
+// lose a close reopened before it was read. The number sets apart two such closes after one time (a
+// forge's clock set back), so no read can give the version again: it is told only once on disk.
 const afterVersion = "after:"
 
 // closedSeen is the newest close time the record has for its close, "" when it has none.
@@ -280,7 +283,7 @@ func settlePRCloseID(subject watch.SubjectID, pr *branchpr.PR) (prCloseID, error
 		id := asRead
 		id.After = cmp.Or(known.closedSeen(), known.After)
 		if previousCloseTime(prSubjectSource(subject), id.After, id.Version) {
-			id.Version = afterVersion + id.After
+			id.Version = afterVersion + id.After + "#" + strconv.FormatInt(time.Now().UnixNano(), 36)
 		}
 		known = prCloseKnown{prCloseID: id, at: prReadAt(pr)}
 	}
