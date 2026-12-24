@@ -820,3 +820,43 @@ func TestChecksRunningStateAcrossAPush(t *testing.T) {
 		t.Fatalf("a stale running state still holds: %d", w)
 	}
 }
+
+// A read that says nothing of the reviews holds the change request, told or not: the read after it
+// is no new one. A close ends it all the same.
+func TestPRConditionsHoldAChangeRequestThroughAnUnreadReview(t *testing.T) {
+	now := time.Now()
+	var cur json.RawMessage
+	read := func(pr branchpr.PR) string {
+		var evs []Event
+		evs, cur, _ = PRConditions(bSubject, &pr, cur, now)
+		for _, e := range evs {
+			if e.Type == "pr.review.changes_requested" {
+				return e.Version
+			}
+		}
+		return ""
+	}
+	requested := branchpr.PR{State: "open", ChangesRequested: true}
+	unread := branchpr.PR{State: "open", ReviewUnread: true}
+	for i, c := range []struct {
+		pr   branchpr.PR
+		want string
+	}{{unread, ""}, {requested, "1"}, {unread, "1"}, {requested, "1"}, {branchpr.PR{State: "open"}, ""}, {unread, ""}, {requested, "2"},
+		{branchpr.PR{State: "closed", ReviewUnread: true}, ""}, {unread, ""}} {
+		if got := read(c.pr); got != c.want {
+			t.Fatalf("read %d: version %q, want %q", i, got, c.want)
+		}
+	}
+}
+
+// Checks that stand still until a person acts are no result on its way.
+func TestPRConditionsBlockedChecksHoldNoOwner(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		pr := branchpr.PR{State: "open", Head: "h1", Checks: "pending", ChecksPending: true, ChecksBlocked: blocked}
+		_, raw, _ := PRConditions(bSubject, &pr, nil, time.Now())
+		var cur PRCursor
+		if err := json.Unmarshal(raw, &cur); err != nil || cur.ChecksPending == blocked {
+			t.Fatalf("blocked %v: pending %v %v", blocked, cur.ChecksPending, err)
+		}
+	}
+}

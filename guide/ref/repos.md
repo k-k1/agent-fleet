@@ -34,6 +34,7 @@ This page lists supported repository sources and the operations available in the
 | Pull request chip in the session list (state, draft, checks) | ✓ | ✓ | ✓ | — | — | — |
 | Notification when the branch's pull request is merged or closed | ✓ | ✓ | ✓ | — | — | — |
 | Notification when the branch's pull request is ready to merge | ✓ | ✓ | ✓ | — | — | — |
+| [Pull request feedback to the session](../user/fleet/pr-feedback.md) (failed checks, change requests, conflicts) | ✓ | ✓ | ✓ | — | — | — |
 
 ¹ The deployment hosts Internal Git. Credentials are derived on demand per membership and are never stored. No manual connection is required.
 

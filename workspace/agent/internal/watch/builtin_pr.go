@@ -89,6 +89,10 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 	}
 	open := pr.State == "open"
 	cr := open && pr.ChangesRequested
+	if open && pr.ReviewUnread {
+		// No answer about the reviews: the last state holds, as an unknown conflict does below.
+		cr = cur.CRWas
+	}
 	if cr && !cur.CRWas {
 		cur.CREpisode++
 	}
@@ -188,7 +192,8 @@ const (
 )
 
 // cursorChecksRunning decides whether a result is still on its way for the open PR. Running
-// checks say so. A head first seen less than checksUnreportedGrace ago with no check reported
+// checks say so, ones that wait for a person (ChecksBlocked) do not: an owner held for those would be
+// held for good. A head first seen less than checksUnreportedGrace ago with no check reported
 // counts too: a push whose checks are not created yet must not read as settled, or the owner is
 // let go before the result and nobody is left to tell. Known limits, kept on purpose: a stale
 // cache still showing the old head as finished cannot be told from a settled PR, and a
@@ -197,7 +202,7 @@ func cursorChecksRunning(cur PRCursor, pr *branchpr.PR, open bool, now time.Time
 	if !open {
 		return false, time.Time{}
 	}
-	running := pr.ChecksPending ||
+	running := (pr.ChecksPending && !pr.ChecksBlocked) ||
 		(pr.Head != "" && pr.Checks == "" && now.Sub(cur.HeadAt) < checksUnreportedGrace)
 	if !running {
 		return false, time.Time{}

@@ -78,6 +78,7 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 		return s.Kind, nil
 	}
 	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{}, mains: map[string]mainEntry{},
+		mergeRefs: map[string]mergeRef{},
 		keepFront: func() bool { return c.keepFront() }}
 	c.fetch = f.fetch
 	return c
@@ -97,6 +98,14 @@ type forge struct {
 	keepFront     func() bool // Cache.keepFront
 	// mains is each GitLab project's default branch, for forgeMainTTL. See gitlabMain.
 	mains map[string]mainEntry
+	// mergeRefs is the last merged-results commit seen of each GitLab MR, "repo#N", with its
+	// parents. See gitlabPipelineOfHead.
+	mergeRefs map[string]mergeRef
+}
+
+type mergeRef struct {
+	sha     string
+	parents []string
 }
 
 type unmergeableSeen struct {
@@ -299,15 +308,19 @@ type glMR struct {
 	DetailedMergeStatus string `json:"detailed_merge_status"`
 	MergedAt            string `json:"merged_at"`
 	ClosedAt            string `json:"closed_at"`
-	// HeadPipeline is the MR's own pipeline for its head (only on a single MR's answer). nil: no
-	// pipeline ran for it.
-	HeadPipeline *struct {
-		ID     int64  `json:"id"`
-		Status string `json:"status"`
-	} `json:"head_pipeline"`
+	// HeadPipeline is the MR's latest pipeline (only on a single MR's answer), which may be an
+	// older head's: see gitlabPipelineOfHead. nil: none ran, or the account may not see them.
+	HeadPipeline *glPipeline `json:"head_pipeline"`
 	// detailCut: the MR is the list's, its own read cut short by a hold, so its head pipeline is
 	// not known.
 	detailCut bool
+}
+
+type glPipeline struct {
+	ID     int64  `json:"id"`
+	Status string `json:"status"`
+	SHA    string `json:"sha"`
+	Ref    string `json:"ref"`
 }
 
 func gitlabProject(repo string) string { return "/projects/" + url.PathEscape(repo) }
@@ -549,15 +562,78 @@ func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 	case "not_approved":
 		pr.ReviewDecision = "REVIEW_REQUIRED"
 	}
+	pr.ReviewUnread = !gitlabTellsReview(m.DetailedMergeStatus)
 	if m.detailCut {
 		pr.ChecksCount.ReadFailed = true
 	}
 	if p := m.HeadPipeline; p != nil && p.ID > 0 {
+		ofHead, err := r.gitlabPipelineOfHead(repo, m)
+		if err != nil {
+			pr.ChecksCount.ReadFailed = true
+		}
+		if !ofHead {
+			return pr
+		}
 		c := r.gitlabChecks(repo, p.ID, p.Status)
+		pr.ChecksBlocked = p.Status == "manual"
 		pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
 		pr.ChecksCount, pr.ChecksCount.ReadFailed = c.count, c.readFailed
 	}
 	return pr
+}
+
+// gitlabTellsReview reports whether status says if a reviewer's change request stands.
+// detailed_merge_status names only the first check that fails, and a draft, a merge check still
+// running (after every push), an external status check, a merge blocked by another MR and the like
+// come before the requested changes: they hide a request, they do not withdraw it. The statuses here
+// are the request itself and those GitLab reaches only past it (read from its source); one it adds
+// later counts as hiding.
+func gitlabTellsReview(status string) bool {
+	switch status {
+	case "requested_changes", "mergeable", "ci_must_pass", "ci_still_running", "not_approved", "approvals_syncing",
+		"discussions_not_resolved", "commits_status", "locked_paths", "locked_lfs_files", "title_regex",
+		"security_policy_violations", "security_policy_pipeline_check", "need_rebase", "conflict":
+		return true
+	}
+	return false
+}
+
+// gitlabPipelineOfHead reports whether m's head pipeline ran for its head commit. GitLab keeps the
+// last pipeline on the MR until the new head has one, which a push that starts none never gets: read
+// as the new head's, its failure would be told for a commit it never ran on, and that commit's own
+// failure not at all. A merged-results pipeline runs on a commit GitLab made of the target branch and
+// the head, so that commit's parents tell; they never change, so each is read once. A merge train's
+// pipeline is taken as the head's: a push takes the MR off its train.
+func (r *forgeRun) gitlabPipelineOfHead(repo string, m *glMR) (bool, error) {
+	p := m.HeadPipeline
+	mr := "refs/merge-requests/" + strconv.Itoa(m.IID)
+	if p.SHA == "" || m.SHA == "" || strings.EqualFold(p.SHA, m.SHA) || p.Ref == mr+"/train" {
+		return true, nil
+	}
+	if p.Ref != mr+"/merge" || !isHex(p.SHA) {
+		return false, nil
+	}
+	key := repo + "#" + strconv.Itoa(m.IID)
+	r.f.mu.Lock()
+	known := r.f.mergeRefs[key]
+	r.f.mu.Unlock()
+	if known.sha != p.SHA {
+		body, _, err := r.get(gitlabProject(repo) + "/repository/commits/" + p.SHA)
+		if err != nil {
+			return false, err
+		}
+		var c struct {
+			Parents []string `json:"parent_ids"`
+		}
+		if err := json.Unmarshal(body, &c); err != nil {
+			return false, fmt.Errorf("gitlab answer: %w", err)
+		}
+		known = mergeRef{sha: p.SHA, parents: c.Parents}
+		r.f.mu.Lock()
+		r.f.mergeRefs[key] = known
+		r.f.mu.Unlock()
+	}
+	return slices.Contains(known.parents, m.SHA), nil
 }
 
 // gitlabPipelineState is the row's word for a pipeline's status. A pipeline waiting on a manual
@@ -634,7 +710,9 @@ func (r *forgeRun) gitlabChecks(repo string, pipeline int64, status string) roll
 	}
 	c := foldChecks(all, more, broke)
 	c.digest = digestOf(append(c.parts, "pipeline|"+strconv.FormatInt(pipeline, 10)+"|"+status))
-	c.state, c.pending = state, state == "pending" || (state == "failure" && c.pending)
+	// A failed pipeline is over: jobs past the pages read leave the count open, not the verdict. Jobs
+	// that could not be read do, or the failure would be told without its names.
+	c.state, c.pending = state, state == "pending" || (state == "failure" && (c.count.Pending > 0 || broke))
 	switch {
 	case state == "pending" && len(c.failing) > 0:
 		// A job that blocks the pipeline already failed while others run: the pipeline fails

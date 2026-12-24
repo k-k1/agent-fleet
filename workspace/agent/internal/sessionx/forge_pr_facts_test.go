@@ -279,37 +279,112 @@ func TestForgePRUnreadReviewsKeepARequestedChange(t *testing.T) {
 	check("read by number")
 }
 
-// PR feedback is not built for a forge PR, however much there is to say about it: its facts are
-// recorded, and the engine holds nothing that could wake its session.
-func TestForgePRBuildsNoFeedback(t *testing.T) {
+// forgeFeedback has the feedback fixture answer the reads of forge PRs by number from the returned
+// map, by link key.
+func forgeFeedback(t *testing.T, bases map[string]string) (*feedbackFixture, map[string]*branchpr.PR) {
+	t.Helper()
 	f := newFeedbackFixture(t)
 	t.Setenv("AF_SECRET_KEY", "")
 	t.Cleanup(gitx.ForgeKindsChanged)
-	connectForge(t, "gt.example", gitx.ForgeGitea, "https://gt.example", "")
-	pr := &branchpr.PR{Number: 3, State: "open", Provider: "gitea", Repo: "o/r", Checks: "failure", Conflict: true,
-		ChangesRequested: true, ReviewDecision: "CHANGES_REQUESTED", Head: "c0ffee", URL: "https://gt.example/o/r/pulls/3"}
+	for host, base := range bases {
+		kind := gitx.ForgeGitea
+		if strings.HasPrefix(host, "gl") {
+			kind = gitx.ForgeGitLab
+		}
+		connectForge(t, host, kind, base, "")
+	}
+	prs := map[string]*branchpr.PR{}
 	lookup := prFeedbackForgeLookup
 	t.Cleanup(func() { prFeedbackForgeLookup = lookup })
-	prFeedbackForgeLookup = func(_ string, keys []branchpr.Key, _ time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
-		pr.ObservedAt = f.now
-		return map[branchpr.Key]*branchpr.PR{keys[0]: pr}, false
+	prFeedbackForgeLookup = func(bucket string, keys []branchpr.Key, _ time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
+		out := map[branchpr.Key]*branchpr.PR{}
+		for _, k := range keys {
+			for _, pr := range prs {
+				if pr.Number == k.Number && strings.Contains(bucket, strings.Split(pr.URL, "/")[2]) {
+					c := *pr
+					c.ObservedAt = f.now
+					out[k] = &c
+				}
+			}
+		}
+		return out, false
 	}
-	f.session("s1", session.WorkItemLink{Provider: "gitea", Key: "gt.example/o/r#3", Role: session.LinkWorking, State: "open", URL: pr.URL})
-	f.alive["s1"], f.ready["s1"] = true, true
-	for range 3 {
+	return f, prs
+}
+
+func (f *feedbackFixture) sweep(n int) {
+	for range n {
 		f.now = f.now.Add(time.Minute)
 		prFeedbackTick(f.now)
 		f.e.Tick(context.Background())
 	}
-	m, _ := session.ReadMeta("s1")
-	if got := m.Links[0].Facts; got == nil || got.Checks != "failure" || !got.Conflict || !got.ChangesRequested {
-		t.Fatalf("facts = %+v, want the failure, conflict and requested change", got)
+}
+
+// A forge PR's failed CI and change request go to its session and its conflict to the member, each
+// once, through reads that say nothing of the reviews or the conflict, and an Agent restart.
+func TestForgePRFeedbackIsTold(t *testing.T) {
+	for _, c := range []struct{ provider, key, url, noun string }{
+		{"gitlab", "gl.example/g/sub/p!3", "https://gl.example/g/sub/p/-/merge_requests/3", "MR"},
+		{"gitea", "gt.example/o/r#3", "https://gt.example/o/r/pulls/3", "PR"},
+	} {
+		t.Run(c.provider, func(t *testing.T) {
+			f, prs := forgeFeedback(t, map[string]string{"gl.example": "https://gl.example", "gt.example": "https://gt.example"})
+			_, repo, _ := strings.Cut(c.key, "/")
+			pr := &branchpr.PR{Number: 3, State: "open", Provider: c.provider, Repo: repo[:len(repo)-2], URL: c.url, Head: "c0ffee",
+				Checks: "failure", ChecksPending: true, FailingChecks: []branchpr.Check{{Name: "unit", URL: "https://ci.example/1"}}, Mergeable: "UNKNOWN"}
+			prs[c.key] = pr
+			f.session("s1", session.WorkItemLink{Provider: c.provider, Key: c.key, Role: session.LinkWorking, State: "open", URL: c.url})
+			f.alive["s1"], f.ready["s1"] = true, true
+			f.sweep(3)
+			if len(f.sent) != 0 || len(f.member) != 0 {
+				t.Fatalf("told with checks running and the merge unknown: %v %v", f.sent, f.member)
+			}
+
+			pr.ChecksPending = false
+			f.sweep(3)
+			if len(f.sent) != 1 || !strings.Contains(f.sent[0], c.noun+" "+c.key+" ("+c.url+"): CI failed on head commit c0ffee.") ||
+				!strings.Contains(f.sent[0], `- "unit" https://ci.example/1`) {
+				t.Fatalf("sent = %v, want the failure once", f.sent)
+			}
+
+			pr.ChangesRequested, pr.Conflict, pr.Mergeable = true, true, "CONFLICTING"
+			f.sweep(3)
+			if len(f.sent) != 2 || !strings.Contains(f.sent[1], c.noun+" "+c.key+" ("+c.url+"): a reviewer requested changes.") {
+				t.Fatalf("sent = %v, want the change request once", f.sent)
+			}
+			if len(f.member) != 1 || f.member[0].Kind != prConflictNoticeKind || f.member[0].Payload["provider"] != c.provider ||
+				f.member[0].Payload["key"] != c.key || f.member[0].Payload["number"] != 3 || f.member[0].Payload["url"] != c.url {
+				t.Fatalf("member = %+v, want the conflict once", f.member)
+			}
+
+			f.restart()
+			hidden := *pr
+			hidden.ChangesRequested, hidden.ReviewUnread, hidden.Conflict, hidden.Mergeable = false, true, false, "UNKNOWN"
+			for _, read := range []*branchpr.PR{&hidden, pr, &hidden, pr} {
+				prs[c.key] = read
+				f.sweep(2)
+			}
+			if len(f.sent) != 2 || len(f.member) != 1 {
+				t.Fatalf("told again after reads with no answer: %v %+v", f.sent, f.member)
+			}
+		})
 	}
-	if st, _ := f.store.Load(); len(st.Subs) != 0 {
-		t.Fatalf("subscriptions = %+v, want no built-in for a forge PR", st.Subs)
+}
+
+// Two servers number their PRs alike; the member hears of each one's conflict.
+func TestForgePRConflictIsToldPerServer(t *testing.T) {
+	f, prs := forgeFeedback(t, map[string]string{"gt1.example": "https://gt1.example", "gt2.example": "https://gt2.example"})
+	var links []session.WorkItemLink
+	for _, host := range []string{"gt1.example", "gt2.example"} {
+		key, url := host+"/o/r#3", "https://"+host+"/o/r/pulls/3"
+		prs[key] = &branchpr.PR{Number: 3, State: "open", Provider: "gitea", Repo: "o/r", URL: url, NodeID: "gitea:70",
+			Head: "c0ffee", Conflict: true, Mergeable: "CONFLICTING"}
+		links = append(links, session.WorkItemLink{Provider: "gitea", Key: key, Role: session.LinkWorking, State: "open", URL: url})
 	}
-	if len(f.sent) != 0 || len(f.member) != 0 || len(f.started) != 0 {
-		t.Fatalf("a forge PR was told: sent=%v member=%v started=%v", f.sent, f.member, f.started)
+	f.session("s1", links...)
+	f.sweep(3)
+	if len(f.member) != 2 || f.member[0].Payload["key"] == f.member[1].Payload["key"] {
+		t.Fatalf("member = %+v, want one conflict per server", f.member)
 	}
 }
 
