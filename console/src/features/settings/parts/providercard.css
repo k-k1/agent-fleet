@@ -322,6 +322,14 @@
   height: 16px;
 }
 
+/* The Pi artwork supplies the entire badge so its brand background includes the clear space. */
+.p-badge.pb-pi { background: transparent; }
+.p-badge.pb-pi > .bi-agent-pi {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
 /* Subversion — the project's own logo blue. Light enough for the default near-black
    monogram (7:1 measured against #0c0c0c). */
 .p-badge.pb-svn { background: #809cc9; }
