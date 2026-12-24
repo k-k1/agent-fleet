@@ -186,7 +186,7 @@ func TestPRObservationAsksNoBranchKeyWithTheSwitchOff(t *testing.T) {
 	f.pr(1, "h1")
 	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
 	f.prs[bk] = &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9"}
-	rememberBranchAsk("a", "github", bk)
+	rememberBranchAsk("a", "github", "github", bk)
 	counts := func() (number, branch int) {
 		for _, keys := range f.asked {
 			for _, k := range keys {
@@ -584,7 +584,7 @@ func TestPRFeedbackOwnerSharesAnswersAcrossKeySpellingsAndBranches(t *testing.T)
 				f.session("b")
 				bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
 				f.prs[bk] = f.prs[branchpr.Key{Repo: "o/r", Number: 5}]
-				rememberBranchAsk("b", "github", bk)
+				rememberBranchAsk("b", "github", "github", bk)
 			}
 			ownerOf(t, f.now, 5)
 			if o, _ := ownerOf(t, f.now.Add(time.Minute), 5); o != "a" {
@@ -711,7 +711,7 @@ func TestPRFeedbackPRLeftOutOfTheTurnFollowsOtherReads(t *testing.T) {
 	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
 	pr := f.prs[branchpr.Key{Repo: "o/r", Number: 5}]
 	f.prs[bk] = pr
-	rememberBranchAsk("b", "github", bk)
+	rememberBranchAsk("b", "github", "github", bk)
 	failing(pr, "unit")
 	f.ticks(11) // a asks #5 on ticks 0 and 10 (50 links, 5 a tick): observed failing while a is busy
 	pr.Checks, pr.FailingChecks = "success", nil
@@ -778,7 +778,7 @@ func TestPRFeedbackSweepKeepsTheNewestReadOfAPR(t *testing.T) {
 	}
 	f.session("a", links...)
 	f.session("b")
-	rememberBranchAsk("b", "github", bk)
+	rememberBranchAsk("b", "github", "github", bk)
 	collectPRFeedback(session.ListMetas(), t0, true) // a asks #5 on this tick
 	for _, w := range collectPRFeedback(session.ListMetas(), t0.Add(time.Minute), true) {
 		if linkNumber(w.linkKey) == 5 {
@@ -890,7 +890,7 @@ func TestALaunchPRTakesNoBranchReadFromBeforeItsLaunch(t *testing.T) {
 		NodeID: "PR_1", ObservedAt: f.now.Add(-2 * time.Hour)}
 	failing(early, "unit")
 	f.prs[bk] = early
-	rememberBranchAsk("a", "github", bk)
+	rememberBranchAsk("a", "github", "github", bk)
 	poll := func(pr *branchpr.PR) {
 		m, _ := session.ReadMeta("a")
 		recordBranchPRs([]session.Session{{Name: "a", Kind: m.Kind, Dir: m.Dir, PR: pr, Links: session.LinksOf(m)}}, f.now)

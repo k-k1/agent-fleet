@@ -141,6 +141,7 @@ func TestForgePRFactsReachTheLinkAndOutliveTheBranch(t *testing.T) {
 			}
 
 			// The session leaves the branch and the PR merges: only the read by number can see it.
+			annotateLinks([]session.Session{{Name: "s1", Dir: m.Dir, Branch: "other", Alive: true}}, map[string]string{m.Dir: "other"}, time.Now())
 			merged.Store(true)
 			now := time.Now()
 			waitForForge(t, "the merge on the link", func() bool {
@@ -300,7 +301,7 @@ func forgeFeedback(t *testing.T, bases map[string]string) (*feedbackFixture, map
 		out := map[branchpr.Key]*branchpr.PR{}
 		for _, k := range keys {
 			for _, pr := range prs {
-				if pr.Number == k.Number && strings.Contains(bucket, strings.Split(pr.URL, "/")[2]) {
+				if (pr.Number == k.Number || k.Branch == "f") && strings.Contains(bucket, strings.Split(pr.URL, "/")[2]) {
 					c := *pr
 					c.ObservedAt = f.now
 					out[k] = &c
@@ -368,6 +369,57 @@ func TestForgePRFeedbackIsTold(t *testing.T) {
 				t.Fatalf("told again after reads with no answer: %v %+v", f.sent, f.member)
 			}
 		})
+	}
+}
+
+// The PR of a session's branch is fed from the list's own read, before any link to it is recorded or
+// read by number: its running checks hold the session, and its failure is told.
+func TestForgePRFeedbackFromTheBranchAlone(t *testing.T) {
+	for _, c := range []struct{ provider, host, path string }{
+		{"gitlab", "gl.example", "/o/r/-/merge_requests/3"}, {"gitea", "gt.example", "/o/r/pulls/3"},
+	} {
+		t.Run(c.provider, func(t *testing.T) {
+			f, prs := forgeFeedback(t, map[string]string{c.host: "https://" + c.host})
+			f.now = time.Now() // the engine's own clock judges how fresh the running checks are
+			pr := &branchpr.PR{Number: 3, State: "open", Provider: c.provider, Repo: "o/r", URL: "https://" + c.host + c.path, Head: "c0ffee",
+				Checks: "pending", ChecksPending: true}
+			prs["branch"] = pr
+			f.session("s1")
+			rememberBranchAsk("s1", c.provider, originRepo{provider: c.provider, host: c.host, fp: "fp"}.bucket(), branchpr.Key{Repo: "o/r", Branch: "f"})
+			f.sweep(1)
+			if watches, _, ok := f.e.Wakers("s1"); !ok || watches != 1 {
+				t.Fatalf("watches = %d %v, want the running checks to hold the session", watches, ok)
+			}
+			pr.Checks, pr.ChecksPending = "failure", false
+			f.sweep(3)
+			if len(f.sent) != 1 || !strings.Contains(f.sent[0], "CI failed on head commit c0ffee.") {
+				t.Fatalf("sent = %v, want the failure once", f.sent)
+			}
+		})
+	}
+}
+
+// A change request the busy session has not been told yet waits for a read that sees it: one that
+// says nothing of the reviews may hide a withdrawal.
+func TestForgePRUnreadReviewsHoldBackAnOwedRequest(t *testing.T) {
+	f, prs := forgeFeedback(t, map[string]string{"gt.example": "https://gt.example"})
+	pr := &branchpr.PR{Number: 3, State: "open", Provider: "gitea", Repo: "o/r", URL: "https://gt.example/o/r/pulls/3", Head: "c0ffee",
+		Checks: "success", ChangesRequested: true}
+	prs["it"] = pr
+	f.session("s1", session.WorkItemLink{Provider: "gitea", Key: "gt.example/o/r#3", Role: session.LinkWorking, State: "open", URL: pr.URL})
+	f.ready["s1"] = false
+	f.sweep(2)
+	pr.ChangesRequested, pr.ReviewUnread = false, true
+	f.sweep(1)
+	f.ready["s1"] = true
+	f.sweep(3)
+	if len(f.sent) != 0 {
+		t.Fatalf("sent = %v on a read that did not see the request", f.sent)
+	}
+	pr.ChangesRequested, pr.ReviewUnread = true, false
+	f.sweep(3)
+	if len(f.sent) != 1 {
+		t.Fatalf("sent = %v, want the request once it is seen", f.sent)
 	}
 }
 

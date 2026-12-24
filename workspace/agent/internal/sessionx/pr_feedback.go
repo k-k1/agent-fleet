@@ -138,17 +138,18 @@ var (
 var prFeedbackBranch sync.Map // session name → prBranchAsk
 
 type prBranchAsk struct {
-	provider string
+	provider string // as a link names it
+	bucket   string // the cache asked (originRepo.bucket)
 	key      branchpr.Key
 }
 
 // rememberBranchAsk is annotateLinks' note of what it asked for s.
-func rememberBranchAsk(name, provider string, key branchpr.Key) {
+func rememberBranchAsk(name, provider, bucket string, key branchpr.Key) {
 	if key.Repo == "" {
 		prFeedbackBranch.Delete(name)
 		return
 	}
-	prFeedbackBranch.Store(name, prBranchAsk{provider: provider, key: key})
+	prFeedbackBranch.Store(name, prBranchAsk{provider: provider, bucket: bucket, key: key})
 }
 
 // prHolder is one session's hold on one PR.
@@ -503,7 +504,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		if v, ok := prFeedbackBranch.Load(m.Name); ok && !m.Archived && branches {
 			b := v.(prBranchAsk)
 			onBranch = append(onBranch, branchHold{m.Name, b})
-			ask[b.provider] = append(ask[b.provider], b.key)
+			ask[b.bucket] = append(ask[b.bucket], b.key)
 		}
 		var held []session.WorkItemLink
 		for _, l := range heldPRLinks(m) {
@@ -636,7 +637,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		}
 	}
 	for _, b := range onBranch {
-		settle(b.ask.provider, got[b.ask.provider][b.ask.key])
+		settle(b.ask.provider, got[b.ask.bucket][b.ask.key])
 	}
 	for _, n := range numbers {
 		answers := got
@@ -660,7 +661,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		}
 	}
 	for _, b := range onBranch {
-		pr := got[b.ask.provider][b.ask.key]
+		pr := got[b.ask.bucket][b.ask.key]
 		if pr == nil || pr.Number <= 0 {
 			continue
 		}

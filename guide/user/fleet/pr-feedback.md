@@ -29,7 +29,7 @@ Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers
 
 | Event | Delivery |
 |---|---|
-| CI failed on the latest commit | Once all of that commit's checks have finished, with the name of every failed check. At most once per pushed commit |
+| CI failed on the latest commit | Once all of that commit's checks have finished, with the names of up to 10 failed checks. At most once per pushed commit |
 | A review asked for changes, or unresolved review threads increased | At most 3 times per PR |
 | A merge conflict | Not told to the session; it goes to **Pull requests** in the notification center. A conflict usually needs a decision about the base before any edit |
 | Feedback for an archived session | It goes to the notification center |

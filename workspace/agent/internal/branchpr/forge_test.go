@@ -1142,3 +1142,61 @@ func TestForgeGitLabPipelinesThatStandStill(t *testing.T) {
 		t.Errorf("manual = %+v, want it pending and blocked", p)
 	}
 }
+
+// An MR from a fork has its pipeline in the fork's project, unless one was run in the target's. Jobs
+// the account may not see leave a failure told without its names; jobs not read this time hold it.
+func TestForgeGitLabPipelineOfAFork(t *testing.T) {
+	mr := func(n int, status string, project int) string {
+		id := strconv.Itoa(n)
+		return `{"id":90` + id + `,"iid":` + id + `,"project_id":1,"source_project_id":2,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":6` + id + `,"project_id":` + strconv.Itoa(project) + `,"status":"` + status + `","sha":"abc1"}}`
+	}
+	jobs := func(project string, n int) string {
+		return "/sub/api/v4/projects/" + project + "/pipelines/6" + strconv.Itoa(n) + "/jobs?per_page=100&page=1"
+	}
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/1": mr(1, "failed", 2), jobs("2", 1): `[{"name":"fork","status":"failed"}]`,
+		glBase + "/merge_requests/2": mr(2, "failed", 1), jobs("grp%2Fsub%2Fproj", 2): `[{"name":"target","status":"failed"}]`,
+		glBase + "/merge_requests/3": mr(3, "failed", 2), // 404: a private fork
+		glBase + "/merge_requests/4": mr(4, "failed", 2),
+		glBase + "/merge_requests/5": mr(5, "failed", 2), jobs("2", 5): `not json`,
+		glBase + "/merge_requests/6": mr(6, "running", 2),
+	}, codes: map[string]int{jobs("2", 4): http.StatusForbidden}}
+	c := newForgeCache(t, "gitlab", stub)
+	for n, want := range map[int]struct {
+		name    string
+		pending bool
+	}{1: {"fork", false}, 2: {"target", false}, 3: {"", false}, 4: {"", false}, 5: {"", true}, 6: {"", true}} {
+		k := Key{Repo: "grp/sub/proj", Number: n}
+		got, err := c.Fetch(t.Context(), []Key{k})
+		if err != nil || got[k] == nil {
+			t.Fatalf("%d: %v %v", n, got[k], err)
+		}
+		name := ""
+		if fc := got[k].FailingChecks; len(fc) > 0 {
+			name = fc[0].Name
+		}
+		if p := got[k]; name != want.name || p.ChecksPending != want.pending || (p.Checks == "failure") != (n != 6) {
+			t.Errorf("%d: checks %q pending %v failing %q, want %+v", n, p.Checks, p.ChecksPending, name, want)
+		}
+	}
+}
+
+// A merged-results commit answered without its parents is read again, not remembered.
+func TestForgeGitLabMergeCommitWithoutParentsIsReadAgain(t *testing.T) {
+	commit := glBase + "/repository/commits/fee4"
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/4": `{"id":904,"iid":4,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":61,"status":"failed","sha":"fee4","ref":"refs/merge-requests/4/merge"}}`,
+		glBase + "/pipelines/61/jobs?per_page=100&page=1": `[{"name":"unit","status":"failed"}]`,
+	}}
+	c := newForgeCache(t, "gitlab", stub)
+	k := Key{Repo: "grp/sub/proj", Number: 4}
+	for _, step := range []struct{ body, checks string }{{`{}`, ""}, {`null`, ""}, {`{"parent_ids":["d00d","abc1"]}`, "failure"}} {
+		stub.routes[commit] = step.body
+		got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+		if err != nil || got[k] == nil || got[k].Checks != step.checks || got[k].ChecksCount.ReadFailed != (step.checks == "") {
+			t.Fatalf("%s: %+v %v, want checks %q", step.body, got[k], err, step.checks)
+		}
+	}
+}

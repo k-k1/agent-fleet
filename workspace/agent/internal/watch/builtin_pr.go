@@ -89,14 +89,15 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 	}
 	open := pr.State == "open"
 	cr := open && pr.ChangesRequested
-	if open && pr.ReviewUnread {
-		// No answer about the reviews: the last state holds, as an unknown conflict does below.
-		cr = cur.CRWas
-	}
 	if cr && !cur.CRWas {
 		cur.CREpisode++
 	}
-	cur.CRWas = cr
+	if !open || !pr.ReviewUnread {
+		// A read that says nothing of the reviews leaves the episode standing, so the next one that
+		// sees the request is no new one. The request is no condition of this read either: one still
+		// owed waits for a read that sees it, since it may have been withdrawn.
+		cur.CRWas = cr
+	}
 	conflict := open && pr.Conflict
 	if open && pr.Mergeable == "UNKNOWN" {
 		// UNKNOWN is no observation of the conflict (GitHub answers it for a while after the base
@@ -197,13 +198,18 @@ const (
 // counts too: a push whose checks are not created yet must not read as settled, or the owner is
 // let go before the result and nobody is left to tell. Known limits, kept on purpose: a stale
 // cache still showing the old head as finished cannot be told from a settled PR, and a
-// provider-confirmed running head whose read goes empty is released after the grace.
+// provider-confirmed running head whose read goes empty is released after the grace. A read that
+// failed (ReadFailed) is no answer: checks last seen running count as running, under the time they
+// were seen, so checksPendingTTL ends that.
 func cursorChecksRunning(cur PRCursor, pr *branchpr.PR, open bool, now time.Time) (bool, time.Time) {
 	if !open {
 		return false, time.Time{}
 	}
 	running := (pr.ChecksPending && !pr.ChecksBlocked) ||
 		(pr.Head != "" && pr.Checks == "" && now.Sub(cur.HeadAt) < checksUnreportedGrace)
+	if !running && pr.Checks == "" && pr.ChecksCount.ReadFailed && cur.ChecksPending {
+		return true, cur.ChecksAt
+	}
 	if !running {
 		return false, time.Time{}
 	}

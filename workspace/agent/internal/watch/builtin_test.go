@@ -821,8 +821,8 @@ func TestChecksRunningStateAcrossAPush(t *testing.T) {
 	}
 }
 
-// A read that says nothing of the reviews holds the change request, told or not: the read after it
-// is no new one. A close ends it all the same.
+// A read that says nothing of the reviews neither tells the change request nor ends it: the read
+// after it is no new one. A close ends it all the same.
 func TestPRConditionsHoldAChangeRequestThroughAnUnreadReview(t *testing.T) {
 	now := time.Now()
 	var cur json.RawMessage
@@ -841,11 +841,40 @@ func TestPRConditionsHoldAChangeRequestThroughAnUnreadReview(t *testing.T) {
 	for i, c := range []struct {
 		pr   branchpr.PR
 		want string
-	}{{unread, ""}, {requested, "1"}, {unread, "1"}, {requested, "1"}, {branchpr.PR{State: "open"}, ""}, {unread, ""}, {requested, "2"},
+	}{{unread, ""}, {requested, "1"}, {unread, ""}, {requested, "1"}, {branchpr.PR{State: "open"}, ""}, {unread, ""}, {requested, "2"},
 		{branchpr.PR{State: "closed", ReviewUnread: true}, ""}, {unread, ""}} {
 		if got := read(c.pr); got != c.want {
 			t.Fatalf("read %d: version %q, want %q", i, got, c.want)
 		}
+	}
+}
+
+// A failed read of the checks keeps what was seen running, under the time it was seen, past the grace
+// of a new head; a read that answers settles it.
+func TestPRConditionsFailedChecksReadKeepsThemRunning(t *testing.T) {
+	start := time.Now()
+	var raw json.RawMessage
+	read := func(at time.Duration, pr branchpr.PR) PRCursor {
+		pr.State, pr.Head = "open", "h1"
+		_, raw, _ = PRConditions(bSubject, &pr, raw, start.Add(at))
+		var cur PRCursor
+		if err := json.Unmarshal(raw, &cur); err != nil {
+			t.Fatal(err)
+		}
+		return cur
+	}
+	failed := branchpr.PR{ChecksCount: branchpr.ChecksCount{ReadFailed: true}}
+	seen := read(20*time.Minute, branchpr.PR{Checks: "pending", ChecksPending: true}).ChecksAt
+	for _, at := range []time.Duration{40 * time.Minute, 41 * time.Minute} {
+		if cur := read(at, failed); !cur.ChecksPending || !cur.ChecksAt.Equal(seen) {
+			t.Fatalf("after a failed read: %+v, want running as of %v", cur, seen)
+		}
+	}
+	if cur := read(42*time.Minute, branchpr.PR{Checks: "success"}); cur.ChecksPending {
+		t.Fatal("still running after an answer")
+	}
+	if cur := read(43*time.Minute, failed); cur.ChecksPending {
+		t.Fatal("a failed read made settled checks run")
 	}
 }
 

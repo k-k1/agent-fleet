@@ -317,10 +317,13 @@ type glMR struct {
 }
 
 type glPipeline struct {
-	ID     int64  `json:"id"`
-	Status string `json:"status"`
-	SHA    string `json:"sha"`
-	Ref    string `json:"ref"`
+	ID int64 `json:"id"`
+	// ProjectID is where it ran: an MR from a fork has the fork's pipeline unless a member of the
+	// target project ran one there.
+	ProjectID int64  `json:"project_id"`
+	Status    string `json:"status"`
+	SHA       string `json:"sha"`
+	Ref       string `json:"ref"`
 }
 
 func gitlabProject(repo string) string { return "/projects/" + url.PathEscape(repo) }
@@ -574,7 +577,11 @@ func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 		if !ofHead {
 			return pr
 		}
-		c := r.gitlabChecks(repo, p.ID, p.Status)
+		project := gitlabProject(repo)
+		if p.ProjectID > 0 && p.ProjectID != m.ProjectID {
+			project = "/projects/" + strconv.FormatInt(p.ProjectID, 10)
+		}
+		c := r.gitlabChecks(project, p.ID, p.Status)
 		pr.ChecksBlocked = p.Status == "manual"
 		pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
 		pr.ChecksCount, pr.ChecksCount.ReadFailed = c.count, c.readFailed
@@ -587,7 +594,9 @@ func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 // running (after every push), an external status check, a merge blocked by another MR and the like
 // come before the requested changes: they hide a request, they do not withdraw it. The statuses here
 // are the request itself and those GitLab reaches only past it (read from its source); one it adds
-// later counts as hiding.
+// later counts as hiding. The order is the current one: an older server that checks the request first
+// (17.11) can answer a hiding status with the request withdrawn, and a request made again before any
+// other status is seen then passes for the same one.
 func gitlabTellsReview(status string) bool {
 	switch status {
 	case "requested_changes", "mergeable", "ci_must_pass", "ci_still_running", "not_approved", "approvals_syncing",
@@ -628,6 +637,9 @@ func (r *forgeRun) gitlabPipelineOfHead(repo string, m *glMR) (bool, error) {
 		if err := json.Unmarshal(body, &c); err != nil {
 			return false, fmt.Errorf("gitlab answer: %w", err)
 		}
+		if len(c.Parents) == 0 {
+			return false, errors.New("gitlab answer names no parents of a merge commit")
+		}
 		known = mergeRef{sha: p.SHA, parents: c.Parents}
 		r.f.mu.Lock()
 		r.f.mergeRefs[key] = known
@@ -653,16 +665,18 @@ func gitlabPipelineState(status string) string {
 // gitlabChecks is the MR's head pipeline: its status is the verdict, as GitLab computed it over
 // that pipeline alone (allowed failures, blocking manual jobs and all). Its jobs, retried ones
 // left out, name the failures and give the count; older pipelines of the same commit never count.
-// Jobs that cannot be read leave the verdict and mark the count as unread.
-func (r *forgeRun) gitlabChecks(repo string, pipeline int64, status string) rollup {
+// Jobs that cannot be read leave the verdict and mark the count as unread. project is the API path
+// of the project the pipeline ran in.
+func (r *forgeRun) gitlabChecks(project string, pipeline int64, status string) rollup {
 	state := gitlabPipelineState(status)
 	var all []check
-	path := gitlabProject(repo) + "/pipelines/" + strconv.FormatInt(pipeline, 10) + "/jobs?per_page=100"
-	more, broke := false, false
+	path := project + "/pipelines/" + strconv.FormatInt(pipeline, 10) + "/jobs?per_page=100"
+	more, broke, denied := false, false, false
 	for page := 1; ; page++ {
 		body, h, err := r.get(path + "&page=" + strconv.Itoa(page))
 		if err != nil {
 			more, broke = true, true
+			denied = errors.Is(err, errNotVisible) || errors.Is(err, errForgeForbidden)
 			break
 		}
 		var jobs []struct {
@@ -711,8 +725,9 @@ func (r *forgeRun) gitlabChecks(repo string, pipeline int64, status string) roll
 	c := foldChecks(all, more, broke)
 	c.digest = digestOf(append(c.parts, "pipeline|"+strconv.FormatInt(pipeline, 10)+"|"+status))
 	// A failed pipeline is over: jobs past the pages read leave the count open, not the verdict. Jobs
-	// that could not be read do, or the failure would be told without its names.
-	c.state, c.pending = state, state == "pending" || (state == "failure" && (c.count.Pending > 0 || broke))
+	// that could not be read this time do, or the failure would be told without its names; jobs this
+	// account may not see (a private fork's) never come, so the failure stands without them.
+	c.state, c.pending = state, state == "pending" || (state == "failure" && (c.count.Pending > 0 || broke && !denied))
 	switch {
 	case state == "pending" && len(c.failing) > 0:
 		// A job that blocks the pipeline already failed while others run: the pipeline fails

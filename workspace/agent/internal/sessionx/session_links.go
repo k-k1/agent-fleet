@@ -244,6 +244,7 @@ func linkBranch(s *session.Session, dirBranch map[string]string) string {
 func annotateLinks(sessions []session.Session, dirBranch map[string]string, now time.Time) {
 	keys := make([]branchpr.Key, len(sessions))
 	provider := make([]string, len(sessions)) // the cache bucket (originRepo.bucket)
+	kind := make([]string, len(sessions))     // originRepo.provider
 	ask := map[string][]branchpr.Key{}
 	dirs := make([]string, 0, len(sessions))
 	for i := range sessions {
@@ -262,16 +263,11 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		if o.repo == "" {
 			continue
 		}
-		keys[i], provider[i] = branchpr.Key{Repo: o.repo, Branch: branch}, o.bucket()
+		keys[i], provider[i], kind[i] = branchpr.Key{Repo: o.repo, Branch: branch}, o.bucket(), o.provider
 		ask[provider[i]] = append(ask[provider[i]], keys[i])
 	}
 	for i := range sessions {
-		// PR feedback is told for GitHub and Bitbucket only, so a forge row leaves it no branch ask.
-		if strings.HasPrefix(provider[i], "forge:") {
-			rememberBranchAsk(sessions[i].Name, "", branchpr.Key{})
-			continue
-		}
-		rememberBranchAsk(sessions[i].Name, provider[i], keys[i])
+		rememberBranchAsk(sessions[i].Name, kind[i], provider[i], keys[i])
 	}
 	prs := map[string]map[branchpr.Key]*branchpr.PR{}
 	if k := ask["github"]; len(k) > 0 {
