@@ -126,7 +126,9 @@ the session into letting itself post.
 - A subscription without a filter, made with a delegated token, reports new posts and replies. The path of a reply names
   its parent.
 - A mention arrives as a notice about a minute after it was written. Two in quick succession came as one notice.
-- The watch outlives its first subscription: mentions 63 and 76 minutes after the watch was made arrived the same way.
+- The watch outlives its first subscription, which lasts an hour: it had reported a mention by 11:19, and one written at
+  12:21 arrived the same way.
 
-Not seen yet: a second member taking over after the subscription lapsed; what happens when Microsoft asks to
+Not seen yet: that a post without a mention gives no notice; a watch of more than two hours; two members watching one
+channel at the same time, and one taking over after the subscription lapsed; what happens when Microsoft asks to
 reauthorize, and whether that delivers what was held back; mentions while the workspace was stopped.
