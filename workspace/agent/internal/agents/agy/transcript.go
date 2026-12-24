@@ -17,7 +17,6 @@ package agy
 // System bookkeeping such as checkpoints is model-facing.
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"os"
@@ -159,8 +158,7 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 		knownErrors[failure.index] = true
 	}
 	var steps []mirrorStep
-	sc := bufio.NewScanner(log)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024) // steps can carry large tool output
+	sc := transcript.NewLineScanner(log)
 	nextIndex := 0
 	// The last row seen at each real step index, whatever it was: its line number and, for a
 	// planner, its calls. Rows the mirror hides (an empty planner, a system step) count, so

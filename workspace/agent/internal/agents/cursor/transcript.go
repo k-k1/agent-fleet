@@ -15,7 +15,6 @@ package cursor
 // Console's pendingEcho/MirrorView requires (the agy 7354916 lesson).
 
 import (
-	"bufio"
 	"encoding/json"
 	"os"
 	"regexp"
@@ -180,8 +179,7 @@ func parseTranscript(path string) []transcript.Turn {
 		cur = nil
 	}
 
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 256*1024), 8*1024*1024)
+	sc := transcript.NewLineScanner(f)
 	idx := 0
 	for sc.Scan() {
 		idx++

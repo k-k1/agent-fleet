@@ -27,7 +27,6 @@ package cursor
 // this existed; the fixtures in testdata/ are the captures these strings come from.
 
 import (
-	"bufio"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -37,6 +36,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // paneMenus are the menus by their title and a row of their own. A plan box is read the same
@@ -199,8 +199,7 @@ func lastPlan(path string) string {
 	}
 	defer f.Close()
 	plan := ""
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 256*1024), 8*1024*1024)
+	sc := transcript.NewLineScanner(f)
 	for sc.Scan() {
 		var ln line
 		if json.Unmarshal(sc.Bytes(), &ln) != nil || ln.Role != "assistant" {

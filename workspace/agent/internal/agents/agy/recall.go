@@ -4,7 +4,6 @@ package agy
 // not revert them (#987).
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"os"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // RecallSettings reads the conversation's transcript. On resume agy takes `--model` and
@@ -88,8 +88,7 @@ type recalledPrompt struct {
 // its own step, not at a prompt's.
 func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings {
 	prompts := map[int]*recalledPrompt{} // index → surviving prompt; nil when a later row replaced it
-	sc := bufio.NewScanner(rd)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	sc := transcript.NewLineScanner(rd)
 	next := 0
 	for sc.Scan() {
 		var s stepLine

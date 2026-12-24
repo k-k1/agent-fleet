@@ -9,7 +9,6 @@ package copilot
 // pendingEcho/MirrorView require a monotonic idx (the lesson of agy 7354916).
 
 import (
-	"bufio"
 	"encoding/json"
 	"os"
 	"strings"
@@ -121,8 +120,7 @@ func parseEvents(path string) []transcript.Turn {
 		}
 	}
 
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 256*1024), 8*1024*1024)
+	sc := transcript.NewLineScanner(f)
 	idx := 0
 	// inSpan is true between assistant.turn_start and assistant.turn_end. A session.error outside a
 	// span is a whole failed turn (measured: the CLI writes no user.message and no turn events

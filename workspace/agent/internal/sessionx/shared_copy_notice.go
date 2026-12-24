@@ -443,9 +443,8 @@ func toldByEarlierAgent(key, child string, rec sharedCopyNoticeRec, m session.Me
 // ClientMessageID ledger is not used: codex, opencode and muse record an id at accept, before the
 // runtime has the text.
 //
-// It sees what the kind's parser returns. Some stop at a log line past their buffer (#6949), so a
-// notice after such a line reads as absent and is sent again. Searching the raw log instead is no
-// way out: without the parser an agent's quote of the notice looks like its receipt.
+// It sees what the kind's parser returns, never the raw log: without the parser an agent's quote of
+// the notice looks like its receipt.
 func noticeReceipt(m session.Meta, opening string) receipt {
 	var turns []transcript.Turn
 	var queued []string

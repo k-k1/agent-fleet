@@ -17,7 +17,6 @@ package kiro
 // (the Console's pendingEcho/MirrorView assume a monotonic idx — the lesson of agy 7354916).
 
 import (
-	"bufio"
 	"encoding/json"
 	"os"
 	"strings"
@@ -196,8 +195,7 @@ func parseTranscript(path string) []transcript.Turn {
 		toolIdx = map[string]int{}
 	}
 
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 256*1024), 8*1024*1024)
+	sc := transcript.NewLineScanner(f)
 	idx := 0
 	for sc.Scan() {
 		idx++
