@@ -1,4 +1,4 @@
-// Brand icons — vendored monochrome SVGs for the things the Console names by brand: the agent
+// Brand icons — vendored SVGs for the things the Console names by brand: the agent
 // CLIs (`agents/`), the connected services (`services/` — GitHub, Slack, Jira, …) and the
 // companies that make the models (`providers/` — Anthropic, Zhipu, …). See
 // assets/brandicons/ATTRIBUTION.md for the sources and licenses.
@@ -9,7 +9,7 @@
 // stuck in light-mode colors. Getting the theme back would mean fetching the markup and
 // injecting it into our DOM, i.e. third-party markup in the Console on every load.
 //
-// Every icon is a single-color path, so they are painted as a CSS mask
+// Single-color icons are painted as a CSS mask
 // (styles/brandicons.css) exactly like the monochrome file-icon sets — a mask reads only
 // coverage, so the color comes from the surrounding element and both themes work with no
 // per-icon rule. This module only decides WHETHER a key has an icon and which class draws it;
@@ -33,7 +33,7 @@ const SETS: BrandSet[] = [
   {
     dir: "agents",
     cls: "bi-agent-",
-    keys: ["antigravity", "claude", "codex", "copilot", "cursor", "grok", "kiro", "opencode"],
+    keys: ["antigravity", "claude", "codex", "copilot", "cursor", "grok", "kiro", "opencode", "pi"],
   },
   {
     // Named by the settings card's provider id (features/settings/parts/providerCard), so a

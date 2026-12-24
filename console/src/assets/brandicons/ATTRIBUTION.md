@@ -2,13 +2,14 @@
 
 Logos for the things the Console names by brand: the agent CLIs (`agents/`), the services a
 workspace connects to (`services/`) and the companies that make the models (`providers/`).
-Resolved in `src/lib/brandicons.ts`; rendered as a CSS mask in `currentColor`
-(`styles/brandicons.css`), so every icon follows the theme and no per-icon color rule exists.
+Resolved in `src/lib/brandicons.ts` and styled in `styles/brandicons.css`. Most icons use
+`currentColor` masks. Pi uses its supplied colors and the official background for each theme.
 
 | Folder or file | Source | License or terms |
 |---|---|---|
-| `agents/` (except `grok.svg`) | https://github.com/lobehub/lobe-icons | MIT |
+| `agents/` (except `grok.svg` and `pi.svg`) | https://github.com/lobehub/lobe-icons | MIT |
 | `agents/grok.svg` | [Grok Build product page header](https://grok.com/product/build) | [Brand guidelines](https://x.ai/legal/brand-guidelines) |
+| `agents/pi.svg` | [Pi color symbol](https://elanor.earendil.com/brand/#pi) | [Earendil brand guidelines](https://elanor.earendil.com/brand/) |
 | `services/` | https://github.com/simple-icons/simple-icons | CC0-1.0 |
 | `providers/` | https://github.com/anomalyco/models.dev (`providers/<id>/logo.svg`) | MIT |
 

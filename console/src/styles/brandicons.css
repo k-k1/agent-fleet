@@ -1,4 +1,4 @@
-/* Brand icon masks — one rule per vendored asset (src/assets/brandicons/, see its
+/* Brand icons — one rule per vendored asset (src/assets/brandicons/, see its
    ATTRIBUTION.md). Rendered by ui/Icon.tsx as `.brandicon .bi-agent-<key>`.
 
    The url() lives in CSS rather than an inline style on purpose. These SVGs are under
@@ -50,6 +50,14 @@
 }
 .bi-agent-opencode {
   mask-image: url("../assets/brandicons/agents/opencode.svg");
+}
+/* Earendil uses the same artwork in both treatments. Centering it at just under two-thirds
+   leaves at least one-quarter of the rendered symbol on each side, as its guidelines require. */
+.bi-agent-pi {
+  background: #1b1b1b url("../assets/brandicons/agents/pi.svg") center / 66% no-repeat;
+}
+[data-theme="light"] .bi-agent-pi {
+  background-color: #fcfcfc;
 }
 
 /* Connected services (the settings connection cards). Keyed by the card's provider id. */

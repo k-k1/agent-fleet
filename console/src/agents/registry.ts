@@ -645,7 +645,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
   },
   pi: {
     id: "pi",
-    icon: "symbol-function",
+    icon: "brand:pi",
     label: "Pi",
     assistantName: "Pi",
     short: "pi",
