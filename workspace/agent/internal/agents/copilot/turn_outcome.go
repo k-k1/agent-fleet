@@ -7,7 +7,6 @@ package copilot
 // is the record the transcript already trusts, so the driver reads the failure from it.
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // turnWatch implements acp.Hooks.TurnWatch: it marks events.jsonl when the turn is sent, and the
@@ -134,8 +134,7 @@ func failureFrom(f *os.File, off int64, userResets bool) string {
 		return ""
 	}
 	msg := ""
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 256*1024), 8*1024*1024)
+	sc := transcript.NewLineScanner(f)
 	for sc.Scan() {
 		var ev struct {
 			Type string `json:"type"`

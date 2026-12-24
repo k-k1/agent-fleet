@@ -1,7 +1,6 @@
 package grok
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -75,8 +74,7 @@ func parseTranscript(r io.Reader) []transcript.Turn {
 		}
 		answer = transcript.Turn{}
 	}
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64<<10), 8<<20)
+	scanner := transcript.NewLineScanner(r)
 	for line := 1; scanner.Scan(); line++ {
 		var row transcriptLine
 		if json.Unmarshal(scanner.Bytes(), &row) != nil {

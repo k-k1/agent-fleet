@@ -574,9 +574,8 @@ again after its restart.
   its 14 days, and then it is sent: told twice is better than never told. A kind that reports an
   unreadable log as an empty one is told at once.
 - Still told twice when the Agent died before it updated the record: a notice an Agent from before
-  this change sent without an id; one whose opening an update reworded; and one behind a log line of
-  more than 8 MiB in a kind whose parser stops there (#6949). Searching the raw log for the last one
-  was rejected: without the parser, an agent's quote of the notice looks like its receipt.
+  this change sent without an id, and one whose opening an update reworded. The raw log is not
+  searched for either: without the parser, an agent's quote of the notice looks like its receipt.
 - **Known limit:** input to a running Managed session reserves its folder as a start does, so a spawn
   into that copy that is deciding at that moment, with the session stopped before the spawn
   reserves, is refused once although the copy is free. The refusal already says that the same call

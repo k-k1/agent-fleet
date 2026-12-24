@@ -4,7 +4,6 @@ package agy
 // not revert them (#987).
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"os"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // RecallSettings reads the conversation's transcript. On resume agy takes `--model` and
@@ -88,8 +88,7 @@ type recalledPrompt struct {
 // its own step, not at a prompt's.
 func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings {
 	prompts := map[int]*recalledPrompt{} // index → surviving prompt; nil when a later row replaced it
-	sc := bufio.NewScanner(rd)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	sc := transcript.NewLineScanner(rd)
 	next := 0
 	for sc.Scan() {
 		var s stepLine
@@ -103,6 +102,10 @@ func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings
 		next = max(next, idx+1)
 		switch {
 		case s.Type == "USER_INPUT":
+			// A later copy too long to read says nothing new: the one read before it still stands.
+			if sc.Lost("content") && prompts[idx] != nil {
+				continue
+			}
 			p := &recalledPrompt{}
 			if _, to, ok := modelSwitch(s.Content); ok {
 				p.model = strings.Clone(to) // a substring of the row: keeping it would keep the whole prompt
@@ -112,7 +115,8 @@ func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings
 				p.plan = strings.HasPrefix(mm[1], "/plan ")
 			}
 			prompts[idx] = p
-		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE" && strings.TrimSpace(s.Content) == "":
+		// An empty planner replaces nothing; one whose text was too long to keep is not empty.
+		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE" && strings.TrimSpace(s.Content) == "" && !sc.Lost("content"):
 		case s.Source == "MODEL" && s.Type != "ERROR_MESSAGE":
 			if _, ok := prompts[idx]; ok {
 				prompts[idx] = nil

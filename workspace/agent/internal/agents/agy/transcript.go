@@ -17,7 +17,6 @@ package agy
 // System bookkeeping such as checkpoints is model-facing.
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"os"
@@ -150,6 +149,7 @@ type mirrorStep struct {
 	from, to string
 	part     transcript.Part
 	real     bool // the index came from the row's step_index, not from the running counter
+	gone     bool // the row's text was too long to keep: it shows nothing, nor do earlier copies
 	seq      int  // line number of this copy, to tell whether a later row overwrote it
 }
 
@@ -159,14 +159,14 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 		knownErrors[failure.index] = true
 	}
 	var steps []mirrorStep
-	sc := bufio.NewScanner(log)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024) // steps can carry large tool output
+	sc := transcript.NewLineScanner(log)
 	nextIndex := 0
 	// The last row seen at each real step index, whatever it was: its line number and, for a
 	// planner, its calls. Rows the mirror hides (an empty planner, a system step) count, so
 	// an overwrite in either direction ends the older copy's say in the naming.
 	final := map[int]observed{}
 	seq := 0
+	prompted := map[int]bool{} // step indexes whose surviving row is a prompt with its text read
 	boundaries := make(map[int]bool, len(users))
 	for _, u := range users {
 		boundaries[u] = true
@@ -195,6 +195,10 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 		}
 		switch {
 		case s.Type == "USER_INPUT":
+			// A later copy too long to read says nothing new about a prompt already read.
+			if sc.Lost("content") && prompted[step.index] {
+				continue
+			}
 			step.user = true
 			step.from, step.to, _ = modelSwitch(s.Content)
 			text := s.Content
@@ -204,7 +208,8 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 			step.part = transcript.Part{Kind: "text", Text: strings.TrimSpace(text)}
 		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE":
 			text := strings.TrimSpace(s.Content)
-			if text == "" {
+			step.gone = sc.Lost("content")
+			if text == "" && !step.gone {
 				continue
 			}
 			step.part = transcript.Part{Kind: "text", Text: text}
@@ -215,6 +220,7 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 		default:
 			continue // System bookkeeping is model-facing context management.
 		}
+		prompted[step.index] = step.user && !sc.Lost("content")
 		steps = append(steps, step)
 	}
 	// A late line can be written after later turns. Keep only normalized parts in
@@ -359,7 +365,7 @@ func parseTranscript(log io.Reader, users []int, failures []executorErrorStep, c
 					Parts: []transcript.Part{step.part},
 				})
 			}
-		} else {
+		} else if !step.gone {
 			addPart(step.index, step.part)
 		}
 	}
