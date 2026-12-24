@@ -140,3 +140,70 @@ func TestLateStartLiesAfterTheTurnItWaitedBehind(t *testing.T) {
 		t.Fatalf("start %v (%v) lies before the end %v (%v) of the turn ahead of it", start, err2, ended, err1)
 	}
 }
+
+// The end of the turn ahead is stamped when the Agent reads it. A reader that is behind stamps it
+// after the waiting turn already ran. The late start stays at that end, which a pinned answer read
+// compares it with, and the turn's own first record goes with it for the hand-back check.
+func TestLateStartKeepsWhatTheTurnAlreadyDid(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := &threadHandle{}
+	host := newTestHandle(t, h)
+	starts := make(chan string, 1)
+	host.Handle(msp.MethodTurnStart, func(m msptest.Message) (any, *msp.Error) {
+		var p msp.TurnStartParams
+		if err := json.Unmarshal(m.Params, &p); err != nil {
+			t.Error(err)
+		}
+		starts <- p.CommandID
+		return msp.TurnStartResult{Disposition: msp.TurnStartDispositionQueued}, nil
+	})
+	if err := h.Send(memberInput("waits", "cm-waits")); err != nil {
+		t.Fatal(err)
+	}
+	id := <-starts
+	host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{TurnID: "foreign", CommandID: "foreign", SessionID: h.sid})
+	waitEvent(t, h, agents.TurnRunning)
+	// The host's clock: the waiting turn ran, and asked for its hand-back, before the Agent
+	// got to the end of the turn ahead.
+	stamp := func() *string {
+		time.Sleep(2 * time.Millisecond)
+		s := time.Now().UTC().Format(time.RFC3339Nano)
+		return &s
+	}
+	queuedAt := stamp() // a queued input's record, written while the turn ahead still ran
+	aheadAt := stamp()
+	ran := stamp()
+	handBack := time.Now().Add(time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
+	completed(t, h, host, "foreign", msp.TurnTerminalCompleted, agents.TurnCompleted)
+	foreign := "foreign"
+	for _, it := range []msp.Item{
+		{ItemID: "u", Kind: msp.ItemKindUserMessage, TurnID: &id, RecordedAt: queuedAt},
+		{ItemID: "f", Kind: msp.ItemKindAgentMessage, TurnID: &foreign, RecordedAt: aheadAt},
+		{ItemID: "call", Kind: msp.ItemKindToolCall, TurnID: &id, RecordedAt: ran},
+		{ItemID: "reply", Kind: msp.ItemKindAgentMessage, TurnID: &id, RecordedAt: stamp()},
+	} {
+		it.Status, it.Revision = msp.ItemStatusCompleted, 1
+		host.Notify(msp.NotificationItemCompleted, msp.ItemCompletedParams{SessionID: h.sid, Item: it})
+	}
+	completed(t, h, host, id, msp.TurnTerminalCompleted, agents.TurnCompleted)
+	at, ranFrom := status.LastTurnStartTimes(h.slotSid)
+	start, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, _ := status.LatestTurnEnd(h.slotSid)
+	if !start.After(handBack) {
+		t.Fatalf("start %v lies before the hand-back %v: a read pinned to the end ahead (%s) would take this answer for that run's", start, handBack, end)
+	}
+	if ranFrom == "" {
+		t.Fatal("no record time for the hand-back check")
+	}
+	got, err := time.Parse(time.RFC3339Nano, ranFrom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := time.Parse(time.RFC3339Nano, *ran); !got.Equal(want) {
+		t.Fatalf("ranFrom = %v, want the first record of the turn %v (a user message and another turn's aside)", got, want)
+	}
+}

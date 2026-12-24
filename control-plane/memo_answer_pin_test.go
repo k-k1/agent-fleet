@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -181,16 +182,25 @@ func TestMemoAnswerPinUntimedTurns(t *testing.T) {
 // what tells it. A read that gets no answer to that keeps nothing.
 func TestMemoAnswerPinUntimedAsksTheTurnStartAgain(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		start time.Duration // the turn start GET /status sends, from the pin; 0: none there or on the list
-		down  bool
-		head  string
-		class string
+		name     string
+		start    time.Duration // the turn start GET /status sends, from the pin; 0: none there or on the list
+		down     bool
+		sending  bool // a Terminal send is under way: its turn start is not written yet
+		unpinned bool // the close saw no turn end
+		head     string
+		class    string
 	}{
-		{"no later turn", -time.Hour, false, "Done: the last answer", store.AnswerDone},
-		{"a person's turn since the list", time.Second, false, "", store.AnswerUnknown},
-		{"the status read fails", -time.Hour, true, "", ""},
-		{"no turn start anywhere", 0, false, "Done: the last answer", store.AnswerDone},
+		{name: "no later turn", start: -time.Hour, head: "Done: the last answer", class: store.AnswerDone},
+		{name: "a person's turn since the list", start: time.Second, class: store.AnswerUnknown},
+		{name: "the status read fails", start: -time.Hour, down: true},
+		{name: "no turn start anywhere", head: "Done: the last answer", class: store.AnswerDone},
+		{name: "a send under way", start: -time.Hour, sending: true},
+		{name: "a send under way, no turn start anywhere", sending: true},
+		{name: "unpinned, no later turn", start: -time.Hour, unpinned: true, head: "Done: the last answer", class: store.AnswerDone},
+		{name: "unpinned, a person's turn since the list", start: 2 * time.Minute, unpinned: true, class: store.AnswerUnknown},
+		{name: "unpinned, a send under way", start: -time.Hour, unpinned: true, sending: true},
+		// One failed read near the window's end must not lose the answer.
+		{name: "unpinned, the status read fails", start: -time.Hour, unpinned: true, down: true, head: "Done: the last answer", class: store.AnswerDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
@@ -199,13 +209,16 @@ func TestMemoAnswerPinUntimedAsksTheTurnStartAgain(t *testing.T) {
 				at := func(d time.Duration) string { return end.Add(d).UTC().Format(time.RFC3339Nano) }
 				agent, _, da, _ := e.noPRChain(end.Add(time.Minute))
 				agent.setSlim(true)
-				e.setCloseTurnEnd(da.ID, at(0), 7)
+				if !tc.unpinned {
+					e.setCloseTurnEnd(da.ID, at(0), 7)
+				}
 				row, start := map[string]any{"alive": true, "state": "idle", "kind": "agy"}, ""
 				if tc.start != 0 {
 					row["lastTurnStartAt"], start = at(-time.Hour), at(tc.start)
 				}
 				agent.addSession("q-a", row)
 				agent.setTurnStart(start, tc.down)
+				agent.setSending(tc.sending)
 				agent.setAnswer("q-a", func() (int, any) {
 					text := func(role, text string) map[string]any {
 						return map[string]any{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}
@@ -216,6 +229,64 @@ func TestMemoAnswerPinUntimedAsksTheTurnStartAgain(t *testing.T) {
 				e.settleNow(now)
 				if got := e.delivery(da.ID); got.AnswerHead != tc.head || got.AnswerClass != tc.class {
 					t.Fatalf("kept %q %q, want %q %q", got.AnswerHead, got.AnswerClass, tc.head, tc.class)
+				}
+				if !tc.sending {
+					return
+				}
+				// The send ends and its turn start is written: the answer is told on a later read.
+				agent.setSending(false)
+				agent.setTurnStart(at(2*time.Minute), false)
+				e.settleNow(now.Add(memoAnswerEvery + time.Second))
+				if got := e.delivery(da.ID); got.AnswerClass != store.AnswerUnknown {
+					t.Fatalf("after the send: kept %q %q, want unknown", got.AnswerHead, got.AnswerClass)
+				}
+			})
+		})
+	}
+}
+
+// The check added to an unpinned read of turns without times must not cost the answer the read
+// already holds: a status read that hangs ends inside the window, and a failed read of the list, made
+// for an Agent whose status carries no start, keeps the answer too.
+func TestMemoAnswerPinUntimedCheckDoesNotLoseTheAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		left  time.Duration // of the window when the answer is read, 0: most of it
+		setup func(a *fakeQueueAgent)
+	}{
+		{"the status read hangs at the window's end", 5 * time.Second, func(a *fakeQueueAgent) { a.statusHang = true }},
+		{"the list read fails after a status with no start", 0, func(a *fakeQueueAgent) {
+			a.onStatus = func() { a.sessionsDown = true }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDeliveryDialectRealTime(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+				agent.setSlim(true)
+				agent.addSession("q-a", map[string]any{"alive": true, "state": "idle", "kind": "agy"})
+				agent.mu.Lock()
+				tc.setup(agent)
+				agent.mu.Unlock()
+				agent.setAnswer("q-a", func() (int, any) {
+					text := func(role, text string) map[string]any {
+						return map[string]any{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}
+					}
+					return http.StatusOK, map[string]any{"name": "q-a", "status": "idle", "firstLine": 0, "hasMore": false, "stepIndexed": true,
+						"messages": []map[string]any{text("user", "P"), text("assistant", "Done: the last answer")}}
+				})
+				if tc.left != 0 {
+					if _, err := e.st.DB().ExecContext(context.Background(), `UPDATE memo_delivery SET closed_at=? WHERE id=?`,
+						store.DeliveryTS(time.Now().Add(tc.left-memoAnswerWindow)), da.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				e.settleNow(time.Now())
+				agent.mu.Lock()
+				asked := agent.statusCalls
+				agent.mu.Unlock()
+				if got := e.delivery(da.ID); asked == 0 || got.AnswerClass != store.AnswerDone {
+					t.Fatalf("status reads %d, kept %q %q, want done", asked, got.AnswerHead, got.AnswerClass)
 				}
 			})
 		})

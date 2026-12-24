@@ -258,6 +258,45 @@ func TestSenderTakesNoMarkDuringTheInitialPrompt(t *testing.T) {
 	}
 }
 
+// The state stays pending while the kind's source is checked, so a send can note itself after the
+// delivery took its mark. The note goes with the raise, delivered or not: left behind, it would cost
+// a later initial prompt under the same name its mark.
+func TestSenderNoteGoesWhenTheInitialPromptSettles(t *testing.T) {
+	for _, state := range []string{session.InitialPromptDelivered, session.InitialPromptFailed} {
+		t.Run(state, func(t *testing.T) {
+			m, _, turnEnded := polledTurnEndFixture(t, "copilot_readat_note_"+state)
+			turnEnded()
+			pend := func() initialRaise {
+				m.InitialPromptState = session.InitialPromptPending
+				session.WriteMeta(m)
+				return raiseInitialPrompt(m.Name)
+			}
+			noted := func() bool {
+				sessionLockMu.Lock()
+				defer sessionLockMu.Unlock()
+				_, ok := sentDuringInitial[m.Name]
+				return ok
+			}
+			first := pend()
+			if pre := initialTurnMark(m.Name, first, captureInitialTurnMark(m.Name, first)); !pre.ok {
+				t.Fatal("control: no mark")
+			}
+			captureSenderTurnMark(m.Name)
+			if !noted() {
+				t.Fatal("control: the send left no note")
+			}
+			settleInitialPrompt(m.Name, first, state)
+			if noted() {
+				t.Fatal("the note outlived its delivery")
+			}
+			second := pend()
+			if pre := initialTurnMark(m.Name, second, captureInitialTurnMark(m.Name, second)); !pre.ok {
+				t.Fatal("the next initial prompt lost its mark")
+			}
+		})
+	}
+}
+
 // With the first turn's end seen by the list alone the record still says working; the next input
 // is a turn start all the same, which is all that tells it on a kind that records no times.
 func TestInputAfterAnEndOnlyTheListSawIsATurnStart(t *testing.T) {

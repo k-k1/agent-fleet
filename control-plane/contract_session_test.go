@@ -141,6 +141,7 @@ var sessionWireBinding = map[string]string{
 	"PendingPeers":         "pendingPeers",
 	"QueueTurn":            "queueTurn",
 	"LastTurnStartAt":      "lastTurnStartAt",
+	"LastTurnRanFromAt":    "lastTurnRanFromAt",
 	"LastTurnEndAt":        "lastTurnEndAt",
 	"LastTurnEndReason":    "lastTurnEndReason",
 	"TurnEndReadAt":        "turnEndReadAt",
@@ -189,6 +190,8 @@ var goOnlyExempt = map[string]string{
 	// Read by the Control Plane alone: a queue run's hand-back is dropped when a turn of its tree
 	// started after the call (ADR 0137, addendum 2026-11-19, part B). The Console draws nothing from it.
 	"lastTurnStartAt": "read only by the Control Plane's queue hand-back (#4541); the Console does not draw it",
+	// The same hand-back check, for a start recorded late.
+	"lastTurnRanFromAt": "read only by the Control Plane's queue hand-back (#6942); the Console does not draw it",
 	// Read by the Control Plane alone: a queue run is not closed while a child's finished turn is
 	// unread by its idle parent (#4643). The Console draws nothing from it.
 	"lastTurnEndAt":     "read only by the Control Plane's queue close rule (#4643); the Console does not draw it",

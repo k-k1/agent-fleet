@@ -28,6 +28,10 @@ import (
 type TurnStart struct {
 	At       string `json:"at"`
 	PromptID string `json:"promptId,omitempty"`
+	// RanFrom is set on a start recorded late, when the host's own record of the turn is earlier
+	// than At. Only the hand-back check reads it: At stays no earlier than the recorded end of the
+	// turn ahead, so that a read pinned to that end never takes this turn's answer for its own.
+	RanFrom string `json:"ranFrom,omitempty"`
 	// OverRev is the Rev of the record that was there.
 	OverRev string `json:"overRev,omitempty"`
 	// OverAbsence is the id of the absence when no record was there (nameAbsence).
@@ -170,6 +174,10 @@ func noteTurnStart(sid string, s SessionStatus) {
 		at = time.Now()
 	}
 	cur.At, cur.PromptID, cur.StartKey = at.Format(time.RFC3339Nano), s.PromptID, s.startKey
+	cur.RanFrom = ""
+	if !s.startRanFrom.IsZero() && s.startRanFrom.Before(at) {
+		cur.RanFrom = s.startRanFrom.Format(time.RFC3339Nano)
+	}
 	cur.OverRev, cur.OverAbsence, cur.OverTS = "", "", ""
 	switch {
 	case err != nil:
@@ -271,6 +279,15 @@ func LastTurnStart(sid string) string {
 		return ""
 	}
 	return t.At
+}
+
+// LastTurnStartTimes is LastTurnStart with the start's RanFrom, both from one read.
+func LastTurnStartTimes(sid string) (at, ranFrom string) {
+	t, ok := turnStarts.Read(sid)
+	if !ok {
+		return "", ""
+	}
+	return t.At, t.RanFrom
 }
 
 // SweepOrphanTurnStarts removes the turn starts no session claims any more: a sid not in live (the

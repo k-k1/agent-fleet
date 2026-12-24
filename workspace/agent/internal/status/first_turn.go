@@ -368,14 +368,13 @@ func noteObservedFirstTurnEnd(sid, rev, at, reason string) {
 // the record may still say working from a turn whose end nobody saw (the Agent was not running),
 // so the state alone cannot tell this start from a heartbeat.
 func PersistTurnStart(sid, key string) {
-	PersistTurnStartAt(sid, key, time.Time{})
+	PersistTurnStartAt(sid, key, time.Time{}, time.Time{})
 }
 
-// PersistTurnStartAt is PersistTurnStart for a turn learnt of late: at is when it began, zero for now.
-// A start stamped later than that would lie after what the turn did, and a hand-back it asked for
-// would read as overtaken by another turn.
-func PersistTurnStartAt(sid, key string, at time.Time) {
-	persistDroppingKey(sid, SessionStatus{State: "working", turnStart: true, startKey: key, startConfirmed: true, startAt: at})
+// PersistTurnStartAt is PersistTurnStart for a turn learnt of late: at is when it began, zero for
+// now, and ranFrom when the host first recorded it, zero when not known (TurnStart.RanFrom).
+func PersistTurnStartAt(sid, key string, at, ranFrom time.Time) {
+	persistDroppingKey(sid, SessionStatus{State: "working", turnStart: true, startKey: key, startConfirmed: true, startAt: at, startRanFrom: ranFrom})
 }
 
 // PersistTurnStarting attributes the input to the driver while it waits for the runtime to accept it.

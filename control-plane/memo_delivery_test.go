@@ -235,11 +235,16 @@ type fakeQueueAgent struct {
 	// 404); answerRoutes is the route of each read in answerCalls.
 	slim         bool
 	answerRoutes []string
-	// turnStart is the lastTurnStartAt GET /sessions/{name}/status sends ("" sends none), and
-	// statusDown makes that route answer 503; statusCalls counts its reads.
+	// turnStart is the lastTurnStartAt GET /sessions/{name}/status sends ("" sends none), sending
+	// its "sending", and statusDown makes that route answer 503; statusCalls counts its reads.
 	turnStart   string
+	sending     bool
 	statusDown  bool
 	statusCalls int
+	// statusHang makes that route answer nothing until the caller gives up; onStatus runs, under
+	// mu, on each of its reads.
+	statusHang bool
+	onStatus   func()
 	// sessionsCalls counts the reads of GET /sessions.
 	sessionsCalls int
 }
@@ -687,6 +692,15 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, a.bodies[key])
 	case r.Method == "GET" && strings.HasPrefix(path, "/sessions/") && strings.HasSuffix(path, "/status"):
 		a.statusCalls++
+		if a.onStatus != nil {
+			a.onStatus()
+		}
+		if a.statusHang {
+			a.mu.Unlock()
+			<-r.Context().Done()
+			a.mu.Lock()
+			return
+		}
 		if a.statusDown {
 			agentErr(w, http.StatusServiceUnavailable, "down")
 			return
@@ -694,6 +708,9 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 		body := map[string]any{"name": strings.TrimSuffix(strings.TrimPrefix(path, "/sessions/"), "/status"), "status": "idle"}
 		if a.turnStart != "" {
 			body["lastTurnStartAt"] = a.turnStart
+		}
+		if a.sending {
+			body["sending"] = true
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(body)
@@ -735,6 +752,13 @@ func (a *fakeQueueAgent) setTurnStart(start string, down bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.turnStart, a.statusDown = start, down
+}
+
+// setSending sets whether GET /sessions/{name}/status says a send is under way.
+func (a *fakeQueueAgent) setSending(on bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sending = on
 }
 
 func (a *fakeQueueAgent) sessionsCallsSoFar() int {

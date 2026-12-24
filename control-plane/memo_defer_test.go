@@ -134,6 +134,10 @@ func TestMemoDeferDroppedWhenTheRunWentOn(t *testing.T) {
 		{"a later turn of a child", func(a *fakeQueueAgent, s string) {
 			a.child("kid", s, map[string]any{"lastTurnStartAt": time.Now().Add(time.Minute).Format(time.RFC3339Nano)})
 		}, store.DeferDroppedTurn},
+		{"a turn recorded late that began after the call", func(a *fakeQueueAgent, s string) {
+			at := func(d time.Duration) string { return time.Now().Add(d).Format(time.RFC3339Nano) }
+			a.setRow(s, map[string]any{"lastTurnStartAt": at(2 * time.Minute), "lastTurnRanFromAt": at(time.Minute)})
+		}, store.DeferDroppedTurn},
 		{"an open PR", func(a *fakeQueueAgent, _ string) {
 			a.setPRs(true, func(memoPRSnapshotRequest) (int, any) { return http.StatusOK, prAnswer("closed", "open") })
 		}, store.DeferDroppedPR},
@@ -174,6 +178,24 @@ func TestMemoDeferDroppedWhenTheRunWentOn(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A start recorded late lies after the call the turn made, when the Agent read the turn ahead of
+// it late: the turn's own first record says it is the turn that called.
+func TestMemoDeferKeptWhenTheLateStartedTurnAskedForIt(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		agent, d, _ := e.openDeferrable(nil)
+		called := time.Now()
+		if rec := e.deferCall(d.ID, map[string]any{"session": d.Session, "reason": "later", "at": called.Format(time.RFC3339Nano)}); rec.Code != http.StatusOK {
+			t.Fatalf("defer: %d %s", rec.Code, rec.Body.String())
+		}
+		agent.setRow(d.Session, map[string]any{"lastTurnStartAt": called.Add(time.Minute).Format(time.RFC3339Nano),
+			"lastTurnRanFromAt": called.Add(-time.Second).Format(time.RFC3339Nano)})
+		e.settleTwice()
+		if got := e.delivery(d.ID); got.Outcome != store.DeliveryDeferred || got.DeferResult != store.DeferApplied {
+			t.Fatalf("close %+v, want the hand-back applied", got)
+		}
+	})
 }
 
 // The close from the kept report while the workspace is stopped never applies a hand-back: the

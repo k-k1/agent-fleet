@@ -25,6 +25,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
@@ -85,6 +86,25 @@ func ComposerHolds(captured, head, tail string) bool {
 
 // ComposerDraft reports whether the composer holds any unsent text, whoever typed it.
 func ComposerDraft(captured string) bool { return composerDraft(captured) != "" }
+
+// The placeholder is drawn faint, its first cell in reverse video under the cursor; typed text is
+// not. So a draft that reads like a placeholder, or starts with blank rows, is not taken for an
+// empty box (measured on 2026.12.23).
+var (
+	composerGhost = regexp.MustCompile(`→ (?:\x1b\[(?:0;)?7m[^\x1b])?\x1b\[(?:0;)?2m[^\x1b]+\x1b\[(?:0|22)m *$`)
+	backgroundSGR = regexp.MustCompile(`\x1b\[(?:4[0-7]|49|48;5;\d+|48;2;\d+;\d+;\d+)m`)
+)
+
+// ComposerEmpty is agents.EmptyComposerReader: the composer row shows its placeholder and no menu
+// has taken its place.
+func (agentImpl) ComposerEmpty(frame string) bool {
+	styled := strings.Split(frame, "\n")
+	captured := agents.AnsiRe.ReplaceAllString(frame, "")
+	top := composerTop(strings.Split(captured, "\n"))
+	return top >= 0 && composerGhost.MatchString(backgroundSGR.ReplaceAllString(styled[top], "")) && paneModal(captured) == ""
+}
+
+var _ agents.EmptyComposerReader = agentImpl{}
 
 // TerminalDraft is ComposerDraft for a Terminal pane that shows no modal: a menu row also
 // starts with "→", and the free-text gate answers for it.

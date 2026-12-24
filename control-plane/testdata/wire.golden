@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 801
+# count: 803
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -62,6 +62,7 @@ agentCatalogWire.sessions[].lastOutputAt string,omitempty
 agentCatalogWire.sessions[].lastSay string,omitempty
 agentCatalogWire.sessions[].lastTurnEndAt string,omitempty
 agentCatalogWire.sessions[].lastTurnEndReason string,omitempty
+agentCatalogWire.sessions[].lastTurnRanFromAt string,omitempty
 agentCatalogWire.sessions[].lastTurnStartAt string,omitempty
 agentCatalogWire.sessions[].lastUsedAt string,omitempty
 agentCatalogWire.sessions[].launchRoute.binding string,omitempty
@@ -591,6 +592,7 @@ sessionWire.lastOutputAt string,omitempty
 sessionWire.lastSay string,omitempty
 sessionWire.lastTurnEndAt string,omitempty
 sessionWire.lastTurnEndReason string,omitempty
+sessionWire.lastTurnRanFromAt string,omitempty
 sessionWire.lastTurnStartAt string,omitempty
 sessionWire.lastUsedAt string,omitempty
 sessionWire.launchRoute.binding string,omitempty

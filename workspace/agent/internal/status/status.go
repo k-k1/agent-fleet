@@ -31,6 +31,7 @@ type SessionStatus struct {
 	startKey         string
 	startConfirmed   bool
 	startAt          time.Time // when the turn of a turnStart write began, zero for now
+	startRanFrom     time.Time // when a turn recorded late first showed on the host, zero when not known
 	input            bool      // a working write for a prompt just sent, against an answer or a key press
 	managedCompleted bool
 	State            string `json:"state"` // "working" | "idle"

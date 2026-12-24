@@ -536,6 +536,9 @@ type Session struct {
 	// queue run's hand-back (defer_queue_item) when a turn of the run's tree started after the
 	// call.
 	LastTurnStartAt string `json:"lastTurnStartAt,omitempty"`
+	// LastTurnRanFromAt is set when the newest start was recorded late: when the host first
+	// recorded that turn, earlier than LastTurnStartAt. The hand-back check reads it instead.
+	LastTurnRanFromAt string `json:"lastTurnRanFromAt,omitempty"`
 	// InputNotDelivered is true while the session reads idle because the last input never reached
 	// the CLI (hook-less kinds and opencode Terminal: the input did not show up in the kind's source
 	// within its window). It is not a turn end: LastTurnEndAt is not set and no idle watch version exists.

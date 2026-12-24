@@ -134,12 +134,14 @@ func MarkTurnStart(sid string) {
 
 // MarkTurnStartRun is MarkTurnStart for a turn whose input the driver has in hand: the turn's
 // end is then attributed to that input's run by identity rather than by timing.
-func MarkTurnStartRun(sid string, in TurnInput) { MarkTurnStartRunAt(sid, in, time.Time{}) }
+func MarkTurnStartRun(sid string, in TurnInput) {
+	MarkTurnStartRunAt(sid, in, time.Time{}, time.Time{})
+}
 
 // MarkTurnStartRunAt is MarkTurnStartRun for a start learnt of late (status.PersistTurnStartAt).
-func MarkTurnStartRunAt(sid string, in TurnInput, at time.Time) {
+func MarkTurnStartRunAt(sid string, in TurnInput, at, ranFrom time.Time) {
 	turnRuns.Store(sid, TurnRun{Known: true, Instr: in.Instr})
-	status.PersistTurnStartAt(sid, in.ClientMessageID, at)
+	status.PersistTurnStartAt(sid, in.ClientMessageID, at, ranFrom)
 }
 
 // MarkTurnStartingRun attributes the eventual outcome before the runtime has acknowledged the input.

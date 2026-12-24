@@ -92,10 +92,6 @@ func captureTurnMark(name string) turnMarkBaseline {
 	return turnMarkBaseline{mark: mark, ok: ok}
 }
 
-// sentDuringInitial holds the sessions another sender typed into while their initial prompt was
-// being delivered (captureSenderTurnMark), until that delivery takes note of it.
-var sentDuringInitial sync.Map // session name -> struct{}
-
 // captureInitialTurnMark is the mark for a prompt of the initial delivery's route. raised is zero for
 // one that is not the initial prompt (a when_ready input): that is another sender.
 func captureInitialTurnMark(name string, raised initialRaise) turnMarkBaseline {
@@ -110,7 +106,7 @@ func captureInitialTurnMark(name string, raised initialRaise) turnMarkBaseline {
 // with no working write yet, so the other's mark could lie before both and take the wrong end.
 func captureSenderTurnMark(name string) turnMarkBaseline {
 	if m, ok := session.ReadMeta(name); ok && m.InitialPromptState == session.InitialPromptPending && liveStateTraits(m.Kind).PolledTurnEnd {
-		sentDuringInitial.Store(name, struct{}{}) // before this sender's keys go in
+		noteSendDuringInitial(name) // before this sender's keys go in
 		return turnMarkBaseline{}
 	}
 	return captureTurnMark(name)
@@ -119,13 +115,10 @@ func captureSenderTurnMark(name string) turnMarkBaseline {
 // initialTurnMark is the mark the initial prompt keeps once its keys are in: pre, or none when
 // another sender typed meanwhile. A prompt that is not the initial one (raised zero) keeps its own.
 func initialTurnMark(name string, raised initialRaise, pre turnMarkBaseline) turnMarkBaseline {
-	if raised == 0 {
+	if raised == 0 || !sentWhileDelivering(name, raised) {
 		return pre
 	}
-	if _, sent := sentDuringInitial.LoadAndDelete(name); sent {
-		return turnMarkBaseline{}
-	}
-	return pre
+	return turnMarkBaseline{}
 }
 
 // idleEndsThisTurn reports whether an idle just read from m's source is the end of the turn the

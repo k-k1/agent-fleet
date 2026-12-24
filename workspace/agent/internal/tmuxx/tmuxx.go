@@ -494,6 +494,14 @@ func CapturePaneIDContext(ctx context.Context, pane string) (string, error) {
 	return string(out), err
 }
 
+// CapturePaneStyledContext is CapturePaneIDContext with the escape sequences kept.
+func CapturePaneStyledContext(ctx context.Context, pane string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, OneShotTimeout)
+	defer cancel()
+	out, err := commandContext(ctx, "capture-pane", "-p", "-e", "-t", pane).Output()
+	return string(out), err
+}
+
 // PaneOwner reads, in one call bounded by ctx, which launch pane id paneID is, as the selected
 // pane of tmux session tn: owner is that session's creation stamp and the pane process's pid, and
 // "" when the pane is not that (gone, another session's, or no longer the selected one, which is

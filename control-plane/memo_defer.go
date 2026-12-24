@@ -239,7 +239,11 @@ func treeTurnStartedAfter(tree []*sessionWire, at time.Time) bool {
 		if s.LastTurnStartAt == "" {
 			continue
 		}
-		t, err := time.Parse(time.RFC3339Nano, s.LastTurnStartAt)
+		start := s.LastTurnStartAt
+		if s.LastTurnRanFromAt != "" {
+			start = s.LastTurnRanFromAt
+		}
+		t, err := time.Parse(time.RFC3339Nano, start)
 		if err != nil || t.After(at) {
 			return true
 		}
