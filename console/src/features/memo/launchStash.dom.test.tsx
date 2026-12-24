@@ -639,18 +639,27 @@ describe("a tenant switch around a draft set-aside", () => {
     expect(await readAttachDraft(launchAttachKey("app"))).toHaveLength(1);
   });
 
-  it("opens nothing when it switches while the saved draft is being cleared", async () => {
+  // The one case that empties the box before the switch is seen: the new screen is told where the
+  // draft is, since nothing else there would.
+  it("says where the draft went when it switches while the saved draft is being cleared", async () => {
     await draft("書きかけ");
     const orig = IDBObjectStore.prototype.delete;
     IDBObjectStore.prototype.delete = function (this: IDBObjectStore, q: IDBValidKey | IDBKeyRange) {
       tenant = "second";
+      useTenantStore.setState({ tenant: "second" });
       return orig.call(this, q);
     };
+    const said: string[] = [];
     try {
-      expect(await startFromMemo(memo())).toEqual({ ok: false, reason: "moved", screen: "first", saved: true });
+      const r = await startFromMemo(memo());
+      expect(r).toEqual({ ok: false, reason: "moved", screen: "first", saved: true, cleared: true });
+      toastDraftStash(r, (m) => said.push(m));
     } finally {
       IDBObjectStore.prototype.delete = orig;
     }
+    expect(said).toEqual([tr("memo.start_draft_left", { tenant: "first" })]);
+    expect(said[0]).toContain("first");
+    expect(createdIn).toEqual(["first"]);
     expect(useLaunchTarget.getState().target).toBeNull();
   });
 

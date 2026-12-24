@@ -188,26 +188,32 @@ export async function stashStoredDraft(
   if (getTenant() !== owner) return left;
   clearLaunchPrompt(repo);
   await clearAttachDraft(key);
-  return getTenant() === owner ? { ok: true, ...(saved ? { saved: true } : {}) } : left;
+  // Moved during the clear: the draft is already gone from its dialog, which the answer says.
+  if (getTenant() !== owner) return saved ? { ...left, cleared: true } : left;
+  return { ok: true, ...(saved ? { saved: true } : {}) };
 }
 
 /** stashStoredDraft's outcome. "changed": the draft was rewritten while it was being saved,
  *  so it was left in place (and any memo made of the earlier version stays). "moved": the
  *  tenant selection left the one the stash was for; `screen` is the tenant the screen showed
- *  when it began, and `saved` says a memo of the draft is in that stash's queue all the same. */
+ *  when it began, `saved` says a memo of the draft is in that stash's queue all the same, and
+ *  `cleared` that the memo is now the only copy of it. */
 export type DraftStashResult =
   | { ok: true; saved?: boolean }
   | { ok: false; reason: "too_large" | "failed" | "changed" }
-  | { ok: false; reason: "moved"; screen: string; saved?: boolean };
+  | { ok: false; reason: "moved"; screen: string; saved?: boolean; cleared?: boolean };
 
-/** toastDraftStash says how a draft set-aside ended. After a real tenant switch nothing is said
- *  about a "moved" stash: the screen belongs to another tenant by then. */
+/** toastDraftStash says how a draft set-aside ended. After a real tenant switch the screen belongs
+ *  to another tenant, so a "moved" stash is mentioned only when it emptied the dialog's draft. */
 export function toastDraftStash(r: DraftStashResult, say: (message: string, opts?: ToastOptions) => void): void {
   if (!r.ok && r.reason !== "moved") {
     say(t(r.reason === "changed" ? "memo.start_draft_changed" : "memo.start_draft_failed"));
     return;
   }
-  if (!r.ok && useTenantStore.getState().tenant !== r.screen) return;
+  if (!r.ok && useTenantStore.getState().tenant !== r.screen) {
+    if (r.cleared) say(t("memo.start_draft_left", { tenant: r.screen }), { kind: "warn" });
+    return;
+  }
   if (r.saved) say(t("memo.start_draft_saved"), { kind: "success" });
   if (!r.ok) say(t("handoff.scope_mismatch"), { kind: "warn" });
 }
