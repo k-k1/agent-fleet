@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -586,33 +587,84 @@ func TestRateLimitPendingCancelLosesItsConditionWhenTheSessionGoes(t *testing.T)
 	}
 }
 
-// A cancellation of a session that is gone needs no answer about the row: against an older CP that
-// cannot say, waiting for one would keep the row and wake the session.
-func TestRateLimitPausedAnswerIsNotNeededOnceTheSessionIsGone(t *testing.T) {
-	for _, gone := range []bool{false, true} {
-		t.Run("gone="+strconv.FormatBool(gone), func(t *testing.T) {
-			f := newEarlyFixture(t)
-			f.oldCP, f.outcome = true, outcomeUnread
-			if err := recordReplacedCancel(f.m.Name, "sch_old"); err != nil {
+// A row the sweep gave up goes with its session, without asking whether a person holds it. A row that a
+// newer booking replaced never does: it is asked about until the CP says, and stays while it is paused.
+func TestRateLimitOnlyAGivenUpRowGoesWithTheSession(t *testing.T) {
+	ends := map[string]func(t *testing.T, m session.Meta){
+		"live": func(*testing.T, session.Meta) {},
+		"archived": func(t *testing.T, m session.Meta) {
+			if err := ArchiveSession(m); err != nil {
 				t.Fatal(err)
 			}
-			var want []string
-			if gone {
-				want = []string{"sch_old"}
-				if _, ok := UpdateSessionMeta(f.m.Name, func(cur *session.Meta) bool { cur.MovedTo = "other"; return true }); !ok {
-					t.Fatal("the meta was not written")
-				}
+		},
+		"gone, and its end could record nothing": func(t *testing.T, m session.Meta) {
+			if _, ok := UpdateSessionMeta(m.Name, func(cur *session.Meta) bool { cur.Archived = true; return true }); !ok {
+				t.Fatal("the meta was not written")
 			}
-			retryRateLimitScheduleCleanups()
-			if left := pendingRateLimitCleanups(); !slices.Equal(f.deleted, want) || len(left) != 1-len(want) {
-				t.Errorf("deleted %v, still pending %v; want deleted %v", f.deleted, left, want)
+		},
+		"bulk archived": func(t *testing.T, m session.Meta) { cancelShelvedBookings(t.Context(), m.Name) },
+		"retired":       func(_ *testing.T, m session.Meta) { cancelBookedResume(m.Name) },
+		"moved away": func(t *testing.T, m session.Meta) {
+			t.Cleanup(func() { lifegate.Reopen(m.Name) }) // the gate is process memory, and the next test uses the name
+			if err := (&sourceMove{source: m.Name, target: "other"}).commit(); err != nil {
+				t.Fatal(err)
 			}
-		})
+		},
+		"route switch": func(t *testing.T, m session.Meta) {
+			if err := (&routeSwitchRun{name: m.Name}).cancelBooking(); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, end := range ends {
+		for _, tc := range []struct {
+			cp      string
+			oldCP   bool
+			outcome bookingOutcome
+			settled bool // the CP said that the replaced row is paused
+		}{{"current CP, paused", false, outcomePaused, true}, {"older CP, paused", true, outcomePaused, true}, {"older CP, no answer", true, outcomeUnread, false}} {
+			for _, replaced := range []bool{false, true} {
+				t.Run(name+", "+tc.cp+", replaced="+strconv.FormatBool(replaced), func(t *testing.T) {
+					f := newEarlyFixture(t)
+					prev := inBackground
+					t.Cleanup(func() { inBackground = prev })
+					inBackground = func(f func()) { f() }
+					RateLimitStates.Remove(f.m.Name)
+					if name == "moved away" {
+						if _, ok := UpdateSessionMeta(f.m.Name, func(cur *session.Meta) bool { cur.Moving = "other"; return true }); !ok {
+							t.Fatal("the meta was not written")
+						}
+					}
+					f.oldCP, f.outcome, f.pausedAtDelete = tc.oldCP, tc.outcome, !tc.oldCP
+					record := recordCancelUnlessPaused
+					if replaced {
+						record = recordReplacedCancel
+					}
+					if err := record(f.m.Name, "sch_old"); err != nil {
+						t.Fatal(err)
+					}
+					asked := 0
+					ask := dropUnpausedRateLimitSchedule
+					dropUnpausedRateLimitSchedule = func(id string) (bool, error) { asked++; return ask(id) }
+					end(t, f.m)
+					retryRateLimitScheduleCleanups()
+					gone := !replaced && (name != "live" || !tc.settled) // an older CP that cannot say: deleted as given up
+					_, pending := pendingRateLimitCleanups()["sch_old"]
+					if deleted := len(f.deleted) != 0; deleted != gone || pending != (replaced && !tc.settled) {
+						t.Errorf("deleted %v, still pending %v; want deleted %v", f.deleted, pending, gone)
+					}
+					if wantAsk := replaced || name == "live"; (asked != 0) != wantAsk {
+						t.Errorf("the CP was asked %d times whether the row is paused, want asked=%v", asked, wantAsk)
+					}
+				})
+			}
+		}
 	}
 }
 
 // The session goes away while the CP answers that the row is paused: whoever ends the session finds the
-// cancellation settled already, so the sweep that settled it deletes the row.
+// cancellation settled already, so the sweep that settled it deletes the row. A row that a newer
+// booking replaced stays the person's.
 func TestRateLimitSessionGoneDuringARefusalTakesTheRow(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -624,11 +676,15 @@ func TestRateLimitSessionGoneDuringARefusalTakesTheRow(t *testing.T) {
 		{"retired", func(m *session.Meta) { m.RetiredAt = time.Now().Format(time.RFC3339) }, []string{"sch_old"}},
 		{"renamed", func(m *session.Meta) { m.Title = "x" }, nil},
 	} {
-		for _, retry := range []bool{false, true} {
-			t.Run(tc.name+", retry="+strconv.FormatBool(retry), func(t *testing.T) {
+		for _, how := range []string{"first try", "retry", "retry, replaced by a newer booking"} {
+			t.Run(tc.name+", "+how, func(t *testing.T) {
 				f := newEarlyFixture(t)
 				f.pausedAtDelete = true
-				if err := recordCancelUnlessPaused(f.m.Name, "sch_old"); err != nil {
+				record, want := recordCancelUnlessPaused, tc.deleted
+				if how == "retry, replaced by a newer booking" {
+					record, want = recordReplacedCancel, nil
+				}
+				if err := record(f.m.Name, "sch_old"); err != nil {
 					t.Fatal(err)
 				}
 				refuse := dropUnpausedRateLimitSchedule
@@ -638,13 +694,13 @@ func TestRateLimitSessionGoneDuringARefusalTakesTheRow(t *testing.T) {
 					}
 					return refuse(id)
 				}
-				if retry {
-					retryRateLimitScheduleCleanups()
-				} else {
+				if how == "first try" {
 					finishRateLimitCancel("sch_old")
+				} else {
+					retryRateLimitScheduleCleanups()
 				}
-				if left := pendingRateLimitCleanups(); len(left) != 0 || !slices.Equal(f.deleted, tc.deleted) {
-					t.Errorf("deleted %v, still pending %v; want deleted %v", f.deleted, left, tc.deleted)
+				if left := pendingRateLimitCleanups(); len(left) != 0 || !slices.Equal(f.deleted, want) {
+					t.Errorf("deleted %v, still pending %v; want deleted %v", f.deleted, left, want)
 				}
 			})
 		}

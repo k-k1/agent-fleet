@@ -45,11 +45,13 @@ type rateLimitScheduleCleanup struct {
 	// failed route switch rebooked the episode under a new id.
 	KeepUntil string `json:"keepUntil,omitempty"`
 	// Unpaused: another booking replaced this one, so a row a person holds paused stays, and a CP that
-	// cannot say whether it is paused is asked again. The id is refused for replacedCancelKeep after
+	// cannot say whether it is paused is asked again, also once the session is gone: nothing else lets
+	// go of such a row, and by then it may be a schedule of another use. The id is refused for replacedCancelKeep after
 	// the confirmed delete as well: the CP may have taken the row for delivery before.
 	Unpaused bool `json:"unpaused,omitempty"`
 	// KeepPaused: the sweep gave the booking up (cancelUnlessPaused), so a row a person holds paused
-	// stays. Against a CP that cannot say, it is deleted (dropLeavingPaused).
+	// stays. Against a CP that cannot say, it is deleted (dropLeavingPaused). The end of the session
+	// takes the condition away (cancelsLeavingPaused, sessionGone).
 	KeepPaused bool `json:"keepPaused,omitempty"`
 }
 
@@ -245,10 +247,11 @@ func recordRateLimitCancelsLocked(name string, ids []string, keep time.Duration)
 	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
 }
 
-// cancelsLeavingPaused lists the ids of name whose cancellation is still pending and would leave a
-// paused row. The episode let go of them when they were recorded, so whoever ends the session's
-// bookings whatever their state (archive, retire, move, route switch) finds them here. A row already
-// left to a person is not among them: it may be a schedule of another use by now (an edit keeps the id).
+// cancelsLeavingPaused lists the ids of name that the sweep gave up (KeepPaused) and whose cancellation
+// is still pending. The episode let go of them when they were recorded, so whoever ends the session's
+// bookings whatever their state (archive, retire, move, route switch) finds them here. Not among them
+// are a row a newer booking replaced (Unpaused) and one already left to a person: a person may have
+// made a schedule of another use of it by now (an edit keeps the id).
 //
 // It takes no lock: the sweep can hold rateLimitCleanupMu across a delete, and a caller with a budget
 // must not wait for it. An id the sweep settles meanwhile is cancelled once more: the caller's decision
@@ -257,7 +260,7 @@ func cancelsLeavingPaused(name string) []string {
 	var ids []string
 	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
 	for id, c := range all {
-		if c.Session == name && c.leavesPaused() && !c.Done && !isLeftPaused(id) {
+		if c.Session == name && c.KeepPaused && !c.Done && !isLeftPaused(id) {
 			ids = append(ids, id)
 		}
 	}
@@ -310,8 +313,8 @@ func settleAndSaveCancel(all map[string]rateLimitScheduleCleanup, id string, c r
 		return
 	}
 	writeRateLimitCleanups(all)
-	if sessionGone(c.Session) {
-		c.KeepPaused, c.Unpaused = false, false
+	if c.KeepPaused && sessionGone(c.Session) {
+		c.KeepPaused = false
 		settleRateLimitCancel(all, id, c)
 	}
 }
@@ -328,7 +331,7 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 		return false
 	}
 	var err error
-	if c.leavesPaused() && !sessionGone(c.Session) {
+	if c.Unpaused || c.KeepPaused && !sessionGone(c.Session) {
 		var paused bool
 		if paused, err = dropLeavingPaused(id, c.KeepPaused); paused {
 			delete(all, id) // the row is the person's: they may resume it, and its delivery is not refused
@@ -373,7 +376,7 @@ func isLeftPaused(id string) bool {
 }
 
 // sessionGone reports that a cancellation's session takes no resume any more (deleted, archived,
-// retired or moved away), so its row goes paused or not. That covers a cancellation still pending
+// retired or moved away), so a row the sweep gave up goes paused or not. That covers a cancellation still pending
 // when the session went and that could not be put on record (cancelsLeavingPaused). An unreadable
 // meta says nothing.
 func sessionGone(name string) bool {
