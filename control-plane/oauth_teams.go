@@ -468,6 +468,10 @@ func (a gitOAuthBridgeAPI) teamsToken(w http.ResponseWriter, r *http.Request, mv
 	}
 	tok, terr := teamsauth.RequestToken(r.Context(), app, form)
 	if terr != nil {
+		if terr.Refused {
+			writeJSON(w, http.StatusBadRequest, teamsRefusal{teamsRefusalError{terr.Code, terr.Error(), terr.AADSTS}})
+			return
+		}
 		writeAPIErr(w, teamsTokenAPIErr(terr))
 		return
 	}
@@ -487,11 +491,22 @@ func (a gitOAuthBridgeAPI) teamsToken(w http.ResponseWriter, r *http.Request, mv
 	writeJSON(w, http.StatusOK, out)
 }
 
-// teamsTokenAPIErr maps a failed token request: 400 for a refusal, which the Agent does not retry.
+// teamsRefusal is an error answer that also carries Entra's number (AADSTS), so that the member can
+// be told why a sign-in ended.
+type teamsRefusal struct {
+	Error teamsRefusalError `json:"error"`
+}
+
+type teamsRefusalError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	AADSTS  int    `json:"aadsts,omitempty"`
+}
+
+// teamsTokenAPIErr maps a token request that failed without a refusal. A refusal is a 400
+// (teamsRefusal), which the Agent does not retry.
 func teamsTokenAPIErr(e *teamsauth.Error) *apiError {
 	switch {
-	case e.Refused:
-		return &apiError{http.StatusBadRequest, e.Code, e.Error()}
 	case e.Code == teamsauth.CodeInternal:
 		return internalErr(e.Err)
 	case e.Code == teamsauth.CodeUnreachable:

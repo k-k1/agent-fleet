@@ -68,6 +68,9 @@ export type TeamsAccount = { name?: string; username?: string };
 /** The `teams` entry of GET /connections (workspace/agent/internal/teamsx Status). Never a token. */
 export type TeamsConn = ProviderConn & {
   signInAgain?: boolean;
+  /** When (Unix seconds) and why the sign-in ended: Entra's error ("AADSTS50076") or "app_changed". */
+  endedAt?: number;
+  endedBy?: string;
   account?: TeamsAccount;
   canPost?: boolean;
   connectedAt?: number;

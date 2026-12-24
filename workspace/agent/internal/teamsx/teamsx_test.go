@@ -72,7 +72,7 @@ func setup(t *testing.T) *bridge {
 		}
 		if b.status != 0 {
 			w.WriteHeader(b.status)
-			_, _ = w.Write([]byte(`{"error":{"code":"` + b.code + `","message":"m"}}`))
+			_, _ = w.Write([]byte(`{"error":{"code":"` + b.code + `","message":"m","aadsts":50076}}`))
 			return
 		}
 		out := map[string]any{"accessToken": "synthetic-access", "refreshToken": "synthetic-refresh", "expiresIn": 3600,
@@ -368,6 +368,9 @@ func TestRenewalFailures(t *testing.T) {
 		b.status, b.code = c.status, c.code
 		_, err := Token(context.Background())
 		g := load(t).Teams
+		if by := map[string]string{"invalid_grant": "AADSTS50076", "app_changed": "app_changed"}[c.code]; g.EndedBy != by || (g.EndedAt != 0) != c.ends {
+			t.Errorf("%s: ended by %q at %d", c.code, g.EndedBy, g.EndedAt)
+		}
 		if err == nil || errors.Is(err, ErrSignInAgain) != c.ends || g.SignInAgain != c.ends || (g.RefreshToken == "") != c.ends {
 			t.Errorf("%s: err=%v signInAgain=%v", c.code, err, g.SignInAgain)
 		}

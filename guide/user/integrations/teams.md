@@ -170,7 +170,9 @@ Reading channel messages needs the consent of a Microsoft 365 administrator. Ask
 
 ### "sign in again" is shown on the card
 
-The sign-in expired or was withdrawn, for example after a password change. Press "**Sign in again**".
+Agent Fleet renews the sign-in by itself, but Microsoft can refuse, for example after a password change or when your organization starts to require multi-factor authentication. The card shows when and why. Press "**Sign in again**" and complete what Microsoft asks for.
+
+If a session was watching a channel, you also get a notification. Mentions made in the meantime reach the session after you sign in again.
 
 ### The agent cannot reach Teams
 

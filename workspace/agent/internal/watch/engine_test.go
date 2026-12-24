@@ -310,6 +310,24 @@ func TestRateLimitWaitsUntilReset(t *testing.T) {
 	if got := e.List("a")[0].NextPoll; !got.Equal(c.t.Add(40 * time.Minute)) {
 		t.Fatalf("next poll %v", got)
 	}
+	// However often it is told to wait, the first failure afterwards backs off briefly, and a poke
+	// does not cut a wait short.
+	for range 6 {
+		c.t = c.t.Add(40 * time.Minute)
+		src.err = &ErrRateLimited{Until: c.t.Add(40 * time.Minute)}
+		e.Tick(ctx)
+	}
+	l := e.List("a")[0]
+	e.Poke(l.Source, l.Subject)
+	if got := e.List("a")[0].NextPoll; !got.Equal(c.t.Add(40 * time.Minute)) {
+		t.Fatalf("a poke moved the wait to %v", got)
+	}
+	c.t = c.t.Add(40 * time.Minute)
+	src.err = errors.New("HTTP 502")
+	e.Tick(ctx)
+	if got := e.List("a")[0].NextPoll.Sub(c.t); got > 2*time.Minute {
+		t.Fatalf("backed off for %v after waiting", got)
+	}
 }
 
 func TestNoticeKeepsProviderTextInItsPlace(t *testing.T) {

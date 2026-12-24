@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useToast } from "../../../ui/ToastProvider.tsx";
-import { useT } from "../../../lib/i18n/index.ts";
+import { t, useT, type MsgKey } from "../../../lib/i18n/index.ts";
+import { fmtDateTime } from "../../../lib/intl.ts";
 import { isOk, type Reply } from "../api.ts";
 import { ProviderCard, StatusPill, Hint, DisconnectButton } from "../parts/providerCard.tsx";
 import { usePolling } from "../parts/usePolling.ts";
@@ -9,6 +10,30 @@ import { safeAuthorizeUrl } from "../mcp/mcpOAuth.ts";
 import { getConnections, replyError } from "../connect/connectApi.ts";
 import { confirmTeams, deleteTeams, discardTeams, startTeamsOAuth, type TeamsAccount, type TeamsConn } from "./chatApi.ts";
 import { announceTeams, onTeams, setTeamsSameTab } from "./teamsReturn.ts";
+
+// Entra's errors a member can make something of. Any other shows its number, for an administrator.
+const ENDED_WHY: Record<string, MsgKey> = {
+  app_changed: "teams.ended_app_changed",
+  AADSTS50072: "teams.ended_mfa",
+  AADSTS50074: "teams.ended_mfa",
+  AADSTS50076: "teams.ended_mfa",
+  AADSTS50078: "teams.ended_mfa",
+  AADSTS50079: "teams.ended_mfa",
+  AADSTS50132: "teams.ended_password",
+  AADSTS50133: "teams.ended_password",
+  AADSTS50173: "teams.ended_password",
+  AADSTS700082: "teams.ended_unused",
+  AADSTS53003: "teams.ended_policy",
+  AADSTS50057: "teams.ended_disabled",
+};
+
+function endedText(st: TeamsConn): string {
+  const by = st.endedBy || "";
+  const why = Object.hasOwn(ENDED_WHY, by) ? t(ENDED_WHY[by]!) : t("teams.ended_other");
+  const code = /^AADSTS\d+$/.test(by) ? t("teams.ended_code", { code: by }) : "";
+  const at = st.endedAt ? t("teams.ended_at", { at: fmtDateTime(st.endedAt * 1000) }) : "";
+  return [at, why, code].filter(Boolean).join(" ");
+}
 
 const accountText = (a: TeamsAccount | undefined) => [a?.name, a?.username].filter(Boolean).join(" · ");
 
@@ -126,6 +151,7 @@ export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined
             <DisconnectButton onClick={() => act(deleteTeams)} />
           </div>
         )}
+        {st?.signInAgain && <p className="ps-note ps-note-warn">{endedText(st)}</p>}
         {pending ? (
           <>
             <p>{tr("teams.confirm_question", { account: accountText(pending.account) })}</p>

@@ -27,6 +27,7 @@ export function parseWatches(v: unknown): SessionWatch[] {
       ref: typeof o.ref === "string" ? o.ref : "",
       types: Array.isArray(o.types) ? o.types.filter((x): x is string => typeof x === "string") : [],
       ...(str(o.url) ? { url: str(o.url) } : {}),
+      ...(str(o.name) ? { name: str(o.name) } : {}),
       ...(str(o.due) ? { due: str(o.due) } : {}),
       ...(str(o.expires) ? { expires: str(o.expires) } : {}),
       ...(str(o.by) ? { by: str(o.by) } : {}),
@@ -143,7 +144,9 @@ function openPullRequest(e: MouseEvent<HTMLAnchorElement>, href: string) {
   if (openWorkItemUrl(href)) e.preventDefault();
 }
 
-/** safeWatchUrl passes only an https URL on github.com or bitbucket.org. A watch's `url` comes
+const TEAMS_HOSTS = ["teams.microsoft.com", "teams.cloud.microsoft"];
+
+/** safeWatchUrl passes only an https URL on github.com or bitbucket.org, or on Teams for a Teams watch. A watch's `url` comes
  *  from a provider answer or an ext source, so anything else (another host, http:, javascript:,
  *  userinfo that makes a lookalike host) is dropped and the row stays plain text. A forge's
  *  server is the member's own, on any host: for its sources the URL must be exactly a page of
@@ -159,6 +162,7 @@ export function safeWatchUrl(raw: string | undefined, source?: string): string |
   }
   if (u.protocol !== "https:" || u.username || u.password || u.port) return undefined;
   const host = u.hostname.toLowerCase();
+  if (source === "teams") return TEAMS_HOSTS.includes(host) ? u.href : undefined;
   return host === "github.com" || host === "bitbucket.org" ? u.href : undefined;
 }
 
@@ -175,12 +179,22 @@ export function sourceIcon(source: string): string {
     case "github_actions":
     case "bitbucket_pipelines":
       return "play-circle";
+    case "teams":
+      return "mention";
+    case "github_issues":
+    case "jira":
+      return "issues";
+    case "github_releases":
+    case "github_tags":
+      return "tag";
+    case "status":
+      return "pulse";
     default:
       return "plug";
   }
 }
 
-// The built-in event types in words. An unlisted type (every ext.<name> one) is shown as the
+// The built-in event types in words, and the patterns that ask for every type of a source. An unlisted type (every ext.<name> one) is shown as the
 // text it is.
 const TYPE_KEYS = {
   "pr.checks.completed": "mirror.watch_type_checks_completed",
@@ -196,6 +210,27 @@ const TYPE_KEYS = {
   "ci.run.completed": "mirror.watch_type_run_completed",
   "ci.run.failed": "mirror.watch_type_run_failed",
   "time.fired": "mirror.watch_type_time",
+  "teams.mention": "mirror.watch_type_teams_mention",
+  "teams.*": "mirror.watch_type_teams_mention",
+  "issue.closed": "mirror.watch_type_closed",
+  "issue.reopened": "mirror.watch_type_reopened",
+  "issue.labeled": "mirror.watch_type_labeled",
+  "jira.status.changed": "mirror.watch_type_status_changed",
+  "jira.resolved": "mirror.watch_type_resolved",
+  "github.release.published": "mirror.watch_type_release",
+  "github.tag.created": "mirror.watch_type_tag",
+  "status.degraded": "mirror.watch_type_degraded",
+  "status.recovered": "mirror.watch_type_recovered",
+  "status.incident.resolved": "mirror.watch_type_incident_resolved",
+  "fleet.session.idle": "mirror.watch_type_session_idle",
+  "fleet.session.stopped": "mirror.watch_type_session_stopped",
+  "fleet.quota.reopened": "mirror.watch_type_quota_reopened",
+  "pr.*": "mirror.watch_type_any",
+  "ci.run.*": "mirror.watch_type_any",
+  "issue.*": "mirror.watch_type_any",
+  "jira.*": "mirror.watch_type_any",
+  "status.*": "mirror.watch_type_any",
+  "fleet.*": "mirror.watch_type_any",
 } as const;
 
 /** typeLabel words one event type. */
@@ -217,6 +252,20 @@ export function sourceLabel(source: string): string {
     case "github_actions":
     case "bitbucket_pipelines":
       return tr("mirror.watch_src_run");
+    case "teams":
+      return "Microsoft Teams";
+    case "github_issues":
+      return tr("mirror.watch_src_issue");
+    case "jira":
+      return "Jira";
+    case "github_releases":
+      return tr("mirror.watch_src_release");
+    case "github_tags":
+      return tr("mirror.watch_src_tag");
+    case "status":
+      return tr("mirror.watch_src_status");
+    case "fleet":
+      return tr("mirror.watch_src_fleet");
     default:
       return source;
   }
@@ -295,7 +344,7 @@ export function WatchesPanel({
         {watches.map((w) => {
           const left = timeLeftMs(w, now);
           const href = safeWatchUrl(w.url, w.source);
-          const ref = w.ref || w.id;
+          const ref = w.name || w.ref || w.id;
           const label = w.source === "time" && w.due && left !== null
             ? fmtDateTime(w.due, DATETIME_FULL)
             : ref;
@@ -322,16 +371,18 @@ export function WatchesPanel({
             </span>
           );
           return (
-            <li className={"mw-item" + (w.error ? " failing" : "") + (fleet ? " mw-fleet" : "") + (title || chips.length > 0 || w.stale ? " mw-pr" : "")} key={w.id}>
+            <li className={"mw-item" + (w.error ? " failing" : "") + (fleet ? " mw-fleet" : "") + (title || w.name || chips.length > 0 || w.stale ? " mw-pr" : "")} key={w.id}>
               <Icon name={sourceIcon(w.source)} title={sourceLabel(w.source)} />
-              {title ? (
+              {title || w.name ? (
                 // The reference and the title shrink together, so the chips and the End button
                 // wrap onto their own line instead of the reference taking the whole row.
                 <span className="mw-id">
                   {refEl}
-                  <span className="mw-title" title={title}>
-                    {title}
-                  </span>
+                  {title && (
+                    <span className="mw-title" title={title}>
+                      {title}
+                    </span>
+                  )}
                 </span>
               ) : (
                 refEl
@@ -353,6 +404,9 @@ export function WatchesPanel({
                 </span>
                 {left !== null && (
                   <span className="mw-left">{left > 0 ? tr("mirror.watch_in", { time: elapsedShort(left) }) : tr("mirror.watch_due")}</span>
+                )}
+                {w.source === "teams" && w.expires && (
+                  <span className="mw-left">{tr("mirror.watch_until", { time: fmtDateTime(w.expires) })}</span>
                 )}
                 {w.by && <span className="mw-by">{tr("mirror.watch_by", { name: w.by })}</span>}
                 {w.error && (

@@ -50,6 +50,7 @@ export const NOTIFICATION_KIND_LABELS: Record<string, MsgKey> = {
   "aws-use-confirm": "noti.kind_aws_use_confirm",
   "mcp-elicitation": "noti.kind_mcp_elicitation",
   "teams-post-unknown": "noti.kind_teams_post_unknown",
+  "teams-signin-ended": "noti.kind_teams_signin_ended",
   "gcp-login-required": "noti.kind_gcp_login_required",
   "terminal-notification": "noti.kind_terminal_notification",
   "pr-ready": "noti.kind_pr_ready",
@@ -93,7 +94,7 @@ export function notificationRowSubtitle(n: NotificationWordingInput): string {
   // showing nothing but a timestamp — which is what a member saw. Clicking it opens nothing by
   // design (below), so the list of what has to be reinstalled has to be ON the row or it is
   // nowhere.
-  if (n.kind === "arch-residue" || n.kind === "start-deadline" || n.kind === "agent-silent-stop" || n.kind === "image-refresh" || n.kind === "member-home-full" || n.kind === "member-boot-install" || n.kind === "member-agent-silent" || n.kind === "mcp-catalog-version-deleted" || n.kind === "memory-sync" || n.kind === "memory-review" || n.kind === "memory-consolidation") return notificationWording(n).body;
+  if (n.kind === "arch-residue" || n.kind === "start-deadline" || n.kind === "agent-silent-stop" || n.kind === "image-refresh" || n.kind === "member-home-full" || n.kind === "member-boot-install" || n.kind === "member-agent-silent" || n.kind === "mcp-catalog-version-deleted" || n.kind === "memory-sync" || n.kind === "teams-signin-ended" || n.kind === "memory-review" || n.kind === "memory-consolidation") return notificationWording(n).body;
   // The message is the point of a terminal notification; the kind label alone says nothing.
   if (n.kind === "terminal-notification") {
     const text = terminalNotificationText(n.payload);
@@ -441,6 +442,9 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
   if (n.kind === "teams-post-unknown") {
     // Fixed text: any agent can write a notification, so nothing of the payload is shown.
     return { title: t("notif.teams_post_unknown.title"), body: t("notif.teams_post_unknown.body"), speech: t("notif.teams_post_unknown.speech") };
+  }
+  if (n.kind === "teams-signin-ended") {
+    return { title: t("notif.teams_signin_ended.title"), body: t("notif.teams_signin_ended.body"), speech: t("notif.teams_signin_ended.speech") };
   }
   if (n.kind === "aws-sso-expiring") {
     // Fixed text for the same reason: the profile, account and role come from the Agent's list.

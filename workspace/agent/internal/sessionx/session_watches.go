@@ -19,6 +19,9 @@ type watchRowWire struct {
 	Ref    string   `json:"ref"`
 	Types  []string `json:"types"`
 	URL    string   `json:"url,omitempty"`
+	// Name is what the provider calls the subject when Ref is made of ids (a Teams channel).
+	// Third-party text, rendered as text only.
+	Name string `json:"name,omitempty"`
 	// Due is when a time watch fires; Expires is when any watch ends on its own (both RFC 3339).
 	Due     string `json:"due,omitempty"`
 	Expires string `json:"expires,omitempty"`
@@ -80,6 +83,7 @@ func watchWireText(s string, max int) string {
 
 func watchRowOf(l watch.Listed) watchRowWire {
 	row := watchRowWire{ID: l.ID, Source: l.Source, Ref: watchWireText(l.Ref, 300), Types: l.Types, URL: watchWireText(l.URL, 500), By: l.Requester,
+		Name:  watchWireText(strings.Join(strings.Fields(l.Name), " "), watchTitleRunes),
 		Error: watchWireText(strings.Join(strings.Fields(l.LastErr), " "), watchErrorRunes)}
 	if row.Types == nil {
 		row.Types = []string{}

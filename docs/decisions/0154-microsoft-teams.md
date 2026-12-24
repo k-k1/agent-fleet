@@ -147,7 +147,8 @@ URL as the resource and drops the ID token, and Entra needs scopes and a check o
   members took the consent at Microsoft for the end, and went on with the old grant (seen 2026-12-23).
 - The grant is stored in the workspace's store, as for every connection: encrypted when the deployment has a key,
   in plain text when it has none. The app's secret in the Control Plane is the same. One renewal runs at a time, and the new refresh token is stored before its access token is used. A
-  refusal that needs the person shows as "sign in again".
+  refusal that needs the person shows as "sign in again", with the time and Entra's error number in words. Seen
+  2026-12-24: a directory that began to require multi-factor authentication ended a grant made without it (50076).
 - The Agent calls Graph. No tool, prompt, CLI configuration or log carries the token.
 
 Settings and every card show the account, which is never matched to the member by email address. Connecting

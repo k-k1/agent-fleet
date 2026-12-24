@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { t } from "../../../lib/i18n/index.ts";
+import { fmtDateTime } from "../../../lib/intl.ts";
 
 const apiMock = vi.fn();
 const apiJSONMock = vi.fn();
@@ -159,6 +160,20 @@ describe("TeamsCard", () => {
     await render();
     expect(host.textContent).toContain(t("teams.sign_in_again"));
     expect(button(t("teams.reconnect"))).toBeTruthy();
+  });
+
+  it.each([
+    ["AADSTS50076", "teams.ended_mfa"],
+    ["app_changed", "teams.ended_app_changed"],
+    ["AADSTS1", "teams.ended_other"],
+    ["constructor", "teams.ended_other"],
+    [undefined, "teams.ended_other"],
+  ] as const)("says why a sign-in ended: %s", async (endedBy, key) => {
+    teams = { connected: true, signInAgain: true, endedAt: 1_700_000_000, endedBy, account: { name: "Bob" } };
+    await render();
+    expect(host.textContent).toContain(t(key));
+    expect(host.textContent).toContain(fmtDateTime(1_700_000_000_000));
+    expect(host.textContent!.includes("AADSTS")).toBe(!!endedBy?.startsWith("AADSTS"));
   });
 });
 

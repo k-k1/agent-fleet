@@ -861,6 +861,10 @@ func (e *Engine) Tick(ctx context.Context) {
 			var rl *ErrRateLimited
 			if errors.As(p.err, &rl) && rl.Until.After(now) {
 				ss.NextPoll = rl.Until
+				// Being told when to come back is no failed read: counted, a long wait would make
+				// the first failure after it back off for the longest time. One stays, so that a
+				// poke does not cut the wait short.
+				ss.Fails = max(ss.Fails-1, 1)
 			} else {
 				ss.NextPoll = now.Add(backoff(ss.Fails))
 			}
