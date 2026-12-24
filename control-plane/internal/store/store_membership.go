@@ -473,6 +473,7 @@ func membershipCascade(membershipID string) []struct {
 		// money already moved, and the tenant's ceiling still counts it.
 		{`DELETE FROM provided_route_member WHERE membership_id=?`, id},
 		{`DELETE FROM pat WHERE membership_id=?`, id},
+		{`DELETE FROM tenant_oauth_secret_notice WHERE membership_id=?`, id},
 		{`DELETE FROM mcp_oauth_token WHERE membership_id=?`, id},
 		{`DELETE FROM mcp_oauth_grant WHERE membership_id=?`, id},
 		{`DELETE FROM mcp_client_oauth_state WHERE membership_id=?`, id},

@@ -60,6 +60,9 @@ func ValidDirectoryID(id string) bool { return directoryIDRe.MatchString(id) }
 type App struct {
 	ClientID, Secret, DirectoryID string
 	Post, Mentions, Files, Chats  bool
+	// SecretRev names Secret in the store, so that a refusal is recorded against the secret it was
+	// about and not one saved meanwhile.
+	SecretRev string
 	// Unattended lets members permit posts without a confirmation each. It asks for no scope.
 	Unattended bool
 }
@@ -121,11 +124,16 @@ type Error struct {
 	Refused bool
 	// AADSTS is Entra's number for a refusal, 0 for none.
 	AADSTS int
-	Err    error
+	// SecretExpired says that Entra refused the app's client secret as expired.
+	SecretExpired bool
+	Err           error
 }
 
 func (e *Error) Error() string { return e.Err.Error() }
 func (e *Error) Unwrap() error { return e.Err }
+
+// aadstsSecretExpired is Entra's number for a client secret past its expiry.
+const aadstsSecretExpired = 7000222
 
 // Token is the token endpoint's answer.
 type Token struct {
@@ -183,7 +191,8 @@ func RequestToken(ctx context.Context, app App, form url.Values) (Token, *Error)
 	if len(out.ErrorCodes) > 0 {
 		number = out.ErrorCodes[0]
 	}
-	return Token{}, &Error{Code: code, Refused: true, AADSTS: number, Err: fmt.Errorf("Microsoft refused the request (codes %v)", out.ErrorCodes)}
+	return Token{}, &Error{Code: code, Refused: true, AADSTS: number,
+		SecretExpired: slices.Contains(out.ErrorCodes, aadstsSecretExpired), Err: fmt.Errorf("Microsoft refused the request (codes %v)", out.ErrorCodes)}
 }
 
 type idClaims struct {

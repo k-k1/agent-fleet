@@ -23,6 +23,7 @@ vi.mock("../../../core/api/client.ts", () => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 import { setLocale, t } from "../../../lib/i18n/index.ts";
+import { useSettingsUI } from "../store.ts";
 import { TenantGitOAuthView } from "./tenantGitOAuth.tsx";
 
 let root: Root | null = null;
@@ -486,5 +487,211 @@ describe("moved field explanations", () => {
     // The client_id field has no explanation to move, so it draws no ⓘ.
     const [idInput] = Array.from(gh.querySelectorAll<HTMLInputElement>('input[type="text"]'));
     expect(idInput.closest(".admin-fld")!.querySelector("button.ui-field-info")).toBeNull();
+  });
+});
+
+// The expiry date of a Teams client secret (#6966): shown and marked for the stored secret, and asked
+// for again with a new one, because the stored date is the old secret's.
+describe("client secret expiry", () => {
+  const teams = (over: Record<string, unknown>) => ({
+    providers: [{ provider: "teams", client_id: "cid", directory_id: "dir", has_secret: true, needs_secret: true, secret_can_expire: true, secret_rev: "rev-1", ...over }],
+  });
+  const dateIn = (el: HTMLElement) => el.querySelector<HTMLInputElement>('input[type="date"]');
+  const sent = () => apiJSON.mock.calls[0][2] as Record<string, unknown>;
+
+  it("shows the date, and sends it only when it was edited", async () => {
+    api.mockResolvedValue(teams({ secret_expires_on: "2028-01-10" }));
+    apiJSON.mockResolvedValue({ provider: "teams" });
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    expect(dateIn(card)!.value).toBe("2028-01-10");
+    expect(card.querySelector(".admin-hint--warn")?.textContent || "").not.toContain("2028-01-10");
+    expect(card.textContent).not.toContain(t("tenant.git_oauth_secret_expires_unknown"));
+    await act(async () => buttonIn(card, "保存").click());
+    // Another administrator may have entered a date since: an untouched one is not this save's to set.
+    expect(sent()).not.toHaveProperty("secret_expires_on");
+    await typeInto(dateIn(card)!, "2028-01-20");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(apiJSON.mock.calls[1][2]).toMatchObject({ client_secret: "", secret_expires_on: "2028-01-20", secret_rev: "rev-1" });
+    await typeInto(dateIn(card)!, "");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(apiJSON.mock.calls[2][2]).toMatchObject({ secret_expires_on: "", secret_rev: "rev-1" });
+  });
+
+  it("keeps a date typed for the new secret and one typed for the stored secret apart", async () => {
+    api.mockResolvedValue(teams({ secret_expires_on: "2027-01-10" }));
+    apiJSON.mockResolvedValue({ provider: "teams" });
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    const secret = card.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await typeInto(secret, "new-secret");
+    await typeInto(dateIn(card)!, "2029-01-01");
+    await typeInto(secret, "");
+    expect(dateIn(card)!.value).toBe("2027-01-10");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(sent()).not.toHaveProperty("secret_expires_on");
+
+    await typeInto(dateIn(card)!, "2027-02-10");
+    await typeInto(secret, "new-secret");
+    expect(dateIn(card)!.value).toBe("");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(apiJSON.mock.calls[1][2]).toMatchObject({ client_secret: "new-secret", secret_expires_on: "" });
+  });
+
+  it("does not carry a withdrawn secret's date over to the next one", async () => {
+    api.mockResolvedValue(teams({ secret_expires_on: "2027-01-10" }));
+    apiJSON.mockResolvedValue(teams({}).providers[0]);
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    const secret = card.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await typeInto(secret, "second");
+    await typeInto(dateIn(card)!, "2029-01-01");
+    await typeInto(secret, "");
+    await typeInto(secret, "third");
+    expect(dateIn(card)!.value).toBe("");
+    expect(card.textContent).toContain(t("tenant.git_oauth_secret_expires_new"));
+  });
+
+  it("sends an unfinished edit with the secret it was begun for", async () => {
+    const jira = { provider: "jira", client_id: "j", has_secret: true, needs_secret: true };
+    const list = (over: Record<string, unknown>) => ({ providers: [jira, ...teams(over).providers] });
+    api.mockResolvedValueOnce(list({ secret_expires_on: "2027-01-10" }));
+    // Somebody replaced the secret; saving the other card reads the list again.
+    api.mockResolvedValue(list({ secret_expires_on: "2029-01-01", secret_rev: "rev-2" }));
+    apiJSON.mockResolvedValue(jira);
+    await mount();
+    await typeInto(dateIn(groupFor("Microsoft Teams"))!, "2027-02-10");
+    await act(async () => buttonIn(groupFor("Jira"), "保存").click());
+    await typeInto(dateIn(groupFor("Microsoft Teams"))!, "2027-02-11");
+    await act(async () => buttonIn(groupFor("Microsoft Teams"), "保存").click());
+    expect(apiJSON.mock.calls[1][2]).toMatchObject({ secret_expires_on: "2027-02-11", secret_rev: "rev-1" });
+  });
+
+  it("says so when an older control plane took the save and dropped the date", async () => {
+    api.mockResolvedValue(teams({ secret_expires_on: "2027-01-10" }));
+    apiJSON.mockResolvedValue({ provider: "teams", client_id: "cid", directory_id: "dir", has_secret: true, needs_secret: true });
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    const saved = t("admin.saved");
+    for (const day of ["2027-02-10", ""]) {
+      toast.mockClear();
+      await typeInto(dateIn(card)!, day);
+      await act(async () => buttonIn(card, "保存").click());
+      expect(toast).toHaveBeenCalledWith(t("tenant.git_oauth_secret_expires_not_saved"), { kind: "warn" });
+      expect(card.textContent).not.toContain(saved);
+    }
+    toast.mockClear();
+    await act(async () => buttonIn(card, "保存").click());
+    expect(toast).not.toHaveBeenCalled();
+    expect(card.textContent).toContain(saved);
+  });
+
+  it("does not take a half-typed date for a cleared one", async () => {
+    api.mockResolvedValue(teams({ secret_expires_on: "2027-01-10" }));
+    apiJSON.mockResolvedValue(teams({}).providers[0]);
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    const date = dateIn(card)!;
+    // What a browser reports while a part of the date is missing.
+    let bad = true;
+    Object.defineProperty(date, "validity", { get: () => ({ badInput: bad }) });
+    await typeInto(date, "");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(t("err.bad_secret_expires_on"), { kind: "warn" });
+    bad = false;
+    await act(async () => buttonIn(card, "保存").click());
+    expect(sent()).toMatchObject({ secret_expires_on: "" });
+  });
+
+  it("drops a list read before the save that arrives after it", async () => {
+    const before = teams({ secret_expires_on: "2027-01-10" });
+    const after = teams({ secret_expires_on: "2029-01-01", secret_rev: "rev-2" });
+    api.mockResolvedValueOnce(before);
+    await mount();
+    let late!: (v: unknown) => void;
+    api.mockReturnValueOnce(new Promise((r) => (late = r)));
+    await act(async () => useSettingsUI.getState().openTenantSettings("git-oauth", { slug: "acme", app: "teams" }));
+    api.mockResolvedValue(after);
+    apiJSON.mockResolvedValue(after.providers[0]);
+    const card = groupFor("Microsoft Teams");
+    await typeInto(card.querySelector<HTMLInputElement>('input[type="password"]')!, "new-secret");
+    await typeInto(dateIn(card)!, "2029-01-01");
+    await act(async () => buttonIn(card, "保存").click());
+    await act(async () => late(before));
+    expect(dateIn(card)!.value).toBe("2029-01-01");
+    useSettingsUI.getState().closeTenantSettings();
+  });
+
+  it("shows what the save stored although the list cannot be read afterwards", async () => {
+    api.mockResolvedValueOnce(teams({ secret_expires_on: "2027-01-10", secret_state: "soon" }));
+    api.mockRejectedValue(new Error("offline"));
+    apiJSON.mockResolvedValue(teams({ secret_expires_on: "2029-01-01", secret_rev: "rev-2" }).providers[0]);
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    await typeInto(card.querySelector<HTMLInputElement>('input[type="password"]')!, "new-secret");
+    await typeInto(dateIn(card)!, "2029-01-01");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(dateIn(card)!.value).toBe("2029-01-01");
+    expect(card.textContent).not.toContain("2027-01-10");
+    await typeInto(dateIn(card)!, "2029-01-02");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(apiJSON.mock.calls[1][2]).toMatchObject({ secret_rev: "rev-2" });
+  });
+
+  it("reads the card again when the secret was replaced meanwhile", async () => {
+    api.mockResolvedValueOnce(teams({ secret_expires_on: "2027-01-10" }));
+    api.mockResolvedValue(teams({ secret_expires_on: "2029-01-01", secret_rev: "rev-2" }));
+    apiJSON.mockResolvedValue({ error: { code: "secret_changed", message: "changed" } });
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    await typeInto(dateIn(card)!, "2027-02-10");
+    await act(async () => buttonIn(card, "保存").click());
+    expect(toast).toHaveBeenCalled();
+    expect(dateIn(card)!.value).toBe("2029-01-01");
+  });
+
+  it("marks a secret that expires soon, has expired or was refused, with a link to the steps", async () => {
+    for (const state of ["soon", "expired", "refused"] as const) {
+      api.mockResolvedValue(teams({ secret_expires_on: "2027-01-10", secret_state: state }));
+      await mount();
+      const card = groupFor("Microsoft Teams");
+      const want = t(`tenant.git_oauth_secret_${state}`, { date: "2027-01-10" });
+      const note = Array.from(card.querySelectorAll(".admin-hint--warn")).find((p) => (p.textContent || "").includes(want));
+      expect(note, state).toBeTruthy();
+      expect(note!.querySelector("a")!.getAttribute("href")).toContain("/admin/access/oauth-apps/#");
+      act(() => root?.unmount());
+      host?.remove();
+    }
+  });
+
+  it("asks for the date of a new secret instead of keeping the old one's", async () => {
+    api.mockResolvedValue(teams({ secret_expires_on: "2027-01-10", secret_state: "soon" }));
+    apiJSON.mockResolvedValue({ provider: "teams" });
+    await mount();
+    const card = groupFor("Microsoft Teams");
+    const secret = card.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await typeInto(secret, "new-secret");
+    expect(dateIn(card)!.value).toBe("");
+    expect(card.textContent).toContain(t("tenant.git_oauth_secret_expires_new"));
+    // Changing one's mind brings the stored date back.
+    await typeInto(secret, "");
+    expect(dateIn(card)!.value).toBe("2027-01-10");
+    await typeInto(secret, "new-secret");
+    await typeInto(dateIn(card)!, "2028-02-01");
+    expect(card.textContent).not.toContain(t("tenant.git_oauth_secret_expires_new"));
+    await act(async () => buttonIn(card, "保存").click());
+    expect(sent()).toMatchObject({ client_secret: "new-secret", secret_expires_on: "2028-02-01" });
+  });
+
+  it("says when the date is not known, and only for an app whose secret expires", async () => {
+    api.mockResolvedValue(teams({}));
+    await mount();
+    expect(groupFor("Microsoft Teams").textContent).toContain(t("tenant.git_oauth_secret_expires_unknown"));
+    act(() => root?.unmount());
+    host?.remove();
+    api.mockResolvedValue(LISTED);
+    await mount();
+    expect(dateIn(groupFor("Bitbucket"))).toBeNull();
   });
 });

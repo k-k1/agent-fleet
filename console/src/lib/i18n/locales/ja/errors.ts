@@ -8,6 +8,9 @@ export const errors = {
   // --- API エラー（core/api/client.ts の ERR_TEXT ＋ インライン fallback）---
   // Go 側の安定コード（control-plane/errcodes.go, workspace/agent/errcodes.go）と対。
   "err.not_configured": "この環境ではその機能が有効になっていません。運用者に確認してください。",
+  "err.bad_secret_expires_on": "有効期限には正しい日付を入力してください。",
+  "err.secret_changed": "クライアントシークレットが、ほかの操作で更新されました。有効期限を確かめて、もう一度保存してください。",
+  "err.secret_expiry_passed": "新しいクライアントシークレットの有効期限が、すでに過ぎています。Entra の日付を確かめてください。",
   "err.boost_disabled": "このテナントではブーストが有効になっていません。",
   "err.boost_class": "このマシンのクラスはテナントで許可されていないため、ブーストできません。",
   "err.boost_top_rung": "このクラスにはこれより大きいマシンがありません。",

@@ -467,3 +467,59 @@ func TestTeamsAppNeedsADirectoryGUID(t *testing.T) {
 		t.Errorf("new app: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// Entra's word that the app's secret has expired is told to the tenant's administrators, once and
+// whatever date was entered (#6966). Another refusal is not.
+func TestTeamsSecretRefusedTellsAdministrators(t *testing.T) {
+	entra := newFakeEntra(t)
+	f := newMCPClientFixture(t)
+	ctx := context.Background()
+	ident, err := f.st.UpsertIdentity(ctx, "boss@example.com", "boss", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boss, err := f.st.EnsureMembership(ctx, ident.ID, f.alice.mem.TenantID, "tenant_admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := store.NowTS()
+	if err := f.st.PutTenantGitOAuth(ctx, store.TenantGitOAuth{
+		ID: store.NewID(), TenantID: f.alice.mem.TenantID, Provider: gitOAuthTeams, ClientID: teamsTestClient, SecretEnc: "synthetic-app-secret",
+		DirectoryID: teamsTestDir, SecretExpiresOn: "2099-01-01", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	notices := func(membershipID string) []store.Notification {
+		t.Helper()
+		ns, err := f.st.ListNotifications(ctx, membershipID, "0000", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ns
+	}
+	renew := func() *httptest.ResponseRecorder {
+		return f.teamsBridge(f.alice, teamsTokenIn{GrantType: "refresh_token", RefreshToken: "synthetic-refresh", ClientID: teamsTestClient, DirectoryID: teamsTestDir})
+	}
+
+	entra.status, entra.body = http.StatusUnauthorized, `{"error":"invalid_client","error_codes":[7000215]}`
+	if w := renew(); teamsErrCode(w) != "app_credentials" {
+		t.Fatalf("a wrong secret: %d %s", w.Code, w.Body.String())
+	}
+	if ns := notices(boss.ID); len(ns) != 0 {
+		t.Fatalf("a wrong secret was told as expired: %+v", ns)
+	}
+
+	entra.body = `{"error":"invalid_client","error_codes":[7000222]}`
+	for range 2 {
+		if w := renew(); teamsErrCode(w) != "app_credentials" {
+			t.Fatalf("an expired secret: %d %s", w.Code, w.Body.String())
+		}
+	}
+	ns := notices(boss.ID)
+	if len(ns) != 1 || ns[0].Kind != "oauth-secret-expiry" || !strings.Contains(ns[0].Payload, `"state":"refused"`) {
+		t.Fatalf("notices = %+v", ns)
+	}
+	if ns := notices(f.alice.mem.ID); len(ns) != 0 {
+		t.Fatalf("a member was told: %+v", ns)
+	}
+}

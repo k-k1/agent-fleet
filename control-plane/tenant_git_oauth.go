@@ -64,6 +64,10 @@ func gitOAuthNeedsSecret(provider string) bool {
 	return provider == gitOAuthBitbucket || provider == gitOAuthJira || provider == gitOAuthTeams
 }
 
+// gitOAuthSecretExpires reports whether the provider's client secrets expire by themselves. Entra's
+// do, after 24 months at most; a Bitbucket consumer's and an Atlassian app's stay until replaced.
+func gitOAuthSecretExpires(provider string) bool { return provider == gitOAuthTeams }
+
 // validGitOAuthProvider keeps the path segment inside the closed set.
 func validGitOAuthProvider(p string) bool {
 	for _, k := range gitOAuthProviders {

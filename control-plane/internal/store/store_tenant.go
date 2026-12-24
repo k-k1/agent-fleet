@@ -371,6 +371,7 @@ func (s *SQL) DeleteTenant(ctx context.Context, tenantID string) error {
 		`DELETE FROM mcp_server WHERE tenant_id=?`,
 		`DELETE FROM tenant_idp WHERE tenant_id=?`,
 		`DELETE FROM tenant_git_oauth WHERE tenant_id=?`,
+		`DELETE FROM tenant_oauth_secret_notice WHERE tenant_id=?`,
 		`DELETE FROM egress_allowlist WHERE tenant_id=?`,
 		`DELETE FROM engine_access_policy WHERE tenant_id=?`,
 		// A grant written for a membership deleted between the roster check and the insert

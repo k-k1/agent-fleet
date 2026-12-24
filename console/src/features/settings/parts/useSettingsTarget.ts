@@ -23,17 +23,21 @@ export function useSettingsTarget(root: RefObject<HTMLElement | null>, ready: bo
   useEffect(() => {
     if (!target || !ready) return;
     clear();
-    // The root itself counts: a view whose own element carries the attribute has no descendant to find.
-    const r = root.current;
-    const el = [...(r?.matches("[data-settings-target]") ? [r] : []), ...(r?.querySelectorAll<HTMLElement>("[data-settings-target]") ?? [])].find(
-      (e) => e.dataset.settingsTarget === target,
-    );
-    if (!el) return;
-    // Smooth scrolling is motion; people who asked for less of it get a jump.
-    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    el.scrollIntoView?.({ block: "start", behavior: reduce ? "auto" : "smooth" });
-    el.classList.add(FLASH_CLASS);
-    // Not tied to the effect: `clear()` above re-runs it, and a cleanup would cut the flash short.
-    window.setTimeout(() => el.classList.remove(FLASH_CLASS), FLASH_MS);
+    flashSettingsTarget(root.current, target);
   }, [target, ready, root, clear]);
+}
+
+/** Scrolls the element carrying `data-settings-target="<target>"` in r into view and flashes it. */
+export function flashSettingsTarget(r: HTMLElement | null, target: string): void {
+  // The root itself counts: a view whose own element carries the attribute has no descendant to find.
+  const el = [...(r?.matches("[data-settings-target]") ? [r] : []), ...(r?.querySelectorAll<HTMLElement>("[data-settings-target]") ?? [])].find(
+    (e) => e.dataset.settingsTarget === target,
+  );
+  if (!el) return;
+  // Smooth scrolling is motion; people who asked for less of it get a jump.
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  el.scrollIntoView?.({ block: "start", behavior: reduce ? "auto" : "smooth" });
+  el.classList.add(FLASH_CLASS);
+  // Not tied to an effect: consuming the request re-runs it, and a cleanup would cut the flash short.
+  window.setTimeout(() => el.classList.remove(FLASH_CLASS), FLASH_MS);
 }

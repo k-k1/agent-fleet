@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
@@ -449,6 +450,9 @@ func main() {
 	// failure), and Registry reads of the versions a new publication lists. AF_MCP_CATALOG=off or
 	// AF_MCP_CATALOG_FEATURED=off makes it nil, and Run returns at once.
 	go cfg.mcpCatalogFeatured.Run(context.Background())
+
+	// Tells tenant administrators before the client secret of an integration app expires (#6966).
+	go adminnotice.WatchOAuthSecrets(context.Background(), mgr.store)
 
 	// P3-9 idle-stop (docs/log/19): a background reaper halts idle claude sessions
 	// (tier 1) and stops cold workspaces (tier 2).

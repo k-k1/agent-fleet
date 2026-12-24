@@ -142,14 +142,27 @@ The Jira CLI requires the Jira Software scopes for boards, sprints, and epics. G
 The administrator of your organization's Microsoft Entra, such as the IT department, registers the app. If that is someone else, give them the link to [Register the Microsoft Teams app in Entra](teams-entra.md).
 
 1. Tell the Entra administrator the **callback URL** shown on the Microsoft Teams card and the features you want. The permissions each feature needs are in [the list](teams-entra.md#decide-before-you-register).
-2. Once the app is registered, you receive the application (client) ID, the directory (tenant) ID and the value of the client secret.
-3. Enter them on the card as "**Application (client) ID**", "**Directory (tenant) ID**" and "**Client secret (value)**".
+2. Once the app is registered, you receive the application (client) ID, the directory (tenant) ID, the value of the client secret and the date it expires.
+3. Enter them on the card as "**Application (client) ID**", "**Directory (tenant) ID**", "**Client secret (value)**" and "**Expiry date of the client secret**".
 4. Tick only the features that were consented to, and press "**Save**".
 
 - All permissions are delegated: an agent sees and does no more than the member's own Teams account can. Permissions for chats are requested only if you allow chats or the search for mentions.
-- The client secret expires on the date you chose in Entra. Before that, create a new one and enter it on the card, or members can no longer connect and their sign-ins stop being renewed.
+- The client secret expires on the date chosen in Entra. [Renew it](#renew-the-client-secret) before that.
 - Members then connect as described in [Use Microsoft Teams](../../user/integrations/teams.md).
 - If the deployment restricts outbound connections, ask the deployment administrator to allow `graph.microsoft.com` ([Control outbound traffic](../../operate/secure/egress.md)).
+
+### Renew the client secret
+
+When the client secret has expired, members can no longer connect, and existing sign-ins stop being renewed. Reading, posting, scheduled posts and watches then stop for the whole tenant.
+
+1. Have the Entra administrator create a new client secret ([the steps](teams-entra.md#3-create-a-client-secret)). You receive its value and the date it expires.
+2. Enter the value as "**Client secret (value)**" on the Microsoft Teams card, and the date as "**Expiry date of the client secret**".
+3. Press "**Save**". Members do not have to sign in again.
+4. Have the Entra administrator delete the old secret.
+
+- Tenant administrators get a notification 30 days and 7 days before the date, and once it has passed. If the date is entered later than that, or the server was stopped, only the latest of these is sent. Clicking it opens the card. The card marks the date from 30 days before.
+- Agent Fleet cannot read the date from Entra. If it is not on the card, nobody is told beforehand. For an app registered earlier, enter the date and leave the secret empty.
+- When Microsoft refuses the secret as expired, tenant administrators are told whatever date is on the card.
 
 ### Allow posting to Teams
 

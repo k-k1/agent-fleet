@@ -2,7 +2,11 @@ package store
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"errors"
 )
 
 // TenantGitOAuth is one tenant's OAuth app for a git provider (docs/log/71, migration
@@ -29,7 +33,12 @@ type TenantGitOAuth struct {
 	// the app grants (migration 0100); "" is none.
 	ScopeGroups string
 	// DirectoryID is the Entra directory of a Teams app (migration 0210); "" otherwise.
-	DirectoryID          string
+	DirectoryID string
+	// SecretRev names the stored secret and SecretRefusedAt is when the provider first refused it as
+	// expired; both are read only, kept by the store. SecretExpiresOn is the day (YYYY-MM-DD) an
+	// administrator entered for the secret, "" when not known.
+	SecretRev, SecretExpiresOn, SecretRefusedAt string
+
 	UpdatedBy            string
 	CreatedAt, UpdatedAt string
 }
@@ -45,25 +54,97 @@ type TenantGitOAuthStore interface {
 	// per host, so "create" and "edit" are the same act and splitting them would only
 	// invite a duplicate row the unique index then refuses.
 	PutTenantGitOAuth(ctx context.Context, row TenantGitOAuth) error
+	// SaveTenantGitOAuth is PutTenantGitOAuth for an administrator's save. With keep, the secret in
+	// row is ignored and the one stored when the row is written stays, so that a save which does not
+	// name a secret cannot bring back one replaced meanwhile. It returns the row as written.
+	SaveTenantGitOAuth(ctx context.Context, row TenantGitOAuth, keep *KeptSecret) (TenantGitOAuth, error)
 	DeleteTenantGitOAuth(ctx context.Context, tenantID, provider string) error
 	// SetTenantGitOAuthAppType records what a client_id turned out to be. It writes only
 	// while the row still names clientID: the lesson comes from a token minted earlier,
 	// and an administrator may have pointed the row at another app in the meantime.
 	SetTenantGitOAuthAppType(ctx context.Context, tenantID, provider, clientID, appType, by string) error
+	OAuthSecretStore
+}
+
+// KeptSecret is a save that keeps the stored secret.
+type KeptSecret struct {
+	// ExpiresOn is the day entered for it, nil to keep the stored one.
+	ExpiresOn *string
+	// Rev is the SecretRev ExpiresOn was entered for. It has to be the stored one's.
+	Rev string
+}
+
+var (
+	// ErrOAuthSecretRequired: a save keeps a secret that is not there.
+	ErrOAuthSecretRequired = errors.New("no client secret is stored")
+	// ErrOAuthSecretOtherApp: a save keeps the secret of another Teams app.
+	ErrOAuthSecretOtherApp = errors.New("the stored client secret belongs to another app")
+	// ErrOAuthSecretChanged: the day was not entered for the secret stored now.
+	ErrOAuthSecretChanged = errors.New("the expiry date is not for the stored client secret")
+)
+
+// secretSum names the row's secret and the app it is for. Every save seals anew, so another secret
+// has another sum. The app counts too, because without a master key the secret is stored as it is and
+// the same value can be given to another app. It stays in the store, being a digest of the secret then.
+func (g *TenantGitOAuth) secretSum() string {
+	if g.SecretEnc == "" {
+		return ""
+	}
+	return encSum(g.SecretEnc) + ":" + g.ClientID + ":" + g.DirectoryID
+}
+
+func encSum(enc string) string {
+	h := sha256.Sum256([]byte(enc))
+	return hex.EncodeToString(h[:16])
+}
+
+// unboundRev is the rev of a secret stored without one, by a Control Plane from before migration
+// 0216. It is keyed with the row's id, which no API returns, because a rev is shown to
+// administrators who must not be able to check a guess of the secret against it.
+func unboundRev(rowID, enc string) string {
+	if enc == "" {
+		return ""
+	}
+	h := hmac.New(sha256.New, []byte(rowID))
+	h.Write([]byte(enc))
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // --- tenant-owned git provider OAuth apps (docs/log/71 + ADR0052) ------------------
 
 const tenantGitOAuthCols = `SELECT id, tenant_id, provider, client_id, secret_enc, key_ref,
        source, app_type, app_type_by, install_url, scope_groups, directory_id,
-       updated_by, created_at, updated_at FROM tenant_git_oauth`
+       secret_rev, secret_sum, secret_expires_on, secret_refused_at, updated_by, created_at, updated_at FROM tenant_git_oauth`
 
 func scanTenantGitOAuth(sc scanner) (TenantGitOAuth, error) {
 	var g TenantGitOAuth
+	var sum string
 	err := sc.Scan(&g.ID, &g.TenantID, &g.Provider, &g.ClientID, &g.SecretEnc, &g.KeyRef,
 		&g.Source, &g.AppType, &g.AppTypeBy, &g.InstallURL, &g.ScopeGroups, &g.DirectoryID,
-		&g.UpdatedBy, &g.CreatedAt, &g.UpdatedAt)
+		&g.SecretRev, &sum, &g.SecretExpiresOn, &g.SecretRefusedAt, &g.UpdatedBy, &g.CreatedAt, &g.UpdatedAt)
+	g.bindSecret(sum)
 	return g, err
+}
+
+// bindSecret drops what is stored about another secret than the row's: sum is the secret_sum it
+// belongs to, and an older Control Plane replaces the secret alone.
+func (g *TenantGitOAuth) bindSecret(sum string) {
+	if g.SecretEnc == "" || g.secretSum() != sum {
+		g.SecretRev, g.SecretExpiresOn, g.SecretRefusedAt = unboundRev(g.ID, g.SecretEnc), "", ""
+	}
+}
+
+// lockTenantGitOAuth reads the row and keeps it from changing until tx ends. The write comes first:
+// it takes the row lock on Postgres and the write lock on SQLite.
+func lockTenantGitOAuth(ctx context.Context, tx *sqlTx, tenantID, provider string) (TenantGitOAuth, bool, error) {
+	if _, err := tx.ExecContext(ctx, `UPDATE tenant_git_oauth SET provider=provider WHERE tenant_id=? AND provider=?`, tenantID, provider); err != nil {
+		return TenantGitOAuth{}, false, err
+	}
+	g, err := scanTenantGitOAuth(tx.QueryRowContext(ctx, tenantGitOAuthCols+` WHERE tenant_id=? AND provider=?`, tenantID, provider))
+	if err == sql.ErrNoRows {
+		return TenantGitOAuth{}, false, nil
+	}
+	return g, err == nil, err
 }
 
 func (s *SQL) ListTenantGitOAuth(ctx context.Context, tenantID string) ([]TenantGitOAuth, error) {
@@ -98,39 +179,68 @@ func (s *SQL) GetTenantGitOAuth(ctx context.Context, tenantID, provider string) 
 // A Teams app that no longer allows posts without a card, or that is another app, takes the
 // permissions given under it along in the same transaction (ADR 0154 decision 8).
 func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
+	_, err := s.SaveTenantGitOAuth(ctx, g, nil)
+	return err
+}
+
+func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *KeptSecret) (TenantGitOAuth, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return g, err
 	}
 	defer tx.Rollback()
+	old, existed, err := lockTenantGitOAuth(ctx, tx, g.TenantID, g.Provider)
+	if err != nil {
+		return g, err
+	}
+	if existed {
+		g.ID, g.CreatedAt = old.ID, old.CreatedAt
+	}
+	if keep != nil {
+		switch {
+		case old.SecretEnc == "":
+			return g, ErrOAuthSecretRequired
+		// A Teams secret belongs to one app of one directory: kept for another, the save would look
+		// done and every member's sign-in would fail.
+		case g.Provider == teamsProvider && (old.ClientID != g.ClientID || old.DirectoryID != g.DirectoryID):
+			return g, ErrOAuthSecretOtherApp
+		case keep.ExpiresOn != nil && keep.Rev != old.SecretRev:
+			return g, ErrOAuthSecretChanged
+		}
+		g.SecretEnc, g.KeyRef, g.SecretExpiresOn = old.SecretEnc, old.KeyRef, old.SecretExpiresOn
+		if keep.ExpiresOn != nil {
+			g.SecretExpiresOn = *keep.ExpiresOn
+		}
+	}
+	switch {
+	case g.SecretEnc == "":
+		g.SecretRev, g.SecretRefusedAt = "", ""
+	case existed && old.secretSum() == g.secretSum():
+		g.SecretRev, g.SecretRefusedAt = old.SecretRev, old.SecretRefusedAt
+	default:
+		g.SecretRev, g.SecretRefusedAt = NewID(), ""
+	}
 	// A row that does not allow them now, or no row, means that they ended when it was written, also if
 	// an older Control Plane wrote it and left them behind.
-	allowed, self := false, false
-	if g.Provider == teamsProvider {
-		if _, err := tx.ExecContext(ctx, `UPDATE tenant_git_oauth SET provider=provider WHERE tenant_id=? AND provider=?`, g.TenantID, g.Provider); err != nil {
-			return err
-		}
-		old, err := scanTenantGitOAuth(tx.QueryRowContext(ctx, tenantGitOAuthCols+` WHERE tenant_id=? AND provider=?`, g.TenantID, g.Provider))
-		if err != nil && err != sql.ErrNoRows {
-			return err
-		}
-		allowed, self = err == nil && TeamsUnattendedAllowed(old), err == nil && TeamsSelfAllowed(old)
-	}
+	allowed := existed && g.Provider == teamsProvider && TeamsUnattendedAllowed(old)
+	self := existed && g.Provider == teamsProvider && TeamsSelfAllowed(old)
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO tenant_git_oauth(id, tenant_id, provider, client_id, secret_enc, key_ref,
 		   source, app_type, app_type_by, install_url, scope_groups, directory_id,
-		   updated_by, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		   secret_rev, secret_sum, secret_expires_on, secret_refused_at, updated_by, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(tenant_id, provider) DO UPDATE SET
 		   client_id=excluded.client_id, secret_enc=excluded.secret_enc, key_ref=excluded.key_ref,
 		   source=excluded.source, app_type=excluded.app_type, app_type_by=excluded.app_type_by,
 		   install_url=excluded.install_url, scope_groups=excluded.scope_groups, directory_id=excluded.directory_id,
+		   secret_rev=excluded.secret_rev, secret_sum=excluded.secret_sum,
+		   secret_expires_on=excluded.secret_expires_on, secret_refused_at=excluded.secret_refused_at,
 		   updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
 		g.ID, g.TenantID, g.Provider, g.ClientID, g.SecretEnc, g.KeyRef,
 		g.Source, g.AppType, g.AppTypeBy, g.InstallURL, g.ScopeGroups, g.DirectoryID,
-		g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
+		g.SecretRev, g.secretSum(), g.SecretExpiresOn, g.SecretRefusedAt, g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
 	if err != nil {
-		return err
+		return g, err
 	}
 	if g.Provider == teamsProvider {
 		// The own chat and channels each have a setting of their own.
@@ -143,7 +253,7 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 				where, args = where+" AND (client_id<>? OR directory_id<>?)", append(args, g.ClientID, g.DirectoryID)
 			}
 			if err := deleteTeamsPermissionsWhere(ctx, tx, where, args, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
-				return err
+				return g, err
 			}
 		}
 		where, args := "tenant_id=?", []any{g.TenantID}
@@ -151,10 +261,10 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 			where, args = where+" AND (client_id<>? OR directory_id<>?)", append(args, g.ClientID, g.DirectoryID)
 		}
 		if err := deleteTeamsReplies(ctx, tx, where, args, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
-			return err
+			return g, err
 		}
 	}
-	return tx.Commit()
+	return g, tx.Commit()
 }
 
 func (s *SQL) SetTenantGitOAuthAppType(ctx context.Context, tenantID, provider, clientID, appType, by string) error {

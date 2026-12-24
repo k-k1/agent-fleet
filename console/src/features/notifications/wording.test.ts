@@ -229,6 +229,21 @@ describe("notification row headings", () => {
     expect(notificationWording(n).body).toContain("Notion, notion-2 ほか 1 件");
   });
 
+  it("a client secret notice names the app and the day, and says when Microsoft refused it", () => {
+    setLocale("en");
+    const n = { kind: "oauth-secret-expiry", displayName: "Microsoft Teams", payload: { provider: "teams", state: "soon", expiresOn: "2027-01-10" } };
+    expect(notificationWording(n).title).toBe("The client secret for Microsoft Teams expires on 2027-01-10");
+    expect(notificationRowSubtitle(n)).toBe(notificationWording(n).body);
+    expect(notificationWording({ ...n, payload: { ...n.payload, state: "expired" } }).body).toContain("It expired on 2027-01-10");
+    // A refusal can come before the day entered, so the day is left out.
+    const refused = notificationWording({ ...n, payload: { ...n.payload, state: "refused" } });
+    expect(refused.title).toContain("refused");
+    expect(refused.title + refused.body).not.toContain("2027-01-10");
+    expect(notificationKindLabel("oauth-secret-expiry")).toBe(en["noti.kind_oauth_secret_expiry"]);
+    setLocale("ja");
+    expect(notificationWording(n).title).toContain("2027-01-10");
+  });
+
   it("an agent-silent-stop names the minutes in both languages and the row carries the body", () => {
     setLocale("en");
     const n = { kind: "agent-silent-stop", displayName: "", payload: { silentMinutes: 30 } };

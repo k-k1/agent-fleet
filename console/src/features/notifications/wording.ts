@@ -44,6 +44,7 @@ export const NOTIFICATION_KIND_LABELS: Record<string, MsgKey> = {
   "start-deadline": "noti.kind_start_deadline",
   "agent-silent-stop": "noti.kind_agent_silent_stop",
   "image-refresh": "noti.kind_image_refresh",
+  "oauth-secret-expiry": "noti.kind_oauth_secret_expiry",
   "mcp-catalog-version-deleted": "noti.kind_mcp_catalog_version_deleted",
   "aws-login-required": "noti.kind_aws_login_required",
   "aws-sso-expiring": "noti.kind_aws_sso_expiring",
@@ -94,7 +95,7 @@ export function notificationRowSubtitle(n: NotificationWordingInput): string {
   // showing nothing but a timestamp — which is what a member saw. Clicking it opens nothing by
   // design (below), so the list of what has to be reinstalled has to be ON the row or it is
   // nowhere.
-  if (n.kind === "arch-residue" || n.kind === "start-deadline" || n.kind === "agent-silent-stop" || n.kind === "image-refresh" || n.kind === "member-home-full" || n.kind === "member-boot-install" || n.kind === "member-agent-silent" || n.kind === "mcp-catalog-version-deleted" || n.kind === "memory-sync" || n.kind === "teams-signin-ended" || n.kind === "memory-review" || n.kind === "memory-consolidation") return notificationWording(n).body;
+  if (n.kind === "arch-residue" || n.kind === "start-deadline" || n.kind === "agent-silent-stop" || n.kind === "image-refresh" || n.kind === "member-home-full" || n.kind === "member-boot-install" || n.kind === "member-agent-silent" || n.kind === "mcp-catalog-version-deleted" || n.kind === "oauth-secret-expiry" || n.kind === "memory-sync" || n.kind === "teams-signin-ended" || n.kind === "memory-review" || n.kind === "memory-consolidation") return notificationWording(n).body;
   // The message is the point of a terminal notification; the kind label alone says nothing.
   if (n.kind === "terminal-notification") {
     const text = terminalNotificationText(n.payload);
@@ -582,6 +583,17 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
       title: t(missing ? "notif.mcp_catalog_version_deleted.title_missing" : "notif.mcp_catalog_version_deleted.title", { entry }),
       body: t("notif.mcp_catalog_version_deleted.body", { entry, servers: servers.join(", ") + more }),
       speech: t("notif.mcp_catalog_version_deleted.speech"),
+    };
+  }
+  // An admin notice (#6966): the client secret of the tenant's integration app expires soon, its day
+  // has passed, or the provider refused it as expired. Whichever it is, members are or will be cut off.
+  if (n.kind === "oauth-secret-expiry") {
+    const state = n.payload.state === "expired" || n.payload.state === "refused" ? n.payload.state : "soon";
+    const date = typeof n.payload.expiresOn === "string" ? n.payload.expiresOn : "";
+    return {
+      title: t(`notif.oauth_secret_expiry.title_${state}`, { name, date }),
+      body: t(`notif.oauth_secret_expiry.body_${state}`, { name, date }),
+      speech: t(`notif.oauth_secret_expiry.speech_${state}`, { name }),
     };
   }
   // The Control Plane restarted an idle workspace onto a new image on the member's opt-in

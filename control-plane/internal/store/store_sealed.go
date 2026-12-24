@@ -137,6 +137,22 @@ func (s *SQL) GetSealedValue(ctx context.Context, table, id string) (SealedValue
 	return v, true, nil
 }
 
+// resealedSum keeps what is known of a tenant app's secret with it when only its sealing changes:
+// secret_sum names the sealed text (TenantGitOAuth.secretSum), which is new although the secret is
+// not. A row whose secret has no rev yet is given the one it was read with, so that a refusal under
+// way still finds it.
+func resealedSum(c SealedColumn, id, old, sealed string) (set string, args []any) {
+	if c.Table != "tenant_git_oauth" {
+		return "", nil
+	}
+	const app = ` || ':' || client_id || ':' || directory_id`
+	sum := encSum(old)
+	return `, secret_rev=CASE WHEN secret_sum=?` + app + ` THEN secret_rev ELSE ? END,
+		secret_expires_on=CASE WHEN secret_sum=?` + app + ` THEN secret_expires_on ELSE '' END,
+		secret_refused_at=CASE WHEN secret_sum=?` + app + ` THEN secret_refused_at ELSE '' END, secret_sum=?` + app,
+		[]any{sum, unboundRev(id, old), sum, sum, encSum(sealed)}
+}
+
 // SwapSealedValue replaces one row's sealed value with sealed, only while the row still holds
 // old (value and key reference). It reports false when the row changed or vanished in the
 // meantime: the Control Plane may be running, and a value it wrote after the read is newer
@@ -146,9 +162,10 @@ func (s *SQL) SwapSealedValue(ctx context.Context, table, id string, old SealedV
 	if err != nil {
 		return false, err
 	}
+	extra, args := resealedSum(c, id, old.Value, sealed)
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE `+c.Table+` SET `+c.Value+`=? WHERE `+c.ID+`=? AND `+c.Value+`=? AND `+c.KeyRef+`=?`,
-		sealed, id, old.Value, old.KeyRef)
+		`UPDATE `+c.Table+` SET `+c.Value+`=?`+extra+` WHERE `+c.ID+`=? AND `+c.Value+`=? AND `+c.KeyRef+`=?`,
+		append(append([]any{sealed}, args...), id, old.Value, old.KeyRef)...)
 	if err != nil {
 		return false, err
 	}
@@ -224,9 +241,10 @@ func (s *SQL) SealPlaintextValue(ctx context.Context, table, id, oldValue, seale
 	if err != nil {
 		return false, err
 	}
+	extra, args := resealedSum(c, id, oldValue, sealed)
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE `+c.Table+` SET `+c.Value+`=?, `+c.KeyRef+`=? WHERE `+c.ID+`=? AND `+c.Value+`=? AND `+c.KeyRef+`=''`,
-		sealed, keyRef, id, oldValue)
+		`UPDATE `+c.Table+` SET `+c.Value+`=?, `+c.KeyRef+`=?`+extra+` WHERE `+c.ID+`=? AND `+c.Value+`=? AND `+c.KeyRef+`=''`,
+		append(append([]any{sealed, keyRef}, args...), id, oldValue)...)
 	if err != nil {
 		return false, err
 	}

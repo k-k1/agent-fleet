@@ -133,8 +133,9 @@ func cpContractFamilies() []contractFamily {
 			binding: gitOAuthBinding,
 			tsPath:  "../console/src/features/settings/tenant/tenantGitOAuth.tsx",
 			tsName:  "GitOAuthApp",
-			tsKeys:  keySet("provider", "client_id", "directory_id", "has_secret", "needs_secret", "updated_at", "redirect_uri", "source", "install_url", "is_default", "app_type", "app_type_by", "builtin", "scope_groups", "scope_groups_available", "scope_group_scopes"),
-			tsOnly:  map[string]string{},
+			tsKeys: keySet("provider", "client_id", "directory_id", "has_secret", "needs_secret", "updated_at", "redirect_uri", "source", "install_url", "is_default", "app_type", "app_type_by", "builtin", "scope_groups", "scope_groups_available", "scope_group_scopes",
+				"secret_can_expire", "secret_expires_on", "secret_rev", "secret_state"),
+			tsOnly: map[string]string{},
 			goOnly: map[string]string{
 				// Not a gap: the Console must not read this. The secret is accepted on
 				// write only, and a read returns nothing but the `has_secret` boolean.
@@ -258,6 +259,7 @@ var gitOAuthBinding = map[string]string{
 	"Source": "source", "InstallURL": "install_url", "IsDefault": "is_default",
 	"AppType": "app_type", "AppTypeBy": "app_type_by", "Builtin": "builtin",
 	"ScopeGroups": "scope_groups", "ScopeGroupsAvailable": "scope_groups_available", "ScopeGroupScopes": "scope_group_scopes",
+	"SecretCanExpire": "secret_can_expire", "SecretExpiresOn": "secret_expires_on", "SecretRev": "secret_rev", "SecretState": "secret_state",
 }
 
 func TestContractFamilies(t *testing.T) {
