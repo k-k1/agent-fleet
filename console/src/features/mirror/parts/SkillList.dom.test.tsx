@@ -5,7 +5,7 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { SkillButton, SkillList } from "./SkillList.tsx";
 import { AGENTS } from "../../../agents/registry.ts";
-import { t as tr } from "../../../lib/i18n/index.ts";
+import { setLocale } from "../../../lib/i18n/index.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,6 +17,7 @@ afterEach(() => {
   host?.remove();
   root = null;
   host = null;
+  setLocale("ja");
 });
 
 function render(node: React.ReactNode): HTMLDivElement {
@@ -34,8 +35,8 @@ function button(trigger: string): HTMLButtonElement {
   return el.querySelector("button")!;
 }
 
-function moreKey(trigger: string): { row: string; key: string | null } {
-  const el = render(
+function list(trigger: string): HTMLDivElement {
+  return render(
     <SkillList
       popRef={createRef()}
       selRef={createRef()}
@@ -51,7 +52,10 @@ function moreKey(trigger: string): { row: string; key: string | null } {
       onMore={() => {}}
     />,
   );
-  const row = el.querySelector(".mirror-skill-more")!;
+}
+
+function moreKey(trigger: string): { row: string; key: string | null } {
+  const row = list(trigger).querySelector(".mirror-skill-more")!;
   return { row: row.textContent ?? "", key: row.querySelector("kbd")?.textContent ?? null };
 }
 
@@ -70,10 +74,28 @@ describe("SkillButton", () => {
     }
   });
 
-  it("does not promise a typed trigger to a button-only kind", () => {
-    const btn = button("");
-    expect(btn.textContent).toBe("✦");
-    expect(btn.title).toBe(tr("mirror.skills_btn"));
+  it("shows the generic glyph for a button-only kind", () => {
+    expect(button("").textContent).toBe("✦");
+  });
+});
+
+describe.each([
+  ["ja", "スキル / コマンド"],
+  ["en", "Skills / commands"],
+])("wording in %s", (locale, name) => {
+  it("names the whole trigger in the tooltip, and promises none to a button-only kind", () => {
+    setLocale(locale);
+    for (const trigger of [AGENTS.pi.skillTrigger, AGENTS.codex.skillTrigger]) {
+      const title = button(trigger).title;
+      expect(title.startsWith(name), title).toBe(true);
+      expect(title).toContain(` ${trigger} `);
+    }
+    expect(button("").title).toBe(name);
+  });
+
+  it("names the list without any trigger wording", () => {
+    setLocale(locale);
+    expect(list(AGENTS.pi.skillTrigger).querySelector('[role="listbox"]')!.getAttribute("aria-label")).toBe(name);
   });
 });
 
