@@ -120,7 +120,7 @@ beforeEach(() => {
   fetchedIn = [];
   onList = () => {};
   onFetch = () => {};
-  useTenantStore.setState({ tenant: "", resolved: false });
+  useTenantStore.setState({ tenant: "", resolved: true }); // no tenants at all (dev)
   listed = [];
   served = {};
   useLaunchSeed.getState().clear();
@@ -615,9 +615,60 @@ describe("a tenant switch around a draft set-aside", () => {
     expect(pasteMock.mock.calls.map(([, o]) => o?.tenant)).toEqual(["first"]);
     expect(createdIn).toEqual(["first"]);
     expect(holdMock.mock.calls.map((c) => c[1])).toEqual(["first"]);
-    expect(readLaunchPrompt("app")).toBe("");
+    expect(readLaunchPrompt("app")).toBe("本文");
+    expect(await readAttachDraft(launchAttachKey("app"))).toHaveLength(1);
     expect(useLaunchTarget.getState().target).toBeNull();
     expect(useLaunchSeed.getState().prompt).toBe("");
+  });
+
+  // The draft box is shared by the same-named repository of every tenant, and the new screen is
+  // told nothing: a cleared box there would be a draft gone without a word.
+  it("keeps the draft in the dialog after a switch of both sides during the save", async () => {
+    await draft("書きかけ");
+    createMock.mockImplementationOnce(async () => {
+      tenant = "second";
+      useTenantStore.setState({ tenant: "second" });
+      return { id: "stashed" };
+    });
+    const r = await startFromMemo(memo());
+    expect(r).toEqual({ ok: false, reason: "moved", screen: "first", saved: true });
+    const said: string[] = [];
+    toastDraftStash(r, (m) => said.push(m));
+    expect(said).toEqual([]);
+    expect(readLaunchPrompt("app")).toBe("書きかけ");
+    expect(await readAttachDraft(launchAttachKey("app"))).toHaveLength(1);
+  });
+
+  it("opens nothing when it switches while the saved draft is being cleared", async () => {
+    await draft("書きかけ");
+    const orig = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (this: IDBObjectStore, q: IDBValidKey | IDBKeyRange) {
+      tenant = "second";
+      return orig.call(this, q);
+    };
+    try {
+      expect(await startFromMemo(memo())).toEqual({ ok: false, reason: "moved", screen: "first", saved: true });
+    } finally {
+      IDBObjectStore.prototype.delete = orig;
+    }
+    expect(useLaunchTarget.getState().target).toBeNull();
+  });
+
+  // A first visit whose tenants are still loading (the CP booting): nothing to pin to yet, and
+  // the name arriving is not a switch.
+  it("waits for the tenant to be named before sending anything", async () => {
+    tenant = "";
+    useTenantStore.setState({ tenant: "", resolved: false });
+    await draft("書きかけ");
+    const p = startFromMemo(memo());
+    await new Promise((r) => setTimeout(r, 20));
+    expect([...listedIn, ...createdIn]).toEqual([]);
+    expect(pasteMock).not.toHaveBeenCalled();
+    tenant = "first";
+    useTenantStore.setState({ tenant: "first" });
+    expect(await p).toEqual({ ok: true, saved: true });
+    expect(listedIn).toEqual(["first"]);
+    expect(createdIn).toEqual(["first"]);
   });
 
   it("opens nothing over an empty draft when it switches during the read", async () => {
