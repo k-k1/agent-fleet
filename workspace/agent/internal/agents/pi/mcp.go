@@ -16,7 +16,7 @@ import (
 
 const mcpPreviewEnv = "AF_PI_MCP_PREVIEW"
 
-func mcpPreviewEnabled() bool { return approvalPreviewEnabled() && os.Getenv(mcpPreviewEnv) == "1" }
+func mcpPreviewEnabled() bool { return os.Getenv(mcpPreviewEnv) == "1" }
 
 // prepareFleetMCP writes only AF's builtin to the private runtime directory.
 // Any token the stdio process needs arrives through the launch environment.

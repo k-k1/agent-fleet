@@ -323,17 +323,14 @@ and the ledger need, not that a hostile agent cannot reach the member's other cr
 AF ships a small extension (TypeScript, no build step; Stage 0 G4 used 8 lines) loaded with `-e` on every launch.
 On each tool call it asks `ctx.ui.confirm`, which reaches the driver as `extension_ui_request{method:"confirm"}`;
 the driver raises an `Interaction` of kind `approval` and answers with `extension_ui_response` (measured: a denial
-blocks the call and the model sees it, an approval runs it). When the session skips permissions, the extension
-allows without asking.
+blocks the call and the model sees it, an approval runs it).
 
-`Driver.Capabilities().Permissions` is true when this is built. `Caps().PermissionChoice` is set only after the
-whole round trip has been driven from the Console on the real CLI (§20.4). Other `extension_ui_request` methods
-come only from AF's own extension (decision 7 keeps every other out); an unknown blocking request is answered
+`Driver.Capabilities().Permissions` is true for Managed Pi. Sessions require approval for every tool call.
+Other `extension_ui_request` methods come only from AF's own extension (decision 7 keeps every other out); an unknown blocking request is answered
 cancel and logged, never left pending. `Questions` stays false: pi has no built-in question tool.
 
-A test Workspace can opt in with `AF_PI_APPROVALS_PREVIEW=1`. In this preview every tool call
-requires confirmation through the existing Console approval card. AF checks that Pi loaded
-the extension before the runtime can take a prompt. The live Console check is tracked in #4141.
+AF checks that Pi loaded the approval extension before accepting any prompts. The live
+Console check is tracked in #4141.
 
 ### 10. af MCP over stdio, with no token in the file
 
@@ -347,8 +344,8 @@ headers as `${VAR}` references, which pi expands *(docs)*. `exposure: "direct"` 
 pi's default `codemode` runs scripts in workers of up to 256 MB each *(docs)*, a cost the shared host does not need
 for a handful of tools. `Caps().MCPClient = "yes"` after P1's gate.
 
-In a test Workspace with `AF_PI_APPROVALS_PREVIEW=1`, `AF_PI_MCP_PREVIEW=1` writes the built-in
-Agent Fleet server to the private runtime directory. Tool calls go through the approval card.
+Fleet MCP is disabled by default. In a test Workspace, `AF_PI_MCP_PREVIEW=1` writes the
+built-in Agent Fleet server to the private runtime directory. Tool calls go through the approval card.
 The pinned contract runs Pi and `workspace-agent mcp-stdio` together against loopback fixtures,
 and checks that two sessions in the same working copy report with distinct session names.
 

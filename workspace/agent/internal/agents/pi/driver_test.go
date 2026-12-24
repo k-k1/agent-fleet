@@ -964,9 +964,34 @@ func TestManagedPiChatGPTKeepsItsRegistration(t *testing.T) {
 	}
 }
 
+func TestManagedPiRequiresApprovalExtension(t *testing.T) {
+	d, meta := managedPiFixture(t)
+	if err := os.WriteFile(filepath.Join(meta.CWD(), "fixture-no-approval-ready"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Resume(meta); err == nil || !strings.Contains(err.Error(), approvalReadyCommand) {
+		t.Fatalf("resume without the approval extension: %v", err)
+	}
+	if _, ok := d.LiveHandle(meta); ok || agents.ManagedChildRunning(meta.Name) {
+		t.Fatal("Pi exposed a live child without the approval extension")
+	}
+}
+
+func TestManagedPiFleetMCPIsOptIn(t *testing.T) {
+	if mcpPreviewEnabled() {
+		t.Fatal("Pi enabled Fleet MCP without an opt-in")
+	}
+	t.Setenv(mcpPreviewEnv, "1")
+	if !mcpPreviewEnabled() {
+		t.Fatal("Pi ignored the Fleet MCP opt-in")
+	}
+}
+
 func TestManagedPiShowsAndAnswersToolApproval(t *testing.T) {
 	d, meta := managedPiFixture(t)
-	t.Setenv(approvalPreviewEnv, "1")
+	if !d.Capabilities().Permissions {
+		t.Fatal("Managed Pi does not advertise approvals by default")
+	}
 	h, err := d.Resume(meta)
 	if err != nil {
 		t.Fatal(err)
@@ -1031,7 +1056,6 @@ func TestManagedPiRejectsEveryApprovalReplyAfterAPIKeyReplacement(t *testing.T) 
 	for _, decision := range []agents.Decision{agents.DecisionAllow, agents.DecisionDeny, agents.DecisionCancel} {
 		t.Run(string(decision), func(t *testing.T) {
 			d, meta := managedPiFixture(t)
-			t.Setenv(approvalPreviewEnv, "1")
 			h, err := d.Resume(meta)
 			if err != nil {
 				t.Fatal(err)
@@ -1066,7 +1090,8 @@ from pathlib import Path
 
 args = sys.argv
 approval = any(arg == "-e" and Path(args[i + 1]).stem == "af-approval" for i, arg in enumerate(args))
-assert approval != ("--no-tools" in args)
+assert approval and "--no-tools" not in args
+assert not (Path(os.environ["PI_CODING_AGENT_DIR"]) / "mcp.json").exists()
 provider, model = args[args.index("--model") + 1].split("/", 1)
 selected = {"google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}[provider]
 auth = Path(os.environ["PI_CODING_AGENT_DIR"]) / "auth.json"
@@ -1118,6 +1143,8 @@ for line in sys.stdin:
                 continue
             extension = Path(args[i + 1])
             assert extension.is_file()
+            if extension.stem == "af-approval" and Path("fixture-no-approval-ready").exists():
+                continue
             commands.append({"name": extension.stem + "-ready", "source": "extension"})
         fixture_skills = Path("fixture-skills")
         if fixture_skills.is_file():
