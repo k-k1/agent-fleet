@@ -73,6 +73,7 @@ func agentNotice(origin agents.Origin) bool {
 // each caller retries an error and would type it twice. The Terminal guards never erase text from
 // the input box here: nobody at the Console would see what they took (lateRestoredBlocks).
 func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
+	defer beginSend(name)() // until the working mark is written
 	return injectPrompt(name, prompt, origin, false, nil)
 }
 

@@ -94,6 +94,10 @@ type threadHandle struct {
 	// startingPumped distinguishes a queued send whose caller already got an acknowledgement.
 	startingPumped bool
 	startingAt     time.Time // when the latest start was committed, zero after a restart
+	// firstRecorded is the host's earliest record of the turn of that start, user messages aside (a
+	// queued input's can be written while the turn ahead still runs); zero until one arrives. It
+	// bounds a start learnt of late (finishTurn).
+	firstRecorded time.Time
 	// startAckTimeout overrides the normal acknowledgement deadline for this handle's tests.
 	startAckTimeout time.Duration
 	// startDone lets a replacement host wait for the old turn/start verdict before reading
@@ -726,6 +730,7 @@ func (h *threadHandle) onItem(it msp.Item) {
 		images = h.sentImages[*it.CommandID]
 		delete(h.sentImages, *it.CommandID)
 	}
+	h.noteTurnRecordLocked(it)
 	r := record{Item: it, Model: model, Images: images}
 	// The turn is settled on arrival: a held item is written later, when the handle may be
 	// running another one.
@@ -744,6 +749,23 @@ func (h *threadHandle) onItem(it msp.Item) {
 	if err := openStore(sid).appendRecord(r); err != nil {
 		log.Printf("muse: %s: transcript append: %v", h.name, err)
 		h.noteLostItem(turn, it)
+	}
+}
+
+// noteTurnRecordLocked keeps the host's earliest recordedAt of an item of the start that is out
+// (firstRecorded). Caller holds h.mu.
+func (h *threadHandle) noteTurnRecordLocked(it msp.Item) {
+	turn := str(it.TurnID)
+	out := h.starting
+	if h.unconfirmed != nil {
+		out = h.unconfirmed.CommandID
+	}
+	if it.Kind == msp.ItemKindUserMessage || it.RecordedAt == nil || turn == "" || turn != out {
+		return
+	}
+	at, err := time.Parse(time.RFC3339Nano, *it.RecordedAt)
+	if err == nil && (h.firstRecorded.IsZero() || at.Before(h.firstRecorded)) {
+		h.firstRecorded = at
 	}
 }
 
@@ -958,7 +980,7 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		h.mu.Unlock()
 		return
 	}
-	sentAt := h.startingAt
+	sentAt, firstRecorded := h.startingAt, h.firstRecorded
 	var unseen *agents.TurnInput // the input of a turn that ended before it was ever reported started
 	ours := matched
 	if h.unconfirmed == nil && p.TurnID != "" && p.TurnID == h.starting {
@@ -983,12 +1005,19 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		// Its start is recorded late rather than not at all: with none, an end in the second the
 		// turn before it ended in reads as a repeat of that end (status.sameSecondEnd), and is
 		// attributed to that turn's input. Not at the pump, where the host may never get the input.
-		// Its time is when the input went out, or the end of the turn it waited behind.
+		// Its time is when the input went out, or the end of the turn it waited behind. That end
+		// is stamped when it was read, which a slow reader does after this turn already ran: the
+		// turn's own first record then bounds it, or a hand-back the turn asked for would read
+		// as made before it started.
+		at := sentAt
 		end, _ := status.LatestTurnEnd(h.slotSid)
-		if at, err := time.Parse(time.RFC3339Nano, end); err == nil && at.After(sentAt) {
-			sentAt = at
+		if ahead, err := time.Parse(time.RFC3339Nano, end); err == nil && ahead.After(at) {
+			at = ahead
 		}
-		agents.MarkTurnStartRunAt(h.slotSid, *unseen, sentAt)
+		if !firstRecorded.IsZero() && firstRecorded.Before(at) && !firstRecorded.Before(sentAt) {
+			at = firstRecorded
+		}
+		agents.MarkTurnStartRunAt(h.slotSid, *unseen, at)
 	}
 	agents.MarkTurnEndErr(h.slotSid, st, failure)
 	h.emit(agents.Event{Kind: "turn_state", TurnState: st})
@@ -1252,7 +1281,7 @@ func (h *threadHandle) commitLocked(t *agents.Taken, fromPump bool) (string, boo
 		h.starting = msp.NewCommandID()
 	}
 	h.retryInput, h.retryCommand = "", ""
-	h.startingAt = time.Now()
+	h.startingAt, h.firstRecorded = time.Now(), time.Time{}
 	h.startingPumped = fromPump
 	h.startDone = make(chan struct{})
 	return h.starting, true

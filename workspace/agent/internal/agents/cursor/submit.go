@@ -25,6 +25,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
@@ -85,6 +86,14 @@ func ComposerHolds(captured, head, tail string) bool {
 
 // ComposerDraft reports whether the composer holds any unsent text, whoever typed it.
 func ComposerDraft(captured string) bool { return composerDraft(captured) != "" }
+
+// ComposerEmpty is agents.EmptyComposerReader: the composer is on screen with nothing but its
+// placeholder, and no menu has taken its place.
+func (agentImpl) ComposerEmpty(captured string) bool {
+	return composerTop(strings.Split(captured, "\n")) >= 0 && composerDraft(captured) == "" && paneModal(captured) == ""
+}
+
+var _ agents.EmptyComposerReader = agentImpl{}
 
 // TerminalDraft is ComposerDraft for a Terminal pane that shows no modal: a menu row also
 // starts with "→", and the free-text gate answers for it.

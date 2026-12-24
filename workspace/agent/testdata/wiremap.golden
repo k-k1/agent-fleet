@@ -185,7 +185,7 @@ internal/sessionx/session_io.go HandleSessionInput x1 {held,held_reason,sent} co
 internal/sessionx/session_io.go HandleSessionInput x1 {queued}
 internal/sessionx/session_io.go HandleSessionInput x2 {sent}
 internal/sessionx/session_io.go HandleSessionOutput x1 {alive,clipped,cursor,name,output,status}
-internal/sessionx/session_io.go HandleSessionStatus x1 {alive,kind,lastTurnStartAt,name,pendingLimitResumeId,pendingPeerMessages,plan,questions,ready,status} cond{lastTurnStartAt,pendingLimitResumeId,pendingPeerMessages,plan,questions}
+internal/sessionx/session_io.go HandleSessionStatus x1 {alive,kind,lastTurnStartAt,name,pendingLimitResumeId,pendingPeerMessages,plan,questions,ready,sending,status} cond{lastTurnStartAt,pendingLimitResumeId,pendingPeerMessages,plan,questions,sending}
 internal/sessionx/session_io.go handleManagedInputPrompt x1 {held,sent} cond{held}
 internal/sessionx/session_marks.go HandleSessionMarks x1 {marks}
 internal/sessionx/session_marks.go HandleSessionMarks x2 {mark}

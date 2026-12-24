@@ -13,7 +13,10 @@ import (
 // captured on 1.0.128 (testdata/signin); no wording is guessed, so a failure copilot words
 // differently is not caught.
 
-var _ agents.SubmitGate = agentImpl{}
+var (
+	_ agents.SubmitGate          = agentImpl{}
+	_ agents.EmptyComposerReader = agentImpl{}
+)
 
 const (
 	// The status line with no credential at all, and the last sentence of the one a rejected
@@ -132,6 +135,12 @@ func (agentImpl) SubmitDoubtful(pane string) bool {
 func (agentImpl) ComposerDraft(pane string) (string, bool) {
 	_, draft, ok := composerBox(pane)
 	return draft, ok
+}
+
+// ComposerEmpty is agents.EmptyComposerReader.
+func (agentImpl) ComposerEmpty(pane string) bool {
+	_, draft, ok := composerBox(pane)
+	return ok && draft == ""
 }
 
 // SubmitRefusal is agents.SubmitGate. The code has its own entry in the Console's catalogues.

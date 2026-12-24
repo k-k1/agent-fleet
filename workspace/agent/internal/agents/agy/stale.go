@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/procx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
@@ -100,6 +101,25 @@ func hasIdleFooter(frame string) bool {
 	}
 	return idle
 }
+
+// ComposerEmpty is agents.EmptyComposerReader: under the idle footer, a single empty input row
+// between the composer's two rules. A second row, typed text or a dialog breaks the shape.
+func (agentImpl) ComposerEmpty(frame string) bool {
+	if !hasIdleFooter(frame) {
+		return false
+	}
+	lines := strings.Split(strings.TrimRight(frame, "\n "), "\n")
+	for i := len(lines) - 1; i >= 3; i-- {
+		if !strings.Contains(lines[i], "? for shortcuts") {
+			continue
+		}
+		rule := func(s string) bool { t := strings.TrimSpace(s); return t != "" && isRule(t) }
+		return rule(lines[i-1]) && strings.TrimSpace(lines[i-2]) == ">" && rule(lines[i-3])
+	}
+	return false
+}
+
+var _ agents.EmptyComposerReader = agentImpl{}
 
 func toolProcessAlive(name string) bool {
 	root := procx.PaneRoot(name)

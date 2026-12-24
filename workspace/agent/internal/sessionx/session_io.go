@@ -426,6 +426,8 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
+		defer beginSend(name)() // an Enter can submit a draft
+		submits := !enterSubmitsNothing(name, pane, keys)
 		if err := sendNamedKeys(pane, keys); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return
@@ -436,7 +438,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		// session working, or codex sticks on "in progress" after a plan-mode toggle (no
 		// Stop hook fires to clear it).
 		for _, k := range keys {
-			if k == "Enter" {
+			if k == "Enter" && submits {
 				markSessionWorking(name)
 				break
 			}
@@ -471,6 +473,8 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
+		defer beginSend(name)()
+		submits := !enterSubmitsNothing(name, pane, seqKeys)
 		working := false
 		for i, s := range body.Seq {
 			var cmd *exec.Cmd
@@ -492,7 +496,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(90 * time.Millisecond) // let the TUI re-render between steps
 			}
 		}
-		if working {
+		if working && submits {
 			markSessionWorking(name)
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name})
@@ -881,6 +885,7 @@ type typedSend struct {
 
 // submitPromptTUI shares the Terminal guards between /input and /turn.
 func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit bool) (sent typedSend, ok bool) {
+	defer beginSend(name)() // until the working mark is written
 	if err := lease.Check(name); err != nil {
 		writeGateErr(w, err)
 		return typedSend{}, false
@@ -1430,6 +1435,7 @@ func typeInitialPromptStage(name, prompt string, raised initialRaise) (state str
 }
 
 func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *func() string) string {
+	defer beginSend(name)() // until the working mark below is written
 	// A closed session fails at once rather than after the boot waits below; the lease taken
 	// before typing is what actually keeps the prompt out (ADR 0115 decision 11.1).
 	if lifegate.Closed(name) {
@@ -2207,6 +2213,11 @@ func HandleSessionStatus(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"name": name, "kind": meta.Kind, "alive": alive, "status": state,
 		"ready": sessionInputReady(meta, alive),
+	}
+	// A typed send under way, read before the start below: one no longer under way has written it.
+	// The Control Plane keeps no answer read meanwhile, as that input's turn is not recorded yet.
+	if sendInFlight(name) {
+		resp["sending"] = true
 	}
 	// The start of the latest turn, as GET /sessions lists it: the Control Plane's answer read
 	// checks it again for one session without listing them all.

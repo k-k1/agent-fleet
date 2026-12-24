@@ -183,3 +183,25 @@ func TestAgentIsBackgroundReporter(t *testing.T) {
 		}
 	}
 }
+
+// The empty composer is one bare ">" row between its two rules, under the idle footer.
+func TestComposerEmpty(t *testing.T) {
+	const rule = "─────────────\n"
+	for name, tc := range map[string]struct {
+		frame string
+		want  bool
+	}{
+		"empty":                 {"hello\n" + rule + ">\n" + rule + "? for shortcuts      Gemini · high\n", true},
+		"empty, trailing space": {rule + "> \n" + rule + "? for shortcuts      Gemini · high\n\n\n", true},
+		"a draft":               {rule + "> fix it\n" + rule + "? for shortcuts      Gemini · high\n", false},
+		"a second draft row":    {rule + "> fix\n  >\n" + rule + "? for shortcuts      Gemini · high\n", false},
+		"a draft under it":      {rule + ">\n  more\n" + rule + "? for shortcuts      Gemini · high\n", false},
+		"generating":            {rule + ">\n" + rule + "  esc to cancel      Gemini · high\n", false},
+		"a dialog":              {"Allow this tool call? (y/n)\n", false},
+		"no rules":              {">\n? for shortcuts      Gemini · high\n", false},
+	} {
+		if got := (agentImpl{}).ComposerEmpty(tc.frame); got != tc.want {
+			t.Errorf("%s: got %v want %v", name, got, tc.want)
+		}
+	}
+}

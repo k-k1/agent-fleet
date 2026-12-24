@@ -349,13 +349,35 @@ type initialRaise uint64
 var (
 	initialRaises   = map[string]initialRaise{}
 	initialRaiseSeq initialRaise
+	// sentDuringInitial holds the sessions another sender typed into while the delivery of that
+	// raise was in flight (noteSendDuringInitial). A note never outlives its raise.
+	sentDuringInitial = map[string]initialRaise{}
 )
+
+// noteSendDuringInitial records that another sender is about to type into name while its initial
+// prompt is being delivered. Nothing without a raise in flight: no delivery would read it.
+func noteSendDuringInitial(name string) {
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	if r, ok := initialRaises[name]; ok {
+		sentDuringInitial[name] = r
+	}
+}
+
+// sentWhileDelivering reports whether another sender typed while the delivery of raised was in
+// flight.
+func sentWhileDelivering(name string, raised initialRaise) bool {
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	return sentDuringInitial[name] == raised
+}
 
 // raiseInitialPromptLocked is raiseInitialPrompt for a caller inside UpdateSessionMeta: the id has
 // to change with the state, under the one lock.
 func raiseInitialPromptLocked(name string) initialRaise {
 	initialRaiseSeq++
 	initialRaises[name] = initialRaiseSeq
+	delete(sentDuringInitial, name)
 	return initialRaiseSeq
 }
 
@@ -377,6 +399,7 @@ func settleInitialPrompt(name string, by initialRaise, state string) {
 		return
 	}
 	delete(initialRaises, name)
+	delete(sentDuringInitial, name)
 	m, ok := session.ReadMeta(name)
 	if !ok || m.InitialPromptState != session.InitialPromptPending {
 		return

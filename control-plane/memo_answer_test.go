@@ -453,7 +453,9 @@ func TestMemoAnswerRereadsWhenTheBoundaryFormatChanges(t *testing.T) {
 						text = "Done: read again"
 					}
 					reply["firstLine"], reply["hasMore"] = 0, false
-					reply["messages"] = []map[string]any{{"role": "assistant", "parts": []map[string]any{{"kind": "text", "text": text}}}}
+					// Timed, so only a read again asks for the status (untimed turns always do).
+					reply["messages"] = []map[string]any{{"role": "assistant", "ts": now.Add(-time.Hour).UTC().Format(time.RFC3339),
+						"parts": []map[string]any{{"kind": "text", "text": text}}}}
 					return http.StatusOK, reply
 				})
 				e.settleNow(now)

@@ -166,3 +166,21 @@ func TestPaneWorking(t *testing.T) {
 		}
 	}
 }
+
+// An Enter is withheld from the status record only over a composer that is surely empty.
+func TestComposerEmpty(t *testing.T) {
+	for file, want := range map[string]bool{
+		"pane-submit-answered.txt": true,
+		"pane-submit-working.txt":  true,
+		"pane-submit-typed.txt":    false,
+		"pane-approval.txt":        false,
+		"pane-plan.txt":            false,
+	} {
+		if got := (agentImpl{}).ComposerEmpty(readPane(t, file)); got != want {
+			t.Errorf("%s: ComposerEmpty = %v, want %v", file, got, want)
+		}
+	}
+	if (agentImpl{}).ComposerEmpty("no composer here\n") {
+		t.Error("a screen with no composer read as empty")
+	}
+}

@@ -2732,12 +2732,17 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	restarted := false
 	var tailEnd *memoafter.Turn // the last turn of the read's first tail
 	//
-	// A pinned read whose turns carry no time (agy, cursor) is checked the same way: a person's turn
-	// that began and ended between the list and the transcript is cut by no stamp. There a session
-	// with no turn start anywhere passes, as it does at the top.
+	// A read whose turns carry no time (agy, cursor) is checked the same way, pinned or not: a
+	// person's turn that began and ended between the list and the transcript is cut by no stamp.
+	// There a session with no turn start anywhere passes, as it does at the top. A send still under
+	// way has not written its turn's start yet, so nothing is decided until it has.
+	untimed := false
 	keep := func(head, class string) {
-		if untimed := pinned && memoafter.Untimed(read); restarted || untimed {
-			start, ok := r.askTurnStart(ctx, v.res, d.CurrentSession())
+		if restarted || untimed {
+			start, sending, ok := r.askTurnStart(ctx, v.res, d.CurrentSession())
+			if ok && sending {
+				return
+			}
 			if ok && start == "" {
 				// An Agent from before /status carried the start (a rollback in between): the
 				// session list has carried it longer, so it is read again from there.
@@ -2818,10 +2823,11 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 				return
 			}
 			restarted = true
-			before, sawTurn, read, indexed = "", false, nil, nil
+			before, sawTurn, read, indexed, untimed = "", false, nil, nil, false
 			page = -1 // a full set of pages from the tail; the route falls back again if it must
 			continue
 		}
+		untimed = untimed || memoafter.Untimed(*reply.Messages)
 		atStart := !reply.HasMore || reply.FirstLine == nil || *reply.FirstLine <= 0
 		text, found := memoafter.LastAnswer(*reply.Messages)
 		if pinned {
@@ -2926,30 +2932,32 @@ func (r *memoQueueRunner) askTranscript(ctx context.Context, res *resolved, rout
 }
 
 // askTurnStart reads the latest turn start of a session off the Agent's GET /sessions/{name}/status,
-// "" when the Agent sends none (one that predates the key, or a session with no turn seen). ok is
-// false when no answer came.
-func (r *memoQueueRunner) askTurnStart(ctx context.Context, res *resolved, session string) (string, bool) {
+// "" when the Agent sends none (one that predates the key, or a session with no turn seen). sending
+// says a Terminal send is under way, whose turn start is not written yet (false from an Agent that
+// predates the key). ok is false when no answer came.
+func (r *memoQueueRunner) askTurnStart(ctx context.Context, res *resolved, session string) (start string, sending, ok bool) {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, http.MethodGet, res.rt.Endpoint()+"/sessions/"+url.PathEscape(session)+"/status", nil)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	if res.rt.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
 	}
 	resp, err := agentHTTPClient.Do(req)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	defer resp.Body.Close()
 	var st struct {
 		LastTurnStartAt string `json:"lastTurnStartAt"`
+		Sending         bool   `json:"sending"`
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st) != nil {
-		return "", false
+		return "", false, false
 	}
-	return st.LastTurnStartAt, true
+	return st.LastTurnStartAt, st.Sending, true
 }
 
 // listedTurnStart is the latest turn start of a session as the Agent's session list gives it, for
