@@ -4,7 +4,6 @@ package agy
 // not revert them (#987).
 
 import (
-	"encoding/json"
 	"io"
 	"os"
 	"regexp"
@@ -92,7 +91,7 @@ func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings
 	next := 0
 	for sc.Scan() {
 		var s stepLine
-		if json.Unmarshal(sc.Bytes(), &s) != nil {
+		if !decodeStep(sc, &s) {
 			continue
 		}
 		idx := next

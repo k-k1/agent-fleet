@@ -49,6 +49,26 @@ func TestLineScanner(t *testing.T) {
 	}
 }
 
+func TestLineScannerSkippedHead(t *testing.T) {
+	long := `{"step_index": 7, "type":"USER_INPUT","content":"` + strings.Repeat("x", 4<<10) + `"}`
+	s := &LineScanner{br: bufio.NewReaderSize(strings.NewReader("a\n"+long+"\nb\n"), 16), max: 1 << 10}
+	var heads []string
+	for s.Scan() {
+		head := s.Skipped()
+		if head == nil {
+			heads = append(heads, "-")
+			continue
+		}
+		if len(head) != skippedHead {
+			t.Errorf("head of %d bytes", len(head))
+		}
+		heads = append(heads, HeadField(head, "step_index")+" "+HeadField(head, "type")+" "+HeadField(head, "role"))
+	}
+	if want := []string{"-", "7 USER_INPUT ", "-"}; !slices.Equal(heads, want) {
+		t.Errorf("got %q, want %q", heads, want)
+	}
+}
+
 // What an over-long line costs is bounded by the limit, not by the line.
 func TestLineScannerDoesNotHoldLongLines(t *testing.T) {
 	const max = 1 << 10

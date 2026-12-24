@@ -77,6 +77,13 @@ func parseTranscript(r io.Reader) []transcript.Turn {
 	scanner := transcript.NewLineScanner(r)
 	for line := 1; scanner.Scan(); line++ {
 		var row transcriptLine
+		if head := scanner.Skipped(); head != nil {
+			// A skipped prompt still ends the answer before it.
+			if transcript.HeadField(head, "role") == "user" {
+				flush()
+			}
+			continue
+		}
 		if json.Unmarshal(scanner.Bytes(), &row) != nil {
 			continue
 		}

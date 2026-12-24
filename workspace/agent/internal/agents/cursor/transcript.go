@@ -184,6 +184,13 @@ func parseTranscript(path string) []transcript.Turn {
 	for sc.Scan() {
 		idx++
 		var ln line
+		if head := sc.Skipped(); head != nil {
+			// A skipped prompt still ends the answer before it.
+			if transcript.HeadField(head, "role") == "user" {
+				flush()
+			}
+			continue
+		}
 		if json.Unmarshal(sc.Bytes(), &ln) != nil {
 			continue
 		}

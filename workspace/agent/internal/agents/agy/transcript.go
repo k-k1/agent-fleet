@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -121,6 +122,22 @@ type stepLine struct {
 	ToolCalls json.RawMessage `json:"tool_calls"`
 }
 
+// decodeStep is the row sc has just read. An over-long row gives its envelope alone, so it still
+// takes its index, replaces an earlier copy of it (with that copy's tool calls) and, when it is a
+// prompt, ends the turn before it.
+func decodeStep(sc *transcript.LineScanner, s *stepLine) bool {
+	head := sc.Skipped()
+	if head == nil {
+		return json.Unmarshal(sc.Bytes(), s) == nil
+	}
+	s.Source = transcript.HeadField(head, "source")
+	s.Type = transcript.HeadField(head, "type")
+	if n, err := strconv.Atoi(transcript.HeadField(head, "step_index")); err == nil {
+		s.Index = &n
+	}
+	return true
+}
+
 // userRequestRe extracts the actual prompt from agy's USER_INPUT wrapper — the
 // content also carries <ADDITIONAL_METADATA> (local time) and
 // <USER_SETTINGS_CHANGE> blocks meant for the model, not the user.
@@ -171,7 +188,7 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 	}
 	for sc.Scan() {
 		var s stepLine
-		if json.Unmarshal(sc.Bytes(), &s) != nil {
+		if !decodeStep(sc, &s) {
 			continue
 		}
 		step := mirrorStep{index: nextIndex, real: s.Index != nil}

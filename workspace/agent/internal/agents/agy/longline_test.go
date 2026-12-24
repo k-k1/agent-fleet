@@ -1,21 +1,71 @@
 package agy
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// hugeStep is one transcript line past transcript.LineScanner's limit.
-var hugeStep = `{"source":"MODEL","type":"RUN_COMMAND","content":"` + strings.Repeat("x", 9<<20) + `"}` + "\n"
+// longContent puts a row past transcript.LineScanner's limit.
+var longContent = strings.Repeat("x", 9<<20)
+
+func longRow(index int, source, kind string) string {
+	at := ""
+	if index >= 0 {
+		at = `"step_index": ` + strconv.Itoa(index) + `, `
+	}
+	return `{` + at + `"source": "` + source + `", "type": "` + kind + `", "content": "` + longContent + `"}` + "\n"
+}
 
 func TestOversizedLineKeepsLaterSteps(t *testing.T) {
-	log := userInput("", "before") + "\n" + hugeStep + userInput(switchTo("None", "B"), "after") + "\n"
+	// No step_index, so the order is the count of rows.
+	prompt := func(note, text string) string {
+		return `{"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_SETTINGS_CHANGE>\n` + note +
+			`\n</USER_SETTINGS_CHANGE>\n<USER_REQUEST>\n` + text + `\n</USER_REQUEST>"}` + "\n"
+	}
+	log := prompt("", "before") + longRow(-1, "MODEL", "RUN_COMMAND") + prompt(switchTo("None", "B"), "after")
 
 	turns := parseTranscript(strings.NewReader(log), nil, nil, nil)
-	if len(turns) == 0 || turns[len(turns)-1].Text != "after" {
-		t.Fatalf("the prompt after an oversized line is missing: %d turns", len(turns))
+	// The skipped row still takes its place in the count.
+	if len(turns) != 3 || turns[2].Text != "after" || turns[2].Idx != 4 {
+		t.Fatalf("the prompt after an oversized line: %d turns (last %q at %d), want \"after\" at Idx 4", len(turns), turns[len(turns)-1].Text, turns[len(turns)-1].Idx)
 	}
 	if got := recallFrom(strings.NewReader(log), nil); got.Model != "B" {
 		t.Fatalf("recall after an oversized line = %+v, want model B", got)
+	}
+}
+
+// A skipped prompt must not join the answers on its two sides.
+func TestOversizedPromptEndsTheTurn(t *testing.T) {
+	log := `{"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "A"}` + "\n" +
+		longRow(2, "USER_EXPLICIT", "USER_INPUT") +
+		`{"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "B"}` + "\n"
+	turns := parseTranscript(strings.NewReader(log), nil, nil, nil)
+	if len(turns) != 2 || turns[0].Text != "A" || turns[1].Text != "B" || turns[1].Idx != 5 {
+		t.Fatalf("answers around an oversized prompt: %d turns", len(turns))
+	}
+}
+
+// A skipped rewrite of a planner takes its calls with it: the older copy's must not name the result.
+func TestOversizedRewriteDropsOlderToolCalls(t *testing.T) {
+	log := `{"step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "", "tool_calls": [{"name": "call_mcp_tool", "args": {"ServerName": "mail", "ToolName": "stale_tool"}}]}` + "\n" +
+		longRow(0, "MODEL", "PLANNER_RESPONSE") +
+		`{"step_index": 1, "source": "MODEL", "type": "GENERIC", "content": "done"}` + "\n"
+	named := func(log string) bool {
+		for _, turn := range parseTranscript(strings.NewReader(log), nil, nil, nil) {
+			for _, p := range turn.Parts {
+				if strings.Contains(p.Tool+p.Info, "stale_tool") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// Control: without the rewrite the call does name the result.
+	if first, rest, _ := strings.Cut(log, "\n"); !named(first + "\n" + rest[strings.Index(rest, "\n")+1:]) {
+		t.Fatal("the control log does not name the tool")
+	}
+	if named(log) {
+		t.Fatal("a replaced planner's call named the result")
 	}
 }
