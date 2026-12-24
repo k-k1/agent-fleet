@@ -1477,7 +1477,10 @@ import type {
   MemoQueuePutBody,
 } from "../../types/memo.ts";
 
-export const memoList = (): Promise<Memo[]> => api("api/memos");
+// `tenant`, when given, reads that tenant's queue instead of the one selected when the request
+// goes out.
+export const memoList = (tenant?: string): Promise<Memo[]> =>
+  api("api/memos", tenant ? { headers: { "X-AF-Tenant": tenant } } : undefined);
 // `tenant`, when given, pins the memo to that tenant's queue instead of the one selected when
 // the request goes out (a stash that uploaded its files there).
 export const memoCreate = (input: MemoInput, tenant?: string): Promise<MemoCreated> =>

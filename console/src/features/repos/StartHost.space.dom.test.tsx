@@ -38,6 +38,7 @@ vi.mock("../../core/api/client.ts", () => ({
 // The repository's memo stash is not what these tests are about.
 vi.mock("../memo/launchStash.ts", () => ({
   stashStoredDraft: async () => ({ ok: true }),
+  toastDraftStash: () => {},
   fetchMemoAttachments: (a: unknown[]) => fetchMemoAttachments(a),
   stashLaunchDraft: (...a: unknown[]) => stashLaunchDraft(...a),
 }));

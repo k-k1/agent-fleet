@@ -82,7 +82,7 @@ import { MemoImageThumb } from "./MemoImageThumb.tsx";
 import { useComposerHold } from "./composerHold.ts";
 import { consumeShare } from "./share.ts";
 import { setMemoDragData } from "./dnd.ts";
-import { canStartFromMemo, pendingMemoUploads, startFromMemo } from "./launchStash.ts";
+import { canStartFromMemo, pendingMemoUploads, startFromMemo, toastDraftStash } from "./launchStash.ts";
 
 const POLL_MS = 10000;
 const SECTION_KEY = "af-section-memos"; // shared with the Section component's own key
@@ -1856,10 +1856,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                   <button type="button" className="ui-menu-item" onClick={() => {
                       const m = memoMenu.m;
                       runMemoMenu(() =>
-                        void startFromMemo(m).then((r) => {
-                          if (!r.ok) toast(t(r.reason === "changed" ? "memo.start_draft_changed" : "memo.start_draft_failed"));
-                          else if (r.saved) toast(t("memo.start_draft_saved"), { kind: "success" });
-                        }),
+                        void startFromMemo(m).then((r) => toastDraftStash(r, toast)),
                       );
                     }}>
                     <Icon name="rocket" /> {tr("memo.start_from")}

@@ -20,8 +20,7 @@ import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
 import { recordWorkItemLaunch } from "../workitems/launch.ts";
 import { workItemLaunchBranch } from "../workitems/read.ts";
 import { isForgeProvider } from "../workitems/pageUrl.ts";
-import { stashStoredDraft } from "../memo/launchStash.ts";
-import { t } from "../../lib/i18n/index.ts";
+import { stashStoredDraft, toastDraftStash } from "../memo/launchStash.ts";
 import { draftHasContent, useHubDraft, type HubDraft } from "./hubDraft.ts";
 
 export function StartHost() {
@@ -231,12 +230,8 @@ export function StartHost() {
             });
             // The hub was closed (or another memo seeded) while saving: do not reopen anything.
             if (gen !== hubGen.current || useLaunchSeed.getState().memoId !== memoId) return;
-            if (!s.ok) {
-              toast(t(s.reason === "changed" ? "memo.start_draft_changed" : "memo.start_draft_failed"));
-              return;
-            }
-            if (s.saved) toast(t("memo.start_draft_saved"), { kind: "success" });
-            openLaunch(r);
+            toastDraftStash(s, toast);
+            if (s.ok) openLaunch(r);
           }}
         />
       )}
