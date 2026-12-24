@@ -81,8 +81,8 @@ type prCloseKnown struct {
 // notification put under it (notice.PutOnce): past that neither stops a repeat.
 const prCloseIDKeep = 30 * 24 * time.Hour
 
-// errPRReadLate is a read older than the one that showed the PR's present state.
-var errPRReadLate = errors.New("the pull request was seen in another state after this read")
+// errPRReadLate is a read that says nothing to go by (latePRRead).
+var errPRReadLate = errors.New("the read is of an earlier state or close of the pull request")
 
 func prCloseIDKey(subject watch.SubjectID) string {
 	sum := sha256.Sum256([]byte(subject))
@@ -147,13 +147,34 @@ func savePRCloseLocked(k string, id prCloseID) error {
 	return agents.WriteFileAtomic(prCloseIDs.Path(k), b, 0o600)
 }
 
-// latePRRead reports whether pr is older than known and shows another state.
-func latePRRead(known prCloseKnown, pr *branchpr.PR) bool {
-	return known.State != pr.State && prReadAt(pr).Before(known.at)
+// latePRRead reports whether pr lags behind known: it is older and shows another state, or it shows
+// the PR closed again with an earlier close's time, which GitLab answers until it has written the
+// new one. Neither version would do for such a close: that time would read as a third close once
+// the real one arrives, and "" may be the earlier close's once key.
+func latePRRead(subject watch.SubjectID, known prCloseKnown, pr *branchpr.PR) bool {
+	if known.State != pr.State && prReadAt(pr).Before(known.at) {
+		return true
+	}
+	return known.State == "open" && pr.State != "open" &&
+		previousCloseTime(prSubjectSource(subject), known.After, pr.ClosedAt)
 }
 
-// notePRRead takes a read of a PR into its record, and reports whether the read came too late to say
-// anything: it is then not to be told, fed to the engine or recorded on a link. Every teller asks
+// previousCloseTime reports whether closedAt is no later than after, an earlier close's time, on a
+// provider whose close time is the close itself.
+func previousCloseTime(source, after, closedAt string) bool {
+	if !watch.RealCloseTime(source) {
+		return false
+	}
+	was, err := time.Parse(time.RFC3339, after)
+	if err != nil {
+		return false
+	}
+	now, err := time.Parse(time.RFC3339, closedAt)
+	return err == nil && !now.After(was)
+}
+
+// notePRRead takes a read of a PR into its record, and reports whether the read lags behind it
+// (latePRRead): it is then not to be told, fed to the engine or recorded on a link. Every teller asks
 // it first, on every read and not only on a change of a link's state: the link that saw the close
 // may be gone.
 //
@@ -171,7 +192,7 @@ func notePRRead(subject watch.SubjectID, pr *branchpr.PR) (late bool) {
 	defer prCloses.mu.Unlock()
 	k := prCloseIDKey(subject)
 	known, ok, err := loadPRCloseLocked(k)
-	if ok && latePRRead(known, pr) {
+	if ok && latePRRead(subject, known, pr) {
 		return true
 	}
 	at := prReadAt(pr)
@@ -196,18 +217,18 @@ func notePRRead(subject watch.SubjectID, pr *branchpr.PR) (late bool) {
 }
 
 // seePRCloseTimeLocked adds the close time pr gives to a record whose close was pinned without one,
-// and writes it again if that failed before. A later time on a close that has one is a second close,
-// left to settlePRClose. A time no later than After is the previous close's, which GitLab can answer
-// until it has written this one's. A read sent before the one that pinned the close may be of an earlier close,
+// and writes a closed record again if that failed before. A later time on a close that has one is a
+// second close, left to settlePRClose. A time no later than After is the previous close's
+// (latePRRead). A read sent before the one that pinned the close may be of an earlier close,
 // so it adds nothing. prCloses.mu is held.
 func seePRCloseTimeLocked(subject watch.SubjectID, known prCloseKnown, pr *branchpr.PR) {
 	k := prCloseIDKey(subject)
-	if known.unshared || known.State != pr.State || known.Version != "" || prReadAt(pr).Before(known.at) {
+	if known.unshared || known.State != pr.State || prReadAt(pr).Before(known.at) {
 		return
 	}
 	switch {
-	case known.Seen == "" && pr.ClosedAt != "" &&
-		(known.After == "" || watch.ClosedAgain(prSubjectSource(subject), known.After, pr.ClosedAt)):
+	case known.Version == "" && known.Seen == "" && pr.ClosedAt != "" &&
+		!previousCloseTime(prSubjectSource(subject), known.After, pr.ClosedAt):
 		known.Seen = pr.ClosedAt
 	case known.saved:
 		return
@@ -243,7 +264,7 @@ func settlePRCloseID(subject watch.SubjectID, pr *branchpr.PR) (prCloseID, error
 	switch {
 	case err != nil:
 		return prCloseID{}, err
-	case ok && latePRRead(known, pr):
+	case ok && latePRRead(subject, known, pr):
 		return prCloseID{}, errPRReadLate
 	case !ok || known.unshared:
 		return asRead, nil
@@ -270,7 +291,7 @@ func prReadIsLate(subject watch.SubjectID, pr *branchpr.PR) bool {
 	prCloses.mu.Lock()
 	defer prCloses.mu.Unlock()
 	known, ok, _ := loadPRCloseLocked(prCloseIDKey(subject))
-	return ok && latePRRead(known, pr)
+	return ok && latePRRead(subject, known, pr)
 }
 
 // canTellPRCloseNow reports whether the list poll can tell the close of pr while the watch state
@@ -284,7 +305,7 @@ func canTellPRCloseNow(subject watch.SubjectID, pr *branchpr.PR) bool {
 	prCloses.mu.Lock()
 	defer prCloses.mu.Unlock()
 	known, ok, err := loadPRCloseLocked(prCloseIDKey(subject))
-	return err == nil && ok && !known.unshared && !latePRRead(known, pr)
+	return err == nil && ok && !known.unshared && !latePRRead(subject, known, pr)
 }
 
 // prunePRCloseIDsLocked removes what is past prCloseIDKeep, at most once an hour. An open PR still

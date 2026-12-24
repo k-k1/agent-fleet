@@ -420,3 +420,73 @@ func TestAForgeCloseWithNoRecordKeepsItsFirstVersion(t *testing.T) {
 		f.want("history")
 	})
 }
+
+// A second close answered with the first one's time says nothing yet: it is neither told nor
+// recorded, and its own time tells it once. The first one may have been told under no version or
+// under that very time.
+func TestAForgeCloseAnsweredWithThePreviousTimeIsToldUnderItsOwn(t *testing.T) {
+	const previous, own = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for _, firstRead := range []string{"", previous} {
+		t.Run("first close read at "+firstRead, func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				f.hold("a", "open")
+				f.row("a", f.pr("open", ""))
+				f.row("a", f.pr("closed", firstRead))
+				f.watched("a", f.pr("closed", previous))
+				f.watched("a", f.pr("open", ""))
+				f.watched("a", f.pr("closed", previous))
+				f.row("a", f.pr("closed", previous))
+				f.want("the previous close's time", "pr-closed:a")
+				if m, _ := session.ReadMeta("a"); m.Links[0].State != "open" {
+					t.Fatalf("link state %q, want the read not recorded", m.Links[0].State)
+				}
+				f.row("a", f.pr("closed", own))
+				f.watched("a", f.pr("closed", own))
+				f.want("its own time", "pr-closed:a", "pr-closed:a")
+			})
+		})
+	}
+}
+
+// The tick's reads alone write a record again that could not be written, and it tells nothing
+// under a version that is not on disk.
+func TestAForgeCloseRecordIsWrittenAgainByTheTick(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", ""))
+		f.watched("a", f.pr("closed", first))
+		unwritableRecords(t, func() {
+			f.watched("a", f.pr("closed", second))
+			f.watched("a", f.pr("closed", second))
+			f.want("while unwritable", "pr-closed:a")
+		})
+		f.watched("a", f.pr("closed", second))
+		f.want("once writable", "pr-closed:a", "pr-closed:a")
+	})
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", ""))
+		f.watched("a", f.pr("closed", first))
+		unwritableRecords(t, func() { f.row("a", f.pr("closed", second)) })
+		f.watched("a", f.pr("closed", second))
+		resetPRCloses()
+		entries, err := os.ReadDir(prCloseIDs.Dir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var on []string
+		for _, e := range entries {
+			id, _, err := prCloseIDs.Load(strings.TrimSuffix(e.Name(), ".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			on = append(on, id.State+" "+id.Version)
+		}
+		if strings.Join(on, ",") != "closed "+second {
+			t.Fatalf("records on disk %q, want the second close", on)
+		}
+	})
+}
