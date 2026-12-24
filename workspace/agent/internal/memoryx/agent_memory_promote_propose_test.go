@@ -587,10 +587,49 @@ func promoteReadPid(pidFile string) (string, error) {
 		return "", err
 	}
 	pid, whole := strings.CutSuffix(string(b), "\n")
-	if n, err := strconv.Atoi(pid); !whole || err != nil || n <= 0 {
+	// Only the canonical form: "0123" would name a /proc directory that does not exist, and so look gone.
+	if n, err := strconv.Atoi(pid); !whole || err != nil || n <= 0 || strconv.Itoa(n) != pid {
 		return "", fmt.Errorf("%s holds no pid: %q", pidFile, b)
 	}
 	return pid, nil
+}
+
+// promoteWaitPid calls pause until pidFile holds a pid, at most 600 times.
+func promoteWaitPid(pidFile string, pause func()) {
+	for i := 0; i < 600; i++ {
+		if _, err := promoteReadPid(pidFile); err == nil {
+			return
+		}
+		pause()
+	}
+}
+
+// The wait that precedes a cancel goes on through an empty pid file and a half-written line.
+func TestAgentMemoryPromoteProposalPidWait(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	writes := []string{"", "12", "123\n"}
+	write := func() {
+		if len(writes) == 0 {
+			t.Fatal("the wait went on past a whole pid line")
+		}
+		if err := os.WriteFile(pidFile, []byte(writes[0]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writes = writes[1:]
+	}
+	write()
+	promoteWaitPid(pidFile, write)
+	if pid, err := promoteReadPid(pidFile); err != nil || pid != "123" || len(writes) != 0 {
+		t.Fatalf("pid %q, %v, not yet written: %q", pid, err, writes)
+	}
+	for _, bad := range []string{"\n", "0\n", "-1\n", "+1\n", "01\n", "x\n", "1\n2\n"} {
+		if err := os.WriteFile(pidFile, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pid, err := promoteReadPid(pidFile); err == nil {
+			t.Fatalf("%q was read as the pid %q", bad, pid)
+		}
+	}
 }
 
 // promoteGone waits briefly for a process to be gone (or a zombie nobody waits for).
@@ -681,7 +720,8 @@ func TestAgentMemoryPromoteProposalStopsTheHook(t *testing.T) {
 	t.Setenv("PROMOTE_PID", pidFile)
 	promoteSetHook(t, clone, "#!/bin/sh\nsleep 60 >/dev/null 2>&1 &\necho $! > \"$PROMOTE_PID\"\nsleep 60\n")
 	old := agentMemProposeHookTimeout
-	agentMemProposeHookTimeout = time.Second
+	// Long enough for a loaded host to reach the echo before the hook is killed.
+	agentMemProposeHookTimeout = 5 * time.Second
 	t.Cleanup(func() { agentMemProposeHookTimeout = old })
 
 	start := time.Now()
@@ -697,15 +737,13 @@ func TestAgentMemoryPromoteProposalStopsTheHook(t *testing.T) {
 
 	// The request ends: the hook stops with it, and the slot is free.
 	agentMemProposeHookTimeout = time.Minute
-	_ = os.Remove(pidFile)
+	// A pid left from the run above would let the cancel start before this hook does.
+	if err := os.Remove(pidFile); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		for i := 0; i < 600; i++ {
-			if _, err := promoteReadPid(pidFile); err == nil {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
+		promoteWaitPid(pidFile, func() { time.Sleep(100 * time.Millisecond) })
 		cancel()
 	}()
 	start = time.Now()
