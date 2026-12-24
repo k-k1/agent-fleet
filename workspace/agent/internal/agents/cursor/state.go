@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -92,21 +93,23 @@ func classify(r io.Reader) string {
 }
 
 // TurnMark is the turn identity's start half (agents.LiveStateTraits.TurnMark): "chat
-// id/user rows/size-mtime". The new input is located by rows, not bytes: cursor drops the
-// previous turn's turn_ended line when the next turn begins (measured on 2026.12.15), so the new
-// user row starts before where the file ended. EndedAfter and InputSeen read the first two parts
-// only. The last one makes the token change on every write, which tells sessionx whether the
-// transcript moved while the sessions list was reading it. Terminal route only; the managed
-// driver reports its own end.
+// id/user rows/last user row's fingerprint/size-mtime". The new input is located by rows, not
+// bytes: cursor drops the previous turn's turn_ended line when the next turn begins (measured on
+// 2026.12.15), so the new user row starts before where the file ended. EndedAfter and InputSeen
+// do not read the last part. It makes the token change on every write, which tells sessionx
+// whether the transcript moved while the sessions list was reading it. Terminal route only; the
+// managed driver reports its own end.
 func TurnMark(m session.Meta) (string, bool) {
-	rows, fi, ok := rowMark(m)
+	chatID, s, fi, ok := rowMark(m)
 	if !ok {
 		return "", false
 	}
-	if fi == nil {
-		return rows + "/0-0", true
+	version := "0-0"
+	if fi != nil {
+		version = strconv.FormatInt(fi.Size(), 10) + "-" + strconv.FormatInt(fi.ModTime().UnixNano(), 10)
 	}
-	return rows + "/" + strconv.FormatInt(fi.Size(), 10) + "-" + strconv.FormatInt(fi.ModTime().UnixNano(), 10), true
+	rows := len(s.users)
+	return chatID + "/" + strconv.Itoa(rows) + "/" + s.anchor(rows) + "/" + version, true
 }
 
 // EndedAfter reports whether a user row (the new input) reached the transcript after mark and a
@@ -120,18 +123,19 @@ func EndedAfter(m session.Meta, mark string) (after, known bool) {
 // (agents.LiveStateTraits.InputSeen).
 func InputSeen(m session.Meta, mark string) (seen, known bool) {
 	s, before, ok := turnSince(m, mark)
-	return ok && s.users > before, ok
+	return ok && len(s.users) > before, ok
 }
 
 // turnSince reads the transcript and the user rows mark counted. ok=false when the transcript
-// cannot answer: the mark is another chat's, the file is unreadable, or it holds fewer user rows
-// than the mark counted (rewritten, so positions from before mean nothing).
+// cannot answer: the mark is another chat's, the file is unreadable, or the rows the mark
+// counted are not there any more (rewritten, so positions from before mean nothing).
 func turnSince(m session.Meta, mark string) (s rowSummary, before int, ok bool) {
 	chatID := ChatID(m)
 	before, ok = markedRows(mark, chatID)
-	if !ok {
+	parts := strings.Split(mark, "/")
+	if !ok || len(parts) != 4 {
 		return rowSummary{}, 0, false
 	}
 	s, _, ok = summarize(transcriptPath(m.Dir, chatID))
-	return s, before, ok && s.users >= before
+	return s, before, ok && len(s.users) >= before && s.anchor(before) == parts[2]
 }

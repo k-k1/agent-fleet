@@ -95,7 +95,7 @@ func TestTurnMarkUnknown(t *testing.T) {
 	}
 	checkTurn(t, "the file gone", m, mark, false, false, false)
 	write(promptRow("two"), answerRow, endedRow)
-	checkTurn(t, "another chat's mark", m, "11111111-1111-4111-8111-111111111199/0/0", false, false, false)
+	checkTurn(t, "another chat's mark", m, "11111111-1111-4111-8111-111111111199/0//0-0", false, false, false)
 	// The mark an Agent before this one stored: a byte offset and a prefix fingerprint.
 	checkTurn(t, "a byte-offset mark", m, "931:256:0123456789abcdef", false, false, false)
 
@@ -106,7 +106,7 @@ func TestTurnMarkUnknown(t *testing.T) {
 	if err := os.Mkdir(p, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	checkTurn(t, "unreadable", m, chat+"/0/0", false, false, false)
+	checkTurn(t, "unreadable", m, chat+"/0//0-0", false, false, false)
 	if got, ok := TurnMark(m); ok {
 		t.Errorf("an unreadable transcript has mark %q", got)
 	}
@@ -150,6 +150,21 @@ func TestTurnReadsKeepTheCount(t *testing.T) {
 	one := promptRow("one")
 	other := strings.Repeat(" ", len(one)-1) + "\n"
 	at := time.Unix(1_800_000_000, 0)
+	counts := 0
+	prev := scanDone
+	t.Cleanup(func() { scanDone = prev })
+	scanDone = func() { counts++ }
+
+	// The four reads of one version of the file share one count.
+	write(one)
+	shared := turnMark(t, m)
+	PromptMark(m)
+	InputSeen(m, shared)
+	EndedAfter(m, shared)
+	if counts != 1 {
+		t.Errorf("one version of the file was counted %d times", counts)
+	}
+
 	rows := func(label string, want int) string {
 		t.Helper()
 		mark := turnMark(t, m)
@@ -169,6 +184,14 @@ func TestTurnReadsKeepTheCount(t *testing.T) {
 	rewrite(t, p, other, at.Add(time.Second))
 	if got := rows("another modification time", 0); got == before {
 		t.Errorf("a same-size write left the token at %q", got)
+	}
+
+	// The same length and user rows, another assistant row: only the time tells.
+	rewrite(t, p, one+answerRow, at)
+	kept := rows("an answer", 1)
+	rewrite(t, p, one+strings.Replace(answerRow, "reply OK", "reply no", 1), at.Add(time.Second))
+	if got := rows("another answer", 1); got == kept {
+		t.Errorf("a same-size write of the same rows left the token at %q", got)
 	}
 
 	rewrite(t, p, one, at)
@@ -203,26 +226,98 @@ func TestTurnReadsRecountAChangingFile(t *testing.T) {
 			write(promptRow("one"), answerRow, promptRow("two"))
 		}
 	}
-	if s, _, ok := summarize(p); !ok || s.users != 2 || counts != 2 {
-		t.Errorf("users=%d ok=%v after %d counts, want 2 after 2", s.users, ok, counts)
+	if s, _, ok := summarize(p); !ok || len(s.users) != 2 || counts != 2 {
+		t.Errorf("users=%d ok=%v after %d counts, want 2 after 2", len(s.users), ok, counts)
 	}
 
-	// A file that never holds still is answered, and counted again next time.
-	body := promptRow("one")
+	// A file that changes under both counts is not judged: neither may have seen all of it.
+	mark := turnMark(t, m)
+	full := promptRow("one") + answerRow
 	counts = 0
 	scanDone = func() {
-		counts++
-		body += answerRow
-		write(body)
+		if counts++; counts == 1 {
+			write("")
+		} else {
+			write(full)
+		}
 	}
-	write(body)
-	if s, _, ok := summarize(p); !ok || s.users != 1 || counts != 2 {
-		t.Errorf("users=%d ok=%v after %d counts, want 1 after 2", s.users, ok, counts)
+	write(full)
+	if got, ok := TurnMark(m); ok || counts != 2 {
+		t.Errorf("mark %q ok=%v after %d counts, want none after 2", got, ok, counts)
 	}
-	scanDone = func() { counts++ }
-	summarize(p)
-	if counts != 3 {
-		t.Errorf("a count of a changing file was kept (%d counts)", counts)
+	counts = 0
+	write(full)
+	checkOnce := func() (bool, bool) { return InputSeen(m, mark) }
+	if seen, known := checkOnce(); seen || known {
+		t.Errorf("a changing file: seen=%v known=%v, want unknown", seen, known)
 	}
-	checkTurn(t, "settled", m, chat+"/0/0", true, false, true)
+}
+
+// A file replaced while it is counted is counted again: the open file is no longer the one the
+// path names.
+func TestTurnReadsRecountAReplacedFile(t *testing.T) {
+	const chat = "11111111-1111-4111-8111-111111111118"
+	m, write := markedChat(t, "cu-swapped", chat)
+	p := transcriptPath(m.Dir, chat)
+	prev := scanDone
+	t.Cleanup(func() { scanDone = prev })
+	write(promptRow("one"))
+	counts := 0
+	scanDone = func() {
+		if counts++; counts == 1 {
+			next := p + ".next"
+			if err := os.WriteFile(next, []byte(promptRow("one")+promptRow("two")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(next, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if s, _, ok := summarize(p); !ok || len(s.users) != 2 {
+		t.Errorf("users=%d ok=%v, want 2", len(s.users), ok)
+	}
+}
+
+// The rows a mark counted have to be there still: the same count, or more, of other rows is
+// another history, where an old row would pass for the new input.
+func TestTurnMarkAnotherHistory(t *testing.T) {
+	m, write := markedChat(t, "cu-history", "11111111-1111-4111-8111-111111111119")
+	write(promptRow("one"), answerRow, endedRow)
+	mark := turnMark(t, m)
+	write(promptRow("other"), answerRow, endedRow)
+	checkTurn(t, "as many other rows", m, mark, false, false, false)
+	write(promptRow("other"), answerRow, promptRow("more"), answerRow, endedRow)
+	checkTurn(t, "more other rows", m, mark, false, false, false)
+}
+
+// A count taken mid-write would leave an older row past the mark.
+func TestNoMarkMidWrite(t *testing.T) {
+	m, write := markedChat(t, "cu-torn", "11111111-1111-4111-8111-111111111120")
+	full := promptRow("two")
+	for label, body := range map[string][]string{
+		"a row half written": {promptRow("one"), answerRow, full[:len(full)/2]},
+		"a truncated file":   {""},
+	} {
+		write(body...)
+		if got, ok := TurnMark(m); ok {
+			t.Errorf("%s: mark %q", label, got)
+		}
+		if got, ok := PromptMark(m); ok {
+			t.Errorf("%s: prompt mark %q", label, got)
+		}
+	}
+	// A finished last line without its newline is a whole row.
+	write(strings.TrimSuffix(full, "\n"))
+	if _, ok := TurnMark(m); !ok {
+		t.Error("a whole row without a newline gives no mark")
+	}
+}
+
+// The rows are told apart by role and type alone, whatever the content looks like.
+func TestTurnReadsAnyContentShape(t *testing.T) {
+	m, write := markedChat(t, "cu-shape", "11111111-1111-4111-8111-111111111121")
+	mark := turnMark(t, m)
+	write(`{"role":"user","message":{"content":"text"}}`+"\n", endedRow)
+	checkTurn(t, "a string content", m, mark, true, true, true)
 }

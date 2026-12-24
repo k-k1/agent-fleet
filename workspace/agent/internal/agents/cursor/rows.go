@@ -7,6 +7,8 @@ package cursor
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -17,8 +19,19 @@ import (
 
 // rowSummary is what the turn reads need from a transcript.
 type rowSummary struct {
-	users int // user rows
-	ended int // user rows ahead of the last turn_ended row, 0 without one
+	users [][8]byte // a fingerprint of each user row, in order
+	ended int       // user rows ahead of the last turn_ended row, 0 without one
+	torn  bool      // the last line is not finished, so a row may be missing from users
+}
+
+// anchor is the fingerprint of the nth user row, "" for n = 0. A mark keeps it because the same
+// count is no proof of the same history: a transcript rewritten from other messages would put
+// an older row past the mark.
+func (s rowSummary) anchor(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return hex.EncodeToString(s.users[n-1][:])
 }
 
 type scannedRows struct {
@@ -35,8 +48,8 @@ var scanDone = func() {}
 
 // summarize counts the transcript at path; fi is nil for a file not written yet, which holds no
 // row. cursor rewrites the file in place at the start of a turn, so a count the file changed
-// under may have seen only part of it: it is taken once more and never kept. A second change
-// keeps the later count, since a turn's own appends move the file without removing rows.
+// under may have seen only part of it: it is taken once more, and a second change answers
+// ok=false rather than a count that may be short.
 func summarize(path string) (s rowSummary, fi os.FileInfo, ok bool) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -49,16 +62,16 @@ func summarize(path string) (s rowSummary, fi os.FileInfo, ok bool) {
 		}
 	}
 	for range 2 {
-		var after os.FileInfo
-		if s, fi, after, ok = scanFile(path); !ok {
-			return rowSummary{}, nil, false
-		}
-		if sameWrite(fi, after) {
-			scans.Store(path, scannedRows{fi: fi, rowSummary: s})
+		s, before, after, ok := scanFile(path)
+		if !ok {
 			break
 		}
+		if sameWrite(before, after) {
+			scans.Store(path, scannedRows{fi: before, rowSummary: s})
+			return s, before, true
+		}
 	}
-	return s, fi, true
+	return rowSummary{}, nil, false
 }
 
 // sameWrite reports whether two stats show the same file with nothing written in between.
@@ -66,6 +79,7 @@ func sameWrite(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
+// scanFile counts path; before is the file as opened, after is what path names once it is read.
 func scanFile(path string) (s rowSummary, before, after os.FileInfo, ok bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -75,35 +89,44 @@ func scanFile(path string) (s rowSummary, before, after os.FileInfo, ok bool) {
 	if before, err = f.Stat(); err != nil {
 		return s, nil, nil, false
 	}
-	read := readRows(f, func(row line) bool {
-		if row.Role == "user" {
-			s.users++
-		} else {
-			s.ended = s.users
+	torn, read := readRows(f, func(data []byte, user, ended bool) bool {
+		if ended {
+			s.ended = len(s.users)
+		}
+		if user {
+			sum := sha256.Sum256(bytes.TrimRight(data, "\n"))
+			s.users = append(s.users, [8]byte(sum[:8]))
 		}
 		return false
 	})
+	s.torn = torn
 	scanDone()
-	after, err = f.Stat()
+	after, err = os.Stat(path)
 	return s, before, after, read && err == nil
 }
 
-// readRows calls fn with each user and turn_ended row of r until fn returns true. It reports
-// whether r was read that far.
-func readRows(r io.Reader, fn func(row line) bool) bool {
+// readRows calls fn with each user and turn_ended row of r until fn returns true. ok reports
+// whether r was read that far, torn that its last line is not finished JSON. Only the two fields
+// that tell the rows apart are decoded, so a row whose content changed shape is still counted.
+func readRows(r io.Reader, fn func(data []byte, user, ended bool) bool) (torn, ok bool) {
 	br := bufio.NewReader(r)
 	for {
 		data, err := br.ReadBytes('\n')
-		var row line
 		// The cheap filter spares the decode of the assistant rows.
-		if (bytes.Contains(data, []byte(`"user"`)) || bytes.Contains(data, []byte(`"turn_ended"`))) &&
-			json.Unmarshal(data, &row) == nil && (row.Role == "user" || row.Type == "turn_ended") {
-			if fn(row) {
-				return true
+		if bytes.Contains(data, []byte(`"user"`)) || bytes.Contains(data, []byte(`"turn_ended"`)) {
+			var row struct {
+				Role string `json:"role"`
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(data, &row) == nil {
+				user, ended := row.Role == "user", row.Type == "turn_ended"
+				if (user || ended) && fn(data, user, ended) {
+					return false, true
+				}
 			}
 		}
 		if err != nil {
-			return err == io.EOF
+			return len(data) > 0 && !json.Valid(data), err == io.EOF
 		}
 	}
 }

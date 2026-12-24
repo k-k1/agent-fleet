@@ -1,6 +1,7 @@
 package cursor
 
 import (
+	"encoding/json"
 	"os"
 	"strconv"
 	"strings"
@@ -15,26 +16,32 @@ import (
 // turn's turn_ended line when the next turn begins (measured on 2026.12.15), so the new user row
 // starts before where the file ended. A row's <timestamp> is a sentence to the minute, so the
 // position is what tells this prompt from an older one of the same text. ok=false before there is
-// a chat id, for an unreadable transcript, and for Managed, which writes none.
+// a chat id, for a transcript that cannot be read or is caught mid-write, and for Managed, which
+// writes none.
 func PromptMark(m session.Meta) (string, bool) {
-	mark, _, ok := rowMark(m)
-	return mark, ok
+	chatID, s, _, ok := rowMark(m)
+	if !ok {
+		return "", false
+	}
+	return chatID + "/" + strconv.Itoa(len(s.users)), true
 }
 
-// rowMark is PromptMark plus the transcript's state as counted, nil before it is written.
-func rowMark(m session.Meta) (mark string, fi os.FileInfo, ok bool) {
+// rowMark is the transcript a mark is taken on; fi is nil before it is written. A count taken
+// mid-write would leave an older row past the mark, so an empty file (truncated for a rewrite;
+// one not written yet does not exist) and an unfinished last line give none.
+func rowMark(m session.Meta) (chatID string, s rowSummary, fi os.FileInfo, ok bool) {
 	if m.DriverKind() == session.DriverManaged {
-		return "", nil, false
+		return "", rowSummary{}, nil, false
 	}
-	chatID := ChatID(m)
+	chatID = ChatID(m)
 	if chatID == "" {
-		return "", nil, false
+		return "", rowSummary{}, nil, false
 	}
-	s, fi, ok := summarize(transcriptPath(m.Dir, chatID))
-	if !ok {
-		return "", nil, false
+	s, fi, ok = summarize(transcriptPath(m.Dir, chatID))
+	if !ok || s.torn || (fi != nil && fi.Size() == 0) {
+		return "", rowSummary{}, nil, false
 	}
-	return chatID + "/" + strconv.Itoa(s.users), fi, true
+	return chatID, s, fi, true
 }
 
 // PromptSeenSince is agents.LiveStateTraits.InitialPromptSeen: whether the transcript holds, past
@@ -74,13 +81,16 @@ func eachUserRow(path string, fn func(i int, row line) bool) bool {
 	}
 	defer f.Close()
 	i := 0
-	return readRows(f, func(row line) bool {
-		if row.Role != "user" {
+	_, ok := readRows(f, func(data []byte, user, _ bool) bool {
+		if !user {
 			return false
 		}
+		var row line
+		_ = json.Unmarshal(data, &row) // a content of another shape leaves the text empty
 		i++
 		return fn(i-1, row)
 	})
+	return ok
 }
 
 // userQuery is the text typed for a user row. The wrapper is cut from the first opening tag to the
