@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1240,8 +1241,8 @@ func TestBuiltinFailedDeliveryRestoresTheSavedCover(t *testing.T) {
 	}
 }
 
-// A head taken for a saved run and replaced before any read showed that run can no longer be given
-// back, so it is not remembered: the run may have passed.
+// A head only taken for a saved run is not remembered: the run may have passed. Replaced before
+// any read showed it, it is told when it returns.
 func TestBuiltinDoesNotRememberAHeadItOnlyTookForASavedRun(t *testing.T) {
 	r, w := takenForASavedRun(t, "h1:ok")
 	r.e.Unsubscribe("a", w.ID)
@@ -1251,5 +1252,72 @@ func TestBuiltinDoesNotRememberAHeadItOnlyTookForASavedRun(t *testing.T) {
 	r.tick()
 	if got := r.told(); got != "a:pr.checks.failed:h2,a:pr.checks.failed:h1" {
 		t.Fatalf("told = %s", got)
+	}
+}
+
+// Going back to a remembered head drops a cover on unread runs of the head it replaces, which
+// would otherwise keep that one quiet though nobody told its failure.
+func TestBuiltinReturnToAToldHeadDropsTheSavedCover(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.tick()
+	w := r.watch(UntilDeadline, typeChecksCompleted)
+	r.savedTold(w.ID, "h2:ok")
+	r.src.err = errors.New("provider down")
+	observe(r.e, ev(typeChecksFailed, "h2"))
+	r.tick()
+	r.e.Unsubscribe("a", w.ID)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.tick()
+	observe(r.e, ev(typeChecksFailed, "h2"))
+	r.tick()
+	if got := r.told(); got != "a:pr.checks.failed:h1,a:pr.checks.failed:h2" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A head a watch told is remembered however the built-in learns it: at its own claim, from the
+// watch's notice, or once a saved run turns out to have failed.
+func TestBuiltinRemembersWhatAWatchTold(t *testing.T) {
+	for _, via := range []string{"claim", "notice", "saved run", "later notice"} {
+		var r *coverRig
+		switch via {
+		case "claim":
+			r = newCoverRig(t)
+			r.watch(UntilDeadline, typeChecksFailed)
+			r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+			r.sink.answer = Ready
+			r.tick()
+			r.c.add(tombWindow) // past the tomb: only the live watch's record covers it
+			observe(r.e, ev(typeChecksFailed, "h1"))
+			r.tick()
+		case "notice":
+			r = newCoverRig(t)
+			w := r.watch(UntilDeadline, typeChecksFailed)
+			r.after("ci", ciSpec("a"))
+			observe(r.e, ev(typeChecksFailed, "h1"))
+			r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+			r.sink.answer = Ready
+			r.tick()
+			r.e.Unsubscribe("a", w.ID)
+		case "saved run":
+			var w Subscription
+			r, w = takenForASavedRun(t, "h1:fp")
+			run := ev(typeChecksCompleted, "h1:fp")
+			run.Failed = true
+			r.reads(run)
+			r.e.Unsubscribe("a", w.ID)
+		case "later notice":
+			var w Subscription
+			r, w = takenForASavedRun(t, "h1:ok")
+			r.e.mu.Lock()
+			r.e.noteUserDeliveryLocked("a", []Event{ev(typeChecksFailed, "h1:fp")}, r.e.now())
+			r.e.mu.Unlock()
+			r.e.Unsubscribe("a", w.ID)
+		}
+		if got := r.builtin("ci").ToldHeads[typeChecksFailed]; !slices.Contains(got, "h1") {
+			t.Fatalf("via %s: told heads = %v", via, got)
+		}
 	}
 }

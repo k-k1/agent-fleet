@@ -1120,6 +1120,7 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 				switch c {
 				case coverTold, coverType:
 					s.setTold(ev)
+					s.confirm(ev)
 					s.dropPending(ev.Type)
 					changed = true
 				case coverSaved:
@@ -1200,9 +1201,12 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 					e.noteFailureToldLocked(d.sub.ID, append(slices.Clone(d.evs), d.extra...))
 				}
 				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, now)
-			} else if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
-				// Its last delivery: a part that waited for a watch is no longer owed.
-				e.state.Subs[i].Pending = nil
+			} else {
+				e.confirmLocked(c.sub.ID, c.evs)
+				if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
+					// Its last delivery: a part that waited for a watch is no longer owed.
+					e.state.Subs[i].Pending = nil
+				}
 			}
 			for _, d := range append([]claimed{c}, c.twins...) {
 				if d.wasEnd {
@@ -1309,10 +1313,10 @@ func cloneSub(s Subscription) Subscription {
 			c.Told[k] = v
 		}
 	}
-	if s.Earlier != nil {
-		c.Earlier = make(map[string][]string, len(s.Earlier))
-		for k, v := range s.Earlier {
-			c.Earlier[k] = slices.Clone(v)
+	if s.ToldHeads != nil {
+		c.ToldHeads = make(map[string][]string, len(s.ToldHeads))
+		for k, v := range s.ToldHeads {
+			c.ToldHeads[k] = slices.Clone(v)
 		}
 	}
 	if s.SavedCover != nil {
@@ -1343,10 +1347,6 @@ func (e *Engine) releaseLocked(c claimed) {
 	all := append(slices.Clone(c.evs), c.extra...)
 	for i := len(all) - 1; i >= 0; i-- {
 		ev := all[i]
-		if !c.sub.wasTold(ev) {
-			// Even when Told moved on meanwhile: this head was not delivered.
-			s.forgetTold(ev)
-		}
 		if v, ok := s.Told[ev.Type]; !ok || v != ev.Version {
 			continue
 		}

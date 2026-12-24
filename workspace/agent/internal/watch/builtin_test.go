@@ -1026,7 +1026,22 @@ func TestPRConditionsBlockedChecksHoldNoOwner(t *testing.T) {
 	}
 }
 
-// #6945: a force-push back to a head told earlier repeats nothing, across a restart too.
+// feeder observes one head for typ and lets the built-in deliver it.
+func feeder(c *clock, typ string) func(*Engine, string) {
+	return func(e *Engine, head string) {
+		observe(e, ev(typ, head))
+		c.add(time.Minute)
+		e.Tick(context.Background())
+	}
+}
+
+func toldHeadsOf(e *Engine, typ string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.state.Subs[e.subIndexLocked(BuiltinID("ci", bSubject))].ToldHeads[typ])
+}
+
+// #6945: a force-push back to a head told earlier repeats nothing, across a retire and a restart.
 func TestBuiltinRemembersEarlierHeads(t *testing.T) {
 	for _, typ := range []string{typeChecksFailed, typeReady} {
 		sink := &fakeSink{answer: Ready}
@@ -1034,16 +1049,14 @@ func TestBuiltinRemembersEarlierHeads(t *testing.T) {
 		spec := ciSpec("a")
 		spec.Types = []string{typ}
 		e.SyncBuiltins("ci", []BuiltinSpec{spec})
-		feed := func(e *Engine, head string) {
-			observe(e, ev(typ, head))
-			c.add(time.Minute)
-			e.Tick(context.Background())
-		}
+		feed := feeder(c, typ)
 		feed(e, "h1")
 		feed(e, "h2")
 		feed(e, "h1")
+		e.SyncBuiltins("ci", nil)
 		e2 := New(st, sink, &fakeSource{})
 		e2.now = c.now
+		e2.SyncBuiltins("ci", []BuiltinSpec{spec})
 		feed(e2, "h3")
 		feed(e2, "h2")
 		feed(e2, "h1")
@@ -1054,51 +1067,100 @@ func TestBuiltinRemembersEarlierHeads(t *testing.T) {
 	}
 }
 
-func TestBuiltinEarlierHeadsAreBounded(t *testing.T) {
+func TestBuiltinToldHeadsAreBounded(t *testing.T) {
 	sink := &fakeSink{answer: Ready}
 	e, _, c := newTestEngine(&fakeSource{}, sink)
 	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
-	feed := func(head string) {
-		observe(e, ev(typeChecksFailed, head))
-		c.add(time.Minute)
-		e.Tick(context.Background())
-	}
+	feed := feeder(c, typeChecksFailed)
 	for i := range toldHeads + 1 {
-		feed("h" + strconv.Itoa(i))
+		feed(e, "h"+strconv.Itoa(i))
 	}
 	n := len(sink.told)
-	feed("h1") // the oldest of the toldHeads remembered
+	feed(e, "h1") // the oldest of the toldHeads remembered
 	if len(sink.told) != n {
 		t.Fatalf("a remembered head was told again: %v", sink.told[n:])
 	}
-	feed("h0")
+	feed(e, "h0")
 	if len(sink.told) != n+1 {
 		t.Fatalf("a head past the bound was not told: %v", sink.told)
 	}
-	s := e.state.Subs[e.subIndexLocked(BuiltinID("ci", bSubject))]
-	if len(s.Earlier[typeChecksFailed]) != toldHeads-1 {
-		t.Fatalf("earlier heads = %v", s.Earlier)
+	if got := toldHeadsOf(e, typeChecksFailed); len(got) != toldHeads {
+		t.Fatalf("told heads = %v", got)
 	}
 }
 
-// A head whose delivery failed was not told, even when the record moved on while it was injected.
-func TestAFailedDeliveryIsNotRememberedAsAnEarlierHead(t *testing.T) {
-	sink := &fakeSink{answer: Ready, injectErr: errors.New("busy")}
-	e, _, c := newTestEngine(&fakeSource{}, sink)
+// A delivery that failed, or a claim that could not be saved, remembers nothing and pushes no
+// told head out of a full record.
+func TestBuiltinClaimNotDeliveredLeavesTheToldHeads(t *testing.T) {
+	for _, saveFails := range []bool{false, true} {
+		sink := &fakeSink{answer: Ready}
+		e, st, c := newTestEngine(&fakeSource{}, sink)
+		e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+		feed := feeder(c, typeChecksFailed)
+		for i := range toldHeads {
+			feed(e, "h"+strconv.Itoa(i))
+		}
+		before := toldHeadsOf(e, typeChecksFailed)
+		observe(e, ev(typeChecksFailed, "new"))
+		if saveFails {
+			st.fail = errors.New("disk full")
+		} else {
+			sink.injectErr = errors.New("busy")
+		}
+		e.Tick(context.Background())
+		if got := toldHeadsOf(e, typeChecksFailed); !slices.Equal(got, before) {
+			t.Fatalf("save fails %v: told heads = %v, want %v", saveFails, got, before)
+		}
+	}
+}
+
+// A claim lost to a crash before its injection is not a told head: the head is told when a
+// force-push brings it back.
+func TestBuiltinClaimLostToACrashIsToldWhenTheHeadReturns(t *testing.T) {
+	sink := &fakeSink{answer: Ready}
+	e, st, c := newTestEngine(&fakeSource{}, sink)
 	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
 	observe(e, ev(typeChecksFailed, "h1"))
+	var disk []byte
 	sink.onInject = func() {
-		// A session's watch told h2 meanwhile: Told moves past the claimed h1.
-		e.mu.Lock()
-		e.addTombLocked("a", typeChecksFailed, ev(typeChecksFailed, "h2"), e.now())
-		e.mu.Unlock()
-		observe(e, ev(typeChecksFailed, "h2"))
+		s, _ := st.Load()
+		disk, _ = json.Marshal(s)
 	}
 	e.Tick(context.Background())
-	sink.onInject, sink.injectErr = nil, nil
-	observe(e, ev(typeChecksFailed, "h1"))
-	c.add(time.Minute)
-	e.Tick(context.Background())
+	var snap State
+	if err := json.Unmarshal(disk, &snap); err != nil {
+		t.Fatal(err)
+	}
+	after := &fakeSink{answer: Ready}
+	e2, st2, c2 := newTestEngine(&fakeSource{}, after)
+	c2.t = c.now()
+	st2.st, st2.saved = snap, 1
+	e2.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+	feed := feeder(c2, typeChecksFailed)
+	feed(e2, "h2")
+	feed(e2, "h1")
+	if got := strings.Join(after.told, ","); got != "a:pr.checks.failed:h2,a:pr.checks.failed:h1" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// Every other way of being sure a head was told remembers it too: history at first sight, and
+// the tomb of a session's watch.
+func TestBuiltinRemembersHistoryAndTombedHeads(t *testing.T) {
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(&fakeSource{}, sink)
+	spec := ciSpec("a")
+	spec.Baseline = []string{typeChecksFailed}
+	e.SyncBuiltins("ci", []BuiltinSpec{spec})
+	feed := feeder(c, typeChecksFailed)
+	feed(e, "old") // history
+	e.mu.Lock()
+	e.addTombLocked("a", typeChecksFailed, ev(typeChecksFailed, "watched"), e.now())
+	e.mu.Unlock()
+	feed(e, "watched")
+	feed(e, "h1")
+	feed(e, "old")
+	feed(e, "watched")
 	if got := strings.Join(sink.told, ","); got != "a:pr.checks.failed:h1" {
 		t.Fatalf("told = %s", got)
 	}

@@ -353,9 +353,16 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 		}
 		if !s.Observed && slices.Contains(s.Baseline, ev.Type) {
 			s.setTold(ev)
+			s.confirm(ev)
 			continue
 		}
 		if s.wasTold(ev) {
+			// Back on a remembered head: it becomes the current record, which also drops a cover
+			// on unread runs of the head it replaces. Left there, that head would stay quiet
+			// though nobody told its failure.
+			if s.Told[ev.Type] != ev.Version {
+				s.setTold(ev)
+			}
 			continue
 		}
 		if s.Max > 0 && s.Sent-e.inflight[s.ID] >= s.Max {
@@ -365,6 +372,7 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 		if s.Notify == "" && e.takeTombLocked(s.Owner, ev, now) {
 			// The session's own watch told it this a moment ago.
 			s.setTold(ev)
+			s.confirm(ev)
 			continue
 		}
 		pending = append(pending, ev)
@@ -374,7 +382,7 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 	return !sameSub(before, *s)
 }
 
-// toldHeads is how many heads a built-in remembers per head-keyed type, the one in Told included.
+// toldHeads is how many confirmed heads a built-in remembers per head-keyed type.
 const toldHeads = 20
 
 // wasTold reports that ev needs no notice from the built-in s.
@@ -382,39 +390,44 @@ func (s *Subscription) wasTold(ev Event) bool {
 	if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
 		return true
 	}
-	return slices.Contains(s.Earlier[ev.Type], ev.Version)
+	return slices.Contains(s.ToldHeads[ev.Type], ev.Version)
 }
 
-// rememberTold keeps the head that next is about to replace in Told. A head that rests only on
-// unread runs (SavedCover) is not kept: once replaced it can no longer be given back, and its run
-// may have passed.
-func (s *Subscription) rememberTold(next Event) {
-	prev := s.Told[next.Type]
-	if s.Builtin == "" || !headKeyed(next.Type) || prev == "" || prev == next.Version {
+// confirm remembers ev's head once it is certain that it was told: its delivery succeeded, a
+// session's watch told it, or it is history. Never at a claim or for a failure taken on unread
+// runs (SavedCover): a delivery can fail or be lost to a crash and a run can turn out to have
+// passed, and either would leave a head remembered that nobody heard of.
+func (s *Subscription) confirm(ev Event) {
+	if s.Builtin == "" || !headKeyed(ev.Type) || ev.Version == "" {
 		return
 	}
-	if c := s.SavedCover; next.Type == typeChecksFailed && c != nil && c.Head == prev {
-		return
-	}
-	heads := append(slices.DeleteFunc(slices.Clone(s.Earlier[next.Type]), func(h string) bool { return h == prev }), prev)
-	if n := len(heads) - (toldHeads - 1); n > 0 {
+	heads := append(slices.DeleteFunc(slices.Clone(s.ToldHeads[ev.Type]), func(h string) bool { return h == ev.Version }), ev.Version)
+	if n := len(heads) - toldHeads; n > 0 {
 		heads = heads[n:]
 	}
-	if s.Earlier == nil {
-		s.Earlier = map[string][]string{}
+	if s.ToldHeads == nil {
+		s.ToldHeads = map[string][]string{}
 	}
-	s.Earlier[next.Type] = heads
+	s.ToldHeads[ev.Type] = heads
 }
 
-// forgetTold drops a head from Earlier: it was claimed and never delivered.
-func (s *Subscription) forgetTold(ev Event) {
-	if h, ok := s.Earlier[ev.Type]; ok {
-		s.Earlier[ev.Type] = slices.DeleteFunc(h, func(v string) bool { return v == ev.Version })
+// confirmLocked confirms delivered evs on the built-in id, live or retired since its claim.
+func (e *Engine) confirmLocked(id string, evs []Event) {
+	var s *Subscription
+	if i := e.subIndexLocked(id); i >= 0 {
+		s = &e.state.Subs[i]
+	} else if r, ok := e.state.Retired[id]; ok {
+		defer func() { e.state.Retired[id] = r }()
+		s = &r
+	} else {
+		return // ended since
+	}
+	for _, ev := range evs {
+		s.confirm(ev)
 	}
 }
 
 func (s *Subscription) setTold(ev Event) {
-	s.rememberTold(ev)
 	if s.Told == nil {
 		s.Told = map[string]string{}
 	}
@@ -694,7 +707,9 @@ func (e *Engine) settleSavedCoverLocked(id, run string, failed bool) {
 		if c == nil || c.Runs[id] != run {
 			return
 		}
-		if !failed {
+		if failed {
+			s.confirm(Event{Type: typeChecksFailed, Version: c.Head})
+		} else {
 			delete(c.Runs, id)
 			if len(c.Runs) > 0 {
 				return
@@ -719,6 +734,7 @@ func (e *Engine) keepSavedCoverLocked(ev Event) {
 	told := Tomb{Version: ev.Version}
 	e.eachBuiltinRecordLocked(func(s *Subscription) {
 		if c := s.SavedCover; c != nil && s.Subject == ev.Subject && told.standsFor(Event{Type: typeChecksFailed, Version: c.Head}) {
+			s.confirm(Event{Type: typeChecksFailed, Version: c.Head})
 			s.SavedCover = nil
 		}
 	})
@@ -795,6 +811,7 @@ func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, now time.Time
 			if j := slices.IndexFunc(s.Pending, func(p Event) bool { return p.Type == typ }); j >= 0 {
 				if told.standsFor(s.Pending[j]) {
 					s.setTold(s.Pending[j])
+					s.confirm(s.Pending[j])
 					s.Pending = slices.Delete(s.Pending, j, j+1)
 					continue
 				}

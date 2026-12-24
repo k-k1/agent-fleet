@@ -59,6 +59,7 @@ func (f *fakeSource) Poll(ctx context.Context, id SubjectID, cur json.RawMessage
 type memStore struct {
 	st    State
 	saved int
+	fail  error // what Save answers, storing nothing
 }
 
 func (m *memStore) Load() (State, bool) {
@@ -74,6 +75,9 @@ func (m *memStore) Load() (State, bool) {
 // Save keeps a deep copy, as a disk would: the engine's later changes in memory must not show
 // up in what was saved.
 func (m *memStore) Save(s State) error {
+	if m.fail != nil {
+		return m.fail
+	}
 	b, _ := json.Marshal(s)
 	m.st = State{}
 	_ = json.Unmarshal(b, &m.st)
