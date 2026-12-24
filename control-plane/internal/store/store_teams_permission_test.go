@@ -489,15 +489,58 @@ func TestTeamsPermissionEndedDuringAScheduleDelete(t *testing.T) {
 		tx, err := e.st.db.BeginTx(e.ctx, nil)
 		e.must(err)
 		defer tx.Rollback()
-		_, err = tx.ExecContext(e.ctx, `DELETE FROM teams_permission WHERE schedule_id=?`, e.sid)
-		e.must(err)
+		e.must(deleteTeamsPermissions(e.ctx, tx, "schedule_id=?", e.sid, TeamsRunSwitchedOff, "user", "admin"))
+		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+		defer cancel()
 		done := make(chan error, 1)
-		go func() { done <- e.st.DeleteSchedule(e.ctx, e.sid, e.mid) }()
+		go func() { done <- e.st.DeleteSchedule(ctx, e.sid, e.mid) }()
 		waitBlockedBy(e.t, e.st, backendPID(e.t, tx))
 		e.must(tx.Commit())
 		e.must(<-done)
-		if got := e.ends(p); len(got) != 0 {
+		if got := e.ends(p); !reflect.DeepEqual(got, []string{"user/admin switched_off"}) {
 			t.Fatalf("ends = %q", got)
+		}
+		if n := countRows(t, e.st, "schedule"); n != 0 {
+			t.Fatalf("%d schedules left", n)
+		}
+	})
+}
+
+// A delete whose end row cannot be written deletes nothing.
+func TestTeamsScheduleDeleteWithoutItsAuditRow(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		p := e.give(1)
+		if !e.open(teamsTestSlot) {
+			t.Fatal("the run did not open")
+		}
+		ddl := []string{`CREATE TRIGGER audit_fail BEFORE INSERT ON audit_log WHEN NEW.action='teams.permission_end'
+			BEGIN SELECT RAISE(ABORT,'audit down'); END`}
+		drop := `DROP TRIGGER audit_fail`
+		if e.st.dialect == "postgres" {
+			ddl = []string{
+				`CREATE FUNCTION audit_fail() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'audit down'; END $$ LANGUAGE plpgsql`,
+				`CREATE TRIGGER audit_fail BEFORE INSERT ON audit_log FOR EACH ROW WHEN (NEW.action='teams.permission_end') EXECUTE FUNCTION audit_fail()`,
+			}
+			drop = `DROP TRIGGER audit_fail ON audit_log`
+		}
+		for _, q := range ddl {
+			_, err := e.st.DB().ExecContext(e.ctx, q)
+			e.must(err)
+		}
+		if err := e.st.DeleteSchedule(e.ctx, e.sid, e.mid); err == nil {
+			t.Fatal("the schedule was deleted although the end row could not be written")
+		}
+		var open int
+		e.must(e.st.DB().QueryRowContext(e.ctx, `SELECT COUNT(*) FROM teams_permission_run WHERE closed_at=0`).Scan(&open))
+		if _, kept := e.permission(); !kept || open != 1 || countRows(t, e.st, "schedule") != 1 || len(e.ends(p)) != 0 {
+			t.Fatalf("half a delete: kept=%v open runs=%d ends=%q", kept, open, e.ends(p))
+		}
+		_, err := e.st.DB().ExecContext(e.ctx, drop)
+		e.must(err)
+		e.must(e.st.DeleteSchedule(e.ctx, e.sid, e.mid))
+		want := []string{"membership/" + e.mid + " schedule_deleted"}
+		if got := e.ends(p); !reflect.DeepEqual(got, want) || countRows(t, e.st, "schedule") != 0 {
+			t.Fatalf("after the retry: ends = %q", got)
 		}
 	})
 }
