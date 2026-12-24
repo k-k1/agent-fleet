@@ -166,6 +166,7 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 	// an overwrite in either direction ends the older copy's say in the naming.
 	final := map[int]observed{}
 	seq := 0
+	prompted := map[int]bool{} // step indexes a prompt's text has been read at
 	boundaries := make(map[int]bool, len(users))
 	for _, u := range users {
 		boundaries[u] = true
@@ -194,6 +195,11 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 		}
 		switch {
 		case s.Type == "USER_INPUT":
+			// A later copy too long to read says nothing new about a prompt already read.
+			if sc.Lost("content") && prompted[step.index] {
+				continue
+			}
+			prompted[step.index] = !sc.Lost("content")
 			step.user = true
 			step.from, step.to, _ = modelSwitch(s.Content)
 			text := s.Content

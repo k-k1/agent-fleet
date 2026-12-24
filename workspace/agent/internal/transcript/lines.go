@@ -155,6 +155,7 @@ func (e *envelope) write(p []byte) {
 			if e.depth == 1 {
 				e.field()
 				e.closed = true
+				e.bad = e.bad || c != '}'
 			}
 			e.depth--
 		case ':':
@@ -184,7 +185,9 @@ func (e *envelope) field() {
 	switch {
 	case !e.value || !envelopeKeys[string(e.key)] || len(e.tok) == 0:
 	case len(e.tok) > maxEnvelopeToken:
-		e.lost = append(e.lost, string(e.key))
+		if !slices.Contains(e.lost, string(e.key)) {
+			e.lost = append(e.lost, string(e.key))
+		}
 	case len(e.out)+len(e.key)+len(e.tok) < maxEnvelope:
 		if len(e.out) > 1 {
 			e.out = append(e.out, ',')

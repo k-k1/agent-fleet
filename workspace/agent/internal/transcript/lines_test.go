@@ -67,6 +67,7 @@ func TestLineScannerEnvelope(t *testing.T) {
 			`{"role":"user"}`, false},
 		{"torn", `{"type":"a","content":"` + pad, "", true},
 		{"bytes after the object", `{"type":"a","x":"` + pad + `"}}`, "", false},
+		{"closed by a bracket", `{"type":"a","x":{"y":"` + pad + `"}]`, "", false},
 		{"bytes before the object", `x{"type":"a","x":"` + pad + `"}`, "", false},
 		{"not an object", `["` + pad + `"]`, "", false},
 	} {
@@ -83,6 +84,14 @@ func TestLineScannerEnvelope(t *testing.T) {
 		if tc.name != "torn" && !slices.Equal(lost, []bool{false, tc.lost, false}) {
 			t.Errorf("%s: lost %v, want %v", tc.name, lost, tc.lost)
 		}
+	}
+}
+
+func TestLineScannerRecordsALostFieldOnce(t *testing.T) {
+	long := `"content":"` + strings.Repeat("x", 8<<10) + `"`
+	s := &LineScanner{br: bufio.NewReader(strings.NewReader("{" + long + "," + long + "}\n")), max: 1 << 10}
+	if !s.Scan() || !s.Lost("content") || len(s.env.lost) != 1 {
+		t.Fatalf("lost = %q", s.env.lost)
 	}
 }
 

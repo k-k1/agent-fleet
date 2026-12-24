@@ -102,6 +102,10 @@ func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings
 		next = max(next, idx+1)
 		switch {
 		case s.Type == "USER_INPUT":
+			// A later copy too long to read says nothing new: the one read before it still stands.
+			if sc.Lost("content") && prompts[idx] != nil {
+				continue
+			}
 			p := &recalledPrompt{}
 			if _, to, ok := modelSwitch(s.Content); ok {
 				p.model = strings.Clone(to) // a substring of the row: keeping it would keep the whole prompt

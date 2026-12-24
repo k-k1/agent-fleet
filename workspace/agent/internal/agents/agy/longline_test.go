@@ -116,3 +116,17 @@ func TestOversizedEmptyPlannerKeepsOlderCopy(t *testing.T) {
 		t.Fatalf("the prompt's setting is gone: %+v", got)
 	}
 }
+
+// A later copy of a prompt that is too long to read takes neither the prompt nor its setting away.
+func TestOversizedPromptRewriteKeepsReadCopy(t *testing.T) {
+	// userInput writes step_index 0, which the long copy repeats.
+	log := userInput(switchTo("None", "B"), "ask") + "\n" + longRow(0, "USER_EXPLICIT", "USER_INPUT") +
+		`{"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "ok"}` + "\n"
+	turns := parseTranscript(strings.NewReader(log), nil, nil, nil)
+	if len(turns) != 2 || turns[0].Text != "ask" || turns[1].Text != "ok" {
+		t.Fatalf("the prompt read earlier is gone: %d turns", len(turns))
+	}
+	if got := recallFrom(strings.NewReader(log), nil); got.Model != "B" {
+		t.Fatalf("recall = %+v, want model B", got)
+	}
+}
