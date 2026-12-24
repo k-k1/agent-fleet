@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 )
@@ -49,7 +50,7 @@ func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App,
 		return teamsauth.App{}, false, err
 	}
 	groups := parseScopeGroups(gitOAuthTeams, row.ScopeGroups)
-	return teamsauth.App{ClientID: row.ClientID, Secret: secret, DirectoryID: row.DirectoryID,
+	return teamsauth.App{ClientID: row.ClientID, Secret: secret, SecretRev: row.SecretRev, DirectoryID: row.DirectoryID,
 		Post: slices.Contains(groups, scopeGroupTeamsPost), Mentions: slices.Contains(groups, scopeGroupTeamsMentions),
 		Files: slices.Contains(groups, scopeGroupTeamsFiles), Chats: slices.Contains(groups, scopeGroupTeamsChats),
 		Unattended: store.TeamsUnattendedAllowed(row)}, true, nil
@@ -471,6 +472,9 @@ func (a gitOAuthBridgeAPI) teamsToken(w http.ResponseWriter, r *http.Request, mv
 	}
 	tok, terr := teamsauth.RequestToken(r.Context(), app, form)
 	if terr != nil {
+		if terr.SecretExpired {
+			adminnotice.OAuthSecretRefused(r.Context(), a.mgr.store, mv.TenantID, gitOAuthTeams, app.SecretRev)
+		}
 		if terr.Refused {
 			writeJSON(w, http.StatusBadRequest, teamsRefusal{teamsRefusalError{terr.Code, terr.Error(), terr.AADSTS}})
 			return

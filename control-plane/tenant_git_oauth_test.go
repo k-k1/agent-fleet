@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -502,5 +503,70 @@ func TestGitOAuthScopeListsMatchAuthorizeScopes(t *testing.T) {
 	}
 	if gitOAuthScopeLists("bitbucket") != nil {
 		t.Fatal("only jira has scope lists")
+	}
+}
+
+// The expiry date of a Teams secret (#6966) goes with the secret: a save that keeps the secret keeps
+// it, a new secret without a date makes it unknown, and only a provider whose secrets expire has one.
+func TestTeamsSecretExpiryDate(t *testing.T) {
+	st, _, api := gitOAuthEnv(t)
+	tn := seedGitOAuthTenant(t, st, "sub", "admin@sub.co.jp")
+	const app = `"client_id":"c","directory_id":"` + teamsTestDir + `"`
+	save := func(provider, body string) (gitOAuthBody, int) {
+		t.Helper()
+		w := gitOAuthCall(api, http.MethodPut, "sub", provider, "admin@sub.co.jp", body)
+		var out gitOAuthBody
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out, w.Code
+	}
+	row := func() store.TenantGitOAuth {
+		t.Helper()
+		g, _, err := st.GetTenantGitOAuth(context.Background(), tn.ID, gitOAuthTeams)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	inDays := func(n int) string { return time.Now().UTC().AddDate(0, 0, n).Format("2006-01-02") }
+	far, near, past := inDays(200), inDays(10), inDays(-10)
+
+	out, code := save("teams", `{`+app+`,"client_secret":"s1","secret_expires_on":"`+far+`"}`)
+	if code != http.StatusOK || !out.SecretCanExpire || out.SecretExpiresOn == nil || *out.SecretExpiresOn != far || out.SecretState != "" {
+		t.Fatalf("first save: %d %+v", code, out)
+	}
+	rev := row().SecretRev
+	if out, _ = save("teams", `{`+app+`}`); out.SecretExpiresOn == nil || *out.SecretExpiresOn != far || row().SecretRev != rev {
+		t.Fatalf("a save without the field: %+v", out)
+	}
+	if out, _ = save("teams", `{`+app+`,"secret_expires_on":"`+near+`"}`); out.SecretState != "soon" || row().SecretRev != rev {
+		t.Fatalf("a corrected date: %+v", out)
+	}
+	if err := st.MarkTenantOAuthSecretRefused(context.Background(), tn.ID, gitOAuthTeams, rev, store.NowTS()); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ = save("teams", `{`+app+`,"secret_expires_on":"`+past+`"}`); out.SecretState != "refused" {
+		t.Fatalf("a refused secret that was kept: %+v", out)
+	}
+	for _, bad := range []string{past, "2027-13-01", "soon"} {
+		if _, code := save("teams", `{`+app+`,"client_secret":"s2","secret_expires_on":"`+bad+`"}`); code != http.StatusBadRequest {
+			t.Errorf("a new secret expiring %q: %d", bad, code)
+		}
+	}
+	if out, _ = save("teams", `{`+app+`,"client_secret":"s2"}`); out.SecretExpiresOn != nil || out.SecretState != "" || row().SecretRev == rev {
+		t.Fatalf("a new secret without a date: %+v", out)
+	}
+	if out, _ = save("bitbucket", `{"client_id":"k","client_secret":"s","secret_expires_on":"`+near+`"}`); out.SecretCanExpire || out.SecretExpiresOn != nil {
+		t.Fatalf("bitbucket: %+v", out)
+	}
+
+	w := gitOAuthCall(api, http.MethodGet, "sub", "", "admin@sub.co.jp", "")
+	var list struct {
+		Providers []gitOAuthBody `json:"providers"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &list)
+	for _, p := range list.Providers {
+		if p.SecretCanExpire != (p.Provider == gitOAuthTeams) {
+			t.Errorf("card %s: %+v", p.Provider, p)
+		}
 	}
 }

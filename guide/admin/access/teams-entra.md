@@ -105,12 +105,12 @@ Once assignment is required, people can no longer consent for themselves. Make s
 
 | To | Do this |
 |---|---|
-| Renew the secret | Create a new one before the old one expires and hand its value to the tenant administrator. Delete the old one after the new value is on the card |
+| Renew the secret | Create a new one before the old one expires and hand its value and expiry date to the tenant administrator. Delete the old one after the new value is on the card |
 | Add a permission | Add it under **API permissions** and grant consent again. After the tenant administrator turns the feature on, members sign in again |
 | Withdraw a permission | Remove it from the app's **API permissions**, and also revoke it under **Enterprise apps** → the app → **Permissions**, on the **Admin consent** tab |
 | Stop everyone at once | Under **Enterprise apps** → the app → **Properties**, set **Enabled for users to sign-in?** to **No** |
 
-- When the secret has expired, members can no longer connect, and existing sign-ins stop being renewed.
+- When the secret has expired, members can no longer connect, and existing sign-ins stop being renewed. Tenant administrators are notified beforehand if [the expiry date is on the card](oauth-apps.md#renew-the-client-secret).
 - **Consent that members gave themselves is separate.** Revoking admin consent leaves it in place, and the permission with it. Look at the **User consent** tab as well. What is listed there can be revoked only with Microsoft Graph or PowerShell ([Microsoft's steps](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions)).
 - To keep members from consenting again, [require assignment](#limit-who-can-use-it), and have the tenant administrator turn the feature off in Agent Fleet.
 - After a permission is withdrawn or the app is stopped, an access token already issued can keep working for 60 to 90 minutes.

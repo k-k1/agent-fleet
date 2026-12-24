@@ -109,6 +109,11 @@ of its own. Without it no tool returns the content of a direct message or group 
 The app is single-tenant, of the Web type, and used for nothing else. It is stored like the tenant's
 Jira app, with the Entra directory id added. Its credential is a client secret in the first version.
 
+Entra ends a client secret after 24 months at most and does not tell the app. The administrator enters the day with
+the secret, because reading it would need a permission on applications (`Application.Read.All`). Tenant administrators
+are told 30 and 7 days before it and when it has passed, each once per secret, and whatever the day says when Entra
+refuses the secret as expired (`AADSTS7000222`).
+
 Posting is a setting of the tenant, off by default. Off means `ChannelMessage.Send` is not requested, the
 post tools are not listed, and the Agent refuses to post. Entra may return a token that still carries a
 permission granted earlier, so an administrator who turns posting off for good also withdraws it in Entra. Consent that

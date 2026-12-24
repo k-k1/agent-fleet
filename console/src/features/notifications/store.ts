@@ -261,6 +261,12 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
     useSettingsUI.getState().openTenantSettings("mcp", { slug: n.payload.tenantSlug });
     return { opened: true };
   }
+  // An admin notice that the client secret of an integration app expires (#6966): open that app's
+  // card, which says what to do and links to the steps.
+  if (n.kind === "oauth-secret-expiry" && typeof n.payload.tenantSlug === "string" && n.payload.tenantSlug) {
+    useSettingsUI.getState().openTenantSettings("git-oauth", { slug: n.payload.tenantSlug, target: n.target.id });
+    return { opened: true };
+  }
   // A notification of the retired memory review (ADR 0130 decision 2) leads to the change list.
   if (n.kind === "memory-review") {
     openMemoryView("changes");

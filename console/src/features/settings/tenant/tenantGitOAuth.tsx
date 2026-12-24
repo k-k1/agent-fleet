@@ -16,14 +16,15 @@
 // empty means "leave unchanged" (the server keeps the same contract).
 import { FieldLabel } from "../../../ui/FieldLabel.tsx";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { errText, raw } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { getTenantGitOAuth, putGitOAuthApp } from "./tenantApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
-import { useT } from "../../../lib/i18n/index.ts";
+import { useLocale, useT } from "../../../lib/i18n/index.ts";
 import { guideLinkProps } from "../../../lib/guideDocs.ts";
+import { useSettingsTarget } from "../parts/useSettingsTarget.ts";
 
 export interface GitOAuthApp {
   provider: string;
@@ -34,6 +35,11 @@ export interface GitOAuthApp {
   redirect_uri?: string;
   // Teams only: the Microsoft Entra directory (tenant) id members sign in to.
   directory_id?: string;
+  // Only where the provider's secrets expire (Teams): the day an admin entered, absent when not
+  // known, and what the control plane makes of it. "refused" is the provider's own word.
+  secret_can_expire?: boolean;
+  secret_expires_on?: string;
+  secret_state?: "soon" | "expired" | "refused";
   // Optional scope groups the admin confirms the app grants, and the ones this provider offers.
   scope_groups?: string[];
   scope_groups_available?: string[];
@@ -51,6 +57,8 @@ export interface GitOAuthApp {
 }
 
 type GitHubSource = "builtin_oauth" | "builtin_app" | "custom" | "none";
+
+const RENEW_ANCHOR = { en: "renew-the-client-secret", ja: "クライアントシークレットを更新する" }; // i18n-exempt (a heading id)
 
 const PROVIDER_LABEL: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira", teams: "Microsoft Teams" };
 
@@ -159,6 +167,9 @@ function ScopeList({ app, group }: { app: GitOAuthApp; group: string }) {
 export function TenantGitOAuthView({ slug }: { slug: string }) {
   const tr = useT();
   const [apps, setApps] = useState<GitOAuthApp[] | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // A notice about one app opens this section on its card.
+  useSettingsTarget(rootRef, apps !== null);
 
   const load = useCallback(async () => {
     try {
@@ -174,7 +185,7 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
 
   if (!apps) return <p className="muted pad">{tr("common.loading")}</p>;
   return (
-    <>
+    <div ref={rootRef}>
       <section className="admin-panel">
         <p className="admin-hint">{tr("tenant.git_oauth_intro")}</p>
         <p className="admin-hint">{tr("tenant.git_oauth_optional")}</p>
@@ -186,15 +197,19 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
           <GitOAuthCard key={app.provider} slug={slug} app={app} onChanged={load} />
         ),
       )}
-    </>
+    </div>
   );
 }
 
 function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp; onChanged: () => void }) {
   const tr = useT();
+  const locale = useLocale();
   const toast = useToast();
   const [clientID, setClientID] = useState(app.client_id || "");
   const [secret, setSecret] = useState("");
+  // null = not touched. The stored day belongs to the stored secret, so while a new one is being
+  // entered the field starts empty: the new secret's day has to be given for it.
+  const [expiresEdit, setExpiresEdit] = useState<string | null>(null);
   const [directoryID, setDirectoryID] = useState(app.directory_id || "");
   const [groups, setGroups] = useState<string[]>(app.scope_groups || []);
   const [busy, setBusy] = useState(false);
@@ -204,6 +219,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
     setClientID(app.client_id || "");
     setDirectoryID(app.directory_id || "");
     setSecret("");
+    setExpiresEdit(null);
   }, [app.client_id, app.directory_id, app.provider]);
   useEffect(() => {
     setGroups(storedGroups ? storedGroups.split(",") : []);
@@ -212,6 +228,18 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
   const base = `api/admin/tenants/${encodeURIComponent(slug)}/git-oauth/${encodeURIComponent(app.provider)}`;
   const registered = !!app.client_id;
   const isTeams = app.provider === "teams";
+  const newSecret = !!secret.trim();
+  const expires = expiresEdit ?? (newSecret ? "" : app.secret_expires_on || "");
+  // What to say under the field: about the new secret while one is being entered, else the stored one.
+  const expiryNote = !app.secret_can_expire
+    ? null
+    : newSecret
+      ? !expires && { warn: false, steps: false, text: tr("tenant.git_oauth_secret_expires_new") }
+      : !registered
+        ? null
+        : app.secret_state
+          ? { warn: true, steps: true, text: tr(`tenant.git_oauth_secret_${app.secret_state}`, { date: app.secret_expires_on || "" }) }
+          : !app.secret_expires_on && { warn: false, steps: false, text: tr("tenant.git_oauth_secret_expires_unknown") };
   const names = FIELD_NAMES[app.provider as keyof typeof FIELD_NAMES] ?? FIELD_NAMES.jira;
 
   const save = async () => {
@@ -222,12 +250,14 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
         client_secret: secret.trim(),
         scope_groups: groups,
         ...(isTeams ? { directory_id: directoryID.trim() } : {}),
+        ...(app.secret_can_expire ? { secret_expires_on: expires } : {}),
       });
       if (res && !isOk(res)) {
         toast(errText(res.error), { kind: "warn" });
         return;
       }
       setSecret("");
+      setExpiresEdit(null);
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
       onChanged();
@@ -246,7 +276,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
   };
 
   return (
-    <section className="admin-panel admin-fgroup">
+    <section className="admin-panel admin-fgroup" data-settings-target={app.provider}>
       <h4>
         {PROVIDER_LABEL[app.provider] || app.provider}
         <span className="af-note">{registered ? tr("tenant.git_oauth_on") : tr("tenant.git_oauth_off")}</span>
@@ -275,7 +305,26 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
             />
           </div>
         )}
+        {app.secret_can_expire && (
+          <div className="admin-fld wide">
+            <FieldLabel htmlFor={`oauth-secret-expires-${app.provider}`} plain className="af-cap" info={tr("tenant.git_oauth_secret_expires_unit")}>{tr("tenant.git_oauth_secret_expires")}</FieldLabel>
+            <input id={`oauth-secret-expires-${app.provider}`} type="date" lang={locale} value={expires} onChange={(e) => setExpiresEdit(e.target.value)} />
+          </div>
+        )}
       </div>
+      {expiryNote && (
+        <p className={expiryNote.warn ? "admin-hint admin-hint--warn" : "admin-hint"}>
+          {expiryNote.text}
+          {expiryNote.steps && (
+            <>
+              {" "}
+              <a {...guideLinkProps("admin/access/oauth-apps", RENEW_ANCHOR)}>
+                {tr("tenant.git_oauth_secret_steps")}
+              </a>
+            </>
+          )}
+        </p>
+      )}
       {/* The callback is what gets pasted into the provider's registration screen; withhold it
           and the admin is stuck. An empty URL on a provider that has a callback means
           PUBLIC_BASE_URL is unset, which only the operator can fix — saying so here is the

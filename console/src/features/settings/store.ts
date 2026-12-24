@@ -127,7 +127,8 @@ interface SettingsUIStore {
    *  until the Preview tab's Add strip is confirmed; closing the dialog drops it. */
   previewAddPort: number | null;
   /** An element inside the opened section that should be scrolled into view and flashed, named by
-   *  the `data-settings-target` it carries (an agent kind for Settings > Agents). The section
+   *  the `data-settings-target` it carries (an agent kind for Settings > Agents, a provider for the
+   *  tenant's integration OAuth apps). The section
    *  that owns it consumes it once its content exists (useSettingsTarget); null = nothing asked. */
   settingsTarget: string | null;
   /** The view inside the opened section that a "section:view" request named (memorysnapshots:transfer).
@@ -140,7 +141,7 @@ interface SettingsUIStore {
   closeSettings(): void;
   openAdmin(): void;
   closeAdmin(): void;
-  openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string }): void;
+  openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; target?: string }): void;
   closeTenantSettings(): void;
   openGuide(): void;
   closeGuide(): void;
@@ -206,16 +207,17 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
   // Tenant settings ride on the same ui/Modal as the personal settings, so close-on-back is
   // handled by useBackClose. Like personal settings, no explicit section → restore the
   // last-opened one (localStorage), else sign-in (#1100).
-  openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string }) {
+  openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; target?: string }) {
     set({
       tenantSection: section || lastTenantSection() || "signin",
       tenantOpen: true,
       tenantMemberTarget: opts?.slug && opts.userKey ? { slug: opts.slug, userKey: opts.userKey } : null,
       tenantSlugTarget: opts?.slug && !opts.userKey ? { slug: opts.slug } : null,
+      settingsTarget: opts?.target ?? null,
     });
   },
   closeTenantSettings() {
-    set({ tenantOpen: false, tenantMemberTarget: null, tenantSlugTarget: null });
+    set({ tenantOpen: false, tenantMemberTarget: null, tenantSlugTarget: null, settingsTarget: null });
   },
 
   // Close-on-back comes from ui/Modal (useBackClose), like the settings dialog.

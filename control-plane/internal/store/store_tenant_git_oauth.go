@@ -29,7 +29,14 @@ type TenantGitOAuth struct {
 	// the app grants (migration 0100); "" is none.
 	ScopeGroups string
 	// DirectoryID is the Entra directory of a Teams app (migration 0210); "" otherwise.
-	DirectoryID          string
+	DirectoryID string
+	// SecretRev names the stored secret: a caller that stores a new one gives a new value, "" is
+	// one stored before migration 0216. SecretExpiresOn is the day (YYYY-MM-DD) an administrator
+	// entered for it, "" when not known.
+	SecretRev, SecretExpiresOn string
+	// SecretRefusedAt is when the provider first refused this secret as expired. It is read only:
+	// MarkTenantOAuthSecretRefused writes it, and PutTenantGitOAuth clears it with a new secret.
+	SecretRefusedAt      string
 	UpdatedBy            string
 	CreatedAt, UpdatedAt string
 }
@@ -50,19 +57,20 @@ type TenantGitOAuthStore interface {
 	// while the row still names clientID: the lesson comes from a token minted earlier,
 	// and an administrator may have pointed the row at another app in the meantime.
 	SetTenantGitOAuthAppType(ctx context.Context, tenantID, provider, clientID, appType, by string) error
+	OAuthSecretStore
 }
 
 // --- tenant-owned git provider OAuth apps (docs/log/71 + ADR0052) ------------------
 
 const tenantGitOAuthCols = `SELECT id, tenant_id, provider, client_id, secret_enc, key_ref,
        source, app_type, app_type_by, install_url, scope_groups, directory_id,
-       updated_by, created_at, updated_at FROM tenant_git_oauth`
+       secret_rev, secret_expires_on, secret_refused_at, updated_by, created_at, updated_at FROM tenant_git_oauth`
 
 func scanTenantGitOAuth(sc scanner) (TenantGitOAuth, error) {
 	var g TenantGitOAuth
 	err := sc.Scan(&g.ID, &g.TenantID, &g.Provider, &g.ClientID, &g.SecretEnc, &g.KeyRef,
 		&g.Source, &g.AppType, &g.AppTypeBy, &g.InstallURL, &g.ScopeGroups, &g.DirectoryID,
-		&g.UpdatedBy, &g.CreatedAt, &g.UpdatedAt)
+		&g.SecretRev, &g.SecretExpiresOn, &g.SecretRefusedAt, &g.UpdatedBy, &g.CreatedAt, &g.UpdatedAt)
 	return g, err
 }
 
@@ -119,17 +127,23 @@ func (s *SQL) PutTenantGitOAuth(ctx context.Context, g TenantGitOAuth) error {
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO tenant_git_oauth(id, tenant_id, provider, client_id, secret_enc, key_ref,
 		   source, app_type, app_type_by, install_url, scope_groups, directory_id,
-		   updated_by, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		   secret_rev, secret_expires_on, updated_by, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(tenant_id, provider) DO UPDATE SET
 		   client_id=excluded.client_id, secret_enc=excluded.secret_enc, key_ref=excluded.key_ref,
 		   source=excluded.source, app_type=excluded.app_type, app_type_by=excluded.app_type_by,
 		   install_url=excluded.install_url, scope_groups=excluded.scope_groups, directory_id=excluded.directory_id,
+		   secret_refused_at=CASE WHEN tenant_git_oauth.secret_rev=excluded.secret_rev THEN tenant_git_oauth.secret_refused_at ELSE '' END,
+		   secret_rev=excluded.secret_rev, secret_expires_on=excluded.secret_expires_on,
 		   updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
 		g.ID, g.TenantID, g.Provider, g.ClientID, g.SecretEnc, g.KeyRef,
 		g.Source, g.AppType, g.AppTypeBy, g.InstallURL, g.ScopeGroups, g.DirectoryID,
-		g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
+		g.SecretRev, g.SecretExpiresOn, g.UpdatedBy, g.CreatedAt, g.UpdatedAt)
 	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_oauth_secret_notice WHERE tenant_id=? AND provider=? AND secret_rev<>?`,
+		g.TenantID, g.Provider, g.SecretRev); err != nil {
 		return err
 	}
 	if g.Provider == teamsProvider {
@@ -171,6 +185,9 @@ func (s *SQL) DeleteTenantGitOAuth(ctx context.Context, tenantID, provider strin
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_git_oauth WHERE tenant_id=? AND provider=?`, tenantID, provider); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_oauth_secret_notice WHERE tenant_id=? AND provider=?`, tenantID, provider); err != nil {
 		return err
 	}
 	if provider == teamsProvider {
