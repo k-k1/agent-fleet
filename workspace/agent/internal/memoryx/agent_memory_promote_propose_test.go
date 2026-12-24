@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -577,14 +579,28 @@ func promoteSetHook(t *testing.T, clone, script string) {
 	}
 }
 
+// promoteReadPid returns the pid a hook recorded in pidFile. The shell redirection creates the file
+// empty before echo writes to it, so the file existing is not enough: the whole line must be there.
+func promoteReadPid(pidFile string) (string, error) {
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		return "", err
+	}
+	pid, whole := strings.CutSuffix(string(b), "\n")
+	if n, err := strconv.Atoi(pid); !whole || err != nil || n <= 0 {
+		return "", fmt.Errorf("%s holds no pid: %q", pidFile, b)
+	}
+	return pid, nil
+}
+
 // promoteGone waits briefly for a process to be gone (or a zombie nobody waits for).
 func promoteGone(t *testing.T, pidFile string) {
 	t.Helper()
-	b, err := os.ReadFile(pidFile)
+	// An empty pid would poll /proc/stat, which never looks gone.
+	pid, err := promoteReadPid(pidFile)
 	if err != nil {
 		t.Fatalf("the hook did not record its background child: %v", err)
 	}
-	pid := strings.TrimSpace(string(b))
 	for i := 0; i < 50; i++ {
 		st, err := os.ReadFile("/proc/" + pid + "/stat")
 		if err != nil || strings.Contains(string(st), ") Z ") {
@@ -685,7 +701,7 @@ func TestAgentMemoryPromoteProposalStopsTheHook(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		for i := 0; i < 600; i++ {
-			if _, err := os.Stat(pidFile); err == nil {
+			if _, err := promoteReadPid(pidFile); err == nil {
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
