@@ -1,12 +1,14 @@
 package pi
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +151,35 @@ func TestRPCRejectsMalformedFrameWhileCallIsPending(t *testing.T) {
 	}
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "invalid pi RPC frame") {
 		t.Fatalf("call after malformed frame = %v", err)
+	}
+}
+
+// A turn that read a few images ends with two events past maxRPCLine; the settle behind them has
+// to arrive. Any other frame that large still closes the client.
+func TestRPCSkipsOversizedUnreadEvents(t *testing.T) {
+	bulk := strings.Repeat("A", maxRPCLine)
+	for _, tc := range []struct {
+		name, first string
+		skipped     bool
+	}{
+		{"agent_end", `{"type":"agent_end","messages":["` + bulk + `"]}`, true},
+		{"turn_end", `{"type":"turn_end","toolResults":["` + bulk + `"]}`, true},
+		{"message_end", `{"type":"message_end","message":"` + bulk + `"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var kinds []string
+			stream := io.NopCloser(strings.NewReader(tc.first + "\n" + `{"type":"agent_settled"}` + "\n"))
+			local, peer := net.Pipe()
+			t.Cleanup(func() { _ = peer.Close() })
+			client := newRPCClient(local, stream, func(kind string, _ json.RawMessage) { kinds = append(kinds, kind) })
+			t.Cleanup(client.close)
+			<-client.done
+			if tc.skipped && (!slices.Equal(kinds, []string{"agent_settled"}) || !errors.Is(client.err, io.EOF)) {
+				t.Fatalf("events = %v, error = %v", kinds, client.err)
+			}
+			if !tc.skipped && (len(kinds) != 0 || !errors.Is(client.err, bufio.ErrTooLong)) {
+				t.Fatalf("events = %v, error = %v", kinds, client.err)
+			}
+		})
 	}
 }

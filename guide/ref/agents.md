@@ -450,4 +450,4 @@ opencode can load these skills with `experimental.mcp_skills: true`, which Agent
 
 ²⁷ The mirror shows Grok Build history while a Terminal (CLI) session is stopped. Resume a Managed session to load its history into the mirror.
 
-²⁸ Pi opens each attached file with its read tool, so it asks for your approval before it reads one. An image reaches the model on all three Pi routes ([Attach files and images](../user/agents/pi.md#attach-files-and-images)).
+²⁸ Pi is given each attached file's path. It asks for your approval each time it opens one with its read tool, and an image read that way reaches a model that accepts images on all three Pi routes ([Attach files and images](../user/agents/pi.md#attach-files-and-images)).

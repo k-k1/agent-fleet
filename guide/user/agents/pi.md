@@ -42,8 +42,8 @@ The session keeps the route and the API key or ChatGPT sign-in it was started wi
 
 Add a file with **＋** beside the message box, by pasting it, or by dropping it on the conversation. The launch dialog takes attachments for the first message too.
 
-- Pi opens each attached file with its read tool, so an approval card appears for every file. "**Allow**" lets Pi read it. If you select "**Deny**", Pi does not see that file.
-- Images work on all three routes: Gemini API, OpenAI API and ChatGPT Subscription.
+- The message gives Pi the path of each file. When Pi tries to open one with its read tool, it asks you to approve that call. "**Allow**" lets it read the file. "**Deny**" stops that call, and Pi does not get the contents from it.
+- On all three routes (Gemini API, OpenAI API and ChatGPT Subscription), an image read this way reaches a model that accepts images.
 
 ## Approve tool calls
 

@@ -12,6 +12,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,8 +26,9 @@ import (
 )
 
 // The capability table says Pi takes images on all three routes. Each route has its own request
-// adapter, so each is driven through the real CLI: the model asks to read the attached file, the
-// call is approved, and the next request must carry the image's bytes.
+// adapter, so each is driven through the real CLI: the model asks to read the attached file, and
+// the next request must carry the image's bytes once the call is approved and not before or
+// instead.
 func TestPiReadToolImageReachesEveryRoute(t *testing.T) {
 	bin := os.Getenv("AGENT_PI_BIN")
 	if bin == "" {
@@ -67,94 +69,192 @@ func TestPiReadToolImageReachesEveryRoute(t *testing.T) {
 			image: func(data string) string { return `"image_url":"data:image/png;base64,` + data },
 		},
 	} {
-		t.Run(route.name, func(t *testing.T) {
-			attachment, data := contractPNG(t)
-			var requests []string
-			received := make(chan string, 4)
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				body, err := io.ReadAll(r.Body)
-				if r.Method != http.MethodPost || err != nil {
-					http.NotFound(w, r)
-					return
-				}
-				select {
-				case received <- string(body):
-				default:
-					t.Error("unexpected extra model request")
-				}
-				w.Header().Set("Content-Type", "text/event-stream")
-				first := !strings.Contains(string(body), "fixture-call")
-				if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
-					writeGeminiFixture(w, first, attachment)
-					return
-				}
-				writeResponsesFixture(w, first, attachment)
-			}))
-			t.Cleanup(provider.Close)
+		for _, allow := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/allow=%v", route.name, allow), func(t *testing.T) {
+				attachment, data := contractPNG(t)
+				var requests []string
+				received := make(chan string, 4)
+				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, err := io.ReadAll(r.Body)
+					if r.Method != http.MethodPost || err != nil {
+						http.NotFound(w, r)
+						return
+					}
+					select {
+					case received <- string(body):
+					default:
+						t.Error("unexpected extra model request")
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					var reads []string
+					if !strings.Contains(string(body), "fixture-call") {
+						reads = []string{attachment}
+					}
+					if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
+						writeGeminiFixture(w, reads)
+						return
+					}
+					writeResponsesFixture(w, reads)
+				}))
+				t.Cleanup(provider.Close)
 
-			config := runtimeConfig{
-				Name: "pi-attachment-contract", Bin: redirectedPi(t, bin, provider.URL),
-				Dir: t.TempDir(), AgentDir: t.TempDir(), SessionDir: t.TempDir(),
-				Model: route.model, ApproveTools: true,
-				// The dead proxy keeps a request the override missed from leaving the host.
-				Env: []string{
-					"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),
-					"HTTPS_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost",
-				},
-			}
-			route.configure(t, &config)
-			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
-			defer cancel()
-			settled := make(chan struct{}, 1)
-			child, err := startRuntime(ctx, config, func(kind string, _ json.RawMessage) {
-				if kind == "agent_settled" {
-					settled <- struct{}{}
+				child, settled, ctx := startContractPi(t, redirectedPi(t, bin, provider.URL), route.model, route.configure)
+				message := promptMessage("What is in this picture?", []string{attachment})
+				if err := child.rpc.call(ctx, rpcCommand{Type: "prompt", Message: &message}, nil); err != nil {
+					t.Fatal(err)
+				}
+				approved := 0
+				for done := false; !done; {
+					select {
+					case req := <-child.ui:
+						inter := req.approval()
+						if inter == nil || inter.Approval.Tool != "read" || !strings.Contains(inter.Prompt, attachment) {
+							t.Fatalf("unexpected approval request %+v", req)
+						}
+						approved++
+						if len(received) != 1 {
+							t.Fatalf("Pi went on before the approval was answered (%d model requests)", len(received))
+						}
+						answerContractApproval(t, ctx, child, req.ID, allow)
+					case <-settled:
+						done = true
+					case <-ctx.Done():
+						t.Fatalf("Pi did not settle the turn (%d model requests)", len(received))
+					}
+				}
+				for len(received) > 0 {
+					requests = append(requests, <-received)
+				}
+				if approved != 1 || len(requests) != 2 {
+					t.Fatalf("approvals = %d, model requests = %d", approved, len(requests))
+				}
+				if !strings.Contains(requests[0], attachmentInstruction) || strings.Contains(requests[0], data) {
+					t.Fatal("the first request should name the file and carry no image yet")
+				}
+				if allow && !strings.Contains(requests[1], route.image(data)) {
+					t.Fatalf("the image did not reach the model: %s", strings.ReplaceAll(requests[1], data, "<image>"))
+				}
+				if !allow && strings.Contains(requests[1], data) {
+					t.Fatal("a denied read still sent the image to the model")
 				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = child.stop() })
-			message := promptMessage("What is in this picture?", []string{attachment})
-			if err := child.rpc.call(ctx, rpcCommand{Type: "prompt", Message: &message}, nil); err != nil {
-				t.Fatal(err)
-			}
-			approved := 0
-			for done := false; !done; {
-				select {
-				case req := <-child.ui:
-					inter := req.approval()
-					if inter == nil || inter.Approval.Tool != "read" || !strings.Contains(inter.Prompt, attachment) {
-						t.Fatalf("unexpected approval request %+v", req)
-					}
-					approved++
-					reply := extensionUIResponse{Type: "extension_ui_response", ID: req.ID, Confirmed: true}
-					if err := child.rpc.sendUIResponse(ctx, reply, func(write func() (bool, error)) error {
-						_, err := write()
-						return err
-					}); err != nil {
-						t.Fatal(err)
-					}
-				case <-settled:
-					done = true
-				case <-ctx.Done():
-					t.Fatalf("Pi did not settle the turn (%d model requests)", len(received))
-				}
-			}
-			for len(received) > 0 {
-				requests = append(requests, <-received)
-			}
-			if approved != 1 || len(requests) != 2 {
-				t.Fatalf("approvals = %d, model requests = %d", approved, len(requests))
-			}
-			if !strings.Contains(requests[0], attachmentInstruction) || strings.Contains(requests[0], data) {
-				t.Fatal("the first request should name the file and carry no image yet")
-			}
-			if !strings.Contains(requests[1], route.image(data)) {
-				t.Fatalf("the image did not reach the model: %s", strings.ReplaceAll(requests[1], data, "<image>"))
-			}
-		})
+		}
 	}
+}
+
+// Pi ends a turn with events that repeat every tool result, so a turn that read a few images is
+// far past the RPC frame limit. The settle behind them still has to arrive.
+func TestPiTurnWithSeveralLargeImagesSettles(t *testing.T) {
+	bin := os.Getenv("AGENT_PI_BIN")
+	if bin == "" {
+		t.Skip("set AGENT_PI_BIN to run the installed Pi attachment contract")
+	}
+	var files []string
+	for i := range 5 {
+		files = append(files, contractNoisePNG(t, i))
+	}
+	calls := 0
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		calls++
+		w.Header().Set("Content-Type", "text/event-stream")
+		var reads []string
+		if !strings.Contains(string(body), "fixture-call") {
+			reads = files
+		}
+		writeGeminiFixture(w, reads)
+	}))
+	t.Cleanup(provider.Close)
+
+	child, settled, ctx := startContractPi(t, redirectedPi(t, bin, provider.URL), "google/gemini-4-hydrogen",
+		func(_ *testing.T, c *runtimeConfig) {
+			c.MemberAPI = &memberAPIKey{Route: geminiAPI, Key: "fixture-gemini-key"}
+		})
+	message := promptMessage("Compare these pictures.", files)
+	if err := child.rpc.call(ctx, rpcCommand{Type: "prompt", Message: &message}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case req := <-child.ui:
+			answerContractApproval(t, ctx, child, req.ID, true)
+		case <-settled:
+			if calls != 2 {
+				t.Fatalf("model requests = %d", calls)
+			}
+			return
+		case <-child.rpc.done:
+			t.Fatalf("the RPC stream closed mid-turn: %v", child.rpc.err)
+		case <-ctx.Done():
+			t.Fatal("Pi did not settle the turn")
+		}
+	}
+}
+
+func startContractPi(t *testing.T, bin, model string, configure func(*testing.T, *runtimeConfig)) (*piRuntime, <-chan struct{}, context.Context) {
+	t.Helper()
+	config := runtimeConfig{
+		Name: "pi-attachment-contract", Bin: bin,
+		Dir: t.TempDir(), AgentDir: t.TempDir(), SessionDir: t.TempDir(),
+		Model: model, ApproveTools: true,
+		// The dead proxy keeps a request the override missed from leaving the host.
+		Env: []string{
+			"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),
+			"HTTPS_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost",
+		},
+	}
+	configure(t, &config)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	t.Cleanup(cancel)
+	settled := make(chan struct{}, 1)
+	child, err := startRuntime(ctx, config, func(kind string, _ json.RawMessage) {
+		if kind == "agent_settled" {
+			settled <- struct{}{}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.stop() })
+	return child, settled, ctx
+}
+
+func answerContractApproval(t *testing.T, ctx context.Context, child *piRuntime, id string, allow bool) {
+	t.Helper()
+	reply := extensionUIResponse{Type: "extension_ui_response", ID: id, Confirmed: allow}
+	if err := child.rpc.sendUIResponse(ctx, reply, func(write func() (bool, error)) error {
+		_, err := write()
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// contractNoisePNG writes a picture that does not compress and is small enough for Pi to send as
+// is: about 3 MB, so five of them exceed the frame limit.
+func contractNoisePNG(t *testing.T, seed int) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
+	noise := rand.NewChaCha8([32]byte{byte(seed)})
+	if _, err := noise.Read(img.Pix); err != nil {
+		t.Fatal(err)
+	}
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 255
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "paste-1.png")
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // contractPNG writes a small image and returns its path and the base64 Pi would send.
@@ -190,10 +290,10 @@ func redirectedPi(t *testing.T, bin, url string) string {
 	return wrapper
 }
 
-func writeResponsesFixture(w io.Writer, call bool, path string) {
+func writeResponsesFixture(w io.Writer, reads []string) {
 	item := `{"type":"message","role":"assistant","id":"msg_fixture","status":"completed","content":[{"type":"output_text","text":"fixture answer","annotations":[]}]}`
-	if call {
-		args, _ := json.Marshal(map[string]string{"path": path})
+	if len(reads) > 0 {
+		args, _ := json.Marshal(map[string]string{"path": reads[0]})
 		quoted, _ := json.Marshal(string(args))
 		item = `{"type":"function_call","id":"fc_fixture","call_id":"fixture-call","name":"read","status":"completed","arguments":` + string(quoted) + `}`
 		fmt.Fprint(w, "event: response.output_item.added\ndata: "+`{"type":"response.output_item.added","output_index":0,"item":`+item+"}\n\n")
@@ -202,13 +302,18 @@ func writeResponsesFixture(w io.Writer, call bool, path string) {
 	fmt.Fprint(w, "event: response.completed\ndata: "+`{"type":"response.completed","response":{"id":"resp_fixture","status":"completed","usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}}`+"\n\n")
 }
 
-func writeGeminiFixture(w io.Writer, call bool, path string) {
-	part := map[string]any{"text": "fixture answer"}
-	if call {
-		part = map[string]any{"functionCall": map[string]any{"id": "fixture-call", "name": "read", "args": map[string]string{"path": path}}}
+func writeGeminiFixture(w io.Writer, reads []string) {
+	parts := []any{map[string]any{"text": "fixture answer"}}
+	if len(reads) > 0 {
+		parts = nil
+		for i, path := range reads {
+			parts = append(parts, map[string]any{"functionCall": map[string]any{
+				"id": fmt.Sprintf("fixture-call-%d", i), "name": "read", "args": map[string]string{"path": path},
+			}})
+		}
 	}
 	chunk, _ := json.Marshal(map[string]any{
-		"candidates":    []any{map[string]any{"content": map[string]any{"role": "model", "parts": []any{part}}, "finishReason": "STOP"}},
+		"candidates":    []any{map[string]any{"content": map[string]any{"role": "model", "parts": parts}, "finishReason": "STOP"}},
 		"usageMetadata": map[string]int{"promptTokenCount": 12, "candidatesTokenCount": 3, "totalTokenCount": 15},
 	})
 	fmt.Fprintf(w, "data: %s\n\n", chunk)

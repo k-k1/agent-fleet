@@ -572,12 +572,15 @@ func TestPiNativeHistoryConfirmsALostReply(t *testing.T) {
 func TestPiExpandedSkillReceiptReconcilesOnlyCommittedInput(t *testing.T) {
 	for _, tc := range []struct {
 		name, prompt string
+		attachments  []string
 		received     bool
 	}{
-		{"expanded", "/skill:fixture lose reply", true},
-		{"receipt only", "/skill:fixture receipt only", false},
-		{"different expansion", "/skill:fixture different expansion", false},
-		{"original after receipt", "/skill:fixture raw echo", false},
+		{"expanded", "/skill:fixture lose reply", nil, true},
+		// The receipt digests what Pi was sent, which names the files.
+		{"expanded with an attachment", "/skill:fixture lose reply", []string{"/a/paste-1.png"}, true},
+		{"receipt only", "/skill:fixture receipt only", nil, false},
+		{"different expansion", "/skill:fixture different expansion", nil, false},
+		{"original after receipt", "/skill:fixture raw echo", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, m := managedPiFixture(t)
@@ -585,7 +588,7 @@ func TestPiExpandedSkillReceiptReconcilesOnlyCommittedInput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := h.Send(agents.TurnInput{Prompt: tc.prompt}); err != nil {
+			if err := h.Send(agents.TurnInput{Prompt: tc.prompt, Attachments: tc.attachments}); err != nil {
 				t.Fatal(err)
 			}
 			waitForPiTurn(t, h, agents.TurnUnknown)
