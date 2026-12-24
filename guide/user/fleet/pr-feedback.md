@@ -22,14 +22,14 @@ Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers
 - When a pull request recorded as open or draft is merged or closed, the notification appears under **Pull requests** in the notification center. This also applies to the pull request for a session's branch.
 - Except on Bitbucket, a pull request that merges or closes after its link was created and before its first check also generates a notification if the change occurred less than 24 hours before the check. For a session that was recreated, forked or moved from one launched from the pull request, the link counts as created when that original launch was.
 - Except on Bitbucket, a pull request reopened and then closed or merged again between two checks generates another notification. Bitbucket reports no close time, so there a pull request is told again only when a check sees it open in between.
-- A pull request on a session's branch that becomes ready to merge is also told, once per head commit: its checks passed, it has no conflict, and it has the approval it needs. On Bitbucket and Gitea / Forgejo that takes at least one approval.
+- A pull request on a session's branch that becomes ready to merge is also told, once per head commit (remembered in the same way as for a CI failure): its checks passed, it has no conflict, and it has the approval it needs. On Bitbucket and Gitea / Forgejo that takes at least one approval.
 - A merge or close is one notification. It names a session that holds the pull request, chosen by the order under [Session routing](#session-routing), so one that is not archived where there is one.
 
 ## Notification events
 
 | Event | Delivery |
 |---|---|
-| CI failed on the latest commit | Once all of that commit's checks have finished, with the names of up to 10 failed checks. At most once per pushed commit |
+| CI failed on the latest commit | Once all of that commit's checks have finished, with the names of up to 10 failed checks. At most once per pushed commit, also when a force-push goes back to an earlier one (the last 20 commits told are remembered) |
 | A review asked for changes, or unresolved review threads increased | At most 3 times per PR |
 | A merge conflict | Not told to the session; it goes to **Pull requests** in the notification center. A conflict usually needs a decision about the base before any edit |
 | Feedback for an archived session | It goes to the notification center |

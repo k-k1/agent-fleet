@@ -345,8 +345,11 @@ type Subscription struct {
 	// whether to ask it, and shows the member.
 	RepliesUntil time.Time `json:"replies_until,omitzero"`
 	// Told is the version last delivered per event type. Sources report only what holds now,
-	// so the last version per type is all de-duplication needs, and it cannot grow.
+	// so for a session's watch the last version per type is all de-duplication needs.
 	Told map[string]string `json:"told,omitempty"`
+	// Earlier are the heads a built-in told before Told's, per head-keyed type, oldest first and
+	// bounded: a force-push can bring a head back, and Told alone would tell it again.
+	Earlier map[string][]string `json:"earlier,omitempty"`
 	// RunSeen is the pr.checks.completed version in Told whose result this agent saw: its claim
 	// of the watch's notice, or a read of that version. A watch saved by an earlier agent has
 	// none, and a built-in keeps the cover by type for a failure of that run's head until a read

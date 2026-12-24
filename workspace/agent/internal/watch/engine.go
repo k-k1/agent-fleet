@@ -1309,6 +1309,12 @@ func cloneSub(s Subscription) Subscription {
 			c.Told[k] = v
 		}
 	}
+	if s.Earlier != nil {
+		c.Earlier = make(map[string][]string, len(s.Earlier))
+		for k, v := range s.Earlier {
+			c.Earlier[k] = slices.Clone(v)
+		}
+	}
 	if s.SavedCover != nil {
 		sc := *s.SavedCover
 		sc.Runs = maps.Clone(sc.Runs)
@@ -1337,6 +1343,10 @@ func (e *Engine) releaseLocked(c claimed) {
 	all := append(slices.Clone(c.evs), c.extra...)
 	for i := len(all) - 1; i >= 0; i-- {
 		ev := all[i]
+		if !c.sub.wasTold(ev) {
+			// Even when Told moved on meanwhile: this head was not delivered.
+			s.forgetTold(ev)
+		}
 		if v, ok := s.Told[ev.Type]; !ok || v != ev.Version {
 			continue
 		}

@@ -1239,3 +1239,17 @@ func TestBuiltinFailedDeliveryRestoresTheSavedCover(t *testing.T) {
 		t.Fatalf("after the run passed: %+v", b)
 	}
 }
+
+// A head taken for a saved run and replaced before any read showed that run can no longer be given
+// back, so it is not remembered: the run may have passed.
+func TestBuiltinDoesNotRememberAHeadItOnlyTookForASavedRun(t *testing.T) {
+	r, w := takenForASavedRun(t, "h1:ok")
+	r.e.Unsubscribe("a", w.ID)
+	observe(r.e, ev(typeChecksFailed, "h2"))
+	r.tick()
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.tick()
+	if got := r.told(); got != "a:pr.checks.failed:h2,a:pr.checks.failed:h1" {
+		t.Fatalf("told = %s", got)
+	}
+}

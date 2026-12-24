@@ -355,7 +355,7 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 			s.setTold(ev)
 			continue
 		}
-		if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
+		if s.wasTold(ev) {
 			continue
 		}
 		if s.Max > 0 && s.Sent-e.inflight[s.ID] >= s.Max {
@@ -374,7 +374,47 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 	return !sameSub(before, *s)
 }
 
+// toldHeads is how many heads a built-in remembers per head-keyed type, the one in Told included.
+const toldHeads = 20
+
+// wasTold reports that ev needs no notice from the built-in s.
+func (s *Subscription) wasTold(ev Event) bool {
+	if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
+		return true
+	}
+	return slices.Contains(s.Earlier[ev.Type], ev.Version)
+}
+
+// rememberTold keeps the head that next is about to replace in Told. A head that rests only on
+// unread runs (SavedCover) is not kept: once replaced it can no longer be given back, and its run
+// may have passed.
+func (s *Subscription) rememberTold(next Event) {
+	prev := s.Told[next.Type]
+	if s.Builtin == "" || !headKeyed(next.Type) || prev == "" || prev == next.Version {
+		return
+	}
+	if c := s.SavedCover; next.Type == typeChecksFailed && c != nil && c.Head == prev {
+		return
+	}
+	heads := append(slices.DeleteFunc(slices.Clone(s.Earlier[next.Type]), func(h string) bool { return h == prev }), prev)
+	if n := len(heads) - (toldHeads - 1); n > 0 {
+		heads = heads[n:]
+	}
+	if s.Earlier == nil {
+		s.Earlier = map[string][]string{}
+	}
+	s.Earlier[next.Type] = heads
+}
+
+// forgetTold drops a head from Earlier: it was claimed and never delivered.
+func (s *Subscription) forgetTold(ev Event) {
+	if h, ok := s.Earlier[ev.Type]; ok {
+		s.Earlier[ev.Type] = slices.DeleteFunc(h, func(v string) bool { return v == ev.Version })
+	}
+}
+
 func (s *Subscription) setTold(ev Event) {
+	s.rememberTold(ev)
 	if s.Told == nil {
 		s.Told = map[string]string{}
 	}

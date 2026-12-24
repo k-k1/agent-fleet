@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1022,5 +1023,83 @@ func TestPRConditionsBlockedChecksHoldNoOwner(t *testing.T) {
 		if err := json.Unmarshal(raw, &cur); err != nil || cur.ChecksPending == blocked {
 			t.Fatalf("blocked %v: pending %v %v", blocked, cur.ChecksPending, err)
 		}
+	}
+}
+
+// #6945: a force-push back to a head told earlier repeats nothing, across a restart too.
+func TestBuiltinRemembersEarlierHeads(t *testing.T) {
+	for _, typ := range []string{typeChecksFailed, typeReady} {
+		sink := &fakeSink{answer: Ready}
+		e, st, c := newTestEngine(&fakeSource{}, sink)
+		spec := ciSpec("a")
+		spec.Types = []string{typ}
+		e.SyncBuiltins("ci", []BuiltinSpec{spec})
+		feed := func(e *Engine, head string) {
+			observe(e, ev(typ, head))
+			c.add(time.Minute)
+			e.Tick(context.Background())
+		}
+		feed(e, "h1")
+		feed(e, "h2")
+		feed(e, "h1")
+		e2 := New(st, sink, &fakeSource{})
+		e2.now = c.now
+		feed(e2, "h3")
+		feed(e2, "h2")
+		feed(e2, "h1")
+		want := "a:" + typ + ":h1,a:" + typ + ":h2,a:" + typ + ":h3"
+		if got := strings.Join(sink.told, ","); got != want {
+			t.Fatalf("told = %s, want %s", got, want)
+		}
+	}
+}
+
+func TestBuiltinEarlierHeadsAreBounded(t *testing.T) {
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(&fakeSource{}, sink)
+	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+	feed := func(head string) {
+		observe(e, ev(typeChecksFailed, head))
+		c.add(time.Minute)
+		e.Tick(context.Background())
+	}
+	for i := range toldHeads + 1 {
+		feed("h" + strconv.Itoa(i))
+	}
+	n := len(sink.told)
+	feed("h1") // the oldest of the toldHeads remembered
+	if len(sink.told) != n {
+		t.Fatalf("a remembered head was told again: %v", sink.told[n:])
+	}
+	feed("h0")
+	if len(sink.told) != n+1 {
+		t.Fatalf("a head past the bound was not told: %v", sink.told)
+	}
+	s := e.state.Subs[e.subIndexLocked(BuiltinID("ci", bSubject))]
+	if len(s.Earlier[typeChecksFailed]) != toldHeads-1 {
+		t.Fatalf("earlier heads = %v", s.Earlier)
+	}
+}
+
+// A head whose delivery failed was not told, even when the record moved on while it was injected.
+func TestAFailedDeliveryIsNotRememberedAsAnEarlierHead(t *testing.T) {
+	sink := &fakeSink{answer: Ready, injectErr: errors.New("busy")}
+	e, _, c := newTestEngine(&fakeSource{}, sink)
+	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+	observe(e, ev(typeChecksFailed, "h1"))
+	sink.onInject = func() {
+		// A session's watch told h2 meanwhile: Told moves past the claimed h1.
+		e.mu.Lock()
+		e.addTombLocked("a", typeChecksFailed, ev(typeChecksFailed, "h2"), e.now())
+		e.mu.Unlock()
+		observe(e, ev(typeChecksFailed, "h2"))
+	}
+	e.Tick(context.Background())
+	sink.onInject, sink.injectErr = nil, nil
+	observe(e, ev(typeChecksFailed, "h1"))
+	c.add(time.Minute)
+	e.Tick(context.Background())
+	if got := strings.Join(sink.told, ","); got != "a:pr.checks.failed:h1" {
+		t.Fatalf("told = %s", got)
 	}
 }
