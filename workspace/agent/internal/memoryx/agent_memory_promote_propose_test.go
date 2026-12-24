@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -577,14 +579,67 @@ func promoteSetHook(t *testing.T, clone, script string) {
 	}
 }
 
+// promoteReadPid returns the pid a hook recorded in pidFile. The shell redirection creates the file
+// empty before echo writes to it, so the file existing is not enough: the whole line must be there.
+func promoteReadPid(pidFile string) (string, error) {
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		return "", err
+	}
+	pid, whole := strings.CutSuffix(string(b), "\n")
+	// Only the canonical form: "0123" would name a /proc directory that does not exist, and so look gone.
+	if n, err := strconv.Atoi(pid); !whole || err != nil || n <= 0 || strconv.Itoa(n) != pid {
+		return "", fmt.Errorf("%s holds no pid: %q", pidFile, b)
+	}
+	return pid, nil
+}
+
+// promoteWaitPid calls pause until pidFile holds a pid, at most 600 times.
+func promoteWaitPid(pidFile string, pause func()) {
+	for i := 0; i < 600; i++ {
+		if _, err := promoteReadPid(pidFile); err == nil {
+			return
+		}
+		pause()
+	}
+}
+
+// The wait that precedes a cancel goes on through an empty pid file and a half-written line.
+func TestAgentMemoryPromoteProposalPidWait(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	writes := []string{"", "12", "123\n"}
+	write := func() {
+		if len(writes) == 0 {
+			t.Fatal("the wait went on past a whole pid line")
+		}
+		if err := os.WriteFile(pidFile, []byte(writes[0]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writes = writes[1:]
+	}
+	write()
+	promoteWaitPid(pidFile, write)
+	if pid, err := promoteReadPid(pidFile); err != nil || pid != "123" || len(writes) != 0 {
+		t.Fatalf("pid %q, %v, not yet written: %q", pid, err, writes)
+	}
+	for _, bad := range []string{"\n", "0\n", "-1\n", "+1\n", "01\n", "x\n", "1\n2\n"} {
+		if err := os.WriteFile(pidFile, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pid, err := promoteReadPid(pidFile); err == nil {
+			t.Fatalf("%q was read as the pid %q", bad, pid)
+		}
+	}
+}
+
 // promoteGone waits briefly for a process to be gone (or a zombie nobody waits for).
 func promoteGone(t *testing.T, pidFile string) {
 	t.Helper()
-	b, err := os.ReadFile(pidFile)
+	// An empty pid would poll /proc/stat, which never looks gone.
+	pid, err := promoteReadPid(pidFile)
 	if err != nil {
 		t.Fatalf("the hook did not record its background child: %v", err)
 	}
-	pid := strings.TrimSpace(string(b))
 	for i := 0; i < 50; i++ {
 		st, err := os.ReadFile("/proc/" + pid + "/stat")
 		if err != nil || strings.Contains(string(st), ") Z ") {
@@ -665,7 +720,8 @@ func TestAgentMemoryPromoteProposalStopsTheHook(t *testing.T) {
 	t.Setenv("PROMOTE_PID", pidFile)
 	promoteSetHook(t, clone, "#!/bin/sh\nsleep 60 >/dev/null 2>&1 &\necho $! > \"$PROMOTE_PID\"\nsleep 60\n")
 	old := agentMemProposeHookTimeout
-	agentMemProposeHookTimeout = time.Second
+	// Long enough for a loaded host to reach the echo before the hook is killed.
+	agentMemProposeHookTimeout = 5 * time.Second
 	t.Cleanup(func() { agentMemProposeHookTimeout = old })
 
 	start := time.Now()
@@ -673,7 +729,8 @@ func TestAgentMemoryPromoteProposalStopsTheHook(t *testing.T) {
 	if pc := w.Scans.PreCommit; code != http.StatusOK || !pc.Ran || pc.Passed || w.Ready || !strings.Contains(pc.Note, "did not finish") {
 		t.Fatalf("%d %s", code, raw)
 	}
-	if time.Since(start) > 30*time.Second {
+	// Above the hook's 5 s by the setup's margin, and below its 60 s sleeps.
+	if time.Since(start) > 34*time.Second {
 		t.Fatal("the timeout did not stop the hook")
 	}
 	promoteGone(t, pidFile)
@@ -681,15 +738,13 @@ func TestAgentMemoryPromoteProposalStopsTheHook(t *testing.T) {
 
 	// The request ends: the hook stops with it, and the slot is free.
 	agentMemProposeHookTimeout = time.Minute
-	_ = os.Remove(pidFile)
+	// A pid left from the run above would let the cancel start before this hook does.
+	if err := os.Remove(pidFile); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		for i := 0; i < 600; i++ {
-			if _, err := os.Stat(pidFile); err == nil {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
+		promoteWaitPid(pidFile, func() { time.Sleep(100 * time.Millisecond) })
 		cancel()
 	}()
 	start = time.Now()
