@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 )
@@ -65,15 +66,18 @@ const agyHappyStream = `{"event":"init","conversation_id":"conv-1","init":{"mode
 {"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"done"}}
 {"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"done","usage":{"input_tokens":26896,"output_tokens":75,"thinking_tokens":40,"cache_read_tokens":16289,"total_tokens":26971}}}`
 
-// newAgyTestProvider is a provider whose token is a real file, so the symlink the isolated home
+// newAgyTestProvider is a provider whose member is signed in, so the symlink the isolated home
 // depends on has something to point at.
 func newAgyTestProvider(t *testing.T, exe string) *agyProvider {
 	t.Helper()
-	token := filepath.Join(t.TempDir(), "antigravity-oauth-token")
-	if err := os.WriteFile(token, []byte("{}"), 0o600); err != nil {
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(agy.TokenPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return &agyProvider{model: "m", exe: exe, token: token}
+	if err := os.WriteFile(agy.TokenPath(), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &agyProvider{model: "m", exe: exe}
 }
 
 func TestAgyCollectsFromConversationDir(t *testing.T) {
@@ -282,7 +286,7 @@ func TestAgyIsolatedHomeIsTheSandbox(t *testing.T) {
 
 	link := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 	target, err := os.Readlink(link)
-	if err != nil || target != p.token {
+	if err != nil || target != agy.TokenPath() {
 		t.Fatalf("token link = %q (%v), want a symlink to the user's real token", target, err)
 	}
 
@@ -448,9 +452,50 @@ func TestAgyFoldsARotatedTokenBack(t *testing.T) {
 	if err := os.WriteFile(link, []byte(`{"rotated":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Only a newer file is folded back, and two quick writes can share a timestamp.
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(link, future, future); err != nil {
+		t.Fatal(err)
+	}
 	p.foldRotatedToken(home)
-	b, err := os.ReadFile(p.token)
+	b, err := os.ReadFile(agy.TokenPath())
 	if err != nil || !strings.Contains(string(b), "rotated") {
+		t.Fatalf("shared token = %s (%v), want the refreshed one", b, err)
+	}
+}
+
+// A login made by agy's unified sign-in is lent and folded back under its own name, with the
+// session file that makes agy read it: without that the run would start signed out.
+func TestAgyLendsAUnifiedLogin(t *testing.T) {
+	p := newAgyTestProvider(t, "agy")
+	real := agy.TokenPath() + "-unified"
+	for f, body := range map[string]string{real: "{}", real + "-session": ""} {
+		if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home, _, err := p.prepareHome(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	link := agy.TokenPathIn(home)
+	if target, err := os.Readlink(link); err != nil || target != real {
+		t.Fatalf("agy in the isolated home reads %s -> %q (%v), want a link to %s", link, target, err, real)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(link, []byte(`{"rotated":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Only a newer file is folded back, and two quick writes can share a timestamp.
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(link, future, future); err != nil {
+		t.Fatal(err)
+	}
+	p.foldRotatedToken(home)
+	if b, err := os.ReadFile(real); err != nil || !strings.Contains(string(b), "rotated") {
 		t.Fatalf("shared token = %s (%v), want the refreshed one", b, err)
 	}
 }

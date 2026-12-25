@@ -31,6 +31,7 @@ import (
 //
 //	login-method selector (1 = Google OAuth, the default / 2 = GCP project)
 //	→ authorize URL + code paste field
+//	→ plan (agy 1.6.4; loginplan.go)
 //	→ color scheme (default "terminal")
 //	→ ToS + Interactions data-collection toggle (default on, always turned off here)
 //	→ workspace trust (skipped when the dir is trusted already)
@@ -38,8 +39,8 @@ import (
 //
 // On a re-login (onboarding already done) the selector, URL and code steps are followed by none
 // of those screens — it goes straight to the main screen, and driveOnboarding only answers the
-// screens that appear. agy writes the credential itself to
-// ~/.gemini/antigravity-cli/antigravity-oauth-token in plaintext: outside the encrypted store,
+// screens that appear. agy writes the credential itself under
+// ~/.gemini/antigravity-cli in plaintext (token_files.go): outside the encrypted store,
 // and on the denylist (internal/fsx/fs.go).
 
 // trustRe (the workspace-trust screen), readyRe (the main-screen footer) and planRe (the
@@ -136,7 +137,7 @@ func HandleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	flows.Reap()
 
-	// agy signs in under a staging HOME and HandleComplete installs only the token file: a
+	// agy signs in under a staging HOME and HandleComplete installs only the login's files: a
 	// signed-in agy shows no login selector, so this is what lets a connected card sign in
 	// again, and the current login stays in use until the new one completes. A fresh home runs
 	// the whole onboarding, which driveOnboarding answers.
@@ -242,8 +243,7 @@ func HandleComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	staged := tokenPathIn(f.Dir)
-	if err := driveOnboarding(f, code, time.Until(started.Add(onboardingBudget)), func() bool { return fileExists(staged) }); err != nil {
+	if err := driveOnboarding(f, code, time.Until(started.Add(onboardingBudget)), func() bool { return fileExists(TokenPathIn(f.Dir)) }); err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, "login_failed", "login did not complete ("+err.Error()+")")
 		return
 	}
@@ -277,6 +277,7 @@ func driveOnboarding(f *agents.Flow, code string, timeout time.Duration, signedI
 	deadline := time.Now().Add(timeout)
 	done := map[string]bool{}
 	hideCode := codeHider(code)
+	var plan planScreen
 	// step answers screen `name` (matched by re on the accumulated output) once,
 	// sending keys with small gaps so the TUI processes them as separate events.
 	step := func(out, name string, re *regexp.Regexp, keys ...string) {
@@ -305,6 +306,13 @@ func driveOnboarding(f *agents.Flow, code string, timeout time.Duration, signedI
 		}
 		if expired {
 			return errString("timed out waiting for agy" + lastScreen(hideCode(out)))
+		}
+		if !done["plan"] {
+			pressed, err := answerPlan(f, &plan, afterCode(hideCode(out)))
+			if err != nil {
+				return err
+			}
+			done["plan"] = pressed
 		}
 		// Color scheme: Enter confirms the default "terminal".
 		step(out, "color", colorRe, keyEnter)
@@ -393,8 +401,9 @@ func lastScreen(out string) string {
 }
 
 // HandleDisconnect logs agy out. v1.1.4 has no logout subcommand (TUI /logout
-// only), and in a keyring-less container /logout amounts to deleting the token
-// file — so that's what we do. DELETE /connections/agy.
+// only), and in a keyring-less container /logout amounts to deleting the login's
+// files (measured on 1.6.4: all three of token_files.go) — so that's what we do.
+// DELETE /connections/agy.
 func HandleDisconnect(w http.ResponseWriter, r *http.Request) {
 	switch err := logout(); {
 	case errors.Is(err, errLogoutFailed):
@@ -422,10 +431,14 @@ func logout() error {
 }
 
 // clearLogin is the logout itself, with no login change recorded: an error wrapping
-// errLogoutFailed when the token file could not be removed.
+// errLogoutFailed when a token file could not be removed. The unified choice goes last: without it
+// a unified token that could not be removed would no longer show as connected.
 func clearLogin() error {
-	if err := os.Remove(tokenPath()); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("%w: %w", errLogoutFailed, err)
+	home := paths.HomeDir()
+	for _, name := range []string{legacyTokenName, unifiedTokenName, unifiedSessionName} {
+		if err := removeIfThere(filepath.Join(cliDirIn(home), name)); err != nil {
+			return fmt.Errorf("%w: %w", errLogoutFailed, err)
+		}
 	}
 	removeAccount()
 	return nil
@@ -452,7 +465,7 @@ func Status() map[string]any {
 	if supported && RDRANDMasked() {
 		m["rdrand_masked"] = true
 	}
-	b, err := os.ReadFile(tokenPath())
+	b, err := os.ReadFile(TokenPath())
 	if err != nil {
 		return m
 	}

@@ -505,9 +505,10 @@ const (
 // write the plaintext token onto the home volume, so a regular file under one of these names
 // is left exactly where it is; the next chat turn's reconcile puts the link back.
 var borrowedCredentialNames = map[string]bool{
-	"auth.json":               true,
-	".credentials.json":       true,
-	"antigravity-oauth-token": true,
+	"auth.json":                       true,
+	".credentials.json":               true,
+	"antigravity-oauth-token":         true,
+	"antigravity-oauth-token-unified": true,
 }
 
 // copyEntry writes one file or symlink, and never follows a link.

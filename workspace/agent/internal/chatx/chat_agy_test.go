@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
@@ -363,6 +364,67 @@ func TestAgyChatSendLive(t *testing.T) {
 	}
 }
 
+// A chat keeps its isolated home between turns, so a member who signs in again with agy's unified
+// sign-in must be followed there: the token under its own name, the session file that makes agy
+// read it, and what a turn refreshed back in the member's file.
+func TestChatAgyHomeFollowsAUnifiedLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	legacy := agy.TokenPath()
+	unified := legacy + "-unified"
+	put := func(p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &ChatConversation{ID: "00000000-0000-4000-8000-000000000003", Tools: assistants.ToolsNone}
+	turn := func(want string) (link string) {
+		t.Helper()
+		home, _, err := chatAgyHome(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link = agy.TokenPathIn(home)
+		if target, err := os.Readlink(link); err != nil || target != want {
+			t.Fatalf("agy in the chat home reads %s -> %q (%v), want a link to %s", link, target, err, want)
+		}
+		b, err := os.ReadFile(filepath.Join(filepath.Dir(link), "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{legacy, unified, filepath.Join(filepath.Dir(link), filepath.Base(legacy)), filepath.Join(filepath.Dir(link), filepath.Base(unified))} {
+			if !strings.Contains(string(b), `"read_file(`+p+`)"`) {
+				t.Errorf("%s is not fenced", p)
+			}
+		}
+		return link
+	}
+	put(legacy, "legacy")
+	turn(legacy)
+	put(unified, "unified")
+	put(unified+"-session", "")
+	link := turn(unified)
+
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	put(link, "refreshed")
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(link, future, future); err != nil {
+		t.Fatal(err)
+	}
+	turn(unified)
+	if b, _ := os.ReadFile(unified); string(b) != "refreshed" {
+		t.Fatalf("the member's token = %q, want the refreshed one", b)
+	}
+	if b, _ := os.ReadFile(legacy); string(b) != "legacy" {
+		t.Fatalf("the legacy token = %q", b)
+	}
+}
+
 // Live check of the read fence against the real agy: a read outside the knowledge dir
 // must come back to the model as a denial and the turn must still answer from the
 // knowledge dir. Without the fence that read ended the turn with an empty stdout
@@ -378,10 +440,14 @@ func TestAgyChatReadFenceLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(agy.TokenPath()), 0o700); err != nil {
+	scratch := homeDir()
+	if err := os.MkdirAll(filepath.Dir(agy.TokenPathIn(scratch)), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(u.HomeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token"), agy.TokenPath()); err != nil {
+	t.Setenv("HOME", u.HomeDir)
+	err = agy.BorrowLogin(scratch, os.Symlink)
+	t.Setenv("HOME", scratch)
+	if err != nil {
 		t.Fatal(err)
 	}
 	know, outside := t.TempDir(), t.TempDir()

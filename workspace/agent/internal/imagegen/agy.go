@@ -144,12 +144,10 @@ type agyProvider struct {
 	model string
 	// exe is the agy binary; a field so a test can point the provider at a stub.
 	exe string
-	// token is the real OAuth token, the ONLY thing the throwaway home shares with the user's.
-	token string
 }
 
 func newAgyProvider() *agyProvider {
-	return &agyProvider{exe: "agy", token: agy.TokenPath()}
+	return &agyProvider{exe: "agy"}
 }
 
 func (p *agyProvider) ID() string { return ProviderAgy }
@@ -444,7 +442,7 @@ func (p *agyProvider) prepareHome(inputs []string) (home string, refs []string, 
 			return "", nil, err
 		}
 	}
-	if err = os.Symlink(p.token, filepath.Join(cliDir, "antigravity-oauth-token")); err != nil {
+	if err = agy.BorrowLogin(home, os.Symlink); err != nil {
 		return "", nil, err
 	}
 	allow := []string{mcpImageToolName, agySubagentToolName}
@@ -530,7 +528,7 @@ const agySubagentToolName = "invoke_subagent"
 // would be deleted a moment later, leaving the user's token as stale as it was. Same reconcile
 // the assistant chat does, minus the re-linking half: this home has no next run.
 func (p *agyProvider) foldRotatedToken(home string) {
-	link := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	token, link := agy.BorrowedToken(home)
 	fi, err := os.Lstat(link)
 	if err != nil || fi.Mode()&os.ModeSymlink != 0 {
 		return // still the symlink: nothing was rotated
@@ -539,11 +537,11 @@ func (p *agyProvider) foldRotatedToken(home string) {
 	if err != nil {
 		return
 	}
-	if si, err := os.Stat(p.token); err == nil && !li.ModTime().After(si.ModTime()) {
+	if si, err := os.Stat(token); err == nil && !li.ModTime().After(si.ModTime()) {
 		return // the shared one is at least as new
 	}
 	if b, err := os.ReadFile(link); err == nil {
-		_ = os.WriteFile(p.token, b, 0o600)
+		_ = os.WriteFile(token, b, 0o600)
 	}
 }
 

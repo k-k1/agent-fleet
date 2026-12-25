@@ -1282,7 +1282,8 @@ func (agyChat) Send(ctx context.Context, c *ChatConversation, prompt string) (_ 
 	cmd.Env = agy.Env(envWith("HOME=" + home))
 	// agy may refresh the OAuth token via tmp+rename, replacing the symlink with a
 	// diverging real file — fold a rotated token back to the shared one (as for codex).
-	defer reconcileChatCreds(agy.TokenPath(), filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
+	sharedToken, homeToken := agy.BorrowedToken(home)
+	defer reconcileChatCreds(sharedToken, homeToken)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -1382,8 +1383,8 @@ func agyChatRunModel(m string) string {
 // chatAgyHome prepares the per-CONVERSATION isolated HOME + working dir for a
 // chat's agy runs, under ~/.config/agent-fleet/chat-wd/agy-<convID>/ (removed
 // with the thread by handleChatDelete):
-//   - home/.gemini/antigravity-cli/antigravity-oauth-token — symlink to the real
-//     token (login is the ONLY shared state; agy resolves config from $HOME).
+//   - home/.gemini/antigravity-cli/ — a symlink to the real token under the same name
+//     (agy.BorrowLogin; login is the ONLY shared state; agy resolves config from $HOME).
 //   - settings.json / config/config.json — workspace trust for wd, telemetry off,
 //     and permissions allow/deny (both files carry them: the effective location has
 //     shifted between builds, docs/log/32 D-5, and an extra copy is harmless).
@@ -1405,15 +1406,27 @@ func chatAgyHome(c *ChatConversation) (home, wd string, err error) {
 			return "", "", err
 		}
 	}
-	reconcileChatCreds(agy.TokenPath(), filepath.Join(cliDir, "antigravity-oauth-token"))
+	err = agy.BorrowLogin(home, func(shared, link string) error {
+		reconcileChatCreds(shared, link)
+		return nil
+	})
+	if err != nil {
+		return "", "", err
+	}
 	// agy's own state dir stays outside the fence: it spills a large MCP result to
 	// brain/<conv>/.system_generated/steps/<n>/output.txt and has the model read it
 	// (measured — fencing it lost the af tool results). wd is the private, empty cwd.
 	// The token is denied by its link and by the real file: agy matches the resolved
 	// path, and only a rule on the real file wins over a knowledge dir that covers it.
 	deny := slices.Clone(agyChatDenyRules)
-	for _, t := range withResolved([]string{filepath.Join(cliDir, "antigravity-oauth-token"), agy.TokenPath()}) {
-		deny = append(deny, "read_file("+t+")")
+	// Both names, because a login of the other kind may be on disk or arrive during the turn. A
+	// file that is not there yet does not resolve, so its directory is resolved first.
+	for _, dir := range withResolved([]string{cliDir, filepath.Dir(agy.TokenPath())}) {
+		for _, name := range agy.TokenNames() {
+			for _, t := range withResolved([]string{filepath.Join(dir, name)}) {
+				deny = append(deny, "read_file("+t+")")
+			}
+		}
 	}
 	deny = append(deny, agyChatReadDenyRules(withResolved(append(c.knowledgeDirs(), cliDir, wd)))...)
 	perms := map[string]any{"allow": agyChatAllowRules(c), "deny": deny}
@@ -2567,7 +2580,8 @@ func oneShotOnAgy(ctx context.Context, call *usagex.Call, run oneShotRun) (strin
 	cmd := exec.CommandContext(ctx, "agy", args...)
 	cmd.Dir = wdir
 	cmd.Env = agy.Env(envWith("HOME=" + home))
-	defer reconcileChatCreds(agy.TokenPath(), filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
+	sharedToken, homeToken := agy.BorrowedToken(home)
+	defer reconcileChatCreds(sharedToken, homeToken)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("agy execution failed: %s", cliErr(err))
