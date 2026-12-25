@@ -89,7 +89,7 @@ export function SshDevices() {
         return;
       }
       if (res.ok) {
-        toast(tr("tokens.ssh_revoked"));
+        toast(tr("tokens.ssh_revoked"), { kind: "success", persist: true });
         // The revoke is a confirmed fact: show it even if the reload below fails, so the row never
         // reads Active (with a Revoke button) for a device that is already revoked.
         setDevices((cur) => cur && cur.map((x) => (x.id === d.id ? { ...x, revoked: true } : x)));

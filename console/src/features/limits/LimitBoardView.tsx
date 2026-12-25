@@ -149,7 +149,7 @@ export function LimitBoardView() {
       }
       dirtyRef.current = false;
       applyMe(res as BoardMe, true);
-      toast(tr("limits.saved"));
+      toast(tr("limits.saved"), { kind: "success" });
     } finally {
       setBusy(false);
     }

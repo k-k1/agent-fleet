@@ -29,7 +29,7 @@ export function IdentityFields({ host, name0, email0 }: { host: string; name0?: 
         toast(tr("common.save_failed_msg", { msg: String(res.error.message || res.error) }));
         return;
       }
-      toast(tr("git.identity_saved"));
+      toast(tr("git.identity_saved"), { kind: "success" });
     } finally {
       setBusy(false);
     }

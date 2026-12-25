@@ -70,7 +70,7 @@ export function SpaceRenameModal({
         const key = err && typeof err === "object" && err.code ? RENAME_ERRORS[err.code] : undefined;
         // Anything else (rename_failed: the Agent could not read or write the marker) keeps the
         // Agent's own text as the detail, under a heading in the member's language.
-        toast(key ? tr(key) : tr("pj.space_rename_error", { detail: errText(err) }));
+        toast(key ? tr(key) : tr("pj.space_rename_error", { detail: errText(err) }), { kind: "error" });
         return;
       }
       onClose();

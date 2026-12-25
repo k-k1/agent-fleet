@@ -309,7 +309,7 @@ describe("EnvTab Java row", () => {
         javaBtn()!.click();
       });
       expect(apiJSON).toHaveBeenCalledWith("api/env/jdk-install", "POST", { major: "21" });
-      expect(toast).toHaveBeenCalledWith(expect.stringContaining("Temurin 17"));
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining("Temurin 17"), { kind: "error" });
       // Not stuck in "installing": the member can press it again.
       const btn = javaBtn()!;
       expect(btn.disabled).toBe(false);

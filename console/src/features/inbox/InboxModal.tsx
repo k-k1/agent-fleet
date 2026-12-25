@@ -370,7 +370,7 @@ function LaunchRow({ item }: { item: InboxItem }) {
     }
     const repo = repos.find((r) => r.name === place);
     if (!repo?.path) {
-      toast(tr("inbox.launch_no_repo"));
+      toast(tr("inbox.launch_no_repo"), { kind: "error" });
       return;
     }
     useLaunchSeed.getState().set(item.body, "");
@@ -406,7 +406,7 @@ function PRLink({ item }: { item: InboxItem }) {
   const [branch, setBranch] = useState(item.pr?.branch || item.session?.branch || "");
   const save = async () => {
     const r = await useInboxStore.getState().setPR(item.id, url, branch);
-    toast(r.ok ? tr("inbox.pr_saved") : inboxErrorText(tr, r.error), r.ok ? { kind: "success" } : undefined);
+    toast(r.ok ? tr("inbox.pr_saved") : inboxErrorText(tr, r.error), r.ok ? { kind: "success" } : { kind: "error" });
   };
   return (
     <div className="inbox-pr">

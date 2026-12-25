@@ -219,7 +219,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
     // toast() defaults to an error. persist keeps the destructive result in the notification center.
     toast(
       failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }),
-      failed ? undefined : { kind: "success", persist: true },
+      failed ? { kind: "error" } : { kind: "success", persist: true },
     );
     clearSelection();
     await loadCandidates();
@@ -316,7 +316,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
             : res.status === 409
               ? t("clean.restore_incomplete")
               : t("clean.restore_failed"),
-        res.ok ? { kind: "success" } : undefined,
+        res.ok ? { kind: "success" } : { kind: "error" },
       );
       await loadArchives();
       await loadCandidates();
@@ -345,6 +345,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
             : res?.status === 409
               ? t("clean.purge_restore_incomplete")
               : t("clean.purge_failed"),
+          { kind: "error" },
         );
       }
       await loadArchives();

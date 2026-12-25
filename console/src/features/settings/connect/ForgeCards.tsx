@@ -168,7 +168,7 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
       toast(msg, { kind: "warn" });
       return;
     }
-    toast(tr("git.forge_connected", { name: forgeName(res), user: res.username }));
+    toast(tr("git.forge_connected", { name: forgeName(res), user: res.username }), { kind: "success" });
     reset();
     reload();
   };

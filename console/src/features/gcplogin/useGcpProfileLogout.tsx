@@ -66,7 +66,7 @@ export function useGcpProfileLogout(): (p: { name: string; label: string }) => P
       if (!r.ok && (r.code === "in_flight" || r.code === "tenant_changed")) return false;
       if (!r.ok) {
         const key = r.code === "account_changed" ? "gcplogin.logout_account_changed" : GCP_REFUSALS[r.code];
-        toast(key ? tr(key) : tr("gcplogin.logout_failed", { msg: r.message || r.code }));
+        toast(key ? tr(key) : tr("gcplogin.logout_failed", { msg: r.message || r.code }), { kind: "error" });
         return false;
       }
       const also = r.profiles.filter((n) => n !== p.name).map(labelOf);

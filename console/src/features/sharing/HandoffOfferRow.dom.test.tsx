@@ -12,6 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { answerConfirm, confirmDialog } from "../../test/confirmDialog.ts";
 import type { HandoffOffer } from "./handoffStore.ts";
+import { useToastLog } from "../../lib/toastLog.ts";
 
 const apiJSON = vi.fn();
 // api("api/spaces") answers a list of spaces (an Agent that supports them); anything else is the
@@ -340,6 +341,8 @@ describe("the received handoff row", () => {
       await answerConfirm(true);
       expect(apiJSON).toHaveBeenCalledWith("api/session-handoff-offers/offer-1/give-back", "POST", { confirmed: true, takeRev: "rev-a" });
       expect(document.body.textContent).toContain(t("handoff.give_back_done", { who: "alice" }));
+      expect(document.querySelector(".ui-toast-success")?.textContent).toContain(t("handoff.give_back_done", { who: "alice" }));
+      expect(useToastLog.getState().items.map((i) => i.message)).toContain(t("handoff.give_back_done", { who: "alice" }));
     });
 
     it("says the launch may still be running when the CP refuses", async () => {

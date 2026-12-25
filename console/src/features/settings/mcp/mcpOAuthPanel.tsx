@@ -269,7 +269,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         const su = stepUpRequest(status);
         if (!su.ok) {
           pre?.close();
-          toast(tr(su.reason === "too_long" ? "mcp.oauth_stepup_too_long" : "mcp.oauth_stepup_invalid"));
+          toast(tr(su.reason === "too_long" ? "mcp.oauth_stepup_too_long" : "mcp.oauth_stepup_invalid"), { kind: "error" });
           return;
         }
         opts = { ...opts, scope: opts.scope ?? su.scope };

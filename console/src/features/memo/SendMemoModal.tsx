@@ -262,7 +262,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
               setDone(went);
               setUnknown(unsure);
               setPlan({ ...run, batches });
-              toast(t("memo.send_changed", { target: targetLabel(run.target) }));
+              toast(t("memo.send_changed", { target: targetLabel(run.target) }), { kind: "error" });
               return;
             }
             flags.delete(b.key);
@@ -286,6 +286,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
             r.unknown && !promptLeftInBox(r.error?.code)
               ? t("memo.send_unknown", { target: targetLabel(run.target) })
               : errText(r.error) || t("common.send_failed"),
+            { kind: "error" },
           );
           if (went.size > done.size) onProgress?.();
           return;
@@ -305,8 +306,8 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
         );
         // A memo whose last send may have gone and that has left the list since cannot be sent
         // again, but whether it reached the session is still open: say so, not just "not sent".
-        if (droppedUnsure) toast(t("memo.send_dropped_unknown", { target: targetLabel(run.target) }));
-        else if (dropped > 0) toast(t("memo.send_dropped", { count: String(dropped) }));
+        if (droppedUnsure) toast(t("memo.send_dropped_unknown", { target: targetLabel(run.target) }), { kind: "warn", persist: true });
+        else if (dropped > 0) toast(t("memo.send_dropped", { count: String(dropped) }), { kind: "warn", persist: true });
         onSent();
         onClose();
       } else if (target.type === "new") {

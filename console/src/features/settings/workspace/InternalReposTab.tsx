@@ -55,7 +55,7 @@ export function InternalReposTab() {
         return;
       }
       assertBody(res);
-      toast(tr("git.created", { name: res.name }));
+      toast(tr("git.created", { name: res.name }), { kind: "success" });
       setName("");
       load();
     } finally {
@@ -87,14 +87,14 @@ export function InternalReposTab() {
       return false;
     }
     assertBody(res);
-    toast(tr("git.renamed", { old: oldName, new: res.name }));
+    toast(tr("git.renamed", { old: oldName, new: res.name }), { kind: "success" });
     load();
     return true;
   };
 
   const copyUrl = (url: string) => {
     navigator.clipboard?.writeText(url).then(
-      () => toast(tr("git.clone_url_copied")),
+      () => toast(tr("git.clone_url_copied"), { kind: "success" }),
       () => {},
     );
   };

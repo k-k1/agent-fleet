@@ -228,7 +228,7 @@ function useServeRestart(reload: () => void, onRestarted: () => void): ServeRest
         toast(tr("agents.oc_restart_failed", { msg: errDetail(res.error) }));
         return;
       }
-      toast(tr("agents.oc_restart_done"));
+      toast(tr("agents.oc_restart_done"), { kind: "success" });
       onRestarted();
       reload();
     } catch (e) {
@@ -499,7 +499,7 @@ export function OpencodeCard({
         if (p && (p.status === "failed" || p.status === "expired")) {
           activeAttempt.current = null;
           setFlow(null);
-          toast(tr("agents.oc_account_denied", { msg: p.message ? `: ${p.message}` : "" }));
+          toast(tr("agents.oc_account_denied", { msg: p.message ? `: ${p.message}` : "" }), { kind: "error" });
           return true;
         }
         // A poll that fails is not "still pending": after a few in a row say so, instead of

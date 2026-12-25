@@ -208,7 +208,7 @@ export type DraftStashResult =
  *  to another tenant, so a "moved" stash is mentioned only when it emptied the dialog's draft. */
 export function toastDraftStash(r: DraftStashResult, say: (message: string, opts?: ToastOptions) => void): void {
   if (!r.ok && r.reason !== "moved") {
-    say(t(r.reason === "changed" ? "memo.start_draft_changed" : "memo.start_draft_failed"));
+    say(t(r.reason === "changed" ? "memo.start_draft_changed" : "memo.start_draft_failed"), { kind: "error" });
     return;
   }
   if (!r.ok && useTenantStore.getState().tenant !== r.screen) {

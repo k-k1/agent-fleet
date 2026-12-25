@@ -96,7 +96,7 @@ export function HandoffOfferRow({ offer, onDone }: { offer: HandoffOffer; onDone
       return;
     }
     if (support !== "yes") {
-      toast(tr(support === "no" ? "handoff.space_unsupported" : "handoff.space_check_failed"));
+      toast(tr(support === "no" ? "handoff.space_unsupported" : "handoff.space_check_failed"), { kind: "error" });
       return;
     }
     // A space offer has no repository to open it in: the launch is a dialog that starts in a
@@ -107,7 +107,7 @@ export function HandoffOfferRow({ offer, onDone }: { offer: HandoffOffer; onDone
   const accept = () => {
     const repo = repos.find((r) => r.name === repoName);
     if (!repo?.path) {
-      toast(tr("handoff.accept_no_repo"));
+      toast(tr("handoff.accept_no_repo"), { kind: "error" });
       return;
     }
     // Choosing a working copy supersedes a space handoff dialog that is still up.
@@ -152,9 +152,9 @@ export function HandoffOfferRow({ offer, onDone }: { offer: HandoffOffer; onDone
     }).catch(() => ({ error: { message: tr("err.network") } }));
     setBusy(false);
     const e = d?.error as { code?: string; message?: string; takeState?: string } | undefined;
-    if (!e) toast(tr("handoff.give_back_done", { who: senderLabel(offer) }));
-    else if (e.code === "handoff_give_back_stale") toast(tr("handoff.give_back_stale"));
-    else if (e.code === "handoff_not_unknown") toast(tr(e.takeState ? "handoff.give_back_too_soon" : "handoff.give_back_not_held"));
+    if (!e) toast(tr("handoff.give_back_done", { who: senderLabel(offer) }), { kind: "success", persist: true });
+    else if (e.code === "handoff_give_back_stale") toast(tr("handoff.give_back_stale"), { kind: "error" });
+    else if (e.code === "handoff_not_unknown") toast(tr(e.takeState ? "handoff.give_back_too_soon" : "handoff.give_back_not_held"), { kind: "error" });
     else toast(tr("handoff.give_back_failed", { err: errText({ code: e.code, message: e.message }) }));
     void useHandoffStore.getState().refresh();
   };

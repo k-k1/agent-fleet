@@ -46,7 +46,9 @@ export function SshWorkspaceState() {
     }
   };
   const guard = useGuardedPoll((tk) => void read(tk), notServed ? null : REFRESH_MS, []);
-  const act = async (send: () => Promise<Reply<SshWorkspace> | null>, done: (next: SshWorkspace) => string) => {
+  // persist keeps the outcome of an action that cuts something off (it asked first) in the
+  // notification center.
+  const act = async (send: () => Promise<Reply<SshWorkspace> | null>, done: (next: SshWorkspace) => string, persist = false) => {
     setBusy(true);
     try {
       const res = await send();
@@ -55,7 +57,7 @@ export function SshWorkspaceState() {
         guard.claim("state", "error");
         setWs(res);
         setError("");
-        toast(done(res));
+        toast(done(res), { kind: "success", persist });
         return;
       }
       toast(res?.error ? errText(res.error) : tr("err.unknown"));
@@ -87,7 +89,7 @@ export function SshWorkspaceState() {
       danger: true,
       safeFocus: true,
     });
-    if (ok) await act(releaseSshHold, () => tr("tokens.ssh_hold_released"));
+    if (ok) await act(releaseSshHold, () => tr("tokens.ssh_hold_released"), true);
   };
   // The fingerprint is taken when the button is pressed, so a key that changes behind the open
   // dialog is refused by the Control Plane instead of being approved unseen.
@@ -99,7 +101,7 @@ export function SshWorkspaceState() {
       danger: true,
       safeFocus: true,
     });
-    if (ok) await act(() => approveSshHostKey(fingerprint), () => tr("tokens.ssh_key_approved"));
+    if (ok) await act(() => approveSshHostKey(fingerprint), () => tr("tokens.ssh_key_approved"), true);
   };
   return (
     <div className="ssh-ws">

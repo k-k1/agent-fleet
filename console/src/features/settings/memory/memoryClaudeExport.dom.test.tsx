@@ -18,6 +18,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
 import { ClaudeExportPanel } from "./memoryClaudeExport.tsx";
 import { ToastProvider } from "../../../ui/ToastProvider.tsx";
 import { setSetting } from "../../../lib/settings.ts";
+import { useToastLog } from "../../../lib/toastLog.ts";
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -153,6 +154,31 @@ describe("ClaudeExportPanel", () => {
     await act(async () => applyButton().click());
     await flush();
     expect(apiJSON).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["only MEMORY.md was to be written, and it failed", { results: [], index: "failed" }, "error"],
+    ["every file failed", { results: [{ name: "fresh", result: "skipped", reason: "write_failed" }] }, "error"],
+    ["a file failed beside a written one", { results: [{ name: "a", result: "written" }, { name: "b", result: "skipped", reason: "write_failed" }] }, "warn"],
+    ["MEMORY.md was rewritten beside a left-out file", { results: [{ name: "a", result: "skipped", reason: "write_failed" }], index: "written" }, "warn"],
+    ["everything was written", { results: [{ name: "fresh", result: "written" }] }, "success"],
+  ])("draws the run by what it did: %s", async (_, reply, kind) => {
+    apiJSON.mockResolvedValueOnce(reply);
+    await mount();
+    await pick();
+    await act(async () => applyButton().click());
+    await flush();
+    expect(document.querySelector(".ui-toast")?.className).toContain("ui-toast-" + kind);
+  });
+
+  it("keeps the success of a run that removed a file in the notification center", async () => {
+    apiJSON.mockResolvedValueOnce({ results: [{ name: "gone", result: "removed" }] });
+    useToastLog.getState().clear();
+    await mount();
+    await pick();
+    await act(async () => applyButton().click());
+    await flush();
+    expect(useToastLog.getState().items.map((i) => i.kind)).toEqual(["success"]);
   });
 
   it("names the files that keep a newer edit, and keeps naming them after the preview reloads", async () => {

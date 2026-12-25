@@ -200,11 +200,11 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
     // would be "revealed" into a row that is not there; the repository menu says the same.
     const wset = activeWorkingSet(getSettings());
     if (path.startsWith("repos/") && wset && copy && !repoInSet(wset, copy)) {
-      toast(tr("srow.repo_menu_outside_wset", { name: folder! }));
+      toast(tr("srow.repo_menu_outside_wset", { name: folder! }), { kind: "error" });
       return;
     }
     void openSessionFolder(path).then((ok) => {
-      if (!ok) toast(tr("srow.folder_gone", { path: label }));
+      if (!ok) toast(tr("srow.folder_gone", { path: label }), { kind: "error" });
     });
   };
   const openRepoMenu = () => {
@@ -220,6 +220,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
         wset && r && !repoInSet(wset, r)
           ? tr("srow.repo_menu_outside_wset", { name })
           : tr("srow.repo_menu_hidden", { name }),
+        { kind: "error" },
       );
     });
   };

@@ -7,6 +7,7 @@ import { t as tr } from "../../lib/i18n/index.ts";
 import { spacesOwner, useSpacesStore } from "../spaces/store.ts";
 import { useLaunchSeed } from "../repos/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
+import type { ToastOptions } from "../../ui/ToastProvider.tsx";
 
 /** What asking the Agent about a space found. Only "gone" stops a launch, and only because THIS
  *  request's own list, read for this workspace, does not hold the folder. "unknown" is a list that
@@ -47,11 +48,11 @@ export async function spaceCheck(folder: string): Promise<SpaceCheck> {
  *  rejected, a shared offer withdrawn). Says why when it may not; true = go on. `stillWanted` is
  *  asked after the wait: the card or plan the press belonged to may have moved on meanwhile, and
  *  then nothing is said or done. */
-export async function settleSpace(folder: string, stillWanted: () => boolean, toast: (m: string) => void): Promise<boolean> {
+export async function settleSpace(folder: string, stillWanted: () => boolean, toast: (m: string, opts?: ToastOptions) => void): Promise<boolean> {
   const there = await spaceCheck(folder);
   if (there === "stale" || !stillWanted()) return false;
-  if (there === "gone") toast(tr("mirror.launch_space_gone"));
-  else if (there === "unsupported") toast(tr("start.space_unsupported"));
+  if (there === "gone") toast(tr("mirror.launch_space_gone"), { kind: "error" });
+  else if (there === "unsupported") toast(tr("start.space_unsupported"), { kind: "error" });
   return there === "there" || there === "unknown";
 }
 

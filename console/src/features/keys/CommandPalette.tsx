@@ -282,7 +282,7 @@ function talkItem(h: SessionSearchHit, running: boolean): Item {
     hit: h,
     run: (split) => {
       const outcome = openSessionSearchHit(h, split, running);
-      if (outcome === "archived") toast(t("keys.palette.talk_archived"));
+      if (outcome === "archived") toast(t("keys.palette.talk_archived"), { kind: "info" });
       else if (outcome === "missing") toast(t("srow.cant_resume"), { kind: "warn" });
     },
   };

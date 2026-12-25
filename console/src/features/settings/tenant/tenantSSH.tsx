@@ -51,7 +51,7 @@ export function TenantSSHView({ slug }: { slug: string }) {
       assertBody(res);
       setView(res);
       setEnabled(res.enabled);
-      toast(tr("admin.saved"));
+      toast(tr("admin.saved"), { kind: "success" });
     } catch {
       toast(tr("tenant.ssh_save_failed"));
     } finally {

@@ -113,7 +113,7 @@ describe("member detail: Clean home in the background", () => {
     await mount();
     await act(async () => buttonWith("ホームのクリーンアップ")!.click());
     await act(async () => buttonWith("クリーンアップする")!.click());
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining("監査ログ"));
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("監査ログ"), { kind: "success", persist: true });
     expect(buttonWith("クリーンアップする")).toBeUndefined();
   });
 });
@@ -139,7 +139,7 @@ describe("member detail: backups", () => {
     backupCount = 0;
     await act(async () => buttonWith("削除する")!.click());
     expect(apiJSON).toHaveBeenCalledWith(BACKUPS, "DELETE", {});
-    expect(toast).toHaveBeenCalledWith("バックアップを 2 件削除しました");
+    expect(toast).toHaveBeenCalledWith("バックアップを 2 件削除しました", { kind: "success", persist: true });
     await act(async () => {
       await Promise.resolve();
     });

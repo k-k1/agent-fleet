@@ -108,7 +108,7 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
   };
   const copy = (value: string, copied: string) => {
     void copyText(value).then((ok) => {
-      if (stillHere()) toast(ok ? copied : tr("common.copy_failed"), ok ? { kind: "success" } : undefined);
+      if (stillHere()) toast(ok ? copied : tr("common.copy_failed"), ok ? { kind: "success" } : { kind: "error" });
     });
   };
   const runAction = (action: () => void) => {

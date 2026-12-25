@@ -11,12 +11,12 @@ import { errDetail, errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { useApiLoad } from "../parts/useApiLoad.ts";
 import { applyClaudeImport, getClaudeImportPreview, getClaudeImportSources } from "./memoryApi.ts";
-import { useToast } from "../../../ui/ToastProvider.tsx";
+import { useToast, type ToastOptions } from "../../../ui/ToastProvider.tsx";
 import { Button } from "../../../ui/Button.tsx";
 import { useT, tMaybe } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useSettings } from "../../../lib/settings.ts";
-import { WizardFrame, GroupedPreview, Findings, type WizardStep } from "./memoryWizard.tsx";
+import { WizardFrame, GroupedPreview, Findings, runToast, type WizardStep } from "./memoryWizard.tsx";
 import type {
   ClaudeImportItem,
   ClaudeImportPreview,
@@ -46,7 +46,7 @@ export function ClaudeImportPanel({ reload, onChanged, onClose }: { reload: numb
   const [again, setAgain] = useState(0);
   const [result, setResult] = useState<string | null>(null);
   // The outcome is both toasted and kept in the frame until another source is picked.
-  const notify = (msg: string, opts?: { kind?: "success" }) => {
+  const notify = (msg: string, opts?: ToastOptions) => {
     toast(msg, opts);
     setResult(msg);
   };
@@ -94,6 +94,7 @@ export function ClaudeImportPanel({ reload, onChanged, onClose }: { reload: numb
     setProgress({ done: 0, total: todo.length });
     let imported = 0;
     let skipped = 0;
+    let writeFailed = false;
     try {
       for (let at = 0; at < todo.length; at += IMPORT_BATCH) {
         const items = todo.slice(at, at + IMPORT_BATCH).map((i) => ({ name: i.name, sourceHash: i.sourceHash }));
@@ -104,14 +105,13 @@ export function ClaudeImportPanel({ reload, onChanged, onClose }: { reload: numb
           return;
         }
         for (const r of res.results ?? []) {
+          if (r.reason === "write_failed") writeFailed = true;
           if (r.result === "skipped") skipped++;
           else imported++;
         }
         setProgress({ done: Math.min(at + IMPORT_BATCH, todo.length), total: todo.length });
       }
-      notify(tr(skipped ? "mem.ci_done_skipped" : "mem.ci_done", { n: imported, skipped }), {
-        kind: skipped ? undefined : "success",
-      });
+      notify(tr(skipped ? "mem.ci_done_skipped" : "mem.ci_done", { n: imported, skipped }), runToast(imported, skipped, writeFailed));
     } catch {
       // The request may or may not have reached the Agent: re-read what is there now.
       notify(tr("mem.ci_failed"));

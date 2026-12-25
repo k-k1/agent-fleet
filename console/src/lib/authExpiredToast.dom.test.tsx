@@ -78,8 +78,8 @@ describe("toastSendFailure", () => {
   it("keeps any other failure a plain toast", () => {
     const sink = vi.fn();
     toastSendFailure(sink, { code: "question_pending", message: "answer it first" }, "fallback");
-    expect(sink).toHaveBeenCalledWith("answer it first");
+    expect(sink).toHaveBeenCalledWith("answer it first", { kind: "error" });
     toastSendFailure(sink, {}, "fallback");
-    expect(sink).toHaveBeenLastCalledWith("fallback");
+    expect(sink).toHaveBeenLastCalledWith("fallback", { kind: "error" });
   });
 });

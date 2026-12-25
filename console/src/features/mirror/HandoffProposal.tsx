@@ -203,7 +203,7 @@ export function HandoffProposal({
     // `vcs` and `unborn` off it to decide whether a worktree may be offered at all.
     const target = handoffLaunchTarget(sessionMeta, repos, newWorktree);
     if ("error" in target) {
-      toast(tr(target.error === "no_parent" ? "mirror.handoff_no_parent" : "mirror.handoff_no_dir"));
+      toast(tr(target.error === "no_parent" ? "mirror.handoff_no_parent" : "mirror.handoff_no_dir"), { kind: "error" });
       return;
     }
     // The card (session and proposal) the press belongs to, and whether it is still on screen.
@@ -251,6 +251,7 @@ export function HandoffProposal({
             : take === "starting"
               ? tr("handoff.withdraw_starting", { who: recipientLabel(offer) })
               : tr("handoff.withdraw_lost"),
+          { kind: "error" },
         );
         return;
       }

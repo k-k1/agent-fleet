@@ -115,7 +115,7 @@ export function WorktreeOutputSection({ onChanged }: { onChanged?: () => void })
         return;
       }
       put(name, { phase: "done", report: res.report });
-      toast(tr("clean.wto_done", { name, size: humanSize(res.report.bytes) }));
+      toast(tr("clean.wto_done", { name, size: humanSize(res.report.bytes) }), { kind: "success", persist: true });
       onChanged?.();
     } finally {
       setLock(false);

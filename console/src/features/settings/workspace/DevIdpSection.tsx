@@ -35,7 +35,7 @@ export function DevIdpSection({ au, rotate }: { au: DevIdpAu; rotate: () => void
     try {
       if (!navigator.clipboard) throw new Error("no clipboard");
       await navigator.clipboard.writeText(text);
-      toast(tr("env.devidp_copied"));
+      toast(tr("env.devidp_copied"), { kind: "success" });
     } catch {
       toast(tr("common.copy_failed"));
     }

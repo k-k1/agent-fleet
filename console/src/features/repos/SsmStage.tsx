@@ -144,7 +144,7 @@ export function SsmStage({ busy, setBusy, ssmProfiles, onStarted, layout, onBack
     }
     setSsmHosts((cur) => [...(cur || []), res as SsmHost]);
     setSsmHostId(res.id);
-    toast(t("start.host_registered", { id: instance.instanceId }));
+    toast(t("start.host_registered", { id: instance.instanceId }), { kind: "success" });
   };
   // Start an SSM session. hostId lets a quick-connect card launch its host directly
   // (no setState round-trip); omitted → the dropdown selection (ssmHostId).

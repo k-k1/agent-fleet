@@ -87,7 +87,7 @@ export function useProfileLogout(): (p: Pick<AwsLoginTarget, "name" | "label">, 
       if (!r.ok && r.code === "busy") return false;
       if (!r.ok) {
         const key = REFUSALS[r.code];
-        toast(key ? tr(key) : tr("awslogin.logout_failed", { msg: r.message || r.code }));
+        toast(key ? tr(key) : tr("awslogin.logout_failed", { msg: r.message || r.code }), { kind: "error" });
         return false;
       }
       // Named after the login that ended: the sign-in, or the source for a chain.

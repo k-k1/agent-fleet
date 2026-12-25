@@ -157,7 +157,7 @@ export function SpaceDeleteModal({
           // Said after the read: what to do next depends on whether it arrived.
           void relist(names).then((shown) => {
             if (!open.current || spacesOwner() !== owner) return;
-            toast(tr(shown ? (unlisted ? "pj.space_delete_running_error" : "pj.space_delete_changed_agent") : "pj.space_delete_unread"));
+            toast(tr(shown ? (unlisted ? "pj.space_delete_running_error" : "pj.space_delete_changed_agent") : "pj.space_delete_unread"), { kind: "error" });
           });
           return;
         }
@@ -170,6 +170,7 @@ export function SpaceDeleteModal({
             : "";
         toast(
           key ? tr(key) + detail : tr("pj.space_delete_error", { detail: errText(err) }),
+          { kind: "error" },
         );
         if (code === "space_sessions_settle_failed") {
           void useSpacesStore.getState().refresh();
@@ -181,7 +182,7 @@ export function SpaceDeleteModal({
       for (const s of reviewed) closeSessionPanes(s.name);
       // The shelved sessions leave the list on the next poll; ask now so the row does not linger.
       void useSessionsStore.getState().refresh();
-      toast(tr("pj.space_deleted", { name: label }));
+      toast(tr("pj.space_deleted", { name: label }), { kind: "success", persist: true });
       onClose();
     } catch {
       if (spacesOwner() === owner) toast(tr("pj.space_delete_failed"));

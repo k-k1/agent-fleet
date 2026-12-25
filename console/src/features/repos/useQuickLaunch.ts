@@ -99,7 +99,7 @@ export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
       // menu offers is asked again.
       const policy = policyRefusalOf(res.error);
       if (policy) {
-        toast(tr(policyRefusalKey(policy)));
+        toast(tr(policyRefusalKey(policy)), { kind: "error" });
         void access.refresh();
         return;
       }
