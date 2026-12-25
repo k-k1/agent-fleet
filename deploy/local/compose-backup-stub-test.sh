@@ -8,6 +8,7 @@
 # not take effect fails the backup before any archive is written (#5767). .env is read as data,
 # so a secret the installers accept (`;`, `&`, `(`) neither runs nor breaks backup.sh or
 # restore.sh (#5815).
+# restore.sh never takes a DATA_DIR it cannot list for an empty one (#7054).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -455,5 +456,35 @@ OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/do
        STUB_SERVICES=cp "$C/deploy/restore.sh" "$WORK/linkrestore.tar.gz" --force 2>&1)" || RC=$?
 extracted 10i
 ! grep -q '^cp ' "$C/state" || fail "10i: cp still running"
+
+# 10j. a DATA_DIR that is not there yet is empty: it restores.
+C="$WORK/restoreabsent"; mkdir -p "$C/deploy"
+cp "$ROOT/deploy/compose/restore.sh" "$C/deploy/restore.sh"; echo "DATA_DIR=$C/data" > "$C/deploy/.env"
+: > "$C/state"; : > "$C/calls.log"; RC=0
+OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
+       STUB_SERVICES=$'cp\ncaddy' STUB_PS_FAILS=1 "$C/deploy/restore.sh" "$WORK/linkrestore.tar.gz" 2>&1)" || RC=$?
+extracted 10j
+
+# 11. a DATA_DIR that can be written but not listed is not an empty one (#7054): refused before
+# compose is asked anything, --force or not, and with compose unable to answer. root lists it anyway.
+unlistable_restore() { # <name> <env assignment> [restore.sh args...]
+  local name="$1" knob="$2"; shift 2
+  C="$WORK/$name"; mkdir -p "$C/deploy" "$C/data"; : > "$C/data/old"
+  cp "$ROOT/deploy/compose/restore.sh" "$C/deploy/restore.sh"; echo "DATA_DIR=$C/data" > "$C/deploy/.env"
+  : > "$C/state"; : > "$C/calls.log"; : > "$C/docker.log"; RC=0
+  chmod 300 "$C/data"
+  OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
+         STUB_SERVICES=$'cp\ncaddy' "$knob" "$C/deploy/restore.sh" "$WORK/linkrestore.tar.gz" "$@" 2>&1)" || RC=$?
+  chmod 700 "$C/data"
+  [ "$RC" != 0 ] || fail "$name: restored over an unlistable DATA_DIR: $OUT"
+  grep -qF "cannot list $C/data" <<<"$OUT" || fail "$name: no reason: $OUT"
+  [ ! -e "$C/data/restored" ] && [ ! -e "$C/data/.af-restored" ] || fail "$name: something was written"
+  [ ! -s "$C/docker.log" ] || fail "$name: docker was called"
+}
+if [ "$(id -u)" != 0 ]; then
+  unlistable_restore unlistable STUB_PS_FAILS=
+  unlistable_restore unlistableforce STUB_PS_FAILS= --force
+  unlistable_restore unlistableoffline STUB_PS_FAILS=1
+fi
 
 echo "compose backup.sh stub test: ok"
