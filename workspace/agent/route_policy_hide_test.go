@@ -1069,11 +1069,15 @@ func TestKindCatalogWarmsOnlyListedRoutes(t *testing.T) {
 // (opencode's shared serve after a Workspace start).
 type preparingLister struct {
 	perCallLister
-	prepared *int
+	prepared  *int
+	onPrepare func()
 }
 
 func (a preparingLister) PrepareLaunchEvidence(context.Context, session.Meta) error {
 	*a.prepared++
+	if a.onPrepare != nil {
+		a.onPrepare()
+	}
 	return nil
 }
 func (a preparingLister) ResolveLaunch(m session.Meta) routes.Launch {
@@ -1097,5 +1101,15 @@ func TestModelMenuPreparesWhatThePolicyFilterReads(t *testing.T) {
 	useHidingPolicy(t, routepolicy.Policy{Revision: 2, Restricted: true, Allowed: []string{routes.RouteOpencodeZen}})
 	if ids, reason := agentModels(t, session.KindOpencode); !slices.Equal(ids, []string{"opencode/free"}) {
 		t.Errorf("a Zen-only menu offers %v (reason %q), want the free model", ids, reason)
+	}
+	// A policy that arrives during the wait is the one the menu is filtered by.
+	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, preparingLister{prepared: &n,
+		onPrepare: func() {
+			useHidingPolicy(t, routepolicy.Policy{Revision: 3, Restricted: true, Allowed: []string{routes.RouteAnthropicAPI}})
+		},
+		perCallLister: perCallLister{Agent: sessionx.AgentOf(session.KindOpencode),
+			routeOf: map[string]string{"anthropic/x": routes.RouteAnthropicAPI, "opencode/free": routes.RouteOpencodeZen}}}))
+	if ids, _ := agentModels(t, session.KindOpencode); !slices.Equal(ids, []string{"anthropic/x"}) {
+		t.Errorf("a policy that arrived meanwhile leaves %v, want what it allows", ids)
 	}
 }

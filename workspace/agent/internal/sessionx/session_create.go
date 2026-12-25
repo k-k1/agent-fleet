@@ -1315,6 +1315,15 @@ func (c *createRun) noticeSharedSiblings() {
 	queueSharedCopyNotice(c.spawnParent, c.name, c.req.Dir, names)
 }
 
+// handoffRefusal is the package's handoffRefusal, except that a create under a move's lock is
+// judged on what is known now: a wait there would hold the source's input closed.
+func (c *createRun) handoffRefusal(meta session.Meta) *agents.RouteRefusal {
+	if c.req.noProbe {
+		return storedLaunchPolicyRefusal(meta)
+	}
+	return handoffRefusal(meta)
+}
+
 // launch is stage 9: start the session, publish its meta, record where its launch task came
 // from, deliver that task, and answer the create.
 func (c *createRun) launch(meta session.Meta) {
@@ -1322,7 +1331,7 @@ func (c *createRun) launch(meta session.Meta) {
 	// The credential the session is about to start on must still be the one judged (checkRoute):
 	// the working copy took time, and a login replaced meanwhile is refused, not started. First,
 	// so a refused launch arms nothing.
-	if ref := handoffRefusal(meta); ref != nil {
+	if ref := c.handoffRefusal(meta); ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return

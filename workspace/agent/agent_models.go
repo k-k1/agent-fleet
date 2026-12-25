@@ -213,7 +213,8 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 	// What the credential policy forbids is not offered (ADR 0138 D10a), after the member's own
 	// hiding: an empty menu then says so (reason "route_policy").
 	policyEmptied := false
-	if hiding {
+	// Read again: the preparation above can take seconds, and a policy may have arrived meanwhile.
+	if hide, hiding = routepolicy.Hiding(); hiding {
 		before := len(list)
 		list = policyVisibleModels(r.PathValue("kind"), hide, list)
 		policyEmptied = before > 0 && len(list) == 0

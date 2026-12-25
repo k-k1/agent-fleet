@@ -45,8 +45,15 @@ func (agentImpl) PrepareLaunchEvidence(ctx context.Context, m session.Meta) erro
 		return nil
 	}
 	settle := strings.TrimSpace(m.Model) == "" && m.Dir != "" && m.DriverKind() == session.DriverManaged
-	if !settle && accountCurrent() {
+	if !settle && accountFresh() {
 		return nil
+	}
+	real := ""
+	if settle {
+		var ok bool
+		if real, ok = realDir(m.CWD()); !ok {
+			return fmt.Errorf("the working directory %s cannot be read", m.CWD())
+		}
 	}
 	// A demand while it is being read, like the launch record's own read (launch_hold.go).
 	release := holdServeForLaunch()
@@ -55,53 +62,66 @@ func (agentImpl) PrepareLaunchEvidence(ctx context.Context, m session.Meta) erro
 	if err != nil {
 		return err
 	}
-	if err := waitAccountRead(ctx); err != nil {
-		return err
+	if settle {
+		// The first request for a directory starts its instance, which outlasts the launch budget
+		// on a cold serve: ResolveDefaultLaunch must find it settled.
+		if err := waitDirectorySettled(ctx, addr, real); err != nil {
+			return err
+		}
 	}
-	if !settle {
-		return nil
-	}
-	// The first request for a directory starts its instance, which outlasts the launch budget on a
-	// cold serve: ResolveDefaultLaunch must find it settled.
-	real, ok := realDir(m.CWD())
-	if !ok {
-		return fmt.Errorf("the working directory %s cannot be read", m.CWD())
-	}
-	return waitDirectorySettled(ctx, addr, real)
+	// Last: the reading expires (oauthStatusTTL), and the judgement that follows needs it current.
+	return waitAccountRead(ctx)
 }
 
 // servePaysFor reports whether the payer of a launch on model ("" for none named) is something
 // only the serve can tell and the policy could allow: a model of opencode.ai's own providers, on a
-// billing choice that uses them, under a policy that allows one of their routes. Anything else
-// must not start a serve that could not change the answer.
+// billing choice that uses them, under a policy that allows a route that model may run on.
+// Anything else must not start a serve that could not change the answer, and with no restriction
+// nothing is judged.
 func servePaysFor(model string) bool {
-	if pref := UsagePref(); pref == UsageOff || pref == UsageOwn {
+	pref := UsagePref()
+	p, restricted := policyRestriction()
+	if !restricted || pref == UsageOff || pref == UsageOwn {
 		return false
 	}
+	prov := ""
 	if model = strings.TrimSpace(model); model != "" {
-		if prov, _, ok := splitModel(model); !ok || prov != "opencode" && prov != "opencode-go" {
+		var ok bool
+		if prov, _, ok = splitModel(model); !ok || prov != "opencode" && prov != "opencode-go" {
 			return false
 		}
 	}
-	p, restricted := policyRestriction()
-	return !restricted || slices.ContainsFunc(
-		[]string{routes.RouteOpencodeZen, routes.RouteOpencodeGo, routes.RouteOpencodeAccount}, p.Allows)
+	payers := []string{routes.RouteOpencodeAccount}
+	if prov != "opencode-go" {
+		payers = append(payers, routes.RouteOpencodeZen)
+	}
+	if prov != "opencode" && pref != UsageFree { // the free choice drops the key Go needs (keyEnv)
+		payers = append(payers, routes.RouteOpencodeGo)
+	}
+	return slices.ContainsFunc(payers, p.Allows)
 }
 
-// accountCurrent reports whether the account view is one oauthCached would answer with. Unlike
-// oauthCached it starts no refresh.
-func accountCurrent() bool {
+// accountFresh reports whether the account view is known and has at least half its life left, so
+// the judgement that follows a preparation still finds it current (oauthCached). It starts no
+// refresh.
+func accountFresh() bool {
 	oauthMu.Lock()
 	defer oauthMu.Unlock()
-	return oauthCache.known && !oauthAt.IsZero() && time.Since(oauthAt) < oauthStatusTTL
+	return oauthCache.known && !oauthAt.IsZero() && time.Since(oauthAt) < oauthStatusTTL/2
 }
 
-// waitAccountRead returns once the account view is current. A serve that has just started answers
+// waitAccountRead returns once the account view is fresh. A serve that has just started answers
 // data:null until its integrations are registered, which is no reading (oauthStatus).
 func waitAccountRead(ctx context.Context) error {
+	if !accountFresh() {
+		invalidateOAuthStatus() // oauthStatus would hand an ageing view back until it expires
+	}
 	for {
+		if ctx.Err() != nil { // oauthStatus does not take ctx
+			return errAccountUnread
+		}
 		oauthStatus()
-		if accountCurrent() {
+		if accountFresh() {
 			return nil
 		}
 		select {

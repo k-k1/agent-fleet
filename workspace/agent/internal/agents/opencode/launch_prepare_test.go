@@ -24,7 +24,9 @@ type coldServe struct {
 	nullReads int32
 	starts    atomic.Int32
 	reads     atomic.Int32
-	err       error
+	// readBeforeSettled: the account was asked for while the directory's plugins were loading.
+	readBeforeSettled atomic.Bool
+	err               error
 }
 
 // useColdServe forgets the account view and points the Agent at an address nobody answers on
@@ -44,6 +46,9 @@ func useColdServe(t *testing.T, c *coldServe) {
 		}
 		w.Header().Set("Content-Type", "application/json") // the health probe takes nothing else
 		if r.URL.Path == "/api/integration/"+oauthIntegrationID {
+			if c.dir.calls.Load() <= c.dir.settleAfter {
+				c.readBeforeSettled.Store(true)
+			}
 			if c.reads.Add(1) <= c.nullReads {
 				_, _ = w.Write([]byte(`{"data":null}`))
 				return
@@ -135,6 +140,8 @@ func TestPrepareLaunchEvidenceMakesTheFreeRouteResolvable(t *testing.T) {
 // opencode.ai out, another provider's model, a policy that allows none of opencode.ai's routes, or
 // a state already known.
 func TestPrepareLaunchEvidenceStartsAServeOnlyWhenItCouldTell(t *testing.T) {
+	goOnly := routepolicy.Policy{Revision: 5, Restricted: true, Allowed: []string{routes.RouteOpencodeGo}}
+	open := routepolicy.Policy{Revision: 5, Allowed: []string{}}
 	noZen := routepolicy.Policy{Revision: 5, Restricted: true, Allowed: []string{routes.RouteAnthropicAPI}}
 	for name, tc := range map[string]struct {
 		pref   string
@@ -148,6 +155,10 @@ func TestPrepareLaunchEvidenceStartsAServeOnlyWhenItCouldTell(t *testing.T) {
 		"the account state is known":      {UsageFree, zenOnlyPolicy, session.Meta{Model: "opencode/x"}, true, 0},
 		"a billing choice of off":         {UsageOff, zenOnlyPolicy, session.Meta{Model: "opencode/x"}, false, 0},
 		"a billing choice of own keys":    {UsageOwn, zenOnlyPolicy, session.Meta{Model: "opencode/x"}, false, 0},
+		"a Go model under a Zen policy":   {UsageZen, zenOnlyPolicy, session.Meta{Model: "opencode-go/x"}, false, 0},
+		"a Go model, Go allowed":          {UsageZen, goOnly, session.Meta{Model: "opencode-go/x"}, false, 1},
+		"a Go model on the free choice":   {UsageFree, goOnly, session.Meta{Model: "opencode-go/x"}, false, 0},
+		"no restriction":                  {UsageFree, open, session.Meta{Model: "opencode/x"}, false, 0},
 		"another provider's model":        {UsageFree, zenOnlyPolicy, session.Meta{Model: "anthropic/x"}, false, 0},
 		"a policy without opencode.ai":    {UsageFree, noZen, session.Meta{Model: "opencode/x"}, false, 0},
 		"a policy without it, no model":   {UsageFree, noZen, session.Meta{}, false, 0},
@@ -205,6 +216,39 @@ func TestPrepareLaunchEvidenceSaysWhyItCouldNot(t *testing.T) {
 				t.Errorf("%d launch holds are left, want %d", n, before)
 			}
 		})
+	}
+}
+
+// An account view about to expire is read again, and after the folder settled: the judgement that
+// follows must find it current. A folder that is gone starts nothing.
+func TestPrepareLaunchEvidenceLeavesAFreshAccountReading(t *testing.T) {
+	freeMember(t)
+	c := &coldServe{dir: &fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 3}}
+	useColdServe(t, c)
+	oauthMu.Lock()
+	oauthCache, oauthAt = oauthState{known: true}, time.Now().Add(-oauthStatusTTL/2-time.Second)
+	oauthMu.Unlock()
+	// Shorter than the view's remaining life: it is dropped, never waited out.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	m := session.Meta{Driver: session.DriverManaged, Dir: realTemp(t)}
+	before := time.Now()
+	if err := (agentImpl{}).PrepareLaunchEvidence(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	oauthMu.Lock()
+	at := oauthAt
+	oauthMu.Unlock()
+	if !at.After(before) || c.reads.Load() != 1 {
+		t.Errorf("the account view is %v old after %d reads, want one new reading", time.Since(at), c.reads.Load())
+	}
+	if c.readBeforeSettled.Load() {
+		t.Error("the account was read before the folder settled, so its reading aged while waiting")
+	}
+	starts := c.starts.Load()
+	m.Dir = "/nowhere/at/all"
+	if err := (agentImpl{}).PrepareLaunchEvidence(ctx, m); err == nil || c.starts.Load() != starts {
+		t.Errorf("a folder that is gone: err=%v, %d more starts", err, c.starts.Load()-starts)
 	}
 }
 

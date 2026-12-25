@@ -28,12 +28,17 @@ type cold struct {
 	metas []session.Meta // what PrepareLaunchEvidence was asked for
 	err   error
 	hang  chan struct{}
+	// onPrepare runs while the runtime is being prepared (a policy arriving meanwhile).
+	onPrepare func()
 }
 
 func (a coldAgent) PrepareLaunchEvidence(_ context.Context, m session.Meta) error {
 	a.c.metas = append(a.c.metas, m)
 	if a.c.hang != nil {
 		<-a.c.hang
+	}
+	if a.c.onPrepare != nil {
+		a.c.onPrepare()
 	}
 	if a.c.err != nil {
 		return a.c.err
@@ -152,6 +157,12 @@ func TestOnlyAStartPreparesTheRuntime(t *testing.T) {
 		if ok := run.checkRoute(); ok == noProbe || (len(c.metas) == 0) != noProbe {
 			t.Errorf("a create with noProbe=%v: allowed=%v, prepared %d times", noProbe, ok, len(c.metas))
 		}
+		// The handoff of the same create, whose reading can have expired since checkRoute.
+		c = useColdOpencode(t, false)
+		m := session.Meta{Name: "cold5", Kind: session.KindOpencode, Driver: session.DriverManaged, Model: "opencode/free", LaunchRoute: &rec}
+		if ref := run.handoffRefusal(m); (ref != nil) != noProbe || (len(c.metas) == 0) != noProbe {
+			t.Errorf("the handoff with noProbe=%v: %+v, prepared %d times", noProbe, ref, len(c.metas))
+		}
 	}
 }
 
@@ -171,12 +182,45 @@ func TestNothingIsPreparedForALaunchThatStaysRefused(t *testing.T) {
 	wantPolicyRefusal(t, "a session with no record", start(nil), http.StatusConflict, routes.CodePolicyRequired)
 	wantPolicyRefusal(t, "a record that could not tell its route", start(&routes.Launch{}), http.StatusConflict, routes.CodePolicyRequired)
 	wantPolicyRefusal(t, "a record on a forbidden route", start(&routes.Launch{Route: routes.RouteOpenAIAPI}), http.StatusForbidden, routes.CodePolicyForbidden)
+	usePolicy(t, routepolicy.Policy{Revision: 4, Restricted: true, Allowed: []string{routes.RouteOpencodeZen, routes.RouteAnthropicAPI}})
+	for name, m := range map[string]session.Meta{
+		"a Terminal naming no model":         {LaunchRoute: &freeLaunch},
+		"no model on another route's record": {Driver: session.DriverManaged, LaunchRoute: &routes.Launch{Route: routes.RouteAnthropicAPI}},
+		"a model that cannot run on Zen":     {Driver: session.DriverManaged, Model: "opencode-go/x", LaunchRoute: &freeLaunch},
+	} {
+		m.Name, m.Kind = "cold6", session.KindOpencode
+		wantPolicyRefusal(t, name, startingLaunchPolicyRefusal(m), http.StatusConflict, routes.CodePolicyRequired)
+	}
 	usePolicy(t, routepolicy.Policy{Revision: 4, Restricted: true, Allowed: []string{routes.RouteOpenAIAPI}})
 	if ref := named("opencode/free"); ref == nil {
 		t.Error("a policy without Zen allowed a free model")
 	}
 	if len(c.metas) != 0 {
 		t.Errorf("prepared %d times: %+v", len(c.metas), c.metas)
+	}
+}
+
+// A policy that drops the route while the runtime is being prepared is the one each judgement is
+// made on.
+func TestAPolicyTightenedDuringThePreparationIsJudged(t *testing.T) {
+	rec := freeLaunch
+	m := session.Meta{Name: "cold7", Kind: session.KindOpencode, Driver: session.DriverManaged, Dir: t.TempDir(), LaunchRoute: &rec}
+	named := m
+	named.Model = "opencode/free"
+	for name, judge := range map[string]func() *agents.RouteRefusal{
+		"a named model": func() *agents.RouteRefusal { ref, _, _ := judgeNewLaunch(m.Kind, nil, named); return ref },
+		"the default":   func() *agents.RouteRefusal { ref, _, _ := deferredDefaultRefusal(m.Kind, m); return ref },
+		"a start":       func() *agents.RouteRefusal { return startingLaunchPolicyRefusal(m) },
+	} {
+		usePolicy(t, zenOnly)
+		c := useColdOpencode(t, false)
+		c.onPrepare = func() {
+			usePolicy(t, routepolicy.Policy{Revision: 9, Restricted: true, Allowed: []string{routes.RouteOpenAIAPI}})
+		}
+		wantPolicyRefusal(t, name, judge(), http.StatusForbidden, routes.CodePolicyForbidden)
+		if len(c.metas) != 1 {
+			t.Errorf("%s: prepared %d times, want once", name, len(c.metas))
+		}
 	}
 }
 

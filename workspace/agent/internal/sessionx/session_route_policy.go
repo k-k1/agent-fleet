@@ -234,8 +234,9 @@ func forbiddenModelRoute(a agents.Agent, model string, p routepolicy.Policy) str
 //
 // It never waits on the kind's runtime; a start does (startingLaunchPolicyRefusal).
 //
-// It is also the launch handoff's check (handoffRefusal): a session about to start is judged on
-// the record it carries, so a credential that changed after the create judged it is refused.
+// The launch handoff judges the same way (handoffRefusal): a session about to start is judged on
+// the record it carries, so a credential that changed after the create judged it is refused. A
+// create under a move's lock asks this directly, since it must not wait.
 func storedLaunchPolicyRefusal(m session.Meta) *agents.RouteRefusal {
 	if !modelKind(m.Kind) {
 		return nil
@@ -370,7 +371,7 @@ func startingLaunchPolicyRefusal(m session.Meta) *agents.RouteRefusal {
 	if ref == nil || ref.Code != routes.CodePolicyRequired || m.Route != nil || m.LaunchRoute == nil {
 		return ref
 	}
-	if p, restricted := restrictingPolicy(); !restricted || !p.Allows(m.LaunchRoute.Route) {
+	if !mayPrepareStored(m) {
 		return ref
 	}
 	credentials := m
@@ -383,6 +384,21 @@ func startingLaunchPolicyRefusal(m session.Meta) *agents.RouteRefusal {
 		return withCause(ref, err)
 	}
 	return storedLaunchPolicyRefusal(m)
+}
+
+// mayPrepareStored reports whether preparing m's kind could allow its start: its record is on an
+// allowed route, and its model may run on one (mayPrepareModel) or, with no model named, the record
+// is of the one kind a folder can have proved (defaultDeferrable, on the Zen route).
+func mayPrepareStored(m session.Meta) bool {
+	p, restricted := restrictingPolicy()
+	if !restricted || !p.Allows(m.LaunchRoute.Route) {
+		return false
+	}
+	if strings.TrimSpace(m.Model) != "" {
+		return mayPrepareModel(m.Kind, m.Model)
+	}
+	a, _ := RegisteredAgent(NormalizeKind(m.Kind))
+	return defaultDeferrable(a, m, p) && m.LaunchRoute.Route == routes.RouteOpencodeZen
 }
 
 // launchPrepareBudget bounds a launch's wait for prepareLaunch: a cold runtime's start (opencode's
