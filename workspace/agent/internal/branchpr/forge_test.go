@@ -1141,27 +1141,27 @@ func TestForgeGitLabReviewerStates(t *testing.T) {
 		requested, unread bool
 		decision          string
 	}{
-		"not blocking the merge":          {status: "mergeable", states: glReviewStates("approved", "requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
-		"hidden by a draft":               {status: "draft_status", states: glReviewStates("requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
-		"approval owed as well":           {status: "not_approved", states: glReviewStates("requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
-		"blocks after a new request":      {status: "requested_changes", states: glReviewStates("unreviewed"), requested: true, decision: "CHANGES_REQUESTED"},
-		"blocks with no reviewer left":    {status: "requested_changes", reviewers: `[]`, requested: true, decision: "CHANGES_REQUESTED"},
-		"no request":                      {status: "mergeable", states: glReviewStates("unreviewed", "reviewed")},
-		"approval owed":                   {status: "not_approved", states: glReviewStates("reviewed"), decision: "REVIEW_REQUIRED"},
-		"hidden, maybe still standing":    {status: "checking", states: glReviewStates("unreviewed"), unread: true},
-		"hidden, commented since":         {status: "draft_status", states: glReviewStates("approved", "reviewed"), unread: true},
-		"hidden, review in progress":      {status: "draft_status", states: glReviewStates("review_started"), unread: true},
-		"hidden, every reviewer approved": {status: "draft_status", states: glReviewStates("approved", "unapproved")},
-		"hidden, no reviewer":             {status: "draft_status", reviewers: `[]`, unread: true},
-		"hidden, list empty by now":       {status: "draft_status", reviewers: silent, states: `[]`, unread: true},
-		"an answer without the list":      {status: "mergeable", reviewers: silent, states: glReviewStates("requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
-		"no endpoint":                     {status: "mergeable"},
-		"no endpoint, hidden":             {status: "draft_status", unread: true},
-		"not allowed":                     {status: "mergeable", code: http.StatusForbidden},
-		"not allowed, blocking":           {status: "requested_changes", code: http.StatusForbidden, requested: true, decision: "CHANGES_REQUESTED"},
-		"failed read":                     {status: "mergeable", code: http.StatusBadGateway, unread: true, decision: "REVIEW_REQUIRED"},
-		"failed read, blocking":           {status: "requested_changes", code: http.StatusBadGateway, requested: true, decision: "CHANGES_REQUESTED"},
-		"unreadable answer":               {status: "mergeable", states: `{}`, unread: true, decision: "REVIEW_REQUIRED"},
+		"not blocking the merge":       {status: "mergeable", states: glReviewStates("approved", "requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
+		"hidden by a draft":            {status: "draft_status", states: glReviewStates("requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
+		"approval owed as well":        {status: "not_approved", states: glReviewStates("requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
+		"blocks after a new request":   {status: "requested_changes", states: glReviewStates("unreviewed"), requested: true, decision: "CHANGES_REQUESTED"},
+		"blocks with no reviewer left": {status: "requested_changes", reviewers: `[]`, requested: true, decision: "CHANGES_REQUESTED"},
+		"no request":                   {status: "mergeable", states: glReviewStates("unreviewed", "reviewed")},
+		"approval owed":                {status: "not_approved", states: glReviewStates("reviewed"), decision: "REVIEW_REQUIRED"},
+		"hidden, maybe still standing": {status: "checking", states: glReviewStates("unreviewed"), unread: true},
+		"hidden, commented since":      {status: "draft_status", states: glReviewStates("approved", "reviewed"), unread: true},
+		"hidden, review in progress":   {status: "draft_status", states: glReviewStates("review_started"), unread: true},
+		"hidden, nobody seen asking":   {status: "draft_status", states: glReviewStates("approved", "unapproved"), unread: true},
+		"hidden, no reviewer":          {status: "draft_status", reviewers: `[]`, unread: true},
+		"hidden, list empty by now":    {status: "draft_status", reviewers: silent, states: `[]`, unread: true},
+		"an answer without the list":   {status: "mergeable", reviewers: silent, states: glReviewStates("requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
+		"no endpoint":                  {status: "mergeable"},
+		"no endpoint, hidden":          {status: "draft_status", unread: true},
+		"not allowed":                  {status: "mergeable", code: http.StatusForbidden},
+		"not allowed, blocking":        {status: "requested_changes", code: http.StatusForbidden, requested: true, decision: "CHANGES_REQUESTED"},
+		"failed read":                  {status: "mergeable", code: http.StatusBadGateway, unread: true, decision: "REVIEW_REQUIRED"},
+		"failed read, blocking":        {status: "requested_changes", code: http.StatusBadGateway, requested: true, decision: "CHANGES_REQUESTED"},
+		"unreadable answer":            {status: "mergeable", states: `{}`, unread: true, decision: "REVIEW_REQUIRED"},
 	} {
 		reviewers := cmp.Or(tc.reviewers, asked)
 		stub := &forgeStub{routes: map[string]string{
@@ -1201,12 +1201,16 @@ func TestForgeGitLabReviewerStates(t *testing.T) {
 func TestForgeGitLabReviewerPages(t *testing.T) {
 	for name, tc := range map[string]struct {
 		pages, requestOn  int
+		second            int // non-zero: the second page answers this
 		requested, unread bool
+		decision          string
 	}{
-		"on the second page":   {pages: 2, requestOn: 2, requested: true},
-		"second page missing":  {pages: 1, unread: true},
-		"more than are read":   {pages: forgeStatusPages + 1, requestOn: forgeStatusPages + 1, unread: true},
-		"seen before the rest": {pages: forgeStatusPages + 1, requestOn: 1, requested: true},
+		"on the second page":   {pages: 2, requestOn: 2, requested: true, decision: "CHANGES_REQUESTED"},
+		"second page fails":    {pages: 2, second: http.StatusBadGateway, unread: true, decision: "REVIEW_REQUIRED"},
+		"second page gone":     {pages: 2, second: http.StatusNotFound, unread: true, decision: "REVIEW_REQUIRED"},
+		"second page refused":  {pages: 2, second: http.StatusForbidden, unread: true, decision: "REVIEW_REQUIRED"},
+		"more than are read":   {pages: forgeStatusPages + 1, requestOn: forgeStatusPages + 1, unread: true, decision: "REVIEW_REQUIRED"},
+		"seen before the rest": {pages: forgeStatusPages + 1, requestOn: 1, requested: true, decision: "CHANGES_REQUESTED"},
 	} {
 		stub := &forgeStub{routes: map[string]string{glMRPath(5): `{"id":905,"iid":5,"project_id":1,"source_project_id":1,
 			"state":"opened","sha":"abc1","detailed_merge_status":"mergeable"}`}, header: map[string]http.Header{},
@@ -1217,20 +1221,80 @@ func TestForgeGitLabReviewerPages(t *testing.T) {
 				state = "requested_changes"
 			}
 			stub.routes[glReviewers(5, page)] = glReviewStates(state)
-			if page < tc.pages || name == "second page missing" {
+			if page < tc.pages {
 				stub.header[glReviewers(5, page)] = http.Header{"X-Next-Page": {strconv.Itoa(page + 1)}}
 			}
 		}
-		if name == "second page missing" {
-			stub.codes[glReviewers(5, 2)] = http.StatusBadGateway
+		if tc.second != 0 {
+			stub.codes[glReviewers(5, 2)] = tc.second
 		}
 		k := glKey(5)
 		got, err := newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{k})
 		if err != nil || got[k] == nil {
 			t.Fatalf("%s: %v %v", name, got[k], err)
 		}
-		if p := got[k]; p.ChangesRequested != tc.requested || p.ReviewUnread != tc.unread {
-			t.Errorf("%s: requested %v unread %v, want %v %v", name, p.ChangesRequested, p.ReviewUnread, tc.requested, tc.unread)
+		if p := got[k]; p.ChangesRequested != tc.requested || p.ReviewUnread != tc.unread || p.ReviewDecision != tc.decision {
+			t.Errorf("%s: requested %v unread %v decision %q, want %v %v %q",
+				name, p.ChangesRequested, p.ReviewUnread, p.ReviewDecision, tc.requested, tc.unread, tc.decision)
+		}
+	}
+}
+
+// Under a status that hides the check, a request is withdrawn only when each reviewer seen asking
+// for it has approved since.
+func TestForgeGitLabRequestWithdrawnUnderAHidingStatus(t *testing.T) {
+	// reviewers is a reviewers answer from "user:state" pairs.
+	reviewers := func(pairs ...string) string {
+		rs := make([]string, len(pairs))
+		for i, p := range pairs {
+			user, state, _ := strings.Cut(p, ":")
+			rs[i] = `{"user":{"id":` + user + `},"state":"` + state + `"}`
+		}
+		return "[" + strings.Join(rs, ",") + "]"
+	}
+	type read struct {
+		status, reviewers string
+		requested, unread bool
+	}
+	asks := read{"mergeable", reviewers("1:requested_changes", "2:unreviewed"), true, false}
+	for name, reads := range map[string][]read{
+		"the one who asked approved": {asks, {"draft_status", reviewers("1:approved", "2:unreviewed"), false, false},
+			{"checking", reviewers("1:unapproved", "2:unreviewed"), false, false}},
+		"asked again after approving": {asks, {"draft_status", reviewers("1:approved"), false, false},
+			{"draft_status", reviewers("1:requested_changes"), true, false}},
+		"removed, another approved": {{"requested_changes", reviewers("1:requested_changes"), true, false},
+			{"checking", reviewers("2:approved"), false, true}},
+		"one of two approved": {{"mergeable", reviewers("1:requested_changes", "2:requested_changes"), true, false},
+			{"draft_status", reviewers("1:approved", "2:unreviewed"), false, true}},
+		"one seen earlier is gone": {{"mergeable", reviewers("1:requested_changes"), true, false},
+			{"requested_changes", reviewers("2:requested_changes"), true, false},
+			{"draft_status", reviewers("2:approved"), false, true}},
+		"asked to review again": {asks, {"requested_changes", reviewers("1:unreviewed"), true, false},
+			{"checking", reviewers("1:unreviewed"), false, true},
+			{"checking", reviewers("1:approved"), false, false}},
+		"an earlier one, gone while nothing blocked": {asks, {"mergeable", reviewers("2:unreviewed"), false, false},
+			{"mergeable", reviewers("2:requested_changes"), true, false},
+			{"draft_status", reviewers("2:approved"), false, false}},
+		"seen only by the status": {{"requested_changes", reviewers("1:unreviewed"), true, false},
+			{"draft_status", reviewers("1:approved"), false, true}},
+	} {
+		stub := &forgeStub{routes: map[string]string{}}
+		c := newForgeCache(t, "gitlab", stub)
+		k := glKey(5)
+		for i, rd := range reads {
+			stub.mu.Lock()
+			stub.routes[glMRPath(5)] = `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+				"detailed_merge_status":"` + rd.status + `"}`
+			stub.routes[glReviewers(5, 1)] = rd.reviewers
+			stub.mu.Unlock()
+			time.Sleep(time.Millisecond)
+			got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+			if err != nil || got[k] == nil {
+				t.Fatalf("%s, read %d: %v %v", name, i+1, got[k], err)
+			}
+			if p := got[k]; p.ChangesRequested != rd.requested || p.ReviewUnread != rd.unread {
+				t.Errorf("%s, read %d: requested %v unread %v, want %v %v", name, i+1, p.ChangesRequested, p.ReviewUnread, rd.requested, rd.unread)
+			}
 		}
 	}
 }
@@ -1501,10 +1565,10 @@ func TestForgeGiteaStatusesLeftUnread(t *testing.T) {
 func TestForgeReadOpenDropsOldRecords(t *testing.T) {
 	now := time.Now()
 	f := &forge{openReadAt: map[string]time.Time{}, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{},
-		mergeRefs: map[string]mergeRef{}, checks: map[string]checksRead{}}
+		mergeRefs: map[string]mergeRef{}, checks: map[string]checksRead{}, requesters: map[string]map[int64]bool{}}
 	for id, at := range map[string]time.Time{"old": now.Add(-forgeRecordTTL), "recent": now.Add(-forgeRecordTTL / 2)} {
 		f.openReadAt[id], f.unmergeable[id], f.statusesFirst[id] = at, unmergeableSeen{}, true
-		f.mergeRefs[id], f.checks[id] = mergeRef{}, checksRead{}
+		f.mergeRefs[id], f.checks[id], f.requesters[id] = mergeRef{}, checksRead{}, map[int64]bool{}
 	}
 	f.readOpen("new", now)
 	for _, c := range []struct {
@@ -1516,9 +1580,10 @@ func TestForgeReadOpenDropsOldRecords(t *testing.T) {
 		_, statusesFirst := f.statusesFirst[c.id]
 		_, mergeRefs := f.mergeRefs[c.id]
 		_, checks := f.checks[c.id]
-		if read != c.kept || unmergeable != c.kept || statusesFirst != c.kept || mergeRefs != c.kept || checks != c.kept {
-			t.Errorf("%s: read %v unmergeable %v statusesFirst %v mergeRefs %v checks %v, want all %v",
-				c.id, read, unmergeable, statusesFirst, mergeRefs, checks, c.kept)
+		_, requesters := f.requesters[c.id]
+		if read != c.kept || unmergeable != c.kept || statusesFirst != c.kept || mergeRefs != c.kept || checks != c.kept || requesters != c.kept {
+			t.Errorf("%s: read %v unmergeable %v statusesFirst %v mergeRefs %v checks %v requesters %v, want all %v",
+				c.id, read, unmergeable, statusesFirst, mergeRefs, checks, requesters, c.kept)
 		}
 	}
 }

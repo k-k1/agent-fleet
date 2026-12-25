@@ -86,7 +86,8 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 	}
 	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{}, mains: map[string]mainEntry{},
 		mergeRefs: map[string]mergeRef{}, checks: map[string]checksRead{}, openReadAt: map[string]time.Time{},
-		keepFront: func() bool { return c.keepFront() }}
+		requesters: map[string]map[int64]bool{},
+		keepFront:  func() bool { return c.keepFront() }}
 	c.fetch = f.fetch
 	return c
 }
@@ -110,6 +111,9 @@ type forge struct {
 	mergeRefs map[string]mergeRef
 	// checks is what is remembered of each PR's checks, "repo#N". See checksUnread.
 	checks map[string]checksRead
+	// requesters is who was seen asking for changes on each GitLab MR, "repo#N", since GitLab last
+	// said none blocks it. See requestsGone.
+	requesters map[string]map[int64]bool
 	// openReadAt is when each PR, "repo#N", was last read as open. See readOpen.
 	openReadAt map[string]time.Time
 }
@@ -128,6 +132,7 @@ func (f *forge) readOpen(pr string, now time.Time) {
 			delete(f.statusesFirst, id)
 			delete(f.mergeRefs, id)
 			delete(f.checks, id)
+			delete(f.requesters, id)
 		}
 	}
 }
@@ -637,13 +642,21 @@ func (r *forgeRun) gitlabReview(repo string, m *glMR, pr *PR) {
 	if status == "not_approved" {
 		pr.ReviewDecision = "REVIEW_REQUIRED"
 	}
-	var states []string
+	var reviewers []glReviewer
 	var err error
 	if m.Reviewers == nil || len(m.Reviewers) > 0 {
-		states, err = r.gitlabReviewerStates(repo, m.IID)
+		reviewers, err = r.gitlabReviewers(repo, m.IID)
+	}
+	id := repo + "#" + strconv.Itoa(m.IID)
+	var asking []int64
+	for _, v := range reviewers {
+		if v.State == "requested_changes" {
+			asking = append(asking, v.User.ID)
+		}
 	}
 	switch {
-	case status == "requested_changes" || slices.Contains(states, "requested_changes"):
+	case status == "requested_changes" || len(asking) > 0:
+		r.f.noteRequesters(id, asking)
 		pr.ChangesRequested, pr.ReviewDecision = true, "CHANGES_REQUESTED"
 	case errors.Is(err, errNotVisible) || errors.Is(err, errForgeForbidden):
 		// This server or token gives no reviewers list: the merge status is all there is.
@@ -652,41 +665,80 @@ func (r *forgeRun) gitlabReview(repo string, m *glMR, pr *PR) {
 		pr.ReviewUnread, pr.ReviewDecision = true, "REVIEW_REQUIRED" // never ready on partial evidence
 	case !gitlabTellsReview(status):
 		// No state names a request, and the status does not say whether one still blocks.
-		pr.ReviewUnread = !gitlabRequestsGone(states)
+		pr.ReviewUnread = !r.f.requestsGone(id, reviewers)
+	default:
+		r.f.forgetRequesters(id) // GitLab says none blocks, and nobody asks
 	}
 }
 
-// gitlabRequestsGone reports whether the reviewers' states prove that no request of theirs is left:
-// GitLab drops a reviewer's request when they approve, and only an approval leads to these two. Any
-// other state can follow a request that still blocks the merge.
-func gitlabRequestsGone(states []string) bool {
-	return len(states) > 0 && !slices.ContainsFunc(states, func(s string) bool { return s != "approved" && s != "unapproved" })
+func (f *forge) forgetRequesters(pr string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.requesters, pr)
 }
 
-// gitlabReviewerStates is the review state of each reviewer of the MR. With an error, the states of
-// the pages read before it.
-func (r *forgeRun) gitlabReviewerStates(repo string, iid int) ([]string, error) {
+// noteRequesters adds who is asking for changes on pr, "repo#N".
+func (f *forge) noteRequesters(pr string, asking []int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, user := range asking {
+		if f.requesters[pr] == nil {
+			f.requesters[pr] = map[int64]bool{}
+		}
+		f.requesters[pr][user] = true
+	}
+}
+
+// requestsGone reports whether reviewers prove that the requests on pr, "repo#N", are gone: each one
+// seen asking has approved since, which drops their request (only an approval leads to
+// "unapproved"). Nobody seen asking, or one no longer listed, proves nothing: a request outlives
+// its author's place among the reviewers, and their asking to be reviewed again.
+func (f *forge) requestsGone(pr string, reviewers []glReviewer) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	approved := map[int64]bool{}
+	for _, v := range reviewers {
+		approved[v.User.ID] = v.State == "approved" || v.State == "unapproved"
+	}
+	for user := range f.requesters[pr] {
+		if !approved[user] {
+			return false
+		}
+	}
+	return len(f.requesters[pr]) > 0
+}
+
+type glReviewer struct {
+	User struct {
+		ID int64 `json:"id"`
+	} `json:"user"`
+	State string `json:"state"`
+}
+
+// gitlabReviewers is the MR's reviewers with their review states. With an error, those of the pages
+// read before it.
+func (r *forgeRun) gitlabReviewers(repo string, iid int) ([]glReviewer, error) {
 	path := gitlabProject(repo) + "/merge_requests/" + strconv.Itoa(iid) + "/reviewers?per_page=100&page="
-	var states []string
+	var all []glReviewer
 	for page := 1; page <= forgeStatusPages; page++ {
 		body, h, err := r.get(path + strconv.Itoa(page))
 		if err != nil {
-			return states, err
+			if page > 1 {
+				// The list is there: a later 404 or 403 is a failed read, not a server without it.
+				err = fmt.Errorf("gitlab reviewers page %d: %v", page, err)
+			}
+			return all, err
 		}
-		var reviewers []struct {
-			State string `json:"state"`
-		}
+		var reviewers []glReviewer
 		if err := json.Unmarshal(body, &reviewers); err != nil {
-			return states, fmt.Errorf("gitlab answer: %w", err)
+			return all, fmt.Errorf("gitlab answer: %w", err)
 		}
-		for _, v := range reviewers {
-			states = append(states, v.State)
-		}
+		all = append(all, reviewers...)
 		if h.Get("X-Next-Page") == "" {
-			return states, nil
+			return all, nil
 		}
 	}
-	return states, errors.New("more reviewers than are read")
+	return all, errors.New("more reviewers than are read")
 }
 
 // gitlabTellsReview reports whether status says if a change request blocks the merge.
