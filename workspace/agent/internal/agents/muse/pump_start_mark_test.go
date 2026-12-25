@@ -53,7 +53,9 @@ func TestQueuedTurnWithoutStartedNoticeHasItsOwnEnd(t *testing.T) {
 		}
 		return v
 	}
-	if !at(first).Before(at(start)) || !at(start).Before(at(second)) {
+	// The start may equal the first end: a pump left over from Send can send the second input
+	// before that end is recorded, and its late start is then raised to the end.
+	if at(start).Before(at(first)) || !at(start).Before(at(second)) {
 		t.Fatalf("first end %s, second start %s, second end %s: want them in this order", first, start, second)
 	}
 	if at(start).After(during) {

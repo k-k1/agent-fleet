@@ -421,6 +421,9 @@ func blockPumpAck(t *testing.T, observed, acknowledge, loseHostFirst bool) (*thr
 	if err := json.Unmarshal(msg.Params, &first); err != nil {
 		t.Fatal(err)
 	}
+	// The turn/start on the wire does not mean t-1's end is recorded: a pump left over from
+	// Send can send it while finishTurn is still writing. The event follows that write.
+	waitEvent(t, h, agents.TurnCompleted)
 	if observed {
 		started(t, h, host, first)
 	}
