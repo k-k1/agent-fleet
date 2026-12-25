@@ -6,7 +6,10 @@ package sessionx
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
@@ -171,42 +174,64 @@ func TestArchiveLeavesARowOfAStaleEpisodeEditedSince(t *testing.T) {
 	}
 }
 
-// Retire does not report an edited row as a resume it cancelled, nor as one it could not end, whether
-// or not the Agent knew the booking's id.
+// Retire does not report an edited row as a resume it cancelled, nor as one it could not end: whether
+// or not the Agent knew the booking's id, and also when one write of the ledger fails.
 func TestRetireReportsAnEditedRowAsNeither(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		op        bool // only the op is known, and the edit lands between the lookup and the delete
-		edited    bool
-		cancelled bool
-	}{
-		{"known id, edited", false, true, false},
-		{"known id", false, false, true},
-		{"unknown id, edited", true, true, false},
-		{"unknown id", true, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newEarlyFixture(t)
-			if tc.op {
-				st := stateOf(t, f.m.Name)
-				st.ScheduleID, st.BookingOp = "", newBookingOp()
-				if err := RateLimitStates.Write(f.m.Name, st); err != nil {
-					t.Fatal(err)
-				}
-				lookUpLimitBooking = func(string, time.Duration) (string, error) { return "sch_old", nil }
+	for _, op := range []bool{false, true} { // only the op is known: the edit lands between the lookup and the delete
+		for _, fault := range []string{"", "the record", "the save after the answer"} {
+			for _, edited := range []bool{true, false} {
+				t.Run(fmt.Sprintf("op=%v, fails=%q, edited=%v", op, fault, edited), func(t *testing.T) {
+					f := newEarlyFixture(t)
+					if op {
+						st := stateOf(t, f.m.Name)
+						st.ScheduleID, st.BookingOp = "", newBookingOp()
+						if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+							t.Fatal(err)
+						}
+						lookUpLimitBooking = func(string, time.Duration) (string, error) { return "sch_old", nil }
+					}
+					var rows, deleted []string
+					if edited {
+						rows = []string{"sch_old"}
+					} else {
+						deleted = []string{"sch_old"}
+					}
+					editedRows(t, rows...)
+					switch fault {
+					case "the record":
+						brokenLedger(t)
+					case "the save after the answer":
+						answer := dropSessionResume
+						dropSessionResume = func(name, id string) (bool, error) {
+							readOnlyLedger(t)
+							return answer(name, id)
+						}
+					}
+					cancelled, left := cancelBookedResume(f.m.Name)
+					_, has := RateLimitStates.Read(f.m.Name)
+					// Unedited, a failed write is reported as an end that is not certain, as before.
+					wantCancelled, wantLeft := !edited && fault == "", !edited && fault != ""
+					if cancelled != wantCancelled || (len(left) != 0) != wantLeft || has != wantLeft || !slices.Equal(f.deleted, deleted) {
+						t.Errorf("cancelled %v, left %v, episode kept %v, deleted %v; want cancelled %v, left %v",
+							cancelled, left, has, f.deleted, wantCancelled, wantLeft)
+					}
+				})
 			}
-			var rows, deleted []string
-			if tc.edited {
-				rows = []string{"sch_old"}
-			} else {
-				deleted = []string{"sch_old"}
-			}
-			editedRows(t, rows...)
-			cancelled, left := cancelBookedResume(f.m.Name)
-			if _, has := RateLimitStates.Read(f.m.Name); cancelled != tc.cancelled || len(left) != 0 || has || !slices.Equal(f.deleted, deleted) {
-				t.Errorf("cancelled %v, left %v, episode kept %v, deleted %v", cancelled, left, has, f.deleted)
-			}
-		})
+		}
+	}
+}
+
+// readOnlyLedger makes every write of the cancellation ledger fail until the test ends, while what is
+// on it can still be read.
+func readOnlyLedger(t *testing.T) {
+	t.Helper()
+	dir := filepath.Dir(rateLimitCleanups.Path(rateLimitCleanupKey))
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := rateLimitCleanups.Write("probe", nil); err == nil {
+		t.Skip("the directory's mode does not stop this user from writing")
 	}
 }
 

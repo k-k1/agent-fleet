@@ -92,19 +92,23 @@ var rateLimitCleanupMu sync.Mutex
 // into another schedule (endSessionBooking). The sweep, which gives up a booking of a session that
 // stays, uses cancelUnlessPaused.
 func cancelRateLimitSchedule(name, id string) error {
-	return cancelBooking(name, id, false)
+	_, err := cancelBooking(name, id, false)
+	return err
 }
 
 // cancelUnlessPaused is cancelRateLimitSchedule that leaves a row a person holds paused. nil then
 // means the caller lets go of the id all the same: the row is theirs, also when they resume it
 // before the caller could write that down (leftPaused).
 func cancelUnlessPaused(name, id string) error {
-	return cancelBooking(name, id, true)
+	_, err := cancelBooking(name, id, true)
+	return err
 }
 
-func cancelBooking(name, id string, keepPaused bool) error {
+// cancelBooking is the two above. end is how the cancellation ended, also when err says that it could
+// not be recorded.
+func cancelBooking(name, id string, keepPaused bool) (end cancelEnd, err error) {
 	if id == "" {
-		return nil
+		return cancelTried, nil
 	}
 	record := recordRateLimitCancel
 	if keepPaused {
@@ -112,23 +116,25 @@ func cancelBooking(name, id string, keepPaused bool) error {
 	}
 	if err := record(name, id); err != nil {
 		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
-		var paused bool
+		var paused, edited bool
 		var derr error
 		if keepPaused {
 			paused, derr = dropLeavingPaused(id, true)
 		} else {
-			derr = dropBooking(name, id)
+			edited, derr = dropBooking(name, id)
 		}
 		if paused {
-			return nil
+			return cancelPaused, nil
 		}
 		if derr != nil {
 			log.Printf("rate-limit: could not cancel the schedule %s of %s either: %v", id, name, derr)
 		}
-		return err
+		if edited {
+			return cancelEdited, err
+		}
+		return cancelTried, err
 	}
-	finishRateLimitCancel(id)
-	return nil
+	return finishRateLimitCancel(id), nil
 }
 
 // replacedCancelKeep is how long a replaced booking stays refused after its delete is confirmed, as

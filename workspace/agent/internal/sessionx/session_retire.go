@@ -598,15 +598,20 @@ func cancelBookedResume(name string) (cancelled bool, unended []string) {
 		if id == "" {
 			continue
 		}
+		// An edited row is neither cancelled nor left to end: it is no resume of this session any more,
+		// whether or not the ledger could be told so.
 		if err := recordRateLimitCancelKeep(name, id, retireCancelKeep); err != nil {
-			unended = append(unended, fmt.Sprintf("usage-limit resume %s: cancellation could not be recorded: %v", id, err))
-			_ = cancelRateLimitSchedule(name, id)
+			if end, _ := cancelBooking(name, id, false); end != cancelEdited {
+				unended = append(unended, fmt.Sprintf("usage-limit resume %s: cancellation could not be recorded: %v", id, err))
+			}
 			continue
 		}
-		end := finishRateLimitCancel(id)
+		if finishRateLimitCancel(id) == cancelEdited {
+			continue
+		}
 		if _, pending := pendingRateLimitCleanups()[id]; pending {
 			unended = append(unended, "usage-limit resume "+id+": the Control Plane did not confirm the cancel; it is retried")
-		} else if end != cancelEdited {
+		} else {
 			cancelled = true
 		}
 	}

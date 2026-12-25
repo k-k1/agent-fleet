@@ -229,18 +229,16 @@ func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateL
 }
 
 // dropBooking ends a booking of session name, given by its id or its op, when the ledger could not take
-// its cancellation.
-func dropBooking(name, key string) error {
+// its cancellation. edited is endSessionBooking's.
+func dropBooking(name, key string) (edited bool, err error) {
 	op, isOp := strings.CutPrefix(key, bookingOpPrefix)
 	if !isOp {
-		_, err := endSessionBooking(name, key)
-		return err
+		return endSessionBooking(name, key)
 	}
 	id, err := lookUpLimitBooking(op, rateLimitOutcomeBudget)
 	if err != nil || id == "" {
-		return err
+		return false, err
 	}
 	refuseInMemory(id, archiveCancelKeep) // a delivery may be under way
-	_, err = endSessionBooking(name, id)
-	return err
+	return endSessionBooking(name, id)
 }
