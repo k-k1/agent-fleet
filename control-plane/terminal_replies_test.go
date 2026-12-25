@@ -30,6 +30,8 @@ func TestIsTerminalPresence(t *testing.T) {
 		{"DA reply", websocket.TextMessage, inputFrame(t, "input", "\x1b[?1;2c"), false},
 		{"reply plus key", websocket.TextMessage, inputFrame(t, "input", "\x1b[Ix"), true},
 		{"arrow", websocket.TextMessage, inputFrame(t, "input", "\x1b[A"), true},
+		{"paste that looks like a reply", websocket.TextMessage, inputFrame(t, "paste", "\x1b[I"), true},
+		{"ack", websocket.TextMessage, inputFrame(t, "ack", ""), false},
 		{"ping", websocket.TextMessage, inputFrame(t, "ping", ""), false},
 		{"resize", websocket.TextMessage, inputFrame(t, "resize", ""), false},
 		{"input without data", websocket.TextMessage, []byte(`{"type":"input"}`), true},

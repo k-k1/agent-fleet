@@ -196,9 +196,28 @@ one with an `id` but no valid `source` or `at` is skipped. `GET /api/admin/egres
 |---|---|---|
 | **REST** | `/api/*` → the agent's same path | Only mutating calls count as activity; GET polling never keeps a workspace warm. Mutating calls are audited on a 2xx (§5.5). The relay itself does not check the state: a workspace that is not running answers `502` ("workspace agent unreachable"). A write while the workspace is stopping is `409 workspace_stopping`. A delete of a session or repository that a schedule still uses is `409 schedule_in_use` |
 | **SSE** | the chat stream and the held routes → the agent | Flushed per chunk |
-| **WS** | `/ws/terminal` → the agent's `/ws/pty` | Checks the state first (**it never auto-starts**): `409 workspace_starting` or `409 workspace_stopped`. Then it relays both ways: binary is PTY output, text is input and resize. A close frame from either side is passed through. Only keystroke frames count as presence for idle-stop; pings, resizes and an open socket do not |
+| **WS** | `/ws/terminal` → the agent's `/ws/pty` | Checks the state first (**it never auto-starts**): `409 workspace_starting` or `409 workspace_stopped`. Then it relays both ways: binary is PTY output, text is input, paste and resize (frames below). A close frame from either side is passed through. Only keystroke and paste frames count as presence for idle-stop; pings, resizes and an open socket do not |
 | **browser** | the page and attachment API and their sockets → the agent's | After the membership and running checks it adds only the bearer. **It does not interpret the bodies or the text frames**, and binary JPEG frames are relayed latest-only. Only a *visible* viewer keeps the workspace warm |
 | **preview** | `/preview/{port}/…` or `{slug}-{port}.<AF_PREVIEW_DOMAIN>` → the agent's `/proxy/{port}/…` → `127.0.0.1:{port}` in the container | One reverse proxy for both URL shapes, so WebSocket and streaming responses pass through. It sets `X-Forwarded-{Host,Proto}`, and `X-Forwarded-Prefix` on the path route, where the app must honour the prefix. The agent strips `Authorization`, and the CP's own login cookies never reach the app. On the path route a new tab cannot carry a header, so the tenant comes from `?tenant=`, then from a per-port cookie. The host route has a handshake and cookie of its own (`/preview-auth`), outside the Console's session gate. Vite's HMR through it is not yet confirmed (#968; [ADR 0062](../decisions/0062-preview-subdomain.md)) |
+
+**The control-mode terminal attach.** The Console adds `tty=control` to `/ws/terminal`. The agent then
+attaches through tmux's control mode (`workspace/agent/internal/tmuxx/control.go`) instead of running
+`tmux attach` in a PTY: an ordinary attach repaints the screen, and lines that scroll by between two
+repaints never reach the browser, so the browser cannot keep a scrollback of its own. An agent that
+does not know the parameter ignores it and sends no `control` frame, and the Console keeps the
+ordinary attach.
+
+| Direction | Text frame | Meaning |
+|---|---|---|
+| agent → Console | `{"type":"control"}` | First frame. tmux answers the program's terminal queries, so xterm.js must not |
+| agent → Console | `{"type":"size","cols","rows","wantCols","wantRows"}` | The pane's real size, and the size this client last asked for. They differ while another client decides the size |
+| Console → agent | `{"type":"resize","cols","rows"}` | The size that fits. The first one starts the output; without one the agent starts after 2 seconds |
+| Console → agent | `{"type":"paste","data"}` | Pasted text. tmux adds the bracketed-paste markers when the program asked for them |
+| Console → agent | `{"type":"ack","n"}` | Bytes the Console has parsed. At 1 MiB unacknowledged the agent holds the output back for up to 3 seconds, then drops it until the Console catches up, so a sleeping browser never stalls the program |
+| Console → agent | `{"type":"colors","fg","bg"}` | The theme colours, for the program's OSC 10 / 11 queries |
+
+Every first screen starts with CAN and RIS (`\x18\x1bc`), then the history, the screen, the cursor and
+the modes. The agent sends a new one whenever output was dropped for a client that fell behind.
 
 ## 5.4 Cross-cutting rules
 

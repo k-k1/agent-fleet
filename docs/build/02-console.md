@@ -199,7 +199,7 @@ Two conventions recur in them:
   `term.ts` is hard-won domain knowledge, to be changed with care: zombie-socket
   detection by a heartbeat on the data channel (text frames are out-of-band control,
   binary frames are PTY output), WebGL rendering with context-loss recovery, the Keyboard
-  Lock while focused, copy-on-select clipboard integration, and soft-keyboard fitting.
+  Lock while focused, clipboard integration (selecting never copies; Enter does), and soft-keyboard fitting.
   All panes are flat, absolutely positioned children of one host
   (`features/panes/PaneHost.tsx`). A terminal's container must hold exactly one `.xterm`
   (`terminal/paneContainer.dom.test.tsx`); an off-screen terminal gives its WebGL context

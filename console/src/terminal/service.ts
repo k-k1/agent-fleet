@@ -26,6 +26,7 @@ export {
   focusTerm,
   sendInput,
   setTermBackground,
+  setPasteGuard,
   onSession,
   sessionOf,
   hideTerm,

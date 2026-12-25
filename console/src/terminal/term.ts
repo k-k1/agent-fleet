@@ -15,11 +15,11 @@ import "@xterm/xterm/css/xterm.css";
 import { wsURL, rel } from "../core/api/client.ts";
 import { isAuthExpired } from "../core/auth/authExpired.ts";
 import { getSettings, subscribe as subscribeSettings, termFontStack } from "../lib/settings.ts";
-import { askConfirm } from "../ui/confirmBridge.ts";
 import { t as tr } from "../lib/i18n/index.ts";
 import { zoom } from "../app/viewport.ts";
 import { toast } from "../ui/toast.ts";
 import { clipAction } from "./clipKeys.ts";
+import { confirmPaste, normalizePaste, pasteNeedsConfirmation } from "./pasteConfirmation.ts";
 import { fontFamilies, rebuildAtlasesFor, resetGlyphModel } from "./atlas.ts";
 import { installReplyGate, newReplyGate, startReplay, startSocket, writeOutput, type ReplyGate } from "./staleReplies.ts";
 import { wireTerminalLinkMenu } from "./linkMenu.ts";
@@ -51,6 +51,10 @@ interface Inst {
   cleanups?: (() => void)[]; // document-level listeners owned by this pane's terminal
   webgl?: WebglAddon | null; // live WebGL renderer addon (dropped while hidden — see hideTerm)
   canvas?: CanvasAddon | null; // 2D fallback renderer, when WebGL is unavailable/lost/over budget (see loadCanvas)
+  control?: boolean; // the CURRENT socket is a control-mode attach (see onControl)
+  want?: { cols: number; rows: number }; // control mode: the size this pane last asked for
+  unacked?: number; // control mode: bytes parsed but not yet reported to the Agent
+  guardPaste?: boolean; // shell / SSM pane: confirm every risky paste (see setPasteGuard)
   replies?: ReplyGate; // mutes query answers in replayed / replaced-socket output (staleReplies.ts)
 }
 const insts = new Map<string, Inst>();
@@ -76,138 +80,67 @@ function setSession(it: Inst, name: string | null) {
   for (const fn of it.sessionListeners) fn(name);
 }
 
+// Lines of scrollback. Keep it equal to history-limit in workspace/tmux.conf, which bounds what a
+// reattach can bring back.
+const TERM_SCROLLBACK = 5000;
+
 // Clipboard helpers. Browsers route Ctrl+C/Ctrl+V inside a focused terminal to the
 // PTY (SIGINT / literal ^V), NOT the system clipboard, so every clipboard gesture is wired
-// explicitly to the async Clipboard API: copy-on-select, Ctrl+Shift+C / Ctrl+Insert,
+// explicitly to the async Clipboard API: Enter / Ctrl+Shift+C / Ctrl+Insert to copy,
 // right/middle-click paste, Shift+Insert / Ctrl+Shift+V, and (setting termCtrlCV, see
-// clipKeys.ts) Ctrl+C with a selection / Ctrl+V. Plain Ctrl+C with nothing selected still
-// interrupts the foreground program.
+// clipKeys.ts) Ctrl+C with a selection / Ctrl+V. Selecting alone never copies. Plain Ctrl+C with
+// nothing selected still interrupts the foreground program.
 // A refused or unavailable clipboard (insecure context, denied permission, Safari outside a
 // gesture) toasts instead of failing silently; nothing here throws into the key handler.
 function clipFail(key: "term.copy_failed" | "term.paste_failed") {
   toast(tr(key), { kind: "error", key: "term-clipboard" });
 }
-// OSC 52 payload limits: anything longer is truncated, and control characters (other than
-// tab / newline) are removed so a write cannot smuggle escape sequences or a pending
-// command into what the member later pastes.
-export const OSC52_MAX_CHARS = 100_000;
-const OSC52_DENY_COOLDOWN_MS = 30_000;
-const OSC52_GESTURE_MS = 800;
-const OSC52_ALLOW_WINDOW_MS = 60_000;
-export function sanitizeOsc52(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "").slice(0, OSC52_MAX_CHARS);
+// copySelection copies and drops the selection. False when the selection holds no text: then there
+// is nothing to copy, and the key belongs to the program.
+function copySelection(term: Terminal): boolean {
+  const sel = term.getSelection();
+  term.clearSelection();
+  if (!sel) return false;
+  if (!navigator.clipboard?.writeText) clipFail("term.copy_failed");
+  else
+    navigator.clipboard.writeText(sel).then(
+      () => toast(tr("term.copied"), { kind: "success", key: "term-clipboard", duration: 1500 }),
+      () => clipFail("term.copy_failed"),
+    );
+  return true;
 }
-// Selection identity, per terminal, by change events rather than text: selEpoch counts
-// onSelectionChange (the user's drag / double-click / select), copiedEpoch is the epoch whose
-// copy last succeeded. Copy-on-select leaves the highlight in place, and a program may redraw
-// the selected cells (a progress line rewritten with \r) without any user action, so text
-// comparison would call that a new selection and swallow an interrupt. Rule: Ctrl+C copies
-// only a selection the user created since the last successful copy; anything doubtful is ^C.
-const selEpoch = new WeakMap<Terminal, number>();
-const copiedEpoch = new WeakMap<Terminal, number>();
-// Attempt counter per terminal: a slow earlier write that resolves after a newer attempt began
-// must not re-record its text.
-const copyGen = new WeakMap<Terminal, number>();
-interface CopyPending {
-  expect: boolean; // still inside the dispatch that started the copy
-  candidate: number | undefined; // selEpoch of the selection being copied
-  start: number | undefined; // selEpoch when the copy started
-  succeeded: boolean; // the write resolved, the record timer has not run yet
-  done: boolean; // settled: recorded, rejected as stale, or voided by a newer selection
+
+// pasteText is the only way text is pasted into a pane, whatever the gesture. The pane may show
+// another session by the time the clipboard or the member has answered; `session` is the one the
+// gesture was made in, and the text goes nowhere else.
+async function pasteText(it: Inst, text: string, session = it.session) {
+  if (!text || !it.term || it.session !== session) return;
+  if (pasteNeedsConfirmation(text, it.guardPaste !== false, it.term.modes.bracketedPasteMode)) {
+    if (!(await confirmPaste(text)) || !it.term || it.session !== session) return;
+  }
+  const data = normalizePaste(text);
+  // tmux knows whether the program asked for bracketed paste; xterm.js may not after a reattach.
+  if (it.control) sendFrame(it, { type: "paste", data });
+  else it.term.paste(data);
 }
-const copyPending = new WeakMap<Terminal, CopyPending>();
-function copySelection(term: Terminal, opts: { notify?: boolean; clear?: boolean; fromMouseup?: boolean } = {}) {
-  const sel = term && term.getSelection();
-  if (!sel) return;
-  // A new attempt voids any earlier success: it no longer says what the clipboard holds.
-  const gen = (copyGen.get(term) ?? 0) + 1;
-  copyGen.set(term, gen);
-  copiedEpoch.delete(term);
-  // xterm confirms a mouse selection (fires onSelectionChange) from a document mouseup listener,
-  // after our term.element mouseup copy starts. For a mouseup copy the first selection event after the copy starts
-  // and before the timer below runs is taken as that confirmation and fixes the candidate epoch;
-  // if none arrives the candidate is the epoch at copy start. Positions and text are never
-  // compared: output scrolling the selection or redrawing its cells fires no event, while a
-  // later selection event, even over the same cells, changes selEpoch and so voids the record.
-  // Between the write succeeding and the record being written (timers can be throttled) the
-  // key handler treats the selection as copied, so an interrupt is never lost to that gap.
-  // Only a mouseup copy has a confirmation still to come. A keyboard copy acts on a selection
-  // xterm already confirmed, so its candidate is fixed now; a later selection event (Cmd+A, a
-  // new drag) is then a different selection and voids the record instead of being absorbed.
-  const start = selEpoch.get(term);
-  const pend: CopyPending = {
-    expect: !!opts.fromMouseup,
-    candidate: opts.fromMouseup ? undefined : start,
-    start,
-    succeeded: false,
-    done: false,
-  };
-  copyPending.set(term, pend);
-  setTimeout(() => {
-    pend.expect = false;
-    pend.candidate ??= pend.start;
-  }, 0);
-  if (opts.clear) term.clearSelection();
-  if (!navigator.clipboard?.writeText) return clipFail("term.copy_failed");
-  // Recorded only once the write succeeded: a refused auto-copy must leave the selection
-  // copyable, so the user's explicit Ctrl+C retry copies instead of interrupting.
-  navigator.clipboard.writeText(sel).then(
-    () => {
-      if (copyGen.get(term) === gen) pend.succeeded = true;
-      // Run after the window-closing timer above (timers fire in order).
-      setTimeout(() => {
-        if (copyGen.get(term) === gen && pend.candidate !== undefined && selEpoch.get(term) === pend.candidate)
-          copiedEpoch.set(term, pend.candidate);
-        pend.done = true;
-      }, 0);
-      if (opts.notify) toast(tr("term.copied"), { kind: "success", key: "term-clipboard", duration: 1500 });
-    },
-    () => clipFail("term.copy_failed"),
-  );
-}
-// Warn before pasting risky content into the terminal. At a raw shell prompt a paste
-// that contains newlines runs line-by-line (each Enter executes), and a very large paste
-// can flood the pane — both are easy to trigger by an accidental right/middle-click. When
-// the clipboard has a newline or exceeds PASTE_WARN_CHARS we confirm first; otherwise it
-// pastes straight through. Covers every paste gesture (they all funnel through here).
-const PASTE_WARN_CHARS = 1000;
-function pasteClipboard(term: Terminal) {
-  if (!term) return;
+function pasteClipboard(it: Inst) {
   if (!navigator.clipboard?.readText) return clipFail("term.paste_failed");
+  const session = it.session;
   navigator.clipboard
     .readText()
-    .then((t) => {
-      if (!t) return;
-      // term.paste() routes through onData (incl. bracketed-paste wrapping) → PTY.
-      // In bracketed-paste mode (claude/codex, vim, readline shells, …) the paste is
-      // delivered wrapped and is NOT auto-executed, so the newline/size risks don't
-      // apply — paste straight through and skip the nag. The warning is only for a raw
-      // prompt (bracketed paste off) where each pasted newline runs immediately.
-      if (term.modes.bracketedPasteMode) {
-        term.paste(t);
-        return;
-      }
-      const newline = /[\r\n]/.test(t);
-      if (!newline && t.length <= PASTE_WARN_CHARS) {
-        term.paste(t);
-        return;
-      }
-      const lines = t.split(/\r\n|[\r\n]/).length;
-      askConfirm({
-        title: tr("onb.paste_confirm_title"),
-        body:
-          tr("onb.paste_chars", { count: t.length }) +
-          (newline ? tr("onb.paste_lines", { lines }) : "") +
-          tr("onb.paste_suffix") +
-          (newline ? tr("onb.paste_newline_warn") : ""),
-        confirmLabel: tr("onb.paste_confirm"),
-        danger: true,
-      }).then((ok) => {
-        if (ok) term.paste(t);
-      });
-    })
+    .then((t) => pasteText(it, t, session))
     .catch(() => clipFail("term.paste_failed"));
+}
+
+// setPasteGuard says whether the pane runs a shell or an SSM session, where every paste with a line
+// end is confirmed. A pane that was never told is treated as one.
+export function setPasteGuard(paneId: string, on: boolean) {
+  const it = inst(paneId);
+  if (it) it.guardPaste = on;
+}
+
+function sendFrame(it: Inst, frame: object) {
+  if (it.ws && it.ws.readyState === WebSocket.OPEN) it.ws.send(JSON.stringify(frame));
 }
 
 // Apply the current font family/size from settings to every live terminal, live,
@@ -314,8 +247,66 @@ function fitInst(it: Inst | null | undefined) {
     /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
     const cs = (it.term as any)._core?._charSizeService;
     if (cs && !cs.hasValidSize && typeof cs.measure === "function") cs.measure();
-    it.fitAddon.fit();
+    if (it.control) fitControl(it);
+    else it.fitAddon.fit();
   } catch {}
+}
+
+// fitControl asks for the grid that fits the pane. Another client may decide the window's size, so
+// the grid is what the Agent's size report says (onControlSize), not always what fits here.
+function fitControl(it: Inst) {
+  const d = it.fitAddon!.proposeDimensions();
+  if (!d || !Number.isFinite(d.cols) || !Number.isFinite(d.rows)) return;
+  if (it.want?.cols === d.cols && it.want.rows === d.rows) return;
+  it.want = { cols: d.cols, rows: d.rows };
+  it.term!.resize(d.cols, d.rows);
+  sendFrame(it, { type: "resize", cols: d.cols, rows: d.rows });
+}
+
+// onControlSize applies the pane's real size. A report that answers an older request is skipped,
+// or a divider being dragged would bounce between sizes. The resize waits for the output already
+// queued, which was laid out for the old size.
+function onControlSize(it: Inst, m: { cols?: unknown; rows?: unknown; wantCols?: unknown; wantRows?: unknown }) {
+  const { cols, rows } = m;
+  if (!Number.isInteger(cols) || !Number.isInteger(rows) || (cols as number) < 1 || (rows as number) < 1) return;
+  const ws = it.ws;
+  const current = () => it.ws === ws && it.want?.cols === m.wantCols && it.want?.rows === m.wantRows;
+  if (!current()) return;
+  it.term!.write("", () => {
+    if (current() && it.term && (it.term.cols !== cols || it.term.rows !== rows)) it.term.resize(cols as number, rows as number);
+  });
+}
+
+// onControl switches the pane to a control-mode attach (tmuxx.ControlClient): the socket carries the
+// program's own output, xterm.js keeps the scrollback, and tmux answers the queries. An Agent that
+// does not offer it never sends the frame, and the pane stays an ordinary attach.
+function onControl(it: Inst) {
+  it.control = true;
+  it.unacked = 0;
+  if (it.replies) it.replies.external = true;
+  it.want = { cols: it.term!.cols, rows: it.term!.rows }; // reported by onopen
+  sendColors(it);
+}
+
+// tmux answers a program's colour queries (dark or light theme) with these.
+function sendColors(it: Inst) {
+  if (!it.control || !it.term) return;
+  const rgb = (hex: string | undefined) => {
+    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex ?? "");
+    return m ? `rgb:${m[1]}${m[1]}/${m[2]}${m[2]}/${m[3]}${m[3]}` : "";
+  };
+  const theme = it.term.options.theme ?? {};
+  sendFrame(it, { type: "colors", fg: rgb(theme.foreground ?? "#ffffff"), bg: rgb(theme.background) });
+}
+
+// The Agent keeps at most 1 MiB of output unacknowledged (controlWindow), so report well before that.
+const ACK_BYTES = 64 << 10;
+function ackOutput(it: Inst, ws: WebSocket, n: number) {
+  if (!it.control || it.ws !== ws) return;
+  it.unacked = (it.unacked ?? 0) + n;
+  if (it.unacked < ACK_BYTES) return;
+  sendFrame(it, { type: "ack", n: it.unacked });
+  it.unacked = 0;
 }
 
 // forceFit re-syncs a visible pane's grid AND forces a full renderer repaint. Use it on
@@ -519,6 +510,9 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
     fontFamily: termFontStack(s0.termFont),
     theme: { background: "#1e1e1e" },
     cursorBlink: true,
+    scrollback: TERM_SCROLLBACK,
+    // macOS: Option+drag selects while a program uses the mouse (Shift+drag elsewhere).
+    macOptionClickForcesSelection: true,
     allowProposedApi: true,
   });
   it.term = term;
@@ -550,137 +544,31 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
   } catch {}
   term.open(el);
   if (term.element) (it.cleanups ??= []).push(wireTerminalLinkMenu(term, term.element));
-  term.onSelectionChange(() => {
-    const n = (selEpoch.get(term) ?? 0) + 1;
-    selEpoch.set(term, n);
-    const pend = copyPending.get(term);
-    if (!pend) return;
-    if (pend.expect && pend.candidate === undefined) pend.candidate = n;
-    else if (pend.candidate !== undefined && n !== pend.candidate) pend.done = true; // a newer selection
-  });
-  // OSC 52 (clipboard write). tmux copy mode reaches the browser clipboard through this
-  // sequence, but any program of the member's (even `tmux set-buffer -w`, which bypasses
-  // `set-clipboard external`) can emit it too, and the two are indistinguishable here. So
-  // every payload needs the member's consent: a prompt whose focus starts on Cancel. The
-  // only memory is an explicit, separate "allow for a minute" choice, per pane, in memory.
-  // Text is capped and stripped of control characters before it is offered or written.
-  // Ordinary selection copy (copySelection) is a user gesture and never comes through here.
-  // Opt-in (setting termDragCopy, default off). Member gesture: the release of a left-button drag in this pane. tmux (mouse on) turns a
-  // plain drag into a copy-mode selection and emits OSC 52 when the button is released, so a
-  // write arriving within OSC52_GESTURE_MS of that release is the member's own copy and skips
-  // the prompt. Single-use: the first write consumes it, a second in the window prompts.
-  // Residual: a program that receives mouse events can emit OSC 52 inside that window, which
-  // is why this is opt-in. The window
-  // covers the websocket round trip (release report out, tmux's OSC 52 back; tmux itself
-  // answers within milliseconds); copy-mode keys (Enter / y) are not treated as gestures
-  // because ordinary typing would then open the same window.
-  let osc52GestureAt = 0;
-  let osc52AllowUntil = 0;
-  let osc52Asking = false;
-  let osc52DeniedAt = 0;
-  try {
-    term.parser.registerOscHandler(52, (data) => {
-      // Replayed history and a replaced socket's leftovers (the reply gate is muted) hold
-      // copies the member made long ago: Claude Code writes a raw OSC 52 inside tmux, and
-      // pipe-pane records it. Acting on one would prompt on every re-attach, or write the
-      // clipboard silently inside an "allow for a minute" window.
-      if (it.replies?.muted) return true;
-      // data is "<targets>;<base64>". "?" is a read request — never answered.
-      const semi = data.indexOf(";");
-      const b64 = semi >= 0 ? data.slice(semi + 1) : data;
-      if (!b64 || b64 === "?") return true;
-      let text: string;
-      try {
-        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        text = new TextDecoder().decode(bytes);
-      } catch {
-        return true; // malformed payload: drop it
-      }
-      text = sanitizeOsc52(text);
-      if (!text) return true;
-      const write = () => {
-        if (!navigator.clipboard?.writeText) clipFail("term.copy_failed");
-        else navigator.clipboard.writeText(text).catch(() => clipFail("term.copy_failed"));
-      };
-      if (Date.now() < osc52AllowUntil) {
-        write();
-        return true;
-      }
-      const gesture = osc52GestureAt;
-      osc52GestureAt = 0; // consumed (or stale) either way
-      if (getSettings().termDragCopy && gesture && Date.now() - gesture <= OSC52_GESTURE_MS) {
-        write();
-        return true;
-      }
-      // One prompt at a time, and none right after a refusal: output must not be able to
-      // stack dialogs on the member.
-      if (osc52Asking || Date.now() - osc52DeniedAt < OSC52_DENY_COOLDOWN_MS) return true;
-      osc52Asking = true;
-      askConfirm({
-        title: tr("term.osc52_title"),
-        body: tr("term.osc52_body", { count: text.length }),
-        confirmLabel: tr("term.osc52_allow"),
-        danger: false,
-        safeFocus: true,
-        secondaryLabel: tr("term.osc52_allow_minute"),
-        onSecondary: () => {
-          osc52AllowUntil = Date.now() + OSC52_ALLOW_WINDOW_MS;
-        },
-      }).then(
-        (ok) => {
-          osc52Asking = false;
-          if (ok) write();
-          else osc52DeniedAt = Date.now();
-        },
-        () => {
-          osc52Asking = false;
-        },
-      );
-      return true; // handled — don't fall through to the OSC fallback
-    });
-  } catch {}
-  // Mouse clipboard (terminal idiom): left-release auto-copies the current
-  // selection; right/middle click pastes. This is the reliable path even where the
-  // browser reserves Ctrl+Shift+C (DevTools) outside fullscreen.
+  // OSC 52 (clipboard write) is consumed and ignored: any program in the workspace can emit it, and
+  // what the member pastes next on their own machine must not be its choice (#3487).
+  term.parser.registerOscHandler(52, () => true);
+  // Mouse clipboard (terminal idiom): right/middle click pastes. A selection stays until it is
+  // copied with a key or cleared.
   if (term.element) {
-    // Drag tracking is document-level so a release outside the pane still completes (or
-    // discards) the press that started in this pane; a press elsewhere never counts here.
-    // Shift+drag and any xterm-side selection are the browser-native copy (copySelection):
-    // no tmux OSC 52 follows, so they must not leave a prompt-free window behind.
-    let downAt: { x: number; y: number; shift: boolean } | null = null;
-    const onDocUp = (ev: MouseEvent) => {
-      const d = downAt;
-      downAt = null;
-      if (!d || ev.button !== 0) return;
-      const dragged = Math.hypot(ev.clientX - d.x, ev.clientY - d.y) >= 3;
-      osc52GestureAt = dragged && !d.shift && !ev.shiftKey && !term.hasSelection() ? Date.now() : 0;
-    };
-    const discard = () => {
-      downAt = null;
-    };
-    term.element.addEventListener("mousedown", (ev) => {
-      downAt = ev.button === 0 ? { x: ev.clientX, y: ev.clientY, shift: ev.shiftKey } : null;
-      osc52GestureAt = 0;
-    });
-    document.addEventListener("mouseup", onDocUp);
-    window.addEventListener("blur", discard);
-    document.addEventListener("pointercancel", discard);
-    (it.cleanups ??= []).push(() => {
-      document.removeEventListener("mouseup", onDocUp);
-      window.removeEventListener("blur", discard);
-      document.removeEventListener("pointercancel", discard);
-    });
-    term.element.addEventListener("mouseup", (ev) => {
-      if (ev.button === 0 && term.hasSelection()) copySelection(term, { fromMouseup: true });
-    });
+    // The browser's own paste (its menu, a phone's long press, Ctrl+V left to the browser) would
+    // reach xterm.js directly and skip the confirmation.
+    term.element.addEventListener(
+      "paste",
+      (ev) => {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        void pasteText(it, ev.clipboardData?.getData("text/plain") ?? "");
+      },
+      true,
+    );
     term.element.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
-      pasteClipboard(term);
+      pasteClipboard(it);
     });
     term.element.addEventListener("auxclick", (ev) => {
       if (ev.button === 1) {
         ev.preventDefault();
-        pasteClipboard(term);
+        pasteClipboard(it);
       }
     });
     // Touch scrolling: a phone has no wheel, so translate a one-finger vertical
@@ -749,15 +637,11 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
     if (e.type !== "keydown") return true;
     // Clipboard shortcuts — return false so xterm does NOT also forward them to the PTY, and
     // preventDefault so the browser's own paste event cannot paste a second time.
-    // Ctrl+C copies only a selection the user made and that is not yet on the clipboard.
-    const sel = term.hasSelection();
-    const stale = sel && e.ctrlKey && e.code === "KeyC" && (selEpoch.get(term) === undefined ||
-        selEpoch.get(term) === copiedEpoch.get(term) ||
-        (copyPending.get(term)?.succeeded && !copyPending.get(term)?.done));
-    const act = clipAction(e, sel, getSettings().termCtrlCV, stale);
-    if (act) {
-      if (act === "paste") pasteClipboard(term);
-      else copySelection(term, { notify: true, clear: act === "copyClear" });
+    const act = clipAction(e, term.hasSelection(), getSettings().termCtrlCV);
+    // A selection without text (blank cells) must not swallow Enter or Ctrl+C.
+    const plain = !e.shiftKey && !e.metaKey && e.code !== "Insert";
+    if (act && !(act === "copy" && !copySelection(term) && plain)) {
+      if (act === "paste") pasteClipboard(it);
       e.preventDefault();
       return false;
     }
@@ -812,8 +696,15 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
   setSoftKeyboard(it, false); // no session yet → keep the soft keyboard down
 
   fitAddon.fit();
-  term.onData((d) => it.ws && it.ws.readyState === 1 && it.ws.send(JSON.stringify({ type: "input", data: d })));
-  term.onResize(({ cols, rows }) => it.ws && it.ws.readyState === 1 && it.ws.send(JSON.stringify({ type: "resize", cols, rows })));
+  term.onData((d) => {
+    // tmux keeps focus reports from the pane on an ordinary attach (focus-events off). Leaving them
+    // out here too keeps an app that exited without turning them off from printing "[I" at the prompt.
+    if (it.control && (d === "\x1b[I" || d === "\x1b[O")) return;
+    sendFrame(it, { type: "input", data: d });
+  });
+  term.onResize(({ cols, rows }) => {
+    if (!it.control) sendFrame(it, { type: "resize", cols, rows }); // control mode: fitControl asks
+  });
   observe(it, el);
   // Split-pane mount race: this terminal is created/opened synchronously in a mount
   // effect, before the pane's flex/grid cell has necessarily reached its final size.
@@ -1053,6 +944,7 @@ export function setTermBackground(paneId: string, bg: string) {
   const cur = it.term.options.theme || {};
   if (cur.background === bg) return;
   it.term.options.theme = { ...cur, background: bg };
+  sendColors(it);
 }
 
 // isEditable reports whether an element is a text-entry field the user could be
@@ -1407,6 +1299,7 @@ export function attach(paneId: string, session: string, auto = false) {
   // reset() leaves the old socket's queued bytes in xterm's write buffer; their query
   // answers must not reach the new socket's PTY as typed input.
   if (it.replies) startSocket(it.term, it.replies);
+  it.control = false; // until the new socket says otherwise (onControl)
   setSession(it, session);
   it.dropped = false; // fresh socket: clear any prior unexpected-drop flag
   it.rx = false; // fresh socket: no PTY bytes yet (ensureAttached watches this)
@@ -1453,14 +1346,19 @@ export function attach(paneId: string, session: string, auto = false) {
           noteRtt(it);
         } else if (m?.type === "replay" && it.replies) {
           startReplay(it.replies, m.bytes);
+        } else if (m?.type === "control") {
+          onControl(it);
+        } else if (m?.type === "size" && it.control) {
+          onControlSize(it, m);
         }
       } catch {}
       return;
     }
     if (d instanceof ArrayBuffer) {
       it.rx = true; // real PTY output arrived — the attach painted, not a blank socket
-      if (it.replies) writeOutput(it.term!, it.replies, new Uint8Array(d));
-      else it.term!.write(new Uint8Array(d));
+      const parsed = it.control ? () => ackOutput(it, ws, d.byteLength) : undefined;
+      if (it.replies) writeOutput(it.term!, it.replies, new Uint8Array(d), parsed);
+      else it.term!.write(new Uint8Array(d), parsed);
     }
   };
   // A socket error usually precedes an unclean drop — flag it so a refocus reconnects

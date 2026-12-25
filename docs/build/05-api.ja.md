@@ -177,9 +177,26 @@ membership を解決し直す。
 |---|---|---|
 | **REST** | `/api/*` → Agent の同じパス | 活動に数えるのは変更系だけで、GET のポーリングは Workspace を温めない。変更系は 2xx で監査に記録する（§5.5）。中継自身は状態を見ないので、稼働していない Workspace は `502`（"workspace agent unreachable"）になる。停止処理中の書き込みは `409 workspace_stopping`。スケジュールがまだ使っているセッションやリポジトリの削除は `409 schedule_in_use` |
 | **SSE** | チャットのストリームと保持ルート → Agent | チャンクごとに flush |
-| **WS** | `/ws/terminal` → Agent の `/ws/pty` | 先に状態を見る（**自動起動しない**）: `409 workspace_starting` か `409 workspace_stopped`。その後は双方向に中継する（binary＝PTY 出力、text＝入力と resize）。どちら側の close フレームも素通しする。アイドル停止の在席に数えるのはキー入力のフレームだけで、ping・resize・ソケットが開いていることは数えない |
+| **WS** | `/ws/terminal` → Agent の `/ws/pty` | 先に状態を見る（**自動起動しない**）: `409 workspace_starting` か `409 workspace_stopped`。その後は双方向に中継する（binary＝PTY 出力、text＝入力・貼り付け・resize。フレームは下記）。どちら側の close フレームも素通しする。アイドル停止の在席に数えるのはキー入力と貼り付けのフレームだけで、ping・resize・ソケットが開いていることは数えない |
 | **browser** | ページとアタッチの API とそのソケット → Agent の同名 | membership と稼働を検査した後は Bearer を足すだけ。**本文と text フレームは解釈せず**、binary の JPEG フレームは最新だけを中継する。Workspace を温めるのは*表示中の*ビューアだけ |
 | **preview** | `/preview/{port}/…` または `{slug}-{port}.<AF_PREVIEW_DOMAIN>` → Agent の `/proxy/{port}/…` → コンテナ内の `127.0.0.1:{port}` | 2 つの URL の形に 1 つのリバースプロキシを使うので、WebSocket とストリーミング応答も通る。`X-Forwarded-{Host,Proto}` を付け、パスのルートでは `X-Forwarded-Prefix` も付ける（アプリがこのプレフィクスを尊重する必要がある）。Agent は `Authorization` を外し、CP 自身のログイン cookie はアプリに届かない。パスのルートでは新しいタブがヘッダを運べないので、テナントは `?tenant=`、次にポートごとの cookie から決まる。ホストのルートは Console のセッションゲートの外にあり、専用のハンドシェイクと cookie（`/preview-auth`）を持つ。これを通した Vite の HMR はまだ確かめていない（#968・[ADR 0062](../decisions/0062-preview-subdomain.ja.md)）|
+
+**ターミナルの control mode アタッチ。** Console は `/ws/terminal` に `tty=control` を付ける。すると Agent は PTY で
+`tmux attach` を動かす代わりに、tmux の control mode（`workspace/agent/internal/tmuxx/control.go`）でつなぐ。通常の
+アタッチは画面を描き直す方式で、描き直しの間に流れた行はブラウザに届かないため、ブラウザは自前のスクロールバックを
+持てない。このパラメータを知らない Agent は無視して `control` フレームを送らず、Console は通常のアタッチのまま動く。
+
+| 向き | text フレーム | 意味 |
+|---|---|---|
+| Agent → Console | `{"type":"control"}` | 最初のフレーム。プログラムの端末問い合わせには tmux が答えるので、xterm.js は答えてはならない |
+| Agent → Console | `{"type":"size","cols","rows","wantCols","wantRows"}` | ペインの実際のサイズと、このクライアントが最後に求めたサイズ。別のクライアントがサイズを決めている間は食い違う |
+| Console → Agent | `{"type":"resize","cols","rows"}` | 収まるサイズ。最初の 1 つで出力が始まる。届かなければ Agent は 2 秒後に始める |
+| Console → Agent | `{"type":"paste","data"}` | 貼り付ける文字列。プログラムが求めていれば、tmux が bracketed paste の目印を付ける |
+| Console → Agent | `{"type":"ack","n"}` | Console が解釈し終えたバイト数。未確認が 1 MiB になると Agent は最大 3 秒だけ出力を止めて待ち、その後は Console が追いつくまで捨てる。スリープしたブラウザがプログラムを止めることはない |
+| Console → Agent | `{"type":"colors","fg","bg"}` | テーマの色。プログラムの OSC 10 / 11 の問い合わせに使う |
+
+最初の画面は必ず CAN と RIS（`\x18\x1bc`）で始まり、履歴・画面・カーソル・モードが続く。遅れたクライアントへの出力を
+捨てたときも、Agent は最初の画面を送り直す。
 
 ## 5.4 横断規約
 
