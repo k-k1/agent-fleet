@@ -222,22 +222,26 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 }
 
 // namedPRClose is pr as the engine is to see it: a recorded close under the version every teller
-// shares (settlePRClose). errPRReadLate is the one error: such a read is no observation. When the
-// record cannot be read or kept, pr goes to the engine as it is: its link may hold the close
-// already, so an observation skipped for that could be lost.
+// shares (settlePRClose), with the times the record has for it. errPRReadLate is the one error: such
+// a read is no observation. A record that cannot be written is used all the same: the engine would
+// otherwise keep the bare read's time and take the record's next answer for the same close, and a
+// close held back until the write works is lost if the PR reads open first. The price is that an
+// afterVersion, which no read gives again, can be told twice across a restart before the write. When
+// the record cannot be read, pr goes to the engine as it is: its link may hold the close already, so
+// an observation skipped for that could be lost.
 func namedPRClose(subject watch.SubjectID, pr *branchpr.PR) (*branchpr.PR, error) {
 	if !hasPRCloseID(subject, pr) {
 		return pr, nil
 	}
-	version, err := settlePRClose(subject, pr)
+	id, err := settlePRCloseID(subject, pr)
 	if errors.Is(err, errPRReadLate) {
 		return nil, err
 	}
-	if err != nil {
+	if err != nil && id.State == "" {
 		return pr, nil
 	}
 	named := *pr
-	named.ClosedAt = version
+	named.ClosedAt, named.ClosedSeen, named.ClosedAfter = id.Version, id.Seen, id.After
 	return &named, nil
 }
 
