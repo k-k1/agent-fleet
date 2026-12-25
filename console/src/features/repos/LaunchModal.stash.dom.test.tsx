@@ -142,6 +142,7 @@ describe("Save to memo", () => {
   it("is disabled while there is nothing to save", async () => {
     await render();
     expect(stashBtn().disabled).toBe(true);
+    expect(document.querySelector(".launch-stash-note")).toBeNull();
     await type("x");
     expect(stashBtn().disabled).toBe(false);
   });
@@ -249,6 +250,7 @@ describe("Save to memo while it runs", () => {
     await type("保存する本文");
     await click(stashBtn());
     expect(promptBox().readOnly).toBe(true);
+    expect(document.querySelector(".launch-stash-note")).toBeNull(); // no outcome yet
     expect(byText("Start in a worktree").disabled).toBe(true);
     await paste(new File(["X"], "late.png", { type: "image/png" }));
     expect(chips()).toHaveLength(0);
