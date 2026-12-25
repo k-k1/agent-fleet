@@ -54,6 +54,8 @@ type rateLimitFixture struct {
 	outcomeCalls int
 	// pausedAtDelete: a person paused the row after its outcome was read.
 	pausedAtDelete bool
+	// editedAtDelete: a person made another schedule of the row, which the outcome does not tell.
+	editedAtDelete bool
 	// oldCP: the Control Plane is from before the conditional delete.
 	oldCP bool
 }
@@ -89,14 +91,16 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	unrecordedCancels.Clear()
 	origUnpaused := dropUnpausedRateLimitSchedule
 	t.Cleanup(func() { dropUnpausedRateLimitSchedule = origUnpaused })
-	dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
-		if f.oldCP {
-			return false, errNoConditionalDelete
+	dropUnpausedRateLimitSchedule = func(_, id string) (cancelEnd, error) {
+		switch {
+		case f.oldCP:
+			return cancelTried, errNoConditionalDelete
+		case f.editedAtDelete:
+			return cancelEdited, nil
+		case f.pausedAtDelete || f.outcome == outcomePaused:
+			return cancelPaused, nil
 		}
-		if f.pausedAtDelete || f.outcome == outcomePaused {
-			return true, nil
-		}
-		return false, dropRateLimitSchedule(id)
+		return cancelTried, dropRateLimitSchedule(id)
 	}
 	editUsageLimitTraits(t, session.KindClaude, func(tr *agents.UsageLimitTraits) {
 		tr.ResetAt = func(session.Meta, bool, time.Time) (time.Time, string, bool) {

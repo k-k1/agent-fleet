@@ -163,7 +163,8 @@ var (
 	dismissRateLimitModal = tmuxx.DismissRateLimitModal
 	putRateLimitSchedule  = createRateLimitSchedule
 	dropRateLimitSchedule = deleteRateLimitSchedule
-	// dropUnpausedRateLimitSchedule leaves a paused row, and says so.
+	// dropUnpausedRateLimitSchedule leaves a row that is paused or no longer the session's resume, and
+	// says which.
 	dropUnpausedRateLimitSchedule = deleteRateLimitScheduleUnlessPaused
 	// dropSessionResume leaves a row that is no longer the session's resume, and says so.
 	dropSessionResume = deleteSessionResume
@@ -1346,26 +1347,31 @@ func deleteRateLimitSchedule(id string) error {
 var errNoConditionalDelete = errors.New("the Control Plane has no conditional delete")
 
 // deleteRateLimitScheduleUnlessPaused is deleteRateLimitSchedule that a CP refuses for a row a person
-// holds paused.
-func deleteRateLimitScheduleUnlessPaused(id string) (paused bool, err error) {
-	return deleteScheduleIf(id, "unless-paused", "schedule_paused")
+// holds paused, and for one that is not the usage-limit resume of session name any more
+// (deleteSessionResume). A CP from before the second condition ignores session and checks the first
+// alone.
+func deleteRateLimitScheduleUnlessPaused(name, id string) (cancelEnd, error) {
+	return deleteScheduleIf(id, "unless-paused?session="+url.QueryEscape(name),
+		map[string]cancelEnd{"schedule_paused": cancelPaused, "not_limit_resume": cancelEdited})
 }
 
 // deleteSessionResume is deleteRateLimitSchedule that a CP refuses for a row that is not the
 // usage-limit resume of session name any more: a person can edit it into another schedule, which
 // keeps its id.
 func deleteSessionResume(name, id string) (edited bool, err error) {
-	return deleteScheduleIf(id, "limit-resume?session="+url.QueryEscape(name), "not_limit_resume")
+	end, err := deleteScheduleIf(id, "limit-resume?session="+url.QueryEscape(name),
+		map[string]cancelEnd{"not_limit_resume": cancelEdited})
+	return end == cancelEdited, err
 }
 
-// deleteScheduleIf deletes the row id under the condition of the CP's route cond; kept: the CP refused
-// with refusal. The CP decides in the delete itself, so a change right before it is not lost. Only a
+// deleteScheduleIf deletes the row id under the condition of the CP's route cond. refusals names what
+// each refusal of that route says of the row, which then stays. The CP decides in the delete itself, so a change right before it is not lost. Only a
 // JSON answer counts: a CP without the route answers a bare 404 or 405, or its Console page.
-func deleteScheduleIf(id, cond, refusal string) (kept bool, err error) {
+func deleteScheduleIf(id, cond string, refusals map[string]cancelEnd) (cancelEnd, error) {
 	body, err := scheduleDo(http.MethodDelete, "/internal/schedules/"+url.PathEscape(id)+"/"+cond, nil)
 	var cpErr *mcpx.CPScheduleError
 	if err != nil && !errors.As(err, &cpErr) {
-		return false, err
+		return cancelTried, err
 	}
 	if cpErr == nil {
 		var ok struct {
@@ -1373,11 +1379,11 @@ func deleteScheduleIf(id, cond, refusal string) (kept bool, err error) {
 		}
 		switch {
 		case !json.Valid([]byte(body)):
-			return false, errNoConditionalDelete
+			return cancelTried, errNoConditionalDelete
 		case json.Unmarshal([]byte(body), &ok) != nil || !ok.Deleted:
-			return false, errors.New("the Control Plane did not confirm the delete")
+			return cancelTried, errors.New("the Control Plane did not confirm the delete")
 		}
-		return false, nil
+		return cancelTried, nil
 	}
 	var e struct {
 		Error struct {
@@ -1385,15 +1391,16 @@ func deleteScheduleIf(id, cond, refusal string) (kept bool, err error) {
 		} `json:"error"`
 	}
 	_ = json.Unmarshal([]byte(cpErr.Body), &e)
+	refused, known := refusals[e.Error.Code]
 	switch {
 	case cpErr.Status == http.StatusNotFound && e.Error.Code == "not_found":
-		return false, nil
-	case cpErr.Status == http.StatusConflict && e.Error.Code == refusal:
-		return true, nil
+		return cancelTried, nil
+	case cpErr.Status == http.StatusConflict && known:
+		return refused, nil
 	case cpErr.Status == http.StatusNotFound || cpErr.Status == http.StatusMethodNotAllowed:
-		return false, errNoConditionalDelete
+		return cancelTried, errNoConditionalDelete
 	}
-	return false, err
+	return cancelTried, err
 }
 
 // rateLimitResumeNotice marks the nudge as an automatic input in the session transcript.

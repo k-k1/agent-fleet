@@ -68,9 +68,10 @@ var workspaceRoutes = map[string]bool{
 	"GET /internal/schedules/limit-resume":  true,
 	"PATCH /internal/schedules/{id}":        true,
 	"DELETE /internal/schedules/{id}":       true,
-	// The Agent's cancel of a usage-limit resume, which leaves a row a person paused (#6936).
+	// The Agent's cancel of a usage-limit resume, which leaves a row a person paused (#6936) or made into
+	// another schedule (#7030).
 	"DELETE /internal/schedules/{id}/unless-paused": true,
-	// The same when the session ends, which leaves a row a person made into another schedule (#6993).
+	// The same when the session ends, which takes a paused resume too (#6993).
 	"DELETE /internal/schedules/{id}/limit-resume": true,
 	"POST /internal/schedules/{id}/pause":          true,
 	"POST /internal/schedules/{id}/resume":         true,

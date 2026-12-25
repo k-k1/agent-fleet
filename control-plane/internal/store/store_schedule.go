@@ -206,6 +206,9 @@ type ScheduleStore interface {
 	// another schedule: the row goes only while it is the usage-limit resume b describes, paused or
 	// not, and the check and the delete are one statement. false means no row was deleted.
 	DeleteLimitResume(ctx context.Context, id, membershipID string, b LimitResumeBooking) (bool, error)
+	// DeleteLimitResumeUnlessPaused is DeleteSchedule under both conditions at once: the row goes only
+	// while it is the usage-limit resume b describes and no person holds it paused.
+	DeleteLimitResumeUnlessPaused(ctx context.Context, id, membershipID string, b LimitResumeBooking) (bool, error)
 	// RecordScheduleFire stamps the ledger after a fire attempt: last_run/last_status, and,
 	// while the row still holds the booking `from` the fire was taken from, the recomputed
 	// next_run, disabling the row (enabled=0) when next_run is "" (a spent "once"). A row armed
@@ -649,19 +652,14 @@ func deleteScheduleTx(ctx context.Context, tx *sqlTx, actorKind, actorID, id, co
 	return affected(tx.ExecContext(ctx, `DELETE FROM schedule WHERE `+where, args...))
 }
 
-// DeleteScheduleUnlessPaused spares exactly the rows scheduleOutcomeOf (package main) calls paused:
-// not armed, and never run or armed again since the last run. The two must agree, or the Agent is
-// told "pending" about a row its delete is then refused for.
+// scheduleNotPaused spares exactly the rows scheduleOutcomeOf (package main) calls paused: not armed,
+// and never run or armed again since the last run. The two must agree, or the Agent is told "pending"
+// about a row its delete is then refused for.
+const scheduleNotPaused = `((enabled=1 AND next_run<>'' AND approval_pending=0) OR (last_run<>'' AND rearmed_after_run=0))`
+
 func (s *SQL) DeleteScheduleUnlessPaused(ctx context.Context, id, membershipID string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM schedule WHERE id=? AND membership_id=?
-		   AND ((enabled=1 AND next_run<>'' AND approval_pending=0) OR (last_run<>'' AND rearmed_after_run=0))`,
-		id, membershipID)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return affected(s.db.ExecContext(ctx,
+		`DELETE FROM schedule WHERE id=? AND membership_id=? AND `+scheduleNotPaused, id, membershipID))
 }
 
 func (s *SQL) CancelDueWakeSchedules(ctx context.Context, membershipID, nowRFC string) error {

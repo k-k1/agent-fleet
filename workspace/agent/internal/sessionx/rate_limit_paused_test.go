@@ -301,9 +301,9 @@ func TestRateLimitRowLeftPausedIsThePersonsAfterOneFailedWrite(t *testing.T) {
 		{"the ledger write after the answer", func(t *testing.T, f *earlyFixture) {
 			refuse := dropUnpausedRateLimitSchedule
 			var recorded map[string]rateLimitScheduleCleanup
-			dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+			dropUnpausedRateLimitSchedule = func(name, id string) (cancelEnd, error) {
 				recorded, _ = rateLimitCleanups.Read(rateLimitCleanupKey)
-				return refuse(id)
+				return refuse(name, id)
 			}
 			rateLimitTickSession(f.m, f.now)
 			dropUnpausedRateLimitSchedule = refuse
@@ -360,9 +360,9 @@ func TestRateLimitReplacedRowLeftPausedIsDelivered(t *testing.T) {
 	f.lifted, f.pausedAtDelete = true, true
 	refuse := dropUnpausedRateLimitSchedule
 	var replaced rateLimitState
-	dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+	dropUnpausedRateLimitSchedule = func(name, id string) (cancelEnd, error) {
 		replaced = stateOf(t, f.m.Name)
-		return refuse(id)
+		return refuse(name, id)
 	}
 	rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, false)
 	if replaced.MovedFrom != "sch_old" {
@@ -436,11 +436,11 @@ func TestRateLimitRowLeftPausedIsNotTakenUpDuringALedgerFault(t *testing.T) {
 			}
 			dir := filepath.Dir(rateLimitCleanups.Path(rateLimitCleanupKey))
 			refuse := dropUnpausedRateLimitSchedule
-			dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+			dropUnpausedRateLimitSchedule = func(name, id string) (cancelEnd, error) {
 				if err := os.Chmod(dir, tc.mode); err != nil { // the fault begins during the call
 					t.Fatal(err)
 				}
-				return refuse(id)
+				return refuse(name, id)
 			}
 			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 			f.pausedAtDelete = true
@@ -645,7 +645,7 @@ func TestRateLimitOnlyAGivenUpRowGoesWithTheSession(t *testing.T) {
 					}
 					asked := 0
 					ask := dropUnpausedRateLimitSchedule
-					dropUnpausedRateLimitSchedule = func(id string) (bool, error) { asked++; return ask(id) }
+					dropUnpausedRateLimitSchedule = func(name, id string) (cancelEnd, error) { asked++; return ask(name, id) }
 					end(t, f.m)
 					retryRateLimitScheduleCleanups()
 					gone := !replaced && (name != "live" || !tc.settled) // an older CP that cannot say: deleted as given up
@@ -688,11 +688,11 @@ func TestRateLimitSessionGoneDuringARefusalTakesTheRow(t *testing.T) {
 					t.Fatal(err)
 				}
 				refuse := dropUnpausedRateLimitSchedule
-				dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+				dropUnpausedRateLimitSchedule = func(name, id string) (cancelEnd, error) {
 					if _, ok := UpdateSessionMeta(f.m.Name, func(cur *session.Meta) bool { tc.change(cur); return true }); !ok {
 						t.Fatal("the meta was not written")
 					}
-					return refuse(id)
+					return refuse(name, id)
 				}
 				if how == "first try" {
 					finishRateLimitCancel("sch_old")
@@ -815,44 +815,57 @@ func TestRateLimitInterruptedMoveAgainstAnOlderCP(t *testing.T) {
 	}
 }
 
-// Both conditional deletes read the CP's answer the same way; each knows only its own refusal.
+// Both conditional deletes read the CP's answer the same way; each knows only the refusals of its route.
 func TestConditionalDeletes(t *testing.T) {
 	for _, tc := range []struct {
-		name, path, refusal, otherRefusal string
-		del                               func() (bool, error)
+		name, path string
+		refusals   map[string]cancelEnd
+		del        func() (cancelEnd, error)
 	}{
-		{"unless paused", "/internal/schedules/sch_1/unless-paused", "schedule_paused", "not_limit_resume",
-			func() (bool, error) { return deleteRateLimitScheduleUnlessPaused("sch_1") }},
-		{"of a session's resume", "/internal/schedules/sch_1/limit-resume?session=a+b%26c", "not_limit_resume", "schedule_paused",
-			func() (bool, error) { return deleteSessionResume("a b&c", "sch_1") }},
+		{"unless paused", "/internal/schedules/sch_1/unless-paused?session=a+b%26c",
+			map[string]cancelEnd{"schedule_paused": cancelPaused, "not_limit_resume": cancelEdited},
+			func() (cancelEnd, error) { return deleteRateLimitScheduleUnlessPaused("a b&c", "sch_1") }},
+		{"of a session's resume", "/internal/schedules/sch_1/limit-resume?session=a+b%26c",
+			map[string]cancelEnd{"not_limit_resume": cancelEdited},
+			func() (cancelEnd, error) {
+				edited, err := deleteSessionResume("a b&c", "sch_1")
+				if edited {
+					return cancelEdited, err
+				}
+				return cancelTried, err
+			}},
 	} {
-		t.Run(tc.name, func(t *testing.T) { conditionalDeleteAnswers(t, tc.path, tc.refusal, tc.otherRefusal, tc.del) })
+		t.Run(tc.name, func(t *testing.T) { conditionalDeleteAnswers(t, tc.path, tc.refusals, tc.del) })
 	}
 }
 
-func conditionalDeleteAnswers(t *testing.T, path, refusal, otherRefusal string, del func() (bool, error)) {
+func conditionalDeleteAnswers(t *testing.T, path string, refusals map[string]cancelEnd, del func() (cancelEnd, error)) {
 	cpErr := func(status int, body string) error { return &mcpx.CPScheduleError{Status: status, Body: body} }
-	for _, tc := range []struct {
+	type answer struct {
 		name   string
 		body   string
 		err    error
-		kept   bool
+		end    cancelEnd
 		failed bool
 		noDel  bool
-	}{
-		{"deleted", `{"deleted":true,"id":"sch_1"}`, nil, false, false, false},
-		{"the Console page of an older CP", "<!DOCTYPE html>", nil, false, true, true},
-		{"another JSON answer", `{}`, nil, false, true, false},
-		{"no route", "", cpErr(404, "404 page not found\n"), false, true, true},
-		{"no method", "", cpErr(405, "Method Not Allowed\n"), false, true, true},
-		{"refused", "", cpErr(409, `{"error":{"code":"`+refusal+`","message":"x"}}`), true, false, false},
-		{"the other refusal", "", cpErr(409, `{"error":{"code":"`+otherRefusal+`"}}`), false, true, false},
-		{"already gone", "", cpErr(404, `{"error":{"code":"not_found"}}`), false, false, false},
-		{"another conflict", "", cpErr(409, `{"error":{"code":"schedule_changed"}}`), false, true, false},
-		{"a conflict that is not JSON", "", cpErr(409, "conflict"), false, true, false},
-		{"server error", "", cpErr(500, `{"error":{"code":"`+refusal+`"}}`), false, true, false},
-		{"no answer", "", errors.New("connection refused"), false, true, false},
-	} {
+	}
+	answers := []answer{
+		{"deleted", `{"deleted":true,"id":"sch_1"}`, nil, cancelTried, false, false},
+		{"the Console page of an older CP", "<!DOCTYPE html>", nil, cancelTried, true, true},
+		{"another JSON answer", `{}`, nil, cancelTried, true, false},
+		{"no route", "", cpErr(404, "404 page not found\n"), cancelTried, true, true},
+		{"no method", "", cpErr(405, "Method Not Allowed\n"), cancelTried, true, true},
+		{"already gone", "", cpErr(404, `{"error":{"code":"not_found"}}`), cancelTried, false, false},
+		{"another conflict", "", cpErr(409, `{"error":{"code":"schedule_changed"}}`), cancelTried, true, false},
+		{"a conflict that is not JSON", "", cpErr(409, "conflict"), cancelTried, true, false},
+		{"server error", "", cpErr(500, `{"error":{"code":"not_limit_resume"}}`), cancelTried, true, false},
+		{"no answer", "", errors.New("connection refused"), cancelTried, true, false},
+	}
+	for _, code := range []string{"schedule_paused", "not_limit_resume"} {
+		end, known := refusals[code]
+		answers = append(answers, answer{"refused with " + code, "", cpErr(409, `{"error":{"code":"`+code+`","message":"x"}}`), end, !known, false})
+	}
+	for _, tc := range answers {
 		t.Run(tc.name, func(t *testing.T) {
 			prev := scheduleDo
 			t.Cleanup(func() { scheduleDo = prev })
@@ -861,9 +874,9 @@ func conditionalDeleteAnswers(t *testing.T, path, refusal, otherRefusal string, 
 				call = method + " " + path
 				return tc.body, tc.err
 			}
-			kept, err := del()
-			if kept != tc.kept || (err != nil) != tc.failed || errors.Is(err, errNoConditionalDelete) != tc.noDel {
-				t.Errorf("kept=%v err=%v, want kept=%v failed=%v no route=%v", kept, err, tc.kept, tc.failed, tc.noDel)
+			end, err := del()
+			if end != tc.end || (err != nil) != tc.failed || errors.Is(err, errNoConditionalDelete) != tc.noDel {
+				t.Errorf("end=%v err=%v, want end=%v failed=%v no route=%v", end, err, tc.end, tc.failed, tc.noDel)
 			}
 			if want := http.MethodDelete + " " + path; call != want {
 				t.Errorf("called %q, want %q", call, want)

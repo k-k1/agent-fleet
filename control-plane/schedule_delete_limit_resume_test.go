@@ -25,10 +25,18 @@ func limitResumeRow(mv store.MembershipView, id, session string) store.Schedule 
 }
 
 func deleteLimitResumeRow(api scheduleAPI, mv store.MembershipView, id, session string) (int, string) {
-	r := httptest.NewRequest("DELETE", "/internal/schedules/"+id+"/limit-resume?session="+url.QueryEscape(session), nil)
+	return deleteRowOfSession(api.deleteLimitResume, "limit-resume", mv, id, session)
+}
+
+func deleteUnpausedResumeRow(api scheduleAPI, mv store.MembershipView, id, session string) (int, string) {
+	return deleteRowOfSession(api.deleteUnlessPaused, "unless-paused", mv, id, session)
+}
+
+func deleteRowOfSession(del func(http.ResponseWriter, *http.Request, store.MembershipView), route string, mv store.MembershipView, id, session string) (int, string) {
+	r := httptest.NewRequest("DELETE", "/internal/schedules/"+id+"/"+route+"?session="+url.QueryEscape(session), nil)
 	r.SetPathValue("id", id)
 	w := httptest.NewRecorder()
-	api.deleteLimitResume(w, r, mv)
+	del(w, r, mv)
 	var body struct {
 		Error struct {
 			Code string `json:"code"`
@@ -38,7 +46,8 @@ func deleteLimitResumeRow(api scheduleAPI, mv store.MembershipView, id, session 
 	return w.Code, body.Error.Code
 }
 
-// DELETE …/limit-resume takes exactly the rows schedlimit.IsBooking calls a booking (#6993). The
+// DELETE …/limit-resume takes exactly the rows schedlimit.IsBooking calls a booking (#6993), and
+// DELETE …/unless-paused?session=… those of them that the outcome read does not call paused (#7030). The
 // condition is SQL, so every field of a schedule is changed in turn and the two are compared as the
 // row reads back: a field IsBooking starts to look at, or a new one, cannot be left out of the SQL.
 func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
@@ -84,7 +93,7 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 				}
 			}})
 		}
-		taken, kept := 0, 0
+		taken, kept, paused := 0, 0, 0
 		for i, v := range variants {
 			id := fmt.Sprintf("sch_%d", i)
 			row := limitResumeRow(mv, id, "s1")
@@ -97,6 +106,30 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := schedlimit.IsBooking(stored) && stored.ReuseTarget == "s1"
+
+			// The sweep's delete first: a row it keeps is there for the other one.
+			wantCode, wantErr := http.StatusOK, ""
+			switch {
+			case !want:
+				wantCode, wantErr = http.StatusConflict, "not_limit_resume"
+			case scheduleOutcomeOf(stored).Outcome == scheduleOutcomePaused:
+				paused++
+				wantCode, wantErr = http.StatusConflict, "schedule_paused"
+			}
+			sweepCode, sweepErr := deleteUnpausedResumeRow(api, mv, id, "s1")
+			_, left, err := e.st.GetSchedule(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sweepCode != wantCode || sweepErr != wantErr || left != (wantErr != "") {
+				t.Errorf("%s: unless paused: %d %s, still there %v; want %d %s", v.name, sweepCode, sweepErr, left, wantCode, wantErr)
+			}
+			if !left {
+				if err := e.st.CreateSchedule(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+
 			code, errCode := deleteLimitResumeRow(api, mv, id, "s1")
 			_, there, err := e.st.GetSchedule(ctx, id)
 			if err != nil {
@@ -114,8 +147,8 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 				t.Errorf("%s: %d %s, still there %v; want 409 not_limit_resume and the row kept", v.name, code, errCode, there)
 			}
 		}
-		if taken < 12 || kept < 20 {
-			t.Fatalf("control: %d rows were bookings and %d were not", taken, kept)
+		if taken < 12 || kept < 20 || paused == 0 || paused == taken {
+			t.Fatalf("control: %d rows were bookings (%d paused) and %d were not", taken, paused, kept)
 		}
 
 		if err := e.st.CreateSchedule(ctx, limitResumeRow(mv, "sch_other", "s2")); err != nil {
@@ -123,6 +156,9 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 		}
 		if code, errCode := deleteLimitResumeRow(api, mv, "sch_other", "s1"); code != http.StatusConflict || errCode != "not_limit_resume" {
 			t.Errorf("another session's booking = %d %s, want 409 not_limit_resume", code, errCode)
+		}
+		if code, errCode := deleteUnpausedResumeRow(api, mv, "sch_other", "s1"); code != http.StatusConflict || errCode != "not_limit_resume" {
+			t.Errorf("unless paused: another session's booking = %d %s, want 409 not_limit_resume", code, errCode)
 		}
 		if code, errCode := deleteLimitResumeRow(api, mv, "sch_other", ""); code != http.StatusBadRequest || errCode != "bad_session" {
 			t.Errorf("no session = %d %s, want 400 bad_session", code, errCode)
@@ -138,8 +174,14 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 		if code, _ := deleteLimitResumeRow(api, mv, "sch_b", "s1"); code != http.StatusNotFound {
 			t.Errorf("another member's row = %d, want 404", code)
 		}
+		if code, _ := deleteUnpausedResumeRow(api, mv, "sch_b", "s1"); code != http.StatusNotFound {
+			t.Errorf("unless paused: another member's row = %d, want 404", code)
+		}
 		if ok, err := e.st.DeleteLimitResume(ctx, "sch_b", mv.MembershipID, schedlimit.BookingOf("s1")); ok || err != nil {
 			t.Errorf("the store deleted another member's row: %v %v", ok, err)
+		}
+		if ok, err := e.st.DeleteLimitResumeUnlessPaused(ctx, "sch_b", mv.MembershipID, schedlimit.BookingOf("s1")); ok || err != nil {
+			t.Errorf("unless paused: the store deleted another member's row: %v %v", ok, err)
 		}
 	})
 }
@@ -159,16 +201,20 @@ func TestScheduleDeleteLimitResumeAfterAConsoleEdit(t *testing.T) {
 			{"another prompt", `"prompt":"write the weekly report"`, http.StatusConflict},
 			{"made to repeat", `"spec_kind":"cron","spec":"0 9 * * 1"`, http.StatusConflict},
 		} {
-			id := fmt.Sprintf("sch_%d", i)
-			if err := e.st.CreateSchedule(ctx, limitResumeRow(mv, id, "s1")); err != nil {
-				t.Fatal(err)
-			}
-			w := e.do("a", "PATCH", "/api/schedules/"+id, json.RawMessage(`{"generation":0,`+tc.patch+`}`))
-			if w.Code != http.StatusOK {
-				t.Fatalf("%s: the edit answered %d %s", tc.name, w.Code, w.Body)
-			}
-			if code, errCode := deleteLimitResumeRow(api, mv, id, "s1"); code != tc.code {
-				t.Errorf("%s: %d %s, want %d", tc.name, code, errCode, tc.code)
+			for route, del := range map[string]func(scheduleAPI, store.MembershipView, string, string) (int, string){
+				"limit-resume": deleteLimitResumeRow, "unless-paused": deleteUnpausedResumeRow,
+			} {
+				id := fmt.Sprintf("sch_%s_%d", route, i)
+				if err := e.st.CreateSchedule(ctx, limitResumeRow(mv, id, "s1")); err != nil {
+					t.Fatal(err)
+				}
+				w := e.do("a", "PATCH", "/api/schedules/"+id, json.RawMessage(`{"generation":0,`+tc.patch+`}`))
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s: the edit answered %d %s", tc.name, w.Code, w.Body)
+				}
+				if code, errCode := del(api, mv, id, "s1"); code != tc.code || (code == http.StatusConflict && errCode != "not_limit_resume") {
+					t.Errorf("%s, %s: %d %s, want %d", tc.name, route, code, errCode, tc.code)
+				}
 			}
 		}
 	})
