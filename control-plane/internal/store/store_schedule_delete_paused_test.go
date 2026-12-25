@@ -28,8 +28,12 @@ func TestConditionalDeleteSeesAWriteThatCommitsMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlessPaused := st.DeleteScheduleUnlessPaused
+	booking := LimitResumeBooking{Session: "a", Labels: []string{"l"}, Prompts: []string{"p"}}
 	limitResume := func(ctx context.Context, id, membershipID string) (bool, error) {
-		return st.DeleteLimitResume(ctx, id, membershipID, LimitResumeBooking{Session: "a", Labels: []string{"l"}, Prompts: []string{"p"}})
+		return st.DeleteLimitResume(ctx, id, membershipID, booking)
+	}
+	unpausedResume := func(ctx context.Context, id, membershipID string) (bool, error) {
+		return st.DeleteLimitResumeUnlessPaused(ctx, id, membershipID, booking)
 	}
 	for _, tc := range []struct {
 		name, write string
@@ -40,6 +44,9 @@ func TestConditionalDeleteSeesAWriteThatCommitsMeanwhile(t *testing.T) {
 		{"an edit that leaves it armed", `UPDATE schedule SET spec_label='x' WHERE id=?`, unlessPaused, true},
 		{"a pause of a session's resume", `UPDATE schedule SET enabled=0, next_run='' WHERE id=?`, limitResume, true},
 		{"an edit of a session's resume into another schedule", `UPDATE schedule SET prompt='x', managed_kind='' WHERE id=?`, limitResume, false},
+		{"a pause of a resume given up", `UPDATE schedule SET enabled=0, next_run='' WHERE id=?`, unpausedResume, false},
+		{"an edit of a resume given up into another schedule", `UPDATE schedule SET prompt='x', managed_kind='' WHERE id=?`, unpausedResume, false},
+		{"another time for a resume given up", `UPDATE schedule SET spec='2026-12-31T09:00:00Z', next_run='2026-12-31T09:00:00Z' WHERE id=?`, unpausedResume, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := Schedule{ID: "s_" + tc.name, MembershipID: "m1", TenantID: "default", SpecKind: "once", Spec: "2026-12-30T09:00:00Z",

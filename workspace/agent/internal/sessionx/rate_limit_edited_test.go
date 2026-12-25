@@ -1,8 +1,9 @@
 package sessionx
 
 // A schedule keeps its id when a person edits it, so a booking the Agent still names can be a
-// schedule of another use by the time the session ends (#6993). The end of the session deletes a row
-// only while the Control Plane says that it is still that session's usage-limit resume.
+// schedule of another use by the time the session ends (#6993) or the sweep gives the booking up
+// (#7030). Either deletes a row only while the Control Plane says that it is still that session's
+// usage-limit resume.
 
 import (
 	"errors"
@@ -321,5 +322,119 @@ func TestSessionEndAgainstAnOlderCP(t *testing.T) {
 	}
 	if left := pendingRateLimitCleanups(); len(left) != 0 || !slices.Equal(f.deleted, []string{"sch_old"}) {
 		t.Errorf("deleted %v, still pending %v", f.deleted, left)
+	}
+}
+
+// Every way the sweep gives a booking up while the session goes on. The row a person made into another
+// schedule stays and is delivered, and the cancellation is settled; unedited, it goes as before.
+func TestSweepLeavesABookingEditedIntoAnotherSchedule(t *testing.T) {
+	replaced := func(source string) func(t *testing.T, f *earlyFixture) {
+		return func(t *testing.T, f *earlyFixture) {
+			st := stateOf(t, f.m.Name)
+			st.MovedFrom, st.ScheduleID, st.Source = "sch_old", "sch_new9", source
+			if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+				t.Fatal(err)
+			}
+			rateLimitTickSession(f.m, f.now)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		giveUp  func(t *testing.T, f *earlyFixture)
+		episode string // the booking the episode names afterwards, "" when it is over
+		// keptUnrecorded: while the ledger cannot take the cancellation, the episode keeps the old id.
+		keptUnrecorded bool
+	}{
+		{"the session moved on", func(t *testing.T, f *earlyFixture) {
+			f.ran = true
+			rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
+		}, "", true},
+		{"the limit lifted early", func(t *testing.T, f *earlyFixture) {
+			f.lifted = true
+			rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, false)
+		}, "sch_new1", true},
+		{"an early lift left the old row", replaced(rateLimitSourceResetEarly), "sch_new9", true},
+		{"a newer refusal left the old row", replaced("banner"), "sch_new9", false},
+	} {
+		for _, fault := range []string{"", "the CP is unreachable at first", "the record", "the save after the answer"} {
+			for _, edited := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, fails=%q, edited=%v", tc.name, fault, edited), func(t *testing.T) {
+					f := newEarlyFixture(t)
+					f.editedAtDelete = edited
+					ask := dropUnpausedRateLimitSchedule
+					var asked []string
+					dropUnpausedRateLimitSchedule = func(name, id string) (cancelEnd, error) {
+						asked = append(asked, name+" "+id)
+						switch {
+						case fault == "the CP is unreachable at first" && len(asked) == 1:
+							return cancelTried, errors.New("unreachable")
+						case fault == "the save after the answer":
+							readOnlyLedger(t)
+						}
+						return ask(name, id)
+					}
+					repair := func() {}
+					if fault == "the record" {
+						repair = brokenLedger(t)
+					}
+					tc.giveUp(t, f)
+					retryRateLimitScheduleCleanups()
+					if st := stateOf(t, f.m.Name); fault == "the record" && tc.keptUnrecorded {
+						// The episode keeps the id until the ledger can take it, and a booking on its way that
+						// was replaced is refused by that, also by an Agent that has restarted since.
+						unrecordedCancels.Clear()
+						if st.ScheduleID != "sch_old" && (st.MovedFrom != "sch_old" || delivered(f.m.Name, "sch_old", &firedBooking)) {
+							t.Errorf("episode %+v, want it to keep sch_old and a fire of that booking refused", st)
+						}
+						if !delivered(f.m.Name, "sch_old", &firedEdit) {
+							t.Error("the person's schedule is refused meanwhile")
+						}
+						repair()
+						f.lifted = false
+						rateLimitTickSession(f.m, f.now.Add(time.Minute))
+						retryRateLimitScheduleCleanups()
+					}
+
+					var want []string
+					if !edited {
+						want = []string{"sch_old"}
+					}
+					if f.deleted = slices.Compact(f.deleted); !slices.Equal(f.deleted, want) { // a failed save asks again
+						t.Errorf("deleted %v, want %v", f.deleted, want)
+					}
+					if asked = slices.Compact(asked); !slices.Equal(asked, []string{f.m.Name + " sch_old"}) {
+						t.Errorf("the CP was asked for %v, want the old row as this session's", asked)
+					}
+					if left := pendingRateLimitCleanups(); fault != "the save after the answer" && len(left) != 0 {
+						t.Errorf("still pending: %v", left)
+					}
+					if st, has := RateLimitStates.Read(f.m.Name); st.ScheduleID != tc.episode || has != (tc.episode != "") || st.MovedFrom != "" {
+						t.Errorf("episode %+v (%v), want it to name %q", st, has, tc.episode)
+					}
+					if edited && !delivered(f.m.Name, "sch_old", &firedEdit) {
+						t.Error("the person's schedule is refused")
+					}
+				})
+			}
+		}
+	}
+}
+
+// A booking that a newer refusal replaced can be on its way when the person edits its row: that fire is
+// refused although the row stays, also when the ledger cannot be written.
+func TestReplacedBookingFiredBeforeItsEditIsRefused(t *testing.T) {
+	for _, ledgerFails := range []bool{false, true} {
+		f := newEarlyFixture(t)
+		f.editedAtDelete = true
+		if ledgerFails {
+			brokenLedger(t)
+		}
+		if err := cancelReplacedRateLimitSchedule(f.m.Name, "sch_old"); err != nil {
+			t.Fatal(err)
+		}
+		if delivered(f.m.Name, "sch_old", &firedBooking) || !delivered(f.m.Name, "sch_old", &firedEdit) || len(f.deleted) != 0 {
+			t.Errorf("ledger fails %v: fire of the booking let through %v, of the edit %v, deleted %v", ledgerFails,
+				delivered(f.m.Name, "sch_old", &firedBooking), delivered(f.m.Name, "sch_old", &firedEdit), f.deleted)
+		}
 	}
 }

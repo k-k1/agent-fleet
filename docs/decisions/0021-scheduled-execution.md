@@ -309,3 +309,9 @@ statement, and it is a route of its own for the reason above. A reuse fire's `/i
 the row was a usage-limit resume as the fire read it. The Agent refuses a late fire of a cancelled booking, and by the id
 and the text alone it could not tell one from a fire of the person's schedule. Against a CP from before it, the Agent sends the plain
 delete, as it did before.
+
+**Note (2026-12-25, #7030):** the Agent now sends `unless-paused` with `?session=…`, for a booking it gives up while the session
+goes on. The row then goes only while it is not paused and is still that session's usage-limit resume, again in one
+statement. A row a person has made into another schedule is kept with 409 `not_limit_resume`, paused or not. This is a
+parameter and not a third route: a CP that has the route but not the parameter ignores it and checks the pause alone, which
+is what the Agent would fall back to anyway. Without the parameter the route answers as before, for older Agents.

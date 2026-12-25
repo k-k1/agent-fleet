@@ -50,8 +50,8 @@ type rateLimitScheduleCleanup struct {
 	// go of such a row, and by then it may be a schedule of another use. The id is refused for replacedCancelKeep after
 	// the confirmed delete as well: the CP may have taken the row for delivery before.
 	Unpaused bool `json:"unpaused,omitempty"`
-	// KeepPaused: the sweep gave the booking up (cancelUnlessPaused), so a row a person holds paused
-	// stays. Against a CP that cannot say, it is deleted (dropLeavingPaused). The end of the session
+	// KeepPaused: the sweep gave the booking up (cancelUnlessPaused), so a row a person holds paused or
+	// has made into another schedule stays. Against a CP that cannot say, it is deleted (dropLeavingPaused). The end of the session
 	// takes the condition away (cancelsLeavingPaused, sessionGone).
 	KeepPaused bool `json:"keepPaused,omitempty"`
 	// Edited: settled (Done) by a row that is no longer the session's resume, which stays. The booking
@@ -89,15 +89,15 @@ var rateLimitCleanupMu sync.Mutex
 // about to forget the id must not.
 //
 // It deletes a row a person paused as well, for a session that is going away, but not one they made
-// into another schedule (endSessionBooking). The sweep, which gives up a booking of a session that
+// into another schedule (endSessionBooking), which no cancellation takes. The sweep, which gives up a booking of a session that
 // stays, uses cancelUnlessPaused.
 func cancelRateLimitSchedule(name, id string) error {
 	_, err := cancelBooking(name, id, false)
 	return err
 }
 
-// cancelUnlessPaused is cancelRateLimitSchedule that leaves a row a person holds paused. nil then
-// means the caller lets go of the id all the same: the row is theirs, also when they resume it
+// cancelUnlessPaused is cancelRateLimitSchedule that leaves a row a person holds paused. nil means the
+// caller lets go of the id, also when the row stays: it is the person's then, also when they resume it
 // before the caller could write that down (leftPaused).
 func cancelUnlessPaused(name, id string) error {
 	_, err := cancelBooking(name, id, true)
@@ -116,23 +116,22 @@ func cancelBooking(name, id string, keepPaused bool) (end cancelEnd, err error) 
 	}
 	if err := record(name, id); err != nil {
 		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
-		var paused, edited bool
 		var derr error
 		if keepPaused {
-			paused, derr = dropLeavingPaused(id, true)
+			// An edited row is an error still, as a deleted one is: a fire of the booking may be under way,
+			// and the id the caller keeps (MovedFrom) is what refuses it, also after an Agent restart.
+			if end, derr = dropLeavingPaused(name, id, true); end == cancelPaused {
+				return end, nil
+			}
+		} else if edited, eerr := dropBooking(name, id); edited {
+			end = cancelEdited
 		} else {
-			edited, derr = dropBooking(name, id)
-		}
-		if paused {
-			return cancelPaused, nil
+			derr = eerr
 		}
 		if derr != nil {
 			log.Printf("rate-limit: could not cancel the schedule %s of %s either: %v", id, name, derr)
 		}
-		if edited {
-			return cancelEdited, err
-		}
-		return cancelTried, err
+		return end, err
 	}
 	return finishRateLimitCancel(id), nil
 }
@@ -142,15 +141,15 @@ func cancelBooking(name, id string, keepPaused bool) (end cancelEnd, err error) 
 const replacedCancelKeep = archiveCancelKeep
 
 // cancelReplacedRateLimitSchedule cancels a booking another one replaced (MovedFrom). Unlike
-// cancelRateLimitSchedule it leaves a row that a person paused in the meantime, and keeps refusing a
+// cancelRateLimitSchedule it leaves a row that a person paused in the meantime as well, and keeps refusing a
 // delivery that was already under way. When the ledger cannot be written the row is still cancelled
 // if the CP answers, and its id refused from memory. An error means it was neither recorded nor
 // cancelled: the caller keeps MovedFrom, which refuses the id as well (refuseCancelledResume).
 func cancelReplacedRateLimitSchedule(name, id string) error {
 	if err := recordReplacedCancel(name, id); err != nil {
 		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
-		paused, derr := dropLeavingPaused(id, false)
-		if derr == nil && !paused {
+		end, derr := dropLeavingPaused(name, id, false)
+		if derr == nil && end != cancelPaused {
 			refuseInMemory(id, replacedCancelKeep) // a delivery may be under way, as below
 		}
 		return derr
@@ -159,32 +158,41 @@ func cancelReplacedRateLimitSchedule(name, id string) error {
 	return nil
 }
 
-// dropLeavingPaused deletes the row id unless a person holds it paused, which settles the cancellation
-// too: paused is then remembered (leftPaused). The CP decides that in the delete itself.
+// dropLeavingPaused deletes the row id of session name, which goes on, unless a person holds it paused
+// (cancelPaused) or has made it into another schedule (cancelEdited). Both settle the cancellation too,
+// and a paused row is remembered (leftPaused). The CP decides that in the delete itself.
 //
 // A CP from before that route is asked for the row's state first. When it cannot say (it has no
 // outcome route either, or answers with an error), orElseDelete decides: true deletes the row, for one
 // that would otherwise type "continue" into work that is over; false keeps it, as an error to retry.
-func dropLeavingPaused(id string, orElseDelete bool) (paused bool, err error) {
+// What the row has become it cannot be asked.
+func dropLeavingPaused(name, id string, orElseDelete bool) (end cancelEnd, err error) {
 	if isLeftPaused(id) {
-		return true, nil
+		return cancelPaused, nil
 	}
-	paused, err = dropUnpausedRateLimitSchedule(id)
+	end, err = dropUnpausedRateLimitSchedule(name, id)
 	if errors.Is(err, errNoConditionalDelete) {
 		o := readRateLimitOutcome(id, rateLimitOutcomeBudget)
 		switch {
 		case o == outcomePaused:
-			paused, err = true, nil
+			end, err = cancelPaused, nil
 		case o.answered() || orElseDelete:
 			err = dropRateLimitSchedule(id)
 		default:
 			err = fmt.Errorf("the Control Plane did not say whether the schedule is paused (%q)", o)
 		}
 	}
-	if paused {
+	switch end {
+	case cancelPaused:
 		leaveToPerson(id)
+	case cancelEdited:
+		logEditedAway(name, id)
 	}
-	return paused, err
+	return end, err
+}
+
+func logEditedAway(name, id string) {
+	log.Printf("rate-limit: the schedule %s is not the usage-limit resume of %s any more, so it is left alone", id, name)
 }
 
 // endSessionBooking deletes the row id of a session that goes away or changes route, paused or not,
@@ -198,7 +206,7 @@ func endSessionBooking(name, id string) (edited bool, err error) {
 		return false, dropRateLimitSchedule(id)
 	}
 	if edited {
-		log.Printf("rate-limit: the schedule %s is not the usage-limit resume of %s any more, so it is left alone", id, name)
+		logEditedAway(name, id)
 	}
 	return edited, err
 }
@@ -384,11 +392,12 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 	}
 	var err error
 	if c.Unpaused || c.KeepPaused && !sessionGone(c.Session) {
-		var paused bool
-		if paused, err = dropLeavingPaused(id, c.KeepPaused); paused {
+		var end cancelEnd
+		if end, err = dropLeavingPaused(c.Session, id, c.KeepPaused); end == cancelPaused {
 			delete(all, id) // the row is the person's: they may resume it, and its delivery is not refused
 			return cancelPaused
 		}
+		c.Edited = end == cancelEdited
 	} else {
 		c.Edited, err = endSessionBooking(c.Session, id)
 	}

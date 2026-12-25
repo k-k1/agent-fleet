@@ -259,14 +259,14 @@ func useLimitCP(t *testing.T, f *newerRefusalFixture) *limitCP {
 		delete(cp.rows, id)
 		return nil
 	}
-	dropUnpausedRateLimitSchedule = func(id string) (bool, error) {
+	dropUnpausedRateLimitSchedule = func(_, id string) (cancelEnd, error) {
 		if cp.old {
-			return false, errNoConditionalDelete
+			return cancelTried, errNoConditionalDelete
 		}
 		if cp.paused[id] && cp.dropErr == nil {
-			return true, nil
+			return cancelPaused, nil
 		}
-		return false, dropRateLimitSchedule(id)
+		return cancelTried, dropRateLimitSchedule(id)
 	}
 	readRateLimitOutcome = func(id string, _ time.Duration) bookingOutcome {
 		if cp.onOutcome != nil {

@@ -653,14 +653,33 @@ func (a scheduleAPI) delete(w http.ResponseWriter, r *http.Request, mv store.Mem
 	}, nil)
 }
 
-// deleteUnlessPaused is DELETE /internal/schedules/{id}/unless-paused: a paused row is kept and the
-// answer is 409 schedule_paused. The Agent cancels its usage-limit bookings that way, since a person
-// can pause one at any moment. It is a route of its own, not a parameter of the plain delete, so that
-// a Control Plane from before it answers "no such route" instead of deleting the row.
+// The answers of a conditional delete that kept the row.
+var (
+	errSchedulePaused = &apiError{http.StatusConflict, "schedule_paused", "the schedule is paused, so it was not deleted"}
+	errNotLimitResume = &apiError{http.StatusConflict, "not_limit_resume", "the schedule is not a usage-limit resume of this session, so it was not deleted"}
+)
+
+// deleteUnlessPaused is DELETE /internal/schedules/{id}/unless-paused[?session=…]: a paused row is kept
+// and the answer is 409 schedule_paused. The Agent gives up its usage-limit bookings that way, since a
+// person can pause one at any moment. It is a route of its own, not a parameter of the plain delete, so
+// that a Control Plane from before it answers "no such route" instead of deleting the row.
+//
+// With session the row also has to be that session's usage-limit resume still, as for
+// deleteLimitResume, and any other row, paused or not, is kept with 409 not_limit_resume (#7030). An
+// Agent from before the parameter does not send it.
 func (a scheduleAPI) deleteUnlessPaused(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	session := r.URL.Query().Get("session")
 	a.deleteRow(w, r, mv, func(ctx context.Context, id string) (bool, error) {
-		return a.store.DeleteScheduleUnlessPaused(ctx, id, mv.MembershipID)
-	}, &apiError{http.StatusConflict, "schedule_paused", "the schedule is paused, so it was not deleted"})
+		if session == "" {
+			return a.store.DeleteScheduleUnlessPaused(ctx, id, mv.MembershipID)
+		}
+		return a.store.DeleteLimitResumeUnlessPaused(ctx, id, mv.MembershipID, schedlimit.BookingOf(session))
+	}, func(sch store.Schedule) *apiError {
+		if session != "" && !(schedlimit.IsBooking(sch) && sch.ReuseTarget == session) {
+			return errNotLimitResume
+		}
+		return errSchedulePaused
+	})
 }
 
 // deleteLimitResume is DELETE /internal/schedules/{id}/limit-resume?session=…: the row goes only while
@@ -676,11 +695,12 @@ func (a scheduleAPI) deleteLimitResume(w http.ResponseWriter, r *http.Request, m
 	}
 	a.deleteRow(w, r, mv, func(ctx context.Context, id string) (bool, error) {
 		return a.store.DeleteLimitResume(ctx, id, mv.MembershipID, schedlimit.BookingOf(session))
-	}, &apiError{http.StatusConflict, "not_limit_resume", "the schedule is not a usage-limit resume of this session, so it was not deleted"})
+	}, func(store.Schedule) *apiError { return errNotLimitResume })
 }
 
-// deleteRow answers a delete. kept is the answer when del left the row in place.
-func (a scheduleAPI) deleteRow(w http.ResponseWriter, r *http.Request, mv store.MembershipView, del func(ctx context.Context, id string) (bool, error), kept *apiError) {
+// deleteRow answers a delete. kept is the answer when del left the row in place, given the row as it
+// reads right after.
+func (a scheduleAPI) deleteRow(w http.ResponseWriter, r *http.Request, mv store.MembershipView, del func(ctx context.Context, id string) (bool, error), kept func(store.Schedule) *apiError) {
 	id := r.PathValue("id")
 	if _, aerr := a.getOwned(r, id, mv); aerr != nil {
 		writeAPIErr(w, aerr)
@@ -693,11 +713,12 @@ func (a scheduleAPI) deleteRow(w http.ResponseWriter, r *http.Request, mv store.
 	}
 	if !deleted {
 		// Still there means the condition kept it; gone means another delete came first (404).
-		if _, aerr := a.getOwned(r, id, mv); aerr != nil {
+		sch, aerr := a.getOwned(r, id, mv)
+		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return
 		}
-		writeAPIErr(w, kept)
+		writeAPIErr(w, kept(sch))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})

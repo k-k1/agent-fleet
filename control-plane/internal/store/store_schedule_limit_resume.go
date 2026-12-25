@@ -112,11 +112,19 @@ type LimitResumeBooking struct {
 // trimmedSpace is every character strings.TrimSpace takes off, which SQL's TRIM does not by itself.
 const trimmedSpace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 
-// DeleteLimitResume holds schedlimit.IsBooking as SQL, for the one session. The two must agree: a row
-// only this one takes for a booking is a person's schedule deleted with a session, and one only
-// IsBooking does outlives its session. TestScheduleDeleteLimitResumeAgreesWithIsBooking compares them
-// field by field.
 func (s *SQL) DeleteLimitResume(ctx context.Context, id, membershipID string, b LimitResumeBooking) (bool, error) {
+	return s.deleteLimitResumeIf(ctx, id, membershipID, b, "")
+}
+
+func (s *SQL) DeleteLimitResumeUnlessPaused(ctx context.Context, id, membershipID string, b LimitResumeBooking) (bool, error) {
+	return s.deleteLimitResumeIf(ctx, id, membershipID, b, " AND "+scheduleNotPaused)
+}
+
+// deleteLimitResumeIf holds schedlimit.IsBooking as SQL, for the one session. The two must agree: a row
+// only this one takes for a booking is a person's schedule deleted, and one only IsBooking does outlives
+// its session. TestScheduleDeleteLimitResumeAgreesWithIsBooking compares them field by field. also is a
+// further condition without parameters.
+func (s *SQL) deleteLimitResumeIf(ctx context.Context, id, membershipID string, b LimitResumeBooking, also string) (bool, error) {
 	if b.Session == "" || len(b.Labels) == 0 || len(b.Prompts) == 0 {
 		return false, nil
 	}
@@ -137,7 +145,7 @@ func (s *SQL) DeleteLimitResume(ctx context.Context, id, membershipID string, b 
 		   AND report=0 AND stop_after_run=0 AND silent=0 AND new_branch=0
 		   AND gate_kind='' AND gate_spec='' AND owner_conv='' AND rotation='' AND repo='' AND worktree=''
 		   AND model='' AND route='' AND route_connection='' AND deliver_to IN ('', 'operator')
-		   AND spec_label IN `+labels+` AND TRIM(prompt, ?) IN `+prompts, args...))
+		   AND spec_label IN `+labels+` AND TRIM(prompt, ?) IN `+prompts+also, args...))
 }
 
 // LimitResumeRecovery applies a decision to the same held versions used to make it.

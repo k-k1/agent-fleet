@@ -112,13 +112,13 @@ func IsShape(s store.Schedule) bool {
 // a marked row without clearing its kind, so the fixed configuration must still be present.
 // Rows written without provenance keep the previous shape check.
 //
-// store.DeleteLimitResume holds the same conditions as SQL: change both.
+// The store holds the same conditions as SQL (deleteLimitResumeIf): change both.
 func IsBooking(s store.Schedule) bool {
 	return (s.ManagedKind == store.ScheduleKindLimitResume || s.ManagedKind == store.ScheduleKindLegacy ||
 		s.ManagedKind == store.ScheduleKindLimitResumeHeld) && hasBookingShape(s)
 }
 
-// BookingOf describes the booking of session to store.DeleteLimitResume.
+// BookingOf describes the booking of session to the store's conditional deletes.
 func BookingOf(session string) store.LimitResumeBooking {
 	b := store.LimitResumeBooking{Session: session, Labels: []string{Label("ja", session), Label("en", session)}}
 	for _, p := range Prompts {
