@@ -75,13 +75,19 @@
    as an em (which is what inline code can afford, mdlinks.css): an em would also re-size the
    blocks in the mirror and the assistant chat, whose prose sits on --chat-size instead. The
    fallback holds those at 12px (14 * 0.86). */
+/* The <pre> takes the same size and leading as its <code>. Its line-height sets the minimum
+   height of every line box, so one inherited from the larger, looser prose silently
+   overrides whatever the inline <code> asks for. */
+.markdown pre,
+.markdown pre code {
+  font-size: calc(var(--viewer-size, 14px) * 0.86);
+  line-height: 1.45;
+}
 .markdown pre code {
   background: none;
   border: none;
   padding: 0;
   margin: 0;
-  font-size: calc(var(--viewer-size, 14px) * 0.86);
-  line-height: 1.55;
 }
 .markdown blockquote {
   border-left: 3px solid var(--border);
