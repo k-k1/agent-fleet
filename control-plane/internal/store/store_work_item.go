@@ -148,7 +148,8 @@ func readStoredChecks(checks string) storedChecks {
 	return c
 }
 
-// markPanelChecks marks a non-empty Checks object as a panel's read.
+// markPanelChecks marks a Checks value as a panel's read. checks is a JSON object with fields, or ""
+// which stays "".
 func markPanelChecks(checks string) string {
 	if !strings.HasSuffix(checks, "}") {
 		return checks
@@ -174,19 +175,20 @@ func latestChecks(lines []checksLine, head string) checksLine {
 	return best
 }
 
-// keepsPanelChecks reports whether read, a list refresh's or a watch's CI of the same head as
-// stored, must leave stored in place: a panel stored it and read counts fewer entries. Those two
+// keepsPanelChecks reports whether read, a list refresh's or a watch's CI of the same head of an
+// open pull request as stored, must leave stored in place: a panel stored it and read counts fewer
+// entries. Those two
 // readers skip the workflow-run lookups (ADR 0133 rule 6.2), so without this a pull request with
 // one green check and a workflow held for approval reads as passed again after their next read.
-// The kept line can outlive a wait that is over, until the panel is read again. A failure that
-// stored does not have is certain whatever else was not counted, so it is written.
+// The kept line can outlive a wait that is over, until the panel is read again. More failures than
+// stored has are certain whatever else was not counted, so such a read is written.
 func keepsPanelChecks(stored, read string) bool {
 	s := readStoredChecks(stored)
 	if !s.Panel {
 		return false
 	}
 	r := readStoredChecks(read)
-	return r.Total < s.Total && (r.Failed == 0 || s.Failed > 0)
+	return r.Total < s.Total && r.Failed <= s.Failed
 }
 
 // LiveTS formats t for observed_at: UTC with a fixed nine-digit fraction, so that comparing two
@@ -935,7 +937,10 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 		lines = append(lines, checksLine{r.checks, r.checksAt, r.checksHead})
 	}
 	panelLine := latestChecks(lines, head)
-	keepPanel := !live.PanelChecks && !live.KeepChecks && keepsPanelChecks(panelLine.checks, written)
+	// Only for an open pull request: a panel's read of a merged or closed one carries the same head
+	// and no CI, which must clear the row.
+	open := live.State == "open" || live.State == "in_progress"
+	keepPanel := open && !live.PanelChecks && !live.KeepChecks && keepsPanelChecks(panelLine.checks, written)
 	var n int64
 	for _, r := range found {
 		meta := r.observed < ts

@@ -970,7 +970,9 @@ held workflow as passed.
 - The panel's line is stored marked. A list refresh or a watch read that counts fewer entries for
   the same head commit leaves it, with its own stamp. An unknown head on either side is not the same
   head.
-- A failure the panel's line does not have is written: it is certain whatever else was not counted.
+- A read with more failures than the panel's line is written: they are certain whatever else was
+  not counted.
+- A merged or closed pull request keeps no line.
 - As many entries or more replace the line, and drop the mark. The panel's own next read always
   writes.
 - Accepted cost: the row can show a wait for approval, or another state of the entries only the

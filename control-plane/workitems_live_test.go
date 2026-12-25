@@ -374,6 +374,14 @@ func TestWorkItemShorterReadsKeepThePanelsHeldWorkflows(t *testing.T) {
 	}
 	want("a watch read", held)
 
+	open := answer
+	answer = strings.Replace(open, `"state":"open"`, `"state":"done"`, 1)
+	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	want("a panel read of the merged pull request", workItemChecksDTO{})
+	answer = open
+	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	want("the panel again", held)
+
 	env.body = listed("def456")
 	env.api.refreshNow(context.Background(), env.res, true)
 	want("a list refresh of a new head", workItemChecksDTO{State: "success", Total: 1})
