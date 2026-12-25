@@ -329,11 +329,18 @@ func TestGitHubDetailReadsTheMergeGateOfADraft(t *testing.T) {
 	}
 }
 
-// Near the rate limit the merge gate's reads must be the ones refused: the reviews and CI lines are
-// worth more than the button.
-func TestGitHubDetailReadsTheMergeGateAfterTheReviews(t *testing.T) {
-	for _, state := range []struct{ name, draft string }{{"open", "false"}, {"draft", "true"}} {
-		t.Run(state.name, func(t *testing.T) {
+// Near the rate limit the calls made last are refused: a draft keeps its reviews over a button that
+// is disabled anyway, an open pull request keeps a button that can be pressed.
+func TestGitHubDetailSpendsTheLastCallByState(t *testing.T) {
+	for _, tc := range []struct {
+		name, draft              string
+		wantReviews, wantMethods int
+		wantCan                  bool
+	}{
+		{"open", "false", 0, 1, true},
+		{"draft", "true", 1, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("X-OAuth-Scopes", "repo")
@@ -345,7 +352,7 @@ func TestGitHubDetailReadsTheMergeGateAfterTheReviews(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/repos/acme/web/pulls/3":
-					_, _ = w.Write([]byte(`{"number":3,"state":"open","draft":` + state.draft + `,
+					_, _ = w.Write([]byte(`{"number":3,"state":"open","draft":` + tc.draft + `,
 					  "base":{"ref":"main","repo":{"full_name":"acme/web"}},"head":{"ref":"f","sha":"` + mergeSHA + `"}}`))
 				case "/repos/acme/web/pulls/3/reviews":
 					_, _ = w.Write([]byte(`[{"state":"APPROVED","user":{"login":"alice"}}]`))
@@ -363,11 +370,11 @@ func TestGitHubDetailReadsTheMergeGateAfterTheReviews(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(out.Reviews) != 1 {
-				t.Errorf("reviews = %+v, want the approval", out.Reviews)
+			if len(out.Reviews) != tc.wantReviews {
+				t.Errorf("reviews = %+v, want %d", out.Reviews, tc.wantReviews)
 			}
-			if out.CanMerge || len(out.MergeMethods) != 0 {
-				t.Errorf("canMerge = %v methods = %v, want none", out.CanMerge, out.MergeMethods)
+			if out.CanMerge != tc.wantCan || len(out.MergeMethods) != tc.wantMethods {
+				t.Errorf("canMerge = %v methods = %v, want %v and %d", out.CanMerge, out.MergeMethods, tc.wantCan, tc.wantMethods)
 			}
 		})
 	}

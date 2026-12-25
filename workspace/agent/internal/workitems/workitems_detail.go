@@ -527,6 +527,35 @@ func githubPullRequestDetail(token, key string) (*workItemDetailOut, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The pull request's embedded repository normally carries the merge settings and the user's
+	// permissions. When it lacks either (or the user has no push access, which is also what a
+	// missing block looks like), one more best-effort read of the repository settles it; a
+	// failure leaves the panel without a Merge button, never without the pull request.
+	// A draft ("in_progress") is read like an open one: without the merge settings the Console
+	// cannot show the button disabled with the reason.
+	readMergeGate := func() {
+		unfinished := out.State == "open" || out.State == "in_progress"
+		if unfinished && (len(out.MergeMethods) == 0 || !out.CanMerge) {
+			if rb, err := githubGetJSON(token, base, key); err == nil {
+				applyGitHubRepoMerge(out, rb)
+			}
+		}
+		if strings.HasPrefix(token, "ghu_") {
+			// A GitHub App user token is chosen by its prefix, not by whether a scopes header is
+			// present or empty: it has a positive pre-check (workitems_appperm.go). Unfinished
+			// pull requests only, so a closed one costs no extra requests.
+			out.CanMerge = out.CanMerge && unfinished && githubAppUserCanMerge(token, repo)
+		} else {
+			out.CanMerge = out.CanMerge && githubScopesCanMerge(hdr, out.private)
+		}
+	}
+	// Near the rate limit the calls made last are the ones refused. An open pull request spends
+	// them on the button first; a draft's button is disabled anyway, so there the reviews and CI
+	// come first.
+	draft := out.State == "in_progress"
+	if !draft {
+		readMergeGate()
+	}
 	if rv, err := githubGetJSON(token, fmt.Sprintf("%s/pulls/%d/reviews?per_page=%d", base, number, workItemDetailReviews), key); err == nil {
 		out.Reviews = mergeGitHubReviews(parseGitHubReviews(rv), out.Reviews)
 	}
@@ -538,26 +567,8 @@ func githubPullRequestDetail(token, key string) (*workItemDetailOut, error) {
 			githubFoldExtraChecks(token, base, key, head, out, cr)
 		}
 	}
-	// The pull request's embedded repository normally carries the merge settings and the user's
-	// permissions. When it lacks either (or the user has no push access, which is also what a
-	// missing block looks like), one more best-effort read of the repository settles it; a
-	// failure leaves the panel without a Merge button, never without the pull request.
-	// A draft ("in_progress") is read like an open one: without the merge settings the Console
-	// cannot show the button disabled with the reason.
-	// Read last: near the rate limit these calls must cost the button, not the reviews or CI.
-	unfinished := out.State == "open" || out.State == "in_progress"
-	if unfinished && (len(out.MergeMethods) == 0 || !out.CanMerge) {
-		if rb, err := githubGetJSON(token, base, key); err == nil {
-			applyGitHubRepoMerge(out, rb)
-		}
-	}
-	if strings.HasPrefix(token, "ghu_") {
-		// A GitHub App user token is chosen by its prefix, not by whether a scopes header is
-		// present or empty: it has a positive pre-check (workitems_appperm.go). Unfinished pull
-		// requests only, so a closed one costs no extra requests.
-		out.CanMerge = out.CanMerge && unfinished && githubAppUserCanMerge(token, repo)
-	} else {
-		out.CanMerge = out.CanMerge && githubScopesCanMerge(hdr, out.private)
+	if draft {
+		readMergeGate()
 	}
 	return out, nil
 }
