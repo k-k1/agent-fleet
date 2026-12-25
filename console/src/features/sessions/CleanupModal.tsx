@@ -199,7 +199,15 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
       for (const c of targets) {
         try {
           const res = await runAction(c);
-          if (res.ok) {
+          // A cache delete that could take nothing still answers 200, with stalled / stuck.
+          const tookNothing =
+            res.ok &&
+            c.action === "delete_cache" &&
+            (await res
+              .json()
+              .then((j) => !!(j?.stalled || j?.stuck))
+              .catch(() => false));
+          if (res.ok && !tookNothing) {
             done += 1;
             worktreeDeleted ||= c.action === "delete_worktree";
           } else failed += 1;

@@ -431,17 +431,47 @@ describe("CleanupModal toast kinds", () => {
   });
 
   it.each([
-    { body: { purged: 1, bytes: 1 }, kind: "success" },
-    { body: { purged: 1, kept: 1 }, kind: "warn" },
-  ])("shows a bulk purge as $kind and logs it", async ({ body, kind }) => {
+    { body: { dirs: 3 }, kind: "success", role: "status", text: "1 件を片付けました" },
+    { body: { dirs: 3, truncated: true }, kind: "success", role: "status", text: "1 件を片付けました" },
+    { body: { dirs: 0, stalled: true }, kind: "error", role: "alert", text: "1 件は失敗しました" },
+    { body: { dirs: 0, stuck: true }, kind: "error", role: "alert", text: "1 件は失敗しました" },
+  ])("shows a cache delete answering $body as $kind", async ({ body, kind, role, text }) => {
+    candidates = [cacheRow("pasted")];
+    await render();
+    await click(buttonByText("まとめて削除"));
+    fetchMock.mockResolvedValueOnce(Response.json(body));
+    await click(document.querySelectorAll(".ui-confirm-actions button")[1]);
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-" + kind), role });
+    expect(toastOf().text).toContain(text);
+    expect(logged()).toEqual([kind]);
+  });
+
+  it("keeps a cleanup run with one failure among successes an error", async () => {
+    const branch = (b: string) => ({ type: "branch", action: "delete_branch", id: "app", repo: "app", branch: b, safety: "safe", reason: "…" });
+    candidates = [branch("temp/x"), branch("temp/y")];
+    await render();
+    await click(buttonByText("安全なものを一括削除"));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    await click(document.querySelectorAll(".ui-confirm-actions button")[1]);
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-error"), role: "alert" });
+    expect(toastOf().text).toContain("1 件は失敗しました");
+    expect(logged()).toEqual(["error"]);
+  });
+
+  it.each([
+    { status: 200, body: { purged: 1, bytes: 1 }, kind: "success", role: "status" },
+    { status: 200, body: { purged: 1, kept: 1 }, kind: "warn", role: "status" },
+    { status: 500, body: {}, kind: "error", role: "alert" },
+  ])("shows a bulk purge answered $status $body as $kind and logs it", async ({ status, body, kind, role }) => {
     candidates = [];
     archives = [{ id: "20200101-000000-old", at: "2020-01-01T00:00:00Z", reason: "delete_session", bytes: 1 }];
     await render();
     await click(document.querySelectorAll<HTMLButtonElement>(".clean-tab")[1]);
     await click(buttonByText("30 日より古いものを完全に削除"));
-    fetchMock.mockResolvedValueOnce(Response.json(body));
+    fetchMock.mockResolvedValueOnce(Response.json(body, { status }));
     await click(document.querySelectorAll(".ui-confirm-actions button")[1]);
-    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-" + kind), role: "status" });
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-" + kind), role });
     expect(logged()).toEqual([kind]);
   });
 });
