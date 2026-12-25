@@ -488,14 +488,9 @@ odd_restore() { # <name> <shape> <env assignment> [restore.sh args...]
   chmod 700 "$locked"
   [ "$RC" != 0 ] || fail "$name: restored over $dir: $OUT"
   [ -z "$(find "$C" -name restored -o -name .af-restored)" ] || fail "$name: something was written: $OUT"
-  case "$shape" in
-    dangling) [ -L "$dir" ] || fail "$name: the link was replaced"
-              local why="is not empty"
-              case " $* " in *" --force "*) why="cannot confirm that cp is stopped" ;; esac
-              grep -qF "$why" <<<"$OUT" || fail "$name: expected '$why': $OUT" ;;
-    *) grep -qF "cannot list $env_dir" <<<"$OUT" || fail "$name: no reason: $OUT"
-       [ ! -s "$C/docker.log" ] || fail "$name: docker was called" ;;
-  esac
+  case "$shape" in dangling) [ -L "$dir" ] || fail "$name: the link was replaced" ;; esac
+  grep -qF "cannot list $env_dir" <<<"$OUT" || fail "$name: no reason: $OUT"
+  [ ! -s "$C/docker.log" ] || fail "$name: docker was called"
 }
 odd_restore dangling dangling STUB_PS_FAILS=1 --force
 odd_restore danglingnoforce dangling STUB_PS_FAILS=

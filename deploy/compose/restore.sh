@@ -128,6 +128,8 @@ data_dir_empty() {
     while [ ! -e "$up" ] && [ ! -L "$up" ]; do up="$(dirname -- "$up")"; done
     [ ! -x "$up" ] || return 0
   fi
+  # Follow a link explicitly: some ls (uutils) prints one it cannot reach and exits 0.
+  [ ! -L "$dir" ] || dir="$dir/"
   names="$(ls -A -- "$dir" 2>/dev/null)" || { echo "ERROR: cannot list $DATA_DIR (check its permissions); nothing restored" >&2; exit 1; }
   [ -z "$names" ]
 }
