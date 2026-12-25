@@ -635,7 +635,7 @@ func glOpenStub() *forgeStub {
 	s := &forgeStub{routes: map[string]string{glBase: `{"default_branch":"main"}`}}
 	for _, n := range []int{5, 6, 7} {
 		mr := `{"id":` + strconv.Itoa(900+n) + `,"iid":` + strconv.Itoa(n) + `,"project_id":1,"source_project_id":1,"state":"opened",
-			"source_branch":"feat","sha":"abc` + strconv.Itoa(n) + `","head_pipeline":{"id":` + strconv.Itoa(60+n) + `,"status":"success"}}`
+			"source_branch":"feat","sha":"abc` + strconv.Itoa(n) + `","reviewers":[],"head_pipeline":{"id":` + strconv.Itoa(60+n) + `,"status":"success"}}`
 		s.routes[glMRPath(n)] = mr
 		s.routes[glJobs(n)] = `[{"name":"test","status":"success"}]`
 		if n == 7 {
@@ -697,6 +697,19 @@ func TestForgeNewerReadLeavesNoPlace(t *testing.T) {
 	defer c.mu.Unlock()
 	if e := c.entries[branch]; !e.place.IsZero() {
 		t.Fatalf("place = %v, want none", e.place)
+	}
+}
+
+// A limit that runs out before the reviewers leaves what was read: the checks, and no answer on a
+// request.
+func TestForgeGitLabHeldReviewersKeepTheChecks(t *testing.T) {
+	stub := glOpenStub()
+	stub.routes[glMRPath(5)] = `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc5",
+		"detailed_merge_status":"mergeable","reviewers":[{"id":1}],"head_pipeline":{"id":65,"status":"success"}}`
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitlab", stub), stub: stub, keys: []Key{glKey(5)}}
+	wantCalls(t, "window 1", w.next(2), glMRPath(5), glJobs(5), glReviewers(5, 1))
+	if p := w.pr(glKey(5)); p.Checks != "success" || !p.ReviewUnread || p.Ready() {
+		t.Fatalf("5 = %+v, want its checks, the reviews unread and not ready", p)
 	}
 }
 

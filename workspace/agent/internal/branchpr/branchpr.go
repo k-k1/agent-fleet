@@ -80,7 +80,8 @@ type PR struct {
 	ChangesRequested bool `json:"changesRequested,omitempty"`
 	Conflict         bool `json:"conflict,omitempty"`
 	// ReviewUnread says this read does not tell whether a change request stands (Gitea / Forgejo: the
-	// reviews could not be read; GitLab: another merge status hides it, gitlabTellsReview), so
+	// reviews could not be read; GitLab: the reviewers could not be read, or none of their states is a
+	// request and the merge status hides whether one still blocks, see gitlabReview), so
 	// ChangesRequested is no answer: a watch keeps what it last saw instead of taking the request
 	// as withdrawn and telling it again once it reads. Never on the wire.
 	ReviewUnread bool `json:"-"`
