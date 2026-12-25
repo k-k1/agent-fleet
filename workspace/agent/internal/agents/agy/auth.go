@@ -53,8 +53,8 @@ var (
 	// `Got an error: token exchange failed: oauth2: "invalid_grant" "Bad Request"`, followed by
 	// "Press any key to go back." That prompt is required: the output is read mid-draw, and half
 	// a line would lose the reason. A line end alone does not show the line is whole, because
-	// Flow.Clean turns a bare CR into one too.
-	signInErrRe = regexp.MustCompile(`Got an error: ([^\n]+)\n\s*Press any key`)
+	// Flow.Clean turns a bare CR into one too. The reason may span lines.
+	signInErrRe = regexp.MustCompile(`(?s)Got an error: (.+?)Press any key`)
 )
 
 // signingInMark is what agy prints once it has taken the whole code.
@@ -298,7 +298,7 @@ func driveOnboarding(f *agents.Flow, code string, timeout time.Duration, signedI
 			return nil
 		}
 		if m := signInErrRe.FindStringSubmatch(afterCode(hideCode(out))); m != nil {
-			return errString("agy could not sign in: " + strings.TrimSpace(m[1]) + ". Start again and paste a new code")
+			return errString("agy could not sign in: " + signInReason(m[1]) + ". Start again and paste a new code")
 		}
 		if ended {
 			return errString("agy exited before the sign-in completed" + lastScreen(hideCode(out)))
@@ -315,14 +315,28 @@ func driveOnboarding(f *agents.Flow, code string, timeout time.Duration, signedI
 		// appear, but answer it if it does. Never press Enter blind — upstream reorders the
 		// choices, and from that day on "approve" becomes "exit" (it happened with claude
 		// 2.1.248). Land on the "Yes, I trust" row first (trustprompt.go).
-		if !done["trust"] && trustRe.MatchString(out) {
+		// Only a prompt after the code was taken counts, and the error leaves out
+		// answerTrustPrompt's own text: that quotes the raw output, code included.
+		if !done["trust"] && trustRe.MatchString(afterCode(hideCode(out))) {
 			done["trust"] = true
 			if err := answerTrustPrompt(f); err != nil {
-				return err
+				return errString("agy's workspace trust prompt could not be answered" + lastScreen(hideCode(f.Clean())))
 			}
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
+}
+
+// signInReason tidies the text between signInErrRe's two anchors: a redraw may have started the
+// line more than once, so the last start counts, and the "M" that Flow.Clean leaves of ESC M (the
+// cursor moving up before the prompt is drawn) is dropped.
+func signInReason(text string) string {
+	const maxRunes = 300
+	if i := strings.LastIndex(text, "Got an error: "); i >= 0 {
+		text = text[i+len("Got an error: "):]
+	}
+	reason := []rune(strings.TrimSuffix(strings.Join(strings.Fields(text), " "), " M"))
+	return string(reason[:min(len(reason), maxRunes)])
 }
 
 // afterCode returns what agy printed from signingInMark on, or "" before it. Everything earlier

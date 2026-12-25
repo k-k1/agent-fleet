@@ -58,12 +58,29 @@ func TestDriveOnboardingSuccess(t *testing.T) {
 // The output is read mid-draw: half an error line must not be taken for the whole reason, whether
 // the read stopped in the text or at a carriage return, which Flow.Clean turns into a newline.
 func TestDriveOnboardingWaitsForWholeErrorLine(t *testing.T) {
+	rest := map[string]string{"text": "", "carriage return": `\r Got an error: token exch`}
 	for name, sep := range map[string]string{"text": "", "carriage return": `\r`} {
 		t.Run(name, func(t *testing.T) {
-			f := scriptedFlow(t, `printf ' Signing in...\n Got an error: token exch`+sep+`'; sleep 1; printf '`+sep+` Got an error: token exchange failed: oauth2: "invalid_grant"\n\n Press any key to go back.'; exec sleep 60`)
+			f := scriptedFlow(t, `printf ' Signing in...\n Got an error: token exch`+sep+`'; sleep 1; printf '`+rest[name]+`ange failed: oauth2: "invalid_grant"\n\n Press any key to go back.'; exec sleep 60`)
 			err := driveOnboarding(f, testCode, 20*time.Second, func() bool { return false })
-			if err == nil || !strings.Contains(err.Error(), "invalid_grant") {
-				t.Fatalf("err = %v, want the whole line", err)
+			if want := `agy could not sign in: token exchange failed: oauth2: "invalid_grant". Start again and paste a new code`; err == nil || err.Error() != want {
+				t.Fatalf("err = %v, want %s", err, want)
+			}
+		})
+	}
+}
+
+// The prompt may be drawn after a cursor move, and a reason may span lines.
+func TestDriveOnboardingErrorLayouts(t *testing.T) {
+	for name, c := range map[string]struct{ out, want string }{
+		"ESC M before the prompt": {`bad\n\033M Press any key`, "agy could not sign in: bad."},
+		"two lines":               {`first\n second\n\n Press any key`, "agy could not sign in: first second."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := scriptedFlow(t, `printf ' Signing in...\n Got an error: `+c.out+`'; exec sleep 60`)
+			err := driveOnboarding(f, testCode, 5*time.Second, func() bool { return false })
+			if err == nil || !strings.HasPrefix(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
 	}
@@ -106,12 +123,15 @@ func TestDriveOnboardingChecksOnceMoreAtTheDeadline(t *testing.T) {
 
 // No piece of the code may reach an error, wherever agy's output repeats it.
 func TestDriveOnboardingHidesTheCode(t *testing.T) {
+	const pastedTrust = "copied " + trustPrompt + " DUMMYTAIL"
 	const pastedNote = "memo Signing in... Got an error: DUMMYTAIL"
 	for name, c := range map[string]struct{ code, out, leak string }{
 		"cut by the length limit": {testCode, ` Signing in...\n 4/0SECRETCODE ` + strings.Repeat("x", 290), "CODE"},
 		"spaced by a redraw":      {testCode, ` Signing in...\n 4 / 0 S E C R E T C O D E`, "C O D E"},
 		"URL-encoded":             {testCode, ` Signing in...\n Got an error: bad 4%%2F0SECRETCODE\n Press any key`, "SECRET"},
 		"pasted encoded":          {"4%2F0SECRETCODE", ` Signing in...\n 4/0SECRETCODE`, "SECRET"},
+		"paste with trust prompt": {pastedTrust, pastedTrust, "DUMMYTAIL"},
+		"trust prompt unreadable": {testCode, ` Signing in...\n ` + trustPrompt + ` 4/0SECRETCODE`, "SECRET"},
 		"paste with the mark":     {pastedNote, pastedNote + `\n Press any key`, "DUMMYTAIL"},
 	} {
 		t.Run(name, func(t *testing.T) {
