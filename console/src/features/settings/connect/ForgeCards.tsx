@@ -6,7 +6,7 @@ import { ProviderCard, StatusPill, DisconnectButton, IssueLink, Hint } from "../
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk } from "../api.ts";
 import { IdentityFields } from "./IdentityFields.tsx";
-import { connectionsResetSeq, useConnections } from "../parts/useConnections.ts";
+import { connectionsProgress, connectionsResetSeq, useConnections } from "../parts/useConnections.ts";
 import type { ProviderConn } from "../../../types/session.ts";
 import {
   connectForge,
@@ -40,26 +40,38 @@ export function forgeConns(c: unknown): ForgeConn[] {
   return Array.isArray(list) ? list : [];
 }
 
-// The latest forge write started, across every card: only its answer is put on screen, so answers
-// that arrive out of order cannot bring an older list back. The reload settles the others.
-let latestWrite = 0;
+// Forge writes out now, and all started so far, across every card.
+let writesOut = 0;
+let writesStarted = 0;
 
 // A write answers with the list of forges as it left them. Shown at once: the reload that follows
 // asks for every provider's status and may fail without a word, and until it answered the page
 // would show the list from before the write under a toast that says "connected". The entry is never
 // built here, because its commit identity, certificate and host spelling are the Agent's to say.
-// An older Agent sends no list; the reload is then the only update.
+// The answer is used only when nothing newer can exist: no other write overlapped this one (the
+// order they were stored in is not the order they started or answered in) and no GET was published
+// meanwhile. Otherwise, and with an older Agent that sends no list, the caller's reload is the
+// only update.
 function useForgeWrite() {
   const { patch } = useConnections();
-  return () => {
+  return async <T,>(write: () => Promise<T>): Promise<T> => {
     const since = connectionsResetSeq();
-    const seq = ++latestWrite;
-    return (answer: unknown) => {
-      const list = (answer as { forges?: unknown } | null)?.forges;
-      if (seq !== latestWrite || !Array.isArray(list)) return;
+    const { answered } = connectionsProgress();
+    const alone = writesOut === 0;
+    const mine = ++writesStarted;
+    writesOut++;
+    let res: T;
+    try {
+      res = await write();
+    } finally {
+      writesOut--;
+    }
+    const list = (res as { forges?: unknown } | null)?.forges;
+    if (Array.isArray(list) && alone && mine === writesStarted && answered === connectionsProgress().answered) {
       // ConnectionsStatus's index signature cannot express a list, hence the cast (see forgeConns).
       patch("forges", list as unknown as ProviderConn, since);
-    };
+    }
+    return res;
   };
 }
 
@@ -93,11 +105,10 @@ export function ForgeSection({ conns, reload }: { conns: unknown; reload: () => 
 
 function ForgeCard({ f, reload }: { f: ForgeConn; reload: () => void }) {
   const tr = useT();
-  const beginWrite = useForgeWrite();
+  const forgeWrite = useForgeWrite();
   const disconnect = async () => {
-    const show = beginWrite();
-    const res = await disconnectForge(f.host);
-    show(await res.json().catch(() => null)); // an error carries no list
+    // An error body carries no list, so a failed disconnect leaves the card.
+    await forgeWrite(async () => (await disconnectForge(f.host)).json().catch(() => null));
     reload();
   };
   return (
@@ -124,7 +135,7 @@ type Stage = { at: "idle" } | { at: "form" } | { at: "trust"; probe: ForgeCertPr
 function ForgeAddCard({ reload }: { reload: () => void }) {
   const tr = useT();
   const toast = useToast();
-  const beginWrite = useForgeWrite();
+  const forgeWrite = useForgeWrite();
   const [stage, setStage] = useState<Stage>({ at: "idle" });
   const [kind, setKind] = useState<ForgeKind>("gitlab");
   const [base, setBase] = useState(GITLAB_COM);
@@ -143,8 +154,9 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
   };
 
   const save = async (host: string, caPEM?: string) => {
-    const show = beginWrite();
-    const res = await connectForge(host, { kind, base_url: base.trim(), token: token.trim(), ...(caPEM ? { ca_pem: caPEM } : {}) });
+    const res = await forgeWrite(() =>
+      connectForge(host, { kind, base_url: base.trim(), token: token.trim(), ...(caPEM ? { ca_pem: caPEM } : {}) }),
+    );
     if (!isOk(res)) {
       const code = res.error.code;
       const msg =
@@ -158,7 +170,6 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
     }
     toast(tr("git.forge_connected", { name: forgeName(res), user: res.username }));
     reset();
-    show(res);
     reload();
   };
 

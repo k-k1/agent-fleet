@@ -190,18 +190,50 @@ describe("GitLab / Gitea cards", () => {
       expect(reloads).toHaveLength(2);
     });
 
-    it("does not bring a card back when a connect answers after a later disconnect", async () => {
-      forges = [tanuki];
-      let answer: (v: unknown) => void = () => {};
-      answerPut(() => new Promise((r) => (answer = r)));
+    // Which of two overlapping writes the Agent stored last is not known here, whichever answered
+    // last: neither answer is shown, and the reload's list stands.
+    for (const last of ["connect", "disconnect"]) {
+      it(`leaves overlapping writes to the reload when the ${last} answers last`, async () => {
+        forges = [tanuki];
+        let put: (v: unknown) => void = () => {};
+        let del: (v: unknown) => void = () => {};
+        answerPut(() => new Promise((r) => (put = r)));
+        rawMock.mockImplementationOnce(() => new Promise((r) => (del = r)));
+        await render();
+        const reloads = holdReloads();
+        await fill("GitLab", null, "glpat-x"); // reconnecting the listed server
+        await disconnect();
+        const answers = [
+          () => put({ ...connected, forges: [{ ...tanuki, username: "from-put" }] }),
+          () => del({ ok: true, json: async () => ({ disconnected: "gitlab.com", forges: [] }) }),
+        ];
+        if (last === "connect") answers.reverse();
+        for (const answer of answers) {
+          await act(async () => answer());
+          await settle();
+          expect(host.querySelector(".p-who")?.textContent).toContain("tanuki");
+        }
+        await act(async () => reloads[reloads.length - 1]({ forges: [{ ...tanuki, username: "stored" }] }));
+        await settle();
+        expect(host.querySelector(".p-who")?.textContent).toContain("stored");
+      });
+    }
+
+    it("does not lay an answer over a list that was fetched while the write was out", async () => {
+      const other = { ...tanuki, host: "git.example.test", kind: "gitea", base_url: "https://git.example.test", commitName: "Old" };
+      forges = [tanuki, other];
+      let del: (v: unknown) => void = () => {};
+      rawMock.mockImplementationOnce(() => new Promise((r) => (del = r)));
+      await render();
+      await disconnect();
+      forges = [{ ...other, commitName: "New" }];
+      act(() => root!.unmount()); // the tab opened again: its GET brings the newer list
+      root = createRoot(host);
       await render();
       holdReloads();
-      await fill("GitLab", null, "glpat-x"); // reconnecting the listed server; its answer is held
-      rawMock.mockResolvedValueOnce({ ok: true, json: async () => ({ disconnected: "gitlab.com", forges: [] }) });
-      await disconnect();
-      await act(async () => answer({ ...connected, forges: [tanuki] }));
+      await act(async () => del({ ok: true, json: async () => ({ disconnected: "gitlab.com", forges: [other] }) }));
       await settle();
-      expect(host.querySelector(".p-who")).toBeNull(); // the toast still names the account
+      expect(host.querySelector<HTMLInputElement>('[data-settings-target="gitea"] input[autocomplete="name"]')?.value).toBe("New");
     });
   });
 
