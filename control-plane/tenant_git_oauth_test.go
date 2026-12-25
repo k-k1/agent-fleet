@@ -506,6 +506,29 @@ func TestGitOAuthScopeListsMatchAuthorizeScopes(t *testing.T) {
 	}
 }
 
+// deleteTenantBeforeSave deletes the tenant after the handler has checked it.
+type deleteTenantBeforeSave struct{ store.Store }
+
+func (s deleteTenantBeforeSave) SaveTenantGitOAuth(ctx context.Context, g store.TenantGitOAuth, keep *store.KeptSecret) (store.TenantGitOAuth, error) {
+	if err := s.DeleteTenant(ctx, g.TenantID); err != nil {
+		return g, err
+	}
+	return s.Store.SaveTenantGitOAuth(ctx, g, keep)
+}
+
+func TestTeamsAppSaveForATenantDeletedMeanwhile(t *testing.T) {
+	st, mgr, api := gitOAuthEnv(t)
+	tn := seedGitOAuthTenant(t, st, "sub", "admin@sub.co.jp")
+	mgr.store = deleteTenantBeforeSave{st}
+	w := gitOAuthCall(api, http.MethodPut, "sub", "teams", "admin@sub.co.jp", `{"client_id":"c","client_secret":"s1","directory_id":"`+teamsTestDir+`"}`)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"no_tenant"`) {
+		t.Fatalf("save = %d %s, want 404 no_tenant", w.Code, w.Body.String())
+	}
+	if _, ok, err := st.GetTenantGitOAuth(context.Background(), tn.ID, gitOAuthTeams); err != nil || ok {
+		t.Fatalf("the app was stored for a deleted tenant (%v)", err)
+	}
+}
+
 // The expiry date of a Teams secret (#6966) goes with the secret: a save that keeps the secret keeps
 // it, a new secret without a date makes it unknown, and only a provider whose secrets expire has one.
 func TestTeamsSecretExpiryDate(t *testing.T) {

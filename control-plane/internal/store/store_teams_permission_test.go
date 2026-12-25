@@ -654,13 +654,16 @@ func TestTeamsSwitchOffTakesPermissionsInScheduleOrder(t *testing.T) {
 // A tenant delete ends permissions member by member, not in the order of the schedules. A change of
 // the app waits for it from the start instead of holding a permission the delete needs next.
 func TestTeamsAppChangeWaitsForATenantDelete(t *testing.T) {
-	for name, change := range map[string]func(e *teamsEnv, ctx context.Context) error{
-		"switched off": func(e *teamsEnv, ctx context.Context) error {
+	for name, c := range map[string]struct {
+		change func(e *teamsEnv, ctx context.Context) error
+		want   error
+	}{
+		"switched off": {func(e *teamsEnv, ctx context.Context) error {
 			return e.st.PutTenantGitOAuth(ctx, TenantGitOAuth{ID: "app", TenantID: e.tenant, Provider: "teams", ClientID: "app", DirectoryID: "dir"})
-		},
-		"removed": func(e *teamsEnv, ctx context.Context) error {
+		}, ErrTenantGone},
+		"removed": {func(e *teamsEnv, ctx context.Context) error {
 			return e.st.DeleteTenantGitOAuth(ctx, e.tenant, "teams")
-		},
+		}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			eachTeamsDialect(t, func(e *teamsEnv) {
@@ -681,14 +684,24 @@ func TestTeamsAppChangeWaitsForATenantDelete(t *testing.T) {
 				tx, err := e.st.db.BeginTx(e.ctx, nil)
 				e.must(err)
 				defer tx.Rollback()
-				e.must(e.st.lockTenantTx(e.ctx, tx, e.tenant))
+				_, err = e.st.lockTenantTx(e.ctx, tx, e.tenant)
+				e.must(err)
 				e.must(e.st.deleteMembershipTx(e.ctx, tx, first))
-				wait, stop := e.behind(tx, func(ctx context.Context) error { return change(e, ctx) })
+				wait, stop := e.behind(tx, func(ctx context.Context) error { return c.change(e, ctx) })
 				defer stop()
 				waitBlockedBy(e.t, e.st, backendPID(e.t, tx))
 				e.must(e.st.deleteMembershipTx(e.ctx, tx, second.ID))
+				for _, q := range []string{`DELETE FROM tenant_git_oauth WHERE tenant_id=?`, `DELETE FROM tenant WHERE id=?`} {
+					_, err := tx.ExecContext(e.ctx, q, e.tenant)
+					e.must(err)
+				}
 				e.must(tx.Commit())
-				e.must(wait())
+				if err := wait(); err != c.want {
+					e.t.Fatalf("after the tenant delete: %v, want %v", err, c.want)
+				}
+				if n := countRows(e.t, e.st, "tenant_git_oauth"); n != 0 {
+					e.t.Fatal("the app of the deleted tenant came back")
+				}
 				for _, p := range []TeamsPermission{firstPerm, secondPerm} {
 					if got := e.ends(p); !reflect.DeepEqual(got, []string{"system member_removed"}) {
 						e.t.Fatalf("ends of %s = %q", p.ScheduleID, got)
@@ -697,6 +710,17 @@ func TestTeamsAppChangeWaitsForATenantDelete(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A save that comes after the tenant is deleted leaves no app, and no secret, behind.
+func TestTeamsAppSavedAfterTheTenantIsDeleted(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		e.must(e.st.DeleteTenant(e.ctx, e.tenant))
+		err := e.st.PutTenantGitOAuth(e.ctx, TenantGitOAuth{ID: "app", TenantID: e.tenant, Provider: "teams", ClientID: "app", SecretEnc: "sealed", DirectoryID: "dir"})
+		if n := countRows(e.t, e.st, "tenant_git_oauth"); err != ErrTenantGone || n != 0 {
+			e.t.Fatalf("saved: %v, %d rows", err, n)
+		}
+	})
 }
 
 // breakAudit makes the audit log refuse rows of action until the returned function is called.
