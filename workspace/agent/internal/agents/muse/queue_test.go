@@ -555,7 +555,7 @@ func timeoutPumpAck(t *testing.T) (*threadHandle, *msptest.Host, msp.TurnStartPa
 	}
 	host.Notify(msp.NotificationTurnCompleted, msp.TurnCompletedParams{TurnID: "first", SessionID: h.sid, Terminal: msp.TurnTerminalCompleted})
 	var first msp.TurnStartParams
-	if err := json.Unmarshal(host.WaitForMethod(msp.MethodTurnStart).Params, &first); err != nil {
+	if err := json.Unmarshal(waitSent(t, host, isMethod(msp.MethodTurnStart)).Params, &first); err != nil {
 		t.Fatal(err)
 	}
 	// In either order: a pump left over from Send can time out before first's end is announced.
