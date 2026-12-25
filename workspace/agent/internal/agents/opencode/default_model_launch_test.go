@@ -1,8 +1,11 @@
 package opencode
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -243,17 +247,66 @@ func TestDefaultModelLaunchWaitsForSettle(t *testing.T) {
 	}
 }
 
+// serveOverPipes points the Agent at h with no socket. oauthClient and authTransport run as
+// shipped; the http.DefaultTransport they fall back to is swapped for one that dials a net.Pipe
+// and reuses no connection. A read on a net.Pipe is durably blocked, so a synctest bubble's clock
+// moves, which it would not on a socket. A nil h reads each request and never answers. The count
+// is of the requests read.
+func serveOverPipes(t *testing.T, h http.Handler) *atomic.Int32 {
+	t.Helper()
+	t.Setenv(serveAddrEnv, "http://serve.invalid")
+	asked := new(atomic.Int32)
+	answer := func(conn net.Conn) {
+		defer conn.Close()
+		r, err := http.ReadRequest(bufio.NewReader(conn))
+		if err != nil {
+			return
+		}
+		asked.Add(1)
+		if h == nil {
+			_, _ = io.Copy(io.Discard, conn) // until the client gives up
+			return
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		_ = w.Result().Write(conn)
+	}
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = &http.Transport{
+		DisableKeepAlives: true, // an idle connection's goroutines would outlive the bubble
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go answer(server)
+			return client, nil
+		},
+	}
+	return asked
+}
+
+// resolveOnVirtualTime resolves m in a synctest bubble, whose clock moves only while every
+// goroutine waits. The elapsed time is what the probe waited for, with no scheduling delay of a
+// busy host in it, so the launch budget is asserted exactly.
+func resolveOnVirtualTime(t *testing.T, m session.Meta) (got routes.Launch) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		got = resolveDefault(m)
+		if d := time.Since(start); d > routes.ObserveBudget {
+			t.Errorf("the probe ran %s, past the %s launch budget", d, routes.ObserveBudget)
+		}
+	})
+	return got
+}
+
 // A directory that does not settle within the budget leaves the launch unresolved, and the probe
 // ends on time instead of polling on.
 func TestDefaultModelLaunchTimesOutUnsettled(t *testing.T) {
 	freeView(t)
-	serveWith(t, &fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 1 << 30})
-	start := time.Now()
-	if got := resolveDefault(session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
+	f := &fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 1 << 30}
+	serveOverPipes(t, f.handler())
+	if got := resolveOnVirtualTime(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
 		t.Fatalf("an unsettled directory resolved: %+v", got)
-	}
-	if d := time.Since(start); d > routes.ObserveBudget {
-		t.Errorf("the probe ran %s, past the %s launch budget", d, routes.ObserveBudget)
 	}
 }
 
@@ -261,24 +314,9 @@ func TestDefaultModelLaunchTimesOutUnsettled(t *testing.T) {
 // budget: nothing waits for the HTTP client's own timeout, and no directory is asked about.
 func TestDefaultModelLaunchHungDaemonIsCutAtTheBudget(t *testing.T) {
 	freeView(t)
-	release := make(chan struct{})
-	var asked atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	defer srv.Close()
-	defer close(release)
-	t.Setenv(serveAddrEnv, srv.URL)
-	start := time.Now()
-	if got := resolveDefault(session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
+	asked := serveOverPipes(t, nil)
+	if got := resolveOnVirtualTime(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
 		t.Fatalf("a hung daemon resolved: %+v", got)
-	}
-	if d := time.Since(start); d > routes.ObserveBudget {
-		t.Errorf("the probe ran %s, past the %s launch budget", d, routes.ObserveBudget)
 	}
 	if asked.Load() != 1 {
 		t.Errorf("the daemon was asked %d times, want only the health read", asked.Load())
