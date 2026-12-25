@@ -176,23 +176,29 @@ func recordFolderGone(dir string) {
 
 // recordSettled strikes off the sessions in tried, less the ones named in failed, which stay (or
 // come in) as sessions of a folder that is gone.
-func recordSettled(dir string, tried []session.Meta, failed map[string]bool) {
+//
+// onlyHeld keeps a failed session that was released meanwhile from coming back in.
+func recordSettled(dir string, tried []session.Meta, failed map[string]bool, onlyHeld bool) {
 	unfinished.mu.Lock()
 	defer unfinished.mu.Unlock()
 	path := unfinishedPath(dir)
 	r := unfinished.m[path]
 	if r == nil {
-		if len(failed) == 0 {
+		if len(failed) == 0 || onlyHeld {
 			return
 		}
 		r = &unfinishedDelete{Dir: dir, Sessions: map[string]uint64{}}
 		unfinished.m[path] = r
 	}
 	for _, m := range tried {
-		delete(r.Sessions, m.Name)
+		if !failed[m.Name] {
+			delete(r.Sessions, m.Name)
+		}
 	}
 	for n := range failed {
-		r.Sessions[n] = 0
+		if _, held := r.Sessions[n]; held || !onlyHeld {
+			r.Sessions[n] = 0
+		}
 	}
 	saveUnfinishedOrLogLocked(path)
 }
@@ -266,7 +272,8 @@ func neverTaken(dir string, inode uint64) bool { return inode != 0 && inode == f
 
 // LaunchHeldByDelete reports whether a launch of m, started or derived from the session src, must
 // be refused because a delete that took src's folder has not settled src yet. A folder that is
-// there, again or because the delete never got to it, holds nothing back. Ask it inside the launch
+// there, again or because the delete never got to it, holds nothing back, nor does one m no longer
+// leads to (the retry leaves that session alone too, unsettledIn). Ask it inside the launch
 // gate, after ReserveLaunch (which answers for a delete in flight) and before reading whether src
 // was settled: a session is struck off only once it is, so one of the answers refuses.
 func LaunchHeldByDelete(src string, m session.Meta) bool {
@@ -280,7 +287,7 @@ func LaunchHeldByDelete(src string, m session.Meta) bool {
 	unfinished.mu.Unlock()
 	held := false
 	for dir, inode := range deletes {
-		held = held || (!neverTaken(dir, inode) && fallsOutOf(dir, m))
+		held = held || (!neverTaken(dir, inode) && newDirMatch(dir).has(m) && fallsOutOf(dir, m))
 	}
 	if !held {
 		return false
@@ -440,14 +447,7 @@ func retryUnfinishedDelete(dir string) error {
 		return held && unsettledIn(dir, m, session.MetaOK)
 	}
 	settleErr := settleSessions(settle, belongs, failed)
-	// One released meanwhile must not come back as failed.
-	held := unfinishedSessions(dir)
-	for n := range failed {
-		if _, ok := held[n]; !ok {
-			delete(failed, n)
-		}
-	}
-	recordSettled(dir, tried, failed)
+	recordSettled(dir, tried, failed, true)
 	return errors.Join(errs, settleErr)
 }
 

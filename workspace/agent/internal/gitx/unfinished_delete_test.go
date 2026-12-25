@@ -58,3 +58,18 @@ func TestFailedRemovalForgetsTheInodeOfAFolderThatIsGone(t *testing.T) {
 		t.Fatalf("inode = %d, held %v; want 0, true", got, held)
 	}
 }
+
+// A session the retry failed to settle stays written down, unless it was released meanwhile.
+func TestReleasedSessionDoesNotComeBackAsFailed(t *testing.T) {
+	dir := unfinishedTestDir(t)
+	kept, released := session.Meta{Name: "kept1"}, session.Meta{Name: "released1"}
+	if _, err := recordDelete(dir, []session.Meta{kept, released}); err != nil {
+		t.Fatal(err)
+	}
+	ReleaseFromDelete(released.Name)
+	recordSettled(dir, []session.Meta{kept, released}, map[string]bool{kept.Name: true, released.Name: true}, true)
+	got := unfinishedSessions(dir)
+	if _, held := got[kept.Name]; !held || len(got) != 1 {
+		t.Fatalf("written down = %v, want only %s", got, kept.Name)
+	}
+}

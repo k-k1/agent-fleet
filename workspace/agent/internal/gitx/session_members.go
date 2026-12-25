@@ -396,7 +396,7 @@ func settleAfterRemoval(dir string, before []session.Meta, onlyDecided bool) err
 		}
 	}
 	settleErr := settleSessions(s.ToSettle(), belongs, failed)
-	recordSettled(dir, before, failed)
+	recordSettled(dir, before, failed, false)
 	return errors.Join(readErr, settleErr)
 }
 
@@ -406,6 +406,12 @@ func settleAfterRemoval(dir string, before []session.Meta, onlyDecided bool) err
 func settleSessions(settle []session.Meta, belongs func(session.Meta) bool, failed map[string]bool) error {
 	var settleErr error
 	for _, m := range settle {
+		guard := func() error {
+			if cur, st := session.ReadMetaState(m.Name); st == session.MetaOK && !belongs(cur) {
+				return ErrSessionLeftFolder
+			}
+			return nil
+		}
 		if m.Kind == session.KindShell || m.Kind == session.KindSSM {
 			if err := trashSession(m, belongs); err != nil && !errors.Is(err, ErrSessionLeftFolder) {
 				if _, st := session.ReadMetaState(m.Name); st != session.MetaAbsent {
@@ -413,12 +419,10 @@ func settleSessions(settle []session.Meta, belongs func(session.Meta) bool, fail
 					settleErr = errors.Join(settleErr, fmt.Errorf("could not trash session %s: %w", m.Name, err))
 				}
 			}
-		} else if err := deps.ShelveSession(m, func() error {
-			if cur, st := session.ReadMetaState(m.Name); st == session.MetaOK && !belongs(cur) {
-				return ErrSessionLeftFolder
-			}
-			return nil
-		}); err != nil && !errors.Is(err, ErrSessionLeftFolder) {
+		} else if guard() != nil {
+			// Asked before as well: shelving folds the session's runtime away before it asks.
+			continue
+		} else if err := deps.ShelveSession(m, guard); err != nil && !errors.Is(err, ErrSessionLeftFolder) {
 			failed[m.Name] = true
 			settleErr = errors.Join(settleErr, fmt.Errorf("could not shelve session %s: %w", m.Name, err))
 		}

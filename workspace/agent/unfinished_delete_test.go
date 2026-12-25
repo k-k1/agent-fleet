@@ -463,6 +463,7 @@ func TestRetryLeavesASessionThatMovedAway(t *testing.T) {
 	if err := errors.Join(os.Remove(link), os.Symlink(other.Dir, link)); err != nil {
 		t.Fatal(err)
 	}
+	wantFree(t, "before the restart", m)
 	gitx.LoadUnfinishedDeletes()
 	gitx.RetryUnfinishedDeletes()
 	if cur, _ := session.ReadMeta(m.Name); cur.Archived {
