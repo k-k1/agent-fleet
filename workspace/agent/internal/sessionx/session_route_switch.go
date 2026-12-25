@@ -38,6 +38,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,7 +78,8 @@ type routeSwitchRecord struct {
 	// At is the boundary instant (Meta.RouteSwitch.At); empty until the old runtime is stopped.
 	At       string `json:"at,omitempty"`
 	WasAlive bool   `json:"wasAlive,omitempty"`
-	// Booking is the usage-limit resume booking this switch cancels, written before the cancel.
+	// Booking is the usage-limit resume booking this switch cancels, written before the cancel: its id,
+	// or its bookingOpKey while the id is not known.
 	Booking   string `json:"booking,omitempty"`
 	StartedAt string `json:"startedAt"`
 	Error     string `json:"error,omitempty"`
@@ -447,16 +449,19 @@ func (r *routeSwitchRun) cancelBooking() error {
 	episodeMu.Lock()
 	st, has := RateLimitStates.Read(r.name)
 	episodeMu.Unlock()
-	if has && st.ScheduleID != "" {
+	if has {
 		// The id goes into the switch record first: whatever happens after, a rollback knows which
 		// booking to make again.
 		r.rec.Booking = st.ScheduleID
+		if bookingUnknown(st) {
+			r.rec.Booking = bookingOpKey(st.BookingOp)
+		}
 	}
 	if err := r.persist(rsBooking); err != nil {
 		return err
 	}
 	ids := append(cancelsLeavingPaused(r.name), unknownBookings(st)...)
-	if r.rec.Booking != "" {
+	if r.rec.Booking != "" && !slices.Contains(ids, r.rec.Booking) {
 		ids = append(ids, r.rec.Booking)
 	}
 	if len(ids) == 0 {

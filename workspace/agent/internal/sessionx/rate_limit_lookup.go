@@ -23,6 +23,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,12 +117,27 @@ func bookUnderOp(m session.Meta, st rateLimitState, at time.Time) (rateLimitStat
 	return st, err
 }
 
+// takeUpUnknownBooking looks up the row the CP made for op, for the episode that names op to hold; ""
+// when there is none to hold, which includes one whose op is on the cancellation ledger: that row goes.
+// A row whose own cancellation is not settled (takeUpBooking) is an error, and op is still open: the row
+// may stay after all, and nothing else would know of it.
+func (s *rateLimitSweep) takeUpUnknownBooking(name, op string) (id string, err error) {
+	id, err = s.lookUpBooking(name, op)
+	if err != nil || id == "" || rateLimitCancelRecorded(bookingOpKey(op)) {
+		return "", err
+	}
+	if !takeUpBooking(id) {
+		return "", errBookingBeingCancelled
+	}
+	return id, nil
+}
+
 // findUnknownBooking settles st.BookingOp: the row the CP made is the episode's booking from here on,
 // and when it made none the episode has none. Without an answer the op stays (bookingUnknown), until
 // rateLimitOutcomeHold past the instant asked for: the clock decides then, and the row, if there is
 // one, is cancelled once the CP answers.
 func (s *rateLimitSweep) findUnknownBooking(m session.Meta, st rateLimitState, now time.Time) rateLimitState {
-	id, err := s.lookUpBooking(m.Name, st.BookingOp)
+	id, err := s.takeUpUnknownBooking(m.Name, st.BookingOp)
 	switch {
 	case err != nil && withinOutcomeHold(st, now):
 		return st
@@ -129,7 +145,7 @@ func (s *rateLimitSweep) findUnknownBooking(m session.Meta, st rateLimitState, n
 		if recordCancelUnlessPaused(m.Name, bookingOpKey(st.BookingOp)) != nil {
 			return st
 		}
-	case id != "" && !rateLimitCancelRecorded(bookingOpKey(st.BookingOp)) && takeUpBooking(id):
+	case id != "":
 		log.Printf("rate-limit: found the auto-resume of %s whose id was not known (schedule=%s)", m.Name, id)
 		st.ScheduleID = id
 	}
@@ -149,10 +165,28 @@ func bookingOpKey(op string) string { return bookingOpPrefix + op }
 // request whose answer the Agent gave up waiting for may still be about to commit.
 const bookingOpSettle = 2 * time.Minute
 
+// forgetOpIfEpisodeLetGo is forgetIfEpisodeLetGo for an op whose cancellation is settled. While the
+// episode names the op, a rollback must learn that its booking is gone, and the op must not go out with
+// another request: the ledger would cancel the row that one makes.
+func forgetOpIfEpisodeLetGo(all map[string]rateLimitScheduleCleanup, key string, c rateLimitScheduleCleanup) {
+	if st, ok := RateLimitStates.Read(c.Session); ok && slices.Contains(unknownBookings(st), key) {
+		c.Done, c.LastErr = true, ""
+		all[key] = c
+		return
+	}
+	delete(all, key)
+}
+
 // settleOpCancel is settleRateLimitCancel for an op. The row it finds takes the op's place on the
 // ledger, with its conditions, so what holds for a cancelled id (the retries, refusing a delivery that
 // is under way) holds for it.
 func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateLimitScheduleCleanup) (left bool) {
+	since, perr := time.Parse(time.RFC3339, c.Since)
+	settled := perr != nil || time.Since(since) >= bookingOpSettle
+	if c.Done && settled {
+		forgetOpIfEpisodeLetGo(all, key, c)
+		return false
+	}
 	id, err := lookUpLimitBooking(strings.TrimPrefix(key, bookingOpPrefix), rateLimitOutcomeBudget)
 	switch {
 	case err != nil:
@@ -162,9 +196,8 @@ func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateL
 		log.Printf("rate-limit: could not look up a booking of %s to cancel it, keeping it to retry: %v", c.Session, err)
 		return false
 	case id == "":
-		since, perr := time.Parse(time.RFC3339, c.Since)
-		if perr != nil || time.Since(since) >= bookingOpSettle {
-			delete(all, key)
+		if settled {
+			forgetOpIfEpisodeLetGo(all, key, c)
 			return false
 		}
 		c.Done, c.LastErr = true, "" // nothing to cancel, as far as the CP knows
@@ -185,11 +218,11 @@ func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateL
 		// The op stays as well, so a caller that asks whether its cancellation went through is not
 		// told that it did.
 		c.Tries++
-		c.LastErr = row.LastErr
+		c.Done, c.LastErr = false, row.LastErr
 		all[key] = c
 		return left
 	}
-	delete(all, key)
+	forgetOpIfEpisodeLetGo(all, key, c)
 	return left
 }
 

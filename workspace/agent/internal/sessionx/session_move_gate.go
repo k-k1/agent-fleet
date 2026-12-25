@@ -382,10 +382,14 @@ func reopenMovedSession(name string) error {
 // id. Called with the episode lock held.
 func repairRateLimitBookingAfterMove(name string, now time.Time) {
 	st, ok := RateLimitStates.Read(name)
-	if !ok || st.ScheduleID == "" {
+	if !ok {
 		return
 	}
-	if st.FiredDuringMove != st.ScheduleID && !rateLimitCancelRecorded(st.ScheduleID) {
+	id := st.ScheduleID
+	if bookingUnknown(st) {
+		id = bookingOpKey(st.BookingOp)
+	}
+	if id == "" || st.FiredDuringMove != id && !rateLimitCancelRecorded(id) {
 		return
 	}
 	m, ok := session.ReadMeta(name)

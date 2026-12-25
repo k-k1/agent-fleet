@@ -5,6 +5,7 @@ package sessionx
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -392,5 +393,222 @@ func TestFetchLimitBooking(t *testing.T) {
 	}
 	if op := newBookingOp(); len(op) < 16 || len(op) > 64 || strings.Trim(op, "lr_0123456789abcdef") != "" || op == newBookingOp() {
 		t.Errorf("op %q, want one the CP accepts and no other request has", op)
+	}
+}
+
+// ageCancels makes every cancellation on the ledger older than bookingOpSettle.
+func ageCancels(t *testing.T) {
+	t.Helper()
+	all, ok := rateLimitCleanups.Read(rateLimitCleanupKey)
+	if !ok {
+		return
+	}
+	for key, c := range all {
+		c.Since = time.Now().Add(-bookingOpSettle).Format(time.RFC3339)
+		all[key] = c
+	}
+	if err := rateLimitCleanups.Write(rateLimitCleanupKey, all); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A route switch or a move that failed after it recorded the cancellation leaves the session waiting
+// on its reset. The resume is booked again, for the instant on file where the reset cannot be read any
+// more, and the cancellation of the old request never takes the row of the new one.
+func TestUnknownBookingIsBookedAgainAfterARollback(t *testing.T) {
+	for name, fail := range map[string]func(t *testing.T, m session.Meta, wait func()){
+		"route switch": func(t *testing.T, m session.Meta, wait func()) {
+			r := &routeSwitchRun{name: m.Name}
+			if err := r.cancelBooking(); err != nil {
+				t.Fatal(err)
+			}
+			wait()
+			if _, err := rollbackRouteSwitch(m.Name, r.rec); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"move": func(t *testing.T, m session.Meta, wait func()) {
+			if os.Getuid() == 0 {
+				t.Skip("root ignores the mode")
+			}
+			t.Cleanup(func() { lifegate.Reopen(m.Name) })
+			m.Moving = m.Name + "-target"
+			session.WriteMeta(m)
+			mv := &sourceMove{source: m.Name, target: m.Moving}
+			t.Cleanup(func() { _ = os.Chmod(session.MetaDir(), 0o700) })
+			if err := os.Chmod(session.MetaDir(), 0o500); err != nil {
+				t.Fatal(err)
+			}
+			if err := mv.commit(); err == nil {
+				t.Fatal("control: the commit did not fail")
+			}
+			if err := os.Chmod(session.MetaDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			wait()
+			if err := mv.rollback(time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		for _, made := range []bool{true, false} { // whether the lost request made a row
+			for _, late := range []bool{false, true} { // the ledger settled the cancellation before the rollback
+				t.Run(fmt.Sprintf("%s/first booking/made=%v late=%v", name, made, late), func(t *testing.T) {
+					f, cp := newLostBooking(t)
+					want := stateOf(t, f.m.Name).ResumeAt
+					if !made {
+						delete(cp.rows, "sch_2")
+					}
+					agyNoPane(t)
+					fail(t, f.m, func() {
+						if late {
+							ageCancels(t)
+							retryRateLimitScheduleCleanups()
+							retryRateLimitScheduleCleanups()
+						}
+					})
+					for range 3 {
+						retryRateLimitScheduleCleanups()
+						rateLimitTickSession(f.m, time.Now())
+					}
+					st := stateOf(t, f.m.Name)
+					wantOnlyRow(t, f, cp, st.ScheduleID)
+					if st.ScheduleID == "" || st.ResumeAt != want {
+						t.Errorf("episode %+v, want it booked for %s", st, want)
+					}
+				})
+				t.Run(fmt.Sprintf("%s/newer refusal/made=%v late=%v", name, made, late), func(t *testing.T) {
+					f := newNewerRefusalFixture(t)
+					cp := useLimitCP(t, f)
+					cp.after = func() error { return errNoAnswer }
+					f.refuseAgain(t, "90h")
+					f.sweep(t, time.Now())
+					cp.after = nil
+					if !made {
+						delete(cp.rows, "sch_2")
+					}
+					if stateOf(t, f.m.Name).Rebook == nil {
+						t.Fatal("control: the move is not open")
+					}
+					fail(t, f.m, func() {
+						if late {
+							ageCancels(t)
+							retryRateLimitScheduleCleanups()
+							retryRateLimitScheduleCleanups()
+						}
+					})
+					for range 3 {
+						retryRateLimitScheduleCleanups()
+						f.sweep(t, time.Now())
+					}
+					st := stateOf(t, f.m.Name)
+					wantOnlyRow(t, f, cp, st.ScheduleID)
+					wantResetIn(t, st, 90*time.Hour)
+				})
+			}
+		}
+	}
+}
+
+// A row found while its own cancellation is still to be settled is neither held nor forgotten.
+func TestUnknownBookingBeingCancelledStaysOpen(t *testing.T) {
+	f, cp := newLostBooking(t)
+	cp.dropErr = errNoAnswer
+	if err := cancelRateLimitSchedule(f.m.Name, "sch_2"); err != nil {
+		t.Fatal(err)
+	}
+	before := stateOf(t, f.m.Name)
+	for range maxRateLimitScheduleTries + 1 {
+		f.sweep(t, time.Now())
+	}
+	if st := stateOf(t, f.m.Name); st.BookingOp != before.BookingOp || st.ScheduleTries != before.ScheduleTries {
+		t.Fatalf("episode %+v, want the request still open and no attempt spent", st)
+	}
+	cp.dropErr = nil
+	retryRateLimitScheduleCleanups()
+	f.sweep(t, time.Now())
+	wantOnlyRow(t, f, cp, "sch_3")
+}
+
+// A request answered with a row that is being cancelled leaves neither an op nor a spent attempt on
+// file, also where the caller writes only an episode that changed.
+func TestBookingBeingCancelledSpendsNoAttempt(t *testing.T) {
+	f, cp := newLostBooking(t)
+	delete(cp.rows, "sch_2")
+	st := stateOf(t, f.m.Name)
+	st.BookingOp, st.ScheduleTries = "", 0
+	if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+		t.Fatal(err)
+	}
+	at, _ := time.Parse(time.RFC3339, st.ResumeAt)
+	cp.rows["sch_9"] = at
+	cp.dropErr = errNoAnswer
+	if err := cancelRateLimitSchedule(f.m.Name, "sch_9"); err != nil {
+		t.Fatal(err)
+	}
+	for range maxRateLimitScheduleTries + 1 {
+		rateLimitFollowUp(f.m, stateOf(t, f.m.Name), time.Now(), true)
+		if st := stateOf(t, f.m.Name); st.BookingOp != "" || st.ScheduleTries != 0 {
+			t.Fatalf("episode %+v, want no attempt spent", st)
+		}
+	}
+	cp.dropErr = nil
+	retryRateLimitScheduleCleanups()
+	rateLimitFollowUp(f.m, stateOf(t, f.m.Name), time.Now(), true)
+	wantOnlyRow(t, f, cp, "sch_3")
+}
+
+// The spend limit reached while the window booking is not known: the row goes with the episode.
+func TestUnknownBookingGoesWithASpendLimit(t *testing.T) {
+	f, cp := newLostBooking(t)
+	cp.findErr = errNoAnswer
+	rateLimitRecover(f.m, stateOf(t, f.m.Name), time.Now().Add(2*time.Hour), false, agents.LimitSpend)
+	cp.findErr = nil
+	f.add([][2]int{{2, 14}, {3, 15}}, 3)
+	agyFakePane(t, agyIdleFrame)
+	rateLimitTickSession(f.m, time.Now())
+	if _, has := RateLimitStates.Read(f.m.Name); has || len(cp.rows) != 0 {
+		t.Errorf("rows %v, episode kept %v; want neither", cp.ids(), has)
+	}
+}
+
+// Both a booking made again after a rollback and the move of a newer refusal are open. The move
+// replaces the episode, so it waits until the booking's row is known.
+func TestUnknownBookingIsFoundBeforeAMoveReplacesIt(t *testing.T) {
+	f, cp := newLostBooking(t)
+	st := stateOf(t, f.m.Name)
+	next := st
+	next.BookingOp, next.ResumeAt = newBookingOp(), time.Now().Add(90*time.Hour).Format(time.RFC3339)
+	st.Rebook = &next
+	if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+		t.Fatal(err)
+	}
+	find := lookUpLimitBooking
+	lookUpLimitBooking = func(op string, d time.Duration) (string, error) {
+		if op == st.BookingOp {
+			return "", errNoAnswer // this lookup alone: the move's own would go through
+		}
+		return find(op, d)
+	}
+	f.sweep(t, time.Now())
+	if got := stateOf(t, f.m.Name); got.BookingOp != st.BookingOp || got.Rebook == nil {
+		t.Fatalf("episode %+v, want both requests still open", got)
+	}
+	lookUpLimitBooking = find
+	f.sweep(t, time.Now())
+	wantOnlyRow(t, f, cp, "sch_3")
+}
+
+// A row that turns up after the CP first said there was none, and whose delete then fails, is a
+// cancellation that has not gone through.
+func TestUnknownBookingThatCommitsLateIsPendingUntilDeleted(t *testing.T) {
+	f, cp := newLostBooking(t)
+	at, key := cp.rows["sch_2"], bookingOpKey(stateOf(t, f.m.Name).BookingOp)
+	delete(cp.rows, "sch_2")
+	cancelBookedResume(f.m.Name)
+	cp.rows["sch_2"], cp.dropErr = at, errNoAnswer
+	retryRateLimitScheduleCleanups()
+	if _, pending := pendingRateLimitCleanups()[key]; !pending {
+		t.Error("the cancellation reads as confirmed")
 	}
 }

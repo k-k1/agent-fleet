@@ -288,6 +288,12 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 			return // neither recorded nor cancelled: an episode that moves on now would forget the row
 		}
 	}
+	if has && bookingUnknown(st) {
+		st = s.findUnknownBooking(m, st, now)
+		if st.Rebook != nil && bookingUnknown(st) {
+			return // finishing the move would forget the row
+		}
+	}
 	if has && st.Rebook != nil {
 		// The older booking of work finished by hand goes first: the request below can wait on the CP
 		// past that booking's instant. Rebook stays on file until it is finished.
@@ -305,9 +311,6 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 			RateLimitStates.Remove(m.Name)
 			return
 		}
-	}
-	if has && bookingUnknown(st) {
-		st = s.findUnknownBooking(m, st, now)
 	}
 	if has && st.ScheduleID != "" && st.FiredDuringMove == st.ScheduleID {
 		// A booking a move refused, recorded on a session that is open again (the lease says so)
@@ -611,8 +614,8 @@ func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, no
 		// condition: on a live session the transcript tail is no longer at the limit, meaning
 		// the limit was raised or another turn ran. A stopped session is left alone - it may
 		// come back still at the same limit, and retiring it would leave the list saying
-		// nothing until the next tick.
-		if alive {
+		// nothing until the next tick. A window booking made before the spend limit goes with it.
+		if alive && cancelUnlessPaused(m.Name, st.ScheduleID) == nil {
 			RateLimitStates.Remove(m.Name)
 		}
 		return
@@ -785,7 +788,7 @@ func (s *rateLimitSweep) finishRateLimitRebook(m session.Meta, st rateLimitState
 	next := *st.Rebook
 	if next.BookingOp != "" {
 		key := bookingOpKey(next.BookingOp)
-		id, err := s.lookUpBooking(m.Name, next.BookingOp)
+		id, err := s.takeUpUnknownBooking(m.Name, next.BookingOp)
 		switch {
 		case err != nil && withinOutcomeHold(next, now):
 			return st, false
@@ -795,7 +798,7 @@ func (s *rateLimitSweep) finishRateLimitRebook(m session.Meta, st rateLimitState
 				return st, false
 			}
 			return giveUpRateLimitRebook(m, st), true
-		case id != "" && !rateLimitCancelRecorded(key) && takeUpBooking(id):
+		case id != "":
 			next, err := adoptRateLimitBooking(m, st, next, id)
 			if err != nil {
 				log.Printf("rate-limit: could not move the auto-resume of %s to the booking found (schedule=%s): %v", m.Name, id, err)
@@ -807,6 +810,16 @@ func (s *rateLimitSweep) finishRateLimitRebook(m session.Meta, st rateLimitState
 	}
 	if next.Source == rateLimitSourceResetEarly {
 		return giveUpRateLimitRebook(m, st), true // rateLimitMoveEarly weighs it again, for an instant of now
+	}
+	if next.BookingOp != "" && rateLimitCancelRecorded(bookingOpKey(next.BookingOp)) {
+		// A route switch or a move that was rolled back cancelled this request. Under the same op the
+		// ledger would cancel the row of the next one as well.
+		next.BookingOp = newBookingOp()
+		st.Rebook = &next
+		if err := RateLimitStates.Write(m.Name, st); err != nil {
+			log.Printf("rate-limit: could not record the move of the auto-resume of %s: %v", m.Name, err)
+			return st, false
+		}
 	}
 	return askRateLimitRebook(m, st, now)
 }
@@ -970,6 +983,8 @@ func scheduleRateLimitResume(m session.Meta, st rateLimitState, now time.Time) r
 		log.Printf("rate-limit: could not register the auto-resume for %s: %v", m.Name, err)
 		if errors.Is(err, errBookingBeingCancelled) {
 			st.ScheduleTries-- // the CP answered; the cleanup sweep clears the old row first
+			// bookUnderOp wrote the attempt and its op, and a caller that compares sees no change.
+			_ = RateLimitStates.Write(m.Name, st)
 		}
 		return st
 	}
