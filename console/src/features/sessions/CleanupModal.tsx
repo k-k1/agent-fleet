@@ -213,7 +213,11 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
     if (worktreeDeleted && getFoldScopeRev() === scope) {
       void useRepoJobsStore.getState().refresh({ afterMutation: true });
     }
-    toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }));
+    // toast() defaults to an error. persist keeps the destructive result in the notification center.
+    toast(
+      failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }),
+      failed ? undefined : { kind: "success", persist: true },
+    );
     clearSelection();
     await loadCandidates();
     await loadArchives();
@@ -309,6 +313,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
             : res.status === 409
               ? t("clean.restore_incomplete")
               : t("clean.restore_failed"),
+        res.ok ? { kind: "success" } : undefined,
       );
       await loadArchives();
       await loadCandidates();
@@ -381,6 +386,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
           j.kept
             ? t("clean.purge_old_done_kept", { count: j.purged ?? 0, kept: j.kept })
             : t("clean.purge_old_done", { count: j.purged ?? 0, size: humanSize(j.bytes ?? 0) }),
+          { kind: j.kept ? "warn" : "success", persist: true },
         );
       }
       await loadArchives();

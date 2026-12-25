@@ -50,6 +50,7 @@ const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { setLocale } = await import("../../lib/i18n/index.ts");
 const { getTenant, setTenant } = await import("../../core/api/client.ts");
 const { useRepoJobsStore } = await import("../repos/jobs.ts");
+const { useToastLog } = await import("../../lib/toastLog.ts");
 
 let host: HTMLDivElement;
 let root: Root;
@@ -381,5 +382,66 @@ describe("CleanupModal cache section", () => {
     await render();
     await click(document.querySelectorAll<HTMLButtonElement>(".clean-tab")[1]);
     expect(document.querySelector(".clean-arch-what")?.textContent).toContain("3.0 MB 以上");
+  });
+});
+
+// ToastProvider treats a toast with no kind as an error (role=alert, kept in the notification
+// center), so every outcome that is not a failure has to say so.
+describe("CleanupModal toast kinds", () => {
+  const toastOf = () => {
+    const el = document.querySelector<HTMLElement>(".ui-toast")!;
+    return { cls: el.className, role: el.getAttribute("role"), text: el.textContent };
+  };
+  const logged = () => useToastLog.getState().items.map((i) => i.kind);
+  beforeEach(() => useToastLog.getState().clear());
+
+  const restore = async () => {
+    candidates = [];
+    archives = [{ id: "20260901-000000-r", at: "2026-09-01T00:00:00Z", reason: "delete_session", sessions: [{ name: "r" }] }];
+    await render();
+    await click(document.querySelectorAll<HTMLButtonElement>(".clean-tab")[1]);
+    await click(document.querySelector<HTMLButtonElement>(".clean-arch-actions button"));
+  };
+
+  it("shows a finished restore as a success that is not logged", async () => {
+    await restore();
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-success"), role: "status" });
+    expect(toastOf().text).toContain("復元しました");
+    expect(logged()).toEqual([]);
+  });
+
+  it("keeps a failed restore an error", async () => {
+    restoreStatus = 500;
+    await restore();
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-error"), role: "alert" });
+    expect(logged()).toEqual(["error"]);
+  });
+
+  it.each([
+    { status: 200, kind: "success", role: "status" },
+    { status: 409, kind: "error", role: "alert" },
+  ])("shows a cleanup run answered $status as $kind and logs it", async ({ status, kind, role }) => {
+    candidates = [{ type: "branch", action: "delete_branch", id: "app", repo: "app", branch: "temp/x", safety: "safe", reason: "…" }];
+    await render();
+    await click(buttonByText("安全なものを一括削除"));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status }));
+    await click(document.querySelectorAll(".ui-confirm-actions button")[1]);
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-" + kind), role });
+    expect(logged()).toEqual([kind]);
+  });
+
+  it.each([
+    { body: { purged: 1, bytes: 1 }, kind: "success" },
+    { body: { purged: 1, kept: 1 }, kind: "warn" },
+  ])("shows a bulk purge as $kind and logs it", async ({ body, kind }) => {
+    candidates = [];
+    archives = [{ id: "20200101-000000-old", at: "2020-01-01T00:00:00Z", reason: "delete_session", bytes: 1 }];
+    await render();
+    await click(document.querySelectorAll<HTMLButtonElement>(".clean-tab")[1]);
+    await click(buttonByText("30 日より古いものを完全に削除"));
+    fetchMock.mockResolvedValueOnce(Response.json(body));
+    await click(document.querySelectorAll(".ui-confirm-actions button")[1]);
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-" + kind), role: "status" });
+    expect(logged()).toEqual([kind]);
   });
 });
