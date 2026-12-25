@@ -887,7 +887,11 @@ func ownsListener(pid int, portStr string) bool {
 	if err != nil {
 		return false
 	}
-	inodes := listenports.Inodes("/proc", port)
+	return holdsSockets(pid, listenports.Inodes("/proc", port))
+}
+
+// holdsSockets reports whether process pid has a descriptor on every one of inodes, false for none.
+func holdsSockets(pid int, inodes []string) bool {
 	if len(inodes) == 0 {
 		return false
 	}

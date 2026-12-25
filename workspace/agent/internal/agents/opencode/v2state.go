@@ -527,6 +527,7 @@ func readTranscriptV2(t apiTarget, m session.Meta) agents.TranscriptData {
 		managedEnrich(m, &td)
 		return td
 	}
+	markStoreRunning(&c, m)
 	turns := turnsFor(c)
 	td := agents.TranscriptData{
 		Turns:      turns,
