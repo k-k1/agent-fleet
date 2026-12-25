@@ -9,6 +9,11 @@ import { ConnPaused, type LoginFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
+// The errors the Agent answers once it has taken the flow, plus no_flow: a second attempt with the
+// same flow_id can only fail. Any other error (a workspace still starting, a gateway's own page)
+// may have come before that, so the form and the code stay.
+const FLOW_SPENT = new Set(["login_failed", "install_failed", "write_failed", "login_change_unrecorded", "no_flow"]);
+
 export function AgyCard({
   running,
   st,
@@ -53,6 +58,10 @@ export function AgyCard({
       const r = await completeAgyLogin(flow!.flow_id, c);
       if (r && r.error) {
         toast(tr("conn.connect_failed", { msg: errDetail(r.error) }));
+        if (FLOW_SPENT.has(r.error.code ?? "")) {
+          setFlow(null);
+          setCode("");
+        }
         return;
       }
       setFlow(null);

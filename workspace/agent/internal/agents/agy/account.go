@@ -31,8 +31,10 @@ func accountPath() string {
 
 // captureAccount scrapes the main-screen identity line ("email (plan)" —
 // the same line usage.go's planRe matches) from the flow output and persists it. The plan
-// suffix can render a few seconds after the main screen, so poll briefly.
+// suffix can render a few seconds after the main screen, so poll briefly. The stored account goes
+// first: it describes the login just replaced, and no account beats another person's.
 func captureAccount(f *agents.Flow, timeout time.Duration) {
+	removeAccount()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if m := planRe.FindStringSubmatch(f.Clean()); m != nil {

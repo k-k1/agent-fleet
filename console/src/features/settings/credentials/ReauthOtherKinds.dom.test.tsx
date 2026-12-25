@@ -28,6 +28,7 @@ const { CursorCard, GrokCard } = await import("./CursorCard.tsx");
 const { KiroCard } = await import("./KiroCard.tsx");
 const { MuseCard } = await import("./MuseCard.tsx");
 const { useSettingsUI } = await import("../store.ts");
+const { t } = await import("../../../lib/i18n/index.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -326,4 +327,35 @@ it("links a missing Grok Build CLI to its Agents settings card", async () => {
 it("shows the Grok product icon on the Grok Build credentials card", async () => {
   await cards.grok.mount({ connected: false, supported: true });
   expect(host!.querySelector(".p-badge .bi-agent-grok")).toBeTruthy();
+});
+
+// The Agent takes the flow on a completion attempt, so after login_failed a form left open could
+// only answer no_flow. An error from before that keeps the flow, and the code, for another try.
+it.each([
+  ["login_failed", false],
+  ["no_flow", false],
+  ["workspace_starting", true],
+  ["http_504", true],
+])("agy card after a completion that answers %s: form kept = %s", async (errCode, kept) => {
+  const reload = vi.fn();
+  await cards.agy.mount({ connected: false, supported: true }, reload);
+  const button = (label: string) => [...host!.querySelectorAll("button")].find((b) => b.textContent === label);
+  const input = () => host!.querySelector<HTMLInputElement>(cards.agy.shows);
+  await act(async () => button(t("agents.oauth_connect"))!.click());
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "bad-code");
+    input()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  apiJSON.mockResolvedValueOnce({ error: { code: errCode, message: "refused" } });
+  await act(async () => button(t("agents.complete"))!.click());
+  expect(apiJSON).toHaveBeenLastCalledWith("api/connections/agy/complete", "POST", { flow_id: "f1", code: "bad-code" });
+  expect(toast).toHaveBeenCalledTimes(1);
+  expect(reload).not.toHaveBeenCalled();
+  if (kept) {
+    expect(input()!.value).toBe("bad-code");
+    return;
+  }
+  expect(input()).toBeNull();
+  await act(async () => button(t("agents.oauth_connect"))!.click());
+  expect(input()!.value).toBe("");
 });
