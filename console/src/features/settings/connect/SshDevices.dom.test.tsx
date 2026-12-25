@@ -363,6 +363,7 @@ describe("Install the helper", () => {
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     await click(buttonNamed("Copy sign-in command"));
     expect(toast).toHaveBeenCalledWith("Failed to copy");
+    expect(toast.mock.calls.map((c) => c[0])).not.toContain("Sign-in command copied.");
   });
   it("speaks Japanese in the sign-in box too", async () => {
     setLocale("ja");

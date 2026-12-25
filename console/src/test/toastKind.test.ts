@@ -24,6 +24,8 @@ const FAILURE_HELPER = /^err(Text|Detail)$|[Ee]rror|[Ff]ail|[Rr]efusal/;
 const TRANSLATORS = new Set(["t", "tr", "tCount"]);
 
 
+const MENTIONS_SINK = new RegExp(`\\b(${[...SINKS].join("|")})\\s*(\\?\\.)?\\(|\\buseToast\\b`);
+
 const calleeName = (e: ts.Expression): string =>
   ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : "";
 
@@ -74,7 +76,7 @@ function saysWhat(msg: ts.Expression, opts: ts.Expression | undefined): boolean 
     const kind = opts.properties.find(
       (p) => p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === "kind",
     );
-    if (kind && !(ts.isPropertyAssignment(kind) && isUndefined(kind.initializer))) return true;
+    if (kind && (!ts.isPropertyAssignment(kind) || isDefined(kind.initializer))) return true;
   } else if (opts && !isUndefined(opts)) {
     return true; // options built elsewhere
   }
@@ -83,18 +85,40 @@ function saysWhat(msg: ts.Expression, opts: ts.Expression | undefined): boolean 
 
 const isUndefined = (e: ts.Expression) => ts.isIdentifier(e) && e.text === "undefined";
 
-/** The names `text` binds the hook's sink to, on top of the usual ones. */
-function sinkNames(text: string): Set<string> {
-  return new Set([...SINKS, ...[...text.matchAll(/\b(\w+)\s*=\s*useToast\(\)/g)].map((m) => m[1])]);
+/** Whether a kind's value names one in every branch. */
+function isDefined(e: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) return isDefined(e.expression);
+  if (ts.isConditionalExpression(e)) return isDefined(e.whenTrue) && isDefined(e.whenFalse);
+  if (ts.isBinaryExpression(e)) return isDefined(e.right);
+  return !isUndefined(e) && !ts.isVoidExpression(e);
+}
+
+/** The names a file binds the hook's sink to, on top of the usual ones. */
+function sinkNames(sf: ts.SourceFile): Set<string> {
+  const names = new Set(SINKS);
+  const walk = (n: ts.Node) => {
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      n.initializer &&
+      ts.isCallExpression(n.initializer) &&
+      calleeName(n.initializer.expression) === "useToast"
+    ) {
+      names.add(n.name.text);
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(sf);
+  return names;
 }
 
 /** Lines of the calls in `text` that would be drawn as errors without saying they are failures. */
 function offendersIn(file: string, text: string): string[] {
-  const names = sinkNames(text);
-  // A file that never calls one of the names has nothing to parse; parsing every source took
-  // longer than the default test timeout on a loaded host.
-  if (!new RegExp(`\\b(${[...names].join("|")})\\s*(\\?\\.)?\\(`).test(text)) return [];
+  // A file that mentions no sink has nothing to parse; parsing every source took longer than the
+  // default test timeout on a loaded host.
+  if (!MENTIONS_SINK.test(text)) return [];
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const names = sinkNames(sf);
   const out: string[] = [];
   const walk = (n: ts.Node) => {
     if (ts.isCallExpression(n)) {
@@ -138,6 +162,9 @@ describe("toast kinds", () => {
       `toast?.(tr("limits.saved"));`,
       `const announce = useToast(); announce(tr("limits.saved"));`,
       `toast(t("common.error_cleared"));`,
+      `toast(tr("limits.saved"), { kind: ok ? undefined : "error" });`,
+      `toast(tr("limits.saved"), { kind: (undefined) });`,
+      `const announce: ReturnType<typeof useToast> = useToast(); announce(tr("limits.saved"));`,
     ];
     for (const src of bad) expect(offendersIn("x.ts", src), src).toHaveLength(1);
     const good = [
@@ -152,6 +179,7 @@ describe("toast kinds", () => {
       `deps.say(feedback);`,
       `toast(tr("limits.saved"), { "kind": "success" });`,
       `toast(tr("x.saved"), ok ? { kind: "success" } : { kind: "warn" });`,
+      `toast(tr("x.saved"), { kind: ok ? "success" : "warn" });`,
     ];
     for (const src of good) expect(offendersIn("x.ts", src), src).toEqual([]);
   });

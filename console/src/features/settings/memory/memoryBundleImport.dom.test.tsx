@@ -387,6 +387,7 @@ describe("BundleImportWizard", () => {
   it("keeps the outcome in the frame: imported, partly skipped, refused and failed", async () => {
     raw.mockResolvedValue(reply({ importId: "20261014T093000Z", format: "bundle" }));
     api.mockResolvedValue(afPreview);
+    let drawn: string | undefined;
     const outcome = async (resp: () => unknown) => {
       await mountWizard();
       await upload();
@@ -395,12 +396,15 @@ describe("BundleImportWizard", () => {
       await act(async () => apply!.click());
       await flush();
       const text = host!.querySelector(".mem-wiz-result")?.textContent;
+      drawn = document.querySelector(".ui-toast")?.className;
       act(() => root!.unmount());
       host!.remove();
       return text;
     };
     expect(await outcome(() => ({ results: [{ scope: "src-1", name: "a", result: "imported" }] }))).toBe(t("mem.bi_done", { n: 1, skipped: 0 }));
+    expect(drawn).toContain("ui-toast-success");
     expect(await outcome(() => ({ results: [{ scope: "src-1", name: "a", result: "skipped" }] }))).toBe(t("mem.bi_done_skipped", { n: 0, skipped: 1 }));
+    expect(drawn).toContain("ui-toast-warn");
     expect(await outcome(() => ({ error: { message: "refused" } }))).toContain("refused");
     expect(await outcome(() => { throw new Error("net"); })).toBe(t("mem.bi_failed"));
   });
