@@ -363,6 +363,25 @@ func initialState(t *testing.T, name string) (string, string) {
 	return m.InitialPromptState, m.InitialPromptReason
 }
 
+// roomForASlowHost widens the watch and the erase for a test that needs the first attempt to see
+// the prompt held and erase it. With newHeldPane's budgets a stall of a few hundred milliseconds
+// after the Enter leaves no erase, so no further attempt. Call it after newHeldPane.
+func roomForASlowHost() {
+	submitCheckWindow, submitSettle = time.Second, time.Second
+	eraseBudget, keyTimeout = 10*time.Second, 10*time.Second
+}
+
+// entersSinceErase counts the Enters after the last erase. A send that never erased made no further
+// attempt, which fails the test here.
+func entersSinceErase(t *testing.T, keys string) int {
+	t.Helper()
+	i := strings.LastIndex(keys, keyErase)
+	if i < 0 {
+		t.Fatalf("keys = %q: the held prompt was never erased", keys)
+	}
+	return strings.Count(keys[i:], keyEnter)
+}
+
 // Nobody is there to send a launch prompt again: it is typed again until copilot takes it.
 func TestHeldInitialPromptIsTypedAgain(t *testing.T) {
 	p := newHeldPane(t, "held-initial", nil)
@@ -375,7 +394,8 @@ func TestHeldInitialPromptIsTypedAgain(t *testing.T) {
 		}
 		return held(keys)
 	})
-	submitCheckWindow, initialHeldPause, initialHeldBudget = 200*time.Millisecond, 10*time.Millisecond, time.Minute
+	roomForASlowHost()
+	initialHeldPause, initialHeldBudget = 10*time.Millisecond, time.Minute
 	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state == session.InitialPromptFailed {
 		t.Errorf("initial prompt = %q / %q, want it delivered", state, reason)
@@ -419,7 +439,8 @@ func TestHeldInitialPromptIsDroppedByAStop(t *testing.T) {
 func retried(t *testing.T, name string, screen func(keys string) string, during func(p *heldPane)) *heldPane {
 	t.Helper()
 	p := newHeldPane(t, name, screen)
-	submitCheckWindow, initialHeldPause, initialHeldBudget = 100*time.Millisecond, 10*time.Millisecond, 3*time.Second
+	roomForASlowHost()
+	initialHeldPause, initialHeldBudget = 10*time.Millisecond, 3*time.Second
 	prev, nudge := bootPause, initialNudgePause
 	t.Cleanup(func() { bootPause, initialNudgePause = prev, nudge })
 	ran := false
@@ -460,7 +481,7 @@ func TestHeldInitialPromptIsNotNudgedIntoADialog(t *testing.T) {
 	initialNudgePause = func() { dialog = true }
 	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	got := p.keys()
-	if i := strings.LastIndex(got, keyErase); strings.Count(got[i:], keyEnter) != 1 {
+	if entersSinceErase(t, got) != 1 {
 		t.Errorf("keys = %q: want one Enter after the last erase", got)
 	}
 }
@@ -688,7 +709,7 @@ func TestHeldInitialPromptIsNotNudgedIntoAnotherDraft(t *testing.T) {
 	initialNudgePause = func() { later = true }
 	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	got := p.keys()
-	if i := strings.LastIndex(got, keyErase); strings.Count(got[i:], keyEnter) != 1 {
+	if entersSinceErase(t, got) != 1 {
 		t.Errorf("keys = %q: want one Enter after the last erase", got)
 	}
 }
