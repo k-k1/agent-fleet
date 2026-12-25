@@ -719,9 +719,9 @@ refused_link() { # refused_link <case>: nothing pulled, stopped or rewritten
   ! called 'backup.sh|compose (pull|stop|up)' || fail "$1: went on"
   unchanged_env 0.53.0
 }
-link_run dep current
+link_run dep ""
 only_in link dep
-link_run current dep
+link_run current ""
 only_in link-started current
 # The compose files recorded through the link must not rename the project of a physical stack.
 STUB_CONFIG_FILES="$WORK/current/docker-compose.yml,$WORK/current/docker-compose.macos.yml" link_run dep ""
@@ -731,6 +731,8 @@ refused_link "two running stacks"
 grep -q "two Compose projects" "$WORK/out.txt" || fail "two running stacks: no reason"
 link_run "" "dep current"
 refused_link "two stopped stacks"
+link_run dep current
+refused_link "a running and a stopped stack"
 STUB_QUERY_FAILS=current link_run "" dep
 refused_link "a failing query"
 

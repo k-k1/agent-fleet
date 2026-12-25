@@ -31,18 +31,14 @@ cd "$HERE"
 # The stack runs under the physical directory's name, or under the link's when it was started
 # through the link: ask compose under both and work where the cp container is. A run that did
 # not come through a link asks nothing. Returns 1 when it cannot be told, 2 when each name has
-# its own cp.
+# its own cp, running or not.
 follow_stack() {
-  local here link name failed=0
+  local here link name
   [ "$LINK_DIR" != "$HERE" ] || return 0
-  # Without -a first: a running or restarting one, and no `compose run` one-offs.
-  here="$(docker compose ps -q cp)" || failed=1
-  link="$(cd "$LINK_DIR" && docker compose ps -q cp)" || failed=1
-  if [ -z "$here$link" ] && [ "$failed" = 0 ]; then
-    here="$(docker compose ps -a -q cp)" || failed=1
-    link="$(cd "$LINK_DIR" && docker compose ps -a -q cp)" || failed=1
-  fi
-  [ "$failed" = 0 ] || [ -n "$here$link" ] || return 1
+  # -a: a stopped cp under one name still says a stack of its own is there.
+  link="$(cd "$LINK_DIR" && docker compose ps -a -q cp)" || return 1
+  # Failing under the directory's name alone is believed only when the link has the stack.
+  here="$(docker compose ps -a -q cp)" || { [ -n "$link" ] || return 1; here=""; }
   if [ -n "$here" ] && [ -n "$link" ] && [ "$here" != "$link" ]; then
     echo "ERROR: $HERE and $LINK_DIR each have a Control Plane container (two Compose projects). Remove the one you do not use (docker compose -p <name> down), then run this again" >&2
     return 2
@@ -127,8 +123,12 @@ fi
 # Naming a service the compose file no longer has (caddy) fails the whole stop: then cp alone.
 docker compose stop cp caddy >/dev/null 2>&1 || docker compose stop cp >/dev/null 2>&1 || true
 # A stop that did not take would let the running CP write into the restored data.
-LIVE="$(docker compose ps --status running --status restarting --services cp 2>/dev/null)" || LIVE=""
-[ "$LIVE" != cp ] || { echo "ERROR: cp is still running after stop; nothing restored" >&2; exit 1; }
+if LIVE="$(docker compose ps --status running --status restarting --services cp 2>/dev/null)"; then
+  [ "$LIVE" != cp ] || { echo "ERROR: cp is still running after stop; nothing restored" >&2; exit 1; }
+elif [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+  echo "ERROR: cannot confirm that cp is stopped (is Docker running?); nothing restored over $DATA_DIR" >&2
+  exit 1
+fi
 
 echo "==> restoring $ARCHIVE -> $DATA_DIR"
 mkdir -p "$(dirname "$DATA_DIR")"

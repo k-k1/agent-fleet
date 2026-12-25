@@ -67,7 +67,7 @@ With your own proxy in front, stop Caddy if it was running and remove `caddy` fr
 
 ## Restore
 
-Do this on a clean host, or on a host that lost its data.
+Do this on a clean host, or on a host that lost its data. To overwrite a `DATA_DIR` that is not empty (`--force`), Docker has to be running: `restore.sh` stops the Control Plane and refuses when it cannot confirm that it stopped.
 
 1. Prepare `.env` and put back **the same `AF_MASTER_KEY` as the source**, from your vault. Restore `COMPOSE_PROFILES` for the services you use. Include `caddy` if bundled Caddy handles TLS.
 2. Run `deploy/compose/restore.sh <archive>`.

@@ -347,16 +347,18 @@ DIRP=agent-fleet-1
 link_run linkphysical "$DIRP" "" backup.sh
 stopped_in 10 "$DIRP"
 grep -qF "compose runs in $C/agent-fleet-1" <<<"$OUT" || fail "10: the directory compose runs in is not said: $OUT"
-# 10b. a stopped cp under one name loses to a running one under the other, either way.
+# 10b. a stopped cp under one name is a stack of its own too: refused, either way round.
 link_run linkleftover "$DIRP" current backup.sh
-stopped_in 10b "$DIRP"
+refused 10b
 link_run physleftover current "$DIRP" backup.sh
-stopped_in 10b2 current
-[ "$(archives)" = 1 ] || fail "10b2: expected one archive"
-! grep -qF "compose runs in" <<<"$OUT" || fail "10b2: told to leave the link the stack runs under"
-# 10c. a stopped stack is found too.
+refused 10b2
+# 10c. a stopped stack is found, and so is one started through the link.
 link_run linkstopped "" current backup.sh
 stopped_in 10c current
+link_run linkstarted current "" backup.sh
+stopped_in 10c2 current
+[ "$(archives)" = 1 ] || fail "10c2: expected one archive"
+! grep -qF "compose runs in" <<<"$OUT" || fail "10c2: told to leave the link the stack runs under"
 # 10d. a cp under each name, both running (what the bug left behind) or both stopped: refused.
 link_run linkboth "$DIRP current" "" backup.sh
 refused 10d
@@ -395,6 +397,9 @@ extracted 10g2; stopped_in 10g2 current
 restore_run linkrestoreboth "$DIRP current" ""
 not_extracted 10g3
 ! grep -q ' stop ' "$C/docker.log.project" || fail "10g3: a service was stopped"
+restore_run linkrestoremixed "$DIRP" current
+not_extracted 10g3b
+! grep -q ' stop ' "$C/docker.log.project" || fail "10g3b: a service was stopped"
 STUB_STOP_FAILS=1 restore_run linkrestorestopfails "$DIRP" ""
 not_extracted 10g4
 STUB_QUERY_FAILS="$DIRP current" restore_run linkrestorenoanswer "$DIRP" ""
@@ -412,6 +417,19 @@ rm -rf "$C/data"; mkdir -p "$C/data"; RC=0
 OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
        STUB_SERVICES=$'cp\ncaddy' STUB_RUNNING="agent-fleet-1 current" "$C/current/restore.sh" "$WORK/linkrestore.tar.gz" 2>&1)" || RC=$?
 not_extracted 10h2
+# 10h3. the status after the stop cannot be read: nothing goes over existing data, run directly
+# too; an empty DATA_DIR is restored (offline, nothing seen running).
+direct_restore() { # <name> <with old data>
+  C="$WORK/$1"; mkdir -p "$C/deploy" "$C/data"; [ -z "$2" ] || : > "$C/data/old"
+  cp "$ROOT/deploy/compose/restore.sh" "$C/deploy/restore.sh"; echo "DATA_DIR=$C/data" > "$C/deploy/.env"
+  : > "$C/state"; : > "$C/calls.log"; RC=0
+  OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
+         STUB_SERVICES=$'cp\ncaddy' STUB_PS_FAILS=1 "$C/deploy/restore.sh" "$WORK/linkrestore.tar.gz" --force 2>&1)" || RC=$?
+}
+direct_restore statusunknown old
+not_extracted 10h3
+direct_restore statusunknownempty ""
+extracted 10h4
 # 10i. caddy dropped from compose: the stop still takes cp down.
 C="$WORK/restorenocaddy"; mkdir -p "$C/deploy" "$C/data"; : > "$C/data/old"
 cp "$ROOT/deploy/compose/restore.sh" "$C/deploy/restore.sh"; echo "DATA_DIR=$C/data" > "$C/deploy/.env"
