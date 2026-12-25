@@ -21,9 +21,8 @@ import (
 // there it answers one deny-all probe first.
 //
 // The removals repeat until the file is gone. They are external commands, children of this shell,
-// and a stop that holds the run ends its children on sight, so one that is caught leaves the lock
-// in place and the run held to the cap. The real claude removes the lock in its own process and
-// never meets that.
+// and a stop that holds the run ends its children on sight, so one can be ended before it removed
+// anything. The real claude does this in its own process.
 const refreshingClaude = `#!/bin/sh
 cd "$CLAUDE_CONFIG_DIR"
 if [ -e probe ]; then cat probe; rm probe; exit 0; fi
@@ -43,9 +42,15 @@ while [ ! -e answered ]; do sleep 0.02; done
 echo rotated > saved
 while [ -e .oauth_refresh.lock.owner ]; do rm -f .oauth_refresh.lock.owner; done
 while [ -e .oauth_refresh.lock ]; do rmdir .oauth_refresh.lock; done
-sleep 5
-touch called
-exec sleep 60
+` + laterRequest + `exec sleep 60
+`
+
+// laterRequest is the fake's model request, 5 s after the release. The shell keeps the time itself,
+// read with builtins, so a sleep the stop ends neither brings the request on nor puts it off.
+const laterRequest = `read up _ < /proc/uptime
+end=$((${up%.*}${up#*.} + 500))
+while read up _ < /proc/uptime; [ ${up%.*}${up#*.} -lt $end ]; do sleep 0.05; done
+: > called
 `
 
 // slowFirstRelease puts an rm and an rmdir in bin whose first removal of the refresh lock or its
@@ -222,7 +227,7 @@ if [ -e "$CLAUDE_CONFIG_DIR/fail" ]; then echo 'no such model' >&2; exit 3; fi
 func TestAHeldRunThatEndsByItselfIsStopped(t *testing.T) {
 	denyAllEnv(t)
 	dir, bin := os.Getenv("CLAUDE_CONFIG_DIR"), t.TempDir()
-	script := strings.Replace(refreshingClaude, "sleep 5\n", "exit 0\n", 1)
+	script := strings.Replace(refreshingClaude, laterRequest, "exit 0\n", 1)
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
