@@ -3,9 +3,11 @@ package opencode
 import (
 	"net"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -123,7 +125,8 @@ func TestV2StoreWriterOfTheSharedServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	t.Setenv(serveAddrEnv, "http://"+l.Addr().String())
+	// The trailing slash is one the serve's own start accepts.
+	t.Setenv(serveAddrEnv, "http://"+l.Addr().String()+"/")
 	m := session.Meta{Name: "v2writer", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverManaged}
 	if pid, ok := storeWriterPID(m); !ok || pid != os.Getpid() {
 		t.Fatalf("writer = (%d, %v), want this process", pid, ok)
@@ -134,5 +137,45 @@ func TestV2StoreWriterOfTheSharedServe(t *testing.T) {
 	l.Close()
 	if pid, ok := storeWriterPID(m); ok {
 		t.Fatalf("writer = %d with nothing listening", pid)
+	}
+}
+
+// Each kind of slot has its own writer, and a listener on the shared serve's port is the writer of
+// only the slots that serve holds.
+func TestV2StoreWriterFollowsTheSlotsServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	t.Setenv(serveAddrEnv, "http://"+l.Addr().String())
+
+	// A Terminal pane attached to the shared serve.
+	tui := session.Meta{Name: "v2writertui", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverTUI}
+	sid := session.UUID(tui.Dir, tui.Name)
+	markSlotMode(sid, modeShared)
+	t.Cleanup(func() { slotModes.Remove(sid) })
+	if pid, ok := storeWriterPID(tui); !ok || pid != os.Getpid() {
+		t.Errorf("shared Terminal writer = (%d, %v), want the listener", pid, ok)
+	}
+
+	// A session on a route has its own server: while that is down, nothing writes.
+	routed := session.Meta{Name: "v2writerroute", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverManaged, Route: &routes.Selection{}}
+	if pid, ok := storeWriterPID(routed); ok {
+		t.Errorf("routed writer = %d with its server down, want none", pid)
+	}
+	rs := &routeServe{name: routed.Name, up: true, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
+	routeServes.mu.Lock()
+	routeServes.byName[routed.Name] = rs
+	routeServes.mu.Unlock()
+	t.Cleanup(func() {
+		routeServes.mu.Lock()
+		delete(routeServes.byName, routed.Name)
+		routeServes.mu.Unlock()
+	})
+	l.Close()
+	if pid, ok := storeWriterPID(routed); !ok || pid != os.Getpid() {
+		t.Errorf("routed writer = (%d, %v), want its own server", pid, ok)
 	}
 }

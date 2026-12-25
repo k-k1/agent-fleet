@@ -524,9 +524,7 @@ func TestContractV2StateMarksARunningSubagentsTurnOpen(t *testing.T) {
 	}
 	close(stub.hold)
 	until("the finished subagent's answer, no longer open", func(last transcript.Turn) bool {
-		return !last.Open && last.Role == "assistant" && strings.HasSuffix(last.Text, "done")
+		// The store's idle message can land a moment after the daemon stops listing the run.
+		return !last.Open && last.Role == "assistant" && strings.HasSuffix(last.Text, "done") && !stored().Open
 	})
-	if last := stored(); last.Open {
-		t.Fatalf("store reading of a finished subagent is still open: %+v", last)
-	}
 }

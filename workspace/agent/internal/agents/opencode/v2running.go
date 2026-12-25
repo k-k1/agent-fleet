@@ -10,10 +10,8 @@ package opencode
 // output.
 
 import (
-	"net"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/listenports"
@@ -99,7 +97,7 @@ func storeWriterPID(m session.Meta) (int, bool) {
 
 // portOwner is the process holding every socket listening on the port of addr (an http URL).
 func portOwner(addr string) (int, bool) {
-	_, p, err := net.SplitHostPort(strings.TrimPrefix(addr, "http://"))
+	_, p, err := splitServeAddr(addr)
 	if err != nil {
 		return 0, false
 	}
