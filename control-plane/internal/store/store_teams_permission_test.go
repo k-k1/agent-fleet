@@ -506,6 +506,72 @@ func TestTeamsPermissionEndedDuringAScheduleDelete(t *testing.T) {
 	})
 }
 
+// A member re-activated between the handler's status check and the delete can have given permissions
+// again: deleting the membership, or its tenant, ends each with one audit row.
+func TestTeamsPermissionsEndWithTheMembership(t *testing.T) {
+	for name, del := range map[string]func(e *teamsEnv) error{
+		"membership": func(e *teamsEnv) error { return e.st.DeleteMembership(e.ctx, e.mid) },
+		"tenant":     func(e *teamsEnv) error { return e.st.DeleteTenant(e.ctx, e.tenant) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachTeamsDialect(t, func(e *teamsEnv) {
+				before := e.give(1)
+				e.must(e.st.SetMembershipStatus(e.ctx, e.mid, "inactive"))
+				e.must(e.st.SetMembershipStatus(e.ctx, e.mid, "active"))
+				p := e.give(1)
+				e.must(e.st.AllowTeamsReplies(e.ctx, e.replies("w1"), e.now))
+				if !e.open(teamsTestSlot) {
+					e.t.Fatal("the run did not open")
+				}
+				e.must(del(e))
+				want := []string{"system member_removed"}
+				for _, perm := range []TeamsPermission{before, p} {
+					if got := e.ends(perm); !reflect.DeepEqual(got, want) {
+						e.t.Fatalf("ends of %s = %q, want %q", perm.ID, got, want)
+					}
+				}
+				replies, err := e.st.SearchAuditByTenant(e.ctx, e.tenant, "teams.replies_end", 1000)
+				e.must(err)
+				if len(replies) != 1 || replies[0].ActorKind != "system" || !strings.Contains(replies[0].Detail, "reason=member_removed") {
+					e.t.Fatalf("ends of the replies = %+v", replies)
+				}
+				for _, table := range []string{"membership", "schedule", "teams_permission", "teams_permission_run", "teams_reply_permission"} {
+					if n := countRows(e.t, e.st, table); n != 0 {
+						e.t.Fatalf("%d rows left in %s", n, table)
+					}
+				}
+			})
+		})
+	}
+}
+
+// An edit holds the schedule and then takes its permission. The delete of the membership takes them
+// in the same order, so the two cannot deadlock.
+func TestTeamsMembershipDeleteWaitsForAScheduleEdit(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		if e.st.dialect != "postgres" {
+			return // one writer at a time
+		}
+		p := e.give(1)
+		tx, err := e.st.db.BeginTx(e.ctx, nil)
+		e.must(err)
+		defer tx.Rollback()
+		_, err = tx.ExecContext(e.ctx, `UPDATE schedule SET id=id WHERE id=?`, e.sid)
+		e.must(err)
+		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- e.st.DeleteMembership(ctx, e.mid) }()
+		waitBlockedBy(e.t, e.st, backendPID(e.t, tx))
+		e.must(suspendTeamsPermission(e.ctx, tx, p, TeamsSuspendedEdited))
+		e.must(tx.Commit())
+		e.must(<-done)
+		if got := e.ends(p); !reflect.DeepEqual(got, []string{"system member_removed"}) {
+			e.t.Fatalf("ends = %q", got)
+		}
+	})
+}
+
 // A delete whose end row cannot be written deletes nothing.
 func TestTeamsScheduleDeleteWithoutItsAuditRow(t *testing.T) {
 	eachTeamsDialect(t, func(e *teamsEnv) {
