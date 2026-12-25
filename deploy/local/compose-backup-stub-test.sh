@@ -466,8 +466,8 @@ OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/do
 [ "$RC" = 0 ] && [ -e "$C/new/parent/data/restored" ] || fail "10j: not restored: rc=$RC: $OUT"
 
 # 11. a DATA_DIR that cannot be listed is not an empty one (#7054). <shape> is how it is reached:
-# itself write-only, a link to such a directory, under a parent that cannot be searched, or a link
-# that leads nowhere. None may be written over while compose cannot answer.
+# itself write-only, a link to such a directory, under a parent that cannot be searched or is a link
+# that leads nowhere, or itself such a link. None may be written over.
 odd_restore() { # <name> <shape> <env assignment> [restore.sh args...]
   local name="$1" shape="$2" knob="$3" dir; shift 3
   C="$WORK/$name"; mkdir -p "$C/deploy" "$C/real"; : > "$C/real/old"
@@ -477,6 +477,7 @@ odd_restore() { # <name> <shape> <env assignment> [restore.sh args...]
     link|linkslash) mkdir "$C/locked"; mv "$C/real" "$C/locked/real"; ln -s "$C/locked/real" "$dir"; locked="$C/locked"; mode=000 ;;
     parent) mkdir "$C/locked"; mv "$C/real" "$C/locked/data"; dir="$C/locked/data"; locked="$C/locked"; mode=000 ;;
     dangling) ln -s "$C/nowhere" "$dir"; locked="$C/real"; mode=700 ;;
+    danglingparent) ln -s "$C/nowhere" "$C/vol"; dir="$C/vol/data"; locked="$C/real"; mode=700 ;;
   esac
   local env_dir="$dir"; [ "$shape" != linkslash ] || env_dir="$dir/"
   cp "$ROOT/deploy/compose/restore.sh" "$C/deploy/restore.sh"; echo "DATA_DIR=$env_dir" > "$C/deploy/.env"
@@ -488,13 +489,17 @@ odd_restore() { # <name> <shape> <env assignment> [restore.sh args...]
   [ "$RC" != 0 ] || fail "$name: restored over $dir: $OUT"
   [ -z "$(find "$C" -name restored -o -name .af-restored)" ] || fail "$name: something was written: $OUT"
   case "$shape" in
-    dangling) [ -L "$dir" ] || fail "$name: the link was replaced" ;;
+    dangling) [ -L "$dir" ] || fail "$name: the link was replaced"
+              local why="is not empty"
+              case " $* " in *" --force "*) why="cannot confirm that cp is stopped" ;; esac
+              grep -qF "$why" <<<"$OUT" || fail "$name: expected '$why': $OUT" ;;
     *) grep -qF "cannot list $env_dir" <<<"$OUT" || fail "$name: no reason: $OUT"
        [ ! -s "$C/docker.log" ] || fail "$name: docker was called" ;;
   esac
 }
-odd_restore dangling dangling STUB_PS_FAILS=1
+odd_restore dangling dangling STUB_PS_FAILS=1 --force
 odd_restore danglingnoforce dangling STUB_PS_FAILS=
+odd_restore danglingparent danglingparent STUB_PS_FAILS=
 # root lists and searches anything.
 if [ "$(id -u)" != 0 ]; then
   odd_restore unlistable writeonly STUB_PS_FAILS=

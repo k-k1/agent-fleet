@@ -125,7 +125,7 @@ data_dir_empty() {
   # directory that cannot be searched: only a searchable ancestor proves DATA_DIR is absent.
   if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
     up="$(dirname -- "$dir")"
-    while [ ! -e "$up" ]; do up="$(dirname -- "$up")"; done
+    while [ ! -e "$up" ] && [ ! -L "$up" ]; do up="$(dirname -- "$up")"; done
     [ ! -x "$up" ] || return 0
   fi
   names="$(ls -A -- "$dir" 2>/dev/null)" || { echo "ERROR: cannot list $DATA_DIR (check its permissions); nothing restored" >&2; exit 1; }
