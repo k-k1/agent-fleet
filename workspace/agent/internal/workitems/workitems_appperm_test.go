@@ -261,3 +261,121 @@ func TestAppUserTokenTruncatedInstallationsAreUnknown(t *testing.T) {
 		t.Errorf("can=%v definitive=%v, want false/false", can, definitive)
 	}
 }
+
+// A draft is "in_progress", and the pulls response names neither the merge methods nor the user's
+// permissions: without the repository read and the pre-check the Console draws no button at all, so
+// it cannot say that a draft is the reason. A closed one still costs no extra request.
+func TestGitHubDetailReadsTheMergeGateOfADraft(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, state, wantState string
+		scopes                        string
+		wantCan                       bool
+		wantExtra                     int32
+	}{
+		{"classic token", "tok", "open", "in_progress", "repo", true, 1},
+		{"App user token", "ghu_draft", "open", "in_progress", "", true, 3},
+		{"closed draft, classic token", "tok", "closed", "done", "repo", false, 0},
+		{"closed draft, App user token", "ghu_closed", "closed", "done", "", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetAppPermCache()
+			var extra atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.scopes != "" {
+					w.Header().Set("X-OAuth-Scopes", tc.scopes)
+				}
+				var body string
+				switch r.URL.Path {
+				case "/repos/acme/web/pulls/3":
+					_, _ = w.Write([]byte(`{"number":3,"state":"` + tc.state + `","draft":true,"mergeable_state":"draft",
+					  "base":{"ref":"main","repo":{"full_name":"acme/web"}},"head":{"ref":"f","sha":"` + mergeSHA + `"}}`))
+					return
+				case "/repos/acme/web":
+					body = `{"full_name":"acme/web","allow_merge_commit":true,"allow_squash_merge":true,
+					  "allow_rebase_merge":true,"permissions":{"push":true}}`
+				case "/user/installations":
+					body = instBody("write")
+				case "/user/installations/7/repositories":
+					body = reposBody("acme/web", `{"push":true}`)
+				default:
+					http.NotFound(w, r)
+					return
+				}
+				extra.Add(1)
+				_, _ = w.Write([]byte(body))
+			}))
+			old := githubAPIBase
+			githubAPIBase = srv.URL
+			t.Cleanup(func() { githubAPIBase = old; srv.Close() })
+
+			out, err := githubPullRequestDetail(tc.token, "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.State != tc.wantState || !out.Draft {
+				t.Fatalf("state = %q draft = %v, want %q draft", out.State, out.Draft, tc.wantState)
+			}
+			wantMethods := 0
+			if tc.wantCan {
+				wantMethods = 3
+			}
+			if out.CanMerge != tc.wantCan || len(out.MergeMethods) != wantMethods {
+				t.Errorf("canMerge = %v methods = %v, want %v and %d", out.CanMerge, out.MergeMethods, tc.wantCan, wantMethods)
+			}
+			if got := extra.Load(); got != tc.wantExtra {
+				t.Errorf("repository and installation reads = %d, want %d", got, tc.wantExtra)
+			}
+		})
+	}
+}
+
+// Near the rate limit the calls made last are refused: a draft keeps its reviews over a button that
+// is disabled anyway, an open pull request keeps a button that can be pressed.
+func TestGitHubDetailSpendsTheLastCallByState(t *testing.T) {
+	for _, tc := range []struct {
+		name, draft              string
+		wantReviews, wantMethods int
+		wantCan                  bool
+	}{
+		{"open", "false", 0, 1, true},
+		{"draft", "true", 1, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-OAuth-Scopes", "repo")
+				// Two calls left: the pull request and one more.
+				if calls.Add(1) > 2 {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+					return
+				}
+				switch r.URL.Path {
+				case "/repos/acme/web/pulls/3":
+					_, _ = w.Write([]byte(`{"number":3,"state":"open","draft":` + tc.draft + `,
+					  "base":{"ref":"main","repo":{"full_name":"acme/web"}},"head":{"ref":"f","sha":"` + mergeSHA + `"}}`))
+				case "/repos/acme/web/pulls/3/reviews":
+					_, _ = w.Write([]byte(`[{"state":"APPROVED","user":{"login":"alice"}}]`))
+				case "/repos/acme/web":
+					_, _ = w.Write([]byte(`{"allow_merge_commit":true,"permissions":{"push":true}}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			old := githubAPIBase
+			githubAPIBase = srv.URL
+			t.Cleanup(func() { githubAPIBase = old; srv.Close() })
+
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Reviews) != tc.wantReviews {
+				t.Errorf("reviews = %+v, want %d", out.Reviews, tc.wantReviews)
+			}
+			if out.CanMerge != tc.wantCan || len(out.MergeMethods) != tc.wantMethods {
+				t.Errorf("canMerge = %v methods = %v, want %v and %d", out.CanMerge, out.MergeMethods, tc.wantCan, tc.wantMethods)
+			}
+		})
+	}
+}
