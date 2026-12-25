@@ -199,15 +199,10 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
       for (const c of targets) {
         try {
           const res = await runAction(c);
-          // A cache delete that could take nothing still answers 200, with stalled / stuck.
-          const tookNothing =
-            res.ok &&
-            c.action === "delete_cache" &&
-            (await res
-              .json()
-              .then((j) => !!(j?.stalled || j?.stuck))
-              .catch(() => false));
-          if (res.ok && !tookNothing) {
+          // A cache delete answers 200 even when it could take nothing (stalled / stuck) or
+          // some folders would not go (failed). An unreadable answer throws into failed too.
+          const cache = res.ok && c.action === "delete_cache" ? await res.json() : null;
+          if (res.ok && !(cache?.stalled || cache?.stuck || cache?.failed)) {
             done += 1;
             worktreeDeleted ||= c.action === "delete_worktree";
           } else failed += 1;

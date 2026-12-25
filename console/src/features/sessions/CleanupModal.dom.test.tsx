@@ -435,6 +435,7 @@ describe("CleanupModal toast kinds", () => {
     { body: { dirs: 3, truncated: true }, kind: "success", role: "status", text: "1 件を片付けました" },
     { body: { dirs: 0, stalled: true }, kind: "error", role: "alert", text: "1 件は失敗しました" },
     { body: { dirs: 0, stuck: true }, kind: "error", role: "alert", text: "1 件は失敗しました" },
+    { body: { dirs: 2, failed: 1 }, kind: "error", role: "alert", text: "1 件は失敗しました" },
   ])("shows a cache delete answering $body as $kind", async ({ body, kind, role, text }) => {
     candidates = [cacheRow("pasted")];
     await render();
@@ -444,6 +445,16 @@ describe("CleanupModal toast kinds", () => {
     expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-" + kind), role });
     expect(toastOf().text).toContain(text);
     expect(logged()).toEqual([kind]);
+  });
+
+  it("counts a cache delete whose answer cannot be read as failed", async () => {
+    candidates = [cacheRow("pasted")];
+    await render();
+    await click(buttonByText("まとめて削除"));
+    fetchMock.mockResolvedValueOnce(new Response("{", { status: 200 }));
+    await click(document.querySelectorAll(".ui-confirm-actions button")[1]);
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-error"), role: "alert" });
+    expect(logged()).toEqual(["error"]);
   });
 
   it("keeps a cleanup run with one failure among successes an error", async () => {

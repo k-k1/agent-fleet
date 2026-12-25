@@ -110,6 +110,8 @@ type CacheOrphans struct {
 	// walk, or too much ahead of it in the listing. The listing order is the same every time,
 	// so pressing again would stop at the same place: unlike Truncated, this needs a person.
 	Stuck bool
+	// Failed counts directories RemoveCacheOrphans listed but could not delete.
+	Failed int
 }
 
 // CacheScanMaxEntries is the default budget of one scan: how many directory entries it may
@@ -169,6 +171,7 @@ func RemoveCacheOrphans(feature string, now time.Time) (CacheOrphans, error) {
 		// Relative to the pinned directory: whatever happens to the path in the meantime,
 		// this cannot reach outside it (os.Root does not follow a link out of its root).
 		if r.RemoveAll(d.Name) != nil {
+			out.Failed++
 			continue
 		}
 		out.Dirs = append(out.Dirs, d)
