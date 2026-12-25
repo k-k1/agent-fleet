@@ -11,46 +11,52 @@ const RELEASE_TOKEN_KEY = "af-push-release-token";
 // webPush.ts holds a cross-tab lock over the add and other tabs wait a bounded time for it, so the
 // add must not hold the lock for long.
 const ADD_TIMEOUT_MS = 20_000;
-/** The token and the subscription (by endpoint) it was issued for. */
+/** The token and the subscription (by endpoint) it was issued for. An empty token means unknown. */
 export interface ReleaseBinding {
   endpoint: string;
   token: string;
 }
-const storedBindingEntry = (): (ReleaseBinding & { storedAt: number }) | null => {
+const readSlot = (): string | null => {
   try {
-    const j = JSON.parse(localStorage.getItem(RELEASE_TOKEN_KEY) || "null");
-    return j && typeof j.endpoint === "string" && typeof j.token === "string" && typeof j.storedAt === "number" ? j : null;
+    return localStorage.getItem(RELEASE_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+};
+const parseSlot = (raw: string | null): ReleaseBinding | null => {
+  try {
+    const j = JSON.parse(raw || "null");
+    return j && typeof j.endpoint === "string" && typeof j.token === "string" ? { endpoint: j.endpoint, token: j.token } : null;
   } catch {
     return null;
   }
 };
 /** What storage holds right now; take it when a release is decided on, not when it is sent. */
 export const snapshotReleaseBinding = (): ReleaseBinding | null => {
-  try {
-    const j = JSON.parse(localStorage.getItem(RELEASE_TOKEN_KEY) || "null");
-    return j && typeof j.endpoint === "string" && typeof j.token === "string" && j.token ? j : null;
-  } catch {
-    return null;
-  }
+  const b = parseSlot(readSlot());
+  return b?.endpoint ? b : null;
 };
 /**
- * Stores the answer of an add sent at `sentAt`. The lock that orders adds across tabs is not waited
- * for forever, so two can be in flight at once, and nothing tells which of them the CP processed
- * last. When another answer was stored while this one was in flight and the two differ, neither
- * token can be trusted to be the row's: an empty binding is kept, so the release goes by the keys
- * alone instead of with a token the CP may have replaced. The empty entry keeps its stamp so that a
- * third overlapping answer cannot write its token back.
+ * Stores the answer of an add; `sent` is the entry as it was when the add was sent. The lock that
+ * orders adds across tabs is not waited for forever, so two can be in flight at once, and nothing
+ * tells which of them the CP processed last. When another answer was stored while this one was in
+ * flight and the two differ, neither token can be trusted to be the row's: the entry is kept with an
+ * empty token, so the release goes by the keys alone instead of with a token the CP may have
+ * replaced. It stays an entry so that a third overlapping answer cannot write its token back.
+ * `v` makes every write distinct, so a rewrite of the same token still counts as another answer.
+ * Times are not compared: the clock can be coarse or set back.
  */
-const storeReleaseBinding = (b: ReleaseBinding | null, sentAt: number) => {
+const storeReleaseBinding = (b: ReleaseBinding | null, sent: string | null) => {
   try {
-    const now = Date.now();
-    const at = storedBindingEntry();
-    // A stamp ahead of the clock means the clock was set back; it says nothing about overlap, and
-    // trusting it would keep every later answer out until the clock caught up.
-    const overlapped = !!at && at.storedAt >= sentAt && at.storedAt <= now;
-    const differs = !!at && (at.token !== (b?.token ?? "") || at.endpoint !== (b?.endpoint ?? ""));
-    if (overlapped && differs) localStorage.setItem(RELEASE_TOKEN_KEY, JSON.stringify({ endpoint: "", token: "", storedAt: now }));
-    else if (b) localStorage.setItem(RELEASE_TOKEN_KEY, JSON.stringify({ ...b, storedAt: now }));
+    const slot = readSlot();
+    const at = parseSlot(slot);
+    const overlapped = !!at && slot !== sent;
+    const v = Math.random().toString(36).slice(2);
+    if (overlapped && (!b || at.token !== b.token || at.endpoint !== b.endpoint)) {
+      // The endpoint stays when both answers name it: sign-out uses it to tell its own subscription.
+      const endpoint = at.endpoint === b?.endpoint ? at.endpoint : "";
+      localStorage.setItem(RELEASE_TOKEN_KEY, JSON.stringify({ endpoint, token: "", v }));
+    } else if (b) localStorage.setItem(RELEASE_TOKEN_KEY, JSON.stringify({ ...b, v }));
     else localStorage.removeItem(RELEASE_TOKEN_KEY);
   } catch {
     // The new binding could not be written, and the old one names a subscription this call has just
@@ -112,7 +118,7 @@ export async function addPushDevice(
   sub: PushSubscriptionJSON,
   keep: () => boolean = () => true,
 ): Promise<{ id: string; binding: ReleaseBinding | null }> {
-  const sentAt = Date.now();
+  const sent = readSlot();
   const r = await raw("api/push/subscriptions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -130,7 +136,7 @@ export async function addPushDevice(
   }
   const j = await r.json();
   const binding = typeof j?.releaseToken === "string" && j.releaseToken ? { endpoint: String(sub.endpoint), token: j.releaseToken } : null;
-  if (keep()) storeReleaseBinding(binding, sentAt);
+  if (keep()) storeReleaseBinding(binding, sent);
   return { id: String(j?.id || ""), binding };
 }
 
