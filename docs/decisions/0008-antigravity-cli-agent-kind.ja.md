@@ -121,6 +121,10 @@ RDRAND は依然として必須だが、AF は該当ホストでマスクを当�
   今回オフで完走）→ ワークスペースの trust プロンプト（Yes/No）→ メイン画面。
 - **資格の永続化先**: keyring 不在時は **`~/.gemini/antigravity-cli/antigravity-oauth-token`
   （平文、home 配下）** → claude/codex と同じく**暗号ストア外＝denylist 追加要**。
+  統合 Google サインイン以降（1.6.4 で実測）、新しいサインインは代わりに隣の
+  `antigravity-oauth-token-unified` と、agy にそちらを読ませる空ファイル
+  `antigravity-oauth-token-unified-session` を書く。以前のログインは旧名のまま。書き込みの前に
+  プランの選択もある（`agy/token_files.go`・`agy/loginplan.go`）。
 - **ログイン状態照会**: 専用サブコマンドは無い。未認証時に `agy models` が
   「Please sign in」エラーを返すため、**これが `login status` 相当の判定に使える**。
 - ✅ **非対話実行**: `agy -p "<prompt>"` が正常応答（既定 Gemini 3.5 Flash (Medium)）。

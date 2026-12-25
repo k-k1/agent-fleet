@@ -15,10 +15,10 @@ import (
 
 func writeToken(t *testing.T, email string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(tokenPath()), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(TokenPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(tokenPath(), []byte(`{"token":"x","id_token_email":"`+email+`"}`), 0o600); err != nil {
+	if err := os.WriteFile(TokenPath(), []byte(`{"token":"x","id_token_email":"`+email+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

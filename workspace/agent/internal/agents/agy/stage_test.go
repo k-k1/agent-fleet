@@ -27,15 +27,6 @@ func TestSeedStagingSettings(t *testing.T) {
 	}
 }
 
-// tokenPathIn names the same file tokenPath does, under another home.
-func TestTokenPathInMatchesTokenPath(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	if tokenPathIn(home) != tokenPath() {
-		t.Fatalf("tokenPathIn = %q, tokenPath = %q", tokenPathIn(home), tokenPath())
-	}
-}
-
 func writeTestFile(t *testing.T, p, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -50,7 +41,7 @@ func writeTestFile(t *testing.T, p, body string) {
 // onboarding screens; a home that has its own keeps it.
 func TestInstallLoginOnboardingState(t *testing.T) {
 	stage := t.TempDir()
-	writeTestFile(t, tokenPathIn(stage), "new-token")
+	writeTestFile(t, TokenPathIn(stage), "new-token")
 	writeTestFile(t, onboardingState(stage), "post_onboarding: true")
 
 	first := t.TempDir()
@@ -63,14 +54,14 @@ func TestInstallLoginOnboardingState(t *testing.T) {
 
 	again := t.TempDir()
 	writeTestFile(t, onboardingState(again), "mine")
-	writeTestFile(t, tokenPathIn(again), "old-token")
+	writeTestFile(t, TokenPathIn(again), "old-token")
 	if err := installLogin(stage, again); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(onboardingState(again)); string(b) != "mine" {
 		t.Fatalf("an existing onboarding state was replaced: %q", b)
 	}
-	if b, _ := os.ReadFile(tokenPathIn(again)); string(b) != "new-token" {
+	if b, _ := os.ReadFile(TokenPathIn(again)); string(b) != "new-token" {
 		t.Fatalf("token = %q", b)
 	}
 }

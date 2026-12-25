@@ -26,7 +26,7 @@ func (agentImpl) RemoveCredential(ctx context.Context, id, binding string, forbi
 	return agents.RemoveLogin(ctx, agents.LoginRemoval{
 		Login: routes.RouteAgyLogin,
 		Current: func(context.Context) ([]string, string, agents.LoginState) {
-			if st := agents.FileLoginState(tokenPath()); st != agents.LoginPresent {
+			if st := agents.FileLoginState(TokenPath()); st != agents.LoginPresent {
 				return nil, "", st
 			}
 			l := Login()

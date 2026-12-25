@@ -142,6 +142,11 @@ non-interactive execution ran to completion** (v1.1.4).
 - **Where credentials persist**: with no keyring, in
   **`~/.gemini/antigravity-cli/antigravity-oauth-token` (plaintext, under home)** → like
   claude/codex this is **outside the encrypted store, so a denylist entry is required**.
+  Since the unified Google sign-in (measured on 1.6.4) a new sign-in writes
+  `antigravity-oauth-token-unified` beside it instead, plus an empty
+  `antigravity-oauth-token-unified-session` that makes agy read that file; a login made before
+  keeps the old name. The sign-in also asks for a plan before it writes anything
+  (`agy/token_files.go`, `agy/loginplan.go`).
 - **Querying login state**: there is no dedicated subcommand. When unauthenticated, `agy models`
   returns a "Please sign in" error, so **that serves as the `login status` equivalent**.
 - ✅ **Non-interactive execution**: `agy -p "<prompt>"` replies normally (default Gemini 3.5

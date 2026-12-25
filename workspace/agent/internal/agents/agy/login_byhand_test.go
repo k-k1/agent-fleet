@@ -84,7 +84,7 @@ func TestAgyLoginByHand(t *testing.T) {
 	if !SignedIn() {
 		t.Fatal("onboarding finished but no token landed")
 	}
-	t.Logf("SIGNED IN: token at %s", tokenPath())
+	t.Logf("SIGNED IN: token at %s", TokenPath())
 }
 
 func waitForCodeFile(t *testing.T, path string, budget time.Duration) string {

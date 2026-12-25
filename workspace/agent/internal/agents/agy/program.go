@@ -28,7 +28,7 @@ func envOr(key, def string) string {
 // agy hardcodes ~/.gemini (the old gemini-cli convention) — the whole ~/.gemini tree is
 // denylisted from the file browser (internal/fsx/fs.go) because the OAuth token persists in
 // plaintext under it when no keyring is present (docs/decisions/0008 re-PoC).
-// (tokenPath / SignedIn live in usage.go — that Track C definition is the canonical one.)
+// (The token files are in token_files.go, SignedIn in usage.go.)
 func stateDir() string { return filepath.Join(paths.GeminiHome(), "antigravity-cli") }
 
 func settingsPath() string { return filepath.Join(stateDir(), "settings.json") }

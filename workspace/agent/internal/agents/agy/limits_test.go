@@ -212,7 +212,7 @@ func TestAccountSwitchNeverServesThePreviousAccount(t *testing.T) {
 		t.Fatalf("b's reading = %+v, want its own", w)
 	}
 	// Signing out: an epoch of its own, no windows.
-	if err := os.Remove(tokenPath()); err != nil {
+	if err := os.Remove(TokenPath()); err != nil {
 		t.Fatal(err)
 	}
 	if r := LimitReading(); r.NoIdentity || r.Identity != "" || len(r.Windows) != 0 {
@@ -275,7 +275,7 @@ func TestFailedScrapeAfterAPublishedOneKeepsThePublishedCopy(t *testing.T) {
 func bump(t *testing.T, n int) {
 	t.Helper()
 	ts := time.Now().Add(time.Duration(n) * time.Minute)
-	if err := os.Chtimes(tokenPath(), ts, ts); err != nil {
+	if err := os.Chtimes(TokenPath(), ts, ts); err != nil {
 		t.Fatal(err)
 	}
 }
