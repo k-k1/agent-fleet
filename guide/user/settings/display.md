@@ -21,7 +21,7 @@ Open **⚙ Settings → "Display"**. Changes take effect immediately.
 | Main area layout | "**Split panes**" or "**Tabbed grid**" |
 | Color theme | Application "**Theme**", "**Text contrast**" (Standard, Strong, Strongest), "**Session theme**", "**Shared session theme**", and background colors for the top bar, left pane, and other areas |
 | Japanese font | Japanese font used to render symbols such as ①②③ and ㈱ |
-| Terminal | Font and size, "**Ctrl+C / Ctrl+V copy and paste**", "**Copy without asking after a mouse drag**" |
+| Terminal | Font and size, "**Ctrl+C / Ctrl+V copy and paste**" |
 | File viewer | Font, size, tab width, line numbers, wrap, minimap |
 | Markdown | "**Wrap code blocks**" |
 | Session chat and reader view | Font and size for each view |
@@ -44,7 +44,7 @@ The clock of the shell and agents (`TZ`) is configured separately under [Choose 
 
 - When "**Ctrl+C / Ctrl+V copy and paste**" is on, Ctrl+C copies if text is selected and interrupts the running program otherwise. When off, both keys are sent directly to the program.
 - Ctrl+Shift+C and Ctrl+Shift+V always copy and paste regardless of this setting.
-- When "**Copy without asking after a mouse drag**" is off, a confirmation prompt appears whenever a terminal program (including tmux copy mode) writes to the clipboard.
+- Enter copies selected text regardless of this setting. Selecting with the mouse alone does not copy. See [Use the terminal](../files/terminal.md#copy-and-paste).
 
 ## Where it is saved
 

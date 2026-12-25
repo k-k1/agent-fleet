@@ -98,6 +98,8 @@ func TestIsTerminalInputCountsOnlyKeystrokes(t *testing.T) {
 		want bool
 	}{
 		{"keystroke", websocket.TextMessage, `{"type":"input","data":"ls\n"}`, true},
+		{"paste", websocket.TextMessage, `{"type":"paste","data":"ls"}`, true},
+		{"ack is not presence", websocket.TextMessage, `{"type":"ack","n":4096}`, false},
 		{"ping is not presence", websocket.TextMessage, `{"type":"ping"}`, false},
 		{"resize is not presence", websocket.TextMessage, `{"type":"resize","cols":80,"rows":24}`, false},
 		{"PTY output (binary) is not presence", websocket.BinaryMessage, `{"type":"input"}`, false},

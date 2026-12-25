@@ -17,13 +17,16 @@ import type { IDisposable, Terminal } from "@xterm/xterm";
 export interface ReplyGate {
   /** True while output nobody is waiting on is being parsed. */
   muted: boolean;
+  /** True on a control-mode attach: tmux parses the same output and answers its queries, so an
+   * answer from here would be a second one, typed into the program. */
+  external: boolean;
   gen: number;
   /** Replay bytes announced by the Agent and not yet received. */
   replayLeft: number;
 }
 
 export function newReplyGate(): ReplyGate {
-  return { muted: false, gen: 0, replayLeft: 0 };
+  return { muted: false, external: false, gen: 0, replayLeft: 0 };
 }
 
 // CAN aborts any sequence the parser is still inside (CSI, OSC, DCS) without executing it,
@@ -46,6 +49,7 @@ export function fenceReplies(term: Terminal, gate: ReplyGate): void {
 // output stays muted.
 export function startSocket(term: Terminal, gate: ReplyGate): void {
   gate.replayLeft = 0;
+  gate.external = false;
   fenceReplies(term, gate);
 }
 
@@ -74,8 +78,9 @@ export function writeOutput(
   term: Terminal,
   gate: ReplyGate,
   data: Uint8Array,
+  parsed?: () => void,
 ): void {
-  term.write(data);
+  term.write(data, parsed);
   if (gate.replayLeft > 0) {
     gate.replayLeft -= data.byteLength;
     if (gate.replayLeft <= 0) {
@@ -86,7 +91,7 @@ export function writeOutput(
 }
 
 // installReplyGate registers parser handlers that swallow the queries xterm.js answers
-// while the gate is muted, and otherwise defer to xterm's own handlers (returning false
+// while the gate is muted or external, and otherwise defer to xterm's own handlers (returning false
 // passes the sequence on to the built-in handler). XTWINOPS reports are left out: the
 // terminal is created without windowOptions, so xterm.js does not answer them.
 export function installReplyGate(
@@ -94,7 +99,7 @@ export function installReplyGate(
   gate: ReplyGate,
 ): IDisposable[] {
   const p = term.parser;
-  const whenMuted = () => gate.muted;
+  const whenMuted = () => gate.muted || gate.external;
   const disposables = [
     p.registerCsiHandler({ final: "c" }, whenMuted), // DA1
     p.registerCsiHandler({ prefix: ">", final: "c" }, whenMuted), // DA2
@@ -113,7 +118,7 @@ export function installReplyGate(
     disposables.push(
       p.registerOscHandler(
         id,
-        (data) => gate.muted && data.split(";").includes("?"),
+        (data) => whenMuted() && data.split(";").includes("?"),
       ),
     );
   }

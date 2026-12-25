@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/oscnotify"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 // terminalHistoryMaxBytes caps the history. The Console ignores a replay marker above
@@ -130,6 +132,13 @@ func recordTerminal(name string, src io.Reader, notify func(oscnotify.Notificati
 		}
 	}()
 
+	// finalHistory waits for this lock, so it goes on a descriptor of its own: compaction swaps f, and
+	// rewrites the same file. The end of the process releases it at the latest.
+	if lock, err := os.Open(path); err == nil {
+		defer lock.Close()
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+
 	var osc oscnotify.Scanner
 	emit := startTerminalNotifyWorker(notify)
 	defer emit.close()
@@ -208,12 +217,12 @@ func (w *terminalNotifyWorker) close() {
 	}
 }
 
-// compactTerminalHistory trims the file to its last `max` bytes and returns the
+// compactTerminalHistory trims the file to its last `limit` bytes and returns the
 // handle to keep appending to: f itself when no compaction was needed, else a fresh
 // descriptor (f is closed). On error the returned handle may be nil.
-func compactTerminalHistory(f *os.File, path string, max int64) (*os.File, error) {
+func compactTerminalHistory(f *os.File, path string, limit int64) (*os.File, error) {
 	st, err := f.Stat()
-	if err != nil || st.Size() <= max {
+	if err != nil || st.Size() <= limit {
 		return f, err
 	}
 	if err := f.Close(); err != nil {
@@ -223,15 +232,22 @@ func compactTerminalHistory(f *os.File, path string, max int64) (*os.File, error
 	if err != nil {
 		return nil, err
 	}
-	_, err = in.Seek(st.Size()-max, io.SeekStart)
-	if err != nil {
-		in.Close()
-		return nil, err
-	}
-	tail, err := io.ReadAll(in)
+	all, err := io.ReadAll(in)
 	in.Close()
 	if err != nil {
 		return nil, err
+	}
+	// A CLI turns bracketed paste on once, at its start. A record that lost that would make the next
+	// attach take the mode for off.
+	const pasteOn = "\x1b[?2004h"
+	at := max(0, len(all)-int(limit))
+	start, on := tmuxx.TrimOutput(all, at)
+	if on { // room for the mark; the program may turn the mode off in those bytes
+		start, on = tmuxx.TrimOutput(all, min(len(all), at+len(pasteOn)))
+	}
+	tail := all[start:]
+	if on {
+		tail = append([]byte(pasteOn), tail...)
 	}
 	if err := os.WriteFile(path, tail, 0o600); err != nil {
 		return nil, err

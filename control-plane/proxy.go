@@ -475,7 +475,8 @@ func (a agentProxyAPI) terminal(w http.ResponseWriter, r *http.Request, res *res
 }
 
 // terminalFrame is the browser→agent control envelope (console/src/terminal/term.ts):
-// {"type":"input"|"resize"|"ping", …}. Only "input" means a human is at the keyboard.
+// {"type":"input"|"paste"|"resize"|"ping"|"ack"|"colors", …}. Only "input" and "paste" mean a
+// human is at the keyboard.
 //
 // Never count ping or resize. The Console pings an open socket periodically, so treating
 // "a frame arrived" as presence brings back exactly what docs/log/75 P3 removes: a
@@ -501,7 +502,7 @@ func isTerminalInput(mt int, data []byte) bool {
 	if json.Unmarshal(data, &f) != nil {
 		return false
 	}
-	return f.Type == "input"
+	return f.Type == "input" || f.Type == "paste"
 }
 
 // isTerminalPresence is isTerminalInput minus the frames xterm.js writes by itself
@@ -513,10 +514,13 @@ func isTerminalPresence(mt int, data []byte) bool {
 		return false
 	}
 	var f terminalFrame
-	if json.Unmarshal(data, &f) != nil || f.Type != "input" {
+	if json.Unmarshal(data, &f) != nil {
 		return false
 	}
-	return !termreply.IsAutoReplyOnly(f.Data)
+	if f.Type == "paste" {
+		return true
+	}
+	return f.Type == "input" && !termreply.IsAutoReplyOnly(f.Data)
 }
 
 func relay(src, dst *websocket.Conn, errc chan<- error, onInput func()) {

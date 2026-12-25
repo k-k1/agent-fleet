@@ -1672,6 +1672,9 @@ export function wsURL(session: string, autoReconnect = false): URL {
   u.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   u.search =
     `?session=${encodeURIComponent(session)}` +
+    // Ask for a control-mode attach (see onControl in terminal/term.ts). An Agent that does not
+    // know the parameter ignores it.
+    "&tty=control" +
     (selectedTenant ? `&tenant=${encodeURIComponent(selectedTenant)}` : "") +
     // Marks a reconnect the Console made on its own, so the Control Plane does not read
     // the new socket as a human arriving (idle-stop presence). Advisory; omitted on a

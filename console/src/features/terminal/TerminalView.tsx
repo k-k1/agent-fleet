@@ -14,6 +14,7 @@ import {
   reconnect,
   ensureAttached,
   setTermBackground,
+  setPasteGuard,
   clearTerm,
   hideTerm,
   revealTerm,
@@ -77,7 +78,7 @@ export function TerminalView({
   // Plain shells expect command input, so entering one with a Japanese IME still
   // active is almost always accidental. The class applies `ime-mode: disabled`
   // to xterm's helper textarea; agent chat terminals keep normal IME behaviour.
-  const disableIme = sessionMeta?.kind === "shell" || sessionMeta?.kind === "ssm";
+  const commandLine = sessionMeta?.kind === "shell" || sessionMeta?.kind === "ssm";
 
   // One idle image per mounted pane, stable across re-renders.
   const idleSrc = useMemo(() => IDLE_ARTWORK[Math.floor(Math.random() * IDLE_ARTWORK.length)], []);
@@ -90,6 +91,12 @@ export function TerminalView({
   useEffect(() => {
     setTermBackground(paneId, termBackground(sessionMeta?.kind, sessionMeta?.color));
   }, [paneId, sessionMeta?.kind, sessionMeta?.color]);
+
+  // Until the kind is known, treat the pane as a shell: asking once too often is the safe side.
+  const guardPaste = commandLine || !sessionMeta;
+  useEffect(() => {
+    setPasteGuard(paneId, guardPaste);
+  }, [paneId, guardPaste]);
 
   // Sync the WebSocket to the descriptor. Attach only while the pane is attached
   // AND the workspace is running — opening /ws/pty is what the CP treats as
@@ -242,7 +249,7 @@ export function TerminalView({
       </ViewHead>
       {ctxUsage && <ContextBar {...ctxUsage} />}
       <div className="term-body">
-        <div className={"terminal" + (disableIme ? " terminal-ime-disabled terminal-shellssm" : "")} ref={ref} />
+        <div className={"terminal" + (commandLine ? " terminal-ime-disabled terminal-shellssm" : "")} ref={ref} />
         {shown && <TerminalLinkMenuHost key={session} terminalRef={ref} />}
         {!session && (
           <div className="term-empty">

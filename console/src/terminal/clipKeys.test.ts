@@ -13,13 +13,20 @@ const ev = (code: string, o: Partial<ClipKeyEvent> = {}): ClipKeyEvent => ({
 
 describe("clipAction", () => {
   it("Ctrl+C with a selection copies and clears it", () => {
-    expect(clipAction(ev("KeyC", { ctrlKey: true }), true, true)).toBe("copyClear");
+    expect(clipAction(ev("KeyC", { ctrlKey: true }), true, true)).toBe("copy");
   });
   it("Ctrl+C without a selection stays SIGINT", () => {
     expect(clipAction(ev("KeyC", { ctrlKey: true }), false, true)).toBeNull();
   });
-  it("Ctrl+C is an interrupt when the selection was already copied", () => {
-    expect(clipAction(ev("KeyC", { ctrlKey: true }), true, true, true)).toBeNull();
+  it("Enter copies a selection and is the program's key otherwise", () => {
+    const enter = (o: Partial<ClipKeyEvent> = {}) => ev("Enter", { key: "Enter", ...o });
+    expect(clipAction(enter(), true, false)).toBe("copy");
+    expect(clipAction({ ...enter(), code: "NumpadEnter" }, true, false)).toBe("copy");
+    expect(clipAction(enter(), false, true)).toBeNull();
+    expect(clipAction(enter({ shiftKey: true }), true, true)).toBeNull();
+    expect(clipAction(enter({ altKey: true }), true, true)).toBeNull();
+    expect(clipAction(enter({ ctrlKey: true }), true, true)).toBeNull();
+    expect(clipAction(enter({ isComposing: true }), true, true)).toBeNull();
   });
   it("Ctrl+C is left to the PTY when the setting is off", () => {
     expect(clipAction(ev("KeyC", { ctrlKey: true }), true, false)).toBeNull();

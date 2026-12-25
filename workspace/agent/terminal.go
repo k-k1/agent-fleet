@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -31,15 +33,31 @@ var upgrader = websocket.Upgrader{
 }
 
 // ctrlMsg is the client->server text protocol. Server->client is raw binary
-// (PTY bytes) to avoid UTF-8 framing issues on terminal output — except two text
-// frames: pongMsg, in reply to a "ping" heartbeat, and the replay marker sent ahead
-// of the recorded history (writeReplay).
+// (PTY bytes) to avoid UTF-8 framing issues on terminal output — except these text
+// frames: pongMsg, in reply to a "ping" heartbeat, the replay marker sent ahead
+// of the recorded history (writeReplay), and controlMsg / a size report on a
+// control-mode attach (attachControl).
 type ctrlMsg struct {
-	Type string `json:"type"`           // "input" | "resize" | "ping"
-	Data string `json:"data,omitempty"` // for input
+	Type string `json:"type"`           // "input" | "resize" | "ping"; control mode adds "paste" | "ack" | "colors"
+	Data string `json:"data,omitempty"` // for input and paste
+	B64  string `json:"b64,omitempty"`  // input bytes that are not text (old-style mouse reports)
 	Cols uint16 `json:"cols,omitempty"` // for resize
 	Rows uint16 `json:"rows,omitempty"`
+	N    int    `json:"n,omitempty"`  // for ack: output bytes parsed since the last one
+	FG   string `json:"fg,omitempty"` // for colors: rgb:RRRR/GGGG/BBBB
+	BG   string `json:"bg,omitempty"`
+	Pane int    `json:"pane,omitempty"` // control mode: for input and paste, the last pane frame's n
 }
+
+// controlMsg opens a control-mode attach. It tells the Console that tmux answers the terminal
+// queries, that it must send ack frames, and that pastes go in paste frames. WIRE CONTRACT with
+// console/src/terminal/term.ts. A Console asks for this attach with ?tty=control; an Agent that
+// does not know the parameter attaches the ordinary way and never sends the frame.
+var controlMsg = []byte(`{"type":"control"}`)
+
+// controlFirstSizeWait bounds the wait for the Console's first resize. The first screen is
+// captured at that size, so it is not reflowed right after it was drawn.
+const controlFirstSizeWait = 2 * time.Second
 
 // pongMsg is the heartbeat reply. A text frame so the client's onmessage can tell it
 // apart from binary PTY output and consume it without writing to the terminal grid.
@@ -130,6 +148,10 @@ func handlePTY(w http.ResponseWriter, r *http.Request) {
 				websocket.FormatCloseMessage(websocket.CloseNormalClosure, ptyCloseSessionStopped))
 			return
 		}
+		if r.URL.Query().Get("tty") == "control" {
+			attachControl(w, r, name)
+			return
+		}
 		// If the last pane exits after HasSession, -N keeps attach-session from
 		// starting a tmux server and running its startup config.
 		cmd = tmuxx.Cmd("-N", "attach-session", "-t", session.ExactTarget(session.TmuxName(name)))
@@ -181,33 +203,8 @@ func handlePTY(w http.ResponseWriter, r *http.Request) {
 	// to another route). Input read from the socket after that belongs to a dead attachment and is
 	// dropped, never replayed to the session that replaced it.
 	var ptyDone atomic.Bool
-	// writeInput types into the PTY under the session's lifecycle gate, like every other input
-	// path (ADR 0115 decision 11.1, ADR 0128 decision 10): while a switch or a move holds the gate
-	// the bytes wait here, and a closed session takes none. A plain shell has no gate. false means
-	// the socket should be closed.
 	writeInput := func(b []byte) bool {
-		if name == "" {
-			_, _ = ptmx.Write(b)
-			return true
-		}
-		// A key press into a session is a person's act. Recorded before the lifecycle gate is
-		// taken, so the wait for a retire's gate never holds a lease; a no-op while the mark has
-		// not moved since this session's last recorded act.
-		if !sessionx.NotePersonActInput(name, b) {
-			return true // could not be ordered against a retire in time: the bytes are dropped, the socket stays
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		lease, err := lifegate.Enter(ctx, name)
-		if err != nil {
-			return ctx.Err() == nil // refused (moved, held): drop the bytes, keep the socket
-		}
-		defer lease.Release()
-		if ptyDone.Load() {
-			return false
-		}
-		_, _ = ptmx.Write(b)
-		return true
+		return gatedInput(name, &ptyDone, func() { _, _ = ptmx.Write(b) }, b)
 	}
 
 	// A tmux attach client's own device queries are dropped before the Console can answer
@@ -288,4 +285,203 @@ loop:
 	// Client gone: stop the PTY-backed process (tmux attach detaches; shell exits).
 	_ = cmd.Process.Kill()
 	_, _ = cmd.Process.Wait()
+}
+
+// gatedInput runs write, which types b into the terminal, under the session's lifecycle gate, like
+// every other input path (ADR 0115 decision 11.1, ADR 0128 decision 10): while a switch or a move
+// holds the gate the bytes wait here, and a closed session takes none. A plain shell (name "") has
+// no gate. false means the socket should be closed.
+func gatedInput(name string, done *atomic.Bool, write func(), b []byte) bool {
+	if name == "" {
+		write()
+		return true
+	}
+	// A key press into a session is a person's act. Recorded before the lifecycle gate is
+	// taken, so the wait for a retire's gate never holds a lease; a no-op while the mark has
+	// not moved since this session's last recorded act.
+	if !sessionx.NotePersonActInput(name, b) {
+		return true // could not be ordered against a retire in time: the bytes are dropped, the socket stays
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	lease, err := lifegate.Enter(ctx, name)
+	if err != nil {
+		return ctx.Err() == nil // refused (moved, held): drop the bytes, keep the socket
+	}
+	defer lease.Release()
+	if done.Load() {
+		return false
+	}
+	write()
+	return true
+}
+
+// controlConn is the browser side of a control-mode attach.
+type controlConn struct {
+	mu   sync.Mutex // gorilla forbids concurrent writes on one connection
+	conn *websocket.Conn
+}
+
+// controlWriteWait bounds one write to the browser. Without it a peer that reads nothing holds the
+// relay, and the heartbeat's answer behind it, until the kernel gives the connection up.
+var controlWriteWait = 15 * time.Second
+
+func (c *controlConn) write(mt int, b []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(controlWriteWait))
+	return c.conn.WriteMessage(mt, b)
+}
+
+func (c *controlConn) Output(b []byte) error { return c.write(websocket.BinaryMessage, b) }
+
+func (c *controlConn) Size(cols, rows uint16) error {
+	b, _ := json.Marshal(struct {
+		Type string `json:"type"`
+		Cols uint16 `json:"cols"`
+		Rows uint16 `json:"rows"`
+	}{"size", cols, rows})
+	return c.write(websocket.TextMessage, b)
+}
+
+func (c *controlConn) Pane(gen int) error {
+	b, _ := json.Marshal(struct {
+		Type string `json:"type"`
+		N    int    `json:"n"`
+	}{"pane", gen})
+	return c.write(websocket.TextMessage, b)
+}
+
+// attachControl bridges the browser to a running session through a tmux control-mode client
+// (tmuxx.ControlClient), so the browser's terminal holds the scrollback and the selection.
+func attachControl(w http.ResponseWriter, r *http.Request, name string) {
+	ws, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+	conn := &controlConn{conn: ws}
+	closeWith := func(reason string) {
+		_ = conn.write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, reason))
+	}
+
+	tn := session.TmuxName(name)
+	pane := tmuxx.SessionPaneID(tn)
+	if pane == "" { // ended since the caller looked
+		closeWith(ptyEndReason(name))
+		return
+	}
+	client, err := tmuxx.StartControl(session.ExactTarget(tn), pane,
+		applyToolchainEnv(append(os.Environ(), "TERM=xterm-256color")), conn)
+	if err != nil {
+		log.Printf("terminal %s: tmux control client: %v", name, err)
+		_ = conn.write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "tmux control client failed"))
+		return
+	}
+	client.SetHistory(func(pane string) []byte { return paneHistory(name, pane) },
+		func() []byte { return finalHistory(name) })
+	if conn.write(websocket.TextMessage, controlMsg) != nil {
+		client.Close()
+		_ = client.Run()
+		return
+	}
+
+	// done is set when the tmux client has ended: input read after that belongs to a dead
+	// attachment and is dropped, never replayed to the session that replaced it.
+	var done atomic.Bool
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		err := client.Run()
+		done.Store(true)
+		if err != nil {
+			// The Console reconnects after an abnormal end, and only then.
+			log.Printf("terminal %s: control relay: %v", name, err)
+			_ = ws.Close()
+			return
+		}
+		closeWith(ptyEndReason(name))
+	}()
+
+	var begun sync.Once
+	begin := func(cols, rows uint16) (first bool) {
+		begun.Do(func() {
+			first = true
+			_ = client.Begin(cols, rows)
+		})
+		return first
+	}
+	noSize := time.AfterFunc(controlFirstSizeWait, func() { begin(0, 0) })
+	defer noSize.Stop()
+
+	for open := true; open; {
+		mt, data, err := ws.ReadMessage()
+		if err != nil {
+			break
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		var m ctrlMsg
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		b := []byte(m.Data)
+		if m.B64 != "" {
+			if b, err = base64.StdEncoding.DecodeString(m.B64); err != nil {
+				continue
+			}
+		}
+		switch m.Type {
+		case "input":
+			open = gatedInput(name, &done, func() { _ = client.Input(m.Pane, b) }, b)
+		case "paste":
+			open = gatedInput(name, &done, func() { _ = client.Paste(m.Pane, b) }, b)
+		case "resize":
+			if m.Cols > 0 && m.Rows > 0 && !begin(m.Cols, m.Rows) {
+				_ = client.Resize(m.Cols, m.Rows)
+			}
+		case "ack":
+			client.Ack(m.N)
+		case "colors":
+			_ = client.Colors(m.FG, m.BG)
+		case "ping":
+			_ = conn.write(websocket.TextMessage, pongMsg)
+		}
+	}
+	_ = ws.Close() // first: it frees a write that Run waits for
+	client.Close()
+	<-ended
+}
+
+// paneHistory returns the session's recorded output if it is that of pane: only the pane the session
+// started with is recorded, and another client may have split the window.
+func paneHistory(name, pane string) []byte {
+	if !tmuxx.PaneRecorded(pane) {
+		return nil
+	}
+	if history, ok := readTerminalHistory(name); ok {
+		return history
+	}
+	return []byte{} // recorded, nothing written yet
+}
+
+// finalHistoryWait bounds the wait for the recorder after the session has ended.
+const finalHistoryWait = time.Second
+
+// finalHistory returns the recorded output of a session that has just ended. The recorder is a
+// process of its own and holds a lock on its file until it has written everything.
+func finalHistory(name string) []byte {
+	f, err := os.Open(terminalHistoryPath(name))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	for end := time.Now().Add(finalHistoryWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == nil {
+			break
+		}
+	}
+	history, _ := readTerminalHistory(name)
+	return history
 }
