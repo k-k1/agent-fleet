@@ -506,13 +506,15 @@ func TestTeamsPermissionEndedDuringAScheduleDelete(t *testing.T) {
 	})
 }
 
+var teamsMembershipDeletes = map[string]func(e *teamsEnv) error{
+	"membership": func(e *teamsEnv) error { return e.st.DeleteMembership(e.ctx, e.mid) },
+	"tenant":     func(e *teamsEnv) error { return e.st.DeleteTenant(e.ctx, e.tenant) },
+}
+
 // A member re-activated between the handler's status check and the delete can have given permissions
 // again: deleting the membership, or its tenant, ends each with one audit row.
 func TestTeamsPermissionsEndWithTheMembership(t *testing.T) {
-	for name, del := range map[string]func(e *teamsEnv) error{
-		"membership": func(e *teamsEnv) error { return e.st.DeleteMembership(e.ctx, e.mid) },
-		"tenant":     func(e *teamsEnv) error { return e.st.DeleteTenant(e.ctx, e.tenant) },
-	} {
+	for name, del := range teamsMembershipDeletes {
 		t.Run(name, func(t *testing.T) {
 			eachTeamsDialect(t, func(e *teamsEnv) {
 				before := e.give(1)
@@ -545,6 +547,43 @@ func TestTeamsPermissionsEndWithTheMembership(t *testing.T) {
 	}
 }
 
+// The end of a permission to reply is written last, so its failure has the most to undo.
+func TestTeamsMembershipDeleteWithoutItsAuditRow(t *testing.T) {
+	for name, del := range teamsMembershipDeletes {
+		t.Run(name, func(t *testing.T) {
+			eachTeamsDialect(t, func(e *teamsEnv) {
+				p := e.give(1)
+				e.must(e.st.AllowTeamsReplies(e.ctx, e.replies("w1"), e.now))
+				if !e.open(teamsTestSlot) {
+					e.t.Fatal("the run did not open")
+				}
+				e.breakAudit("teams.replies_end")
+				if del(e) == nil {
+					e.t.Fatal("deleted although the end row could not be written")
+				}
+				for _, table := range []string{"tenant", "membership", "schedule", "teams_permission", "teams_permission_run WHERE closed_at=0", "teams_reply_permission"} {
+					if n := countRows(e.t, e.st, table); n != 1 {
+						e.t.Fatalf("%d rows in %s after a failed delete, want 1", n, table)
+					}
+				}
+				if got := e.ends(p); len(got) != 0 {
+					e.t.Fatalf("ends = %q after a failed delete", got)
+				}
+			})
+		})
+	}
+}
+
+// behind runs f, which has to wait for a lock tx holds. wait returns its error; stop, to be deferred,
+// ends both transactions before the database closes, also when the test failed in between.
+func (e *teamsEnv) behind(tx *sqlTx, f func(ctx context.Context) error) (wait func() error, stop func()) {
+	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+	done := make(chan struct{})
+	var err error
+	go func() { defer close(done); err = f(ctx) }()
+	return func() error { <-done; return err }, func() { cancel(); _ = tx.Rollback(); <-done }
+}
+
 // An edit holds the schedule and then takes its permission. The delete of the membership takes them
 // in the same order, so the two cannot deadlock.
 func TestTeamsMembershipDeleteWaitsForAScheduleEdit(t *testing.T) {
@@ -558,18 +597,82 @@ func TestTeamsMembershipDeleteWaitsForAScheduleEdit(t *testing.T) {
 		defer tx.Rollback()
 		_, err = tx.ExecContext(e.ctx, `UPDATE schedule SET id=id WHERE id=?`, e.sid)
 		e.must(err)
-		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- e.st.DeleteMembership(ctx, e.mid) }()
+		wait, stop := e.behind(tx, func(ctx context.Context) error { return e.st.DeleteMembership(ctx, e.mid) })
+		defer stop()
 		waitBlockedBy(e.t, e.st, backendPID(e.t, tx))
 		e.must(suspendTeamsPermission(e.ctx, tx, p, TeamsSuspendedEdited))
 		e.must(tx.Commit())
-		e.must(<-done)
+		e.must(wait())
 		if got := e.ends(p); !reflect.DeepEqual(got, []string{"system member_removed"}) {
 			e.t.Fatalf("ends = %q", got)
 		}
 	})
+}
+
+// Switching posting off ends the permissions for channels and for the own chat in the order a
+// membership delete takes them, by schedule, so the two cannot deadlock.
+func TestTeamsSwitchOffTakesPermissionsInScheduleOrder(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		if e.st.dialect != "postgres" {
+			return // one writer at a time
+		}
+		e.app("app", "teams_post,teams_unattended,teams_chats")
+		channel := e.give(1)
+		sc := e.schedule()
+		sc.ID = "sch_0"
+		e.must(e.st.CreateSchedule(e.ctx, sc))
+		e.sid = sc.ID
+		self := e.wish(1)
+		self.TeamID, self.ChannelID, self.TeamName, self.ChannelName = TeamsSelfTeam, TeamsSelfChannel, "", ""
+		self, err := e.st.GiveTeamsPermission(e.ctx, self, e.schedule().Generation, e.now)
+		e.must(err)
+
+		tx, err := e.st.db.BeginTx(e.ctx, nil)
+		e.must(err)
+		defer tx.Rollback()
+		end := func(id string) {
+			e.t.Helper()
+			e.must(deleteTeamsPermissions(e.ctx, tx, "schedule_id=?", id, TeamsRunMemberRemoved, "system", ""))
+		}
+		end(self.ScheduleID)
+		wait, stop := e.behind(tx, func(ctx context.Context) error {
+			return e.st.PutTenantGitOAuth(ctx, TenantGitOAuth{ID: "app", TenantID: e.tenant, Provider: "teams", ClientID: "app", DirectoryID: "dir"})
+		})
+		defer stop()
+		waitBlockedBy(e.t, e.st, backendPID(e.t, tx))
+		end(channel.ScheduleID)
+		e.must(tx.Commit())
+		e.must(wait())
+		for _, p := range []TeamsPermission{self, channel} {
+			if got := e.ends(p); !reflect.DeepEqual(got, []string{"system member_removed"}) {
+				e.t.Fatalf("ends of %s = %q", p.ScheduleID, got)
+			}
+		}
+	})
+}
+
+// breakAudit makes the audit log refuse rows of action until the returned function is called.
+func (e *teamsEnv) breakAudit(action string) (repair func()) {
+	e.t.Helper()
+	ddl := []string{`CREATE TRIGGER audit_fail BEFORE INSERT ON audit_log WHEN NEW.action='` + action + `'
+		BEGIN SELECT RAISE(ABORT,'audit down'); END`}
+	drop := `DROP TRIGGER audit_fail`
+	if e.st.dialect == "postgres" {
+		ddl = []string{
+			`CREATE FUNCTION audit_fail() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'audit down'; END $$ LANGUAGE plpgsql`,
+			`CREATE TRIGGER audit_fail BEFORE INSERT ON audit_log FOR EACH ROW WHEN (NEW.action='` + action + `') EXECUTE FUNCTION audit_fail()`,
+		}
+		drop = `DROP TRIGGER audit_fail ON audit_log`
+	}
+	for _, q := range ddl {
+		_, err := e.st.DB().ExecContext(e.ctx, q)
+		e.must(err)
+	}
+	return func() {
+		e.t.Helper()
+		_, err := e.st.DB().ExecContext(e.ctx, drop)
+		e.must(err)
+	}
 }
 
 // A delete whose end row cannot be written deletes nothing.
@@ -579,20 +682,7 @@ func TestTeamsScheduleDeleteWithoutItsAuditRow(t *testing.T) {
 		if !e.open(teamsTestSlot) {
 			t.Fatal("the run did not open")
 		}
-		ddl := []string{`CREATE TRIGGER audit_fail BEFORE INSERT ON audit_log WHEN NEW.action='teams.permission_end'
-			BEGIN SELECT RAISE(ABORT,'audit down'); END`}
-		drop := `DROP TRIGGER audit_fail`
-		if e.st.dialect == "postgres" {
-			ddl = []string{
-				`CREATE FUNCTION audit_fail() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'audit down'; END $$ LANGUAGE plpgsql`,
-				`CREATE TRIGGER audit_fail BEFORE INSERT ON audit_log FOR EACH ROW WHEN (NEW.action='teams.permission_end') EXECUTE FUNCTION audit_fail()`,
-			}
-			drop = `DROP TRIGGER audit_fail ON audit_log`
-		}
-		for _, q := range ddl {
-			_, err := e.st.DB().ExecContext(e.ctx, q)
-			e.must(err)
-		}
+		repair := e.breakAudit("teams.permission_end")
 		if err := e.st.DeleteSchedule(e.ctx, e.sid, e.mid); err == nil {
 			t.Fatal("the schedule was deleted although the end row could not be written")
 		}
@@ -601,8 +691,7 @@ func TestTeamsScheduleDeleteWithoutItsAuditRow(t *testing.T) {
 		if _, kept := e.permission(); !kept || open != 1 || countRows(t, e.st, "schedule") != 1 || len(e.ends(p)) != 0 {
 			t.Fatalf("half a delete: kept=%v open runs=%d ends=%q", kept, open, e.ends(p))
 		}
-		_, err := e.st.DB().ExecContext(e.ctx, drop)
-		e.must(err)
+		repair()
 		e.must(e.st.DeleteSchedule(e.ctx, e.sid, e.mid))
 		want := []string{"membership/" + e.mid + " schedule_deleted"}
 		if got := e.ends(p); !reflect.DeepEqual(got, want) || countRows(t, e.st, "schedule") != 0 {

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"strings"
 )
 
 // TenantGitOAuth is one tenant's OAuth app for a git provider (docs/log/71, migration
@@ -243,18 +244,24 @@ func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *Ke
 		return g, err
 	}
 	if g.Provider == teamsProvider {
-		// The own chat and channels each have a setting of their own.
+		// The own chat and channels each have a setting of their own. One call for both: it takes the
+		// permissions in one order, and a member being removed or deleted takes them in the same.
+		var ended []string
+		endedArgs := []any{g.TenantID}
 		for _, k := range []struct {
 			which string
 			keep  bool
 		}{{"channel_id<>?", allowed && TeamsUnattendedAllowed(g)}, {"channel_id=?", self && TeamsSelfAllowed(g)}} {
-			where, args := "tenant_id=? AND "+k.which, []any{g.TenantID, TeamsSelfChannel}
+			cond := k.which
+			endedArgs = append(endedArgs, TeamsSelfChannel)
 			if k.keep {
-				where, args = where+" AND (client_id<>? OR directory_id<>?)", append(args, g.ClientID, g.DirectoryID)
+				cond += " AND (client_id<>? OR directory_id<>?)"
+				endedArgs = append(endedArgs, g.ClientID, g.DirectoryID)
 			}
-			if err := deleteTeamsPermissionsWhere(ctx, tx, where, args, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
-				return g, err
-			}
+			ended = append(ended, "("+cond+")")
+		}
+		if err := deleteTeamsPermissionsWhere(ctx, tx, "tenant_id=? AND ("+strings.Join(ended, " OR ")+")", endedArgs, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
+			return g, err
 		}
 		where, args := "tenant_id=?", []any{g.TenantID}
 		if allowed && TeamsUnattendedAllowed(g) {
