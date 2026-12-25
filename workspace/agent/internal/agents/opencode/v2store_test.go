@@ -418,6 +418,10 @@ func TestV2StoreTakesOverWhenASubagentReadIsCut(t *testing.T) {
 				inner.ServeHTTP(w, r)
 			})
 			got, _ := readTranscript(m)
+			// The daemon and the store hold the same child turns: only the path says which was read.
+			if strings.HasPrefix(got.Path, "http") {
+				t.Fatalf("read from the daemon (%s), want the store", got.Path)
+			}
 			var side int
 			for _, tn := range got.Turns {
 				if tn.Sidechain {

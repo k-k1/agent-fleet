@@ -27,6 +27,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gcpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
@@ -134,6 +135,8 @@ func serve() {
 			log.Printf("state: migration: %v", err)
 		}
 	}
+	// Folder deletes that did not settle all their sessions (#6388), before anything can start one.
+	gitx.LoadUnfinishedDeletes()
 	// codex's SQLite databases off an NFS ~/.codex (#3013), before anything below can start a
 	// codex process. Exported here and into every tmux launch, so the app-server, image
 	// generation, Terminal sessions and a codex a member types in a pane all open the same copy;
@@ -352,6 +355,9 @@ func serve() {
 	sessionx.ResumeSharedCopyNotices()
 	// A plan auto-review round that died between its claim and its reject is ended with a reason (#2810).
 	sessionx.RecoverPlanAutoInflight()
+	// In the background, because shelving can wait on the Control Plane. The reconcile below does
+	// not depend on it: a session still to settle is refused either way.
+	go gitx.RetryUnfinishedDeletes()
 	// Started in internal/kinds order (managedLifecycles).
 	for _, lc := range managedLifecycles() {
 		go lc.Reconcile("agent boot")

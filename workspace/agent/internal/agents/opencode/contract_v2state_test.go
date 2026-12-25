@@ -503,8 +503,28 @@ func TestContractV2StateMarksARunningSubagentsTurnOpen(t *testing.T) {
 	until("an open turn of a running subagent, with its parent idle", func(last transcript.Turn) bool {
 		return last.Open && LiveState(m) == "idle"
 	})
+	// The same from the store, where nothing lists what runs: the mark rests on the subagent's
+	// conversation having no idle message yet, and on the serve being the writer.
+	stored := func() transcript.Turn {
+		t.Helper()
+		prev := v2TargetFor
+		v2TargetFor = func(session.Meta) apiTarget { return apiTarget{offline: true} }
+		defer func() { v2TargetFor = prev }()
+		td, _ := readTranscript(m)
+		for i := len(td.Turns) - 1; i >= 0; i-- {
+			if td.Turns[i].Sidechain {
+				return td.Turns[i]
+			}
+		}
+		t.Fatalf("no subagent turn in the store: %+v", td.Turns)
+		return transcript.Turn{}
+	}
+	if last := stored(); !last.Open {
+		t.Fatalf("store reading of a running subagent is not open: %+v", last)
+	}
 	close(stub.hold)
 	until("the finished subagent's answer, no longer open", func(last transcript.Turn) bool {
-		return !last.Open && last.Role == "assistant" && strings.HasSuffix(last.Text, "done")
+		// The store's idle message can land a moment after the daemon stops listing the run.
+		return !last.Open && last.Role == "assistant" && strings.HasSuffix(last.Text, "done") && !stored().Open
 	})
 }

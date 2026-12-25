@@ -313,8 +313,10 @@ func shelfRevisionsOf(id string, names []string) (shelved map[string]string, unr
 
 // restoreShelvedRevisions takes off the shelf each named session that revisions tracks, still
 // carries the tracked revision and still lives in dir. A session shelved again since has a new
-// revision and stays; one already back or now in another folder is left alone.
+// revision and stays; one already back or now in another folder is left alone. dir is back by now, so
+// a session its delete never got onto the shelf may start again too.
 func restoreShelvedRevisions(dir string, names []string, revisions map[string]string) error {
+	gitx.ReleaseRestoredFolder(dir)
 	var restoreErr error
 	budget, cancel := sessionx.ShelvedRestoreBudget()
 	defer cancel()

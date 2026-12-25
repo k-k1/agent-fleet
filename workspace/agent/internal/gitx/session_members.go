@@ -315,6 +315,9 @@ var ErrSessionLeftFolder = errors.New("the session no longer lives in the folder
 // RemoveWithShellTrash prepares the decided shell / ssm sessions' archives before remove runs.
 // Each must still belong to dir when its meta goes. On a failed remove their metas come back.
 // A nonempty failed name identifies a shell whose trash preparation failed.
+//
+// The sessions in settle are written down before remove runs (recordDelete), and nothing is removed
+// when they cannot be. settleAfterRemoval strikes them off.
 func RemoveWithShellTrash(dir string, settle []session.Meta, remove func() error) (failed string, err error) {
 	var shells []session.Meta
 	in := newDirMatch(dir)
@@ -323,7 +326,22 @@ func RemoveWithShellTrash(dir string, settle []session.Meta, remove func() error
 			shells = append(shells, m)
 		}
 	}
-	return deps.RemoveWithShellTrash(shells, in.has, remove)
+	return deps.RemoveWithShellTrash(shells, in.has, func() error {
+		undo, err := recordDelete(dir, settle)
+		if err != nil {
+			return err
+		}
+		if err := remove(); err != nil {
+			// A removal can fail with the folder already gone. Its sessions then stay written down.
+			if _, gone := os.Lstat(dir); errors.Is(gone, os.ErrNotExist) {
+				recordFolderGone(dir)
+			} else {
+				undo()
+			}
+			return err
+		}
+		return nil
+	})
 }
 
 // settleAfterRemoval settles the stopped sessions of dir once it has been removed or moved: AI
@@ -336,7 +354,8 @@ func RemoveWithShellTrash(dir string, settle []session.Meta, remove func() error
 // decided to settle. onlyDecided is for a delete whose client was shown the sessions (a space
 // dialog's expect): nothing it was not shown is settled. When tmux cannot be asked, the decided
 // sessions are settled all the same, since the mark keeps every launch out of dir (ReserveLaunch)
-// and they are still stopped; only the search for others is given up.
+// and they are still stopped; only the search for others is given up. A session that could not be
+// settled stays written down as an unfinished delete's (recordSettled).
 func settleAfterRemoval(dir string, before []session.Meta, onlyDecided bool) error {
 	decided := map[string]bool{}
 	for _, b := range before {
@@ -363,25 +382,48 @@ func settleAfterRemoval(dir string, before []session.Meta, onlyDecided bool) err
 			s.members = append(s.members, m)
 		}
 	}
-	var settleErr error
+	var readErr error
+	failed := map[string]bool{}
 	for _, b := range before {
 		switch m, st := session.ReadMetaState(b.Name); st {
 		case session.MetaUnreadable:
-			settleErr = errors.Join(settleErr, fmt.Errorf("could not read session %s", b.Name))
+			failed[b.Name] = true
+			readErr = errors.Join(readErr, fmt.Errorf("could not read session %s", b.Name))
 		case session.MetaOK:
 			if belongs(m) {
 				s.members = append(s.members, m)
 			}
 		}
 	}
-	for _, m := range s.ToSettle() {
+	settleErr := settleSessions(s.ToSettle(), belongs, failed)
+	recordSettled(dir, before, failed, false)
+	return errors.Join(readErr, settleErr)
+}
+
+// settleSessions shelves the AI sessions in settle and trashes the shell / ssm ones. belongs is
+// asked of each again at the moment it is settled, and one it no longer holds for is left as it is.
+// It adds the name of each one it could not settle to failed.
+func settleSessions(settle []session.Meta, belongs func(session.Meta) bool, failed map[string]bool) error {
+	var settleErr error
+	for _, m := range settle {
+		guard := func() error {
+			if cur, st := session.ReadMetaState(m.Name); st == session.MetaOK && !belongs(cur) {
+				return ErrSessionLeftFolder
+			}
+			return nil
+		}
 		if m.Kind == session.KindShell || m.Kind == session.KindSSM {
 			if err := trashSession(m, belongs); err != nil && !errors.Is(err, ErrSessionLeftFolder) {
 				if _, st := session.ReadMetaState(m.Name); st != session.MetaAbsent {
+					failed[m.Name] = true
 					settleErr = errors.Join(settleErr, fmt.Errorf("could not trash session %s: %w", m.Name, err))
 				}
 			}
-		} else if err := deps.ShelveSession(m); err != nil {
+		} else if guard() != nil {
+			// Asked before as well: shelving folds the session's runtime away before it asks.
+			continue
+		} else if err := deps.ShelveSession(m, guard); err != nil && !errors.Is(err, ErrSessionLeftFolder) {
+			failed[m.Name] = true
 			settleErr = errors.Join(settleErr, fmt.Errorf("could not shelve session %s: %w", m.Name, err))
 		}
 	}

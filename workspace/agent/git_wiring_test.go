@@ -51,7 +51,7 @@ func TestGitWiringIsLive(t *testing.T) {
 		"ManagedAlive":        func(t *testing.T) { sameGitFunc(t, w.ManagedAlive, sessionx.ManagedAlive) },
 		"ManagedChildRunning": func(t *testing.T) { sameGitFunc(t, w.ManagedChildRunning, agents.ManagedChildRunning) },
 
-		"ShelveSession":            func(t *testing.T) { sameGitFunc(t, w.ShelveSession, sessionx.ArchiveSession) },
+		"ShelveSession":            func(t *testing.T) { sameGitFunc(t, w.ShelveSession, sessionx.ArchiveSessionIf) },
 		"TrashSession":             func(t *testing.T) { sameGitFunc(t, w.TrashSession, trashStoppedSession) },
 		"RemoveWithShellTrash":     func(t *testing.T) { sameGitFunc(t, w.RemoveWithShellTrash, removeWithShellTrash) },
 		"HaltSessionForRepoDelete": func(t *testing.T) { sameGitFunc(t, w.HaltSessionForRepoDelete, sessionx.HaltSessionForRepoDelete) },

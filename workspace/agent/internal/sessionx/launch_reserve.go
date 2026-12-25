@@ -15,6 +15,10 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
+// errCodeDeleteUnfinished refuses a launch of a session whose folder a delete took without settling
+// the session. Not delete_in_progress: waiting does not end it.
+const errCodeDeleteUnfinished = "delete_unfinished"
+
 // Every path that starts a process for a session reserves the folder it runs in against a
 // working-copy or space delete (gitx.ReserveLaunch) and holds the reservation until the process
 // and the meta are published. Without it a delete that decides in between sees no running
@@ -29,7 +33,8 @@ import (
 // there is one, must exist, since the create read them before a delete that has finished since.
 // Otherwise src is the session the launch starts or derives from (a start, a fork's source, the
 // slot a recreate replaces), as the caller read it: it is read again, and the launch is refused
-// when a delete has settled it since (trashed, or shelved after its folder was moved away).
+// when a delete has settled it since (trashed, or shelved after its folder was moved away), or took
+// its folder and could not settle it yet (gitx.LaunchHeldByDelete).
 //
 // It answers a refusal, with nothing held, or a release to call once the process and the meta are
 // published (more than once is safe, and only the first waits for the launch gate).
@@ -73,6 +78,12 @@ func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefu
 					Message: "dir does not exist: " + missing}
 				return
 			}
+		// Before settledSince: a session is settled before it is struck off the unfinished delete.
+		case gitx.LaunchHeldByDelete(src.Name, m):
+			rel()
+			ref = &SpawnRefusal{Status: http.StatusConflict, Code: errCodeDeleteUnfinished,
+				Message: "the folder of this session was deleted, but the session could not be archived with it, so it was not started; archive it"}
+			return
 		case settledSince(*src):
 			rel()
 			ref = &SpawnRefusal{Status: http.StatusConflict, Code: gitx.ErrCodeDeleteInProgress(),

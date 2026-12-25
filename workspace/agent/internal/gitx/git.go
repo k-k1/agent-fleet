@@ -3258,7 +3258,7 @@ func removeRepoWithSessions(w http.ResponseWriter, dir string, settle []session.
 	case name != "":
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsTrashFailed,
 			fmt.Sprintf("could not move session %s to the trash, so the working copy was left as it is: %v", name, err))
-	case removeCode != "":
+	case removeCode != "" && !errors.Is(err, errDeleteNotRecorded):
 		httpx.WriteErr(w, http.StatusBadGateway, removeCode, err.Error())
 	default:
 		httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed", err.Error())

@@ -69,12 +69,13 @@ type Deps struct {
 
 	// --- What happens to the sessions of a deleted working copy (ADR 0101 decision 4) ---
 	//
-	// ShelveSession moves a stopped AI session to the shelf (sessionx.ArchiveSession);
+	// ShelveSession moves a stopped AI session to the shelf (sessionx.ArchiveSessionIf), unless
+	// guard, asked under the meta lock right before the mark, answers an error, which it returns;
 	// TrashSession moves a stopped shell / ssm to the trash (main's trashSession, which archives
 	// before it removes anything and returns an error if it could not; with belongs set it leaves a
 	// session that no longer belongs, wrapping ErrSessionLeftFolder). A no-op for either would
 	// quietly leave rows pointing at a folder that is gone.
-	ShelveSession        func(m session.Meta) error
+	ShelveSession        func(m session.Meta, guard func() error) error
 	TrashSession         func(m session.Meta, belongs func(session.Meta) bool) error
 	RemoveWithShellTrash func(shells []session.Meta, belongs func(session.Meta) bool, remove func() error) (failed string, err error)
 	// HaltSessionForRepoDelete keeps the row and confirms any per-session Managed child has

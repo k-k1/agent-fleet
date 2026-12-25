@@ -101,6 +101,9 @@ var Entries = []string{
 	// A route switch between begin and its end, for crash recovery (sessionx
 	// session_route_switch.go). Introduced directly under AgentStateDir.
 	"session-route-switch",
+	// Folder deletes whose sessions are not all settled yet (gitx unfinished_delete.go). Introduced
+	// directly under AgentStateDir.
+	"unfinished-deletes",
 	// What the PR feedback watch told about each PR (sessionx pr_feedback.go). Introduced
 	// directly under AgentStateDir.
 	"pr-feedback",

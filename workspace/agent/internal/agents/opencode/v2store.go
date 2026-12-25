@@ -14,7 +14,8 @@ package opencode
 // The same store reader serves a --standalone Terminal session, whose private server af cannot
 // reach (v2TargetFor). This leans on a private schema, which is why it is not the default where a
 // daemon can answer. Anything the store cannot answer (the form list, the inbox, the running set)
-// degrades to "nothing" because those only exist on a running server.
+// degrades to "nothing" because those only exist on a running server; the transcript alone infers
+// which subagents run (v2running.go).
 
 import (
 	"database/sql"
@@ -49,7 +50,7 @@ func daemonGone(err error) bool {
 
 // v2Kid is a subagent's conversation: when it was created (messages older than that are copies;
 // with its record gone, the time of the message that called it stands in), what it said, and
-// whether the daemon listed it as running.
+// whether the daemon listed it as running (for a store reading, markStoreRunning says).
 type v2Kid struct {
 	Born    int64
 	Msgs    []v2Msg

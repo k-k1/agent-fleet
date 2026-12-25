@@ -366,8 +366,9 @@ func runRouteSwitch(ctx context.Context, name, want string) (*routeSwitchWire, e
 	if rerr != nil {
 		return nil, rerr
 	}
-	// Held from before the stop to the relaunch, the rollback's included: in between the session
-	// runs nowhere, which a delete or a spawn into its folder must not take for "stopped".
+	// Held to the end, the rollback's relaunch included: in between the session runs nowhere, so no
+	// delete takes the folder and no spawn enters it, and a session whose folder a delete has taken
+	// is refused with nothing changed.
 	releaseLaunch, lref := reserveLaunch(m, &m)
 	if lref != nil {
 		return nil, refusal(lref.Status, lref.Code, lref.Message)
@@ -656,7 +657,10 @@ func rollbackRouteSwitch(name string, rec routeSwitchRecord) (relaunch, rollback
 		if m, ok := session.ReadMeta(name); ok && !routeSwitchAlive(m) {
 			if ref := recallAndRefuse(&m); ref != nil {
 				relaunch = errors.New(ref.Message)
+			} else if release, ref := reserveLaunch(m, &m); ref != nil {
+				relaunch = errors.New(ref.Message)
 			} else {
+				defer release()
 				if err := routeSwitchLaunch(m, false); err != nil {
 					relaunch = err
 				} else {
