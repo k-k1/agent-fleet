@@ -101,21 +101,25 @@ func servePaysFor(model string) bool {
 	return slices.ContainsFunc(payers, p.Allows)
 }
 
-// accountFresh reports whether the account view is known and has at least half its life left, so
-// the judgement that follows a preparation still finds it current (oauthCached). It starts no
+// accountMargin is how much life an account view needs left for the judgement that follows a
+// preparation to still find it current (oauthCached): the launch budget and some scheduling.
+const accountMargin = 2 * time.Second
+
+// accountFresh reports whether the account view is known and outlives accountMargin. It starts no
 // refresh.
 func accountFresh() bool {
 	oauthMu.Lock()
 	defer oauthMu.Unlock()
-	return oauthCache.known && !oauthAt.IsZero() && time.Since(oauthAt) < oauthStatusTTL/2
+	return oauthCache.known && !oauthAt.IsZero() && time.Since(oauthAt) < oauthStatusTTL-accountMargin
 }
 
 // waitAccountRead returns once the account view is fresh. A serve that has just started answers
 // data:null until its integrations are registered, which is no reading (oauthStatus).
+//
+// A view about to expire is waited out, never invalidated: while the view is unknown, input to a
+// live session is refused and a keyed serve looks stale (credentialGen), so dropping a valid one
+// would disturb sessions that have nothing to do with this launch.
 func waitAccountRead(ctx context.Context) error {
-	if !accountFresh() {
-		invalidateOAuthStatus() // oauthStatus would hand an ageing view back until it expires
-	}
 	for {
 		if ctx.Err() != nil { // oauthStatus does not take ctx
 			return errAccountUnread

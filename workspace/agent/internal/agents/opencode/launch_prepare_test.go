@@ -219,32 +219,58 @@ func TestPrepareLaunchEvidenceSaysWhyItCouldNot(t *testing.T) {
 	}
 }
 
-// An account view about to expire is read again, and after the folder settled: the judgement that
-// follows must find it current. A folder that is gone starts nothing.
+// The judgement that follows a preparation must find the account view current, and other sessions
+// must not lose a view that is still valid: one with life left is used as it is, and one about to
+// expire is read again only once it has expired, after the folder settled.
 func TestPrepareLaunchEvidenceLeavesAFreshAccountReading(t *testing.T) {
 	freeMember(t)
 	c := &coldServe{dir: &fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 3}}
 	useColdServe(t, c)
-	oauthMu.Lock()
-	oauthCache, oauthAt = oauthState{known: true}, time.Now().Add(-oauthStatusTTL/2-time.Second)
-	oauthMu.Unlock()
-	// Shorter than the view's remaining life: it is dropped, never waited out.
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	readAt := func() time.Time {
+		oauthMu.Lock()
+		defer oauthMu.Unlock()
+		return oauthAt
+	}
+	aged := func(age time.Duration) time.Time {
+		at := time.Now().Add(-age)
+		oauthMu.Lock()
+		oauthCache, oauthAt = oauthState{known: true}, at
+		oauthMu.Unlock()
+		return at
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	m := session.Meta{Driver: session.DriverManaged, Dir: realTemp(t)}
-	before := time.Now()
+
+	at := aged(oauthStatusTTL / 2)
 	if err := (agentImpl{}).PrepareLaunchEvidence(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	oauthMu.Lock()
-	at := oauthAt
-	oauthMu.Unlock()
-	if !at.After(before) || c.reads.Load() != 1 {
-		t.Errorf("the account view is %v old after %d reads, want one new reading", time.Since(at), c.reads.Load())
+	if n := c.reads.Load(); n != 0 || !readAt().Equal(at) {
+		t.Errorf("a view with life left: %d reads, read at %v, want the one of %v kept", n, readAt(), at)
+	}
+
+	gone, stop := context.WithCancel(context.Background())
+	stop()
+	aged(2 * oauthStatusTTL)
+	if err := waitAccountRead(gone); err == nil || c.reads.Load() != 0 {
+		t.Errorf("a wait that is over: err=%v, %d reads, want none", err, c.reads.Load())
+	}
+	at = aged(oauthStatusTTL - 300*time.Millisecond)
+	if err := waitAccountRead(gone); err == nil || !readAt().Equal(at) {
+		t.Errorf("a wait that is over: err=%v, read at %v, want the view of %v kept", err, readAt(), at)
+	}
+	c.dir.calls.Store(0) // the folder loads its plugins again
+	if err := (agentImpl{}).PrepareLaunchEvidence(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.reads.Load(); n != 1 || readAt().Before(at.Add(oauthStatusTTL)) {
+		t.Errorf("a view about to expire: %d reads, the last %v after it, want one once it expired", n, readAt().Sub(at))
 	}
 	if c.readBeforeSettled.Load() {
 		t.Error("the account was read before the folder settled, so its reading aged while waiting")
 	}
+
 	starts := c.starts.Load()
 	m.Dir = "/nowhere/at/all"
 	if err := (agentImpl{}).PrepareLaunchEvidence(ctx, m); err == nil || c.starts.Load() != starts {
