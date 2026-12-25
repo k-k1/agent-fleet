@@ -73,6 +73,13 @@ type cleanupArchivedBranch struct {
 	SHA  string `json:"sha"`
 }
 
+// cleanupMissedBranch is an archived branch a restore could not recreate. The restore
+// answers with them so that "restored" is not read as "everything is back".
+type cleanupMissedBranch struct {
+	Repo string `json:"repo"`
+	Name string `json:"name"`
+}
+
 type cleanupManifest struct {
 	ID       string                   `json:"id"`
 	At       string                   `json:"at"` // RFC3339
@@ -1021,20 +1028,26 @@ func restoreCleanupArchive(id string) (map[string]any, error) {
 	for _, entry := range entries {
 		restoreTerminalHistory(entry.record, entry.meta, payloads)
 	}
+	var missed []cleanupMissedBranch
 	for _, b := range m.Branches {
 		dir, ok := gitx.ResolveRepoDir(b.Repo)
-		if !ok || b.SHA == "" {
+		// A branch that is already there is neither recreated nor missed.
+		if ok && gitx.GitBranchExists(dir, b.Name) {
 			continue
 		}
-		// Only create if absent; ignore errors (e.g. SHA gone after a GC).
-		if !gitx.GitBranchExists(dir, b.Name) {
-			if gitx.GitCreateBranch(dir, b.Name, b.SHA) {
-				branches = append(branches, b.Name)
-			}
+		// Missed: the repository is gone, no SHA was recorded, or git refuses (the commit
+		// was collected by a GC, or another branch holds the name as a path prefix).
+		if !ok || b.SHA == "" || !gitx.GitCreateBranch(dir, b.Name, b.SHA) {
+			missed = append(missed, cleanupMissedBranch{Repo: b.Repo, Name: b.Name})
+			continue
 		}
+		branches = append(branches, b.Name)
 	}
 	restored["sessions"] = sessions
 	restored["branches"] = branches
+	if len(missed) > 0 {
+		restored["branchesFailed"] = missed
+	}
 	if m.Worktree != nil {
 		if err := restoreDeletedWorktree(root, id, archiveInfo, *m.Worktree); err != nil {
 			return nil, err

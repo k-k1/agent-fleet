@@ -410,6 +410,24 @@ describe("CleanupModal toast kinds", () => {
     expect(logged()).toEqual([]);
   });
 
+  it("names the branches a finished restore could not recreate, as a warning", async () => {
+    restoreBody = {
+      restored: {
+        sessions: null,
+        branches: null,
+        branchesFailed: [
+          { repo: "app", name: "feature/gone" },
+          { repo: "lib", name: "fix/collected" },
+        ],
+      },
+    };
+    await restore();
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-warn"), role: "status" });
+    expect(toastOf().text).toContain("app: feature/gone, lib: fix/collected");
+    expect(toastOf().text).not.toContain("復元しました");
+    expect(logged()).toEqual(["warn"]);
+  });
+
   it("keeps a failed restore an error", async () => {
     restoreStatus = 500;
     await restore();
