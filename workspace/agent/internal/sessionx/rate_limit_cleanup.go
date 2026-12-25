@@ -118,7 +118,11 @@ func cancelBooking(name, id string, keepPaused bool) (end cancelEnd, err error) 
 		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
 		var derr error
 		if keepPaused {
-			if end, derr = dropLeavingPaused(name, id, true); end != cancelTried {
+			end, derr = dropLeavingPaused(name, id, true)
+			if end == cancelEdited {
+				refuseInMemory(id, replacedCancelKeep) // a fire from before the edit may be under way
+			}
+			if end != cancelTried {
 				return end, nil // nothing is left to cancel, so there is nothing to have on record
 			}
 		} else if edited, eerr := dropBooking(name, id); edited {

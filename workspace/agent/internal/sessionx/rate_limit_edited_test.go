@@ -398,6 +398,10 @@ func TestSweepLeavesABookingEditedIntoAnotherSchedule(t *testing.T) {
 					if edited && !delivered(f.m.Name, "sch_old", &firedEdit) {
 						t.Error("the person's schedule is refused")
 					}
+					// The record that would refuse it failed, and the episode has let go of the id.
+					if edited && fault == "the record" && delivered(f.m.Name, "sch_old", &firedBooking) {
+						t.Error("a fire of the booking from before the edit is let through")
+					}
 				})
 			}
 		}

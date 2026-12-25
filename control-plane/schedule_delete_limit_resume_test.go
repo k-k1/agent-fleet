@@ -70,6 +70,7 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 			{"another session's label", func(s *store.Schedule) { s.SpecLabel = schedlimit.Label("en", "s2") }},
 			{"space around the prompt", func(s *store.Schedule) { s.Prompt = "\u3000\u00a0\n\t " + s.Prompt + " \r\n\u2028" }},
 			{"a longer prompt", func(s *store.Schedule) { s.Prompt += " x" }},
+			{"a longer prompt, paused", func(s *store.Schedule) { s.Prompt, s.Enabled, s.NextRun = s.Prompt+" x", false, "" }},
 			{"another mode", func(s *store.Schedule) { s.SessionMode, s.ReuseTarget = "new", "" }},
 		}
 		for i, p := range schedlimit.Prompts {
@@ -93,7 +94,7 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 				}
 			}})
 		}
-		taken, kept, paused := 0, 0, 0
+		taken, kept, paused, editedPaused := 0, 0, 0, 0
 		for i, v := range variants {
 			id := fmt.Sprintf("sch_%d", i)
 			row := limitResumeRow(mv, id, "s1")
@@ -110,7 +111,10 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 			// The sweep's delete first: a row it keeps is there for the other one.
 			wantCode, wantErr := http.StatusOK, ""
 			switch {
-			case !want:
+			case !want: // whether it is paused or not
+				if scheduleOutcomeOf(stored).Outcome == scheduleOutcomePaused {
+					editedPaused++
+				}
 				wantCode, wantErr = http.StatusConflict, "not_limit_resume"
 			case scheduleOutcomeOf(stored).Outcome == scheduleOutcomePaused:
 				paused++
@@ -147,8 +151,8 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 				t.Errorf("%s: %d %s, still there %v; want 409 not_limit_resume and the row kept", v.name, code, errCode, there)
 			}
 		}
-		if taken < 12 || kept < 20 || paused == 0 || paused == taken {
-			t.Fatalf("control: %d rows were bookings (%d paused) and %d were not", taken, paused, kept)
+		if taken < 12 || kept < 20 || paused == 0 || paused == taken || editedPaused == 0 {
+			t.Fatalf("control: %d rows were bookings (%d paused) and %d were not (%d paused)", taken, paused, kept, editedPaused)
 		}
 
 		if err := e.st.CreateSchedule(ctx, limitResumeRow(mv, "sch_other", "s2")); err != nil {
