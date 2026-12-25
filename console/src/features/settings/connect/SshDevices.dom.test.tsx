@@ -271,7 +271,7 @@ describe("Install the helper", () => {
     await mount();
     await click(Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Copy command")!);
     expect(toast).toHaveBeenCalledWith("Failed to copy");
-    expect(toast).not.toHaveBeenCalledWith("Command copied.", expect.anything());
+    expect(toast.mock.calls.map((c) => c[0])).not.toContain("Command copied.");
   });
   it("writes a mirror's URL into the command", async () => {
     platform("Win32");
@@ -358,7 +358,7 @@ describe("Install the helper", () => {
     await mount();
     await click(buttonNamed("Copy sign-in command"));
     expect(toast).toHaveBeenCalledWith("Failed to copy");
-    expect(toast).not.toHaveBeenCalledWith("Sign-in command copied.", expect.anything());
+    expect(toast.mock.calls.map((c) => c[0])).not.toContain("Sign-in command copied.");
     toast.mockClear();
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     await click(buttonNamed("Copy sign-in command"));

@@ -77,7 +77,7 @@ describe("member detail: rotate git token", () => {
     await mount();
     await act(async () => buttonWith("git トークンを再発行")!.click());
     await act(async () => buttonWith("再発行する")!.click());
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining("再起動"), undefined);
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("再起動"), { kind: "error" });
   });
 
   it("keeps the dialog open when the CP refuses", async () => {

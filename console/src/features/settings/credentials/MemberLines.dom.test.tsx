@@ -113,6 +113,14 @@ describe("UnusableLine (D14a)", () => {
     expect(text()).toContain(t("cred.unusable_line"));
   });
 
+  it("draws a removal that took nothing as a failure", async () => {
+    offer(1, "tok-1");
+    apiJSON.mockResolvedValue({ removed: 0, skipped: 0, failed: 1, count: 1, token: "tok-2" });
+    await mount(<UnusableLine running />);
+    await act(async () => button(t("cred.unusable_remove"))!.click());
+    expect(toast).toHaveBeenCalledWith(t("cred.unusable_removed_partly", { removed: 0, left: 1 }), { kind: "error" });
+  });
+
   it("reports a removal that never reached the Agent, and asks again", async () => {
     offer(1, "tok-1");
     apiJSON.mockRejectedValue(new Error("network down"));

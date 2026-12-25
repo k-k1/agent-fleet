@@ -196,7 +196,7 @@ export function useSessionActions(): SessionActions {
     const failed = results.length - done;
     // A failed row survives — don't close its pane either.
     for (const r of results) if (r.ok) closeSessionPanes(r.s.name);
-    toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }), failed ? undefined : { kind: "success", persist: true });
+    toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }), failed ? { kind: "error" } : { kind: "success", persist: true });
     void refreshSessions();
   };
 
@@ -226,7 +226,7 @@ export function useSessionActions(): SessionActions {
     const done = results.filter((r) => r.ok).length;
     const failed = results.length - done;
     for (const r of results) if (r.ok) closeSessionPanes(r.s.name);
-    toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }), failed ? undefined : { kind: "success", persist: true });
+    toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }), failed ? { kind: "error" } : { kind: "success", persist: true });
     void refreshSessions();
   };
 

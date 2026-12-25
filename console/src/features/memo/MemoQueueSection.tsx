@@ -1194,7 +1194,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
             toast(t("memo.tidyop_replaced_all"), { kind: "warn" });
             return;
           }
-          if (dropped > 0) toast(t("memo.tidyop_replaced_some", { count: dropped }), { kind: "info" });
+          if (dropped > 0) toast(t("memo.tidyop_replaced_some", { count: dropped }), { kind: "warn", persist: true });
           setTidy(tidyable);
         }}
       />
@@ -1869,7 +1869,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                   className="ui-menu-item"
                   onClick={() =>
                     runMemoMenu(() =>
-                      void copyText(memoMenu.m.body).then((ok) => toast(t(ok ? "memo.copied" : "common.copy_failed"), ok ? { kind: "success" } : undefined)),
+                      void copyText(memoMenu.m.body).then((ok) => toast(t(ok ? "memo.copied" : "common.copy_failed"), ok ? { kind: "success" } : { kind: "error" })),
                     )
                   }
                 >

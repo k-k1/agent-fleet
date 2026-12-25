@@ -292,7 +292,7 @@ export function useMirrorActions({
     applyEchoes((p) => withoutStoppedEcho(p, text, echoIdsAtStop));
     const now = liveRef.current;
     if (now.draft.trim() || now.attachCount > 0) {
-      toast(tr("mirror.stop_restored_busy"), { kind: "info" });
+      toast(tr("mirror.stop_restored_busy"), { kind: "info", persist: true });
       return;
     }
     setHistIdx(null);
@@ -327,7 +327,7 @@ export function useMirrorActions({
     if (res.ok && res.restored && liveRef.current.session === stopSession) takeBackStopped(res.restored, echoIdsAtStop);
     if (!res.ok) toast(res.message || tr("mirror.stop_failed"));
     // A first stop lets the queue go on, which looks like the stop did nothing unless said.
-    else if (managed && res.stop === "first" && queuedCount > 0) toast(tr("mirror.stop_first_continues"), { kind: "info" });
+    else if (managed && res.stop === "first" && queuedCount > 0) toast(tr("mirror.stop_first_continues"), { kind: "info", persist: true });
     setTimeout(() => tickRef.current?.(), 400);
     return res.ok; // the plan review needs to know the modal was really closed
   };
@@ -419,7 +419,7 @@ export function useMirrorActions({
       else if (res.code === "queued_report_declined") toast(tr("mirror.queued_steer_parked"), { kind: "error" });
       else if (res.transportLost || deliveryUnconfirmed(res.code) || res.ok) toast(tr("mirror.queued_steer_unconfirmed"), { kind: "error" });
       else if (res.code === "not_queued") toast(tr("mirror.queued_gone"), { kind: "error" });
-      else if (res.code === "already_started") toast(tr("mirror.queued_steer_started"), { kind: "info" });
+      else if (res.code === "already_started") toast(tr("mirror.queued_steer_started"), { kind: "warn", persist: true });
       else toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
     } finally {
       queueOpsRef.current.delete(id);

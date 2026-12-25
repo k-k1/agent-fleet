@@ -206,7 +206,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
         if (useTenantStore.getState().tenant === tenant.tenant) toast(t("handoff.scope_mismatch"), { kind: "warn" });
         return { ok: false };
       }
-      toast(t("rp.managed_unsupported"), { kind: "warn" });
+      toast(t("rp.managed_unsupported"), { kind: "warn", persist: true });
       delete body.driver;
       if (!agentOf(kind).caps.tuiEffort) delete body.effort;
       if (!agentOf(kind).caps.tuiStartMode) delete body.mode;

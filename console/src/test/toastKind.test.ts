@@ -16,14 +16,13 @@ const SINKS = new Set(["toast", "showToast", "notify", "say"]);
 // Files where one of those names is something else (the OS notification).
 const NOT_TOAST = new Set(["features/sessions/useSessionNotifications.ts"]);
 
-const FAILURE_KEY = /(^|[._])(err|error|fail|failed|unreadable)([._]|$)/;
+// The failure word ends the key (give or take a variant suffix): "common.error_cleared" is news
+// of a recovery, not a failure.
+const FAILURE_KEY = /^err\.|(^|[._])(error|fail|failed|unreadable)(_msg|_network|_net|_http|_to)?$|(^|[._])err_$/;
 // errText(), errDetail(), inboxErrorText(), restoreFailText(), takeRefusal() and the like.
 const FAILURE_HELPER = /^err(Text|Detail)$|[Ee]rror|[Ff]ail|[Rr]efusal/;
 const TRANSLATORS = new Set(["t", "tr", "tCount"]);
 
-// A file that never writes one of the names followed by "(" has nothing to parse; parsing every
-// source took longer than the default test timeout on a loaded host.
-const MENTIONS_SINK = new RegExp(`\\b(${[...SINKS].join("|")})\\s*\\(`);
 
 const calleeName = (e: ts.Expression): string =>
   ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : "";
@@ -66,19 +65,35 @@ function readsAsFailure(e: ts.Expression): boolean {
   return false;
 }
 
-function statesKind(opts: ts.Expression | undefined): boolean {
-  if (!opts) return false;
-  if (ts.isObjectLiteralExpression(opts)) {
-    return opts.properties.some((p) => p.name?.getText() === "kind");
+/** Whether the message and options of one call say what is being reported. */
+function saysWhat(msg: ts.Expression, opts: ts.Expression | undefined): boolean {
+  if (opts && ts.isParenthesizedExpression(opts)) return saysWhat(msg, opts.expression);
+  // Every branch counts: `ok ? undefined : { kind: "success" }` leaves the success to the default.
+  if (opts && ts.isConditionalExpression(opts)) return saysWhat(msg, opts.whenTrue) && saysWhat(msg, opts.whenFalse);
+  if (opts && ts.isObjectLiteralExpression(opts)) {
+    const kind = opts.properties.find(
+      (p) => p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === "kind",
+    );
+    if (kind && !(ts.isPropertyAssignment(kind) && isUndefined(kind.initializer))) return true;
+  } else if (opts && !isUndefined(opts)) {
+    return true; // options built elsewhere
   }
-  // `ok ? { kind: "success" } : undefined` leaves the other branch to the default on purpose.
-  if (ts.isConditionalExpression(opts)) return statesKind(opts.whenTrue) || statesKind(opts.whenFalse);
-  return true; // options built elsewhere
+  return readsAsFailure(msg);
+}
+
+const isUndefined = (e: ts.Expression) => ts.isIdentifier(e) && e.text === "undefined";
+
+/** The names `text` binds the hook's sink to, on top of the usual ones. */
+function sinkNames(text: string): Set<string> {
+  return new Set([...SINKS, ...[...text.matchAll(/\b(\w+)\s*=\s*useToast\(\)/g)].map((m) => m[1])]);
 }
 
 /** Lines of the calls in `text` that would be drawn as errors without saying they are failures. */
 function offendersIn(file: string, text: string): string[] {
-  if (!MENTIONS_SINK.test(text)) return [];
+  const names = sinkNames(text);
+  // A file that never calls one of the names has nothing to parse; parsing every source took
+  // longer than the default test timeout on a loaded host.
+  if (!new RegExp(`\\b(${[...names].join("|")})\\s*(\\?\\.)?\\(`).test(text)) return [];
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const out: string[] = [];
   const walk = (n: ts.Node) => {
@@ -86,9 +101,9 @@ function offendersIn(file: string, text: string): string[] {
       const bare = ts.isIdentifier(n.expression);
       const name = calleeName(n.expression);
       // `deps.say(…)` and `x.notify()` are other things; only toast travels as a member.
-      const sink = bare ? SINKS.has(name) : name === "toast" || name === "showToast";
+      const sink = bare ? names.has(name) : name === "toast" || name === "showToast";
       const [msg, opts] = n.arguments;
-      if (sink && msg && !ts.isSpreadElement(msg) && !statesKind(opts) && !readsAsFailure(msg)) {
+      if (sink && msg && !ts.isSpreadElement(msg) && !saysWhat(msg, opts)) {
         const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
         out.push(`${file}:${line} ${n.getText().replace(/\s+/g, " ")}`);
       }
@@ -117,6 +132,12 @@ describe("toast kinds", () => {
       `notify(t("handoff.launch_recovered", { name }));`,
       `say(t("memo.start_draft_saved"), { duration: 0 });`,
       `toast(t(ok ? "memo.copied" : "common.copy_failed"));`,
+      `toast(t(ok ? "memo.copied" : "common.copy_failed"), ok ? undefined : { kind: "success" });`,
+      `toast(tr("limits.saved"), undefined);`,
+      `toast(tr("limits.saved"), { kind: undefined });`,
+      `toast?.(tr("limits.saved"));`,
+      `const announce = useToast(); announce(tr("limits.saved"));`,
+      `toast(t("common.error_cleared"));`,
     ];
     for (const src of bad) expect(offendersIn("x.ts", src), src).toHaveLength(1);
     const good = [
@@ -128,8 +149,9 @@ describe("toast kinds", () => {
       `toast(tr("common.save_failed_msg", { msg }), { duration: 0 });`,
       `toast(why ? \`\${tr("common.save_failed")}: \${why}\` : tr("common.save_failed"));`,
       `toast(tr("limits.saved"), { kind: "success" });`,
-      `toast(t(ok ? "memo.copied" : "common.copy_failed"), ok ? { kind: "success" } : undefined);`,
       `deps.say(feedback);`,
+      `toast(tr("limits.saved"), { "kind": "success" });`,
+      `toast(tr("x.saved"), ok ? { kind: "success" } : { kind: "warn" });`,
     ];
     for (const src of good) expect(offendersIn("x.ts", src), src).toEqual([]);
   });

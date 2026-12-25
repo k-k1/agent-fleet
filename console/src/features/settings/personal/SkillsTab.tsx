@@ -287,7 +287,7 @@ export function SkillDetail({ skill, source }: { skill: CatalogSkill; source?: S
 
   const copy = async (p: string) => {
     const ok = await copyText(p);
-    toast(tr(ok ? "skills.path_copied" : "skills.copy_failed"), ok ? { kind: "success" } : undefined);
+    toast(tr(ok ? "skills.path_copied" : "skills.copy_failed"), ok ? { kind: "success" } : { kind: "error" });
   };
 
   return (

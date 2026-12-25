@@ -72,7 +72,7 @@ export function useOpenWorkItemSession(): (name: string) => Promise<void> {
     // does not have, and refresh() keeps the old list when its read fails.
     await useSessionsStore.getState().refresh();
     if (!useSessionsStore.getState().sessions.some((s) => s.name === name)) {
-      toast(t("wi.restored_not_listed", { name: label }), { kind: "success" });
+      toast(t("wi.restored_not_listed", { name: label }), { kind: "warn", persist: true });
       return;
     }
     openLive(name);

@@ -381,7 +381,7 @@ export function MemberView({
       toast(
         outcome[workspace] ?? tr("admin.rotate_git_not_running"),
         // The old token is already dead, so the outcome is worth keeping.
-        workspace === "failed" ? undefined : { kind: "success", persist: true },
+        workspace === "failed" ? { kind: "error" } : { kind: "success", persist: true },
       );
     } finally {
       setBusy(false);
