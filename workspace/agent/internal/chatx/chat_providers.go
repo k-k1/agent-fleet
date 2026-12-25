@@ -1406,21 +1406,26 @@ func chatAgyHome(c *ChatConversation) (home, wd string, err error) {
 			return "", "", err
 		}
 	}
-	shared, link, err := agy.BorrowLogin(home)
+	err = agy.BorrowLogin(home, func(shared, link string) error {
+		reconcileChatCreds(shared, link)
+		return nil
+	})
 	if err != nil {
 		return "", "", err
 	}
-	reconcileChatCreds(shared, link)
 	// agy's own state dir stays outside the fence: it spills a large MCP result to
 	// brain/<conv>/.system_generated/steps/<n>/output.txt and has the model read it
 	// (measured — fencing it lost the af tool results). wd is the private, empty cwd.
 	// The token is denied by its link and by the real file: agy matches the resolved
 	// path, and only a rule on the real file wins over a knowledge dir that covers it.
 	deny := slices.Clone(agyChatDenyRules)
-	// Both names, because a login of the other kind may still be on disk.
-	for _, name := range agy.TokenNames() {
-		for _, t := range withResolved([]string{filepath.Join(cliDir, name), filepath.Join(filepath.Dir(shared), name)}) {
-			deny = append(deny, "read_file("+t+")")
+	// Both names, because a login of the other kind may be on disk or arrive during the turn. A
+	// file that is not there yet does not resolve, so its directory is resolved first.
+	for _, dir := range withResolved([]string{cliDir, filepath.Dir(agy.TokenPath())}) {
+		for _, name := range agy.TokenNames() {
+			for _, t := range withResolved([]string{filepath.Join(dir, name)}) {
+				deny = append(deny, "read_file("+t+")")
+			}
 		}
 	}
 	deny = append(deny, agyChatReadDenyRules(withResolved(append(c.knowledgeDirs(), cliDir, wd)))...)

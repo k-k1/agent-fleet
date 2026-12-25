@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 )
@@ -451,6 +452,11 @@ func TestAgyFoldsARotatedTokenBack(t *testing.T) {
 	if err := os.WriteFile(link, []byte(`{"rotated":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Only a newer file is folded back, and two quick writes can share a timestamp.
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(link, future, future); err != nil {
+		t.Fatal(err)
+	}
 	p.foldRotatedToken(home)
 	b, err := os.ReadFile(agy.TokenPath())
 	if err != nil || !strings.Contains(string(b), "rotated") {
@@ -481,6 +487,11 @@ func TestAgyLendsAUnifiedLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(link, []byte(`{"rotated":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Only a newer file is folded back, and two quick writes can share a timestamp.
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(link, future, future); err != nil {
 		t.Fatal(err)
 	}
 	p.foldRotatedToken(home)

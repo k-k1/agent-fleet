@@ -56,11 +56,7 @@ func TestDriftAgyToolHooks(t *testing.T) {
 	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	token, link, err := agy.BorrowLogin(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(token, link); err != nil {
+	if err := agy.BorrowLogin(home, os.Symlink); err != nil {
 		t.Fatal(err)
 	}
 

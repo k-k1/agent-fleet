@@ -445,12 +445,9 @@ func TestAgyChatReadFenceLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", u.HomeDir)
-	token, link, err := agy.BorrowLogin(scratch)
+	err = agy.BorrowLogin(scratch, os.Symlink)
 	t.Setenv("HOME", scratch)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(token, link); err != nil {
 		t.Fatal(err)
 	}
 	know, outside := t.TempDir(), t.TempDir()

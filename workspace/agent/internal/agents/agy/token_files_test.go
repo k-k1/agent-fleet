@@ -155,7 +155,16 @@ func TestBorrowLoginFollowsTheMember(t *testing.T) {
 	}
 	borrow := func(want string) {
 		t.Helper()
-		shared, link, err := BorrowLogin(iso)
+		var shared, link string
+		before := TokenPathIn(iso)
+		err := BorrowLogin(iso, func(s, l string) error {
+			shared, link = s, l
+			// agy may start in a shared home right now: it must still read the login used before.
+			if TokenPathIn(iso) != before {
+				t.Error("the new name was selected before its token was there")
+			}
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,6 +192,9 @@ func TestBorrowLoginFollowsTheMember(t *testing.T) {
 
 	if err := os.Remove(unifiedSessionIn(real)); err != nil {
 		t.Fatal(err)
+	}
+	if err := BorrowLogin(iso, func(string, string) error { return errors.New("no link") }); err == nil || TokenPathIn(iso) != unifiedIn(iso) {
+		t.Fatalf("err = %v, agy there reads %s: a failed link must change nothing", err, TokenPathIn(iso))
 	}
 	borrow(legacyTokenName)
 }

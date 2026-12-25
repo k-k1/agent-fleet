@@ -64,23 +64,27 @@ func removeIfThere(p string) error {
 	return nil
 }
 
-// BorrowLogin makes agy under home, an isolated one, read a token file of the same name as the
-// member's, and returns the pair (BorrowedToken) for the caller to link. A token left under the
-// other name is from before the member signed in again, and is dropped.
-func BorrowLogin(home string) (shared, link string, err error) {
-	shared = TokenPath()
+// BorrowLogin makes agy under home, an isolated one, use the member's login: link puts the member's
+// token file, shared, at the path of the same name there, then that name is selected. In that order
+// a run that starts in between, or a failure, still finds the login used before. A token left under
+// the other name is from before the member signed in again, and is dropped last.
+func BorrowLogin(home string, link func(shared, link string) error) error {
+	shared := TokenPath()
 	name := filepath.Base(shared)
+	if err := link(shared, filepath.Join(cliDirIn(home), name)); err != nil {
+		return err
+	}
 	if err := selectToken(home, name); err != nil {
-		return "", "", err
+		return err
 	}
 	for _, n := range TokenNames() {
 		if n != name {
 			if err := removeIfThere(filepath.Join(cliDirIn(home), n)); err != nil {
-				return "", "", err
+				return err
 			}
 		}
 	}
-	return shared, filepath.Join(cliDirIn(home), name), nil
+	return nil
 }
 
 // BorrowedToken is the token file agy reads under the isolated home, and the member's file it

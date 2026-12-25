@@ -28,8 +28,10 @@ func TestDriveOnboardingConfirmsTheOnlyPlan(t *testing.T) {
 // selected row of an account without a plan opens the Google Cloud project form.
 func TestDriveOnboardingLeavesThePlanToTheMember(t *testing.T) {
 	for name, c := range map[string]struct{ rows, want string }{
-		"none": {` No plan found\n No plan found for this account.\n > 1. Other plan options\nUse a Gemini Enterprise plan.\n2. Retry\n3. Sign out\n↑/↓ Navigate · enter Select`, "no plan"},
-		"two":  {planPro + `2. Acme Workspace\n3. Other plan options\n4. Sign out\n↑/↓ Navigate · enter Select`, "(g1-pro-tier, Acme Workspace)"},
+		"none":           {` No plan found\n No plan found for this account.\n > 1. Other plan options\nUse a Gemini Enterprise plan.\n2. Retry\n3. Sign out\n↑/↓ Navigate · enter Select`, "no plan"},
+		"none, unmarked": {` No plan found\n 1. Other plan options\n2. Retry\n3. Sign out\n↑/↓ Navigate · enter Select`, "no plan"},
+		"code in a plan": {planPro + `2. ` + testCode + `\n3. Other plan options\n↑/↓ Navigate · enter Select`, "(g1-pro-tier, [code])"},
+		"two":            {planPro + `2. Acme Workspace\n3. Other plan options\n4. Sign out\n↑/↓ Navigate · enter Select`, "(g1-pro-tier, Acme Workspace)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pressed := filepath.Join(t.TempDir(), "pressed")
@@ -46,6 +48,61 @@ func TestDriveOnboardingLeavesThePlanToTheMember(t *testing.T) {
 				t.Fatal("a key was pressed")
 			}
 		})
+	}
+}
+
+// One plan, but Enter would act on another row, or on one that cannot be read: no key, and the
+// timeout shows the screen.
+func TestDriveOnboardingPressesOnlyOnThePlanRow(t *testing.T) {
+	const plan = ` 1. g1-pro-tier\n`
+	for name, rows := range map[string]string{
+		"another row":   plan + ` > 2. Other plan options\n3. Sign out\n↑/↓ Navigate · enter Select`,
+		"no marker":     plan + planTail,
+		"marker moved":  planPro + planTail + `\n 1. g1-pro-tier\n > 2. Other plan options\n`,
+		"marker erased": planPro + planTail + `\n 1. g1-pro-tier\n`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			pressed := filepath.Join(t.TempDir(), "pressed")
+			f := scriptedFlow(t, `printf '`+planHead+rows+`'; read x; touch `+pressed+`; exec sleep 60`)
+			err := driveOnboarding(f, testCode, 2*time.Second, func() bool { return false })
+			if err == nil || !strings.Contains(err.Error(), "timed out") {
+				t.Fatalf("err = %v, want the timeout", err)
+			}
+			if _, err := os.Stat(pressed); err == nil {
+				t.Fatal("a key was pressed")
+			}
+		})
+	}
+}
+
+// Two polls in a row must agree, whatever the reading is.
+func TestAnswerPlanWaitsForASecondReading(t *testing.T) {
+	text := strings.ReplaceAll(planHead+` 1. Other plan options\n2. Retry\nenter Select`, `\n`, "\n")
+	var seen planScreen
+	for i, c := range []struct {
+		out  string
+		fail bool
+	}{{text, false}, {"redrawing", false}, {text, false}, {text, true}} {
+		if _, err := answerPlan(nil, &seen, c.out); (err != nil) != c.fail {
+			t.Fatalf("poll %d: err = %v, want a failure: %v", i, err, c.fail)
+		}
+	}
+}
+
+func TestReadPlansRedraw(t *testing.T) {
+	text := func(s string) string { return strings.ReplaceAll(s, `\n`, "\n") }
+	for name, c := range map[string]struct {
+		out, selected string
+		plans         int
+	}{
+		"the same rows again":    {planHead + planPro + planTail + `\n` + planPro + planTail, "g1-pro-tier", 1},
+		"redrawn before the end": {planHead + planPro + planPro + planTail, "g1-pro-tier", 1},
+		"a second plan arrives":  {planHead + planPro + planTail + `\n2. Acme Workspace\n3. Other plan options\n4. Sign out`, "g1-pro-tier", 2},
+		"the plan arrives late":  {planHead + ` > 1. Other plan options\n2. Retry\n3. Sign out\nenter Select\n` + planPro + planTail, "g1-pro-tier", 1},
+	} {
+		if plans, sel, ok := readPlans(text(c.out)); !ok || len(plans) != c.plans || sel != c.selected {
+			t.Errorf("%s: plans = %q, selected = %q, ok = %v", name, plans, sel, ok)
+		}
 	}
 }
 

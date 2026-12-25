@@ -442,11 +442,7 @@ func (p *agyProvider) prepareHome(inputs []string) (home string, refs []string, 
 			return "", nil, err
 		}
 	}
-	token, link, err := agy.BorrowLogin(home)
-	if err != nil {
-		return "", nil, err
-	}
-	if err = os.Symlink(token, link); err != nil {
+	if err = agy.BorrowLogin(home, os.Symlink); err != nil {
 		return "", nil, err
 	}
 	allow := []string{mcpImageToolName, agySubagentToolName}

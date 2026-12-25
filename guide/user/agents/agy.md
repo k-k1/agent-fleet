@@ -70,7 +70,7 @@ The card shows the reason in parentheses. Select another agent.
 
 ### Sign-in ends with "this Google account has more than one plan"
 
-The card cannot ask which plan to use. Start a Shell session, run `agy`, sign in there and choose the plan. The card then shows the account as connected.
+The card cannot ask which plan to use. If the card is already connected, disconnect it first. Then start a Shell session, run `agy`, sign in there and choose the plan. The card then shows the account as connected.
 
 ### Sign-in ends with "agy found no plan for this Google account"
 

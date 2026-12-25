@@ -2,6 +2,7 @@ package agy
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -28,34 +29,43 @@ const (
 )
 
 var (
-	planRowRe  = regexp.MustCompile(`(?m)^\s*([>❯]?)\s*\d+\.\s+(\S.*?)\s*$`)
+	planRowRe  = regexp.MustCompile(`(?m)^\s*([>❯]?)\s*(\d+)\.\s+(\S.*?)\s*$`)
 	planFootRe = regexp.MustCompile(`enter Select`)
 )
 
 // planScreen holds the last reading of the screen: it is acted on only when two polls in a row
 // read the same, because the output is read mid-draw.
-type planScreen struct{ last string }
+type planScreen struct {
+	read bool
+	last string
+}
 
-// readPlans returns the plans the last drawn plan screen in out offers, and the label of its
-// selected row. ok is false until the whole screen is there.
+// readPlans returns the plans the plan screen in out offers, and the label of its selected row.
+// ok is false until the whole screen is there. out is cumulative and a redraw may repeat only the
+// rows that changed, without the title, so the last drawing of each row number counts.
 func readPlans(out string) (plans []string, selected string, ok bool) {
 	i := strings.LastIndex(out, planTitle)
-	if i < 0 {
+	if i < 0 || !planFootRe.MatchString(out[i:]) {
 		return nil, "", false
 	}
-	screen := out[i:]
-	foot := planFootRe.FindStringIndex(screen)
-	if foot == nil {
-		return nil, "", false
+	rows, marked := map[int]string{}, 0
+	for _, m := range planRowRe.FindAllStringSubmatch(out[i:], -1) {
+		n, err := strconv.Atoi(m[2])
+		if err != nil {
+			continue
+		}
+		rows[n] = m[3]
+		if m[1] != "" {
+			marked = n
+		} else if marked == n {
+			marked = 0
+		}
 	}
-	for _, m := range planRowRe.FindAllStringSubmatch(screen[:foot[0]], -1) {
-		if m[1] != "" && selected == "" {
-			selected = m[2]
+	for n := 1; rows[n] != ""; n++ {
+		if strings.HasPrefix(rows[n], planOtherLabel) {
+			return plans, rows[marked], true
 		}
-		if strings.HasPrefix(m[2], planOtherLabel) {
-			return plans, selected, true
-		}
-		plans = append(plans, m[2])
+		plans = append(plans, rows[n])
 	}
 	return nil, "", false
 }
@@ -67,11 +77,12 @@ func readPlans(out string) (plans []string, selected string, ok bool) {
 func answerPlan(f *agents.Flow, seen *planScreen, out string) (pressed bool, err error) {
 	plans, selected, ok := readPlans(out)
 	if !ok {
+		seen.read = false
 		return false, nil
 	}
 	reading := strings.Join(append(plans, selected), "\n")
-	if reading != seen.last {
-		seen.last = reading
+	if !seen.read || reading != seen.last {
+		seen.read, seen.last = true, reading
 		return false, nil
 	}
 	switch {
@@ -79,7 +90,7 @@ func answerPlan(f *agents.Flow, seen *planScreen, out string) (pressed bool, err
 		return false, errString("agy found no plan for this Google account. Check that Antigravity is available to it, then start again")
 	case len(plans) > 1:
 		return false, errString("this Google account has more than one plan (" + strings.Join(plans, ", ") +
-			"). Run agy in a terminal session, sign in there and choose the plan")
+			"). Run agy in a Shell session, sign in there and choose the plan")
 	case selected != plans[0]:
 		return false, nil // never Enter on a row that was not read as the plan
 	}
