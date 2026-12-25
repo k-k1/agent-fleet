@@ -9,6 +9,9 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 )
 
+// testCode is the code the scripted flows pretend was pasted.
+const testCode = "4/0SECRETCODE"
+
 func scriptedFlow(t *testing.T, script string) *agents.Flow {
 	t.Helper()
 	f, err := agents.StartFlow(exec.Command("sh", "-c", script))
@@ -22,9 +25,9 @@ func scriptedFlow(t *testing.T, script string) *agents.Flow {
 // A rejected code must fail as soon as agy says so, with agy's reason. The text is the output
 // measured on 1.6.4; agy stays running on "Press any key to go back."
 func TestDriveOnboardingRejectedCode(t *testing.T) {
-	f := scriptedFlow(t, `printf 'SECRETCODE\n Signing in...\n\n Got an error: token exchange failed: oauth2: "invalid_grant" "Bad Request"\n\n Press any key to go back.'; exec sleep 60`)
+	f := scriptedFlow(t, `printf '4/0SECRETCODE\n Signing in...\n\n Got an error: token exchange failed: oauth2: "invalid_grant" "Bad Request"\n\n Press any key to go back.'; exec sleep 60`)
 	start := time.Now()
-	err := driveOnboarding(f, 20*time.Second, func() bool { return false })
+	err := driveOnboarding(f, testCode, 20*time.Second, func() bool { return false })
 	if err == nil || !strings.Contains(err.Error(), "invalid_grant") {
 		t.Fatalf("err = %v, want agy's invalid_grant line", err)
 	}
@@ -35,48 +38,53 @@ func TestDriveOnboardingRejectedCode(t *testing.T) {
 
 // An unknown screen names itself in the error, without the echoed code.
 func TestDriveOnboardingTimeoutShowsLastScreen(t *testing.T) {
-	f := scriptedFlow(t, `printf 'SECRETCODE\n Signing in...\n A brand new screen'; exec sleep 60`)
-	err := driveOnboarding(f, 2*time.Second, func() bool { return false })
+	f := scriptedFlow(t, `printf '4/0SECRETCODE\n Signing in...\n A brand new screen'; exec sleep 60`)
+	err := driveOnboarding(f, testCode, 2*time.Second, func() bool { return false })
 	if err == nil || !strings.Contains(err.Error(), "A brand new screen") {
 		t.Fatalf("err = %v, want the last screen", err)
 	}
-	if strings.Contains(err.Error(), "SECRETCODE") {
+	if strings.Contains(err.Error(), testCode) {
 		t.Fatalf("the error leaks the code: %v", err)
 	}
 }
 
 func TestDriveOnboardingSuccess(t *testing.T) {
 	f := scriptedFlow(t, `printf ' Signing in...\n ? for shortcuts'; exec sleep 60`)
-	if err := driveOnboarding(f, 10*time.Second, func() bool { return true }); err != nil {
+	if err := driveOnboarding(f, testCode, 10*time.Second, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// The output is read mid-draw: half an error line must not be taken for the whole reason.
+// The output is read mid-draw: half an error line must not be taken for the whole reason, whether
+// the read stopped in the text or at a carriage return, which Flow.Clean turns into a newline.
 func TestDriveOnboardingWaitsForWholeErrorLine(t *testing.T) {
-	f := scriptedFlow(t, `printf ' Signing in...\n Got an error: token exch'; sleep 1; printf 'ange failed: oauth2: "invalid_grant"\n'; exec sleep 60`)
-	err := driveOnboarding(f, 20*time.Second, func() bool { return false })
-	if err == nil || !strings.Contains(err.Error(), "invalid_grant") {
-		t.Fatalf("err = %v, want the whole line", err)
+	for name, sep := range map[string]string{"text": "", "carriage return": `\r`} {
+		t.Run(name, func(t *testing.T) {
+			f := scriptedFlow(t, `printf ' Signing in...\n Got an error: token exch`+sep+`'; sleep 1; printf '`+sep+` Got an error: token exchange failed: oauth2: "invalid_grant"\n\n Press any key to go back.'; exec sleep 60`)
+			err := driveOnboarding(f, testCode, 20*time.Second, func() bool { return false })
+			if err == nil || !strings.Contains(err.Error(), "invalid_grant") {
+				t.Fatalf("err = %v, want the whole line", err)
+			}
+		})
 	}
 }
 
 // Text echoed while the code is typed is not agy's answer.
 func TestDriveOnboardingIgnoresEchoedError(t *testing.T) {
-	f := scriptedFlow(t, `printf 'Got an error: SECRETCODE\n'; exec sleep 60`)
-	err := driveOnboarding(f, time.Second, func() bool { return false })
-	if err == nil || !strings.Contains(err.Error(), "never started signing in") || strings.Contains(err.Error(), "SECRETCODE") {
+	f := scriptedFlow(t, `printf 'Got an error: 4/0SECRETCODE\n'; exec sleep 60`)
+	err := driveOnboarding(f, testCode, time.Second, func() bool { return false })
+	if err == nil || !strings.Contains(err.Error(), "never started signing in") || strings.Contains(err.Error(), testCode) {
 		t.Fatalf("err = %v, want a timeout without the echo", err)
 	}
 }
 
 func TestDriveOnboardingExit(t *testing.T) {
 	const ready = `printf ' Signing in...\n ? for shortcuts'`
-	if err := driveOnboarding(scriptedFlow(t, ready), 10*time.Second, func() bool { return true }); err != nil {
+	if err := driveOnboarding(scriptedFlow(t, ready), testCode, 10*time.Second, func() bool { return true }); err != nil {
 		t.Fatalf("signed in, then exited: %v", err)
 	}
 	start := time.Now()
-	err := driveOnboarding(scriptedFlow(t, ready), 20*time.Second, func() bool { return false })
+	err := driveOnboarding(scriptedFlow(t, ready), testCode, 20*time.Second, func() bool { return false })
 	if err == nil || !strings.Contains(err.Error(), "exited") {
 		t.Fatalf("err = %v, want the early exit", err)
 	}
@@ -91,19 +99,48 @@ func TestDriveOnboardingChecksOnceMoreAtTheDeadline(t *testing.T) {
 	if f.WaitFor(readyRe, 10*time.Second) == "" {
 		t.Fatal("no output")
 	}
-	if err := driveOnboarding(f, 0, func() bool { return true }); err != nil {
+	if err := driveOnboarding(f, testCode, 0, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestWithoutCode(t *testing.T) {
-	const code = "4/0AbCd"
-	for _, msg := range []string{"bad code 4/0AbCd here", "screen: 4 / 0 A b C d"} {
-		if got := withoutCode(msg, code); strings.Contains(strings.ReplaceAll(got, " ", ""), code) {
-			t.Errorf("withoutCode(%q) = %q", msg, got)
-		}
+// No piece of the code may reach an error, wherever agy's output repeats it.
+func TestDriveOnboardingHidesTheCode(t *testing.T) {
+	const pastedNote = "memo Signing in... Got an error: DUMMYTAIL"
+	for name, c := range map[string]struct{ code, out, leak string }{
+		"cut by the length limit": {testCode, ` Signing in...\n 4/0SECRETCODE ` + strings.Repeat("x", 290), "CODE"},
+		"spaced by a redraw":      {testCode, ` Signing in...\n 4 / 0 S E C R E T C O D E`, "C O D E"},
+		"URL-encoded":             {testCode, ` Signing in...\n Got an error: bad 4%%2F0SECRETCODE\n Press any key`, "SECRET"},
+		"pasted encoded":          {"4%2F0SECRETCODE", ` Signing in...\n 4/0SECRETCODE`, "SECRET"},
+		"paste with the mark":     {pastedNote, pastedNote + `\n Press any key`, "DUMMYTAIL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := scriptedFlow(t, `printf '`+c.out+`'; exec sleep 60`)
+			err := driveOnboarding(f, c.code, time.Second, func() bool { return false })
+			if err == nil || strings.Contains(err.Error(), c.leak) {
+				t.Fatalf("err = %v, leaks %q", err, c.leak)
+			}
+		})
 	}
-	if got := withoutCode("invalid_grant", code); got != "invalid_grant" {
-		t.Errorf("an unrelated message changed: %q", got)
+}
+
+// A short wrong paste is no code: hiding it would only damage the reason.
+func TestCodeHiderShortPaste(t *testing.T) {
+	if got := codeHider("grant")("invalid_grant"); got != "invalid_grant" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// The stored account describes the previous login: when the new one is not read in time, the
+// card must show none rather than the old one.
+func TestCaptureAccountDropsThePreviousAccount(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	saveAccount("old@example.com", "Pro")
+	if email, _ := loadAccount(); email != "old@example.com" {
+		t.Fatalf("setup: stored account = %q", email)
+	}
+	captureAccount(scriptedFlow(t, `exec sleep 60`), 0)
+	if email, _ := loadAccount(); email != "" {
+		t.Fatalf("account after a failed capture = %q, want none", email)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,9 +51,10 @@ var (
 	tosRe      = regexp.MustCompile(`Terms of Service & Data Use`)
 	// signInErrRe is the line agy prints when it rejects the code. Measured on 1.6.4:
 	// `Got an error: token exchange failed: oauth2: "invalid_grant" "Bad Request"`, followed by
-	// "Press any key to go back." The newline is required: the output is read mid-draw, and half
-	// a line would lose the reason.
-	signInErrRe = regexp.MustCompile(`Got an error: ([^\n]+)\n`)
+	// "Press any key to go back." That prompt is required: the output is read mid-draw, and half
+	// a line would lose the reason. A line end alone does not show the line is whole, because
+	// Flow.Clean turns a bare CR into one too.
+	signInErrRe = regexp.MustCompile(`Got an error: ([^\n]+)\n\s*Press any key`)
 )
 
 // signingInMark is what agy prints once it has taken the whole code.
@@ -241,8 +243,8 @@ func HandleComplete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	staged := tokenPathIn(f.Dir)
-	if err := driveOnboarding(f, time.Until(started.Add(onboardingBudget)), func() bool { return fileExists(staged) }); err != nil {
-		httpx.WriteErr(w, http.StatusBadGateway, "login_failed", "login did not complete ("+withoutCode(err.Error(), code)+")")
+	if err := driveOnboarding(f, code, time.Until(started.Add(onboardingBudget)), func() bool { return fileExists(staged) }); err != nil {
+		httpx.WriteErr(w, http.StatusBadGateway, "login_failed", "login did not complete ("+err.Error()+")")
 		return
 	}
 	loginOp, began := agents.BeginLoginChange(w, routes.RouteAgyLogin)
@@ -269,10 +271,12 @@ func HandleComplete(w http.ResponseWriter, r *http.Request) {
 // looks where this flow's agy writes it). A
 // re-login (already onboarded) shows none of them. Returns nil on success. A rejected code
 // fails at once with agy's own error line; a timeout means a screen this does not know, so its
-// error carries what agy last showed.
-func driveOnboarding(f *agents.Flow, timeout time.Duration, signedIn func() bool) error {
+// error carries what agy last showed. code is the submitted authorization code, which no error
+// may contain.
+func driveOnboarding(f *agents.Flow, code string, timeout time.Duration, signedIn func() bool) error {
 	deadline := time.Now().Add(timeout)
 	done := map[string]bool{}
+	hideCode := codeHider(code)
 	// step answers screen `name` (matched by re on the accumulated output) once,
 	// sending keys with small gaps so the TUI processes them as separate events.
 	step := func(out, name string, re *regexp.Regexp, keys ...string) {
@@ -293,14 +297,14 @@ func driveOnboarding(f *agents.Flow, timeout time.Duration, signedIn func() bool
 		if readyRe.MatchString(out) && signedIn() {
 			return nil
 		}
-		if m := signInErrRe.FindStringSubmatch(afterCode(out)); m != nil {
+		if m := signInErrRe.FindStringSubmatch(afterCode(hideCode(out))); m != nil {
 			return errString("agy could not sign in: " + strings.TrimSpace(m[1]) + ". Start again and paste a new code")
 		}
 		if ended {
-			return errString("agy exited before the sign-in completed" + lastScreen(out))
+			return errString("agy exited before the sign-in completed" + lastScreen(hideCode(out)))
 		}
 		if expired {
-			return errString("timed out waiting for agy" + lastScreen(out))
+			return errString("timed out waiting for agy" + lastScreen(hideCode(out)))
 		}
 		// Color scheme: Enter confirms the default "terminal".
 		step(out, "color", colorRe, keyEnter)
@@ -330,14 +334,34 @@ func afterCode(out string) string {
 	return ""
 }
 
-// withoutCode returns msg, or a fixed text when msg holds the authorization code. Whitespace is
-// ignored: agy's redraw puts gaps between the characters it echoes.
-func withoutCode(msg, code string) string {
-	squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
-	if strings.Contains(squeeze(msg), squeeze(code)) {
-		return "agy's message is withheld because it contains the authorization code"
+// codeHider returns a function that replaces the authorization code in agy's output, plain or
+// URL-encoded. It runs before anything is cut out of the output: a cut through the code would
+// leave a piece that no longer matches. Gaps are allowed between the characters, because agy's
+// redraw puts them there. A paste too short to be a code hides nothing, since replacing it would
+// only damage the reason.
+func codeHider(code string) func(string) string {
+	const minRunes = 8
+	if len([]rune(code)) < minRunes {
+		return func(out string) string { return out }
 	}
-	return msg
+	spaced := func(text string) string {
+		var parts []string
+		for _, c := range strings.Join(strings.Fields(text), "") {
+			parts = append(parts, regexp.QuoteMeta(string(c)))
+		}
+		return strings.Join(parts, `\s*`)
+	}
+	forms := []string{`(?i:` + spaced(url.QueryEscape(code)) + `)`, spaced(code)}
+	// A code pasted still encoded, which agy may print decoded.
+	if plain, err := url.QueryUnescape(code); err == nil && strings.TrimSpace(plain) != "" {
+		forms = append(forms, spaced(plain))
+	}
+	re, err := regexp.Compile(strings.Join(forms, "|"))
+	if err != nil {
+		// A paste too long for a pattern is no code; show nothing of the output.
+		return func(string) string { return "" }
+	}
+	return func(out string) string { return re.ReplaceAllLiteralString(out, "[code]") }
 }
 
 // lastScreen returns the end of what agy printed after it took the code, for an error message.
