@@ -441,17 +441,21 @@ func logout() error {
 // clearLogin is the logout itself, with no login change recorded: an error wrapping
 // errLogoutFailed when a token file could not be removed. The unified choice goes last: without it
 // a unified token that could not be removed would no longer show as connected. The account goes
-// first, because a failure can come after the token in use is already gone; a stored account that
-// cannot be removed does not stop a logout.
+// with the token in use: a failure before that leaves the login and its account, a failure after it
+// has still ended the login. A stored account that cannot be removed does not stop a logout.
 func clearLogin() error {
 	loginMu.Lock()
 	defer loginMu.Unlock()
-	currentLogin++
-	_ = removeAccount()
 	home := paths.HomeDir()
+	inUse := TokenPathIn(home)
 	for _, name := range []string{legacyTokenName, unifiedTokenName, unifiedSessionName} {
-		if err := removeIfThere(filepath.Join(cliDirIn(home), name)); err != nil {
+		p := filepath.Join(cliDirIn(home), name)
+		if err := removeIfThere(p); err != nil {
 			return fmt.Errorf("%w: %w", errLogoutFailed, err)
+		}
+		if p == inUse {
+			currentLogin++
+			_ = removeAccount()
 		}
 	}
 	return nil

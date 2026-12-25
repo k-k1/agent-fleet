@@ -124,6 +124,24 @@ func TestFailedLogoutDropsTheAccount(t *testing.T) {
 	wantAccount(t, "")
 }
 
+// A logout that fails before the token in use is gone leaves that login, so its account stays and a
+// sign-in still waiting for its line can store it.
+func TestFailedLogoutKeepsTheAccountOfAKeptLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	login := mustReplaceLogin(t, "a")
+	saveAccountOf(login, "early@example.com", "Plan A")
+	blockFile(t, filepath.Join(cliDirIn(paths.HomeDir()), legacyTokenName))
+	if err := clearLogin(); !errors.Is(err, errLogoutFailed) {
+		t.Fatalf("err = %v, want the failure this test is about", err)
+	}
+	if got := readTestFile(t, TokenPath()); got != "a" {
+		t.Fatalf("token = %q, want the login kept", got)
+	}
+	wantAccount(t, "early@example.com")
+	captureAccount(accountLineFlow(t), login, 10*time.Second)
+	wantAccount(t, "a@example.com")
+}
+
 // A sign-in's account line can arrive after another sign-in, or a logout, replaced its login.
 func TestCaptureAccountOfAReplacedLogin(t *testing.T) {
 	t.Run("still in use", func(t *testing.T) {
@@ -161,6 +179,8 @@ func TestCaptureAccountOfAReplacedLogin(t *testing.T) {
 // then A's line appears. The card names B, whose token is the one installed.
 func TestConcurrentSignInsShowTheInstalledAccount(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	// Status would otherwise start the host's real agy on a host without RDRAND (RDRANDMasked).
+	t.Setenv("AF_AGY_RDRAND_MASK", "0")
 	prevStatus, prevWait := agyStatus, accountWait
 	agyStatus = func() (bool, string) { return true, "" }
 	accountWait = 40 * time.Second
