@@ -26,8 +26,17 @@ export function confirmPaste(text: string): Promise<boolean> {
   });
 }
 
-/** The bytes a paste sends: line ends become CR, as the Enter key sends them, and ESC becomes a
- * visible symbol, so pasted text cannot end a bracketed paste early or press keys. */
+/** The bytes a paste sends: line ends become CR, as the Enter key sends them. Other control
+ * characters except Tab become visible symbols or go: pasted text must not end a bracketed paste
+ * early or press keys, and the dialog could not show them. */
 export function normalizePaste(text: string): string {
-  return text.replace(/\r?\n/g, "\r").replace(/\x1b/g, "\u241b");
+  return (
+    text
+      .replace(/\r?\n/g, "\r")
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, (c) => String.fromCharCode(0x2400 + c.charCodeAt(0)))
+      .replace(/\x7f/g, "\u2421")
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\x80-\x9f]/g, "")
+  );
 }

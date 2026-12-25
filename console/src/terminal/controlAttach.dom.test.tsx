@@ -115,30 +115,55 @@ describe("control-mode attach", () => {
     expect(ws.of("input")).toEqual([{ type: "input", data: "x" }]);
   });
 
-  it("shows the pane's real size and asks for its own when the pane changes", async () => {
+  it("changes its grid only when the Agent reports the size, at its place in the output", async () => {
     const { term, ws } = open();
-    expect([term.cols, term.rows]).toEqual([100, 30]);
+    const size = () => [term.cols, term.rows];
+    expect(size()).toEqual([100, 30]);
     const asked = ws.of("resize").length;
-    ws.frame({ type: "size", cols: 50, rows: 15, wantCols: 100, wantRows: 30 }); // another client holds it
-    await parsed(term);
-    expect([term.cols, term.rows]).toEqual([50, 15]);
-    fit("c1"); // a routine refit must not fight over the size
-    expect([term.cols, term.rows]).toEqual([50, 15]);
-    expect(ws.of("resize")).toHaveLength(asked);
-
     proposed = { cols: 90, rows: 25 };
     fit("c1");
     expect(ws.of("resize").at(-1)).toEqual({ type: "resize", cols: 90, rows: 25 });
-    ws.frame({ type: "size", cols: 50, rows: 15, wantCols: 100, wantRows: 30 }); // answers the older request
+    expect(size()).toEqual([100, 30]); // output for the old size may still be on its way
+    ws.output("x".repeat(95)); // one row at the old width
+    ws.frame({ type: "size", cols: 50, rows: 15 }); // another client decides
     await parsed(term);
-    expect([term.cols, term.rows]).toEqual([90, 25]);
+    expect(size()).toEqual([50, 15]);
+    fit("c1"); // a routine refit must not fight over the size
+    expect(ws.of("resize")).toHaveLength(asked + 1);
+    ws.frame({ type: "size", cols: 0, rows: 15 });
+    await parsed(term);
+    expect(size()).toEqual([50, 15]);
+  });
 
-    // The pane changes again while a report still waits behind queued output.
-    ws.frame({ type: "size", cols: 50, rows: 15, wantCols: 90, wantRows: 25 });
-    proposed = { cols: 95, rows: 28 };
-    fit("c1");
+  it("asks a new connection for its own size, not another client's", async () => {
+    const { term, ws } = open();
+    ws.frame({ type: "size", cols: 50, rows: 15 });
     await parsed(term);
-    expect([term.cols, term.rows]).toEqual([95, 28]);
+    vi.mocked(FitAddon.prototype.proposeDimensions).mockReturnValue(undefined); // hidden pane
+    ws.frame({ type: "size", cols: 40, rows: 10 }); // still queued when the socket is replaced
+    attach("c1", "sfake");
+    const next = FakeWS.all[1];
+    next.readyState = 1;
+    next.onopen?.();
+    await parsed(term);
+    expect(next.of("resize")).toEqual([{ type: "resize", cols: 100, rows: 30 }]);
+    expect([term.cols, term.rows]).toEqual([100, 30]);
+  });
+
+  it("sends mouse reports of both encodings", async () => {
+    const { term, ws } = open();
+    const core = (term as unknown as { _core: { coreService: { triggerBinaryEvent(d: string): void } } })._core;
+    core.coreService.triggerBinaryEvent("\x1b[M \xe9!");
+    expect(ws.of("input")).toEqual([{ type: "input", b64: btoa("\x1b[M \xe9!") }]);
+  });
+
+  it("wraps after a full row that the Agent wrote again to restore the cursor", async () => {
+    const { term, ws } = open();
+    ws.output(`\x18\x1bc\x1b[2;1H${"7".repeat(100)}\x1b[m\x0f`);
+    ws.output("X");
+    await parsed(term);
+    expect(term.buffer.active.getLine(1)!.translateToString(true)).toBe("7".repeat(100));
+    expect(term.buffer.active.getLine(2)!.translateToString(true)).toBe("X");
   });
 
   it("keeps scrollback, and a new first screen replaces all of it", async () => {

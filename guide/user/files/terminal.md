@@ -13,7 +13,7 @@ Managed Codex and OpenCode sessions do not have a terminal and provide only the 
 
 ## Scroll back
 
-The mouse wheel and the scroll bar at the right edge move through earlier output, up to 5,000 lines. The output stays available when you close the pane and open the session again.
+The mouse wheel and the scroll bar at the right edge move through earlier output, up to 5,000 lines. While a session is running, the output stays available when you close the pane and open the session again. A stopped session shows the most recent part of its recorded output, which can be shorter.
 
 Full-screen programs such as vim, less, and most agent CLIs handle the wheel themselves.
 

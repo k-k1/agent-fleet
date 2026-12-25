@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,9 +20,9 @@ import (
 type ControlSink interface {
 	// Output is pane output for the terminal emulator.
 	Output(b []byte) error
-	// Size is the pane's real size. want is the size this client last asked for: the two
-	// differ while another client decides the window's size.
-	Size(cols, rows, wantCols, wantRows uint16) error
+	// Size is the pane's real size, which another client may decide. It is called before the
+	// output that was laid out for it.
+	Size(cols, rows uint16) error
 }
 
 // controlWindow is how many output bytes may be on their way to the emulator without an Ack.
@@ -39,6 +41,10 @@ const controlStall = 3 * time.Second
 // and ends a client that is five minutes behind.
 const controlPauseAfter = 5
 
+// controlFrame bounds one Output call, so that a long scrollback is counted against the window
+// piece by piece.
+const controlFrame = 64 << 10
+
 // controlInputChunk bounds the bytes one send-keys line carries.
 const controlInputChunk = 1024
 
@@ -51,7 +57,6 @@ const controlInputChunk = 1024
 type ControlClient struct {
 	sink   ControlSink
 	target string // exact session target
-	pane   string
 	cmd    *exec.Cmd
 	in     io.WriteCloser
 	out    io.ReadCloser
@@ -59,15 +64,19 @@ type ControlClient struct {
 	// mu keeps a command line and its pending entry in the same order as tmux's replies,
 	// and guards the sizes.
 	mu       sync.Mutex
+	pane     string // the session's active pane; only Run's reader changes it
 	pending  []*controlGroup
 	want     controlSize
 	window   controlSize
 	seeding  bool // output is dropped until the screen capture that contains it arrives
 	pastes   int
-	bracket  bool // initial bracketed-paste state (see SetBracketedPaste)
 	titleBuf titleFilter
 
-	// credit guards what is on its way to the sink. It is never held while taking mu.
+	// Only Run's reader uses these.
+	modes       modeTracker
+	bracketHint func() bool
+
+	// credit guards what is on its way to the sink. mu may be held while taking it, never the reverse.
 	credit  sync.Mutex
 	changed *sync.Cond
 	unacked int
@@ -109,9 +118,17 @@ func StartControl(target, pane string, env []string, sink ControlSink) (*Control
 	return c, nil
 }
 
-// SetBracketedPaste gives the pane's bracketed-paste state for the first screen. tmux 3.5a has no
-// format for it. Call it before Begin.
-func (c *ControlClient) SetBracketedPaste(on bool) { c.bracket = on }
+// HintBracketedPaste gives the bracketed-paste state of the pane at the first screen, for when its
+// output has not said yet. tmux 3.5a has no format for it. Call it before Run.
+func (c *ControlClient) HintBracketedPaste(on func() bool) { c.bracketHint = on }
+
+// Dropped reports whether the output ended while the emulator was behind, so that its last screen
+// is not the program's. Call it after Run.
+func (c *ControlClient) Dropped() bool {
+	c.credit.Lock()
+	defer c.credit.Unlock()
+	return c.behind
+}
 
 // Begin sizes the window for this client and asks for the first screen. cols or rows 0 keeps the
 // window as it is.
@@ -155,54 +172,123 @@ const controlSizeFormat = "#{window_width} #{window_height} #{pane_width} #{pane
 // them without reading the pane in between: output reported before the reply is already in the
 // capture, output after it is not.
 func (c *ControlClient) seed() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seedLocked()
+}
+
+func (c *ControlClient) seedLocked() error {
 	p := c.pane
 	line := strings.Join([]string{
-		"copy-mode -q -t " + p, // keys would go to copy mode, which this client does not show
 		"display-message -p -t " + p + ` "` + controlSizeFormat + `"`,
 		"display-message -p -t " + p + ` "` + controlStateFormat + `"`,
 		"capture-pane -p -e -J -t " + p + " -S - -E -1",
 		"capture-pane -p -e -J -q -a -t " + p,
 		"capture-pane -p -e -J -t " + p,
+		"capture-pane -p -e -N -t " + p + ` -S "#{cursor_y}" -E "#{cursor_y}"`,
 	}, " ; ")
-	return c.send(6, line, func(r [][]byte, failed bool) error {
+	return c.sendLocked(6, line, func(r [][]byte, failed bool) error {
+		c.mu.Lock()
+		moved := c.pane != p
+		if !moved && !failed {
+			c.seeding = false
+			c.titleBuf = titleFilter{}
+		}
+		c.mu.Unlock()
+		if moved {
+			return nil // the seed of the pane that is active now follows
+		}
 		if failed {
 			return errors.New("tmux could not capture the pane")
 		}
-		if err := c.reportSize(r[1]); err != nil {
-			return err
+		c.reportSize(r[0])
+		if !c.modes.known {
+			c.modes.set(c.bracketHint != nil && c.bracketHint())
 		}
-		c.mu.Lock()
-		c.seeding = false
-		bracket := c.bracket
-		c.titleBuf = titleFilter{}
-		c.mu.Unlock()
-		return c.relay(renderScreen(parsePaneState(r[2]), r[3], r[4], r[5], bracket))
+		var w, h, pw int
+		_, _ = fmt.Sscan(string(r[0]), &w, &h, &pw)
+		return c.relay(renderScreen(parsePaneState(r[1]), pw, r[2], r[3], r[4], r[5], c.modes.bracket))
 	})
 }
 
-func (c *ControlClient) reportSize(reply []byte) error {
+func (c *ControlClient) reportSize(reply []byte) {
 	var w, h, pw, ph uint16
 	if _, err := fmt.Sscan(string(reply), &w, &h, &pw, &ph); err != nil {
-		return nil // the pane is going away; %exit follows
+		return // the pane is going away; %exit or a pane change follows
+	}
+	c.setSize(controlSize{w, h}, controlSize{pw, ph})
+}
+
+func (c *ControlClient) setSize(window, pane controlSize) {
+	c.mu.Lock()
+	c.window = window
+	c.mu.Unlock()
+	c.enqueue(0, func() error { return c.sink.Size(pane.cols, pane.rows) })
+}
+
+// controlLayoutCell matches a layout's first cell, the window, and each pane's cell, which ends
+// in the pane's number.
+var controlLayoutCell = regexp.MustCompile(`(\d+)x(\d+),\d+,\d+(?:,(\d+)\b)?`)
+
+// layoutChanged reads "<window> <layout> <visible layout> <flags>". The sizes come from the notice
+// itself: asking tmux would answer after the output that was already laid out for them.
+func (c *ControlClient) layoutChanged(rest []byte) {
+	f := strings.Fields(string(rest))
+	if len(f) < 3 {
+		return
 	}
 	c.mu.Lock()
-	c.window = controlSize{w, h}
-	want := c.want
+	id := strings.TrimPrefix(c.pane, "%")
 	c.mu.Unlock()
-	if want.cols == 0 {
-		want = controlSize{pw, ph}
+	size := func(m []string) controlSize {
+		w, _ := strconv.ParseUint(m[1], 10, 16)
+		h, _ := strconv.ParseUint(m[2], 10, 16)
+		return controlSize{uint16(w), uint16(h)}
 	}
-	c.enqueue(0, func() error { return c.sink.Size(pw, ph, want.cols, want.rows) })
-	return nil
+	cells := controlLayoutCell.FindAllStringSubmatch(f[2], -1)
+	for _, m := range cells {
+		if m[3] == id {
+			c.setSize(size(cells[0]), size(m))
+			return
+		}
+	}
+}
+
+// followPane moves to the session's active pane after another client split, closed or changed it.
+func (c *ControlClient) followPane() error {
+	return c.send(1, `display-message -p "#{pane_id}"`, func(r [][]byte, failed bool) error {
+		id := string(bytes.TrimSpace(r[0]))
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if failed || id == "" || id == c.pane {
+			return nil
+		}
+		c.pane = id
+		c.seeding = true
+		c.modes = modeTracker{known: true} // off: a paste is confirmed rather than trusted
+		if err := c.continueLocked(); err != nil {
+			return err
+		}
+		return c.seedLocked()
+	})
+}
+
+// continueLocked lifts tmux's pause of the pane, if there is one.
+func (c *ControlClient) continueLocked() error {
+	return c.sendLocked(1, "refresh-client -A "+quoteControl([]byte(c.pane+":continue")), nil)
 }
 
 func (c *ControlClient) askSizeLocked() error {
-	return c.sendLocked(1, "display-message -p -t "+c.pane+` "`+controlSizeFormat+`"`,
+	pane := c.pane
+	return c.sendLocked(1, "display-message -p -t "+pane+` "`+controlSizeFormat+`"`,
 		func(r [][]byte, failed bool) error {
-			if failed {
-				return nil
+			c.mu.Lock()
+			moved := c.pane != pane
+			c.mu.Unlock()
+			if !failed && !moved {
+				c.reportSize(r[0])
 			}
-			return c.reportSize(r[0])
+			return nil
 		})
 }
 
@@ -248,11 +334,12 @@ func (c *ControlClient) Input(b []byte) error {
 	for len(b) > 0 {
 		n := min(len(b), controlInputChunk)
 		var sb strings.Builder
-		sb.WriteString("send-keys -t " + c.pane + " -H")
+		// Another client may have left the pane in copy mode, which would take the keys.
+		sb.WriteString("copy-mode -q -t " + c.pane + " ; send-keys -t " + c.pane + " -H")
 		for _, x := range b[:n] {
 			fmt.Fprintf(&sb, " %02x", x)
 		}
-		if err := c.sendLocked(1, sb.String(), nil); err != nil {
+		if err := c.sendLocked(2, sb.String(), nil); err != nil {
 			return err
 		}
 		b = b[n:]
@@ -274,7 +361,7 @@ func (c *ControlClient) Paste(text []byte) error {
 	c.pastes++
 	name := fmt.Sprintf("af-paste-%d-%d", c.cmd.Process.Pid, c.pastes)
 	// -r: the text arrives with its line ends already chosen.
-	return c.sendLocked(2, "set-buffer -b "+name+" -- "+quoteControl(text)+
+	return c.sendLocked(3, "copy-mode -q -t "+c.pane+" ; set-buffer -b "+name+" -- "+quoteControl(text)+
 		" ; paste-buffer -p -r -d -b "+name+" -t "+c.pane, nil)
 }
 
@@ -285,8 +372,11 @@ func (c *ControlClient) Colors(fg, bg string) error {
 		if !validControlColor(v) {
 			continue
 		}
-		if err := c.send(1, "refresh-client -r "+
-			quoteControl([]byte(c.pane+":\x1b]"+code+";"+v+"\x1b\\")), nil); err != nil {
+		c.mu.Lock()
+		err := c.sendLocked(1, "refresh-client -r "+
+			quoteControl([]byte(c.pane+":\x1b]"+code+";"+v+"\x1b\\")), nil)
+		c.mu.Unlock()
+		if err != nil {
 			return err
 		}
 	}
@@ -333,19 +423,26 @@ func (c *ControlClient) Ack(n int) {
 	}
 	// seeding first: output that arrives from here on is in the capture.
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.seeding = true
-	c.mu.Unlock()
 	c.credit.Lock()
 	c.behind = false
 	c.credit.Unlock()
-	_ = c.seed() // fails only when the client has ended, which Run reports
+	_ = c.seedLocked() // fails only when the client has ended, which Run reports
 }
 
-// relay queues b for the emulator. A full window waits for controlStall at most.
+// relay queues b for the emulator in frames.
 func (c *ControlClient) relay(b []byte) error {
-	if len(b) == 0 {
-		return nil
+	for frame := range slices.Chunk(b, controlFrame) {
+		if err := c.relayFrame(frame); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// relayFrame waits for room in a full window, for controlStall at most.
+func (c *ControlClient) relayFrame(b []byte) error {
 	c.credit.Lock()
 	defer c.credit.Unlock()
 	if c.unacked >= controlWindow && !c.behind && !c.closed {
@@ -456,12 +553,13 @@ func (c *ControlClient) read(r *bufio.Reader) error {
 		}
 		line = line[:len(line)-1]
 		if pane, data, ok := parseControlOutput(line); ok {
-			if pane != c.pane {
-				continue
-			}
 			c.mu.Lock()
-			if !c.seeding {
-				batch = c.titleBuf.filter(batch, unescapeControl(data))
+			if pane == c.pane {
+				data = unescapeControl(data)
+				c.modes.feed(data) // also what is dropped: the next screen needs it
+				if !c.seeding {
+					batch = c.titleBuf.filter(batch, data)
+				}
 			}
 			c.mu.Unlock()
 			// Join what tmux has already written into one frame.
@@ -482,23 +580,24 @@ func (c *ControlClient) read(r *bufio.Reader) error {
 				return err
 			}
 		case "%layout-change":
-			c.mu.Lock()
-			err := c.askSizeLocked()
-			c.mu.Unlock()
-			if err != nil {
+			c.layoutChanged(rest)
+		case "%window-pane-changed", "%session-window-changed", "%session-changed":
+			if err := c.followPane(); err != nil {
 				return err
 			}
 		case "%pause":
+			c.mu.Lock()
 			if string(rest) != c.pane {
+				c.mu.Unlock()
 				continue
 			}
-			c.mu.Lock()
 			c.seeding = true
-			err := c.sendLocked(1, "refresh-client -A "+quoteControl([]byte(c.pane+":continue")), nil)
-			c.mu.Unlock()
+			c.modes = modeTracker{known: true} // what tmux dropped may have turned it off
+			err := c.continueLocked()
 			if err == nil {
-				err = c.seed()
+				err = c.seedLocked()
 			}
+			c.mu.Unlock()
 			if err != nil {
 				return err
 			}
@@ -612,6 +711,42 @@ func (f *titleFilter) filter(dst, b []byte) []byte {
 	return dst
 }
 
+// modeTracker follows the program's bracketed-paste mode in its output.
+type modeTracker struct {
+	known, bracket bool
+	seq            []byte // an escape sequence still open
+}
+
+func (m *modeTracker) set(on bool) { m.known, m.bracket = true, on }
+
+func (m *modeTracker) feed(b []byte) {
+	for _, x := range b {
+		switch {
+		case x == 0x1b:
+			m.seq = append(m.seq[:0], x)
+		case len(m.seq) == 0:
+		case len(m.seq) == 1:
+			m.seq = append(m.seq, x)
+			if x == 'c' { // RIS
+				m.set(false)
+			}
+			if x != '[' {
+				m.seq = m.seq[:0]
+			}
+		case x >= 0x40 && x <= 0x7e:
+			if params, ok := bytes.CutPrefix(m.seq, []byte("\x1b[?")); ok && (x == 'h' || x == 'l') &&
+				slices.Contains(strings.Split(string(params), ";"), "2004") {
+				m.set(x == 'h')
+			}
+			m.seq = m.seq[:0]
+		case x < 0x20 || len(m.seq) >= 64:
+			m.seq = m.seq[:0]
+		default:
+			m.seq = append(m.seq, x)
+		}
+	}
+}
+
 type paneState struct {
 	alt                  bool
 	x, y, savedX, savedY int
@@ -643,13 +778,13 @@ func parsePaneState(b []byte) paneState {
 
 // renderScreen builds the bytes that bring a terminal emulator of the pane's size to the pane's
 // state: scrollback, both screens, cursor and modes. normal is the saved normal screen and only
-// meaningful while the alternate one is shown.
-func renderScreen(s paneState, history, normal, visible []byte, bracket bool) []byte {
+// meaningful while the alternate one is shown. cursorRow is the row the cursor is in.
+func renderScreen(s paneState, width int, history, normal, visible, cursorRow []byte, bracket bool) []byte {
 	var b bytes.Buffer
 	// CAN ends a sequence the previous stream left open; RIS resets screen, modes and scrollback.
 	// G1 is the line-drawing set that a capture switches to with SO.
 	b.WriteString("\x18\x1bc\x1b)0")
-	pen := ""
+	var pen sgrPen
 	rows := func(c []byte) { pen = writeCapturedRows(&b, c, pen) }
 	move := func(x, y int) {
 		if x >= 0 && y >= 0 && x < 1<<16 && y < 1<<16 {
@@ -660,12 +795,12 @@ func renderScreen(s paneState, history, normal, visible []byte, bracket bool) []
 	if s.history > 0 {
 		rows(history)
 		b.WriteString("\x1b[m\r\n")
-		pen = ""
+		pen = nil
 	}
 	if s.alt {
 		rows(normal)
 		b.WriteString("\x1b[m\x0f")
-		pen = ""
+		pen = nil
 		move(s.savedX, s.savedY)
 		b.WriteString("\x1b[?1049h\x1b[H")
 	}
@@ -675,11 +810,19 @@ func renderScreen(s paneState, history, normal, visible []byte, bracket bool) []
 	if s.bottom > s.top {
 		fmt.Fprintf(&b, "\x1b[%d;%dr", s.top+1, s.bottom+1)
 	}
+	y := s.y
 	if s.origin {
 		b.WriteString("\x1b[?6h")
-		move(s.x, s.y-s.top)
+		y -= s.top
+	}
+	if width > 0 && s.x >= width {
+		// The row is full and the next character wraps. No cursor position says that; writing the
+		// row again does.
+		move(0, y)
+		b.Write(bytes.TrimSuffix(cursorRow, []byte("\n")))
+		b.WriteString("\x1b[m\x0f")
 	} else {
-		move(s.x, s.y)
+		move(s.x, y)
 	}
 	for _, m := range []struct {
 		on  bool
@@ -700,27 +843,34 @@ func renderScreen(s paneState, history, normal, visible []byte, bracket bool) []
 // writeCapturedRows writes capture-pane -e rows separated by CR LF, with no line end after the
 // last one. The emulator fills a row that scrolls in with the current background, so the colours
 // are reset around every line end and set again after it. It returns the colours in force.
-func writeCapturedRows(b *bytes.Buffer, capture []byte, pen string) string {
+func writeCapturedRows(b *bytes.Buffer, capture []byte, pen sgrPen) sgrPen {
 	for i, row := range bytes.Split(bytes.TrimSuffix(capture, []byte("\n")), []byte("\n")) {
 		if i > 0 {
-			if pen != "" {
-				b.WriteString("\x1b[m\r\n" + pen)
+			if len(pen) > 0 {
+				b.WriteString("\x1b[m\r\n")
+				for _, a := range pen {
+					b.WriteString("\x1b[" + a.code + "m")
+				}
 			} else {
 				b.WriteString("\r\n")
 			}
 		}
 		b.Write(row)
-		pen = penAfter(row, pen)
+		pen = pen.after(row)
 	}
 	return pen
 }
 
-// penAfter returns the SGR sequences in force after row, given those in force before it.
-func penAfter(row []byte, pen string) string {
+// sgrPen is the graphic attributes in force, one entry per attribute: tmux changes a colour
+// without a reset, so a list of every sequence seen would grow with the scrollback.
+type sgrPen []struct{ kind, code string }
+
+// after returns the attributes in force after row.
+func (p sgrPen) after(row []byte) sgrPen {
 	for {
 		i := bytes.Index(row, []byte("\x1b["))
 		if i < 0 {
-			return pen
+			return p
 		}
 		row = row[i+2:]
 		n := 0
@@ -730,16 +880,42 @@ func penAfter(row []byte, pen string) string {
 		if n == len(row) || row[n] != 'm' {
 			continue
 		}
-		p := string(row[:n])
-		seq := "\x1b[" + p + "m"
-		switch {
-		case p == "" || p == "0":
-			pen = ""
-		case strings.HasPrefix(p, "0;"):
-			pen = seq
-		default:
-			pen += seq
+		f := strings.Split(string(row[:n]), ";")
+		for len(f) > 0 {
+			kind, used := sgrKind(f)
+			code := strings.Join(f[:used], ";")
+			f = f[used:]
+			if kind == "0" {
+				p = nil
+				continue
+			}
+			if at := slices.IndexFunc(p, func(a struct{ kind, code string }) bool { return a.kind == kind }); at >= 0 {
+				p[at].code = code
+			} else {
+				p = append(p, struct{ kind, code string }{kind, code})
+			}
 		}
 		row = row[n+1:]
 	}
+}
+
+// sgrKind names the attribute that the first parameter sets and how many parameters it takes.
+func sgrKind(f []string) (kind string, used int) {
+	head, _, colons := strings.Cut(f[0], ":")
+	n, _ := strconv.Atoi(head) // an empty parameter is 0
+	switch {
+	case n == 38 || n == 48 || n == 58:
+		used = 1
+		if !colons && len(f) > 1 {
+			used = min(len(f), map[string]int{"5": 3, "2": 5}[f[1]])
+		}
+		return strconv.Itoa(n), max(1, used)
+	case n >= 30 && n <= 39 || n >= 90 && n <= 97:
+		return "38", 1
+	case n >= 40 && n <= 49 || n >= 100 && n <= 107:
+		return "48", 1
+	case n == 59:
+		return "58", 1
+	}
+	return strconv.Itoa(n), 1
 }

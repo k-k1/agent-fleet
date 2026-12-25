@@ -329,6 +329,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "term.link.open_pane": "Open in Browser Pane",
   "term.copy_failed": "Copy failed: the browser blocked clipboard access",
   "term.paste_failed": "Paste failed: the browser blocked clipboard access",
+  "term.paste_moved": "The terminal reconnected or shows another session, so nothing was pasted. Paste again.",
   "onb.paste_confirm_title": "Paste into the terminal?",
   "onb.paste_chars": "{count} characters from the clipboard",
   "onb.paste_lines": " ({lines} lines)",

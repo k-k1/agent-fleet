@@ -84,6 +84,19 @@ describe("copying from the terminal", () => {
     expect(toasts).toHaveLength(1);
   });
 
+  it("the repeats of a held copy key do not reach the program", async () => {
+    const { term } = mount();
+    await write(term, "hello");
+    for (const [code, o] of [["Enter", { key: "Enter" }], ["KeyC", { key: "c", ctrlKey: true }]] as const) {
+      term.select(0, 0, 5);
+      expect(press(term, code, o)).toBe(false);
+      expect(press(term, code, { ...o, repeat: true })).toBe(false);
+      expect(press(term, code, o)).toBe(true); // pressed again
+      expect(press(term, code, { ...o, repeat: true })).toBe(true);
+    }
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
   it("Ctrl+C copies a selection, and interrupts after that", async () => {
     const { term } = mount();
     await write(term, "hello");
@@ -199,21 +212,36 @@ describe("pasting into the terminal", () => {
     expect(sent).toEqual(["\x1b[200~a\u241b[201~b\x1b[201~"]);
   });
 
-  it("a paste confirmed after the pane moved to another session goes nowhere", async () => {
-    vi.stubGlobal("WebSocket", class {
-      static CONNECTING = 0;
-      static OPEN = 1;
-      readyState = 0;
-      close() {}
-    });
+  it("other control characters become visible or go", () => {
     const { term, sent } = mount();
-    attach("clip", "one");
-    browserPaste(term, "a\nb");
-    attach("clip", "two");
-    answer(true);
-    await settle();
-    expect(sent).toEqual([]);
-    detach("clip");
-    vi.unstubAllGlobals();
+    browserPaste(term, "a\x03\x7f\u009bb\tc");
+    expect(sent).toEqual(["a\u2403\u2421b\tc"]);
   });
+
+  // The same session started again is another program behind the same name.
+  for (const [name, next] of [["another session", "two"], ["the same session, connected again", "one"]]) {
+    it(`goes nowhere once the pane shows ${name}`, async () => {
+      vi.stubGlobal("WebSocket", class {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        readyState = 0;
+        close() {}
+      });
+      const { term, sent } = mount();
+      attach("clip", "one");
+      browserPaste(term, "a\nb");
+      let read: (t: string) => void = () => {};
+      readText.mockReturnValue(new Promise<string>((r) => (read = r)));
+      press(term, "KeyV", { ctrlKey: true });
+      attach("clip", next);
+      answer(true);
+      await settle();
+      read("late");
+      await settle();
+      expect(sent).toEqual([]);
+      expect(toasts).toHaveLength(2);
+      detach("clip");
+      vi.unstubAllGlobals();
+    });
+  }
 });

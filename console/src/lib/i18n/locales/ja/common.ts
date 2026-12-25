@@ -331,6 +331,7 @@ export const common = {
   "term.link.open_pane": "ブラウザペインで開く",
   "term.copy_failed": "コピーに失敗しました（ブラウザがクリップボードを許可していません）",
   "term.paste_failed": "貼り付けに失敗しました（ブラウザがクリップボードを許可していません）",
+  "term.paste_moved": "ターミナルが再接続したか、別のセッションに切り替わったため、貼り付けませんでした。もう一度貼り付けてください。",
   "onb.paste_confirm_title": "ターミナルに貼り付けますか？",
   "onb.paste_chars": "クリップボードの {count} 文字",
   "onb.paste_lines": "（{lines} 行）",

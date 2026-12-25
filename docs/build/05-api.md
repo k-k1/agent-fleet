@@ -210,14 +210,17 @@ ordinary attach.
 | Direction | Text frame | Meaning |
 |---|---|---|
 | agent → Console | `{"type":"control"}` | First frame. tmux answers the program's terminal queries, so xterm.js must not |
-| agent → Console | `{"type":"size","cols","rows","wantCols","wantRows"}` | The pane's real size, and the size this client last asked for. They differ while another client decides the size |
+| agent → Console | `{"type":"size","cols","rows"}` | The pane's real size, sent before the output laid out for it. The Console changes its grid only with this frame; another client may decide the size |
 | Console → agent | `{"type":"resize","cols","rows"}` | The size that fits. The first one starts the output; without one the agent starts after 2 seconds |
+| Console → agent | `{"type":"input","b64"}` | Input that is not text: mouse reports in the old encoding |
 | Console → agent | `{"type":"paste","data"}` | Pasted text. tmux adds the bracketed-paste markers when the program asked for them |
 | Console → agent | `{"type":"ack","n"}` | Bytes the Console has parsed. At 1 MiB unacknowledged the agent holds the output back for up to 3 seconds, then drops it until the Console catches up, so a sleeping browser never stalls the program |
 | Console → agent | `{"type":"colors","fg","bg"}` | The theme colours, for the program's OSC 10 / 11 queries |
 
 Every first screen starts with CAN and RIS (`\x18\x1bc`), then the history, the screen, the cursor and
-the modes. The agent sends a new one whenever output was dropped for a client that fell behind.
+the modes. The agent sends a new one whenever output was dropped for a client that
+fell behind, and when another client changes the session's active pane. If the session ends while its
+client is behind, the agent sends the recorded terminal history instead, when there is one.
 
 ## 5.4 Cross-cutting rules
 

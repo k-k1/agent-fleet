@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,6 +41,7 @@ var upgrader = websocket.Upgrader{
 type ctrlMsg struct {
 	Type string `json:"type"`           // "input" | "resize" | "ping"; control mode adds "paste" | "ack" | "colors"
 	Data string `json:"data,omitempty"` // for input and paste
+	B64  string `json:"b64,omitempty"`  // input bytes that are not text (old-style mouse reports)
 	Cols uint16 `json:"cols,omitempty"` // for resize
 	Rows uint16 `json:"rows,omitempty"`
 	N    int    `json:"n,omitempty"`  // for ack: output bytes parsed since the last one
@@ -319,22 +322,25 @@ type controlConn struct {
 	conn *websocket.Conn
 }
 
+// controlWriteWait bounds one write to the browser. Without it a peer that reads nothing holds the
+// relay, and the heartbeat's answer behind it, until the kernel gives the connection up.
+var controlWriteWait = 15 * time.Second
+
 func (c *controlConn) write(mt int, b []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(controlWriteWait))
 	return c.conn.WriteMessage(mt, b)
 }
 
 func (c *controlConn) Output(b []byte) error { return c.write(websocket.BinaryMessage, b) }
 
-func (c *controlConn) Size(cols, rows, wantCols, wantRows uint16) error {
+func (c *controlConn) Size(cols, rows uint16) error {
 	b, _ := json.Marshal(struct {
-		Type     string `json:"type"`
-		Cols     uint16 `json:"cols"`
-		Rows     uint16 `json:"rows"`
-		WantCols uint16 `json:"wantCols"`
-		WantRows uint16 `json:"wantRows"`
-	}{"size", cols, rows, wantCols, wantRows})
+		Type string `json:"type"`
+		Cols uint16 `json:"cols"`
+		Rows uint16 `json:"rows"`
+	}{"size", cols, rows})
 	return c.write(websocket.TextMessage, b)
 }
 
@@ -364,7 +370,7 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string) {
 		_ = conn.write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "tmux control client failed"))
 		return
 	}
-	client.SetBracketedPaste(historyBracketedPaste(name))
+	client.HintBracketedPaste(func() bool { return historyBracketedPaste(name) })
 	if conn.write(websocket.TextMessage, controlMsg) != nil {
 		client.Close()
 		_ = client.Run()
@@ -384,6 +390,17 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string) {
 			log.Printf("terminal %s: control relay: %v", name, err)
 			_ = ws.Close()
 			return
+		}
+		if client.Dropped() {
+			// The browser fell behind and the end of the output was dropped. No tmux screen is left
+			// to send, so the recorded output shows how the program ended.
+			if history, ok := readTerminalHistory(name); ok {
+				for frame := range slices.Chunk(append([]byte("\x18\x1bc"), history...), 64<<10) {
+					if conn.write(websocket.BinaryMessage, frame) != nil {
+						break
+					}
+				}
+			}
 		}
 		closeWith(ptyEndReason(name))
 	}()
@@ -411,7 +428,13 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string) {
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
-		switch b := []byte(m.Data); m.Type {
+		b := []byte(m.Data)
+		if m.B64 != "" {
+			if b, err = base64.StdEncoding.DecodeString(m.B64); err != nil {
+				continue
+			}
+		}
+		switch m.Type {
 		case "input":
 			open = gatedInput(name, &done, func() { _ = client.Input(b) }, b)
 		case "paste":
@@ -428,6 +451,7 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string) {
 			_ = conn.write(websocket.TextMessage, pongMsg)
 		}
 	}
+	_ = ws.Close() // first: it frees a write that Run waits for
 	client.Close()
 	<-ended
 }

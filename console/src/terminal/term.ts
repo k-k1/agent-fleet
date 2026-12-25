@@ -54,6 +54,7 @@ interface Inst {
   control?: boolean; // the CURRENT socket is a control-mode attach (see onControl)
   want?: { cols: number; rows: number }; // control mode: the size this pane last asked for
   unacked?: number; // control mode: bytes parsed but not yet reported to the Agent
+  copyKey?: string; // the key that copied and is still held (its repeats are not input)
   guardPaste?: boolean; // shell / SSM pane: confirm every risky paste (see setPasteGuard)
   replies?: ReplyGate; // mutes query answers in replayed / replaced-socket output (staleReplies.ts)
 }
@@ -110,25 +111,29 @@ function copySelection(term: Terminal): boolean {
   return true;
 }
 
-// pasteText is the only way text is pasted into a pane, whatever the gesture. The pane may show
-// another session by the time the clipboard or the member has answered; `session` is the one the
-// gesture was made in, and the text goes nowhere else.
-async function pasteText(it: Inst, text: string, session = it.session) {
-  if (!text || !it.term || it.session !== session) return;
-  if (pasteNeedsConfirmation(text, it.guardPaste !== false, it.term.modes.bracketedPasteMode)) {
-    if (!(await confirmPaste(text)) || !it.term || it.session !== session) return;
+// pasteText is the only way text is pasted into a pane, whatever the gesture. By the time the
+// clipboard or the member has answered, the pane may show another session, or the same one started
+// again; `ws` is the connection the gesture was made on, and the text goes nowhere else.
+async function pasteText(it: Inst, text: string, ws = it.ws) {
+  if (!text || !it.term) return;
+  if (it.ws === ws && pasteNeedsConfirmation(text, it.guardPaste !== false, it.term.modes.bracketedPasteMode)) {
+    if (!(await confirmPaste(text)) || !it.term) return;
+  }
+  if (it.ws !== ws) {
+    toast(tr("term.paste_moved"), { kind: "error", key: "term-clipboard" });
+    return;
   }
   const data = normalizePaste(text);
-  // tmux knows whether the program asked for bracketed paste; xterm.js may not after a reattach.
+  // tmux knows whether the program asked for bracketed paste.
   if (it.control) sendFrame(it, { type: "paste", data });
   else it.term.paste(data);
 }
 function pasteClipboard(it: Inst) {
   if (!navigator.clipboard?.readText) return clipFail("term.paste_failed");
-  const session = it.session;
+  const ws = it.ws;
   navigator.clipboard
     .readText()
-    .then((t) => pasteText(it, t, session))
+    .then((t) => pasteText(it, t, ws))
     .catch(() => clipFail("term.paste_failed"));
 }
 
@@ -252,28 +257,26 @@ function fitInst(it: Inst | null | undefined) {
   } catch {}
 }
 
-// fitControl asks for the grid that fits the pane. Another client may decide the window's size, so
-// the grid is what the Agent's size report says (onControlSize), not always what fits here.
+// fitControl asks for the grid that fits the pane. The grid itself changes only with the Agent's size
+// report (onControlSize): another client may decide the size, and output laid out for the old one
+// may still be on its way.
 function fitControl(it: Inst) {
   const d = it.fitAddon!.proposeDimensions();
   if (!d || !Number.isFinite(d.cols) || !Number.isFinite(d.rows)) return;
   if (it.want?.cols === d.cols && it.want.rows === d.rows) return;
   it.want = { cols: d.cols, rows: d.rows };
-  it.term!.resize(d.cols, d.rows);
   sendFrame(it, { type: "resize", cols: d.cols, rows: d.rows });
 }
 
-// onControlSize applies the pane's real size. A report that answers an older request is skipped,
-// or a divider being dragged would bounce between sizes. The resize waits for the output already
-// queued, which was laid out for the old size.
-function onControlSize(it: Inst, m: { cols?: unknown; rows?: unknown; wantCols?: unknown; wantRows?: unknown }) {
+// onControlSize applies the pane's real size at its place in the output: the Agent sends it before
+// the output laid out for it, and what is queued here still belongs to the old size.
+function onControlSize(it: Inst, m: { cols?: unknown; rows?: unknown }) {
   const { cols, rows } = m;
   if (!Number.isInteger(cols) || !Number.isInteger(rows) || (cols as number) < 1 || (rows as number) < 1) return;
   const ws = it.ws;
-  const current = () => it.ws === ws && it.want?.cols === m.wantCols && it.want?.rows === m.wantRows;
-  if (!current()) return;
   it.term!.write("", () => {
-    if (current() && it.term && (it.term.cols !== cols || it.term.rows !== rows)) it.term.resize(cols as number, rows as number);
+    if (it.ws !== ws || !it.term) return;
+    if (it.term.cols !== cols || it.term.rows !== rows) it.term.resize(cols as number, rows as number);
   });
 }
 
@@ -637,11 +640,19 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
     if (e.type !== "keydown") return true;
     // Clipboard shortcuts — return false so xterm does NOT also forward them to the PTY, and
     // preventDefault so the browser's own paste event cannot paste a second time.
+    // The key that copied cleared the selection too: held a little long, its repeats would press
+    // Enter or Ctrl+C in the program.
+    if (e.repeat && it.copyKey === e.code) {
+      e.preventDefault();
+      return false;
+    }
+    it.copyKey = undefined;
     const act = clipAction(e, term.hasSelection(), getSettings().termCtrlCV);
     // A selection without text (blank cells) must not swallow Enter or Ctrl+C.
     const plain = !e.shiftKey && !e.metaKey && e.code !== "Insert";
     if (act && !(act === "copy" && !copySelection(term) && plain)) {
       if (act === "paste") pasteClipboard(it);
+      else it.copyKey = e.code;
       e.preventDefault();
       return false;
     }
@@ -701,6 +712,10 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
     // out here too keeps an app that exited without turning them off from printing "[I" at the prompt.
     if (it.control && (d === "\x1b[I" || d === "\x1b[O")) return;
     sendFrame(it, { type: "input", data: d });
+  });
+  // Mouse reports in the old, non-SGR encoding: bytes, which JSON text would re-encode.
+  term.onBinary((d) => {
+    if (it.control) sendFrame(it, { type: "input", b64: btoa(d) });
   });
   term.onResize(({ cols, rows }) => {
     if (!it.control) sendFrame(it, { type: "resize", cols, rows }); // control mode: fitControl asks
@@ -1299,6 +1314,8 @@ export function attach(paneId: string, session: string, auto = false) {
   // reset() leaves the old socket's queued bytes in xterm's write buffer; their query
   // answers must not reach the new socket's PTY as typed input.
   if (it.replies) startSocket(it.term, it.replies);
+  // The grid may be the one another client asked for; the new socket asks for this pane's own.
+  if (it.control && it.want) it.term.resize(it.want.cols, it.want.rows);
   it.control = false; // until the new socket says otherwise (onControl)
   setSession(it, session);
   it.dropped = false; // fresh socket: clear any prior unexpected-drop flag

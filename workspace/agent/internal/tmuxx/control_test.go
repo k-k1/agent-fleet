@@ -1,8 +1,10 @@
 package tmuxx
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,19 +18,24 @@ type fakeSink struct {
 	mu    sync.Mutex
 	out   []byte
 	sizes []string
+	log   strings.Builder // output and sizes in the order they came
+	frame int             // the longest Output call
 }
 
 func (s *fakeSink) Output(b []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.out = append(s.out, b...)
+	s.log.Write(b)
+	s.frame = max(s.frame, len(b))
 	return nil
 }
 
-func (s *fakeSink) Size(c, r, wc, wr uint16) error {
+func (s *fakeSink) Size(c, r uint16) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sizes = append(s.sizes, fmt.Sprintf("%dx%d want %dx%d", c, r, wc, wr))
+	s.sizes = append(s.sizes, fmt.Sprintf("%dx%d", c, r))
+	fmt.Fprintf(&s.log, "<size %dx%d>", c, r)
 	return nil
 }
 
@@ -169,15 +176,15 @@ func TestControlSizeFollowsTheClientInUse(t *testing.T) {
 	pane, _ := controlSession(t, "sleep 60")
 	big, small := &fakeSink{}, &fakeSink{}
 	a := startControl(t, pane, big, 100, 30)
-	waitFor(t, "the first size", func() bool { return big.lastSize() == "100x30 want 100x30" })
+	waitFor(t, "the first size", func() bool { return big.lastSize() == "100x30" })
 	b := startControl(t, pane, small, 50, 15)
-	waitFor(t, "the second size", func() bool { return small.lastSize() == "50x15 want 50x15" })
-	waitFor(t, "the first client to learn it", func() bool { return big.lastSize() == "50x15 want 100x30" })
+	waitFor(t, "the second size", func() bool { return small.lastSize() == "50x15" })
+	waitFor(t, "the first client to learn it", func() bool { return big.lastSize() == "50x15" })
 	if err := a.Input([]byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the first client to take the size back", func() bool { return big.lastSize() == "100x30 want 100x30" })
-	waitFor(t, "the second client to learn it", func() bool { return small.lastSize() == "100x30 want 50x15" })
+	waitFor(t, "the first client to take the size back", func() bool { return big.lastSize() == "100x30" })
+	waitFor(t, "the second client to learn it", func() bool { return small.lastSize() == "100x30" })
 	if got := paneFormat(t, "#{pane_width}x#{pane_height}"); got != "100x30" {
 		t.Fatalf("pane is %s, want 100x30", got)
 	}
@@ -291,12 +298,189 @@ func TestQuoteControlLeavesNothingToParse(t *testing.T) {
 // and the colours set again after it.
 func TestRenderScreenKeepsColoursOffLineEnds(t *testing.T) {
 	got := renderScreen(paneState{cursor: true, wrap: true, x: 2, y: 1, bottom: 1, history: 1},
-		[]byte("\x1b[44mold\n"), nil, []byte("\x1b[1m\x1b[31mone\ntwo\x1b[0m\n"), false)
+		80, []byte("\x1b[44mold\n"), nil, []byte("\x1b[1m\x1b[31mone\ntwo\x1b[0m\n"), nil, false)
 	want := "\x18\x1bc\x1b)0\x1b[44mold\x1b[m\r\n\x1b[1m\x1b[31mone\x1b[m\r\n\x1b[1m\x1b[31mtwo\x1b[0m\x1b[m\x0f\x1b[1;2r\x1b[2;3H"
 	if string(got) != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
-	if bytes.Contains(renderScreen(paneState{}, []byte("visible row\n"), nil, nil, false), []byte("visible row")) {
+	if bytes.Contains(renderScreen(paneState{}, 80, []byte("visible row\n"), nil, nil, nil, false), []byte("visible row")) {
 		t.Fatal("an empty history was drawn: tmux answers it with the first visible row")
 	}
+}
+
+// tmux changes colours without a reset, so a line end that repeated every sequence seen would make
+// a coloured scrollback grow with the square of its length.
+func TestSGRPenKeepsOneEntryPerAttribute(t *testing.T) {
+	var pen sgrPen
+	for i := range 1000 {
+		pen = pen.after(fmt.Appendf(nil, "\x1b[1m\x1b[%dmx\x1b[38;5;%dm\x1b[48;2;1;2;%dmy\x1b[4:3;58:5:7m", 31+i%7, i%256, i%256))
+	}
+	got := ""
+	for _, a := range pen {
+		got += a.code + " "
+	}
+	if got != "1 38;5;231 48;2;1;2;231 4:3 58:5:7 " {
+		t.Fatalf("pen = %q", got)
+	}
+	if pen = pen.after([]byte("\x1b[0;7m")); len(pen) != 1 || pen[0].code != "7" {
+		t.Fatalf("after a reset: %v", pen)
+	}
+}
+
+func TestControlSendsAColouredScrollbackInFrames(t *testing.T) {
+	pane, _ := controlSession(t, `i=0; while [ $i -lt 4000 ]; do i=$((i+1)); printf '\033[3%dmline-%d-0123456789012345678901234567890\n' $((i%7+1)) $i; done; echo DONE; sleep 60`)
+	waitFor(t, "the output", func() bool { return paneFormat(t, "#{history_size}") > "3900" })
+	sink := &fakeSink{}
+	startControl(t, pane, sink, 80, 24)
+	waitFor(t, "the last line", func() bool { return strings.Contains(sink.text(), "DONE") })
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.out) > 400_000 || sink.frame > controlFrame {
+		t.Fatalf("%d bytes in frames up to %d", len(sink.out), sink.frame)
+	}
+}
+
+// A program redraws at once when another client changes the size, so the size has to come first.
+func TestControlSizePrecedesTheRedraw(t *testing.T) {
+	pane, _ := controlSession(t, `trap 'echo "redraw:$(stty size):"' WINCH; echo ready; while :; do sleep 0.05; done`)
+	sink, other := &fakeSink{}, &fakeSink{}
+	startControl(t, pane, sink, 80, 24)
+	waitFor(t, "the prompt", func() bool { return strings.Contains(sink.text(), "ready") })
+	c := startControl(t, pane, other, 80, 24)
+	for i := range uint16(10) {
+		cols, rows := 60-i, 20-i
+		if err := c.Resize(cols, rows); err != nil {
+			t.Fatal(err)
+		}
+		mark := fmt.Sprintf("redraw:%d %d:", rows, cols)
+		waitFor(t, mark, func() bool { return strings.Contains(sink.text(), mark) })
+		sink.mu.Lock()
+		before, _, _ := strings.Cut(sink.log.String(), mark)
+		sink.mu.Unlock()
+		if last := before[strings.LastIndex(before, "<size "):]; !strings.HasPrefix(last, fmt.Sprintf("<size %dx%d>", cols, rows)) {
+			t.Fatalf("%s came after %.20q", mark, last)
+		}
+	}
+}
+
+func TestControlKeepsSizeAndOutputInOrder(t *testing.T) {
+	sink := &fakeSink{}
+	c := &ControlClient{sink: sink, pane: "%0", in: nopCloser{io.Discard}}
+	c.changed = sync.NewCond(&c.credit)
+	stream := "%output %0 old\n%layout-change @0 f95d,20x8,0,0,0 f95d,20x8,0,0,0 *\n%output %0 new\n"
+	if err := c.read(bufio.NewReader(strings.NewReader(stream))); err != nil {
+		t.Fatal(err)
+	}
+	c.ended = true
+	if err := c.write(); err != nil || sink.log.String() != "old<size 20x8>new" {
+		t.Fatalf("%v %q", err, sink.log.String())
+	}
+}
+
+type nopCloser struct{ io.Writer }
+
+func (nopCloser) Close() error { return nil }
+
+func TestLayoutChangedReadsTheActivePane(t *testing.T) {
+	for _, tc := range []struct{ pane, layout, want string }{
+		{"%0", "ecdd,10x5,0,0,0", "10x5"},
+		{"%12", "a616,80x24,0,0{40x24,0,0,1,39x24,41,0[39x12,41,0,2,39x11,41,13,12]}", "39x11"},
+		{"%3", "a616,80x24,0,0{40x24,0,0,1,39x24,41,0,2}", ""},
+	} {
+		sink := &fakeSink{}
+		c := &ControlClient{sink: sink, pane: tc.pane}
+		c.changed = sync.NewCond(&c.credit)
+		c.layoutChanged([]byte("@0 " + tc.layout + " " + tc.layout + " *"))
+		c.ended = true
+		if err := c.write(); err != nil || sink.lastSize() != tc.want {
+			t.Errorf("%s in %s: %q %v, want %q", tc.pane, tc.layout, sink.lastSize(), err, tc.want)
+		}
+	}
+}
+
+func TestModeTracker(t *testing.T) {
+	for _, tc := range []struct {
+		in        string
+		known, on bool
+	}{
+		{"text", false, false},
+		{"\x1b[?2004h$ ", true, true},
+		{"\x1b[?2004h\x1b[?25;2004l", true, false},
+		{"\x1b[?2004h\x1bc", true, false},
+		{"\x1b[?2004h\x1b[2004l\x1b[?12004l\x1b[?200", true, true},
+	} {
+		for size := 1; size <= len(tc.in); size++ {
+			var m modeTracker
+			for i := 0; i < len(tc.in); i += size {
+				m.feed([]byte(tc.in[i:min(i+size, len(tc.in))]))
+			}
+			if m.known != tc.known || m.bracket != tc.on {
+				t.Fatalf("%q in chunks of %d: known %v on %v", tc.in, size, m.known, m.bracket)
+			}
+		}
+	}
+}
+
+// A fresh screen must carry the mode the program has now. An old "on" would let a paste through
+// without the question.
+func TestControlFreshScreenHasTheCurrentPasteMode(t *testing.T) {
+	pane, _ := controlSession(t, `echo ready; read x; printf '\033[?2004loff\n'; read x`)
+	waitFor(t, "the prompt", func() bool { return paneFormat(t, "#{cursor_y}") == "1" })
+	sink := &fakeSink{}
+	c, err := StartControl("="+controlTestSession, pane, os.Environ(), sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.HintBracketedPaste(func() bool { return true })
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.Run() }()
+	defer func() { c.Close(); <-done }()
+	_ = c.Begin(80, 24)
+	waitFor(t, "the first screen", func() bool { return strings.Contains(sink.text(), "\x1b[?2004h") })
+	_ = c.Input([]byte("\r"))
+	waitFor(t, "the switch", func() bool { return strings.Contains(sink.text(), "off") })
+	_ = c.seed()
+	waitFor(t, "the fresh screen", func() bool { return strings.Count(sink.text(), "\x1bc") == 2 })
+	if out := sink.text(); strings.Contains(out[strings.LastIndex(out, "\x1bc"):], "2004h") {
+		t.Fatal("the fresh screen turned bracketed paste on again")
+	}
+}
+
+// A full row leaves the cursor past the last column, and the next character wraps. Only writing
+// the row again brings an emulator there.
+func TestControlRestoresAPendingWrap(t *testing.T) {
+	pane, _ := controlSession(t, `stty size >/dev/null; printf 'x\r\n%080d' 7; sleep 60`)
+	waitFor(t, "the row", func() bool { return paneFormat(t, "#{cursor_x}") == "80" })
+	sink := &fakeSink{}
+	startControl(t, pane, sink, 80, 24)
+	waitFor(t, "the first screen", func() bool { return sink.text() != "" })
+	if want := "\x1b[2;1H" + fmt.Sprintf("%080d", 7) + "\x1b[m\x0f"; !strings.HasSuffix(sink.text(), want) {
+		t.Fatalf("screen ends with %q", sink.text()[max(0, len(sink.text())-120):])
+	}
+}
+
+// Another client may split the window, close a pane or be reading in copy mode.
+func TestControlFollowsTheActivePane(t *testing.T) {
+	pane, dir := controlSession(t, "echo first-pane; read x; echo typed:$x; sleep 60")
+	if err := Cmd("copy-mode", "-t", pane).Run(); err != nil {
+		t.Fatal(err)
+	}
+	sink := &fakeSink{}
+	c := startControl(t, pane, sink, 80, 24)
+	waitFor(t, "the first pane", func() bool { return strings.Contains(sink.text(), "first-pane") })
+	if got := paneFormat(t, "#{pane_in_mode}"); got != "1" {
+		t.Fatal("attaching ended the other client's copy mode")
+	}
+	if err := Cmd("split-window", "-h", "-t", controlTestSession, "echo second-pane; read x; echo $x >"+dir+"/second").Run(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the second pane", func() bool { return strings.Contains(sink.text(), "second-pane") && sink.lastSize() != "80x24" })
+	_ = c.Input([]byte("two\r")) // ends the second pane
+	waitFor(t, "the second pane's input", func() bool { b, _ := os.ReadFile(dir + "/second"); return string(b) == "two\n" })
+	waitFor(t, "the first pane again", func() bool {
+		out := sink.text()
+		return strings.Contains(out[strings.LastIndex(out, "\x1bc"):], "first-pane") && sink.lastSize() == "80x24"
+	})
+	_ = c.Input([]byte("one\r"))
+	waitFor(t, "the first pane's input", func() bool { return strings.Contains(sink.text(), "typed:one") })
 }
