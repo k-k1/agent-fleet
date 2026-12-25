@@ -53,6 +53,10 @@ export function AgyCard({
       const r = await completeAgyLogin(flow!.flow_id, c);
       if (r && r.error) {
         toast(tr("conn.connect_failed", { msg: errDetail(r.error) }));
+        // The Agent drops the flow on its first completion attempt, so a second one with this
+        // flow_id can only answer no_flow. Go back to the connect button.
+        setFlow(null);
+        setCode("");
         return;
       }
       setFlow(null);

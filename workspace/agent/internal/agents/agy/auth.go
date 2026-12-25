@@ -48,7 +48,19 @@ var (
 	urlRe      = regexp.MustCompile(`https://accounts\.google\.com/o/oauth2/auth\?\S+`)
 	colorRe    = regexp.MustCompile(`Choose your color scheme:`)
 	tosRe      = regexp.MustCompile(`Terms of Service & Data Use`)
+	// signInErrRe is the line agy prints when it rejects the code. Measured on 1.6.4:
+	// `Got an error: token exchange failed: oauth2: "invalid_grant" "Bad Request"`, followed by
+	// "Press any key to go back."
+	signInErrRe = regexp.MustCompile(`Got an error: ([^\n]+)`)
 )
+
+// signingInMark is what agy prints once it has taken the whole code.
+const signingInMark = "Signing in..."
+
+// onboardingTimeout bounds the wait after the code is submitted. With captureAccount's 8 s on
+// top, the answer must still leave inside the 60 s idle timeout of the ingress ALB
+// (deploy/aws/ecs/cfn/30-ingress.yaml); past it the member sees a bare 504 page, not our reason.
+const onboardingTimeout = 45 * time.Second
 
 // Key sequences for the TUI (bubbletea-style): plain ANSI arrows + CR.
 const (
@@ -224,7 +236,7 @@ func HandleComplete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	staged := tokenPathIn(f.Dir)
-	if err := driveOnboarding(f, 60*time.Second, func() bool { return fileExists(staged) }); err != nil {
+	if err := driveOnboarding(f, onboardingTimeout, func() bool { return fileExists(staged) }); err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, "login_failed", "login did not complete ("+err.Error()+")")
 		return
 	}
@@ -250,9 +262,9 @@ func HandleComplete(w http.ResponseWriter, r *http.Request) {
 // driveOnboarding answers the post-code onboarding screens as they appear, each
 // exactly once, until the main screen is reached with the token on disk (signedIn, which
 // looks where this flow's agy writes it). A
-// re-login (already onboarded) shows none of them. Returns nil on success;
-// a timeout is the usual failure (wrong or expired code — agy prints no
-// scrapeable error line, it just stays put).
+// re-login (already onboarded) shows none of them. Returns nil on success. A rejected code
+// fails at once with agy's own error line; a timeout means a screen this does not know, so its
+// error carries what agy last showed.
 func driveOnboarding(f *agents.Flow, timeout time.Duration, signedIn func() bool) error {
 	deadline := time.Now().Add(timeout)
 	done := map[string]bool{}
@@ -269,9 +281,17 @@ func driveOnboarding(f *agents.Flow, timeout time.Duration, signedIn func() bool
 		}
 	}
 	for time.Now().Before(deadline) {
+		// Read before the output, so the last chunk is always matched against.
+		ended := f.Ended()
 		out := f.Clean()
 		if readyRe.MatchString(out) && signedIn() {
 			return nil
+		}
+		if m := signInErrRe.FindStringSubmatch(out); m != nil {
+			return errString("agy rejected the code: " + strings.TrimSpace(m[1]) + ". Start again and paste a new code")
+		}
+		if ended {
+			return errString("agy exited before the sign-in completed" + lastScreen(out))
 		}
 		// Color scheme: Enter confirms the default "terminal".
 		step(out, "color", colorRe, keyEnter)
@@ -290,7 +310,22 @@ func driveOnboarding(f *agents.Flow, timeout time.Duration, signedIn func() bool
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	return errString("コードの誤り/期限切れ、またはオンボーディング画面の変化")
+	return errString("timed out waiting for agy" + lastScreen(f.Clean()))
+}
+
+// lastScreen returns the end of what agy printed after it took the code, for an error message.
+// Everything before signingInMark is left out: it holds the echoed authorization code.
+func lastScreen(out string) string {
+	const maxRunes = 300
+	i := strings.LastIndex(out, signingInMark)
+	if i < 0 {
+		return "; it never started signing in"
+	}
+	tail := []rune(strings.Join(strings.Fields(out[i:]), " "))
+	if len(tail) > maxRunes {
+		tail = tail[len(tail)-maxRunes:]
+	}
+	return "; last screen: " + string(tail)
 }
 
 // HandleDisconnect logs agy out. v1.1.4 has no logout subcommand (TUI /logout
