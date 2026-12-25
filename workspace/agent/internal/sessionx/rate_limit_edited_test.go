@@ -342,17 +342,19 @@ func TestSweepLeavesABookingEditedIntoAnotherSchedule(t *testing.T) {
 		name    string
 		giveUp  func(t *testing.T, f *earlyFixture)
 		episode string // the booking the episode names afterwards, "" when it is over
+		// keptUnrecorded: while the ledger cannot take the cancellation, the episode keeps the old id.
+		keptUnrecorded bool
 	}{
 		{"the session moved on", func(t *testing.T, f *earlyFixture) {
 			f.ran = true
 			rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, true)
-		}, ""},
+		}, "", true},
 		{"the limit lifted early", func(t *testing.T, f *earlyFixture) {
 			f.lifted = true
 			rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, false)
-		}, "sch_new1"},
-		{"an early lift left the old row", replaced(rateLimitSourceResetEarly), "sch_new9"},
-		{"a newer refusal left the old row", replaced("banner"), "sch_new9"},
+		}, "sch_new1", true},
+		{"an early lift left the old row", replaced(rateLimitSourceResetEarly), "sch_new9", true},
+		{"a newer refusal left the old row", replaced("banner"), "sch_new9", false},
 	} {
 		for _, fault := range []string{"", "the CP is unreachable at first", "the record", "the save after the answer"} {
 			for _, edited := range []bool{true, false} {
@@ -371,11 +373,27 @@ func TestSweepLeavesABookingEditedIntoAnotherSchedule(t *testing.T) {
 						}
 						return ask(name, id)
 					}
+					repair := func() {}
 					if fault == "the record" {
-						brokenLedger(t)
+						repair = brokenLedger(t)
 					}
 					tc.giveUp(t, f)
 					retryRateLimitScheduleCleanups()
+					if st := stateOf(t, f.m.Name); fault == "the record" && tc.keptUnrecorded {
+						// The episode keeps the id until the ledger can take it, and a booking on its way that
+						// was replaced is refused by that, also by an Agent that has restarted since.
+						unrecordedCancels.Clear()
+						if st.ScheduleID != "sch_old" && (st.MovedFrom != "sch_old" || delivered(f.m.Name, "sch_old", &firedBooking)) {
+							t.Errorf("episode %+v, want it to keep sch_old and a fire of that booking refused", st)
+						}
+						if !delivered(f.m.Name, "sch_old", &firedEdit) {
+							t.Error("the person's schedule is refused meanwhile")
+						}
+						repair()
+						f.lifted = false
+						rateLimitTickSession(f.m, f.now.Add(time.Minute))
+						retryRateLimitScheduleCleanups()
+					}
 
 					var want []string
 					if !edited {
@@ -387,20 +405,14 @@ func TestSweepLeavesABookingEditedIntoAnotherSchedule(t *testing.T) {
 					if asked = slices.Compact(asked); !slices.Equal(asked, []string{f.m.Name + " sch_old"}) {
 						t.Errorf("the CP was asked for %v, want the old row as this session's", asked)
 					}
-					if left := pendingRateLimitCleanups(); (fault == "" || fault == "the CP is unreachable at first") && len(left) != 0 {
+					if left := pendingRateLimitCleanups(); fault != "the save after the answer" && len(left) != 0 {
 						t.Errorf("still pending: %v", left)
 					}
-					if edited || fault != "the record" { // a delete that could not be recorded keeps the episode
-						if st, has := RateLimitStates.Read(f.m.Name); st.ScheduleID != tc.episode || has != (tc.episode != "") || st.MovedFrom != "" {
-							t.Errorf("episode %+v (%v), want it to name %q", st, has, tc.episode)
-						}
+					if st, has := RateLimitStates.Read(f.m.Name); st.ScheduleID != tc.episode || has != (tc.episode != "") || st.MovedFrom != "" {
+						t.Errorf("episode %+v (%v), want it to name %q", st, has, tc.episode)
 					}
 					if edited && !delivered(f.m.Name, "sch_old", &firedEdit) {
 						t.Error("the person's schedule is refused")
-					}
-					// The record that would refuse it failed, and the episode has let go of the id.
-					if edited && fault == "the record" && delivered(f.m.Name, "sch_old", &firedBooking) {
-						t.Error("a fire of the booking from before the edit is let through")
 					}
 				})
 			}

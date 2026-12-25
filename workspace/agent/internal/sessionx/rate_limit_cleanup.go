@@ -118,12 +118,10 @@ func cancelBooking(name, id string, keepPaused bool) (end cancelEnd, err error) 
 		log.Printf("rate-limit: could not record the cancellation of %s (%s): %v", id, name, err)
 		var derr error
 		if keepPaused {
-			end, derr = dropLeavingPaused(name, id, true)
-			if end == cancelEdited {
-				refuseInMemory(id, replacedCancelKeep) // a fire from before the edit may be under way
-			}
-			if end != cancelTried {
-				return end, nil // nothing is left to cancel, so there is nothing to have on record
+			// An edited row is an error still, as a deleted one is: a fire of the booking may be under way,
+			// and the id the caller keeps (MovedFrom) is what refuses it, also after an Agent restart.
+			if end, derr = dropLeavingPaused(name, id, true); end == cancelPaused {
+				return end, nil
 			}
 		} else if edited, eerr := dropBooking(name, id); edited {
 			end = cancelEdited
