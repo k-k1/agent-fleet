@@ -725,6 +725,7 @@ export const sessions = {
   "launch.stash_to_memo_hint": "入力中のプロンプトと添付をメモキューに退避して、入力欄を空にします。メモの「この内容で始める」で戻せます。",
   "launch.stash_done": "メモキューに一時保存しました。メモの「この内容で始める」で再開できます。",
   "launch.stash_failed": "メモに保存できませんでした。入力内容はそのまま残っています。",
+  "launch.stash_moved": "Console と通信先で現在のテナントが食い違っているため、保存していません。入力内容はそのまま残っています。本文をコピーしてから、ページを再読み込みしてもう一度お試しください。",
   "launch.stash_too_large": "添付ファイルが大きすぎてメモに保存できませんでした。入力内容はそのまま残っています。",
   "launch.memo_attach_missing": "メモの添付のうち {count} 件を読み込めませんでした。",
   "launch.start_short": "{what} を始める",

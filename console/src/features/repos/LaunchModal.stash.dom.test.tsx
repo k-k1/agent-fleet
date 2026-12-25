@@ -11,15 +11,17 @@ import { createRoot, type Root } from "react-dom/client";
 
 type Upload = { status: number; path?: string; name?: string };
 const pasteMock = vi.fn<(f: File) => Promise<Upload>>();
-const createMock = vi.fn<(input: unknown) => Promise<unknown>>();
+const createMock = vi.fn<(input: unknown, tenant?: string) => Promise<unknown>>();
 // Stored memo files served by GET api/memos/images/<name>; a missing name answers 404.
 let stored: Record<string, { body: string; type: string }> = {};
 // When set, every stored-file GET waits for it (a slow fetch of the memo's files).
 let blockFetch: Promise<void> | null = null;
+// The API client's tenant selection, which a failed switch moves apart from the store's.
+let selected = "";
 
 vi.mock("../../core/api/client.ts", () => ({
   apiJSON: async () => ({}),
-  getTenant: () => "",
+  getTenant: () => selected,
   getUser: () => "",
   api: async () => ({ branches: [] }),
   repoPromptTemplates: async () => ({ groups: [] }),
@@ -28,7 +30,7 @@ vi.mock("../../core/api/client.ts", () => ({
   isTransientErr: () => false,
   memoPasteImage: (f: File) => pasteMock(f),
   memoImageHold: async () => new Response(null, { status: 204 }),
-  memoCreate: (input: unknown) => createMock(input),
+  memoCreate: (input: unknown, tenant?: string) => (tenant ? createMock(input, tenant) : createMock(input)),
   memoDelete: async () => new Response(null, { status: 204 }),
   memoImageURL: (name: string) => `api/memos/images/${name}`,
   raw: async (url: string) => {
@@ -41,6 +43,7 @@ vi.mock("../../core/api/client.ts", () => ({
 
 const { LaunchModal } = await import("./LaunchModal.tsx");
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 import type { MemoAttachment } from "../../types/memo.ts";
 import { openAccess } from "../../test/launchAccess.ts";
@@ -114,6 +117,8 @@ beforeEach(() => {
   resetAttachDraftDB();
   stored = {};
   blockFetch = null;
+  selected = "";
+  useTenantStore.setState({ tenant: "", resolved: false });
   let n = 0;
   pasteMock.mockReset().mockImplementation(async (f) => {
     n++;
@@ -193,6 +198,45 @@ describe("Save to memo", () => {
     await click(stashBtn());
     expect(promptBox().value).toBe("残すべき本文");
     expect(note()).toContain("Could not save");
+  });
+});
+
+describe("Save to memo after a tenant switch", () => {
+  // A switch whose storage write failed: the screen stays on t1, requests go to t2 (#6983).
+  it("saves nothing and keeps the draft when requests no longer go where the screen is", async () => {
+    selected = "t1";
+    useTenantStore.setState({ tenant: "t1", resolved: true });
+    await render();
+    await type("残すべき本文");
+    await paste(new File(["IMG"], "shot.png", { type: "image/png" }));
+    selected = "t2";
+
+    await click(stashBtn());
+
+    expect(pasteMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+    expect(promptBox().value).toBe("残すべき本文");
+    expect(chips()).toHaveLength(1);
+    expect(note()).toContain("disagree about the current tenant");
+    expect(stashBtn().disabled).toBe(false);
+  });
+
+  it.each([
+    ["the two agree", { tenant: "t1", resolved: true }],
+    // Until init() has answered with a name, the store holds whatever storage said at load.
+    ["the store is not resolved yet", { tenant: "t0", resolved: false }],
+    ["the resolved store names no tenant", { tenant: "", resolved: true }],
+  ])("saves to the selected tenant when %s", async (_, state) => {
+    selected = "t1";
+    useTenantStore.setState(state);
+    await render();
+    await type("本文");
+
+    await click(stashBtn());
+
+    expect(createMock).toHaveBeenCalledWith({ kind: "text", repo: "app", body: "本文" }, "t1");
+    expect(promptBox().value).toBe("");
+    expect(note()).toContain("Saved to the memo queue");
   });
 });
 
