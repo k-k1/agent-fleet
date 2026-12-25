@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -243,33 +244,33 @@ func TestDefaultModelLaunchWaitsForSettle(t *testing.T) {
 	}
 }
 
-// probeReturnSlack is how long past routes.ObserveBudget a cut probe may take to return. A probe
-// needs some time after its deadline, more on a busy host (measured: 515 ms in all under -race).
-// It stays far below oauthClient's own 15 s timeout.
-const probeReturnSlack = 5 * time.Second
+// roundTrip is an http.RoundTripper that is a function.
+type roundTrip func(*http.Request) (*http.Response, error)
 
-// resolveCutAtBudget resolves m and fails when the probe was not handed a deadline within
-// routes.ObserveBudget, or did not stop soon after it. The deadline is what pins the budget's
-// value, with no clock to race; the elapsed time only proves the probe obeys it.
-func resolveCutAtBudget(t *testing.T, m session.Meta) routes.Launch {
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// serveInMemory points the Agent at a serve with no socket, under the real authTransport: a
+// goroutine reading a socket is not durably blocked, so a synctest bubble's clock would not move.
+func serveInMemory(t *testing.T, serve roundTrip) {
 	t.Helper()
-	orig := launchDefaultModelOf
-	t.Cleanup(func() { launchDefaultModelOf = orig })
-	var deadline time.Time
-	launchDefaultModelOf = func(ctx context.Context, dir string) (string, int) {
-		deadline, _ = ctx.Deadline()
-		return orig(ctx, dir)
-	}
-	m.Name, m.Kind, m.Driver = "s", session.KindOpencode, session.DriverManaged
-	start := time.Now()
-	got, _ := (agentImpl{}).ResolveDefaultLaunch(m, start)
-	elapsed := time.Since(start)
-	if deadline.IsZero() || deadline.After(start.Add(routes.ObserveBudget)) {
-		t.Errorf("the probe's deadline is %s after the start, want one within the %s launch budget", deadline.Sub(start), routes.ObserveBudget)
-	}
-	if elapsed > routes.ObserveBudget+probeReturnSlack {
-		t.Errorf("the probe ran %s, long past the %s launch budget", elapsed, routes.ObserveBudget)
-	}
+	t.Setenv(serveAddrEnv, "http://serve.invalid")
+	old := oauthClient
+	t.Cleanup(func() { oauthClient = old })
+	oauthClient = &http.Client{Timeout: old.Timeout, Transport: authTransport{base: serve}}
+}
+
+// resolveOnVirtualTime resolves m in a synctest bubble, whose clock moves only while every
+// goroutine waits. The elapsed time is what the probe waited for, with no scheduling delay of a
+// busy host in it, so the launch budget is asserted exactly.
+func resolveOnVirtualTime(t *testing.T, m session.Meta) (got routes.Launch) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		got = resolveDefault(m)
+		if d := time.Since(start); d > routes.ObserveBudget {
+			t.Errorf("the probe ran %s, past the %s launch budget", d, routes.ObserveBudget)
+		}
+	})
 	return got
 }
 
@@ -277,8 +278,16 @@ func resolveCutAtBudget(t *testing.T, m session.Meta) routes.Launch {
 // ends on time instead of polling on.
 func TestDefaultModelLaunchTimesOutUnsettled(t *testing.T) {
 	freeView(t)
-	serveWith(t, &fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 1 << 30})
-	if got := resolveCutAtBudget(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
+	h := (&fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 1 << 30}).handler()
+	serveInMemory(t, func(r *http.Request) (*http.Response, error) {
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Result(), nil
+	})
+	if got := resolveOnVirtualTime(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
 		t.Fatalf("an unsettled directory resolved: %+v", got)
 	}
 }
@@ -287,19 +296,13 @@ func TestDefaultModelLaunchTimesOutUnsettled(t *testing.T) {
 // budget: nothing waits for the HTTP client's own timeout, and no directory is asked about.
 func TestDefaultModelLaunchHungDaemonIsCutAtTheBudget(t *testing.T) {
 	freeView(t)
-	release := make(chan struct{})
 	var asked atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serveInMemory(t, func(r *http.Request) (*http.Response, error) {
 		asked.Add(1)
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	defer srv.Close()
-	defer close(release)
-	t.Setenv(serveAddrEnv, srv.URL)
-	if got := resolveCutAtBudget(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
+		<-r.Context().Done() // never answers
+		return nil, r.Context().Err()
+	})
+	if got := resolveOnVirtualTime(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
 		t.Fatalf("a hung daemon resolved: %+v", got)
 	}
 	if asked.Load() != 1 {
