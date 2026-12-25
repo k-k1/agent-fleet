@@ -35,8 +35,24 @@
 #   AF_UPDATE_HEALTH_TIMEOUT  seconds to wait for /healthz (default 180)
 #   (backup.sh's own OUT_DIR / KEEP apply)
 set -euo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Compose names the project after the directory it runs in, so through a link to this one
+# (ec2-single's `current`) it would be a second project beside the running stack, and a `stop`
+# there leaves the real Control Plane writing. Work in the physical directory.
+LINK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
+# A stack that was itself started through a link carries the link's name: when this
+# directory's project has no cp container and the link's has one, work through the link.
+follow_stack() {
+  local id
+  [ "$LINK_DIR" != "$HERE" ] || return 0
+  id="$(docker compose ps -a -q cp)" || return 1
+  if [ -z "$id" ]; then
+    id="$(cd "$LINK_DIR" && docker compose ps -a -q cp)" || return 1
+    if [ -n "$id" ]; then cd "$LINK_DIR" || return 1; fi
+  fi
+  [ "$PWD" = "$LINK_DIR" ] || echo "==> compose runs in $PWD: run 'docker compose' there too, not through $LINK_DIR"
+}
 
 usage() {
   cat >&2 <<'EOF'
@@ -184,6 +200,8 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 # records them on the container; reuse them unless the operator set COMPOSE_FILE themselves,
 # in the shell or in .env. Compose ranks an exported COMPOSE_FILE above .env's, so exporting the
 # label's older list here would override the operator's current setting.
+follow_stack 2>/dev/null \
+  || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
 CP_ID="$(docker compose ps -a -q cp 2>/dev/null)" \
   || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
 CP_ID="${CP_ID%%$'\n'*}"

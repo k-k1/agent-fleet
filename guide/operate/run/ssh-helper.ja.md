@@ -106,7 +106,7 @@ Control Plane の任意の設定が 2 つあります。どちらも `1.4.0` の
 |---|---|
 | ECS | `30-ingress` スタックの `SshHelperMin` と `SshHelperLatest` パラメーターです（[Workspace SSH を有効にする](../aws-ecs/options.ja.md#workspace-ssh-を有効にする)）。空なら、タスクには何も加わりません。 |
 | Docker Compose | `.env` の `AF_SSH_HELPER_MIN` または `AF_SSH_HELPER_LATEST` のコメントを外して値を入れ、`docker compose up -d` で Control Plane を再作成します。 |
-| AWS EC2 single | インスタンス上の `.env`（`/srv/agent-fleet/current/.env`）に、Docker Compose と同様に書きます。テンプレートには、このためのパラメーターがありません。 |
+| AWS EC2 single | インスタンス上の `.env`（`/srv/agent-fleet/current/.env`）に、Docker Compose と同様に書きます。テンプレートには、このためのパラメーターがありません。Control Plane の再作成は、リンク経由ではなく `cd -P /srv/agent-fleet/current` で移動してから実行します。 |
 | Kubernetes | オーバーレイの `cp.env` の該当行のコメントを外して値を入れ、`kubectl apply -k <オーバーレイ>` でオーバーレイをもう一度適用し、Control Plane のロールアウトが終わるまで待ちます。ロールアウトの再起動だけでは足りません。オーバーレイは ConfigMap を内容に応じた名前で生成するため、あらためて適用しないと、Deployment が変更後の `cp.env` を参照しません。 |
 | ネイティブパッケージ | `af` ランチャーの環境にエクスポートします。設定されていれば、ランチャーが Control Plane に渡します。 |
 

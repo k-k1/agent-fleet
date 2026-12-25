@@ -57,6 +57,14 @@ cat > "$STUB/docker" <<'FAKE'
 # State: $STUB_STATE/tag is the version the control plane "runs" (empty = not running);
 # `compose up` sets it from VERSION in its environment, like compose would.
 echo "docker VERSION=${VERSION:-} $*" >> "$STUB_LOG"
+# compose names the project after $PWD: a symlinked directory is another project (#7029).
+if [ "$1" = compose ]; then
+  project="${PWD##*/}"; echo "$project $2" >> "$STUB_LOG.project"
+  if [ "$*" = "compose ps -a -q cp" ] && [ -n "${STUB_PROJECTS:-}" ]; then
+    case " $STUB_PROJECTS " in *" $project "*) echo cid ;; esac
+    exit 0
+  fi
+fi
 case "$1 $2" in "compose ps"|"compose up") echo "envcf $1 $2 ${ENV_CF:-}" >> "$STUB_LOG.envcf" ;; esac
 case "$1 $2" in
   "compose version") echo "Docker Compose version v2.0.0" ;;
@@ -683,5 +691,27 @@ AF_VERSION= RUN_PATH="$NOCURL" run
 unset RUN_PATH
 called '^wget latest$' || fail "wget latest tag: the latest-release lookup never ran (AF_VERSION set?)"
 [ "$RC" = 0 ] && grep -q "already on 0.54.0" "$WORK/out.txt" || fail "wget latest tag: rc=$RC"
+
+echo "== case link: through a \`current\` link compose runs in the physical directory (#7029) =="
+link_run() { # link_run <projects with a cp container>: an upgrade run as `cd current && ./update.sh`
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  rm -rf "$WORK/current"; ln -s dep "$WORK/current"; : > "$LOG"; : > "$LOG.project"; RC=0
+  ( cd "$WORK/current" && PATH="$STUB:$PATH" STUB_LOG="$LOG" STUB_STATE="$STATE" STUB_PROJECTS="$1" \
+      AF_DIST_URL_BASE="file://$LAYOUT" AF_UPDATE_HEALTH_TIMEOUT=3 AF_VERSION=0.54.0 bash ./update.sh ) > "$WORK/out.txt" 2>&1 || RC=$?
+}
+only_in() { # only_in <case> <project>: the stack was brought up, and every up/stop/pull ran there
+  grep -qx "$2 up" "$LOG.project" || fail "$1: no up in project $2"
+  ! grep -E ' (up|stop|start|pull)$' "$LOG.project" | grep -vq "^$2 " || fail "$1: compose ran outside project $2"
+}
+link_run 'dep'
+[ "$RC" = 0 ] || fail "link: rc=$RC"
+only_in link dep
+! grep -q '^current ' "$LOG.project" || fail "link: compose was run through the link"
+link_run 'dep current'
+[ "$RC" = 0 ] || fail "link, both: rc=$RC"
+only_in "link, both" dep
+link_run 'current'
+[ "$RC" = 0 ] || fail "link-started: rc=$RC"
+only_in link-started current
 
 echo "OK"

@@ -29,7 +29,7 @@ When either is missing, the Control Plane serves no SSH route: every SSH address
 |---|---|
 | ECS | Deploy the `30-ingress` stack with `Ssh=on` ([Turn on Workspace SSH](../aws-ecs/options.md#turn-on-workspace-ssh)). The public URL is always `https` there. |
 | Docker Compose | Remove the comment from `AF_SSH=1` in `.env` and recreate the Control Plane with `docker compose up -d`. The public URL must be an `https` address, so the Control Plane has to sit behind a TLS proxy. |
-| AWS EC2 single | Set `AF_SSH=1` in the `.env` on the instance (`/srv/agent-fleet/current/.env`) as for Docker Compose; the template has no parameter for it. The public URL is `https://<Fqdn>` there. |
+| AWS EC2 single | Set `AF_SSH=1` in the `.env` on the instance (`/srv/agent-fleet/current/.env`) as for Docker Compose; the template has no parameter for it. Recreate the Control Plane after `cd -P /srv/agent-fleet/current`, not through the link. The public URL is `https://<Fqdn>` there. |
 | Kubernetes | Remove the comment from `AF_SSH=1` in the overlay's `cp.env` then apply the overlay again with `kubectl apply -k <overlay>` and wait for the rollout (a restart alone keeps the old `cp.env`). |
 | Native package | Export `AF_SSH=1` in the environment of the `af` launcher. The public URL (`PUBLIC_BASE_URL`) must be an `https` address, so put the Control Plane behind a TLS proxy; the default localhost address does not serve SSH. |
 

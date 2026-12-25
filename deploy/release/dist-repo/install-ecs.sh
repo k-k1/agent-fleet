@@ -1305,8 +1305,8 @@ SUMMARY
         fi
         run_on "$id" start
         [ "$RUN_RC" = 0 ] && [ "$(fact CP-TAG)" = "$VER" ] && [ "$(fact HEALTH)" = ok ] \
-          || die "the Control Plane on $id did not come up on $VER. Look: $AWS_SHOWN ssm start-session --target $id, then cd /srv/agent-fleet/current && sudo docker compose logs cp"
-        ec2_health "$fqdn" || die "https://$fqdn/healthz does not answer ok, though the Control Plane does on the host. Look at the proxy ($AWS_SHOWN ssm start-session --target $id, then cd /srv/agent-fleet/current && sudo docker compose logs caddy) and the DNS record of $fqdn"
+          || die "the Control Plane on $id did not come up on $VER. Look: $AWS_SHOWN ssm start-session --target $id, then cd -P /srv/agent-fleet/current && sudo docker compose logs cp"
+        ec2_health "$fqdn" || die "https://$fqdn/healthz does not answer ok, though the Control Plane does on the host. Look at the proxy ($AWS_SHOWN ssm start-session --target $id, then cd -P /srv/agent-fleet/current && sudo docker compose logs caddy) and the DNS record of $fqdn"
         say "==> $STACK runs $VER"
         ec2_summary "$fqdn" "$id"; exit 0
       fi

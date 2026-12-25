@@ -25,8 +25,24 @@
 #   deploy/compose/backup.sh --no-stop       # snapshot without stopping (caller quiesced)
 #   KEEP=7 deploy/compose/backup.sh          # generations to retain (default 7, 0=unlimited)
 set -euo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Compose names the project after the directory it runs in, so through a link to this one
+# (ec2-single's `current`) it would be a second project beside the running stack, and a `stop`
+# there leaves the real Control Plane writing. Work in the physical directory.
+LINK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
+# A stack that was itself started through a link carries the link's name: when this
+# directory's project has no cp container and the link's has one, work through the link.
+follow_stack() {
+  local id
+  [ "$LINK_DIR" != "$HERE" ] || return 0
+  id="$(docker compose ps -a -q cp)" || return 1
+  if [ -z "$id" ]; then
+    id="$(cd "$LINK_DIR" && docker compose ps -a -q cp)" || return 1
+    if [ -n "$id" ]; then cd "$LINK_DIR" || return 1; fi
+  fi
+  [ "$PWD" = "$LINK_DIR" ] || echo "==> compose runs in $PWD: run 'docker compose' there too, not through $LINK_DIR"
+}
 
 NO_STOP=0
 [ "${1:-}" = "--no-stop" ] && NO_STOP=1
@@ -107,6 +123,7 @@ start_stack() {
 START_FAILED=0
 
 if [ "$NO_STOP" = 0 ]; then
+  follow_stack || { echo "ERROR: cannot list the Control Plane container; no archive written (use --no-stop if already quiesced)" >&2; exit 1; }
   pick_services || { echo "ERROR: cannot determine the compose services; refusing to archive a live database (use --no-stop if already quiesced)" >&2; exit 1; }
   echo "==> quiescing ${STOP_SVCS[*]} (workspaces stay up)"
   trap 'start_stack || true' EXIT   # always restart, even when the stop only half worked
