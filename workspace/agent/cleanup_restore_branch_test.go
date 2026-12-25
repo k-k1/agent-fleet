@@ -58,9 +58,20 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(outer, "plain"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, broken := range []string{"plain", filepath.Join("hollow", ".git")} {
+		if err := os.MkdirAll(filepath.Join(outer, broken), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
+	// A linked worktree has a .git file rather than a directory.
+	gitRun(t, app, "worktree", "add", "-q", "--detach", filepath.Join(outer, "app@wt"))
+	// "raced" appears between the restore's decision to create it and its own git call.
+	restoreBeforeBranch = func(dir, name string) {
+		if name == "raced" {
+			gitRun(t, dir, "branch", name, head)
+		}
+	}
+	t.Cleanup(func() { restoreBeforeBranch = nil })
 
 	man := cleanupManifest{
 		ID: newCleanupID(time.Date(2026, 7, 20, 9, 0, 0, 0, time.UTC), "b"),
@@ -73,6 +84,9 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 			{Repo: "app", Name: "prefix/below", SHA: head},
 			{Repo: "removed", Name: "orphan", SHA: head},
 			{Repo: "plain", Name: "stray", SHA: outerHead},
+			{Repo: "hollow", Name: "lost", SHA: outerHead},
+			{Repo: "app@wt", Name: "viawt", SHA: head},
+			{Repo: "app", Name: "raced", SHA: head},
 		},
 	}
 	if err := writeCleanupArchive(&man, nil); err != nil {
@@ -80,7 +94,7 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 	}
 	res := restoreOverHTTP(t, man.ID)
 	var branches []string
-	if err := json.Unmarshal(res["branches"], &branches); err != nil || !reflect.DeepEqual(branches, []string{"back"}) {
+	if err := json.Unmarshal(res["branches"], &branches); err != nil || !reflect.DeepEqual(branches, []string{"back", "viawt"}) {
 		t.Fatalf("branches = %s err=%v", res["branches"], err)
 	}
 	var got []map[string]string
@@ -93,12 +107,15 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 		{"repo": "app", "name": "prefix/below"},
 		{"repo": "removed", "name": "orphan"},
 		{"repo": "plain", "name": "stray"},
+		{"repo": "hollow", "name": "lost"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("branchesFailed = %v, want %v", got, want)
 	}
-	if gitx.GitBranchExists(outer, "stray") {
-		t.Fatal("a branch was created in the enclosing repository")
+	for _, name := range []string{"stray", "lost"} {
+		if gitx.GitBranchExists(outer, name) {
+			t.Fatalf("%s was created in the enclosing repository", name)
+		}
 	}
 
 	// The same archive again, with every branch in place: the key is absent.

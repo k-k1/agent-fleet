@@ -835,6 +835,10 @@ func restoreTerminalHistory(s cleanupArchivedSession, meta session.Meta, payload
 // win at to exercise the race.
 var restoreAfterStage func()
 
+// restoreBeforeBranch, when set, runs just before a restore creates an archived branch.
+// Tests only: it is the point a concurrent restore has to win at.
+var restoreBeforeBranch func(dir, branch string)
+
 func restoreCleanupArchive(id string) (map[string]any, error) {
 	if !validArchiveID(id) {
 		return nil, fmt.Errorf("invalid archive id")
@@ -1031,11 +1035,17 @@ func restoreCleanupArchive(id string) (map[string]any, error) {
 	var missed []cleanupMissedBranch
 	for _, b := range m.Branches {
 		dir, ok := gitx.ResolveRepoDir(b.Repo)
-		// Without its own .git, git would walk up and act on an enclosing repository.
-		ok = ok && gitx.IsGitRepo(dir)
-		if ok && b.SHA != "" && gitx.GitCreateBranch(dir, b.Name, b.SHA) {
-			branches = append(branches, b.Name)
-			continue
+		// Pinned to the folder's own .git (a directory, or a linked worktree's file): when
+		// that is missing or broken, git would walk up and act on an enclosing repository.
+		ok = ok && gitx.OK(dir, "--git-dir=.git", "rev-parse", "--git-dir")
+		if ok && b.SHA != "" {
+			if restoreBeforeBranch != nil {
+				restoreBeforeBranch(dir, b.Name)
+			}
+			if gitx.GitCreateBranch(dir, b.Name, b.SHA) {
+				branches = append(branches, b.Name)
+				continue
+			}
 		}
 		// Asked after the attempt, not before: a branch that is there, including one a
 		// concurrent restore has just created, is not missed.
