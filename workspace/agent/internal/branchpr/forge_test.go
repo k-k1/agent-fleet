@@ -1,6 +1,7 @@
 package branchpr
 
 import (
+	"cmp"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -1094,8 +1095,9 @@ func TestForgeGitLabPipelineOfAnotherHead(t *testing.T) {
 	}
 }
 
-// GitLab names one reason a merge is blocked: those it checks before the requested changes hide a
-// request, and only the ones past it say there is none.
+// Without a reviewers list (here: a 404), the merge status is all there is. It names one reason a
+// merge is blocked: those GitLab checks before the requested changes hide a request, and only the
+// ones past it say there is none.
 func TestForgeGitLabMergeStatusThatHidesAChangeRequest(t *testing.T) {
 	for status, unread := range map[string]bool{
 		"requested_changes": false, "mergeable": false, "not_approved": false, "ci_still_running": false, "conflict": false,
@@ -1111,6 +1113,133 @@ func TestForgeGitLabMergeStatusThatHidesAChangeRequest(t *testing.T) {
 		}
 		if p := got[k]; p.ReviewUnread != unread || p.ChangesRequested != (status == "requested_changes") {
 			t.Errorf("%q: unread %v requested %v, want unread %v", status, p.ReviewUnread, p.ChangesRequested, unread)
+		}
+	}
+}
+
+func glReviewers(iid, page int) string {
+	return glBase + "/merge_requests/" + strconv.Itoa(iid) + "/reviewers?per_page=100&page=" + strconv.Itoa(page)
+}
+
+// glReviewStates is a reviewers answer with one reviewer per state.
+func glReviewStates(states ...string) string {
+	rs := make([]string, len(states))
+	for i, s := range states {
+		rs[i] = `{"user":{"id":` + strconv.Itoa(i+1) + `},"state":"` + s + `"}`
+	}
+	return "[" + strings.Join(rs, ",") + "]"
+}
+
+// The reviewers' states name a change request beside the merge status: Free never blocks on one, an
+// earlier merge check hides one, and Premium keeps blocking after the state moved on. Only the merge
+// status says that none is left.
+func TestForgeGitLabReviewerStates(t *testing.T) {
+	const asked, silent = `[{"id":1}]`, `null` // the MR's reviewers list; null: the answer has none
+	for name, tc := range map[string]struct {
+		status, reviewers string
+		states            string // the reviewers endpoint's answer; "": code, or 404
+		code              int
+		requested, unread bool
+		decision          string
+	}{
+		"not blocking the merge":          {status: "mergeable", states: glReviewStates("approved", "requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
+		"hidden by a draft":               {status: "draft_status", states: glReviewStates("requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
+		"approval owed as well":           {status: "not_approved", states: glReviewStates("requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
+		"blocks after a new request":      {status: "requested_changes", states: glReviewStates("unreviewed"), requested: true, decision: "CHANGES_REQUESTED"},
+		"blocks with no reviewer left":    {status: "requested_changes", reviewers: `[]`, requested: true, decision: "CHANGES_REQUESTED"},
+		"no request":                      {status: "mergeable", states: glReviewStates("unreviewed", "reviewed")},
+		"approval owed":                   {status: "not_approved", states: glReviewStates("reviewed"), decision: "REVIEW_REQUIRED"},
+		"hidden, maybe still standing":    {status: "checking", states: glReviewStates("unreviewed"), unread: true},
+		"hidden, commented since":         {status: "draft_status", states: glReviewStates("approved", "reviewed"), unread: true},
+		"hidden, review in progress":      {status: "draft_status", states: glReviewStates("review_started"), unread: true},
+		"hidden, every reviewer approved": {status: "draft_status", states: glReviewStates("approved", "unapproved"), unread: true},
+		"hidden, no reviewer":             {status: "draft_status", reviewers: `[]`, unread: true},
+		"hidden, list empty by now":       {status: "draft_status", reviewers: silent, states: `[]`, unread: true},
+		"an answer without the list":      {status: "mergeable", reviewers: silent, states: glReviewStates("requested_changes"), requested: true, decision: "CHANGES_REQUESTED"},
+		"no endpoint":                     {status: "mergeable"},
+		"no endpoint, hidden":             {status: "draft_status", unread: true},
+		"not allowed":                     {status: "mergeable", code: http.StatusForbidden},
+		"failed read":                     {status: "mergeable", code: http.StatusBadGateway, unread: true, decision: "REVIEW_REQUIRED"},
+		"unreadable answer":               {status: "mergeable", states: `{}`, unread: true, decision: "REVIEW_REQUIRED"},
+	} {
+		reviewers := cmp.Or(tc.reviewers, asked)
+		stub := &forgeStub{routes: map[string]string{
+			glMRPath(5): `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1","reviewers":` + reviewers + `,
+				"detailed_merge_status":"` + tc.status + `","head_pipeline":{"id":61,"status":"success"}}`,
+			glBase + "/pipelines/61/jobs?per_page=100&page=1": `[{"name":"test","status":"success"}]`,
+		}}
+		if reviewers == silent {
+			stub.routes[glMRPath(5)] = strings.Replace(stub.routes[glMRPath(5)], `"reviewers":null,`, "", 1)
+		}
+		if tc.states != "" {
+			stub.routes[glReviewers(5, 1)] = tc.states
+		}
+		if tc.code != 0 {
+			stub.codes = map[string]int{glReviewers(5, 1): tc.code}
+		}
+		k := glKey(5)
+		got, err := newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{k})
+		if err != nil || got[k] == nil {
+			t.Fatalf("%s: %v %v", name, got[k], err)
+		}
+		p := got[k]
+		if p.ChangesRequested != tc.requested || p.ReviewUnread != tc.unread || p.ReviewDecision != tc.decision {
+			t.Errorf("%s: requested %v unread %v decision %q, want %v %v %q",
+				name, p.ChangesRequested, p.ReviewUnread, p.ReviewDecision, tc.requested, tc.unread, tc.decision)
+		}
+		if want := tc.status == "mergeable" && tc.decision == ""; p.Ready() != want {
+			t.Errorf("%s: ready %v, want %v", name, p.Ready(), want)
+		}
+		// A blocking status has answered already, and an MR with no reviewers has no states.
+		if want := reviewers != `[]` && tc.status != "requested_changes"; (stub.count("/reviewers") == 1) != want {
+			t.Errorf("%s: asked for the reviewers %d times", name, stub.count("/reviewers"))
+		}
+	}
+}
+
+// A request on a later page of reviewers counts, and pages left unread are no "nobody asked".
+func TestForgeGitLabReviewerPages(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pages, requestOn  int
+		second            int // non-zero: the second page answers this
+		requested, unread bool
+		decision          string
+		calls             int
+	}{
+		"on the second page":   {pages: 2, requestOn: 2, requested: true, decision: "CHANGES_REQUESTED", calls: 2},
+		"second page fails":    {pages: 2, second: http.StatusBadGateway, unread: true, decision: "REVIEW_REQUIRED", calls: 2},
+		"second page gone":     {pages: 2, second: http.StatusNotFound, unread: true, decision: "REVIEW_REQUIRED", calls: 2},
+		"second page refused":  {pages: 2, second: http.StatusForbidden, unread: true, decision: "REVIEW_REQUIRED", calls: 2},
+		"more than are read":   {pages: forgeStatusPages + 1, requestOn: forgeStatusPages + 1, unread: true, decision: "REVIEW_REQUIRED", calls: forgeStatusPages},
+		"seen before the rest": {pages: forgeStatusPages + 1, requestOn: 1, requested: true, decision: "CHANGES_REQUESTED", calls: 1},
+	} {
+		stub := &forgeStub{routes: map[string]string{glMRPath(5): `{"id":905,"iid":5,"project_id":1,"source_project_id":1,
+			"state":"opened","sha":"abc1","detailed_merge_status":"mergeable"}`}, header: map[string]http.Header{},
+			codes: map[string]int{}}
+		for page := 1; page <= tc.pages; page++ {
+			state := "reviewed"
+			if page == tc.requestOn {
+				state = "requested_changes"
+			}
+			stub.routes[glReviewers(5, page)] = glReviewStates(state)
+			if page < tc.pages {
+				stub.header[glReviewers(5, page)] = http.Header{"X-Next-Page": {strconv.Itoa(page + 1)}}
+			}
+		}
+		if tc.second != 0 {
+			stub.codes[glReviewers(5, 2)] = tc.second
+		}
+		k := glKey(5)
+		got, err := newForgeCache(t, "gitlab", stub).Fetch(t.Context(), []Key{k})
+		if err != nil || got[k] == nil {
+			t.Fatalf("%s: %v %v", name, got[k], err)
+		}
+		if p := got[k]; p.ChangesRequested != tc.requested || p.ReviewUnread != tc.unread || p.ReviewDecision != tc.decision {
+			t.Errorf("%s: requested %v unread %v decision %q, want %v %v %q",
+				name, p.ChangesRequested, p.ReviewUnread, p.ReviewDecision, tc.requested, tc.unread, tc.decision)
+		}
+		if n := stub.count("/reviewers"); n != tc.calls {
+			t.Errorf("%s: asked for %d pages of reviewers, want %d", name, n, tc.calls)
 		}
 	}
 }

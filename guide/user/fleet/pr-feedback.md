@@ -40,7 +40,10 @@ Merge requests and pull requests on connected GitLab and Gitea / Forgejo servers
 GitLab merge requests and Gitea / Forgejo pull requests differ in these points:
 
 - Unresolved review threads are not counted, so review feedback is a request for changes only.
-- On GitLab, a request for changes is told only where it blocks the merge, which is a GitLab Premium and Ultimate feature. While something else that GitLab checks first blocks the merge, such as draft status, the request is not visible and is told once that is resolved.
+- On GitLab, a request for changes is read from each reviewer's review state, so it is told also where it does not block the merge (GitLab Free) and while something else blocks the merge, such as draft status.
+- Where GitLab does block the merge for a request (Premium and Ultimate), it stands as long as GitLab blocks, also after the reviewer is asked to review again.
+- A withdrawn request is cleared once nothing that GitLab checks first, such as draft status, blocks the merge.
+- A GitLab that does not record the request on the reviewer, or a token that may not list reviewers, shows only a request that blocks the merge.
 - On Gitea / Forgejo, a conflict is told after two reads at least 30 seconds apart agree.
 
 ## Session routing

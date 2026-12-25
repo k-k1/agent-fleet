@@ -25,9 +25,10 @@ import (
 //
 // Neither API answers several branches in one call the way GraphQL aliases or Bitbucket's `q` do:
 // GitLab filters by one source branch per call, and Gitea's list has no head filter at all. GitLab
-// is asked once per branch, plus the open MR itself (its head pipeline and a fresh merge status)
-// and that pipeline's jobs. Gitea is asked once per repository for its newest PRs, which every
-// branch of that repository is matched against, plus the statuses and reviews of each open PR.
+// is asked once per branch, plus the open MR itself (its head pipeline and a fresh merge status),
+// that pipeline's jobs and, when it has reviewers, their review states. Gitea is asked once per
+// repository for its newest PRs, which every branch of that repository is matched against, plus the
+// statuses and reviews of each open PR.
 // gitlab.com allows 2,000 API calls a minute per user and a self-hosted forge rarely limits at
 // all, so forgeOpenTTL stays near GitHub's.
 
@@ -339,6 +340,9 @@ type glMR struct {
 	// HeadPipeline is the MR's latest pipeline (only on a single MR's answer), which may be an
 	// older head's: see gitlabPipelineOfHead. nil: none ran, or the account may not see them.
 	HeadPipeline *glPipeline `json:"head_pipeline"`
+	// Reviewers is who is asked to review, without their review states. Empty: there are none to
+	// read; nil: the answer does not say.
+	Reviewers []struct{} `json:"reviewers"`
 	// detailCut: the MR is the list's, its own read cut short by a hold, so its head pipeline is
 	// not known.
 	detailCut bool
@@ -588,46 +592,105 @@ func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 	if pr.Conflict {
 		pr.Mergeable = "CONFLICTING"
 	}
-	// GitLab says whether approval is still owed (approval rules, Premium) and whether a reviewer
-	// asked for changes (16.x+); otherwise no review is required to merge.
-	switch m.DetailedMergeStatus {
-	case "requested_changes":
-		pr.ChangesRequested, pr.ReviewDecision = true, "CHANGES_REQUESTED"
-	case "not_approved":
-		pr.ReviewDecision = "REVIEW_REQUIRED"
-	}
-	pr.ReviewUnread = !gitlabTellsReview(m.DetailedMergeStatus)
 	if m.detailCut {
 		pr.ChecksCount.ReadFailed = true
 	}
-	if p := m.HeadPipeline; p != nil && p.ID > 0 {
-		ofHead, err := r.gitlabPipelineOfHead(repo, m)
-		if err != nil {
-			pr.ChecksCount.ReadFailed = true
-		}
-		if !ofHead {
-			return pr
-		}
-		project := gitlabProject(repo)
-		if p.ProjectID > 0 && p.ProjectID != m.ProjectID {
-			project = "/projects/" + strconv.FormatInt(p.ProjectID, 10)
-		}
-		c := r.gitlabChecks(project, repo+"#"+strconv.Itoa(m.IID), p)
-		pr.ChecksBlocked = p.Status == "manual"
-		pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
-		pr.ChecksCount, pr.ChecksCount.ReadFailed = c.count, c.readFailed
-	}
+	// The reviewers are read last: a limit that runs out inside one MR's reads then costs the call
+	// that was added to them, not the checks.
+	r.gitlabHeadChecks(repo, m, pr)
+	r.gitlabReview(repo, m, pr)
 	return pr
 }
 
-// gitlabTellsReview reports whether status says if a reviewer's change request stands.
+// gitlabHeadChecks puts the checks of m's head pipeline on pr, when it has one that ran for the head.
+func (r *forgeRun) gitlabHeadChecks(repo string, m *glMR, pr *PR) {
+	p := m.HeadPipeline
+	if p == nil || p.ID <= 0 {
+		return
+	}
+	ofHead, err := r.gitlabPipelineOfHead(repo, m)
+	if err != nil {
+		pr.ChecksCount.ReadFailed = true
+	}
+	if !ofHead {
+		return
+	}
+	project := gitlabProject(repo)
+	if p.ProjectID > 0 && p.ProjectID != m.ProjectID {
+		project = "/projects/" + strconv.FormatInt(p.ProjectID, 10)
+	}
+	c := r.gitlabChecks(project, repo+"#"+strconv.Itoa(m.IID), p)
+	pr.ChecksBlocked = p.Status == "manual"
+	pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
+	pr.ChecksCount, pr.ChecksCount.ReadFailed = c.count, c.readFailed
+}
+
+// gitlabReview puts the review state of the open MR m on pr. A reviewer's requested_changes state
+// names a request GitLab does not block the merge for (Free) and one an earlier merge check hides.
+// The states never say that none is left: where a request blocks the merge (Premium), GitLab keeps
+// blocking after its author is removed, is asked to review again or only comments. So
+// detailed_merge_status counts beside them, and it alone withdraws a request.
+func (r *forgeRun) gitlabReview(repo string, m *glMR, pr *PR) {
+	status := m.DetailedMergeStatus
+	// GitLab says whether approval is still owed (approval rules, Premium); otherwise no review is
+	// required to merge.
+	if status == "not_approved" {
+		pr.ReviewDecision = "REVIEW_REQUIRED"
+	}
+	asked := status == "requested_changes"
+	var err error
+	if !asked && (m.Reviewers == nil || len(m.Reviewers) > 0) {
+		asked, err = r.gitlabReviewerAsks(repo, m.IID)
+	}
+	switch {
+	case asked:
+		pr.ChangesRequested, pr.ReviewDecision = true, "CHANGES_REQUESTED"
+	case err != nil && !errors.Is(err, errNotVisible) && !errors.Is(err, errForgeForbidden):
+		pr.ReviewUnread, pr.ReviewDecision = true, "REVIEW_REQUIRED" // never ready on partial evidence
+	default:
+		// Also where this server or token gives no reviewers list.
+		pr.ReviewUnread = !gitlabTellsReview(status)
+	}
+}
+
+// gitlabReviewerAsks reports whether a reviewer of the MR has requested changes. An error says the
+// reviewers were not all read and none of those read asks.
+func (r *forgeRun) gitlabReviewerAsks(repo string, iid int) (bool, error) {
+	path := gitlabProject(repo) + "/merge_requests/" + strconv.Itoa(iid) + "/reviewers?per_page=100&page="
+	for page := 1; page <= forgeStatusPages; page++ {
+		body, h, err := r.get(path + strconv.Itoa(page))
+		if err != nil {
+			if page > 1 {
+				// The list is there: a later 404 or 403 is a failed read, not a server without it.
+				err = fmt.Errorf("gitlab reviewers page %d: %v", page, err)
+			}
+			return false, err
+		}
+		var reviewers []struct {
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal(body, &reviewers); err != nil {
+			return false, fmt.Errorf("gitlab answer: %w", err)
+		}
+		for _, v := range reviewers {
+			if v.State == "requested_changes" {
+				return true, nil
+			}
+		}
+		if h.Get("X-Next-Page") == "" {
+			return false, nil
+		}
+	}
+	return false, errors.New("more reviewers than are read")
+}
+
+// gitlabTellsReview reports whether status says if a change request blocks the merge.
 // detailed_merge_status names only the first check that fails, and a draft, a merge check still
 // running (after every push), an external status check, a merge blocked by another MR and the like
 // come before the requested changes: they hide a request, they do not withdraw it. The statuses here
 // are the request itself and those GitLab reaches only past it (read from its source); one it adds
-// later counts as hiding. The order is the current one: an older server that checks the request first
-// (17.11) can answer a hiding status with the request withdrawn, and a request made again before any
-// other status is seen then passes for the same one.
+// later counts as hiding. The order is the current one; an older server (17.11) checks the request
+// earlier.
 func gitlabTellsReview(status string) bool {
 	switch status {
 	case "requested_changes", "mergeable", "ci_must_pass", "ci_still_running", "not_approved", "approvals_syncing",
