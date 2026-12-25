@@ -239,8 +239,8 @@ func (e *ecsEC2Runtime) replaceReservedSlot(ctx context.Context, vol *ec2types.V
 	// its adoption and the claim above. The claim now protects it from the sweeper's occupancy
 	// re-read, but a fence that landed first is a decision to terminate it: stop BEFORE the
 	// home leaves the old slot. A box that stays unreadable, or is
-	// already terminating, stops the move too, with that as the reason.
-	if fenced, err := e.replacementFenced(ctx, newID); err != nil || fenced {
+	// not coming up, stops the move too, with that as the reason.
+	if fenced, err := e.replacementFenced(ctx, newID, wake); err != nil || fenced {
 		e.retireUnusedReplacement(ctx, newID, volID)
 		if automatic {
 			if err == nil {
@@ -630,21 +630,28 @@ func (e *ecsEC2Runtime) readSlot(ctx context.Context, id string) (ec2types.Insta
 // replacementFenced is slotNowReserved for a replacement slot, which may have been launched a
 // moment ago and not be readable yet (newSlotReadAttempts). Reading that as "reserved" would
 // terminate a healthy new box and fail the Start. An error means the home must not move onto
-// the slot: it never became readable, or it is already going away (a launch EC2 gave up on).
+// the slot: it never became readable, or it is not coming up — terminating (a launch EC2 gave
+// up on), or stopped when wake is false, so nothing in this Start would start it again.
 //
 // Every read happens after the caller's claim, so repeating it keeps slotNowReserved's
 // argument. It does not make an answer fresher: tags EC2 serves stale are missed here as they
 // are by a single read.
-func (e *ecsEC2Runtime) replacementFenced(ctx context.Context, id string) (bool, error) {
+func (e *ecsEC2Runtime) replacementFenced(ctx context.Context, id string, wake bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, newSlotReadBudget)
 	defer cancel()
 	var lastErr error
 	for attempt := 1; ; attempt++ {
 		inst, err := e.readSlot(ctx, id)
 		if err == nil {
-			if inst.State != nil && (inst.State.Name == ec2types.InstanceStateNameShuttingDown ||
-				inst.State.Name == ec2types.InstanceStateNameTerminated) {
-				return false, fmt.Errorf("slot %s is %s", id, inst.State.Name)
+			if inst.State != nil {
+				switch inst.State.Name {
+				case ec2types.InstanceStateNameShuttingDown, ec2types.InstanceStateNameTerminated:
+					return false, fmt.Errorf("slot %s is %s", id, inst.State.Name)
+				case ec2types.InstanceStateNameStopping, ec2types.InstanceStateNameStopped:
+					if !wake {
+						return false, fmt.Errorf("slot %s is %s", id, inst.State.Name)
+					}
+				}
 			}
 			return slotExcluded(inst), nil
 		}

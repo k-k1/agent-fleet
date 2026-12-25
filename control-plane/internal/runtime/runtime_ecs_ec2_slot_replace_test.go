@@ -878,10 +878,14 @@ func wantNeverMoved(t *testing.T, h *ec2Harness) {
 	}
 }
 
-// EC2 can accept a launch and give up on it moments later. A box first seen terminating
-// carries no fence, but moving the home onto it would strand the Start.
+// EC2 can accept a launch and give up on it moments later, or the box can shut itself down
+// while booting. First seen like that it carries no fence, but moving the home onto it would
+// strand the Start: nothing starts a box this Start believes is coming up.
 func TestECSEC2ReplacementThatDiedDuringLaunchStopsTheMove(t *testing.T) {
-	for _, state := range []ec2types.InstanceStateName{ec2types.InstanceStateNameShuttingDown, ec2types.InstanceStateNameTerminated} {
+	for _, state := range []ec2types.InstanceStateName{
+		ec2types.InstanceStateNameShuttingDown, ec2types.InstanceStateNameTerminated,
+		ec2types.InstanceStateNameStopping, ec2types.InstanceStateNameStopped,
+	} {
 		t.Run(string(state), func(t *testing.T) {
 			h := reservedSlotHarness(t, false)
 			hideNewSlot(h, 1, false)
@@ -948,7 +952,7 @@ func TestECSEC2ReplacementReadThatHangsIsBounded(t *testing.T) {
 			return nil, c.Err(), true
 		}}
 		start := time.Now()
-		_, err := h.rt.replacementFenced(context.Background(), "i-new1")
+		_, err := h.rt.replacementFenced(context.Background(), "i-new1", false)
 		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "InvalidInstanceID.NotFound") {
 			t.Fatalf("error = %v, want the deadline and the read that failed before it", err)
 		}
@@ -987,5 +991,14 @@ func TestECSEC2ReplacementUnknownToTheCleanupIsAdoptedByTheRetry(t *testing.T) {
 	}
 	if _, ok := h.ec2.instances["i-new2"]; ok {
 		t.Fatal("the retry launched another slot instead of adopting i-new1")
+	}
+	if callIndex(h, "TerminateInstances i-old") < 0 {
+		t.Fatalf("calls = %v, want i-old retired by the retry", h.ec2.calls)
+	}
+	h.ec2.instances["i-new1"].State = &ec2types.InstanceState{Name: ec2types.InstanceStateNameRunning}
+	h.ci.registered["i-new1"] = true
+	h.runDeferred(ctx)
+	if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-new1" {
+		t.Fatalf("home attached to %q after the retry, want i-new1", got)
 	}
 }
