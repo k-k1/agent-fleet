@@ -34,6 +34,7 @@ if [ "$1" = inspect ]; then echo "${4#cid-}"; exit 0; fi
 [ "$1" = compose ] || { echo "UNKNOWN: $*" >> "$STUB_LOG"; exit 99; }
 shift
 project="${COMPOSE_PROJECT_NAME:-${PWD##*/}}"; echo "$project $*" >> "$STUB_DOCKER_LOG.project"
+echo "${PWD##*/} $*" >> "$STUB_DOCKER_LOG.dir"
 case "$*" in
   "ps -q cp"|"ps -a -q cp")
     case " ${STUB_QUERY_FAILS:-} " in *" $project "*) exit 1 ;; esac
@@ -326,7 +327,7 @@ link_run() { # <name> <running> <stopped> <script> <args...>; run as `cd $FROM &
   ln -sfn agent-fleet-1 "$C/current"
   cp "$ROOT/deploy/compose/$script" "$C/agent-fleet-1/$script"
   echo "DATA_DIR=$C/data" > "$C/agent-fleet-1/.env"; echo db > "$C/data/control-plane.db"
-  printf 'cp running\ncaddy running\n' > "$C/state"; : > "$C/calls.log"; : > "$C/docker.log"; : > "$C/docker.log.project"
+  printf 'cp running\ncaddy running\n' > "$C/state"; : > "$C/calls.log"; : > "$C/docker.log"; : > "$C/docker.log.project"; : > "$C/docker.log.dir"
   RC=0
   OUT="$(cd "$C/${FROM:-current}" && env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
          STUB_SERVICES=$'cp\ncaddy' STUB_RUNNING="$running" STUB_STOPPED="$stopped" OUT_DIR="$C/out" KEEP=0 "./$script" "$@" 2>&1)" || RC=$?
@@ -353,15 +354,20 @@ link_run physleftover current "$DIRP" backup.sh
 stopped_in 10b2 current
 [ "$(archives)" = 1 ] || fail "10b2: expected one archive"
 ! grep -qF "compose runs in" <<<"$OUT" || fail "10b2: told to leave the link the stack runs under"
-# 10c. a stopped stack is found too; with one under each name, the directory's.
+# 10c. a stopped stack is found too.
 link_run linkstopped "" current backup.sh
 stopped_in 10c current
-link_run bothstopped "" "current $DIRP" backup.sh
-stopped_in 10c2 "$DIRP"
-# 10d. both running (what the bug left behind): refused.
+# 10d. a cp under each name, both running (what the bug left behind) or both stopped: refused.
 link_run linkboth "$DIRP current" "" backup.sh
 refused 10d
 grep -q "two Compose projects" <<<"$OUT" || fail "10d: no reason: $OUT"
+link_run bothstopped "" "current $DIRP" backup.sh
+refused 10d2
+# 10d3. a set project name answers with one container under both: stay with the link, whose
+# relative compose paths are the ones used so far.
+COMPOSE_PROJECT_NAME=prod link_run onename prod "" backup.sh
+stopped_in 10d3 prod
+grep -q '^current stop ' "$C/docker.log.dir" || fail "10d3: not run through the link: $(cat "$C/docker.log.dir")"
 # 10e. compose cannot answer under one name: the other's running cp is taken, but "none here"
 # is not believed while the other may have it.
 STUB_QUERY_FAILS="$DIRP" link_run herefails current "" backup.sh
@@ -376,15 +382,43 @@ refused 10e4
 FROM=agent-fleet-1 link_run direct "$DIRP current" "" backup.sh
 stopped_in 10f "$DIRP"
 ! grep -q ' ps .*-q cp$' "$C/docker.log.project" || fail "10f: the project was looked up"
-# 10g. restore.sh stops both names before it extracts.
+# 10g. restore.sh stops the same stack, and extracts only once cp is seen down.
 mkdir -p "$WORK/linkrestore-src/data"; : > "$WORK/linkrestore-src/data/restored"
 "$REAL_TAR" -czf "$WORK/linkrestore.tar.gz" -C "$WORK/linkrestore-src" data
-link_run linkrestore "$DIRP" "" restore.sh "$WORK/linkrestore.tar.gz" --force
-[ "$RC" = 0 ] || fail "10g: rc=$RC: $OUT"
-for proj in "$DIRP" current; do
-  grep -qx "$proj stop cp caddy" "$C/docker.log.project" || fail "10g: not stopped in project $proj"
-done
-[ -e "$C/data/restored" ] || fail "10g: not extracted"
-grep -qF "run it in $C/agent-fleet-1" <<<"$OUT" || fail "10g: where to run up -d is not said: $OUT"
+restore_run() { link_run "$1" "$2" "$3" restore.sh "$WORK/linkrestore.tar.gz" --force; }
+extracted() { [ "$RC" = 0 ] && [ -e "$C/data/restored" ] || fail "$1: not restored: rc=$RC: $OUT"; }
+not_extracted() { [ "$RC" != 0 ] && [ ! -e "$C/data/restored" ] || fail "$1: restored: rc=$RC: $OUT"; }
+restore_run linkrestore "$DIRP" ""
+extracted 10g; stopped_in 10g "$DIRP"
+restore_run linkrestorestarted current ""
+extracted 10g2; stopped_in 10g2 current
+restore_run linkrestoreboth "$DIRP current" ""
+not_extracted 10g3
+! grep -q ' stop ' "$C/docker.log.project" || fail "10g3: a service was stopped"
+STUB_STOP_FAILS=1 restore_run linkrestorestopfails "$DIRP" ""
+not_extracted 10g4
+STUB_QUERY_FAILS="$DIRP current" restore_run linkrestorenoanswer "$DIRP" ""
+not_extracted 10g5
+
+# 10h. into an empty DATA_DIR (a clean host) compose need not answer.
+C="$WORK/cleanhost"; mkdir -p "$C/agent-fleet-1" "$C/data"; ln -sfn agent-fleet-1 "$C/current"
+cp "$ROOT/deploy/compose/restore.sh" "$C/agent-fleet-1/restore.sh"; echo "DATA_DIR=$C/data" > "$C/agent-fleet-1/.env"
+: > "$C/state"; RC=0
+OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
+       STUB_SERVICES=$'cp\ncaddy' STUB_QUERY_FAILS="agent-fleet-1 current" "$C/current/restore.sh" "$WORK/linkrestore.tar.gz" 2>&1)" || RC=$?
+extracted 10h
+# Two stacks are refused even then: only one of them would be stopped.
+rm -rf "$C/data"; mkdir -p "$C/data"; RC=0
+OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
+       STUB_SERVICES=$'cp\ncaddy' STUB_RUNNING="agent-fleet-1 current" "$C/current/restore.sh" "$WORK/linkrestore.tar.gz" 2>&1)" || RC=$?
+not_extracted 10h2
+# 10i. caddy dropped from compose: the stop still takes cp down.
+C="$WORK/restorenocaddy"; mkdir -p "$C/deploy" "$C/data"; : > "$C/data/old"
+cp "$ROOT/deploy/compose/restore.sh" "$C/deploy/restore.sh"; echo "DATA_DIR=$C/data" > "$C/deploy/.env"
+echo 'cp running' > "$C/state"; : > "$C/calls.log"; RC=0
+OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
+       STUB_SERVICES=cp "$C/deploy/restore.sh" "$WORK/linkrestore.tar.gz" --force 2>&1)" || RC=$?
+extracted 10i
+! grep -q '^cp ' "$C/state" || fail "10i: cp still running"
 
 echo "compose backup.sh stub test: ok"

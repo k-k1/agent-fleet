@@ -729,6 +729,8 @@ only_in "link, label paths" dep
 link_run "dep current" ""
 refused_link "two running stacks"
 grep -q "two Compose projects" "$WORK/out.txt" || fail "two running stacks: no reason"
+link_run "" "dep current"
+refused_link "two stopped stacks"
 STUB_QUERY_FAILS=current link_run "" dep
 refused_link "a failing query"
 

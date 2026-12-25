@@ -28,6 +28,35 @@ set -euo pipefail
 LINK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
+# The stack runs under the physical directory's name, or under the link's when it was started
+# through the link: ask compose under both and work where the cp container is. A run that did
+# not come through a link asks nothing. Returns 1 when it cannot be told, 2 when each name has
+# its own cp.
+follow_stack() {
+  local here link name failed=0
+  [ "$LINK_DIR" != "$HERE" ] || return 0
+  # Without -a first: a running or restarting one, and no `compose run` one-offs.
+  here="$(docker compose ps -q cp)" || failed=1
+  link="$(cd "$LINK_DIR" && docker compose ps -q cp)" || failed=1
+  if [ -z "$here$link" ] && [ "$failed" = 0 ]; then
+    here="$(docker compose ps -a -q cp)" || failed=1
+    link="$(cd "$LINK_DIR" && docker compose ps -a -q cp)" || failed=1
+  fi
+  [ "$failed" = 0 ] || [ -n "$here$link" ] || return 1
+  if [ -n "$here" ] && [ -n "$link" ] && [ "$here" != "$link" ]; then
+    echo "ERROR: $HERE and $LINK_DIR each have a Control Plane container (two Compose projects). Remove the one you do not use (docker compose -p <name> down), then run this again" >&2
+    return 2
+  fi
+  # The link's side also when both answer with one container: the project name is set then, and
+  # only relative compose paths differ, which the link resolves as it always did.
+  if [ -n "$link" ]; then cd "$LINK_DIR" || return 1; here="$link"; fi
+  if [ -n "$here" ]; then
+    # Pinned, so that compose files recorded through the link cannot rename the project.
+    name="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "${here%%$'\n'*}")" || return 1
+    [ -z "$name" ] || export COMPOSE_PROJECT_NAME="$name"
+  fi
+  [ "$PWD" = "$LINK_DIR" ] || echo "==> compose runs in $PWD: run 'docker compose' there too, not through $LINK_DIR"
+}
 
 ARCHIVE="${1:?usage: restore.sh <archive.tar.gz> [--force]}"
 FORCE=0
@@ -86,13 +115,20 @@ if [ -e "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ] && [ "$FORCE"
   exit 1
 fi
 
-# Stop the CP for consistency if it is running (no-op on a clean host). A stack reached through a
-# link runs under the directory's name or, started through the link, under the link's: both are
-# stopped, since one left running would write into the restored data.
-docker compose stop cp caddy >/dev/null 2>&1 || true
-if [ "$LINK_DIR" != "$HERE" ]; then
-  (cd "$LINK_DIR" && docker compose stop cp caddy >/dev/null 2>&1) || true
+# Stop the CP for consistency if it is running (no-op on a clean host). Compose that cannot say
+# which project that is does not stop a restore into an empty DATA_DIR (a clean host), only one
+# over existing data.
+FOLLOW_RC=0; follow_stack || FOLLOW_RC=$?
+[ "$FOLLOW_RC" != 2 ] || exit 1
+if [ "$FOLLOW_RC" != 0 ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+  echo "ERROR: cannot tell which Compose project runs this stack; nothing restored over $DATA_DIR" >&2
+  exit 1
 fi
+# Naming a service the compose file no longer has (caddy) fails the whole stop: then cp alone.
+docker compose stop cp caddy >/dev/null 2>&1 || docker compose stop cp >/dev/null 2>&1 || true
+# A stop that did not take would let the running CP write into the restored data.
+LIVE="$(docker compose ps --status running --status restarting --services cp 2>/dev/null)" || LIVE=""
+[ "$LIVE" != cp ] || { echo "ERROR: cp is still running after stop; nothing restored" >&2; exit 1; }
 
 echo "==> restoring $ARCHIVE -> $DATA_DIR"
 mkdir -p "$(dirname "$DATA_DIR")"
@@ -106,5 +142,4 @@ echo "==> restored. next:"
 echo "   1) confirm AF_MASTER_KEY in .env matches the backup source (separate vault)"
 echo "      set COMPOSE_PROFILES=caddy in .env if bundled Caddy handles TLS"
 echo "   2) docker compose up -d"
-[ "$LINK_DIR" = "$HERE" ] || echo "      ($LINK_DIR is a link: run it in $HERE unless the stack is started through the link)"
 echo "   3) browser → Start to recreate af-ws-* (connections and claude login revive)"

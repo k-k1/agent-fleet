@@ -33,23 +33,26 @@ HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
 # The stack runs under the physical directory's name, or under the link's when it was started
 # through the link: ask compose under both and work where the cp container is. A run that did
-# not come through a link asks nothing. Returns 1 when it cannot be told, 2 when both run one.
+# not come through a link asks nothing. Returns 1 when it cannot be told, 2 when each name has
+# its own cp.
 follow_stack() {
   local here link name failed=0
   [ "$LINK_DIR" != "$HERE" ] || return 0
-  # Without -a: running or restarting containers, and no `compose run` one-offs.
+  # Without -a first: a running or restarting one, and no `compose run` one-offs.
   here="$(docker compose ps -q cp)" || failed=1
   link="$(cd "$LINK_DIR" && docker compose ps -q cp)" || failed=1
-  if [ -n "$here" ] && [ -n "$link" ] && [ "$here" != "$link" ]; then
-    echo "ERROR: a Control Plane is running under both $HERE and $LINK_DIR (two Compose projects). Remove the one you do not use (docker compose -p <name> down), then run this again" >&2
-    return 2
-  fi
   if [ -z "$here$link" ] && [ "$failed" = 0 ]; then
     here="$(docker compose ps -a -q cp)" || failed=1
     link="$(cd "$LINK_DIR" && docker compose ps -a -q cp)" || failed=1
   fi
   [ "$failed" = 0 ] || [ -n "$here$link" ] || return 1
-  if [ -z "$here" ] && [ -n "$link" ]; then cd "$LINK_DIR" || return 1; here="$link"; fi
+  if [ -n "$here" ] && [ -n "$link" ] && [ "$here" != "$link" ]; then
+    echo "ERROR: $HERE and $LINK_DIR each have a Control Plane container (two Compose projects). Remove the one you do not use (docker compose -p <name> down), then run this again" >&2
+    return 2
+  fi
+  # The link's side also when both answer with one container: the project name is set then, and
+  # only relative compose paths differ, which the link resolves as it always did.
+  if [ -n "$link" ]; then cd "$LINK_DIR" || return 1; here="$link"; fi
   if [ -n "$here" ]; then
     # Pinned, so that compose files recorded through the link cannot rename the project.
     name="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "${here%%$'\n'*}")" || return 1
