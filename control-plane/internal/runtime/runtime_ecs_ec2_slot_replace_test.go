@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -846,24 +847,145 @@ func TestECSEC2ReplacementThatStaysUnreadableStopsTheMove(t *testing.T) {
 	}
 }
 
-// Waiting for the box must not lose a real reservation: one that is on it when it becomes
-// readable stops the move.
-func TestECSEC2ReplacementReservedWhileNotVisibleStopsTheMove(t *testing.T) {
+// Waiting for the box must not lose a real fence, an operator's or the sweeper's: one that is
+// on it when it becomes readable stops the move.
+func TestECSEC2ReplacementFencedWhileNotVisibleStopsTheMove(t *testing.T) {
+	for _, tag := range []string{ec2TagSlotReplace, ec2TagSlotRetire} {
+		t.Run(tag, func(t *testing.T) {
+			h := reservedSlotHarness(t, false)
+			hideNewSlot(h, 2, false)
+			h.rt.sleep = func(context.Context, time.Duration) error {
+				h.ec2.mu.Lock()
+				defer h.ec2.mu.Unlock()
+				if _, ok := h.ec2.instances["i-new1"]; ok {
+					h.ec2.setInstanceTag("i-new1", tag, "2026-10-03T00:00:00Z")
+				}
+				return nil
+			}
+			err := h.rt.Start(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "i-new1 was reserved during the move") {
+				t.Fatalf("Start error = %v, want the fence on i-new1 named", err)
+			}
+			wantNeverMoved(t, h)
+		})
+	}
+}
+
+func wantNeverMoved(t *testing.T, h *ec2Harness) {
+	t.Helper()
+	if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-old" || callIndex(h, "DetachVolume") >= 0 || callIndex(h, "TerminateInstances i-old") >= 0 {
+		t.Fatalf("home on %q (calls %v), want it never moved off a live i-old", got, h.ec2.calls)
+	}
+}
+
+// EC2 can accept a launch and give up on it moments later. A box first seen terminating
+// carries no fence, but moving the home onto it would strand the Start.
+func TestECSEC2ReplacementThatDiedDuringLaunchStopsTheMove(t *testing.T) {
+	for _, state := range []ec2types.InstanceStateName{ec2types.InstanceStateNameShuttingDown, ec2types.InstanceStateNameTerminated} {
+		t.Run(string(state), func(t *testing.T) {
+			h := reservedSlotHarness(t, false)
+			hideNewSlot(h, 1, false)
+			h.rt.sleep = func(context.Context, time.Duration) error {
+				h.ec2.mu.Lock()
+				defer h.ec2.mu.Unlock()
+				if i, ok := h.ec2.instances["i-new1"]; ok {
+					i.State = &ec2types.InstanceState{Name: state}
+				}
+				return nil
+			}
+			err := h.rt.Start(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "slot i-new1 is "+string(state)) {
+				t.Fatalf("Start error = %v, want the new slot's state named", err)
+			}
+			wantNeverMoved(t, h)
+		})
+	}
+}
+
+// The member closing the tab during the wait ends it at once, and the cleanup still runs.
+func TestECSEC2ReplacementWaitStopsWhenTheRequestIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	h := reservedSlotHarness(t, false)
-	hideNewSlot(h, 2, false)
-	h.rt.sleep = func(context.Context, time.Duration) error {
-		h.ec2.mu.Lock()
-		defer h.ec2.mu.Unlock()
-		if _, ok := h.ec2.instances["i-new1"]; ok {
-			h.ec2.setInstanceTag("i-new1", ec2TagSlotReplace, "2026-10-03T00:00:00Z")
+	hidden := hideNewSlot(h, -1, false)
+	waits := 0
+	h.rt.sleep = func(c context.Context, d time.Duration) error {
+		if d == newSlotReadPoll {
+			waits++
+			cancel()
 		}
-		return nil
+		return c.Err()
 	}
-	err := h.rt.Start(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "i-new1 was reserved during the move") {
-		t.Fatalf("Start error = %v, want the reservation of i-new1 named", err)
+	err := h.rt.Start(ctx)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "InvalidInstanceID.NotFound") {
+		t.Fatalf("Start error = %v, want the cancellation and the failed read", err)
 	}
-	if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-old" || callIndex(h, "DetachVolume") >= 0 {
-		t.Fatalf("home on %q (calls %v), want it never moved off i-old", got, h.ec2.calls)
+	// One read by the wait, one by the terminate gate of the cleanup.
+	if waits != 1 || *hidden != 2 {
+		t.Fatalf("%d waits and %d reads of the hidden slot, want 1 and 2", waits, *hidden)
+	}
+	wantNeverMoved(t, h)
+	if got := terminatedInstances(h); len(got) != 1 || got[0] != "i-new1" {
+		t.Fatalf("terminated %v, want the unused i-new1", got)
+	}
+}
+
+// A read that never answers is cut off by the budget, not by the number of attempts.
+func TestECSEC2ReplacementReadThatHangsIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := reservedSlotHarness(t, false)
+		h.rt.sleep = sleepCtx
+		reads := 0
+		h.rt.ec2 = describeWrap{ec2API: h.ec2, describe: func(c context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+			if len(in.InstanceIds) != 1 || in.InstanceIds[0] != "i-new1" {
+				return nil, nil, false
+			}
+			reads++
+			if reads == 1 {
+				return nil, errors.New("InvalidInstanceID.NotFound"), true
+			}
+			<-c.Done()
+			return nil, c.Err(), true
+		}}
+		start := time.Now()
+		_, err := h.rt.replacementFenced(context.Background(), "i-new1")
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "InvalidInstanceID.NotFound") {
+			t.Fatalf("error = %v, want the deadline and the read that failed before it", err)
+		}
+		// A literal, not the constant: the rest of the Start has to fit under the 60s ingress too.
+		if took := time.Since(start); took > 20*time.Second {
+			t.Fatalf("gave up after %s, want at most 20s", took)
+		}
+	})
+}
+
+// When EC2 does not know the new id for the cleanup's writes either, the claim stays on it and
+// the next Start adopts that same box instead of launching another.
+func TestECSEC2ReplacementUnknownToTheCleanupIsAdoptedByTheRetry(t *testing.T) {
+	ctx := context.Background()
+	h := reservedSlotHarness(t, false)
+	h.rt.pool.maxSlots = 1
+	hideNewSlot(h, -1, false)
+	notFound := errors.New("InvalidInstanceID.NotFound")
+	h.ec2.terminateErr = notFound
+	h.ec2.createTagsErr = map[string]error{ec2TagSlotReplace: notFound}
+	if err := h.rt.Start(ctx); err == nil {
+		t.Fatal("Start succeeded with a slot nobody could read")
+	}
+	wantNeverMoved(t, h)
+	if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "i-new1" {
+		t.Fatalf("claim = %q, want it kept on i-new1", got)
+	}
+	if ec2TagValue(h.ec2.instances["i-old"].Tags, ec2TagSlotReplace) == "" {
+		t.Fatal("the reservation of i-old was dropped")
+	}
+
+	h.rt.ec2, h.ec2.terminateErr, h.ec2.createTagsErr = h.ec2, nil, nil
+	expireClaim(h, "vol-1")
+	if err := h.rt.Start(ctx); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if _, ok := h.ec2.instances["i-new2"]; ok {
+		t.Fatal("the retry launched another slot instead of adopting i-new1")
 	}
 }
