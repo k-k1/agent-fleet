@@ -3,6 +3,8 @@ package sessionx
 import (
 	"context"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -223,5 +225,356 @@ func TestAForgePRNoWatchCanNameIsStillTold(t *testing.T) {
 	f.want("ready", "pr-ready:a")
 	if got := notice.List()[0].Payload["number"]; fmt.Sprint(got) != "7" {
 		t.Fatalf("number = %v, want 7", got)
+	}
+}
+
+// A close first read without its time is told under no version. The time a later read gives is
+// what a second close, its reopen between two reads, is compared with.
+func TestAForgeCloseToldBeforeItsTimeIsStillToldWhenClosedAgain(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for _, by := range []string{"list", "tick", "watch state unreadable"} {
+		t.Run(by, func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				read := func(closedAt string) {
+					if by == "tick" {
+						f.watched("a", f.pr("closed", closedAt))
+					} else {
+						f.row("a", f.pr("closed", closedAt))
+					}
+				}
+				f.hold("a", "open")
+				f.row("a", f.pr("open", ""))
+				if by == "watch state unreadable" {
+					f.store.broken = true
+					f.restart()
+				}
+				read("")
+				f.want("no time yet", "pr-closed:a")
+				read(first)
+				f.want("with its time", "pr-closed:a")
+				f.restart()
+				read(second)
+				f.want("closed again", "pr-closed:a", "pr-closed:a")
+				read(second)
+				f.want("read once more", "pr-closed:a", "pr-closed:a")
+			})
+		})
+	}
+}
+
+// The time of a close pinned without one comes from a read sent after the one that pinned it, and
+// is written again when the record could not be.
+func TestTheTimeOfAForgeCloseIsAddedToItsRecord(t *testing.T) {
+	const subject, first = "gitlab:f.example/own/demo!7", "2026-12-01T00:00:00Z"
+	at := time.Now().Add(-time.Hour)
+	read := func(state, closedAt string, after time.Duration) *branchpr.PR {
+		return &branchpr.PR{State: state, ClosedAt: closedAt, ObservedAt: at.Add(after)}
+	}
+	for _, c := range []string{"read sent before the pin", "record not writable"} {
+		t.Run(c, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			resetPRCloses()
+			notePRRead(subject, read("open", "", 0))
+			if v, err := settlePRClose(subject, read("closed", "", 2*time.Minute)); v != "" || err != nil {
+				t.Fatalf("settled %q, %v", v, err)
+			}
+			want := first
+			if c == "read sent before the pin" {
+				notePRRead(subject, read("closed", first, time.Minute))
+				want = ""
+			} else {
+				if err := os.Chmod(prCloseIDs.Dir(), 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(prCloseIDs.Dir(), 0o700) })
+				notePRRead(subject, read("closed", first, 3*time.Minute))
+				if id, _, err := prCloseIDs.Load(prCloseIDKey(subject)); id.Seen != "" || err != nil {
+					t.Fatalf("setup: the record was written: %+v, %v", id, err)
+				}
+				if err := os.Chmod(prCloseIDs.Dir(), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				notePRRead(subject, read("closed", "", 4*time.Minute))
+			}
+			id, _, err := prCloseIDs.Load(prCloseIDKey(subject))
+			if err != nil || id.State != "closed" || id.Version != "" || id.Seen != want {
+				t.Fatalf("record %+v, %v, want the time %q beside the empty version", id, err, want)
+			}
+		})
+	}
+}
+
+// The list poll and the PR feedback tick feed different memories: the tick's reads reach the shared
+// record and not the notices' cursor. A time, or a reopen, only the tick read must still let the
+// poll tell the second close.
+func TestAForgeSecondCloseIsToldWhenOnlyTheTickReadWhatCameBetween(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for _, reopen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reopen read %v", reopen), func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				f.hold("a", "open")
+				f.row("a", f.pr("open", ""))
+				f.row("a", f.pr("closed", ""))
+				f.watched("a", f.pr("closed", first))
+				if reopen {
+					f.watched("a", f.pr("open", ""))
+				}
+				f.want("first close", "pr-closed:a")
+				f.restart()
+				f.row("a", f.pr("closed", second))
+				f.row("a", f.pr("closed", second))
+				f.want("second close", "pr-closed:a", "pr-closed:a")
+			})
+		})
+	}
+}
+
+// A close read without its time and then with the previous close's is one close: that time is not
+// taken for this one's, or its own time would read as a third.
+func TestAForgeCloseIsNotTimedByThePreviousClose(t *testing.T) {
+	const previous, own = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", previous))
+		f.row("a", f.pr("open", ""))
+		for _, closedAt := range []string{"", previous, own, own} {
+			f.row("a", f.pr("closed", closedAt))
+		}
+		f.want("both closes", "pr-closed:a", "pr-closed:a")
+	})
+}
+
+// unwritableRecords fails every write of a close record while read runs.
+func unwritableRecords(t *testing.T, read func()) {
+	t.Helper()
+	if err := os.Chmod(prCloseIDs.Dir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(prCloseIDs.Dir(), 0o700) })
+	read()
+	if err := os.Chmod(prCloseIDs.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A second close whose record cannot be written is still told once: the notices' cursor gets what
+// the record would have held, not the bare read.
+func TestAForgeSecondCloseIsToldWhenItsRecordCannotBeWritten(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", ""))
+		f.watched("a", f.pr("closed", first))
+		unwritableRecords(t, func() {
+			f.row("a", f.pr("closed", second))
+			f.want("while unwritable", "pr-closed:a", "pr-closed:a")
+		})
+		f.row("a", f.pr("closed", second))
+		f.row("a", f.pr("closed", second))
+		f.want("both closes", "pr-closed:a", "pr-closed:a")
+		resetPRCloses()
+		var on []string
+		entries, err := os.ReadDir(prCloseIDs.Dir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			id, _, err := prCloseIDs.Load(strings.TrimSuffix(e.Name(), ".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			on = append(on, id.State+" "+id.Version)
+		}
+		if strings.Join(on, ",") != "closed "+second {
+			t.Fatalf("records on disk %q, want the second close written once the directory is writable", on)
+		}
+	})
+}
+
+// A close pinned without a time stays that close when its record could not be written: the
+// previous close's time, answered next, is not taken for its version.
+func TestAForgeCloseWhoseRecordCouldNotBeWrittenIsToldOnce(t *testing.T) {
+	const previous, own = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", previous))
+		f.row("a", f.pr("open", ""))
+		unwritableRecords(t, func() { f.row("a", f.pr("closed", "")) })
+		for _, closedAt := range []string{previous, own, own} {
+			f.row("a", f.pr("closed", closedAt))
+		}
+		f.want("both closes", "pr-closed:a", "pr-closed:a")
+	})
+}
+
+// A PR no record follows (closed before anything read it open) keeps the version first pinned:
+// its reads' times cannot be told apart from an earlier close's.
+func TestAForgeCloseWithNoRecordKeepsItsFirstVersion(t *testing.T) {
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "closed")
+		for _, closedAt := range []string{"", "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"} {
+			f.row("a", f.pr("closed", closedAt))
+		}
+		f.want("history")
+	})
+}
+
+// A second close answered with the first one's time is told then, under a version of its own, and
+// not again when its time arrives, if it still reads closed by then. The first one may have been
+// told under no version or under that very time. A third close is still told after it.
+func TestAForgeCloseAnsweredWithThePreviousTimeIsToldOnce(t *testing.T) {
+	const previous, own, third = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z", "2026-12-01T02:00:00Z"
+	for _, firstRead := range []string{"", previous} {
+		for _, then := range []string{"timed", "reopened"} {
+			t.Run("first close read at "+firstRead+", then "+then, func(t *testing.T) {
+				bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+					f.hold("a", "open")
+					f.row("a", f.pr("open", ""))
+					f.row("a", f.pr("closed", firstRead))
+					f.watched("a", f.pr("closed", previous))
+					f.watched("a", f.pr("open", ""))
+					f.watched("a", f.pr("closed", previous))
+					f.want("the previous close's time", "pr-closed:a", "pr-closed:a")
+					if then == "reopened" {
+						f.watched("a", f.pr("open", ""))
+						f.row("a", f.pr("open", ""))
+					} else {
+						f.row("a", f.pr("closed", previous))
+						f.row("a", f.pr("closed", own))
+						f.watched("a", f.pr("closed", own))
+					}
+					f.want(then, "pr-closed:a", "pr-closed:a")
+					if then == "timed" {
+						f.row("a", f.pr("closed", third))
+						f.want("closed a third time", "pr-closed:a", "pr-closed:a", "pr-closed:a")
+					}
+				})
+			})
+		}
+	}
+}
+
+// A merge after a close and a reopen is told whatever its time: it is not the close's field.
+func TestAForgeMergeNoLaterThanTheCloseBeforeItIsTold(t *testing.T) {
+	const closed = "2026-12-01T00:00:00Z"
+	for _, by := range []string{"list", "tick"} {
+		t.Run(by, func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				read := func(state, closedAt string) {
+					if by == "tick" {
+						f.watched("a", f.pr(state, closedAt))
+					} else {
+						f.row("a", f.pr(state, closedAt))
+					}
+				}
+				f.hold("a", "open")
+				read("open", "")
+				read("closed", closed)
+				read("open", "")
+				read("merged", closed)
+				read("merged", closed)
+				// The outbox lists in no order that a test can rely on.
+				var got []string
+				for _, ev := range notice.List() {
+					got = append(got, ev.Kind)
+				}
+				slices.Sort(got)
+				if strings.Join(got, " ") != "pr-closed pr-merged" {
+					t.Fatalf("outbox %v, want the close and the merge", got)
+				}
+				if m, _ := session.ReadMeta("a"); m.Links[0].State != "merged" {
+					t.Fatalf("link state %q, want merged", m.Links[0].State)
+				}
+			})
+		})
+	}
+}
+
+// The tick's reads alone write a record again that could not be written, and it tells nothing
+// under a version that is not on disk.
+func TestAForgeCloseRecordIsWrittenAgainByTheTick(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", ""))
+		f.watched("a", f.pr("closed", first))
+		unwritableRecords(t, func() {
+			f.watched("a", f.pr("closed", second))
+			f.watched("a", f.pr("closed", second))
+			f.want("while unwritable", "pr-closed:a")
+		})
+		f.watched("a", f.pr("closed", second))
+		f.want("once writable", "pr-closed:a", "pr-closed:a")
+	})
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", ""))
+		f.watched("a", f.pr("closed", first))
+		unwritableRecords(t, func() { f.row("a", f.pr("closed", second)) })
+		f.watched("a", f.pr("closed", second))
+		resetPRCloses()
+		entries, err := os.ReadDir(prCloseIDs.Dir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var on []string
+		for _, e := range entries {
+			id, _, err := prCloseIDs.Load(strings.TrimSuffix(e.Name(), ".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			on = append(on, id.State+" "+id.Version)
+		}
+		if strings.Join(on, ",") != "closed "+second {
+			t.Fatalf("records on disk %q, want the second close", on)
+		}
+	})
+}
+
+// Closes timed before an earlier one, as after a forge's clock was set back, are still each told:
+// the reopens between them were read.
+func TestAForgeCloseTimedBeforeTheOneBeforeItIsStillItsOwn(t *testing.T) {
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		for _, closedAt := range []string{"2026-12-01T10:00:00Z", "2026-12-01T09:01:00Z", "2026-12-01T09:02:00Z"} {
+			f.row("a", f.pr("open", ""))
+			f.row("a", f.pr("closed", closedAt))
+			f.row("a", f.pr("closed", closedAt))
+		}
+		f.want("three closes", "pr-closed:a", "pr-closed:a", "pr-closed:a")
+	})
+}
+
+// A close timed by the previous one is told although its record cannot be written, so a reopen read
+// next does not take the notice with it, and another read of it tells nothing more.
+func TestAForgeCloseTimedByThePreviousOneIsNotLostWithItsRecordUnwritten(t *testing.T) {
+	const previous, own = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for _, then := range []string{"reopened", "read again"} {
+		t.Run(then, func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				f.hold("a", "open")
+				f.row("a", f.pr("open", ""))
+				f.row("a", f.pr("closed", ""))
+				f.row("a", f.pr("closed", previous))
+				f.row("a", f.pr("open", ""))
+				unwritableRecords(t, func() {
+					f.row("a", f.pr("closed", previous))
+					f.want("while unwritable", "pr-closed:a", "pr-closed:a")
+				})
+				if then == "reopened" {
+					f.row("a", f.pr("open", ""))
+				} else {
+					f.row("a", f.pr("closed", previous))
+					f.row("a", f.pr("closed", own))
+					f.watched("a", f.pr("closed", own))
+				}
+				f.want(then, "pr-closed:a", "pr-closed:a")
+			})
+		})
 	}
 }

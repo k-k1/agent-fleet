@@ -1,6 +1,8 @@
 package sessionx
 
 import (
+	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,6 +28,8 @@ import (
 // so a read in between has the close without its time (or with the previous close's). Each teller
 // pins the first one it sees on a cursor or a link of its own, so without a shared record two of
 // them would put one close under two once keys. GitHub needs none. Gitea is recorded with GitLab.
+// A close first read without its time stays under the empty version; the time is kept beside it, or
+// a second close would have nothing to be compared with.
 //
 // A record follows its PR from the first read that shows it open. A closed PR with no record was
 // closed before that, and may have been told under a version nobody can know now (by an Agent from
@@ -42,6 +46,27 @@ type prCloseID struct {
 	// Version is the once key's version of a close: the close time (Bitbucket: the PR's last
 	// update) as first read, "" when that read had none.
 	Version string `json:"version,omitempty"`
+	// Seen is the close time a later read gave for a close whose Version is no time: "" or one that
+	// begins afterVersion.
+	Seen string `json:"seen,omitempty"`
+	// After is the newest close time of an earlier close, kept while the PR is open too: this
+	// close's time is later, and a reader that has seen no time of its own compares with it.
+	After string `json:"after,omitempty"`
+}
+
+// afterVersion begins the version of a close first answered with an earlier close's time, which
+// GitLab does until it has written the new one: "after:<that time>#<number>". Neither the time nor ""
+// would do, since either may be the earlier close's once key, and waiting for the real time would
+// lose a close reopened before it was read. The random part sets apart two such closes after one time
+// (a forge's clock set back).
+const afterVersion = "after:"
+
+// closedSeen is the newest close time the record has for its close, "" when it has none.
+func (id prCloseID) closedSeen() string {
+	if id.Seen != "" || strings.HasPrefix(id.Version, afterVersion) {
+		return id.Seen
+	}
+	return id.Version
 }
 
 var prCloseIDs = fstore.JSON[prCloseID](paths.AgentStateDir, "pr-close-id", ".json")
@@ -60,7 +85,7 @@ type prCloseKnown struct {
 	// an open PR. A read older than it that shows another state is late. It is not on disk: every
 	// read of this process is newer than one of an earlier process, whatever the wall clock did.
 	at time.Time
-	// saved is false when an open PR's record could not be written; memory is right, not the file.
+	// saved is false when the record could not be written; memory is right, not the file.
 	saved bool
 	// unshared is a closed PR with no record, kept for the order of its reads alone.
 	unshared bool
@@ -141,6 +166,20 @@ func latePRRead(known prCloseKnown, pr *branchpr.PR) bool {
 	return known.State != pr.State && prReadAt(pr).Before(known.at)
 }
 
+// previousCloseTime reports whether closedAt is no later than after, an earlier close's time, on a
+// provider whose close time is the close itself.
+func previousCloseTime(source, after, closedAt string) bool {
+	if !watch.RealCloseTime(source) {
+		return false
+	}
+	was, err := time.Parse(time.RFC3339, after)
+	if err != nil {
+		return false
+	}
+	now, err := time.Parse(time.RFC3339, closedAt)
+	return err == nil && !now.After(was)
+}
+
 // notePRRead takes a read of a PR into its record, and reports whether the read came too late to say
 // anything: it is then not to be told, fed to the engine or recorded on a link. Every teller asks
 // it first, on every read and not only on a change of a link's state: the link that saw the close
@@ -148,7 +187,9 @@ func latePRRead(known prCloseKnown, pr *branchpr.PR) bool {
 //
 // An open read begins the record and ends the identity of the last close, so that the next one is
 // news. A record that could not be written is tried again on the next read; until then memory holds
-// it. A closed read only moves a record in settlePRClose.
+// it. A closed read moves a record to a new close in settlePRClose only; here it can add the time
+// of a close that has none. That must happen on every read: a link records the time too, and a teller
+// that tells only changes would not come to the record again before the next close.
 func notePRRead(subject watch.SubjectID, pr *branchpr.PR) (late bool) {
 	closed := hasPRCloseID(subject, pr)
 	if !closed && (!recordsPRClose(subject) || pr == nil || pr.State != "open") {
@@ -163,8 +204,12 @@ func notePRRead(subject watch.SubjectID, pr *branchpr.PR) (late bool) {
 	}
 	at := prReadAt(pr)
 	if closed {
-		if err == nil && (!ok || (known.unshared && known.State != pr.State)) {
+		switch {
+		case err != nil:
+		case !ok || (known.unshared && known.State != pr.State):
 			keepPRCloseLocked(k, prCloseKnown{prCloseID: prCloseID{State: pr.State}, at: at, unshared: true})
+		default:
+			seePRCloseTimeLocked(subject, known, pr)
 		}
 		return false
 	}
@@ -172,10 +217,31 @@ func notePRRead(subject watch.SubjectID, pr *branchpr.PR) (late bool) {
 	if wasOpen && at.Before(known.at) {
 		at = known.at
 	}
-	id := prCloseID{State: "open"}
+	id := prCloseID{State: "open", After: cmp.Or(known.closedSeen(), known.After)}
 	saved := (wasOpen && known.saved) || savePRCloseLocked(k, id) == nil // also over one that cannot be read
 	keepPRCloseLocked(k, prCloseKnown{prCloseID: id, at: at, saved: saved})
 	return false
+}
+
+// seePRCloseTimeLocked adds the close time pr gives to a record whose close was pinned without one,
+// and writes a closed record again if that failed before. A later time on a close that has one is a
+// second close, left to settlePRClose. The previous close's time (previousCloseTime) adds nothing,
+// nor does a read sent before the one that pinned the close: it may be of an earlier close.
+// prCloses.mu is held.
+func seePRCloseTimeLocked(subject watch.SubjectID, known prCloseKnown, pr *branchpr.PR) {
+	k := prCloseIDKey(subject)
+	if known.unshared || known.State != pr.State || prReadAt(pr).Before(known.at) {
+		return
+	}
+	switch {
+	case known.closedSeen() == "" && pr.ClosedAt != "" &&
+		!previousCloseTime(prSubjectSource(subject), known.After, pr.ClosedAt):
+		known.Seen = pr.ClosedAt
+	case known.saved:
+		return
+	}
+	known.saved = savePRCloseLocked(k, known.prCloseID) == nil
+	keepPRCloseLocked(k, known)
 }
 
 // settlePRClose is the version the close of pr goes under: the one on its record, else the one pr
@@ -183,10 +249,20 @@ func notePRRead(subject watch.SubjectID, pr *branchpr.PR) (late bool) {
 // it is a real one, is a second close nobody saw open in between (watch.ClosedAgain). That is
 // written before anything is told under it, so a crash between the two leaves the next teller the
 // same once key. errPRReadLate means there is nothing to tell; on any other error the version could
-// not be read or kept, and telling now could tell the close twice.
+// not be read or kept, and telling now could tell the close twice. A record that could not be
+// written is still kept in memory and returned beside the error: a later read must not decide the
+// close again from the older record.
 func settlePRClose(subject watch.SubjectID, pr *branchpr.PR) (string, error) {
+	id, err := settlePRCloseID(subject, pr)
+	return id.Version, err
+}
+
+// settlePRCloseID is settlePRClose with the whole record, for the reader that compares close times
+// itself (the watch engine's cursor).
+func settlePRCloseID(subject watch.SubjectID, pr *branchpr.PR) (prCloseID, error) {
+	asRead := prCloseID{State: pr.State, Version: pr.ClosedAt}
 	if !hasPRCloseID(subject, pr) {
-		return pr.ClosedAt, nil
+		return asRead, nil
 	}
 	prCloses.mu.Lock()
 	defer prCloses.mu.Unlock()
@@ -194,20 +270,27 @@ func settlePRClose(subject watch.SubjectID, pr *branchpr.PR) (string, error) {
 	known, ok, err := loadPRCloseLocked(k)
 	switch {
 	case err != nil:
-		return "", err
+		return prCloseID{}, err
 	case ok && latePRRead(known, pr):
-		return "", errPRReadLate
+		return prCloseID{}, errPRReadLate
 	case !ok || known.unshared:
-		return pr.ClosedAt, nil
-	case known.State == pr.State && !watch.ClosedAgain(prSubjectSource(subject), known.Version, pr.ClosedAt):
-		return known.Version, nil
+		return asRead, nil
+	case known.State == pr.State && !watch.ClosedAgain(prSubjectSource(subject), known.closedSeen(), pr.ClosedAt):
+		if known.saved {
+			return known.prCloseID, nil
+		}
+	default:
+		id := asRead
+		id.After = cmp.Or(known.closedSeen(), known.After)
+		if previousCloseTime(prSubjectSource(subject), id.After, id.Version) {
+			id.Version = afterVersion + id.After + "#" + rand.Text()
+		}
+		known = prCloseKnown{prCloseID: id, at: prReadAt(pr)}
 	}
-	id := prCloseID{State: pr.State, Version: pr.ClosedAt}
-	if err := savePRCloseLocked(k, id); err != nil {
-		return "", err
-	}
-	keepPRCloseLocked(k, prCloseKnown{prCloseID: id, at: prReadAt(pr), saved: true})
-	return id.Version, nil
+	err = savePRCloseLocked(k, known.prCloseID)
+	known.saved = err == nil
+	keepPRCloseLocked(k, known)
+	return known.prCloseID, err
 }
 
 // prReadIsLate is notePRRead's answer for a read already taken in, after other reads were too.
