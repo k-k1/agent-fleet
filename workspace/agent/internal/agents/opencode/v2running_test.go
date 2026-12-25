@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"encoding/json"
 	"net"
 	"os"
 	"os/exec"
@@ -74,11 +75,15 @@ func TestV2StoreMarksAnUnfinishedSubagent(t *testing.T) {
 			if want := map[bool]int{true: 1}[tc.open]; open != want {
 				t.Errorf("open turns = %d, want %d", open, want)
 			}
-			// The usage ledger's reading is not held back.
+			// The usage ledger's reading is held back the same.
+			var held int
 			for _, tn := range usageTurnsV2(v2TargetFor(m), m) {
 				if tn.Open {
-					t.Errorf("the ledger's reading has an open turn: %q", tn.AnchorID)
+					held++
 				}
+			}
+			if held != open {
+				t.Errorf("the ledger's reading has %d open turns, the transcript's %d", held, open)
 			}
 		})
 	}
@@ -113,6 +118,43 @@ func TestV2StoreMarkGoesWithTheWriter(t *testing.T) {
 		writer = step.writer
 		if got := open(); got != step.want {
 			t.Fatalf("read %d: open turns = %d, want %d", i, got, step.want)
+		}
+	}
+}
+
+// The caller's own answer can still be written with its subagent's turns behind it, after the
+// subagent has ended. It is held too, and that mark alone goes with the writer.
+func TestV2StoreMarksTheWritingCaller(t *testing.T) {
+	childMsgs := []string{
+		`{"id":"msg_c1","type":"user","text":"child task","time":{"created":1791931541420}}`,
+		`{"id":"msg_c2","type":"assistant","time":{"created":1791931541430,"completed":1791931541440},"content":[{"type":"text","text":"hi"}]}`,
+		`{"id":"msg_c3","type":"idle","outcome":"succeeded","time":{"created":1791931541450}}`,
+	}
+	t.Setenv("HOME", t.TempDir())
+	_, m, _, child := subagentConversation(t, childMsgs)
+	parent := []json.RawMessage{
+		json.RawMessage(`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931541400}}`),
+		json.RawMessage(`{"id":"msg_2","type":"assistant","time":{"created":1791931541410},"content":[` +
+			`{"type":"tool","id":"call_1","name":"subagent","state":{"status":"running","input":{},"metadata":{"sessionID":"` + child + `"}}}]}`),
+	}
+	storeSubagentConversation(t, parent, child, childMsgs)
+	useTarget(t, deadDaemon(t))
+	var writer int64
+	writerSince(t, &writer)
+	for i, step := range []struct {
+		writer int64
+		want   string
+	}{{1791931541000, "msg_2"}, {0, ""}, {1791931600000, ""}, {1791931541000, "msg_2"}} {
+		writer = step.writer
+		got, _ := readTranscript(m)
+		var open string
+		for _, tn := range got.Turns {
+			if tn.Open {
+				open += tn.AnchorID
+			}
+		}
+		if open != step.want {
+			t.Fatalf("read %d: open = %q, want %q", i, open, step.want)
 		}
 	}
 }

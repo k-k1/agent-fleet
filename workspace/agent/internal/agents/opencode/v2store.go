@@ -71,7 +71,8 @@ type v2Conv struct {
 	// reads the store for the first and logs the second.
 	Unread, KidUnread bool
 	// Running: the daemon listed the conversation itself as running when its subagents were read.
-	// Only asked when it has subagents, and never from the store, which says nothing about it.
+	// Only asked when it has subagents. The store says nothing about it: for a store reading,
+	// markStoreRunning says.
 	Running bool
 	// Skipped: the store left out a message or part row it could not decode. Unlike Partial it
 	// does not hide the reading from a reader that shows it, and an ordinary pass may account it

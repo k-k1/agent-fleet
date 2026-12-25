@@ -608,6 +608,7 @@ func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
 // readUsageV2 is usageTurnsV2 with whether the conversation was read whole.
 func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	c, err := t.conversation(m)
+	markStoreRunning(&c, m) // the fold records a row once; a settle takes everything and needs none
 	return usageOfConv(c, err, m)
 }
 
