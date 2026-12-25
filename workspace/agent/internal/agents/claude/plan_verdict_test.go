@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -85,5 +87,25 @@ func TestPlanVerdictKeywordsMatchConsole(t *testing.T) {
 	}
 	if want := strings.TrimPrefix(planBodyMarker.String(), "(?im)"); marker[1] != want {
 		t.Errorf("PLAN_BODY_MARKER differs — Console: %q / Go: %q", marker[1], want)
+	}
+}
+
+// A refused call is not wording drift, so the canary must not report it as one.
+func TestNotePlanVerdictNamesAFailedCall(t *testing.T) {
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+	for _, c := range []struct {
+		qid     string
+		errored bool
+		drift   bool
+	}{{"canary-errored", true, false}, {"canary-plain", false, true}} {
+		buf.Reset()
+		planDriftWarned.Delete(c.qid)
+		notePlanVerdict(c.qid, "The plan step has concluded.", c.errored)
+		if got := buf.String(); !strings.Contains(got, c.qid) || strings.Contains(got, "plan drift") != c.drift {
+			t.Errorf("errored=%v: log = %q, want drift=%v", c.errored, got, c.drift)
+		}
 	}
 }

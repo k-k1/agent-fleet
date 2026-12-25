@@ -112,7 +112,14 @@ func notePlanVerdict(qid, result string, errored bool) {
 	if _, dup := planDriftWarned.LoadOrStore(qid, struct{}{}); dup {
 		return
 	}
+	if errored {
+		// Expected for a call claude refused (e.g. outside plan mode). For a plan the user
+		// rejected it would mean the rejection wording changed, so it is still logged.
+		log.Printf("claude plan: the ExitPlanMode call failed and does not read as a rejection, "+
+			"so its card stays neutral (qid=%s). result: %q", qid, head)
+		return
+	}
 	log.Printf("claude plan drift: could not read the ExitPlanMode result as either approved or "+
-		"rejected (qid=%s, is_error=%t). The CLI wording may have changed - check planDecision.ts / plan_verdict.go. result: %q",
-		qid, errored, head)
+		"rejected (qid=%s). The CLI wording may have changed - check planDecision.ts / plan_verdict.go. result: %q",
+		qid, head)
 }

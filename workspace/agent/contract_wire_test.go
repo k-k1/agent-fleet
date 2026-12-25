@@ -402,7 +402,7 @@ func agentContractFamilies() []contractFamily {
 			tsName:  "Part",
 			tsKeys: keySet("kind", "text", "tool", "info", "cause", "output", "prompt",
 				"agentType", "status", "model", "file", "edits", "verb", "questions",
-				"answer", "declined", "plan", "qid", "files", "caption", "stderr", "command", "codexExecId", "noShell"),
+				"answer", "declined", "errored", "plan", "qid", "files", "caption", "stderr", "command", "codexExecId", "noShell"),
 			tsOnly: map[string]string{
 				"stderr": "[gap] the Console's Part declares it but transcript.Part never emits it. Whether the Console actually reads it has not been investigated.",
 			},
@@ -446,7 +446,7 @@ var transcriptPartBinding = map[string]string{
 	"Kind": "kind", "Text": "text", "Tool": "tool", "Info": "info", "Cause": "cause",
 	"Output": "output", "Prompt": "prompt", "AgentType": "agentType", "Status": "status",
 	"Model": "model", "Questions": "questions", "Answer": "answer", "Declined": "declined",
-	"Plan": "plan", "File": "file", "Edits": "edits", "Verb": "verb", "Files": "files",
+	"Errored": "errored", "Plan": "plan", "File": "file", "Edits": "edits", "Verb": "verb", "Files": "files",
 	"Caption": "caption", "QID": "qid", "Command": "command", "CodexExecID": "codexExecId", "NoShell": "noShell",
 }
 

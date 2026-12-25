@@ -92,8 +92,9 @@ describe("planOutcome reconciliation", () => {
     // The user's rejection is errored too and still reads as rejected, "proceed" notwithstanding.
     const rejection = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
     expect(planOutcome(rejection, false, true)).toBe("rejected");
-    // An optimistic reject mark is not overridden by an errored result's approval words.
-    expect(planOutcome(refused, true, true)).toBe("rejected");
+    // The optimistic mark is keyed by plan text: rejecting a later proposal of the same plan
+    // marks this refused call too, and it was never rejected.
+    expect(planOutcome(refused, true, true)).toBe("decided");
   });
 
   it("stays neutral (decided) when the outcome is unknown and nothing was optimistically rejected", () => {

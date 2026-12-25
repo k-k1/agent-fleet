@@ -76,9 +76,12 @@ export type PlanOutcome = "approved" | "rejected" | "decided";
 //
 // An errored tool_result (is_error) is never an approval, whatever its words say: claude's
 // refusal outside plan mode reads "if your plan was already approved". The user's own
-// rejection is errored too, so the reject words still decide; anything else stays neutral.
+// rejection is errored too, so the reject words alone decide it; anything else is neutral. The
+// optimistic mark is ignored there: it is keyed by plan text, so it also lands on an earlier
+// refused call that carried the same plan.
 export function planOutcome(outcome: string | undefined, optimisticRejected: boolean, errored = false): PlanOutcome {
-  if (!errored && isApproved(outcome) && !isRejected(outcome)) return "approved";
+  if (errored) return isRejected(outcome) ? "rejected" : "decided";
+  if (isApproved(outcome) && !isRejected(outcome)) return "approved";
   if (optimisticRejected || isRejected(outcome)) return "rejected";
   return "decided";
 }
