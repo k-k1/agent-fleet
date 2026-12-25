@@ -21,6 +21,13 @@ func TestValidSubfolder(t *testing.T) {
 	}
 }
 
+func TestMakeSubfolderWithoutASpacesRoot(t *testing.T) {
+	withHome(t)
+	if err := MakeSubfolder("own-abc123", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no ~/spaces = %v, want ErrNotFound", err)
+	}
+}
+
 // The mkdir hands the folder to one caller: whatever is at the name already is left as it is.
 func TestMakeSubfolderIsAlwaysNew(t *testing.T) {
 	home := withHome(t)
@@ -47,6 +54,18 @@ func TestMakeSubfolderIsAlwaysNew(t *testing.T) {
 	}
 	if err := MakeSubfolder("nowhere-abc123", "x"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a space that is not there = %v, want ErrNotFound", err)
+	}
+	// A link beside the spaces is no space, wherever it leads and however it is spelled.
+	for name, to := range map[string]string{"rel-link": sp.Folder, "abs-link": sp.Dir} {
+		if err := os.Symlink(to, filepath.Join(Root(), name)); err != nil {
+			t.Fatal(err)
+		}
+		if err := MakeSubfolder(name, "through"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("MakeSubfolder through %s = %v, want ErrNotFound", name, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(sp.Dir, "through")); !os.IsNotExist(err) {
+		t.Errorf("a folder was made in the space the link names (%v)", err)
 	}
 	plain := filepath.Join(Root(), "plain")
 	if err := os.Mkdir(plain, 0o755); err != nil {

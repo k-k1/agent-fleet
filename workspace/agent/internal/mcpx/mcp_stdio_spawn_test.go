@@ -1229,6 +1229,11 @@ func TestCreateSessionFromASpace(t *testing.T) {
 	if sp, _ := got["space"].(map[string]any); sp["folder"] != own.Folder || sp["new_subdir"] != "research" || got["worktree"] != false || got["dir"] != "" {
 		t.Fatalf("space_subdir = space %v worktree %v dir %q", got["space"], got["worktree"], got["dir"])
 	}
+	for _, plain := range []map[string]any{{"initial_prompt": "x"}, {"initial_prompt": "x", "space": own.Folder}} {
+		if other := ok("inspace", plain); other["idempotency_key"] == got["idempotency_key"] {
+			t.Fatalf("a sub-folder shares its key with %v", plain)
+		}
+	}
 	if again := ok("inspace", map[string]any{"initial_prompt": "x", "space_subdir": "writing"}); again["idempotency_key"] == got["idempotency_key"] {
 		t.Fatal("two sub-folders share one key")
 	}

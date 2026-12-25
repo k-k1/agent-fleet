@@ -46,16 +46,34 @@ func MakeSubfolder(folder, name string) error {
 	}
 	lifeMu.RLock()
 	defer lifeMu.RUnlock()
+	// Before the open: opening a FIFO in the folder's place would block.
+	if fi, err := os.Stat(Root()); err != nil {
+		return notExistIsNotFound(err)
+	} else if !fi.IsDir() {
+		return ErrNotFound
+	}
 	top, err := os.OpenRoot(Root())
 	if err != nil {
-		return err
+		return notExistIsNotFound(err)
 	}
 	defer top.Close()
+	// A link is no space, and os.Root follows one that stays below Root: without the comparison the
+	// folder would be made in the space the link names.
+	dirFi, err := top.Lstat(folder)
+	if err != nil {
+		return notExistIsNotFound(err)
+	}
+	if !dirFi.IsDir() {
+		return ErrNotFound
+	}
 	sp, err := top.OpenRoot(folder)
 	if err != nil {
 		return notExistIsNotFound(err)
 	}
 	defer sp.Close()
+	if openFi, err := sp.Stat("."); err != nil || !os.SameFile(dirFi, openFi) {
+		return ErrNotFound
+	}
 	if fi, err := sp.Lstat(MarkerFile); err != nil || !fi.Mode().IsRegular() {
 		return ErrNotFound
 	}

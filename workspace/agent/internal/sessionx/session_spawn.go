@@ -453,7 +453,10 @@ func spawnCopyLaunchRefusal(watch *gitx.LaunchWatch, dir, parent string, grant *
 	switch {
 	case grant == nil:
 		targets := copyRoots(dir)
-		occupies = func(l gitx.Launch) bool { return sharedRoot(targets, l.Roots()) != "" }
+		occupies = func(l gitx.Launch) bool {
+			seat := l.Seat()
+			return sharedRoot(targets, l.Roots()) != "" || (seat != "" && underAny(targets, seat))
+		}
 	case len(grant.Siblings) == 0:
 		return nil
 	default:

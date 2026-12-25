@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/lcpp"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
@@ -316,5 +319,115 @@ func TestCreateFingerprintSeesTheSubfolder(t *testing.T) {
 	}
 	if key("a") == key("b") || key("a") == key("") || key("a") != key("a") {
 		t.Fatal("the fingerprint does not follow new_subdir")
+	}
+}
+
+// Every way a stopped child starts again holds its seat too, though none is in the in-flight table
+// of creates: the reservation every launch takes carries it (gitx.Launch.Seat).
+func TestSubfolderSeatIsHeldWhileTheChildRestarts(t *testing.T) {
+	p := newSubdirProbe(t)
+	child := p.made(p.post(p.body(map[string]any{"folder": p.own.Folder, "new_subdir": "research"}, map[string]any{"title": "Research"}), ""))
+	p.stop(child.Name)
+	seat := filepath.Join(p.own.Dir, "research")
+	deep := filepath.Join(seat, "deep")
+	if err := os.Mkdir(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refusedInSeat := func(what string) {
+		t.Helper()
+		for _, dir := range []string{seat, deep} {
+			wantRefusal(t, what+": a spawn into "+dir, p.post(p.body(nil, map[string]any{"dir": dir}), ""), 409, "spawn_working_copy_busy")
+		}
+	}
+	// What a start, a Managed resume, a fork, a move and a chat start hold while they launch.
+	release, ref := reserveLaunch(child, &child)
+	if ref != nil {
+		t.Fatalf("reserve = %+v", ref)
+	}
+	refusedInSeat("a start under way")
+	release()
+
+	hl := &heldLaunch{reached: make(chan struct{}), release: make(chan struct{})}
+	h := holdLaunches()
+	h.by["Research"] = hl
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/sessions/"+child.Name+"/recreate", nil)
+		r.SetPathValue("name", child.Name)
+		HandleRecreateSession(rec, r)
+		done <- rec
+	}()
+	select {
+	case <-hl.reached:
+	case rec := <-done:
+		t.Fatalf("the recreate ended before its launch: %d %s", rec.Code, rec.Body)
+	}
+	refusedInSeat("a recreate under way")
+	hl.open()
+	if rec := <-done; rec.Code >= 300 {
+		t.Fatalf("recreate = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The start endpoint and a Managed resume answer the missing folder themselves.
+func TestStartEndpointsRefuseAChildWithoutItsFolder(t *testing.T) {
+	p := newSubdirProbe(t)
+	m := session.Meta{Name: "gone1", Kind: session.KindClaude, Dir: p.own.Dir, Subdir: "gone", SubdirOwned: true}
+	p.meta(m)
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/sessions/gone1/start", nil)
+	r.SetPathValue("name", "gone1")
+	HandleStartSession(rec, r)
+	wantRefusal(t, "start", rec, 409, errCodeSpaceSubdirGone)
+
+	m.Name, m.Kind, m.Driver = "gone2", session.KindCodex, session.DriverManaged
+	p.meta(m)
+	var ref *StartRefusalError
+	if _, err := managed.ReserveLaunch(m); !errors.As(err, &ref) || ref.Ref.Code != errCodeSpaceSubdirGone {
+		t.Fatalf("a reconcile's reservation = %v, want %s", err, errCodeSpaceSubdirGone)
+	}
+	// lcpp: the one kind whose conversation can be seeded without its CLI, which a fork needs first.
+	p.meta(session.Meta{Name: "gone3", Kind: session.KindLcpp, Model: "m", Driver: session.DriverManaged, Dir: p.own.Dir, Subdir: "gone", SubdirOwned: true})
+	if _, err := lcpp.Open(session.UUID(p.own.Dir, "gone3")).AppendUser("hello"); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "fork", callHandler(HandleForkSession, http.MethodPost, "gone3", ""), 409, errCodeSpaceSubdirGone)
+	ref = nil
+	if _, err := resumeManaged(managedDrivers[session.KindCodex], m); !errors.As(err, &ref) || ref.Ref.Code != errCodeSpaceSubdirGone {
+		t.Fatalf("a managed resume = %v, want %s", err, errCodeSpaceSubdirGone)
+	}
+}
+
+// The way several agents work in one of these folders on purpose is the explicit share.
+func TestExplicitShareOfARunningChildsFolder(t *testing.T) {
+	p := newSubdirProbe(t)
+	p.made(p.spawnIn("research"))
+	at := func(share bool) *httptest.ResponseRecorder {
+		return p.post(p.body(map[string]any{"folder": p.own.Folder}, map[string]any{"subdir": "research", "allow_shared_working_copy": share, "title": "second"}), "")
+	}
+	if rec := at(false); rec.Code != http.StatusConflict {
+		t.Fatalf("without the opt-in = %d %s, want 409", rec.Code, rec.Body)
+	}
+	if m := p.made(at(true)); m.Subdir != "research" || m.SubdirOwned {
+		t.Fatalf("shared child = subdir %q owned %v, want the folder without owning it", m.Subdir, m.SubdirOwned)
+	}
+}
+
+func TestSpaceSubdirNeedsAParentStartedByACanonicalPath(t *testing.T) {
+	p := newSubdirProbe(t)
+	alias := filepath.Join(p.home, "alias")
+	if err := os.Symlink(p.own.Dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	p.meta(session.Meta{Name: "parent1", Kind: session.KindClaude, Dir: alias, Origin: session.OriginUser})
+	wantRefusal(t, "a parent started through a link", p.spawnIn("x"), 409, errCodeSpaceSubdirNotOwn)
+}
+
+// The credential policy's late judgement is only for a create that makes nothing on disk.
+func TestNewSubfolderIsNotJudgedInPlace(t *testing.T) {
+	in := func(sp *SpaceTarget) bool { return (&createRun{req: &CreateReq{Space: sp}}).canJudgeInPlace() }
+	if !in(&SpaceTarget{Folder: "f"}) || in(&SpaceTarget{Folder: "f", NewSubdir: "x"}) || in(&SpaceTarget{}) {
+		t.Fatal("a create that makes its folder must be judged before it does")
 	}
 }

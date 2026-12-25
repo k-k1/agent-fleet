@@ -154,7 +154,7 @@ func (c *createRun) checkRoute() bool {
 }
 
 // canJudgeInPlace reports that the create runs in a directory that already exists and is not
-// made by this create: a worktree, a clone or a new space would have to be made before the serve
+// made by this create: a worktree, a clone, a new space or a new folder in one would have to be made before the serve
 // can be asked, and a refusal could then no longer leave it untouched (another request may have
 // started using it meanwhile). Those stay route_required. A create that runs under a lock (a
 // move's target) never waits on the serve.
@@ -163,7 +163,7 @@ func (c *createRun) canJudgeInPlace() bool {
 	if r.noProbe || r.Worktree || strings.TrimSpace(r.RemoteURL) != "" {
 		return false
 	}
-	return r.Space == nil || r.Space.Folder != ""
+	return r.Space == nil || (r.Space.Folder != "" && r.Space.NewSubdir == "")
 }
 
 // judgeDeferredDefault is the credential policy's judgement of a create checkRoute deferred for
@@ -174,7 +174,8 @@ func (c *createRun) judgeDeferredDefault() bool {
 	if !c.deferredDefault {
 		return true
 	}
-	ref, judged, check := deferredDefaultRefusal(c.req.Kind, session.Meta{Kind: c.kind, Dir: c.req.Dir, Subdir: c.subdir, Model: c.req.Model, Driver: c.driver})
+	ref, judged, check := deferredDefaultRefusal(c.req.Kind, session.Meta{Kind: c.kind, Dir: c.req.Dir, Subdir: c.subdir,
+		SubdirOwned: c.subdir != "" && c.req.subdirOwned, Model: c.req.Model, Driver: c.driver})
 	if ref != nil {
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return false
@@ -192,6 +193,9 @@ func (c *createRun) judgeDeferredDefault() bool {
 // start that relaunches a stored session: the start endpoints, a Managed input that resumes
 // the runtime, and an execution-method switch (before the old runtime is stopped).
 func startRefusalOf(m session.Meta) *SpawnRefusal {
+	if ref := subdirGoneRefusal(m); ref != nil {
+		return ref
+	}
 	if ref := startRefusal(m.Kind); ref != nil {
 		return ref
 	}

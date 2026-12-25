@@ -51,7 +51,11 @@ func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefu
 				return
 			}
 		}
-		rel, ok := gitx.ReserveLaunch(m.Name, m.Dir, cwd)
+		reserve := func() (func(), bool) { return gitx.ReserveLaunch(m.Name, m.Dir, cwd) }
+		if m.SubdirOwned && cwd != "" {
+			reserve = func() (func(), bool) { return gitx.ReserveSeatLaunch(m.Name, m.Dir, cwd) }
+		}
+		rel, ok := reserve()
 		if !ok {
 			ref = &SpawnRefusal{Status: http.StatusConflict, Code: gitx.ErrCodeDeleteInProgress(),
 				Message: "the folder of this session is being deleted, so it was not started"}
@@ -74,12 +78,11 @@ func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefu
 			ref = &SpawnRefusal{Status: http.StatusConflict, Code: gitx.ErrCodeDeleteInProgress(),
 				Message: "the session was deleted or shelved while it was being started, so it was not started"}
 			return
-		case m.SubdirOwned && !session.DirExists(cwd):
-			// Without this the process would start in the space's root, beside the parent.
-			rel()
-			ref = &SpawnRefusal{Status: http.StatusConflict, Code: errCodeSpaceSubdirGone,
-				Message: "this session works in its own folder inside a space, and that folder is gone, so it was not started; put it back to go on: " + cwd}
-			return
+		default:
+			if ref = subdirGoneRefusal(m); ref != nil {
+				rel()
+				return
+			}
 		}
 		release = rel
 	})

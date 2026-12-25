@@ -112,6 +112,16 @@ func ownedSeat(m session.Meta) string {
 	return filepath.Join(sessionRootKey(m), filepath.FromSlash(m.Subdir))
 }
 
+// subdirGoneRefusal refuses to start m when the folder made for it is gone. The process would run
+// in the space's root beside the parent, or, with tmux, in the home directory without a word.
+func subdirGoneRefusal(m session.Meta) *SpawnRefusal {
+	if !m.SubdirOwned || m.Subdir == "" || session.DirExists(m.CWD()) {
+		return nil
+	}
+	return &SpawnRefusal{Status: http.StatusConflict, Code: errCodeSpaceSubdirGone,
+		Message: "this session works in its own folder inside a space, and that folder is gone, so it was not started; put it back to go on: " + m.CWD()}
+}
+
 // underAny reports whether one of paths is seat or lies in it.
 func underAny(paths []string, seat string) bool {
 	return slices.ContainsFunc(paths, func(p string) bool {

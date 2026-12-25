@@ -264,8 +264,8 @@ a new space of the child's own (#5220), and nothing chooses the sub-folder on th
   below it, is refused while the child runs or is still starting. Several agents in one of these folders
   is the existing explicit share (`space` + `subdir` + `allow_shared_working_copy=true`).
 - **The child never moves up into the parent's folder.** A session whose `Subdir` is gone normally
-  starts in its `Dir`; for this child that is the folder its parent works in. Its start, resume, fork
-  or recreate is refused instead (`409 space_subdir_gone`) until the folder is back.
+  starts in its `Dir`; for this child that is the folder its parent works in. Its start, resume, fork,
+  recreate or route switch is refused instead (`409 space_subdir_gone`) until the folder is back.
 - **The isolation is weaker than separate spaces, on purpose.** The parent's folder contains the
   child's, so the parent can read and change the child's files. The child is told so, and told to stay in
   its folder, by a fixed text the Agent adds to its first prompt. That is an instruction, not a sandbox.

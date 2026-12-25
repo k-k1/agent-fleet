@@ -366,6 +366,13 @@ func runRouteSwitch(ctx context.Context, name, want string) (*routeSwitchWire, e
 	if rerr != nil {
 		return nil, rerr
 	}
+	// Held from before the stop to the relaunch, the rollback's included: in between the session
+	// runs nowhere, which a delete or a spawn into its folder must not take for "stopped".
+	releaseLaunch, lref := reserveLaunch(m, &m)
+	if lref != nil {
+		return nil, refusal(lref.Status, lref.Code, lref.Message)
+	}
+	defer releaseLaunch()
 	// Nothing below is cut short by the caller going away: a half-done switch is what the
 	// rollback exists for, not something to add to.
 	ctx = context.WithoutCancel(ctx)

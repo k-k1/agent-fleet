@@ -343,6 +343,17 @@ type Launch struct {
 	Name  string
 	paths []launchPath
 	keys  []string // markKey of each path
+	// ownsCwd: the last path is a folder made for this session alone (ReserveSeatLaunch).
+	ownsCwd bool
+}
+
+// Seat is where the folder made for the launched session alone was on disk, "" when it has none.
+// Roots answers the working copy above it.
+func (l Launch) Seat() string {
+	if !l.ownsCwd || len(l.paths) < 2 {
+		return ""
+	}
+	return l.paths[len(l.paths)-1].lands()
 }
 
 // Roots is every place the session's working copy (its Meta.Dir) may have been on disk: where the
@@ -420,7 +431,16 @@ func (lp launchPath) under(dirRaw, dirReal string) bool {
 // and every release (MarkAgainstLaunches). release is safe to call more than once. name
 // may be "" (Launch.Name).
 func ReserveLaunch(name string, paths ...string) (release func(), ok bool) {
-	l := Launch{Name: name}
+	return reserveLaunchOf(Launch{Name: name}, paths...)
+}
+
+// ReserveSeatLaunch is ReserveLaunch for a session whose cwd is a folder of its own inside dir,
+// which Launch.Seat then answers.
+func ReserveSeatLaunch(name, dir, cwd string) (release func(), ok bool) {
+	return reserveLaunchOf(Launch{Name: name, ownsCwd: true}, dir, cwd)
+}
+
+func reserveLaunchOf(l Launch, paths ...string) (release func(), ok bool) {
 	for _, p := range paths {
 		if p == "" {
 			continue
