@@ -9,6 +9,6 @@ describe("WS bar usage sources: manage links", () => {
     expect(urls.claude).toBe("https://claude.ai/new#settings/usage");
     expect(urls.codex).toBe("https://chatgpt.com/#settings/Usage");
     expect(urls.muse).toBe("https://dev.meta.ai/usage");
-    expect(AGY_USAGE.manageURL).toBe("https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models");
+    expect(AGY_USAGE.manageURL).toBe("https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Usage");
   });
 });
