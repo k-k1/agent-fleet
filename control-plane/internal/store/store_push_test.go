@@ -90,11 +90,18 @@ func TestPushRowReadIgnoresMembershipLockPostgres(t *testing.T) {
 	}
 }
 
-// A member at the cap is refused an endpoint that a third member registers while the refusal is
+// A member at the cap is refused an endpoint that is registered anew, by a third member or by the
+// same holder after a release, while the refusal is
 // still under way: only the row seen when the call began may go, so the newer one stays. The
 // refused call is held on the membership row lock while the endpoint moves. SQLite has a single
 // connection, so there the two calls cannot interleave this way.
 func TestPushRefusalKeepsANewerRegistrationPostgres(t *testing.T) {
+	for name, newer := range map[string]int{"another member": 2, "the same member again": 0} {
+		t.Run(name, func(t *testing.T) { checkPushRefusalKeepsNewer(t, newer) })
+	}
+}
+
+func checkPushRefusalKeepsNewer(t *testing.T, newer int) {
 	url, ok := pgtest.Schema(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
@@ -127,7 +134,7 @@ func TestPushRefusalKeepsANewerRegistrationPostgres(t *testing.T) {
 	}
 	const ep = "https://fcm.googleapis.com/fcm/send/contested"
 	add := func(mid string, max int) (bool, error) {
-		ok, _, err := st.AddPushSubscription(ctx, PushSubscription{MembershipID: mid, Endpoint: ep, P256dh: "k", Auth: "a", ReleaseToken: "tok-" + mid}, max)
+		ok, _, err := st.AddPushSubscription(ctx, PushSubscription{MembershipID: mid, Endpoint: ep, P256dh: "k", Auth: "a", ReleaseToken: NewID()}, max)
 		return ok, err
 	}
 	if ok, err := add(mems[0], 1); err != nil || !ok {
@@ -164,7 +171,10 @@ func TestPushRefusalKeepsANewerRegistrationPostgres(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if ok, err := add(mems[2], 1); err != nil || !ok {
+	if err := st.ReleasePushEndpoint(ctx, ep, "k", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := add(mems[newer], 1); err != nil || !ok {
 		t.Fatalf("the move: %v %v", ok, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -173,7 +183,7 @@ func TestPushRefusalKeepsANewerRegistrationPostgres(t *testing.T) {
 	if r := <-refused; r.err != nil || r.ok {
 		t.Fatalf("not refused: %+v", r)
 	}
-	if rows := mustList(t, st, mems[2]); len(rows) != 1 {
+	if rows := mustList(t, st, mems[newer]); len(rows) != 1 {
 		t.Fatal("the refusal deleted the registration made while it ran")
 	}
 }
@@ -372,6 +382,21 @@ func checkPushCap(t *testing.T, st *SQL, a, b string) {
 	}
 	if rows := mustList(t, st, b); len(rows) != 0 {
 		t.Fatalf("a refused switch left the previous member's row: %+v", rows)
+	}
+	// The same with tokens, as the API always writes them: the row goes by its own, not the caller's.
+	withToken := func(mid, tok string) bool {
+		t.Helper()
+		ok, _, err := st.AddPushSubscription(ctx, PushSubscription{MembershipID: mid, Endpoint: ep(50), P256dh: "k", Auth: "a", ReleaseToken: tok}, max)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !withToken(b, "tok-b") || withToken(a, "tok-a") {
+		t.Fatal("setup: b must hold the endpoint and a be refused it")
+	}
+	if rows := mustList(t, st, b); len(rows) != 0 {
+		t.Fatalf("a refused switch left the previous member's tokened row: %+v", rows)
 	}
 	if rows := mustList(t, st, a); len(rows) != max {
 		t.Fatalf("a refusal changed the refused member's own devices: %+v", rows)

@@ -24,6 +24,10 @@ vi.mock("../../features/push/pushOwner.ts", () => ({
     pushOwner.push(id);
     return Promise.resolve();
   },
+  forgetPushOwner: () => {
+    pushOwner.push("(forget)");
+    return Promise.resolve();
+  },
 }));
 
 let useTenantStore: (typeof import("./tenant.ts"))["useTenantStore"];
@@ -238,7 +242,7 @@ describe("tenant store not_provisioned", () => {
   it.each([
     ["the account the CP names", () => jsonRes({ tenants: [{ slug: "dev" }], super_admin: false, identity: "id-a" }), ["id-a"]],
     ["nobody for a person on no roster", () => errRes("not_provisioned", 403), [""]],
-    ["nothing for a CP that names no account", () => jsonRes({ tenants: [{ slug: "dev" }], super_admin: false }), []],
+    ["no one at all for a CP that names no account", () => jsonRes({ tenants: [{ slug: "dev" }], super_admin: false }), ["(forget)"]],
     ["nothing for another refusal", () => errRes("forbidden", 403), []],
   ])("records %s for the service worker", async (_n, res, want) => {
     pushOwner.length = 0;

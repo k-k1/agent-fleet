@@ -10,7 +10,7 @@ import { api, getTenant, getUser, isTransientErr, setTenant, setUser } from "../
 import type { Whoami, Tenant } from "../../types/app.ts";
 import { invalidateJiraProjects } from "../../features/workitems/jiraProjects.ts";
 import { confirmDirtyNavigation } from "../../features/editor/dirtyRegistry.ts";
-import { recordPushOwner } from "../../features/push/pushOwner.ts";
+import { forgetPushOwner, recordPushOwner } from "../../features/push/pushOwner.ts";
 
 /** The scope a pending, scope-bound piece of UI state belongs to: the active tenant and the
  *  signed-in identity, named the way this store names it (email first, then user: the real
@@ -115,8 +115,9 @@ const loadTenants = async (set: (p: Partial<TenantStore>) => void, boot: boolean
   // A later attempt succeeding clears it (an admin added them while the tab
   // was open, and the retry loop or a reconnect re-read /api/tenants).
   set({ notProvisioned: false });
-  // Absent from an older CP, whose pushes name no account either.
+  // Absent from an older CP.
   if (typeof data.identity === "string" && data.identity) void recordPushOwner(data.identity);
+  else void forgetPushOwner();
   const hint = boot ? tenantHintFromURL() : "";
   if (boot) landingHint = "";
   const list: Tenant[] = data.tenants || [];

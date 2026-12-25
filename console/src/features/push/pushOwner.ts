@@ -7,24 +7,33 @@ const CACHE = "af-push-owner-v1";
 // Under the mount, not the origin: two Consoles on one origin have their own workers and accounts.
 const recordKey = () => new URL("__afpush__/owner", document.baseURI).toString();
 
-// The last account the CP named; null until it has. "" is somebody with no account here.
+// The last account the CP named; null when it has named none. "" is somebody with no account here.
 let account: string | null = null;
+// Set by a sign-out in this tab. Not shared: another tab whose /api/tenants answer is in flight
+// during the sign-out can still write the leaving account back, and its pushes then show in full,
+// until the next sign-in's own answer replaces it.
 let signedOutUntil = 0;
-// One write at a time, so the record ends as the last call left it.
-let writes: Promise<void> = Promise.resolve();
+// One change at a time, so the record ends as the last call left it.
+let changes: Promise<void> = Promise.resolve();
 
-function write(id: string): Promise<void> {
+function change(fn: (cache: Cache) => Promise<unknown>): Promise<void> {
   if (typeof caches === "undefined") return Promise.resolve();
-  writes = writes.then(async () => {
+  changes = changes.then(async () => {
     try {
-      await (await caches.open(CACHE)).put(recordKey(), new Response(id));
+      const cache = await caches.open(CACHE);
+      try {
+        await fn(cache);
+      } catch {
+        // The old record may name somebody else, which would hide this account's own pushes.
+        await cache.delete(recordKey());
+      }
     } catch {
-      // The old record may name somebody else, which would hide this account's own pushes.
       await caches.delete(CACHE).catch(() => {});
     }
   });
-  return writes;
+  return changes;
 }
+const write = (id: string) => change((cache) => cache.put(recordKey(), new Response(id)));
 
 /** The CP's answer about who is signed in; "" when that person has no account here. */
 export function recordPushOwner(id: string): Promise<void> {
@@ -34,13 +43,32 @@ export function recordPushOwner(id: string): Promise<void> {
   return write(id);
 }
 
+/**
+ * The CP answered without naming the account (one from before it did, e.g. during a rolling
+ * update). An earlier record may be another account's or a sign-out's, so none is kept.
+ */
+export function forgetPushOwner(): Promise<void> {
+  account = null;
+  if (Date.now() < signedOutUntil) return Promise.resolve();
+  return change((cache) => cache.delete(recordKey()));
+}
+
 /** Sign-out: nobody is signed in here from now on. Answers of the next `holdMs` do not undo it. */
 export function recordPushSignedOut(holdMs: number): Promise<void> {
   signedOutUntil = Date.now() + holdMs;
   return write("");
 }
 
-/** Records the known account again: the member turned push on after a sign-out that was called off. */
+/**
+ * Records the known account again: the member turned push on after a sign-out in this tab was called
+ * off. Only over that sign-out's own record: a tab left open across a sign-in elsewhere still knows
+ * the earlier account, and must not put it over the one signed in now.
+ */
 export function restorePushOwner(): Promise<void> {
-  return account === null ? Promise.resolve() : recordPushOwner(account);
+  const id = account;
+  if (!id || !signedOutUntil) return Promise.resolve();
+  return change(async (cache) => {
+    const now = await cache.match(recordKey());
+    if (now && (await now.text()) === "") await cache.put(recordKey(), new Response(id));
+  });
 }

@@ -100,7 +100,6 @@ const PUSH_TEXT = {
     "answer-ready": "ターンが終わりました",
     "turn-failed": "自動実行のターンが失敗しました",
     other: "セッションが待っています",
-    "other-account": "このブラウザでサインインしていないアカウント宛ての通知です",
   },
   en: {
     question: "A question is waiting",
@@ -109,8 +108,11 @@ const PUSH_TEXT = {
     "answer-ready": "A turn has finished",
     "turn-failed": "An auto-run turn failed",
     other: "A session needs you",
-    "other-account": "This notification is for an account that is not signed in here",
   },
+};
+const OTHER_ACCOUNT_TEXT = {
+  ja: "このブラウザでサインインしていないアカウント宛ての通知です",
+  en: "This notification is for an account that is not signed in here",
 };
 // Title prefix per origin (pushsrv originKey). own has none; an unknown or absent origin (an older
 // server) is treated as own rather than shown raw.
@@ -189,7 +191,7 @@ self.addEventListener("push", (event) => {
         // a way to open it.
         return self.registration.showNotification("Agent Fleet", {
           ...images,
-          body: PUSH_TEXT[pushLang()]["other-account"],
+          body: OTHER_ACCOUNT_TEXT[pushLang()],
           tag: "af-other-account",
           data: { session: "", tenant: "" },
         });
