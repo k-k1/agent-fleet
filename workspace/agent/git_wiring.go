@@ -35,7 +35,7 @@ func gitDeps() gitx.Deps {
 		ManagedAlive:        sessionx.ManagedAlive,
 		ManagedChildRunning: agents.ManagedChildRunning,
 
-		ShelveSession:            sessionx.ArchiveSession,
+		ShelveSession:            sessionx.ArchiveSessionIf,
 		TrashSession:             trashStoppedSession,
 		RemoveWithShellTrash:     removeWithShellTrash,
 		HaltSessionForRepoDelete: sessionx.HaltSessionForRepoDelete,

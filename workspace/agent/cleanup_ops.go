@@ -210,6 +210,7 @@ func discardPreparedTrash(id string) {
 
 // finishTrashedSession runs only after the meta is gone and the archive can restore it.
 func finishTrashedSession(m session.Meta) {
+	gitx.ReleaseFromDelete(m.Name) // settled; a restore cannot bring the name back before this returns
 	if keepsLocalTranscript(m) {
 		if _, _, matched := claude.TranscriptRead(session.UUID(m.Dir, m.Name)); len(matched) > 0 {
 			for _, p := range matched {

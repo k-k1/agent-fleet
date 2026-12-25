@@ -125,7 +125,7 @@ func gitxStubDeps() gitx.Deps {
 	d.RepoLocked = RepoLocked
 	d.LockedRepoDirs = LockedRepoDirs
 	d.LiveSessionsInDir = LiveSessionsInDir
-	d.ShelveSession = ArchiveSession
+	d.ShelveSession = ArchiveSessionIf
 	d.WithDeletionGate = WithDeletionGate
 	d.ManagedAlive = ManagedAlive
 	d.ManagedChildRunning = agents.ManagedChildRunning

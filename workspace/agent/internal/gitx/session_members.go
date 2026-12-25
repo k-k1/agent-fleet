@@ -333,7 +333,9 @@ func RemoveWithShellTrash(dir string, settle []session.Meta, remove func() error
 		}
 		if err := remove(); err != nil {
 			// A removal can fail with the folder already gone. Its sessions then stay written down.
-			if _, gone := os.Lstat(dir); !errors.Is(gone, os.ErrNotExist) {
+			if _, gone := os.Lstat(dir); errors.Is(gone, os.ErrNotExist) {
+				recordFolderGone(dir)
+			} else {
 				undo()
 			}
 			return err
@@ -398,8 +400,9 @@ func settleAfterRemoval(dir string, before []session.Meta, onlyDecided bool) err
 	return errors.Join(readErr, settleErr)
 }
 
-// settleSessions shelves the AI sessions in settle and trashes the shell / ssm ones that belong
-// still holds for. It adds the name of each one it could not settle to failed.
+// settleSessions shelves the AI sessions in settle and trashes the shell / ssm ones. belongs is
+// asked of each again at the moment it is settled, and one it no longer holds for is left as it is.
+// It adds the name of each one it could not settle to failed.
 func settleSessions(settle []session.Meta, belongs func(session.Meta) bool, failed map[string]bool) error {
 	var settleErr error
 	for _, m := range settle {
@@ -410,7 +413,12 @@ func settleSessions(settle []session.Meta, belongs func(session.Meta) bool, fail
 					settleErr = errors.Join(settleErr, fmt.Errorf("could not trash session %s: %w", m.Name, err))
 				}
 			}
-		} else if err := deps.ShelveSession(m); err != nil {
+		} else if err := deps.ShelveSession(m, func() error {
+			if cur, st := session.ReadMetaState(m.Name); st == session.MetaOK && !belongs(cur) {
+				return ErrSessionLeftFolder
+			}
+			return nil
+		}); err != nil && !errors.Is(err, ErrSessionLeftFolder) {
 			failed[m.Name] = true
 			settleErr = errors.Join(settleErr, fmt.Errorf("could not shelve session %s: %w", m.Name, err))
 		}

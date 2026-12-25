@@ -265,6 +265,10 @@ func TestRestartInsideADelete(t *testing.T) {
 				t.Fatalf("%d records on disk while the folder is removed, want 1", n)
 			}
 			gitx.LoadUnfinishedDeletes()
+			if !tc.remove {
+				// The reconcile runs beside the retry, and may come first.
+				wantFree(t, "folder never taken, before the retry", m)
+			}
 			gitx.RetryUnfinishedDeletes()
 			if cur, _ := session.ReadMeta(m.Name); cur.Archived != tc.remove {
 				t.Fatalf("archived = %v, want %v", cur.Archived, tc.remove)
@@ -343,5 +347,125 @@ func TestWorktreeDeleteThatCannotBeRecordedRemovesNothing(t *testing.T) {
 	assertWorktreeKept(t, app, wt)
 	if n := len(listCleanupArchives()); n != 0 {
 		t.Fatalf("%d trash entries left", n)
+	}
+}
+
+// A shell in the folder comes back when the delete cannot be recorded. When the removal fails with
+// the folder gone it comes back too, is not started, and goes to the trash at the next start.
+func TestUnfinishedDeleteOfAShell(t *testing.T) {
+	e, tmuxLog := unfinishedEnv(t)
+	sp := newSpace(t, "Shell")
+	writeAt(t, filepath.Join(sp.Dir, "sub", "f.md"), "x")
+	m := subdirSession(t, e.home, "shleft1", sp.Dir, "")
+	m.Kind = session.KindShell
+	session.WriteMeta(m)
+	records := filepath.Join(paths.AgentStateDir(), "unfinished-deletes")
+	writeAt(t, records, "in the way")
+	errCodeOf(t, e.srv, "DELETE", "/spaces/"+sp.Folder, http.StatusInternalServerError)
+	if _, ok := session.ReadMeta(m.Name); !ok || trashHolds(t, m.Name) {
+		t.Fatalf("the shell did not come back from the refused delete (present %v)", ok)
+	}
+	if err := os.Remove(records); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := gitx.RemoveWithShellTrash(sp.Dir, []session.Meta{m}, func() error {
+		return errors.Join(os.RemoveAll(sp.Dir), errors.New("the removal failed"))
+	})
+	if _, ok := session.ReadMeta(m.Name); err == nil || !ok {
+		t.Fatalf("failed removal = %v, shell present %v", err, ok)
+	}
+	wantHeld(t, "folder gone", m, tmuxLog)
+	gitx.LoadUnfinishedDeletes()
+	gitx.RetryUnfinishedDeletes()
+	if _, ok := session.ReadMeta(m.Name); ok || !trashHolds(t, m.Name) {
+		t.Fatalf("the retry did not trash the shell (present %v)", ok)
+	}
+	if n := unfinishedFiles(t); n != 0 {
+		t.Fatalf("%d records left", n)
+	}
+}
+
+// Sending the session to the trash settles it: put back from there, it starts, and no retry takes it.
+func TestTrashSettlesAnUnfinishedDelete(t *testing.T) {
+	e, _ := unfinishedEnv(t)
+	sp := newSpace(t, "Trashed")
+	writeAt(t, filepath.Join(sp.Dir, "sub", "f.md"), "x")
+	m := subdirSession(t, e.home, "aitrash1", sp.Dir, "")
+	deleteFailingToShelve(t, e, sp.Folder)
+	do(t, e.srv, "DELETE", "/sessions/"+m.Name, nil, http.StatusOK, nil)
+	id := ""
+	for _, a := range listCleanupArchives() {
+		if a.Space == nil {
+			id = a.ID
+		}
+	}
+	do(t, e.srv, "POST", "/cleanup/archives/"+id+"/restore", nil, http.StatusOK, nil)
+	wantFree(t, "back from the trash", m)
+	gitx.LoadUnfinishedDeletes()
+	gitx.RetryUnfinishedDeletes()
+	if cur, ok := session.ReadMeta(m.Name); !ok || cur.Archived {
+		t.Fatalf("the retry took the session again: %+v, present %v", cur, ok)
+	}
+}
+
+// A new folder at the path holds nothing back, whoever made it, and the retry leaves its sessions
+// alone. A session of the folder itself needs only the folder; one at home needs its Subdir too.
+func TestFolderMadeAgainReleasesItsUnsettledSessions(t *testing.T) {
+	e, tmuxLog := unfinishedEnv(t)
+	sp := newSpace(t, "Again")
+	writeAt(t, filepath.Join(sp.Dir, "sub", "f.md"), "x")
+	athome := subdirSession(t, e.home, "aiagain1", sp.Dir, "")
+	inside := session.Meta{Name: "aiagain2", Dir: sp.Dir, Subdir: "sub", Kind: session.KindCodex}
+	session.WriteMeta(inside)
+	deleteFailingToShelve(t, e, sp.Folder)
+	wantHeld(t, "folder gone", inside, tmuxLog)
+
+	if err := os.Mkdir(sp.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantFree(t, "folder there without its subdir", inside)
+	wantHeld(t, "subdir still missing", athome, tmuxLog)
+	if err := os.Mkdir(filepath.Join(sp.Dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantFree(t, "subdir there again", athome)
+
+	gitx.LoadUnfinishedDeletes()
+	// A session starting in the new folder does not keep the old record alive.
+	release, err := managed.ReserveLaunch(inside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitx.RetryUnfinishedDeletes()
+	release()
+	for _, n := range []string{athome.Name, inside.Name} {
+		if cur, _ := session.ReadMeta(n); cur.Archived {
+			t.Errorf("the retry shelved %s, whose folder is there", n)
+		}
+	}
+	if n := unfinishedFiles(t); n != 0 {
+		t.Fatalf("%d records left", n)
+	}
+}
+
+// A session whose link was pointed at another folder since is no longer the delete's to settle.
+func TestRetryLeavesASessionThatMovedAway(t *testing.T) {
+	e, _ := unfinishedEnv(t)
+	sp, other := newSpace(t, "Left"), newSpace(t, "Other")
+	writeAt(t, filepath.Join(sp.Dir, "sub", "f.md"), "x")
+	link := filepath.Join(e.home, "alias")
+	if err := os.Symlink(sp.Dir, link); err != nil {
+		t.Fatal(err)
+	}
+	m := subdirSession(t, e.home, "aimoved1", link, "")
+	deleteFailingToShelve(t, e, sp.Folder)
+	if err := errors.Join(os.Remove(link), os.Symlink(other.Dir, link)); err != nil {
+		t.Fatal(err)
+	}
+	gitx.LoadUnfinishedDeletes()
+	gitx.RetryUnfinishedDeletes()
+	if cur, _ := session.ReadMeta(m.Name); cur.Archived {
+		t.Fatal("the retry shelved a session that lives in another folder now")
 	}
 }

@@ -67,7 +67,8 @@ var errDeleteNotRecorded = errors.New("could not record the sessions of this fol
 func saveUnfinishedLocked(path string) error {
 	r := unfinished.m[path]
 	if len(r.Sessions) == 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// ENOTDIR: something else sits where the records go, so there is no file of this one either.
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			r.stale = true
 			return err
 		}
@@ -158,6 +159,21 @@ func recordDelete(dir string, settle []session.Meta) (undo func(), err error) {
 	}, nil
 }
 
+// recordFolderGone notes that dir is known to be gone, for a removal that failed all the same.
+func recordFolderGone(dir string) {
+	unfinished.mu.Lock()
+	defer unfinished.mu.Unlock()
+	path := unfinishedPath(dir)
+	r := unfinished.m[path]
+	if r == nil {
+		return
+	}
+	for n := range r.Sessions {
+		r.Sessions[n] = 0
+	}
+	saveUnfinishedOrLogLocked(path)
+}
+
 // recordSettled strikes off the sessions in tried, less the ones named in failed, which stay (or
 // come in) as sessions of a folder that is gone.
 func recordSettled(dir string, tried []session.Meta, failed map[string]bool) {
@@ -181,8 +197,10 @@ func recordSettled(dir string, tried []session.Meta, failed map[string]bool) {
 	saveUnfinishedOrLogLocked(path)
 }
 
-// ReleaseFromDelete strikes the session off every unfinished delete: a person took it off the
-// shelf, which a later retry must not undo.
+// ReleaseFromDelete strikes the session off every unfinished delete: it went to the trash, or a
+// person is taking it off the shelf, which a later retry must not undo. Call it before the write
+// that brings the session back, under the lock of that write, so that a retry in flight, which asks
+// again under the same lock, cannot shelve it once more.
 func ReleaseFromDelete(name string) {
 	releaseUnfinished(func(r *unfinishedDelete) bool {
 		_, held := r.Sessions[name]
@@ -203,6 +221,22 @@ func ReleaseRestoredFolder(dir string) {
 	})
 }
 
+// strikeOff takes names off dir's record.
+func strikeOff(dir string, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	releaseUnfinished(func(r *unfinishedDelete) bool {
+		if r.Dir != dir {
+			return false
+		}
+		for _, n := range names {
+			delete(r.Sessions, n)
+		}
+		return true
+	})
+}
+
 // releaseUnfinished saves every record strike changed, and every one still stale.
 func releaseUnfinished(strike func(*unfinishedDelete) bool) {
 	unfinished.mu.Lock()
@@ -214,33 +248,41 @@ func releaseUnfinished(strike func(*unfinishedDelete) bool) {
 	}
 }
 
-// folderMissing reports whether a folder m names, its Dir or its Subdir as stored, is not there: a
-// launch of m would land in its fallback.
-func folderMissing(m session.Meta) bool {
-	for _, p := range sessionPaths(m) {
-		if !session.DirExists(p) {
-			return true
-		}
+// fallsOutOf reports whether a launch of m would land outside dir because a folder m names is not
+// there. A Subdir missing from a dir that is there again is not that: Meta.CWD then falls back to
+// the root of the working copy, inside dir, as it does for any session.
+func fallsOutOf(dir string, m session.Meta) bool {
+	if !session.DirExists(m.Dir) {
+		return true
 	}
-	return false
+	return m.Subdir != "" &&
+		!session.DirExists(filepath.Join(m.Dir, filepath.FromSlash(m.Subdir))) &&
+		!newDirMatch(dir).has(session.Meta{Dir: m.Dir})
 }
+
+// neverTaken reports whether the folder a delete decided on, by its inode then, is still at dir. Only
+// meaningful while no delete of dir is in flight.
+func neverTaken(dir string, inode uint64) bool { return inode != 0 && inode == folderInode(dir) }
 
 // LaunchHeldByDelete reports whether a launch of m, started or derived from the session src, must
 // be refused because a delete that took src's folder has not settled src yet. A folder that is
-// there again holds nothing: the launch runs where it says. Ask it inside the launch gate, after
-// ReserveLaunch and before reading whether src was settled: a session is struck off only once it
-// is, so one of the answers refuses.
+// there, again or because the delete never got to it, holds nothing back. Ask it inside the launch
+// gate, after ReserveLaunch (which answers for a delete in flight) and before reading whether src
+// was settled: a session is struck off only once it is, so one of the answers refuses.
 func LaunchHeldByDelete(src string, m session.Meta) bool {
-	held := false
+	deletes := map[string]uint64{}
 	unfinished.mu.Lock()
 	for path, r := range unfinished.m {
-		if _, ok := r.Sessions[src]; ok && filepath.Dir(path) == unfinishedDir() {
-			held = true
-			break
+		if inode, ok := r.Sessions[src]; ok && filepath.Dir(path) == unfinishedDir() {
+			deletes[r.Dir] = inode
 		}
 	}
 	unfinished.mu.Unlock()
-	if !held || !folderMissing(m) {
+	held := false
+	for dir, inode := range deletes {
+		held = held || (!neverTaken(dir, inode) && fallsOutOf(dir, m))
+	}
+	if !held {
 		return false
 	}
 	// On the shelf it is settled, whoever put it there.
@@ -324,13 +366,28 @@ func unfinishedSessions(dir string) map[string]uint64 {
 // retryUnfinishedDelete is the end of a delete run again: with dir marked as being deleted, so that
 // no restore puts the folder back, and no lock lands, while its sessions are shelved.
 func retryUnfinishedDelete(dir string) error {
-	var names []string
-	for n := range unfinishedSessions(dir) {
-		names = append(names, n)
-	}
 	var end func()
-	why := "a session is starting there"
+	why := ""
 	withDeletionGate(func() {
+		if UnderDeletion(dir) {
+			why = "it is being deleted again"
+			return
+		}
+		// What needs no settling is struck off without the mark, which a launch into a folder that
+		// is there would refuse.
+		var names, done []string
+		for n, inode := range unfinishedSessions(dir) {
+			if m, st := session.ReadMetaState(n); neverTaken(dir, inode) || (st != session.MetaUnreadable && !unsettledIn(dir, m, st)) {
+				done = append(done, n)
+			} else {
+				names = append(names, n)
+			}
+		}
+		strikeOff(dir, done)
+		if len(names) == 0 {
+			return
+		}
+		why = "a session is starting there"
 		for reread := 0; reread <= MaxLaunchRereads; reread++ {
 			e, out, busy := MarkAgainstLaunches(dir, "", LaunchEpoch(), names)
 			if busy != "" {
@@ -342,7 +399,10 @@ func retryUnfinishedDelete(dir string) error {
 		}
 	})
 	if end == nil {
-		return fmt.Errorf("the folder is in use: %s", why)
+		if why == "" {
+			return nil
+		}
+		return errors.New(why)
 	}
 	defer end()
 
@@ -358,17 +418,13 @@ func retryUnfinishedDelete(dir string) error {
 		failed[name] = true
 		errs = errors.Join(errs, fmt.Errorf("session %s %s", name, why))
 	}
-	at := folderInode(dir)
-	// Read again under the mark: a restore may have released some since.
-	for name, inode := range unfinishedSessions(dir) {
+	for name := range unfinishedSessions(dir) {
 		m, st := session.ReadMetaState(name)
 		tried = append(tried, session.Meta{Name: name})
 		switch {
 		case st == session.MetaUnreadable:
 			keep(name, "could not be read")
-		case st == session.MetaAbsent, m.Archived:
-		case inode != 0 && inode == at: // the delete stopped before it took the folder
-		case !folderMissing(m): // there again, so it runs where it says
+		case !unsettledIn(dir, m, st):
 		case m.Locked:
 			keep(name, "is locked")
 		case s.alive(m):
@@ -377,7 +433,26 @@ func retryUnfinishedDelete(dir string) error {
 			settle = append(settle, m)
 		}
 	}
-	settleErr := settleSessions(settle, folderMissing, failed)
+	// Asked again right before each session is shelved or trashed: a person may have taken it off
+	// the shelf, or out of the trash, since the read above.
+	belongs := func(m session.Meta) bool {
+		_, held := unfinishedSessions(dir)[m.Name]
+		return held && unsettledIn(dir, m, session.MetaOK)
+	}
+	settleErr := settleSessions(settle, belongs, failed)
+	// One released meanwhile must not come back as failed.
+	held := unfinishedSessions(dir)
+	for n := range failed {
+		if _, ok := held[n]; !ok {
+			delete(failed, n)
+		}
+	}
 	recordSettled(dir, tried, failed)
 	return errors.Join(errs, settleErr)
+}
+
+// unsettledIn reports whether m, as just read with st, still has to be settled for the delete of
+// dir: it is not on the shelf, lives in dir, and would start outside it.
+func unsettledIn(dir string, m session.Meta, st session.MetaState) bool {
+	return st == session.MetaOK && !m.Archived && newDirMatch(dir).has(m) && fallsOutOf(dir, m)
 }

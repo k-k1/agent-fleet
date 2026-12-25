@@ -1695,6 +1695,9 @@ func HandleArchiveSession(w http.ResponseWriter, r *http.Request) {
 // decision 4): the working copy goes, the conversation stays on the shelf.
 func ArchiveSession(m session.Meta) error { return archiveSession(m, nil) }
 
+// ArchiveSessionIf is ArchiveSession with archiveSession's guard, for a working-copy delete.
+func ArchiveSessionIf(m session.Meta, guard func() error) error { return archiveSession(m, guard) }
+
 // archiveSession is ArchiveSession with a guard: when guard is not nil it is asked under the meta
 // lock right before the shelf mark, and an error from it writes nothing and is returned as is.
 // What the guard reads is then ordered against every meta write, a restore's included. The
@@ -1843,6 +1846,7 @@ func restoreSessionLocked(lock func() (*lifegate.Exclusive, error), name string,
 		if belongs != nil && (!m.Archived || !belongs(*m)) {
 			return false
 		}
+		gitx.ReleaseFromDelete(name)
 		clearArchived(m)
 		m.StoppedAt = "" // re-stamped on next list, resetting the prune clock
 		return true
@@ -1850,7 +1854,6 @@ func restoreSessionLocked(lock func() (*lifegate.Exclusive, error), name string,
 	if !ok {
 		return m, false, err
 	}
-	gitx.ReleaseFromDelete(name)
 	// Restore only un-hides the row (§101.8: it never starts anything — the caller answers a
 	// STOPPED session). RecordRevive belongs to the branch in HandleListSessions that observes
 	// the slot actually come back alive.
