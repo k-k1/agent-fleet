@@ -9,10 +9,11 @@ import { t } from "../../../lib/i18n/index.ts";
 
 const apiMock = vi.fn();
 const apiJSONMock = vi.fn();
+const rawMock = vi.fn();
 vi.mock("../../../core/api/client.ts", () => ({
   api: (...a: unknown[]) => apiMock(...a),
   apiJSON: (...a: unknown[]) => apiJSONMock(...a),
-  raw: vi.fn(async () => ({ ok: true })),
+  raw: (...a: unknown[]) => rawMock(...a),
   errText: (e: unknown) => String(e),
   getTenant: () => "",
   setTenant: () => {},
@@ -78,6 +79,7 @@ beforeEach(() => {
   forges = [];
   apiMock.mockReset();
   apiJSONMock.mockReset();
+  rawMock.mockReset();
   apiMock.mockImplementation((p: string) =>
     p === "api/git-oauth"
       ? Promise.resolve({ github: { configured: false }, bitbucket: { configured: false } })
@@ -133,6 +135,106 @@ describe("GitLab / Gitea cards", () => {
     });
     expect(host.textContent).toContain("tanuki");
     expect(host.textContent).not.toContain(t("git.forge_trust_intro", { host: "gitlab.com" }));
+  });
+
+  describe("a write's answer, while the reload is still out", () => {
+    const tanuki = { host: "gitlab.com", kind: "gitlab", base_url: "https://gitlab.com", connected: true, username: "tanuki", commitName: "Tanuki", ca_sha256: "CC33" };
+    const card = () => host.querySelector('[data-settings-target="gitlab"]');
+    const disconnect = async () => {
+      await act(async () => card()!.querySelector<HTMLButtonElement>(".p-who button")!.click());
+      const confirm = [...document.querySelectorAll<HTMLButtonElement>(".ui-confirm-actions button")].find(
+        (b) => (b.textContent || "").trim() === t("provider.disconnect"),
+      );
+      await act(async () => confirm!.click());
+      await settle();
+    };
+    const holdReloads = () => {
+      const out: Array<(v: unknown) => void> = [];
+      apiMock.mockImplementation(() => new Promise((r) => out.push(r)));
+      return out;
+    };
+    const answerPut = (put: () => unknown) =>
+      apiJSONMock.mockImplementation(async (path: string) =>
+        path === "api/connections/git-forge/probe"
+          ? { base_url: "https://gitlab.com", host: "gitlab.com", trusted: true, chain: [chain[0]] }
+          : put(),
+      );
+    const connected = { connected: true, host: "gitlab.com", kind: "gitlab", base_url: "https://gitlab.com", username: "tanuki" };
+
+    it("shows the connect as the Agent lists it, then the reload's list", async () => {
+      answerPut(() => ({ ...connected, forges: [tanuki] }));
+      await render();
+      const reloads = holdReloads();
+      await fill("GitLab", null, "glpat-x");
+      expect(card()?.textContent).toContain("tanuki");
+      expect(card()?.textContent).toContain("CC33");
+      expect(card()?.querySelector<HTMLInputElement>('input[autocomplete="name"]')?.value).toBe("Tanuki");
+
+      expect(reloads).toHaveLength(1);
+      await act(async () => reloads[0]({ forges: [{ ...tanuki, username: "renamed" }] }));
+      await settle();
+      expect(card()?.textContent).toContain("renamed");
+    });
+
+    it("takes the card away on a disconnect, and keeps it when the disconnect fails", async () => {
+      forges = [tanuki];
+      await render();
+      const reloads = holdReloads();
+      rawMock.mockResolvedValueOnce({ ok: false, json: async () => ({ error: { code: "store_failed" } }) });
+      await disconnect();
+      expect(card()).not.toBeNull();
+      rawMock.mockResolvedValueOnce({ ok: true, json: async () => ({ disconnected: "gitlab.com", forges: [] }) });
+      await disconnect();
+      expect(rawMock).toHaveBeenLastCalledWith("api/connections/git/gitlab.com", { method: "DELETE" });
+      expect(card()).toBeNull();
+      expect(reloads).toHaveLength(2);
+    });
+
+    // Which of two overlapping writes the Agent stored last is not known here, whichever answered
+    // last: neither answer is shown, and the reload's list stands.
+    for (const last of ["connect", "disconnect"]) {
+      it(`leaves overlapping writes to the reload when the ${last} answers last`, async () => {
+        forges = [tanuki];
+        let put: (v: unknown) => void = () => {};
+        let del: (v: unknown) => void = () => {};
+        answerPut(() => new Promise((r) => (put = r)));
+        rawMock.mockImplementationOnce(() => new Promise((r) => (del = r)));
+        await render();
+        const reloads = holdReloads();
+        await fill("GitLab", null, "glpat-x"); // reconnecting the listed server
+        await disconnect();
+        const answers = [
+          () => put({ ...connected, forges: [{ ...tanuki, username: "from-put" }] }),
+          () => del({ ok: true, json: async () => ({ disconnected: "gitlab.com", forges: [] }) }),
+        ];
+        if (last === "connect") answers.reverse();
+        for (const answer of answers) {
+          await act(async () => answer());
+          await settle();
+          expect(host.querySelector(".p-who")?.textContent).toContain("tanuki");
+        }
+        await act(async () => reloads[reloads.length - 1]({ forges: [{ ...tanuki, username: "stored" }] }));
+        await settle();
+        expect(host.querySelector(".p-who")?.textContent).toContain("stored");
+      });
+    }
+
+    it("does not lay an answer over a list that was fetched while the write was out", async () => {
+      const other = { ...tanuki, host: "git.example.test", kind: "gitea", base_url: "https://git.example.test", commitName: "Old" };
+      forges = [tanuki, other];
+      let del: (v: unknown) => void = () => {};
+      rawMock.mockImplementationOnce(() => new Promise((r) => (del = r)));
+      await render();
+      await disconnect();
+      forges = [{ ...other, commitName: "New" }];
+      act(() => root!.unmount()); // the tab opened again: its GET brings the newer list
+      root = createRoot(host);
+      await render();
+      holdReloads();
+      await act(async () => del({ ok: true, json: async () => ({ disconnected: "gitlab.com", forges: [other] }) }));
+      await settle();
+      expect(host.querySelector<HTMLInputElement>('[data-settings-target="gitea"] input[autocomplete="name"]')?.value).toBe("New");
+    });
   });
 
   it("pins the certificate the member trusted, and only after they say so", async () => {

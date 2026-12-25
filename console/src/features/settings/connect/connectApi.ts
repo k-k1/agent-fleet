@@ -158,7 +158,7 @@ export type ForgeCertProbe = {
 export type ForgeProbeFailure = { error: ApiError; probe?: ForgeCertProbe };
 
 export type ForgePut = { kind: ForgeKind; base_url: string; token: string; ca_pem?: string };
-export type ForgeConnectReply = { connected: boolean; host: string; kind: ForgeKind; base_url: string; username: string };
+export type ForgeConnectReply = { connected: boolean; host: string; kind: ForgeKind; base_url: string; username: string; forges?: ForgeConn[] };
 
 export const probeForge = (kind: ForgeKind, baseURL: string): Promise<ForgeCertProbe | ForgeProbeFailure> =>
   apiJSON("api/connections/git-forge/probe", "POST", { kind, base_url: baseURL });
