@@ -60,6 +60,18 @@ export function sessionInSpace(s: Session, folder: string, dir: string): boolean
   return under(s.dir) || (!!s.subdir && under(cleanPath(`${s.dir}/${s.subdir}`)));
 }
 
+/** The folders inside the space at `dir` ("" when unknown) that these sessions work in, relative to
+ *  it and sorted, each once. A session at the space's root names none. */
+export function foldersInSpace(sessions: Session[], dir: string): string[] {
+  if (!dir) return [];
+  const out = new Set<string>();
+  for (const s of sessions) {
+    const at = s.dir ? cleanPath(s.subdir ? `${s.dir}/${s.subdir}` : s.dir) : "";
+    if (at.startsWith(dir + "/")) out.add(at.slice(dir.length + 1));
+  }
+  return [...out].sort();
+}
+
 /** A POSIX path cleaned the way Go's filepath.Clean (and so filepath.Join) does it, lexically:
  *  `.` and empty elements dropped, `..` taking the element before it. */
 export function cleanPath(p: string): string {

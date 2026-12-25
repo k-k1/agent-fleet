@@ -793,6 +793,11 @@ type Meta struct {
 	// grouping, the Console's per-repo grouping — keeps working unchanged; only the
 	// launched process starts deeper (see CWD). "" = start at Dir, the default.
 	Subdir string `json:"subdir,omitempty"`
+	// SubdirOwned marks a Subdir that was made for this session inside its parent's space (ADR 0142,
+	// the sub-folder amendment). Such a session never falls back to Dir, which is the folder its
+	// parent works in: CWD keeps naming the Subdir, and a launch without it is refused
+	// (sessionx.reserveLaunchIf).
+	SubdirOwned bool `json:"subdirOwned,omitempty"`
 	// LaunchRoot is the physical working-copy root the session's process entered at its latest
 	// launch (sessionx.resolveLaunchRoot), recorded once so a link re-pointed under a running
 	// session cannot move it. Only a live session is judged by it: a stopped one enters whatever
@@ -1357,13 +1362,14 @@ func DirExists(p string) bool {
 // Subdir beneath it when one was chosen at launch. A Subdir that no longer exists
 // (deleted, or a branch switch that removed the folder) falls back to Dir rather than
 // failing the launch — a session must stay startable, and the working copy root is
-// always a defensible place to land.
+// always a defensible place to land. Except for a SubdirOwned session, whose Dir is its
+// parent's folder: it keeps the Subdir, there or not.
 func (m Meta) CWD() string {
 	if m.Subdir == "" {
 		return m.Dir
 	}
 	p := filepath.Join(m.Dir, filepath.FromSlash(m.Subdir))
-	if !DirExists(p) {
+	if !m.SubdirOwned && !DirExists(p) {
 		return m.Dir
 	}
 	return p

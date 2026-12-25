@@ -198,6 +198,32 @@ func TestDeletedSpaceRoundTripsThroughTheTrash(t *testing.T) {
 	}
 }
 
+// A child session's folder inside the space (ADR 0142, the sub-folder amendment) goes to the trash
+// and comes back with the space, and the child with it.
+func TestDeletedSpaceTakesAChildsSubfolderAndBringsItBack(t *testing.T) {
+	e := spaceDeleteSetup(t)
+	sp := newSpace(t, "Parent")
+	seat := filepath.Join(sp.Dir, "research")
+	writeAt(t, filepath.Join(seat, "found.md"), "found")
+	child := session.Meta{Name: "aichild", Dir: sp.Dir, Subdir: "research", SubdirOwned: true, Kind: session.KindClaude,
+		Origin: session.OriginSession, OriginSession: "aiparent", CreatedAt: time.Now().Format(time.RFC3339)}
+	session.WriteMeta(child)
+
+	var out struct{ Archive string }
+	do(t, e.srv, "DELETE", "/spaces/"+sp.Folder, nil, http.StatusOK, &out)
+	if m, ok := session.ReadMeta("aichild"); !ok || !m.Archived {
+		t.Fatalf("the child was not shelved: %+v %v", m, ok)
+	}
+	if b, err := os.ReadFile(filepath.Join(spaceTrashDir(out.Archive), "research", "found.md")); err != nil || string(b) != "found" {
+		t.Fatalf("the trash does not hold the child's file: %q %v", b, err)
+	}
+	do(t, e.srv, "POST", "/cleanup/archives/"+out.Archive+"/restore", nil, http.StatusOK, nil)
+	m, _ := session.ReadMeta("aichild")
+	if m.Archived || m.CWD() != seat || !session.DirExists(seat) {
+		t.Fatalf("after the restore: archived %v cwd %q", m.Archived, m.CWD())
+	}
+}
+
 // A refusal changes nothing: a running session, a locked one, an unknown folder and a folder
 // that only looks like one answer without moving the space.
 func TestDeleteSpaceRefusals(t *testing.T) {

@@ -13,7 +13,7 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import type { Session } from "../../types/session.ts";
 import { isTerminalSession } from "../../lib/project.ts";
-import { sessionInSpace } from "./running.ts";
+import { foldersInSpace, sessionInSpace } from "./running.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { deleteSpace, spacesOwner, useSpacesStore } from "./store.ts";
 
@@ -88,6 +88,8 @@ export function SpaceDeleteModal({
   const locked = mine.filter((s) => s.locked);
   const shells = reviewed.filter((s) => isTerminalSession(s)).length;
   const ai = reviewed.length - shells;
+  // A child session's folder inside the space is easy to forget when its parent's space is deleted.
+  const folders = foldersInSpace(reviewed, dir);
   // Without the space's location a session started in a subfolder cannot be told from one that is
   // elsewhere, so the list read above may be short of what the Agent will settle: no press, and a
   // way to ask again, until the list names it.
@@ -201,6 +203,9 @@ export function SpaceDeleteModal({
         <p>{tr("pj.space_delete_body", { name: label, folder })}</p>
         {reviewed.length > 0 && (
           <p>{tr("pj.space_delete_sessions", { ai, shells })}</p>
+        )}
+        {folders.length > 0 && (
+          <p>{tr("pj.space_delete_folders", { folders: folders.join(", ") })}</p>
         )}
         {noDir && (
           <p role="alert" className="ui-field-hint">

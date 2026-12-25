@@ -66,7 +66,7 @@ func startFromChat(from, prompt, source, key string) (string, error) {
 		return chatGateReason(err), err
 	}
 	req := CreateReq{
-		Kind: src.Kind, Dir: src.Dir, Subdir: src.Subdir, Model: src.Model, Driver: src.Driver,
+		Kind: src.Kind, Dir: src.Dir, Subdir: src.Subdir, subdirOwned: src.SubdirOwned, Model: src.Model, Driver: src.Driver,
 		InitialPrompt: prompt, IdempotencyKey: key, chatSource: source,
 	}
 	status, body := createChatTarget(req)
