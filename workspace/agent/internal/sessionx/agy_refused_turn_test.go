@@ -112,6 +112,21 @@ func endRefusedRunGrace(t *testing.T) {
 	t.Cleanup(func() { refusedRunGrace = old })
 }
 
+// ageRefusedRun moves the start of a refused run's count back by d, to put it past the grace with no
+// sleep. One read of a row looks at the clock more than once, so a grace short enough to sleep through
+// can also run out inside the read that starts the count.
+func ageRefusedRun(t *testing.T, name string, d time.Duration) {
+	t.Helper()
+	refusedRuns.Lock()
+	defer refusedRuns.Unlock()
+	r, ok := refusedRuns.m[name]
+	if !ok {
+		t.Fatalf("no count of a refused run for %s", name)
+	}
+	r.since = r.since.Add(-d)
+	refusedRuns.m[name] = r
+}
+
 // A refused queue run whose pane does not show the banner is held while its resume is booked. With
 // nothing booked it is held for refusedRunGrace and then told as failed (idle with the reason),
 // which is what the queue closes it on. The chip reads what the list does.
@@ -169,15 +184,14 @@ func TestAgyRefusedQueueRunWaitsWithoutTheBanner(t *testing.T) {
 func TestAgyRefusedQueueRunSurvivesOneFailedRead(t *testing.T) {
 	m, _, _ := refusedAgyRun(t, "agy_refused_glitch", "d1")
 	held := refusedRunRead{state: agents.StateLimited}
-	old := refusedRunGrace
-	refusedRunGrace = 40 * time.Millisecond
-	t.Cleanup(func() { refusedRunGrace = old })
+	// The count is process-wide and outlives the test: the control leaves it over.
+	t.Cleanup(func() { forgetRefusedRun(m.Name) })
 	for i := range 3 {
 		agyFakePane(t, "")
 		if got := readRefusedRun(m); got != held {
 			t.Fatalf("round %d, pane not read: %+v", i, got)
 		}
-		time.Sleep(60 * time.Millisecond)
+		ageRefusedRun(t, m.Name, refusedRunGrace)
 		agyFakePane(t, agyQuotaFrame)
 		if got := readRefusedRun(m); got != held {
 			t.Fatalf("round %d, banner shown: %+v", i, got)
@@ -185,7 +199,7 @@ func TestAgyRefusedQueueRunSurvivesOneFailedRead(t *testing.T) {
 	}
 	agyFakePane(t, "")
 	readRefusedRun(m)
-	time.Sleep(60 * time.Millisecond)
+	ageRefusedRun(t, m.Name, refusedRunGrace)
 	if got := readRefusedRun(m); got.state != "idle" || got.reason != status.TurnEndReasonFailed {
 		t.Fatalf("control: %+v", got)
 	}
