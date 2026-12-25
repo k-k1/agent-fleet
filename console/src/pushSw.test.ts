@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 
 type Fn = (e: any) => void;
 
-function loadSw(lang = "en", wins: any[] = [], scope = "https://console.test/") {
+function loadSw(lang = "en", wins: any[] = [], scope = "https://console.test/", caches: unknown = {}) {
   const src = readFileSync(resolve(__dirname, "../public/sw.js"), "utf8");
   const listeners: Record<string, Fn> = {};
   const shown: { title: string; opts: any }[] = [];
@@ -19,7 +19,7 @@ function loadSw(lang = "en", wins: any[] = [], scope = "https://console.test/") 
     clients: { claim() {}, matchAll: async () => wins, openWindow: async (u: string) => void opened.push(u) },
     addEventListener: (n: string, f: Fn) => (listeners[n] = f),
   };
-  new Function("self", "Response", "caches", "URL", src)(self, class {}, {}, URL);
+  new Function("self", "Response", "caches", "URL", src)(self, class {}, caches, URL);
   return { listeners, shown, opened };
 }
 
@@ -113,6 +113,59 @@ describe("push handler", () => {
     const sw = loadSw();
     await push(sw, { kind: "question", session: "../evil?x=1" });
     expect(sw.shown[0].opts.data.session).toBe("");
+  });
+});
+
+describe("a push for another account", () => {
+  // What pushOwner.ts wrote, in the cache and under the key the worker must look in.
+  const recorded = (id: string, scope = "https://console.test/") => ({
+    match: async (key: string, o: { cacheName: string }) =>
+      key === `${scope}__afpush__/owner` && o.cacheName === "af-push-owner-v1" ? { text: async () => id } : undefined,
+  });
+  const secret = { v: 1, kind: "question", session: "s1", name: "Secret name", tenant: "acme", origin: "autorun", text: "Secret?", to: "id-a" };
+  const HIDDEN = "This notification is for an account that is not signed in here";
+
+  it.each([
+    ["another member is signed in", "id-b"],
+    ["the member has signed out", ""],
+  ])("shows no content when %s", async (_n, id) => {
+    const sw = loadSw("en", [], undefined, recorded(id));
+    await push(sw, secret);
+    expect(sw.shown).toEqual([
+      {
+        title: "Agent Fleet",
+        opts: {
+          body: HIDDEN,
+          tag: "af-other-account",
+          icon: "https://console.test/brand/icon-192.png",
+          badge: "https://console.test/brand/badge-96.png",
+          data: { session: "", tenant: "" },
+        },
+      },
+    ]);
+  });
+  it("words it in Japanese too", async () => {
+    const sw = loadSw("ja", [], undefined, recorded("id-b"));
+    await push(sw, secret);
+    expect(sw.shown[0].opts.body).toBe("このブラウザでサインインしていないアカウント宛ての通知です");
+  });
+  it("reads the record of its own mount", async () => {
+    const scope = "https://console.test/prefix/";
+    const sw = loadSw("en", [], scope, recorded("id-b", scope));
+    await push(sw, secret);
+    expect(sw.shown[0].opts.body).toBe(HIDDEN);
+  });
+  it.each([
+    ["the account is the one signed in", secret, recorded("id-a")],
+    ["nothing was recorded", secret, { match: async () => undefined }],
+    ["the record cannot be read", secret, { match: async () => Promise.reject(new Error("gone")) }],
+    ["the push names no account (an older server)", { ...secret, to: undefined }, recorded("id-b")],
+  ])("shows the content when %s", async (_n, data, caches) => {
+    const sw = loadSw("en", [], undefined, caches);
+    await push(sw, data);
+    expect(sw.shown[0].title).toBe("Auto-run · Secret name");
+    expect(sw.shown[0].opts.body).toBe("Secret?");
+    expect(sw.shown[0].opts.data).toEqual({ session: "s1", tenant: "acme" });
   });
 });
 

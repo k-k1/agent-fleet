@@ -18,6 +18,18 @@ const fetchMock = vi.fn<() => Promise<Response>>();
 vi.stubGlobal("window", { fetch: fetchMock });
 vi.stubGlobal("fetch", fetchMock);
 
+const pushOwner = vi.hoisted(() => [] as string[]);
+vi.mock("../../features/push/pushOwner.ts", () => ({
+  recordPushOwner: (id: string) => {
+    pushOwner.push(id);
+    return Promise.resolve();
+  },
+  forgetPushOwner: () => {
+    pushOwner.push("(forget)");
+    return Promise.resolve();
+  },
+}));
+
 let useTenantStore: (typeof import("./tenant.ts"))["useTenantStore"];
 let setTenant: (typeof import("../api/client.ts"))["setTenant"];
 let setLandingTenantHint: (typeof import("./tenant.ts"))["setLandingTenantHint"];
@@ -223,6 +235,19 @@ describe("tenant store not_provisioned", () => {
     const s = useTenantStore.getState();
     expect(s.notProvisioned).toBe(false);
     expect(s.superAdmin).toBe(true);
+  });
+
+  // The service worker hides the content of a push for another account (public/sw.js), so the
+  // record must follow every definite answer and no other.
+  it.each([
+    ["the account the CP names", () => jsonRes({ tenants: [{ slug: "dev" }], super_admin: false, identity: "id-a" }), ["id-a"]],
+    ["nobody for a person on no roster", () => errRes("not_provisioned", 403), [""]],
+    ["no one at all for a CP that names no account", () => jsonRes({ tenants: [{ slug: "dev" }], super_admin: false }), ["(forget)"]],
+    ["nothing for another refusal", () => errRes("forbidden", 403), []],
+  ])("records %s for the service worker", async (_n, res, want) => {
+    pushOwner.length = 0;
+    await boot(res);
+    expect(pushOwner).toEqual(want);
   });
 
   // The CP reports a database failure as a 500 WITH a JSON body (`{"error":{"code":"internal"}}`).

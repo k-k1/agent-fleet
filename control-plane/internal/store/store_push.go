@@ -29,14 +29,16 @@ type PushSubscriptionStore interface {
 	// AddPushSubscription stores sub for its membership unless that would give the membership more
 	// than max endpoints; it reports whether it stored. Re-registering an endpoint the membership
 	// already holds is not a new device and always succeeds. An endpoint held by another membership
-	// moves to this one.
+	// moves to this one. A refusal also drops the endpoint from the membership that held it when the
+	// call began, if sub carries that row's keys: the browser has left that member even though this
+	// one has no room. A registration made since then is not that row and stays.
 	AddPushSubscription(ctx context.Context, sub PushSubscription, max int) (stored bool, releaseToken string, err error)
 	ListPushSubscriptions(ctx context.Context, membershipID string) ([]PushSubscription, error)
 	// GetPushSubscription answers the row for endpoint if membershipID still holds it. A send
 	// falls back to it when the member's status cannot be read, so it must not touch membership.
 	GetPushSubscription(ctx context.Context, membershipID, endpoint string) (PushSubscription, bool, error)
 	// GetPushSendTarget is GetPushSubscription with the membership's delivery context (TenantSlug
-	// left empty) read in the same statement, so a send checks the device's owner, the member's
+	// and IdentityID left empty) read in the same statement, so a send checks the device's owner, the member's
 	// status and the text setting at one point in time. withText false leaves the tenant setting
 	// out of the statement and answers IncludeText false.
 	GetPushSendTarget(ctx context.Context, membershipID, endpoint string, withText bool) (PushSubscription, PushDelivery, bool, error)
@@ -62,8 +64,8 @@ type PushSubscriptionStore interface {
 	// as saved), in one statement, and answers what is stored afterwards.
 	PutPushPrefs(ctx context.Context, membershipID string, kinds []string, origins *[]string) (savedKinds, savedOrigins []string, err error)
 	// PushDeliveryContext answers, for one send: whether the membership is still active, whether
-	// its tenant allows a question's text in the push (default false), and the tenant's slug (the
-	// name the Console selects a tenant by). An inactive or unknown membership is the zero value.
+	// its tenant allows a question's text in the push (default false), the tenant's slug (the
+	// name the Console selects a tenant by) and the account it belongs to. An inactive or unknown membership is the zero value.
 	PushDeliveryContext(ctx context.Context, membershipID string) (PushDelivery, error)
 	GetTenantPushIncludeText(ctx context.Context, tenantID string) (bool, error)
 	PutTenantPushIncludeText(ctx context.Context, tenantID, tenantSlug string, on bool, actorID string) error
@@ -81,6 +83,8 @@ type PushSubscribedMembershipStore interface {
 type PushDelivery struct {
 	Active, IncludeText bool
 	TenantSlug          string
+	// IdentityID is the account behind the membership, the same for all of that person's tenants.
+	IdentityID string
 }
 
 const pushCols = `SELECT id, membership_id, endpoint, p256dh, auth, user_agent, created_at, last_ok_at FROM push_subscription`
@@ -96,7 +100,17 @@ func (s *SQL) UpsertPushSubscription(ctx context.Context, p PushSubscription) er
 // two registrations of the same member run one after the other and cannot both pass the count:
 // as separate statements, N concurrent registrations could overshoot the cap by N-1. SQLite serialises through its single connection; on Postgres the row lock
 // does, and the count starts after it, so READ COMMITTED sees every row the other one committed.
+//
+// The refusal's release is conditioned on the owner and token read before that lock is waited for:
+// by the time of the refusal another member may have registered the same subscription, and a
+// release by its keys alone would delete that newer row.
 func (s *SQL) AddPushSubscription(ctx context.Context, p PushSubscription, max int) (bool, string, error) {
+	var prevOwner, prevToken string
+	err := s.db.QueryRowContext(ctx, `SELECT membership_id, release_token FROM push_subscription WHERE endpoint=? AND p256dh=? AND auth=?`,
+		p.Endpoint, p.P256dh, p.Auth).Scan(&prevOwner, &prevToken)
+	if err != nil && err != sql.ErrNoRows {
+		return false, "", err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, "", err
@@ -113,7 +127,15 @@ func (s *SQL) AddPushSubscription(ctx context.Context, p PushSubscription, max i
 		return false, "", err
 	}
 	if held == 0 && total >= max {
-		return false, "", nil
+		if prevOwner == "" {
+			return false, "", nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM push_subscription
+			WHERE endpoint=? AND p256dh=? AND auth=? AND membership_id=? AND release_token=?`,
+			p.Endpoint, p.P256dh, p.Auth, prevOwner, prevToken); err != nil {
+			return false, "", err
+		}
+		return false, "", tx.Commit()
 	}
 	token, err := upsertPushSubscription(ctx, tx, p)
 	if err != nil {
@@ -320,18 +342,18 @@ func (s *SQL) PutPushPrefs(ctx context.Context, membershipID string, kinds []str
 
 func (s *SQL) PushDeliveryContext(ctx context.Context, membershipID string) (PushDelivery, error) {
 	var inc sql.NullInt64
-	var slug string
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(t.include_text, 0), COALESCE(tn.slug, '') FROM membership m
+	var slug, identity string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(t.include_text, 0), COALESCE(tn.slug, ''), m.identity_id FROM membership m
 		LEFT JOIN tenant tn ON tn.id = m.tenant_id
 		LEFT JOIN tenant_push_setting t ON t.tenant_id = m.tenant_id
-		WHERE m.id=? AND m.status='active'`, membershipID).Scan(&inc, &slug)
+		WHERE m.id=? AND m.status='active'`, membershipID).Scan(&inc, &slug, &identity)
 	if err == sql.ErrNoRows {
 		return PushDelivery{}, nil
 	}
 	if err != nil {
 		return PushDelivery{}, err
 	}
-	return PushDelivery{Active: true, IncludeText: inc.Int64 != 0, TenantSlug: slug}, nil
+	return PushDelivery{Active: true, IncludeText: inc.Int64 != 0, TenantSlug: slug, IdentityID: identity}, nil
 }
 
 func (s *SQL) GetTenantPushIncludeText(ctx context.Context, tenantID string) (bool, error) {

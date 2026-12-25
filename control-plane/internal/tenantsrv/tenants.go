@@ -42,7 +42,7 @@ func (a Tenants) List(w http.ResponseWriter, r *http.Request, ident store.Identi
 		// the UI is blocked (the admin API gates on identityFor and stays reachable),
 		// but that is not a procedure anyone can follow.
 		if aerr.Code == "not_provisioned" && isSuper {
-			writeJSON(w, http.StatusOK, map[string]any{"tenants": []any{}, "super_admin": true})
+			writeJSON(w, http.StatusOK, map[string]any{"tenants": []any{}, "super_admin": true, "identity": ident.ID})
 			return
 		}
 		writeAPIErr(w, aerr)
@@ -67,7 +67,9 @@ func (a Tenants) List(w http.ResponseWriter, r *http.Request, ident store.Identi
 			"allowed_providers": provs,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tenants": out, "super_admin": isSuper})
+	// identity is the caller's own opaque account id. The Console records it for the service worker,
+	// which compares it with the account a push is for (pushsrv's pushPayload.To).
+	writeJSON(w, http.StatusOK, map[string]any{"tenants": out, "super_admin": isSuper, "identity": ident.ID})
 }
 
 // Admin is the tenant/membership admin handler set: tenant

@@ -38,6 +38,20 @@ vi.mock("./pushApi.ts", () => ({
   },
 }));
 
+// What the sign-out and the enable tell the service worker's record (pushOwner.ts), in order.
+const owner: string[] = [];
+let ownerWrite: () => Promise<void> = () => Promise.resolve();
+vi.mock("./pushOwner.ts", () => ({
+  recordPushSignedOut: (ms: number) => {
+    owner.push(`out ${ms}`);
+    return ownerWrite();
+  },
+  restorePushOwner: () => {
+    owner.push("restore");
+    return ownerWrite();
+  },
+}));
+
 import { createHash } from "node:crypto";
 // The module remembers that a sign-out started (the page never comes back from one), so each test
 // loads a fresh copy.
@@ -67,6 +81,8 @@ beforeEach(async () => {
   ({ deviceIdFor, disablePush, dropLocalSubscription, enablePush, releasePushForSignOut, subscriptionMatchesKey } = await import("./webPush.ts"));
   released.length = 0;
   releasedWith.length = 0;
+  owner.length = 0;
+  ownerWrite = () => Promise.resolve();
   signals.length = 0;
   bindingNow = null;
   addBinding = null;
@@ -185,6 +201,32 @@ describe("web push device lifecycle", () => {
     releaseFails = true;
     await releasePushForSignOut();
     expect(unsubscribed).toBe(1);
+  });
+  it("sign-out records that nobody is signed in, also without a subscription, and waits for the write", async () => {
+    current = null;
+    let open!: () => void;
+    ownerWrite = () => new Promise<void>((r) => (open = r));
+    let left = false;
+    const out = releasePushForSignOut(1000).then(() => (left = true));
+    await new Promise((r) => setTimeout(r, 20));
+    // Held for as long as new enables are refused.
+    expect(owner).toEqual(["out 6000"]);
+    expect(left).toBe(false);
+    open();
+    await out;
+    expect(left).toBe(true);
+  });
+  it("sign-out is bounded when the record cannot be written in time", async () => {
+    ownerWrite = () => new Promise(() => {});
+    const t0 = Date.now();
+    await releasePushForSignOut(100);
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(released).toEqual([sub.toJSON()]);
+  });
+  it("an enable records the account again and does not wait for the write", async () => {
+    ownerWrite = () => new Promise(() => {});
+    expect(await enablePush("AQAB")).toBe("ok");
+    expect(owner).toEqual(["restore"]);
   });
   it("sign-out does nothing for a browser with no subscription", async () => {
     current = null;
