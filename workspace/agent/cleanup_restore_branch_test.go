@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +13,25 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 )
+
+// restoreOverHTTP restores through the route, so the test reads the names the Console reads.
+func restoreOverHTTP(t *testing.T, id string) map[string]json.RawMessage {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /cleanup/archives/{id}/restore", handleRestoreCleanupArchive)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/cleanup/archives/"+id+"/restore", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Restored map[string]json.RawMessage `json:"restored"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Restored
+}
 
 // TestCleanupRestoreReportsMissedBranches: a restore answers with every branch it could not
 // recreate, and never counts one that is already there.
@@ -27,6 +49,18 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 	}
 	gitRun(t, app, "branch", "kept")
 	gitRun(t, app, "branch", "prefix")
+	// The folder around the working copies is a repository here, so a folder that lost
+	// its .git resolves to it.
+	outer := gitx.ReposRoot()
+	gitRun(t, outer, "init", "-q", "-b", "main")
+	gitRun(t, outer, "commit", "-q", "--allow-empty", "-m", "outer")
+	outerHead, err := gitx.Run(outer, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(outer, "plain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	man := cleanupManifest{
 		ID: newCleanupID(time.Date(2026, 7, 20, 9, 0, 0, 0, time.UTC), "b"),
@@ -38,26 +72,33 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 			{Repo: "app", Name: "no-sha"},
 			{Repo: "app", Name: "prefix/below", SHA: head},
 			{Repo: "removed", Name: "orphan", SHA: head},
+			{Repo: "plain", Name: "stray", SHA: outerHead},
 		},
 	}
 	if err := writeCleanupArchive(&man, nil); err != nil {
 		t.Fatal(err)
 	}
-	res, err := restoreCleanupArchive(man.ID)
-	if err != nil {
-		t.Fatal(err)
+	res := restoreOverHTTP(t, man.ID)
+	var branches []string
+	if err := json.Unmarshal(res["branches"], &branches); err != nil || !reflect.DeepEqual(branches, []string{"back"}) {
+		t.Fatalf("branches = %s err=%v", res["branches"], err)
 	}
-	if got := res["branches"]; !reflect.DeepEqual(got, []string{"back"}) {
-		t.Fatalf("branches = %v", got)
+	var got []map[string]string
+	if err := json.Unmarshal(res["branchesFailed"], &got); err != nil {
+		t.Fatalf("branchesFailed = %s: %v", res["branchesFailed"], err)
 	}
-	want := []cleanupMissedBranch{
-		{Repo: "app", Name: "collected"},
-		{Repo: "app", Name: "no-sha"},
-		{Repo: "app", Name: "prefix/below"},
-		{Repo: "removed", Name: "orphan"},
+	want := []map[string]string{
+		{"repo": "app", "name": "collected"},
+		{"repo": "app", "name": "no-sha"},
+		{"repo": "app", "name": "prefix/below"},
+		{"repo": "removed", "name": "orphan"},
+		{"repo": "plain", "name": "stray"},
 	}
-	if got := res["branchesFailed"]; !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("branchesFailed = %v, want %v", got, want)
+	}
+	if gitx.GitBranchExists(outer, "stray") {
+		t.Fatal("a branch was created in the enclosing repository")
 	}
 
 	// The same archive again, with every branch in place: the key is absent.
@@ -66,11 +107,8 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 	if err := writeCleanupArchive(&man, nil); err != nil {
 		t.Fatal(err)
 	}
-	res, err = restoreCleanupArchive(man.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	res = restoreOverHTTP(t, man.ID)
 	if got, ok := res["branchesFailed"]; ok {
-		t.Fatalf("branchesFailed = %v for branches that exist", got)
+		t.Fatalf("branchesFailed = %s for branches that exist", got)
 	}
 }

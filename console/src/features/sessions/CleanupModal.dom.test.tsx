@@ -15,6 +15,7 @@ let archives: unknown[] = [];
 let purgeStatus = 200;
 let restoreStatus = 200;
 let restoreBody: unknown = null;
+let restoreRaw: string | null = null;
 
 const fetchMock = vi.fn(async (url: string, opts?: RequestInit) => {
   const u = String(url);
@@ -33,6 +34,10 @@ const fetchMock = vi.fn(async (url: string, opts?: RequestInit) => {
       : method === "POST" && u.includes("/restore")
         ? restoreStatus
         : 200;
+  // A real Response for the restore: its body can be read only once.
+  if (method === "POST" && u.includes("/restore")) {
+    return new Response(restoreRaw ?? JSON.stringify(body), { status });
+  }
   return {
     ok: status < 400,
     status,
@@ -100,6 +105,7 @@ const cacheRow = (id: string, over: Record<string, unknown> = {}) => ({
 });
 
 beforeEach(() => {
+  restoreRaw = null;
   g.IS_REACT_ACT_ENVIRONMENT = true;
   setLocale("ja");
   writes = [];
@@ -426,6 +432,13 @@ describe("CleanupModal toast kinds", () => {
     expect(toastOf().text).toContain("app: feature/gone, lib: fix/collected");
     expect(toastOf().text).not.toContain("復元しました");
     expect(logged()).toEqual(["warn"]);
+  });
+
+  it("does not call a restore whose answer cannot be read a success", async () => {
+    restoreRaw = '{"restored":{"branchesFai';
+    await restore();
+    expect(toastOf()).toMatchObject({ cls: expect.stringContaining("ui-toast-warn"), role: "status" });
+    expect(toastOf().text).toContain("結果を確認できませんでした");
   });
 
   it("keeps a failed restore an error", async () => {

@@ -1031,17 +1031,18 @@ func restoreCleanupArchive(id string) (map[string]any, error) {
 	var missed []cleanupMissedBranch
 	for _, b := range m.Branches {
 		dir, ok := gitx.ResolveRepoDir(b.Repo)
-		// A branch that is already there is neither recreated nor missed.
+		// Without its own .git, git would walk up and act on an enclosing repository.
+		ok = ok && gitx.IsGitRepo(dir)
+		if ok && b.SHA != "" && gitx.GitCreateBranch(dir, b.Name, b.SHA) {
+			branches = append(branches, b.Name)
+			continue
+		}
+		// Asked after the attempt, not before: a branch that is there, including one a
+		// concurrent restore has just created, is not missed.
 		if ok && gitx.GitBranchExists(dir, b.Name) {
 			continue
 		}
-		// Missed: the repository is gone, no SHA was recorded, or git refuses (the commit
-		// was collected by a GC, or another branch holds the name as a path prefix).
-		if !ok || b.SHA == "" || !gitx.GitCreateBranch(dir, b.Name, b.SHA) {
-			missed = append(missed, cleanupMissedBranch{Repo: b.Repo, Name: b.Name})
-			continue
-		}
-		branches = append(branches, b.Name)
+		missed = append(missed, cleanupMissedBranch{Repo: b.Repo, Name: b.Name})
 	}
 	restored["sessions"] = sessions
 	restored["branches"] = branches

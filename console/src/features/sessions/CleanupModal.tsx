@@ -311,9 +311,14 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
       }
       // restore_incomplete = it stopped part way: nothing was undone, and restoring again
       // finishes it. Any other code is a deleted worktree that cannot come back as it was.
-      if (missed.length > 0) {
-        const branches = missed.map((b) => `${b.repo}: ${b.name}`).join(", ");
-        toast(t("clean.restore_branches_missed", { branches }), { kind: "warn", duration: 8000, persist: true });
+      // An unreadable 200 may have carried missed branches, so it is not reported as a success.
+      const warning = missed.length
+        ? t("clean.restore_branches_missed", { branches: missed.map((b) => `${b.repo}: ${b.name}`).join(", ") })
+        : res.ok && !body
+          ? t("clean.restore_unconfirmed")
+          : "";
+      if (warning) {
+        toast(warning, { kind: "warn", duration: 8000, persist: true });
       } else {
         toast(
           res.ok
