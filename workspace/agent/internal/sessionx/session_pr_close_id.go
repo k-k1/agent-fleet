@@ -2,13 +2,13 @@ package sessionx
 
 import (
 	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,8 +57,8 @@ type prCloseID struct {
 // afterVersion begins the version of a close first answered with an earlier close's time, which
 // GitLab does until it has written the new one: "after:<that time>#<number>". Neither the time nor ""
 // would do, since either may be the earlier close's once key, and waiting for the real time would
-// lose a close reopened before it was read. The number sets apart two such closes after one time (a
-// forge's clock set back), so no read can give the version again: it is told only once on disk.
+// lose a close reopened before it was read. The random part sets apart two such closes after one time
+// (a forge's clock set back).
 const afterVersion = "after:"
 
 // closedSeen is the newest close time the record has for its close, "" when it has none.
@@ -283,7 +283,7 @@ func settlePRCloseID(subject watch.SubjectID, pr *branchpr.PR) (prCloseID, error
 		id := asRead
 		id.After = cmp.Or(known.closedSeen(), known.After)
 		if previousCloseTime(prSubjectSource(subject), id.After, id.Version) {
-			id.Version = afterVersion + id.After + "#" + strconv.FormatInt(time.Now().UnixNano(), 36)
+			id.Version = afterVersion + id.After + "#" + rand.Text()
 		}
 		known = prCloseKnown{prCloseID: id, at: prReadAt(pr)}
 	}

@@ -550,30 +550,30 @@ func TestAForgeCloseTimedBeforeTheOneBeforeItIsStillItsOwn(t *testing.T) {
 	})
 }
 
-// A version of its own cannot be derived again from a read, so nothing is told under it before it
-// is on disk: after a restart the close would be told a second time under another.
-func TestAForgeCloseTimedByThePreviousOneIsToldOnlyOnceItsRecordIsWritten(t *testing.T) {
+// A close timed by the previous one is told although its record cannot be written, so a reopen read
+// next does not take the notice with it, and another read of it tells nothing more.
+func TestAForgeCloseTimedByThePreviousOneIsNotLostWithItsRecordUnwritten(t *testing.T) {
 	const previous, own = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
-	for _, then := range []string{"written again", "restarted"} {
+	for _, then := range []string{"reopened", "read again"} {
 		t.Run(then, func(t *testing.T) {
 			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
 				f.hold("a", "open")
 				f.row("a", f.pr("open", ""))
+				f.row("a", f.pr("closed", ""))
 				f.row("a", f.pr("closed", previous))
 				f.row("a", f.pr("open", ""))
 				unwritableRecords(t, func() {
 					f.row("a", f.pr("closed", previous))
-					f.want("while unwritable", "pr-closed:a")
+					f.want("while unwritable", "pr-closed:a", "pr-closed:a")
 				})
-				if then == "restarted" {
-					f.restart()
+				if then == "reopened" {
+					f.row("a", f.pr("open", ""))
 				} else {
 					f.row("a", f.pr("closed", previous))
-					f.want("written again", "pr-closed:a", "pr-closed:a")
+					f.row("a", f.pr("closed", own))
+					f.watched("a", f.pr("closed", own))
 				}
-				f.row("a", f.pr("closed", own))
-				f.watched("a", f.pr("closed", own))
-				f.want("its own time", "pr-closed:a", "pr-closed:a")
+				f.want(then, "pr-closed:a", "pr-closed:a")
 			})
 		})
 	}
