@@ -3094,7 +3094,9 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 	// the shells trashed before the removal and the sessions settled after it come from that read.
 	var settle []session.Meta
 	done := func() {
-		if err := tm.stepErr("shelve", func() error { return settleAfterRemoval(dir, settle, false) }); err != nil {
+		// With ?expect=, nothing the client was not shown is settled: a session that turns up in the
+		// folder after the settling read stays as it is.
+		if err := tm.stepErr("shelve", func() error { return settleAfterRemoval(dir, settle, expect != nil) }); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed",
 				"the working copy was deleted; retry the remaining session operations: "+err.Error())
 			return

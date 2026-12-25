@@ -71,9 +71,12 @@ const LIST_TIMEOUT_MS = 15_000;
 /** The sessions the Agent says deleting each copy settles or is refused for, by copy name. A copy
  *  is left out when the answer is not a list (an Agent without the route, or a failed read): its row
  *  then shows the rail's own match, and the DELETE still refuses a session that match missed. */
-async function listDeleteSessions(names: string[]): Promise<Map<string, DeleteSession[]>> {
+async function listDeleteSessions(names: string[], abandoned: () => boolean): Promise<Map<string, DeleteSession[]>> {
   const out = new Map<string, DeleteSession[]>();
   await runPool(names, DELETE_CONCURRENCY, async (name) => {
+    // A closed dialog asks no further: the requests left would go out under whatever tenant is
+    // active by then.
+    if (abandoned()) return;
     // Every failure leaves the copy out: a throw here would leave the dialog listing forever.
     try {
       const res = await raw(`api/repos/${enc(name)}/delete-sessions`, { method: "GET", signal: AbortSignal.timeout(LIST_TIMEOUT_MS) });
@@ -152,6 +155,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
       inventoryLoaded: loaded,
     };
   });
+  const [scope] = useState(getFoldScopeRev);
   // null until the Agent's session lists are in: the rows then show the rail's match and nothing can
   // be started, since a session reached through a link is in neither the rows nor their grades yet.
   const [listed, setListed] = useState<Map<string, DeleteSession[]> | null>(null);
@@ -160,7 +164,8 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
   const [selected, setSelected] = useState<Set<string>>(() => requireSelection ? new Set() : defaultSelection(plans));
   useEffect(() => {
     let stale = false;
-    void listDeleteSessions(build().map((p) => p.repo.name)).then((lists) => {
+    const abandoned = () => stale || getFoldScopeRev() !== scope;
+    void listDeleteSessions(build().map((p) => p.repo.name), abandoned).then((lists) => {
       if (stale) return;
       setListed(lists);
       if (!requireSelection) setSelected(defaultSelection(build(lists)));
@@ -168,13 +173,12 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
     return () => {
       stale = true;
     };
-  }, [build, requireSelection]);
+  }, [build, requireSelection, scope]);
   const [withStop, setWithStop] = useState(false);
   const [withBranches, setWithBranches] = useState(false);
   const [withRemote, setWithRemote] = useState(false);
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Map<string, RowResult>>(new Map());
-  const [scope] = useState(getFoldScopeRev);
   const scopeChanged = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev) !== scope;
   const active = useRef(true);
   const changedTargets = useRef(new Set<string>());

@@ -415,8 +415,8 @@ func RemoveWithShellTrash(dir string, settle []session.Meta, remove func() error
 // one re-pointed elsewhere meanwhile stays where it is. Beyond them, unless onlyDecided, a session
 // whose Meta.Dir is spelt inside dir (dirMatch.spelt) is taken (one restored into the folder while the delete ran,
 // say), as before: a link re-pointed into the folder after the decision is not a session anyone
-// decided to settle. onlyDecided is for a delete whose client was shown the sessions (a space
-// dialog's expect): nothing it was not shown is settled. When tmux cannot be asked, the decided
+// decided to settle. onlyDecided is for a delete whose client was shown the sessions (a space or
+// working-copy dialog's expect): nothing it was not shown is settled. When tmux cannot be asked, the decided
 // sessions are settled all the same, since the mark keeps every launch out of dir (ReserveLaunch)
 // and they are still stopped; only the search for others is given up. A session that could not be
 // settled stays written down as an unfinished delete's (recordSettled).

@@ -803,6 +803,19 @@ describe("作業コピー削除モーダル", () => {
       expect(document.body.textContent).not.toContain(t("rp.del.listing"));
     });
 
+    it("asks for no further list once it is closed", async () => {
+      const answers: Array<(r: unknown) => void> = [];
+      listSessions.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+      // More copies than run at once, so some are still to be asked when the dialog goes.
+      await render(["a", "b", "c", "d", "e"].map((n) => node(repo("app@" + n))), []);
+      const asked = listSessions.mock.calls.length;
+      expect(asked).toBeLessThan(5);
+      await act(async () => root?.unmount());
+      root = null;
+      await act(async () => answers.forEach((a) => a({ ok: false })));
+      expect(listSessions.mock.calls.length).toBe(asked);
+    });
+
     it("goes on with the rail's match when the read throws, still sending ?expect=", async () => {
       listSessions.mockRejectedValue(new Error("offline"));
       await render(node(repo("app@a")), [sess("s1", "app@a")]);

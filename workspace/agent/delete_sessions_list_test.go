@@ -173,3 +173,30 @@ func TestDeleteHoldsLateSessionsToTheExpectList(t *testing.T) {
 		})
 	}
 }
+
+// A session that turns up in the folder after the settling read was not shown to the client, so a
+// delete with ?expect= leaves it; without ?expect= it is settled as before.
+func TestDeleteWithExpectSettlesNothingThatTurnsUpLater(t *testing.T) {
+	for _, c := range []struct {
+		name, query string
+		left        bool
+	}{
+		{"expect", "&expect=aiaaaa1,aisub01", true},
+		{"no expect", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := tombstoneSetup(t)
+			tmuxSays(t, tmuxNoServer)
+			restore := gitx.SetDeleteStepHook(func(step, dir string) {
+				if step == "trash-shell" {
+					session.WriteMeta(session.Meta{Name: "shlate1", Dir: e.wt, Kind: session.KindShell})
+				}
+			})
+			defer restore()
+			do(t, e.srv, "DELETE", "/repos/app@wt-x?force=true"+c.query, nil, http.StatusOK, nil)
+			if _, ok := session.ReadMeta("shlate1"); ok != c.left {
+				t.Fatalf("late session still there = %t, want %t", ok, c.left)
+			}
+		})
+	}
+}
