@@ -24,6 +24,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,7 +59,8 @@ type rateLimitScheduleCleanup struct {
 // leavesPaused: the cancellation is settled by a row a person holds paused, which stays.
 func (c rateLimitScheduleCleanup) leavesPaused() bool { return c.KeepPaused || c.Unpaused }
 
-// rateLimitCleanups holds every pending cancellation in one file, keyed by schedule id. One file
+// rateLimitCleanups holds every pending cancellation in one file, keyed by schedule id, or by the op
+// of a booking whose id is not known (bookingOpKey). One file
 // rather than one per id: the id is the CP's, and nothing promises it is a safe file name.
 var rateLimitCleanups = fstore.JSON[map[string]rateLimitScheduleCleanup](paths.AgentStateDir, "session-rate-limit-cleanup", ".json")
 
@@ -102,7 +104,7 @@ func cancelBooking(name, id string, keepPaused bool) error {
 		if keepPaused {
 			paused, derr = dropLeavingPaused(id, true)
 		} else {
-			derr = dropRateLimitSchedule(id)
+			derr = dropBooking(id)
 		}
 		if paused {
 			return nil
@@ -322,6 +324,9 @@ func settleAndSaveCancel(all map[string]rateLimitScheduleCleanup, id string, c r
 // settleRateLimitCancel tries one delete and updates all in place. left: the CP has just said that a
 // person holds the row paused, so it was left to them and the cancellation is off all.
 func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c rateLimitScheduleCleanup) (left bool) {
+	if strings.HasPrefix(id, bookingOpPrefix) {
+		return settleOpCancel(all, id, c)
+	}
 	if c.Done {
 		forgetIfEpisodeLetGo(all, id, c)
 		return false
@@ -423,7 +428,9 @@ func retryRateLimitScheduleCleanups() {
 		return
 	}
 	for _, id := range slices.Collect(maps.Keys(all)) {
-		settleAndSaveCancel(all, id, all[id])
+		if c, ok := all[id]; ok { // an op settled before it can have taken the row off
+			settleAndSaveCancel(all, id, c)
+		}
 	}
 	writeRateLimitCleanups(all)
 }

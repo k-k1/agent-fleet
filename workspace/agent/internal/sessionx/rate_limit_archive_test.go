@@ -288,7 +288,7 @@ func TestBookingRefusesAnIDBeingCancelled(t *testing.T) {
 		t.Fatalf("restore = %d %s", w.Code, w.Body)
 	}
 	answer := "sch_live"
-	putRateLimitSchedule = func(session.Meta, time.Time) (string, error) { f.scheduled++; return answer, nil }
+	putRateLimitSchedule = func(session.Meta, time.Time, string) (string, error) { f.scheduled++; return answer, nil }
 	if err := RateLimitStates.Write(m.Name, rateLimitState{At: now.Format(time.RFC3339)}); err != nil { // the next limit
 		t.Fatal(err)
 	}

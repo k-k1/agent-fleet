@@ -93,6 +93,9 @@ type Schedule struct {
 	// ManagedKind identifies schedules the CP manages. An empty kind uses ordinary handling;
 	// a legacy kind means the writer did not record the schedule's provenance.
 	ManagedKind string
+	// BookingOp is the id the Agent gave the usage-limit resume request this row last answered
+	// (BookLimitResume). It finds the row when that answer was lost (LimitResumeByOp).
+	BookingOp string
 	// Generation counts the writes that change what the member approved or whether it runs: a
 	// config edit, pause/resume and an approval each bump it. A write that read the row first
 	// (PATCH) or a member who looked at a version (approve) carries the generation it saw, and
@@ -164,7 +167,10 @@ type ScheduleStore interface {
 	// identifies an approved booking or a legacy hold the caller can reuse for that target.
 	// matches and ambiguous run under the booking transaction and must not call back into the store.
 	// If all matching bookings become unusable, BookLimitResume returns ErrLimitResumeDue.
+	// The returned row carries s.BookingOp, when it is set, in place of an earlier request's.
 	BookLimitResume(ctx context.Context, s Schedule, matches func(Schedule) bool, ambiguous func([]Schedule) bool) (booking Schedule, created bool, err error)
+	// LimitResumeByOp returns the member's row that last answered the booking request op.
+	LimitResumeByOp(ctx context.Context, membershipID, op string) (Schedule, bool, error)
 	CreateWakeSchedule(ctx context.Context, s Schedule, maxPending int) error
 	GetSchedule(ctx context.Context, id string) (Schedule, bool, error)
 	ListSchedules(ctx context.Context, membershipID string) ([]Schedule, error)
@@ -285,7 +291,7 @@ const scheduleCols = `SELECT id, membership_id, tenant_id, owner_conv, spec_kind
 	reuse_session, reuse_started_at, reuse_run_count, rotation, missing_target_policy,
 	manual_fire_pending, report, stop_after_run, held_by_removal, deliver_to, silent,
 	route, route_connection, gate_kind, gate_spec, gate_fired_fingerprint, gate_fired_at,
-	gate_window_start, gate_window_count, gate_last_eval_at, gate_last_verdict, approval_pending, generation, show_in_sessions, rearmed_after_run, managed_kind, manual_fire_origin FROM schedule`
+	gate_window_start, gate_window_count, gate_last_eval_at, gate_last_verdict, approval_pending, generation, show_in_sessions, rearmed_after_run, managed_kind, manual_fire_origin, booking_op FROM schedule`
 
 func scanSchedule(row scanner) (Schedule, error) {
 	var s Schedule
@@ -296,7 +302,7 @@ func scanSchedule(row scanner) (Schedule, error) {
 		&s.ReuseSession, &s.ReuseStartedAt, &s.ReuseRunCount, &s.Rotation, &s.MissingTargetPolicy,
 		&manualFire, &report, &stopAfterRun, &held, &s.DeliverTo, &silent, &s.Route, &s.RouteConnection,
 		&s.GateKind, &s.GateSpec, &s.GateFiredFingerprint, &s.GateFiredAt, &s.GateWindowStart,
-		&s.GateWindowCount, &s.GateLastEvalAt, &s.GateLastVerdict, &pending, &s.Generation, &showInSessions, &rearmed, &s.ManagedKind, &s.ManualFireOrigin)
+		&s.GateWindowCount, &s.GateLastEvalAt, &s.GateLastVerdict, &pending, &s.Generation, &showInSessions, &rearmed, &s.ManagedKind, &s.ManualFireOrigin, &s.BookingOp)
 	s.NewBranch = newBranch != 0
 	s.Enabled = enabled != 0
 	s.ManualFirePending = manualFire != 0
@@ -359,15 +365,15 @@ func insertSchedule(ctx context.Context, q sqlExecQuery, sc Schedule, where stri
 		sc.WakePolicy, sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.LastRun, sc.LastStatus, sc.CreatedAt, sc.UpdatedAt,
 		sc.ReuseSession, sc.ReuseStartedAt, sc.ReuseRunCount, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), sc.ManagedKind,
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), sc.ManagedKind, sc.BookingOp,
 	}
 	return q.ExecContext(ctx,
 		`INSERT INTO schedule(id, membership_id, tenant_id, owner_conv, spec_kind, spec, spec_label, tz,
 		   wake_policy, session_mode, reuse_target, agent_kind, model, repo, worktree, new_branch, prompt,
 		   overlap_policy, enabled, next_run, last_run, last_status, created_at, updated_at,
 		   reuse_session, reuse_started_at, reuse_run_count, rotation, missing_target_policy, report,
-		   stop_after_run, deliver_to, silent, route, route_connection, gate_kind, gate_spec, approval_pending, show_in_sessions, managed_kind)
-		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?`+where,
+		   stop_after_run, deliver_to, silent, route, route_connection, gate_kind, gate_spec, approval_pending, show_in_sessions, managed_kind, booking_op)
+		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?`+where,
 		append(args, filterArgs...)...)
 }
 

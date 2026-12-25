@@ -962,7 +962,7 @@ func TestRetireCancelsWhatWasBookedBeforeTheMarkAndNothingAfter(t *testing.T) {
 	// A sweep after the mark books nothing.
 	var booked int
 	pp := putRateLimitSchedule
-	putRateLimitSchedule = func(session.Meta, time.Time) (string, error) { booked++; return "sch_after", nil }
+	putRateLimitSchedule = func(session.Meta, time.Time, string) (string, error) { booked++; return "sch_after", nil }
 	t.Cleanup(func() { putRateLimitSchedule = pp })
 	m, _ := session.ReadMeta("a")
 	rateLimitTickSession(m, time.Now())

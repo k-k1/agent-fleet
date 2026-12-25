@@ -455,7 +455,7 @@ func (r *routeSwitchRun) cancelBooking() error {
 	if err := r.persist(rsBooking); err != nil {
 		return err
 	}
-	ids := cancelsLeavingPaused(r.name)
+	ids := append(cancelsLeavingPaused(r.name), unknownBookings(st)...)
 	if r.rec.Booking != "" {
 		ids = append(ids, r.rec.Booking)
 	}

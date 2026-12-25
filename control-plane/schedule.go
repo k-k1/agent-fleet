@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -1277,7 +1278,12 @@ type limitResumeIn struct {
 	AgentKind string `json:"agent_kind"`
 	Locale    string `json:"locale"`
 	TZ        string `json:"tz"`
+	// Op is an id the caller made for this request (limitResumeByOp). Optional: an older Agent sends none.
+	Op string `json:"op"`
 }
+
+// limitResumeOp is what an op may look like: it is a key, never a name anybody reads.
+var limitResumeOp = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 
 // createLimitResume is POST /internal/schedules/limit-resume. The body names no field of the row
 // beyond the target session, the instant and the kind; everything else is fixed here.
@@ -1295,6 +1301,10 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 	at, err := time.Parse(time.RFC3339, strings.TrimSpace(in.ResumeAt))
 	if err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", "resume_at must be RFC3339"})
+		return
+	}
+	if in.Op != "" && !limitResumeOp.MatchString(in.Op) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_op", "op must be 16 to 64 letters, digits, - or _"})
 		return
 	}
 	now := time.Now().UTC()
@@ -1326,6 +1336,7 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 	s.NextRun = next
 	s.CreatedAt = store.NowTS()
 	s.UpdatedAt = s.CreatedAt
+	s.BookingOp = in.Op
 	// The Agent recomputes a near or past reset as "now + 2 minutes". Recover the same id
 	// and update its slot when a lost reply is retried a few seconds later.
 	booking, created, err := a.store.BookLimitResume(r.Context(), s, func(old store.Schedule) bool {
@@ -1357,6 +1368,32 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, withSchedulerWarning(scheduleToDTO(booking)))
+}
+
+// limitResumeByOp is GET /internal/schedules/limit-resume?op=…: the booking a request of the caller
+// made or was answered with, for an Agent that lost the answer (#6941). It creates nothing, so an Agent
+// can ask it for a session that must not be booked any more. The answer is the row's outcome.
+//
+// 404 not_found also stands for a row a person has made into another schedule: the Agent takes what it
+// finds here for its own booking, and deletes it when the session goes away.
+func (a scheduleAPI) limitResumeByOp(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	op := r.URL.Query().Get("op")
+	if !limitResumeOp.MatchString(op) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_op", "op must be 16 to 64 letters, digits, - or _"})
+		return
+	}
+	sch, ok, err := a.store.LimitResumeByOp(r.Context(), mv.MembershipID, op)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	if !ok || !schedlimit.IsBooking(sch) {
+		writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "no usage-limit resume was booked by this request"})
+		return
+	}
+	out := scheduleOutcomeOf(sch)
+	out.SchedulerOff = !schedulerRunning
+	writeJSON(w, http.StatusOK, out)
 }
 
 type limitResumeShapeError struct{}
