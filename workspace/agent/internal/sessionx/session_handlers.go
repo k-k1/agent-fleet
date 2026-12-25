@@ -1850,6 +1850,7 @@ func restoreSessionLocked(lock func() (*lifegate.Exclusive, error), name string,
 	if !ok {
 		return m, false, err
 	}
+	gitx.ReleaseFromDelete(name)
 	// Restore only un-hides the row (§101.8: it never starts anything — the caller answers a
 	// STOPPED session). RecordRevive belongs to the branch in HandleListSessions that observes
 	// the slot actually come back alive.
