@@ -206,7 +206,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
         if (useTenantStore.getState().tenant === tenant.tenant) toast(t("handoff.scope_mismatch"), { kind: "warn" });
         return { ok: false };
       }
-      toast(t("rp.managed_unsupported"));
+      toast(t("rp.managed_unsupported"), { kind: "warn" });
       delete body.driver;
       if (!agentOf(kind).caps.tuiEffort) delete body.effort;
       if (!agentOf(kind).caps.tuiStartMode) delete body.mode;
@@ -245,7 +245,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       // the policy hides (ADR 0138 D10a).
       const policy = policyRefusalOf(res.error);
       if (policy) {
-        if (!policyInline) toast(t(policyRefusalKey(policy)));
+        if (!policyInline) toast(t(policyRefusalKey(policy)), { kind: "error" });
         return { ok: false, policy };
       }
       // errDetail, not errText: launch failure codes are generic ones like runtime_failed,
@@ -320,7 +320,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       if (!current() && (!stash.ok || textOnly)) {
         retryFiles = uploaded;
       } else {
-        if (current()) toast(t(!stash.ok ? "rp.draft_kept" : textOnly ? "rp.draft_saved_text" : "rp.draft_saved"));
+        if (current()) toast(t(!stash.ok ? "rp.draft_kept" : textOnly ? "rp.draft_saved_text" : "rp.draft_saved"), { kind: "error" });
         return { ok: true, name: res.name, incomplete: { files: [], prompt: true, saved: stash.ok } };
       }
     }

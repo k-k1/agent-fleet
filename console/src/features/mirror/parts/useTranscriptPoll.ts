@@ -26,6 +26,7 @@ import { parseRetry } from "./retryNote.ts";
 import type { MirrorState } from "./useMirrorState.ts";
 import type { useMirrorScroll } from "./useMirrorScroll.ts";
 import type { useMirrorTts } from "./useMirrorTts.tsx";
+import type { ToastOptions } from "../../../ui/ToastProvider.tsx";
 
 const q = encodeURIComponent;
 
@@ -432,7 +433,7 @@ export function useOlderHistory({
   session: string;
   st: MirrorState;
   scroll: ReturnType<typeof useMirrorScroll>;
-  toast: (msg: string) => void;
+  toast: (msg: string, opts?: ToastOptions) => void;
 }) {
   const { turns, setTurns, firstLineRef, hasMore, setHasMore, setLoadingOlder, loadingOlderRef, topSentinelRef, loaded, stateSession, answersRef } = st;
   const { bodyRef } = scroll;
@@ -552,7 +553,7 @@ export function useOlderHistory({
       });
       if (stale()) outcome = "cancelled";
       else if ((outcome === "reached" || outcome === "mounted") && (scroll.inputSeqRef.current !== seq || scroll.placeMoved(place))) outcome = "cancelled";
-      if (outcome === "too-far") toast(tr("mirror.jump_unreachable"));
+      if (outcome === "too-far") toast(tr("mirror.jump_unreachable"), { kind: "error" });
       else if (outcome === "failed") toast(tr("mirror.jump_failed"));
       else if (outcome === "reached" || outcome === "mounted") {
         // "mounted" too: a hit that the page of ANOTHER fetch (the button's) brought in was not

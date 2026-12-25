@@ -91,7 +91,7 @@ describe("UnusableLine (D14a)", () => {
     await act(async () => button(t("cred.unusable_remove"))!.click());
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(apiJSON).toHaveBeenCalledWith("api/connections/unusable/remove", "POST", { token: "tok-shown" });
-    expect(toast).toHaveBeenCalledWith(t("cred.unusable_removed", { removed: 2 }));
+    expect(toast).toHaveBeenCalledWith(t("cred.unusable_removed", { removed: 2 }), { kind: "success", persist: true });
     expect(text()).toBe("");
   });
 
@@ -109,7 +109,7 @@ describe("UnusableLine (D14a)", () => {
     apiJSON.mockResolvedValue({ removed: 1, skipped: 1, failed: 0, count: 1, token: "tok-2" });
     await mount(<UnusableLine running />);
     await act(async () => button(t("cred.unusable_remove"))!.click());
-    expect(toast).toHaveBeenCalledWith(t("cred.unusable_removed_partly", { removed: 1, left: 1 }));
+    expect(toast).toHaveBeenCalledWith(t("cred.unusable_removed_partly", { removed: 1, left: 1 }), { kind: "warn", persist: true });
     expect(text()).toContain(t("cred.unusable_line"));
   });
 

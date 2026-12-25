@@ -80,7 +80,7 @@ describe("the idle-stop hold", () => {
     await press(RENEW);
     expect(confirm).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledWith("POST", "api/ssh/workspace/hold");
-    expect(toast).toHaveBeenCalledWith("Renewed. SSH connections can keep the Workspace awake until " + at(LATER) + ".");
+    expect(toast).toHaveBeenCalledWith("Renewed. SSH connections can keep the Workspace awake until " + at(LATER) + ".", { kind: "success" });
     expect(holdText()).toContain("is keeping your Workspace from idle auto-stop");
     expect(get).toHaveBeenCalledTimes(1);
   });
@@ -185,7 +185,7 @@ describe("the host key", () => {
     expect(asked).toMatchObject({ danger: true, safeFocus: true });
     await press(APPROVE);
     expect(send).toHaveBeenCalledWith("POST", "api/ssh/workspace/host-key", { fingerprint: NEW });
-    expect(toast).toHaveBeenCalledWith("New host key approved.");
+    expect(toast).toHaveBeenCalledWith("New host key approved.", { kind: "success" });
     expect(host.querySelector("[data-ssh-key=held]")).toBeNull();
     expect(host.textContent).toContain("af-ssh-helper trust --replace " + NEW);
   });

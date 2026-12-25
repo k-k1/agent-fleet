@@ -345,6 +345,7 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
             : res?.status === 409
               ? t("clean.purge_restore_incomplete")
               : t("clean.purge_failed"),
+          { kind: "error" },
         );
       }
       await loadArchives();

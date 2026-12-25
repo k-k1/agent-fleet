@@ -377,7 +377,12 @@ export function MemberView({
         failed: tr("admin.rotate_git_failed"),
         disabled: tr("admin.rotate_git_disabled"),
       };
-      toast(outcome[(isOk(res) ? res.workspace : undefined) ?? ""] ?? tr("admin.rotate_git_not_running"));
+      const workspace = (isOk(res) ? res.workspace : undefined) ?? "";
+      toast(
+        outcome[workspace] ?? tr("admin.rotate_git_not_running"),
+        // The old token is already dead, so the outcome is worth keeping.
+        workspace === "failed" ? undefined : { kind: "success", persist: true },
+      );
     } finally {
       setBusy(false);
     }
@@ -402,7 +407,7 @@ export function MemberView({
       setConfirmClean(false);
       // On Fargate the erase is a task that takes minutes: the CP answers once the workspace
       // is stopped and records the outcome in the audit log, so say that rather than "done".
-      if (isOk(res) && res.pending) toast(tr("admin.clean_home_started"));
+      if (isOk(res) && res.pending) toast(tr("admin.clean_home_started"), { kind: "success", persist: true });
       poll();
       onChanged();
       void loadBackups();
@@ -423,7 +428,7 @@ export function MemberView({
         return;
       }
       setConfirmDeleteBackups(false);
-      toast(tCount("admin.delete_backups_done", (isOk(res) ? res.deleted : undefined) ?? 0));
+      toast(tCount("admin.delete_backups_done", (isOk(res) ? res.deleted : undefined) ?? 0), { kind: "success", persist: true });
       void loadBackups();
     } finally {
       setBusy(false);
@@ -433,7 +438,7 @@ export function MemberView({
     // Same convention as the session limit: 0 (or blank) = the tenant's default.
     const runLimit = Number(memoRunLimit) || 0;
     if (!Number.isInteger(runLimit) || runLimit < 0 || runLimit > 10) {
-      toast(tr("admin.memo_run_limit_member_range"));
+      toast(tr("admin.memo_run_limit_member_range"), { kind: "error" });
       return;
     }
     const res = await putUserLimits({
@@ -491,7 +496,7 @@ export function MemberView({
         return;
       }
       setConfirmRemove(false);
-      if (isOk(res) && res.pending) toast(tr("admin.remove_purge_started"));
+      if (isOk(res) && res.pending) toast(tr("admin.remove_purge_started"), { kind: "success", persist: true });
       onRemoved();
     } finally {
       setBusy(false);
@@ -513,8 +518,8 @@ export function MemberView({
       }
       setConfirmDestroy(false);
       // pending: removing the EFS home is a Fargate task; the outcome goes to the audit log.
-      if (isOk(res) && res.pending) toast(tr("admin.destroy_started"));
-      if (isOk(res) && res.leftovers?.length) toast(tr("admin.destroy_leftovers", { list: res.leftovers.join(", ") }));
+      if (isOk(res) && res.pending) toast(tr("admin.destroy_started"), { kind: "success", persist: true });
+      if (isOk(res) && res.leftovers?.length) toast(tr("admin.destroy_leftovers", { list: res.leftovers.join(", ") }), { kind: "warn", persist: true });
       // The detail holds a snapshot of the member (has_workspace included), so going back to the
       // list and reloading is what lets the next open offer "Delete member for good".
       onRemoved();

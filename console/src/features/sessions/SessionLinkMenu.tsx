@@ -58,7 +58,7 @@ export function SessionLinkMenuHost({ children, closeRef }: { children: ReactNod
   const open = useCallback<OpenSessionLinkMenu>(
     (name, x, y) => {
       if (!useSessionsStore.getState().sessions.some((x2) => x2.name === name)) {
-        toast(tr("view.session_not_found", { name }));
+        toast(tr("view.session_not_found", { name }), { kind: "error" });
         return;
       }
       setMenu({ name, x, y, open: true });

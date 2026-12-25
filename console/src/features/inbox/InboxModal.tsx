@@ -370,7 +370,7 @@ function LaunchRow({ item }: { item: InboxItem }) {
     }
     const repo = repos.find((r) => r.name === place);
     if (!repo?.path) {
-      toast(tr("inbox.launch_no_repo"));
+      toast(tr("inbox.launch_no_repo"), { kind: "error" });
       return;
     }
     useLaunchSeed.getState().set(item.body, "");

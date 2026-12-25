@@ -68,7 +68,7 @@ describe("member detail: rotate git token", () => {
     expect(document.body.textContent).toContain("fetch も push もできません");
     await act(async () => buttonWith("再発行する")!.click());
     expect(apiJSON).toHaveBeenCalledWith("api/admin/rotate-git-token", "POST", { tenant_slug: "acme", user_key: "a-x-com" });
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining("起動中のワークスペースに渡しました"));
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("起動中のワークスペースに渡しました"), { kind: "success", persist: true });
     expect(buttonWith("再発行する")).toBeUndefined();
   });
 
@@ -77,7 +77,7 @@ describe("member detail: rotate git token", () => {
     await mount();
     await act(async () => buttonWith("git トークンを再発行")!.click());
     await act(async () => buttonWith("再発行する")!.click());
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining("再起動"));
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("再起動"), undefined);
   });
 
   it("keeps the dialog open when the CP refuses", async () => {

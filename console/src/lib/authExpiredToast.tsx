@@ -79,7 +79,7 @@ export function toastSendFailure(
     toast(<AuthExpiredToast kind={kind} toastKey={key} />, { kind: "error", duration: 0, key });
     return;
   }
-  toast(fail.message || fallback);
+  toast(fail.message || fallback, { kind: "error" });
 }
 
 

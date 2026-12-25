@@ -251,7 +251,7 @@ describe("EnvTab Node.js row", () => {
       await act(async () => {
         nodeBtn()!.click();
       });
-      expect(toast).toHaveBeenCalledWith(expect.stringContaining("v24"));
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining("v24"), { kind: "error" });
       expect(nodeBtn()!.disabled).toBe(false);
       act(() => root?.unmount());
       host?.remove();

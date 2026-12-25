@@ -128,9 +128,9 @@ export function PushSection() {
           return;
         }
         if ("Notification" in window) setPerm(Notification.permission);
-        if (res === "denied") toast(tr("push.denied"));
-        else if (res === "unsupported") toast(tr("push.unsupported"));
-        else if (res === "unavailable") toast(tr("push.unavailable"));
+        if (res === "denied") toast(tr("push.denied"), { kind: "error" });
+        else if (res === "unsupported") toast(tr("push.unsupported"), { kind: "error" });
+        else if (res === "unavailable") toast(tr("push.unavailable"), { kind: "error" });
       } else {
         await disablePush();
       }

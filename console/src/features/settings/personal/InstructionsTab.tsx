@@ -103,7 +103,7 @@ export function InstructionsTab() {
         return false;
       }
       setData(res);
-      if (okMsg) toast(okMsg);
+      if (okMsg) toast(okMsg, { kind: "success" });
       return true;
     } finally {
       setBusy(false);

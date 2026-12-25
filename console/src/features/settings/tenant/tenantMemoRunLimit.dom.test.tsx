@@ -90,7 +90,7 @@ describe("tenant auto-run limit field", () => {
       await save();
     }
     expect(apiJSON).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(t("admin.memo_run_limit_range"));
+    expect(toast).toHaveBeenCalledWith(t("admin.memo_run_limit_range"), { kind: "error" });
   });
 
   it("treats a blank field as an error when the server reported a value", async () => {
@@ -98,7 +98,7 @@ describe("tenant auto-run limit field", () => {
     await type(field(), "");
     await save();
     expect(apiJSON).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(t("admin.memo_run_limit_range"));
+    expect(toast).toHaveBeenCalledWith(t("admin.memo_run_limit_range"), { kind: "error" });
   });
 
   it("treats an unparseable entry as an error even when no value was reported", async () => {
@@ -107,7 +107,7 @@ describe("tenant auto-run limit field", () => {
     Object.defineProperty(field(), "validity", { value: { badInput: true } });
     await save();
     expect(apiJSON).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(t("admin.memo_run_limit_range"));
+    expect(toast).toHaveBeenCalledWith(t("admin.memo_run_limit_range"), { kind: "error" });
   });
 
   it("does not invent a default when the server reported none, and leaves the field out of the save", async () => {

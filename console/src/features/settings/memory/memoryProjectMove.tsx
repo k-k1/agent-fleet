@@ -40,7 +40,7 @@ export function ProjectMovePanel({ reload, onChanged, onClose }: { reload: numbe
   const [again, setAgain] = useState(0);
   const [result, setResult] = useState<string | null>(null);
   // The outcome is both toasted and kept in the frame until the choice changes.
-  const notify = (msg: string, opts?: { kind?: "success" }) => {
+  const notify = (msg: string, opts?: { kind?: "success" | "error" }) => {
     toast(msg, opts);
     setResult(msg);
   };
@@ -120,6 +120,7 @@ export function ProjectMovePanel({ reload, onChanged, onClose }: { reload: numbe
             res.stopped
               ? tr(key, { n: counts.moved, name: res.stopped, pending, error: errDetail(res.error) })
               : errDetail(res.error),
+            { kind: "error" },
           );
           return;
         }

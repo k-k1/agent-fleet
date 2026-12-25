@@ -231,7 +231,7 @@ describe("Google Cloud profile logout", () => {
     expect(toasts).toEqual([
       {
         msg: "Another Google Cloud login is in progress in the workspace. Try again in a moment.",
-        kind: undefined,
+        kind: "error",
       },
     ]);
   });
@@ -253,7 +253,7 @@ describe("Google Cloud profile logout", () => {
     expect(toasts).toEqual([
       {
         msg: "The profile's account changed since you confirmed, so nothing was logged out. Look at the list again and retry.",
-        kind: undefined,
+        kind: "error",
       },
     ]);
   });

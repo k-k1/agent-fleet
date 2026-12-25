@@ -267,7 +267,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
         return;
       }
       useQueueSettingsCache.getState().applyRemoved(scope, categoryId);
-      toast(t("memo.q_removed"));
+      toast(t("memo.q_removed"), { kind: "success", persist: true });
       onChanged();
       onClose();
     } catch {

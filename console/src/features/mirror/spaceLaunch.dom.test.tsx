@@ -340,7 +340,7 @@ describe("plan review launched from a space session", () => {
     await mount();
     await act(async () => plan.reviewPlanElsewhere("# Plan\n\nDo it."));
     await settle();
-    expect(toast).toHaveBeenCalledWith(t("mirror.launch_space_gone"));
+    expect(toast).toHaveBeenCalledWith(t("mirror.launch_space_gone"), { kind: "error" });
     expect(markRejected).not.toHaveBeenCalled();
     expect(sessionPlanRespond).not.toHaveBeenCalled();
     expect(opened()).toBe(0);
@@ -361,7 +361,7 @@ describe("plan review launched from a space session", () => {
     spaceFolders = [];
     await act(async () => plan.reviewCarriedPlan("# Plan\n\nDo it."));
     await settle();
-    expect(toast).toHaveBeenCalledWith(t("mirror.launch_space_gone"));
+    expect(toast).toHaveBeenCalledWith(t("mirror.launch_space_gone"), { kind: "error" });
     expect(opened()).toBe(1);
     expect(useLaunchSeed.getState().space).toBe("");
   });
@@ -397,7 +397,7 @@ describe("plan review launched from a space session", () => {
     await act(async () => release());
     await run;
     await settle();
-    expect(toast).toHaveBeenCalledWith(t("start.space_unsupported"));
+    expect(toast).toHaveBeenCalledWith(t("start.space_unsupported"), { kind: "error" });
     expect(sessionPlanFile).not.toHaveBeenCalled();
     expect(markRejected).not.toHaveBeenCalled();
     expect(sessionPlanRespond).not.toHaveBeenCalled();
@@ -469,7 +469,7 @@ describe("plan review launched from a space session", () => {
     await act(async () => plan.sendPlanComments("# Plan\n\nDo it."));
     expect(sessionPlanRespond).toHaveBeenCalledWith("src", "reject", expect.stringContaining("more detail"), "tok-1");
     expect(markRejected.mock.calls).toEqual([["# Plan\n\nDo it.", true], ["# Plan\n\nDo it.", false]]);
-    expect(toast).toHaveBeenCalledWith("already sent");
+    expect(toast).toHaveBeenCalledWith("already sent", { kind: "error" });
     resetPlanCommentsForTest();
   });
 

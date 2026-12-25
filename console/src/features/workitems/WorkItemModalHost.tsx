@@ -48,7 +48,7 @@ export function useOpenWorkItemSession(): (name: string) => Promise<void> {
     if (!shelf) return openLive(name);
     const ref = resolveSessionRef(name, [], shelf);
     if (ref.state === "gone") {
-      toast(t("wi.session_gone", { name }));
+      toast(t("wi.session_gone", { name }), { kind: "error" });
       return;
     }
     const label = ref.title || name;
@@ -72,7 +72,7 @@ export function useOpenWorkItemSession(): (name: string) => Promise<void> {
     // does not have, and refresh() keeps the old list when its read fails.
     await useSessionsStore.getState().refresh();
     if (!useSessionsStore.getState().sessions.some((s) => s.name === name)) {
-      toast(t("wi.restored_not_listed", { name: label }));
+      toast(t("wi.restored_not_listed", { name: label }), { kind: "success" });
       return;
     }
     openLive(name);

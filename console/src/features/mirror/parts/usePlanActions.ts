@@ -197,13 +197,13 @@ export function usePlanActions({
   const reviewPlanElsewhere = async (plan: string) => {
     retireRetry(); // a different review starts: an older "send again" must not fire after it
     if (planSendBlocked) {
-      toast(planSendBlocked);
+      toast(planSendBlocked, { kind: "error" });
       return;
     }
     if (wsDown()) return;
     const target = handoffLaunchTarget(sessionMeta, useReposStore.getState().repos, false);
     if ("error" in target) {
-      toast(tr(target.error === "no_parent" ? "mirror.handoff_no_parent" : "mirror.handoff_no_dir"));
+      toast(tr(target.error === "no_parent" ? "mirror.handoff_no_parent" : "mirror.handoff_no_dir"), { kind: "error" });
       return;
     }
     // A session in a space is settled FIRST, before the plan file is fetched, so the wait for the
@@ -271,7 +271,7 @@ export function usePlanActions({
   const rereviewFailed = (r: Session, err: string, retry?: () => Promise<boolean>) => {
     const msg = tr("plan.review_again_failed", { name: reviewerLabel(r), err });
     if (!retry) {
-      toast(msg);
+      toast(msg, { kind: "error" });
       return;
     }
     toast(
@@ -293,7 +293,7 @@ export function usePlanActions({
   const reviewPlanAgain = (plan: string) =>
     exclusive(async () => {
       if (planSendBlocked) {
-        toast(planSendBlocked);
+        toast(planSendBlocked, { kind: "error" });
         return;
       }
       if (wsDown()) return;
@@ -344,7 +344,7 @@ export function usePlanActions({
     retireRetry();
     const target = handoffLaunchTarget(sessionMeta, useReposStore.getState().repos, false);
     if ("error" in target) {
-      toast(tr(target.error === "no_parent" ? "mirror.handoff_no_parent" : "mirror.handoff_no_dir"));
+      toast(tr(target.error === "no_parent" ? "mirror.handoff_no_parent" : "mirror.handoff_no_dir"), { kind: "error" });
       return;
     }
     // The carried card may have been discarded, answered or replaced while the list was read.
@@ -403,7 +403,7 @@ export function usePlanActions({
     // The button is disabled via planSendBlocked too — this is the second layer, for a press
     // that races the stop.
     if (planSendBlocked) {
-      toast(planSendBlocked);
+      toast(planSendBlocked, { kind: "error" });
       return;
     }
     if (wsDown()) return;
@@ -434,7 +434,7 @@ export function usePlanActions({
       // concrete reason (awaiting permission, stopped, …) and a generic "send failed" on top
       // of it would obscure what happened.
       if (res.reason !== "say") {
-        toast(res.message || tr(res.reason === "undelivered" ? "plan.feedback_undelivered" : "mirror.send_failed"));
+        toast(res.message || tr(res.reason === "undelivered" ? "plan.feedback_undelivered" : "mirror.send_failed"), { kind: "error" });
       }
       return;
     }

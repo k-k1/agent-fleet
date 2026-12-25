@@ -58,7 +58,7 @@ export function PiChatGPTCard({ connected, reload }: { connected: boolean; reloa
         if (!callbackField.current) return;
         url = text?.trim() ?? "";
         if (!isPiRedirect(url, flow.url)) {
-          toast(tr(text === null ? "conn.pi_chatgpt_clipboard_unavailable" : "conn.pi_chatgpt_clipboard_invalid"));
+          toast(tr(text === null ? "conn.pi_chatgpt_clipboard_unavailable" : "conn.pi_chatgpt_clipboard_invalid"), { kind: "error" });
           callbackField.current.focus();
           return;
         }
@@ -69,7 +69,7 @@ export function PiChatGPTCard({ connected, reload }: { connected: boolean; reloa
           ? await cancelPiLogin(id)
           : await completePiLogin(id, url);
       if (action === "clipboard" && result?.error?.code === "bad_callback") {
-        toast(tr("conn.pi_chatgpt_clipboard_invalid"));
+        toast(tr("conn.pi_chatgpt_clipboard_invalid"), { kind: "error" });
         callbackField.current?.focus();
         return;
       }

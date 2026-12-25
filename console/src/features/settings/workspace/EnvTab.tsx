@@ -174,7 +174,7 @@ function HostUpdateSection() {
     }
     // The service is restarting; the CP connection will drop and reconnect on the
     // new version. Leave the button disabled and let the reconnect refresh state.
-    toast(tr("env.update_applying"));
+    toast(tr("env.update_applying"), { kind: "info" });
   };
 
   return (
@@ -611,7 +611,7 @@ function JavaRow({
     // done or failed.
     if (res.major && res.major !== selected) {
       setInstalling("");
-      toast(tr("env.java_install_busy", { v: jdkLabel(res.major) }));
+      toast(tr("env.java_install_busy", { v: jdkLabel(res.major) }), { kind: "error" });
       return;
     }
     // An API failure carries {error: {code, message}}; the installer's own failure is
@@ -754,7 +754,7 @@ function NodeRow({
     // installer's own failure is state "error" with a string.
     if (res.major && res.major !== selected) {
       setInstalling("");
-      toast(tr("env.node_install_busy", { v: res.major }));
+      toast(tr("env.node_install_busy", { v: res.major }), { kind: "error" });
       return;
     }
     if (res.error && typeof res.error === "object") {

@@ -55,7 +55,7 @@ export function SshWorkspaceState() {
         guard.claim("state", "error");
         setWs(res);
         setError("");
-        toast(done(res));
+        toast(done(res), { kind: "success" });
         return;
       }
       toast(res?.error ? errText(res.error) : tr("err.unknown"));

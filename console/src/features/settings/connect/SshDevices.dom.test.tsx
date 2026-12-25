@@ -130,7 +130,7 @@ describe("SSH devices", () => {
     await click(revokeButtons()[0]!);
     expect(raw).toHaveBeenCalledWith("api/ssh/devices/dev%2F1", { method: "DELETE" });
     expect(api).toHaveBeenCalledTimes(2);
-    expect(toast).toHaveBeenCalledWith("Device revoked.");
+    expect(toast).toHaveBeenCalledWith("Device revoked.", { kind: "success", persist: true });
     expect(host.querySelector("tr[data-device='dev/1']")!.textContent).toContain("Revoked");
     expect(revokeButtons()).toHaveLength(0);
   });
@@ -165,7 +165,7 @@ describe("SSH devices", () => {
     api.mockResolvedValueOnce({ devices: [laptop, old] }).mockResolvedValueOnce({ error: { code: "internal", message: "database down", status: 500 } });
     await mount();
     await click(revokeButtons()[0]!);
-    expect(toast).toHaveBeenCalledWith("Device revoked.");
+    expect(toast).toHaveBeenCalledWith("Device revoked.", { kind: "success", persist: true });
     expect(host.querySelector("[role=alert]")!.textContent).toBe("database down");
     // The confirmed revoke is not undone by the failed reload; the other row is untouched.
     expect(host.querySelector("tr[data-device='dev/1']")!.textContent).toContain("Revoked");
@@ -260,7 +260,7 @@ describe("Install the helper", () => {
     const copy = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Copy command")!;
     await click(copy());
     expect(writeText).toHaveBeenLastCalledWith(UNIX);
-    expect(toast).toHaveBeenCalledWith("Command copied.");
+    expect(toast).toHaveBeenCalledWith("Command copied.", { kind: "success" });
     await click(tabs()[1]!);
     await click(copy());
     expect(writeText).toHaveBeenLastCalledWith(WINDOWS);
@@ -271,7 +271,7 @@ describe("Install the helper", () => {
     await mount();
     await click(Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Copy command")!);
     expect(toast).toHaveBeenCalledWith("Failed to copy");
-    expect(toast).not.toHaveBeenCalledWith("Command copied.");
+    expect(toast).not.toHaveBeenCalledWith("Command copied.", expect.anything());
   });
   it("writes a mirror's URL into the command", async () => {
     platform("Win32");
@@ -342,10 +342,10 @@ describe("Install the helper", () => {
     await mount();
     await click(buttonNamed("Copy sign-in command"));
     expect(writeText).toHaveBeenLastCalledWith(UNIX_LOGIN);
-    expect(toast).toHaveBeenLastCalledWith("Sign-in command copied.");
+    expect(toast).toHaveBeenLastCalledWith("Sign-in command copied.", { kind: "success" });
     await click(buttonNamed("Copy command"));
     expect(writeText).toHaveBeenLastCalledWith(UNIX);
-    expect(toast).toHaveBeenLastCalledWith("Command copied.");
+    expect(toast).toHaveBeenLastCalledWith("Command copied.", { kind: "success" });
     await click(tabs()[1]!);
     await click(buttonNamed("Copy sign-in command"));
     expect(writeText).toHaveBeenLastCalledWith(WINDOWS_LOGIN);
@@ -358,7 +358,7 @@ describe("Install the helper", () => {
     await mount();
     await click(buttonNamed("Copy sign-in command"));
     expect(toast).toHaveBeenCalledWith("Failed to copy");
-    expect(toast).not.toHaveBeenCalledWith("Sign-in command copied.");
+    expect(toast).not.toHaveBeenCalledWith("Sign-in command copied.", expect.anything());
     toast.mockClear();
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     await click(buttonNamed("Copy sign-in command"));
@@ -371,7 +371,7 @@ describe("Install the helper", () => {
     expect(loginBoxes()[0]!.getAttribute("aria-label")).toBe("サインインコマンド");
     await click(buttonNamed("サインインコマンドをコピー"));
     expect(writeText).toHaveBeenLastCalledWith(UNIX_LOGIN);
-    expect(toast).toHaveBeenLastCalledWith("サインインコマンドをコピーしました。");
+    expect(toast).toHaveBeenLastCalledWith("サインインコマンドをコピーしました。", { kind: "success" });
   });
   it("names no login command, only the guide, for an origin a shell cannot take as it is", async () => {
     for (const origin of ["http://localhost:3000", "https://[1:2:3]", "https://127.1", "https://af.example.com:99999"]) {

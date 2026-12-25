@@ -88,7 +88,7 @@ export function useMirrorActions({
   // so each must self-guard. Returns true (and toasts once) when the action must be dropped.
   const wsDown = (): boolean => {
     if (running) return false;
-    toast(tr("mirror.ws_stopped"));
+    toast(tr("mirror.ws_stopped"), { kind: "error" });
     return true;
   };
 
@@ -292,7 +292,7 @@ export function useMirrorActions({
     applyEchoes((p) => withoutStoppedEcho(p, text, echoIdsAtStop));
     const now = liveRef.current;
     if (now.draft.trim() || now.attachCount > 0) {
-      toast(tr("mirror.stop_restored_busy"));
+      toast(tr("mirror.stop_restored_busy"), { kind: "info" });
       return;
     }
     setHistIdx(null);
@@ -327,7 +327,7 @@ export function useMirrorActions({
     if (res.ok && res.restored && liveRef.current.session === stopSession) takeBackStopped(res.restored, echoIdsAtStop);
     if (!res.ok) toast(res.message || tr("mirror.stop_failed"));
     // A first stop lets the queue go on, which looks like the stop did nothing unless said.
-    else if (managed && res.stop === "first" && queuedCount > 0) toast(tr("mirror.stop_first_continues"));
+    else if (managed && res.stop === "first" && queuedCount > 0) toast(tr("mirror.stop_first_continues"), { kind: "info" });
     setTimeout(() => tickRef.current?.(), 400);
     return res.ok; // the plan review needs to know the modal was really closed
   };
@@ -382,7 +382,7 @@ export function useMirrorActions({
   const takeQueued = async (id: string, restore: boolean) => {
     if (wsDown()) return;
     if (restore && draftBusy) {
-      toast(tr("mirror.queued_restore_busy"));
+      toast(tr("mirror.queued_restore_busy"), { kind: "error" });
       return;
     }
     if (queueOpsRef.current.has(id)) return;
@@ -403,8 +403,8 @@ export function useMirrorActions({
         // from putting a peer's envelope into the draft all the same (decision 4).
         if (restore && isMemberOrigin(gone.origin)) intoDraft(gone);
       }
-    } else if (res.code === "already_started") toast(tr("mirror.queued_already_started"));
-    else if (res.code === "not_queued") toast(tr("mirror.queued_gone"));
+    } else if (res.code === "already_started") toast(tr("mirror.queued_already_started"), { kind: "error" });
+    else if (res.code === "not_queued") toast(tr("mirror.queued_gone"), { kind: "error" });
     else toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
     setTimeout(() => tickRef.current?.(), 250);
   };
@@ -414,12 +414,12 @@ export function useMirrorActions({
     queueOpsRef.current.add(id);
     try {
       const res = await sessionSteerQueuedReport(session, id, turnId);
-      if (res.accepted === true) toast(tr("mirror.queued_steer_accepted"));
-      else if (res.accepted === false) toast(tr("mirror.queued_steer_refused"));
-      else if (res.code === "queued_report_declined") toast(tr("mirror.queued_steer_parked"));
-      else if (res.transportLost || deliveryUnconfirmed(res.code) || res.ok) toast(tr("mirror.queued_steer_unconfirmed"));
-      else if (res.code === "not_queued") toast(tr("mirror.queued_gone"));
-      else if (res.code === "already_started") toast(tr("mirror.queued_steer_started"));
+      if (res.accepted === true) toast(tr("mirror.queued_steer_accepted"), { kind: "success" });
+      else if (res.accepted === false) toast(tr("mirror.queued_steer_refused"), { kind: "error" });
+      else if (res.code === "queued_report_declined") toast(tr("mirror.queued_steer_parked"), { kind: "error" });
+      else if (res.transportLost || deliveryUnconfirmed(res.code) || res.ok) toast(tr("mirror.queued_steer_unconfirmed"), { kind: "error" });
+      else if (res.code === "not_queued") toast(tr("mirror.queued_gone"), { kind: "error" });
+      else if (res.code === "already_started") toast(tr("mirror.queued_steer_started"), { kind: "info" });
       else toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
     } finally {
       queueOpsRef.current.delete(id);
@@ -432,9 +432,9 @@ export function useMirrorActions({
     queueOpsRef.current.add(id);
     try {
       const res = await sessionRequeueDeclinedReport(session, id);
-      if (res.ok) toast(tr("mirror.queued_report_requeued"));
-      else if (res.code === "not_queued") toast(tr("mirror.queued_gone"));
-      else if (res.code === "already_started") toast(tr("mirror.queued_already_started"));
+      if (res.ok) toast(tr("mirror.queued_report_requeued"), { kind: "success" });
+      else if (res.code === "not_queued") toast(tr("mirror.queued_gone"), { kind: "error" });
+      else if (res.code === "already_started") toast(tr("mirror.queued_already_started"), { kind: "error" });
       else if (res.code === "queued_report_requeue_failed") toast(tr("mirror.queued_report_requeue_failed"));
       else toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
     } finally {
@@ -448,7 +448,7 @@ export function useMirrorActions({
     if (wsDown()) return;
     setPendingPeers((p) => p.filter((x) => x.id !== id));
     const res = await sessionDropPendingPeer(session, id);
-    if (!res.ok) toast(res.code === "not_pending" ? tr("mirror.peer_pending_gone") : res.message || tr("mirror.send_failed"));
+    if (!res.ok) toast(res.code === "not_pending" ? tr("mirror.peer_pending_gone") : res.message || tr("mirror.send_failed"), { kind: "error" });
     setTimeout(() => tickRef.current?.(), 250);
   };
 
@@ -465,8 +465,8 @@ export function useMirrorActions({
     });
     if (res.ok || res.code === "gone") {
       setBgShells((list) => list.filter((x) => x.pid !== sh.pid || x.start !== sh.start));
-      if (!res.ok) toast(tr("mirror.bg_shell_gone"));
-      else if (res.leftover) toast(tCount("mirror.bg_shell_leftover", res.leftover));
+      if (!res.ok) toast(tr("mirror.bg_shell_gone"), { kind: "info" });
+      else if (res.leftover) toast(tCount("mirror.bg_shell_leftover", res.leftover), { kind: "warn", persist: true });
     } else toast(res.message || tr("mirror.send_failed"));
     setTimeout(() => tickRef.current?.(), 250);
   };
@@ -484,7 +484,7 @@ export function useMirrorActions({
     });
     if (res.ok || res.code === "not_found") {
       setWatches((list) => list.filter((x) => x.id !== w.id));
-      if (!res.ok) toast(tr("mirror.watch_gone"));
+      if (!res.ok) toast(tr("mirror.watch_gone"), { kind: "info" });
     } else toast(res.message || tr("mirror.send_failed"));
     setTimeout(() => tickRef.current?.(), 250);
   };
@@ -494,7 +494,7 @@ export function useMirrorActions({
   // leaves it offered elsewhere, and nothing is ever sent twice, so it is not reported.
   const restoreDiscard = (d: Discard) => {
     if (draftBusy) {
-      toast(tr("mirror.discarded_restore_busy"));
+      toast(tr("mirror.discarded_restore_busy"), { kind: "error" });
       return;
     }
     const step = restoreStep(discardNotices, d);

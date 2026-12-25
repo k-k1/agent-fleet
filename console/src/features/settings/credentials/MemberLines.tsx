@@ -84,6 +84,7 @@ export function UnusableLine({ running }: { running: boolean }) {
         done.skipped > 0 || done.failed > 0
           ? tr("cred.unusable_removed_partly", { removed: done.removed, left: done.skipped + done.failed })
           : tr("cred.unusable_removed", { removed: done.removed }),
+        done.skipped > 0 || done.failed > 0 ? { kind: "warn", persist: true } : { kind: "success", persist: true },
       );
       setOffer(isUnusable(done) ? { count: done.count, token: done.token } : null);
     } finally {
