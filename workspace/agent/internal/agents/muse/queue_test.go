@@ -12,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp/msptest"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // recordStarts answers every turn/start as a started turn whose id is its commandId (the host's
@@ -407,6 +408,7 @@ func blockPumpAck(t *testing.T, observed, acknowledge, loseHostFirst bool) (*thr
 	t.Cleanup(closeHost)
 	host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{TurnID: "t-1", SessionID: h.sid})
 	waitEvent(t, h, agents.TurnRunning)
+	running := status.LastTurnStart(h.slotSid)
 	for _, in := range []agents.TurnInput{
 		{Prompt: "second", ClientMessageID: "cm-second", Origin: agents.Origin{Kind: agents.OriginOperator}, Instr: "instr-second"},
 		memberInput("third", "cm-third"),
@@ -424,6 +426,11 @@ func blockPumpAck(t *testing.T, observed, acknowledge, loseHostFirst bool) (*thr
 	// The turn/start on the wire does not mean t-1's end is recorded: a pump left over from
 	// Send can send it while finishTurn is still writing. The event follows that write.
 	waitEvent(t, h, agents.TurnCompleted)
+	// Compared with t-1's own start: a start recorded for the input still out, ahead of t-1's
+	// end, leaves the record idle and only shows here.
+	if got := status.LastTurnStart(h.slotSid); running == "" || got != running {
+		t.Fatalf("a turn/start that is only out moved the turn start from %q to %q", running, got)
+	}
 	if observed {
 		started(t, h, host, first)
 	}
@@ -546,12 +553,21 @@ func timeoutPumpAck(t *testing.T) (*threadHandle, *msptest.Host, msp.TurnStartPa
 			t.Fatal(err)
 		}
 	}
-	completed(t, h, host, "first", msp.TurnTerminalCompleted, agents.TurnCompleted)
+	host.Notify(msp.NotificationTurnCompleted, msp.TurnCompletedParams{TurnID: "first", SessionID: h.sid, Terminal: msp.TurnTerminalCompleted})
 	var first msp.TurnStartParams
 	if err := json.Unmarshal(host.WaitForMethod(msp.MethodTurnStart).Params, &first); err != nil {
 		t.Fatal(err)
 	}
-	waitEvent(t, h, agents.TurnFailed)
+	// In either order: a pump left over from Send can time out before first's end is announced.
+	want := map[agents.TurnState]bool{agents.TurnCompleted: true, agents.TurnFailed: true}
+	for deadline := time.After(5 * time.Second); len(want) > 0; {
+		select {
+		case ev := <-h.events:
+			delete(want, ev.TurnState)
+		case <-deadline:
+			t.Fatalf("no event with state %v arrived", want)
+		}
+	}
 	h.mu.Lock()
 	pending, head := h.unconfirmed, h.tq().Head()
 	h.mu.Unlock()
