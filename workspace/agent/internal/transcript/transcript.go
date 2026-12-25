@@ -42,10 +42,14 @@ type Part struct {
 	// of the modal, e.g. docs/build/92 §92.1.3's preview free-text bug) rather than a genuine
 	// answer — Answer then holds claude's own rejection boilerplate, not a pick, and the
 	// Console must not render it as an answered card (see QuestionBlock).
-	Declined bool   `json:"declined,omitempty"`
-	Plan     string `json:"plan,omitempty"`  // kind=plan: ExitPlanMode plan Markdown
-	File     string `json:"file,omitempty"`  // kind=tool: edit/write target (openable as a diff)
-	Edits    []Edit `json:"edits,omitempty"` // kind=tool: before/after per edit (Edit/Write/MultiEdit)
+	Declined bool `json:"declined,omitempty"`
+	// Errored marks kind=plan: the call's tool_result was is_error (the user's rejection, or
+	// claude refusing the call). Such a result must never badge the plan as approved: the refusal
+	// outside plan mode says "already approved".
+	Errored bool   `json:"errored,omitempty"`
+	Plan    string `json:"plan,omitempty"`  // kind=plan: ExitPlanMode plan Markdown
+	File    string `json:"file,omitempty"`  // kind=tool: edit/write target (openable as a diff)
+	Edits   []Edit `json:"edits,omitempty"` // kind=tool: before/after per edit (Edit/Write/MultiEdit)
 	// Verb qualifies File for the changed-files list (docs/log/68): "add" | "edit" | "delete".
 	// Only a parser that KNOWS says so — codex reads it out of the patch header, and its
 	// delete branch carries no Edits at all. Everyone else omits it and EditVerb derives

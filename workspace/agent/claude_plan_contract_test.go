@@ -318,7 +318,7 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 	// same two here is the production path.
 	var part *transcript.Part
 	var lines [][]byte
-	outcome := ""
+	outcome, errored := "", false
 	deadline = time.Now().Add(planOutcomeWait)
 	for time.Now().Before(deadline) && outcome == "" {
 		lines = claude.TranscriptLines(sid)
@@ -331,8 +331,8 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 					continue
 				}
 				part = p
-				if outcome = p.Answer; outcome == "" {
-					outcome = answers[p.QID].Text
+				if outcome, errored = p.Answer, p.Errored; outcome == "" {
+					outcome, errored = answers[p.QID].Text, answers[p.QID].Errored
 				}
 			}
 		}
@@ -354,7 +354,7 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		t.Errorf("the plan was decided, yet its call %q reads as open: a chat button posted for it could decide the next plan", part.QID)
 	}
 	t.Logf("ExitPlanMode outcome (after planAnswerHead): %q", outcome)
-	if v := claude.PlanVerdict(outcome); v != claude.PlanApproved {
+	if v := claude.PlanVerdict(outcome, errored); v != claude.PlanApproved {
 		t.Errorf("approved, yet the verdict is %q - with this wording the Console badge will not "+
 			"read approved. Realign the vocabulary in planDecision.ts / plan_verdict.go with the "+
 			"live text (this is the 2026-08-31 regression again):\n  %q",
@@ -384,7 +384,8 @@ func requireLivePlanRejection(t *testing.T, tn, sid, id string, sentAt time.Time
 		for _, ln := range lines {
 			call.Add(ln)
 		}
-		answer := claude.CollectInteractionAnswers(lines)[id].Text
+		result := claude.CollectInteractionAnswers(lines)[id]
+		answer := result.Text
 		snapshot := fmt.Sprintf("dialog=%t pending=%q latest=%q closed=%t outcome=%q", up, pending, call.Latest, call.Closed, answer)
 		if snapshot != last {
 			t.Logf("%s after chat rejection: %s", time.Since(sentAt), snapshot)
@@ -394,7 +395,7 @@ func requireLivePlanRejection(t *testing.T, tn, sid, id string, sentAt time.Time
 			t.Fatalf("another plan opened while rejecting %q: %s\npane:\n%s", id, snapshot, frame)
 		}
 		if !up && answer != "" {
-			if verdict := claude.PlanVerdict(answer); verdict != claude.PlanRejected {
+			if verdict := claude.PlanVerdict(answer, result.Errored); verdict != claude.PlanRejected {
 				t.Fatalf("the outcome for %q reads as %q after rejection: %q", id, verdict, answer)
 			}
 			if _, closed := claude.PlanCallState(sid, id); closed {

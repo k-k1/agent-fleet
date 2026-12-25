@@ -60,6 +60,9 @@ export interface Part {
   // free-text bug, docs/build/92 §92.1.3), not a genuine pick — QuestionBlock must not render
   // it as an answered card.
   declined?: boolean;
+  // errored marks kind=plan only: the ExitPlanMode result was is_error (a rejection, or claude
+  // refusing the call), so planOutcome never reads it as approved.
+  errored?: boolean;
   plan?: string;
   qid?: string; // kind=question/plan/delegation: tool_use id, to patch a late answer (see patchAnswers)
   files?: string[]; // kind=userfile: SendUserFile paths (browse-root-relative)

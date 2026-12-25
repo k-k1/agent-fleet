@@ -39,7 +39,7 @@ func TestPlanFromToolUseResultWhenInputIsEmpty(t *testing.T) {
 	if !strings.HasPrefix(p.Answer, "User has approved your plan.") || strings.Contains(p.Answer, "# The plan") {
 		t.Errorf("answer = %q, want the verdict head without the plan body", p.Answer)
 	}
-	if v := PlanVerdict(p.Answer); v != PlanApproved {
+	if v := PlanVerdict(p.Answer, p.Errored); v != PlanApproved {
 		t.Errorf("verdict = %q, want approved", v)
 	}
 }
@@ -359,5 +359,34 @@ func TestInteractionAnswersListAPlanResultWithoutText(t *testing.T) {
 	got, ok := CollectInteractionAnswers([][]byte{[]byte(planResultCall), []byte(noText)})["p1"]
 	if !ok || got != (InteractionAnswer{}) {
 		t.Errorf("answer = %+v, listed = %v", got, ok)
+	}
+}
+
+// A refused call's result reads "already approved", so is_error has to reach the card on every
+// route: the window's own turns, the whole-file answer map, and a body-less block settled late.
+func TestErroredPlanResultIsMarked(t *testing.T) {
+	const content = `"content":"You are not in plan mode. If your plan was already approved, continue with implementation."`
+	refused := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p1","is_error":true,` + content + `}]}}`
+	approved := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p1","content":"User has approved your plan."}]}}`
+	withPlan := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p1","name":"ExitPlanMode","input":{"plan":"# P"}}]}}`
+	for _, c := range []struct {
+		name, result string
+		errored      bool
+	}{{"refused", refused, true}, {"approved", approved, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := [][]byte{[]byte(withPlan), []byte(c.result)}
+			if p := planPartOf(t, CollectTurns(lines, 0, len(lines))); p.Errored != c.errored {
+				t.Errorf("window: errored = %v", p.Errored)
+			}
+			if a := CollectInteractionAnswers(lines)["p1"]; a.Errored != c.errored {
+				t.Errorf("answer map: errored = %v", a.Errored)
+			}
+			// The call's window ends before the result, so only the whole file can settle it.
+			lines = [][]byte{[]byte(planResultCall), []byte(c.result)}
+			turns, _ := SettleBodilessPlans(CollectTurnsHiding(lines, 0, 1, nil), lines, 1, true, HookPlan{})
+			if p := planPartOf(t, turns); p.Errored != c.errored || p.Answer == "" {
+				t.Errorf("settled: part = %+v", p)
+			}
+		})
 	}
 }

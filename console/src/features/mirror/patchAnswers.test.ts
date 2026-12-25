@@ -104,3 +104,13 @@ describe("pageAnswers", () => {
     expect(pageAnswers(undefined, null)).toEqual({});
   });
 });
+
+describe("patchAnswers: an errored plan result", () => {
+  it("carries errored onto the plan part, even when the text is already there", () => {
+    const answer = "If your plan was already approved, continue with implementation.";
+    const turns = [{ parts: [{ kind: "plan", qid: "p1", answer, errored: undefined as boolean | undefined }] }];
+    const patched = patchAnswers(turns, { p1: { text: answer, errored: true } });
+    expect(patched[0].parts[0]).toMatchObject({ errored: true });
+    expect(patchAnswers(patched, { p1: { text: answer, errored: true } })).toBe(patched);
+  });
+});

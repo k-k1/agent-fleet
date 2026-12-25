@@ -22,19 +22,29 @@ func TestPlanVerdict(t *testing.T) {
 	plain := "User has approved your plan. You can now start coding. Start with updating your todo list if applicable\n\n" +
 		"Your plan has been saved to: /var/lib/af/claude/plans/plan-only-propose-creating-graceful-walrus.md\n" +
 		"You can refer back to it if needed during implementation."
-	for _, c := range []struct{ name, in, want string }{
+	// claude's refusal of a call made outside plan mode, and the user's rejection: both is_error.
+	refused := "You are not in plan mode. To enter plan mode, call the EnterPlanMode tool first. " +
+		"If your plan was already approved, continue with implementation."
+	rejection := "The user doesn't want to proceed with this tool use. The tool use was rejected."
+	for _, c := range []struct {
+		name, in string
+		errored  bool
+		want     string
+	}{
+		{"errored refusal saying already approved", refused, true, PlanUnknown},
+		{"errored rejection saying proceed", rejection, true, PlanRejected},
 		// The 2026-08-31 symptom itself: an approval result whose plan body carries a rejection word.
-		{"approval carrying a plan that says 却下", approval, PlanApproved},
-		{"approval of an edited plan that says reject", edited, PlanApproved},
-		{"approval without a plan body", plain, PlanApproved},
-		{"plain approval", "User approved the plan", PlanApproved},
-		{"interrupt = reject", "[Request interrupted by user for tool use]", PlanRejected},
-		{"keep planning", "not approved, keep planning", PlanRejected},
+		{"approval carrying a plan that says 却下", approval, false, PlanApproved},
+		{"approval of an edited plan that says reject", edited, false, PlanApproved},
+		{"approval without a plan body", plain, false, PlanApproved},
+		{"plain approval", "User approved the plan", false, PlanApproved},
+		{"interrupt = reject", "[Request interrupted by user for tool use]", false, PlanRejected},
+		{"keep planning", "not approved, keep planning", false, PlanRejected},
 		// An unreadable shape is the signature of drift; the Console badge falls back to "decided".
-		{"unknown wording", "The plan step has concluded.", PlanUnknown},
-		{"empty", "", PlanUnknown},
+		{"unknown wording", "The plan step has concluded.", false, PlanUnknown},
+		{"empty", "", false, PlanUnknown},
 	} {
-		if got := PlanVerdict(c.in); got != c.want {
+		if got := PlanVerdict(c.in, c.errored); got != c.want {
 			t.Errorf("%s: PlanVerdict = %q, want %q", c.name, got, c.want)
 		}
 	}
