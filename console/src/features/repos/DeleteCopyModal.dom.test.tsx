@@ -11,6 +11,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const raw = vi.fn();
+/** The Agent's session list of one copy, kept apart from `raw` so the request log is the writes. */
+const listSessions = vi.fn();
 const listRepoJobs = vi.fn();
 vi.mock("../../core/api/client.ts", async (orig) => {
   const real = await orig<typeof import("../../core/api/client.ts")>();
@@ -20,7 +22,7 @@ vi.mock("../../core/api/client.ts", async (orig) => {
   return {
     ...real,
     api: (path: string, opts?: RequestInit) => path === "api/repo-jobs" ? listRepoJobs() : real.api(path, opts),
-    raw: (...a: unknown[]) => raw(...a),
+    raw: (...a: unknown[]) => String(a[0]).endsWith("/delete-sessions") ? listSessions(...a) : raw(...a),
     sessionDelete,
   };
 });
@@ -93,8 +95,10 @@ const click = async (el: HTMLElement | undefined) => {
 };
 const runButton = () =>
   [...document.querySelectorAll<HTMLButtonElement>(".wcdel-foot-actions button")].at(-1)!;
-/** Calls as "METHOD url" so an assertion reads like the request log. */
-const sent = () => raw.mock.calls.map((c) => `${(c[1] as { method: string }).method} ${c[0]}`);
+/** Calls as "METHOD url" so an assertion reads like the request log. Every DELETE of a copy carries
+ *  ?expect=, so it is left out here and asserted on its own (expected). */
+const sent = () => raw.mock.calls.map((c) => `${(c[1] as { method: string }).method} ${String(c[0]).replace(/[?&]expect=[^&]*/, "")}`.replace(/(api\/repos\/[^?&]*)&/, "$1?"));
+const expected = () => raw.mock.calls.map((c) => new URL(String(c[0]), "http://x").searchParams.get("expect"));
 
 beforeEach(() => {
   raw.mockReset();
@@ -103,6 +107,8 @@ beforeEach(() => {
   closeSessionPanes.mockReset();
   onClose.mockReset();
   raw.mockResolvedValue(ok());
+  // An Agent without the list: the rows are the rail's own match.
+  listSessions.mockReset().mockResolvedValue({ ok: false, status: 404, json: async () => ({}) });
   useReposStore.setState({ repos: [], loaded: false });
   useFilesStore.setState({ ...useFilesStore.getState() });
 });
@@ -553,7 +559,7 @@ describe("作業コピー削除モーダル", () => {
 
     it("stays, sessions and all, when the dependency's delete fails", async () => {
       raw.mockImplementation((url: string, init: { method: string }) =>
-        Promise.resolve(init.method === "DELETE" && url.endsWith("app%40b") ? { ok: false, json: async () => ({ error: "nope" }) } : ok()),
+        Promise.resolve(init.method === "DELETE" && url.includes("app%40b?") ? { ok: false, json: async () => ({ error: "nope" }) } : ok()),
       );
       await render(pair(), both, holds);
       await click(rowFor("app@b"));
@@ -641,7 +647,7 @@ describe("作業コピー削除モーダル", () => {
 
       it("keeps A when B's DELETE is refused, and deletes A after B when it goes", async () => {
         raw.mockImplementation(async (url: string, init: { method: string }) =>
-          init.method === "DELETE" && url.endsWith("app%40b")
+          init.method === "DELETE" && url.includes("app%40b?")
             ? { ok: false, json: async () => ({ error: { code: "locked_sessions", message: "locked" } }) }
             : ok(),
         );
@@ -685,7 +691,7 @@ describe("作業コピー削除モーダル", () => {
     // Hold every child DELETE open so what has been SENT while they are pending is observable.
     const release: Array<() => void> = [];
     raw.mockImplementation((url: string, init: { method: string }) =>
-      init.method === "DELETE" && /app%40[bc]$/.test(url)
+      init.method === "DELETE" && /app%40[bc]\?/.test(url)
         ? new Promise((r) => release.push(() => r(ok())))
         : Promise.resolve(ok()),
     );
@@ -722,8 +728,8 @@ describe("作業コピー削除モーダル", () => {
   it("a failed sibling keeps its note while the other finishes; the dialog stays open (#4736)", async () => {
     let finishB: () => void = () => {};
     raw.mockImplementation((url: string, init: { method: string }) => {
-      if (url === "api/repos/app%40a?stop=s1") return Promise.resolve({ ok: false, json: async () => ({ error: "nope" }) });
-      if (init.method === "DELETE" && url === "api/repos/app%40b") return new Promise((r) => (finishB = () => r(ok())));
+      if (url.startsWith("api/repos/app%40a?stop=s1&")) return Promise.resolve({ ok: false, json: async () => ({ error: "nope" }) });
+      if (init.method === "DELETE" && url.startsWith("api/repos/app%40b?")) return new Promise((r) => (finishB = () => r(ok())));
       return Promise.resolve(ok());
     });
     await render([node(repo("app@a")), node(repo("app@b"))], [sess("s1", "app@a", { alive: true })]);
@@ -750,5 +756,72 @@ describe("作業コピー削除モーダル", () => {
     const note = document.querySelector(".wcdel-result.is-failed")?.textContent ?? "";
     expect(note).toContain(t(("err." + code) as Parameters<typeof t>[0]));
     expect(note.includes(message)).toBe(named);
+  });
+  describe("the Agent's list of the sessions a delete acts on (#7042)", () => {
+    const listed = (...entries: object[]) =>
+      listSessions.mockResolvedValue({ ok: true, json: async () => ({ sessions: entries }) });
+    const linked = (name: string, over: object = {}) => ({
+      name,
+      label: "linked " + name,
+      kind: "shell",
+      settles: true,
+      running: false,
+      locked: false,
+      ...over,
+    });
+
+    it("shows a session the rail does not have, counts it, and sends what it showed as ?expect=", async () => {
+      listed(linked("sh1"), linked("sh2"));
+      await render(node(repo("app@a")), [sess("sh1", "app@a", { kind: "shell", title: "own" })]);
+      expect(listSessions.mock.calls[0][0]).toBe("api/repos/app%40a/delete-sessions");
+      expect([...document.querySelectorAll(".wcdel-session-name")].map((e) => e.textContent).sort()).toEqual(["linked sh2", "own"]);
+      expect(document.querySelector(".wcdel-summary")?.textContent).toContain(t("rp.del.summary_forget", { count: 2 }));
+      await click(runButton());
+      expect(expected()[0]?.split(",").sort()).toEqual(["sh1", "sh2"]);
+      expect(closeSessionPanes.mock.calls.map((c) => c[0]).sort()).toEqual(["sh1", "sh2"]);
+    });
+
+    it("blocks the copy for a running linked shell and stops it only with the tick", async () => {
+      listed(linked("sh1", { running: true }));
+      await render(node(repo("app@a")), []);
+      expect(rowFor("app@a")?.disabled).toBe(true);
+      await click(optBoxes()[0]);
+      await click(runButton());
+      expect(sent()).toEqual(["DELETE api/repos/app%40a?stop=sh1"]);
+      expect(expected()).toEqual(["sh1"]);
+    });
+
+    it("starts nothing until the list is in", async () => {
+      let answer: (r: unknown) => void = () => {};
+      listSessions.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      await render(node(repo("app@a")), []);
+      expect(runButton().disabled).toBe(true);
+      expect(rowFor("app@a")?.disabled).toBe(true);
+      expect(document.body.textContent).toContain(t("rp.del.listing"));
+      await act(async () => answer({ ok: true, json: async () => ({ sessions: [] }) }));
+      expect(runButton().disabled).toBe(false);
+      expect(document.body.textContent).not.toContain(t("rp.del.listing"));
+    });
+
+    it("goes on with the rail's match when the read throws, still sending ?expect=", async () => {
+      listSessions.mockRejectedValue(new Error("offline"));
+      await render(node(repo("app@a")), [sess("s1", "app@a")]);
+      await click(runButton());
+      expect(expected()).toEqual(["s1"]);
+    });
+
+    it("names the sessions a refusal is about", async () => {
+      listed(linked("sh1"));
+      raw.mockResolvedValue({
+        ok: false,
+        status: 409,
+        json: async () => ({ error: { code: "working_copy_sessions_changed", message: "x", sessions: ["sh1", "other"] } }),
+      });
+      await render(node(repo("app@a")), []);
+      await click(runButton());
+      expect(document.querySelector(".wcdel-result.is-failed")?.textContent).toContain(
+        t("rp.del.refused_sessions", { wording: t("err.working_copy_sessions_changed"), names: "linked sh1, other" }),
+      );
+    });
   });
 });

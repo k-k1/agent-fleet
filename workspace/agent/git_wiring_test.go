@@ -111,18 +111,21 @@ func TestGitWiringIsLive(t *testing.T) {
 		"ErrCodeSessionsRunning":         func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsRunning, errCodeSessionsRunning) },
 		"ErrCodeSessionsRunningDelete":   func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsRunningDelete, errCodeSessionsRunningDelete) },
 		"ErrCodeSessionsRunningUnlisted": func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsRunningUnlisted, errCodeSessionsRunningUnlisted) },
-		"ErrCodeBranchInUse":             func(t *testing.T) { sameGitCode(t, w.ErrCodeBranchInUse, errCodeBranchInUse) },
-		"ErrCodeWorktreeDirty":           func(t *testing.T) { sameGitCode(t, w.ErrCodeWorktreeDirty, errCodeWorktreeDirty) },
-		"ErrCodeWorktreeRemoveFailed":    func(t *testing.T) { sameGitCode(t, w.ErrCodeWorktreeRemoveFailed, errCodeWorktreeRemoveFailed) },
-		"ErrCodeHasWorktrees":            func(t *testing.T) { sameGitCode(t, w.ErrCodeHasWorktrees, errCodeHasWorktrees) },
-		"ErrCodeLocked":                  func(t *testing.T) { sameGitCode(t, w.ErrCodeLocked, errCodeLocked) },
-		"ErrCodeLockedSessions":          func(t *testing.T) { sameGitCode(t, w.ErrCodeLockedSessions, errCodeLockedSessions) },
-		"ErrCodeSessionsTrashFailed":     func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsTrashFailed, errCodeSessionsTrashFailed) },
-		"ErrCodeSessionsStopFailed":      func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsStopFailed, errCodeSessionsStopFailed) },
-		"ErrCodeSessionsUnobservable":    func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsUnobservable, errCodeSessionsUnobservable) },
-		"ErrCodeWorktreeArchiveFailed":   func(t *testing.T) { sameGitCode(t, w.ErrCodeWorktreeArchiveFailed, errCodeWorktreeArchiveFailed) },
-		"ErrCodeWorktreeNestedRepo":      func(t *testing.T) { sameGitCode(t, w.ErrCodeWorktreeNestedRepo, errCodeWorktreeNestedRepo) },
-		"ErrCodeIndexLockStale":          func(t *testing.T) { sameGitCode(t, w.ErrCodeIndexLockStale, errCodeIndexLockStale) },
+		"ErrCodeWorkingCopySessionsChanged": func(t *testing.T) {
+			sameGitCode(t, w.ErrCodeWorkingCopySessionsChanged, errCodeWorkingCopySessionsChanged)
+		},
+		"ErrCodeBranchInUse":           func(t *testing.T) { sameGitCode(t, w.ErrCodeBranchInUse, errCodeBranchInUse) },
+		"ErrCodeWorktreeDirty":         func(t *testing.T) { sameGitCode(t, w.ErrCodeWorktreeDirty, errCodeWorktreeDirty) },
+		"ErrCodeWorktreeRemoveFailed":  func(t *testing.T) { sameGitCode(t, w.ErrCodeWorktreeRemoveFailed, errCodeWorktreeRemoveFailed) },
+		"ErrCodeHasWorktrees":          func(t *testing.T) { sameGitCode(t, w.ErrCodeHasWorktrees, errCodeHasWorktrees) },
+		"ErrCodeLocked":                func(t *testing.T) { sameGitCode(t, w.ErrCodeLocked, errCodeLocked) },
+		"ErrCodeLockedSessions":        func(t *testing.T) { sameGitCode(t, w.ErrCodeLockedSessions, errCodeLockedSessions) },
+		"ErrCodeSessionsTrashFailed":   func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsTrashFailed, errCodeSessionsTrashFailed) },
+		"ErrCodeSessionsStopFailed":    func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsStopFailed, errCodeSessionsStopFailed) },
+		"ErrCodeSessionsUnobservable":  func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsUnobservable, errCodeSessionsUnobservable) },
+		"ErrCodeWorktreeArchiveFailed": func(t *testing.T) { sameGitCode(t, w.ErrCodeWorktreeArchiveFailed, errCodeWorktreeArchiveFailed) },
+		"ErrCodeWorktreeNestedRepo":    func(t *testing.T) { sameGitCode(t, w.ErrCodeWorktreeNestedRepo, errCodeWorktreeNestedRepo) },
+		"ErrCodeIndexLockStale":        func(t *testing.T) { sameGitCode(t, w.ErrCodeIndexLockStale, errCodeIndexLockStale) },
 	}
 
 	// Cross-check the set of checks against Deps' field set. A new field always fails

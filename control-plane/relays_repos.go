@@ -17,7 +17,8 @@ var repoRelays = []agentRelay{
 	{route: "PATCH /api/spaces/{folder}", audit: auditAs("space.rename", pathShaped("folder", spaceFolderRe))},
 	// Moves the folder to the trash with its sessions (ADR 0142 decision 2); destructive, so audited.
 	{route: "DELETE /api/spaces/{folder}", audit: auditAs("space.delete", pathShaped("folder", spaceFolderRe))},
-	{route: "GET /api/repos/{name}/recreate"}, // deleted worktree back at its path (#1040)
+	{route: "GET /api/repos/{name}/delete-sessions"}, // what deleting the copy would settle or be refused for
+	{route: "GET /api/repos/{name}/recreate"},        // deleted worktree back at its path (#1040)
 	{route: "POST /api/repos/{name}/recreate", audit: auditByName("repo.recreate")},
 	{route: "POST /api/repos/{name}/lock", audit: auditByName("repo.lock")}, // deletion lock (docs/log/45)
 	{route: "GET /api/repos/{name}/status"},

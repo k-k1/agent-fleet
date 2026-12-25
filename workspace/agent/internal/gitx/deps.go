@@ -136,13 +136,16 @@ type Deps struct {
 	// ErrCodeSessionsRunningUnlisted is ErrCodeSessionsRunningDelete for a delete that named the
 	// sessions to stop (?stop=) while another one runs or starts.
 	ErrCodeSessionsRunningUnlisted string
-	ErrCodeBranchInUse             string
-	ErrCodeWorktreeDirty           string
-	ErrCodeWorktreeRemoveFailed    string
-	ErrCodeHasWorktrees            string
-	ErrCodeLocked                  string
-	ErrCodeLockedSessions          string
-	ErrCodeSessionsTrashFailed     string
+	// ErrCodeWorkingCopySessionsChanged refuses a delete that would settle a session its ?expect=
+	// list did not name.
+	ErrCodeWorkingCopySessionsChanged string
+	ErrCodeBranchInUse                string
+	ErrCodeWorktreeDirty              string
+	ErrCodeWorktreeRemoveFailed       string
+	ErrCodeHasWorktrees               string
+	ErrCodeLocked                     string
+	ErrCodeLockedSessions             string
+	ErrCodeSessionsTrashFailed        string
 	// ErrCodeSessionsStopFailed answers a delete that could not stop a session it was asked to
 	// stop (?stop=), with nothing removed.
 	ErrCodeSessionsStopFailed string
@@ -190,6 +193,7 @@ func Configure(d Deps) {
 	errCodeSessionsRunning = d.ErrCodeSessionsRunning
 	errCodeSessionsRunningDelete = d.ErrCodeSessionsRunningDelete
 	errCodeSessionsRunningUnlisted = d.ErrCodeSessionsRunningUnlisted
+	errCodeWorkingCopySessionsChanged = d.ErrCodeWorkingCopySessionsChanged
 	errCodeBranchInUse = d.ErrCodeBranchInUse
 	errCodeWorktreeDirty = d.ErrCodeWorktreeDirty
 	errCodeWorktreeRemoveFailed = d.ErrCodeWorktreeRemoveFailed
@@ -224,22 +228,23 @@ func Wired() Deps { return deps }
 
 // Taken by value. Configure writes them once; everything after that only reads.
 var (
-	gitHosts                       map[string]string
-	errCodeSessionsRunning         string
-	errCodeSessionsRunningDelete   string
-	errCodeSessionsRunningUnlisted string
-	errCodeBranchInUse             string
-	errCodeWorktreeDirty           string
-	errCodeWorktreeRemoveFailed    string
-	errCodeHasWorktrees            string
-	errCodeLocked                  string
-	errCodeLockedSessions          string
-	errCodeSessionsTrashFailed     string
-	errCodeSessionsStopFailed      string
-	errCodeSessionsUnobservable    string
-	errCodeWorktreeArchiveFailed   string
-	errCodeWorktreeNestedRepo      string
-	errCodeIndexLockStale          string
+	gitHosts                          map[string]string
+	errCodeSessionsRunning            string
+	errCodeSessionsRunningDelete      string
+	errCodeSessionsRunningUnlisted    string
+	errCodeWorkingCopySessionsChanged string
+	errCodeBranchInUse                string
+	errCodeWorktreeDirty              string
+	errCodeWorktreeRemoveFailed       string
+	errCodeHasWorktrees               string
+	errCodeLocked                     string
+	errCodeLockedSessions             string
+	errCodeSessionsTrashFailed        string
+	errCodeSessionsStopFailed         string
+	errCodeSessionsUnobservable       string
+	errCodeWorktreeArchiveFailed      string
+	errCodeWorktreeNestedRepo         string
+	errCodeIndexLockStale             string
 )
 
 // What follows are thin delegations under the same names the code used before the move, so

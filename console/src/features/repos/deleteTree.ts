@@ -16,6 +16,21 @@ import type { Session } from "../../types/session.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
 import { childNodes, preselector, sessionsActedOnInFolder, type RepoTreeNode } from "../../lib/project.ts";
 import { agentOf } from "../../agents/registry.ts";
+import { compareText } from "../../lib/intl.ts";
+
+/** A session the Agent says a copy's delete settles or is refused for
+ *  (GET api/repos/{name}/delete-sessions). The Agent follows a link into the folder; the spelt
+ *  paths the rail groups by cannot (#7042). */
+export interface DeleteSession {
+  name: string;
+  label: string;
+  kind: string;
+  /** The delete takes it along. False for one that only may run here, or is archived: the delete
+   *  can neither stop nor settle it. */
+  settles: boolean;
+  running: boolean;
+  locked: boolean;
+}
 
 /**
  * safe    — nothing is lost by removing it: clean, nobody working in it, and its commits are in the
@@ -36,7 +51,8 @@ export interface CopyPlan {
   unmatched: boolean;
   /** 0 = the copy that was right-clicked; each nested worktree adds one. */
   depth: number;
-  /** Sessions living in this copy. Archived ones are not in the list the rail holds. */
+  /** Sessions the delete acts on or is refused for, as the Agent lists them; without that list,
+   *  the ones the rail holds as living in this copy. */
   sessions: Session[];
   /** Stopped sessions to archive (the shelf keeps the conversation). */
   archive: Session[];
@@ -110,6 +126,8 @@ function gradeWork(r: Repo): Graded {
 function gradeCopy(
   r: Repo,
   sessions: Session[],
+  /** A live session the delete cannot stop: the "stop them first" tick must not offer the row. */
+  unstoppable: boolean,
 ): Graded & Pick<CopyPlan, "aliveOnlyBlock" | "stoppedGrade" | "stoppedWhyKey" | "stoppedWhyCount"> {
   const { alive, locked } = blockers(sessions);
   const work = gradeWork(r);
@@ -132,7 +150,7 @@ function gradeCopy(
       grade: "blocked",
       whyKey: "rp.del.why_alive",
       whyCount: alive.length,
-      aliveOnlyBlock: locked.length === 0,
+      aliveOnlyBlock: locked.length === 0 && !unstoppable,
       ...stopped,
     };
   }
@@ -153,22 +171,37 @@ function branchOf(r: Repo): { branch: string; branchIn: string } {
   return { branch: r.branch, branchIn: r.parent };
 }
 
-/** Flattens the rail's subtree into rows, the right-clicked copy first (pre-order). */
+/** An Agent entry as a session row: the rail's own row for the name when it has one, with what the
+ *  Agent says about running and lock. */
+function listedSession(e: DeleteSession, sessions: Session[]): Session {
+  const known = sessions.find((s) => s.name === e.name) ?? { name: e.name, kind: e.kind as Session["kind"], title: e.label };
+  return { ...known, alive: e.running, locked: e.locked };
+}
+
+/** Flattens the rail's subtree into rows, the right-clicked copy first (pre-order). `listed` holds
+ *  the Agent's sessions per copy; a copy it has no entry for falls back to the rail's own match. */
 export function planTree(
   node: RepoTreeNode,
   sessions: Session[],
   depth = 0,
   seen: Set<string> = new Set(),
   detached = false,
+  listed?: ReadonlyMap<string, DeleteSession[]>,
 ): CopyPlan[] {
   const r = node.repo;
   // A copy is reachable twice when the rail displays it under the root but its lineage
   // runs through a grouped copy (RepoTreeNode.detached): plan it once, at the first stop.
   if (seen.has(r.name)) return [];
   seen.add(r.name);
-  // The run stops or shelves these before the folder goes, so they are what an action may touch
-  // (sessionsActedOnInFolder), less any the Agent now reads another copy's working-copy id for.
-  const mine = sessionsActedOnInFolder(sessions, r.name).filter((s) => !(s.workingCopyId && r.workingCopyId && s.workingCopyId !== r.workingCopyId));
+  // The delete stops or shelves these, so the Agent's list is the one to show. An Agent without it
+  // leaves the rail's match (sessionsActedOnInFolder), less any it now reads another copy's
+  // working-copy id for.
+  const agentList = listed?.get(r.name);
+  const mine = agentList
+    ? agentList.map((e) => listedSession(e, sessions)).sort((a, b) => compareText(b.createdAt || "", a.createdAt || ""))
+    : sessionsActedOnInFolder(sessions, r.name).filter((s) => !(s.workingCopyId && r.workingCopyId && s.workingCopyId !== r.workingCopyId));
+  // One the delete does not settle is listed only for running or a lock, so it is never "stopped".
+  const left = new Set(agentList?.filter((e) => !e.settles).map((e) => e.name));
   const stopped = mine.filter((s) => !s.alive && !s.locked);
   const { branch, branchIn } = branchOf(r);
   const row: CopyPlan = {
@@ -180,7 +213,7 @@ export function planTree(
     archive: stopped.filter((s) => !agentOf(s.kind).caps.ephemeral),
     forget: stopped.filter((s) => agentOf(s.kind).caps.ephemeral),
     alive: mine.filter((s) => s.alive && !s.locked),
-    ...gradeCopy(r, mine),
+    ...gradeCopy(r, mine, mine.some((s) => s.alive && left.has(s.name))),
     force: !!r.dirty || (r.ahead || 0) > 0,
     branch,
     branchIn,
@@ -189,8 +222,8 @@ export function planTree(
   };
   return [
     row,
-    ...childNodes(node).flatMap((c) => planTree(c, sessions, depth + 1, seen, detached)),
-    ...(node.detached ?? []).flatMap((c) => planTree(c, sessions, depth + 1, seen, true)),
+    ...childNodes(node).flatMap((c) => planTree(c, sessions, depth + 1, seen, detached, listed)),
+    ...(node.detached ?? []).flatMap((c) => planTree(c, sessions, depth + 1, seen, true, listed)),
   ];
 }
 
