@@ -594,7 +594,7 @@ func cancelBookedResume(name string) (cancelled bool, unended []string) {
 	mu.Lock()
 	defer mu.Unlock()
 	st, has := RateLimitStates.Read(name)
-	for _, id := range append([]string{st.ScheduleID, st.MovedFrom}, cancelsLeavingPaused(name)...) {
+	for _, id := range slices.Concat([]string{st.ScheduleID, st.MovedFrom}, unknownBookings(st), cancelsLeavingPaused(name)) {
 		if id == "" {
 			continue
 		}

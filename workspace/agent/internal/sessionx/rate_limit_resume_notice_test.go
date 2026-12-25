@@ -165,7 +165,7 @@ func TestCreateRateLimitScheduleFallsBackOnlyWhenTheRouteIsAbsent(t *testing.T) 
 				_ = json.Unmarshal(body, &legacy)
 				return `{"id":"sch_1"}`, nil
 			}
-			id, err := createRateLimitSchedule(m, time.Now().Add(time.Hour))
+			id, err := createRateLimitSchedule(m, time.Now().Add(time.Hour), "")
 			if strings.Join(paths, ",") != strings.Join(tc.wantPaths, ",") {
 				t.Fatalf("calls %v, want %v", paths, tc.wantPaths)
 			}

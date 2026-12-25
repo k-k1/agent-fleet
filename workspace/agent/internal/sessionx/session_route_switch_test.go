@@ -68,7 +68,7 @@ func newSwitchEnv(t *testing.T, route *routes.Selection) *switchEnv {
 	// Events from the CP, in order: the delete of the old booking, and any booking made again.
 	prevDrop, prevPut := dropRateLimitSchedule, putRateLimitSchedule
 	dropRateLimitSchedule = func(id string) error { e.events = append(e.events, "drop:"+id); return e.dropErr }
-	putRateLimitSchedule = func(_ session.Meta, _ time.Time) (string, error) {
+	putRateLimitSchedule = func(_ session.Meta, _ time.Time, _ string) (string, error) {
 		e.events = append(e.events, "put")
 		return "sch_new", nil
 	}

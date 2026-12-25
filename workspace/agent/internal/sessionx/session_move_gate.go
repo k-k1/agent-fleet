@@ -296,8 +296,12 @@ func (mv *sourceMove) commit() error {
 		return fmt.Errorf("session %s is not moving to %s", mv.source, mv.target)
 	}
 	st, hasEpisode := RateLimitStates.Read(mv.source)
-	if hasEpisode && st.ScheduleID != "" {
-		if err := recordRateLimitCancel(mv.source, st.ScheduleID); err != nil {
+	booked := unknownBookings(st)
+	if st.ScheduleID != "" {
+		booked = append(booked, st.ScheduleID)
+	}
+	for _, id := range booked {
+		if err := recordRateLimitCancel(mv.source, id); err != nil {
 			episodeMu.Unlock()
 			return fmt.Errorf("recording the cancellation of the usage-limit resume: %w", err)
 		}
@@ -334,12 +338,9 @@ func (mv *sourceMove) commit() error {
 		}
 	}
 	episodeMu.Unlock()
-	finishRateLimitCancels(pending)
-	if hasEpisode && st.ScheduleID != "" {
-		// Outside the lock: the CP may take its timeout. A failure stays recorded for the sweep,
-		// and a booking that fires before then is refused by the gate.
-		finishRateLimitCancel(st.ScheduleID)
-	}
+	// Outside the lock: the CP may take its timeout. A failure stays recorded for the sweep, and a
+	// booking that fires before then is refused by the gate.
+	finishRateLimitCancels(append(pending, booked...))
 	log.Printf("move: %s: moved to %s", mv.source, mv.target)
 	return nil
 }
@@ -381,10 +382,14 @@ func reopenMovedSession(name string) error {
 // id. Called with the episode lock held.
 func repairRateLimitBookingAfterMove(name string, now time.Time) {
 	st, ok := RateLimitStates.Read(name)
-	if !ok || st.ScheduleID == "" {
+	if !ok {
 		return
 	}
-	if st.FiredDuringMove != st.ScheduleID && !rateLimitCancelRecorded(st.ScheduleID) {
+	id := st.ScheduleID
+	if bookingUnknown(st) {
+		id = bookingOpKey(st.BookingOp)
+	}
+	if id == "" || st.FiredDuringMove != id && !rateLimitCancelRecorded(id) {
 		return
 	}
 	m, ok := session.ReadMeta(name)
@@ -400,7 +405,7 @@ func repairRateLimitBookingAfterMove(name string, now time.Time) {
 func rebookSpentRateLimitBooking(m session.Meta, st rateLimitState, now time.Time) {
 	name := m.Name
 	_ = cancelRateLimitSchedule(name, st.ScheduleID)
-	st.ScheduleID, st.FiredDuringMove = "", ""
+	st.ScheduleID, st.BookingOp, st.FiredDuringMove = "", "", ""
 	if !rateLimitBookingEnabled(m) || claudeOwnsLimitWait(m) {
 		st.ResumeAt = ""
 		_ = RateLimitStates.Write(name, st)
@@ -412,13 +417,12 @@ func rebookSpentRateLimitBooking(m session.Meta, st rateLimitState, now time.Tim
 	}
 	st.ResumeAt = at.Format(time.RFC3339)
 	st.ScheduleTries = 1 // this attempt; a failure leaves the sweep its usual retries
-	id, err := bookRateLimitSchedule(m, at)
+	st, err := bookUnderOp(m, st, at)
 	if err != nil {
-		// Left without an id, so the sweep's follow-up books it as it does any failed booking.
+		// Left without an id, so the sweep finds the row or books it as it does any failed booking.
 		log.Printf("move: %s: could not book the usage-limit resume again: %v", name, err)
 	} else {
-		st.ScheduleID = id
-		log.Printf("move: %s: booked the usage-limit resume again at %s (schedule=%s)", name, st.ResumeAt, id)
+		log.Printf("move: %s: booked the usage-limit resume again at %s (schedule=%s)", name, st.ResumeAt, st.ScheduleID)
 	}
 	_ = RateLimitStates.Write(name, st)
 }

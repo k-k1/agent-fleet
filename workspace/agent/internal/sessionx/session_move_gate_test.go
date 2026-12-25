@@ -480,10 +480,10 @@ func TestRateLimitTickRacingTheMoveLeavesNoBooking(t *testing.T) {
 	inPut := make(chan struct{})
 	goOn := make(chan struct{})
 	origPut := putRateLimitSchedule
-	putRateLimitSchedule = func(mm session.Meta, at time.Time) (string, error) {
+	putRateLimitSchedule = func(mm session.Meta, at time.Time, op string) (string, error) {
 		close(inPut)
 		<-goOn
-		return origPut(mm, at)
+		return origPut(mm, at, op)
 	}
 	ticked := make(chan struct{})
 	go func() {
@@ -796,10 +796,10 @@ func TestSweepWaitsForARepairAfterTheRollback(t *testing.T) {
 	}
 	inPut, goOn := make(chan struct{}), make(chan struct{})
 	origPut := putRateLimitSchedule
-	putRateLimitSchedule = func(mm session.Meta, at time.Time) (string, error) {
+	putRateLimitSchedule = func(mm session.Meta, at time.Time, op string) (string, error) {
 		close(inPut)
 		<-goOn
-		return origPut(mm, at)
+		return origPut(mm, at, op)
 	}
 	noted := make(chan struct{})
 	go func() {

@@ -31,7 +31,7 @@ func newEarlyFixture(t *testing.T) *earlyFixture {
 	setRateLimitPref(t, true)
 	f.outcome = outcomePending
 	// Distinct ids so a test can tell the moved booking from the old one.
-	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
+	putRateLimitSchedule = func(_ session.Meta, at time.Time, _ string) (string, error) {
 		f.scheduled++
 		f.scheduleAt = at
 		f.seq++
@@ -203,7 +203,7 @@ func TestRateLimitMoveWriteFailureDropsTheNewBooking(t *testing.T) {
 func TestRateLimitEarlyMoveInPlaceKeepsTheBooking(t *testing.T) {
 	f := newEarlyFixture(t)
 	f.lifted = true
-	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
+	putRateLimitSchedule = func(_ session.Meta, at time.Time, _ string) (string, error) {
 		f.scheduled++
 		f.scheduleAt = at
 		return "sch_old", nil // the CP's dedupe answered with the live row
