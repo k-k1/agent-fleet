@@ -531,16 +531,19 @@ func githubPullRequestDetail(token, key string) (*workItemDetailOut, error) {
 	// permissions. When it lacks either (or the user has no push access, which is also what a
 	// missing block looks like), one more best-effort read of the repository settles it; a
 	// failure leaves the panel without a Merge button, never without the pull request.
-	if out.State == "open" && (len(out.MergeMethods) == 0 || !out.CanMerge) {
+	// A draft ("in_progress") is read like an open one: without the merge settings the Console
+	// cannot show the button disabled with the reason.
+	unfinished := out.State == "open" || out.State == "in_progress"
+	if unfinished && (len(out.MergeMethods) == 0 || !out.CanMerge) {
 		if rb, err := githubGetJSON(token, base, key); err == nil {
 			applyGitHubRepoMerge(out, rb)
 		}
 	}
 	if strings.HasPrefix(token, "ghu_") {
 		// A GitHub App user token is chosen by its prefix, not by whether a scopes header is
-		// present or empty: it has a positive pre-check (workitems_appperm.go). Open pull
+		// present or empty: it has a positive pre-check (workitems_appperm.go). Unfinished pull
 		// requests only, so a closed one costs no extra requests.
-		out.CanMerge = out.CanMerge && out.State == "open" && githubAppUserCanMerge(token, repo)
+		out.CanMerge = out.CanMerge && unfinished && githubAppUserCanMerge(token, repo)
 	} else {
 		out.CanMerge = out.CanMerge && githubScopesCanMerge(hdr, out.private)
 	}
