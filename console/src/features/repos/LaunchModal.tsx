@@ -55,7 +55,7 @@ import { ImageLightbox } from "../viewer/ImageLightbox.tsx";
 import { useBackClose } from "../../lib/backClose.ts";
 import { repoPromptTemplates, repoSkills } from "./api.ts";
 import type { PromptTemplateGroup } from "./api.ts";
-import { api } from "../../core/api/client.ts";
+import { api, getTenant } from "../../core/api/client.ts";
 import { BranchList } from "./BranchList.tsx";
 import { SubdirPicker } from "./SubdirPicker.tsx";
 import type { Branch, ListedBranch } from "./BranchList.tsx";
@@ -1048,18 +1048,27 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // "Save to memo" (#3289): set this draft aside in the memo queue and empty the box for the
   // next task. The dialog stays open, and the outcome is said right above the box it emptied,
   // where the person is looking.
-  const [stash, setStash] = useState<"" | "busy" | "done" | "failed" | "too_large">("");
+  const [stash, setStash] = useState<"" | "busy" | "done" | "failed" | "too_large" | "moved">("");
   // While it saves, the whole form is busy (no typing, attaching, launching or closing):
   // what was saved is what gets cleared, so an edit made meanwhile would be lost with it.
   const canStash = !busy && !seedLoading && (!!prompt.trim() || images.length > 0);
   const stashDraft = async () => {
     if (!canStash) return;
+    // A switch whose storage write failed moves the API client without the screen: nothing is
+    // sent to a queue the screen does not show, and the box is left as it is. Until the store is
+    // resolved and named it holds whatever storage said at load, so it proves nothing.
+    const owner = getTenant();
+    const screen = useTenantStore.getState();
+    if (screen.resolved && screen.tenant && screen.tenant !== owner) {
+      setStash("moved");
+      return;
+    }
     setBusy(true);
     setStash("busy");
     // Every staged file, whatever the agent: the memo keeps the draft whole, and the box is
     // emptied after it (a shared draft keeps files the agent picked here cannot take).
     const files = images.flatMap((x) => (x.file ? [x.file] : []));
-    const r = await stashLaunchDraft(repo, prompt.trim(), files);
+    const r = await stashLaunchDraft(repo, prompt.trim(), files, owner);
     setBusy(false);
     if (!r.ok) {
       setStash(r.reason);
@@ -1666,9 +1675,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
               onClose={() => setTmplOpen(false)}
             />
           )}
-          {(stash === "done" || stash === "failed" || stash === "too_large") && (
+          {stash && stash !== "busy" && (
             <div className={"launch-stash-note" + (stash === "done" ? "" : " launch-stash-note--warn")} role="status">
-              {tr(stash === "done" ? "launch.stash_done" : stash === "too_large" ? "launch.stash_too_large" : "launch.stash_failed")}
+              {tr(`launch.stash_${stash}`)}
             </div>
           )}
           {seedMissing + (shared?.missing ?? 0) > 0 && (
