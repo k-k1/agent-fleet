@@ -6,7 +6,9 @@ package sessionx
 
 import (
 	"errors"
+	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -67,8 +69,13 @@ var sessionEnds = map[string]func(t *testing.T, m session.Meta){
 	},
 }
 
-func delivered(name, id string) bool {
-	return !refuseCancelledResume(name, TurnSourceSchedule, rateLimitResumePromptFor("en"), id)
+// firedBooking and firedEdit are what the CP says of a delivery: the row was the session's resume when
+// it was taken up to fire, or a schedule a person had made of it. Both carry the same id, and here the
+// same text.
+var firedBooking, firedEdit = true, false
+
+func delivered(name, id string, booking *bool) bool {
+	return !refuseScheduledResume(name, TurnSourceSchedule, rateLimitResumePromptFor("en"), id, booking)
 }
 
 // The sweep gave the booking up, the Control Plane did not answer, and a person edited the row before
@@ -100,10 +107,6 @@ func TestSessionEndLeavesAGivenUpBookingEditedSince(t *testing.T) {
 				}
 				if !slices.Equal(*asked, []string{f.m.Name + " sch_old"}) {
 					t.Errorf("the CP was asked for %v, want the one row of this session once", *asked)
-				}
-				// The person's schedule may still say the resume text, and may name this session.
-				if edited && rateLimitDeliveryRefused("sch_old") {
-					t.Error("the edited schedule's delivery is refused")
 				}
 			})
 		}
@@ -156,23 +159,112 @@ func TestArchiveLeavesARowOfAStaleEpisodeEditedSince(t *testing.T) {
 			if _, has := RateLimitStates.Read(f.m.Name); has {
 				t.Error("the episode is still there")
 			}
-			if got := delivered(f.m.Name, "sch_old"); got != tc.edited {
-				t.Errorf("a delivery of sch_old is let through: %v, want %v", got, tc.edited)
+			if !delivered(f.m.Name, "sch_old", &firedEdit) {
+				t.Error("the person's schedule is refused")
 			}
-			if delivered(f.m.Name, "sch_new9") {
-				t.Error("control: the deleted booking's delivery is let through")
+			for _, id := range []string{"sch_old", "sch_new9"} {
+				if delivered(f.m.Name, id, &firedBooking) || delivered(f.m.Name, id, nil) {
+					t.Errorf("a fire of the cancelled booking %s is let through", id)
+				}
 			}
 		})
 	}
 }
 
-// Retire does not report an edited row as a resume it cancelled, nor as one it could not end.
+// Retire does not report an edited row as a resume it cancelled, nor as one it could not end, whether
+// or not the Agent knew the booking's id.
 func TestRetireReportsAnEditedRowAsNeither(t *testing.T) {
-	f := newEarlyFixture(t)
-	editedRows(t, "sch_old")
-	cancelled, left := cancelBookedResume(f.m.Name)
-	if _, has := RateLimitStates.Read(f.m.Name); cancelled || len(left) != 0 || has || len(f.deleted) != 0 {
-		t.Errorf("cancelled %v, left %v, episode kept %v, deleted %v", cancelled, left, has, f.deleted)
+	for _, tc := range []struct {
+		name      string
+		op        bool // only the op is known, and the edit lands between the lookup and the delete
+		edited    bool
+		cancelled bool
+	}{
+		{"known id, edited", false, true, false},
+		{"known id", false, false, true},
+		{"unknown id, edited", true, true, false},
+		{"unknown id", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEarlyFixture(t)
+			if tc.op {
+				st := stateOf(t, f.m.Name)
+				st.ScheduleID, st.BookingOp = "", newBookingOp()
+				if err := RateLimitStates.Write(f.m.Name, st); err != nil {
+					t.Fatal(err)
+				}
+				lookUpLimitBooking = func(string, time.Duration) (string, error) { return "sch_old", nil }
+			}
+			var rows, deleted []string
+			if tc.edited {
+				rows = []string{"sch_old"}
+			} else {
+				deleted = []string{"sch_old"}
+			}
+			editedRows(t, rows...)
+			cancelled, left := cancelBookedResume(f.m.Name)
+			if _, has := RateLimitStates.Read(f.m.Name); cancelled != tc.cancelled || len(left) != 0 || has || !slices.Equal(f.deleted, deleted) {
+				t.Errorf("cancelled %v, left %v, episode kept %v, deleted %v", cancelled, left, has, f.deleted)
+			}
+		})
+	}
+}
+
+// A whole route switch, or one that is rolled back, whose cancellation met a row edited meanwhile. The
+// person's schedule names the session and still says the resume text: it is delivered. A fire of the
+// booking from before the edit, which was waiting on the gate, is not.
+func TestRouteSwitchTellsAnEditedScheduleFromTheBookingItWas(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		launch  []error
+		episode string
+	}{
+		{"switched", nil, ""},
+		{"rolled back", []error{errors.New("tmux: no server")}, "sch_new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSwitchEnv(t, subscriptionRoute)
+			e.launchErr = tc.launch
+			editedRows(t, "sch_old")
+			if _, err := e.run(); (err != nil) != (tc.launch != nil) {
+				t.Fatal(err)
+			}
+			retryRateLimitScheduleCleanups()
+			if st, _ := RateLimitStates.Read(e.name); st.ScheduleID != tc.episode || slices.Contains(e.events, "drop:sch_old") {
+				t.Fatalf("control: episode %+v, events %v", st, e.events)
+			}
+			if !delivered(e.name, "sch_old", &firedEdit) {
+				t.Error("the person's schedule is refused")
+			}
+			if delivered(e.name, "sch_old", &firedBooking) {
+				t.Error("the fire of the cancelled booking is let through")
+			}
+		})
+	}
+}
+
+// The person pointed the schedule at a session that runs on. The CP's answer that the row is not the
+// retired session's resume is lost by the ledger, so the cancellation is still on it as pending.
+func TestEditedScheduleIsDeliveredWhileItsOldCancellationIsPending(t *testing.T) {
+	h, other := useOriginFake(t, "edited_dst")
+	if err := recordRateLimitCancel("retired", "sch_old"); err != nil {
+		t.Fatal(err)
+	}
+	send := func(booking string) int {
+		t.Helper()
+		return postInput(t, other.Name, `{"prompt":`+strconv.Quote(rateLimitResumeBodyFor("en"))+
+			`,"source":"schedule","schedule_id":"sch_old"`+booking+`}`).Code
+	}
+	for name, booking := range map[string]string{"a booking": `,"limit_resume":true`, "a CP that does not say": ""} {
+		if code := send(booking); code != http.StatusConflict {
+			t.Errorf("%s: %d, want 409", name, code)
+		}
+	}
+	if code := send(`,"limit_resume":false`); code != http.StatusOK {
+		t.Fatalf("the person's schedule: %d, want 200", code)
+	}
+	if got := h.next(t).Prompt; got != rateLimitResumeBodyFor("en") {
+		t.Errorf("injected %q", got)
 	}
 }
 

@@ -603,10 +603,10 @@ func cancelBookedResume(name string) (cancelled bool, unended []string) {
 			_ = cancelRateLimitSchedule(name, id)
 			continue
 		}
-		finishRateLimitCancel(id)
+		end := finishRateLimitCancel(id)
 		if _, pending := pendingRateLimitCleanups()[id]; pending {
 			unended = append(unended, "usage-limit resume "+id+": the Control Plane did not confirm the cancel; it is retried")
-		} else if !leftAsEdited(id) {
+		} else if end != cancelEdited {
 			cancelled = true
 		}
 	}

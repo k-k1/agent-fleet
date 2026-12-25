@@ -542,6 +542,9 @@ func reuseSendBody(sch store.Schedule, slot time.Time) []byte {
 		// the run as not executed (#1257).
 		"schedule_id":   sch.ID,
 		"schedule_slot": slot.UTC().Format(time.RFC3339),
+		// Whether the row is a usage-limit resume as this fire read it. The Agent refuses a cancelled
+		// one, and an edit keeps both the id and maybe the text of a row a person made of it (#6993).
+		"limit_resume": schedlimit.IsBooking(sch),
 	}
 	if d := scheduleDelivery(sch); d != nil {
 		body["schedule_delivery"] = d

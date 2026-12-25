@@ -305,5 +305,7 @@ found and relies on the resend window, as it did before.
 bookings of a session that is archived, retired, moved or switched to another route. An edit keeps a row's id, so the id
 the Agent holds can name a schedule a person has made of the booking. The row goes only while it is that session's
 usage-limit resume, paused or not; any other row is kept with 409 `not_limit_resume`. The check and the delete are one
-statement, and it is a route of its own for the reason above. Against a CP from before it, the Agent sends the plain
+statement, and it is a route of its own for the reason above. A reuse fire's `/input` also carries `limit_resume`: whether
+the row was a usage-limit resume as the fire read it. The Agent refuses a late fire of a cancelled booking, and by the id
+and the text alone it could not tell one from a fire of the person's schedule. Against a CP from before it, the Agent sends the plain
 delete, as it did before.

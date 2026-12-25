@@ -134,6 +134,9 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		// executed (#1257). Read only alongside a schedule source.
 		ScheduleID   string `json:"schedule_id"`
 		ScheduleSlot string `json:"schedule_slot"`
+		// LimitResume says whether that schedule was a usage-limit resume when the scheduler took it
+		// up (refuseScheduledResume). A Control Plane that does not send it leaves it nil.
+		LimitResume *bool `json:"limit_resume"`
 		// ScheduleDelivery is the run's own targets and silent sentinel (#1560), sent only
 		// when the schedule asks for more than its report to report_to.
 		ScheduleDelivery *chatx.ScheduleDelivery `json:"schedule_delivery"`
@@ -184,7 +187,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	defer lease.Release()
 	// A usage-limit resume whose booking was cancelled (a route switch, an early move) is dead
 	// even if the scheduler fired it before the delete reached it.
-	if refuseCancelledResume(name, body.Source, body.Prompt, body.ScheduleID) {
+	if refuseScheduledResume(name, body.Source, body.Prompt, body.ScheduleID, body.LimitResume) {
 		httpx.WriteErr(w, http.StatusConflict, "rate_limit_booking_cancelled",
 			"this usage-limit resume was cancelled and is not delivered")
 		return

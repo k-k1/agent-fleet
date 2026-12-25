@@ -743,6 +743,17 @@ func recoverRouteSwitch(name string, rec routeSwitchRecord) {
 
 // --- the cancelled booking -------------------------------------------------------------------
 
+// refuseScheduledResume is refuseCancelledResume for a delivery that says whether its row was a
+// usage-limit resume when the CP took it up to fire (booking, nil from a CP that does not say). The id
+// and the text cannot tell: an edit keeps the id and may keep the text, so both a fire of the booking
+// from before the edit and one of the schedule a person made of it can arrive (#6993).
+func refuseScheduledResume(name, source, prompt, scheduleID string, booking *bool) bool {
+	if booking != nil && !*booking {
+		return false
+	}
+	return refuseCancelledResume(name, source, prompt, scheduleID)
+}
+
 // refuseCancelledResume reports that a scheduled usage-limit resume must not be delivered
 // because its booking was cancelled: the Control Plane's delete may not have reached the
 // scheduler before it fired. Two things make a booking dead: its id is recorded for cancellation,
@@ -768,7 +779,7 @@ func refuseCancelledResume(name, source, prompt, scheduleID string) bool {
 	if scheduleID == "" {
 		return false
 	}
-	if rateLimitDeliveryRefused(scheduleID) || (has && st.MovedFrom == scheduleID && !isLeftPaused(scheduleID)) {
+	if rateLimitCancelRecorded(scheduleID) || (has && st.MovedFrom == scheduleID && !isLeftPaused(scheduleID)) {
 		return true
 	}
 	if !ok || len(m.RouteSwitches) == 0 {
