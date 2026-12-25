@@ -45,6 +45,12 @@ const (
 	forgeMainTTL = time.Hour
 )
 
+// forgeRecordTTL is how long what is kept of a PR (unmergeable, statusesFirst, mergeRefs, checks)
+// outlives the last read of it as open. It is well past every gap between two reads of a PR still
+// asked about (openTTL, a rate limit's wait), so dropping never restarts unreadChecksWait under one.
+// Replaced in tests.
+var forgeRecordTTL = 6 * time.Hour
+
 // ForgeSite is a connected forge as the cache asks it. Kind is "" when nothing is connected at the
 // cache's host. Authorize puts the credential on a request to APIBase and nowhere else.
 type ForgeSite struct {
@@ -78,7 +84,7 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 		return s.Kind, nil
 	}
 	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{}, mains: map[string]mainEntry{},
-		mergeRefs: map[string]mergeRef{}, checks: map[string]checksRead{},
+		mergeRefs: map[string]mergeRef{}, checks: map[string]checksRead{}, openReadAt: map[string]time.Time{},
 		keepFront: func() bool { return c.keepFront() }}
 	c.fetch = f.fetch
 	return c
@@ -103,6 +109,26 @@ type forge struct {
 	mergeRefs map[string]mergeRef
 	// checks is what is remembered of each PR's checks, "repo#N". See checksUnread.
 	checks map[string]checksRead
+	// openReadAt is when each PR, "repo#N", was last read as open. See readOpen.
+	openReadAt map[string]time.Time
+}
+
+// readOpen notes a read of pr, "repo#N", as open and drops what is kept of the PRs that have not been
+// read so for forgeRecordTTL: closed ones, and those no session or watch asks about any more. pr is
+// stamped before the sweep, so a PR read again after a long pause keeps its own records.
+func (f *forge) readOpen(pr string, now time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.openReadAt[pr] = now
+	for id, at := range f.openReadAt {
+		if now.Sub(at) >= forgeRecordTTL {
+			delete(f.openReadAt, id)
+			delete(f.unmergeable, id)
+			delete(f.statusesFirst, id)
+			delete(f.mergeRefs, id)
+			delete(f.checks, id)
+		}
+	}
 }
 
 type mergeRef struct {
@@ -556,6 +582,7 @@ func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 	if state != "open" {
 		return pr
 	}
+	r.f.readOpen(repo+"#"+strconv.Itoa(m.IID), time.Now())
 	pr.Mergeable = gitlabMergeable(m.DetailedMergeStatus)
 	pr.Conflict = m.HasConflicts || m.DetailedMergeStatus == "conflict"
 	if pr.Conflict {
@@ -1122,6 +1149,7 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 		r.f.giteaConflict(repo, p, time.Now()) // forgets it
 		return pr
 	}
+	r.f.readOpen(repo+"#"+strconv.Itoa(p.Number), time.Now())
 	// Gitea's mergeable is false for a draft as well as for a conflict (measured on Gitea 28.4:
 	// a clean draft reads false, the same PR out of draft reads true).
 	switch {
