@@ -838,6 +838,9 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 	// meaningful mergeability), so a closed one is written the way the list would write it.
 	if !forge && (d.State == "open" || d.State == "in_progress") {
 		live.Checks, live.Mergeable = encodeWorkItemChecks(d.Checks), d.Mergeable
+		// GitHub's panel also counts held and queued workflow runs and unreported required
+		// contexts, which the list and the watch do not read (ADR 0133 rule 6.2).
+		live.PanelChecks = d.Provider == "github"
 		// What the Agent could not read is kept rather than blanked; the rest is still written.
 		live.KeepChecks, live.KeepMergeable = !d.ChecksRead, !d.MergeableRead
 	}
@@ -1179,8 +1182,9 @@ func (a workItemsAPI) deleteSession(w http.ResponseWriter, r *http.Request, _ st
 //
 // Like the list rail's GraphQL rollup, and unlike the panel, the watch does not look up queued
 // workflow runs or required contexts nobody has reported, so a line it calls passed can read higher
-// than the panel's while such a run exists (ADR 0133 rule 6.2). The rail then shows what the watch
-// bar shows.
+// than the panel's while such a run exists (ADR 0133 rule 6.2). Where a panel stored a line with
+// more entries for the same head, the store keeps that one (keepsPanelChecks); otherwise the rail
+// shows what the watch bar shows.
 func liveOfWatchRead(r watchingress.PRRead) store.WorkItemLive {
 	live := store.WorkItemLive{Title: r.Title, KeepLabels: true}
 	switch r.State {

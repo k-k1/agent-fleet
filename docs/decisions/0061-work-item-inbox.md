@@ -959,3 +959,21 @@ The panel and the lane view's To do card offer a start under the same rules as f
   repository. A merged or closed request starts at its head ref, since its branch is usually gone. A worktree named `mr-N` is never
   pre-selected: nothing records which commit it was made from. GitLab drops the head ref 14 days after the request is closed; the launch then says so.
 - **The first prompt names `glab` or `tea`.** `glab` gets `-R` with the project's URL and `tea` gets `--remote origin`, because both prefer a remote named `upstream`.
+
+## Note (2026-12-25, #6464): a shorter read of the same head does not replace the panel's CI line
+
+The owner's decision on #6464 item 1. A GitHub panel counts queued and held workflow runs and
+unreported required contexts; the list refresh and the watch source do not, and do not start to (ADR
+0133 rule 6.2 keeps its budget). Their next read worded a pull request with one green check and a
+held workflow as passed.
+
+- The panel's line is stored marked. A list refresh or a watch read that counts fewer entries for
+  the same head commit leaves it, with its own stamp. An unknown head on either side is not the same
+  head.
+- A read with more failures than the panel's line is written: they are certain whatever else was
+  not counted.
+- A merged or closed pull request keeps no line.
+- As many entries or more replace the line, and drop the mark. The panel's own next read always
+  writes.
+- Accepted cost: the row can show a wait for approval, or another state of the entries only the
+  panel saw, that is over until the panel is read again.

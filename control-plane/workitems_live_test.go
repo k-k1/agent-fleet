@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 )
 
 // liveEnv is a work item env whose stub Agent also answers /work-items/detail with detail().
@@ -102,7 +103,7 @@ func TestWorkItemDetailWritesThePullRequestRows(t *testing.T) {
 	for _, k := range []string{"q1 acme/web#7", "q2 acme/web#7"} {
 		r := got[k]
 		if r.Title != "live title" || r.Mergeable != "clean" || r.Labels != "needs-live-run" ||
-			r.Checks != `{"state":"pending","total":19,"failed":0,"pending":8}` || r.ObservedAt == "" {
+			r.Checks != `{"state":"pending","total":19,"failed":0,"pending":8,"panel":true}` || r.ObservedAt == "" {
 			t.Errorf("%s = %+v, want the live read", k, r)
 		}
 	}
@@ -211,7 +212,7 @@ func TestWorkItemDetailWritesOnlyWhatWasRead(t *testing.T) {
 	}{
 		"no CI at all":          {noChecks, "", "clean"},
 		"checks not read":       {strings.Replace(noChecks, `"checksRead":true`, `"checksRead":false`, 1), listed.Checks, "clean"},
-		"mergeability not read": {strings.NewReplacer(`"mergeableRead":true`, `"mergeableRead":false`, `"mergeable":"clean"`, `"mergeable":"unknown"`).Replace(livePRAnswer), `{"state":"pending","total":19,"failed":0,"pending":8}`, listed.Mergeable},
+		"mergeability not read": {strings.NewReplacer(`"mergeableRead":true`, `"mergeableRead":false`, `"mergeable":"clean"`, `"mergeable":"unknown"`).Replace(livePRAnswer), `{"state":"pending","total":19,"failed":0,"pending":8,"panel":true}`, listed.Mergeable},
 		"older Agent":           {strings.Replace(livePRAnswer, `,"checksRead":true,"mergeableRead":true`, ``, 1), listed.Checks, listed.Mergeable},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -331,4 +332,57 @@ func testForgeRowOfTheSamePageOnly(t *testing.T, kind, key, path string) {
 			}
 		})
 	}
+}
+
+// #6464: the list refresh and the watch do not see a workflow held for approval, so their reads of
+// the same head must not word the row as passed over what the panel stored.
+func TestWorkItemShorterReadsKeepThePanelsHeldWorkflows(t *testing.T) {
+	t.Parallel()
+	answer := strings.Replace(livePRAnswer, `"checks":{"state":"pending","total":19,"failed":0,"pending":8}`,
+		`"checks":{"state":"pending","total":2,"failed":0,"pending":1,"awaitingApproval":1}`, 1)
+	env := liveEnv(t, func() (int, string) { return http.StatusOK, answer }, nil)
+	env.addQuery(t, "q1", "PRs", "is:pr is:open", true)
+	env.seedRows(t, listedPR("q1"))
+	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	held := workItemChecksDTO{State: "pending", Total: 2, Pending: 1, AwaitingApproval: 1}
+	want := func(step string, checks workItemChecksDTO) {
+		t.Helper()
+		r := env.rows(t)["q1 acme/web#7"]
+		if got := workItemToDTO(r).Checks; got != checks {
+			t.Errorf("after %s: row checks = %+v (stored %s), want %+v", step, got, r.Checks, checks)
+		}
+	}
+	want("the panel", held)
+
+	listed := func(head string) func() string {
+		return func() string {
+			return `{"items":[{"queryId":"q1","provider":"github","kind":"pr","key":"acme/web#7","title":"listed",
+			          "state":"open","checks":{"state":"success","total":1,"failed":0,"pending":0},"mergeable":"clean","ciHead":"` + head + `"}]}`
+		}
+	}
+	env.body = listed("abc123")
+	env.api.refreshNow(context.Background(), env.res, true)
+	want("a list refresh", held)
+
+	read := watchingress.PRRead{Title: "watched", State: "open", Head: "abc123", Merge: "mergeable"}
+	read.Checks.State, read.Checks.Total = "passed", 1
+	if _, err := recordWatchPRRead(context.Background(), env.api.store, env.res.mv.MembershipID, "acme/web#7", read, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if r := env.rows(t)["q1 acme/web#7"]; r.Title != "watched" {
+		t.Fatalf("the watch read was not written: %+v", r)
+	}
+	want("a watch read", held)
+
+	open := answer
+	answer = strings.Replace(open, `"state":"open"`, `"state":"done"`, 1)
+	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	want("a panel read of the merged pull request", workItemChecksDTO{})
+	answer = open
+	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	want("the panel again", held)
+
+	env.body = listed("def456")
+	env.api.refreshNow(context.Background(), env.res, true)
+	want("a list refresh of a new head", workItemChecksDTO{State: "success", Total: 1})
 }

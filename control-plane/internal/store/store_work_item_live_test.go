@@ -852,3 +852,235 @@ func TestWorkItemForgeCarryOverIsPerPage(t *testing.T) {
 		}
 	})
 }
+
+// #6464: a panel's CI counts what the list refresh and the watch do not look up, so a later read of
+// theirs that counts less of the same head leaves it in place.
+func TestWorkItemPanelChecksOutliveAShorterRead(t *testing.T) {
+	const (
+		held    = `{"state":"pending","total":2,"failed":0,"pending":1,"awaitingApproval":1}`
+		kept    = `{"state":"pending","total":2,"failed":0,"pending":1,"awaitingApproval":1,"panel":true}`
+		redHeld = `{"state":"failure","total":3,"failed":1,"pending":1,"awaitingApproval":1}`
+		green   = `{"state":"success","total":1,"failed":0,"pending":0}`
+		green2  = `{"state":"success","total":2,"failed":0,"pending":0}`
+		red     = `{"state":"failure","total":1,"failed":1,"pending":0}`
+		hA, hB  = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+	)
+	t1, t2, t3, t4 := t0.Add(time.Minute), t0.Add(2*time.Minute), t0.Add(3*time.Minute), t0.Add(4*time.Minute)
+	refresh := func(f liveFixture, query string, at time.Time, head, checks string) {
+		w := f.row(query+at.Format("150405")+head, query, "pr", livePR, at)
+		w.Checks, w.CIHead = checks, head
+		f.replace(query, w)
+	}
+	write := func(f liveFixture, at time.Time, live WorkItemLive) {
+		f.t.Helper()
+		live.Title = "live"
+		if live.State == "" {
+			live.State = "open"
+		}
+		live.KeepMergeable = true
+		if _, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR, live, at); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	panel := func(f liveFixture, at time.Time, checks string) {
+		write(f, at, WorkItemLive{Checks: checks, Head: hA, PanelChecks: true})
+	}
+	watch := func(f liveFixture, at time.Time, head, checks string) {
+		write(f, at, WorkItemLive{Checks: checks, Head: head})
+	}
+	row := func(f liveFixture, query string) WorkItem { return f.byQuery()[query+" "+livePR] }
+	want := func(t *testing.T, f liveFixture, query, checks string) {
+		t.Helper()
+		if got := row(f, query).Checks; got != checks {
+			t.Fatalf("%s checks = %q, want %q", query, got, checks)
+		}
+	}
+	// seeded lists the pull request once and lets the panel read it at t1.
+	seeded := func(t *testing.T, fn func(t *testing.T, f liveFixture)) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q1", t0, hA, green)
+			panel(f, t1, held)
+			want(t, f, "q1", kept)
+			fn(t, f)
+		})
+	}
+
+	t.Run("a shorter refresh keeps it, with the panel's stamp, again and again", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			for _, at := range []time.Time{t2, t3} {
+				refresh(f, "q1", at, hA, green)
+				want(t, f, "q1", kept)
+				if w := row(f, "q1"); w.ChecksAt != LiveTS(t1) || w.ChecksHead != hA || w.ObservedAt != LiveTS(at) {
+					t.Fatalf("row = %+v", w)
+				}
+			}
+		})
+	})
+	t.Run("a shorter watch read keeps it", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			watch(f, t2, hA, green)
+			watch(f, t3, hA, "")
+			want(t, f, "q1", kept)
+			if w := row(f, "q1"); w.ChecksAt != LiveTS(t1) || w.ObservedAt != LiveTS(t3) {
+				t.Fatalf("row = %+v", w)
+			}
+		})
+	})
+	t.Run("a refresh that read nothing on the same head keeps it", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q1", t2, hA, "")
+			want(t, f, "q1", kept)
+		})
+	})
+	t.Run("a query listing the pull request for the first time takes it", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q2", t2, hA, green)
+			want(t, f, "q2", kept)
+		})
+	})
+	t.Run("as many entries replace it, and the list's line is not kept", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q1", t2, hA, green2)
+			want(t, f, "q1", green2)
+			refresh(f, "q1", t3, hA, green)
+			want(t, f, "q1", green)
+		})
+	})
+	t.Run("a superseded panel line left in another query is not brought back", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q2", t2, hA, green)
+			refresh(f, "q1", t3, hA, green2)
+			refresh(f, "q1", t4, hA, green)
+			want(t, f, "q1", green)
+		})
+	})
+	t.Run("a watch read over a superseded panel line is written", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q2", t2, hA, green)
+			refresh(f, "q1", t3, hA, green2)
+			watch(f, t4, hA, green)
+			want(t, f, "q1", green)
+			want(t, f, "q2", green)
+		})
+	})
+	t.Run("a new head commit drops it", func(t *testing.T) {
+		for name, read := range map[string]func(f liveFixture){
+			"refresh": func(f liveFixture) { refresh(f, "q1", t2, hB, green) },
+			"watch":   func(f liveFixture) { watch(f, t2, hB, green) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				seeded(t, func(t *testing.T, f liveFixture) {
+					read(f)
+					want(t, f, "q1", green)
+				})
+			})
+		}
+	})
+	t.Run("an unknown head drops it", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q1", t2, "", green)
+			want(t, f, "q1", green)
+		})
+	})
+	t.Run("a failure the panel did not see is written", func(t *testing.T) {
+		for name, read := range map[string]func(f liveFixture){
+			"refresh": func(f liveFixture) { refresh(f, "q1", t2, hA, red) },
+			"watch":   func(f liveFixture) { watch(f, t2, hA, red) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				seeded(t, func(t *testing.T, f liveFixture) {
+					read(f)
+					want(t, f, "q1", red)
+				})
+			})
+		}
+	})
+	t.Run("the panel's own failure outlives a shorter read", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			panel(f, t2, redHeld)
+			stored := row(f, "q1").Checks
+			for i, checks := range []string{green, red} {
+				refresh(f, "q1", t3.Add(time.Duration(i)*time.Second), hA, checks)
+				want(t, f, "q1", stored)
+			}
+		})
+	})
+	t.Run("the panel's next read replaces it with less", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			panel(f, t2, green)
+			want(t, f, "q1", `{"state":"success","total":1,"failed":0,"pending":0,"panel":true}`)
+		})
+	})
+	t.Run("a row without the head's line takes the panel's from a shorter watch read", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q2", t2, "", green) // a list read whose head could not be told
+			watch(f, t3, hA, green)
+			want(t, f, "q2", kept)
+			refresh(f, "q1", t4, hA, green)
+			want(t, f, "q1", kept)
+		})
+	})
+	t.Run("a watch read that could not refresh CI spreads nothing", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q2", t2, "", green)
+			write(f, t3, WorkItemLive{Head: hA, KeepChecks: true})
+			want(t, f, "q2", green)
+		})
+	})
+	t.Run("more failures than the panel saw are written", func(t *testing.T) {
+		const red2 = `{"state":"failure","total":2,"failed":2,"pending":0}`
+		for name, read := range map[string]func(f liveFixture){
+			"refresh": func(f liveFixture) { refresh(f, "q1", t3, hA, red2) },
+			"watch":   func(f liveFixture) { watch(f, t3, hA, red2) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				seeded(t, func(t *testing.T, f liveFixture) {
+					panel(f, t2, redHeld)
+					read(f)
+					want(t, f, "q1", red2)
+				})
+			})
+		}
+	})
+	t.Run("a watch read of an unknown head drops it", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			watch(f, t2, "", green)
+			want(t, f, "q1", green)
+		})
+	})
+	t.Run("a refresh that started before a later read leaves that read", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			later func(f liveFixture)
+			want  string
+		}{
+			"of the same head": {func(f liveFixture) { watch(f, t3, hA, red) }, red},
+			"of a new head":    {func(f liveFixture) { watch(f, t3, hB, green2) }, green2},
+			"of the panel": {func(f liveFixture) { panel(f, t3, green2) },
+				`{"state":"success","total":2,"failed":0,"pending":0,"panel":true}`},
+		} {
+			t.Run(name, func(t *testing.T) {
+				seeded(t, func(t *testing.T, f liveFixture) {
+					tc.later(f)
+					refresh(f, "q1", t2, hA, green)
+					want(t, f, "q1", tc.want)
+				})
+			})
+		}
+	})
+	t.Run("a panel read of the merged pull request clears every row", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			refresh(f, "q2", t2, "", green)
+			write(f, t3, WorkItemLive{State: "done", Head: hA})
+			want(t, f, "q1", "")
+			want(t, f, "q2", "")
+		})
+	})
+	t.Run("a merged pull request keeps no CI", func(t *testing.T) {
+		seeded(t, func(t *testing.T, f liveFixture) {
+			w := f.row("done", "q1", "pr", livePR, t2)
+			w.State, w.Checks, w.CIHead = "done", "", hA
+			f.replace("q1", w)
+			want(t, f, "q1", "")
+		})
+	})
+}
