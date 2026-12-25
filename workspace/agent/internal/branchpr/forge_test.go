@@ -1375,3 +1375,117 @@ func TestForgeGiteaStatusesLeftUnread(t *testing.T) {
 	stub.routes[page(1)] = statuses("p1", "success")
 	want("changed since", read(time.Hour), "pending", true, false, 0)
 }
+
+// Every record of a PR goes once it was last read as open forgeRecordTTL ago, on the next open read
+// of any PR; one read within it stays.
+func TestForgeReadOpenDropsOldRecords(t *testing.T) {
+	now := time.Now()
+	f := &forge{openReadAt: map[string]time.Time{}, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{},
+		mergeRefs: map[string]mergeRef{}, checks: map[string]checksRead{}}
+	for id, at := range map[string]time.Time{"old": now.Add(-forgeRecordTTL), "recent": now.Add(-forgeRecordTTL / 2)} {
+		f.openReadAt[id], f.unmergeable[id], f.statusesFirst[id] = at, unmergeableSeen{}, true
+		f.mergeRefs[id], f.checks[id] = mergeRef{}, checksRead{}
+	}
+	f.readOpen("new", now)
+	for _, c := range []struct {
+		id   string
+		kept bool
+	}{{"old", false}, {"recent", true}} {
+		_, read := f.openReadAt[c.id]
+		_, unmergeable := f.unmergeable[c.id]
+		_, statusesFirst := f.statusesFirst[c.id]
+		_, mergeRefs := f.mergeRefs[c.id]
+		_, checks := f.checks[c.id]
+		if read != c.kept || unmergeable != c.kept || statusesFirst != c.kept || mergeRefs != c.kept || checks != c.kept {
+			t.Errorf("%s: read %v unmergeable %v statusesFirst %v mergeRefs %v checks %v, want all %v",
+				c.id, read, unmergeable, statusesFirst, mergeRefs, checks, c.kept)
+		}
+	}
+}
+
+// A read of a merged or closed PR does not keep its records, so they go even while a session
+// still shows it.
+func TestForgeOnlyOpenReadsKeepRecords(t *testing.T) {
+	f := &forge{openReadAt: map[string]time.Time{}, unmergeable: map[string]unmergeableSeen{}}
+	r := &forgeRun{f: f, s: ForgeSite{Kind: "gitlab"}}
+	r.gitlabPR("grp/proj", &glMR{IID: 4, State: "merged"})
+	r.gitlabPR("grp/proj", &glMR{IID: 5, State: "closed"})
+	r.giteaPR("own/demo", &gtPull{Number: 6, State: "closed"})
+	r.gitlabPR("grp/proj", &glMR{IID: 7, State: "opened"})
+	if _, ok := f.openReadAt["grp/proj#7"]; !ok || len(f.openReadAt) != 1 {
+		t.Fatalf("stamped %v, want the open PR only", f.openReadAt)
+	}
+}
+
+// The known result of a PR's checks stands while the PR is read, however long ago its last read was,
+// and goes once other PRs are read forgeRecordTTL after it.
+func TestForgeGitLabForgetsTheChecksOfAPRNoLongerRead(t *testing.T) {
+	old := forgeRecordTTL
+	t.Cleanup(func() { forgeRecordTTL = old })
+	jobs := glBase + "/pipelines/61/jobs?per_page=100&page=1"
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/4": `{"id":904,"iid":4,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"ci_must_pass","head_pipeline":{"id":61,"status":"failed","sha":"abc1"}}`,
+		glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc2"}`,
+		jobs:                         `[{"name":"unit","status":"failed"}]`,
+	}, codes: map[string]int{}}
+	c := newForgeCache(t, "gitlab", stub)
+	read := func(n int) *PR {
+		t.Helper()
+		k := Key{Repo: "grp/sub/proj", Number: n}
+		got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+		if err != nil || got[k] == nil {
+			t.Fatalf("%d: %v %v", n, got[k], err)
+		}
+		return got[k]
+	}
+	known := func(what string, want bool) {
+		t.Helper()
+		if p := read(4); p.ChecksPending == want || (len(p.FailingChecks) == 1) != want {
+			t.Fatalf("%s: pending %v names %v, want known %v", what, p.ChecksPending, p.FailingChecks, want)
+		}
+	}
+	known("read whole", true)
+	stub.codes[jobs] = 503
+	read(5)
+	known("another PR read within the time", true)
+	forgeRecordTTL = time.Nanosecond
+	known("read again after the time", true)
+	read(5)
+	forgeRecordTTL = old
+	known("not read for the time", false)
+}
+
+// A Gitea PR's first "cannot merge" read is forgotten with its other records.
+func TestForgeGiteaForgetsTheMergeReadOfAPRNoLongerRead(t *testing.T) {
+	old := forgeRecordTTL
+	t.Cleanup(func() { forgeRecordTTL = old })
+	pull := func(n, mergeable string) string {
+		return `{"id":` + n + `,"number":` + n + `,"state":"open","mergeable":` + mergeable + `,"head":{"ref":"f","sha":"cccc"},"base":{"ref":"main","sha":"bbbb"}}`
+	}
+	stub := &forgeStub{routes: map[string]string{
+		"/sub/api/v1/repos/own/demo/pulls/4": pull("4", "false"),
+		"/sub/api/v1/repos/own/demo/pulls/5": pull("5", "true"),
+	}}
+	c := newForgeCache(t, "gitea", stub)
+	read := func(n int) *PR {
+		t.Helper()
+		k := Key{Repo: "own/demo", Number: n}
+		got, err := c.FetchSince(t.Context(), []Key{k}, time.Now())
+		if err != nil || got[k] == nil {
+			t.Fatalf("%d: %v %v", n, got[k], err)
+		}
+		return got[k]
+	}
+	read(4)
+	read(5)
+	if p := read(4); p.Mergeable != "CONFLICTING" {
+		t.Fatalf("confirmed: %q", p.Mergeable)
+	}
+	forgeRecordTTL = time.Nanosecond
+	read(5)
+	forgeRecordTTL = old
+	if p := read(4); p.Mergeable != "UNKNOWN" {
+		t.Fatalf("after the time: %q, want the first read over again", p.Mergeable)
+	}
+}

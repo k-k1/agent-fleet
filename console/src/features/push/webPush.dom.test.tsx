@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const released: unknown[] = [];
 const removed: string[] = [];
 let releaseFails = false;
+let onRemove: () => void = () => {};
 let probe: () => Promise<string | null> = () => Promise.resolve("AQAB");
 let addDevice: () => Promise<string> = () => Promise.resolve("dev1");
 let bindingNow: { endpoint: string; token: string } | null = null;
@@ -25,6 +26,7 @@ vi.mock("./pushApi.ts", () => ({
   removePushDevice: (id: string, signal?: AbortSignal) => {
     signals.push(signal);
     removed.push(id);
+    onRemove();
     return Promise.resolve();
   },
   releasePushEndpoint: (sub: unknown, signal?: AbortSignal, binding?: unknown) => {
@@ -72,6 +74,7 @@ beforeEach(async () => {
   removed.length = 0;
   unsubscribed = 0;
   releaseFails = false;
+  onRemove = () => {};
   probe = () => Promise.resolve("AQAB");
   addDevice = () => Promise.resolve("dev1");
   current = sub;
@@ -454,6 +457,16 @@ describe("web push device lifecycle", () => {
     expect(await deviceIdFor(s)).toBe("dev1");
   });
 
+  it("disable keeps an entry another tab wrote meanwhile, also one whose token was dropped", async () => {
+    const written = JSON.stringify({ endpoint: "", token: "", v: "x" });
+    localStorage.setItem("af-push-release-token", "before");
+    localStorage.setItem("af-push-sub-id", "dev1");
+    onRemove = () => localStorage.setItem("af-push-release-token", written);
+    await disablePush();
+    expect(removed).toEqual(["dev1"]);
+    expect(localStorage.getItem("af-push-release-token")).toBe(written);
+    expect(localStorage.getItem("af-push-sub-id")).toBe("dev1");
+  });
   it("releases a cancelled registration with the binding of its own attempt, not the stored one", async () => {
     addBinding = { endpoint: "https://push.example/x", token: "mine" };
     let answer!: (id: string) => void;
