@@ -25,8 +25,46 @@
 #   deploy/compose/backup.sh --no-stop       # snapshot without stopping (caller quiesced)
 #   KEEP=7 deploy/compose/backup.sh          # generations to retain (default 7, 0=unlimited)
 set -euo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Compose names a project after the directory it runs in, so through a link to this one
+# (ec2-single's `current`) the path used now can name a second project beside the running stack,
+# and a `stop` there leaves the real Control Plane writing.
+LINK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
+# The cp containers compose lists here, stopped ones too, without `compose run` one-offs.
+service_cp() {
+  local ids id oneoff
+  ids="$(docker compose ps -a -q cp)" || return 1
+  for id in $ids; do
+    oneoff="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.oneoff" }}' "$id")" || return 1
+    [ "$oneoff" = True ] || echo "$id"
+  done
+}
+# The stack runs under the physical directory's name, or under the link's when it was started
+# through the link: ask compose under both and work where the cp container is. A run that did
+# not come through a link asks nothing. Returns 1 when it cannot be told, 2 when each name has
+# its own cp, running or not.
+follow_stack() {
+  local here link name
+  [ "$LINK_DIR" != "$HERE" ] || return 0
+  # A stopped cp under one name still says a stack of its own is there.
+  link="$(cd "$LINK_DIR" && service_cp)" || return 1
+  # Failing under the directory's name alone is believed only when the link has the stack.
+  here="$(service_cp)" || { [ -n "$link" ] || return 1; here=""; }
+  if [ -n "$here" ] && [ -n "$link" ] && [ "$here" != "$link" ]; then
+    echo "ERROR: $HERE and $LINK_DIR each have a Control Plane container (two Compose projects). Remove the one you do not use (docker compose -p <name> down), then run this again" >&2
+    return 2
+  fi
+  # The link's side also when both answer with one container: the project name is set then, and
+  # only relative compose paths differ, which the link resolves as it always did.
+  if [ -n "$link" ]; then cd "$LINK_DIR" || return 1; here="$link"; fi
+  if [ -n "$here" ]; then
+    # Pinned, so that compose files recorded through the link cannot rename the project.
+    name="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "${here%%$'\n'*}")" || return 1
+    [ -z "$name" ] || export COMPOSE_PROJECT_NAME="$name"
+  fi
+  [ "$PWD" = "$LINK_DIR" ] || echo "==> compose runs in $PWD: run 'docker compose' there too, not through $LINK_DIR"
+}
 
 NO_STOP=0
 [ "${1:-}" = "--no-stop" ] && NO_STOP=1
@@ -107,6 +145,7 @@ start_stack() {
 START_FAILED=0
 
 if [ "$NO_STOP" = 0 ]; then
+  follow_stack || { echo "ERROR: cannot tell which Compose project runs this stack; no archive written (use --no-stop if already quiesced)" >&2; exit 1; }
   pick_services || { echo "ERROR: cannot determine the compose services; refusing to archive a live database (use --no-stop if already quiesced)" >&2; exit 1; }
   echo "==> quiescing ${STOP_SVCS[*]} (workspaces stay up)"
   trap 'start_stack || true' EXIT   # always restart, even when the stop only half worked

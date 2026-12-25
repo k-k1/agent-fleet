@@ -29,7 +29,7 @@ Workspace SSH を使うと、メンバーは Control Plane 経由の HTTPS で�
 |---|---|
 | ECS | `30-ingress` スタックを `Ssh=on` でデプロイします（[Workspace SSH を有効にする](../aws-ecs/options.ja.md#workspace-ssh-を有効にする)）。公開 URL は常に `https` です。 |
 | Docker Compose | `.env` の `AF_SSH=1` のコメントを外し、`docker compose up -d` で Control Plane を再作成します。公開 URL は `https` のアドレスである必要があるため、Control Plane は TLS プロキシの背後に置きます。 |
-| AWS EC2 single | インスタンス上の `.env`（`/srv/agent-fleet/current/.env`）に、Docker Compose と同様に `AF_SSH=1` を設定します。テンプレートには、このためのパラメーターがありません。公開 URL は `https://<Fqdn>` です。 |
+| AWS EC2 single | インスタンス上の `.env`（`/srv/agent-fleet/current/.env`）に、Docker Compose と同様に `AF_SSH=1` を設定します。テンプレートには、このためのパラメーターがありません。Control Plane の再作成は、リンク経由ではなく `cd -P /srv/agent-fleet/current` で移動してから実行します。公開 URL は `https://<Fqdn>` です。 |
 | Kubernetes | オーバーレイの `cp.env` の `AF_SSH=1` のコメントを外し、`kubectl apply -k <オーバーレイ>` でオーバーレイをもう一度適用し、ロールアウトの完了を待ちます（再起動だけでは、古い `cp.env` のままです）。 |
 | ネイティブパッケージ | `af` ランチャーの環境に `AF_SSH=1` をエクスポートします。公開 URL（`PUBLIC_BASE_URL`）は `https` のアドレスでなければならないため、Control Plane を TLS プロキシの内側に置きます。デフォルトの localhost のアドレスでは SSH は提供されません。 |
 

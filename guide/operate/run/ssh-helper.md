@@ -99,7 +99,7 @@ Where to set them depends on the deployment. Both are empty unless you set them,
 |---|---|
 | ECS | The `SshHelperMin` and `SshHelperLatest` parameters of the `30-ingress` stack ([Turn on Workspace SSH](../aws-ecs/options.md#turn-on-workspace-ssh)). Empty adds nothing to the task. |
 | Docker Compose | Remove the comment from `AF_SSH_HELPER_MIN` or `AF_SSH_HELPER_LATEST` in `.env` and give it a value, then recreate the Control Plane with `docker compose up -d`. |
-| AWS EC2 single | Add them to the `.env` on the instance (`/srv/agent-fleet/current/.env`) as for Docker Compose; the template has no parameter for them. |
+| AWS EC2 single | Add them to the `.env` on the instance (`/srv/agent-fleet/current/.env`) as for Docker Compose; the template has no parameter for them. Recreate the Control Plane after `cd -P /srv/agent-fleet/current`, not through the link. |
 | Kubernetes | Remove the comment from the line in the overlay's `cp.env` and give it a value, then apply the overlay again with `kubectl apply -k <overlay>` and wait for the Control Plane's rollout to finish. A rollout restart alone is not enough: the overlay generates the ConfigMap with a name that depends on its content, so only a new apply points the Deployment at the changed `cp.env`. |
 | Native package | Export them in the environment of the `af` launcher; it passes them to the Control Plane when they are set. |
 

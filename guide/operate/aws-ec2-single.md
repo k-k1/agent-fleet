@@ -64,6 +64,8 @@ User data creates and starts `agent-fleet-boot.service`. The service formats a b
 
 The Compose directory is `/srv/agent-fleet/agent-fleet-<version>`, linked as `/srv/agent-fleet/current`. `DATA_DIR` is `/srv/agent-fleet/data`. Read the service log with `sudo journalctl -u agent-fleet-boot`. Docker requires the data volume to be mounted before it starts.
 
+`current` is a link. Before you run `docker compose` on the instance, change to the directory it points at with `cd -P /srv/agent-fleet/current`. Compose names the project after the directory, so through the link `docker compose` can address a second project, `current`: it does not see the running Control Plane, and `docker compose up -d` there tries to create a second set of containers beside it. `backup.sh`, `restore.sh` and `update.sh` handle the link themselves; copies from a release without that fix need the same `cd -P`. If a `current` project is already running beside the real one, remove it with `docker compose -p current down`.
+
 The service runs on every boot. If a package download or SSM read fails, reboot or rerun the installer to retry. The service starts the deployment on the volume using the Compose files used to start the Control Plane. Set `COMPOSE_FILE` in `.env` to persist a custom overlay.
 
 ### Name conflicts and stack policy

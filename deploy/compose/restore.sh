@@ -23,8 +23,45 @@
 #   deploy/compose/restore.sh <archive>   # refuses if DATA_DIR is non-empty
 #                                         # (--force overwrites)
 set -euo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Compose names a project after the directory it runs in, so through a link to this one
+# (ec2-single's `current`) the path used now can name a second project beside the running stack.
+LINK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
+# The cp containers compose lists here, stopped ones too, without `compose run` one-offs.
+service_cp() {
+  local ids id oneoff
+  ids="$(docker compose ps -a -q cp)" || return 1
+  for id in $ids; do
+    oneoff="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.oneoff" }}' "$id")" || return 1
+    [ "$oneoff" = True ] || echo "$id"
+  done
+}
+# The stack runs under the physical directory's name, or under the link's when it was started
+# through the link: ask compose under both and work where the cp container is. A run that did
+# not come through a link asks nothing. Returns 1 when it cannot be told, 2 when each name has
+# its own cp, running or not.
+follow_stack() {
+  local here link name
+  [ "$LINK_DIR" != "$HERE" ] || return 0
+  # A stopped cp under one name still says a stack of its own is there.
+  link="$(cd "$LINK_DIR" && service_cp)" || return 1
+  # Failing under the directory's name alone is believed only when the link has the stack.
+  here="$(service_cp)" || { [ -n "$link" ] || return 1; here=""; }
+  if [ -n "$here" ] && [ -n "$link" ] && [ "$here" != "$link" ]; then
+    echo "ERROR: $HERE and $LINK_DIR each have a Control Plane container (two Compose projects). Remove the one you do not use (docker compose -p <name> down), then run this again" >&2
+    return 2
+  fi
+  # The link's side also when both answer with one container: the project name is set then, and
+  # only relative compose paths differ, which the link resolves as it always did.
+  if [ -n "$link" ]; then cd "$LINK_DIR" || return 1; here="$link"; fi
+  if [ -n "$here" ]; then
+    # Pinned, so that compose files recorded through the link cannot rename the project.
+    name="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "${here%%$'\n'*}")" || return 1
+    [ -z "$name" ] || export COMPOSE_PROJECT_NAME="$name"
+  fi
+  [ "$PWD" = "$LINK_DIR" ] || echo "==> compose runs in $PWD: run 'docker compose' there too, not through $LINK_DIR"
+}
 
 ARCHIVE="${1:?usage: restore.sh <archive.tar.gz> [--force]}"
 FORCE=0
@@ -83,8 +120,24 @@ if [ -e "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ] && [ "$FORCE"
   exit 1
 fi
 
-# Stop the CP for consistency if it is running (no-op on a clean host).
-docker compose stop cp caddy >/dev/null 2>&1 || true
+# Stop the CP for consistency if it is running (no-op on a clean host). Compose that cannot say
+# which project that is does not stop a restore into an empty DATA_DIR (a clean host), only one
+# over existing data.
+FOLLOW_RC=0; follow_stack || FOLLOW_RC=$?
+[ "$FOLLOW_RC" != 2 ] || exit 1
+if [ "$FOLLOW_RC" != 0 ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+  echo "ERROR: cannot tell which Compose project runs this stack; nothing restored over $DATA_DIR" >&2
+  exit 1
+fi
+# Naming a service the compose file no longer has (caddy) fails the whole stop: then cp alone.
+docker compose stop cp caddy >/dev/null 2>&1 || docker compose stop cp >/dev/null 2>&1 || true
+# A stop that did not take would let the running CP write into the restored data.
+if LIVE="$(docker compose ps --status running --status restarting --services cp 2>/dev/null)"; then
+  [ "$LIVE" != cp ] || { echo "ERROR: cp is still running after stop; nothing restored" >&2; exit 1; }
+elif [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+  echo "ERROR: cannot confirm that cp is stopped (is Docker running?); nothing restored over $DATA_DIR" >&2
+  exit 1
+fi
 
 echo "==> restoring $ARCHIVE -> $DATA_DIR"
 mkdir -p "$(dirname "$DATA_DIR")"
