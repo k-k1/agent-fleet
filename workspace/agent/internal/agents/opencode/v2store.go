@@ -300,7 +300,12 @@ func storeRows(tx *sql.Tx, ses string) (msgs []v2Msg, skipped bool, err error) {
 		var msg v2Msg
 		if json.Unmarshal([]byte(data), &msg) != nil {
 			skipped = true // not a reason to show nothing, but a reason not to account the rest
-			continue
+			if typ != "idle" {
+				continue
+			}
+			// The row's type alone says an execution ended; without it the conversation reads as
+			// unfinished and every later row is held back (markStoreRunning).
+			msg = v2Msg{}
 		}
 		msg.ID, msg.Type = id, typ
 		if typ == "assistant" {

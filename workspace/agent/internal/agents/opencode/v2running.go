@@ -7,7 +7,7 @@ package opencode
 // returned, and the usage ledger records it, and the answer of the caller waiting on it, as they
 // stand, never to fold them again. So a store read marks a conversation running when it is
 // unfinished and the process that could be writing it was already running then. A row held back
-// by the mark is recorded once that process is gone, or by the settle.
+// by the mark is recorded once the execution ends or that process is gone, or by the settle.
 
 import (
 	"os"
@@ -20,8 +20,8 @@ import (
 )
 
 // markStoreRunning sets Running on a store reading's subagents that may still be writing, and on
-// the conversation itself while its own step may be: v2TurnsBound then marks its answer, which a
-// caller waiting on a subagent has not finished.
+// the conversation itself while its own execution may be: v2TurnsBound then marks its answer,
+// which a caller of a subagent can still be adding steps to.
 //
 // The stamp has to follow: turnsFor keeps the turns of an unchanged stamp, and a process that
 // exits changes the answer without changing a row.
@@ -50,7 +50,7 @@ func markStoreRunning(c *v2Conv, m session.Meta) {
 		}
 	}
 	// Only a subagent's turn can sort after the conversation's own answer, as for a daemon read.
-	c.Running = len(c.Kids) > 0 && writing(c.Msgs) && live(c.Msgs)
+	c.Running = len(c.Kids) > 0 && live(c.Msgs)
 	if (len(marked) > 0 || c.Running) && c.stamp != 0 {
 		c.stamp = stampOf(c.stamp, c.Running, marked)
 	}

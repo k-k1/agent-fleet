@@ -766,7 +766,9 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	// shows now and never record the steps it adds. The daemon has to list the conversation as
 	// running too: a step the daemon lost mid-way never completes, and would hold every later row
 	// back for good.
-	if p := lastMainTurn(out); c.Running && p >= 0 && p < len(out)-1 && out[p].Role == "assistant" && writing(c.Msgs) {
+	// A store reading holds it for the whole execution, between two steps too: the next step joins
+	// this same turn, and no later pass would add it to a row already folded.
+	if p := lastMainTurn(out); c.Running && p >= 0 && p < len(out)-1 && out[p].Role == "assistant" && (c.T.offline || writing(c.Msgs)) {
 		out[p].Open = true
 	}
 	return out

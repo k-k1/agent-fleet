@@ -66,8 +66,9 @@ func opencodeStore(t *testing.T) *sql.DB {
 }
 
 func TestFoldStoreReadWaitsForARunningSubagent(t *testing.T) {
-	// The messages are made after this process, which stands in for their writer, started.
-	now := time.Now().UnixMilli()
+	// The messages are dated after this process, which stands in for their writer, started. The
+	// margin keeps a start time worked out late on a loaded host from passing them.
+	now := time.Now().Add(time.Minute).UnixMilli()
 	user := func(at int64, text string) string {
 		return fmt.Sprintf(`{"time":{"created":%d},"text":%q}`, now+at, text)
 	}
@@ -130,6 +131,41 @@ func TestFoldStoreReadWaitsForARunningSubagent(t *testing.T) {
 				{"ses_kid", "msg_k3", "idle", idle(11)},
 			},
 			recorded: 11, total: 31,
+		},
+		{
+			// The subagent has ended and the caller's next step is not there yet: it will join
+			// the same turn, whose output is the newest step's.
+			name: "between two steps of the caller",
+			during: []row{
+				{"ses_1", "msg_1", "user", user(0, "go")},
+				{"ses_1", "msg_2", "assistant", done(1, 11, spawn)},
+				{"ses_kid", "msg_k1", "user", user(2, "child task")},
+				{"ses_kid", "msg_k2", "assistant", done(3, 7, text)},
+				{"ses_kid", "msg_k3", "idle", idle(5)},
+			},
+			after: []row{
+				{"ses_1", "msg_3", "assistant", done(6, 13, text)},
+				{"ses_1", "msg_4", "idle", idle(8)},
+				{"ses_1", "msg_5", "user", user(9, "next")},
+			},
+			recorded: 0, total: 20,
+		},
+		{
+			// The type column still says the subagent ended.
+			name: "an end that cannot be decoded",
+			during: []row{
+				{"ses_1", "msg_1", "user", user(0, "go")},
+				{"ses_1", "msg_2", "assistant", done(1, 11, spawn)},
+				{"ses_1", "msg_3", "idle", idle(2)},
+				{"ses_kid", "msg_k1", "user", user(3, "child task")},
+				{"ses_kid", "msg_k2", "assistant", done(4, 7, text)},
+				{"ses_kid", "msg_k3", "idle", "{broken"},
+				{"ses_1", "msg_4", "user", user(6, "meanwhile")},
+				{"ses_1", "msg_5", "assistant", done(7, 13, text)},
+				{"ses_1", "msg_6", "idle", idle(9)},
+				{"ses_1", "msg_7", "user", user(10, "next")},
+			},
+			recorded: 31, total: 31,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
