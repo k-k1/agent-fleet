@@ -98,6 +98,7 @@ case "$1 $2" in
       *Config.Env*) printf '%b' "${STUB_CP_ENV:-WS_DATA=/srv/agent-fleet/data\\nCP_ADDR=x\\n}" ;;
       *config_files*) [ -z "${STUB_LABEL_FAIL:-}" ] || exit 1; echo "${STUB_CONFIG_FILES:-}" ;;
       *project*) case "$4" in cid-*) echo "${4#cid-}" ;; *) echo afproj ;; esac ;;
+      *oneoff*) echo False ;;
     esac ;;
   "ps -q") [ -z "${STUB_PS_FAIL:-}" ] || exit 1
            # a proxy is only found through BOTH label filters, and only in the CP's project
@@ -735,5 +736,7 @@ link_run dep current
 refused_link "a running and a stopped stack"
 STUB_QUERY_FAILS=current link_run "" dep
 refused_link "a failing query"
+STUB_QUERY_FAILS=current link_run dep ""
+refused_link "a failing query through the link, the directory's cp running"
 
 echo "OK"

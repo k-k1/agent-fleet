@@ -31,6 +31,15 @@ set -euo pipefail
 LINK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
+# The cp containers compose lists here, stopped ones too, without `compose run` one-offs.
+service_cp() {
+  local ids id oneoff
+  ids="$(docker compose ps -a -q cp)" || return 1
+  for id in $ids; do
+    oneoff="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.oneoff" }}' "$id")" || return 1
+    [ "$oneoff" = True ] || echo "$id"
+  done
+}
 # The stack runs under the physical directory's name, or under the link's when it was started
 # through the link: ask compose under both and work where the cp container is. A run that did
 # not come through a link asks nothing. Returns 1 when it cannot be told, 2 when each name has
@@ -38,10 +47,10 @@ cd "$HERE"
 follow_stack() {
   local here link name
   [ "$LINK_DIR" != "$HERE" ] || return 0
-  # -a: a stopped cp under one name still says a stack of its own is there.
-  link="$(cd "$LINK_DIR" && docker compose ps -a -q cp)" || return 1
+  # A stopped cp under one name still says a stack of its own is there.
+  link="$(cd "$LINK_DIR" && service_cp)" || return 1
   # Failing under the directory's name alone is believed only when the link has the stack.
-  here="$(docker compose ps -a -q cp)" || { [ -n "$link" ] || return 1; here=""; }
+  here="$(service_cp)" || { [ -n "$link" ] || return 1; here=""; }
   if [ -n "$here" ] && [ -n "$link" ] && [ "$here" != "$link" ]; then
     echo "ERROR: $HERE and $LINK_DIR each have a Control Plane container (two Compose projects). Remove the one you do not use (docker compose -p <name> down), then run this again" >&2
     return 2

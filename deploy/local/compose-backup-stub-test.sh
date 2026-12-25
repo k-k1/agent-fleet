@@ -22,7 +22,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # STUB_STOP_RESTARTING=1 (stop exits 0 and cp is waiting on its restart policy), STUB_PS_FAILS=1,
 # STUB_START_FAILS=1. A project is named as compose does it, COMPOSE_PROJECT_NAME or else $PWD, so a
 # symlinked directory is another project (#7029): STUB_RUNNING / STUB_STOPPED list the projects
-# whose cp `ps -q` / `ps -a -q` find, STUB_QUERY_FAILS the projects for which those two fail.
+# whose cp `ps -q` / `ps -a -q` find, STUB_QUERY_FAILS the projects for which those two fail,
+# STUB_ONEOFF those where `ps -a -q` also lists an exited `compose run` one-off.
 # The state file lists "<service> <running|restarting>" lines. Like real
 # compose, naming an undefined service fails the whole call. The profile wildcard lists
 # all defined services even when their profiles are disabled.
@@ -30,7 +31,10 @@ mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_DOCKER_LOG"   # every call, before any validation
-if [ "$1" = inspect ]; then echo "${4#cid-}"; exit 0; fi
+if [ "$1" = inspect ]; then
+  case "$3" in *oneoff*) case "$4" in one-*) echo True ;; *) echo False ;; esac ;; *) echo "${4#*-}" ;; esac
+  exit 0
+fi
 [ "$1" = compose ] || { echo "UNKNOWN: $*" >> "$STUB_LOG"; exit 99; }
 shift
 project="${COMPOSE_PROJECT_NAME:-${PWD##*/}}"; echo "$project $*" >> "$STUB_DOCKER_LOG.project"
@@ -39,6 +43,7 @@ case "$*" in
   "ps -q cp"|"ps -a -q cp")
     case " ${STUB_QUERY_FAILS:-} " in *" $project "*) exit 1 ;; esac
     have="${STUB_RUNNING:-}"; [ "$2" != -a ] || have="$have ${STUB_STOPPED:-}"
+    if [ "$2" = -a ]; then case " ${STUB_ONEOFF:-} " in *" $project "*) echo "one-$project" ;; esac; fi
     case " $have " in *" $project "*) echo "cid-$project" ;; esac
     exit 0 ;;
 esac
@@ -376,6 +381,15 @@ STUB_QUERY_FAILS="$DIRP" link_run herefails current "" backup.sh
 stopped_in 10e current
 STUB_QUERY_FAILS=current link_run linkfails "" "$DIRP" backup.sh
 refused 10e2
+STUB_QUERY_FAILS=current link_run linkfailsrunning "$DIRP" "" backup.sh
+refused 10e2b
+# A `compose run` one-off is not a second stack, and does not stand for one.
+STUB_ONEOFF="$DIRP" link_run oneoffthere current "" backup.sh
+stopped_in 10e5 current
+STUB_ONEOFF=current link_run oneoffonly "$DIRP" "" backup.sh
+stopped_in 10e6 "$DIRP"
+STUB_ONEOFF="$DIRP" link_run oneoffbeside "$DIRP" "" backup.sh
+stopped_in 10e7 "$DIRP"
 STUB_QUERY_FAILS="$DIRP" link_run herefailsnone "" "" backup.sh
 refused 10e3
 STUB_QUERY_FAILS="$DIRP current" link_run allfail "$DIRP" "" backup.sh
@@ -404,6 +418,9 @@ STUB_STOP_FAILS=1 restore_run linkrestorestopfails "$DIRP" ""
 not_extracted 10g4
 STUB_QUERY_FAILS="$DIRP current" restore_run linkrestorenoanswer "$DIRP" ""
 not_extracted 10g5
+STUB_QUERY_FAILS=current restore_run linkrestorelinkfails "$DIRP" ""
+not_extracted 10g6
+! grep -q ' stop ' "$C/docker.log.project" || fail "10g6: a service was stopped"
 
 # 10h. into an empty DATA_DIR (a clean host) compose need not answer.
 C="$WORK/cleanhost"; mkdir -p "$C/agent-fleet-1" "$C/data"; ln -sfn agent-fleet-1 "$C/current"
