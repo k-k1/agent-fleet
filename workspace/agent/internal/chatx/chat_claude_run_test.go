@@ -22,8 +22,8 @@ import (
 //
 // The removals repeat until the file is gone. They are external commands, children of this shell,
 // and a stop that holds the run ends its children on sight, so one that is caught leaves the lock
-// in place and the run held to the cap. The real claude removes the lock in its own process and
-// never meets that.
+// in place and the run held to the cap. The last sleep is one too, and ended it sends the fake
+// straight on to the model, so it ignores TERM. The real claude does both in its own process.
 const refreshingClaude = `#!/bin/sh
 cd "$CLAUDE_CONFIG_DIR"
 if [ -e probe ]; then cat probe; rm probe; exit 0; fi
@@ -43,6 +43,7 @@ while [ ! -e answered ]; do sleep 0.02; done
 echo rotated > saved
 while [ -e .oauth_refresh.lock.owner ]; do rm -f .oauth_refresh.lock.owner; done
 while [ -e .oauth_refresh.lock ]; do rmdir .oauth_refresh.lock; done
+trap '' TERM
 sleep 5
 touch called
 exec sleep 60
