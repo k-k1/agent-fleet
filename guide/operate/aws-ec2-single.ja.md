@@ -64,7 +64,7 @@ IdP クライアントシークレットを差し替える場合は、スタッ�
 
 Compose ディレクトリは `/srv/agent-fleet/agent-fleet-<version>` で、`/srv/agent-fleet/current` がそこを指します。`DATA_DIR` は `/srv/agent-fleet/data` です。ログは `sudo journalctl -u agent-fleet-boot` で確認できます。Docker はデータボリュームがマウントされている場合のみ起動します。
 
-`current` はリンクです。インスタンス上で `docker compose` を実行する前に、`cd -P /srv/agent-fleet/current` でリンク先のディレクトリに移動してください。Compose はプロジェクト名をディレクトリ名から決めるため、リンク経由の `docker compose` は `current` という別のプロジェクトを指すことがあります。このプロジェクトからは稼働中の Control Plane が見えず、そこで `docker compose up -d` を実行すると、2 組目のコンテナを作ろうとします。`backup.sh`・`restore.sh`・`update.sh` は稼働中のプロジェクトを自分で見つけます。この修正を含まないリリースのスクリプトでは、同じように `cd -P` が必要です。
+`current` はリンクです。インスタンス上で `docker compose` を実行する前に、`cd -P /srv/agent-fleet/current` でリンク先のディレクトリに移動してください。Compose はプロジェクト名をディレクトリ名から決めるため、リンク経由の `docker compose` は `current` という別のプロジェクトを指すことがあります。このプロジェクトからは稼働中の Control Plane が見えず、そこで `docker compose up -d` を実行すると、2 組目のコンテナを作ろうとします。`backup.sh`・`restore.sh`・`update.sh` はリンクを自分で処理します。この修正を含まないリリースのスクリプトでは、同じように `cd -P` が必要です。`current` プロジェクトがすでに本来のプロジェクトと並んで稼働している場合は、`docker compose -p current down` で削除してください。
 
 サービスは起動のたびに実行されます。パッケージ取得や SSM の読み取りに失敗した場合は、再起動またはインストーラーの再実行で再試行できます。Control Plane を起動した Compose ファイルで再起動します。独自のオーバーレイを保持するには、`.env` に `COMPOSE_FILE` を設定します。
 

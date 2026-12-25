@@ -63,11 +63,18 @@ if [ "$1" = compose ]; then
   dir="$PWD"; if [ -n "${COMPOSE_FILE:-}" ]; then f="${COMPOSE_FILE%%:*}"; case "$f" in /*) dir="${f%/*}" ;; esac; fi
   echo "${COMPOSE_PROJECT_NAME:-${dir##*/}} $2" >> "$STUB_LOG.project"
 fi
-if [ "$1 $2 $3 $4" = "ps -a --filter label=com.docker.compose.service=cp" ]; then
-  [ -z "${STUB_LIST_FAIL:-}" ] || exit 1
-  [ -z "${STUB_CP_LIST:-}" ] || printf '%s\n' "$STUB_CP_LIST"
-  exit 0
-fi
+# STUB_RUNNING / STUB_STOPPED list the projects whose cp `ps -q` / `ps -a -q` find, STUB_QUERY_FAILS
+# those for which the two fail. Unset, the cases below answer for one project.
+case "$*" in
+  "compose ps -q cp"|"compose ps -a -q cp")
+    if [ -n "${STUB_RUNNING+x}" ]; then
+      project="${COMPOSE_PROJECT_NAME:-${dir##*/}}"
+      case " ${STUB_QUERY_FAILS:-} " in *" $project "*) exit 1 ;; esac
+      have="${STUB_RUNNING:-}"; [ "$3" != -a ] || have="$have ${STUB_STOPPED:-}"
+      case " $have " in *" $project "*) echo "cid-$project" ;; esac
+      exit 0
+    fi ;;
+esac
 case "$1 $2" in "compose ps"|"compose up") echo "envcf $1 $2 ${ENV_CF:-}" >> "$STUB_LOG.envcf" ;; esac
 case "$1 $2" in
   "compose version") echo "Docker Compose version v2.0.0" ;;
@@ -90,7 +97,7 @@ case "$1 $2" in
       *Mounts*) [ -z "${STUB_MOUNTS_FAIL:-}" ] || exit 1; printf '%b' "${STUB_MOUNTS:-/srv/agent-fleet/data\\n/var/run/docker.sock\\n}" ;;
       *Config.Env*) printf '%b' "${STUB_CP_ENV:-WS_DATA=/srv/agent-fleet/data\\nCP_ADDR=x\\n}" ;;
       *config_files*) [ -z "${STUB_LABEL_FAIL:-}" ] || exit 1; echo "${STUB_CONFIG_FILES:-}" ;;
-      *project*) echo afproj ;;
+      *project*) case "$4" in cid-*) echo "${4#cid-}" ;; *) echo afproj ;; esac ;;
     esac ;;
   "ps -q") [ -z "${STUB_PS_FAIL:-}" ] || exit 1
            # a proxy is only found through BOTH label filters, and only in the CP's project
@@ -695,11 +702,11 @@ unset RUN_PATH
 called '^wget latest$' || fail "wget latest tag: the latest-release lookup never ran (AF_VERSION set?)"
 [ "$RC" = 0 ] && grep -q "already on 0.54.0" "$WORK/out.txt" || fail "wget latest tag: rc=$RC"
 
-echo "== case link: the project is the one the stack runs under, not the path's (#7029) =="
-link_run() { # link_run <cp list, @ = $WORK>: an upgrade run as `cd current && ./update.sh`
+echo "== case link: through a \`current\` link, update.sh works where the stack runs (#7029) =="
+link_run() { # link_run <running> <stopped>: an upgrade run as `cd current && ./update.sh`
   new_deploy 0.53.0; make_release 0.54.0 >/dev/null
   rm -rf "$WORK/current"; ln -s dep "$WORK/current"; : > "$LOG"; : > "$LOG.project"; RC=0
-  ( cd "$WORK/current" && PATH="$STUB:$PATH" STUB_LOG="$LOG" STUB_STATE="$STATE" STUB_CP_LIST="${1//@/$WORK}" \
+  ( cd "$WORK/current" && PATH="$STUB:$PATH" STUB_LOG="$LOG" STUB_STATE="$STATE" STUB_RUNNING="$1" STUB_STOPPED="$2" \
       AF_DIST_URL_BASE="file://$LAYOUT" AF_UPDATE_HEALTH_TIMEOUT=3 AF_VERSION=0.54.0 bash ./update.sh ) > "$WORK/out.txt" 2>&1 || RC=$?
 }
 only_in() { # only_in <case> <project>: the stack was brought up, and every up/stop/pull ran there
@@ -712,18 +719,17 @@ refused_link() { # refused_link <case>: nothing pulled, stopped or rewritten
   ! called 'backup.sh|compose (pull|stop|up)' || fail "$1: went on"
   unchanged_env 0.53.0
 }
-link_run 'running|afdep|@/dep'
-only_in link afdep
-link_run 'running|current|@/current'
+link_run dep current
+only_in link dep
+link_run current dep
 only_in link-started current
 # The compose files recorded through the link must not rename the project of a physical stack.
-STUB_CONFIG_FILES="$WORK/current/docker-compose.yml,$WORK/current/docker-compose.macos.yml" link_run 'running|afdep|@/dep'
-only_in "link, label paths" afdep
-link_run 'running|afdep|@/dep
-restarting|current|@/current'
+STUB_CONFIG_FILES="$WORK/current/docker-compose.yml,$WORK/current/docker-compose.macos.yml" link_run dep ""
+only_in "link, label paths" dep
+link_run "dep current" ""
 refused_link "two running stacks"
 grep -q "two Compose projects" "$WORK/out.txt" || fail "two running stacks: no reason"
-STUB_LIST_FAIL=1 link_run 'running|afdep|@/dep'
-refused_link "docker ps fails"
+STUB_QUERY_FAILS=current link_run "" dep
+refused_link "a failing query"
 
 echo "OK"

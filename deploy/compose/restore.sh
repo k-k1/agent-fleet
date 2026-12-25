@@ -23,44 +23,11 @@
 #   deploy/compose/restore.sh <archive>   # refuses if DATA_DIR is non-empty
 #                                         # (--force overwrites)
 set -euo pipefail
-# Compose names a project after the directory it was started in, so a name derived from the path
-# used now can be a second project beside the running stack (through ec2-single's `current`
-# link, say), and a `stop` there leaves the real Control Plane writing. Work in the physical
-# directory, and take the project from the running containers (follow_stack).
+# Compose names a project after the directory it runs in, so through a link to this one
+# (ec2-single's `current`) the path used now can name a second project beside the running stack.
 LINK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
-# Take over the project of the cp container started from this directory, under any path to
-# it: a running one before a stopped one, and in the directory it was started in, so relative
-# compose paths resolve as they did then. An explicit COMPOSE_PROJECT_NAME wins, as in compose.
-# Returns 1 when docker cannot be asked, 2 when two such stacks are running.
-follow_stack() {
-  local list state project dir live="" found=""
-  [ -z "${COMPOSE_PROJECT_NAME:-}" ] || return 0
-  if [ -f .env ] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*[=:][[:space:]]*[^[:space:]#]' .env; then
-    return 0
-  fi
-  list="$(docker ps -a --filter label=com.docker.compose.service=cp \
-    --format '{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}')" || return 1
-  while IFS='|' read -r state project dir; do
-    # `cd ""` succeeds in older bash (the 3.2 of a Mac), so an empty label would match here.
-    [ -n "$dir" ] && [ "$(cd -P "$dir" 2>/dev/null && pwd)" = "$HERE" ] || continue
-    case "$state" in
-      running|restarting|paused)
-        if [ -n "$live" ] && [ "${live%%|*}" != "$project" ]; then
-          echo "ERROR: two Compose projects started from this directory are running: ${live%%|*} and $project. Remove the one you do not use (docker compose -p <name> down), then run this again" >&2
-          return 2
-        fi
-        live="$project|$dir" ;;
-    esac
-    if [ -z "$found" ] || [ "$dir" = "$HERE" ]; then found="$project|$dir"; fi
-  done <<< "$list"
-  found="${live:-$found}"
-  [ -n "$found" ] || return 0
-  export COMPOSE_PROJECT_NAME="${found%%|*}"
-  cd "${found#*|}" || return 1
-  [ "$PWD" = "$LINK_DIR" ] || echo "==> the stack is Compose project $COMPOSE_PROJECT_NAME: run 'docker compose' in $PWD"
-}
 
 ARCHIVE="${1:?usage: restore.sh <archive.tar.gz> [--force]}"
 FORCE=0
@@ -119,12 +86,13 @@ if [ -e "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ] && [ "$FORCE"
   exit 1
 fi
 
-# Stop the CP for consistency if it is running (no-op on a clean host). This goes on when docker
-# cannot be asked (a clean host has no stack to find), but not past two running stacks: only one
-# of them would be stopped, and the other would write into the restored data.
-FOLLOW_RC=0; follow_stack || FOLLOW_RC=$?
-[ "$FOLLOW_RC" != 2 ] || exit 1
+# Stop the CP for consistency if it is running (no-op on a clean host). A stack reached through a
+# link runs under the directory's name or, started through the link, under the link's: both are
+# stopped, since one left running would write into the restored data.
 docker compose stop cp caddy >/dev/null 2>&1 || true
+if [ "$LINK_DIR" != "$HERE" ]; then
+  (cd "$LINK_DIR" && docker compose stop cp caddy >/dev/null 2>&1) || true
+fi
 
 echo "==> restoring $ARCHIVE -> $DATA_DIR"
 mkdir -p "$(dirname "$DATA_DIR")"
@@ -138,4 +106,5 @@ echo "==> restored. next:"
 echo "   1) confirm AF_MASTER_KEY in .env matches the backup source (separate vault)"
 echo "      set COMPOSE_PROFILES=caddy in .env if bundled Caddy handles TLS"
 echo "   2) docker compose up -d"
+[ "$LINK_DIR" = "$HERE" ] || echo "      ($LINK_DIR is a link: run it in $HERE unless the stack is started through the link)"
 echo "   3) browser → Start to recreate af-ws-* (connections and claude login revive)"
