@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -60,7 +61,7 @@ type WorkItem struct {
 	LabelColors                         string // JSON object: label name -> "rrggbb"; "" when none
 	Repo                                string
 	UpdatedAt, FetchedAt                string
-	Checks                              string // JSON object {state,total,failed,pending}; "" when not read
+	Checks                              string // JSON object {state,total,failed,pending}; "" when not read. A panel's read adds "panel" (see keepsPanelChecks)
 	Mergeable                           string // clean / conflict / unknown; "" when not read
 	ItemType                            string // the tracker's issue type (GitHub type, Jira issuetype); "" when none
 	Comments                            int    // comment count from the provider's list response; -1 = unknown (provider does not say, or an older Agent)
@@ -106,6 +107,10 @@ type WorkItemLive struct {
 	// old head is stopped by HeadSeen. Either head unknown ("") keeps the value, which is what an
 	// Agent that sends no head gets.
 	KeepChecks, KeepMergeable bool
+	// PanelChecks says Checks is a pull request panel's read, which also counts what the list
+	// refresh and the watch do not look up: it is stored marked, and those two leave it in place
+	// while they count less of the same head (keepsPanelChecks). A panel's read always writes.
+	PanelChecks bool
 	// KeepLabels leaves the stored labels and label colours as they are: the read does not see
 	// them (the watch source's does not), so blanking them would erase what the list read.
 	KeepLabels bool
@@ -126,6 +131,62 @@ func CIHeadKey(sha string) string {
 		sha = sha[:12]
 	}
 	return sha
+}
+
+// storedChecks is what the store itself reads of a Checks object; the rest is the caller's.
+type storedChecks struct {
+	Total  int  `json:"total"`
+	Failed int  `json:"failed"`
+	Panel  bool `json:"panel"`
+}
+
+func readStoredChecks(checks string) storedChecks {
+	var c storedChecks
+	if checks != "" && json.Unmarshal([]byte(checks), &c) != nil {
+		return storedChecks{}
+	}
+	return c
+}
+
+// markPanelChecks marks a non-empty Checks object as a panel's read.
+func markPanelChecks(checks string) string {
+	if !strings.HasSuffix(checks, "}") {
+		return checks
+	}
+	return strings.TrimSuffix(checks, "}") + `,"panel":true}`
+}
+
+// checksLine is one row's stored CI with the stamp and head it was read at.
+type checksLine struct{ checks, at, head string }
+
+// latestChecks is the line of head read last among a pull request's rows, the zero line when no
+// row holds that head. Of equal stamps a panel's line wins. An unknown head matches nothing.
+func latestChecks(lines []checksLine, head string) checksLine {
+	var best checksLine
+	for _, l := range lines {
+		if head == "" || l.head != head {
+			continue
+		}
+		if best.head == "" || l.at > best.at || (l.at == best.at && readStoredChecks(l.checks).Panel) {
+			best = l
+		}
+	}
+	return best
+}
+
+// keepsPanelChecks reports whether read, a list refresh's or a watch's CI of the same head as
+// stored, must leave stored in place: a panel stored it and read counts fewer entries. Those two
+// readers skip the workflow-run lookups (ADR 0133 rule 6.2), so without this a pull request with
+// one green check and a workflow held for approval reads as passed again after their next read.
+// The kept line can outlive a wait that is over, until the panel is read again. A failure that
+// stored does not have is certain whatever else was not counted, so it is written.
+func keepsPanelChecks(stored, read string) bool {
+	s := readStoredChecks(stored)
+	if !s.Panel {
+		return false
+	}
+	r := readStoredChecks(read)
+	return r.Total < s.Total && (r.Failed == 0 || s.Failed > 0)
 }
 
 // LiveTS formats t for observed_at: UTC with a fixed nine-digit fraction, so that comparing two
@@ -471,6 +532,10 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 	if err != nil {
 		return nil, err
 	}
+	lines, err := storedChecksLines(ctx, tx, membershipID, items)
+	if err != nil {
+		return nil, err
+	}
 	if replaceWorkItemsTestHook != nil {
 		replaceWorkItemsTestHook(tx)
 	}
@@ -488,6 +553,13 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 			w.ChecksHead, w.MergeableHead = CIHeadKey(w.CIHead), CIHeadKey(w.CIHead)
 			if w.ChecksHead != "" {
 				w.HeadSeen, w.HeadSeenAt = w.ChecksHead, w.ObservedAt
+			}
+			// Before the newer rows are applied: a line read after this refresh still replaces the
+			// kept one. Only an open pull request, so a merged one does not keep a CI marker.
+			if w.Kind == "pr" && (w.State == "open" || w.State == "in_progress") {
+				if line := latestChecks(lines[liveIdent(w)], w.ChecksHead); keepsPanelChecks(line.checks, w.Checks) {
+					w.Checks, w.ChecksAt = line.checks, line.at
+				}
 			}
 			if n, ok := newer[liveIdent(w)]; ok && hasLiveRead(w) {
 				n.carryOver(&w)
@@ -748,6 +820,39 @@ func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, item
 	return out, rows.Err()
 }
 
+// storedChecksLines returns, per GitHub pull request among items, the CI lines its rows hold now,
+// for latestChecks. Only GitHub's panel stores a marked line, so nothing else is read.
+func storedChecksLines(ctx context.Context, tx *sqlTx, membershipID string, items []WorkItem) (map[workItemIdent][]checksLine, error) {
+	want := map[workItemIdent]bool{}
+	for _, w := range items {
+		if w.Provider == "github" && w.Kind == "pr" && w.CIHead != "" {
+			want[liveIdent(w)] = true
+		}
+	}
+	if len(want) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT item_key, checks, checks_at, checks_head FROM work_item_cache
+		 WHERE membership_id=? AND provider='github' AND item_kind='pr' AND checks_head<>''`, membershipID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[workItemIdent][]checksLine{}
+	for rows.Next() {
+		var key string
+		var l checksLine
+		if err := rows.Scan(&key, &l.checks, &l.at, &l.head); err != nil {
+			return nil, err
+		}
+		if id := liveIdent(WorkItem{Provider: "github", Key: key}); want[id] {
+			out[id] = append(out[id], l)
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, key string, live WorkItemLive, readAt time.Time) (int64, error) {
 	ts := LiveTS(readAt)
 	head := CIHeadKey(live.Head)
@@ -820,6 +925,17 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 		}
 	}
 	old := head != "" && gSeen != "" && gSeenAt > ts && gSeen != head
+	written := live.Checks
+	if live.PanelChecks {
+		written = markPanelChecks(written)
+	}
+	// Decided once for the pull request, from the line read last on any of its rows.
+	lines := make([]checksLine, 0, len(found))
+	for _, r := range found {
+		lines = append(lines, checksLine{r.checks, r.checksAt, r.checksHead})
+	}
+	panelLine := latestChecks(lines, head)
+	keepPanel := !live.PanelChecks && !live.KeepChecks && keepsPanelChecks(panelLine.checks, written)
 	var n int64
 	for _, r := range found {
 		meta := r.observed < ts
@@ -828,7 +944,13 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 		checks, checksAt, checksHead, cc := r.checks, r.checksAt, r.checksHead, false
 		merge, mergeAt, mergeHead, mc := r.mergeable, r.mergeableAt, r.mergeableHead, false
 		if !old {
-			checks, checksAt, checksHead, cc = settle(r.checks, r.checksAt, r.checksHead, live.Checks, live.KeepChecks)
+			if keepPanel && r.checksHead != head && r.checksAt < ts {
+				// A row without this head's line takes the panel's, not the shorter read, which would
+				// become the line read last and end the keeping for every row.
+				checks, checksAt, checksHead, cc = panelLine.checks, panelLine.at, head, true
+			} else {
+				checks, checksAt, checksHead, cc = settle(r.checks, r.checksAt, r.checksHead, written, live.KeepChecks || keepPanel)
+			}
 			merge, mergeAt, mergeHead, mc = settle(r.mergeable, r.mergeableAt, r.mergeableHead, live.Mergeable, live.KeepMergeable)
 		}
 		seen, seenAt, sc := r.seen, r.seenAt, false
