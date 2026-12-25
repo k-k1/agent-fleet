@@ -685,7 +685,7 @@ func TestScheduleShapeCoversTheSchedule(t *testing.T) {
 		"ID": true, "MembershipID": true, "TenantID": true, "OwnerConv": true, "ShowInSessions": true, "Enabled": true,
 		"NextRun": true, "LastRun": true, "LastStatus": true, "CreatedAt": true, "UpdatedAt": true,
 		"ReuseSession": true, "ReuseStartedAt": true, "ReuseRunCount": true, "ManualFirePending": true, "ManualFireOrigin": true,
-		"HeldByRemoval": true, "RearmedAfterRun": true, "ApprovalPending": true, "ManagedKind": true, "Generation": true,
+		"HeldByRemoval": true, "RearmedAfterRun": true, "ApprovalPending": true, "ManagedKind": true, "Generation": true, "BookingOp": true,
 		"GateFiredFingerprint": true, "GateFiredAt": true, "GateWindowStart": true, "GateWindowCount": true,
 		"GateLastEvalAt": true, "GateLastVerdict": true, "GateRefs": true,
 	}

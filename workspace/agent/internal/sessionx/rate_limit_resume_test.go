@@ -67,7 +67,7 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	origDrop, origOutcome := dropRateLimitSchedule, readRateLimitOutcome
 	readRateLimitOutcome = func(string, time.Duration) bookingOutcome { f.outcomeCalls++; return f.outcome }
 	dismissRateLimitModal = func(string) bool { f.dismissed++; return f.dismissOK }
-	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
+	putRateLimitSchedule = func(_ session.Meta, at time.Time, _ string) (string, error) {
 		f.scheduled++
 		f.scheduleAt = at
 		if f.scheduleErr != nil {
@@ -81,6 +81,10 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	}
 	// The CP's own check of a conditional delete; it goes through dropRateLimitSchedule, so a test
 	// that replaces that sees every delete.
+	// No row was made for a lost answer, unless a test says otherwise.
+	origLookUp := lookUpLimitBooking
+	t.Cleanup(func() { lookUpLimitBooking = origLookUp })
+	lookUpLimitBooking = func(string, time.Duration) (string, error) { return "", nil }
 	leftPaused.Clear() // both are memory another test with the same ids may have left
 	unrecordedCancels.Clear()
 	origUnpaused := dropUnpausedRateLimitSchedule
@@ -416,7 +420,9 @@ func TestRateLimitFollowUpRetriesRegistration(t *testing.T) {
 		t.Fatalf("premise broken: bookings=%d id=%q", f.scheduled, stateOf(t, m.Name).ScheduleID)
 	}
 	f.scheduleErr = nil
-	rateLimitFollowUp(m, stateOf(t, m.Name), now.Add(rateLimitWatchInterval), true)
+	// The sweep asks first whether the failed request made a row; it did not.
+	st := (&rateLimitSweep{outcomeTimeLeft: rateLimitOutcomeBudget}).findUnknownBooking(m, stateOf(t, m.Name), now)
+	rateLimitFollowUp(m, st, now.Add(rateLimitWatchInterval), true)
 	if f.scheduled != 2 || stateOf(t, m.Name).ScheduleID != "sch_test" {
 		t.Fatalf("not retried: bookings=%d id=%q", f.scheduled, stateOf(t, m.Name).ScheduleID)
 	}
@@ -705,7 +711,7 @@ func TestRateLimitScheduleBodyNamesTheSessionsKind(t *testing.T) {
 		{rlMeta(), session.KindClaude},
 		{rlCodexMeta(), session.KindCodex},
 	} {
-		b, err := rateLimitScheduleBody(tc.m, time.Now().Add(time.Hour))
+		b, err := rateLimitScheduleBody(tc.m, time.Now().Add(time.Hour), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -720,6 +726,10 @@ func TestRateLimitScheduleBodyNamesTheSessionsKind(t *testing.T) {
 		// caller choosing what the CP is meant to fix (#5212).
 		if got["session"] != tc.m.Name || got["resume_at"] == "" || len(got) != 5 {
 			t.Errorf("body = %v, want exactly session, resume_at, agent_kind, locale, tz for %s", got, tc.m.Name)
+		}
+		b, _ = rateLimitScheduleBody(tc.m, time.Now().Add(time.Hour), "lr_1")
+		if got = nil; json.Unmarshal(b, &got) != nil || got["op"] != "lr_1" || len(got) != 6 {
+			t.Errorf("body = %v, want the op beside those", got)
 		}
 	}
 }

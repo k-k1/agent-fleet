@@ -178,7 +178,7 @@ func awaitsBookedResume(m session.Meta, now time.Time) bool {
 	if err != nil {
 		return !errors.Is(err, fstore.ErrDamaged)
 	}
-	if !has || st.ScheduleID == "" {
+	if !has || (st.ScheduleID == "" && !bookingUnknown(st)) {
 		return false
 	}
 	at, err := time.Parse(time.RFC3339, st.ResumeAt)
@@ -203,6 +203,7 @@ func cancelShelvedBookings(ctx context.Context, name string) {
 			ids = append(ids, id)
 		}
 	}
+	ids = append(ids, unknownBookings(st)...)
 	if len(ids) == 0 {
 		return
 	}
@@ -264,7 +265,7 @@ func cancelBookingsLater(name string, st rateLimitState, ids []string) {
 		// them meanwhile: after a restore it leaves a row a person paused.
 		for _, id := range ids {
 			if err := recordRateLimitCancelKeep(name, id, archiveCancelKeep); err != nil {
-				if derr := dropRateLimitSchedule(id); derr != nil {
+				if derr := dropBooking(id); derr != nil {
 					log.Printf("rate-limit: the booking %s of %s, archived, could be neither recorded for cancellation (%v) nor cancelled (%v)", id, name, err, derr)
 				}
 				continue
@@ -280,7 +281,8 @@ func cancelBookingsLater(name string, st rateLimitState, ids []string) {
 var shelvedRecordWait = 500 * time.Millisecond
 
 func sameBookings(a, b rateLimitState) bool {
-	return a.ScheduleID == b.ScheduleID && a.MovedFrom == b.MovedFrom
+	return a.ScheduleID == b.ScheduleID && a.MovedFrom == b.MovedFrom &&
+		slices.Equal(unknownBookings(a), unknownBookings(b))
 }
 
 // tryLockWithin takes mu unless ctx ends first.
@@ -327,7 +329,7 @@ func settleArchivedEpisode(name string) {
 func dropArchivedEpisode(name string, more ...string) []string {
 	st, has := RateLimitStates.Read(name)
 	var ids []string
-	all := slices.Concat([]string{st.ScheduleID, st.MovedFrom}, more, cancelsLeavingPaused(name))
+	all := slices.Concat([]string{st.ScheduleID, st.MovedFrom}, unknownBookings(st), more, cancelsLeavingPaused(name))
 	slices.Sort(all)
 	for _, id := range slices.Compact(all) {
 		if id == "" {
@@ -337,7 +339,7 @@ func dropArchivedEpisode(name string, more ...string) []string {
 			// Refused in memory at least, before the delete: a fire the Control Plane had already
 			// taken up is still on its way to a session that may be restored meanwhile.
 			refuseInMemory(id, archiveCancelKeep)
-			if derr := dropRateLimitSchedule(id); derr != nil {
+			if derr := dropBooking(id); derr != nil {
 				log.Printf("rate-limit: %s is archived, but its booking %s could be neither recorded for cancellation (%v) nor cancelled (%v); the sweep retries", name, id, err, derr)
 				return nil
 			}
@@ -377,8 +379,8 @@ func forgetEpisodeBookings(name string, st rateLimitState) {
 		}
 		return
 	}
-	if st.ScheduleID != "" || st.MovedFrom != "" {
-		st.ScheduleID, st.MovedFrom = "", ""
+	if st.ScheduleID != "" || st.MovedFrom != "" || len(unknownBookings(st)) != 0 {
+		st.ScheduleID, st.MovedFrom, st.BookingOp, st.Rebook = "", "", "", nil
 		if err := RateLimitStates.Write(name, st); err != nil {
 			// The ids are recorded, so the cleanup sweep still deletes them.
 			log.Printf("rate-limit: could not clear the bookings off the spend episode of %s: %v", name, err)
@@ -395,8 +397,8 @@ var errBookingBeingCancelled = errors.New("the Control Plane answered with a boo
 
 // bookRateLimitSchedule is putRateLimitSchedule that refuses such an answer. The caller books again
 // on a later sweep, which retries the pending delete first (rateLimitTick).
-func bookRateLimitSchedule(m session.Meta, at time.Time) (string, error) {
-	id, err := putRateLimitSchedule(m, at)
+func bookRateLimitSchedule(m session.Meta, at time.Time, op string) (string, error) {
+	id, err := putRateLimitSchedule(m, at, op)
 	if err == nil && !takeUpBooking(id) {
 		return "", fmt.Errorf("%w (%s)", errBookingBeingCancelled, id)
 	}

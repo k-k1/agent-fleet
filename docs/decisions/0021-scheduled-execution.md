@@ -292,3 +292,11 @@ statement. The Agent gives up its usage-limit bookings this way, so one a person
 because a CP from before it would ignore a parameter and delete the row: such a CP answers a bare 404 or 405 or its Console
 page, and nothing is deleted. The Agent then reads the outcome first and sends the plain delete. When that CP cannot say
 either, a booking the Agent gave up is deleted, and one a newer limit replaced is kept and asked about again.
+
+**Note (2026-12-25, #6941):** the Agent learns a booking's id only from the answer to `POST /internal/schedules/limit-resume`,
+so a lost answer left a row it could neither keep nor cancel. The request may now carry `op`, an id the Agent makes and
+writes down first. The row keeps the `op` of the last request it answered (`booking_op`), and
+`GET /internal/schedules/limit-resume?op=…` returns that row's outcome without creating anything. No such row, another
+member's row, and a row a person has made into another schedule all answer 404 `not_found` in JSON. A CP from before the route
+ignores `op` and answers the read with a bare 404 or 405 or its Console page. The Agent then treats the row as not
+found and relies on the resend window, as it did before.

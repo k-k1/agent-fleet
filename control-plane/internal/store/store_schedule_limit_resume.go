@@ -66,6 +66,13 @@ func (s *SQL) BookLimitResume(ctx context.Context, sc Schedule, matches func(Sch
 		if err != nil {
 			return Schedule{}, false, err
 		}
+		if sc.BookingOp != "" && sc.BookingOp != old.BookingOp {
+			// The generation stays: this changes neither what a member approved nor when it runs.
+			if _, err := tx.ExecContext(ctx, `UPDATE schedule SET booking_op=? WHERE id=?`, sc.BookingOp, old.ID); err != nil {
+				return Schedule{}, false, err
+			}
+			old.BookingOp = sc.BookingOp
+		}
 		return old, false, tx.Commit()
 	}
 	if blocked {
@@ -80,6 +87,18 @@ func (s *SQL) BookLimitResume(ctx context.Context, sc Schedule, matches func(Sch
 		return Schedule{}, false, err
 	}
 	return sc, true, tx.Commit()
+}
+
+func (s *SQL) LimitResumeByOp(ctx context.Context, membershipID, op string) (Schedule, bool, error) {
+	if op == "" {
+		return Schedule{}, false, nil // every row without an op would match
+	}
+	sc, err := scanSchedule(s.db.QueryRowContext(ctx, scheduleCols+`
+		WHERE membership_id=? AND booking_op=? ORDER BY created_at DESC, id LIMIT 1`, membershipID, op))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Schedule{}, false, nil
+	}
+	return sc, err == nil, err
 }
 
 // LimitResumeRecovery applies a decision to the same held versions used to make it.

@@ -263,6 +263,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 		{"GET", "/internal/schedules"},
 		{"POST", "/internal/schedules"},
 		{"POST", "/internal/schedules/limit-resume"},
+		{"GET", "/internal/schedules/limit-resume?op=op_0123456789abcdef"},
 		{"PATCH", "/internal/schedules/s1"},
 		{"DELETE", "/internal/schedules/s1"},
 		{"POST", "/internal/schedules/s1/pause"},

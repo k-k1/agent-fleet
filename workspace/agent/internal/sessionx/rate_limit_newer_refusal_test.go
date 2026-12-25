@@ -6,6 +6,7 @@ package sessionx
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,7 +53,7 @@ func newNewerRefusalFixture(t *testing.T) *newerRefusalFixture {
 	f.outcome = outcomePending
 	f.m, _, f.add = agyIdentityFixture(t, "agy_newer_"+strconv.FormatInt(time.Now().UnixNano(), 36))
 	setRateLimitPref(t, true)
-	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
+	putRateLimitSchedule = func(_ session.Meta, at time.Time, _ string) (string, error) {
 		if f.scheduleErr != nil {
 			return "", f.scheduleErr
 		}
@@ -210,15 +211,27 @@ type limitCP struct {
 	// answer, when set and ok, is given instead of the row's state.
 	answer  func(id string) (o bookingOutcome, ok bool)
 	dropErr error
+	// ops: the row each request was last answered with; findErr is given instead of any lookup.
+	ops     map[string]string
+	findErr error
 	// old: from before the conditional delete, so the Agent asks for the state first.
 	old bool
 }
 
 func useLimitCP(t *testing.T, f *newerRefusalFixture) *limitCP {
 	t.Helper()
-	cp := &limitCP{rows: map[string]time.Time{}, paused: map[string]bool{}, n: 1}
+	cp := &limitCP{rows: map[string]time.Time{}, paused: map[string]bool{}, ops: map[string]string{}, n: 1}
 	cp.rows["sch_1"], _ = time.Parse(time.RFC3339, f.first.ResumeAt)
-	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
+	lookUpLimitBooking = func(op string, _ time.Duration) (string, error) {
+		if cp.old {
+			return "", nil
+		}
+		if _, ok := cp.rows[cp.ops[op]]; ok && cp.findErr == nil {
+			return cp.ops[op], nil
+		}
+		return "", cp.findErr
+	}
+	putRateLimitSchedule = func(_ session.Meta, at time.Time, op string) (string, error) {
 		id := ""
 		for k, v := range cp.rows {
 			if !cp.paused[k] && v.Sub(at).Abs() < 5*time.Minute {
@@ -230,6 +243,8 @@ func useLimitCP(t *testing.T, f *newerRefusalFixture) *limitCP {
 			id = "sch_" + strconv.Itoa(cp.n)
 		}
 		cp.rows[id] = at
+		maps.DeleteFunc(cp.ops, func(_, row string) bool { return row == id }) // a row carries one op
+		cp.ops[op] = id
 		if cp.after != nil {
 			if err := cp.after(); err != nil {
 				return "", err
@@ -470,7 +485,7 @@ func TestRateLimitUnrecordedBookingIsSettledFirst(t *testing.T) {
 	}
 	t.Run("the CP takes no booking and the session is still at its limit", func(t *testing.T) {
 		f, cp := lose(t, "90h")
-		cp.after = func() error { return errors.New("no answer") }
+		cp.findErr = errors.New("no answer")
 		f.sweep(t, time.Now())
 		if st := stateOf(t, f.m.Name); st.Rebook == nil || st.ScheduleID != "sch_1" || cp.rows["sch_1"].IsZero() {
 			t.Errorf("rows %v episode %+v, want both bookings still on file", cp.ids(), st)
@@ -480,18 +495,13 @@ func TestRateLimitUnrecordedBookingIsSettledFirst(t *testing.T) {
 		f, cp := lose(t, "90h")
 		f.add([][2]int{{4, 14}, {5, 15}}, 5)
 		agyFakePane(t, agyIdleFrame)
-		cp.after = func() error {
-			if _, booked := cp.rows["sch_1"]; booked {
-				t.Error("the CP was asked for the new booking before the older one was cancelled")
-			}
-			return errors.New("no answer")
-		}
+		cp.findErr = errors.New("no answer")
 		rateLimitTickSession(f.m, time.Now())
 		if st := stateOf(t, f.m.Name); st.Rebook == nil || st.ScheduleID != "" || !slices.Equal(cp.ids(), []string{"sch_2"}) {
 			t.Fatalf("rows %v episode %+v, want the older booking cancelled and the other still on file", cp.ids(), st)
 		}
 		rateLimitTickSession(f.m, time.Now())
-		cp.after = nil
+		cp.findErr = nil
 		rateLimitTickSession(f.m, time.Now())
 		if _, has := RateLimitStates.Read(f.m.Name); has || len(cp.rows) != 0 {
 			t.Errorf("rows %v, episode kept %v; want nothing left once the CP answers", cp.ids(), has)
@@ -501,13 +511,15 @@ func TestRateLimitUnrecordedBookingIsSettledFirst(t *testing.T) {
 		f, cp := lose(t, "90h")
 		f.add([][2]int{{4, 14}, {5, 15}}, 5)
 		agyFakePane(t, agyIdleFrame)
-		cp.after = func() error { return errors.New("no answer") }
+		cp.findErr = errors.New("no answer")
 		rateLimitTickSession(f.m, time.Now())
 		if st := stateOf(t, f.m.Name); st.ScheduleID != "" || st.Rebook == nil {
 			t.Fatalf("control: episode %+v", st)
 		}
+		cp.findErr = nil
+		delete(cp.rows, "sch_2") // the request had not reached it
 		cp.after = func() error {
-			delete(cp.rows, "sch_2")
+			delete(cp.rows, "sch_3")
 			return &mcpx.CPScheduleError{Status: 400, Body: "bad_spec"}
 		}
 		rateLimitTickSession(f.m, time.Now())

@@ -761,6 +761,8 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /internal/schedules", s.withScheduleToken(s.create))
 	// The one token write that is not held: the CP builds the whole row (schedule_limit_resume.go).
 	mux.HandleFunc("POST /internal/schedules/limit-resume", s.withScheduleToken(s.createLimitResume))
+	// The booking of a request whose answer the Agent lost (#6941).
+	mux.HandleFunc("GET /internal/schedules/limit-resume", s.withScheduleToken(s.limitResumeByOp))
 	mux.HandleFunc("PATCH /internal/schedules/{id}", s.withScheduleToken(s.update))
 	mux.HandleFunc("DELETE /internal/schedules/{id}", s.withScheduleToken(s.delete))
 	mux.HandleFunc("DELETE /internal/schedules/{id}/unless-paused", s.withScheduleToken(s.deleteUnlessPaused))

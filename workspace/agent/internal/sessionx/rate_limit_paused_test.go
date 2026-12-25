@@ -399,8 +399,8 @@ func TestRateLimitStaleCancelDoesNotReachANewBooking(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.pausedAtDelete = false
-	putRateLimitSchedule = func(session.Meta, time.Time) (string, error) { return "sch_x", nil }
-	id, err := bookRateLimitSchedule(f.m, f.now)
+	putRateLimitSchedule = func(session.Meta, time.Time, string) (string, error) { return "sch_x", nil }
+	id, err := bookRateLimitSchedule(f.m, f.now, "")
 	if id != "sch_x" || err != nil {
 		t.Fatalf("booked %q, %v", id, err)
 	}
@@ -447,8 +447,8 @@ func TestRateLimitRowLeftPausedIsNotTakenUpDuringALedgerFault(t *testing.T) {
 			finishRateLimitCancel("sch_x")
 			dropUnpausedRateLimitSchedule = refuse
 			f.pausedAtDelete = false // resumed
-			putRateLimitSchedule = func(session.Meta, time.Time) (string, error) { return "sch_x", nil }
-			if id, err := bookRateLimitSchedule(f.m, f.now); !errors.Is(err, errBookingBeingCancelled) {
+			putRateLimitSchedule = func(session.Meta, time.Time, string) (string, error) { return "sch_x", nil }
+			if id, err := bookRateLimitSchedule(f.m, f.now, ""); !errors.Is(err, errBookingBeingCancelled) {
 				t.Fatalf("booked %q, %v during the fault; want it put off", id, err)
 			}
 			if err := os.Chmod(dir, 0o700); err != nil {
@@ -457,7 +457,7 @@ func TestRateLimitRowLeftPausedIsNotTakenUpDuringALedgerFault(t *testing.T) {
 			if _, ok := pendingRateLimitCleanups()["sch_x"]; !ok {
 				t.Fatal("control: the fault left no stale cancellation")
 			}
-			if id, err := bookRateLimitSchedule(f.m, f.now); id != "sch_x" || err != nil {
+			if id, err := bookRateLimitSchedule(f.m, f.now, ""); id != "sch_x" || err != nil {
 				t.Fatalf("booked %q, %v after the fault", id, err)
 			}
 			retryRateLimitScheduleCleanups()
@@ -479,8 +479,8 @@ func TestRateLimitRowLeftPausedCanBeBookedAgain(t *testing.T) {
 		t.Fatalf("control: err %v, deleted %v", err, f.deleted)
 	}
 	f.pausedAtDelete = false
-	putRateLimitSchedule = func(session.Meta, time.Time) (string, error) { return "sch_x", nil }
-	if id, err := bookRateLimitSchedule(f.m, f.now); id != "sch_x" || err != nil {
+	putRateLimitSchedule = func(session.Meta, time.Time, string) (string, error) { return "sch_x", nil }
+	if id, err := bookRateLimitSchedule(f.m, f.now, ""); id != "sch_x" || err != nil {
 		t.Fatalf("booked %q, %v", id, err)
 	}
 	if err := cancelUnlessPaused(f.m.Name, "sch_x"); err != nil || !slices.Equal(f.deleted, []string{"sch_x"}) {
@@ -755,14 +755,14 @@ func TestRateLimitMoveRollbackKeepsANewRowPausedSince(t *testing.T) {
 		st := stateOf(t, f.m.Name)
 		put := putRateLimitSchedule
 		path := RateLimitStates.Path(f.m.Name)
-		putRateLimitSchedule = func(m session.Meta, at time.Time) (string, error) {
+		putRateLimitSchedule = func(m session.Meta, at time.Time, op string) (string, error) {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.MkdirAll(filepath.Join(path, "x"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			return put(m, at)
+			return put(m, at, op)
 		}
 		rateLimitFollowUp(f.m, st, f.now, false)
 		want := []string{"sch_new1"}
