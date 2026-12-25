@@ -1,6 +1,7 @@
 // Browser side of Web Push (#4750): subscribe / unsubscribe this device through the service worker
 // (public/sw.js), and release it on sign-out. Nothing here caches or intercepts a request.
 import { addPushDevice, probePushKey, releasePushEndpoint, removePushDevice, snapshotReleaseBinding, type ReleaseBinding } from "./pushApi.ts";
+import { recordPushSignedOut, restorePushOwner } from "./pushOwner.ts";
 
 // The CP's id of this browser's subscription, kept to mark "this device" in the list. Best effort:
 // without it the list simply marks nothing. The af prefix makes clearLocalState drop it at sign-out.
@@ -281,6 +282,8 @@ async function register(reg: ServiceWorkerRegistration, fresh: string, gone: () 
       return "cancelled";
     }
     storeDeviceId(added.id);
+    // Not waited for: a record that is slow to write must not hold the switch.
+    void restorePushOwner();
     return "ok";
   } catch (e) {
     // Ended inside the turn, so the next tab does not register a subscription that is about to go.
@@ -355,7 +358,10 @@ export async function releasePushForSignOut(timeoutMs = 2500): Promise<void> {
   const binding = snapshotReleaseBinding();
   blockedUntil = Date.now() + timeoutMs + SIGN_OUT_BLOCK_EXTRA_MS;
   const ctl = new AbortController();
-  const work = (async () => {
+  // Started first and next to the release: a push that is already on its way arrives whether or not
+  // the release succeeds.
+  const owner = recordPushSignedOut(timeoutMs + SIGN_OUT_BLOCK_EXTRA_MS);
+  const release = (async () => {
     // Enables already running take back what they made; waiting for them also keeps the page here
     // until they have (the deadline below still bounds all of it).
     const pending = Promise.allSettled([...running]);
@@ -370,6 +376,7 @@ export async function releasePushForSignOut(timeoutMs = 2500): Promise<void> {
     const json = sub.toJSON();
     await Promise.allSettled([releasePushEndpoint(json, ctl.signal, binding), sub.unsubscribe(), pending]);
   })();
+  const work = Promise.all([release, owner]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<void>((res) => {
     timer = setTimeout(() => {

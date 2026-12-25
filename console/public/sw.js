@@ -88,7 +88,7 @@ async function handleShare(req) {
 }
 
 // --- Web Push ---------------------------------------------------------------------------------
-// The payload is minimal by design (pushsrv.pushPayload): {v, kind, session, name, tenant?, origin, text?}. The
+// The payload is minimal by design (pushsrv.pushPayload): {v, kind, session, name, tenant?, origin, to?, text?}. The
 // wording is rendered here from kind, in the browser's language, so the push service never sees
 // it. A payload that does not parse still shows a generic notification: a push the browser
 // receives must show something (userVisibleOnly), and silence would let it revoke the permission.
@@ -109,6 +109,10 @@ const PUSH_TEXT = {
     "turn-failed": "An auto-run turn failed",
     other: "A session needs you",
   },
+};
+const OTHER_ACCOUNT_TEXT = {
+  ja: "このブラウザでサインインしていないアカウント宛ての通知です",
+  en: "This notification is for an account that is not signed in here",
 };
 // Title prefix per origin (pushsrv originKey). own has none; an unknown or absent origin (an older
 // server) is treated as own rather than shown raw.
@@ -134,8 +138,24 @@ const SESSION_NAME = /^[A-Za-z0-9_-]{1,40}$/;
 const TENANT_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
+// ownedByAnother: whether the push names an account (`to`) other than the one the Console last
+// recorded here (src/features/push/pushOwner.ts; "" after a sign-out). The server cannot take back a
+// message that is on its way when the browser moves to another member, so this is the last check.
+// Every doubt (no `to`, no record, a failed read) answers false: a lost question costs more.
+async function ownedByAnother(data) {
+  if (!data || typeof data.to !== "string" || !data.to) return false;
+  try {
+    const hit = await caches.match(`${self.registration.scope}__afpush__/owner`, { cacheName: "af-push-owner-v1" });
+    return !!hit && (await hit.text()) !== data.to;
+  } catch {
+    return false;
+  }
+}
+
+const pushLang = () => (/^ja/i.test(self.navigator.language || "") ? "ja" : "en");
+
 function pushLines(data) {
-  const lang = /^ja/i.test(self.navigator.language || "") ? "ja" : "en";
+  const lang = pushLang();
   const table = PUSH_TEXT[lang];
   // Own properties only: a kind such as "constructor" must not select an inherited function.
   const kind = data && typeof data.kind === "string" && has(table, data.kind) ? data.kind : "other";
@@ -159,16 +179,31 @@ self.addEventListener("push", (event) => {
   // Which tenant the session is in: a Console switched to another tenant must not open a
   // same-named session of its own. Absent from an older server: the session opens where it is.
   const tenant = session && data && typeof data.tenant === "string" && TENANT_SLUG.test(data.tenant) ? data.tenant : "";
+  // Resolved against the scope so a path-prefixed mount still finds them. iOS Safari ignores both.
+  const images = {
+    icon: self.registration.scope + "brand/icon-192.png",
+    badge: self.registration.scope + "brand/badge-96.png",
+  };
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      // Resolved against the scope so a path-prefixed mount still finds them. iOS Safari ignores both.
-      icon: self.registration.scope + "brand/icon-192.png",
-      badge: self.registration.scope + "brand/badge-96.png",
-      // One notification per tenant, session and kind: a repeat replaces the earlier one instead of stacking.
-      tag: session ? `af-${tenant ? `${tenant}/` : ""}${session}-${kind}` : undefined,
-      data: { session, tenant },
-    }),
+    (async () => {
+      if (await ownedByAnother(data)) {
+        // Something must be shown (see above), but nothing of the session: not its name, its kind or
+        // a way to open it.
+        return self.registration.showNotification("Agent Fleet", {
+          ...images,
+          body: OTHER_ACCOUNT_TEXT[pushLang()],
+          tag: "af-other-account",
+          data: { session: "", tenant: "" },
+        });
+      }
+      return self.registration.showNotification(title, {
+        ...images,
+        body,
+        // One notification per tenant, session and kind: a repeat replaces the earlier one instead of stacking.
+        tag: session ? `af-${tenant ? `${tenant}/` : ""}${session}-${kind}` : undefined,
+        data: { session, tenant },
+      });
+    })(),
   );
 });
 

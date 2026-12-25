@@ -10,6 +10,7 @@ import { api, getTenant, getUser, isTransientErr, setTenant, setUser } from "../
 import type { Whoami, Tenant } from "../../types/app.ts";
 import { invalidateJiraProjects } from "../../features/workitems/jiraProjects.ts";
 import { confirmDirtyNavigation } from "../../features/editor/dirtyRegistry.ts";
+import { forgetPushOwner, recordPushOwner } from "../../features/push/pushOwner.ts";
 
 /** The scope a pending, scope-bound piece of UI state belongs to: the active tenant and the
  *  signed-in identity, named the way this store names it (email first, then user: the real
@@ -104,6 +105,8 @@ const loadTenants = async (set: (p: Partial<TenantStore>) => void, boot: boolean
     // (docs/log/61 §61.10.2); without this they get the full Console with an empty
     // tenant and every subsequent request 403ing one toast at a time.
     set({ notProvisioned: data.error.code === "not_provisioned" });
+    // Signed in, but with no membership a push could be for: any push here is somebody else's.
+    if (data.error.code === "not_provisioned") void recordPushOwner("");
     // Keep the current (persisted) selection either way: a 5xx is the CP/gateway still
     // booting or its database being unwell (retry); anything else is a CP without the
     // endpoint (dev/single-tenant) — terminal.
@@ -112,6 +115,9 @@ const loadTenants = async (set: (p: Partial<TenantStore>) => void, boot: boolean
   // A later attempt succeeding clears it (an admin added them while the tab
   // was open, and the retry loop or a reconnect re-read /api/tenants).
   set({ notProvisioned: false });
+  // Absent from an older CP.
+  if (typeof data.identity === "string" && data.identity) void recordPushOwner(data.identity);
+  else void forgetPushOwner();
   const hint = boot ? tenantHintFromURL() : "";
   if (boot) landingHint = "";
   const list: Tenant[] = data.tenants || [];

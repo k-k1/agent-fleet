@@ -90,6 +90,104 @@ func TestPushRowReadIgnoresMembershipLockPostgres(t *testing.T) {
 	}
 }
 
+// A member at the cap is refused an endpoint that is registered anew, by a third member or by the
+// same holder after a release, while the refusal is
+// still under way: only the row seen when the call began may go, so the newer one stays. The
+// refused call is held on the membership row lock while the endpoint moves. SQLite has a single
+// connection, so there the two calls cannot interleave this way.
+func TestPushRefusalKeepsANewerRegistrationPostgres(t *testing.T) {
+	for name, newer := range map[string]int{"another member": 2, "the same member again": 0} {
+		t.Run(name, func(t *testing.T) { checkPushRefusalKeepsNewer(t, newer) })
+	}
+}
+
+func checkPushRefusalKeepsNewer(t *testing.T, newer int) {
+	url, ok := pgtest.Schema(t)
+	if !ok {
+		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
+	}
+	st, err := OpenPostgres(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tn, err := st.EnsureDefaultTenant(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mems []string
+	for _, e := range []string{"a@example.com", "b@example.com", "c@example.com"} {
+		id, err := st.UpsertIdentity(ctx, e, e, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := st.EnsureMembership(ctx, id.ID, tn.ID, "member")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mems = append(mems, m.ID)
+	}
+	const ep = "https://fcm.googleapis.com/fcm/send/contested"
+	add := func(mid string, max int) (bool, error) {
+		ok, _, err := st.AddPushSubscription(ctx, PushSubscription{MembershipID: mid, Endpoint: ep, P256dh: "k", Auth: "a", ReleaseToken: NewID()}, max)
+		return ok, err
+	}
+	if ok, err := add(mems[0], 1); err != nil || !ok {
+		t.Fatalf("setup: %v %v", ok, err)
+	}
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var holder int
+	if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE membership SET id=id WHERE id=?`, mems[1]); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		ok  bool
+		err error
+	}
+	refused := make(chan result, 1)
+	go func() {
+		ok, err := add(mems[1], 0) // no room at all: always refused
+		refused <- result{ok, err}
+	}()
+	for {
+		var waiting int
+		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))`, holder).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := st.ReleasePushEndpoint(ctx, ep, "k", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := add(mems[newer], 1); err != nil || !ok {
+		t.Fatalf("the move: %v %v", ok, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-refused; r.err != nil || r.ok {
+		t.Fatalf("not refused: %+v", r)
+	}
+	if rows := mustList(t, st, mems[newer]); len(rows) != 1 {
+		t.Fatal("the refusal deleted the registration made while it ran")
+	}
+}
+
 func checkPushSubscriptions(t *testing.T, st *SQL) {
 	t.Helper()
 	ctx := context.Background()
@@ -269,6 +367,40 @@ func checkPushCap(t *testing.T, st *SQL, a, b string) {
 	if !add(a, ep(0)) {
 		t.Fatal("re-registering a held endpoint at the cap was refused")
 	}
+	// A refusal takes the endpoint from the member that held it, but only with that row's own keys.
+	if !add(b, ep(50)) {
+		t.Fatal("b's device was refused under the cap")
+	}
+	if ok, _, err := st.AddPushSubscription(ctx, PushSubscription{MembershipID: a, Endpoint: ep(50), P256dh: "other", Auth: "a"}, max); err != nil || ok {
+		t.Fatalf("foreign keys at the cap: %v %v", ok, err)
+	}
+	if rows := mustList(t, st, b); len(rows) != 1 {
+		t.Fatalf("a refusal with foreign keys released b's device: %+v", rows)
+	}
+	if add(a, ep(50)) {
+		t.Fatal("a device over the cap was stored")
+	}
+	if rows := mustList(t, st, b); len(rows) != 0 {
+		t.Fatalf("a refused switch left the previous member's row: %+v", rows)
+	}
+	// The same with tokens, as the API always writes them: the row goes by its own, not the caller's.
+	withToken := func(mid, tok string) bool {
+		t.Helper()
+		ok, _, err := st.AddPushSubscription(ctx, PushSubscription{MembershipID: mid, Endpoint: ep(50), P256dh: "k", Auth: "a", ReleaseToken: tok}, max)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !withToken(b, "tok-b") || withToken(a, "tok-a") {
+		t.Fatal("setup: b must hold the endpoint and a be refused it")
+	}
+	if rows := mustList(t, st, b); len(rows) != 0 {
+		t.Fatalf("a refused switch left the previous member's tokened row: %+v", rows)
+	}
+	if rows := mustList(t, st, a); len(rows) != max {
+		t.Fatalf("a refusal changed the refused member's own devices: %+v", rows)
+	}
 	// A member already past the cap (rows written before it was atomic) can still refresh a device.
 	if err := st.UpsertPushSubscription(ctx, PushSubscription{MembershipID: a, Endpoint: ep(99), P256dh: "k", Auth: "a"}); err != nil {
 		t.Fatal(err)
@@ -424,6 +556,10 @@ func checkPushPrefs(t *testing.T, st *SQL, tenantID, slug, a, b string) {
 	dc, err := st.PushDeliveryContext(ctx, a)
 	if err != nil || !dc.Active || dc.IncludeText {
 		t.Fatalf("default context=%+v err=%v", dc, err)
+	}
+	var ident string
+	if err := st.db.QueryRowContext(ctx, `SELECT identity_id FROM membership WHERE id=?`, a).Scan(&ident); err != nil || ident == "" || dc.IdentityID != ident {
+		t.Fatalf("identity = %q, want %q (%v)", dc.IdentityID, ident, err)
 	}
 	if slug == "" || dc.TenantSlug != slug {
 		t.Fatalf("tenant slug = %q, want %q", dc.TenantSlug, slug)

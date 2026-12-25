@@ -73,7 +73,7 @@ internal/tenantsrv/tenants.go Admin.SetTenantLimits x1 {allow_agent_self_update,
 internal/tenantsrv/tenants.go Admin.SetUserLimit x1 {cpu_effective,cpu_limit,disk_effective,disk_gb,home_resize,max_sessions,mem_effective,mem_limit,memo_run_limit,memo_run_limit_effective,slot_class,slot_class_effective,slot_class_note,tenant,user_key} cond{home_resize}
 internal/tenantsrv/tenants.go Admin.StopWorkspace x1 {stopped,tenant}
 internal/tenantsrv/tenants.go Admin.TerminatePoolSlot x1 {instance_id,quarantine_reason,terminated}
-internal/tenantsrv/tenants.go Tenants.List x2 {super_admin,tenants}
+internal/tenantsrv/tenants.go Tenants.List x2 {identity,super_admin,tenants}
 internal_git.go gitServerAPI.branches x1 {branches,default_branch}
 internal_git.go gitServerAPI.repoDelete x1 {deleted}
 internal_git.go gitServerAPI.reposList x1 {repos}
