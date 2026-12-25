@@ -252,14 +252,15 @@ func HandleComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer loginOp.Finish()
-	if err := installLogin(f.Dir, paths.HomeDir()); err != nil {
+	login, err := replaceLogin(f.Dir, paths.HomeDir())
+	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "install_failed", "the sign-in completed, but its login could not be installed: "+err.Error())
 		return
 	}
 	// The main-screen header shows "email (plan)" — capture it for Status()'s
 	// email/plan fields (AgyCard). Best-effort: the plan suffix can render a few
 	// seconds late, and Status degrades fine without it.
-	captureAccount(f, min(8*time.Second, time.Until(started.Add(accountBudget))))
+	captureAccount(f, login, min(8*time.Second, time.Until(started.Add(accountBudget))))
 	// Belt and braces on top of the ToS-screen toggle: pin the Interactions
 	// data-collection opt-out in settings.json (agy is closed by then).
 	enforceTelemetryOff()
@@ -434,12 +435,15 @@ func logout() error {
 // errLogoutFailed when a token file could not be removed. The unified choice goes last: without it
 // a unified token that could not be removed would no longer show as connected.
 func clearLogin() error {
+	loginMu.Lock()
+	defer loginMu.Unlock()
 	home := paths.HomeDir()
 	for _, name := range []string{legacyTokenName, unifiedTokenName, unifiedSessionName} {
 		if err := removeIfThere(filepath.Join(cliDirIn(home), name)); err != nil {
 			return fmt.Errorf("%w: %w", errLogoutFailed, err)
 		}
 	}
+	currentLogin++
 	removeAccount()
 	return nil
 }
