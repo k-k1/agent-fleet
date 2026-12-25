@@ -83,6 +83,20 @@ describe("planOutcome reconciliation", () => {
     expect(planOutcome("not approved, keep planning", false)).toBe("rejected");
   });
 
+  it("never reads an errored result as approved", () => {
+    // claude's refusal of a call made outside plan mode: "already approved" matched `approv`.
+    const refused =
+      "You are not in plan mode. To enter plan mode, call the EnterPlanMode tool first. " +
+      "If your plan was already approved, continue with implementation.";
+    expect(planOutcome(refused, false, true)).toBe("decided");
+    // The user's rejection is errored too and still reads as rejected, "proceed" notwithstanding.
+    const rejection = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
+    expect(planOutcome(rejection, false, true)).toBe("rejected");
+    // The optimistic mark is keyed by plan text: rejecting a later proposal of the same plan
+    // marks this refused call too, and it was never rejected.
+    expect(planOutcome(refused, true, true)).toBe("decided");
+  });
+
   it("stays neutral (decided) when the outcome is unknown and nothing was optimistically rejected", () => {
     expect(planOutcome("", false)).toBe("decided");
     expect(planOutcome(undefined, false)).toBe("decided");

@@ -662,9 +662,10 @@ func sharedTranscriptDTO(payload map[string]any) map[string]any {
 			// "declined" is a display flag on kind=question: the tool_result was the agent's
 			// own decline boilerplate (an Escape out of the modal), not a pick. Without it the
 			// recipient's card badges itself as answered and renders the decline prose as
-			// if it were the chosen answer.
+			// if it were the chosen answer. "errored" is its kind=plan counterpart: without it a
+			// refused ExitPlanMode call reading "already approved" badges as approved.
 			copyAllowed(p, part, "kind", "text", "tool", "info", "cause", "output", "prompt", "agentType",
-				"status", "model", "answer", "declined", "plan", "caption", "qid")
+				"status", "model", "answer", "declined", "errored", "plan", "caption", "qid")
 			if raw, ok := part["questions"]; ok {
 				p["questions"] = sharedQuestions(raw)
 			}
@@ -689,8 +690,8 @@ func sharedTranscriptDTO(payload map[string]any) map[string]any {
 // lines, all the recipient holds is an unanswered card, and the answer that arrives later is
 // not carried by an increment that does not resend the same turn. The owner's side fixes this
 // by applying this map after the fact, keyed by qid (patchAnswers), so the recipient needs the
-// same material. Only the body, the decline flag and an edited plan's text (conversation content,
-// like a part's plan) pass; the tool_use id used as the key is an opaque identifier and carries no
+// same material. Only the body, the decline and error flags and an edited plan's text (conversation
+// content, like a part's plan) pass; the tool_use id used as the key is an opaque identifier and carries no
 // coordinate.
 func sharedAnswers(raw any) map[string]any {
 	items, _ := raw.(map[string]any)
@@ -701,7 +702,7 @@ func sharedAnswers(raw any) map[string]any {
 			continue
 		}
 		a := map[string]any{}
-		copyAllowed(a, answer, "text", "declined", "editedPlan")
+		copyAllowed(a, answer, "text", "declined", "errored", "editedPlan")
 		out[qid] = a
 	}
 	return out

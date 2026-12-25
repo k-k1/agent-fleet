@@ -771,6 +771,15 @@ describe("the spawn badge tooltip", () => {
 // claude writes the tool_use for AskUserQuestion / ExitPlanMode at the moment it ASKS, so
 // "present in the transcript" does not mean "decided". The decided badge is shown only once the
 // tool_result arrives; hardcoding it is what made a plan awaiting approval claim it was decided.
+describe("an errored plan result is not an approval", () => {
+  it("badges a refused call as decided, not approved", () => {
+    const answer = "You are not in plan mode. If your plan was already approved, continue with implementation.";
+    const turns: Turn[] = [{ role: "assistant", idx: 1, parts: [{ kind: "plan", qid: "p1", plan: "# 計画", answer, errored: true }] }];
+    const el = render(turns, OWNER);
+    expect(el.querySelector(".mt-plan-badge")?.textContent).toBe(tr("mirror.decided"));
+  });
+});
+
 describe("an undecided question or plan never claims it was decided", () => {
   it("does not badge a question card answered when there is no answer", () => {
     const turns: Turn[] = [

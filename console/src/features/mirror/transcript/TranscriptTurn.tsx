@@ -365,6 +365,7 @@ function TranscriptTurnImpl({
           session={caps.session}
           answered={!!item.p.answer}
           outcome={item.p.answer}
+          errored={item.p.errored}
           forceRejected={caps.isRejectedPlan ? caps.isRejectedPlan(item.p.plan || "") : false}
           onOpen={caps.openPlan && item.p.plan?.trim() ? () => caps.openPlan!(item.p.plan || "") : undefined}
           onSendComments={

@@ -188,6 +188,20 @@ func TestSharedTranscriptDTOKeepsDeclinedFlag(t *testing.T) {
 	}
 }
 
+// An errored ExitPlanMode result can read "already approved": without the flag the recipient's card
+// badges a refused plan as approved, on the turn itself and through the late answer map.
+func TestSharedTranscriptDTOKeepsErroredFlag(t *testing.T) {
+	v := map[string]any{"messages": []any{map[string]any{"role": "assistant", "parts": []any{map[string]any{
+		"kind": "plan", "answer": "already approved", "errored": true, "qid": "toolu_1",
+	}}}},
+		"answers": map[string]any{"toolu_2": map[string]any{"text": "already approved", "errored": true}},
+	}
+	encoded, _ := json.Marshal(sharedTranscriptDTO(v))
+	if n := strings.Count(string(encoded), `"errored":true`); n != 2 {
+		t.Fatalf("errored survived %d times, want the part's and the answer map's: %s", n, encoded)
+	}
+}
+
 func TestSharedMessagesAuthorizeAndRemoveWorkspacePaths(t *testing.T) {
 	ctx := context.Background()
 	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))

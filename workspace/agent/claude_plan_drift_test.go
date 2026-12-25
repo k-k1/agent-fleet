@@ -150,7 +150,9 @@ func TestDriftClaudePlanResultsInRealTranscripts(t *testing.T) {
 					continue
 				}
 				total++
-				if claude.PlanVerdict(part.Answer) == claude.PlanUnknown {
+				// An errored result that is no rejection is claude refusing the call (e.g. outside
+				// plan mode), which is neutral by design and says nothing about the wording.
+				if claude.PlanVerdict(part.Answer, part.Errored) == claude.PlanUnknown && !part.Errored {
 					unknown++
 					t.Errorf("%s: verdict reads as neither approved nor rejected = wording drift:\n  %q",
 						filepath.Base(p), transcript.CapOutput(part.Answer))

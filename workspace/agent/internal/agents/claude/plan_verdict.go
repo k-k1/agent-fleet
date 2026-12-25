@@ -80,10 +80,11 @@ const (
 
 // PlanVerdict classifies an ExitPlanMode tool_result exactly as the Console's
 // planOutcome() does for a card with no optimistic reject mark: the embedded plan body is
-// cut off first, and a definitive approval wins over a reject keyword.
-func PlanVerdict(result string) string {
+// cut off first, and a definitive approval wins over a reject keyword. An errored result
+// (is_error) is never an approval, whatever its words say.
+func PlanVerdict(result string, errored bool) string {
 	head := planAnswerHead(result)
-	approved, rejected := planApprovedRe.MatchString(head), planRejectedRe.MatchString(head)
+	approved, rejected := !errored && planApprovedRe.MatchString(head), planRejectedRe.MatchString(head)
 	switch {
 	case approved && !rejected:
 		return PlanApproved
@@ -103,12 +104,19 @@ var planDriftWarned sync.Map
 // Console degrades to a neutral "decided" badge, which is safe but SILENT — so say it once,
 // with the text, in the Agent log. qid makes it per-plan, not per-poll (this runs on
 // every /messages poll for the whole transcript).
-func notePlanVerdict(qid, result string) {
+func notePlanVerdict(qid, result string, errored bool) {
 	head := planAnswerHead(result)
-	if head == "" || PlanVerdict(head) != PlanUnknown {
+	if head == "" || PlanVerdict(head, errored) != PlanUnknown {
 		return
 	}
 	if _, dup := planDriftWarned.LoadOrStore(qid, struct{}{}); dup {
+		return
+	}
+	if errored {
+		// Expected for a call claude refused (e.g. outside plan mode). For a plan the user
+		// rejected it would mean the rejection wording changed, so it is still logged.
+		log.Printf("claude plan: the ExitPlanMode call failed and does not read as a rejection, "+
+			"so its card stays neutral (qid=%s). result: %q", qid, head)
 		return
 	}
 	log.Printf("claude plan drift: could not read the ExitPlanMode result as either approved or "+

@@ -73,7 +73,14 @@ export type PlanOutcome = "approved" | "rejected" | "decided";
 // is what stops the symptom above — a card left badged Reject while claude actually
 // coded. Empty/unknown outcome keeps the optimistic guess so the badge still flips to
 // Reject immediately for instant feedback, then stays Reject once the interrupt result lands.
-export function planOutcome(outcome: string | undefined, optimisticRejected: boolean): PlanOutcome {
+//
+// An errored tool_result (is_error) is never an approval, whatever its words say: claude's
+// refusal outside plan mode reads "if your plan was already approved". The user's own
+// rejection is errored too, so the reject words alone decide it; anything else is neutral. The
+// optimistic mark is ignored there: it is keyed by plan text, so it also lands on an earlier
+// refused call that carried the same plan.
+export function planOutcome(outcome: string | undefined, optimisticRejected: boolean, errored = false): PlanOutcome {
+  if (errored) return isRejected(outcome) ? "rejected" : "decided";
   if (isApproved(outcome) && !isRejected(outcome)) return "approved";
   if (optimisticRejected || isRejected(outcome)) return "rejected";
   return "decided";

@@ -613,6 +613,7 @@ func collectTurns(lines [][]byte, lo, hi int, all, capped, keepOpenPlans bool, r
 				t.Parts[pi].Answer = a.Text
 				if t.Parts[pi].Kind == "plan" {
 					t.Parts[pi].Answer = planAnswerHead(a.Text) // drop the plan body the approval result repeats in full
+					t.Parts[pi].Errored = a.Errored
 					if t.Parts[pi].Plan == "" {
 						t.Parts[pi].Plan = a.plan
 					}
@@ -1046,6 +1047,9 @@ func assistantParts(raw json.RawMessage) (parts []transcript.Part, text string) 
 type InteractionAnswer struct {
 	Text     string `json:"text"`
 	Declined bool   `json:"declined,omitempty"`
+	// Errored is the result's is_error, read for plan calls (see transcript.Part.Errored);
+	// CollectInteractionAnswers sets it for those alone.
+	Errored bool `json:"errored,omitempty"`
 	// plan is the plan body the result record carries beside its content (toolUseResult.plan),
 	// set only by the window-local collectAnswers. It stays out of the wire form: the whole-file
 	// map is sent on every poll and a plan runs to tens of kilobytes.
@@ -1110,7 +1114,7 @@ func collectAnswers(lines [][]byte) map[string]InteractionAnswer {
 				t := contentText(b.Content)
 				plan := resultPlan(recordPlan, t)
 				if t != "" {
-					out[b.ToolUseID] = InteractionAnswer{Text: t, Declined: isDeclinedAnswer(t, b.IsError), plan: plan}
+					out[b.ToolUseID] = InteractionAnswer{Text: t, Declined: isDeclinedAnswer(t, b.IsError), Errored: b.IsError, plan: plan}
 				} else if plan != "" {
 					out[b.ToolUseID] = InteractionAnswer{plan: plan}
 				}
@@ -1258,9 +1262,9 @@ func SettleBodilessPlans(turns []transcript.Turn, lines [][]byte, hi int, canHol
 			switch {
 			case a.plan != "":
 				p.Plan = a.plan
-				p.Answer = planAnswerHead(a.Text)
+				p.Answer, p.Errored = planAnswerHead(a.Text), a.Errored
 			case a.Text != "":
-				p.Answer = planAnswerHead(a.Text)
+				p.Answer, p.Errored = planAnswerHead(a.Text), a.Errored
 			case holdable && open(p.QID):
 				withheld = true
 				if hold < 0 || t.Idx < hold {
@@ -1406,7 +1410,7 @@ func CollectInteractionAnswers(lines [][]byte) map[string]InteractionAnswer {
 						}
 						edited := ""
 						if plan[b.ToolUseID] {
-							notePlanVerdict(b.ToolUseID, t) // drift canary (plan_verdict.go)
+							notePlanVerdict(b.ToolUseID, t, b.IsError) // drift canary (plan_verdict.go)
 							if bodiless[b.ToolUseID] && planWasEdited(t) {
 								edited = resultPlan(recordResultPlan(ln, results), t)
 							}
@@ -1415,6 +1419,7 @@ func CollectInteractionAnswers(lines [][]byte) map[string]InteractionAnswer {
 						out[b.ToolUseID] = InteractionAnswer{
 							Text:       t,
 							Declined:   question[b.ToolUseID] && isDeclinedAnswer(t, b.IsError),
+							Errored:    plan[b.ToolUseID] && b.IsError,
 							EditedPlan: edited,
 						}
 					} else if plan[b.ToolUseID] {

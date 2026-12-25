@@ -1139,6 +1139,7 @@ export function PlanBlock({
   pending,
   answered,
   outcome,
+  errored,
   forceRejected,
   onOpen,
   onApprove,
@@ -1161,6 +1162,8 @@ export function PlanBlock({
   pending?: boolean;
   answered?: boolean;
   outcome?: string;
+  /** The result carrying `outcome` was is_error. */
+  errored?: boolean;
   forceRejected?: boolean;
   onOpen?: () => void;
   onApprove?: () => void;
@@ -1186,7 +1189,7 @@ export function PlanBlock({
   // card can't stay badged rejected while claude coded, an interrupt result badges it rejected,
   // and an empty/unknown outcome (the result can lag a poll or two) stays merely decided. See
   // planDecision.ts.
-  const kind = planOutcome(outcome, !!forceRejected);
+  const kind = planOutcome(outcome, !!forceRejected, errored);
   const approved = kind === "approved";
   const rejected = kind === "rejected";
   // When to show the decided badge. answered = the tool_result arrived; merely appearing in the

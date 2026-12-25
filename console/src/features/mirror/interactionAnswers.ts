@@ -3,6 +3,7 @@ type AnswerPart = {
   qid?: string;
   answer?: string;
   declined?: boolean;
+  errored?: boolean;
   plan?: string;
   output?: string;
   status?: string;
@@ -15,9 +16,10 @@ type AnswerTurn = {
 // One interaction tool's resolved tool_result, as the Agent sends it (claude.
 // InteractionAnswer): the text, plus whether it was a decline (an Escape out of the
 // AskUserQuestion modal) rather than a genuine answer. declined is only meaningful for
-// kind=question — ExitPlanMode/delegation entries never set it. editedPlan is the body of a plan
+// kind=question — ExitPlanMode/delegation entries never set it. errored is the is_error of an
+// ExitPlanMode result, set for kind=plan alone. editedPlan is the body of a plan
 // the user edited in the dialog, for a card that may still hold the text it was presented with.
-export type InteractionAnswerWire = { text: string; declined?: boolean; editedPlan?: string };
+export type InteractionAnswerWire = { text: string; declined?: boolean; errored?: boolean; editedPlan?: string };
 
 // The map for a page of older turns: the page's own was taken when the Agent served it, and a poll
 // carrying a later verdict can be applied before the page arrives. Neither aggSame nor an unchanged
@@ -49,9 +51,9 @@ export function patchAnswers<T extends AnswerTurn>(
       }
       if (p.kind === "plan") {
         const plan = a.editedPlan || p.plan;
-        if (p.answer === a.text && plan === p.plan) return p;
+        if (p.answer === a.text && plan === p.plan && !!p.errored === !!a.errored) return p;
         pchanged = true;
-        return { ...p, answer: a.text, plan };
+        return { ...p, answer: a.text, errored: a.errored, plan };
       }
       if (p.kind === "delegation" && p.status !== "completed") {
         pchanged = true;
