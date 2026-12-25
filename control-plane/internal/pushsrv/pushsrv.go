@@ -261,6 +261,11 @@ type pushPayload struct {
 	// Origin is the originKey of the notification (one of the six switch names). The service worker
 	// turns it into a title prefix; it is always present, and own has no prefix there.
 	Origin string `json:"origin"`
+	// To is the identity id of the account the push is for. A message already on its way cannot be
+	// called back when its browser moves to another member, so the service worker compares To with
+	// the account last seen signed in there and shows no content on a mismatch. Absent when the
+	// lookup failed; the content is then shown.
+	To string `json:"to,omitempty"`
 	// Text is a question's text. Present only when the tenant allows it (tenant_push_setting).
 	Text string `json:"text,omitempty"`
 }
@@ -367,7 +372,7 @@ func (p *Service) deliver(ctx context.Context, n store.Notification, done *sync.
 		}
 		return
 	}
-	pl := pushPayload{V: 1, Kind: n.Kind, Session: n.TargetID, Name: n.DisplayName, Tenant: dc.TenantSlug, Origin: originKey(notificationOrigin(n))}
+	pl := pushPayload{V: 1, Kind: n.Kind, Session: n.TargetID, Name: n.DisplayName, Tenant: dc.TenantSlug, Origin: originKey(notificationOrigin(n)), To: dc.IdentityID}
 	body, _ := json.Marshal(pl)
 	if len(body) > webpush.MaxPayload {
 		// The display name is stored as the Agent sent it. A name that makes even the base payload
@@ -421,7 +426,8 @@ func (p *Service) run(j sendJob) {
 	// removed, or text turned off, and none of that may still get what deliver built before it. A
 	// failed read of the row skips the send, as a failed list read does; a failed read of only the
 	// member's status does not (see sendTarget). A change that commits after this read can still
-	// reach the one message being sent.
+	// reach the one message being sent; the service worker hides its content from another account
+	// (pushPayload.To).
 	cur, dc, held, err := p.sendTarget(j)
 	if err != nil {
 		log.Printf("web push: re-read %s before the send: %v", j.sub.ID, err)
@@ -644,15 +650,9 @@ func (p *Service) Subscribe(w http.ResponseWriter, r *http.Request, membershipID
 		return
 	}
 	if !added {
-		// The browser presents the subscription's own keys, so it has left its previous member:
-		// stop delivering that member's notifications to it even though this member has no room
-		// (otherwise a switch at the cap would keep the old association).
-		if err := p.store.ReleasePushEndpoint(r.Context(), in.Endpoint, in.Keys.P256dh, in.Keys.Auth); err != nil {
-			// Not released: answering 409 would leave the old member's notifications flowing to
-			// this browser, so say it is retryable instead.
-			internalErr(w, err)
-			return
-		}
+		// The store has released the browser from its previous member in the same step (a failure of
+		// that is an error above, so 409 never leaves the old member's pushes flowing here). A
+		// separate release here could delete a registration made in between.
 		writeErr(w, http.StatusConflict, "too_many_devices", "too many registered devices; remove one first")
 		return
 	}

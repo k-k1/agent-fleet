@@ -148,10 +148,14 @@ func TestSmokeTenants(t *testing.T) {
 			Slug string `json:"slug"`
 			Role string `json:"role"`
 		} `json:"tenants"`
-		SuperAdmin bool `json:"super_admin"`
+		SuperAdmin bool   `json:"super_admin"`
+		Identity   string `json:"identity"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatalf("json: %v", err)
+	}
+	if got.Identity == "" {
+		t.Fatal("no identity: the service worker could not tell whose push it holds")
 	}
 	if len(got.Tenants) != 1 || got.Tenants[0].Slug != "default" || got.Tenants[0].Role != "member" {
 		t.Fatalf("tenants payload: %+v", got)

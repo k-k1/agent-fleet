@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,9 @@ type memStore struct {
 	inactive   map[string]bool
 	includeTxt bool
 	tenantSlug string
+	identities map[string]string
+	// afterRefusal runs right after a registration was refused at the cap, before the caller goes on.
+	afterRefusal func()
 }
 
 func (m *memStore) GetPushOffKinds(_ context.Context, mid string) ([]string, error) {
@@ -100,7 +104,7 @@ func (m *memStore) PutPushOffOrigins(_ context.Context, mid string, o []string) 
 func (m *memStore) PushDeliveryContext(_ context.Context, mid string) (store.PushDelivery, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return store.PushDelivery{Active: !m.inactive[mid], IncludeText: m.includeTxt, TenantSlug: m.tenantSlug}, nil
+	return store.PushDelivery{Active: !m.inactive[mid], IncludeText: m.includeTxt, TenantSlug: m.tenantSlug, IdentityID: m.identities[mid]}, nil
 }
 func (m *memStore) GetTenantPushIncludeText(context.Context, string) (bool, error) { return false, nil }
 func (m *memStore) PutTenantPushIncludeText(context.Context, string, string, bool, string) error {
@@ -139,7 +143,19 @@ func (m *memStore) AddPushSubscription(ctx context.Context, p store.PushSubscrip
 		}
 	}
 	if !held && total >= max {
-		m.mu.Unlock()
+		// As the SQL store: the refusal itself releases the previous holder's row.
+		defer func() {
+			if m.afterRefusal != nil {
+				m.afterRefusal()
+			}
+		}()
+		defer m.mu.Unlock()
+		if m.releaseErr != nil {
+			return false, "", m.releaseErr
+		}
+		m.subs = slices.DeleteFunc(m.subs, func(s store.PushSubscription) bool {
+			return s.Endpoint == p.Endpoint && s.P256dh == p.P256dh && s.Auth == p.Auth
+		})
 		return false, "", nil
 	}
 	defer m.mu.Unlock()
@@ -603,6 +619,43 @@ func TestDeviceCap(t *testing.T) {
 	}
 	if c := post(rows[0].Endpoint); c != 201 { // re-registering a held endpoint is not a new device
 		t.Fatalf("refresh at the cap: %d", c)
+	}
+}
+
+// A refusal must not release anything after the store has answered: by then another member may
+// have registered the same subscription.
+func TestRefusalLeavesALaterRegistration(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < pushMaxPerMember; i++ {
+		f.subscribe(t, "m1")
+	}
+	_, p256, auth := newDevice(t)
+	moved := store.PushSubscription{MembershipID: "m0", Endpoint: f.srv.URL + "/new", P256dh: p256, Auth: auth}
+	f.st.subs = append(f.st.subs, moved)
+	moved.MembershipID = "m2"
+	f.st.afterRefusal = func() { _ = f.st.UpsertPushSubscription(context.Background(), moved) }
+	w := httptest.NewRecorder()
+	f.svc.Subscribe(w, httptest.NewRequest("POST", "/", strings.NewReader(
+		`{"endpoint":"`+moved.Endpoint+`","keys":{"p256dh":"`+p256+`","auth":"`+auth+`"}}`)), "m1")
+	if w.Code != 409 {
+		t.Fatalf("over the cap: %d", w.Code)
+	}
+	if rows, _ := f.st.ListPushSubscriptions(context.Background(), "m2"); len(rows) != 1 {
+		t.Fatal("the refusal deleted a registration made after it")
+	}
+	if rows, _ := f.st.ListPushSubscriptions(context.Background(), "m0"); len(rows) != 0 {
+		t.Fatal("the previous owner still holds the endpoint")
+	}
+}
+
+// The payload names the account it is for, so the service worker can hide it from another one.
+func TestPayloadNamesItsAccount(t *testing.T) {
+	f := newFixture(t)
+	f.st.identities = map[string]string{"m1": "id-1"}
+	d := f.subscribe(t, "m1")
+	f.deliver(note("question"))
+	if got := d.open(t, f.bodies[0]); got != `{"v":1,"kind":"question","session":"s1","name":"My session","origin":"own","to":"id-1"}` {
+		t.Fatal(got)
 	}
 }
 
