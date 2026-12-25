@@ -8,14 +8,22 @@ import { raw, rawJSON } from "../../core/api/client.ts";
 // prefix makes clearLocalState drop it at sign-out.
 // webPush.ts removes it by the same key when it forgets the device id.
 const RELEASE_TOKEN_KEY = "af-push-release-token";
-// webPush.ts holds a cross-tab lock over the add and other tabs wait a bounded time for it: an add
-// that could answer long after that would overwrite a newer binding.
+// webPush.ts holds a cross-tab lock over the add and other tabs wait a bounded time for it, so the
+// add must not hold the lock for long.
 const ADD_TIMEOUT_MS = 20_000;
 /** The token and the subscription (by endpoint) it was issued for. */
 export interface ReleaseBinding {
   endpoint: string;
   token: string;
 }
+const storedBindingEntry = (): (ReleaseBinding & { storedAt: number }) | null => {
+  try {
+    const j = JSON.parse(localStorage.getItem(RELEASE_TOKEN_KEY) || "null");
+    return j && typeof j.endpoint === "string" && typeof j.token === "string" && typeof j.storedAt === "number" ? j : null;
+  } catch {
+    return null;
+  }
+};
 /** What storage holds right now; take it when a release is decided on, not when it is sent. */
 export const snapshotReleaseBinding = (): ReleaseBinding | null => {
   try {
@@ -25,9 +33,24 @@ export const snapshotReleaseBinding = (): ReleaseBinding | null => {
     return null;
   }
 };
-const storeReleaseBinding = (b: ReleaseBinding | null) => {
+/**
+ * Stores the answer of an add sent at `sentAt`. The lock that orders adds across tabs is not waited
+ * for forever, so two can be in flight at once, and nothing tells which of them the CP processed
+ * last. When another answer was stored while this one was in flight and the two differ, neither
+ * token can be trusted to be the row's: an empty binding is kept, so the release goes by the keys
+ * alone instead of with a token the CP may have replaced. The empty entry keeps its stamp so that a
+ * third overlapping answer cannot write its token back.
+ */
+const storeReleaseBinding = (b: ReleaseBinding | null, sentAt: number) => {
   try {
-    if (b) localStorage.setItem(RELEASE_TOKEN_KEY, JSON.stringify(b));
+    const now = Date.now();
+    const at = storedBindingEntry();
+    // A stamp ahead of the clock means the clock was set back; it says nothing about overlap, and
+    // trusting it would keep every later answer out until the clock caught up.
+    const overlapped = !!at && at.storedAt >= sentAt && at.storedAt <= now;
+    const differs = !!at && (at.token !== (b?.token ?? "") || at.endpoint !== (b?.endpoint ?? ""));
+    if (overlapped && differs) localStorage.setItem(RELEASE_TOKEN_KEY, JSON.stringify({ endpoint: "", token: "", storedAt: now }));
+    else if (b) localStorage.setItem(RELEASE_TOKEN_KEY, JSON.stringify({ ...b, storedAt: now }));
     else localStorage.removeItem(RELEASE_TOKEN_KEY);
   } catch {
     // The new binding could not be written, and the old one names a subscription this call has just
@@ -89,6 +112,7 @@ export async function addPushDevice(
   sub: PushSubscriptionJSON,
   keep: () => boolean = () => true,
 ): Promise<{ id: string; binding: ReleaseBinding | null }> {
+  const sentAt = Date.now();
   const r = await raw("api/push/subscriptions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -106,7 +130,7 @@ export async function addPushDevice(
   }
   const j = await r.json();
   const binding = typeof j?.releaseToken === "string" && j.releaseToken ? { endpoint: String(sub.endpoint), token: j.releaseToken } : null;
-  if (keep()) storeReleaseBinding(binding);
+  if (keep()) storeReleaseBinding(binding, sentAt);
   return { id: String(j?.id || ""), binding };
 }
 

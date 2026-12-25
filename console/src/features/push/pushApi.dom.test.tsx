@@ -79,6 +79,96 @@ describe("release token", () => {
   });
 });
 
+// Two tabs can be in the add at once when the cross-tab lock was not waited out.
+describe("release token of overlapping adds", () => {
+  const sub = { endpoint: "https://push.example/e", keys: { p256dh: "p", auth: "a" } } as PushSubscriptionJSON;
+  afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
+  });
+  /** Each add's answer is held until the test gives it, in any order. */
+  const held = () => {
+    const answers: ((token: string) => void)[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () => new Promise<Response>((res) => answers.push((t) => res(new Response(JSON.stringify({ id: "d", releaseToken: t }), { status: 201 })))),
+    );
+    return answers;
+  };
+  const clock = (ms: number) => vi.setSystemTime(ms);
+  /** Sends an add at `ms`; the returned function answers it at `at` and waits for the store. */
+  const send = async (answers: ((token: string) => void)[], ms: number, s = sub) => {
+    clock(ms);
+    const p = addPushDevice(s);
+    await vi.waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    const answer = answers.shift()!;
+    return async (at: number, token: string) => {
+      clock(at);
+      answer(token);
+      await p;
+    };
+  };
+  const stored = () => snapshotReleaseBinding()?.token ?? null;
+
+  it.each(["the older answer last", "the newer answer last"])("keeps no token when the two answers differ, %s", async (order) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const answers = held();
+    const older = await send(answers, 1_000);
+    const newer = await send(answers, 2_000);
+    if (order === "the older answer last") {
+      await newer(3_000, "tokNew");
+      await older(4_000, "tokOld");
+    } else {
+      await older(3_000, "tokOld");
+      await newer(4_000, "tokNew");
+    }
+    expect(stored()).toBeNull();
+  });
+
+  it("keeps the token when the overlapping answers agree", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const answers = held();
+    const older = await send(answers, 1_000);
+    const newer = await send(answers, 2_000);
+    await newer(3_000, "tok");
+    await older(4_000, "tok");
+    expect(stored()).toBe("tok");
+  });
+
+  it("lets no third overlapping answer bring a token back", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const answers = held();
+    const first = await send(answers, 1_000);
+    const second = await send(answers, 2_000);
+    const third = await send(answers, 3_000);
+    await third(4_000, "tok3");
+    await second(5_000, "tok2");
+    await first(6_000, "tok1");
+    expect(stored()).toBeNull();
+  });
+
+  it("stores the token of an add sent after the overlap ended", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const answers = held();
+    const older = await send(answers, 1_000);
+    const newer = await send(answers, 2_000);
+    await newer(3_000, "tokNew");
+    await older(4_000, "tokOld");
+    const later = await send(answers, 5_000);
+    await later(6_000, "tokLater");
+    expect(stored()).toBe("tokLater");
+  });
+
+  it("does not read a stamp ahead of a clock set back as an overlap", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const answers = held();
+    const before = await send(answers, 100_000);
+    await before(100_100, "tokBefore");
+    const after = await send(answers, 1_000);
+    await after(1_100, "tokAfter");
+    expect(stored()).toBe("tokAfter");
+  });
+});
+
 describe("postViewing", () => {
   it("sends seq only when given", async () => {
     const spy = reply(200, {});

@@ -134,7 +134,8 @@ const RELEASE_TIMEOUT_MS = 10_000;
 // overwrites a newer one's binding, and taking back a failed one removes the row another tab just
 // made. The wait is bounded because a holder can be stuck (a browser call that never settles, a
 // suspended tab); running unordered then beats never running. It outlasts one holder whose requests
-// all run to their limits (release, add, take-back).
+// all run to their limits (release, add, take-back). Adds that overlap anyway cannot leave a wrong
+// release token behind (pushApi's storeReleaseBinding).
 const LOCK_NAME = "af-push-registration";
 const LOCK_WAIT_MS = 60_000;
 
