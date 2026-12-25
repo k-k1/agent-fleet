@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/oscnotify"
@@ -131,6 +132,13 @@ func recordTerminal(name string, src io.Reader, notify func(oscnotify.Notificati
 		}
 	}()
 
+	// finalHistory waits for this lock, so it goes on a descriptor of its own: compaction swaps f, and
+	// rewrites the same file. The end of the process releases it at the latest.
+	if lock, err := os.Open(path); err == nil {
+		defer lock.Close()
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+
 	var osc oscnotify.Scanner
 	emit := startTerminalNotifyWorker(notify)
 	defer emit.close()
@@ -232,10 +240,14 @@ func compactTerminalHistory(f *os.File, path string, limit int64) (*os.File, err
 	// A CLI turns bracketed paste on once, at its start. A record that lost that would make the next
 	// attach take the mode for off.
 	const pasteOn = "\x1b[?2004h"
-	cut := max(0, int64(len(all))-limit)
-	tail := all[cut:]
-	if tmuxx.BracketedPaste(all[:cut]) {
-		tail = append([]byte(pasteOn), all[min(int64(len(all)), cut+int64(len(pasteOn))):]...)
+	at := max(0, len(all)-int(limit))
+	start, on := tmuxx.TrimOutput(all, at)
+	if on { // room for the mark; the program may turn the mode off in those bytes
+		start, on = tmuxx.TrimOutput(all, min(len(all), at+len(pasteOn)))
+	}
+	tail := all[start:]
+	if on {
+		tail = append([]byte(pasteOn), tail...)
 	}
 	if err := os.WriteFile(path, tail, 0o600); err != nil {
 		return nil, err

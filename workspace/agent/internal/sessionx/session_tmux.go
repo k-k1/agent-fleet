@@ -95,8 +95,7 @@ func startSessionTmux(m session.Meta, ssmForce bool) error {
 	// Record pane output even when no browser is attached. The helper owns the
 	// size cap; failure here must not prevent the actual session from starting.
 	if pane := tmuxx.SessionPaneID(session.TmuxName(m.Name)); pane != "" {
-		_ = tmuxx.Cmd("pipe-pane", "-o", "-t", pane,
-			"workspace-agent record-terminal '"+m.Name+"'").Run()
+		_ = tmuxx.RecordPane(pane, "workspace-agent record-terminal '"+m.Name+"'")
 	}
 	// Baseline the container's oom_kill counter so a later crash is attributed to an OOM
 	// only when the counter advanced during THIS session. Writing it also clears any

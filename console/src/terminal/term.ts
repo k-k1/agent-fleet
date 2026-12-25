@@ -944,7 +944,7 @@ function observe(it: Inst, el: HTMLElement) {
 // keyboard keeps its focus and stays up.
 export function sendInput(paneId: string, data: string) {
   const it = inst(paneId);
-  if (it && it.ws && it.ws.readyState === 1) it.ws.send(JSON.stringify({ type: "input", data }));
+  if (it) sendFrame(it, { type: "input", data, pane: it.paneGen });
 }
 
 export function fit(paneId: string) {

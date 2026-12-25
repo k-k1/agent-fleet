@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // ControlSink receives what one browser terminal has to show. All calls come from one
@@ -86,8 +87,7 @@ type ControlClient struct {
 	history func(pane string) []byte
 	final   func() []byte
 	record  bool   // the pane is the recorded one
-	base    []byte // the end of the record when tracked was set
-	recent  []byte // the end of the output received since
+	recent  []byte // the end of the output received since tracked was set
 	shown   int    // the gen last announced with sink.Pane
 	tail    []byte // discarded output since the last screen; while there is some, nothing passes
 	tailCut bool   // tail does not follow on from what was sent
@@ -142,11 +142,31 @@ func (c *ControlClient) SetHistory(read func(pane string) []byte, final func() [
 	c.history, c.final = read, final
 }
 
-// BracketedPaste reports whether output leaves bracketed paste on.
-func BracketedPaste(output []byte) bool {
+// TrimOutput finds where recorded output can be cut: the first place from at on that is not inside an
+// escape sequence, and whether bracketed paste is on there.
+func TrimOutput(output []byte, at int) (start int, bracketedPaste bool) {
 	var m modeTracker
-	m.feed(output)
-	return m.bracket
+	m.feed(output[:at])
+	for at < len(output) && len(m.seq) > 0 {
+		m.feed(output[at : at+1])
+		at++
+	}
+	return at, m.bracket
+}
+
+// recordedOption marks the pane whose output the session's recorder gets. #{pane_pipe} alone does
+// not tell: anybody can open a pipe on another pane.
+const recordedOption = "@af_recorded"
+
+// RecordPane pipes the pane's output into command.
+func RecordPane(pane, command string) error {
+	return Cmd("set-option", "-p", "-t", pane, recordedOption, "1", ";", "pipe-pane", "-o", "-t", pane, command).Run()
+}
+
+// PaneRecorded reports whether RecordPane's pipe is open on the pane.
+func PaneRecorded(pane string) bool {
+	out, err := Output("display-message", "-p", "-t", pane, "#{"+recordedOption+"}#{pane_pipe}")
+	return err == nil && strings.TrimSpace(string(out)) == "11"
 }
 
 // Begin sizes the window for this client and asks for the first screen. cols or rows 0 keeps the
@@ -229,7 +249,7 @@ func (c *ControlClient) seedLocked() error {
 			}
 			c.modes.feed(h)
 			c.modes.feed(c.tail) // what the record may not have yet
-			c.record, c.base, c.recent = h != nil, bytes.Clone(lastBytes(h, controlOverlap)), bytes.Clone(c.tail)
+			c.record, c.recent = h != nil, bytes.Clone(c.tail)
 			c.tracked = true
 		}
 		c.tail, c.tailCut = nil, false
@@ -525,7 +545,14 @@ func (c *ControlClient) relayFrame(b []byte) error {
 func (c *ControlClient) discard(b []byte) {
 	c.tail = append(c.tail, b...)
 	if len(c.tail) > 2*controlTail {
-		_, rest, _ := bytes.Cut(c.tail[len(c.tail)-controlTail:], []byte("\n"))
+		rest := lastBytes(c.tail, controlTail)
+		if _, lines, ok := bytes.Cut(rest, []byte("\n")); ok && len(lines) > 0 {
+			rest = lines
+		} else { // one long line: only keep a character whole
+			for len(rest) > 0 && !utf8.RuneStart(rest[0]) {
+				rest = rest[1:]
+			}
+		}
 		c.tail, c.tailCut = bytes.Clone(rest), true
 	}
 }
@@ -540,13 +567,7 @@ func (c *ControlClient) finish() {
 		return
 	}
 	if c.final != nil && (c.record || !c.tracked && c.shown == 0) {
-		h := c.final()
-		if c.tracked {
-			c.discard(c.titleBuf.filter(nil, outputAfter(h, c.base, c.recent)))
-		} else if len(h) > 0 { // ended before a screen
-			c.tail, c.tailCut = nil, true
-			c.discard(new(titleFilter).filter(nil, h))
-		}
+		c.complete(c.final())
 	}
 	if len(c.tail) == 0 {
 		return
@@ -571,38 +592,26 @@ func (c *ControlClient) enqueueLocked(n int, write func() error) {
 	c.changed.Broadcast()
 }
 
+// complete adds what record, the whole output of the pane, has after the output received.
+func (c *ControlClient) complete(record []byte) {
+	key := lastBytes(c.recent, controlOverlap)
+	at := bytes.LastIndex(record, key)
+	if at < 0 || len(record) == 0 {
+		return // the record lacks what was received: keep that
+	}
+	if c.tracked && len(key) == controlOverlap {
+		c.discard(c.titleBuf.filter(nil, record[at+len(key):]))
+		return
+	}
+	// Too little was received to tell the place, so the record replaces what is on show.
+	c.tail, c.tailCut = nil, true
+	c.discard(new(titleFilter).filter(nil, record))
+}
+
 // controlOverlap is how many bytes identify a place in the record.
 const controlOverlap = 256
 
 func lastBytes(b []byte, n int) []byte { return b[max(0, len(b)-n):] }
-
-// outputAfter returns what record has after the output already received. recent is the end of that
-// output, and base the end of an earlier state of record, for when recent is too short to be found.
-func outputAfter(record, base, recent []byte) []byte {
-	if len(recent) >= controlOverlap {
-		key := lastBytes(recent, controlOverlap)
-		if i := bytes.LastIndex(record, key); i >= 0 {
-			return record[i+len(key):]
-		}
-	}
-	i := 0
-	if len(base) > 0 {
-		i = bytes.LastIndex(record, base)
-	}
-	if i < 0 {
-		return nil // trimmed since
-	}
-	rest := record[i+len(base):]
-	if bytes.Contains(recent, rest) {
-		return nil
-	}
-	for n := min(len(rest), len(recent)); n > 0; n-- {
-		if bytes.HasSuffix(recent, rest[:n]) {
-			return rest[n:]
-		}
-	}
-	return rest
-}
 
 // write hands the queue to the sink. It is apart from Run's reader because a sink can block on a
 // dead connection, and the reader must not (see controlStall).
@@ -964,7 +973,9 @@ func renderScreen(s paneState, width int, history, normal, visible, cursorRow []
 		b.WriteString("\x1b[m\x0f")
 		pen = nil
 		move(s.savedX, s.savedY)
-		b.WriteString("\x1b[?1049h\x1b[H")
+		// The switch saves the attributes for the way back, and clears with the current colours.
+		m.normPen.write(&b)
+		b.WriteString("\x1b[?1049h\x1b[m\x1b[2J\x1b[H")
 	}
 	rows(visible)
 	b.WriteString("\x1b[m\x0f")

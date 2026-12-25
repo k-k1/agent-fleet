@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type fakeSink struct {
@@ -563,22 +564,72 @@ func TestControlSendsTheEndOfTheOutput(t *testing.T) {
 	if !c.tailCut || len(c.tail) > 2*controlTail || !strings.HasPrefix(string(c.tail), "0123456789\n") {
 		t.Fatalf("cut %v, %d bytes, %.20q", c.tailCut, len(c.tail), c.tail)
 	}
+	c = &ControlClient{}
+	c.discard([]byte("x" + strings.Repeat("進", controlTail) + "END"))
+	if !strings.HasSuffix(string(c.tail), "進END") || !utf8.Valid(c.tail) || len(c.tail) > controlTail {
+		t.Fatalf("one long line: %d bytes, %.20q", len(c.tail), c.tail)
+	}
 }
 
-func TestOutputAfter(t *testing.T) {
+func TestCompleteFromTheRecord(t *testing.T) {
 	long := strings.Repeat("some output ", 40)
-	for _, tc := range []struct{ name, record, base, recent, want string }{
-		{"long", "a" + long + "b" + long + "end", "a", "b" + long, "end"},
-		{"nothing received", "before after", "before", "", " after"},
-		{"part received", "before one two", "before", " one", " two"},
-		{"base has some of it", "before one two", "before one", "before one", " two"},
-		{"all received", "before one", "before", " one", ""},
-		{"received more than recorded", "before one", "before", " one two", ""},
-		{"empty base", "one two", "", "one", " two"},
-		{"trimmed", "two three", "zero one", "x", ""},
+	for _, tc := range []struct{ name, record, recent, tail, want string }{
+		{"the rest", "a" + long + "b" + long + "end", "b" + long, "", "end"},
+		{"after held output", long + "held end", long + "held", "held", "held end"},
+		{"all received", "a" + long, long, "", ""},
+		{"too little to find the place", "before one two", " one", "", "\x18\x1bcbefore one two"},
+		{"nothing received", "before LAST", "", "", "\x18\x1bcbefore LAST"},
+		{"a record that lags", "before", " one", "one", "one"},
+		{"no record", "", " one", "one", "one"},
 	} {
-		if got := outputAfter([]byte(tc.record), []byte(tc.base), []byte(tc.recent)); string(got) != tc.want {
-			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		sink := &fakeSink{}
+		c := &ControlClient{sink: sink, tracked: true, record: true, recent: []byte(tc.recent), tail: []byte(tc.tail)}
+		c.changed = sync.NewCond(&c.credit)
+		c.final = func() []byte { return []byte(tc.record) }
+		c.finish()
+		c.ended = true
+		if _ = c.write(); sink.text() != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, sink.text(), tc.want)
 		}
+	}
+}
+
+func TestTrimOutputCutsBetweenSequences(t *testing.T) {
+	out := []byte("\x1b[?2004habc\x1b[?2004ldef")
+	for at := range out {
+		start, on := TrimOutput(out, at)
+		if start < at || on != (start >= 8 && start < 19) {
+			t.Errorf("at %d: %d %v", at, start, on)
+		}
+		if start > 11 && start < 19 || start > 0 && start < 8 {
+			t.Errorf("at %d: cut inside a sequence, %d", at, start)
+		}
+	}
+}
+
+func TestOnlyTheRecordersPaneIsRecorded(t *testing.T) {
+	pane, _ := controlSession(t, "sleep 60")
+	if err := RecordPane(pane, "cat >/dev/null"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Cmd("split-window", "-t", pane, "sleep 60").Run(); err != nil {
+		t.Fatal(err)
+	}
+	other := SessionPaneID(controlTestSession)
+	if err := Cmd("pipe-pane", "-t", other, "cat >/dev/null").Run(); err != nil {
+		t.Fatal(err)
+	}
+	if other == pane || !PaneRecorded(pane) || PaneRecorded(other) {
+		t.Fatalf("%s recorded %v, %s recorded %v", pane, PaneRecorded(pane), other, PaneRecorded(other))
+	}
+}
+
+// Leaving the alternate screen brings back the attributes that the normal screen was written with.
+func TestRenderScreenKeepsTheNormalScreensAttributes(t *testing.T) {
+	var m modeTracker
+	m.feed([]byte("\x1b[31m\x1b[?1049h\x1b[34m"))
+	got := string(renderScreen(paneState{alt: true, cursor: true, wrap: true}, 80, nil, []byte("n\n"), []byte("v\n"), nil, m))
+	if !strings.Contains(got, "\x1b[31m\x1b[?1049h\x1b[m\x1b[2J\x1b[Hv") || !strings.HasSuffix(got, "\x1b[34m") {
+		t.Fatalf("%q", got)
 	}
 }

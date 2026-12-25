@@ -6,7 +6,7 @@ import type { Terminal } from "@xterm/xterm";
 let answer: (ok: boolean) => void = () => {};
 vi.mock("../ui/confirmBridge.ts", () => ({ askConfirm: () => new Promise<boolean>((r) => (answer = r)) }));
 import { FitAddon } from "@xterm/addon-fit";
-import { attach, disposeTerm, ensureTerm, fit, setPasteGuard, setTermBackground } from "./term.ts";
+import { attach, disposeTerm, ensureTerm, fit, sendInput, setPasteGuard, setTermBackground } from "./term.ts";
 
 class FakeWS {
   static CONNECTING = 0;
@@ -123,13 +123,14 @@ describe("control-mode attach", () => {
     term.input("1"); // the other pane's screen is not on show yet
     await parsed(term);
     term.input("2");
+    sendInput("c1", "3"); // the phone's key strip
     answer(true);
     await new Promise((r) => setTimeout(r));
     expect(ws.of("paste")).toEqual([]);
     paste();
     answer(true);
     await vi.waitFor(() => expect(ws.of("paste")).toEqual([{ type: "paste", data: "a\rb", pane: 1 }]));
-    expect(ws.of("input").map((m) => [m.data, m.pane])).toEqual([["0", undefined], ["1", undefined], ["2", 1]]);
+    expect(ws.of("input").map((m) => [m.data, m.pane])).toEqual([["0", undefined], ["1", undefined], ["2", 1], ["3", 1]]);
   });
 
   it("does not type focus reports", async () => {

@@ -222,6 +222,7 @@ Every first screen starts with CAN and RIS (`\x18\x1bc`), then the history, the 
 the modes. The agent sends a new one whenever output was dropped for a client that
 fell behind, and when another client changes the session's active pane. When the session ends, tmux drops
 what it has not sent yet, so the agent completes the output from the recorded terminal history.
+That end (512 KiB at most) does not wait for acknowledgements.
 
 ## 5.4 Cross-cutting rules
 

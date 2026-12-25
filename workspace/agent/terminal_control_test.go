@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -164,6 +167,23 @@ func TestHandlePTY_ControlAttachToAPeerThatStopsReading(t *testing.T) {
 	}
 }
 
+// waitRecording waits until the recorder holds the lock that finalHistory waits for.
+func waitRecording(t *testing.T, name string) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		f, err := os.Open(terminalHistoryPath(name))
+		if err != nil {
+			continue
+		}
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+		f.Close()
+		if err != nil {
+			return
+		}
+	}
+	t.Fatal("the recorder never took its lock")
+}
+
 // tmux drops what it has not sent to a control client when the session ends, so the end of the
 // output comes from the record: for a browser that keeps up, and for one that acknowledges nothing.
 func TestHandlePTY_ControlAttachShowsTheEnd(t *testing.T) {
@@ -175,9 +195,10 @@ func TestHandlePTY_ControlAttachShowsTheEnd(t *testing.T) {
 			t.Run(fmt.Sprintf("%d bytes, ack %v, %d", tc.bytes, tc.ack, run), func(t *testing.T) {
 				const name = "af-test-control-end"
 				conn := dialControl(t, name, fmt.Sprintf("sh -c 'read x; yes 0123456789012345678 | head -c %d; echo LAST-ERROR'", tc.bytes))
-				if err := tmuxx.Cmd("pipe-pane", "-t", tmuxx.SessionPaneID(session.TmuxName(name)), "cat >>"+terminalHistoryPath(name)).Run(); err != nil {
+				if err := tmuxx.RecordPane(tmuxx.SessionPaneID(session.TmuxName(name)), "exec 9<>"+terminalHistoryPath(name)+"; flock 9; cat >&9"); err != nil {
 					t.Fatal(err)
 				}
+				waitRecording(t, name)
 				_ = conn.SetReadDeadline(time.Now().Add(40 * time.Second))
 				_ = conn.WriteJSON(map[string]any{"type": "resize", "cols": 80, "rows": 24})
 				typed := false
@@ -204,7 +225,8 @@ func TestHandlePTY_ControlAttachShowsTheEnd(t *testing.T) {
 				if end := strings.TrimSpace(string(out[max(0, len(out)-200):])); !strings.HasSuffix(end, "LAST-ERROR") {
 					t.Fatalf("%d bytes end with %q", len(out), end)
 				}
-				if n := strings.Count(string(out), "LAST-ERROR"); n != 1 {
+				shown := string(out[max(0, bytes.LastIndex(out, []byte("\x1bc"))):])
+				if n := strings.Count(shown, "LAST-ERROR"); n != 1 {
 					t.Fatalf("the last line came %d times", n)
 				}
 			})
@@ -224,7 +246,7 @@ func TestPaneHistoryIsOfTheRecordedPane(t *testing.T) {
 	if got := paneHistory(name, first); got != nil {
 		t.Fatalf("unrecorded pane: %q", got)
 	}
-	if err := tmuxx.Cmd("pipe-pane", "-t", first, "cat >/dev/null").Run(); err != nil {
+	if err := tmuxx.RecordPane(first, "cat >/dev/null"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tmuxx.Cmd("split-window", "-t", first, "sleep 60").Run(); err != nil {
@@ -259,9 +281,50 @@ func TestCompactTerminalHistoryKeepsBracketedPaste(t *testing.T) {
 			}
 			_ = f.Close()
 			b, _ := os.ReadFile(path)
-			if len(b) != 100 || tmuxx.BracketedPaste(b) != tc.want {
-				t.Fatalf("%q: %d bytes, on %v", tc.start, len(b), !tc.want)
+			if _, on := tmuxx.TrimOutput(b, len(b)); len(b) != 100 || on != tc.want {
+				t.Fatalf("%q: %d bytes, on %v", tc.start, len(b), on)
 			}
 		}
 	}
+}
+
+// The switch to off may sit right where the record is cut.
+func TestCompactTerminalHistoryKeepsAnOffAtTheCut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "h.ansi")
+	for fill := 70; fill <= 110; fill++ {
+		if err := os.WriteFile(path, []byte("\x1b[?2004h"+strings.Repeat("a", 50)+"\x1b[?2004l"+strings.Repeat("x", fill)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f, err = compactTerminalHistory(f, path, 100); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		b, _ := os.ReadFile(path)
+		if _, on := tmuxx.TrimOutput(b, len(b)); on || len(b) > 100 {
+			t.Fatalf("fill %d: on %v, %q", fill, on, b)
+		}
+	}
+}
+
+// The recorder may be slow to write the end, and it trims its file while it holds the lock.
+func TestFinalHistoryWaitsForTheRecorder(t *testing.T) {
+	t.Setenv("AF_TERMINAL_HISTORY_DIR", t.TempDir())
+	r, w := io.Pipe()
+	recorded := make(chan struct{})
+	go func() { defer close(recorded); _ = recordTerminal("sfinal", r, nil) }()
+	_, _ = w.Write([]byte(strings.Repeat("x", int(terminalHistoryMaxBytes)+300<<10)))
+	_, _ = w.Write([]byte("begin "))
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte("LAST"))
+		w.Close()
+	}()
+	if got := string(finalHistory("sfinal")); !strings.HasSuffix(got, "begin LAST") {
+		t.Fatalf("ends with %q", got[max(0, len(got)-20):])
+	}
+	<-recorded
 }

@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -457,8 +457,7 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string) {
 // paneHistory returns the session's recorded output if it is that of pane: only the pane the session
 // started with is recorded, and another client may have split the window.
 func paneHistory(name, pane string) []byte {
-	out, err := tmuxx.Output("display-message", "-p", "-t", pane, "#{pane_pipe}")
-	if err != nil || strings.TrimSpace(string(out)) != "1" {
+	if !tmuxx.PaneRecorded(pane) {
 		return nil
 	}
 	if history, ok := readTerminalHistory(name); ok {
@@ -467,21 +466,21 @@ func paneHistory(name, pane string) []byte {
 	return []byte{} // recorded, nothing written yet
 }
 
+// finalHistoryWait bounds the wait for the recorder after the session has ended.
+const finalHistoryWait = time.Second
+
 // finalHistory returns the recorded output of a session that has just ended. The recorder is a
-// process of its own, so this waits until its file stops growing (measured: under 50 ms).
+// process of its own and holds a lock on its file until it has written everything.
 func finalHistory(name string) []byte {
-	const step = 50 * time.Millisecond
-	last := int64(-1)
-	for range 20 {
-		time.Sleep(step)
-		st, err := os.Stat(terminalHistoryPath(name))
-		if err != nil {
-			return nil
-		}
-		if st.Size() == last {
+	f, err := os.Open(terminalHistoryPath(name))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	for end := time.Now().Add(finalHistoryWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == nil {
 			break
 		}
-		last = st.Size()
 	}
 	history, _ := readTerminalHistory(name)
 	return history
