@@ -290,7 +290,10 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
     try {
       const announcePointers = watchWorktreePointers();
       const res = await rawJSON(`api/cleanup/archives/${encodeURIComponent(id)}/restore`, "POST");
-      const code: string | undefined = res.ok ? undefined : (await res.json().catch(() => null))?.error?.code;
+      const body = await res.json().catch(() => null);
+      const code: string | undefined = res.ok ? undefined : body?.error?.code;
+      // A 200 can still leave branches out: the commit was collected, or the repository is gone.
+      const missed: { repo: string; name: string }[] = (res.ok && body?.restored?.branchesFailed) || [];
       const wt = archives?.find((a) => a.id === id)?.worktree;
       // Also after a refusal: a restore that stopped part way can have made the worktree.
       if (wt?.path) void announcePointers(wt.path.split("/").pop() || "");
@@ -308,16 +311,26 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
       }
       // restore_incomplete = it stopped part way: nothing was undone, and restoring again
       // finishes it. Any other code is a deleted worktree that cannot come back as it was.
-      toast(
-        res.ok
-          ? t("clean.restored")
-          : code && code !== "restore_incomplete"
-            ? errText({ code, message: t("clean.restore_failed") })
-            : res.status === 409
-              ? t("clean.restore_incomplete")
-              : t("clean.restore_failed"),
-        res.ok ? { kind: "success" } : { kind: "error" },
-      );
+      // An unreadable 200 may have carried missed branches, so it is not reported as a success.
+      const warning = missed.length
+        ? t("clean.restore_branches_missed", { branches: missed.map((b) => `${b.repo}: ${b.name}`).join(", ") })
+        : res.ok && !body
+          ? t("clean.restore_unconfirmed")
+          : "";
+      if (warning) {
+        toast(warning, { kind: "warn", duration: 8000, persist: true });
+      } else {
+        toast(
+          res.ok
+            ? t("clean.restored")
+            : code && code !== "restore_incomplete"
+              ? errText({ code, message: t("clean.restore_failed") })
+              : res.status === 409
+                ? t("clean.restore_incomplete")
+                : t("clean.restore_failed"),
+          res.ok ? { kind: "success" } : { kind: "error" },
+        );
+      }
       await loadArchives();
       await loadCandidates();
       onChanged?.();
