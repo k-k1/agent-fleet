@@ -243,17 +243,43 @@ func TestDefaultModelLaunchWaitsForSettle(t *testing.T) {
 	}
 }
 
+// probeReturnSlack is how long past routes.ObserveBudget a cut probe may take to return. A probe
+// needs some time after its deadline, more on a busy host (measured: 515 ms in all under -race).
+// It stays far below oauthClient's own 15 s timeout.
+const probeReturnSlack = 5 * time.Second
+
+// resolveCutAtBudget resolves m and fails when the probe was not handed a deadline within
+// routes.ObserveBudget, or did not stop soon after it. The deadline is what pins the budget's
+// value, with no clock to race; the elapsed time only proves the probe obeys it.
+func resolveCutAtBudget(t *testing.T, m session.Meta) routes.Launch {
+	t.Helper()
+	orig := launchDefaultModelOf
+	t.Cleanup(func() { launchDefaultModelOf = orig })
+	var deadline time.Time
+	launchDefaultModelOf = func(ctx context.Context, dir string) (string, int) {
+		deadline, _ = ctx.Deadline()
+		return orig(ctx, dir)
+	}
+	m.Name, m.Kind, m.Driver = "s", session.KindOpencode, session.DriverManaged
+	start := time.Now()
+	got, _ := (agentImpl{}).ResolveDefaultLaunch(m, start)
+	elapsed := time.Since(start)
+	if deadline.IsZero() || deadline.After(start.Add(routes.ObserveBudget)) {
+		t.Errorf("the probe's deadline is %s after the start, want one within the %s launch budget", deadline.Sub(start), routes.ObserveBudget)
+	}
+	if elapsed > routes.ObserveBudget+probeReturnSlack {
+		t.Errorf("the probe ran %s, long past the %s launch budget", elapsed, routes.ObserveBudget)
+	}
+	return got
+}
+
 // A directory that does not settle within the budget leaves the launch unresolved, and the probe
 // ends on time instead of polling on.
 func TestDefaultModelLaunchTimesOutUnsettled(t *testing.T) {
 	freeView(t)
 	serveWith(t, &fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 1 << 30})
-	start := time.Now()
-	if got := resolveDefault(session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
+	if got := resolveCutAtBudget(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
 		t.Fatalf("an unsettled directory resolved: %+v", got)
-	}
-	if d := time.Since(start); d > routes.ObserveBudget {
-		t.Errorf("the probe ran %s, past the %s launch budget", d, routes.ObserveBudget)
 	}
 }
 
@@ -273,12 +299,8 @@ func TestDefaultModelLaunchHungDaemonIsCutAtTheBudget(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 	t.Setenv(serveAddrEnv, srv.URL)
-	start := time.Now()
-	if got := resolveDefault(session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
+	if got := resolveCutAtBudget(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
 		t.Fatalf("a hung daemon resolved: %+v", got)
-	}
-	if d := time.Since(start); d > routes.ObserveBudget {
-		t.Errorf("the probe ran %s, past the %s launch budget", d, routes.ObserveBudget)
 	}
 	if asked.Load() != 1 {
 		t.Errorf("the daemon was asked %d times, want only the health read", asked.Load())
