@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,45 +57,53 @@ func TestLaunchesDerivedFromAnUnsettledSessionAreRefused(t *testing.T) {
 			return callHandler(HandleSessionDriver, http.MethodPost, name, `{"driver":"tui"}`)
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := newCreateProbe(t)
-			kind := session.KindClaude
-			if tc.driver != "" {
-				kind = session.KindOpencode
-			} else {
-				t.Cleanup(agentreg.SwapForTest(kind, failingForkMetaAgent{Agent: AgentOf(kind)}))
-			}
-			m, log := leaveUnsettled(t, p.home, session.Meta{Name: "unsettled1", Kind: kind, Driver: tc.driver})
-			rec := tc.launch(t, m.Name)
-			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), errCodeDeleteUnfinished) {
-				t.Fatalf("answer = %d %s, want 409 %s", rec.Code, rec.Body, errCodeDeleteUnfinished)
-			}
-			if b, _ := os.ReadFile(log); strings.Contains(string(b), "new-session") {
-				t.Fatalf("a pane was opened: %s", b)
-			}
-			if cur, ok := session.ReadMeta(m.Name); !ok || cur.Archived || cur.Driver != m.Driver {
-				t.Fatalf("the refused launch changed the session: %+v", cur)
-			}
-		})
+		for _, owned := range []bool{false, true} { // true: a child in its own folder of a space
+			t.Run(fmt.Sprintf("%s/owned=%v", tc.name, owned), func(t *testing.T) {
+				p := newCreateProbe(t)
+				kind := session.KindClaude
+				if tc.driver != "" {
+					kind = session.KindOpencode
+				} else {
+					t.Cleanup(agentreg.SwapForTest(kind, failingForkMetaAgent{Agent: AgentOf(kind)}))
+				}
+				m, log := leaveUnsettled(t, p.home, session.Meta{Name: "unsettled1", Kind: kind, Driver: tc.driver, SubdirOwned: owned})
+				rec := tc.launch(t, m.Name)
+				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), errCodeDeleteUnfinished) {
+					t.Fatalf("answer = %d %s, want 409 %s", rec.Code, rec.Body, errCodeDeleteUnfinished)
+				}
+				if b, _ := os.ReadFile(log); strings.Contains(string(b), "new-session") {
+					t.Fatalf("a pane was opened: %s", b)
+				}
+				if cur, ok := session.ReadMeta(m.Name); !ok || cur.Archived || cur.Driver != m.Driver {
+					t.Fatalf("the refused launch changed the session: %+v", cur)
+				}
+			})
+		}
 	}
 }
 
 // A route switch starts the session itself, so it is refused as well, before the booking is
 // cancelled or the route stored; and a switch rolled back after a restart does not start it again.
 func TestRouteSwitchOfAnUnsettledSessionIsRefused(t *testing.T) {
-	e := newSwitchEnv(t, subscriptionRoute)
-	e.alive, e.state = false, "stopped"
-	m, _ := leaveUnsettled(t, homeDir(), e.meta())
-	setAnthropicKey(t, "sk-ant-api03-switch-test") // the tmux fixture moved the state directory
-	if _, err := e.run(); e.code(err) != errCodeDeleteUnfinished {
-		t.Fatalf("switch = %v, want %s", err, errCodeDeleteUnfinished)
-	}
-	if len(e.launches) != 0 || len(e.events) != 0 || e.meta().Route.Route != m.Route.Route {
-		t.Fatalf("the refused switch changed something: events %v, route %+v", e.events, e.meta().Route)
-	}
-	relaunch, rollback := rollbackRouteSwitch(e.name, routeSwitchRecord{Session: e.name, From: m.Route, WasAlive: true})
-	if relaunch == nil || rollback != nil || len(e.launches) != 0 {
-		t.Fatalf("rollback = %v, %v with launches %v; want it left stopped", relaunch, rollback, e.launches)
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owned=%v", owned), func(t *testing.T) {
+			e := newSwitchEnv(t, subscriptionRoute)
+			e.alive, e.state = false, "stopped"
+			src := e.meta()
+			src.SubdirOwned = owned
+			m, _ := leaveUnsettled(t, homeDir(), src)
+			setAnthropicKey(t, "sk-ant-api03-switch-test") // the tmux fixture moved the state directory
+			if _, err := e.run(); e.code(err) != errCodeDeleteUnfinished {
+				t.Fatalf("switch = %v, want %s", err, errCodeDeleteUnfinished)
+			}
+			if len(e.launches) != 0 || len(e.events) != 0 || e.meta().Route.Route != m.Route.Route {
+				t.Fatalf("the refused switch changed something: events %v, route %+v", e.events, e.meta().Route)
+			}
+			relaunch, rollback := rollbackRouteSwitch(e.name, routeSwitchRecord{Session: e.name, From: m.Route, WasAlive: true})
+			if relaunch == nil || rollback != nil || len(e.launches) != 0 {
+				t.Fatalf("rollback = %v, %v with launches %v; want it left stopped", relaunch, rollback, e.launches)
+			}
+		})
 	}
 }
 

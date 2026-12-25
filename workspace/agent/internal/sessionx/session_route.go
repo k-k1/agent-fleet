@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
@@ -193,7 +194,9 @@ func (c *createRun) judgeDeferredDefault() bool {
 // start that relaunches a stored session: the start endpoints, a Managed input that resumes
 // the runtime, and an execution-method switch (before the old runtime is stopped).
 func startRefusalOf(m session.Meta) *SpawnRefusal {
-	if ref := subdirGoneRefusal(m); ref != nil {
+	// A folder an unfinished delete took is reserveLaunch's to refuse: archiving the session ends
+	// that, putting the folder back does not.
+	if ref := subdirGoneRefusal(m); ref != nil && !gitx.LaunchHeldByDelete(m.Name, m) {
 		return ref
 	}
 	if ref := startRefusal(m.Kind); ref != nil {
