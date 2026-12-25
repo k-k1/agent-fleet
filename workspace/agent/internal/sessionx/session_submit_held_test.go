@@ -363,16 +363,19 @@ func initialState(t *testing.T, name string) (string, string) {
 	return m.InitialPromptState, m.InitialPromptReason
 }
 
-// roomForASlowHost widens the watch and the erase for a test that needs the first attempt to see
-// the prompt held and erase it. With newHeldPane's budgets a stall of a few hundred milliseconds
-// after the Enter leaves no erase, so no further attempt. Call it after newHeldPane.
+// roomForASlowHost widens the watch and the erase for a test whose first attempt has to see the
+// prompt held and erase it: behind a window of 100-200 ms and the 600 ms erase budget, a stall of a
+// few hundred milliseconds after the Enter leaves no erase, so no further attempt. The watch presses
+// no further Enter: each would be one more tmux command that, failing, ends the attempt with nothing
+// erased. Call it after newHeldPane.
 func roomForASlowHost() {
 	submitCheckWindow, submitSettle = time.Second, time.Second
 	eraseBudget, keyTimeout = 10*time.Second, 10*time.Second
+	heldEnterEvery = time.Hour
 }
 
-// entersSinceErase counts the Enters after the last erase. A send that never erased made no further
-// attempt, which fails the test here.
+// entersSinceErase counts the Enters after the last erase. With no erase there was no second attempt
+// of this one-line prompt to judge, which fails the test here.
 func entersSinceErase(t *testing.T, keys string) int {
 	t.Helper()
 	i := strings.LastIndex(keys, keyErase)
