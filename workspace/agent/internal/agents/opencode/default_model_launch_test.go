@@ -1,8 +1,11 @@
 package opencode
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -244,19 +247,40 @@ func TestDefaultModelLaunchWaitsForSettle(t *testing.T) {
 	}
 }
 
-// roundTrip is an http.RoundTripper that is a function.
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-// serveInMemory points the Agent at a serve with no socket, under the real authTransport: a
-// goroutine reading a socket is not durably blocked, so a synctest bubble's clock would not move.
-func serveInMemory(t *testing.T, serve roundTrip) {
+// serveOverPipes points the Agent at h with no socket. Only the dial is replaced: oauthClient and
+// authTransport run as shipped, over the http.DefaultTransport they fall back to. A read on a
+// net.Pipe is durably blocked, so a synctest bubble's clock moves, which it would not on a socket.
+// A nil h reads each request and never answers. The count is of the requests read.
+func serveOverPipes(t *testing.T, h http.Handler) *atomic.Int32 {
 	t.Helper()
 	t.Setenv(serveAddrEnv, "http://serve.invalid")
-	old := oauthClient
-	t.Cleanup(func() { oauthClient = old })
-	oauthClient = &http.Client{Timeout: old.Timeout, Transport: authTransport{base: serve}}
+	asked := new(atomic.Int32)
+	answer := func(conn net.Conn) {
+		defer conn.Close()
+		r, err := http.ReadRequest(bufio.NewReader(conn))
+		if err != nil {
+			return
+		}
+		asked.Add(1)
+		if h == nil {
+			_, _ = io.Copy(io.Discard, conn) // until the client gives up
+			return
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		_ = w.Result().Write(conn)
+	}
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = &http.Transport{
+		DisableKeepAlives: true, // an idle connection's goroutines would outlive the bubble
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go answer(server)
+			return client, nil
+		},
+	}
+	return asked
 }
 
 // resolveOnVirtualTime resolves m in a synctest bubble, whose clock moves only while every
@@ -278,15 +302,8 @@ func resolveOnVirtualTime(t *testing.T, m session.Meta) (got routes.Launch) {
 // ends on time instead of polling on.
 func TestDefaultModelLaunchTimesOutUnsettled(t *testing.T) {
 	freeView(t)
-	h := (&fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 1 << 30}).handler()
-	serveInMemory(t, func(r *http.Request) (*http.Response, error) {
-		if err := r.Context().Err(); err != nil {
-			return nil, err
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w.Result(), nil
-	})
+	f := &fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 1 << 30}
+	serveOverPipes(t, f.handler())
 	if got := resolveOnVirtualTime(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
 		t.Fatalf("an unsettled directory resolved: %+v", got)
 	}
@@ -296,12 +313,7 @@ func TestDefaultModelLaunchTimesOutUnsettled(t *testing.T) {
 // budget: nothing waits for the HTTP client's own timeout, and no directory is asked about.
 func TestDefaultModelLaunchHungDaemonIsCutAtTheBudget(t *testing.T) {
 	freeView(t)
-	var asked atomic.Int32
-	serveInMemory(t, func(r *http.Request) (*http.Response, error) {
-		asked.Add(1)
-		<-r.Context().Done() // never answers
-		return nil, r.Context().Err()
-	})
+	asked := serveOverPipes(t, nil)
 	if got := resolveOnVirtualTime(t, session.Meta{Dir: realTemp(t)}); got != (routes.Launch{}) {
 		t.Fatalf("a hung daemon resolved: %+v", got)
 	}
