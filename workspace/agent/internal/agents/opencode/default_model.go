@@ -99,7 +99,7 @@ var launchDefaultModelOf = func(ctx context.Context, dir string) (model string, 
 	if !ok {
 		return "", 0
 	}
-	// Never starts a daemon for a launch record: a daemon that is not there is an error.
+	// Never starts a daemon here: one that is not there is an error (PrepareLaunchEvidence starts it).
 	model, pid, err := keylessDefaultModel(ctx, serveAddr(), real)
 	if err != nil {
 		return "", 0

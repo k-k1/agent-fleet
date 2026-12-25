@@ -156,8 +156,8 @@ func TestDeferredDefaultRefusal(t *testing.T) {
 	wantPolicyRefusal(t, "a route the policy does not allow", ref, http.StatusForbidden, routes.CodePolicyForbidden)
 }
 
-// A stored session created on the proven record starts, and starting it (storedLaunchPolicyRefusal, the
-// judgement behind startRefusalOf and so behind a Managed input revalidation) never probes; one whose record the kind no longer holds is
+// A stored session created on the proven record starts, and judging it (storedLaunchPolicyRefusal, behind
+// startRefusalOf and a Managed input revalidation) never probes its folder; one whose record the kind no longer holds is
 // refused.
 func TestStoredDefaultRecordStartsWithoutAProbe(t *testing.T) {
 	usePolicy(t, zenOnly)

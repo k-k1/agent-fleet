@@ -167,6 +167,11 @@ func handleAgentModels(w http.ResponseWriter, r *http.Request) {
 		writeEmpty("switched_off")
 		return
 	}
+	if hiding && selection == nil {
+		// policyVisibleModels drops every model whose payer cannot be told, and after a Workspace
+		// start nothing has read that yet.
+		sessionx.PrepareModelMenu(r.PathValue("kind"))
+	}
 	ml := lister.ListModels(agents.ModelQuery{Ctx: r.Context(), CustomModels: claudeCustom, CatalogPref: catalogPref, Selection: selection})
 	if selection != nil && ml.CatalogRefusal != nil {
 		ref := ml.CatalogRefusal
