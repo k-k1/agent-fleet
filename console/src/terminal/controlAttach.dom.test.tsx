@@ -2,6 +2,9 @@
 // what it sends, and whose size it shows.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
+
+let answer: (ok: boolean) => void = () => {};
+vi.mock("../ui/confirmBridge.ts", () => ({ askConfirm: () => new Promise<boolean>((r) => (answer = r)) }));
 import { FitAddon } from "@xterm/addon-fit";
 import { attach, disposeTerm, ensureTerm, fit, setPasteGuard, setTermBackground } from "./term.ts";
 
@@ -104,6 +107,29 @@ describe("control-mode attach", () => {
     term.textarea!.dispatchEvent(e);
     expect(ws.of("paste")).toEqual([{ type: "paste", data: "a\rb" }]);
     expect(ws.of("input")).toEqual([]);
+  });
+
+  it("marks input with the pane on show, and keeps a paste for the pane it was made in", async () => {
+    const { term, ws } = open();
+    const paste = () => {
+      const e = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "clipboardData", { value: { getData: () => "a\nb" } });
+      term.textarea!.dispatchEvent(e);
+    };
+    term.input("0");
+    paste();
+    ws.output("the other pane");
+    ws.frame({ type: "pane", n: 1 });
+    term.input("1"); // the other pane's screen is not on show yet
+    await parsed(term);
+    term.input("2");
+    answer(true);
+    await new Promise((r) => setTimeout(r));
+    expect(ws.of("paste")).toEqual([]);
+    paste();
+    answer(true);
+    await vi.waitFor(() => expect(ws.of("paste")).toEqual([{ type: "paste", data: "a\rb", pane: 1 }]));
+    expect(ws.of("input").map((m) => [m.data, m.pane])).toEqual([["0", undefined], ["1", undefined], ["2", 1]]);
   });
 
   it("does not type focus reports", async () => {

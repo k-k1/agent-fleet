@@ -54,6 +54,7 @@ interface Inst {
   control?: boolean; // the CURRENT socket is a control-mode attach (see onControl)
   want?: { cols: number; rows: number }; // control mode: the size this pane last asked for
   unacked?: number; // control mode: bytes parsed but not yet reported to the Agent
+  paneGen?: number; // control mode: the tmux pane on show, counted by the Agent (0 = the first)
   copyKey?: string; // the key that copied and is still held (its repeats are not input)
   guardPaste?: boolean; // shell / SSM pane: confirm every risky paste (see setPasteGuard)
   replies?: ReplyGate; // mutes query answers in replayed / replaced-socket output (staleReplies.ts)
@@ -113,27 +114,33 @@ function copySelection(term: Terminal): boolean {
 
 // pasteText is the only way text is pasted into a pane, whatever the gesture. By the time the
 // clipboard or the member has answered, the pane may show another session, or the same one started
-// again; `ws` is the connection the gesture was made on, and the text goes nowhere else.
-async function pasteText(it: Inst, text: string, ws = it.ws) {
+// again; `from` is where the gesture was made, and the text goes nowhere else.
+interface PasteTarget {
+  ws?: WebSocket | null;
+  pane?: number;
+}
+const pasteTarget = (it: Inst): PasteTarget => ({ ws: it.ws, pane: it.paneGen });
+const sameTarget = (it: Inst, t: PasteTarget) => it.ws === t.ws && it.paneGen === t.pane;
+async function pasteText(it: Inst, text: string, from = pasteTarget(it)) {
   if (!text || !it.term) return;
-  if (it.ws === ws && pasteNeedsConfirmation(text, it.guardPaste !== false, it.term.modes.bracketedPasteMode)) {
+  if (sameTarget(it, from) && pasteNeedsConfirmation(text, it.guardPaste !== false, it.term.modes.bracketedPasteMode)) {
     if (!(await confirmPaste(text)) || !it.term) return;
   }
-  if (it.ws !== ws) {
+  if (!sameTarget(it, from)) {
     toast(tr("term.paste_moved"), { kind: "error", key: "term-clipboard" });
     return;
   }
   const data = normalizePaste(text);
   // tmux knows whether the program asked for bracketed paste.
-  if (it.control) sendFrame(it, { type: "paste", data });
+  if (it.control) sendFrame(it, { type: "paste", data, pane: it.paneGen });
   else it.term.paste(data);
 }
 function pasteClipboard(it: Inst) {
   if (!navigator.clipboard?.readText) return clipFail("term.paste_failed");
-  const ws = it.ws;
+  const from = pasteTarget(it);
   navigator.clipboard
     .readText()
-    .then((t) => pasteText(it, t, ws))
+    .then((t) => pasteText(it, t, from))
     .catch(() => clipFail("term.paste_failed"));
 }
 
@@ -637,16 +644,19 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
   // (selection / setting), and the mac ⌘ clipboard cases are handled there too, and Ctrl +/-/0 keep browser zoom (no PTY meaning).
   const NO_GRAB = new Set(["KeyC", "KeyV", "Minus", "Equal", "Digit0", "NumpadAdd", "NumpadSubtract", "Numpad0"]);
   term.attachCustomKeyEventHandler((e) => {
+    if (e.type === "keyup" && e.code === it.copyKey) it.copyKey = undefined;
     if (e.type !== "keydown") return true;
     // Clipboard shortcuts — return false so xterm does NOT also forward them to the PTY, and
     // preventDefault so the browser's own paste event cannot paste a second time.
     // The key that copied cleared the selection too: held a little long, its repeats would press
     // Enter or Ctrl+C in the program.
-    if (e.repeat && it.copyKey === e.code) {
-      e.preventDefault();
-      return false;
+    if (it.copyKey === e.code) {
+      if (e.repeat) {
+        e.preventDefault();
+        return false;
+      }
+      it.copyKey = undefined;
     }
-    it.copyKey = undefined;
     const act = clipAction(e, term.hasSelection(), getSettings().termCtrlCV);
     // A selection without text (blank cells) must not swallow Enter or Ctrl+C.
     const plain = !e.shiftKey && !e.metaKey && e.code !== "Insert";
@@ -661,6 +671,7 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
     else if (e.ctrlKey && !e.altKey && !NO_GRAB.has(e.code)) e.preventDefault();
     return true;
   });
+  term.textarea?.addEventListener("blur", () => (it.copyKey = undefined)); // its keyup goes elsewhere
   // Engage the Keyboard Lock API while the terminal is focused so that, in
   // fullscreen, browser-reserved combos are delivered here instead of the browser.
   // Outside fullscreen lock() is a harmless no-op. We deliberately do NOT lock
@@ -711,11 +722,11 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
     // tmux keeps focus reports from the pane on an ordinary attach (focus-events off). Leaving them
     // out here too keeps an app that exited without turning them off from printing "[I" at the prompt.
     if (it.control && (d === "\x1b[I" || d === "\x1b[O")) return;
-    sendFrame(it, { type: "input", data: d });
+    sendFrame(it, { type: "input", data: d, pane: it.paneGen });
   });
   // Mouse reports in the old, non-SGR encoding: bytes, which JSON text would re-encode.
   term.onBinary((d) => {
-    if (it.control) sendFrame(it, { type: "input", b64: btoa(d) });
+    if (it.control) sendFrame(it, { type: "input", b64: btoa(d), pane: it.paneGen });
   });
   term.onResize(({ cols, rows }) => {
     if (!it.control) sendFrame(it, { type: "resize", cols, rows }); // control mode: fitControl asks
@@ -1316,6 +1327,7 @@ export function attach(paneId: string, session: string, auto = false) {
   if (it.replies) startSocket(it.term, it.replies);
   // The grid may be the one another client asked for; the new socket asks for this pane's own.
   if (it.control && it.want) it.term.resize(it.want.cols, it.want.rows);
+  it.paneGen = undefined;
   it.control = false; // until the new socket says otherwise (onControl)
   setSession(it, session);
   it.dropped = false; // fresh socket: clear any prior unexpected-drop flag
@@ -1367,6 +1379,12 @@ export function attach(paneId: string, session: string, auto = false) {
           onControl(it);
         } else if (m?.type === "size" && it.control) {
           onControlSize(it, m);
+        } else if (m?.type === "pane" && it.control) {
+          // Another tmux client changed the active pane. Until its screen is on show, what is typed
+          // is meant for the pane before, and the Agent drops it.
+          it.term!.write("", () => {
+            if (it.ws === ws) it.paneGen = m.n;
+          });
         }
       } catch {}
       return;

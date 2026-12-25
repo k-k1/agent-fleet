@@ -211,6 +211,7 @@ ordinary attach.
 |---|---|---|
 | agent → Console | `{"type":"control"}` | First frame. tmux answers the program's terminal queries, so xterm.js must not |
 | agent → Console | `{"type":"size","cols","rows"}` | The pane's real size, sent before the output laid out for it. The Console changes its grid only with this frame; another client may decide the size |
+| agent → Console | `{"type":"pane","n"}` | Follows the first screen of another pane. The Console puts the number in `input` and `paste` frames as `pane`; the agent drops one made for an earlier pane |
 | Console → agent | `{"type":"resize","cols","rows"}` | The size that fits. The first one starts the output; without one the agent starts after 2 seconds |
 | Console → agent | `{"type":"input","b64"}` | Input that is not text: mouse reports in the old encoding |
 | Console → agent | `{"type":"paste","data"}` | Pasted text. tmux adds the bracketed-paste markers when the program asked for them |
@@ -219,8 +220,8 @@ ordinary attach.
 
 Every first screen starts with CAN and RIS (`\x18\x1bc`), then the history, the screen, the cursor and
 the modes. The agent sends a new one whenever output was dropped for a client that
-fell behind, and when another client changes the session's active pane. If the session ends while its
-client is behind, the agent sends the recorded terminal history instead, when there is one.
+fell behind, and when another client changes the session's active pane. When the session ends, tmux drops
+what it has not sent yet, so the agent completes the output from the recorded terminal history.
 
 ## 5.4 Cross-cutting rules
 

@@ -91,10 +91,17 @@ describe("copying from the terminal", () => {
       term.select(0, 0, 5);
       expect(press(term, code, o)).toBe(false);
       expect(press(term, code, { ...o, repeat: true })).toBe(false);
+      press(term, "ShiftLeft", { key: "Shift" });
+      expect(press(term, code, { ...o, repeat: true })).toBe(false);
       expect(press(term, code, o)).toBe(true); // pressed again
       expect(press(term, code, { ...o, repeat: true })).toBe(true);
+      term.select(0, 0, 5);
+      press(term, code, o);
+      const up = new KeyboardEvent("keyup", { code });
+      (term as unknown as Internals)._core._customKeyEventHandler(up);
+      expect(press(term, code, { ...o, repeat: true })).toBe(true);
     }
-    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(writeText).toHaveBeenCalledTimes(4);
   });
 
   it("Ctrl+C copies a selection, and interrupts after that", async () => {

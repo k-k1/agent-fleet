@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,7 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +46,7 @@ type ctrlMsg struct {
 	N    int    `json:"n,omitempty"`  // for ack: output bytes parsed since the last one
 	FG   string `json:"fg,omitempty"` // for colors: rgb:RRRR/GGGG/BBBB
 	BG   string `json:"bg,omitempty"`
+	Pane int    `json:"pane,omitempty"` // control mode: for input and paste, the last pane frame's n
 }
 
 // controlMsg opens a control-mode attach. It tells the Console that tmux answers the terminal
@@ -344,6 +344,14 @@ func (c *controlConn) Size(cols, rows uint16) error {
 	return c.write(websocket.TextMessage, b)
 }
 
+func (c *controlConn) Pane(gen int) error {
+	b, _ := json.Marshal(struct {
+		Type string `json:"type"`
+		N    int    `json:"n"`
+	}{"pane", gen})
+	return c.write(websocket.TextMessage, b)
+}
+
 // attachControl bridges the browser to a running session through a tmux control-mode client
 // (tmuxx.ControlClient), so the browser's terminal holds the scrollback and the selection.
 func attachControl(w http.ResponseWriter, r *http.Request, name string) {
@@ -370,7 +378,8 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string) {
 		_ = conn.write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "tmux control client failed"))
 		return
 	}
-	client.HintBracketedPaste(func() bool { return historyBracketedPaste(name) })
+	client.SetHistory(func(pane string) []byte { return paneHistory(name, pane) },
+		func() []byte { return finalHistory(name) })
 	if conn.write(websocket.TextMessage, controlMsg) != nil {
 		client.Close()
 		_ = client.Run()
@@ -390,17 +399,6 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string) {
 			log.Printf("terminal %s: control relay: %v", name, err)
 			_ = ws.Close()
 			return
-		}
-		if client.Dropped() {
-			// The browser fell behind and the end of the output was dropped. No tmux screen is left
-			// to send, so the recorded output shows how the program ended.
-			if history, ok := readTerminalHistory(name); ok {
-				for frame := range slices.Chunk(append([]byte("\x18\x1bc"), history...), 64<<10) {
-					if conn.write(websocket.BinaryMessage, frame) != nil {
-						break
-					}
-				}
-			}
 		}
 		closeWith(ptyEndReason(name))
 	}()
@@ -436,9 +434,9 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string) {
 		}
 		switch m.Type {
 		case "input":
-			open = gatedInput(name, &done, func() { _ = client.Input(b) }, b)
+			open = gatedInput(name, &done, func() { _ = client.Input(m.Pane, b) }, b)
 		case "paste":
-			open = gatedInput(name, &done, func() { _ = client.Paste(b) }, b)
+			open = gatedInput(name, &done, func() { _ = client.Paste(m.Pane, b) }, b)
 		case "resize":
 			if m.Cols > 0 && m.Rows > 0 && !begin(m.Cols, m.Rows) {
 				_ = client.Resize(m.Cols, m.Rows)
@@ -456,15 +454,35 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string) {
 	<-ended
 }
 
-// historyBracketedPaste reports whether the session's program last turned bracketed paste on,
-// read from the recorded output. A record that has been trimmed and holds neither switch counts
-// as on: a long-running agent CLI turns it on once, at its start.
-func historyBracketedPaste(name string) bool {
-	history, _ := readTerminalHistory(name)
-	on := bytes.LastIndex(history, []byte("\x1b[?2004h"))
-	off := bytes.LastIndex(history, []byte("\x1b[?2004l"))
-	if on < 0 && off < 0 {
-		return int64(len(history)) >= terminalHistoryMaxBytes
+// paneHistory returns the session's recorded output if it is that of pane: only the pane the session
+// started with is recorded, and another client may have split the window.
+func paneHistory(name, pane string) []byte {
+	out, err := tmuxx.Output("display-message", "-p", "-t", pane, "#{pane_pipe}")
+	if err != nil || strings.TrimSpace(string(out)) != "1" {
+		return nil
 	}
-	return on > off
+	if history, ok := readTerminalHistory(name); ok {
+		return history
+	}
+	return []byte{} // recorded, nothing written yet
+}
+
+// finalHistory returns the recorded output of a session that has just ended. The recorder is a
+// process of its own, so this waits until its file stops growing (measured: under 50 ms).
+func finalHistory(name string) []byte {
+	const step = 50 * time.Millisecond
+	last := int64(-1)
+	for range 20 {
+		time.Sleep(step)
+		st, err := os.Stat(terminalHistoryPath(name))
+		if err != nil {
+			return nil
+		}
+		if st.Size() == last {
+			break
+		}
+		last = st.Size()
+	}
+	history, _ := readTerminalHistory(name)
+	return history
 }

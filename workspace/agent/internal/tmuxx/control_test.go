@@ -39,6 +39,19 @@ func (s *fakeSink) Size(c, r uint16) error {
 	return nil
 }
 
+func (s *fakeSink) Pane(gen int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintf(&s.log, "<pane %d>", gen)
+	return nil
+}
+
+func (s *fakeSink) events() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.log.String()
+}
+
 func (s *fakeSink) text() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -135,15 +148,15 @@ func TestControlInputAndPaste(t *testing.T) {
 	c := startControl(t, pane, sink, 80, 24)
 	waitFor(t, "the prompt", func() bool { return strings.Contains(sink.text(), "ready") })
 	paste := "a\"b$HOME;#{x}\\ \r日本'\x1b[A"
-	if err := c.Input([]byte("k\x03é")); err != nil {
+	if err := c.Input(0, []byte("k\x03é")); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Paste([]byte(paste)); err != nil {
+	if err := c.Paste(0, []byte(paste)); err != nil {
 		t.Fatal(err)
 	}
 	want := "k\x03é" + paste
 	pad := strings.Repeat(".", 60-len(want))
-	if err := c.Input([]byte(pad)); err != nil {
+	if err := c.Input(0, []byte(pad)); err != nil {
 		t.Fatal(err)
 	}
 	var got []byte
@@ -161,7 +174,7 @@ func TestControlPasteIsBracketedWhenThePaneAsksForIt(t *testing.T) {
 	sink := &fakeSink{}
 	c := startControl(t, pane, sink, 80, 24)
 	waitFor(t, "the prompt", func() bool { return strings.Contains(sink.text(), "ready") })
-	if err := c.Paste([]byte("hi")); err != nil {
+	if err := c.Paste(0, []byte("hi")); err != nil {
 		t.Fatal(err)
 	}
 	var got []byte
@@ -180,7 +193,7 @@ func TestControlSizeFollowsTheClientInUse(t *testing.T) {
 	b := startControl(t, pane, small, 50, 15)
 	waitFor(t, "the second size", func() bool { return small.lastSize() == "50x15" })
 	waitFor(t, "the first client to learn it", func() bool { return big.lastSize() == "50x15" })
-	if err := a.Input([]byte("x")); err != nil {
+	if err := a.Input(0, []byte("x")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the first client to take the size back", func() bool { return big.lastSize() == "100x30" })
@@ -219,17 +232,17 @@ func TestControlHoldsOutputUntilAcked(t *testing.T) {
 	sink := &fakeSink{}
 	c := startControl(t, pane, sink, 80, 24)
 	waitFor(t, "the first screen", func() bool { return sink.text() != "" })
-	if err := c.Input([]byte("\r")); err != nil {
+	if err := c.Input(0, []byte("\r")); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the window to fill", func() bool { return len(sink.text()) >= controlWindow })
+	waitFor(t, "the window to fill", func() bool { return len(sink.text()) > controlWindow-controlFrame })
 	waitFor(t, "the program to finish without an ack", func() bool { _, err := os.Stat(filepath.Join(dir, "late")); return err == nil })
 	waitFor(t, "the stall", func() bool {
 		c.credit.Lock()
 		defer c.credit.Unlock()
 		return c.behind
 	})
-	if n := len(sink.text()); n > controlWindow+128<<10 {
+	if n := len(sink.text()); n > controlWindow {
 		t.Fatalf("%d bytes relayed without an ack, window is %d", n, controlWindow)
 	}
 	acked := 0
@@ -254,7 +267,7 @@ func TestControlEndsWithTheSession(t *testing.T) {
 	go func() { done <- c.Run() }()
 	_ = c.Begin(80, 24)
 	waitFor(t, "the first screen", func() bool { return sink.text() != "" })
-	_ = c.Input([]byte("\r"))
+	_ = c.Input(0, []byte("\r"))
 	select {
 	case err := <-done:
 		if err != nil {
@@ -298,12 +311,12 @@ func TestQuoteControlLeavesNothingToParse(t *testing.T) {
 // and the colours set again after it.
 func TestRenderScreenKeepsColoursOffLineEnds(t *testing.T) {
 	got := renderScreen(paneState{cursor: true, wrap: true, x: 2, y: 1, bottom: 1, history: 1},
-		80, []byte("\x1b[44mold\n"), nil, []byte("\x1b[1m\x1b[31mone\ntwo\x1b[0m\n"), nil, false)
+		80, []byte("\x1b[44mold\n"), nil, []byte("\x1b[1m\x1b[31mone\ntwo\x1b[0m\n"), nil, modeTracker{})
 	want := "\x18\x1bc\x1b)0\x1b[44mold\x1b[m\r\n\x1b[1m\x1b[31mone\x1b[m\r\n\x1b[1m\x1b[31mtwo\x1b[0m\x1b[m\x0f\x1b[1;2r\x1b[2;3H"
 	if string(got) != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
-	if bytes.Contains(renderScreen(paneState{}, 80, []byte("visible row\n"), nil, nil, nil, false), []byte("visible row")) {
+	if bytes.Contains(renderScreen(paneState{}, 80, []byte("visible row\n"), nil, nil, nil, modeTracker{}), []byte("visible row")) {
 		t.Fatal("an empty history was drawn: tmux answers it with the first visible row")
 	}
 }
@@ -400,22 +413,31 @@ func TestLayoutChangedReadsTheActivePane(t *testing.T) {
 
 func TestModeTracker(t *testing.T) {
 	for _, tc := range []struct {
-		in        string
-		known, on bool
+		in, pen string
+		on      bool
 	}{
-		{"text", false, false},
-		{"\x1b[?2004h$ ", true, true},
-		{"\x1b[?2004h\x1b[?25;2004l", true, false},
-		{"\x1b[?2004h\x1bc", true, false},
-		{"\x1b[?2004h\x1b[2004l\x1b[?12004l\x1b[?200", true, true},
+		{"text", "", false},
+		{"\x1b[?2004h$ ", "", true},
+		{"\x1b[?2004h\x1b[?25;02004l", "", false},
+		{"\x1b[?2004h\x1b[?20\n04l", "", false},
+		{"\x1b[?2004h\x1b[?2004\x18l", "", true},
+		{"\x1b[?2004h\x1b[31m\x1bc", "", false},
+		{"\x1b[?2004h\x1b[2004l\x1b[?12004l\x1b[?200", "", true},
+		{"\x1b[1;31mred\x1b[22m\x1b[1m", "31 22 1 ", false},
+		{"\x1b[31m\x1b7\x1b[0;44m\x1b8", "31 ", false},
+		{"\x1b[31m\x1b[?1049h\x1b[m\x1b[7m\x1b[?1049l", "31 ", false},
 	} {
 		for size := 1; size <= len(tc.in); size++ {
 			var m modeTracker
 			for i := 0; i < len(tc.in); i += size {
 				m.feed([]byte(tc.in[i:min(i+size, len(tc.in))]))
 			}
-			if m.known != tc.known || m.bracket != tc.on {
-				t.Fatalf("%q in chunks of %d: known %v on %v", tc.in, size, m.known, m.bracket)
+			pen := ""
+			for _, a := range m.pen {
+				pen += a.code + " "
+			}
+			if m.bracket != tc.on || pen != tc.pen {
+				t.Fatalf("%q in chunks of %d: on %v, pen %q", tc.in, size, m.bracket, pen)
 			}
 		}
 	}
@@ -431,13 +453,13 @@ func TestControlFreshScreenHasTheCurrentPasteMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.HintBracketedPaste(func() bool { return true })
+	c.SetHistory(func(string) []byte { return []byte("\x1b[?2004h\x1b[1;35m") }, nil)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = c.Run() }()
 	defer func() { c.Close(); <-done }()
 	_ = c.Begin(80, 24)
-	waitFor(t, "the first screen", func() bool { return strings.Contains(sink.text(), "\x1b[?2004h") })
-	_ = c.Input([]byte("\r"))
+	waitFor(t, "the first screen", func() bool { return strings.Contains(sink.text(), "\x1b[1m\x1b[35m\x1b[?2004h") })
+	_ = c.Input(0, []byte("\r"))
 	waitFor(t, "the switch", func() bool { return strings.Contains(sink.text(), "off") })
 	_ = c.seed()
 	waitFor(t, "the fresh screen", func() bool { return strings.Count(sink.text(), "\x1bc") == 2 })
@@ -474,13 +496,89 @@ func TestControlFollowsTheActivePane(t *testing.T) {
 	if err := Cmd("split-window", "-h", "-t", controlTestSession, "echo second-pane; read x; echo $x >"+dir+"/second").Run(); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the second pane", func() bool { return strings.Contains(sink.text(), "second-pane") && sink.lastSize() != "80x24" })
-	_ = c.Input([]byte("two\r")) // ends the second pane
+	waitFor(t, "the second pane", func() bool {
+		return strings.Contains(sink.events(), "<pane 1>") && strings.Contains(sink.text(), "second-pane") && sink.lastSize() != "80x24"
+	})
+	if out, _, _ := strings.Cut(sink.events(), "<pane 1>"); strings.Count(out, "\x1bc") != 2 {
+		t.Fatalf("the pane was announced before its screen: %q", out)
+	}
+	_ = c.Input(0, []byte("old ")) // typed before the browser showed the second pane
+	_ = c.Paste(0, []byte("old "))
+	_ = c.Input(1, []byte("two\r")) // ends the second pane
 	waitFor(t, "the second pane's input", func() bool { b, _ := os.ReadFile(dir + "/second"); return string(b) == "two\n" })
 	waitFor(t, "the first pane again", func() bool {
 		out := sink.text()
 		return strings.Contains(out[strings.LastIndex(out, "\x1bc"):], "first-pane") && sink.lastSize() == "80x24"
 	})
-	_ = c.Input([]byte("one\r"))
+	waitFor(t, "its number", func() bool { return strings.Contains(sink.events(), "<pane 2>") })
+	_ = c.Input(2, []byte("one\r"))
 	waitFor(t, "the first pane's input", func() bool { return strings.Contains(sink.text(), "typed:one") })
+}
+
+// Attributes set before the attach colour what is written after it.
+func TestControlRestoresTheAttributesInUse(t *testing.T) {
+	pane, _ := controlSession(t, `printf '\033[1;31mred'; read x; printf 'still'; sleep 60`)
+	waitFor(t, "the text", func() bool { return paneFormat(t, "#{cursor_x}") == "3" })
+	sink := &fakeSink{}
+	c, err := StartControl("="+controlTestSession, pane, os.Environ(), sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetHistory(func(string) []byte { return []byte("\x1b[1;31mred") }, nil)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.Run() }()
+	defer func() { c.Close(); <-done }()
+	_ = c.Begin(80, 24)
+	waitFor(t, "the first screen", func() bool { return strings.HasSuffix(sink.text(), "\x1b[1m\x1b[31m") })
+}
+
+// A session may end before the browser has caught up. What was held back then follows, also when an
+// acknowledgement asked for a fresh screen that can no longer come.
+func TestControlSendsTheEndOfTheOutput(t *testing.T) {
+	for _, ackLate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ack %v", ackLate), func(t *testing.T) {
+			sink := &fakeSink{}
+			c := &ControlClient{sink: sink, pane: "%0", in: nopCloser{io.Discard}}
+			c.changed = sync.NewCond(&c.credit)
+			c.unacked, c.behind = controlWindow, true
+			c.discard([]byte("dropped "))
+			if ackLate {
+				c.Ack(controlWindow)
+			}
+			if err := c.relay([]byte("batched ")); err != nil { // read before the acknowledgement
+				t.Fatal(err)
+			}
+			if err := c.read(bufio.NewReader(strings.NewReader("%output %0 LAST-ERROR\n%exit\n"))); err != nil {
+				t.Fatal(err)
+			}
+			c.finish()
+			c.ended = true
+			if err := c.write(); err != nil || sink.text() != "dropped batched LAST-ERROR" {
+				t.Fatalf("%v %q", err, sink.text())
+			}
+		})
+	}
+	c := &ControlClient{}
+	c.discard([]byte(strings.Repeat("0123456789\n", controlTail/4)))
+	if !c.tailCut || len(c.tail) > 2*controlTail || !strings.HasPrefix(string(c.tail), "0123456789\n") {
+		t.Fatalf("cut %v, %d bytes, %.20q", c.tailCut, len(c.tail), c.tail)
+	}
+}
+
+func TestOutputAfter(t *testing.T) {
+	long := strings.Repeat("some output ", 40)
+	for _, tc := range []struct{ name, record, base, recent, want string }{
+		{"long", "a" + long + "b" + long + "end", "a", "b" + long, "end"},
+		{"nothing received", "before after", "before", "", " after"},
+		{"part received", "before one two", "before", " one", " two"},
+		{"base has some of it", "before one two", "before one", "before one", " two"},
+		{"all received", "before one", "before", " one", ""},
+		{"received more than recorded", "before one", "before", " one two", ""},
+		{"empty base", "one two", "", "one", " two"},
+		{"trimmed", "two three", "zero one", "x", ""},
+	} {
+		if got := outputAfter([]byte(tc.record), []byte(tc.base), []byte(tc.recent)); string(got) != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
 }
