@@ -39,6 +39,9 @@ const (
 	// another one running or starting there. Not the code above: the Console reads that one, from
 	// an Agent that does not know ?stop=, as the sign to stop the sessions itself (DeleteCopyModal).
 	errCodeSessionsRunningUnlisted = "sessions_running_unlisted"
+	// A working-copy delete would settle a session its ?expect= list (what the confirm dialog showed)
+	// did not name, e.g. one that came to live there through a link since the dialog opened.
+	errCodeWorkingCopySessionsChanged = "working_copy_sessions_changed"
 	// A branch git can only hold in one working copy at a time was requested for a
 	// second one (checkout or worktree launch). The payload carries `worktree` — the
 	// occupying copy's folder — so the Console can offer to open it; the localized

@@ -19,9 +19,12 @@ const { raw } = vi.hoisted(() => ({ raw: vi.fn() }));
 vi.mock("../../core/api/client.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../core/api/client.ts")>(),
   api: async () => ({}),
-  raw,
+  // The Agent's session list is answered apart, as an Agent without the route does.
+  raw: (...a: unknown[]) => String(a[0]).endsWith("/delete-sessions") ? Promise.resolve(new Response(null, { status: 404 })) : raw(...a),
 }));
 
+/** The requests sent, without the ?expect= every copy DELETE carries (DeleteCopyModal's own tests). */
+const urls = () => raw.mock.calls.map(([url]) => String(url).replace(/\?expect=[^&]*$/, ""));
 const actions = new Proxy({}, { get: () => async () => {} }) as SessionActions;
 const base: Repo = { name: "app", path: "/repos/app" };
 const worktree = (name: string): Repo => ({
@@ -158,7 +161,7 @@ describe("session menu working-copy deletion", () => {
     await act(async () => firstCopyCheckbox().click());
     expect(submit().disabled).toBe(false);
     await confirm();
-    expect(raw.mock.calls.map(([url]) => url)).toEqual(["api/repos/app%40parent"]);
+    expect(urls()).toEqual(["api/repos/app%40parent"]);
   });
 
   it("requires each row to be selected in a legacy plan with a nested worktree", async () => {
@@ -174,7 +177,7 @@ describe("session menu working-copy deletion", () => {
     await act(async () => rows[0].click());
     expect(rows[1].checked).toBe(false);
     await confirm();
-    expect(raw.mock.calls.map(([url]) => url)).toEqual(["api/repos/app%40parent"]);
+    expect(urls()).toEqual(["api/repos/app%40parent"]);
   });
 
   it("shows when the legacy checkout has no branch", async () => {
@@ -274,7 +277,7 @@ describe("working-copy menu's shared deletion dialog", () => {
     await act(async () => useReposStore.setState({ repos: [base, parent, replacement, sibling] }));
     await renderRepo(treeNode(parent, [treeNode(replacement)]));
     await confirm();
-    expect(raw.mock.calls.map(([url]) => url)).toEqual(["api/repos/app%40parent"]);
+    expect(urls()).toEqual(["api/repos/app%40parent"]);
     expect(document.querySelector(".wcdel-result.is-failed")?.textContent).toContain(t("rp.del.copy_changed"));
   });
 
@@ -285,12 +288,12 @@ describe("working-copy menu's shared deletion dialog", () => {
     await openRepoDelete();
     await act(async () => document.querySelector<HTMLInputElement>(".wcdel-opt input")!.click());
     await confirm();
-    expect(raw.mock.calls.map(([url]) => url)).toEqual(["api/repos/app%40parent"]);
+    expect(urls()).toEqual(["api/repos/app%40parent"]);
     await act(async () => useReposStore.setState({ repos: [base, child, sibling] }));
     await renderRepo();
     expect(folders()).toEqual([parent.name]);
     await act(async () => release(Response.json({})));
-    expect(raw.mock.calls.map(([url]) => url)).toEqual(["api/repos/app%40parent", "api/repos/app/branch?branch=temp%2Fparent"]);
+    expect(urls()).toEqual(["api/repos/app%40parent", "api/repos/app/branch?branch=temp%2Fparent"]);
     expect(folders()).toEqual([]);
   });
 });

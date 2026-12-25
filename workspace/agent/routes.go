@@ -472,6 +472,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /repo-jobs", handleListRepoJobs)
 	mux.HandleFunc("DELETE /repo-jobs/{id}", handleDeleteRepoJob)
 	mux.HandleFunc("DELETE /repos/{name}", gitx.HandleDeleteRepo)
+	mux.HandleFunc("GET /repos/{name}/delete-sessions", gitx.HandleRepoDeleteSessions) // what a delete would act on
 	// A deleted worktree put back at its original path, so its sessions resume (issue #1040).
 	mux.HandleFunc("GET /repos/{name}/recreate", handleRecreatePlan)
 	mux.HandleFunc("POST /repos/{name}/recreate", handleRecreateWorktree)

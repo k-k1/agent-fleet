@@ -477,6 +477,8 @@ export const repos = {
   "rp.del.close": "閉じる",
   "rp.del.done": "作業ディレクトリ {count} 件を削除しました",
   "rp.del.row_done": "削除しました。",
+  "rp.del.listing": "この作業コピーにあるセッションを確認しています…",
+  "rp.del.refused_sessions": "{wording}（対象: {names}）",
   "rp.del.row_failed": "削除に失敗しました: {err}",
   "rp.del.unobservable_detail": "{wording}繰り返すときは、Agent が示す次の箇所を直してください: {detail}",
   "rp.del.copy_changed": "作業コピーかブランチが変更されたか、見つからなくなりました。削除画面を開き直して現在の一覧を確認してください。",

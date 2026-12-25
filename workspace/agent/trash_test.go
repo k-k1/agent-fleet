@@ -44,6 +44,7 @@ func trashMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/stop", sessionx.HandleStopSession)
 	mux.HandleFunc("DELETE /sessions/{name}", handleDeleteSession)
 	mux.HandleFunc("DELETE /repos/{name}", gitx.HandleDeleteRepo)
+	mux.HandleFunc("GET /repos/{name}/delete-sessions", gitx.HandleRepoDeleteSessions)
 	mux.HandleFunc("POST /cleanup/archives/{id}/restore", handleRestoreCleanupArchive)
 	return mux
 }

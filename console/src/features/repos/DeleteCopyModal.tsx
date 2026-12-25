@@ -47,6 +47,7 @@ import {
   stoppableSessions,
   summarize,
   type CopyPlan,
+  type DeleteSession,
 } from "./deleteTree.ts";
 
 const enc = encodeURIComponent;
@@ -62,6 +63,30 @@ function copyIsCurrent(repo: Repo, { checkBranch = false, allowMissing = false }
     (!repo.workingCopyId || current.workingCopyId === repo.workingCopyId) &&
     (!repo.createdAt || current.createdAt === repo.createdAt) &&
     (!checkBranch || (current.path === repo.path && current.branch === repo.branch && current.parent === repo.parent));
+}
+
+/** How long the session list of one copy is waited for before the dialog goes on without it. */
+const LIST_TIMEOUT_MS = 15_000;
+
+/** The sessions the Agent says deleting each copy settles or is refused for, by copy name. A copy
+ *  is left out when the answer is not a list (an Agent without the route, or a failed read): its row
+ *  then shows the rail's own match, and the DELETE still refuses a session that match missed. */
+async function listDeleteSessions(names: string[], abandoned: () => boolean): Promise<Map<string, DeleteSession[]>> {
+  const out = new Map<string, DeleteSession[]>();
+  await runPool(names, DELETE_CONCURRENCY, async (name) => {
+    // A closed dialog asks no further: the requests left would go out under whatever tenant is
+    // active by then.
+    if (abandoned()) return;
+    // Every failure leaves the copy out: a throw here would leave the dialog listing forever.
+    try {
+      const res = await raw(`api/repos/${enc(name)}/delete-sessions`, { method: "GET", signal: AbortSignal.timeout(LIST_TIMEOUT_MS) });
+      const j = res.ok ? await res.json() : null;
+      if (Array.isArray(j?.sessions)) out.set(name, j.sessions as DeleteSession[]);
+    } catch {
+      /* the rail's match stands in */
+    }
+  });
+  return out;
 }
 
 /** Sessions named under a row before the rest collapse into "+N". A spawned copy has one or
@@ -116,24 +141,44 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
   // Polls can update both the session list and the subtree props. The selected
   // folder names must keep pointing to the exact rows the user reviewed.
-  const [{ plans, flat, baseCopies, inventoryLoaded }] = useState(() => {
-    const seen = new Set<string>();
+  const [{ build, flat, baseCopies, inventoryLoaded }] = useState(() => {
     const { sessions } = useSessionsStore.getState();
     const { repos, loaded } = useReposStore.getState();
+    const roots = nodes ?? (node ? [node] : []);
     return {
-      plans: (nodes ?? (node ? [node] : [])).flatMap((n) => planTree(n, sessions, 0, seen)),
+      build: (listed?: ReadonlyMap<string, DeleteSession[]>) => {
+        const seen = new Set<string>();
+        return roots.flatMap((n) => planTree(n, sessions, 0, seen, false, listed));
+      },
       flat: !!nodes && nodes.length > 1,
       baseCopies: new Map(repos.filter((r) => !r.worktree).map((r) => [r.name, r])),
       inventoryLoaded: loaded,
     };
   });
+  const [scope] = useState(getFoldScopeRev);
+  // null until the Agent's session lists are in: the rows then show the rail's match and nothing can
+  // be started, since a session reached through a link is in neither the rows nor their grades yet.
+  const [listed, setListed] = useState<Map<string, DeleteSession[]> | null>(null);
+  const listing = listed === null;
+  const plans = useMemo(() => build(listed ?? undefined), [build, listed]);
   const [selected, setSelected] = useState<Set<string>>(() => requireSelection ? new Set() : defaultSelection(plans));
+  useEffect(() => {
+    let stale = false;
+    const abandoned = () => stale || getFoldScopeRev() !== scope;
+    void listDeleteSessions(build().map((p) => p.repo.name), abandoned).then((lists) => {
+      if (stale) return;
+      setListed(lists);
+      if (!requireSelection) setSelected(defaultSelection(build(lists)));
+    });
+    return () => {
+      stale = true;
+    };
+  }, [build, requireSelection, scope]);
   const [withStop, setWithStop] = useState(false);
   const [withBranches, setWithBranches] = useState(false);
   const [withRemote, setWithRemote] = useState(false);
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Map<string, RowResult>>(new Map());
-  const [scope] = useState(getFoldScopeRev);
   const scopeChanged = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev) !== scope;
   const active = useRef(true);
   const changedTargets = useRef(new Set<string>());
@@ -231,8 +276,9 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
       const q = new URLSearchParams();
       if (p.force) q.set("force", "true");
       if (stop.length) q.set("stop", stop.map((s) => s.name).join(","));
-      const qs = q.toString();
-      const res = await raw(`api/repos/${enc(p.repo.name)}${qs ? "?" + qs : ""}`, { method: "DELETE" }).catch(() => null);
+      // What the row lists is all the delete may settle; the Agent refuses one it was not shown.
+      q.set("expect", p.sessions.map((s) => s.name).join(","));
+      const res = await raw(`api/repos/${enc(p.repo.name)}?${q.toString()}`, { method: "DELETE" }).catch(() => null);
       const j = res?.ok ? null : await res?.json().catch(() => null);
       return { res, j };
     };
@@ -249,10 +295,19 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
     return { ok: false, err: j?.error ? refusalText(j.error) : "" };
   };
 
-  /** errText, plus what the Agent names on sessions_unobservable (the record it could not read,
-   *  what tmux said): the only way to find one that stays unreadable. */
-  const refusalText = (error: { code?: string; message?: string }) => {
+  /** errText, plus the sessions the refusal names, and what the Agent says on sessions_unobservable
+   *  (the record it could not read, what tmux said): the only way to find one that stays
+   *  unreadable. */
+  const refusalText = (error: { code?: string; message?: string; sessions?: string[] }) => {
     const wording = errText(error);
+    if (error.sessions?.length) {
+      const known = [...plans.flatMap((p) => p.sessions), ...useSessionsStore.getState().sessions];
+      const names = error.sessions.map((n) => {
+        const s = known.find((x) => x.name === n);
+        return s ? displayName(s) : n;
+      });
+      return tr("rp.del.refused_sessions", { wording, names: names.join(", ") });
+    }
     if (error.code !== "sessions_unobservable" || !error.message) return wording;
     return tr("rp.del.unobservable_detail", { wording, detail: error.message });
   };
@@ -385,6 +440,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
         </p>
 
         {requireSelection && <p className="wcdel-why">{tr("rp.del.select_current_checkout")}</p>}
+        {listing && <p className="wcdel-why" role="status">{tr("rp.del.listing")}</p>}
         {pending && <p className="wcdel-why" role="status">{tr("rp.del.pending_outside")}</p>}
         {scopeChanged && <p className="wcdel-why" role="status">{tr("rp.del.workspace_changed")}</p>}
 
@@ -409,7 +465,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
                   <input
                     type="checkbox"
                     checked={grade !== "blocked" && selected.has(p.repo.name)}
-                    disabled={busy || done || grade === "blocked"}
+                    disabled={busy || done || listing || grade === "blocked"}
                     aria-describedby={!res && describedBy ? describedBy : undefined}
                     onChange={() => toggle(p.repo.name)}
                   />
@@ -476,7 +532,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
             <input
               type="checkbox"
               checked={withStop}
-              disabled={busy || done}
+              disabled={busy || done || listing}
               onChange={(e) => {
                 setWithStop(e.target.checked);
                 if (e.target.checked && !requireSelection)
@@ -492,7 +548,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
             <input
               type="checkbox"
               checked={withBranches}
-              disabled={busy || done}
+              disabled={busy || done || listing}
               onChange={(e) => {
                 setWithBranches(e.target.checked);
                 // Turning the branches off has to take the remote with it — otherwise the
@@ -536,7 +592,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
             <Button
               variant="danger"
               onClick={() => void run()}
-              disabled={busy || pending || scopeChanged || sum.copies === 0}
+              disabled={busy || pending || listing || scopeChanged || sum.copies === 0}
               data-autofocus
             >
               {tr("rp.del.run", { count: sum.copies })}

@@ -2704,48 +2704,13 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	expect := deleteExpectNames(r)
 	tm := newDeleteTimer(named)
 	defer tm.log()
 
-	// The physical path is taken here, once, and the whole delete runs on it (guards, mark, status,
-	// tombstone, sessions, the remove): ~/repos is resolved first and the entry looked up in what it
-	// resolved to, so ~/repos or a link above it re-pointed meanwhile sends no step to another folder
-	// of the same name. A restore accepts this spelling too (IsReposEntryPath).
-	root, err := filepath.EvalSymlinks(ReposRoot())
-	if err != nil {
-		httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
-			"could not resolve the repositories folder, so this working copy was left as it is; try again in a moment")
+	dir, linkOnly, ofWorktree, ok := deleteTarget(w, named)
+	if !ok {
 		return
-	}
-	dir := filepath.Join(root, filepath.Base(named))
-
-	// An entry that is itself a link. One to a linked worktree deletes the worktree it points at
-	// (`git worktree remove` would follow it anyway), by that worktree's physical path, so the link
-	// re-pointed meanwhile changes nothing either. It must be an entry of the repositories folder
-	// (reposEntryOf), which a restore finds it by. Any other link is removed as the link alone, and
-	// only what is spelt through it is settled (linkOnly): that one keeps the spelling it was named
-	// by, which is the only way a session's path names the link itself, and os.Remove takes no folder
-	// with work in it wherever ~/repos leads by then.
-	linkOnly, ofWorktree := false, false
-	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		real, err := filepath.EvalSymlinks(dir)
-		switch {
-		case err != nil:
-			httpx.WriteErr(w, http.StatusConflict, "delete_failed",
-				"this entry is a link that does not resolve, so it was left as it is: "+err.Error())
-			return
-		// The second rule is the one for a repository with no working copy of its own, whose git
-		// directory the first does not match.
-		case IsLinkedWorktree(real) || registeredLinkedWorktree(real):
-			if _, ok := reposEntryOf(real); !ok {
-				httpx.WriteErr(w, http.StatusConflict, "delete_failed",
-					"this entry is a link to a worktree that is not itself an entry of the repositories folder, so it could not be restored from the trash; it was left as it is")
-				return
-			}
-			dir, ofWorktree = real, true
-		default:
-			dir, linkOnly = named, true
-		}
 	}
 	fireDeleteHook("pre-gate", dir)
 	var (
@@ -2812,7 +2777,7 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 						"could not tell again what this worktree is, so it was left as it is; try again in a moment")
 					return
 				}
-				end = decideDeleteRepo(w, r, dir, parent, linked, stop)
+				end = decideDeleteRepo(w, r, dir, parent, linked, stop, expect)
 			})
 		})
 	})
@@ -2820,7 +2785,120 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer end()
-	deleteRepoMarked(w, r, dir, parent, linked, svn, linkOnly, stop, tm)
+	deleteRepoMarked(w, r, dir, parent, linked, svn, linkOnly, stop, expect, tm)
+}
+
+// deleteTarget is the folder a delete of the entry named works on, and what kind of entry it is. It
+// answers the refusal itself.
+func deleteTarget(w http.ResponseWriter, named string) (dir string, linkOnly, ofWorktree, ok bool) {
+	// The physical path is taken here, once, and the whole delete runs on it (guards, mark, status,
+	// tombstone, sessions, the remove): ~/repos is resolved first and the entry looked up in what it
+	// resolved to, so ~/repos or a link above it re-pointed meanwhile sends no step to another folder
+	// of the same name. A restore accepts this spelling too (IsReposEntryPath).
+	root, err := filepath.EvalSymlinks(ReposRoot())
+	if err != nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+			"could not resolve the repositories folder, so this working copy was left as it is; try again in a moment")
+		return "", false, false, false
+	}
+	dir = filepath.Join(root, filepath.Base(named))
+
+	// An entry that is itself a link. One to a linked worktree deletes the worktree it points at
+	// (`git worktree remove` would follow it anyway), by that worktree's physical path, so the link
+	// re-pointed meanwhile changes nothing either. It must be an entry of the repositories folder
+	// (reposEntryOf), which a restore finds it by. Any other link is removed as the link alone, and
+	// only what is spelt through it is settled (linkOnly): that one keeps the spelling it was named
+	// by, which is the only way a session's path names the link itself, and os.Remove takes no folder
+	// with work in it wherever ~/repos leads by then.
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		real, err := filepath.EvalSymlinks(dir)
+		switch {
+		case err != nil:
+			httpx.WriteErr(w, http.StatusConflict, "delete_failed",
+				"this entry is a link that does not resolve, so it was left as it is: "+err.Error())
+			return "", false, false, false
+		// The second rule is the one for a repository with no working copy of its own, whose git
+		// directory the first does not match.
+		case IsLinkedWorktree(real) || registeredLinkedWorktree(real):
+			if _, ok := reposEntryOf(real); !ok {
+				httpx.WriteErr(w, http.StatusConflict, "delete_failed",
+					"this entry is a link to a worktree that is not itself an entry of the repositories folder, so it could not be restored from the trash; it was left as it is")
+				return "", false, false, false
+			}
+			dir, ofWorktree = real, true
+		default:
+			dir, linkOnly = named, true
+		}
+	}
+	return dir, linkOnly, ofWorktree, true
+}
+
+// HandleRepoDeleteSessions lists the sessions a delete of the working copy would settle or be
+// refused for (DirSessions.ForDelete), judged on the folder the delete would work on.
+func HandleRepoDeleteSessions(w http.ResponseWriter, r *http.Request) {
+	named, ok := RepoAnyDirFromPath(w, r)
+	if !ok {
+		return
+	}
+	dir, _, _, ok := deleteTarget(w, named)
+	if !ok {
+		return
+	}
+	sessions, err := ReadDirSessions(dir)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, errCodeSessionsUnobservable,
+			"could not tell which sessions live in this working copy: "+err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, deleteSessionsResponse{Sessions: sessions.ForDelete()})
+}
+
+type deleteSessionsResponse struct {
+	Sessions []DeleteSession `json:"sessions"`
+}
+
+// sessionsRefusal is a delete's refusal that names the sessions it is about, so the client can show
+// which ones (the message is English and names them by title).
+type sessionsRefusal struct {
+	Error struct {
+		Code     string   `json:"code"`
+		Message  string   `json:"message"`
+		Sessions []string `json:"sessions"`
+	} `json:"error"`
+}
+
+func writeSessionsErr(w http.ResponseWriter, status int, code, msg string, names []string) {
+	var body sessionsRefusal
+	body.Error.Code, body.Error.Message, body.Error.Sessions = code, msg, names
+	httpx.WriteJSON(w, status, body)
+}
+
+// refuseUnlisted refuses, answering itself, when the delete would settle a session the client did
+// not name in ?expect=: the dialog shows that list as what the delete takes along.
+func refuseUnlisted(w http.ResponseWriter, sessions DirSessions, expect map[string]bool) bool {
+	extra := sessions.Unlisted(expect)
+	if len(extra) == 0 {
+		return false
+	}
+	writeSessionsErr(w, http.StatusConflict, errCodeWorkingCopySessionsChanged,
+		fmt.Sprintf("this working copy holds session(s) the request did not list (%s), so it was left as it is; review them and try again", strings.Join(extra, ", ")), extra)
+	return true
+}
+
+// deleteExpectNames is a delete's ?expect= list: the sessions the client showed as going with the
+// copy. nil when the parameter is absent (no restriction); "expect=" means it showed none.
+func deleteExpectNames(r *http.Request) map[string]bool {
+	q := r.URL.Query()
+	if !q.Has("expect") {
+		return nil
+	}
+	expect := map[string]bool{}
+	for _, v := range q["expect"] {
+		for _, n := range strings.Split(v, ",") {
+			expect[n] = true
+		}
+	}
+	return expect
 }
 
 // deleteStopNames is a delete's ?stop= list: the running sessions the client showed and asks the
@@ -2885,7 +2963,7 @@ func IsReposEntryPath(p, name string) bool {
 
 // decideDeleteRepo is the part of a delete that runs inside the gate. It returns the function
 // that clears the mark, or nil after answering the refusal itself.
-func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string, linked bool, stop map[string]bool) (end func()) {
+func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string, linked bool, stop, expect map[string]bool) (end func()) {
 	// An import in flight is writing into this very folder; deleting it underneath
 	// leaves the git/svn process writing into a removed tree. Cancel the job first
 	// (DELETE /repos/jobs/{id}) — then the folder is an ordinary working copy again.
@@ -2894,7 +2972,7 @@ func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string
 			"this working copy is still being imported; cancel the import first")
 		return nil
 	}
-	release, ok := decideAgainstLaunches(w, dir, parent, linked, stop)
+	release, ok := decideAgainstLaunches(w, dir, parent, linked, stop, expect)
 	if !ok {
 		return nil
 	}
@@ -2922,7 +3000,7 @@ func decideDeleteRepo(w http.ResponseWriter, r *http.Request, dir, parent string
 // sessions, the locks, and the mark. The running sessions are read outside the launch gate (the
 // read waits for tmux); the reservations, the releases since that read and the mark are taken
 // inside it, so a launch either meets the mark or is seen by the delete (ReserveLaunch).
-func decideAgainstLaunches(w http.ResponseWriter, dir, parent string, linked bool, stop map[string]bool) (release func(), ok bool) {
+func decideAgainstLaunches(w http.ResponseWriter, dir, parent string, linked bool, stop, expect map[string]bool) (release func(), ok bool) {
 	for reread := 0; ; reread++ {
 		epoch := LaunchEpoch()
 		// One read decides the guards and the names the mark records, outside the launch gate: it
@@ -2933,7 +3011,7 @@ func decideAgainstLaunches(w http.ResponseWriter, dir, parent string, linked boo
 				"could not tell which sessions live in this working copy, so it was left as it is: "+err.Error())
 			return nil, false
 		}
-		if !guardsBeforeMark(w, dir, parent, linked, sessions, stop) {
+		if !guardsBeforeMark(w, dir, parent, linked, sessions, stop, expect) {
 			return nil, false
 		}
 		end, out, why := MarkAgainstLaunches(dir, parent, epoch, sessions.Names())
@@ -2968,15 +3046,15 @@ func runningCode(stop map[string]bool) string {
 
 // guardsBeforeMark refuses, answering itself, while a session the client did not ask to stop runs
 // in dir or a lock protects it.
-func guardsBeforeMark(w http.ResponseWriter, dir, parent string, linked bool, sessions DirSessions, stop map[string]bool) bool {
+func guardsBeforeMark(w http.ResponseWriter, dir, parent string, linked bool, sessions DirSessions, stop, expect map[string]bool) bool {
 	// Deleting the working copy out from under live sessions is even worse than a
 	// branch switch: their cwd vanishes mid-flight. Refuse while any session runs
 	// there — the user must stop/archive them first (same guard as checkout), or name them in
 	// stop for the delete to stop them once nothing else refuses it.
 	if running := sessions.RunningExcept(stop); len(running) > 0 {
-		httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
+		writeSessionsErr(w, http.StatusConflict, runningCode(stop),
 			fmt.Sprintf("%d session(s) are running in this working copy (%s); deleting it would break them. Stop those sessions first.",
-				len(running), strings.Join(running, ", ")))
+				len(running), strings.Join(running, ", ")), sessions.RunningNamesExcept(stop))
 		return false
 	}
 	// Deletion lock (docs/log/45): the working copy's own lock, and locked sessions living
@@ -2993,6 +3071,9 @@ func guardsBeforeMark(w http.ResponseWriter, dir, parent string, linked bool, se
 				len(locked), strings.Join(locked, ", ")))
 		return false
 	}
+	if refuseUnlisted(w, sessions, expect) {
+		return false
+	}
 	if linked && parent == "" {
 		httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed", "cannot resolve worktree parent")
 		return false
@@ -3007,13 +3088,15 @@ func underPath(p, dir string) bool {
 
 // deleteRepoMarked is the rest of a delete, outside the gate, with dir marked as being deleted.
 // linkOnly removes dir as a link and nothing else.
-func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string, linked, svn, linkOnly bool, stop map[string]bool, tm *deleteTimer) {
+func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string, linked, svn, linkOnly bool, stop, expect map[string]bool, tm *deleteTimer) {
 	// The sessions this delete settles are read once with the mark held, as late as the steps
 	// allow (after the worktree's status and tombstone are prepared): the tombstone's shelf list,
 	// the shells trashed before the removal and the sessions settled after it come from that read.
 	var settle []session.Meta
 	done := func() {
-		if err := tm.stepErr("shelve", func() error { return settleAfterRemoval(dir, settle, false) }); err != nil {
+		// With ?expect=, nothing the client was not shown is settled: a session that turns up in the
+		// folder after the settling read stays as it is.
+		if err := tm.stepErr("shelve", func() error { return settleAfterRemoval(dir, settle, expect != nil) }); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed",
 				"the working copy was deleted; retry the remaining session operations: "+err.Error())
 			return
@@ -3047,9 +3130,14 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 				return
 			}
 			if running := sessions.RunningExcept(stop); len(running) > 0 {
-				httpx.WriteErr(w, http.StatusConflict, runningCode(stop),
+				writeSessionsErr(w, http.StatusConflict, runningCode(stop),
 					fmt.Sprintf("%d session(s) are running in this working copy (%s); deleting it would break them. Stop those sessions first.",
-						len(running), strings.Join(running, ", ")))
+						len(running), strings.Join(running, ", ")), sessions.RunningNamesExcept(stop))
+				return
+			}
+			// Before anything is stopped: a session that came to live here since the decision is one
+			// the client did not show.
+			if refuseUnlisted(w, sessions, expect) {
 				return
 			}
 			if name, err := sessions.haltNamed(r.Context(), stop); err != nil {
@@ -3072,8 +3160,13 @@ func deleteRepoMarked(w http.ResponseWriter, r *http.Request, dir, parent string
 		// is there), and ToSettle passes over a running session: without this the folder would go
 		// with the session still running in it, and off the shelf and the tombstone.
 		if running := sessions.Running(); len(stop) > 0 && len(running) > 0 {
-			httpx.WriteErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
-				fmt.Sprintf("session(s) %s still run after being stopped, so the working copy was left as it is", strings.Join(running, ", ")))
+			writeSessionsErr(w, http.StatusInternalServerError, errCodeSessionsStopFailed,
+				fmt.Sprintf("session(s) %s still run after being stopped, so the working copy was left as it is", strings.Join(running, ", ")),
+				sessions.RunningNames())
+			return false
+		}
+		// The read the delete settles by, so the list the client showed is held to it here too.
+		if refuseUnlisted(w, sessions, expect) {
 			return false
 		}
 		settle = sessions.ToSettle()

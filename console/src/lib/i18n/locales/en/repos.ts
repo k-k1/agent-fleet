@@ -479,6 +479,8 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "rp.del.close": "Close",
   "rp.del.done": "Deleted {count} working copies",
   "rp.del.row_done": "Deleted.",
+  "rp.del.listing": "Checking which sessions are in this working copy…",
+  "rp.del.refused_sessions": "{wording} (sessions: {names})",
   "rp.del.row_failed": "Delete failed: {err}",
   "rp.del.unobservable_detail": "{wording} If it keeps happening, repair what the Agent names: {detail}",
   "rp.del.copy_changed": "The working copy or its branch changed or disappeared. Reopen the delete dialog to review the current list.",

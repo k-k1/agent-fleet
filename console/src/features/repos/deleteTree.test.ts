@@ -18,6 +18,7 @@ import {
   stopUnblocks,
   stoppableSessions,
   summarize,
+  type DeleteSession,
 } from "./deleteTree.ts";
 import type { Repo } from "./store.ts";
 import type { RepoTreeNode } from "../../lib/project.ts";
@@ -430,5 +431,69 @@ describe("copies held by the copies they depend on", () => {
     const ps = plans();
     expect(holdLevels(ps, holds).map((l) => l.map((p) => p.repo.name))).toEqual([["app@c"], ["app@b"], ["app@a"]]);
     expect(holdLevels(ps, new Map()).map((l) => l.length)).toEqual([3]);
+  });
+});
+
+// The Agent follows a link into the copy, which the rail's spelt paths cannot (#7042): its list
+// decides the rows, and what it cannot settle keeps the copy from being deleted.
+describe("Agent の一覧がある作業コピー", () => {
+  const entry = (name: string, over: Partial<DeleteSession> = {}): DeleteSession => ({
+    name,
+    label: "label " + name,
+    kind: "shell",
+    settles: true,
+    running: false,
+    locked: false,
+    ...over,
+  });
+  const plan = (entries: DeleteSession[], sessions: Session[] = []) =>
+    planTree(node(repo("app@a")), sessions, 0, new Set(), false, new Map([["app@a", entries]]))[0];
+
+  it("rail が持っていないリンク経由のシェルも数え、rail にしかないものは落とす", () => {
+    const p = plan([entry("sh1"), entry("sh2")], [sess("sh1", "app@a", { kind: "shell" }), sess("rail", "app@a")]);
+    expect(p.sessions.map((s) => s.name).sort()).toEqual(["sh1", "sh2"]);
+    expect(p.forget.map((s) => s.name).sort()).toEqual(["sh1", "sh2"]);
+    expect(p.sessions.find((s) => s.name === "sh2")?.title).toBe("label sh2");
+    expect(p.grade).toBe("safe");
+  });
+
+  it("稼働中のリンク経由のシェルは行を止め、止めるチェックで外せる", () => {
+    const p = plan([entry("sh1", { running: true })]);
+    expect(p.grade).toBe("blocked");
+    expect(p.aliveOnlyBlock).toBe(true);
+    expect(sessionsToStop(p, true).map((s) => s.name)).toEqual(["sh1"]);
+  });
+
+  it("削除が止められない稼働中のセッションがある行は、止めるチェックでも外れない", () => {
+    const p = plan([entry("sh1", { running: true }), entry("ai1", { kind: "claude", settles: false, running: true })]);
+    expect(p.grade).toBe("blocked");
+    expect(p.aliveOnlyBlock).toBe(false);
+    expect(stoppableSessions([p])).toBe(0);
+  });
+
+  it("片付けない（settles=false の）停止中は棚にもごみ箱にも数えず、ロックは行を止める", () => {
+    const p = plan([entry("ai1", { kind: "claude", settles: false, locked: true })]);
+    expect([...p.archive, ...p.forget]).toEqual([]);
+    expect(p.grade).toBe("blocked");
+    expect(p.whyKey).toBe("rp.del.why_session_locked");
+  });
+
+  it("稼働とロックは Agent の値を使う", () => {
+    const p = plan([entry("s1", { kind: "claude" })], [sess("s1", "app@a", { alive: true, locked: true })]);
+    expect(p.alive).toEqual([]);
+    expect(p.archive.map((s) => s.name)).toEqual(["s1"]);
+  });
+
+  it("一覧の無い作業コピーは rail の一致のまま", () => {
+    const [a, b] = planTree(
+      node(repo("app@a"), [node(repo("app@b"))]),
+      [sess("s1", "app@a"), sess("s2", "app@b")],
+      0,
+      new Set(),
+      false,
+      new Map([["app@b", []]]),
+    );
+    expect(a.sessions.map((s) => s.name)).toEqual(["s1"]);
+    expect(b.sessions).toEqual([]);
   });
 });

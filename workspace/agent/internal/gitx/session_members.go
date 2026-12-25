@@ -227,12 +227,76 @@ func (s DirSessions) RunningExcept(stop map[string]bool) []string {
 
 // RunningNames is the session names (not display names) of Running, sorted: what a client matches
 // against its own session list.
-func (s DirSessions) RunningNames() []string {
+func (s DirSessions) RunningNames() []string { return s.RunningNamesExcept(nil) }
+
+// RunningNamesExcept is RunningExcept as session names.
+func (s DirSessions) RunningNamesExcept(stop map[string]bool) []string {
 	var out []string
-	for _, m := range s.runningMetas(nil) {
+	for _, m := range s.runningMetas(stop) {
 		out = append(out, m.Name)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// Unlisted is the names of the sessions a delete of the folder would settle (living in it, not
+// archived) that listed does not hold, sorted. nil listed means the client named none, which is no
+// restriction.
+func (s DirSessions) Unlisted(listed map[string]bool) []string {
+	if listed == nil {
+		return nil
+	}
+	var out []string
+	for _, m := range s.members {
+		if !m.Archived && !listed[m.Name] {
+			out = append(out, m.Name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// DeleteSession is one session a delete of the folder settles or is refused for.
+type DeleteSession struct {
+	Name  string `json:"name"`
+	Label string `json:"label"`
+	Kind  string `json:"kind"`
+	// Settles: the delete takes it along (archive for an AI session, trash for a shell). False for one
+	// that only may run here, or is archived: the delete can neither stop nor settle it.
+	Settles bool `json:"settles"`
+	Running bool `json:"running"`
+	Locked  bool `json:"locked"`
+}
+
+// ForDelete lists those sessions, so a confirm dialog shows what the delete acts on: a client
+// cannot follow a link to the folder itself.
+func (s DirSessions) ForDelete() []DeleteSession {
+	member := map[string]bool{}
+	for _, m := range s.members {
+		member[m.Name] = true
+	}
+	running := map[string]bool{}
+	for _, m := range s.runningMetas(nil) {
+		running[m.Name] = true
+	}
+	seen := map[string]bool{}
+	out := []DeleteSession{}
+	for _, m := range s.guarded {
+		e := DeleteSession{
+			Name:    m.Name,
+			Label:   session.Display(m),
+			Kind:    m.Kind,
+			Settles: member[m.Name] && !m.Archived,
+			Running: running[m.Name],
+			Locked:  m.Locked,
+		}
+		if seen[m.Name] || !(e.Settles || e.Running || e.Locked) {
+			continue
+		}
+		seen[m.Name] = true
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
@@ -351,8 +415,8 @@ func RemoveWithShellTrash(dir string, settle []session.Meta, remove func() error
 // one re-pointed elsewhere meanwhile stays where it is. Beyond them, unless onlyDecided, a session
 // whose Meta.Dir is spelt inside dir (dirMatch.spelt) is taken (one restored into the folder while the delete ran,
 // say), as before: a link re-pointed into the folder after the decision is not a session anyone
-// decided to settle. onlyDecided is for a delete whose client was shown the sessions (a space
-// dialog's expect): nothing it was not shown is settled. When tmux cannot be asked, the decided
+// decided to settle. onlyDecided is for a delete whose client was shown the sessions (a space or
+// working-copy dialog's expect): nothing it was not shown is settled. When tmux cannot be asked, the decided
 // sessions are settled all the same, since the mark keeps every launch out of dir (ReserveLaunch)
 // and they are still stopped; only the search for others is given up. A session that could not be
 // settled stays written down as an unfinished delete's (recordSettled).
