@@ -38,6 +38,9 @@ func TestQueuedTurnWithoutStartedNoticeHasItsOwnEnd(t *testing.T) {
 		t.Fatalf("the first end is attributed to %q", run.Instr)
 	}
 	p := nextStart(t, starts)
+	h.mu.Lock()
+	sent := h.startingAt
+	h.mu.Unlock()
 	during := time.Now() // a hand-back the turn asks for now must not lie before its own start
 	time.Sleep(5 * time.Millisecond)
 	completed(t, h, host, p.CommandID, msp.TurnTerminalCompleted, agents.TurnCompleted)
@@ -53,8 +56,14 @@ func TestQueuedTurnWithoutStartedNoticeHasItsOwnEnd(t *testing.T) {
 		}
 		return v
 	}
-	if !at(first).Before(at(start)) || !at(start).Before(at(second)) {
-		t.Fatalf("first end %s, second start %s, second end %s: want them in this order", first, start, second)
+	// The start is when the second input went out, or the first end when that is later: a pump
+	// left over from Send can send it before that end is recorded.
+	want := at(first)
+	if sent.After(want) {
+		want = sent
+	}
+	if !at(start).Equal(want) || !at(start).Before(at(second)) {
+		t.Fatalf("first end %s, second start %s (sent %s), second end %s", first, start, sent.Format(time.RFC3339Nano), second)
 	}
 	if at(start).After(during) {
 		t.Fatalf("the start %s lies after what the turn did at %s", start, during)
