@@ -291,6 +291,9 @@ func (a tenantGitOAuthAPI) save(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrOAuthSecretChanged):
 		writeAPIErr(w, &apiError{http.StatusConflict, "secret_changed", "secret_rev does not name the stored client secret: read it again and check its expiry date"})
 		return
+	case errors.Is(err, store.ErrTenantGone):
+		writeAPIErr(w, &apiError{http.StatusNotFound, "no_tenant", "unknown tenant"})
+		return
 	case err != nil:
 		writeAPIErr(w, internalErr(err))
 		return
