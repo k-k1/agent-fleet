@@ -170,6 +170,22 @@ copy, for as long as that spelling leads there. A tombstone therefore restores t
 `~/repos` leads elsewhere for good, the restore is refused. Only a link that is not to a worktree keeps the spelling
 it was named by, since that is what its sessions are matched by and nothing but the link is removed.
 
+*Amended 2026-12-25 (#6388): a delete that could not settle its sessions is remembered.* The folder goes first
+and its sessions are shelved after, so a meta write that failed there, or an Agent that died, left a session that
+was stopped, not shelved and without its folder; a start or the Managed reconcile then ran it in its fallback
+(home, for a session at home with its `Subdir` in the folder). A delete now writes the sessions it decided to
+settle to `unfinished-deletes/` in the Agent's state directory before anything is removed, and strikes each one off
+once it is settled. When that record cannot be written the delete is refused with nothing removed, as when the
+trash entry cannot be; a folder with no session to settle needs no record. While a session is written down, not
+shelved, and its folder is missing, every launch of it, or derived from it, is refused with 409
+`delete_unfinished` (`gitx.LaunchHeldByDelete`, asked under the launch gate; a route switch now takes the same
+reservation as every other launch). The next Agent start shelves what is
+left, with the folder marked as being deleted meanwhile. A folder that is still the one the delete decided on (its
+inode) was never taken, and its sessions are released. Shelving the session or sending it to the trash by hand settles
+it, taking it off the shelf and restoring the folder from the trash release it, and a folder that exists again
+holds nothing back. A session whose link leads to another folder by the retry is left as it is. Not
+covered: a link re-pointed between the reservation and the launch (`launchRootKey`), which stays open as #7022.
+
 A session whose working folder is gone can still be read, on the shelf or in the list, but not resumed
 ("Folder missing").
 

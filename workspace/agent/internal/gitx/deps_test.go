@@ -86,7 +86,7 @@ func testDeps() Deps {
 		LiveSessionsInDir:   func(string) []string { unreached("LiveSessionsInDir"); return nil },
 		ManagedAlive:        func(session.Meta) bool { unreached("ManagedAlive"); return false },
 		ManagedChildRunning: func(string) bool { return false },
-		ShelveSession:       func(session.Meta) error { unreached("ShelveSession"); return nil },
+		ShelveSession:       func(session.Meta, func() error) error { unreached("ShelveSession"); return nil },
 		TrashSession:        func(session.Meta, func(session.Meta) bool) error { unreached("TrashSession"); return nil },
 		RemoveWithShellTrash: func(shells []session.Meta, _ func(session.Meta) bool, remove func() error) (string, error) {
 			if len(shells) > 0 {

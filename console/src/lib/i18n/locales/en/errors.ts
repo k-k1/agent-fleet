@@ -603,6 +603,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.memo_model_unavailable": "This agent cannot run this model: it is not in the agent's model list, or you turned it off in Settings. Pick a model that belongs to the agent, or change the agent.",
   "err.memo_run_next_invalid": "“Run next” is only for a memo added to an auto-run category.",
   "err.session_retired": "Auto-run stopped this session. Start the session first, then send again.",
+  "err.delete_unfinished": "The folder of this session was deleted, but the session could not be archived with it, so it was not started: it would have run in another folder. Archive it, or restore the folder from the trash.",
   "err.session_archived": "This session is archived. Restore it before starting it.",
   "err.restore_busy": "This session is being archived, moved or started, so it was not restored. Try again.",
   "err.run_child_listed": "A session this run started below it is back on the list, so it was not archived. The next clear tries again.",
