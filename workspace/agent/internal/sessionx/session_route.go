@@ -116,7 +116,11 @@ func (c *createRun) checkRoute() bool {
 	}
 	// The credential policy, once the selection is known valid (ADR 0138 D11, D12). The launch it
 	// judged is the one recorded (armMeta).
-	ref, judged, deferred := judgeNewLaunch(c.req.Kind, c.req.Route, session.Meta{Kind: c.kind, Model: c.req.Model, Driver: c.driver})
+	judge := judgeNewLaunch
+	if c.req.noProbe {
+		judge = judgeNewLaunchNow // under the move's lock; checkMoveRequest has prepared it
+	}
+	ref, judged, deferred := judge(c.req.Kind, c.req.Route, session.Meta{Kind: c.kind, Model: c.req.Model, Driver: c.driver})
 	if deferred && c.canJudgeInPlace() {
 		// Only the working directory is missing: judgeDeferredDefault decides once it exists.
 		c.deferredDefault, ref = true, nil
@@ -206,7 +210,7 @@ func startRefusalOf(m session.Meta) *SpawnRefusal {
 		return &SpawnRefusal{Status: ref.Status, Code: ref.Code, Message: ref.Message}
 	}
 	// The credential policy, on the session's launch-time evidence (ADR 0138 D11).
-	if ref := storedLaunchPolicyRefusal(m); ref != nil {
+	if ref := startingLaunchPolicyRefusal(m); ref != nil {
 		return &SpawnRefusal{Status: ref.Status, Code: ref.Code, Message: ref.Message}
 	}
 	return nil

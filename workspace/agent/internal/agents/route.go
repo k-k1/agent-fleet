@@ -93,6 +93,19 @@ type DefaultLaunchResolver interface {
 	ResolveDefaultLaunch(m session.Meta, start time.Time) (routes.Launch, LaunchCheck)
 }
 
+// LaunchEvidencePreparer is an optional capability of a CredentialResolver whose answers rest on a
+// runtime the Agent starts by itself (opencode: the shared serve knows the account and the
+// directory's providers). ResolveLaunch and ResolveDefaultLaunch only read that runtime, so while
+// it is down they cannot tell, and under a restriction the launch that would start it is refused.
+// PrepareLaunchEvidence starts it, when it is allowed to run, and returns once those answers can
+// be given for m: m.Dir empty asks for the credentials alone, m.Dir set also for what that
+// directory offers. It may take as long as the runtime's start, so it is called only where a launch follows
+// or the member waits for a menu, never for input to a live session. nil when there is nothing to
+// prepare; an error says why the runtime could not answer.
+type LaunchEvidencePreparer interface {
+	PrepareLaunchEvidence(ctx context.Context, m session.Meta) error
+}
+
 // LaunchCheck reports that the thing a launch record was read from is still the one there. It is
 // asked after the Managed session has started and before its meta is published: false means the
 // record says nothing about what the session started on. It bounds its own wait, and answers

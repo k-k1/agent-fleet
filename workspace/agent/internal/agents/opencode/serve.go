@@ -109,6 +109,9 @@ type Supervisor struct {
 	// A seam for tests: it lets one Supervisor observe that reading without swapping the shared
 	// refreshOAuthAsync, which any other reader of the account cache would also reach.
 	firstReading func()
+	// accountDropped is closed once the daemon this supervisor started last has dropped the
+	// account view (readAccountAfterPublish); nil before any (waitAccountDropped).
+	accountDropped chan struct{}
 }
 
 // readAccountAfterPublish is the first account reading of a published daemon's life: the cached
@@ -503,7 +506,12 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			go s.monitorEvents(addr, gen)
 			// The first account reading of this daemon's life: calls bind only after it
 			// (bind_intervals.go), so do not wait for the next Console poll.
-			go s.readAccountAfterPublish() // not under s.mu: oauthMu is held across a daemon round trip
+			dropped := make(chan struct{})
+			s.accountDropped = dropped
+			go func() { // not under s.mu: oauthMu is held across a daemon round trip
+				defer close(dropped)
+				s.readAccountAfterPublish()
+			}()
 			log.Printf("opencode serve: started (gen %d, pid %d, %s) in %v, %s", gen, cmd.Process.Pid, addr,
 				time.Since(began).Round(time.Millisecond), s.sinceOldExit())
 			recordLifecycle("started", gen, fmt.Sprintf("pid %d", cmd.Process.Pid))

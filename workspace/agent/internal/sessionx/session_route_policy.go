@@ -1,7 +1,9 @@
 package sessionx
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -74,7 +76,28 @@ func newLaunchPolicyRefusal(kind string, sel *routes.Selection, m session.Meta) 
 // default model from the directory, under a policy that allows the route such a proof can give.
 // The caller then judges again with deferredDefaultRefusal once the directory is known, and the
 // refusal returned here is the one that judgement falls back to.
+//
+// A named model whose payer cannot be told yet is judged again once the kind has prepared the
+// runtime that knows it (agents.LaunchEvidencePreparer), which can take as long as that runtime's
+// start. A caller that must not wait asks judgeNewLaunchNow.
 func judgeNewLaunch(kind string, sel *routes.Selection, m session.Meta) (ref *agents.RouteRefusal, launch *routes.Launch, deferred bool) {
+	ref, launch, deferred = judgeNewLaunchNow(kind, sel, m)
+	if ref == nil || ref.Code != routes.CodePolicyRequired || sel != nil || !mayPrepareModel(kind, m.Model) {
+		return ref, launch, deferred
+	}
+	m.Dir = "" // a named model's payer does not depend on the folder
+	prepared, err := prepareLaunch(kind, m)
+	if !prepared {
+		return ref, launch, deferred
+	}
+	if err != nil {
+		return withCause(ref, err), launch, deferred
+	}
+	return judgeNewLaunchNow(kind, sel, m)
+}
+
+// judgeNewLaunchNow is judgeNewLaunch on what is known now: it starts nothing.
+func judgeNewLaunchNow(kind string, sel *routes.Selection, m session.Meta) (ref *agents.RouteRefusal, launch *routes.Launch, deferred bool) {
 	if !modelKind(kind) {
 		return nil, nil, false
 	}
@@ -125,11 +148,12 @@ func defaultDeferrable(a agents.Agent, m session.Meta, p routepolicy.Policy) boo
 // deferredDefaultRefusal finishes a launch judgeNewLaunch deferred, once m names its working
 // directory (Dir, Subdir): the running serve is asked about it, and only the route it proves is
 // judged. Anything else (several providers, a stored key, an unanswered serve, a route the policy
-// forbids) is the route_required it was deferred from. The probe blocks for up to the launch
-// budget, so it never runs from a resume, a Managed input revalidation or a move's target create
-// (a recreate holds its lifecycle lease meanwhile, for that bounded time). The
-// returned launch is the one judged, for the caller to record, with its check
-// (confirmLaunchRecord).
+// forbids) is the route_required it was deferred from. The kind first prepares the runtime the
+// probe reads (agents.LaunchEvidencePreparer): nothing else starts it under a restriction. That
+// can take the runtime's whole start (launchPrepareBudget) and the probe the launch budget, so
+// this never runs from a resume, a Managed input revalidation or a move's target create (a
+// recreate holds its lifecycle lease meanwhile, for that bounded time). The returned launch is
+// the one judged, for the caller to record, with its check (confirmLaunchRecord).
 func deferredDefaultRefusal(kind string, m session.Meta) (*agents.RouteRefusal, *routes.Launch, agents.LaunchCheck) {
 	if ref := policyGate(); ref != nil {
 		return ref, nil, nil // the policy can have gone stale while the caller waited for its folder
@@ -143,6 +167,7 @@ func deferredDefaultRefusal(kind string, m session.Meta) (*agents.RouteRefusal, 
 	if !ok || !defaultDeferrable(a, m, p) {
 		return requiredRefusal(kind, p, ""), nil, nil
 	}
+	_, prepErr := prepareLaunch(kind, m)
 	start := time.Now()
 	var check agents.LaunchCheck
 	l, answered := withinBudget(kind+" ResolveDefaultLaunch", func() routes.Launch {
@@ -163,7 +188,7 @@ func deferredDefaultRefusal(kind string, m session.Meta) (*agents.RouteRefusal, 
 	}
 	switch {
 	case l.Route == "":
-		return requiredRefusal(kind, p, "the route of its default model is not proven for this folder"), nil, nil
+		return withCause(requiredRefusal(kind, p, "the route of its default model is not proven for this folder"), prepErr), nil, nil
 	case !p.Allows(l.Route):
 		return forbiddenRefusal(kind, l.Route, p), nil, nil
 	}
@@ -207,8 +232,11 @@ func forbiddenModelRoute(a agents.Agent, model string, p routepolicy.Policy) str
 //     change of model, another one is the payer changing under the same model (an account
 //     signed out, a key added); on another destination that route must be allowed.
 //
-// It is also the launch handoff's check (handoffRefusal): a session about to start is judged on
-// the record it carries, so a credential that changed after the create judged it is refused.
+// It never waits on the kind's runtime; a start does (startingLaunchPolicyRefusal).
+//
+// The launch handoff judges the same way (handoffRefusal): a session about to start is judged on
+// the record it carries, so a credential that changed after the create judged it is refused. A
+// create under a move's lock asks this directly, since it must not wait.
 func storedLaunchPolicyRefusal(m session.Meta) *agents.RouteRefusal {
 	if !modelKind(m.Kind) {
 		return nil
@@ -332,7 +360,106 @@ func runningPolicyRefusal(m session.Meta) *agents.RouteRefusal {
 // fork, a recreate, on either execution method): the session is judged on the launch record it
 // carries, which is what the policy judged when it was created. A credential that changed in
 // between (a login replaced while the working copy was prepared) is refused, never started.
-func handoffRefusal(m session.Meta) *agents.RouteRefusal { return storedLaunchPolicyRefusal(m) }
+func handoffRefusal(m session.Meta) *agents.RouteRefusal { return startingLaunchPolicyRefusal(m) }
+
+// startingLaunchPolicyRefusal is storedLaunchPolicyRefusal for a session whose runtime starts next.
+// One refused only because its current credential cannot be told is judged again once the kind has
+// prepared the runtime that knows it, which this start would bring up anyway: after a Workspace
+// restart nothing else does. Input to a live session never comes here (liveInputRefusal).
+func startingLaunchPolicyRefusal(m session.Meta) *agents.RouteRefusal {
+	ref := storedLaunchPolicyRefusal(m)
+	if ref == nil || ref.Code != routes.CodePolicyRequired || m.Route != nil || m.LaunchRoute == nil {
+		return ref
+	}
+	if !mayPrepareStored(m) {
+		return ref
+	}
+	credentials := m
+	credentials.Dir = "" // the record already carries what the folder proved
+	prepared, err := prepareLaunch(m.Kind, credentials)
+	if !prepared {
+		return ref
+	}
+	if err != nil {
+		return withCause(ref, err)
+	}
+	return storedLaunchPolicyRefusal(m)
+}
+
+// mayPrepareStored reports whether preparing m's kind could allow its start: its record is on an
+// allowed route, and its model may run on one (mayPrepareModel) or, with no model named, the record
+// is of the one kind a folder can have proved (defaultDeferrable, on the Zen route).
+func mayPrepareStored(m session.Meta) bool {
+	p, restricted := restrictingPolicy()
+	if !restricted || !p.Allows(m.LaunchRoute.Route) {
+		return false
+	}
+	if strings.TrimSpace(m.Model) != "" {
+		return mayPrepareModel(m.Kind, m.Model)
+	}
+	a, _ := RegisteredAgent(NormalizeKind(m.Kind))
+	return defaultDeferrable(a, m, p) && m.LaunchRoute.Route == routes.RouteOpencodeZen
+}
+
+// launchPrepareBudget bounds a launch's wait for prepareLaunch: a cold runtime's start (opencode's
+// serve is given 20 s) and its first answers. menuPrepareBudget is the shorter wait of a model
+// menu; the start goes on past it, so the next menu finds the runtime up. Variables for tests.
+var (
+	launchPrepareBudget = 30 * time.Second
+	menuPrepareBudget   = 10 * time.Second
+)
+
+// prepareLaunch has kind bring up what its launch resolvers read (agents.LaunchEvidencePreparer).
+// prepared is false for a kind that has nothing of the sort.
+func prepareLaunch(kind string, m session.Meta) (prepared bool, err error) {
+	return prepareWithin(launchPrepareBudget, kind, m)
+}
+
+// PrepareModelMenu is prepareLaunch for a menu that lists only the models the policy allows: each
+// is judged on the route it resolves to, so an unread credential state would empty the menu.
+func PrepareModelMenu(kind string) {
+	if _, err := prepareWithin(menuPrepareBudget, kind, session.Meta{Kind: kind}); err != nil {
+		log.Printf("credential policy: %s could not be prepared for its model menu: %v", kind, err)
+	}
+}
+
+func prepareWithin(budget time.Duration, kind string, m session.Meta) (bool, error) {
+	a, _ := RegisteredAgent(NormalizeKind(kind))
+	lp, ok := a.(agents.LaunchEvidencePreparer)
+	if !ok {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- lp.PrepareLaunchEvidence(ctx, m) }()
+	// The start itself does not take ctx, so the wait is bounded here as well.
+	select {
+	case err := <-done:
+		return true, err
+	case <-ctx.Done():
+		return true, fmt.Errorf("%s did not start in time", kind)
+	}
+}
+
+// mayPrepareModel reports whether preparing kind could allow a launch on the named model: one of the
+// routes it may run on (agents.ModelRouteLister) is allowed.
+func mayPrepareModel(kind, model string) bool {
+	p, restricted := restrictingPolicy()
+	a, _ := RegisteredAgent(NormalizeKind(kind))
+	l, ok := a.(agents.ModelRouteLister)
+	return restricted && ok && strings.TrimSpace(model) != "" && slices.ContainsFunc(l.ModelRoutes(model), p.Allows)
+}
+
+// withCause adds why the kind's runtime could not answer to a refusal, unchanged for a nil err.
+func withCause(ref *agents.RouteRefusal, err error) *agents.RouteRefusal {
+	if err == nil {
+		return ref
+	}
+	out := *ref
+	out.Message += " (" + err.Error() + ")"
+	return &out
+}
 
 func replacementRefusal(kind, route string) *agents.RouteRefusal {
 	return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodePolicyForbidden,

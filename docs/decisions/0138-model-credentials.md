@@ -291,8 +291,19 @@ not see muse or cursor at all.
     unanswered serve, a Terminal, a policy without Zen) stays `route_required`. A start of the session so created is
     judged on its record without a probe (`agents.DefaultLaunchHolder`: no stored key, the cached account and billing
     views still resolve the free route), which is also what keeps a Managed input revalidation probe-free.
+  - Those answers, and a named free model's, are read from the running serve (the account state, the directory's
+    providers), and under a restriction every launch that would start it was refused for want of them: after a
+    Workspace restart nothing could launch (#7049). A restricted launch therefore first has the kind bring up what it
+    is judged on (`agents.LaunchEvidencePreparer`): the serve is started through its ordinary gate (`Ensure`), the account
+    is read, and for a launch that names no model its directory is settled. It is done only when the answer could allow
+    the launch (a policy that allows one of opencode.ai's routes, a billing choice that uses them), and only where a
+    launch follows or a member waits for the model menu: a create, fork, recreate, a start of a stored session (which
+    starts that serve anyway, and waits for the account alone, never the directory) and the menu. Input to a live
+    session and a create under a move's lock never wait. A serve that cannot start leaves the refusal, with the reason.
+    Measured on 2.6.7 with an isolated HOME and a loaded host: 8.1 s from no serve to both answers, 2.3 s of it the
+    serve's start.
   - The launch RECORD (`agents.DefaultLaunchResolver`, used where the launch is recorded) asks the running
-    `opencode serve` (never starting one) about the directory the session runs in (a session the shared serve runs, never a Terminal, which runs its own opencode in a pane the serve says nothing
+    `opencode serve` (itself never starting one) about the directory the session runs in (a session the shared serve runs, never a Terminal, which runs its own opencode in a pane the serve says nothing
     about; `Meta.CWD`, symlinks resolved;
     `GET /api/provider`, `/api/model/default` and `/api/plugin` with `location[directory]`, `/api/info` for the serve's
     pid, all inside the 500 ms launch budget). It records `{opencode-zen, opencode-zen@free}`, resolved as a named

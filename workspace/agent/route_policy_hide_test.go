@@ -1064,3 +1064,52 @@ func TestKindCatalogWarmsOnlyListedRoutes(t *testing.T) {
 		t.Fatalf("opencode switched off: asked to warm %v", got)
 	}
 }
+
+// preparingLister is perCallLister whose routes are known only once its runtime was prepared
+// (opencode's shared serve after a Workspace start).
+type preparingLister struct {
+	perCallLister
+	prepared  *int
+	onPrepare func()
+}
+
+func (a preparingLister) PrepareLaunchEvidence(context.Context, session.Meta) error {
+	*a.prepared++
+	if a.onPrepare != nil {
+		a.onPrepare()
+	}
+	return nil
+}
+func (a preparingLister) ResolveLaunch(m session.Meta) routes.Launch {
+	if *a.prepared == 0 {
+		return routes.Launch{}
+	}
+	return a.perCallLister.ResolveLaunch(m)
+}
+
+// #7049: after a Workspace start nothing has read what tells a free model's payer, and the filter
+// drops every model it cannot place. The menu has it read first, only while a policy filters.
+func TestModelMenuPreparesWhatThePolicyFilterReads(t *testing.T) {
+	writeUIPrefs(t, `{"hiddenModels":{}}`)
+	n := 0
+	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, preparingLister{prepared: &n,
+		perCallLister: perCallLister{Agent: sessionx.AgentOf(session.KindOpencode),
+			routeOf: map[string]string{"anthropic/x": routes.RouteAnthropicAPI, "opencode/free": routes.RouteOpencodeZen}}}))
+	if agentModels(t, session.KindOpencode); n != 0 {
+		t.Errorf("prepared %d times with no policy to filter by", n)
+	}
+	useHidingPolicy(t, routepolicy.Policy{Revision: 2, Restricted: true, Allowed: []string{routes.RouteOpencodeZen}})
+	if ids, reason := agentModels(t, session.KindOpencode); !slices.Equal(ids, []string{"opencode/free"}) {
+		t.Errorf("a Zen-only menu offers %v (reason %q), want the free model", ids, reason)
+	}
+	// A policy that arrives during the wait is the one the menu is filtered by.
+	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, preparingLister{prepared: &n,
+		onPrepare: func() {
+			useHidingPolicy(t, routepolicy.Policy{Revision: 3, Restricted: true, Allowed: []string{routes.RouteAnthropicAPI}})
+		},
+		perCallLister: perCallLister{Agent: sessionx.AgentOf(session.KindOpencode),
+			routeOf: map[string]string{"anthropic/x": routes.RouteAnthropicAPI, "opencode/free": routes.RouteOpencodeZen}}}))
+	if ids, _ := agentModels(t, session.KindOpencode); !slices.Equal(ids, []string{"anthropic/x"}) {
+		t.Errorf("a policy that arrived meanwhile leaves %v, want what it allows", ids)
+	}
+}
