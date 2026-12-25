@@ -406,9 +406,16 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 		}
 	}
 	targets := copyRoots(dir)
+	// Ahead of the metas: a create that is no longer in flight has published its own.
+	if who, seat := seatLaunchHolding(targets); seat != "" {
+		return seatRefusal(seat, who), nil
+	}
 	for _, m := range session.ListMetas() {
 		if m.Archived || m.Dir == "" {
 			continue
+		}
+		if seat := ownedSeat(m); seat != "" && underAny(targets, seat) && sessionAliveFn(m) {
+			return seatRefusal(seat, m.Name), nil
 		}
 		at := sharedRoot(targets, runningRoots(m))
 		if at == "" || !sessionAliveFn(m) {
@@ -446,7 +453,10 @@ func spawnCopyLaunchRefusal(watch *gitx.LaunchWatch, dir, parent string, grant *
 	switch {
 	case grant == nil:
 		targets := copyRoots(dir)
-		occupies = func(l gitx.Launch) bool { return sharedRoot(targets, l.Roots()) != "" }
+		occupies = func(l gitx.Launch) bool {
+			seat := l.Seat()
+			return sharedRoot(targets, l.Roots()) != "" || (seat != "" && underAny(targets, seat))
+		}
 	case len(grant.Siblings) == 0:
 		return nil
 	default:

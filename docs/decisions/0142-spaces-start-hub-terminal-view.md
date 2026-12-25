@@ -231,4 +231,53 @@ section listed a parent and its helpers as unrelated folders. Decided with the o
 - **Several sessions in one space** stays as decided: a person asks "start here anyway", a session
   asks with `allow_shared_working_copy`.
 
-Follow-ups: #5619 (real sub-folders of a parent's space for its children).
+Real sub-folders of a parent's space are the next amendment.
+
+## Amendment: a child in a sub-folder of its parent's space (#5619)
+
+Members asked for a hierarchy on disk as well as in the view. Decided with the owner on 2026-12-17,
+**as an opt-in**: a child session may work in a real sub-folder of its parent's space. The default stays
+a new space of the child's own (#5220), and nothing chooses the sub-folder on the child's behalf.
+
+- **How it is asked for.** `create_session` takes `space_subdir=<name>`, from a session that runs in a
+  space. It always means the caller's own space, so it is refused together with `dir`, `space`,
+  `subdir`, `worktree=true` and `allow_shared_working_copy`. On the wire it is `space.new_subdir` next
+  to `space.folder`, accepted only from a create another session raised.
+- **What the child is.** Its `Dir` is the parent's space and its `Subdir` the new folder, the shape a
+  session started in a folder of a repository already has. So it belongs to the parent's space in
+  everything that asks for the place: the Spaces section, the shared memory project, attachments, the
+  busy mark, the delete. No second space exists: the sub-folder has no marker, no display name and no row.
+- **The name** is one path element, letters and digits of any script with `-`, `_` and `.` between
+  them. `attachments` is taken by the space itself.
+
+**The concurrency guard.** A sub-folder is a seat of its own, made for one session:
+
+- **The folder is always new.** The Agent claims it with `mkdir`, so of two creates that name the same
+  folder one wins and the other answers `409 space_subdir_exists`; a folder with anybody's files in it is
+  never handed out. A create that fails later keeps the folder it made, as one that made a space does.
+- **The parent must be running in that space**, started in a canonical path: the test the shared opt-in
+  uses. The parent at the root does not block the child, and children in different sub-folders do not
+  block each other.
+- **The root stays busy.** While the parent or any such child runs, a launch into the space itself is
+  refused or asked about exactly as before, because an agent at the root can edit every sub-folder.
+- **Nobody else is started in the seat.** A session's create whose `dir` is the child's folder, or lies
+  below it, is refused while the child runs or is still starting. Several agents in one of these folders
+  is the existing explicit share (`space` + `subdir` + `allow_shared_working_copy=true`).
+- **The child never moves up into the parent's folder.** A session whose `Subdir` is gone normally
+  starts in its `Dir`; for this child that is the folder its parent works in. Its start, resume, fork,
+  recreate or route switch is refused instead (`409 space_subdir_gone`) until the folder is back.
+- **The isolation is weaker than separate spaces, on purpose.** The parent's folder contains the
+  child's, so the parent can read and change the child's files. The child is told so, and told to stay in
+  its folder, by a fixed text the Agent adds to its first prompt. That is an instruction, not a sandbox.
+
+**What the member sees on a delete:**
+
+- **Deleting the parent's space takes the child's folder with it**, in the same trash entry, because it is
+  one folder. The dialog names each folder a listed session works in, and counts the child among the
+  sessions that move. A running or locked child blocks the delete, like any session in the space.
+- **Restoring the entry brings all of it back**: the folder, the sub-folders and the archived sessions,
+  the child included, under the same paths.
+- **Deleting or archiving the child session keeps its folder**, as deleting a session keeps its space
+  (decision 2). The folder is then ordinary files, removed from the file browser if they are not wanted.
+
+A child's own separate space (the default) is still independent: it survives the delete of its parent's.

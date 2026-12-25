@@ -302,6 +302,9 @@ func (c *createRun) validateSpace() bool {
 		return false
 	}
 	sp.Folder = strings.TrimSpace(sp.Folder)
+	if !c.validateSpaceSubdir() {
+		return false
+	}
 	if sp.Folder != "" {
 		if strings.TrimSpace(sp.Name) != "" {
 			httpx.WriteErr(c.w, http.StatusBadRequest, "bad_space", "name is for a new space; an existing space is named by folder alone")
@@ -1008,7 +1011,13 @@ func (c *createRun) resolveWorkingCopy() bool {
 	// A worktree launch has replaced req.Dir with the fresh worktree by now. Nobody was in it before
 	// it was made, so there are no running sessions to read; one that starts in it by its path
 	// before this create does is caught as this one reserves it (spawnNewWorktreeRefusal).
-	if c.spawnParent != "" && !c.req.Worktree {
+	if c.req.Space != nil && c.req.Space.NewSubdir != "" {
+		// In place of the check below: the folder is new, so nobody can be in it, and the parent's
+		// own space is the only one it is made in.
+		if !c.makeSpaceSubdir() {
+			return false
+		}
+	} else if c.spawnParent != "" && !c.req.Worktree {
 		c.launches = gitx.WatchLaunches() // before the check reads anything
 		ref, grant := spawnWorkingCopyCheck(c.req.Dir, c.spawnParent, c.req.AllowSharedWorkingCopy)
 		if ref != nil {
@@ -1185,7 +1194,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	req := c.req
 	place := sessionPlaceOf(req.Dir, c.subdir)
 	meta := session.Meta{
-		Name: c.name, Dir: req.Dir, Subdir: c.subdir, Model: req.Model, Effort: req.Effort, Mode: req.Mode, Kind: c.kind, Driver: c.driver, Title: c.title, Color: req.Color, Label: c.label,
+		Name: c.name, Dir: req.Dir, Subdir: c.subdir, SubdirOwned: c.subdir != "" && req.subdirOwned, Model: req.Model, Effort: req.Effort, Mode: req.Mode, Kind: c.kind, Driver: c.driver, Title: c.title, Color: req.Color, Label: c.label,
 		// Validated in validateRoute and checkRoute; nil stays nil, so a create without a
 		// selection writes the meta it always did.
 		Route:           req.Route.Normalize(),

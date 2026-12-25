@@ -116,10 +116,13 @@ type createSessionArgs struct {
 	AllowSharedWorkingCopy bool `json:"allow_shared_working_copy"`
 	// Space is the folder name of an EXISTING space (ADR 0142) to start the child in. A space
 	// replaces dir, so it is refused together with dir and with worktree=true.
-	Space     string `json:"space"`
-	Branch    string `json:"branch"`
-	NewBranch string `json:"new_branch"`
-	Subdir    string `json:"subdir"`
+	Space string `json:"space"`
+	// SpaceSubdir names a new folder to make inside the space the calling session runs in, for the
+	// child to work in (ADR 0142, the sub-folder amendment).
+	SpaceSubdir string `json:"space_subdir"`
+	Branch      string `json:"branch"`
+	NewBranch   string `json:"new_branch"`
+	Subdir      string `json:"subdir"`
 	// Route / RouteConnection are the explicit model route (ADR 0128): a route id and a stable
 	// reference to its connection. Empty keeps the kind's own default. Plain strings, so a value
 	// of another type fails the decode instead of being read as "no route".
@@ -290,7 +293,7 @@ func fleetSpawnTools() []toolSpec {
 						"worktree=false only for a directory nobody is working in. " +
 						"A space (~/spaces/<folder>) is no git working copy: when you run in one and leave worktree and dir unset, " +
 						"the child starts in a NEW space of its own; pass space=<folder> to start it in an existing one " +
-						"(never together with dir or worktree=true). " +
+						"(never together with dir or worktree=true), or space_subdir=<name> to give it a new folder inside YOUR space. " +
 						"To run a child in YOUR OWN working copy on purpose (e.g. a reviewer on what you are implementing), " +
 						"pass worktree=false and allow_shared_working_copy=true: it shares your checkout, index and branch, so tell it " +
 						"(and keep to) no checkout/switch/stash/branch changes and stage and commit explicitly by path. " +
@@ -322,6 +325,7 @@ func fleetSpawnTools() []toolSpec {
 							"initial_prompt":            map[string]any{"type": "string", "description": "The task, delivered as the child's first instruction. Write it for someone with none of your context: what to do, where, what done looks like. If it has to wait for a message (from you or another session), tell it to end its turn while it waits: a message to a busy session can be held until its turn ends, and waiting inside a tool (a sleep loop, a blocking wait) keeps that turn from ending"},
 							"worktree":                  map[string]any{"type": "boolean", "description": "Start in a new worktree off dir. Default TRUE from a session - two agents in one working copy corrupt each other's work. From a session that runs in a space the default is a new space instead (a space is not a git working copy), and worktree=true there is refused"},
 							"space":                     map[string]any{"type": "string", "description": "Folder name of an EXISTING space to start the child in (optional; the folder shown on a session that runs in one). Replaces dir: refused together with dir or worktree=true, and when the space does not exist or is being deleted. A space where a session is live is refused like any busy working copy; the space you run in yourself is shared only with allow_shared_working_copy=true. Leave it out to get a new space when you run in one"},
+							"space_subdir":              map[string]any{"type": "string", "description": "Only while you run in a space: name of a NEW folder to make directly inside it, where the child works (optional; default: a new space of its own). One name of letters and digits, with - _ . between them; a name already there is refused. Unlike a space of its own, you can read and change the child's files, and deleting your space deletes them too. Refused together with dir, space, subdir, worktree=true or allow_shared_working_copy"},
 							"allow_shared_working_copy": map[string]any{"type": "boolean", "description": "Opt in to starting the child in YOUR OWN working copy while you are running in it, or in the working copy of a child you started yourself (default false). Needs worktree=false and dir = that working copy (an alias spelling of it is fine). Your own copy needs that you were started in a canonical path (no symlink); a child's copy needs that child not archived (live or stopped), started at the copy's root in a canonical path, its worktree still there, and no other session running in it or below (a child of yours started through an alias included; your other children started the same way may stay). Any other directory in use is still refused, and a repeated refusal means it cannot work - do not retry. The sessions in the copy then share one checkout, index and branch: no checkout/switch/stash/branch changes, stage and commit explicitly by path"},
 							"branch":                    map[string]any{"type": "string", "description": "Base branch for the worktree (optional; default: current HEAD)"},
 							"new_branch":                map[string]any{"type": "string", "description": "Name of the branch to create in the worktree (optional; default: generated)"},
@@ -448,7 +452,7 @@ func fleetSpawnTools() []toolSpec {
 				}
 				if spaceTarget != nil {
 					// The same launch in another space, or in a new one, is another child.
-					idemKey = CreateSessionKey(idemKey, "space", spaceTarget["folder"], spaceTarget["name"], "", "", "", false, "", "", false)
+					idemKey = CreateSessionKey(idemKey, "space", spaceTarget["folder"], spaceTarget["name"], spaceTarget["new_subdir"], "", "", false, "", "", false)
 				}
 				route := strings.TrimSpace(a.Route)
 				conn := strings.TrimSpace(a.RouteConnection)
@@ -627,6 +631,19 @@ func fleetSpawnTools() []toolSpec {
 func createSpaceTarget(a *createSessionArgs, parent string, worktree bool) (target map[string]string, msg string) {
 	dir := strings.TrimSpace(a.Dir)
 	explicitWorktree := a.Worktree != nil && *a.Worktree
+	if sub := strings.TrimSpace(a.SpaceSubdir); sub != "" {
+		if dir != "" || strings.TrimSpace(a.Space) != "" || strings.TrimSpace(a.Subdir) != "" || explicitWorktree || a.AllowSharedWorkingCopy {
+			return nil, "space_subdir makes a new folder in your own space, so it cannot be combined with dir, space, subdir, worktree=true or allow_shared_working_copy"
+		}
+		own := ""
+		if parent != "" {
+			own = parentSpaceFolder(parent)
+		}
+		if own == "" {
+			return nil, "space_subdir needs a session that runs in a space, and this one does not; leave it out"
+		}
+		return map[string]string{"folder": own, "new_subdir": sub}, ""
+	}
 	if folder := strings.TrimSpace(a.Space); folder != "" {
 		if dir != "" {
 			return nil, "space cannot be combined with dir: a space replaces it (pass one of them)"

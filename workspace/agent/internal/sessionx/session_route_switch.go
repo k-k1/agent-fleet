@@ -366,8 +366,9 @@ func runRouteSwitch(ctx context.Context, name, want string) (*routeSwitchWire, e
 	if rerr != nil {
 		return nil, rerr
 	}
-	// Held to the end, so no delete takes the folder between the stop and the start on the new
-	// route, and a session whose folder a delete has taken is refused with nothing changed.
+	// Held to the end, the rollback's relaunch included: in between the session runs nowhere, so no
+	// delete takes the folder and no spawn enters it, and a session whose folder a delete has taken
+	// is refused with nothing changed.
 	releaseLaunch, lref := reserveLaunch(m, &m)
 	if lref != nil {
 		return nil, refusal(lref.Status, lref.Code, lref.Message)

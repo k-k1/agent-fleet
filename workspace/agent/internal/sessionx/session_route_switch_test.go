@@ -22,6 +22,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/credbind"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -306,6 +307,52 @@ func TestRouteSwitchRollsBackWhenTheNewRouteWillNotStart(t *testing.T) {
 	}
 	if _, left := routeSwitchRecords.Read(e.name); left {
 		t.Error("the record outlived a completed rollback")
+	}
+}
+
+// A session whose own folder is gone is refused before it is stopped, and the switch holds its
+// folder from the stop to the relaunch.
+func TestRouteSwitchOfASessionWithItsOwnFolder(t *testing.T) {
+	e := newSwitchEnv(t, subscriptionRoute)
+	m := e.meta()
+	m.Subdir, m.SubdirOwned = "research", true
+	session.WriteMeta(m)
+	if _, err := e.run(); e.code(err) != errCodeSpaceSubdirGone {
+		t.Fatalf("err = %v, want %s", err, errCodeSpaceSubdirGone)
+	}
+	if len(e.events) != 0 || !e.alive {
+		t.Fatalf("a refused switch did something: %v alive=%v", e.events, e.alive)
+	}
+	if err := os.Mkdir(m.CWD(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]bool{}
+	routeSwitchAfterStep = func(step string) error { held[step] = gitx.LaunchingUnder(m.CWD()); return nil }
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if !held[rsStopped] || !held[rsStored] || gitx.LaunchingUnder(m.CWD()) {
+		t.Fatalf("held while stopped %v, stored %v, after %v", held[rsStopped], held[rsStored], gitx.LaunchingUnder(m.CWD()))
+	}
+}
+
+// The folder goes while the switch runs: neither the new route nor the rollback starts without it.
+func TestRouteSwitchNeverRelaunchesWithoutTheSessionsOwnFolder(t *testing.T) {
+	e := newSwitchEnv(t, subscriptionRoute)
+	m := e.meta()
+	m.Subdir, m.SubdirOwned = "research", true
+	session.WriteMeta(m)
+	if err := os.Mkdir(m.CWD(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	routeSwitchAfterStep = func(step string) error {
+		if step == rsStopped {
+			return os.Remove(m.CWD())
+		}
+		return nil
+	}
+	if _, err := e.run(); e.code(err) != routes.CodeSwitchFailed || len(e.launches) != 0 {
+		t.Fatalf("err = %v launches = %v, want a failed switch and no launch", err, routes0(e.launches))
 	}
 }
 

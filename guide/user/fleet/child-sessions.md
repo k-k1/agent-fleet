@@ -60,6 +60,17 @@ A space is a folder without a Git repository, so a Git worktree cannot be create
 - In the **Spaces** section of the Sessions view, the child's space is nested under the parent's space with a family color line (just as a child worktree appears under its parent's directory). If the parent's space is hidden by a search or a working set, or deleted, the child's space appears at the top level.
 - Nesting is display-only: the folders remain side by side under `~/spaces`, and renaming or deleting the parent's space leaves the child's space intact.
 
+### Give a child a folder inside the parent's space
+
+To keep a child's files together with the parent's, ask the parent to start the child in a folder inside its own space (for example, "start a child for the research in a `research` folder of this space"). The parent passes the folder name (`space_subdir` argument). This happens only on request; the default remains a separate space.
+
+- The folder is always newly created. A name that already exists in the space is refused, so a child never starts on top of existing files.
+- The parent must be running in that space, and several children can each have their own folder at the same time.
+- **The parent can read and change the child's files.** The child is told to work only in its own folder, but nothing technically prevents it from reaching the rest of the space. Use separate spaces when the work must be kept apart.
+- The child belongs to the parent's space: it appears in that space's group, and the space counts as **Running** while the child runs.
+- **Deleting the parent's space also moves the child's folder and session** ([Delete a space](../sessions/spaces.md#delete-a-space)). Deleting only the child session keeps its folder and files.
+- If the child's folder is deleted or renamed, the child cannot be started or resumed until the folder is back; it is not started in the parent's folder instead.
+
 ### Share the parent's working directory with a child
 
 A child can start in the parent's own working directory only when the parent requests it explicitly.

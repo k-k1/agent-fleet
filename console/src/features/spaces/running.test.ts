@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { busySpaces, cleanPath, runningInSpace, sessionInSpace } from "./running.ts";
+import { busySpaces, cleanPath, runningInSpace, sessionInSpace, foldersInSpace } from "./running.ts";
 import type { Session } from "../../types/session.ts";
 
 const ses = (name: string, kind: string, space: string | undefined, alive: boolean): Session => ({ name, kind, space, alive }) as Session;
@@ -127,5 +127,19 @@ describe("cleanPath", () => {
     expect(cleanPath("/../a")).toBe("/a");
     expect(cleanPath("/")).toBe("/");
     expect(cleanPath("a/../..")).toBe("..");
+  });
+});
+
+describe("foldersInSpace", () => {
+  it("lists each folder below the space once, and nothing for the root or another place", () => {
+    const dir = "/h/spaces/a";
+    const at = (d: string, subdir?: string) => ({ name: d + subdir, dir: d, subdir }) as Session;
+    expect(
+      foldersInSpace(
+        [at(dir), at(dir, "b"), at(dir, "b"), at(dir + "/a"), at("/h/spaces/ab", "x"), at("/h", "spaces/a/c/d")],
+        dir,
+      ),
+    ).toEqual(["a", "b", "c/d"]);
+    expect(foldersInSpace([at(dir, "b")], "")).toEqual([]);
   });
 });

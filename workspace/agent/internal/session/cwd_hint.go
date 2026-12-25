@@ -23,10 +23,15 @@ var (
 	cwdBySID map[string]cwdHint
 )
 
-// cwdHint keeps the two fields rather than the resolved cwd: Meta.CWD() stats the subdir to
+// cwdHint keeps the fields CWD reads rather than the resolved cwd: Meta.CWD() stats the subdir to
 // check it still exists, and doing that on every meta read would put back a slice of the
 // syscalls this ADR is removing.
-type cwdHint struct{ dir, subdir string }
+type cwdHint struct {
+	dir, subdir string
+	owned       bool // Meta.SubdirOwned
+}
+
+func (h cwdHint) meta() Meta { return Meta{Dir: h.dir, Subdir: h.subdir, SubdirOwned: h.owned} }
 
 func rememberCWD(m Meta) {
 	if m.Dir == "" || m.Name == "" {
@@ -37,7 +42,7 @@ func rememberCWD(m Meta) {
 	if cwdBySID == nil {
 		cwdBySID = map[string]cwdHint{}
 	}
-	cwdBySID[sid] = cwdHint{dir: m.Dir, subdir: m.Subdir}
+	cwdBySID[sid] = cwdHint{dir: m.Dir, subdir: m.Subdir, owned: m.SubdirOwned}
 	cwdMu.Unlock()
 }
 
@@ -50,7 +55,7 @@ func CWDForUUID(sid string) string {
 	if !ok {
 		return ""
 	}
-	return Meta{Dir: h.dir, Subdir: h.subdir}.CWD()
+	return h.meta().CWD()
 }
 
 // CWDCandidatesForUUID returns EVERY directory this session can have been launched in, most
@@ -71,7 +76,7 @@ func CWDCandidatesForUUID(sid string) []string {
 	if !ok {
 		return nil
 	}
-	m := Meta{Dir: h.dir, Subdir: h.subdir}
+	m := h.meta()
 	out := []string{m.CWD()}
 	if m.Dir != "" && m.Dir != out[0] {
 		out = append(out, m.Dir)

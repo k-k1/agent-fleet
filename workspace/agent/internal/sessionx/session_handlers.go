@@ -406,6 +406,10 @@ type SpaceTarget struct {
 	// running; without it that launch answers 409 space_busy. A session-spawned create ignores it:
 	// its own guard (spawnWorkingCopyCheck, allow_shared_working_copy) decides.
 	AllowBusy bool `json:"allow_busy,omitempty"`
+	// NewSubdir makes a new folder of that name inside the space in Folder and starts the session
+	// there. Only a create another session raised may send it, and only for the space that session
+	// runs in (makeSpaceSubdir).
+	NewSubdir string `json:"new_subdir,omitempty"`
 }
 
 type CreateReq struct {
@@ -585,6 +589,9 @@ type CreateReq struct {
 	// noProbe is a create that runs under a lock and must not wait on the serve (a move's target):
 	// a default model is then never judged on the folder (checkRoute).
 	noProbe bool
+	// subdirOwned carries Meta.SubdirOwned to a session made in the place of another (a move's
+	// target, one started from chat). In-process only; a spawn sets it by making the folder.
+	subdirOwned bool
 	// SSM (kind=ssm) coordinates, resolved and forwarded by the Control Plane from a
 	// host bookmark (control-plane/ssm.go). No secrets — SSO login happens in-pane.
 	// SSMAlias: the host bookmark's alias (CP disambiguates it with the profile when it
@@ -2009,7 +2016,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// recreated managed (docs/log/27 P2).
 	place := sessionPlaceOf(m.Dir, m.Subdir)
 	newMeta := session.Meta{
-		Name: allocSessionName(m.Dir), Dir: m.Dir, Subdir: m.Subdir, Model: m.Model, Effort: m.Effort, Mode: m.Mode,
+		Name: allocSessionName(m.Dir), Dir: m.Dir, Subdir: m.Subdir, SubdirOwned: m.SubdirOwned, Model: m.Model, Effort: m.Effort, Mode: m.Mode,
 		Kind: m.Kind, Driver: m.Driver, Route: m.Route.Clone(), SkipPermissions: m.SkipPermissions, SpendCapUSD: m.SpendCapUSD,
 		MuseContributorMode: m.MuseContributorMode, Title: m.Title, Color: m.Color, Place: place, Repo: repoName(place, m.Dir), Branch: gitx.GitCurrentBranch(m.Dir),
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: m.SSM,
@@ -2111,7 +2118,7 @@ func forkMeta(src session.Meta, forkName, title, forkFrom, forkAt string) sessio
 	now := time.Now()
 	place := sessionPlaceOf(src.Dir, src.Subdir)
 	fork := session.Meta{
-		Name: forkName, Dir: src.Dir, Subdir: src.Subdir, Model: src.Model, Effort: src.Effort, Mode: src.Mode,
+		Name: forkName, Dir: src.Dir, Subdir: src.Subdir, SubdirOwned: src.SubdirOwned, Model: src.Model, Effort: src.Effort, Mode: src.Mode,
 		Kind: src.Kind, Driver: src.Driver, Title: title, SkipPermissions: src.SkipPermissions,
 		MuseContributorMode: src.MuseContributorMode,
 		// Same kind, so the selection is inherited (ADR 0128 decision 13); HandleForkSession has

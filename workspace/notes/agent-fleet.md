@@ -145,6 +145,10 @@ work you could simply do.
 - From a **space** (`~/spaces/<folder>`, no git repository) the default is a **new space**, not a
   worktree: leave `worktree` and `dir` unset. Name an existing one with `space=<folder>` (never with
   `dir` or `worktree=true`). `worktree=true` from a space is refused with that hint.
+  `space_subdir=<name>` instead makes a **new folder inside your own space** for the child, when its
+  files should stay with yours: you can read and change them, and deleting your space deletes them
+  too. A name that exists is refused. A child started that way finds `[agent-fleet:space-subfolder]`
+  in its first prompt: it works only in its own folder, and leaves everything above it alone.
 - **You are not told when it finishes.** Poll `get_session_status`, or leave `report_back` on and
   the child sends you one message when it is done.
 - **You may only steer what you started** — list them, read their output, stop one, book a stop,

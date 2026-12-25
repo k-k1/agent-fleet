@@ -1224,6 +1224,28 @@ func TestCreateSessionFromASpace(t *testing.T) {
 	// The shared opt-in with the default worktree is still the caller's mistake, in a space too.
 	refused("inspace", map[string]any{"initial_prompt": "x", "allow_shared_working_copy": true}, "pass space=")
 
+	// A new folder inside the caller's own space, only when asked for: the key follows its name.
+	got = ok("inspace", map[string]any{"initial_prompt": "x", "space_subdir": " research "})
+	if sp, _ := got["space"].(map[string]any); sp["folder"] != own.Folder || sp["new_subdir"] != "research" || got["worktree"] != false || got["dir"] != "" {
+		t.Fatalf("space_subdir = space %v worktree %v dir %q", got["space"], got["worktree"], got["dir"])
+	}
+	for _, plain := range []map[string]any{{"initial_prompt": "x"}, {"initial_prompt": "x", "space": own.Folder}} {
+		if other := ok("inspace", plain); other["idempotency_key"] == got["idempotency_key"] {
+			t.Fatalf("a sub-folder shares its key with %v", plain)
+		}
+	}
+	if again := ok("inspace", map[string]any{"initial_prompt": "x", "space_subdir": "writing"}); again["idempotency_key"] == got["idempotency_key"] {
+		t.Fatal("two sub-folders share one key")
+	}
+	for _, extra := range []map[string]any{{"dir": own.Dir}, {"space": own.Folder}, {"subdir": "x"}, {"worktree": true}, {"allow_shared_working_copy": true}} {
+		args := map[string]any{"initial_prompt": "x", "space_subdir": "research"}
+		for k, v := range extra {
+			args[k] = v
+		}
+		refused("inspace", args, "space_subdir makes a new folder")
+	}
+	refused("inrepo", map[string]any{"initial_prompt": "x", "space_subdir": "research"}, "needs a session that runs in a space")
+
 	// Outside a space nothing changes: the default is a worktree, with no space object.
 	got = ok("inrepo", map[string]any{"initial_prompt": "x", "dir": "/repos/app"})
 	if _, has := got["space"]; has || got["worktree"] != true {

@@ -28,6 +28,9 @@ var spaceLaunches = struct {
 // spaceLaunch is one create in flight; who names it in a refusal another create meets.
 type spaceLaunch struct {
 	who string
+	// seat is the physical path of the sub-folder this create is making for its session
+	// (makeSpaceSubdir), "" for every other create.
+	seat string
 }
 
 // launchRootKey is the physical root of the working copy a session with dir and subdir runs in,

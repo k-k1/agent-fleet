@@ -41,6 +41,36 @@ const click = async (label: string) => {
 };
 
 describe("SpaceDeleteModal", () => {
+  it("names the folders inside the space that its sessions work in", async () => {
+    const dir = "/home/dev/spaces/p";
+    const line = (folders: string) => t("pj.space_delete_folders", { folders });
+    const show = async (sessions: Session[]) => {
+      useSpacesStore.setState({ spaces: [{ folder: "p", name: "", dir }] });
+      useSessionsStore.setState({ sessions });
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <ToastProvider>
+            <SpaceDeleteModal folder="p" label="p" owner="o" onClose={() => {}} />
+          </ToastProvider>,
+        );
+      });
+    };
+    const parent = { name: "parent", kind: "claude", dir } as Session;
+    await show([
+      parent,
+      { name: "child2", kind: "claude", dir, subdir: "writing" } as Session,
+      { name: "child1", kind: "claude", dir, subdir: "research" } as Session,
+    ]);
+    expect(document.body.textContent).toContain(line("research, writing"));
+    await act(async () => root?.unmount());
+    host.remove();
+    await show([parent]);
+    expect(document.body.textContent).not.toContain(line(""));
+  });
+
   it("sends the names it showed and adds the ones the Agent names", async () => {
     const dir = "/home/dev/spaces/c";
     useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });

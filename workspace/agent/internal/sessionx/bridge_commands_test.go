@@ -65,6 +65,12 @@ func TestStartFromChatInheritsFromThreadSession(t *testing.T) {
 		t.Fatalf("a chat start must not reach beyond the source's working copy: %+v", got)
 	}
 
+	// A child in its own folder of a space: the copy must not start in the parent's when that is gone.
+	session.WriteMeta(session.Meta{Name: "cc-seat", Dir: dir, Subdir: "research", SubdirOwned: true, Kind: session.KindClaude})
+	if _, err := startFromChat("cc-seat", "go", "discord", "discord:43"); err != nil || got.Subdir != "research" || !got.subdirOwned {
+		t.Fatalf("err=%v subdir=%q owned=%v, want the folder and its flag", err, got.Subdir, got.subdirOwned)
+	}
+
 	got = CreateReq{}
 	if _, err := startFromChat("cc-shell", "ls", "discord", "k"); !errors.Is(err, errInjectTargetForbidden) || got.Kind != "" {
 		t.Fatalf("a shell thread must not start sessions: err=%v req=%+v", err, got)

@@ -438,6 +438,9 @@ func createIdempotencyKey(r *CreateReq) string {
 			h.Write([]byte(f))
 			h.Write([]byte{0})
 		}
+		if n := strings.TrimSpace(sp.NewSubdir); n != "" {
+			h.Write([]byte("new_subdir\x00" + n + "\x00"))
+		}
 	}
 	return "fp_" + hex.EncodeToString(h.Sum(nil))
 }

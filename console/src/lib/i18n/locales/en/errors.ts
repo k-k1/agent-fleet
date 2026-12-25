@@ -12,6 +12,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.bad_secret_expires_on": "Enter the expiry date as a valid date.",
   "err.secret_changed": "The client secret was replaced meanwhile. Check its expiry date and save again.",
   "err.secret_expiry_passed": "The expiry date of the new client secret has already passed. Check the date in Entra.",
+  "err.space_subdir_gone": "This session works in its own folder inside a space, and that folder is gone. Put the folder back, then start the session again.",
   "err.boost_disabled": "Boost is not enabled for this tenant.",
   "err.boost_class": "This machine class is not allowed for the tenant, so it cannot be boosted.",
   "err.boost_top_rung": "There is no bigger machine in this class.",
