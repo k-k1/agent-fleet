@@ -8,6 +8,7 @@
 # not take effect fails the backup before any archive is written (#5767). .env is read as data,
 # so a secret the installers accept (`;`, `&`, `(`) neither runs nor breaks backup.sh or
 # restore.sh (#5815).
+# restore.sh never takes a DATA_DIR it cannot list for an empty one (#7054).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -455,5 +456,55 @@ OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/do
        STUB_SERVICES=cp "$C/deploy/restore.sh" "$WORK/linkrestore.tar.gz" --force 2>&1)" || RC=$?
 extracted 10i
 ! grep -q '^cp ' "$C/state" || fail "10i: cp still running"
+
+# 10j. a DATA_DIR that is not there yet, parents included, is empty: it restores.
+C="$WORK/restoreabsent"; mkdir -p "$C/deploy"
+cp "$ROOT/deploy/compose/restore.sh" "$C/deploy/restore.sh"; echo "DATA_DIR=$C/new/parent/data" > "$C/deploy/.env"
+: > "$C/state"; : > "$C/calls.log"; RC=0
+OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
+       STUB_SERVICES=$'cp\ncaddy' STUB_PS_FAILS=1 "$C/deploy/restore.sh" "$WORK/linkrestore.tar.gz" 2>&1)" || RC=$?
+[ "$RC" = 0 ] && [ -e "$C/new/parent/data/restored" ] || fail "10j: not restored: rc=$RC: $OUT"
+
+# 11. a DATA_DIR that cannot be listed is not an empty one (#7054). <shape> is how it is reached:
+# itself write-only, a link to such a directory, under a parent that cannot be searched or is a link
+# that leads nowhere, or itself such a link. None may be written over.
+odd_restore() { # <name> <shape> <env assignment> [restore.sh args...]
+  local name="$1" shape="$2" knob="$3" dir; shift 3
+  C="$WORK/$name"; mkdir -p "$C/deploy" "$C/real"; : > "$C/real/old"
+  dir="$C/data"
+  case "$shape" in
+    writeonly) mv "$C/real" "$dir"; locked="$dir"; mode=300 ;;
+    link|linkslash) mkdir "$C/locked"; mv "$C/real" "$C/locked/real"; ln -s "$C/locked/real" "$dir"; locked="$C/locked"; mode=000 ;;
+    parent) mkdir "$C/locked"; mv "$C/real" "$C/locked/data"; dir="$C/locked/data"; locked="$C/locked"; mode=000 ;;
+    dangling) ln -s "$C/nowhere" "$dir"; locked="$C/real"; mode=700 ;;
+    danglingparent) ln -s "$C/nowhere" "$C/vol"; dir="$C/vol/data"; locked="$C/real"; mode=700 ;;
+  esac
+  local env_dir="$dir"; [ "$shape" != linkslash ] || env_dir="$dir/"
+  cp "$ROOT/deploy/compose/restore.sh" "$C/deploy/restore.sh"; echo "DATA_DIR=$env_dir" > "$C/deploy/.env"
+  : > "$C/state"; : > "$C/calls.log"; : > "$C/docker.log"; RC=0
+  chmod "$mode" "$locked"
+  OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
+         STUB_SERVICES=$'cp\ncaddy' "$knob" "$C/deploy/restore.sh" "$WORK/linkrestore.tar.gz" "$@" 2>&1)" || RC=$?
+  chmod 700 "$locked"
+  [ "$RC" != 0 ] || fail "$name: restored over $dir: $OUT"
+  [ -z "$(find "$C" -name restored -o -name .af-restored)" ] || fail "$name: something was written: $OUT"
+  case "$shape" in dangling) [ -L "$dir" ] || fail "$name: the link was replaced" ;; esac
+  grep -qF "cannot list $env_dir" <<<"$OUT" || fail "$name: no reason: $OUT"
+  [ ! -s "$C/docker.log" ] || fail "$name: docker was called"
+}
+odd_restore dangling dangling STUB_PS_FAILS=1 --force
+odd_restore danglingnoforce dangling STUB_PS_FAILS=
+odd_restore danglingparent danglingparent STUB_PS_FAILS=
+# root lists and searches anything.
+if [ "$(id -u)" != 0 ]; then
+  odd_restore unlistable writeonly STUB_PS_FAILS=
+  odd_restore unlistableforce writeonly STUB_PS_FAILS= --force
+  odd_restore unlistableoffline writeonly STUB_PS_FAILS=1
+  odd_restore unlistablelink link STUB_PS_FAILS=1
+  odd_restore unlistablelinkslash linkslash STUB_PS_FAILS=1 --force
+  odd_restore unlistableparent parent STUB_PS_FAILS=
+else
+  echo "SKIP: the unlistable DATA_DIR cases need a non-root user" >&2
+fi
 
 echo "compose backup.sh stub test: ok"

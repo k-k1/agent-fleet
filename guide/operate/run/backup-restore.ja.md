@@ -67,7 +67,7 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 ## 復元する
 
-クリーンなホスト、またはデータを失ったあとのホストで行います。空でない `DATA_DIR` を上書き（`--force`）するには、Docker が起動している必要があります。`restore.sh` は Control Plane を停止し、停止を確認できなければ中止します。
+クリーンなホスト、またはデータを失ったあとのホストで行います。空でない `DATA_DIR` を上書き（`--force`）するには、Docker が起動している必要があります。`restore.sh` は Control Plane を停止し、停止を確認できなければ中止します。一覧を取得できない `DATA_DIR` も、`--force` の有無にかかわらず `restore.sh` は中止します。権限を直すか、そのディレクトリを読めるユーザーで実行してください。
 
 1. `.env` を用意し、**バックアップ元と同じ `AF_MASTER_KEY`** をシークレットストアから戻します。使うサービスに合わせて `COMPOSE_PROFILES` を復元します。同梱の Caddy が TLS を終端する場合は `caddy` を含めます。
 2. `deploy/compose/restore.sh <アーカイブ>` を実行します。

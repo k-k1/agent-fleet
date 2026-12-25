@@ -21,7 +21,7 @@
 #
 #   deploy/compose/restore.sh backups/agent-fleet-YYYYMMDD-HHMMSS.tar.gz
 #   deploy/compose/restore.sh <archive>   # refuses if DATA_DIR is non-empty
-#                                         # (--force overwrites)
+#                                         # (--force overwrites) or cannot be listed
 set -euo pipefail
 # Compose names a project after the directory it runs in, so through a link to this one
 # (ec2-single's `current`) the path used now can name a second project beside the running stack.
@@ -115,7 +115,25 @@ if [ "$TOP" != "$WANT" ]; then
   exit 1
 fi
 
-if [ -e "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ] && [ "$FORCE" = 0 ]; then
+# True when DATA_DIR is absent or listed with nothing in it. One that cannot be listed may hold
+# anything although ls prints nothing, so it stops the run, --force or not.
+data_dir_empty() {
+  local dir up names
+  # A trailing slash hides a symlink from -L.
+  dir="${DATA_DIR%"${DATA_DIR##*[!/]}"}"; dir="${dir:-/}"
+  # -e is also false for a link that leads nowhere it can stat (ls decides that one) and behind a
+  # directory that cannot be searched: only a searchable ancestor proves DATA_DIR is absent.
+  if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+    up="$(dirname -- "$dir")"
+    while [ ! -e "$up" ] && [ ! -L "$up" ]; do up="$(dirname -- "$up")"; done
+    [ ! -x "$up" ] || return 0
+  fi
+  # Follow a link explicitly: some ls (uutils) prints one it cannot reach and exits 0.
+  [ ! -L "$dir" ] || dir="$dir/"
+  names="$(ls -A -- "$dir" 2>/dev/null)" || { echo "ERROR: cannot list $DATA_DIR (check its permissions); nothing restored" >&2; exit 1; }
+  [ -z "$names" ]
+}
+if ! data_dir_empty && [ "$FORCE" = 0 ]; then
   echo "ERROR: $DATA_DIR is not empty. Refusing to overwrite (pass --force)." >&2
   exit 1
 fi
@@ -125,7 +143,7 @@ fi
 # over existing data.
 FOLLOW_RC=0; follow_stack || FOLLOW_RC=$?
 [ "$FOLLOW_RC" != 2 ] || exit 1
-if [ "$FOLLOW_RC" != 0 ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+if [ "$FOLLOW_RC" != 0 ] && ! data_dir_empty; then
   echo "ERROR: cannot tell which Compose project runs this stack; nothing restored over $DATA_DIR" >&2
   exit 1
 fi
@@ -134,7 +152,7 @@ docker compose stop cp caddy >/dev/null 2>&1 || docker compose stop cp >/dev/nul
 # A stop that did not take would let the running CP write into the restored data.
 if LIVE="$(docker compose ps --status running --status restarting --services cp 2>/dev/null)"; then
   [ "$LIVE" != cp ] || { echo "ERROR: cp is still running after stop; nothing restored" >&2; exit 1; }
-elif [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+elif ! data_dir_empty; then
   echo "ERROR: cannot confirm that cp is stopped (is Docker running?); nothing restored over $DATA_DIR" >&2
   exit 1
 fi
