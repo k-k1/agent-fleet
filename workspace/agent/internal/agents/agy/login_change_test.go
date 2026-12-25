@@ -16,10 +16,10 @@ import (
 
 func writeAgyToken(t *testing.T) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(tokenPath()), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(TokenPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(tokenPath(), []byte(`{"auth_method":"consumer"}`), 0o600); err != nil {
+	if err := os.WriteFile(TokenPath(), []byte(`{"auth_method":"consumer"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -40,7 +40,7 @@ func TestDisconnectRecordsTheChangeFirst(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d %s, want a refusal", rec.Code, rec.Body)
 	}
-	if _, err := os.Stat(tokenPath()); err != nil {
+	if _, err := os.Stat(TokenPath()); err != nil {
 		t.Fatalf("the refused disconnect removed the login: %v", err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {

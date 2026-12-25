@@ -72,7 +72,7 @@ func TestHandleStartWhileSignedInLive(t *testing.T) {
 	if !SignedIn() {
 		t.Skip("agy is not signed in")
 	}
-	before, err := os.Stat(tokenPath())
+	before, err := os.Stat(TokenPath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestHandleStartWhileSignedInLive(t *testing.T) {
 	if f := flows.Take(res.FlowID); f != nil {
 		f.Close()
 	}
-	after, err := os.Stat(tokenPath())
+	after, err := os.Stat(TokenPath())
 	if err != nil || !after.ModTime().Equal(before.ModTime()) || after.Size() != before.Size() {
 		t.Fatalf("the live token changed: before %v, after %v (%v)", before.ModTime(), after, err)
 	}

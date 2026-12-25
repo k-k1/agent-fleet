@@ -56,7 +56,11 @@ func TestDriftAgyToolHooks(t *testing.T) {
 	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(agy.TokenPath(), filepath.Join(tokenDir, "antigravity-oauth-token")); err != nil {
+	token, link, err := agy.BorrowLogin(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(token, link); err != nil {
 		t.Fatal(err)
 	}
 

@@ -85,22 +85,11 @@ var (
 	usageEmail string
 )
 
-// tokenPath is where agy persists its OAuth token when no keyring exists
-// (ADR 0008: plaintext under home — also on the fs denylist).
-func tokenPath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-}
-
-// TokenPath exposes the token file location for the assistant chat's isolated
-// HOME, which shares ONLY the login via a symlink to this file (chatAgyHome).
-func TokenPath() string { return tokenPath() }
-
 // SignedIn reports whether agy has a persisted OAuth token. The docs/log/32 contract
 // pairs this with `agy models` for status; token presence is enough for the
 // usage endpoint's cheap authed gate.
 func SignedIn() bool {
-	fi, err := os.Stat(tokenPath())
+	fi, err := os.Stat(TokenPath())
 	return err == nil && !fi.IsDir()
 }
 
@@ -115,7 +104,7 @@ var (
 func accountEmail() string {
 	emailMu.Lock()
 	defer emailMu.Unlock()
-	b, err := os.ReadFile(tokenPath())
+	b, err := os.ReadFile(TokenPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		emailLast = ""
 		return ""
@@ -284,7 +273,7 @@ func limitsSnapshot() *limitwire.Snapshot {
 // refresh or a switch rewrites the file, so a scrape that straddles one sees two values even
 // when the account's e-mail is the same at both ends.
 func tokenGen() string {
-	fi, err := os.Stat(tokenPath())
+	fi, err := os.Stat(TokenPath())
 	if err != nil {
 		return ""
 	}

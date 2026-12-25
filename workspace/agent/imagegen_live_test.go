@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -75,13 +76,16 @@ func imagegenSandboxOrdered(t *testing.T, kind string, order []string, withAgy b
 	// The agy login, borrowed the same way and for the same reason: the provider resolves the
 	// token from HOME, so the sandbox needs one there or agy is simply not ready. Absent is not
 	// a failure — only the agy test skips on it.
-	realAgyToken := filepath.Join(paths.HomeDir(), ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	if _, err := os.Stat(realAgyToken); err == nil && withAgy {
+	if agy.SignedIn() && withAgy {
 		agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
 		if err := os.MkdirAll(agyDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(realAgyToken, filepath.Join(agyDir, "antigravity-oauth-token")); err != nil {
+		token, link, err := agy.BorrowLogin(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(token, link); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -300,8 +304,8 @@ func TestImagegenLiveAgyEndToEnd(t *testing.T) {
 	if _, err := exec.LookPath("agy"); err != nil {
 		t.Skipf("no agy on PATH (%v)", err)
 	}
-	if _, err := os.Stat(filepath.Join(paths.HomeDir(), ".gemini", "antigravity-cli", "antigravity-oauth-token")); err != nil {
-		t.Skipf("no agy login to borrow (%v)", err)
+	if !agy.SignedIn() {
+		t.Skip("no agy login to borrow")
 	}
 	bin := buildAgentBinary(t) // before the sandbox — see the note in the codex test
 	home := imagegenSandboxOrdered(t, session.KindClaude, []string{"agy", "codex"}, true)
@@ -449,8 +453,8 @@ func TestImagegenLiveNotOfferedToACodexSession(t *testing.T) {
 	bin := buildAgentBinary(t) // before the sandbox — see the note in the test above
 
 	t.Run("with agy also ready it keeps the tool, minus codex", func(t *testing.T) {
-		if _, err := os.Stat(filepath.Join(paths.HomeDir(), ".gemini", "antigravity-cli", "antigravity-oauth-token")); err != nil {
-			t.Skipf("no agy login to borrow (%v)", err)
+		if !agy.SignedIn() {
+			t.Skip("no agy login to borrow")
 		}
 		imagegenSandboxOrdered(t, session.KindCodex, nil, true)
 		serveAgentRoutes(t)

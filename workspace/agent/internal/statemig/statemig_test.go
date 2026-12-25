@@ -6,6 +6,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 )
 
 // seed builds a source tree shaped like the real ~/.config/agent-fleet: two state entries,
@@ -267,6 +269,24 @@ func TestARefreshedTokenIsLeftOnTheOldVolume(t *testing.T) {
 	if len(res.SkippedPaths) != 1 || res.SkippedPaths[0] != real {
 		t.Fatalf("SkippedPaths = %v, want [%s] — leaving a rotated token behind can cost a "+
 			"re-login, so it has to reach the boot log", res.SkippedPaths, real)
+	}
+}
+
+// Every name an agy token can have is a borrowed credential.
+func TestARefreshedAgyTokenIsLeftOnTheOldVolume(t *testing.T) {
+	for _, name := range agy.TokenNames() {
+		t.Run(name, func(t *testing.T) {
+			src, dst, _ := seed(t)
+			rel := filepath.Join("chat-wd", "agy-conv", "home", ".gemini", "antigravity-cli", name)
+			write(t, filepath.Join(src, rel), `{"token":"secret"}`)
+			run(src, dst, false)
+			if _, err := os.Stat(filepath.Join(dst, rel)); !os.IsNotExist(err) {
+				t.Fatal("a plaintext token was copied onto the home volume")
+			}
+			if got := read(t, filepath.Join(src, rel)); got != `{"token":"secret"}` {
+				t.Fatalf("the token on the old volume = %q", got)
+			}
+		})
 	}
 }
 

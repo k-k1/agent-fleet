@@ -20,7 +20,7 @@ Open the **Antigravity** card in **⚙Settings → Model credentials**.
 2. Approve the authorization in your browser.
 3. Paste the displayed code into "**Paste the code**" and press "**Done**".
 
-The card shows the account's email and plan. The "**GCP project (coming soon)**" authentication method cannot be chosen yet.
+If the account has one Antigravity plan, sign-in uses it. The card shows the account's email and plan. The "**GCP project (coming soon)**" authentication method cannot be chosen yet.
 
 After connecting, select "**Launch Antigravity**" from the launch menu. If authentication expires, repeat the connection steps.
 
@@ -67,6 +67,14 @@ When Agent Fleet recognizes a quota banner, including one with an `Error ID` lin
 ### The card says "Not available on this host", and agy is not among the launch choices
 
 The card shows the reason in parentheses. Select another agent.
+
+### Sign-in ends with "this Google account has more than one plan"
+
+The card cannot ask which plan to use. Start a Shell session, run `agy`, sign in there and choose the plan. The card then shows the account as connected.
+
+### Sign-in ends with "agy found no plan for this Google account"
+
+Antigravity is not available to that Google account. Check the account's plan with Google or your organization, or sign in with another account.
 
 ### Image generation fails with "is not offered image generation"
 

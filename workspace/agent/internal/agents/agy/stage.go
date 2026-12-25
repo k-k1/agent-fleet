@@ -9,13 +9,8 @@ import (
 )
 
 // What an agy sign-in writes that matters (measured on a real sign-in under a scratch HOME): the
-// token file, which alone runs `agy models`, and on a first connection the onboarding state.
-// ~/.config/antigravity/credential-user-scope is not needed.
-
-// tokenPathIn is tokenPath under home.
-func tokenPathIn(home string) string {
-	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-}
+// login's files (token_files.go), which alone run `agy models`, and on a first connection the
+// onboarding state. ~/.config/antigravity/credential-user-scope is not needed.
 
 func fileExists(p string) bool {
 	fi, err := os.Stat(p)
@@ -32,19 +27,28 @@ func seedStagingSettings(stage, loginDir string) error {
 	if err != nil {
 		return err
 	}
-	return agents.WriteFileAtomic(filepath.Join(stage, ".gemini", "antigravity-cli", "settings.json"), append(b, '\n'), 0o600)
+	return agents.WriteFileAtomic(filepath.Join(cliDirIn(stage), "settings.json"), append(b, '\n'), 0o600)
 }
 
 // onboardingState is agy's record of the finished onboarding (color scheme, terms) under home.
 func onboardingState(home string) string {
-	return filepath.Join(home, ".gemini", "antigravity-cli", "jetski_state.pbtxt")
+	return filepath.Join(cliDirIn(home), "jetski_state.pbtxt")
 }
 
-// installLogin installs the staged sign-in into home: the token, and the onboarding state when
-// home has none. Without that state a first connection's sessions would open on the onboarding
-// screens the staging run already answered; a home that has one keeps its own.
+// installLogin installs the staged sign-in into home: the token under the name the sign-in gave it,
+// the choice of that name, and the onboarding state when home has none. The choice comes after the
+// token, so a failure in between leaves the previous login in use. A legacy token beside a new
+// unified one stays, as agy itself leaves it: agy sessions already running still refresh it.
+//
+// Without the onboarding state a first connection's sessions would open on the screens the staging
+// run already answered; a home that has one keeps its own.
 func installLogin(stage, home string) error {
-	if err := agents.InstallFile(tokenPathIn(stage), tokenPathIn(home), 0o600); err != nil {
+	src := TokenPathIn(stage)
+	name := filepath.Base(src)
+	if err := agents.InstallFile(src, filepath.Join(cliDirIn(home), name), 0o600); err != nil {
+		return err
+	}
+	if err := selectToken(home, name); err != nil {
 		return err
 	}
 	if fileExists(onboardingState(home)) || !fileExists(onboardingState(stage)) {
