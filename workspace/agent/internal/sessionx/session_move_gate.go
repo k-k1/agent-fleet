@@ -405,7 +405,7 @@ func repairRateLimitBookingAfterMove(name string, now time.Time) {
 func rebookSpentRateLimitBooking(m session.Meta, st rateLimitState, now time.Time) {
 	name := m.Name
 	_ = cancelRateLimitSchedule(name, st.ScheduleID)
-	st.ScheduleID, st.FiredDuringMove = "", ""
+	st.ScheduleID, st.BookingOp, st.FiredDuringMove = "", "", ""
 	if !rateLimitBookingEnabled(m) || claudeOwnsLimitWait(m) {
 		st.ResumeAt = ""
 		_ = RateLimitStates.Write(name, st)

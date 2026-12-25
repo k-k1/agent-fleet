@@ -167,10 +167,11 @@ const bookingOpSettle = 2 * time.Minute
 
 // forgetOpIfEpisodeLetGo is forgetIfEpisodeLetGo for an op whose cancellation is settled. While the
 // episode names the op, a rollback must learn that its booking is gone, and the op must not go out with
-// another request: the ledger would cancel the row that one makes.
+// another request: the ledger would cancel the row that one makes. Without Since the CP is not asked
+// again (settleOpCancel).
 func forgetOpIfEpisodeLetGo(all map[string]rateLimitScheduleCleanup, key string, c rateLimitScheduleCleanup) {
 	if st, ok := RateLimitStates.Read(c.Session); ok && slices.Contains(unknownBookings(st), key) {
-		c.Done, c.LastErr = true, ""
+		c.Done, c.LastErr, c.Since = true, "", ""
 		all[key] = c
 		return
 	}
@@ -181,9 +182,7 @@ func forgetOpIfEpisodeLetGo(all map[string]rateLimitScheduleCleanup, key string,
 // ledger, with its conditions, so what holds for a cancelled id (the retries, refusing a delivery that
 // is under way) holds for it.
 func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateLimitScheduleCleanup) (left bool) {
-	since, perr := time.Parse(time.RFC3339, c.Since)
-	settled := perr != nil || time.Since(since) >= bookingOpSettle
-	if c.Done && settled {
+	if c.Done && c.Since == "" {
 		forgetOpIfEpisodeLetGo(all, key, c)
 		return false
 	}
@@ -196,7 +195,9 @@ func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateL
 		log.Printf("rate-limit: could not look up a booking of %s to cancel it, keeping it to retry: %v", c.Session, err)
 		return false
 	case id == "":
-		if settled {
+		// Decided by an answer given after the window, never by its end alone: the row may have been
+		// made since the last answer.
+		if since, err := time.Parse(time.RFC3339, c.Since); err != nil || time.Since(since) >= bookingOpSettle {
 			forgetOpIfEpisodeLetGo(all, key, c)
 			return false
 		}

@@ -296,6 +296,18 @@ func TestUnknownBookingThatCommitsLateIsCancelled(t *testing.T) {
 		t.Errorf("rows %v, want the late row cancelled", cp.ids())
 	}
 
+	// The same when the next sweep comes only after the window.
+	f, cp = newLostBooking(t)
+	at = cp.rows["sch_2"]
+	delete(cp.rows, "sch_2")
+	cancelBookedResume(f.m.Name)
+	cp.rows["sch_2"] = at
+	ageCancels(t)
+	retryRateLimitScheduleCleanups()
+	if len(cp.rows) != 0 {
+		t.Errorf("rows %v, want the row made within the window cancelled", cp.ids())
+	}
+
 	// One that never commits is asked for only until bookingOpSettle has passed.
 	key := bookingOpKey("lr_never")
 	if err := rateLimitCleanups.Write(rateLimitCleanupKey, map[string]rateLimitScheduleCleanup{
@@ -610,5 +622,44 @@ func TestUnknownBookingThatCommitsLateIsPendingUntilDeleted(t *testing.T) {
 	retryRateLimitScheduleCleanups()
 	if _, pending := pendingRateLimitCleanups()[key]; !pending {
 		t.Error("the cancellation reads as confirmed")
+	}
+}
+
+// An op whose cancellation is settled stays on the ledger while the episode names it, and the CP is
+// not asked about it any more.
+func TestSettledOpOfAnOpenEpisodeIsNotAskedForAgain(t *testing.T) {
+	f, cp := newLostBooking(t)
+	key := bookingOpKey(stateOf(t, f.m.Name).BookingOp)
+	if err := cancelRateLimitSchedule(f.m.Name, key); err != nil || len(cp.rows) != 0 {
+		t.Fatalf("control: err %v rows %v", err, cp.ids())
+	}
+	lookUpLimitBooking = func(string, time.Duration) (string, error) {
+		t.Error("the CP was asked again")
+		return "", nil
+	}
+	retryRateLimitScheduleCleanups()
+	if !rateLimitCancelRecorded(key) {
+		t.Error("a rollback would not learn that the booking is gone")
+	}
+	RateLimitStates.Remove(f.m.Name)
+	retryRateLimitScheduleCleanups()
+	if rateLimitCancelRecorded(key) {
+		t.Error("the op outlived the episode that named it")
+	}
+}
+
+// With auto-resume off a rollback books nothing, and leaves no request open either.
+func TestRollbackWithAutoResumeOffClosesTheRequest(t *testing.T) {
+	f, cp := newLostBooking(t)
+	r := &routeSwitchRun{name: f.m.Name}
+	if err := r.cancelBooking(); err != nil {
+		t.Fatal(err)
+	}
+	setRateLimitPref(t, false)
+	if _, err := rollbackRouteSwitch(f.m.Name, r.rec); err != nil {
+		t.Fatal(err)
+	}
+	if st := stateOf(t, f.m.Name); st.BookingOp != "" || st.ScheduleID != "" || len(cp.rows) != 0 {
+		t.Errorf("rows %v episode %+v, want nothing booked and nothing open", cp.ids(), st)
 	}
 }
