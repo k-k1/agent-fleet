@@ -64,7 +64,7 @@ The limit applies only to the wait for response headers. A streamed answer that 
 
 The client can give up before the gateway does. In testing, Claude Code with its default wait settings gave up after 5 minutes without data and retried the call. With retries, a session can show working for longer than 10 minutes. Interrupt the turn to stop waiting.
 
-The limit is 10 minutes because a shorter one could cut off a slow but valid call, and the client could then retry it.
+The limit is 10 minutes because a shorter one could cut off and fail a slow but valid call.
 
 ## Budgets and reservations
 
