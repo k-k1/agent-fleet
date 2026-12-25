@@ -181,10 +181,10 @@ func forgetOpIfEpisodeLetGo(all map[string]rateLimitScheduleCleanup, key string,
 // settleOpCancel is settleRateLimitCancel for an op. The row it finds takes the op's place on the
 // ledger, with its conditions, so what holds for a cancelled id (the retries, refusing a delivery that
 // is under way) holds for it.
-func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateLimitScheduleCleanup) (left bool) {
+func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateLimitScheduleCleanup) (end cancelEnd) {
 	if c.Done && c.Since == "" {
 		forgetOpIfEpisodeLetGo(all, key, c)
-		return false
+		return c.end()
 	}
 	id, err := lookUpLimitBooking(strings.TrimPrefix(key, bookingOpPrefix), rateLimitOutcomeBudget)
 	switch {
@@ -193,17 +193,17 @@ func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateL
 		c.LastErr = err.Error()
 		all[key] = c
 		log.Printf("rate-limit: could not look up a booking of %s to cancel it, keeping it to retry: %v", c.Session, err)
-		return false
+		return cancelTried
 	case id == "":
 		// Decided by an answer given after the window, never by its end alone: the row may have been
 		// made since the last answer.
 		if since, err := time.Parse(time.RFC3339, c.Since); err != nil || time.Since(since) >= bookingOpSettle {
 			forgetOpIfEpisodeLetGo(all, key, c)
-			return false
+			return cancelTried
 		}
 		c.Done, c.LastErr = true, "" // nothing to cancel, as far as the CP knows
 		all[key] = c
-		return false
+		return cancelTried
 	}
 	row, had := all[id]
 	if !had {
@@ -214,29 +214,31 @@ func settleOpCancel(all map[string]rateLimitScheduleCleanup, key string, c rateL
 		row.KeepUntil = max(row.KeepUntil, c.KeepUntil)
 	}
 	all[id] = row
-	left = settleRateLimitCancel(all, id, row)
+	end = settleRateLimitCancel(all, id, row)
 	if row, pending := all[id]; pending && !row.Done {
 		// The op stays as well, so a caller that asks whether its cancellation went through is not
 		// told that it did.
 		c.Tries++
 		c.Done, c.LastErr = false, row.LastErr
 		all[key] = c
-		return left
+		return end
 	}
+	c.Edited = end == cancelEdited
 	forgetOpIfEpisodeLetGo(all, key, c)
-	return left
+	return end
 }
 
-// dropBooking deletes a booking named by its id or its op, for a cancellation the ledger could not take.
-func dropBooking(key string) error {
+// dropBooking ends a booking of session name, given by its id or its op, when the ledger could not take
+// its cancellation. edited is endSessionBooking's.
+func dropBooking(name, key string) (edited bool, err error) {
 	op, isOp := strings.CutPrefix(key, bookingOpPrefix)
 	if !isOp {
-		return dropRateLimitSchedule(key)
+		return endSessionBooking(name, key)
 	}
 	id, err := lookUpLimitBooking(op, rateLimitOutcomeBudget)
 	if err != nil || id == "" {
-		return err
+		return false, err
 	}
 	refuseInMemory(id, archiveCancelKeep) // a delivery may be under way
-	return dropRateLimitSchedule(id)
+	return endSessionBooking(name, id)
 }

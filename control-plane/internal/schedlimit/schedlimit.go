@@ -111,9 +111,20 @@ func IsShape(s store.Schedule) bool {
 // IsBooking uses the recorded kind for both token protections and reuse. An older CP can edit
 // a marked row without clearing its kind, so the fixed configuration must still be present.
 // Rows written without provenance keep the previous shape check.
+//
+// store.DeleteLimitResume holds the same conditions as SQL: change both.
 func IsBooking(s store.Schedule) bool {
 	return (s.ManagedKind == store.ScheduleKindLimitResume || s.ManagedKind == store.ScheduleKindLegacy ||
 		s.ManagedKind == store.ScheduleKindLimitResumeHeld) && hasBookingShape(s)
+}
+
+// BookingOf describes the booking of session to store.DeleteLimitResume.
+func BookingOf(session string) store.LimitResumeBooking {
+	b := store.LimitResumeBooking{Session: session, Labels: []string{Label("ja", session), Label("en", session)}}
+	for _, p := range Prompts {
+		b.Prompts = append(b.Prompts, strings.TrimSpace(p))
+	}
+	return b
 }
 
 func hasBookingShape(s store.Schedule) bool {

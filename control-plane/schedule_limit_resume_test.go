@@ -298,23 +298,23 @@ func TestLimitResumeDeliverySurvivesAgentRollback(t *testing.T) {
 		if row.Prompt != tc.plain {
 			t.Errorf("%s: stored prompt %q", tc.locale, row.Prompt)
 		}
-		check := func(want string) {
+		check := func(want string, booking bool) {
 			t.Helper()
 			var sent map[string]any
 			if err := json.Unmarshal(reuseSendBody(row, slot), &sent); err != nil {
 				t.Fatal(err)
 			}
-			if sent["prompt"] != want || sent["schedule_id"] != d.ID || sent["source"] != "schedule" {
+			if sent["prompt"] != want || sent["schedule_id"] != d.ID || sent["source"] != "schedule" || sent["limit_resume"] != booking {
 				t.Errorf("%s: unexpected delivery %v", tc.locale, sent)
 			}
 		}
-		check(tc.plain)
+		check(tc.plain, true)
 		row.Prompt = tc.prefixed
-		check(tc.plain)
+		check(tc.plain, true)
 		row.ManagedKind = store.ScheduleKindLegacy
-		check(tc.plain)
-		row.ManagedKind = ""
-		check(tc.prefixed)
+		check(tc.plain, true)
+		row.ManagedKind = "" // a person's own schedule by now, whatever its text
+		check(tc.prefixed, false)
 	}
 }
 

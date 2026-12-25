@@ -49,6 +49,9 @@ func TestMain(m *testing.M) {
 		// A kind's source that never shows the initial prompt would otherwise hold each test for the
 		// production window; the tests of that read set their own.
 		initialSourceWindow = 100 * time.Millisecond
+		// A CP that finds every row it is asked about to be the session's own resume still, so a test
+		// that replaces dropRateLimitSchedule sees the deletes of a session's end as well.
+		dropSessionResume = func(_, id string) (bool, error) { return false, dropRateLimitSchedule(id) }
 	}))
 }
 

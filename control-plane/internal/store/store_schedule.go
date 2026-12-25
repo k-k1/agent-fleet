@@ -202,6 +202,10 @@ type ScheduleStore interface {
 	// the check and the delete are one statement. false means no row was deleted: it is paused, or
 	// there is none.
 	DeleteScheduleUnlessPaused(ctx context.Context, id, membershipID string) (bool, error)
+	// DeleteLimitResume is DeleteSchedule for a caller that must leave a row a person has made into
+	// another schedule: the row goes only while it is the usage-limit resume b describes, paused or
+	// not, and the check and the delete are one statement. false means no row was deleted.
+	DeleteLimitResume(ctx context.Context, id, membershipID string, b LimitResumeBooking) (bool, error)
 	// RecordScheduleFire stamps the ledger after a fire attempt: last_run/last_status, and,
 	// while the row still holds the booking `from` the fire was taken from, the recomputed
 	// next_run, disabling the row (enabled=0) when next_run is "" (a spent "once"). A row armed

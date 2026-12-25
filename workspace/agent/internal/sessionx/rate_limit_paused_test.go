@@ -815,13 +815,28 @@ func TestRateLimitInterruptedMoveAgainstAnOlderCP(t *testing.T) {
 	}
 }
 
-func TestDeleteRateLimitScheduleUnlessPaused(t *testing.T) {
+// Both conditional deletes read the CP's answer the same way; each knows only its own refusal.
+func TestConditionalDeletes(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, refusal, otherRefusal string
+		del                               func() (bool, error)
+	}{
+		{"unless paused", "/internal/schedules/sch_1/unless-paused", "schedule_paused", "not_limit_resume",
+			func() (bool, error) { return deleteRateLimitScheduleUnlessPaused("sch_1") }},
+		{"of a session's resume", "/internal/schedules/sch_1/limit-resume?session=a+b%26c", "not_limit_resume", "schedule_paused",
+			func() (bool, error) { return deleteSessionResume("a b&c", "sch_1") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) { conditionalDeleteAnswers(t, tc.path, tc.refusal, tc.otherRefusal, tc.del) })
+	}
+}
+
+func conditionalDeleteAnswers(t *testing.T, path, refusal, otherRefusal string, del func() (bool, error)) {
 	cpErr := func(status int, body string) error { return &mcpx.CPScheduleError{Status: status, Body: body} }
 	for _, tc := range []struct {
 		name   string
 		body   string
 		err    error
-		paused bool
+		kept   bool
 		failed bool
 		noDel  bool
 	}{
@@ -830,11 +845,12 @@ func TestDeleteRateLimitScheduleUnlessPaused(t *testing.T) {
 		{"another JSON answer", `{}`, nil, false, true, false},
 		{"no route", "", cpErr(404, "404 page not found\n"), false, true, true},
 		{"no method", "", cpErr(405, "Method Not Allowed\n"), false, true, true},
-		{"paused", "", cpErr(409, `{"error":{"code":"schedule_paused","message":"x"}}`), true, false, false},
+		{"refused", "", cpErr(409, `{"error":{"code":"`+refusal+`","message":"x"}}`), true, false, false},
+		{"the other refusal", "", cpErr(409, `{"error":{"code":"`+otherRefusal+`"}}`), false, true, false},
 		{"already gone", "", cpErr(404, `{"error":{"code":"not_found"}}`), false, false, false},
 		{"another conflict", "", cpErr(409, `{"error":{"code":"schedule_changed"}}`), false, true, false},
 		{"a conflict that is not JSON", "", cpErr(409, "conflict"), false, true, false},
-		{"server error", "", cpErr(500, `{"error":{"code":"schedule_paused"}}`), false, true, false},
+		{"server error", "", cpErr(500, `{"error":{"code":"`+refusal+`"}}`), false, true, false},
 		{"no answer", "", errors.New("connection refused"), false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -845,11 +861,11 @@ func TestDeleteRateLimitScheduleUnlessPaused(t *testing.T) {
 				call = method + " " + path
 				return tc.body, tc.err
 			}
-			paused, err := deleteRateLimitScheduleUnlessPaused("sch_1")
-			if paused != tc.paused || (err != nil) != tc.failed || errors.Is(err, errNoConditionalDelete) != tc.noDel {
-				t.Errorf("paused=%v err=%v, want paused=%v failed=%v no route=%v", paused, err, tc.paused, tc.failed, tc.noDel)
+			kept, err := del()
+			if kept != tc.kept || (err != nil) != tc.failed || errors.Is(err, errNoConditionalDelete) != tc.noDel {
+				t.Errorf("kept=%v err=%v, want kept=%v failed=%v no route=%v", kept, err, tc.kept, tc.failed, tc.noDel)
 			}
-			if want := http.MethodDelete + " /internal/schedules/sch_1/unless-paused"; call != want {
+			if want := http.MethodDelete + " " + path; call != want {
 				t.Errorf("called %q, want %q", call, want)
 			}
 		})

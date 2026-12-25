@@ -8,10 +8,11 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
-// A pause that commits while the delete is under way keeps the row: the condition is judged on the
-// row as it is when the delete takes it, not on an earlier read (#6936). Postgres only: SQLite runs
+// A pause, or an edit into another schedule, that commits while the conditional delete is under way
+// keeps the row: the condition is judged on the row as it is when the delete takes it, not on an
+// earlier read (#6936, #6993). Postgres only: SQLite runs
 // one write at a time, so there the pause is over before the delete begins.
-func TestDeleteScheduleUnlessPausedSeesAPauseThatCommitsMeanwhile(t *testing.T) {
+func TestConditionalDeleteSeesAWriteThatCommitsMeanwhile(t *testing.T) {
 	url, ok := pgtest.Schema(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL: the race needs Postgres row locks")
@@ -26,16 +27,24 @@ func TestDeleteScheduleUnlessPausedSeesAPauseThatCommitsMeanwhile(t *testing.T) 
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	unlessPaused := st.DeleteScheduleUnlessPaused
+	limitResume := func(ctx context.Context, id, membershipID string) (bool, error) {
+		return st.DeleteLimitResume(ctx, id, membershipID, LimitResumeBooking{Session: "a", Labels: []string{"l"}, Prompts: []string{"p"}})
+	}
 	for _, tc := range []struct {
 		name, write string
+		del         func(ctx context.Context, id, membershipID string) (bool, error)
 		deleted     bool
 	}{
-		{"a pause", `UPDATE schedule SET enabled=0, next_run='' WHERE id=?`, false},
-		{"an edit that leaves it armed", `UPDATE schedule SET spec_label='x' WHERE id=?`, true},
+		{"a pause", `UPDATE schedule SET enabled=0, next_run='' WHERE id=?`, unlessPaused, false},
+		{"an edit that leaves it armed", `UPDATE schedule SET spec_label='x' WHERE id=?`, unlessPaused, true},
+		{"a pause of a session's resume", `UPDATE schedule SET enabled=0, next_run='' WHERE id=?`, limitResume, true},
+		{"an edit of a session's resume into another schedule", `UPDATE schedule SET prompt='x', managed_kind='' WHERE id=?`, limitResume, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := Schedule{ID: "s_" + tc.name, MembershipID: "m1", TenantID: "default", SpecKind: "once", Spec: "2026-12-30T09:00:00Z",
-				Prompt: "p", Enabled: true, NextRun: "2026-12-30T09:00:00Z", SessionMode: "reuse", ReuseTarget: "a"}
+				SpecLabel: "l", Prompt: "p", Enabled: true, NextRun: "2026-12-30T09:00:00Z", SessionMode: "reuse", ReuseTarget: "a",
+				MissingTargetPolicy: "fail", OverlapPolicy: "skip", WakePolicy: "wake", ManagedKind: ScheduleKindLimitResume}
 			if err := st.CreateSchedule(ctx, sc); err != nil {
 				t.Fatal(err)
 			}
@@ -57,7 +66,7 @@ func TestDeleteScheduleUnlessPausedSeesAPauseThatCommitsMeanwhile(t *testing.T) 
 			}
 			done := make(chan result, 1)
 			go func() {
-				ok, err := st.DeleteScheduleUnlessPaused(ctx, sc.ID, sc.MembershipID)
+				ok, err := tc.del(ctx, sc.ID, sc.MembershipID)
 				done <- result{ok, err}
 			}()
 			for waiting := false; !waiting; {

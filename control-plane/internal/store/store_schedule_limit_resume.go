@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // ErrLimitResumeDue means all matching bookings were due or changed before they could be reused.
@@ -99,6 +100,44 @@ func (s *SQL) LimitResumeByOp(ctx context.Context, membershipID, op string) (Sch
 		return Schedule{}, false, nil
 	}
 	return sc, err == nil, err
+}
+
+// LimitResumeBooking names one session's usage-limit resume to DeleteLimitResume: the labels and the
+// prompts the CP gives such a row (schedlimit.BookingOf).
+type LimitResumeBooking struct {
+	Session         string
+	Labels, Prompts []string
+}
+
+// trimmedSpace is every character strings.TrimSpace takes off, which SQL's TRIM does not by itself.
+const trimmedSpace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+// DeleteLimitResume holds schedlimit.IsBooking as SQL, for the one session. The two must agree: a row
+// only this one takes for a booking is a person's schedule deleted with a session, and one only
+// IsBooking does outlives its session. TestScheduleDeleteLimitResumeAgreesWithIsBooking compares them
+// field by field.
+func (s *SQL) DeleteLimitResume(ctx context.Context, id, membershipID string, b LimitResumeBooking) (bool, error) {
+	if b.Session == "" || len(b.Labels) == 0 || len(b.Prompts) == 0 {
+		return false, nil
+	}
+	args := []any{id, membershipID, b.Session, ScheduleKindLegacy, ScheduleKindLimitResumeHeld, ScheduleKindLimitResume}
+	in := func(vals []string) string {
+		for _, v := range vals {
+			args = append(args, v)
+		}
+		return "(?" + strings.Repeat(", ?", len(vals)-1) + ")"
+	}
+	labels := in(b.Labels)
+	args = append(args, trimmedSpace)
+	prompts := in(b.Prompts)
+	return affected(s.db.ExecContext(ctx,
+		`DELETE FROM schedule WHERE id=? AND membership_id=? AND reuse_target=? AND managed_kind IN (?, ?, ?)
+		   AND spec_kind='once' AND session_mode='reuse' AND missing_target_policy='fail'
+		   AND overlap_policy='skip' AND wake_policy='wake'
+		   AND report=0 AND stop_after_run=0 AND silent=0 AND new_branch=0
+		   AND gate_kind='' AND gate_spec='' AND owner_conv='' AND rotation='' AND repo='' AND worktree=''
+		   AND model='' AND route='' AND route_connection='' AND deliver_to IN ('', 'operator')
+		   AND spec_label IN `+labels+` AND TRIM(prompt, ?) IN `+prompts, args...))
 }
 
 // LimitResumeRecovery applies a decision to the same held versions used to make it.

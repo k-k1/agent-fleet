@@ -165,6 +165,8 @@ var (
 	dropRateLimitSchedule = deleteRateLimitSchedule
 	// dropUnpausedRateLimitSchedule leaves a paused row, and says so.
 	dropUnpausedRateLimitSchedule = deleteRateLimitScheduleUnlessPaused
+	// dropSessionResume leaves a row that is no longer the session's resume, and says so.
+	dropSessionResume = deleteSessionResume
 )
 
 // StartRateLimitWatch runs the sweep for the life of the agent.
@@ -1340,14 +1342,27 @@ func deleteRateLimitSchedule(id string) error {
 	return err
 }
 
-// errNoConditionalDelete: the CP is from before the unless-paused route, so nothing was deleted.
+// errNoConditionalDelete: the CP is from before the conditional delete asked for, so nothing was deleted.
 var errNoConditionalDelete = errors.New("the Control Plane has no conditional delete")
 
 // deleteRateLimitScheduleUnlessPaused is deleteRateLimitSchedule that a CP refuses for a row a person
-// holds paused. The CP decides in the delete itself, so a pause right before it is not lost. Only a
-// JSON answer counts: a CP without the route answers a bare 404 or 405, or its Console page.
+// holds paused.
 func deleteRateLimitScheduleUnlessPaused(id string) (paused bool, err error) {
-	body, err := scheduleDo(http.MethodDelete, "/internal/schedules/"+url.PathEscape(id)+"/unless-paused", nil)
+	return deleteScheduleIf(id, "unless-paused", "schedule_paused")
+}
+
+// deleteSessionResume is deleteRateLimitSchedule that a CP refuses for a row that is not the
+// usage-limit resume of session name any more: a person can edit it into another schedule, which
+// keeps its id.
+func deleteSessionResume(name, id string) (edited bool, err error) {
+	return deleteScheduleIf(id, "limit-resume?session="+url.QueryEscape(name), "not_limit_resume")
+}
+
+// deleteScheduleIf deletes the row id under the condition of the CP's route cond; kept: the CP refused
+// with refusal. The CP decides in the delete itself, so a change right before it is not lost. Only a
+// JSON answer counts: a CP without the route answers a bare 404 or 405, or its Console page.
+func deleteScheduleIf(id, cond, refusal string) (kept bool, err error) {
+	body, err := scheduleDo(http.MethodDelete, "/internal/schedules/"+url.PathEscape(id)+"/"+cond, nil)
 	var cpErr *mcpx.CPScheduleError
 	if err != nil && !errors.As(err, &cpErr) {
 		return false, err
@@ -1373,7 +1388,7 @@ func deleteRateLimitScheduleUnlessPaused(id string) (paused bool, err error) {
 	switch {
 	case cpErr.Status == http.StatusNotFound && e.Error.Code == "not_found":
 		return false, nil
-	case cpErr.Status == http.StatusConflict && e.Error.Code == "schedule_paused":
+	case cpErr.Status == http.StatusConflict && e.Error.Code == refusal:
 		return true, nil
 	case cpErr.Status == http.StatusNotFound || cpErr.Status == http.StatusMethodNotAllowed:
 		return false, errNoConditionalDelete
