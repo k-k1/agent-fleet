@@ -28,6 +28,7 @@ const { CursorCard, GrokCard } = await import("./CursorCard.tsx");
 const { KiroCard } = await import("./KiroCard.tsx");
 const { MuseCard } = await import("./MuseCard.tsx");
 const { useSettingsUI } = await import("../store.ts");
+const { t } = await import("../../../lib/i18n/index.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -326,4 +327,25 @@ it("links a missing Grok Build CLI to its Agents settings card", async () => {
 it("shows the Grok product icon on the Grok Build credentials card", async () => {
   await cards.grok.mount({ connected: false, supported: true });
   expect(host!.querySelector(".p-badge .bi-agent-grok")).toBeTruthy();
+});
+
+// The Agent drops the flow on its first completion attempt, so a form left open could only
+// answer no_flow from then on.
+it("returns the agy card to the connect button after a failed completion", async () => {
+  const reload = vi.fn();
+  await cards.agy.mount({ connected: false, supported: true }, reload);
+  const button = (label: string) => [...host!.querySelectorAll("button")].find((b) => b.textContent === label);
+  await act(async () => button(t("agents.oauth_connect"))!.click());
+  const input = host!.querySelector<HTMLInputElement>(cards.agy.shows)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "bad-code");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  apiJSON.mockResolvedValueOnce({ error: { code: "login_failed", message: "agy rejected the code" } });
+  await act(async () => button(t("agents.complete"))!.click());
+  expect(apiJSON).toHaveBeenLastCalledWith("api/connections/agy/complete", "POST", { flow_id: "f1", code: "bad-code" });
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining("agy rejected the code"));
+  expect(host!.querySelector(cards.agy.shows)).toBeNull();
+  expect(button(t("agents.oauth_connect"))!.disabled).toBe(false);
+  expect(reload).not.toHaveBeenCalled();
 });
