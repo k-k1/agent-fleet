@@ -89,7 +89,11 @@ const isUndefined = (e: ts.Expression) => ts.isIdentifier(e) && e.text === "unde
 function isDefined(e: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) return isDefined(e.expression);
   if (ts.isConditionalExpression(e)) return isDefined(e.whenTrue) && isDefined(e.whenFalse);
-  if (ts.isBinaryExpression(e)) return isDefined(e.right);
+  if (ts.isBinaryExpression(e)) {
+    // `ready && "success"` is undefined whenever `ready` is.
+    const fallback = [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind);
+    return fallback && isDefined(e.right);
+  }
   return !isUndefined(e) && !ts.isVoidExpression(e);
 }
 
@@ -164,6 +168,7 @@ describe("toast kinds", () => {
       `toast(t("common.error_cleared"));`,
       `toast(tr("limits.saved"), { kind: ok ? undefined : "error" });`,
       `toast(tr("limits.saved"), { kind: (undefined) });`,
+      `toast(tr("limits.saved"), { kind: ready && "success" });`,
       `const announce: ReturnType<typeof useToast> = useToast(); announce(tr("limits.saved"));`,
     ];
     for (const src of bad) expect(offendersIn("x.ts", src), src).toHaveLength(1);

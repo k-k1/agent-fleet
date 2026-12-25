@@ -11,6 +11,16 @@ import type { ReactNode } from "react";
 import { Button } from "../../../ui/Button.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { useEscLayer } from "../../../lib/escLayer.ts";
+import type { ToastOptions } from "../../../ui/ToastProvider.tsx";
+
+/** How a finished run is announced. A failed write with nothing done is a failure; items left
+ *  out make it a partial result, kept in the notification center. `keep` also keeps a full
+ *  success there (a run that removed something). */
+export function runToast(done: number, skipped: number, writeFailed: boolean, keep = false): ToastOptions {
+  if (writeFailed && done === 0) return { kind: "error" };
+  if (writeFailed || skipped > 0) return { kind: "warn", persist: true };
+  return { kind: "success", persist: keep };
+}
 
 export type WizardStep = "source" | "preview" | "confirm" | "apply" | "result";
 export const WIZARD_STEPS: WizardStep[] = ["source", "preview", "confirm", "apply", "result"];

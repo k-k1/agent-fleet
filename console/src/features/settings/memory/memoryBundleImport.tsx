@@ -18,7 +18,7 @@ import { useToast, type ToastOptions } from "../../../ui/ToastProvider.tsx";
 import { Button } from "../../../ui/Button.tsx";
 import { useT, tMaybe } from "../../../lib/i18n/index.ts";
 import { useSettingsUI } from "../store.ts";
-import { WizardFrame, GroupedPreview, PreviewSection, Findings, type WizardStep } from "./memoryWizard.tsx";
+import { WizardFrame, GroupedPreview, PreviewSection, Findings, runToast, type WizardStep } from "./memoryWizard.tsx";
 import type { BundleItem, BundlePreview, BundleScope } from "./memoryTypes.ts";
 
 /** The Agent's per-request cap (agentMemBundleBatch). */
@@ -110,6 +110,7 @@ export function BundleAfPanel({
     setProgress({ done: 0, total: todo.length });
     let imported = 0;
     let skipped = 0;
+    let writeFailed = false;
     // What the member is told, toasted and handed to the frame so it outlasts the toast.
     let outcome = "";
     const say = (msg: string, opts?: ToastOptions) => {
@@ -128,12 +129,13 @@ export function BundleAfPanel({
           return;
         }
         for (const r of res.results ?? []) {
+          if (r.reason === "write_failed") writeFailed = true;
           if (r.result === "imported") imported++;
           else skipped++;
         }
         setProgress({ done: Math.min(at + BUNDLE_BATCH, todo.length), total: todo.length });
       }
-      say(tr(skipped ? "mem.bi_done_skipped" : "mem.bi_done", { n: imported, skipped }), skipped ? { kind: "warn", persist: true } : { kind: "success" });
+      say(tr(skipped ? "mem.bi_done_skipped" : "mem.bi_done", { n: imported, skipped }), runToast(imported, skipped, writeFailed));
     } catch {
       // The request may or may not have reached the Agent: read what is there now.
       if (live()) say(tr("mem.bi_failed"));

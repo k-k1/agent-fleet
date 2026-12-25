@@ -405,6 +405,9 @@ describe("BundleImportWizard", () => {
     expect(drawn).toContain("ui-toast-success");
     expect(await outcome(() => ({ results: [{ scope: "src-1", name: "a", result: "skipped" }] }))).toBe(t("mem.bi_done_skipped", { n: 0, skipped: 1 }));
     expect(drawn).toContain("ui-toast-warn");
+    // Nothing was written: that is a failure, not a partial result.
+    await outcome(() => ({ results: [{ scope: "src-1", name: "a", result: "skipped", reason: "write_failed" }] }));
+    expect(drawn).toContain("ui-toast-error");
     expect(await outcome(() => ({ error: { message: "refused" } }))).toContain("refused");
     expect(await outcome(() => { throw new Error("net"); })).toBe(t("mem.bi_failed"));
   });
