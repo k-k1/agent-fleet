@@ -56,6 +56,16 @@ The token is revoked when the session stops, is deleted, is archived, or is recr
 | Control Plane unreachable or Settings read exceeds 15 seconds | The gateway uses the last successful profile list for calls, session creation and start, and new credential requests. This fallback lasts up to 15 minutes after the last successful read. After that, the gateway rejects all calls. |
 | **Confirm before use** enabled | Agent Fleet requests approval at session start and checks it for every model call. Until approved, each call fails immediately with the reason. |
 
+## Waiting for Bedrock on a profile route
+
+On a route that uses your AWS profile, the gateway waits up to 10 minutes for Bedrock's response headers. The session can show working with no output during the wait. If no headers arrive in time, the gateway ends the call with HTTP 503 (`route_upstream_unavailable`).
+
+The limit applies only to the wait for response headers. A streamed answer that has started can run longer. `invoke` and `converse` send their headers with the finished answer, so for these two operations the limit includes the time Bedrock takes to generate it.
+
+The client can give up before the gateway does. In testing, Claude Code with its default wait settings gave up after 5 minutes without data and retried the call. With retries, a session can show working for longer than 10 minutes. Interrupt the turn to stop waiting.
+
+The limit is 10 minutes because a shorter one could cut off a slow but valid call, and the client could then retry it.
+
 ## Budgets and reservations
 
 For a deployment-provided Bedrock route, the deployment administrator grants access to a tenant with a monthly pool. The tenant administrator sets monthly member budgets. The Control Plane API and messages call the tenant pool the ceiling (`ceiling_micro`). See [Configure Amazon Bedrock budgets](../admin/access/model-access.md#configure-amazon-bedrock-budgets).
@@ -107,7 +117,7 @@ Requests the gateway cannot forward retain their own status. Claude Code may ret
 | `route_session_ended`, `route_selection_changed` (401), `route_connection_changed` (401, or 412 when the profile is found edited at a call) | The session ended, no longer selects this route, or its profile was edited. The token is revoked. | Start a new session. |
 | `route_login_required`, `route_confirmation_required` (401) | The profile needs an SSO sign-in or your "Confirm before use" approval. | Sign in or allow it; the next call goes through. |
 | `route_connection_unavailable` (503) | The Agent cannot read the AWS profiles in Settings right now. | Try again in a moment. |
-| `route_upstream_unavailable`, `route_credentials_unavailable` (503) | Bedrock or the credentials could not be reached right now. | Try again in a moment. |
+| `route_upstream_unavailable`, `route_credentials_unavailable` (503) | Bedrock or the credentials could not be reached right now. On a profile route, this includes [10 minutes without response headers](#waiting-for-bedrock-on-a-profile-route). | Try again in a moment. |
 | `route_model_mismatch` (400, at launch) | A claude session on this route was started with a model that is not a Bedrock model ID: empty, a tier alias such as `opus`, a `claude-…` ID or an ARN (from the launch dialog, the REST API, the af MCP tools or a schedule). Nothing was started. | Send a Bedrock model ID such as `us.anthropic.…` as the model. |
 | `route_model_not_selected` (404) | The call named a model other than the Bedrock model ID the session was started with. Nothing was sent to AWS; the token stays valid. | Start a new session with the other ID. |
 

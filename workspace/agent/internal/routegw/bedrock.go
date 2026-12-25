@@ -41,6 +41,11 @@ func bedrockEndpoint(region string) string {
 
 // upstreamClient has no overall timeout, because a streamed answer can run for minutes; the
 // request's own context (the caller going away) is what ends a call.
+//
+// The 10-minute wait for response headers is for a Bedrock that stays silent, and is documented
+// in guide/ref/bedrock-route.md. Do not shorten it unless a silent upstream is seen on a real
+// deployment (#6399): invoke and converse send their headers only with the finished answer, so a
+// shorter wait could cut a valid slow call, which the CLI may then retry.
 func upstreamClient() *http.Client { return newUpstreamClient(10 * time.Minute) }
 
 // cpClient is the client for calls forwarded to the Control Plane's route gateway. Its wait for
