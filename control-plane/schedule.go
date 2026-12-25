@@ -648,7 +648,9 @@ func (a scheduleAPI) approve(w http.ResponseWriter, r *http.Request, mv store.Me
 }
 
 func (a scheduleAPI) delete(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
-	a.deleteRow(w, r, mv, false)
+	a.deleteRow(w, r, mv, func(ctx context.Context, id string) (bool, error) {
+		return true, a.store.DeleteSchedule(ctx, id, mv.MembershipID)
+	}, nil)
 }
 
 // deleteUnlessPaused is DELETE /internal/schedules/{id}/unless-paused: a paused row is kept and the
@@ -656,32 +658,46 @@ func (a scheduleAPI) delete(w http.ResponseWriter, r *http.Request, mv store.Mem
 // can pause one at any moment. It is a route of its own, not a parameter of the plain delete, so that
 // a Control Plane from before it answers "no such route" instead of deleting the row.
 func (a scheduleAPI) deleteUnlessPaused(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
-	a.deleteRow(w, r, mv, true)
+	a.deleteRow(w, r, mv, func(ctx context.Context, id string) (bool, error) {
+		return a.store.DeleteScheduleUnlessPaused(ctx, id, mv.MembershipID)
+	}, &apiError{http.StatusConflict, "schedule_paused", "the schedule is paused, so it was not deleted"})
 }
 
-func (a scheduleAPI) deleteRow(w http.ResponseWriter, r *http.Request, mv store.MembershipView, unlessPaused bool) {
+// deleteLimitResume is DELETE /internal/schedules/{id}/limit-resume?session=…: the row goes only while
+// it is that session's usage-limit resume, paused or not, and any other row is kept with 409
+// not_limit_resume. The Agent ends the bookings of a session that goes away with it, since an edit
+// keeps the id of a row a person has made into another schedule (#6993). A route of its own for the
+// reason deleteUnlessPaused is one.
+func (a scheduleAPI) deleteLimitResume(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	session := r.URL.Query().Get("session")
+	if session == "" {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_session", "session is required"})
+		return
+	}
+	a.deleteRow(w, r, mv, func(ctx context.Context, id string) (bool, error) {
+		return a.store.DeleteLimitResume(ctx, id, mv.MembershipID, schedlimit.BookingOf(session))
+	}, &apiError{http.StatusConflict, "not_limit_resume", "the schedule is not a usage-limit resume of this session, so it was not deleted"})
+}
+
+// deleteRow answers a delete. kept is the answer when del left the row in place.
+func (a scheduleAPI) deleteRow(w http.ResponseWriter, r *http.Request, mv store.MembershipView, del func(ctx context.Context, id string) (bool, error), kept *apiError) {
 	id := r.PathValue("id")
 	if _, aerr := a.getOwned(r, id, mv); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if unlessPaused {
-		deleted, err := a.store.DeleteScheduleUnlessPaused(r.Context(), id, mv.MembershipID)
-		if err != nil {
-			writeAPIErr(w, internalErr(err))
-			return
-		}
-		if !deleted {
-			// Still there means it was paused; gone means another delete came first (404).
-			if _, aerr := a.getOwned(r, id, mv); aerr != nil {
-				writeAPIErr(w, aerr)
-				return
-			}
-			writeAPIErr(w, &apiError{http.StatusConflict, "schedule_paused", "the schedule is paused, so it was not deleted"})
-			return
-		}
-	} else if err := a.store.DeleteSchedule(r.Context(), id, mv.MembershipID); err != nil {
+	deleted, err := del(r.Context(), id)
+	if err != nil {
 		writeAPIErr(w, internalErr(err))
+		return
+	}
+	if !deleted {
+		// Still there means the condition kept it; gone means another delete came first (404).
+		if _, aerr := a.getOwned(r, id, mv); aerr != nil {
+			writeAPIErr(w, aerr)
+			return
+		}
+		writeAPIErr(w, kept)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})

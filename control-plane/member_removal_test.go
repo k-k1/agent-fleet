@@ -157,6 +157,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"PATCH", "/internal/schedules/s1"},
 		{"DELETE", "/internal/schedules/s1"},
 		{"DELETE", "/internal/schedules/s1/unless-paused"},
+		{"DELETE", "/internal/schedules/s1/limit-resume?session=a"},
 		{"POST", "/internal/schedules/s1/pause"},
 		{"POST", "/internal/schedules/s1/resume"},
 		{"POST", "/internal/schedules/s1/run-now"},

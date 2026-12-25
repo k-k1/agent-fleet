@@ -70,10 +70,12 @@ var workspaceRoutes = map[string]bool{
 	"DELETE /internal/schedules/{id}":       true,
 	// The Agent's cancel of a usage-limit resume, which leaves a row a person paused (#6936).
 	"DELETE /internal/schedules/{id}/unless-paused": true,
-	"POST /internal/schedules/{id}/pause":           true,
-	"POST /internal/schedules/{id}/resume":          true,
-	"POST /internal/schedules/{id}/run-now":         true,
-	"GET /internal/schedules/{id}/runs":             true,
+	// The same when the session ends, which leaves a row a person made into another schedule (#6993).
+	"DELETE /internal/schedules/{id}/limit-resume": true,
+	"POST /internal/schedules/{id}/pause":          true,
+	"POST /internal/schedules/{id}/resume":         true,
+	"POST /internal/schedules/{id}/run-now":        true,
+	"GET /internal/schedules/{id}/runs":            true,
 	// The result of a once-schedule the Agent booked (its usage-limit resume, #5693).
 	"GET /internal/schedules/{id}/outcome": true,
 	// Run outcomes the Agent reports for a fire it did not deliver (held_inputs.go) or

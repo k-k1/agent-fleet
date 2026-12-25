@@ -768,7 +768,7 @@ func refuseCancelledResume(name, source, prompt, scheduleID string) bool {
 	if scheduleID == "" {
 		return false
 	}
-	if rateLimitCancelRecorded(scheduleID) || (has && st.MovedFrom == scheduleID && !isLeftPaused(scheduleID)) {
+	if rateLimitDeliveryRefused(scheduleID) || (has && st.MovedFrom == scheduleID && !isLeftPaused(scheduleID)) {
 		return true
 	}
 	if !ok || len(m.RouteSwitches) == 0 {

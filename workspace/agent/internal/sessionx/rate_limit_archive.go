@@ -265,7 +265,7 @@ func cancelBookingsLater(name string, st rateLimitState, ids []string) {
 		// them meanwhile: after a restore it leaves a row a person paused.
 		for _, id := range ids {
 			if err := recordRateLimitCancelKeep(name, id, archiveCancelKeep); err != nil {
-				if derr := dropBooking(id); derr != nil {
+				if derr := dropBooking(name, id); derr != nil {
 					log.Printf("rate-limit: the booking %s of %s, archived, could be neither recorded for cancellation (%v) nor cancelled (%v)", id, name, err, derr)
 				}
 				continue
@@ -339,7 +339,7 @@ func dropArchivedEpisode(name string, more ...string) []string {
 			// Refused in memory at least, before the delete: a fire the Control Plane had already
 			// taken up is still on its way to a session that may be restored meanwhile.
 			refuseInMemory(id, archiveCancelKeep)
-			if derr := dropBooking(id); derr != nil {
+			if derr := dropBooking(name, id); derr != nil {
 				log.Printf("rate-limit: %s is archived, but its booking %s could be neither recorded for cancellation (%v) nor cancelled (%v); the sweep retries", name, id, err, derr)
 				return nil
 			}

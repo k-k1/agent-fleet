@@ -54,6 +54,10 @@ type rateLimitScheduleCleanup struct {
 	// stays. Against a CP that cannot say, it is deleted (dropLeavingPaused). The end of the session
 	// takes the condition away (cancelsLeavingPaused, sessionGone).
 	KeepPaused bool `json:"keepPaused,omitempty"`
+	// Edited: settled (Done) by a row that is no longer the session's resume, which stays. The booking
+	// is over all the same, so a rollback books again; but the row's deliveries are a person's, and
+	// are not refused.
+	Edited bool `json:"edited,omitempty"`
 }
 
 // leavesPaused: the cancellation is settled by a row a person holds paused, which stays.
@@ -76,8 +80,9 @@ var rateLimitCleanupMu sync.Mutex
 // the delete is still attempted, but a failure of that one is then lost, and a caller that is
 // about to forget the id must not.
 //
-// It deletes a row a person paused as well, for a session that is going away. The sweep, which gives
-// up a booking of a session that stays, uses cancelUnlessPaused.
+// It deletes a row a person paused as well, for a session that is going away, but not one they made
+// into another schedule (endSessionBooking). The sweep, which gives up a booking of a session that
+// stays, uses cancelUnlessPaused.
 func cancelRateLimitSchedule(name, id string) error {
 	return cancelBooking(name, id, false)
 }
@@ -104,7 +109,7 @@ func cancelBooking(name, id string, keepPaused bool) error {
 		if keepPaused {
 			paused, derr = dropLeavingPaused(id, true)
 		} else {
-			derr = dropBooking(id)
+			derr = dropBooking(name, id)
 		}
 		if paused {
 			return nil
@@ -166,6 +171,23 @@ func dropLeavingPaused(id string, orElseDelete bool) (paused bool, err error) {
 		leaveToPerson(id)
 	}
 	return paused, err
+}
+
+// endSessionBooking deletes the row id of a session that goes away or changes route, paused or not,
+// as long as it is still that session's usage-limit resume. The CP decides that in the delete itself.
+// edited: it is a schedule of another use by now, so it stays, and its deliveries are not refused.
+//
+// A CP from before that route deletes the row whatever it has become: it cannot be asked.
+func endSessionBooking(name, id string) (edited bool, err error) {
+	edited, err = dropSessionResume(name, id)
+	if errors.Is(err, errNoConditionalDelete) {
+		return false, dropRateLimitSchedule(id)
+	}
+	if edited {
+		log.Printf("rate-limit: the schedule %s is not the usage-limit resume of %s any more, so it is left alone", id, name)
+		unrecordedCancels.Delete(id)
+	}
+	return edited, err
 }
 
 func recordReplacedCancel(name, id string) error {
@@ -343,7 +365,7 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 			return true
 		}
 	} else {
-		err = dropRateLimitSchedule(id)
+		c.Edited, err = endSessionBooking(c.Session, id)
 	}
 	if err != nil {
 		c.Tries++
@@ -352,7 +374,7 @@ func settleRateLimitCancel(all map[string]rateLimitScheduleCleanup, id string, c
 		log.Printf("rate-limit: could not cancel the schedule %s of %s, keeping it to retry: %v", id, c.Session, err)
 		return false
 	}
-	if c.Tries > 0 {
+	if c.Tries > 0 && !c.Edited {
 		log.Printf("rate-limit: cancelled the schedule %s of %s after %d failed attempt(s)", id, c.Session, c.Tries)
 	}
 	if c.Unpaused {
@@ -450,7 +472,8 @@ func pendingRateLimitCleanups() map[string]rateLimitScheduleCleanup {
 
 // rateLimitCancelRecorded reports whether id was ever recorded for cancellation and not yet
 // forgotten — pending or confirmed — or, its record having failed, is refused in memory
-// (refuseInMemory). Either way the booking is not one to keep.
+// (refuseInMemory). Either way the booking is not one to keep. Whether a delivery of it is refused is
+// rateLimitDeliveryRefused.
 func rateLimitCancelRecorded(id string) bool {
 	if refusedInMemory(id) {
 		return true
@@ -459,6 +482,23 @@ func rateLimitCancelRecorded(id string) bool {
 	defer rateLimitCleanupMu.Unlock()
 	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
 	return cancelStands(all, id)
+}
+
+// rateLimitDeliveryRefused reports whether a delivery of the row id is one of a cancelled booking. It
+// is not once the CP has said that the row is another schedule by now.
+func rateLimitDeliveryRefused(id string) bool {
+	if !rateLimitCancelRecorded(id) {
+		return false
+	}
+	return refusedInMemory(id) || !leftAsEdited(id)
+}
+
+// leftAsEdited reports that the cancellation of id was settled by leaving the row (Edited).
+func leftAsEdited(id string) bool {
+	rateLimitCleanupMu.Lock()
+	defer rateLimitCleanupMu.Unlock()
+	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
+	return all[id].Edited
 }
 
 // cancelStands reports whether all holds a cancellation of id that was not settled by leaving the row
