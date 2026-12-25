@@ -527,12 +527,24 @@ func githubPullRequestDetail(token, key string) (*workItemDetailOut, error) {
 	if err != nil {
 		return nil, err
 	}
+	if rv, err := githubGetJSON(token, fmt.Sprintf("%s/pulls/%d/reviews?per_page=%d", base, number, workItemDetailReviews), key); err == nil {
+		out.Reviews = mergeGitHubReviews(parseGitHubReviews(rv), out.Reviews)
+	}
+	if head != "" {
+		if cr, err := githubGetJSON(token, fmt.Sprintf("%s/commits/%s/check-runs?per_page=%d", base, url.PathEscape(head), workItemDetailChecks), key); err == nil {
+			out.Checks = parseGitHubCheckRuns(cr)
+			// Only on top of a readable check-run list: when that read failed the line stays empty
+			// as before, rather than a status alone speaking for the whole commit.
+			githubFoldExtraChecks(token, base, key, head, out, cr)
+		}
+	}
 	// The pull request's embedded repository normally carries the merge settings and the user's
 	// permissions. When it lacks either (or the user has no push access, which is also what a
 	// missing block looks like), one more best-effort read of the repository settles it; a
 	// failure leaves the panel without a Merge button, never without the pull request.
 	// A draft ("in_progress") is read like an open one: without the merge settings the Console
 	// cannot show the button disabled with the reason.
+	// Read last: near the rate limit these calls must cost the button, not the reviews or CI.
 	unfinished := out.State == "open" || out.State == "in_progress"
 	if unfinished && (len(out.MergeMethods) == 0 || !out.CanMerge) {
 		if rb, err := githubGetJSON(token, base, key); err == nil {
@@ -546,17 +558,6 @@ func githubPullRequestDetail(token, key string) (*workItemDetailOut, error) {
 		out.CanMerge = out.CanMerge && unfinished && githubAppUserCanMerge(token, repo)
 	} else {
 		out.CanMerge = out.CanMerge && githubScopesCanMerge(hdr, out.private)
-	}
-	if rv, err := githubGetJSON(token, fmt.Sprintf("%s/pulls/%d/reviews?per_page=%d", base, number, workItemDetailReviews), key); err == nil {
-		out.Reviews = mergeGitHubReviews(parseGitHubReviews(rv), out.Reviews)
-	}
-	if head != "" {
-		if cr, err := githubGetJSON(token, fmt.Sprintf("%s/commits/%s/check-runs?per_page=%d", base, url.PathEscape(head), workItemDetailChecks), key); err == nil {
-			out.Checks = parseGitHubCheckRuns(cr)
-			// Only on top of a readable check-run list: when that read failed the line stays empty
-			// as before, rather than a status alone speaking for the whole commit.
-			githubFoldExtraChecks(token, base, key, head, out, cr)
-		}
 	}
 	return out, nil
 }

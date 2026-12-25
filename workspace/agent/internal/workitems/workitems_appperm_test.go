@@ -328,3 +328,47 @@ func TestGitHubDetailReadsTheMergeGateOfADraft(t *testing.T) {
 		})
 	}
 }
+
+// Near the rate limit the merge gate's reads must be the ones refused: the reviews and CI lines are
+// worth more than the button.
+func TestGitHubDetailReadsTheMergeGateAfterTheReviews(t *testing.T) {
+	for _, state := range []struct{ name, draft string }{{"open", "false"}, {"draft", "true"}} {
+		t.Run(state.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-OAuth-Scopes", "repo")
+				// Two calls left: the pull request and one more.
+				if calls.Add(1) > 2 {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+					return
+				}
+				switch r.URL.Path {
+				case "/repos/acme/web/pulls/3":
+					_, _ = w.Write([]byte(`{"number":3,"state":"open","draft":` + state.draft + `,
+					  "base":{"ref":"main","repo":{"full_name":"acme/web"}},"head":{"ref":"f","sha":"` + mergeSHA + `"}}`))
+				case "/repos/acme/web/pulls/3/reviews":
+					_, _ = w.Write([]byte(`[{"state":"APPROVED","user":{"login":"alice"}}]`))
+				case "/repos/acme/web":
+					_, _ = w.Write([]byte(`{"allow_merge_commit":true,"permissions":{"push":true}}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			old := githubAPIBase
+			githubAPIBase = srv.URL
+			t.Cleanup(func() { githubAPIBase = old; srv.Close() })
+
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Reviews) != 1 {
+				t.Errorf("reviews = %+v, want the approval", out.Reviews)
+			}
+			if out.CanMerge || len(out.MergeMethods) != 0 {
+				t.Errorf("canMerge = %v methods = %v, want none", out.CanMerge, out.MergeMethods)
+			}
+		})
+	}
+}
