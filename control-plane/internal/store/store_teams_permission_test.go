@@ -651,6 +651,54 @@ func TestTeamsSwitchOffTakesPermissionsInScheduleOrder(t *testing.T) {
 	})
 }
 
+// A tenant delete ends permissions member by member, not in the order of the schedules. A change of
+// the app waits for it from the start instead of holding a permission the delete needs next.
+func TestTeamsAppChangeWaitsForATenantDelete(t *testing.T) {
+	for name, change := range map[string]func(e *teamsEnv, ctx context.Context) error{
+		"switched off": func(e *teamsEnv, ctx context.Context) error {
+			return e.st.PutTenantGitOAuth(ctx, TenantGitOAuth{ID: "app", TenantID: e.tenant, Provider: "teams", ClientID: "app", DirectoryID: "dir"})
+		},
+		"removed": func(e *teamsEnv, ctx context.Context) error {
+			return e.st.DeleteTenantGitOAuth(ctx, e.tenant, "teams")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachTeamsDialect(t, func(e *teamsEnv) {
+				if e.st.dialect != "postgres" {
+					return // one writer at a time
+				}
+				first, firstPerm := e.mid, e.give(1)
+				id, err := e.st.UpsertIdentity(e.ctx, "b@example.com", "b", "")
+				e.must(err)
+				second, err := e.st.EnsureMembership(e.ctx, id.ID, e.tenant, "member")
+				e.must(err)
+				sc := e.schedule()
+				sc.ID, sc.MembershipID = "sch_0", second.ID
+				e.must(e.st.CreateSchedule(e.ctx, sc))
+				e.sid, e.mid = sc.ID, second.ID
+				secondPerm := e.give(1)
+
+				tx, err := e.st.db.BeginTx(e.ctx, nil)
+				e.must(err)
+				defer tx.Rollback()
+				e.must(e.st.lockTenantTx(e.ctx, tx, e.tenant))
+				e.must(e.st.deleteMembershipTx(e.ctx, tx, first))
+				wait, stop := e.behind(tx, func(ctx context.Context) error { return change(e, ctx) })
+				defer stop()
+				waitBlockedBy(e.t, e.st, backendPID(e.t, tx))
+				e.must(e.st.deleteMembershipTx(e.ctx, tx, second.ID))
+				e.must(tx.Commit())
+				e.must(wait())
+				for _, p := range []TeamsPermission{firstPerm, secondPerm} {
+					if got := e.ends(p); !reflect.DeepEqual(got, []string{"system member_removed"}) {
+						e.t.Fatalf("ends of %s = %q", p.ScheduleID, got)
+					}
+				}
+			})
+		})
+	}
+}
+
 // breakAudit makes the audit log refuse rows of action until the returned function is called.
 func (e *teamsEnv) breakAudit(action string) (repair func()) {
 	e.t.Helper()

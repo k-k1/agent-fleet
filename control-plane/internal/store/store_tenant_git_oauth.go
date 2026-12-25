@@ -190,6 +190,13 @@ func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *Ke
 		return g, err
 	}
 	defer tx.Rollback()
+	if g.Provider == teamsProvider {
+		// DeleteTenant ends permissions to post member by member, so no order of them suits both. It
+		// locks the tenant first too, and so only one of the two runs.
+		if err := s.lockTenantTx(ctx, tx, g.TenantID); err != nil {
+			return g, err
+		}
+	}
 	old, existed, err := lockTenantGitOAuth(ctx, tx, g.TenantID, g.Provider)
 	if err != nil {
 		return g, err
@@ -287,6 +294,12 @@ func (s *SQL) DeleteTenantGitOAuth(ctx context.Context, tenantID, provider strin
 		return err
 	}
 	defer tx.Rollback()
+	if provider == teamsProvider {
+		// As SaveTenantGitOAuth does, against DeleteTenant.
+		if err := s.lockTenantTx(ctx, tx, tenantID); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_git_oauth WHERE tenant_id=? AND provider=?`, tenantID, provider); err != nil {
 		return err
 	}
