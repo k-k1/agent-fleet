@@ -20,9 +20,10 @@ import (
 // then once "answered" is there the save and the release in the real one's order, and a model
 // request a while later.
 //
-// A held stop sends SIGTERM to the holder's children on sight. Only the first child is there to be
-// ended: the commands after it stand for work the real claude does in its own process, so they
-// ignore TERM. A sweep that ended the last sleep sent the fake on to the model at once.
+// A held stop sends SIGTERM to the holder's children on sight, and SIGKILL after childGrace. Only
+// the first child is there to be ended: the commands after it stand for work the real claude does
+// in its own process. TERM is ignored for them, or a sweep could leave the lock behind, and the
+// last sleep is taken again until it ends by itself, or one ended would be the model request.
 const heldScript = `cd "$CLAUDE_CONFIG_DIR"
 set -- $(cat /proc/$$/stat)
 mkdir .oauth_refresh.lock
@@ -36,8 +37,8 @@ while [ ! -e answered ]; do sleep 0.02; done
 echo rotated > saved
 rm .oauth_refresh.lock.owner
 rmdir .oauth_refresh.lock
-sleep 5
-touch called
+until sleep 5; do :; done
+: > called
 exec sleep 60
 `
 
@@ -219,9 +220,10 @@ func TestKillAfterOwnRefreshWhenTheLockCannotBeRead(t *testing.T) {
 
 func TestEndPaneAfterRefresh(t *testing.T) {
 	dir, lock := refreshEnv(t, heldScript)
-	// The release is seen late on purpose, so that a sweep of the children falls between it and
-	// the kill, as it can on a loaded host.
-	setVar(t, &ownRefreshPoll, 3*childSweep)
+	// The release is seen most of a second late on purpose, so that sweeps of the children fall
+	// between it and the kill and outlast the grace, as they can on a loaded host.
+	setVar(t, &ownRefreshPoll, 10*childSweep)
+	setVar(t, &childGrace, 2*childSweep)
 	asked := 0
 	end := func(root int) chan bool {
 		done := make(chan bool, 1)
