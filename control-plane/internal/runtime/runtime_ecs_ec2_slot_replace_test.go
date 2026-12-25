@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
@@ -750,5 +751,119 @@ func TestECSEC2EarlierReplacementIsLeftAloneWhenTheTemplateCannotBeRead(t *testi
 	}
 	if ec2TagValue(h.ec2.instances["i-old"].Tags, ec2TagSlotReplace) == "" {
 		t.Fatal("the reservation was dropped")
+	}
+}
+
+// hideNewSlot makes the first n by-id reads of i-new1 answer the way EC2 does for an instance
+// it does not know yet: an error, or an answer without the instance. n < 0 hides it for good.
+// It returns the number of such reads so far.
+func hideNewSlot(h *ec2Harness, n int, empty bool) *int {
+	hidden := 0
+	h.rt.ec2 = describeWrap{ec2API: h.ec2, describe: func(_ context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+		if len(in.InstanceIds) != 1 || in.InstanceIds[0] != "i-new1" || (n >= 0 && hidden >= n) {
+			return nil, nil, false
+		}
+		hidden++
+		if empty {
+			return &ec2.DescribeInstancesOutput{}, nil, true
+		}
+		return nil, errors.New("InvalidInstanceID.NotFound: The instance ID 'i-new1' does not exist"), true
+	}}
+	return &hidden
+}
+
+// #7061: a replacement EC2 does not show yet is not a reserved one. The Start waits for it
+// instead of terminating a healthy new box and failing.
+func TestECSEC2ReplacementNotVisibleYetIsNotReadAsReserved(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		for _, empty := range []bool{false, true} {
+			t.Run(fmt.Sprintf("automatic=%v empty=%v", automatic, empty), func(t *testing.T) {
+				var h *ec2Harness
+				if automatic {
+					h, _ = outdatedSlotHarness(t)
+				} else {
+					h = reservedSlotHarness(t, false)
+				}
+				hidden := hideNewSlot(h, 3, empty)
+				var waited time.Duration
+				h.rt.sleep = func(_ context.Context, d time.Duration) error { waited += d; return nil }
+
+				if err := h.rt.Start(context.Background()); err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+				if *hidden != 3 || waited < 3*newSlotReadPoll {
+					t.Fatalf("%d hidden reads, waited %s; want 3 reads with a wait after each", *hidden, waited)
+				}
+				if got := terminatedInstances(h); len(got) != 1 || got[0] != "i-old" {
+					t.Fatalf("terminated %v, want only i-old", got)
+				}
+				if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "i-new1" {
+					t.Fatalf("claim = %q, want i-new1", got)
+				}
+			})
+		}
+	}
+}
+
+// A replacement that never becomes readable still fails closed, after a bounded wait, and the
+// reason given is the read rather than a reservation nobody made.
+func TestECSEC2ReplacementThatStaysUnreadableStopsTheMove(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		t.Run(fmt.Sprintf("automatic=%v", automatic), func(t *testing.T) {
+			var h *ec2Harness
+			if automatic {
+				h, _ = outdatedSlotHarness(t)
+			} else {
+				h = reservedSlotHarness(t, false)
+			}
+			hideNewSlot(h, -1, false)
+			waits := 0
+			h.rt.sleep = func(_ context.Context, d time.Duration) error {
+				if d == newSlotReadPoll {
+					waits++
+				}
+				return nil
+			}
+
+			err := h.rt.Start(context.Background())
+			if automatic {
+				if err != nil {
+					t.Fatalf("an automatic move that could not be checked failed the Start: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "InvalidInstanceID.NotFound") || strings.Contains(err.Error(), "was reserved") {
+				t.Fatalf("Start error = %v, want the failed read named and no claim of a reservation", err)
+			}
+			if waits != newSlotReadAttempts-1 {
+				t.Fatalf("%d waits, want %d", waits, newSlotReadAttempts-1)
+			}
+			if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-old" || callIndex(h, "DetachVolume") >= 0 {
+				t.Fatalf("home on %q (calls %v), want it never moved off i-old", got, h.ec2.calls)
+			}
+			if got := terminatedInstances(h); len(got) != 1 || got[0] != "i-new1" {
+				t.Fatalf("terminated %v, want only the unused i-new1", got)
+			}
+		})
+	}
+}
+
+// Waiting for the box must not lose a real reservation: one that is on it when it becomes
+// readable stops the move.
+func TestECSEC2ReplacementReservedWhileNotVisibleStopsTheMove(t *testing.T) {
+	h := reservedSlotHarness(t, false)
+	hideNewSlot(h, 2, false)
+	h.rt.sleep = func(context.Context, time.Duration) error {
+		h.ec2.mu.Lock()
+		defer h.ec2.mu.Unlock()
+		if _, ok := h.ec2.instances["i-new1"]; ok {
+			h.ec2.setInstanceTag("i-new1", ec2TagSlotReplace, "2026-10-03T00:00:00Z")
+		}
+		return nil
+	}
+	err := h.rt.Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "i-new1 was reserved during the move") {
+		t.Fatalf("Start error = %v, want the reservation of i-new1 named", err)
+	}
+	if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-old" || callIndex(h, "DetachVolume") >= 0 {
+		t.Fatalf("home on %q (calls %v), want it never moved off i-old", got, h.ec2.calls)
 	}
 }

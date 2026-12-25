@@ -49,6 +49,12 @@ const (
 	// its old slot before the next Start tries to launch again. A Start that cannot get a box
 	// would otherwise pay the failed RunInstances (and its wait) every time.
 	autoReplaceBackoff = 10 * time.Minute
+	// newSlotReadAttempts reads, newSlotReadPoll apart, are what a replacement slot gets to
+	// become readable. EC2 is eventually consistent: right after RunInstances answers,
+	// DescribeInstances can still say the id does not exist. Kept to seconds because this
+	// runs on the Start request's thread, behind an ingress that cuts it off at 60s.
+	newSlotReadAttempts = 10
+	newSlotReadPoll     = time.Second
 )
 
 // errAutoReplaceDeferred means an AUTOMATIC replacement could not get a new slot and touched
@@ -230,12 +236,18 @@ func (e *ecsEC2Runtime) replaceReservedSlot(ctx context.Context, vol *ec2types.V
 	// The new slot may have been fenced (the sweeper retiring an orphan) or reserved between
 	// its adoption and the claim above. The claim now protects it from the sweeper's occupancy
 	// re-read, but a fence that landed first is a decision to terminate it: stop BEFORE the
-	// home leaves the old slot. Unreadable counts as fenced.
-	if e.slotNowReserved(ctx, newID) {
+	// home leaves the old slot. A box that stays unreadable stops the move too, but says so.
+	if fenced, err := e.replacementFenced(ctx, newID); err != nil || fenced {
 		e.retireUnusedReplacement(ctx, newID, volID)
 		if automatic {
-			e.deferAutoReplace(oldID, errors.New("the replacement slot was fenced during the move"))
+			if err == nil {
+				err = errors.New("the replacement slot was fenced during the move")
+			}
+			e.deferAutoReplace(oldID, err)
 			return ec2Placement{}, errAutoReplaceDeferred
+		}
+		if err != nil {
+			return ec2Placement{}, fmt.Errorf("the replacement slot could not be checked (the reservation of %s stays), try again: %w", oldID, err)
 		}
 		return ec2Placement{}, fmt.Errorf("the replacement slot %s was reserved during the move (the reservation stays): try again", newID)
 	}
@@ -581,17 +593,52 @@ func (e *ecsEC2Runtime) slotNowReservedByOperator(ctx context.Context, id string
 	return e.slotTagged(ctx, id, slotReserved)
 }
 
+// slotTagged is readSlotTagged for callers that treat an unreadable slot as tagged. The read
+// failure is logged, because their own messages can only say "reserved".
 func (e *ecsEC2Runtime) slotTagged(ctx context.Context, id string, tagged func(ec2types.Instance) bool) bool {
+	yes, err := e.readSlotTagged(ctx, id, tagged)
+	if err != nil {
+		log.Printf("ecs-ec2: %v; treating it as reserved", err)
+		return true
+	}
+	return yes
+}
+
+// readSlotTagged re-reads the slot and applies tagged to it. An error means the slot could
+// not be read, which includes EC2 answering without it.
+func (e *ecsEC2Runtime) readSlotTagged(ctx context.Context, id string, tagged func(ec2types.Instance) bool) (bool, error) {
 	out, err := e.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
 	if err != nil {
-		return true
+		return false, fmt.Errorf("read the tags of slot %s: %w", id, err)
 	}
 	for _, r := range out.Reservations {
 		for _, inst := range r.Instances {
-			return tagged(inst)
+			return tagged(inst), nil
 		}
 	}
-	return true
+	return false, fmt.Errorf("read the tags of slot %s: EC2 returned no such instance", id)
+}
+
+// replacementFenced is slotNowReserved for a replacement slot, which may have been launched a
+// moment ago and not be readable yet (newSlotReadAttempts). Reading that as "reserved" would
+// terminate a healthy new box and fail the Start. The error is the last read's: the slot never
+// became readable, and the caller must not move a home onto it.
+func (e *ecsEC2Runtime) replacementFenced(ctx context.Context, id string) (bool, error) {
+	for attempt := 1; ; attempt++ {
+		fenced, err := e.readSlotTagged(ctx, id, slotExcluded)
+		if err == nil {
+			return fenced, nil
+		}
+		if attempt == 1 {
+			log.Printf("ecs-ec2: %v; the replacement may not be visible yet, reading it again", err)
+		}
+		if attempt >= newSlotReadAttempts {
+			return false, fmt.Errorf("%w (after %d attempts)", err, attempt)
+		}
+		if serr := e.sleep(ctx, newSlotReadPoll); serr != nil {
+			return false, fmt.Errorf("%w (gave up: %w)", err, serr)
+		}
+	}
 }
 
 // backOffReservedSlot takes a home off a slot it was just attached to — before anything was
