@@ -35,23 +35,43 @@
 #   AF_UPDATE_HEALTH_TIMEOUT  seconds to wait for /healthz (default 180)
 #   (backup.sh's own OUT_DIR / KEEP apply)
 set -euo pipefail
-# Compose names the project after the directory it runs in, so through a link to this one
-# (ec2-single's `current`) it would be a second project beside the running stack, and a `stop`
-# there leaves the real Control Plane writing. Work in the physical directory.
+# Compose names a project after the directory it was started in, so a name derived from the path
+# used now can be a second project beside the running stack (through ec2-single's `current`
+# link, say), and a `stop` there leaves the real Control Plane writing. Work in the physical
+# directory, and take the project from the running containers (follow_stack).
 LINK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
-# A stack that was itself started through a link carries the link's name: when this
-# directory's project has no cp container and the link's has one, work through the link.
+# Take over the project of the cp container started from this directory, under any path to
+# it: a running one before a stopped one, and in the directory it was started in, so relative
+# compose paths resolve as they did then. An explicit COMPOSE_PROJECT_NAME wins, as in compose.
+# Returns 1 when docker cannot be asked, 2 when two such stacks are running.
 follow_stack() {
-  local id
-  [ "$LINK_DIR" != "$HERE" ] || return 0
-  id="$(docker compose ps -a -q cp)" || return 1
-  if [ -z "$id" ]; then
-    id="$(cd "$LINK_DIR" && docker compose ps -a -q cp)" || return 1
-    if [ -n "$id" ]; then cd "$LINK_DIR" || return 1; fi
+  local list state project dir live="" found=""
+  [ -z "${COMPOSE_PROJECT_NAME:-}" ] || return 0
+  if [ -f .env ] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*[=:][[:space:]]*[^[:space:]#]' .env; then
+    return 0
   fi
-  [ "$PWD" = "$LINK_DIR" ] || echo "==> compose runs in $PWD: run 'docker compose' there too, not through $LINK_DIR"
+  list="$(docker ps -a --filter label=com.docker.compose.service=cp \
+    --format '{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}')" || return 1
+  while IFS='|' read -r state project dir; do
+    # `cd ""` succeeds in older bash (the 3.2 of a Mac), so an empty label would match here.
+    [ -n "$dir" ] && [ "$(cd -P "$dir" 2>/dev/null && pwd)" = "$HERE" ] || continue
+    case "$state" in
+      running|restarting|paused)
+        if [ -n "$live" ] && [ "${live%%|*}" != "$project" ]; then
+          echo "ERROR: two Compose projects started from this directory are running: ${live%%|*} and $project. Remove the one you do not use (docker compose -p <name> down), then run this again" >&2
+          return 2
+        fi
+        live="$project|$dir" ;;
+    esac
+    if [ -z "$found" ] || [ "$dir" = "$HERE" ]; then found="$project|$dir"; fi
+  done <<< "$list"
+  found="${live:-$found}"
+  [ -n "$found" ] || return 0
+  export COMPOSE_PROJECT_NAME="${found%%|*}"
+  cd "${found#*|}" || return 1
+  [ "$PWD" = "$LINK_DIR" ] || echo "==> the stack is Compose project $COMPOSE_PROJECT_NAME: run 'docker compose' in $PWD"
 }
 
 usage() {
@@ -200,8 +220,7 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 # records them on the container; reuse them unless the operator set COMPOSE_FILE themselves,
 # in the shell or in .env. Compose ranks an exported COMPOSE_FILE above .env's, so exporting the
 # label's older list here would override the operator's current setting.
-follow_stack 2>/dev/null \
-  || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
+follow_stack || die "cannot tell which Compose project runs this stack: nothing was changed"
 CP_ID="$(docker compose ps -a -q cp 2>/dev/null)" \
   || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
 CP_ID="${CP_ID%%$'\n'*}"

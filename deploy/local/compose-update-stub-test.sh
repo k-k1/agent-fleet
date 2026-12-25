@@ -57,13 +57,16 @@ cat > "$STUB/docker" <<'FAKE'
 # State: $STUB_STATE/tag is the version the control plane "runs" (empty = not running);
 # `compose up` sets it from VERSION in its environment, like compose would.
 echo "docker VERSION=${VERSION:-} $*" >> "$STUB_LOG"
-# compose names the project after $PWD: a symlinked directory is another project (#7029).
+# compose names the project COMPOSE_PROJECT_NAME, else the first compose file's directory, else
+# $PWD, so a symlinked directory is another project (#7029).
 if [ "$1" = compose ]; then
-  project="${PWD##*/}"; echo "$project $2" >> "$STUB_LOG.project"
-  if [ "$*" = "compose ps -a -q cp" ] && [ -n "${STUB_PROJECTS:-}" ]; then
-    case " $STUB_PROJECTS " in *" $project "*) echo cid ;; esac
-    exit 0
-  fi
+  dir="$PWD"; if [ -n "${COMPOSE_FILE:-}" ]; then f="${COMPOSE_FILE%%:*}"; case "$f" in /*) dir="${f%/*}" ;; esac; fi
+  echo "${COMPOSE_PROJECT_NAME:-${dir##*/}} $2" >> "$STUB_LOG.project"
+fi
+if [ "$1 $2 $3 $4" = "ps -a --filter label=com.docker.compose.service=cp" ]; then
+  [ -z "${STUB_LIST_FAIL:-}" ] || exit 1
+  [ -z "${STUB_CP_LIST:-}" ] || printf '%s\n' "$STUB_CP_LIST"
+  exit 0
 fi
 case "$1 $2" in "compose ps"|"compose up") echo "envcf $1 $2 ${ENV_CF:-}" >> "$STUB_LOG.envcf" ;; esac
 case "$1 $2" in
@@ -692,26 +695,35 @@ unset RUN_PATH
 called '^wget latest$' || fail "wget latest tag: the latest-release lookup never ran (AF_VERSION set?)"
 [ "$RC" = 0 ] && grep -q "already on 0.54.0" "$WORK/out.txt" || fail "wget latest tag: rc=$RC"
 
-echo "== case link: through a \`current\` link compose runs in the physical directory (#7029) =="
-link_run() { # link_run <projects with a cp container>: an upgrade run as `cd current && ./update.sh`
+echo "== case link: the project is the one the stack runs under, not the path's (#7029) =="
+link_run() { # link_run <cp list, @ = $WORK>: an upgrade run as `cd current && ./update.sh`
   new_deploy 0.53.0; make_release 0.54.0 >/dev/null
   rm -rf "$WORK/current"; ln -s dep "$WORK/current"; : > "$LOG"; : > "$LOG.project"; RC=0
-  ( cd "$WORK/current" && PATH="$STUB:$PATH" STUB_LOG="$LOG" STUB_STATE="$STATE" STUB_PROJECTS="$1" \
+  ( cd "$WORK/current" && PATH="$STUB:$PATH" STUB_LOG="$LOG" STUB_STATE="$STATE" STUB_CP_LIST="${1//@/$WORK}" \
       AF_DIST_URL_BASE="file://$LAYOUT" AF_UPDATE_HEALTH_TIMEOUT=3 AF_VERSION=0.54.0 bash ./update.sh ) > "$WORK/out.txt" 2>&1 || RC=$?
 }
 only_in() { # only_in <case> <project>: the stack was brought up, and every up/stop/pull ran there
+  [ "$RC" = 0 ] || fail "$1: rc=$RC"
   grep -qx "$2 up" "$LOG.project" || fail "$1: no up in project $2"
   ! grep -E ' (up|stop|start|pull)$' "$LOG.project" | grep -vq "^$2 " || fail "$1: compose ran outside project $2"
 }
-link_run 'dep'
-[ "$RC" = 0 ] || fail "link: rc=$RC"
-only_in link dep
-! grep -q '^current ' "$LOG.project" || fail "link: compose was run through the link"
-link_run 'dep current'
-[ "$RC" = 0 ] || fail "link, both: rc=$RC"
-only_in "link, both" dep
-link_run 'current'
-[ "$RC" = 0 ] || fail "link-started: rc=$RC"
+refused_link() { # refused_link <case>: nothing pulled, stopped or rewritten
+  [ "$RC" = 1 ] || fail "$1: rc=$RC"
+  ! called 'backup.sh|compose (pull|stop|up)' || fail "$1: went on"
+  unchanged_env 0.53.0
+}
+link_run 'running|afdep|@/dep'
+only_in link afdep
+link_run 'running|current|@/current'
 only_in link-started current
+# The compose files recorded through the link must not rename the project of a physical stack.
+STUB_CONFIG_FILES="$WORK/current/docker-compose.yml,$WORK/current/docker-compose.macos.yml" link_run 'running|afdep|@/dep'
+only_in "link, label paths" afdep
+link_run 'running|afdep|@/dep
+restarting|current|@/current'
+refused_link "two running stacks"
+grep -q "two Compose projects" "$WORK/out.txt" || fail "two running stacks: no reason"
+STUB_LIST_FAIL=1 link_run 'running|afdep|@/dep'
+refused_link "docker ps fails"
 
 echo "OK"

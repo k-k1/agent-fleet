@@ -20,8 +20,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # STUB_STOP_FAILS=1 (stop exits non-zero and changes nothing), STUB_STOP_PARTIAL=1 (stop takes
 # cp down, then exits non-zero), STUB_STOP_NOOP=1 (stop exits 0 but cp keeps running),
 # STUB_STOP_RESTARTING=1 (stop exits 0 and cp is waiting on its restart policy), STUB_PS_FAILS=1,
-# STUB_START_FAILS=1. With STUB_PROJECTS set, only the listed projects have containers; the stub
-# names a project as compose does, after $PWD, so a symlinked directory is another project (#7029).
+# STUB_START_FAILS=1. STUB_CP_LIST holds the "<state>|<project>|<working dir>" lines `docker ps`
+# lists for cp containers (STUB_LIST_FAILS=1 fails it). The stub names a project as compose does,
+# COMPOSE_PROJECT_NAME or else $PWD, so a symlinked directory is another project (#7029).
 # The state file lists "<service> <running|restarting>" lines. Like real
 # compose, naming an undefined service fails the whole call. The profile wildcard lists
 # all defined services even when their profiles are disabled.
@@ -29,14 +30,14 @@ mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_DOCKER_LOG"   # every call, before any validation
-[ "$1" = compose ] || { echo "UNKNOWN: $*" >> "$STUB_LOG"; exit 99; }
-shift
-project="${PWD##*/}"; echo "$project $*" >> "$STUB_DOCKER_LOG.project"
-if [ "$*" = "ps -a -q cp" ]; then
-  [ -z "${STUB_PS_FAILS:-}" ] || exit 1
-  case " ${STUB_PROJECTS-$project} " in *" $project "*) echo cid ;; esac
+if [ "$1 $2 $3 $4" = "ps -a --filter label=com.docker.compose.service=cp" ]; then
+  [ -z "${STUB_LIST_FAILS:-}" ] || exit 1
+  [ -z "${STUB_CP_LIST:-}" ] || printf '%s\n' "$STUB_CP_LIST"
   exit 0
 fi
+[ "$1" = compose ] || { echo "UNKNOWN: $*" >> "$STUB_LOG"; exit 99; }
+shift
+echo "${COMPOSE_PROJECT_NAME:-${PWD##*/}} $*" >> "$STUB_DOCKER_LOG.project"
 # Only the service listing (config) takes the wildcard; stop/start/ps name services without it.
 if [ "$1 $2" = "--profile *" ]; then
   shift 2
@@ -314,51 +315,81 @@ RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$R2/calls.log" STUB_DOCKER_LOG
 [ "$RC" != 0 ] || fail "9b: restore.sh fell back to the environment's DATA_DIR"
 [ -z "$(ls -A "$R2/parent/data")" ] || fail "9b: something was extracted"
 
-# 10. ec2-single's `current` link (#7029): compose names the project after the directory, so the
-# scripts work in the physical one, and only a stack started through the link keeps its name.
-link_run() { # <name> <projects with containers> <script> <args...>; run as `cd current && ./script`
-  local name="$1" projects="$2" script="$3"; shift 3
+# 10. The project is the one the stack runs under, not the path's (#7029). ec2-single reaches the
+# directory through a `current` link; "@" below is replaced by the case's own directory.
+link_run() { # <name> <cp list> <script> <args...>; run as `cd $FROM && ./script`, FROM=current
+  local name="$1" list="$2" script="$3"; shift 3
   C="$WORK/$name"; mkdir -p "$C/agent-fleet-1" "$C/data/shared"
   ln -sfn agent-fleet-1 "$C/current"
   cp "$ROOT/deploy/compose/$script" "$C/agent-fleet-1/$script"
-  echo "DATA_DIR=$C/data" > "$C/agent-fleet-1/.env"; echo db > "$C/data/control-plane.db"
+  printf '%s\n' "DATA_DIR=$C/data" ${ENV_EXTRA:+"$ENV_EXTRA"} > "$C/agent-fleet-1/.env"; echo db > "$C/data/control-plane.db"
   printf 'cp running\ncaddy running\n' > "$C/state"; : > "$C/calls.log"; : > "$C/docker.log"; : > "$C/docker.log.project"
   RC=0
-  OUT="$(cd "$C/current" && env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
-         STUB_SERVICES=$'cp\ncaddy' STUB_PROJECTS="$projects" OUT_DIR="$C/out" KEEP=0 "./$script" "$@" 2>&1)" || RC=$?
+  OUT="$(cd "$C/${FROM:-current}" && env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_DOCKER_LOG="$C/docker.log" STUB_STATE="$C/state" \
+         STUB_SERVICES=$'cp\ncaddy' STUB_CP_LIST="${list//@/$C}" OUT_DIR="$C/out" KEEP=0 "./$script" "$@" 2>&1)" || RC=$?
 }
-# Every state-changing call ran in <project>, and there was at least one.
+# Every state-changing call ran in <project>, and there was at least one stop.
 stopped_in() { # <case> <project>
+  [ "$RC" = 0 ] || fail "$1: rc=$RC: $OUT"
   grep -q "^$2 stop " "$C/docker.log.project" || fail "$1: no stop in project $2: $(cat "$C/docker.log.project")"
   ! grep -E ' (stop|start) ' "$C/docker.log.project" | grep -vq "^$2 " || fail "$1: stop/start outside project $2"
 }
-link_run linkphysical agent-fleet-1 backup.sh
-[ "$RC" = 0 ] || fail "10: rc=$RC: $OUT"
-stopped_in 10 agent-fleet-1
-! grep -q '^current ' "$C/docker.log.project" || fail "10: compose was run through the link"
-grep -qF "compose runs in $C/agent-fleet-1" <<<"$OUT" || fail "10: the directory compose runs in is not said: $OUT"
-# 10b. containers under both names (the second stack the bug started): the physical one.
-link_run linkboth 'agent-fleet-1 current' backup.sh
-[ "$RC" = 0 ] || fail "10b: rc=$RC: $OUT"
-stopped_in 10b agent-fleet-1
-# 10c. a stack started through the link has containers under the link's name only.
-link_run linkstarted current backup.sh
-[ "$RC" = 0 ] || fail "10c: rc=$RC: $OUT"
+refused() { # <case>: no archive and no service touched
+  [ "$RC" != 0 ] || fail "$1: succeeded: $OUT"
+  [ "$(archives)" = 0 ] || fail "$1: an archive was written"
+  ! grep -Eq ' (stop|start) ' "$C/docker.log.project" || fail "$1: a service was touched"
+}
+PHYS='running|agentfleet1|@/agent-fleet-1'
+LINKED='running|current|@/current'
+link_run linkphysical "$PHYS" backup.sh
+stopped_in 10 agentfleet1
+grep -qF "project agentfleet1: run 'docker compose' in $C/agent-fleet-1" <<<"$OUT" || fail "10: the directory compose runs in is not said: $OUT"
+# 10b. a second stack under the other name that is stopped loses to the running one, either way.
+link_run linkleftover "exited|current|@/current
+$PHYS" backup.sh
+stopped_in 10b agentfleet1
+link_run physleftover "exited|agentfleet1|@/agent-fleet-1
+$LINKED" backup.sh
+stopped_in 10b2 current
+# 10c. a stack started through the link, run through it and by its physical path.
+link_run linkstarted "$LINKED" backup.sh
 stopped_in 10c current
 [ "$(archives)" = 1 ] || fail "10c: expected one archive"
-! grep -qF "compose runs in" <<<"$OUT" || fail "10c: told to leave the link the stack runs under"
-# 10d. compose cannot be asked which project has the stack: no archive, nothing stopped.
-STUB_PS_FAILS=1 link_run linkpsfails agent-fleet-1 backup.sh
-[ "$RC" != 0 ] || fail "10d: backup succeeded although compose could not be asked"
-[ "$(archives)" = 0 ] || fail "10d: an archive was written"
-! grep -q ' stop ' "$C/docker.log.project" || fail "10d: something was stopped"
-# 10e. restore.sh stops the same stack before it extracts.
-mkdir -p "$WORK/linkrestore-src/data"; "$REAL_TAR" -czf "$WORK/linkrestore.tar.gz" -C "$WORK/linkrestore-src" data
-link_run linkrestore agent-fleet-1 restore.sh "$WORK/linkrestore.tar.gz" --force
-[ "$RC" = 0 ] || fail "10e: rc=$RC: $OUT"
-stopped_in 10e agent-fleet-1
-link_run linkrestorestarted current restore.sh "$WORK/linkrestore.tar.gz" --force
-[ "$RC" = 0 ] || fail "10f: rc=$RC: $OUT"
-stopped_in 10f current
+! grep -qF "run 'docker compose' in" <<<"$OUT" || fail "10c: told to leave the link the stack runs under"
+FROM=agent-fleet-1 link_run linkstarted2 "$LINKED" backup.sh
+stopped_in 10c2 current
+# 10d. both running (what the bug left behind; a restarting one counts): refused.
+link_run linkboth "$PHYS
+restarting|current|@/current" backup.sh
+refused 10d
+grep -q "two Compose projects" <<<"$OUT" || fail "10d: no reason: $OUT"
+# 10e. both stopped: the one started in the physical directory.
+link_run bothstopped "exited|current|@/current
+exited|agentfleet1|@/agent-fleet-1" backup.sh
+stopped_in 10e agentfleet1
+# 10f. a cp container of another directory, or one without a directory label, is not ours.
+link_run otherdir "running|other|$WORK
+running|unlabelled|
+$PHYS" backup.sh
+stopped_in 10f agentfleet1
+# 10g. docker cannot be asked: no archive, nothing stopped.
+STUB_LIST_FAILS=1 link_run listfails "$PHYS" backup.sh
+refused 10g
+# 10h. an explicit COMPOSE_PROJECT_NAME in .env is left to compose.
+ENV_EXTRA='COMPOSE_PROJECT_NAME=mine' link_run explicit "$PHYS
+$LINKED" backup.sh
+[ "$RC" = 0 ] || fail "10h: rc=$RC: $OUT"
+! grep -q '^ps -a --filter' "$C/docker.log" || fail "10h: the project was looked up"
+# 10i. restore.sh stops the same stack before it extracts, and refuses two running ones.
+mkdir -p "$WORK/linkrestore-src/data"; : > "$WORK/linkrestore-src/data/restored"
+"$REAL_TAR" -czf "$WORK/linkrestore.tar.gz" -C "$WORK/linkrestore-src" data
+link_run linkrestore "$PHYS" restore.sh "$WORK/linkrestore.tar.gz" --force
+stopped_in 10i agentfleet1
+link_run linkrestorestarted "$LINKED" restore.sh "$WORK/linkrestore.tar.gz" --force
+stopped_in 10i2 current
+link_run linkrestoreboth "$PHYS
+$LINKED" restore.sh "$WORK/linkrestore.tar.gz" --force
+refused 10i3
+[ ! -e "$C/data/restored" ] || fail "10i3: extracted over a running stack"
 
 echo "compose backup.sh stub test: ok"
