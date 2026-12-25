@@ -329,23 +329,33 @@ it("shows the Grok product icon on the Grok Build credentials card", async () =>
   expect(host!.querySelector(".p-badge .bi-agent-grok")).toBeTruthy();
 });
 
-// The Agent drops the flow on its first completion attempt, so a form left open could only
-// answer no_flow from then on.
-it("returns the agy card to the connect button after a failed completion", async () => {
+// The Agent takes the flow on a completion attempt, so after login_failed a form left open could
+// only answer no_flow. An error from before that keeps the flow, and the code, for another try.
+it.each([
+  ["login_failed", false],
+  ["no_flow", false],
+  ["workspace_starting", true],
+  ["http_504", true],
+])("agy card after a completion that answers %s: form kept = %s", async (errCode, kept) => {
   const reload = vi.fn();
   await cards.agy.mount({ connected: false, supported: true }, reload);
   const button = (label: string) => [...host!.querySelectorAll("button")].find((b) => b.textContent === label);
+  const input = () => host!.querySelector<HTMLInputElement>(cards.agy.shows);
   await act(async () => button(t("agents.oauth_connect"))!.click());
-  const input = host!.querySelector<HTMLInputElement>(cards.agy.shows)!;
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "bad-code");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "bad-code");
+    input()!.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  apiJSON.mockResolvedValueOnce({ error: { code: "login_failed", message: "agy rejected the code" } });
+  apiJSON.mockResolvedValueOnce({ error: { code: errCode, message: "refused" } });
   await act(async () => button(t("agents.complete"))!.click());
   expect(apiJSON).toHaveBeenLastCalledWith("api/connections/agy/complete", "POST", { flow_id: "f1", code: "bad-code" });
-  expect(toast).toHaveBeenCalledWith(expect.stringContaining("agy rejected the code"));
-  expect(host!.querySelector(cards.agy.shows)).toBeNull();
-  expect(button(t("agents.oauth_connect"))!.disabled).toBe(false);
+  expect(toast).toHaveBeenCalledTimes(1);
   expect(reload).not.toHaveBeenCalled();
+  if (kept) {
+    expect(input()!.value).toBe("bad-code");
+    return;
+  }
+  expect(input()).toBeNull();
+  await act(async () => button(t("agents.oauth_connect"))!.click());
+  expect(input()!.value).toBe("");
 });
