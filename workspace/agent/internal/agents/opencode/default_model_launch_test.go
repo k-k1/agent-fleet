@@ -247,10 +247,11 @@ func TestDefaultModelLaunchWaitsForSettle(t *testing.T) {
 	}
 }
 
-// serveOverPipes points the Agent at h with no socket. Only the dial is replaced: oauthClient and
-// authTransport run as shipped, over the http.DefaultTransport they fall back to. A read on a
-// net.Pipe is durably blocked, so a synctest bubble's clock moves, which it would not on a socket.
-// A nil h reads each request and never answers. The count is of the requests read.
+// serveOverPipes points the Agent at h with no socket. oauthClient and authTransport run as
+// shipped; the http.DefaultTransport they fall back to is swapped for one that dials a net.Pipe
+// and reuses no connection. A read on a net.Pipe is durably blocked, so a synctest bubble's clock
+// moves, which it would not on a socket. A nil h reads each request and never answers. The count
+// is of the requests read.
 func serveOverPipes(t *testing.T, h http.Handler) *atomic.Int32 {
 	t.Helper()
 	t.Setenv(serveAddrEnv, "http://serve.invalid")
