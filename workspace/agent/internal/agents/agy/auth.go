@@ -69,6 +69,13 @@ const (
 	accountBudget    = 54 * time.Second
 )
 
+// accountWait is the longest a sign-in waits for the account line. A var so a test can hold one
+// sign-in there while another completes.
+var accountWait = 8 * time.Second
+
+// agyStatus is whether this host can run agy. A var so a handler test does not depend on the host.
+var agyStatus = hostcaps.AgyStatus
+
 // Key sequences for the TUI (bubbletea-style): plain ANSI arrows + CR.
 const (
 	keyEnter = "\r"
@@ -85,7 +92,7 @@ var flows = agents.NewFlowStore(flowTTL).GuardLogins(routes.RouteAgyLogin)
 // absent / no usable RDRAND) — the same gate as the Console's kind selector and
 // BuildLaunch (docs/log/32 Track B contract).
 func hostcapsOK(w http.ResponseWriter) bool {
-	supported, reason := hostcaps.AgyStatus()
+	supported, reason := agyStatus()
 	if !supported {
 		httpx.WriteErr(w, http.StatusConflict, "agy_unsupported", reason)
 	}
@@ -260,7 +267,7 @@ func HandleComplete(w http.ResponseWriter, r *http.Request) {
 	// The main-screen header shows "email (plan)" — capture it for Status()'s
 	// email/plan fields (AgyCard). Best-effort: the plan suffix can render a few
 	// seconds late, and Status degrades fine without it.
-	captureAccount(f, login, min(8*time.Second, time.Until(started.Add(accountBudget))))
+	captureAccount(f, login, min(accountWait, time.Until(started.Add(accountBudget))))
 	// Belt and braces on top of the ToS-screen toggle: pin the Interactions
 	// data-collection opt-out in settings.json (agy is closed by then).
 	enforceTelemetryOff()
@@ -433,18 +440,20 @@ func logout() error {
 
 // clearLogin is the logout itself, with no login change recorded: an error wrapping
 // errLogoutFailed when a token file could not be removed. The unified choice goes last: without it
-// a unified token that could not be removed would no longer show as connected.
+// a unified token that could not be removed would no longer show as connected. The account goes
+// first, because a failure can come after the token in use is already gone; a stored account that
+// cannot be removed does not stop a logout.
 func clearLogin() error {
 	loginMu.Lock()
 	defer loginMu.Unlock()
+	currentLogin++
+	_ = removeAccount()
 	home := paths.HomeDir()
 	for _, name := range []string{legacyTokenName, unifiedTokenName, unifiedSessionName} {
 		if err := removeIfThere(filepath.Join(cliDirIn(home), name)); err != nil {
 			return fmt.Errorf("%w: %w", errLogoutFailed, err)
 		}
 	}
-	currentLogin++
-	removeAccount()
 	return nil
 }
 
@@ -458,7 +467,7 @@ func clearLogin() error {
 // the Console degrades gracefully without them).
 func Status() map[string]any {
 	m := map[string]any{"connected": false}
-	supported, reason := hostcaps.AgyStatus()
+	supported, reason := agyStatus()
 	m["supported"] = supported
 	if !supported {
 		m["reason"] = reason

@@ -43,12 +43,14 @@ var (
 // replaceLogin installs the staged sign-in as the login in use and returns its number for
 // captureAccount. The stored account goes first: it describes the login being replaced, and an
 // install that fails halfway may already have put the new token in place. No account beats another
-// person's.
+// person's, so when it cannot be removed the current login stays.
 func replaceLogin(stage, home string) (login uint64, err error) {
 	loginMu.Lock()
 	defer loginMu.Unlock()
+	if err := removeAccount(); err != nil {
+		return 0, err
+	}
 	currentLogin++
-	removeAccount()
 	return currentLogin, installLogin(stage, home)
 }
 
@@ -102,4 +104,4 @@ func loadAccount() (email, plan string) {
 	return a.Email, a.Plan
 }
 
-func removeAccount() { _ = os.Remove(accountPath()) }
+func removeAccount() error { return removeIfThere(accountPath()) }
