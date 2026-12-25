@@ -118,9 +118,17 @@ fi
 # True when DATA_DIR is absent or listed with nothing in it. One that cannot be listed may hold
 # anything although ls prints nothing, so it stops the run, --force or not.
 data_dir_empty() {
-  local names
-  [ -e "$DATA_DIR" ] || return 0
-  names="$(ls -A "$DATA_DIR" 2>/dev/null)" || { echo "ERROR: cannot list $DATA_DIR (check its permissions); nothing restored" >&2; exit 1; }
+  local dir up names
+  # A trailing slash hides a symlink from -L.
+  dir="${DATA_DIR%"${DATA_DIR##*[!/]}"}"; dir="${dir:-/}"
+  # -e is also false for a link that leads nowhere it can stat (ls decides that one) and behind a
+  # directory that cannot be searched: only a searchable ancestor proves DATA_DIR is absent.
+  if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+    up="$(dirname -- "$dir")"
+    while [ ! -e "$up" ]; do up="$(dirname -- "$up")"; done
+    [ ! -x "$up" ] || return 0
+  fi
+  names="$(ls -A -- "$dir" 2>/dev/null)" || { echo "ERROR: cannot list $DATA_DIR (check its permissions); nothing restored" >&2; exit 1; }
   [ -z "$names" ]
 }
 if ! data_dir_empty && [ "$FORCE" = 0 ]; then
