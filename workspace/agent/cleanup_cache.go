@@ -66,7 +66,7 @@ func handleDeleteCacheOrphans(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, cacheDeleteResult{
 		Feature: feature, Dirs: len(removed.Dirs), Files: removed.Files, Bytes: removed.Bytes,
 		Truncated: removed.Truncated, Unreadable: removed.Unreadable,
-		Stalled: removed.Stalled, Stuck: removed.Stuck,
+		Stalled: removed.Stalled, Stuck: removed.Stuck, Failed: removed.Failed,
 	})
 }
 
@@ -84,6 +84,9 @@ type cacheDeleteResult struct {
 	// said here so a 200 with zero is not read as "nothing left".
 	Stalled bool `json:"stalled,omitempty"`
 	Stuck   bool `json:"stuck,omitempty"`
+	// Failed counts the folders that could not be removed; the answer is still 200 because
+	// the others may be gone.
+	Failed int `json:"failed,omitempty"`
 }
 
 type usagePart struct {

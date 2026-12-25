@@ -844,3 +844,26 @@ func TestForkMetaRecordsAncestry(t *testing.T) {
 		t.Fatalf("forkMeta ForkSids = %v", m.ForkSids)
 	}
 }
+
+// A folder that will not go must be counted: the delete still answers 200, and without the
+// count the Console reports the cleanup as done.
+func TestRemoveCacheOrphansCountsFailures(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newCacheFixture(t)
+	dead := f.dir(t, CacheFeaturePasted, sid(metaFor("sgone01")), 9)
+	parent := filepath.Dir(dead)
+	if err := os.Chmod(parent, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+
+	got, err := RemoveCacheOrphans(CacheFeaturePasted, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Failed != 1 || len(got.Dirs) != 0 {
+		t.Fatalf("failed %d, removed %v; want 1 failed and nothing removed", got.Failed, orphanNames(got))
+	}
+}
