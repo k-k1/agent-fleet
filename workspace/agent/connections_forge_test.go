@@ -157,8 +157,18 @@ func TestForgeConnectionStoredUnderAnotherSpelling(t *testing.T) {
 
 	before := gitx.ForgeFingerprint(host)
 	b, _ := json.Marshal(map[string]string{"kind": "gitea", "base_url": "https://" + typed, "token": "fake-new", "ca_pem": ca})
-	if rec := forgeReq(t, "PUT", typed, string(b), handlePutGitConn); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"host":"`+host+`"`) {
+	rec := forgeReq(t, "PUT", typed, string(b), handlePutGitConn)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"host":"`+host+`"`) {
 		t.Fatalf("saved again: %d %s", rec.Code, rec.Body)
+	}
+	// The answer lists what is stored now: one entry, under the one spelling, with its identity
+	// and its certificate.
+	var put struct {
+		Forges []gitx.ForgeStatus `json:"forges"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &put); err != nil || len(put.Forges) != 1 || put.Forges[0].Host != host ||
+		put.Forges[0].CommitName != "Bob" || put.Forges[0].CASHA256 != gitx.CertFingerprint(ca) {
+		t.Errorf("forges in the answer: %+v %v", put.Forges, err)
 	}
 	s, _ := secrets.Load()
 	if len(s.Git) != 1 || s.Git[host].Token != "fake-new" || s.Git[host].BaseURL != srv.URL || len(s.GitIdentity) != 1 || s.GitIdentity[host].Name != "Bob" {
@@ -177,7 +187,7 @@ func TestForgeConnectionStoredUnderAnotherSpelling(t *testing.T) {
 
 	// Disconnecting by the one spelling reaches an entry stored under the other.
 	store()
-	if rec := forgeReq(t, "DELETE", host, "", handleDeleteGitConn); rec.Code != http.StatusOK || gitx.ForgeConnected(typed) {
+	if rec := forgeReq(t, "DELETE", host, "", handleDeleteGitConn); rec.Code != http.StatusOK || gitx.ForgeConnected(typed) || !strings.Contains(rec.Body.String(), `"forges":[]`) {
 		t.Fatalf("disconnect: %d %s", rec.Code, rec.Body)
 	}
 	if s, _ := secrets.Load(); len(s.Git) != 0 || s.GitIdentity[typed].Name != "Bob" {
