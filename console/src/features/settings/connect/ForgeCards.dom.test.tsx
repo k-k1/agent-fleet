@@ -9,10 +9,11 @@ import { t } from "../../../lib/i18n/index.ts";
 
 const apiMock = vi.fn();
 const apiJSONMock = vi.fn();
+const rawMock = vi.fn();
 vi.mock("../../../core/api/client.ts", () => ({
   api: (...a: unknown[]) => apiMock(...a),
   apiJSON: (...a: unknown[]) => apiJSONMock(...a),
-  raw: vi.fn(async () => ({ ok: true })),
+  raw: (...a: unknown[]) => rawMock(...a),
   errText: (e: unknown) => String(e),
   getTenant: () => "",
   setTenant: () => {},
@@ -78,6 +79,7 @@ beforeEach(() => {
   forges = [];
   apiMock.mockReset();
   apiJSONMock.mockReset();
+  rawMock.mockReset();
   apiMock.mockImplementation((p: string) =>
     p === "api/git-oauth"
       ? Promise.resolve({ github: { configured: false }, bitbucket: { configured: false } })
@@ -135,24 +137,72 @@ describe("GitLab / Gitea cards", () => {
     expect(host.textContent).not.toContain(t("git.forge_trust_intro", { host: "gitlab.com" }));
   });
 
-  it("shows a connect and a disconnect at once, while the reload has not answered", async () => {
-    apiJSONMock.mockImplementation(async (path: string) =>
-      path === "api/connections/git-forge/probe"
-        ? { base_url: "https://gitlab.com", host: "gitlab.com", trusted: true, chain: [chain[0]] }
-        : { connected: true, host: "gitlab.com", kind: "gitlab", base_url: "https://gitlab.com", username: "tanuki" },
-    );
-    await render();
+  describe("a write's answer, while the reload is still out", () => {
+    const tanuki = { host: "gitlab.com", kind: "gitlab", base_url: "https://gitlab.com", connected: true, username: "tanuki", commitName: "Tanuki", ca_sha256: "CC33" };
     const card = () => host.querySelector('[data-settings-target="gitlab"]');
-    apiMock.mockImplementation(() => new Promise(() => {})); // every reload from here on hangs
-    await fill("GitLab", null, "glpat-x");
-    expect(card()?.querySelector(".p-who")?.textContent).toContain("tanuki");
+    const disconnect = async () => {
+      await act(async () => card()!.querySelector<HTMLButtonElement>(".p-who button")!.click());
+      const confirm = [...document.querySelectorAll<HTMLButtonElement>(".ui-confirm-actions button")].find(
+        (b) => (b.textContent || "").trim() === t("provider.disconnect"),
+      );
+      await act(async () => confirm!.click());
+      await settle();
+    };
+    const holdReloads = () => {
+      const out: Array<(v: unknown) => void> = [];
+      apiMock.mockImplementation(() => new Promise((r) => out.push(r)));
+      return out;
+    };
+    const answerPut = (put: () => unknown) =>
+      apiJSONMock.mockImplementation(async (path: string) =>
+        path === "api/connections/git-forge/probe"
+          ? { base_url: "https://gitlab.com", host: "gitlab.com", trusted: true, chain: [chain[0]] }
+          : put(),
+      );
+    const connected = { connected: true, host: "gitlab.com", kind: "gitlab", base_url: "https://gitlab.com", username: "tanuki" };
 
-    await act(async () => card()!.querySelector<HTMLButtonElement>(".p-who button")!.click());
-    await settle();
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button, [role="alertdialog"] button')].pop();
-    if (confirm) await act(async () => confirm.click());
-    await settle();
-    expect(card()).toBeNull();
+    it("shows the connect as the Agent lists it, then the reload's list", async () => {
+      answerPut(() => ({ ...connected, forges: [tanuki] }));
+      await render();
+      const reloads = holdReloads();
+      await fill("GitLab", null, "glpat-x");
+      expect(card()?.textContent).toContain("tanuki");
+      expect(card()?.textContent).toContain("CC33");
+      expect(card()?.querySelector<HTMLInputElement>('input[autocomplete="name"]')?.value).toBe("Tanuki");
+
+      expect(reloads).toHaveLength(1);
+      await act(async () => reloads[0]({ forges: [{ ...tanuki, username: "renamed" }] }));
+      await settle();
+      expect(card()?.textContent).toContain("renamed");
+    });
+
+    it("takes the card away on a disconnect, and keeps it when the disconnect fails", async () => {
+      forges = [tanuki];
+      await render();
+      const reloads = holdReloads();
+      rawMock.mockResolvedValueOnce({ ok: false, json: async () => ({ error: { code: "store_failed" } }) });
+      await disconnect();
+      expect(card()).not.toBeNull();
+      rawMock.mockResolvedValueOnce({ ok: true, json: async () => ({ disconnected: "gitlab.com", forges: [] }) });
+      await disconnect();
+      expect(rawMock).toHaveBeenLastCalledWith("api/connections/git/gitlab.com", { method: "DELETE" });
+      expect(card()).toBeNull();
+      expect(reloads).toHaveLength(2);
+    });
+
+    it("does not bring a card back when a connect answers after a later disconnect", async () => {
+      forges = [tanuki];
+      let answer: (v: unknown) => void = () => {};
+      answerPut(() => new Promise((r) => (answer = r)));
+      await render();
+      holdReloads();
+      await fill("GitLab", null, "glpat-x"); // reconnecting the listed server; its answer is held
+      rawMock.mockResolvedValueOnce({ ok: true, json: async () => ({ disconnected: "gitlab.com", forges: [] }) });
+      await disconnect();
+      await act(async () => answer({ ...connected, forges: [tanuki] }));
+      await settle();
+      expect(host.querySelector(".p-who")).toBeNull(); // the toast still names the account
+    });
   });
 
   it("pins the certificate the member trusted, and only after they say so", async () => {

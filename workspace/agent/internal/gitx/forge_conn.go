@@ -33,6 +33,9 @@ type forgeConnResp struct {
 	Kind      string `json:"kind"`
 	BaseURL   string `json:"base_url"`
 	Username  string `json:"username"`
+	// Every connected forge as GET /connections would list them right after this write, so the
+	// Console can show the result without waiting for that request or guessing at an entry.
+	Forges []ForgeStatus `json:"forges"`
 }
 
 // PutForgeConn verifies and stores a forge connection.
@@ -88,6 +91,7 @@ func PutForgeConn(w http.ResponseWriter, host string, req ForgeConnReq) {
 	entry.User, entry.Login, entry.Email = login, login, email
 
 	var prev secrets.GitEntry
+	var forges []ForgeStatus
 	respelled := map[string]secrets.GitEntry{} // the connections this one replaces under another spelling of key
 	if err := secrets.Update(func(s *secrets.Data) error {
 		prev = s.Git[key]
@@ -111,6 +115,7 @@ func PutForgeConn(w http.ResponseWriter, host string, req ForgeConnReq) {
 			delete(s.GitIdentity, h)
 		}
 		s.Git[key] = entry
+		forges = ForgeStatuses(s)
 		return nil
 	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
@@ -131,23 +136,26 @@ func PutForgeConn(w http.ResponseWriter, host string, req ForgeConnReq) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "ca_failed", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, forgeConnResp{Connected: true, Host: key, Kind: entry.Kind, BaseURL: base, Username: login})
+	httpx.WriteJSON(w, http.StatusOK, forgeConnResp{Connected: true, Host: key, Kind: entry.Kind, BaseURL: base, Username: login, Forges: forges})
 }
 
 type forgeDisconnectResp struct {
-	Disconnected string `json:"disconnected"`
+	Disconnected string        `json:"disconnected"`
+	Forges       []ForgeStatus `json:"forges"` // as in forgeConnResp
 }
 
 // DeleteForgeConn removes a forge connection and the certificate git was pointed at for it.
 // The commit identity override is kept, as it is for GitHub and Bitbucket.
 func DeleteForgeConn(w http.ResponseWriter, host string) {
 	var prev secrets.GitEntry
+	var forges []ForgeStatus
 	if err := secrets.Update(func(s *secrets.Data) error {
 		if key, ok := ForgeKeyIn(s, host); ok {
 			host = key
 		}
 		prev = s.Git[host]
 		delete(s.Git, host)
+		forges = ForgeStatuses(s)
 		return nil
 	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
@@ -155,7 +163,7 @@ func DeleteForgeConn(w http.ResponseWriter, host string) {
 	}
 	ForgeConnChanged(host)
 	RemoveForgeCA(host, prev)
-	httpx.WriteJSON(w, http.StatusOK, forgeDisconnectResp{Disconnected: host})
+	httpx.WriteJSON(w, http.StatusOK, forgeDisconnectResp{Disconnected: host, Forges: forges})
 }
 
 // ForgeStatus is one entry of GET /connections' "forges". Never the token.
