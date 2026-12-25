@@ -135,6 +135,26 @@ describe("GitLab / Gitea cards", () => {
     expect(host.textContent).not.toContain(t("git.forge_trust_intro", { host: "gitlab.com" }));
   });
 
+  it("shows a connect and a disconnect at once, while the reload has not answered", async () => {
+    apiJSONMock.mockImplementation(async (path: string) =>
+      path === "api/connections/git-forge/probe"
+        ? { base_url: "https://gitlab.com", host: "gitlab.com", trusted: true, chain: [chain[0]] }
+        : { connected: true, host: "gitlab.com", kind: "gitlab", base_url: "https://gitlab.com", username: "tanuki" },
+    );
+    await render();
+    const card = () => host.querySelector('[data-settings-target="gitlab"]');
+    apiMock.mockImplementation(() => new Promise(() => {})); // every reload from here on hangs
+    await fill("GitLab", null, "glpat-x");
+    expect(card()?.querySelector(".p-who")?.textContent).toContain("tanuki");
+
+    await act(async () => card()!.querySelector<HTMLButtonElement>(".p-who button")!.click());
+    await settle();
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button, [role="alertdialog"] button')].pop();
+    if (confirm) await act(async () => confirm.click());
+    await settle();
+    expect(card()).toBeNull();
+  });
+
   it("pins the certificate the member trusted, and only after they say so", async () => {
     apiJSONMock.mockImplementation(async (path: string) => {
       if (path === "api/connections/git-forge/probe")

@@ -6,6 +6,8 @@ import { ProviderCard, StatusPill, DisconnectButton, IssueLink, Hint } from "../
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk } from "../api.ts";
 import { IdentityFields } from "./IdentityFields.tsx";
+import { connectionsResetSeq, useConnections } from "../parts/useConnections.ts";
+import type { ProviderConn } from "../../../types/session.ts";
 import {
   connectForge,
   disconnectForge,
@@ -38,6 +40,16 @@ export function forgeConns(c: unknown): ForgeConn[] {
   return Array.isArray(list) ? list : [];
 }
 
+// Puts what a connect or disconnect did into the shared snapshot at once. The reload that follows
+// waits for every provider's status and may fail without a word; until it answered, the page would
+// show the list from before the write under a toast that says "connected".
+function usePatchForges() {
+  const { patch } = useConnections();
+  return (change: (list: ForgeConn[]) => ForgeConn[], since: number) =>
+    // ConnectionsStatus's index signature cannot express a list, hence the cast (see forgeConns).
+    patch("forges", (prev) => change(forgeConns({ forges: prev })) as unknown as ProviderConn, since);
+}
+
 // The token page of the server the member typed, with GitLab's form prefilled. Only for an
 // https URL that parses: a half-typed one would link somewhere meaningless.
 function tokenPage(kind: ForgeKind, base: string): string | null {
@@ -68,8 +80,11 @@ export function ForgeSection({ conns, reload }: { conns: unknown; reload: () => 
 
 function ForgeCard({ f, reload }: { f: ForgeConn; reload: () => void }) {
   const tr = useT();
+  const patchForges = usePatchForges();
   const disconnect = async () => {
-    await disconnectForge(f.host);
+    const since = connectionsResetSeq();
+    const res = await disconnectForge(f.host);
+    if (res.ok) patchForges((list) => list.filter((x) => x.host !== f.host), since);
     reload();
   };
   return (
@@ -96,6 +111,7 @@ type Stage = { at: "idle" } | { at: "form" } | { at: "trust"; probe: ForgeCertPr
 function ForgeAddCard({ reload }: { reload: () => void }) {
   const tr = useT();
   const toast = useToast();
+  const patchForges = usePatchForges();
   const [stage, setStage] = useState<Stage>({ at: "idle" });
   const [kind, setKind] = useState<ForgeKind>("gitlab");
   const [base, setBase] = useState(GITLAB_COM);
@@ -114,6 +130,7 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
   };
 
   const save = async (host: string, caPEM?: string) => {
+    const since = connectionsResetSeq();
     const res = await connectForge(host, { kind, base_url: base.trim(), token: token.trim(), ...(caPEM ? { ca_pem: caPEM } : {}) });
     if (!isOk(res)) {
       const code = res.error.code;
@@ -128,6 +145,12 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
     }
     toast(tr("git.forge_connected", { name: forgeName(res), user: res.username }));
     reset();
+    patchForges((list) => {
+      const old = list.find((x) => x.host === res.host);
+      const { host, kind, base_url, username } = res;
+      const added: ForgeConn = { host, kind, base_url, username, connected: true, commitName: old?.commitName, commitEmail: old?.commitEmail };
+      return [...list.filter((x) => x.host !== host), added].sort((a, b) => (a.host < b.host ? -1 : 1));
+    }, since);
     reload();
   };
 

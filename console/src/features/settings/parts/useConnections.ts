@@ -158,10 +158,13 @@ export function useConnections() {
   // was reset since the write began (`since`, from connectionsResetSeq) or holds nothing. A GET
   // still out from before the write keeps it (withPatches): without that, the state from before
   // the write would come back, and an add's second request may never answer with a list to
-  // correct it. Other entries in that GET are published as usual.
+  // correct it. Other entries in that GET are published as usual. A function gets the entry as the
+  // snapshot holds it now, for a write that answers with one item of a list.
   const patch = useCallback(
-    (key: string, value: ProviderConn, since: number) => {
-      if (since !== resetSeq || !useConnectionsCache.getState().conns) return;
+    (key: string, next: ProviderConn | ((prev: unknown) => ProviderConn), since: number) => {
+      const held = useConnectionsCache.getState().conns;
+      if (since !== resetSeq || !held) return;
+      const value = typeof next === "function" ? next(held[key]) : next;
       patches.set(key, { seq: ++reqSeq, value });
       useConnectionsCache.setState((s) => (s.conns ? { conns: { ...s.conns, [key]: value }, failed: false } : s));
     },
