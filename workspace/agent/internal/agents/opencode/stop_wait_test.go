@@ -125,10 +125,12 @@ func TestStopProcessAlreadyExitedReturnsAtOnce(t *testing.T) {
 
 // stopIfIdle waits for the exit outside the lock; a replacement installed meanwhile must stay.
 func TestStopIfIdleKeepsAReplacementInstalledDuringTheStop(t *testing.T) {
+	isolateOAuthHold(t)
+	resetLaunchHolds(t)
 	cmd, exited := startFake(t, "trap 'sleep 0.4; exit 0' TERM; echo ready; while :; do sleep 0.05; done")
 	other := &exec.Cmd{}
 	s := &Supervisor{up: true, cmd: cmd, exited: exited}
-	done := make(chan bool)
+	done := make(chan bool, 1)
 	go func() { done <- s.stopIfIdle() }()
 	for {
 		s.mu.Lock()
@@ -136,6 +138,15 @@ func TestStopIfIdleKeepsAReplacementInstalledDuringTheStop(t *testing.T) {
 		s.mu.Unlock()
 		if stopping {
 			break
+		}
+		select {
+		case stopped := <-done:
+			// A refusal never sets stopping, so waiting on would hang until the binary's timeout.
+			if !stopped {
+				t.Fatalf("stopIfIdle refused to stop: dependents = %d", dependents())
+			}
+			done <- stopped // it finished between the two reads; the wait below still needs it
+		default:
 		}
 		time.Sleep(time.Millisecond)
 	}

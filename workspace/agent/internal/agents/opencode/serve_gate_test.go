@@ -78,19 +78,26 @@ func TestEnsureDisabledBeatsTheConnectionGate(t *testing.T) {
 	}
 }
 
+// isolateOAuthHold clears the OAuth hold for a test and puts back what was there. A hold left
+// behind counts as demand for oauthHoldTTL, so every later stopIfIdle in the process refuses.
+func isolateOAuthHold(t *testing.T) {
+	t.Helper()
+	oauthTouchMu.Lock()
+	prev := oauthTouchAt
+	oauthTouchAt = time.Time{}
+	oauthTouchMu.Unlock()
+	t.Cleanup(func() {
+		oauthTouchMu.Lock()
+		oauthTouchAt = prev
+		oauthTouchMu.Unlock()
+	})
+}
+
 // A device flow in progress must count as demand. Without it the daemon is folded up under the
 // user while they are still approving in the browser.
 func TestDependentsHoldsDuringTheOAuthFlow(t *testing.T) {
-	prevAt := oauthTouchAt
-	t.Cleanup(func() {
-		oauthTouchMu.Lock()
-		oauthTouchAt = prevAt
-		oauthTouchMu.Unlock()
-	})
-
-	oauthTouchMu.Lock()
-	oauthTouchAt = time.Time{}
-	oauthTouchMu.Unlock()
+	isolateOAuthHold(t)
+	resetLaunchHolds(t)
 	if got := dependents(); got != 0 {
 		t.Fatalf("dependents = %d, want 0 on an idle workspace", got)
 	}
@@ -113,12 +120,9 @@ func TestDependentsHoldsDuringTheOAuthFlow(t *testing.T) {
 // Do not fold up while demand exists (the re-check that closes the race between the watch
 // loop's decision and the stop).
 func TestStopIfIdleRefusesWhileNeeded(t *testing.T) {
+	isolateOAuthHold(t)
+	resetLaunchHolds(t) // so that the OAuth hold is what refuses
 	oauthTouch()
-	t.Cleanup(func() {
-		oauthTouchMu.Lock()
-		oauthTouchAt = time.Time{}
-		oauthTouchMu.Unlock()
-	})
 	s := &Supervisor{up: true, watching: true}
 	if s.stopIfIdle() {
 		t.Fatal("stopped while demand still existed")
