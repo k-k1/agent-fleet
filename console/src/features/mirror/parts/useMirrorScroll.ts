@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   applyMark, captureMark, captureMarkBelow, saveMark, scrollTopForTurn, loadMark, onJump, type ScrollMark,
 } from "../scrollMark.ts";
+import { JUMP_EVENT } from "../../../lib/jumpIntoView.ts";
 import type { Group } from "../transcript/types.ts";
 import { workSplit } from "../mirrorParts.ts";
 
@@ -337,6 +338,15 @@ export function useMirrorScroll() {
     inputSeqRef.current++;
     if (restoringRef.current) endRestore();
   };
+
+  // A jump to a mark or a pane-find hit moves the body with no input reaching it, and counts as the
+  // reader's hand all the same: the restore would pull them back.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    el.addEventListener(JUMP_EVENT, endRestoreOnInput);
+    return () => el.removeEventListener(JUMP_EVENT, endRestoreOnInput);
+  }, []);
 
   // Jump-to-latest button: snap to the bottom and re-arm auto-follow.
   const jumpToBottom = () => {

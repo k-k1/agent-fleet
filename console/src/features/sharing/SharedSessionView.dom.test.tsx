@@ -34,6 +34,7 @@ import { SharedSessionView } from "./SharedSessionView.tsx";
 import { useHandoffStore, type HandoffOffer } from "./handoffStore.ts";
 import { useSharedSessionsStore, type SharedSession } from "./store.ts";
 import { clearMarks } from "../mirror/scrollMark.ts";
+import { jumpIntoView } from "../../lib/jumpIntoView.ts";
 import { ToastProvider } from "../../ui/ToastProvider.tsx";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { MIRROR_POLL_REST } from "../mirror/pollCadence.ts";
@@ -485,6 +486,28 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
     });
 
     // A jump to a mark or a pane-find hit scrolls the body without any input reaching it.
+    async function jumpTo(top: number) {
+      const target = turnsIn(body())[0] as HTMLElement;
+      target.scrollIntoView = () => {
+        body().scrollTop = top;
+        body().dispatchEvent(new Event("scroll", { bubbles: true }));
+      };
+      await act(async () => jumpIntoView(target, { block: "center" }));
+    }
+
+    it("stays where a jump took a restored view when a late height arrives", async () => {
+      longSessions();
+      mount();
+      await show("jump-held");
+      await readAt(120);
+      close();
+      await show("jump-held");
+      turnHeight = 110; // a height landed, and the observer has not run yet
+      await jumpTo(220);
+      await act(async () => resized.forEach((cb) => cb()));
+      expect(body().scrollTop).toBe(220);
+    });
+
     it("saves where a jump took a restored view", async () => {
       longSessions();
       mount();
@@ -492,7 +515,7 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
       await readAt(120);
       close();
       await show("jumped");
-      await readAt(220);
+      await jumpTo(220);
       close();
       await show("jumped");
       expect(body().scrollTop).toBe(220);
@@ -505,7 +528,7 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
       await readAt(120);
       close();
       await show("to-tail");
-      await readAt(420); // no input reaches the body; 30px short of the tail
+      await jumpTo(420); // 30px short of the tail
       await act(async () => resized.forEach((cb) => cb())); // a late height must not pull it back
       expect(body().scrollTop).toBe(450);
     });
@@ -517,10 +540,59 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
       await readAt(120);
       close();
       await show("tail-shut");
-      await readAt(420);
+      await jumpTo(420);
       close();
       await show("tail-shut");
       expect(body().scrollTop).toBe(450);
+    });
+
+    // Should a browser move the body for the reader without any input event (a scrollbar drag).
+    it("ends the restore on a move with nothing resized", async () => {
+      longSessions();
+      mount();
+      await show("silent");
+      await readAt(120);
+      close();
+      await show("silent");
+      await readAt(220);
+      await act(async () => resized.forEach((cb) => cb()));
+      expect(body().scrollTop).toBe(220);
+      close();
+      await show("silent");
+      expect(body().scrollTop).toBe(220);
+    });
+
+    // Content that shrinks under a restore makes the browser clamp the view, to its bottom. The
+    // view can be left before the observer puts the anchor back, with or without the clamp's
+    // scroll event delivered.
+    it.each([true, false])("keeps the position over a clamp by shorter content (scroll event: %s)", async (event) => {
+      longSessions();
+      mount();
+      await show(`clamp-${event}`);
+      await readAt(120);
+      close();
+      await show(`clamp-${event}`);
+      turnHeight = 30;
+      body().scrollTop = body().scrollTop; // the clamp: 30px of scroll left
+      if (event) await act(async () => void body().dispatchEvent(new Event("scroll", { bubbles: true })));
+      close();
+      turnHeight = 100;
+      await show(`clamp-${event}`);
+      expect(body().scrollTop).toBe(120);
+    });
+
+    it("keeps restoring after a clamp by shorter content reads as the tail", async () => {
+      longSessions();
+      mount();
+      await show("clamp-held");
+      await readAt(120);
+      close();
+      await show("clamp-held");
+      turnHeight = 30;
+      await readAt(body().scrollTop); // the clamp and its scroll event
+      turnHeight = 100;
+      await act(async () => resized.forEach((cb) => cb()));
+      expect(body().scrollTop).toBe(120);
     });
 
     // A scrollbar drag or a key on the scroller never reaches the handlers inside it.

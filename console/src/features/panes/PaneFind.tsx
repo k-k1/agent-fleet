@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import { IconButton } from "../../ui/Button.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { OWN_FIND_ATTR, OWN_FIND_EVENT } from "../../lib/ownFind.ts";
+import { jumpIntoView } from "../../lib/jumpIntoView.ts";
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 const MATCH_HIGHLIGHT = "pane-find-match";
@@ -166,7 +167,7 @@ export function PaneFind({
       }
       if (!ranges[index] || !scroll) return;
       const el = ranges[index].startContainer.parentElement;
-      el?.scrollIntoView({ block: "center", inline: "nearest" });
+      if (el) jumpIntoView(el, { block: "center", inline: "nearest" });
       // A selection gives older browsers a visible current result even when the
       // Custom Highlight API is absent. Avoid disturbing selection on modern ones.
       if (!api) {

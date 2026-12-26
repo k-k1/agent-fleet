@@ -6,6 +6,7 @@ import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { useMirrorScroll } from "./useMirrorScroll.ts";
 import { clearMarks } from "../scrollMark.ts";
+import { jumpIntoView } from "../../../lib/jumpIntoView.ts";
 
 let api: ReturnType<typeof useMirrorScroll> | null = null;
 let height = 500;
@@ -149,6 +150,20 @@ describe("useMirrorScroll body resize", () => {
     api!.atBottomRef.current = false;
     resize(380, false);
     expect(el.scrollTop).toBe(300);
+  });
+
+  // A jump to a mark or a pane-find hit: no input reaches the body, and a restore must not undo it.
+  it("does not pull a jump back to the position being restored", () => {
+    const el = api!.bodyRef.current!;
+    act(() => void api!.jumpTo({ atBottom: false, idx: 3, offset: 0 })); // a restore at 1008
+    const target = el.querySelector<HTMLElement>('[data-turn-idx="7"]')!;
+    target.scrollIntoView = () => {
+      el.scrollTop = 1200;
+      api!.onBodyScroll();
+    };
+    act(() => jumpIntoView(target, { block: "center" }));
+    act(() => observers.forEach((cb) => cb()));
+    expect(el.scrollTop).toBe(1200);
   });
 
   it("still pins to the end while following", () => {

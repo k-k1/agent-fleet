@@ -1,5 +1,6 @@
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useInterval } from "../../lib/useInterval.ts";
+import { JUMP_EVENT } from "../../lib/jumpIntoView.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { api, apiJSON, errText } from "../../core/api/client.ts";
@@ -165,6 +166,8 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
   // Position restore (scrollMark): where to land when coming back, and whether a restore is on.
   const restoreMark = useRef<ScrollMark | null>(null);
   const restoring = useRef(false);
+  // The content and viewport heights at the restore's last write (onScroll).
+  const restoreSize = useRef({ content: 0, view: 0 });
   // Whether the first landing for this session (tail or restore) has happened.
   const didInit = useRef(false);
   // The position being read, recorded whenever scrolling settles: the fallback for a surface that
@@ -312,11 +315,10 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     return () => {
       window.clearTimeout(markTimer.current);
       if (!didInit.current) return; // never landed: nothing newer than the stored mark
-      // While a restore holds and the view is still where it wrote it, the anchor is the position:
-      // late heights may not reach it yet, and measuring would overwrite it (StrictMode runs this
-      // cleanup right after the landing). Moved off it (a jump to a mark, pane find), measure.
-      const untouched = restoring.current && bodyRef.current?.scrollTop === selfTop.current;
-      const held = untouched ? restoreMark.current : null;
+      // While a restore is on, the anchor is the position whatever scrollTop says: a late height may
+      // not have reached it yet, or the browser clamped the view to a shorter content, and measuring
+      // then overwrites it. Reader input and jumps end the restore first.
+      const held = restoring.current ? restoreMark.current : null;
       // pendingMark covers a surface that measures nothing on the way out (hidden).
       saveMark(markKey, held ?? captureMark(bodyRef.current, atBottom.current) ?? pendingMark.current);
     };
@@ -360,6 +362,11 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     selfTop.current = el.scrollTop;
   };
 
+  const noteRestoreWrite = (el: HTMLDivElement) => {
+    selfTop.current = el.scrollTop;
+    restoreSize.current = { content: el.scrollHeight, view: el.clientHeight };
+  };
+
   // Record the position once scrolling settles (the fallback for the way out). It
   // walks the turns from the top, so do it once after the scrolling stops, not on every event.
   const rememberMark = () => {
@@ -387,7 +394,7 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
       didInit.current = true;
       const mark = restoreMark.current;
       if (mark && !mark.atBottom && applyMark(el, mark)) {
-        selfTop.current = el.scrollTop;
+        noteRestoreWrite(el);
         atBottom.current = false; // not at the tail, so follow is off and the jump pill shows
         restoring.current = true; // from now on, re-seat to this anchor on every late height
         setShowJump(true);
@@ -417,7 +424,7 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
       if (restoring.current) {
         const mark = restoreMark.current;
         if (mark && !atBottom.current && applyMark(el, mark)) {
-          selfTop.current = el.scrollTop;
+          noteRestoreWrite(el);
           return;
         }
         endRestore(); // either tail-following resumed (jump to latest) or the anchor is gone
@@ -439,9 +446,15 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     const el = bodyRef.current;
     if (!el) return;
     rememberMark();
-    // The echo of a restore's own write says nothing about the reader: clamped while the heights
-    // are still arriving, it reads as the tail. Any other position (a jump to a mark) counts.
-    if (restoring.current && el.scrollTop === selfTop.current) return;
+    if (restoring.current) {
+      // Reader input and jumps end a restore before they scroll. What is left is the layout (our
+      // own write echoed back, or a clamp to a shorter content), which must neither end it nor read
+      // as the tail. A move with nothing resized is not the layout's: a reader's that no input
+      // announced.
+      const { content, view } = restoreSize.current;
+      if (el.scrollHeight !== content || el.clientHeight !== view || el.scrollTop === selfTop.current) return;
+      endRestore();
+    }
     const movedUp = el.scrollTop < selfTop.current - 1;
     if (atBottom.current && !movedUp) {
       selfTop.current = el.scrollTop;
@@ -450,10 +463,7 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     }
     const stuck = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
     atBottom.current = stuck;
-    if (stuck) {
-      selfTop.current = el.scrollTop;
-      if (restoring.current) endRestore(); // following again: the old anchor is not the position
-    }
+    if (stuck) selfTop.current = el.scrollTop;
     setShowJump((s) => (s === !stuck ? s : !stuck));
   };
 
@@ -462,12 +472,21 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     restoreMark.current = null;
   };
 
-  // A restore is abandoned only on reader input. Never on "scrollTop differs from what I wrote":
-  // the browser's scroll anchoring moves it on every late layout, and reading that as a touch
-  // sticks short of the destination (measured in the mirror).
+  // A restore is abandoned on reader input or an explicit jump (also on jump to latest, and on a
+  // move with nothing resized). Never on "scrollTop differs from what I wrote" alone: the browser's
+  // scroll anchoring moves it on every late layout, and reading that as a touch sticks short of the
+  // destination (measured in the mirror).
   const endRestoreOnInput = () => {
     if (restoring.current) endRestore();
   };
+
+  // A jump to a mark or a pane-find hit moves the body with no input reaching it.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    el.addEventListener(JUMP_EVENT, endRestoreOnInput);
+    return () => el.removeEventListener(JUMP_EVENT, endRestoreOnInput);
+  }, []);
 
   // Open the window for a reflow the reader caused themselves (expanding the work trace, thinking
   // or a tool run). Both pointer and key are caught in the capture phase, before the reflow.
