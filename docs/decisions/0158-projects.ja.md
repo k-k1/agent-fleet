@@ -2,7 +2,7 @@
 
 [English](0158-projects.md) | 日本語
 
-- Status: **提案**（2026-12-26）。何も作っていない
+- Status: **承認**（2026-12-26）。オーナーと決めた。残る未決の点 1 つは、第 2 段階の前に実測で決める。何も作っていない
 - Tracking: #7059
 - 関連: [0036](0036-working-sets.ja.md)（作業グループ）／[0073](0073-session-spawned-sessions.ja.md)（子セッション）／
   [0108](0108-af-owned-agent-memory.ja.md)（リポジトリ単位のメモリ）／[0113](0113-member-origin-mark.ja.md)（メンバーの書き込みとセッションの書き込みの区別）／
