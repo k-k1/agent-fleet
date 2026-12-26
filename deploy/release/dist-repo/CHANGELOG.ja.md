@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.62.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.62.0) — 2026-12-26
+
+ブラウザのターミナルで過去の出力をさかのぼり、選択したテキストを Enter でコピーできます。Pi は添付ファイルや画像を読み取れます。子セッションを親のスペース内のフォルダで起動でき、Microsoft Teams ではウォッチごとに一度許可するとメンションに自動で返信できます。
+
 ## [0.61.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.61.0) — 2026-12-24
 
 新しいエージェントとして Pi が加わり、Gemini API キー、OpenAI API キー、ChatGPT サブスクリプションのどれかを使ってマネージドのセッションで動きます。Microsoft Teams は正式対応になり、自分宛てのメンションの検索、ファイルの添付、チャットの利用、チャネルのウォッチ、許可したスケジュールからの投稿ができるようになりました。
