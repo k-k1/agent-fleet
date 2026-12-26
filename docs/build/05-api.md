@@ -129,7 +129,8 @@ agent unchanged (§5.3). "CP" means the CP answers it itself, usually from its d
 The session API separates **semantic** operations from **terminal** ones. Turn, respond and
 settings are driver-independent: the agent sends them to a managed driver's structured API,
 or as keystrokes to a TUI. `/input` takes a prompt on either driver, but raw `keys` and `seq`
-only on a TUI. `/output` needs a kind that has a transcript, and the PTY socket exists only
+only on a TUI, and a text step (`t`) of `seq` that holds a line break is refused (`400 bad_seq`):
+a TUI can read it as Enter. `/output` needs a kind that has a transcript, and the PTY socket exists only
 for a session that has a pane. `/driver` moves one conversation between execution methods by
 stopping and resuming it. It refuses a kind that lacks the target method
 (`400 driver_unsupported`) and a session mid-turn (`409 busy_switch`). codex goes from managed
