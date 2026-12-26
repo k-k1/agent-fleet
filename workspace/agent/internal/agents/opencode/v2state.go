@@ -54,6 +54,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -612,6 +613,22 @@ func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	return usageOfConv(c, err, m)
 }
 
+// conversationUsageV2 is conversation id for the ledger, whatever conversation the slot is on
+// now (agents.UsageConversations).
+func conversationUsageV2(t apiTarget, m session.Meta, id string) agents.ConversationUsage {
+	c, err := t.conversationByID(id)
+	if err != nil {
+		return agents.ConversationUsage{Gone: errors.Is(err, statusError(http.StatusNotFound))}
+	}
+	markStoreRunning(&c, m)
+	return agents.ConversationUsage{
+		// The id was recorded from this slot's own reading, so its calls ran on this slot's server.
+		Turns: v2TurnsBound(c, true, ledgerBinder(m)),
+		Live:  c.Running || slices.ContainsFunc(c.Kids, func(k v2Kid) bool { return k.Running }),
+		OK:    !c.Partial && !c.Unread && !c.KidUnread && !c.ActiveUnknown,
+	}
+}
+
 // settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler), which no later pass follows.
 // When the daemon answers but serves none of the conversation — its record or its first messages
 // fail — it is read from the store, under the slot's recorded id only: a conversation the daemon
@@ -759,6 +776,7 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	out := make([]transcript.Turn, len(all))
 	for i, s := range all {
 		s.turn.Idx = i
+		s.turn.Conv = c.Info.ID
 		out[i] = s.turn
 	}
 	// The conversation's own newest answer can still be written while a subagent's turn created

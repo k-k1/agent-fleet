@@ -580,6 +580,26 @@ type UsageSettler interface {
 	SettleUsage(m session.Meta) (turns []transcript.Turn, ok bool)
 }
 
+// UsageConversations is an optional Agent capability of a kind whose slot can leave a
+// conversation while the usage fold holds rows of it back (transcript.Turn.Open): opencode's
+// /new while a subagent runs. Its usage readings name their conversation (transcript.Turn.Conv).
+type UsageConversations interface {
+	// RecordedConversation is the conversation recorded as the slot's own, "" for none. A reading
+	// can be of another one (found by directory), which is not the slot's to follow.
+	RecordedConversation(m session.Meta) string
+	// ConversationUsage reads the conversation id, which a usage reading of m named, wherever the
+	// slot is now.
+	ConversationUsage(m session.Meta, id string) ConversationUsage
+}
+
+// ConversationUsage is one conversation read for the fold.
+type ConversationUsage struct {
+	Turns []transcript.Turn
+	Live  bool // it, or a subagent of it, can still be writing
+	Gone  bool // no source has it any more
+	OK    bool // read whole, as UsageSource.Turns reports it
+}
+
 // UsageMissMemo is an optional Agent capability for the usage fold ONLY: it may remember that a
 // session had neither a transcript nor subagent transcripts, so a pass over a session that
 // never talked costs no directory sweep. The fold is accounting with a watermark that catches up,

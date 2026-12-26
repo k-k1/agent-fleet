@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
@@ -210,5 +211,101 @@ func TestFoldStoreReadWaitsForARunningSubagent(t *testing.T) {
 				t.Fatalf("once it ended: %d output tokens recorded, want %d (rows %+v)", got, tc.total, usagex.ReadRows())
 			}
 		})
+	}
+}
+
+// The reviewer's case: rows are held, and the slot then opens a new conversation (/new).
+func TestFoldStoreReadFollowsAConversationLeftWithRowsHeld(t *testing.T) {
+	UseTempUsageDir(t)
+	db := opencodeStore(t)
+	hungServe(t)
+	now := time.Now().Add(time.Minute).UnixMilli()
+	m := session.Meta{Name: "ocnew", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverManaged}
+	sids := agents.NewSidStore("opencode-sid")
+	slot := session.UUID(m.Dir, m.Name)
+	conversation := func(id string, parent any) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO session_v2 VALUES (?, ?, 'build', '{}', '/work', ?, ?)`, id, parent, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seq := 0
+	store := func(ses, id, typ, data string) {
+		t.Helper()
+		seq++
+		if _, err := db.Exec(`INSERT INTO session_message VALUES (?, ?, ?, ?, 0, 0, ?)
+			ON CONFLICT(id) DO UPDATE SET data = excluded.data`, id, ses, typ, seq, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seconds apart: the ledger times rows to the second.
+	user := func(at int64) string { return fmt.Sprintf(`{"time":{"created":%d},"text":"go"}`, now+at*1000) }
+	idle := func(at int64) string {
+		return fmt.Sprintf(`{"time":{"created":%d},"outcome":"succeeded"}`, now+at*1000)
+	}
+	answer := func(at int64, out int, completed bool, extra string) string {
+		end, tokens := "", ""
+		if completed {
+			end = fmt.Sprintf(`,"completed":%d`, now+at*1000+1)
+			tokens = fmt.Sprintf(`"tokens":{"input":100,"output":%d},`, out)
+		}
+		return fmt.Sprintf(`{"model":{"id":"m","providerID":"stub"},"time":{"created":%d%s},%s"content":[{"type":"text","text":"hi"}%s]}`,
+			now+at*1000, end, tokens, extra)
+	}
+	const spawn = `,{"type":"tool","id":"call_1","name":"subagent","state":{"status":"completed","input":{},"metadata":{"sessionID":"ses_kid"}}}`
+	// counted is what a reader of the ledger sums: replays are dropped.
+	counted := func() (out int) {
+		t.Helper()
+		if _, err := commitSessionUsageFold(m, false); err != nil {
+			t.Fatal(err)
+		}
+		seen := usageDedupIndex{}
+		for _, r := range usagex.ReadRows() {
+			at, _ := time.Parse(time.RFC3339Nano, r.TS)
+			if seen.accept(r, at) {
+				out += r.Out
+			}
+		}
+		return out
+	}
+
+	conversation("ses_1", nil)
+	conversation("ses_kid", "ses_1")
+	sids.Write(slot, "ses_1")
+	store("ses_1", "msg_1", "user", user(0))
+	store("ses_1", "msg_2", "assistant", answer(1, 11, true, spawn))
+	store("ses_1", "msg_3", "idle", idle(2))
+	store("ses_kid", "msg_k1", "user", user(3))
+	store("ses_kid", "msg_k2", "assistant", answer(4, 0, false, ""))
+	store("ses_1", "msg_4", "user", user(6))
+	store("ses_1", "msg_5", "assistant", answer(7, 13, true, ""))
+	store("ses_1", "msg_6", "idle", idle(8))
+	store("ses_1", "msg_7", "user", user(9))
+	if got := counted(); got != 11 {
+		t.Fatalf("while the subagent runs: %d output tokens, want 11", got)
+	}
+
+	// /new: the slot is recorded on another conversation, with more turns than the ledger has
+	// seen of the old one.
+	conversation("ses_2", nil)
+	sids.Write(slot, "ses_2")
+	for i, out := range []int{17, 19, 23} {
+		at := int64(20 + 3*i)
+		store("ses_2", fmt.Sprintf("msg_n%d", 3*i), "user", user(at))
+		store("ses_2", fmt.Sprintf("msg_n%d", 3*i+1), "assistant", answer(at+1, out, true, ""))
+		store("ses_2", fmt.Sprintf("msg_n%d", 3*i+2), "idle", idle(at+2))
+	}
+	store("ses_2", "msg_n9", "user", user(40))
+	if got := counted(); got != 11+17+19+23 {
+		t.Fatalf("on the new conversation: %d output tokens, want %d (rows %+v)", got, 11+17+19+23, usagex.ReadRows())
+	}
+
+	store("ses_kid", "msg_k2", "assistant", answer(4, 7, true, ""))
+	store("ses_kid", "msg_k3", "idle", idle(50))
+	const want = 11 + 7 + 13 + 17 + 19 + 23
+	for range 2 {
+		if got := counted(); got != want {
+			t.Fatalf("once the old subagent ended: %d output tokens, want %d (rows %+v)", got, want, usagex.ReadRows())
+		}
 	}
 }

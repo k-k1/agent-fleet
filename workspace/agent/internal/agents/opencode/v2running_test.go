@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -219,5 +220,68 @@ func TestV2StoreWriterFollowsTheSlotsServer(t *testing.T) {
 	l.Close()
 	if pid, ok := storeWriterPID(routed); !ok || pid != os.Getpid() {
 		t.Errorf("routed writer = (%d, %v), want its own server", pid, ok)
+	}
+}
+
+// The fold reads a conversation the slot has left by its id, wherever the slot is now.
+func TestV2ConversationUsageReadsTheNamedConversation(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931000001}}`,
+		`{"id":"msg_2","type":"assistant","time":{"created":1791931000002,"completed":1791931000003},"content":[{"type":"tool","id":"call_s","name":"subagent","state":{"status":"completed","input":{},"metadata":{"sessionID":"ses_kid"}}}]}`,
+	}
+	d.addSession(t, "ses_kid", "ses_a", "1791931000002", "")
+	d.messages["ses_kid"] = []string{`{"id":"msg_c1","type":"user","text":"child work","time":{"created":1791931000004}}`}
+	// The slot is on a new conversation.
+	d.addSession(t, "ses_b", "", "1791931900000", "")
+	d.messages["ses_b"] = []string{}
+	sids.Write(session.UUID(m.Dir, m.Name), "ses_b")
+
+	read := func(id string) agents.ConversationUsage {
+		t.Helper()
+		return agentImpl{}.ConversationUsage(m, id)
+	}
+	if got := (agentImpl{}).RecordedConversation(m); got != "ses_b" {
+		t.Fatalf("recorded = %q", got)
+	}
+
+	d.active = []string{"ses_kid"}
+	r := read("ses_a")
+	if !r.OK || !r.Live || r.Gone || len(r.Turns) == 0 {
+		t.Fatalf("running subagent: %+v", r)
+	}
+	open := 0
+	for _, tn := range r.Turns {
+		if tn.Conv != "ses_a" {
+			t.Errorf("turn %q is of %q", tn.AnchorID, tn.Conv)
+		}
+		if tn.Open {
+			open++
+		}
+	}
+	if open != 1 {
+		t.Errorf("open turns = %d, want the running subagent's newest", open)
+	}
+
+	d.active = nil
+	if r := read("ses_a"); !r.OK || r.Live {
+		t.Fatalf("finished: %+v", r)
+	}
+
+	// Without the daemon's list nothing says the conversation finished.
+	d.activeSt = 500
+	if r := read("ses_a"); r.OK {
+		t.Fatalf("no active list: %+v", r)
+	}
+	d.activeSt = 0
+
+	// Neither the daemon nor the store has it.
+	openTestStore(t)
+	if r := read("ses_nowhere"); !r.Gone || r.OK {
+		t.Fatalf("deleted: %+v", r)
+	}
+	failRequests(d, 500, onPath("/api/session/ses_a"))
+	if r := read("ses_a"); r.Gone || r.OK {
+		t.Fatalf("a daemon that fails: %+v", r)
 	}
 }

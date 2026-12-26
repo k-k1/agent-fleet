@@ -81,6 +81,9 @@ type usageFoldMark struct {
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
 	// (older state.json, or a kind with no cheap stamp), so the next pass parses once.
 	Stamp string `json:"stamp,omitempty"`
+	// Convs is the watermark of every conversation of this slot that has had rows held back, by
+	// conversation id (usage_fold_conv.go). The fields above do not cover those conversations.
+	Convs map[string]usageConvMark `json:"convs,omitempty"`
 }
 
 // piUsageMigration records the boundary of positional charges whose native IDs
@@ -707,7 +710,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 		load = sessionx.UsageSettleSourceOf(m, load)
 	}
 	skip := stamp != "" && !includeTrailing && st.Sessions[m.Name].Stamp == stamp
-	n, seen, empty, renumbered := 0, false, false, false
+	n, seen, empty, changed := 0, false, false, false
 	if !skip {
 		turns, ok := load()
 		if !ok && recordsKeyedCosts(m.Kind) {
@@ -720,13 +723,10 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 		// be brought up to date) is never recorded as seen: the next pass reads again.
 		seen = ok && len(turns) > 0
 		var err error
-		before := st.Sessions[m.Name]
-		if n, err = foldSessionUsageWithTurns(m, st, turns, includeTrailing); err != nil {
-			return n, false, err
+		if n, changed, err = foldSessionReading(m, st, turns, ok, includeTrailing); err != nil {
+			// What an earlier conversation of the pass did append is saved.
+			return n, n > 0, err
 		}
-		// A renumbering with nothing to append still has to be saved.
-		after := st.Sessions[m.Name]
-		renumbered = after.KeyedReconciled != before.KeyedReconciled || after.PiLegacy != before.PiLegacy
 	}
 	// The subagent sources carry their own stamps (usageAgentMark.Stamp), so this stays cheap
 	// for a session whose files have not changed.
@@ -735,7 +735,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	if err == nil && empty && stamp == "" && len(srcs) == 0 && n == 0 && !subDirty {
 		sessionx.UsageMissNote(m)
 	}
-	dirty := n > 0 || subDirty || renumbered
+	dirty := n > 0 || subDirty || changed
 	if err == nil && seen && stamp != "" {
 		// A session whose turns are all one open trailing turn has no mark yet; the empty one
 		// created here is deliberate (nothing folded, stamp only) and changes no watermark.
@@ -1046,6 +1046,12 @@ func recordsKeyedCosts(kind string) bool {
 // can be verified without a real transcript. The count is the number of rows
 // appended to the ledger. A reconciliation can update the watermark on its own.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
+	return foldTurnsIntoMark(m, st, turns, includeTrailing, "")
+}
+
+// foldTurnsIntoMark is foldSessionUsageWithTurns for the watermark st holds under m.Name. conv,
+// when set, is the conversation the slot has left that the turns are of: its rows are keyed by it.
+func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool, conv string) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
 	keyed := recordsKeyedCosts(m.Kind)
@@ -1104,7 +1110,13 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	out := make([]usagex.Record, 0, len(fresh))
 	for _, r := range fresh {
-		out = append(out, usageRecordsOf(m, r)...)
+		recs := usageRecordsOf(m, r)
+		if conv != "" && !r.Orphan {
+			for k := range recs {
+				recs[k].Key = fmt.Sprintf("%s:%s:conv:%s:%s#%d.%d", m.Kind, m.Name, conv, r.TS, r.Idx, k)
+			}
+		}
+		out = append(out, recs...)
 	}
 	out = dropGatewayCounted(m, out)
 	// If the rows could not be written, do not advance the watermark. The same turns come
@@ -1126,6 +1138,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 
 		KeyedReconciled: mark.KeyedReconciled,
 		PiLegacy:        mark.PiLegacy,
+		Convs:           mark.Convs,
 	}
 	for _, r := range fresh {
 		if r.Orphan {
